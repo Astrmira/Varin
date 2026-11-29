@@ -1,5 +1,6 @@
 import { kernelResultBytes } from '../kernel/binary-result.js';
 import { createHash, randomUUID } from 'node:crypto';
+import { GROUP_THREAD_PREFIX, groupPostText } from '@varin/application-client';
 import type { BotGroupMember, BotGroupPost, BotGroupSummary, GroupChange, GroupChatFile, GroupDelivery, GroupPostInput, ThreadIdentity, ThreadModel, ThreadModelInfo } from '@varin/application-client';
 import { attachmentMimeType } from '@varin/protocol';
 import type { BotService } from './bot-service.js';
@@ -10,7 +11,6 @@ import { validateAttachmentFilename, type ThreadAttachmentOwner } from '../kerne
 import { threadEventHub } from '../kernel/event-hub.js';
 import { withRequestPrincipal } from '../kernel/request-principal.js';
 
-export const GROUP_THREAD_PREFIX = 'thread:bot-group:';
 const recordType = 'bot.group-chat';
 const running = (delivery: GroupDelivery) => delivery.state === 'queued' || delivery.state === 'running';
 const errorText = (error: unknown) => error instanceof Error ? error.message : String(error);
@@ -19,7 +19,7 @@ const missing = () => Object.assign(new Error('Group chat not found'), { status:
 const terminal = new Set(['completed', 'failed', 'cancelled']);
 
 type Delivery = GroupDelivery & { expectedHead?: string | null; model?: ThreadModel; requestedModel?: ThreadModel; messageId?: string; wakeRequested?: boolean };
-type GroupOrigin = { threadId: string; branchId: string; operationId: string };
+type GroupOrigin = { threadId: string; branchId: string; operationId: string; runId?: string };
 type Post = Omit<BotGroupPost, 'delivery'> & { delivery: Delivery[]; origin?: GroupOrigin };
 type StoredFile = { info: GroupChatFile; hash: string; ownerId: string };
 type Room = { id: string; name: string; principal: string | null; members: BotGroupMember[]; posts: Post[]; updatedAt: number; deleted?: boolean; publishedBackgroundRuns?: string[]; files?: StoredFile[] };
@@ -50,7 +50,7 @@ function summary(room: Room): BotGroupSummary {
     const conversation = member.calendar ?? conversations.get(member.membership);
     return conversation ? { ...member, conversation } : member;
   });
-  return { id: room.id, name: room.name, members, updatedAt: room.updatedAt, ...(last ? { preview: last.text } : {}),
+  return { id: room.id, name: room.name, members, updatedAt: room.updatedAt, ...(last ? { preview: groupPostText(last) } : {}),
     active: room.posts.some(post => post.delivery.some(running)),
     needsAttention: room.posts.some(post => post.delivery.some(delivery => ['asleep', 'failed', 'execution-failed'].includes(delivery.state))) };
 }
@@ -210,7 +210,7 @@ export function createBotGroupChats(options: Options) {
             if (target.state !== 'running' || target.runId !== run.id) return;
             target.state = run.state === 'completed' ? text ? 'answered' : 'silent' : 'execution-failed';
             if (text) latest.room.posts.push({ id: `answer:${post.id}:${membership}`, at: Date.now(), author: { kind: 'bot', botId: member.botId, name: member.name },
-              text, quoteId: post.id, addressed: [], delivery: [] });
+              text, source: { ...delivery.identity!, runId: run.id }, quoteId: post.id, addressed: [], delivery: [] });
             latest.room.updatedAt = Date.now();
             await save(latest.room, latest.revision);
           });
@@ -337,7 +337,7 @@ export function createBotGroupChats(options: Options) {
           published.push(entry.run);
           if (text) {
             latest.room.posts.push({ id: entry.id, at: Date.now(), author: { kind: 'bot', botId: member.botId, name: member.name },
-              text, ...entry.label, addressed: [], delivery: [] });
+              text, source: { runtime: 'agent', threadId, branchId, runId: entry.run }, ...entry.label, addressed: [], delivery: [] });
             latest.room.updatedAt = Date.now();
           }
           await save(latest.room, latest.revision);
@@ -536,11 +536,18 @@ export function createBotGroupChats(options: Options) {
       const visible = view === 'activity' ? pagePosts.filter(post => post.author.kind === 'bot' || post.fact || post.work ||
         post.scheduleName || post.watchName || post.informs || post.delivery.some(item => !['answered', 'informed', 'removed'].includes(item.state))) : pagePosts;
       const matches = visible.filter(value => !needle || value.text.toLocaleLowerCase().includes(needle) || value.files?.some(file => file.filename.toLocaleLowerCase().includes(needle)));
-      const posts = matches.slice(-40).map(({ origin: _origin, ...post }) => {
+      const posts = matches.slice(-40).map(({ origin, ...post }) => {
         const quoted = post.quoteId ? room.posts.find(value => value.id === post.quoteId) : undefined;
+        // Earlier automatic replies kept their source on the triggering delivery.
+        const delivery = !post.source && post.author.kind === 'bot' && quoted
+          ? quoted.delivery.find(value => post.id === `answer:${quoted.id}:${value.membership}`) : undefined;
+        const source = post.source ?? (origin?.runId
+          ? { runtime: 'agent' as const, threadId: origin.threadId, branchId: origin.branchId, runId: origin.runId }
+          : delivery?.identity && delivery.runId ? { ...delivery.identity, runId: delivery.runId } : undefined);
         return {
           ...post,
-          ...(quoted ? { quote: { text: (quoted.text || quoted.files?.map(file => file.filename).join(', ') || '').slice(0, 240),
+          ...(source ? { source } : {}),
+          ...(quoted ? { quote: { text: (groupPostText(quoted) || quoted.files?.map(file => file.filename).join(', ') || '').slice(0, 240),
             ...(quoted.author.kind === 'bot' ? { author: quoted.author.name } : {}) } } : {}),
           delivery: post.delivery.map(({ expectedHead: _, model: _model, requestedModel: _requested, messageId: _message, wakeRequested: _wake, ...delivery }) => delivery),
         };

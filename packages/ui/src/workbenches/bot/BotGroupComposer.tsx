@@ -1,4 +1,5 @@
 import React from 'react';
+import { groupPostText } from '@varin/application-client';
 import { Popover } from '@base-ui/react/popover';
 import { AnimatePresence, motion } from 'motion/react';
 import type { BotGroupMember, BotSummary, GroupPostInput } from '@varin/application-client';
@@ -104,7 +105,7 @@ export function BotGroupComposer({ groupId, editor, draft, onDraft, quote, onCle
           animate={{ opacity: 1, y: 0 }} exit={reduced ? undefined : { opacity: 0 }} transition={springTransition('settle')}>
           <Icon name={reply ? 'reply' : 'chat-quote'} className="size-3.5 shrink-0" />
           <SwapText text={[L(reply ? 'reply' : 'quote'), quoteAuthor].filter(Boolean).join(' ')} hold={0} />
-          <span className="min-w-0 flex-1 truncate">{quote.post.text}</span>
+          <span className="min-w-0 flex-1 truncate">{groupPostText(quote.post)}</span>
           <button type="button" className="group-chat-strip-close" disabled={busy} onClick={onClearQuote} aria-label={L('cancel')}><Icon name="close" className="size-3.5" /></button>
         </motion.div>}
       </AnimatePresence>

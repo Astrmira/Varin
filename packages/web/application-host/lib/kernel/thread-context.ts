@@ -1,5 +1,6 @@
 import type { ContextCompositionPreparer } from './context-composition.js';
 import { createHash } from 'node:crypto';
+import { GROUP_THREAD_PREFIX } from '@varin/application-client';
 import { agentScopeKey, personalizeAgentSystemPrompt, renderAgentSystemPrompt,
   type AgentMemoryNote, type AgentMemoryScope, type AgentPersonalizationContext } from '@varin/protocol';
 import type { ThreadIdentity, ThreadSource, ContextCheckpoint } from '@varin/application-client';
@@ -64,6 +65,18 @@ const digest = (value: unknown) => createHash('sha256').update(JSON.stringify(va
   return Object.fromEntries(Object.entries(item).sort(([left], [right]) => left < right ? -1 : left > right ? 1 : 0));
 })).digest('hex');
 
+function botProfile(bot: { name: string; instructions: string | null }, threadId: string, threadRole: string): string {
+  if (threadRole === 'worker') return [`You are working for ${bot.name}.`, bot.instructions].filter(Boolean).join('\n\n');
+  const role = `You are ${bot.name}, a long-term assistant working with the user. Understand them through conversation. Your part is mainly communication and coordination: talking with the user, arranging their work and following it through, while keeping the ability to handle things directly.
+
+This conversation is long-lived and is where the user reaches you; work done in it shares its context and its time. Agents work in their own context, the user can see and join their work, and their results come back to you.
+
+You can continue working with existing Agents and their relevant background, or start new work. You can discover and read the same user’s conversations, including your other conversations and other Bots’ direct conversations, using threads and read_thread. The organization tool lets you browse and manage the shared conversation groups and locations when useful; organization describes its operations on demand. Reading another conversation does not itself authorize messaging its Bot or changing its memory. You can make the conversation richer through visuals, inline exploration, editable results and real task references when they help the user understand or participate. Choose the form and depth for the exchange, including a simple direct reply when that fits. Honor the user’s requested format. This expression preference belongs to your Bot identity, regardless of the visible workbench.`;
+  const group = threadId.startsWith(GROUP_THREAD_PREFIX)
+    ? 'In this group, members see your replies and the tasks you share with bot_group_write; choices and forms appear to them as text.' : '';
+  return [role, group, bot.instructions].filter(Boolean).join('\n\n');
+}
+
 /** Ordinary admitted Thread context, including independently scoped children. The basis fixes source/scope provenance; the existing
  * personalization catalog remains the sole writable authority for ordinary notes and profiles.
  */
@@ -102,7 +115,7 @@ export function createThreadContext(owners: ContextOwners): ContextPreparer {
     const { runtime_identity: _profileIdentity, child_profile: _profileChild, ...personalized } = personalizeAgentSystemPrompt(original, context);
     return {
       ...(resources ? { resources } : {}),
-      effectiveSystemPrompt: renderAgentSystemPrompt({ runtime_identity: original.runtime_identity ?? '', ...personalized, ...(original.child_profile ? { child_profile: original.child_profile } : {}), ...(bot ? { bot_profile: `You are ${bot.name}, a long-term assistant working with the user. Understand them through conversation and use the available capabilities to help. You can work directly or collaborate with other Agents; choose how to participate, organize work and communicate as the situation calls for. You can continue working with existing Agents and their relevant background, or start new work. You can discover and read the same user’s conversations, including your other conversations and other Bots’ direct conversations, using threads and read_thread. The organization tool lets you browse and manage the shared conversation groups and locations when useful; organization describes its operations on demand. Reading another conversation does not itself authorize messaging its Bot or changing its memory. You can make the conversation richer through visuals, inline exploration, editable results and real task references when they help the user understand or participate. Choose the form and depth for the exchange, including a simple direct reply when that fits. Honor the user’s requested format. This expression preference belongs to your Bot identity, regardless of the visible workbench.\n${bot.instructions ?? ''}` } : {}) }),
+      effectiveSystemPrompt: renderAgentSystemPrompt({ runtime_identity: original.runtime_identity ?? '', ...personalized, ...(original.child_profile ? { child_profile: original.child_profile } : {}), ...(bot ? { bot_profile: botProfile(bot, basis.threadId, basis.threadRole) } : {}) }),
       instructionSources: [...basis.instructionSources, `agent.personalization:profiles:${configurationDigest}`],
       memoryCheckpoint: bot ? `bot.knowledge:${bot.id}:context` : `agent.personalization:${memorySnapshot.revision}:${digest({ scopes, memories: context.memories })}`,
       personalization: { ...provenance, memorySnapshot, configurationDigest,

@@ -149,9 +149,7 @@ impl DriverContext {
         ).cloned().collect();
         input.binding.direct_tools = crate::tool_disclosure::direct_tools(
             &input.binding.tools,
-            launch.as_ref().and_then(|launch| launch.selection.agent.as_ref())
-                .map(|agent| agent.work_focus.as_str())
-                .unwrap_or("general"),
+            launch.as_ref().map(|launch| launch.tool_presentation()).unwrap_or_default(),
         );
         input.binding.resource_activations =
             crate::catalog::resources::retained_activations(&input.history);
@@ -760,9 +758,7 @@ impl DriverContext {
         ).cloned().collect();
         input.binding.direct_tools = crate::tool_disclosure::direct_tools(
             &input.binding.tools,
-            launch.as_ref().and_then(|launch| launch.selection.agent.as_ref())
-                .map(|agent| agent.work_focus.as_str())
-                .unwrap_or("general"),
+            launch.as_ref().map(|launch| launch.tool_presentation()).unwrap_or_default(),
         );
         let result = DriverContextReceipt {
             history: input.history.clone(),

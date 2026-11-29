@@ -1091,6 +1091,7 @@ impl Catalog {
             }
             None => {
                 let intent = LaunchMetadata {
+                    bot_conversation: super::bot::direct_bot(&tx, &run.thread_id)?.is_some(),
                     extension_admission: None,
                     dispatch_context_ref: None,
                     policy_generation: 0,

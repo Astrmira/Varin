@@ -45,6 +45,9 @@ pub struct LaunchSelectionMetadata {
 #[derive(Debug, Clone, Serialize, serde::Deserialize, PartialEq)]
 #[serde(deny_unknown_fields)]
 pub struct LaunchMetadata {
+    /// Catalog-owned presentation at admission. An older launch retains its work-focus defaults.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub bot_conversation: bool,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub extension_admission: Option<launches::ExtensionAdmission>,
     pub dispatch_context_ref: Option<Value>,
@@ -58,6 +61,13 @@ pub struct LaunchMetadata {
     pub selection: LaunchSelectionMetadata,
     pub bound_epoch: Option<u64>,
     pub requires_rebind: bool,
+}
+impl LaunchMetadata {
+    pub fn tool_presentation(&self) -> crate::tool_disclosure::Presentation {
+        use crate::tool_disclosure::Presentation;
+        if self.bot_conversation { Presentation::Bot }
+        else { Presentation::from_focus(self.selection.agent.as_ref().map_or("general", |agent| &agent.work_focus)) }
+    }
 }
 impl LaunchSelectionMetadata {
     /// The current executor owns tool declarations. Request snapshots retain the

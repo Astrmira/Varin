@@ -177,6 +177,7 @@ impl varin_runtime::execution::ContextPreparation for BindingPreparation {
             return Ok(context);
         };
         let has_child_catalog = launch.selection.child_dispatch_ref.is_some();
+        let presentation = launch.tool_presentation();
         let model = varin_runtime::catalog::dispatch::ChildModelBinding {
             configuration: serde_json::from_value(run.configuration)
                 .map_err(|e| error(e.to_string()))?,
@@ -198,8 +199,7 @@ impl varin_runtime::execution::ContextPreparation for BindingPreparation {
             if !visible.clone().map(|tool| &tool.name).eq(binding.tools.iter().map(|tool| &tool.name)) {
                 binding.tools = visible.cloned().collect();
                 if binding.direct_tools.is_some() {
-                    let focus = selection.agent.as_ref().map_or("general", |agent| agent.work_focus.as_str());
-                    binding.direct_tools = direct_tools(&binding.tools, focus);
+                    binding.direct_tools = direct_tools(&binding.tools, presentation);
                 }
             }
             delegated(&binding.tools)

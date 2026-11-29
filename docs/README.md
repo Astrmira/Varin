@@ -10,7 +10,7 @@ For contributing and local setup, see [CONTRIBUTING.md](../.github/CONTRIBUTING.
 | Process boundaries & state ownership | [architecture.md](architecture.md) |
 | Native Agent runtime, Catalog, Run drivers, retry & deletion | [runtime.md](runtime.md) |
 | Multi-agent collaboration, delegation & file handoff | [collaboration.md](collaboration.md) |
-| Long-lived assistant (Varin Bot), memory, schedules & attention | [bot.md](bot.md), [bot-appearances.md](bot-appearances.md) |
+| Long-lived assistant (Varin Bot), coordination, group chats, memory & schedules | [bot.md](bot.md), [bot-appearances.md](bot-appearances.md) |
 | External harnesses (Codex, Claude Code, Pi, ACP) | [external-agents.md](external-agents.md) |
 | Files, attachments, browser resources, sources & recovery | [resources.md](resources.md) |
 | Context preparation, retrieval, materials & knowledge | [retrieval.md](retrieval.md) |
@@ -20,7 +20,6 @@ For contributing and local setup, see [CONTRIBUTING.md](../.github/CONTRIBUTING.
 | Trust boundaries, auth & privilege limits | [security.md](security.md) |
 | Local dev, build graph & verification | [development.md](development.md), [performance.md](performance.md) |
 | Proposed resource optimizations and rollout | [Host, kernel, client and distribution design](design/resource-optimization.md) |
-| Proposed Bot coordination: prompt, default tools, group interactive blocks | [Bot coordination design](design/bot-coordination.md) |
 | Real-environment acceptance checklist | [runtime-acceptance.md](runtime-acceptance.md) |
 | Deployment, managed hosts, parking, reverse proxy, backup, themes & extension authoring | [ops/README.md](ops/README.md) |
 

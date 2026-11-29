@@ -2146,19 +2146,20 @@ fn disclosure_keeps_every_protocol_tool_prefix_stable_when_hidden_capabilities_c
 
 #[test]
 fn mode_selection_and_model_call_validation_share_the_frozen_direct_set() {
+    use crate::tool_disclosure::Presentation::*;
     for family in MEDIA_FAMILIES {
         let provider = media_provider(family, true);
         let mut request = view(family);
         let prototype = request.binding.tools[0].clone();
         request.binding.tools = crate::tool_disclosure::schemas();
-        for name in ["file_read", "document_read", "script_run", "research_search", "browser_read", "follow_up", "mcp_call", "mcp__saved__search"] {
+        for name in ["file_read", "document_read", "script_run", "research_search", "browser_read", "follow_up", "process_spawn", "organization", "threads", "bot_group_write", "mcp_call", "mcp__saved__search"] {
             let mut tool = prototype.clone();
             tool.name = name.into();
             tool.metadata = None;
             request.binding.tools.push(tool);
         }
         let mut reuse = RequestCompileReuse::new();
-        for focus in ["general", "research", "office", "code"] {
+        for focus in [General, Research, Office, Code, Bot] {
             request.binding.direct_tools = crate::tool_disclosure::direct_tools(&request.binding.tools, focus);
             reuse.prepare(&request, 1, None, 1, None);
             let wire = provider.serialize(&request, Some(&mut reuse)).unwrap().to_value();
@@ -2168,18 +2169,22 @@ fn mode_selection_and_model_call_validation_share_the_frozen_direct_set() {
                 _ => &wire["tools"],
             }.to_string();
             for name in ["file_read", "mcp_call", "mcp__saved__search"] {
-                assert!(tools.contains(name), "{family}/{focus} omits {name}");
+                assert!(tools.contains(name), "{family}/{focus:?} omits {name}");
             }
             for (name, expected) in [
-                ("script_run", focus != "general"),
-                ("research_search", focus == "research"),
-                ("browser_read", focus == "office"),
-                ("document_read", focus != "code"),
-                ("follow_up", focus == "general" || focus == "code"),
+                ("script_run", matches!(focus, Research | Office | Code)),
+                ("research_search", focus == Research),
+                ("browser_read", focus == Office),
+                ("document_read", focus != Code),
+                ("follow_up", matches!(focus, General | Code | Bot)),
+                ("process_spawn", focus != Bot),
+                ("organization", focus == Bot),
+                ("bot_group_write", focus == Bot),
+                ("threads", matches!(focus, Code | Research | Bot)),
             ] {
-                assert_eq!(tools.contains(name), expected, "{family}/{focus}: declaration of {name}");
+                assert_eq!(tools.contains(name), expected, "{family}/{focus:?}: declaration of {name}");
                 assert_eq!(crate::tool_disclosure::model_tool_for(&request.binding.tools, request.binding.direct_tools.as_deref(), name).is_ok(), expected,
-                    "{family}/{focus}: invocation of {name}");
+                    "{family}/{focus:?}: invocation of {name}");
             }
         }
     }

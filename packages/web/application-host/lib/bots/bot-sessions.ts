@@ -1,7 +1,7 @@
 import type { BotSession, BotSummary, ConversationOrganizationPlacement, ThreadIdentity, ThreadSummary } from '@varin/application-client';
 import { currentRequestPrincipal } from '../kernel/request-principal.js';
 import type { AgentRuntimeClient } from '../kernel/agent-runtime-client.js';
-import { GROUP_THREAD_PREFIX } from './bot-group-chat.js';
+import { GROUP_THREAD_PREFIX } from '@varin/application-client';
 
 export function createBotSessions(getRuntime: () => Pick<AgentRuntimeClient, 'botScope' | 'threadCatalog' | 'thread' | 'createBotThread' | 'resolveBotEntry' | 'recentBotSession'>, prepareOrganization?: (identity: ThreadIdentity, placement: ConversationOrganizationPlacement) => Promise<import('@varin/application-client').ConversationCreationDefaults | null>) {
   const session = (bot: BotSummary, thread: ThreadSummary): BotSession => ({

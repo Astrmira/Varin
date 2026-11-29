@@ -61,7 +61,7 @@ export function createBotGroupToolOwner(groups: BotGroupChats, runtime: Pick<Age
         }
         const quote = args.replyTo ? room.posts.find(post => postRef(post.id) === args.replyTo)?.id : undefined;
         if (args.replyTo && !quote) throw new Error('Use a post reference returned by bot_group_read');
-        await groups.botPost(principal, room.id, botId, { threadId: run.thread_id, branchId: run.branch_id, operationId: authority.operationId }, args.text, quote, addressed, args.inform, work, args.files, context.signal);
+        await groups.botPost(principal, room.id, botId, { threadId: run.thread_id, branchId: run.branch_id, runId: run.id, operationId: authority.operationId }, args.text, quote, addressed, args.inform, work, args.files, context.signal);
         result = { group: room.name, posted: true };
       }
       return { executor_stopped: true, completion: { kind: 'result', outcome: 'succeeded', effect: method === 'write' ? 'confirmed' : 'none',

@@ -296,18 +296,14 @@ impl RunTools {
         generation: u64,
         prepared: PreparedRunTools,
     ) -> Result<Arc<dyn ToolExecutor>, ExecutionError> {
-        let agent = self
+        let launch = self
             .catalog
             .lock()
             .map_err(failed)?
             .launch_metadata(run)
-            .map_err(failed)?
-            .and_then(|launch| launch.selection.agent);
-        let work_focus = agent
-            .as_ref()
-            .map(|agent| agent.work_focus.clone())
-            .unwrap_or_else(|| "general".into());
-        let allowed_tools = agent.and_then(|agent| agent.tools);
+            .map_err(failed)?;
+        let presentation = launch.as_ref().map(|launch| launch.tool_presentation()).unwrap_or_default();
+        let allowed_tools = launch.and_then(|launch| launch.selection.agent).and_then(|agent| agent.tools);
         let slot = self.slot(run)?;
         for extension in &prepared.extensions {
             extension.generation.activate()?;
@@ -355,7 +351,7 @@ impl RunTools {
             slot,
             run_id: run.into(),
             allowed_tools,
-            work_focus,
+            presentation,
         }))
     }
     fn prepare_composition(
@@ -508,7 +504,7 @@ impl RunTools {
     }
 }
 struct ScopedTools {
-    work_focus: String,
+    presentation: varin_runtime::tool_disclosure::Presentation,
     owner: Arc<RunTools>,
     slot: Arc<Slot>,
     run_id: String,
@@ -604,7 +600,7 @@ impl ToolExecutor for ScopedTools {
             .ok_or_else(|| failed("tool directory did not retain its endpoints"))?;
         Ok(Some(SelectedTools {
             mcp_tools: active._mcp.iter().flat_map(|mcp| mcp.declarations.iter().map(|tool| tool.schema.name.clone())).collect(),
-            direct_tools: varin_runtime::tool_disclosure::direct_tools(&schemas, &self.work_focus),
+            direct_tools: varin_runtime::tool_disclosure::direct_tools(&schemas, self.presentation),
             generation: active.generation,
             schemas,
             executor,

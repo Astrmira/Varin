@@ -57,8 +57,8 @@ export function ThreadMaterialLinks({ data }: { data: unknown }) {
 }
 
 /** The enclosing Thread supplies identity; global Pi events cannot select or retarget it. */
-export function ThreadMaterials({ api, identity, onAddRegion, children }: {
-  api: Pick<ThreadMaterialsAPI, 'read'>; identity: ThreadIdentity; onAddRegion?: (region: PdfMaterialDraft) => void; children: React.ReactNode;
+export function ThreadMaterials({ api, identity, onAddRegion, children, readOnly }: {
+  api: Pick<ThreadMaterialsAPI, 'read'>; identity: ThreadIdentity; onAddRegion?: (region: PdfMaterialDraft) => void; children: React.ReactNode; readOnly?: boolean;
 }) {
   const host = React.useSyncExternalStore(subscribeRuntimeEndpointChanged, getRuntimeEndpointGeneration, getRuntimeEndpointGeneration);
   const owner = React.useMemo(() => ({ api, identity: { runtime: 'agent' as const, threadId: identity.threadId, branchId: identity.branchId }, host, active: true }), [api, identity.threadId, identity.branchId, host]);
@@ -116,11 +116,11 @@ export function ThreadMaterials({ api, identity, onAddRegion, children }: {
   return <MaterialLinkContext.Provider value={open}>
     <ThreadMaterialDraftContext.Provider value={reader.addRegion ?? null}>
     {children}
-    {material?.web ? <WebMaterialReader key={`${reader.key}:${material.snapshotId}`} reader={reader} citation={material.web} title={material.title} onOpenChange={value => { if (!value) close(); }} onQuote={(text, href) => {
+    {material?.web ? <WebMaterialReader key={`${reader.key}:${material.snapshotId}`} reader={reader} citation={material.web} title={material.title} onOpenChange={value => { if (!value) close(); }} onQuote={readOnly ? undefined : (text, href) => {
       if (!reader.isCurrent()) return;
       appendThreadDraftText(identity, `[${material.title.replace(/[[\]]/g, '')}](${href})\n${text.split('\n').map(line => `> ${line}`).join('\n')}`);
     }} /> : material?.format ? <OfficeMaterialReader key={`${reader.key}:${material.snapshotId}`} reader={reader} title={material.title} snapshotId={material.snapshotId} sourceHash={material.sourceHash}
-      initialSection={material.section} initialObjectId={material.objectId} onOpenChange={value => { if (!value) close(); }} onQuote={quote => {
+      initialSection={material.section} initialObjectId={material.objectId} onOpenChange={value => { if (!value) close(); }} onQuote={readOnly ? undefined : quote => {
         if (!reader.isCurrent()) return;
         const href = formatPdfMaterialCitationUrl({ snapshotId: quote.snapshotId, sourceHash: quote.sourceHash, page: 1 })
           + `&format=${quote.format}&section=${encodeURIComponent(quote.section)}&objectId=${encodeURIComponent(quote.objectId)}`;

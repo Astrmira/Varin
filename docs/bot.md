@@ -2,6 +2,10 @@
 
 A **Bot** is a persistent assistant that coordinates work across conversations and devices. Execution still belongs to the native Rust Agent runtime, external harnesses, and existing resource owners — there is no separate Bot executor.
 
+The Bot profile emphasizes communication, arranging work and following it through. It describes the shared time and context of the user's ongoing conversation and the separate context and visible results of delegated work. A Bot can continue existing work or act directly.
+
+New Bot conversation runs directly declare collaboration, memory, scheduling, reading, file editing and expression tools. Process and script execution, code retrieval, browser, desktop and Office capabilities are available through tool discovery and invocation. This presentation is frozen per run. Delegated Agents use their own work focus and the tools admitted to their task.
+
 New configs open in the `varin.bot` shell ("Varin") and auto-create a default general assistant when none exists; multiple Bots remain supported with separate identities, home dirs, memory, schedules, and appearances ([bot-appearances.md](bot-appearances.md)).
 
 ## Group chats
@@ -11,6 +15,8 @@ When a user message has one recipient, the composer can override that Bot’s th
 The Bot sidebar can open a shared timeline with several Bots. Explicit mentions and replies address the selected members. An ordinary user post reaches the members who have enabled listening in that group. Bots can read published posts and shared files on demand, change their own listening setting, and address another member through native collaboration. Group schedules run in the owning member's room conversation, under that member's existing Calendar scope.
 
 The Host coordinates room membership and publication through a revisioned kernel storage record. Each participant has a private native Thread for group execution. File bytes use the existing blob and attachment owners. The group timeline publishes assistant replies and explicitly shared tasks, while approvals and questions refer to the original operation. [Host service](../packages/web/application-host/lib/bots/bot-group-chat.ts)
+
+Published replies and live text in the group timeline render disclosures, tabs and links to native objects. The group uses the publishing conversation and run to resolve these links. Choices, fields, forms and embedded works appear as readable text. [Interactive content](interactive-content.md)
 
 ## Profile, Model Resolution & Sessions
 

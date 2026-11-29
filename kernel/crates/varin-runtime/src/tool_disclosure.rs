@@ -167,26 +167,46 @@ pub fn is_declared_for(tool: &ToolSchema, direct: Option<&[String]>) -> bool {
     direct.map_or_else(|| is_declared(tool), |names| names.contains(&tool.name))
 }
 
-/// Only the default presentation changes with focus. Availability is the owning directory's job.
-pub fn direct_tools(tools: &[ToolSchema], focus: &str) -> Option<Vec<String>> {
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub enum Presentation { #[default] General, Code, Research, Office, Bot }
+
+impl Presentation {
+    pub fn from_focus(focus: &str) -> Self {
+        match focus {
+            "code" => Self::Code, "research" => Self::Research, "office" => Self::Office,
+            _ => Self::General,
+        }
+    }
+}
+
+/// Presentation selects declarations from the executable directory; it never grants a tool.
+pub fn direct_tools(tools: &[ToolSchema], presentation: Presentation) -> Option<Vec<String>> {
     if !enabled(tools) { return None; }
     let mut names = tools.iter().filter(|tool| {
         let name = tool.name.as_str();
-        if name.starts_with("mcp_") || is_gateway(tool)
-            || tool.metadata.as_ref().is_some_and(|metadata| metadata.always_declared) { return true; }
-        match focus {
-            "research" => matches!(name,
+        if name.starts_with("mcp_") || is_gateway(tool) { return true; }
+        match presentation {
+            Presentation::Bot => matches!(name,
+                "dispatch" | "send" | "threads" | "read_thread" | "child_status" | "child_report"
+                | "wait_child" | "child_cancel" | "agent_rename" | "matters" | "follow_up" | "memory"
+                | "ask_user" | "question_status" | "todo" | "goal_report" | "organization"
+                | "bot_group_read" | "bot_group_write" | "work_locations" | "file_read" | "file_list"
+                | "file_search" | "file_write" | "file_edit" | "recovery_points" | "file_restore"
+                | "document_read" | "websearch" | "webfetch" | "resource_read"
+                | "render_ui" | "image_generate" | "image_edit"),
+            _ if tool.metadata.as_ref().is_some_and(|metadata| metadata.always_declared) => true,
+            Presentation::Research => matches!(name,
                 "websearch" | "webfetch" | "document_read" | "materials" | "resource_read" | "research_search"
                 | "work_locations" | "file_list" | "file_search" | "file_read" | "file_write" | "file_edit" | "code_retrieval" | "retrieval_control"
                 | "process_spawn" | "process_read" | "process_write" | "process_inspect" | "process_stop" | "wait_process"
                 | "script_open" | "script_run" | "script_close" | "dispatch" | "send" | "threads" | "read_thread"
                 | "child_status" | "child_report" | "wait_child" | "child_cancel" | "ask_user" | "question_status"
                 | "todo" | "memory" | "render_ui" | "goal_report"),
-            "code" => is_always_declared(name),
+            Presentation::Code => is_always_declared(name),
             _ => (is_always_declared(name) && !matches!(name, "process_resize" | "script_open" | "script_run" | "script_close" | "threads" | "read_thread")
-                && !(focus == "office" && matches!(name, "file_restore" | "recovery_points" | "follow_up")))
+                && !(presentation == Presentation::Office && matches!(name, "file_restore" | "recovery_points" | "follow_up")))
                 || name == "document_read"
-                || focus == "office" && (name.starts_with("browser_") || name.starts_with("office_") || matches!(name,
+                || presentation == Presentation::Office && (name.starts_with("browser_") || name.starts_with("office_") || matches!(name,
                     "script_open" | "script_run" | "script_close" | "materials"
                     | "computer_list" | "computer_apps" | "computer_observe" | "computer_query" | "computer_await" | "computer_act" | "computer_control"
                     | "computer_cancel" | "computer_release" | "computer_request" | "computer_access"

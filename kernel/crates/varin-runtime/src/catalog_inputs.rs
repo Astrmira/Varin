@@ -473,6 +473,7 @@ impl Catalog {
                         }
                     }
                     launch.run_id = next.id.clone();
+                    launch.bot_conversation = super::bot::direct_bot(&tx, &next.thread_id)?.is_some();
                     launch.revision = 1;
                     launch.bound_epoch = None;
                     launch.requires_rebind = true;

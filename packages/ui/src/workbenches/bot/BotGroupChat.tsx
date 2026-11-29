@@ -10,7 +10,8 @@ import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuSepara
 import { Switch } from '@/components/ui/switch';
 import { Tooltip, TooltipContent, TooltipTrigger } from '@/components/ui/tooltip';
 import type { ComposerEditorHandle } from '@/components/chat/composer/editor/ComposerEditor';
-import { MarkdownRenderer } from '@/components/chat/MarkdownRenderer';
+import { GroupReplyContent } from './GroupReplyContent';
+import { groupPostText } from '@varin/application-client';
 import { CollaborationConversation } from '@/components/thread/CollaborationConversation';
 import { ThreadPermission } from '@/components/thread/ThreadPermission';
 import { ThreadQuestions } from '@/components/thread/ThreadQuestions';
@@ -225,7 +226,7 @@ export function BotGroupChat({ group, bots, api, sequence, panelTarget, onOpenPa
   const deliveryRow = ({ post, delivery }: (typeof deliveries)[number]) => <button type="button" className="bot-row group-chat-activity-row"
     key={post.id + delivery.membership} onClick={() => { if (delivery.identity && (working(delivery) || delivery.state === 'execution-failed')) openDelivery(delivery); else openMessage(post.id); }}>
     <GroupAvatar bot={bots.find(bot => bot.id === delivery.botId)} name={displayName(delivery.botId)} size={25} />
-    <span className="min-w-0 flex-1"><b className="block truncate">{displayName(delivery.botId)}</b><small className="block truncate">{post.text}</small></span>
+    <span className="min-w-0 flex-1"><b className="block truncate">{displayName(delivery.botId)}</b><small className="block truncate">{groupPostText(post)}</small></span>
     <small data-tone={troubled(delivery) ? 'warn' : undefined}>{L(working(delivery) ? 'inProgress' : delivery.state === 'asleep' ? 'asleep' : delivery.state === 'execution-failed' ? 'workFailed' : delivery.state === 'failed' ? 'failed' : 'silent')}</small>
   </button>;
   const historyPosts = newestFirst.filter(post => post.fact || post.work || post.scheduleName || post.watchName || post.informs || post.author.kind === 'bot');
@@ -298,7 +299,7 @@ export function BotGroupChat({ group, bots, api, sequence, panelTarget, onOpenPa
       <div className="group-chat-activity-timeline">{entries.map(post => <button type="button" key={post.id} onClick={() => post.work ? openWork(post.work) : openMessage(post.id)}>
         <time>{clock(post.at)}</time><span className="group-chat-activity-copy"><b className="block truncate">
           {post.fact ? `${post.fact.name} · ${post.fact.enabled ? L('listening') : L('listenOff')}` : post.work?.title ?? post.scheduleName ?? post.watchName ?? authorName(post)}
-        </b>{post.text && <small className="block truncate">{post.text}</small>}</span>
+        </b>{post.text && <small className="block truncate">{groupPostText(post)}</small>}</span>
       </button>)}</div>
     </section>)}
     {activity?.before && <button type="button" className="group-chat-older" onClick={() => activityPage(activity.before)}>{L('older')}</button>}
@@ -374,7 +375,7 @@ export function BotGroupChat({ group, bots, api, sequence, panelTarget, onOpenPa
                 {post.author.kind === 'bot' && (!consecutive || !!post.addressed.length || post.scheduleName || post.watchName) && <div className="group-chat-author">{authorName(post)}{post.addressed.length ? ' → ' + post.addressed.map(displayName).join('、') : ''}{post.informs && ' · ' + L('informed')}{post.scheduleName && ' · ' + L('schedule') + ' 「' + post.scheduleName + '」'}{post.watchName && ' · ' + L('watch') + ' 「' + post.watchName + '」'}</div>}
                 <div className="group-chat-bubble">
                   {showQuote && post.quote && <button className="group-chat-quote" onClick={() => jump(post.quoteId!)}>{post.quote.author && post.quote.author + ' · '}{post.quote.text}</button>}
-                  {post.text && <GroupText post={post} reduced={reduced} />}
+                  {post.text && <GroupText post={post} reduced={reduced} api={api} onOpenWork={openWork} />}
                   {post.files?.map(file => <button key={file.id} className="group-chat-work" type="button" onClick={() => void download(file)}>
                     <Icon name="file" className="size-4 shrink-0" /><span>{file.filename}</span>
                   </button>)}
@@ -406,7 +407,7 @@ export function BotGroupChat({ group, bots, api, sequence, panelTarget, onOpenPa
             const bot = bots.find(value => value.id === delivery.botId);
             return <React.Fragment key={delivery.runId}>
               {text && <motion.article className="group-chat-line" initial={reduced ? false : { opacity: 0, y: 5 }} animate={{ opacity: 1, y: 0 }} transition={springTransition('settle')}><div className="group-chat-face"><GroupAvatar bot={bot} name={displayName(delivery.botId)} size={31} /></div>
-                <div className="group-chat-stack"><div className="group-chat-author">{displayName(delivery.botId)}</div><div className="group-chat-bubble"><MarkdownRenderer messageId={delivery.runId!} content={text} isStreaming /></div></div>
+                <div className="group-chat-stack"><div className="group-chat-author">{displayName(delivery.botId)}</div><div className="group-chat-bubble"><GroupReplyContent id={delivery.runId!} text={text} api={api} source={{ ...delivery.identity!, runId: delivery.runId! }} onOpenWork={openWork} streaming /></div></div>
               </motion.article>}
               {api && <GroupRunInteractions api={api} delivery={delivery} name={displayName(delivery.botId)} />}
             </React.Fragment>;
@@ -601,7 +602,7 @@ function GroupRunInteractions({ api, delivery, name }: { api: ThreadsAPI; delive
   </article>;
 }
 
-const GroupText = React.memo(function GroupText({ post, reduced }: { post: BotGroupPost; reduced: boolean }) {
+const GroupText = React.memo(function GroupText({ post, reduced, api, onOpenWork }: { post: BotGroupPost; reduced: boolean; api?: ThreadsAPI | null; onOpenWork(work: NonNullable<BotGroupPost['work']>): void }) {
   const [expanded, setExpanded] = React.useState(false);
   const [height, setHeight] = React.useState<number>();
   const content = React.useRef<HTMLDivElement>(null);
@@ -616,7 +617,8 @@ const GroupText = React.memo(function GroupText({ post, reduced }: { post: BotGr
     observer.observe(element);
     return () => observer.disconnect();
   }, [long, post.text]);
-  const text = <MarkdownRenderer content={post.text} messageId={post.id} />;
+  const text = post.author.kind === 'bot' ? <GroupReplyContent id={post.id} text={post.text} source={post.source} api={api} onOpenWork={onOpenWork} />
+    : <div className="whitespace-pre-wrap break-words">{post.text}</div>;
   if (!long) return text;
   const collapsible = height !== undefined && height > 250;
   return <>

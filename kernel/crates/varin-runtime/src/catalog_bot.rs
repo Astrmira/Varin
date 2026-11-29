@@ -81,6 +81,12 @@ pub(super) fn thread_bot(db: &Connection, thread_id: &str) -> Result<Option<Stri
     Ok(thread_owner(db, thread_id)?.map(|owner| owner.bot_id))
 }
 
+/// The conversation itself owns the Bot profile. Its children only inherit execution ownership.
+pub(super) fn direct_bot(db: &Connection, thread_id: &str) -> Result<Option<String>> {
+    Ok(db.prepare_cached("SELECT bot_id FROM bot_thread_bindings WHERE thread_id=?1")?
+        .query_row([thread_id], |row| row.get(0)).optional()?)
+}
+
 /// The Bot and, when one exists, the directly bound session whose execution ancestry
 /// contains this Thread. MemoryWork helpers belong to a Bot scope without a session.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -98,13 +104,7 @@ pub(super) fn thread_owner(db: &Connection, thread_id: &str) -> Result<Option<Th
                 "Bot execution ancestry is cyclic".into(),
             ));
         }
-        let direct: Option<String> = db
-            .prepare_cached("SELECT bot_id FROM bot_thread_bindings WHERE thread_id=?1")?
-            .query_row([&current],
-                |r| r.get(0),
-            )
-            .optional()?;
-        if let Some(bot_id) = direct {
+        if let Some(bot_id) = direct_bot(db, &current)? {
             return Ok(Some(ThreadOwner { bot_id, session_thread_id: Some(current) }));
         }
         let parent: Option<String> = db.prepare_cached(

@@ -15,6 +15,31 @@ mod fixture;
 use fixture::Fixture;
 
 #[test]
+fn bot_tool_presentation_belongs_to_the_admitted_conversation_not_its_task_family() {
+    use varin_runtime::catalog::launch_content::LaunchMetadata;
+    use varin_runtime::tool_disclosure::Presentation;
+    let mut f = Fixture::new_in_bot("coordinator");
+    let parent = f.db.launch_metadata(&f.context.run_id).unwrap().unwrap();
+    assert_eq!(parent.tool_presentation(), Presentation::Bot);
+    let mut old = serde_json::to_value(&parent).unwrap();
+    old.as_object_mut().unwrap().remove("bot_conversation");
+    assert_eq!(serde_json::from_value::<LaunchMetadata>(old).unwrap().tool_presentation(), Presentation::General);
+    let child = f.accept();
+    let (source, proposal, mut basis) = child_context(&child);
+    // Bot-owned workers retain their owner's personalization scope.
+    basis.mode = "bot".into();
+    let ready = f.db.prepare_child(&child.operation_id, source, proposal, basis).unwrap();
+    let run_id = ready.receipt.unwrap().run_id;
+    let root = f.root.clone();
+    drop(f.db);
+    let db = Catalog::open(&root).unwrap();
+    assert_eq!(db.launch_metadata(&run_id).unwrap().unwrap().tool_presentation(), Presentation::General);
+    assert_eq!(db.launch_metadata(&parent.run_id).unwrap().unwrap().tool_presentation(), Presentation::Bot);
+    drop(db);
+    std::fs::remove_dir_all(root).unwrap();
+}
+
+#[test]
 fn child_work_focus_is_frozen_at_admission_and_inherited_by_recursive_dispatch_after_reopen() {
     use varin_runtime::catalog::{dispatch::ChildModelBinding, launches::AgentSelection};
     for (parent, requested, expected) in [

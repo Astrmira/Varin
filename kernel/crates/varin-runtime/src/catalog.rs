@@ -717,6 +717,7 @@ impl Catalog {
                 launches::validate_environment_source(&tx, &run.thread_id, source)?;
             }
             let intent = launch_content::LaunchMetadata {
+                bot_conversation: bot::direct_bot(tx, &run.thread_id)?.is_some(),
                 extension_admission: prepared.extension_admission.clone(),
                 dispatch_context_ref: None,
                 policy_generation: 0,

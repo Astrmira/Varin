@@ -11,6 +11,7 @@ import { EmbeddedUiContent } from './EmbeddedUiContent';
 import { NativeObjectContent } from './NativeObjectContent';
 import { useNativeObjectActions } from '@/lib/interactive-ui/native-object-actions';
 import { InteractionDisclosure } from './InteractionDisclosure';
+import { InteractionTabs } from './InteractionTabs';
 import { UiRevisionLink } from './UiRevisionLink';
 import { Icon } from '@/components/icon/Icon';
 import { QuestionChoices, QuestionSupplement } from '@/components/ui/question-controls';
@@ -110,7 +111,6 @@ export const DeclarativeUiContent = React.memo(function DeclarativeUiContent(pro
       {field.inputType === 'textarea' ? <textarea {...inputProps} className="question-text-input" rows={3} /> : <input {...inputProps} type={field.inputType} min={field.min} max={field.max} step={field.step} />}
     </div>;
   };
-  const selectedTab = shown.type === 'tabs' ? shown.tabs.find(tab => tab.key === view.state.controls.tab) ?? shown.tabs[0] : undefined;
   const Surface = shown.type === 'embed' ? 'div' : 'form';
   return <Surface ref={(element: HTMLDivElement | HTMLFormElement | null) => { surface.current = element; }} onSubmit={event => event.preventDefault()} data-conversation-ui-fragment={props.sourceKey} data-chat-view-ref={view.session?.viewRef} data-chat-revision-ref={props.source?.ref} className="conversation-ui-fragment my-3 min-w-0 space-y-3 text-foreground" aria-label={shown.label}
     onFocusCapture={() => { focused.current = true; }} onBlurCapture={event => { if (!event.currentTarget.contains(event.relatedTarget as Node | null)) { focused.current = false; setShown(props.node); } }}>
@@ -122,14 +122,7 @@ export const DeclarativeUiContent = React.memo(function DeclarativeUiContent(pro
     {shown.type === 'disclosure' && <InteractionDisclosure open={view.state.controls.open === true} onOpenChange={open => view.setControl('open', open)} title={shown.label ?? t('ui.fragment.details')}>
       <SimpleMarkdownRenderer content={shown.content} variant="tool" />
     </InteractionDisclosure>}
-    {shown.type === 'tabs' && <div><div role="tablist" aria-label={shown.label} className="conversation-ui-tablist">{shown.tabs.map(tab => <button type="button" key={tab.key} role="tab" id={`${id}:tab:${tab.key}`} aria-controls={`${id}:panel:${tab.key}`} aria-selected={selectedTab?.key === tab.key} tabIndex={selectedTab?.key === tab.key ? 0 : -1}
-      className="conversation-ui-tab" onClick={() => view.setControl('tab', tab.key)} onKeyDown={event => {
-        if (!['ArrowLeft', 'ArrowRight', 'Home', 'End'].includes(event.key)) return; event.preventDefault();
-        const index = shown.tabs.findIndex(item => item.key === tab.key), next = event.key === 'Home' ? 0 : event.key === 'End' ? shown.tabs.length - 1 : (index + (event.key === 'ArrowRight' ? 1 : -1) + shown.tabs.length) % shown.tabs.length;
-        view.setControl('tab', shown.tabs[next]!.key); document.getElementById(`${id}:tab:${shown.tabs[next]!.key}`)?.focus();
-      }}>{tab.label}</button>)}</div>
-      <div className="conversation-ui-tabs">{shown.tabs.map(tab => <div key={tab.key} className="conversation-ui-reveal" data-open={selectedTab?.key === tab.key} role="tabpanel" id={`${id}:panel:${tab.key}`} aria-labelledby={`${id}:tab:${tab.key}`} aria-hidden={selectedTab?.key !== tab.key} inert={selectedTab?.key !== tab.key}><div><div className="conversation-ui-tab-content"><SimpleMarkdownRenderer content={tab.content} /></div></div></div>)}</div>
-    </div>}
+    {shown.type === 'tabs' && <InteractionTabs node={shown} selected={typeof view.state.controls.tab === 'string' ? view.state.controls.tab : undefined} onSelect={tab => view.setControl('tab', tab)} />}
     {shown.type === 'embed' && <EmbeddedUiContent refValue={shown.ref} sourceKey={props.sourceKey} />}
     {shown.type === 'object' && <NativeObjectContent refValue={shown.ref} />}
     {action && <div className="conversation-ui-actions" data-choice={fields.length === 1 && fields[0]?.type === 'choice' || undefined}>

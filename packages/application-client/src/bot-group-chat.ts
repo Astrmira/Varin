@@ -1,5 +1,8 @@
 import { runtimeFetch } from './transport/runtime-fetch.js';
+import { conversationUiText, parseConversationContent } from './conversation-content.js';
 import type { ThreadIdentity, ThreadThinkingLevel } from './threads.js';
+
+export const GROUP_THREAD_PREFIX = 'thread:bot-group:';
 
 export interface BotGroupMember {
   botId: string;
@@ -26,6 +29,8 @@ export interface BotGroupPost {
   at: number;
   author: { kind: 'user' } | { kind: 'bot'; botId: string; name: string } | { kind: 'system' };
   text: string;
+  /** The native execution that published the Bot's text, independent of its recipients. */
+  source?: ThreadIdentity & { runId: string };
   quoteId?: string;
   quote?: { text: string; author?: string };
   informs?: boolean;
@@ -36,6 +41,13 @@ export interface BotGroupPost {
   scheduleName?: string;
   watchName?: string;
   files?: GroupChatFile[];
+}
+
+export function groupPostText(post: Pick<BotGroupPost, 'author' | 'text'>): string {
+  if (post.author.kind !== 'bot' || !post.text.includes('varin-ui')) return post.text;
+  return parseConversationContent(post.text, { role: 'assistant' }).map(part =>
+    part.kind === 'markdown' ? part.text : part.kind === 'ui' ? conversationUiText(part.node) + '\n' : ''
+  ).join('').trim();
 }
 
 export interface GroupChatFile { id: string; filename: string; mimeType: string; byteLength: number }

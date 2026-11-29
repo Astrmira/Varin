@@ -96,6 +96,8 @@ describe('Bot group chat delivery', () => {
       expect(activity.posts.at(-1)?.text).toBe('The image is ready.');
       expect(group.posts.at(-1)?.quoteId).toBe('user:request');
       expect(group.posts.at(-1)?.author).toEqual({ kind: 'bot', botId: 'ops', name: 'Ops' });
+      const request = group.posts.find(post => post.id === 'user:request');
+      expect(group.posts.at(-1)?.source).toEqual({ ...request?.delivery[0]?.identity, runId });
       await reopened.post('user', id, { id: 'reply', text: 'Package is public', addressed: [], quoteId: group.posts.at(-1)!.id, reply: true });
       expect((await reopened.page('user', id)).posts.at(-1)?.delivery.map(value => value.botId)).toEqual(['ops']);
     } finally { stop(); }
@@ -116,9 +118,10 @@ describe('Bot group chat delivery', () => {
   it('sends a Bot handoff through native collaboration while sharing the same post with the room', async () => {
     const { groups, core, submit } = fixture();
     const { id } = await groups.create('user', 'Release', ['ops', 'qa']);
-    await groups.botPost('user', id, 'ops', { threadId: 'ops-thread', branchId: 'ops-main', operationId: 'original-tool' },
+    await groups.botPost('user', id, 'ops', { threadId: 'ops-thread', branchId: 'ops-main', runId: 'ops-run', operationId: 'original-tool' },
       'The expected digest changed.', undefined, ['qa'], true);
     await expect.poll(async () => (await groups.page('user', id)).posts[0]?.delivery[0]?.state).toBe('informed');
+    expect((await groups.page('user', id)).posts[0]?.source).toEqual({ runtime: 'agent', threadId: 'ops-thread', branchId: 'ops-main', runId: 'ops-run' });
     expect(core.sendMessage).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({
       senderThreadId: 'ops-thread', senderGroupOperationId: 'original-tool', kind: 'inform',
     }));

@@ -12,6 +12,7 @@ Assistant responses support two interactive tiers alongside normal Markdown/math
 - **Actions**: String `action` fills an editable draft in the composer; object `action` supports `compose | reference | copy | open | send`. Selections never auto-send — explicit `send` runs through a platform-owned button outside the widget using the normal thread input/queue owner.
 - A selectable draft stores each option's full Markdown body in `{key, label, content}`. The card shows the selected body and the compose action includes it in the draft.
 - Detailed model examples live in `render_ui`'s on-demand metadata (`tool_describe({ name: "render_ui", detail: "full", path: "/examples" })`), not permanently stuffed into system prompts.
+- Group timelines render Bot-authored disclosures, tabs and native object links from the publishing execution. Choices, inputs, forms and embeds use the same readable text as an export. Group posts have no inline compose, reference, send or HTML view actions. User messages remain plain text.
 - **Copy & Export**: Turn copy and Markdown export convert valid declarative blocks to readable text from the original assistant message; JSON export preserves raw definitions; HTML download produces a standalone snapshot with embedded media/state (no host save/send channel).
 
 ## Native Object References (`type: "object"`)

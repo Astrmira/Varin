@@ -1022,8 +1022,8 @@ impl ExecutionBodyPreparation {
                     }
                     if !driver && snapshot.view.binding.direct_tools.is_some()
                         && snapshot.view.binding.direct_tools != crate::tool_disclosure::direct_tools(&snapshot.view.binding.tools,
-                            launch.selection.agent.as_ref().map(|agent| agent.work_focus.as_str()).unwrap_or("general")) {
-                        return Err(RuntimeError::Conflict("request disclosure differs from the admitted work focus".into()));
+                            launch.tool_presentation()) {
+                        return Err(RuntimeError::Conflict("request disclosure differs from the admitted tool presentation".into()));
                     }
                     Some(launch.selection.tools_ref.clone())
                 } else {
