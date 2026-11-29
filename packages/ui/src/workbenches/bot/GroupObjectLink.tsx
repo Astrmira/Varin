@@ -1,10 +1,8 @@
 import React from 'react';
 import { getRuntimeEndpointGeneration, type BotGroupPost, type ThreadIdentity, type ThreadsAPI } from '@varin/application-client';
-import { type WorkspaceCombinedRecoveryOperation } from '@varin/extension-contract';
 import { Dialog, DialogContent, DialogTitle } from '@/components/ui/dialog';
 import { MaterialLinkContext } from '@/components/materials/MaterialLinkContext';
 import { ThreadMaterials } from '@/components/thread/ThreadMaterials';
-import { combinedRecoveryStatus } from '@/components/recovery/combinedRecoveryResult';
 import { resolveNativeObject } from '@/lib/interactive-ui/native-objects';
 import { useThreadStore } from '@/stores/useThreadStore';
 import { threadContextUsage } from '@/stores/useThreadContextUsageStore';
@@ -15,9 +13,10 @@ import type { ResourceFilesViewLocation } from '@/components/views/ResourceFiles
 const Files = lazyWithChunkRecovery(() => import('@/components/views/ResourceFilesView').then(m => ({ default: m.ResourceFilesView })));
 const Plan = lazyWithChunkRecovery(() => import('@/components/thread/ThreadPlan').then(m => ({ default: m.ThreadPlan })));
 const Context = lazyWithChunkRecovery(() => import('@/components/layout/ContextSidebarTab').then(m => ({ default: m.ContextPanelContent })));
+const Recovery = lazyWithChunkRecovery(() => import('@/components/thread/ThreadRecoveryHistory').then(m => ({ default: m.LinkedThreadRecovery })));
 type Source = NonNullable<BotGroupPost['source']>;
 type Props = { source: Source; api: ThreadsAPI; label?: string; objectRef: string; onOpenWork(work: NonNullable<BotGroupPost['work']>): void };
-type OpenDetail = { kind: 'file'; view: ResourceFilesViewLocation } | { kind: 'plan' | 'context' } | { kind: 'recovery'; operation: WorkspaceCombinedRecoveryOperation };
+type OpenDetail = { kind: 'file'; view: ResourceFilesViewLocation } | { kind: 'plan' | 'context' } | { kind: 'recovery'; operationId: string };
 
 /** Start at the publishing run so a later turn cannot shadow the original file call. */
 async function findFileCall(api: ThreadsAPI, identity: ThreadIdentity, runId: string, callId: string, signal: AbortSignal) {
@@ -66,6 +65,10 @@ export function GroupObjectLink({ api, source, label, objectRef, onOpenWork }: P
     const current = () => !controller.signal.aborted && host === getRuntimeEndpointGeneration();
     setError('');
     try {
+      if (objectRef.startsWith('recovery:')) {
+        setDetail({ kind: 'recovery', operationId: objectRef.slice('recovery:'.length) });
+        return;
+      }
       if (known.kind === 'file') {
         const itemId = await findFileCall(api, identity, runId, known.callId, controller.signal);
         if (!itemId) throw new Error(t('chat.files.no_source'));
@@ -81,10 +84,7 @@ export function GroupObjectLink({ api, source, label, objectRef, onOpenWork }: P
       if (!current()) return;
       const object = resolveNativeObject(objectRef, { threads, snapshot, plan, usage: threadContextUsage(snapshot) });
       if (object.kind === 'thread') onOpenWork({ identity: { runtime: 'agent', threadId: object.threadId, branchId: object.branchId }, title: object.title });
-      else if (object.kind === 'section' && object.section === 'recovery') {
-        const operation = snapshot.recovery?.operations.find(op => `recovery:${op.id}` === objectRef);
-        if (operation) setDetail({ kind: 'recovery', operation });
-      } else if (object.kind === 'section' && (object.section === 'plan' || object.section === 'context')) setDetail({ kind: object.section });
+      else if (object.kind === 'section' && (object.section === 'plan' || object.section === 'context')) setDetail({ kind: object.section });
       else throw new Error(object.kind === 'unavailable' ? object.title : t('ui.native.ownerUnavailable'));
     } catch (cause) { if (current()) setError(cause instanceof Error ? cause.message : String(cause)); }
   };
@@ -93,12 +93,12 @@ export function GroupObjectLink({ api, source, label, objectRef, onOpenWork }: P
     {error && <p role="alert" className="typography-meta text-destructive">{error}</p>}
     {detail && <Dialog open onOpenChange={value => { if (!value && (!closeGuard.current || closeGuard.current())) setDetail(undefined); }}>
       <DialogContent className="flex max-h-[80dvh] max-w-3xl flex-col">
-        <DialogTitle>{title}</DialogTitle>
+        <DialogTitle>{detail.kind === 'recovery' ? label || t('chat.recovery.title') : title}</DialogTitle>
         <div className="min-h-0 overflow-auto"><React.Suspense fallback={<span role="status">{t('common.loading')}</span>}>
           {detail.kind === 'file' && <div className="h-[60dvh]"><Files view={detail.view} active setCloseGuard={guard} /></div>}
           {detail.kind === 'plan' && api.plan && <Plan api={api.plan} identity={identity} readOnly />}
           {detail.kind === 'context' && <Context identity={identity} readOnly />}
-          {detail.kind === 'recovery' && <p>{combinedRecoveryStatus(detail.operation)}</p>}
+          {detail.kind === 'recovery' && <Recovery identity={identity} operationId={detail.operationId} />}
         </React.Suspense></div>
       </DialogContent>
     </Dialog>}

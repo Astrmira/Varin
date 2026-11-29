@@ -5,7 +5,7 @@ import { ThreadProjection } from '@/lib/agent-runtime/thread-projection';
 import { useThreadStore } from '@/stores/useThreadStore';
 
 /** Disposable native projection for peripheral views. Never an execution or storage owner. */
-export function useSelectedThreadSnapshot(active = true, requestedIdentity?: ThreadIdentity) {
+export function useSelectedThreadSnapshot(active = true, requestedIdentity?: ThreadIdentity, { contextInspection = true } = {}) {
   const api = useRuntimeAPIs().threads;
   const selectedIdentity = useThreadStore(state => state.selectedIdentity);
   const identity = requestedIdentity ?? selectedIdentity;
@@ -20,9 +20,11 @@ export function useSelectedThreadSnapshot(active = true, requestedIdentity?: Thr
   React.useEffect(() => {
     setView({ owner });
     if (!active || !api || !identity) return;
-    const projection = new ThreadProjection(api, identity, snapshot => setView({ owner, snapshot }), error => setView(previous => ({ ...previous, owner, error: error instanceof Error ? error.message : String(error) })));
+    const projection = new ThreadProjection(api, identity, snapshot => setView({ owner, snapshot }),
+      error => setView(previous => ({ ...previous, owner, error: error instanceof Error ? error.message : String(error) })),
+      undefined, undefined, undefined, { contextInspection });
     const binding = { owner, api, projection }; projectionRef.current = binding;
     projection.start(); return () => { projection.close(); if (projectionRef.current === binding) projectionRef.current = null; };
-  }, [active, api, owner, identity]);
+  }, [active, api, owner, identity, contextInspection]);
   return { identity, refresh, ...(view.owner === owner ? { snapshot: view.snapshot, error: view.error } : {}) };
 }

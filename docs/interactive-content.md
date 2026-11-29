@@ -10,7 +10,7 @@ Assistant responses support two interactive tiers alongside normal Markdown/math
 - Only top-level `varin-ui` fences in assistant messages execute (user messages, tool raw outputs, quotes, and nested code examples stay plain text). Incomplete streaming blocks show placeholders; invalid JSON shows readable errors + raw text without auto-calling the model.
 - Supported `type`s: `choice` (`multiple`, `allowOther`), `input` (`text` | `textarea` | `number` | `range` | `date`), `form` (`fields`), `disclosure`, `tabs`, `embed` (`ref: "ui:<id>@<rev>"`), and `object` (`ref: "<nativeRef>"`).
 - **Actions**: String `action` fills an editable draft in the composer; object `action` supports `compose | reference | copy | open | send`. Selections never auto-send — explicit `send` runs through a platform-owned button outside the widget using the normal thread input/queue owner.
-- A selectable draft stores each option's full Markdown body in `{key, label, content}`. The card shows the selected body and the compose action includes it in the draft.
+- A choice lets the assistant finish its turn while the user considers the options. Use `ask_user` when execution should wait for an answer. A selectable draft stores each option's full Markdown body in `{key, label, content}`. The card shows the selected body and the compose action includes it in the draft.
 - Detailed model examples live in `render_ui`'s on-demand metadata (`tool_describe({ name: "render_ui", detail: "full", path: "/examples" })`), not permanently stuffed into system prompts.
 - Group timelines render Bot-authored disclosures, tabs and native object links from the publishing execution. Choices, inputs, forms and embeds use the same readable text as an export. Group posts have no inline compose, reference, send or HTML view actions. User messages remain plain text.
 - **Copy & Export**: Turn copy and Markdown export convert valid declarative blocks to readable text from the original assistant message; JSON export preserves raw definitions; HTML download produces a standalone snapshot with embedded media/state (no host save/send channel).
@@ -19,11 +19,11 @@ Assistant responses support two interactive tiers alongside normal Markdown/math
 
 References never grant new access; opening/reading goes through the owning service:
 
-- **Task / Agent**: Thread ID or dispatch operation ID → live name/avatar/status, opens original conversation.
+- **Task / Agent.** A Thread ID or dispatch operation ID opens the original conversation. Calls to `dispatch` and `send` already render their own cards. An object link lets the assistant refer back to that work in another reply.
 - **Plan**: `plan:...` → scoped to `(Host, Thread, branch)`; mismatched older refs stay explicit instead of substituting latest plan.
 - **File**: `file:<encodeURIComponent(callId)>/<encodeURIComponent(path)>` → resolves via the original file tool call's owner.
 - **Material**: `varin-material://...` or Web citation → verified by Thread material scope.
-- **Recovery / Usage**: `recovery:<opId>` (opens recovery panel only) · `usage:<threadId>/<branchId>` (context usage only, not billing).
+- **Recovery / Usage**: `recovery:<opId>` opens the recovery panel. In a group, it opens the publishing branch’s read-only recovery history at that operation. `usage:<threadId>/<branchId>` shows context usage.
 
 ## HTML Artifact Creation & Revision (`render_ui`)
 
@@ -43,7 +43,7 @@ type RenderUiInput = {
 
 - Omit `ref` to create; pass `ref` to create a new immutable revision (CAS-checked against the admitted base revision). Paths are artifact-relative only (no `..`, absolute paths, or project file writes).
 - Streaming deltas update iframe DOM per paint frame with scripts disabled until the saved revision commits. Each revision executes scripts once per iframe (reconnects do not re-run scripts).
-- Explicit inline `embed` and same-turn tool results deduplicate to a single full inline view (other spots link to it). View sessions preserve state/scroll across virtual list unmount and sidebar expansion.
+- A Bot can embed a work created by a child Agent by placing the fixed revision returned by `render_ui` in an inline `embed`. The work is scoped to the task family’s root Thread. When a tool result and an embed refer to the same work in one turn, they share one full inline view. View sessions preserve state and scroll position across virtual list unmount and sidebar expansion.
 
 ### Sandbox & `window.varinUI` Bridge
 

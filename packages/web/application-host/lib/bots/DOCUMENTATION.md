@@ -9,6 +9,7 @@ Host owner for the durable Bot catalog, lifecycle (active/sleep/wake/archive/del
 | [`bot-service.ts`](bot-service.ts) | Durable `bot.profile` catalog under kernel workspace `__varin_bots__`, CAS revisions, execution-gate publication, and lifecycle orchestration |
 | [`bot-routes.ts`](bot-routes.ts), [`bot-appearance-routes.ts`](bot-appearance-routes.ts) | Authenticated `/api/harness/bots/*` and `/api/harness/bot-appearances/*` routes |
 | [`bot-sessions.ts`](bot-sessions.ts), [`bot-model.ts`](bot-model.ts) | Native entry/bound-session resolution and unified Bot model/thinking resolution |
+| [`bot-group-chat.ts`](bot-group-chat.ts), [`bot-group-tool-owner.ts`](bot-group-tool-owner.ts) | Group membership, delivery and publication. Bot replies carry the publishing Thread, branch and Run so clients can open references at their source. |
 | [`bot-lifecycle-runtime.ts`](bot-lifecycle-runtime.ts), [`bot-computer-drain.ts`](bot-computer-drain.ts), [`bot-data-cleanup.ts`](bot-data-cleanup.ts) | Sleep/wake work & machine planning, Computer execution drainage, and post-sleep deletion cleanup |
 | [`bot-appearances.ts`](bot-appearances.ts) | Pure image decoding/validation and appearance asset library management |
 | [`bot-organization.ts`](bot-organization.ts), [`bot-presence.ts`](bot-presence.ts), [`bot-public-profile.ts`](bot-public-profile.ts) | Bot grouping with conflict detection, live presence projection (`varin:bot-presence`), and principal-scoped profile projection |

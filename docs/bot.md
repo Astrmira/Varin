@@ -2,9 +2,9 @@
 
 A **Bot** is a persistent assistant that coordinates work across conversations and devices. Execution still belongs to the native Rust Agent runtime, external harnesses, and existing resource owners — there is no separate Bot executor.
 
-The Bot profile emphasizes communication, arranging work and following it through. It describes the shared time and context of the user's ongoing conversation and the separate context and visible results of delegated work. A Bot can continue existing work or act directly.
+The Bot talks through the work with the user, decides what to handle directly and follows up on delegated tasks. Work done in the Bot conversation uses that conversation’s time and context. A delegated Agent has its own conversation that the user can open and participate in, and its report comes back to the Bot.
 
-New Bot conversation runs directly declare collaboration, memory, scheduling, reading, file editing and expression tools. Process and script execution, code retrieval, browser, desktop and Office capabilities are available through tool discovery and invocation. This presentation is frozen per run. Delegated Agents use their own work focus and the tools admitted to their task.
+In both direct sessions and group conversations, the Bot has task dispatch, messaging, conversation lookup and organization at hand, alongside memory, schedules, file reads and edits, and interactive replies. It can discover and invoke other admitted tools, including the terminal, browser and desktop, as needed. A delegated Agent uses the work focus selected for its task. [Runtime tool disclosure](runtime.md)
 
 New configs open in the `varin.bot` shell ("Varin") and auto-create a default general assistant when none exists; multiple Bots remain supported with separate identities, home dirs, memory, schedules, and appearances ([bot-appearances.md](bot-appearances.md)).
 
