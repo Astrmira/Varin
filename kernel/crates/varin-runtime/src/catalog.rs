@@ -91,30 +91,6 @@ fn optional_record<T: DeserializeOwned>(
     }
 }
 
-pub(crate) fn message_time_settings_tx(
-    db: &Connection,
-) -> Result<crate::message_time::MessageTimeConfig> {
-    let raw: Option<String> = db
-        .query_row(
-            "SELECT data FROM events WHERE subject='message-time' AND kind='context.message_time_configured' ORDER BY cursor DESC LIMIT 1",
-            [],
-            |row| row.get(0),
-        )
-        .optional()?;
-    match raw {
-        Some(data) => Ok(serde_json::from_str(&data)?),
-        None => Ok(crate::message_time::MessageTimeConfig::default()),
-    }
-}
-
-pub(crate) fn delivery_timestamp_tx(db: &Connection) -> Result<Option<String>> {
-    let settings = message_time_settings_tx(db)?;
-    if !settings.enabled {
-        return Ok(None);
-    }
-    let now = observations::wall_time_ms()?;
-    crate::message_time::format_timestamp_ms(now, settings.time_zone.as_deref()).map(Some)
-}
 fn put<T: Serialize>(db: &Connection, table: &str, key: &str, v: &T) -> Result<()> {
     if matches!(table,"run_launches"|"delegated_executions"|"external_conversations"|"external_children") {
         source_retention::assert_record_available(db,table,&serde_json::to_value(v)?)?;
@@ -352,6 +328,7 @@ fn initialize_metadata(
 /// Its database is separate from the replaceable system-kernel cache and is never recreated on error.
 pub struct Catalog {
     db: Connection,
+    message_time: crate::message_time::MessageTime,
     content: crate::content::ContentStore,
     resource_admission: std::sync::Arc<crate::resource_admission::ResourceAdmission>,
     nested_tools: std::sync::Arc<crate::nested_tools::NestedTools>,
@@ -369,11 +346,13 @@ impl Catalog {
         Self::open_with_resource_admission(
             root,
             std::sync::Arc::new(crate::resource_admission::ResourceAdmission::default()),
+            crate::message_time::MessageTime::default(),
         )
     }
     pub fn open_with_resource_admission(
         root: impl AsRef<Path>,
         resource_admission: std::sync::Arc<crate::resource_admission::ResourceAdmission>,
+        message_time: crate::message_time::MessageTime,
     ) -> Result<Self> {
         std::fs::create_dir_all(root.as_ref())?;
         let owner = OpenOptions::new()
@@ -408,6 +387,7 @@ impl Catalog {
         let epoch = initialize_metadata(&mut db, if version == 0 { 0 } else { FORMAT }, &content)?;
         let mut this = Self {
             db,
+            message_time,
             content,
             resource_admission,
             nested_tools: std::sync::Arc::new(crate::nested_tools::NestedTools::default()),
@@ -474,13 +454,14 @@ impl Catalog {
         context_job: Option<&context_jobs::ContextJobAdmission>,
     ) -> Result<Receipt> {
         let tx = self.db.transaction()?;
-        let receipt = Self::submit_admission_tx(&tx, self.epoch, &prepared, context_job)?;
+        let receipt = Self::submit_admission_tx(&tx, self.epoch, &self.message_time, &prepared, context_job)?;
         tx.commit()?;
         Ok(receipt)
     }
     pub(super) fn submit_admission_tx(
         tx: &Transaction<'_>,
         catalog_epoch: u64,
+        message_time: &crate::message_time::MessageTime,
         prepared: &submissions::PreparedSubmission,
         context_job: Option<&context_jobs::ContextJobAdmission>,
     ) -> Result<Receipt> {
@@ -687,7 +668,7 @@ impl Catalog {
         let delivered_time = if source != HistorySource::User
             && !matches!(origin, submissions::SubmissionOrigin::Summary { .. })
         {
-            delivery_timestamp_tx(tx)?
+            message_time.delivery_timestamp()?
         } else {
             None
         };
@@ -814,25 +795,14 @@ impl Catalog {
         &mut self,
         config: crate::message_time::MessageTimeConfig,
     ) -> Result<()> {
-        if let Some(zone) = config.time_zone.as_deref() {
-            crate::message_time::resolve_time_zone(Some(zone))?;
-        }
-        if message_time_settings_tx(&self.db)? == config {
-            return Ok(());
-        }
-        let tx = self.db.transaction()?;
-        event(
-            &tx,
-            "message-time",
-            0,
-            "context.message_time_configured",
-            serde_json::to_value(&config)?,
-        )?;
-        tx.commit()?;
+        self.message_time = crate::message_time::MessageTime::new(config)?;
         Ok(())
     }
-    pub fn message_time_settings(&self) -> Result<crate::message_time::MessageTimeConfig> {
-        message_time_settings_tx(&self.db)
+    pub fn message_time_zone(&self) -> &str {
+        self.message_time.zone_name()
+    }
+    pub fn format_local_time(&self, at_ms: u64) -> Result<String> {
+        self.message_time.format(at_ms)
     }
     pub fn transition_run(
         &mut self,
@@ -912,7 +882,7 @@ impl Catalog {
             if next == RunState::Cancelled {
                 inputs::cancel_current(&tx, id)?;
             }
-            inputs::promote_next(&tx, &run.branch_id)?;
+            inputs::promote_next(&tx, &run.branch_id, &self.message_time)?;
         }
         event(
             &tx,

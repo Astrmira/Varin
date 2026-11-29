@@ -19,7 +19,6 @@ pub(super) fn execute(
         let p: BotWorkPendingParams = serde_json::from_value(params)?;
         let mut catalog = lock()?;
         if let Some(minutes) = p.inactivity_minutes { catalog.configure_bot_inactivity(minutes).map_err(domain)?; }
-        if let Some(message_time) = p.message_time { catalog.configure_message_time(message_time).map_err(domain)?; }
         return Ok(serde_json::to_value(
             catalog.pending_cold_bot_work().map_err(domain)?,
         )?);

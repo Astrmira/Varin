@@ -1,5 +1,5 @@
 //! Formatting and resolution of model-visible wall-clock timestamps and follow-up instants.
-//! Uses IANA TZDB via `jiff` with the same `YYYY-MM-DDTHH:MM:SS±HH:MM [Zone]` representation
+//! Uses time zones via `jiff` with the same `YYYY-MM-DDTHH:MM:SS±HH:MM [Zone]` representation
 //! as `@varin/protocol`'s `formatMessageTime`.
 use crate::catalog::observations::MAX_DEADLINE_MS;
 use crate::RuntimeError;
@@ -27,11 +27,51 @@ impl Default for MessageTimeConfig {
     }
 }
 
+/// The Host owns the settings file. The Catalog holds a resolved projection for delivery.
+#[derive(Clone)]
+pub struct MessageTime {
+    enabled: bool,
+    zone: TimeZone,
+    zone_name: String,
+}
+
+impl MessageTime {
+    pub fn new(config: MessageTimeConfig) -> Result<Self, RuntimeError> {
+        let (zone, zone_name) = resolve_time_zone(config.time_zone.as_deref())?;
+        Ok(Self { enabled: config.enabled, zone, zone_name })
+    }
+
+    pub(crate) fn zone_name(&self) -> &str {
+        &self.zone_name
+    }
+
+    pub(crate) fn delivery_timestamp(&self) -> Result<Option<String>, RuntimeError> {
+        if !self.enabled {
+            return Ok(None);
+        }
+        let millis = crate::catalog::observations::wall_time_ms()?;
+        self.format(millis).map(Some)
+    }
+
+    pub(crate) fn format(&self, at_ms: u64) -> Result<String, RuntimeError> {
+        format_timestamp(at_ms, &self.zone, &self.zone_name)
+    }
+}
+
+impl Default for MessageTime {
+    fn default() -> Self {
+        Self::new(MessageTimeConfig::default()).expect("the default time zone resolves to the system zone or UTC")
+    }
+}
+
 pub fn resolve_time_zone(requested: Option<&str>) -> Result<(TimeZone, String), RuntimeError> {
     if let Some(raw) = requested.map(str::trim).filter(|value| !value.is_empty()) {
-        let tz = TimeZone::get(raw).map_err(|_| {
-            RuntimeError::Invalid(format!("invalid IANA time zone: {raw}"))
-        })?;
+        let tz = if raw.starts_with(['+', '-']) {
+            jiff::fmt::temporal::DateTimeParser::new().parse_time_zone(raw)
+        } else {
+            TimeZone::get(raw)
+        }
+        .map_err(|_| RuntimeError::Invalid(format!("invalid time zone: {raw}")))?;
         let name = tz.iana_name().unwrap_or(raw).to_owned();
         return Ok((tz, name));
     }
@@ -75,15 +115,19 @@ pub fn format_zoned_message_time(zoned: &Zoned, fallback_label: &str) -> String 
 }
 
 pub fn format_timestamp_ms(at_ms: u64, time_zone: Option<&str>) -> Result<String, RuntimeError> {
+    let (zone, name) = resolve_time_zone(time_zone)?;
+    format_timestamp(at_ms, &zone, &name)
+}
+
+fn format_timestamp(at_ms: u64, zone: &TimeZone, name: &str) -> Result<String, RuntimeError> {
     let millis = i64::try_from(at_ms).map_err(|_| {
         RuntimeError::Invalid("timestamp exceeds signed millisecond range".into())
     })?;
     let ts = Timestamp::from_millisecond(millis).map_err(|e| {
         RuntimeError::Invalid(format!("timestamp out of range: {e}"))
     })?;
-    let (tz, label) = resolve_time_zone(time_zone)?;
-    let zoned = ts.to_zoned(tz);
-    Ok(format_zoned_message_time(&zoned, &label))
+    let zoned = ts.to_zoned(zone.clone());
+    Ok(format_zoned_message_time(&zoned, name))
 }
 
 fn checked_deadline_ms(ts: Timestamp) -> Result<u64, RuntimeError> {
@@ -229,7 +273,7 @@ mod tests {
     use super::*;
 
     #[test]
-    fn formats_iana_zones_identically_to_protocol() {
+    fn formats_named_zones_and_fixed_offsets_like_protocol() {
         // 2026-01-01T16:05:06Z == 1767283506000
         assert_eq!(
             format_timestamp_ms(1_767_283_506_000, Some("Asia/Shanghai")).unwrap(),
@@ -239,6 +283,10 @@ mod tests {
         assert_eq!(
             format_timestamp_ms(1_782_907_506_000, Some("America/New_York")).unwrap(),
             "2026-07-01T08:05:06-04:00 [America/New_York]"
+        );
+        assert_eq!(
+            format_timestamp_ms(1_767_283_506_000, Some("+05:30")).unwrap(),
+            "2026-01-01T21:35:06+05:30 [+05:30]"
         );
     }
 

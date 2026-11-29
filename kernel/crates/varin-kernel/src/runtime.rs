@@ -274,6 +274,7 @@ struct Kernel {
     storage_root: Option<PathBuf>,
     storage: Option<Storage>,
     handshaken: bool,
+    initial_message_time: Option<varin_runtime::message_time::MessageTime>,
     file_workers: Vec<(Arc<AtomicBool>, thread::JoinHandle<()>)>,
     #[cfg(test)]
     inventory_traversal_hold: Option<Box<dyn FnOnce() + Send>>,
@@ -376,6 +377,7 @@ impl Kernel {
             storage_root: None,
             storage: None,
             handshaken: false,
+            initial_message_time: None,
             file_workers: Vec::new(),
             #[cfg(test)]
             inventory_traversal_hold: None,
@@ -479,6 +481,7 @@ impl Kernel {
                     "hostGeneration",
                     "storageRoot",
                     "capabilities",
+                    "messageTime",
                 ],
                 "handshake",
             )?;
@@ -539,6 +542,11 @@ impl Kernel {
                     )));
                 }
             }
+            self.initial_message_time = params_value.get("messageTime").map(|value| {
+                let config = serde_json::from_value(value.clone())?;
+                varin_runtime::message_time::MessageTime::new(config)
+                    .map_err(|error| KernelError::Protocol(error.to_string()))
+            }).transpose()?;
             let root = params_value
                 .get("storageRoot")
                 .and_then(Value::as_str)
@@ -2553,6 +2561,7 @@ pub(crate) fn run(resources_only: bool) -> Result<(), Box<dyn std::error::Error>
                             .send(crate::agent_runtime::Command::Initialize {
                                 root: root.clone(),
                                 epoch: epoch.to_string(),
+                                message_time: kernel.initial_message_time.take().unwrap_or_default(),
                             })
                             .is_err()
                         {

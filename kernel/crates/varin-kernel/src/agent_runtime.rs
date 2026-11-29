@@ -241,6 +241,7 @@ pub(crate) enum Command {
     Initialize {
         root: PathBuf,
         epoch: String,
+        message_time: varin_runtime::message_time::MessageTime,
     },
     RuntimeOpened {
         identity: (PathBuf, String),
@@ -465,7 +466,7 @@ pub(crate) fn spawn(
                         };
                     }
                 }
-                Command::Initialize { root, epoch } => {
+                Command::Initialize { root, epoch, message_time } => {
                     let selected = (root.join("agent-runtime"), epoch);
                     if identity.as_ref() == Some(&selected) {
                         continue;
@@ -491,7 +492,7 @@ pub(crate) fn spawn(
                                 varin_runtime::execution_capacity::configured_compute_capacity()
                                     .map_err(KernelError::Protocol)?;
                             let catalog =
-                                Catalog::open_with_resource_admission(&selected.0, admission)
+                                Catalog::open_with_resource_admission(&selected.0, admission, message_time)
                                     .map_err(domain)?;
                             catalog.resource_admission().set_compute_capacity(capacity);
                             Ok(catalog)
@@ -2602,6 +2603,10 @@ fn dispatch(catalog: &mut Catalog, method: &str, params: Value) -> Result<Value,
                 .plan_view(&p.branch_id, head.as_deref())
                 .map_err(domain)?,
         )?);
+    }
+    if method == "runtime.context.message_time.configure" {
+        catalog.configure_message_time(serde_json::from_value(params)?).map_err(domain)?;
+        return Ok(Value::Null);
     }
     if method == "runtime.principals.initialize" {
         let p: PrincipalInitializeParams = serde_json::from_value(params)?;

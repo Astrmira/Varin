@@ -797,7 +797,7 @@ impl Catalog {
         let original_input = input.clone();
         let mut input = input;
         self.resolve_followup_process_references(&mut input.trigger)?;
-        let fallback_time_zone = self.message_time_settings()?.time_zone;
+        let fallback_time_zone = Some(self.message_time_zone().to_owned());
         let now_ms = observations::wall_time_ms()?;
         Ok(FollowupRegistrationPreparation {
             original_input,

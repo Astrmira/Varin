@@ -221,11 +221,7 @@ export class ThreadAdapter {
   async recoverBotWork(signal: AbortSignal): Promise<void> {
     const prepareContext = this.prepareContext;
     if (!prepareContext || (!this.botWorkModel && !this.conversationWorkModel)) return;
-    const messageTime = this.messageTime ? await this.messageTime() : undefined;
-    const runtimeMessageTime = messageTime
-      ? { enabled: messageTime.enabled, timeZone: messageTime.timeZone ?? Intl.DateTimeFormat().resolvedOptions().timeZone }
-      : undefined;
-    for (const work of await this.runtime.pendingBotWork(signal, await this.botInactivityMinutes(), runtimeMessageTime)) {
+    for (const work of await this.runtime.pendingBotWork(signal, await this.botInactivityMinutes())) {
       if (this.coldWorkPreparations.has(work.inputId)) continue;
       this.coldWorkPreparations.add(work.inputId);
       void this.launchAdmitted(`cold:${work.inputId}`, async () => {

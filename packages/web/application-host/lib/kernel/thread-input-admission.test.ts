@@ -9,6 +9,9 @@ import type { AgentRuntimeClient } from './agent-runtime-client.js';
 import { createConversationWorkLocation } from './default-work-location.js';
 import { resourceSource } from './thread-context.js';
 import { ThreadAdapter } from './thread-adapter.js';
+import { createRuntimeMessageTime } from './thread-message-time.js';
+import type { KernelClient } from './kernel-client.js';
+import { AgentSettingsService } from '../models/settings.js';
 import { createThreadFileTargetResolver } from './thread-file-target.js';
 import { registerThreadRoutes } from './thread-routes.js';
 import { ExistingHostCredentialOwner } from './credential-owner.js';
@@ -152,6 +155,56 @@ it('attaches sending-device or selected-zone time only when enabled, across subm
   expect(f.queued.enqueue).toHaveBeenLastCalledWith(expect.objectContaining({ input: expect.objectContaining({ sentTime: '2026-01-01T11:05:06-05:00 [America/New_York]' }) }));
   await f.api.collaboration!.continueChild({ ...content, expectedHead: null, previousRunId: 'old-run' });
   expect(f.queued.acceptChildContinuation).toHaveBeenLastCalledWith(expect.objectContaining({ input: expect.objectContaining({ sentTime: '2026-01-01T11:05:06-05:00 [America/New_York]' }) }), expect.any(AbortSignal));
+});
+it('publishes only changed message time settings in order and starts each kernel with the saved value', async () => {
+  const root = await fs.mkdtemp(path.join(os.tmpdir(), 'varin-message-time-'));
+  const settings = new AgentSettingsService(root, () => false).global;
+  const save = async (enabled: boolean, timeZone: string, backgroundPreparation = true) => {
+    await settings.update((await settings.read()).revision, doc => ({
+      ...doc, harness: { context: { messageTime: { enabled, timeZone }, backgroundPreparation } },
+    }));
+  };
+  const onError = vi.fn();
+  const time = createRuntimeMessageTime(settings, onError);
+  let epoch: string | null = 'first-kernel';
+  let ready: (() => void) | undefined;
+  let finishFirstUpdate!: () => void;
+  const request = vi.fn().mockImplementationOnce(() => new Promise<void>(resolve => { finishFirstUpdate = resolve; }))
+    .mockResolvedValue(undefined);
+  const kernel: Pick<KernelClient, 'handshake' | 'subscribeReady' | 'agentRuntimeRequest'> = {
+    get handshake() { return epoch ? { kernelEpoch: epoch } as NonNullable<KernelClient['handshake']> : null; },
+    subscribeReady(listener) { ready = listener; return () => { ready = undefined; }; },
+    agentRuntimeRequest: request,
+  };
+
+  await save(false, 'UTC');
+  expect(await time.readInitial()).toEqual({ enabled: false, timeZone: 'UTC' });
+  const unbind = time.bind(kernel);
+  try {
+    await save(false, 'UTC', false);
+    expect(request).not.toHaveBeenCalled();
+
+    await save(true, 'Asia/Taipei');
+    await vi.waitFor(() => expect(request).toHaveBeenCalledWith('runtime.context.message_time.configure',
+      { enabled: true, timeZone: 'Asia/Taipei' }));
+    await save(false, 'Asia/Taipei');
+    expect(request).toHaveBeenCalledTimes(1);
+    finishFirstUpdate();
+    await vi.waitFor(() => expect(request).toHaveBeenNthCalledWith(2, 'runtime.context.message_time.configure',
+      { enabled: false, timeZone: 'Asia/Taipei' }));
+
+    epoch = null;
+    expect(await time.readInitial()).toEqual({ enabled: false, timeZone: 'Asia/Taipei' });
+    await save(true, '+05:30');
+    epoch = 'replacement-kernel';
+    ready?.();
+    await vi.waitFor(() => expect(request).toHaveBeenNthCalledWith(3, 'runtime.context.message_time.configure',
+      { enabled: true, timeZone: '+05:30' }));
+    expect(onError).not.toHaveBeenCalled();
+  } finally {
+    unbind();
+    await fs.rm(root, { recursive: true, force: true });
+  }
 });
 it('reports model rejection before native acceptance, so the original draft can be corrected', async () => {
   const f = fixture(); f.configuration.acceptsImages = false;

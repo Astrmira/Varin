@@ -184,7 +184,7 @@ impl Catalog {
         }
         activation::validate_pending(&self.db, &prepared.row)?;
         let tx = self.db.transaction()?;
-        let receipt = Self::submit_admission_tx(&tx, self.epoch, &prepared.submission, None)?;
+        let receipt = Self::submit_admission_tx(&tx, self.epoch, &self.message_time, &prepared.submission, None)?;
         event(
             &tx,
             &prepared.row.id,

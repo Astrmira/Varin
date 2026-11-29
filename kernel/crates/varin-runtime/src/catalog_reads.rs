@@ -14,6 +14,7 @@ impl Catalog {
         db.pragma_update(None, "foreign_keys", true)?;
         Ok(Self {
             db,
+            message_time: self.message_time.clone(),
             content: self.content.clone(),
             resource_admission: self.resource_admission.clone(),
             nested_tools: self.nested_tools.clone(),

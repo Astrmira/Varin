@@ -565,9 +565,18 @@ fn bot_cold_followed_work_survives_reopen_and_admits_original_environment_input_
     let fake_receipt=Receipt{thread_id:"thread".into(),branch_id:"main".into(),run_id:"unused".into(),input_id:"unused".into(),cursor:0};
     let launch=launches::LaunchSelection::from_binding(&request_snapshot(&fake_receipt).view.binding,DefaultAgentPolicy.identity(),None);
     let prepared=preparation.load(launch).unwrap();
+    // Settings in effect at delivery apply to an input already queued and prepared.
+    db.configure_message_time(crate::message_time::MessageTimeConfig {
+        enabled: true,
+        time_zone: Some("Asia/Taipei".into()),
+    }).unwrap();
     let admitted=db.admit_cold_bot_work(prepared).unwrap();
     assert_eq!(db.run(&admitted.run_id).unwrap().thread_id,"thread");
-    assert!(db.history("main").unwrap().iter().all(|item|item.source==HistorySource::Environment));
+    let history = db.history("main").unwrap();
+    let waking_input = history.iter().find(|item| item.id == admitted.input_id).unwrap();
+    assert_eq!(waking_input.source, HistorySource::Environment);
+    let delivered_time = waking_input.delivered_time.clone().unwrap();
+    assert!(delivered_time.ends_with("+08:00 [Asia/Taipei]"));
     assert!(db.pending_cold_bot_work().unwrap().is_empty());
     assert_eq!(db.inspect_thread("thread").unwrap()["unread"],false);
     assert_eq!(db.bot_for_thread("ordinary").unwrap(),None);
@@ -578,6 +587,16 @@ fn bot_cold_followed_work_survives_reopen_and_admits_original_environment_input_
     assert!(!queued);
     assert!(serde_json::to_string(&db.history("main").unwrap()).unwrap().contains("The user corrected the original task."));
     assert_eq!(db.cold_bot_work_receipt(&work.input_id).unwrap(),Some(admitted));
+    drop(db);
+    let mut reopened = fixture.open();
+    reopened.configure_message_time(crate::message_time::MessageTimeConfig {
+        enabled: false,
+        time_zone: Some("UTC".into()),
+    }).unwrap();
+    assert!(reopened.message_time.delivery_timestamp().unwrap().is_none());
+    assert_eq!(reopened.message_time.zone_name(), "UTC");
+    let history = reopened.history("main").unwrap();
+    assert_eq!(history.iter().find(|item| item.id == waking_input.id).unwrap().delivered_time, Some(delivered_time));
 }
 
 #[test]

@@ -98,15 +98,16 @@ export class ModelsService {
   readonly #credentialPolicy: ModelCredentialPolicy | undefined;
   readonly #managedDirectory: boolean;
   readonly #localInference: LocalInferencePolicy | undefined;
-  constructor(readonly directory: string, options: { projectTrusted(cwd: string): boolean; credentials?: CredentialService; fetch?: typeof fetch;
-    credentialPolicy?: ModelCredentialPolicy; directorySnapshot?: unknown; localInference?: LocalInferencePolicy; cacheRoot?: string }) {
+  constructor(readonly directory: string, options: { credentials?: CredentialService; fetch?: typeof fetch;
+    credentialPolicy?: ModelCredentialPolicy; directorySnapshot?: unknown; localInference?: LocalInferencePolicy; cacheRoot?: string }
+    & ({ settings: AgentSettingsService; projectTrusted?: never } | { settings?: never; projectTrusted(cwd: string): boolean })) {
     this.#credentialPolicy = options.credentialPolicy;
     this.#managedDirectory = options.directorySnapshot !== undefined;
     this.#localInference = options.localInference;
     this.#anthropic = new AnthropicCredentialOwner(options.fetch ?? globalThis.fetch);
     this.credentialPath = join(directory, 'model-auth.json');
     this.credentials = options.credentials ?? new CredentialService(`varin-models:${directory}`, fileSecretStore(this.credentialPath));
-    this.settings = new AgentSettingsService(directory, options.projectTrusted);
+    this.settings = options.settings ?? new AgentSettingsService(directory, options.projectTrusted);
     for (const provider of modelOAuthProviders(options.fetch ?? globalThis.fetch)) { this.#oauth.set(provider.id, provider); this.credentials.registerOAuth(provider.id, provider); }
     this.file = new ConfigurationFile(join(directory, 'models.json'), document => {
       if (document.channels !== undefined && !Array.isArray(document.channels)) return fail('models-config-invalid', 'channels must be an array');

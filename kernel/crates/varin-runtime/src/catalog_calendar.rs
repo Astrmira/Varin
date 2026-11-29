@@ -2236,7 +2236,7 @@ impl Catalog {
             row.cursor = cursor;
             *input = row;
         }
-        let receipt = Self::submit_admission_tx(&tx, self.epoch, &submission, None)?;
+        let receipt = Self::submit_admission_tx(&tx, self.epoch, &self.message_time, &submission, None)?;
         if let Some(goal) = p.goal.as_ref() {
             let receipt = goals::admit_mutation_tx(&tx, goal)?;
             o.goal_id = Some(receipt.id);

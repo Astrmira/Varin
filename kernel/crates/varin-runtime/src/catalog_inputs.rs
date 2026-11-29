@@ -540,7 +540,7 @@ impl Catalog {
             let run: Run = record(&tx, "runs", &run_id)?;
             super::activation::bind_pending(&tx, &run)?;
             super::goals::bind_admission(&tx, &run)?;
-            deliver(&tx, &run, &input)?;
+            deliver(&tx, &run, &input, &self.message_time)?;
         tx.execute(
                 "UPDATE branches SET active_run=?2 WHERE id=?1",
                 params![command.branch_id, run_id],
@@ -734,7 +734,7 @@ impl Catalog {
             }
         }
         for input in queued {
-            deliver_projected(&tx, &run, &input, projections.get(&input.id))?;
+            deliver_projected(&tx, &run, &input, projections.get(&input.id), &self.message_time)?;
         }
         if let Some(input_id) = superseding {
             let mut statement=tx.prepare("SELECT body FROM model_steps WHERE run_id=?1 AND state IN ('interrupted','failed','cancelled')")?;
@@ -760,10 +760,15 @@ impl Catalog {
         }))
     }
 }
-pub(super) fn deliver(tx: &Transaction<'_>, run: &Run, input: &QueuedInputMetadata) -> Result<()> {
-    deliver_projected(tx, run, input, None)
+pub(super) fn deliver(
+    tx: &Transaction<'_>, run: &Run, input: &QueuedInputMetadata, message_time: &crate::message_time::MessageTime,
+) -> Result<()> {
+    deliver_projected(tx, run, input, None, message_time)
 }
-fn deliver_projected(tx: &Transaction<'_>, run: &Run, input: &QueuedInputMetadata, projection: Option<&Value>) -> Result<()> {
+fn deliver_projected(
+    tx: &Transaction<'_>, run: &Run, input: &QueuedInputMetadata, projection: Option<&Value>,
+    message_time: &crate::message_time::MessageTime,
+) -> Result<()> {
     let reference: String = tx.query_row(
         "SELECT body FROM input_history_content WHERE input_id=?1",
         [&input.id],
@@ -777,7 +782,7 @@ fn deliver_projected(tx: &Transaction<'_>, run: &Run, input: &QueuedInputMetadat
     )?;
     let source = input.origin.history_source();
     let delivered_time = if source != HistorySource::User && input.mode == InputMode::NextRun {
-        super::delivery_timestamp_tx(tx)?
+        message_time.delivery_timestamp()?
     } else {
         None
     };
@@ -821,7 +826,7 @@ fn deliver_projected(tx: &Transaction<'_>, run: &Run, input: &QueuedInputMetadat
     Ok(())
 }
 /// Called in the terminating Run's transaction, after releasing its branch execution owner.
-pub(super) fn promote_next(tx: &Transaction<'_>, branch: &str) -> Result<Option<String>> {
+pub(super) fn promote_next(tx: &Transaction<'_>, branch: &str, message_time: &crate::message_time::MessageTime) -> Result<Option<String>> {
     let active: Option<String> = tx.query_row(
         "SELECT active_run FROM branches WHERE id=?1",
         [branch],
@@ -865,7 +870,7 @@ pub(super) fn promote_next(tx: &Transaction<'_>, branch: &str) -> Result<Option<
         }
         super::goals::bind_admission(tx, &run)?;
         super::activation::bind_pending(tx, &run)?;
-        deliver(tx, &run, &input)?;
+        deliver(tx, &run, &input, message_time)?;
         run.revision += 1;
         put(tx, "runs", &run.id, &run)?;
         tx.execute(

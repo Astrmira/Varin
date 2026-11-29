@@ -247,7 +247,7 @@ fn existing_work_replies_to_the_requesting_bot_session_once_after_restart_and_re
         let run=db.run(&caller.run_id).unwrap();
         let input:inputs::QueuedInputMetadata=record(&db.db,"input_queue",&id).unwrap();
         let tx=db.db.transaction().unwrap();
-        inputs::deliver(&tx,&run,&input).unwrap(); tx.commit().unwrap();
+        inputs::deliver(&tx, &run, &input, &db.message_time).unwrap(); tx.commit().unwrap();
         assert!(db.history("request-route").unwrap().iter().any(|item|item.id==id));
         assert!(current(&db).is_empty(),"completed native work leaves current only after requester history delivery");
         drop(db);
@@ -313,7 +313,7 @@ fn reused_delegated_execution_reports_to_its_actual_requester_branch_not_origina
     let run=db.run(&caller.run_id).unwrap();
     let input:inputs::QueuedInputMetadata=record(&db.db,"input_queue",&message).unwrap();
     let tx=db.db.transaction().unwrap();
-    inputs::deliver(&tx,&run,&input).unwrap(); tx.commit().unwrap();
+    inputs::deliver(&tx, &run, &input, &db.message_time).unwrap(); tx.commit().unwrap();
     let attention=db.capture_attention_read().load(&||false).unwrap();
     let delivery=attention.delivered_reports.iter().find(|fact|fact.execution_id==activation).unwrap();
     assert_eq!(delivery.parent_run_id,caller.run_id);

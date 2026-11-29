@@ -4,7 +4,7 @@ import { ModelProtocolBridge, type ModelProtocolOwner, type PrivateModelProtocol
 import { ManagedSourceBridge, type ManagedSourceOwner, type PrivateManagedSourceFrame } from './managed-source-bridge.js';
 import { FileObservationBridge, type PrivateFileObservationResponse } from './file-observation-bridge.js';
 import type { FileObservationOwner } from './file-observation-owner.js';
-import type { KernelRecoveryOperationConflictsResult, McpBinding, LiveMcpBinding } from './protocol.generated.js';
+import type { KernelRecoveryOperationConflictsResult, McpBinding, LiveMcpBinding, MessageTimeConfigParams } from './protocol.generated.js';
 import { PlanBridge, type PrivatePlanResponse } from './plan-bridge.js';
 import type { PlanOwner } from './plan-owner.js';
 import { MemoryBridge, type PrivateMemoryResponse } from './memory-bridge.js';
@@ -78,6 +78,7 @@ export interface KernelClientOptions {
   kernelPath?: string;
   cwd?: string;
   env?: NodeJS.ProcessEnv;
+  readInitialMessageTime?: () => Promise<MessageTimeConfigParams>;
   /** Used by focused tests; production always uses a real child process. */
   spawnProcess?: typeof spawn;
   transportFactory?: typeof KernelTransport.prepare;
@@ -1111,6 +1112,7 @@ export class KernelClient {
     await new Promise<void>((resolve, reject) => child.stdin.write(controlFrame(transport.bootstrap()), error => error ? reject(error) : resolve()));
     child.stdin.end();
     await transport.bound;
+    const messageTime = await this.options.readInitialMessageTime?.();
     result = await this.requestRaw<KernelHandshakeResult>("kernel.handshake", {
         protocolVersion: KERNEL_PROTOCOL_VERSION,
         buildVersion: this.options.buildVersion,
@@ -1118,6 +1120,7 @@ export class KernelClient {
         hostGeneration: this.options.hostGeneration ?? `${this.options.hostId}:${process.pid}`,
         storageRoot: this.options.storageRoot,
         capabilities: requiredCapabilities,
+        ...(messageTime && { messageTime }),
       }, { allowBootstrap: true });
     } catch (error) {
       await this.close().catch(() => undefined);

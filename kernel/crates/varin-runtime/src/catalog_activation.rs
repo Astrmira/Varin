@@ -1045,7 +1045,7 @@ impl Catalog {
                     return Ok(RequestActivationAdmission::Held);
                 }
                 let tx = self.db.transaction()?;
-                let receipt = Self::submit_admission_tx(&tx, self.epoch, &submission, None)?;
+                let receipt = Self::submit_admission_tx(&tx, self.epoch, &self.message_time, &submission, None)?;
                 let mut current: launch_content::LaunchMetadata =
                     record(&tx, "run_launches", &receipt.run_id)?;
                 current.policy_target = launch.policy_target;

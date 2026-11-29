@@ -1483,7 +1483,7 @@ impl Catalog {
                     if *state == RunState::Cancelled {
                         super::inputs::cancel_current(&tx, run_id)?;
                     }
-                    super::inputs::promote_next(&tx, &run.branch_id)?;
+                    super::inputs::promote_next(&tx, &run.branch_id, &self.message_time)?;
                 }
                 if matches!(record, ExecutionRecord::StateChanged { .. })
                     && matches!(

@@ -660,6 +660,7 @@ pub fn deliver_waits(owner: &std::sync::Mutex<Catalog>) -> Result<()> {
         {
             continue;
         }
+        let message_time = db.message_time.clone();
         let tx = db.db.transaction()?;
         if record::<Wait>(&tx, "waits", &wait.id)? != wait {
             continue;
@@ -676,12 +677,12 @@ pub fn deliver_waits(owner: &std::sync::Mutex<Catalog>) -> Result<()> {
             },
             content: reference,
             provider: None,
-            delivered_time: super::delivery_timestamp_tx(&tx)?,
+            delivered_time: message_time.delivery_timestamp()?,
         };
         if let Some(input) = &queued {
             let current:inputs::QueuedInputMetadata=record(&tx,"input_queue",&input.id)?;
             if current!=*input { continue; }
-            inputs::deliver(&tx,&run,input)?;
+            inputs::deliver(&tx, &run, input, &message_time)?;
         } else if delivered.is_none() {
         tx.execute(
             "INSERT INTO history(id,thread_id,parent,body,run_id) VALUES(?1,?2,?3,?4,?5)",

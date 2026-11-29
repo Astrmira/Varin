@@ -210,6 +210,7 @@ export type KernelMethod =
   | "runtime.context_job.publish"
   | "runtime.context_job.resume"
   | "runtime.context.inspect"
+  | "runtime.context.message_time.configure"
   | "runtime.context.refresh"
   | "runtime.memory.reconcile"
   | "runtime.plan.reconcile"
@@ -741,7 +742,6 @@ export interface MessageTimeConfigParams {
 
 export interface BotWorkPendingParams {
   inactivityMinutes?: number;
-  messageTime?: MessageTimeConfigParams;
 }
 
 export interface ColdBotWork {
@@ -5015,6 +5015,7 @@ export interface KernelHandshakeParams {
   hostGeneration: string;
   storageRoot: string;
   capabilities: string[];
+  messageTime?: MessageTimeConfigParams;
 }
 
 export interface KernelHealthParams {
@@ -7964,6 +7965,7 @@ export type KernelMethodParams = {
   "runtime.admission.inspect": AdmissionInspectParams;
   "runtime.thread.create": ThreadCreateParams;
   "runtime.principals.initialize": PrincipalInitializeParams;
+  "runtime.context.message_time.configure": MessageTimeConfigParams;
   "runtime.input.submit": InputSubmitParams;
   "runtime.input.receipt": InputSubmitParams;
   "runtime.run.scope": RunParams;
@@ -10634,6 +10636,15 @@ export type KernelRequest =
       id: string;
       method: "runtime.principals.initialize";
       params: PrincipalInitializeParams;
+      epoch?: string;
+      grantId?: string;
+    }
+  | {
+      v: typeof KERNEL_PROTOCOL_VERSION;
+      kind: "request";
+      id: string;
+      method: "runtime.context.message_time.configure";
+      params: MessageTimeConfigParams;
       epoch?: string;
       grantId?: string;
     }

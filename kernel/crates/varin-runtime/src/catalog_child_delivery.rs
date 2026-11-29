@@ -497,7 +497,7 @@ impl Catalog {
                 |r| r.get::<_, bool>(0),
             )?;
         if let Some(input) = &capture.queued_report {
-            inputs::deliver(&tx, &run, input)?;
+            inputs::deliver(&tx, &run, input, &self.message_time)?;
         } else if !delivered {
             let history = HistoryItem {
                 run_id: run.id.clone(),
@@ -513,7 +513,7 @@ impl Catalog {
                     RuntimeError::Invalid("child delivery content is missing".into())
                 })?,
                 provider: None,
-                delivered_time: super::delivery_timestamp_tx(&tx)?,
+                delivered_time: self.message_time.delivery_timestamp()?,
             };
             tx.execute(
                 "INSERT INTO history(id,thread_id,parent,body,run_id) VALUES(?1,?2,?3,?4,?5)",

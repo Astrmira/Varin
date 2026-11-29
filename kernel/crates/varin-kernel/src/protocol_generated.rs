@@ -840,7 +840,6 @@ pub(crate) struct BotWorkHoldParams {
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub(crate) struct BotWorkPendingParams {
     pub(crate) inactivity_minutes: Option<i64>,
-    pub(crate) message_time: Option<varin_runtime::message_time::MessageTimeConfig>,
 }
 
 #[derive(Clone, Debug, Deserialize)]
@@ -2229,6 +2228,14 @@ pub(crate) struct PrincipalInitializeParams {
 
 #[derive(Clone, Debug, Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub(crate) struct MessageTimeConfigParams {
+    pub(crate) enabled: bool,
+    #[serde(default, deserialize_with = "present_nullable")]
+    pub(crate) time_zone: Option<RequiredNullable<String>>,
+}
+
+#[derive(Clone, Debug, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub(crate) struct RunResumeParams {
     pub(crate) run_id: String,
     pub(crate) wait_id: String,
@@ -2412,6 +2419,7 @@ pub(crate) struct KernelHandshakeParams {
     pub(crate) host_generation: String,
     pub(crate) storage_root: String,
     pub(crate) capabilities: Vec<String>,
+    pub(crate) message_time: Option<varin_runtime::message_time::MessageTimeConfig>,
 }
 
 #[derive(Clone, Debug, Deserialize)]
@@ -5980,6 +5988,11 @@ pub(crate) fn validate_generated_method_params(method: &str, params: &Value) -> 
             .map_err(|error| error.to_string()),
         "runtime.principals.initialize" => {
             serde_json::from_value::<PrincipalInitializeParams>(params.clone())
+                .map(|_| ())
+                .map_err(|error| error.to_string())
+        }
+        "runtime.context.message_time.configure" => {
+            serde_json::from_value::<MessageTimeConfigParams>(params.clone())
                 .map(|_| ())
                 .map_err(|error| error.to_string())
         }

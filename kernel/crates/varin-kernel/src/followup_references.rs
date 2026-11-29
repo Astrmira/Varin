@@ -99,11 +99,10 @@ fn evidence(catalog:&mut Catalog, original:&followups::TriggerEvidence, holder:&
             if let Some(state)=fields.get_mut("state").and_then(Value::as_object_mut) {state.remove("native");state.remove("objectHash");}
         },
         E::At { at_ms, observed_at_ms } => {
-            let zone = catalog.message_time_settings().ok().and_then(|s| s.time_zone);
-            if let Ok(local) = varin_runtime::message_time::format_timestamp_ms(*at_ms, zone.as_deref()) {
+            if let Ok(local) = catalog.format_local_time(*at_ms) {
                 value["atLocal"] = json!(local);
             }
-            if let Ok(local) = varin_runtime::message_time::format_timestamp_ms(*observed_at_ms, zone.as_deref()) {
+            if let Ok(local) = catalog.format_local_time(*observed_at_ms) {
                 value["observedAtLocal"] = json!(local);
             }
         },
@@ -123,13 +122,13 @@ fn occurrence(catalog:&mut Catalog, id:&str, value:&followups::FollowupOccurrenc
 fn reference_followup(catalog:&mut Catalog,id:&str,holder:&str)->Result<String,ExecutionError>{reference(catalog,id,holder)}
 fn summary(catalog:&mut Catalog, followup:&followups::Followup,holder:&str)->Result<Value,ExecutionError> {
     let reference=reference(catalog,&followup.id,holder)?;
-    let default_zone = catalog.message_time_settings().ok().and_then(|s| s.time_zone);
+    let default_zone = catalog.message_time_zone().to_owned();
     let mut out = json!({"followupId":reference,"name":followup.name,"revision":followup.revision,"state":followup.state,
-        "repeat":followup.repeat,"trigger":trigger(catalog,followup.trigger.clone(),default_zone.as_deref(),holder)?,"pendingOccurrences":followup.pending_occurrences,
+        "repeat":followup.repeat,"trigger":trigger(catalog,followup.trigger.clone(),Some(&default_zone),holder)?,"pendingOccurrences":followup.pending_occurrences,
         "pendingEvents":followup.pending_events,"exhausted":followup.exhausted,"nextDeliveryAtMs":followup.next_delivery_at_ms,
         "read":{"tool":followups::TOOL,"arguments":{"action":"get","followupId":reference}}});
     if let Some(ms) = followup.next_delivery_at_ms {
-        if let Ok(local) = varin_runtime::message_time::format_timestamp_ms(ms, default_zone.as_deref()) {
+        if let Ok(local) = catalog.format_local_time(ms) {
             out["nextDeliveryAtLocal"] = json!(local);
         }
     }
@@ -153,7 +152,7 @@ impl FollowupTools {
         let selected=input(&self.catalog,call)?;
         let mut projected=content.data.clone();
         let mut catalog=self.catalog.lock().map_err(error)?;
-        let default_zone = catalog.message_time_settings().ok().and_then(|s| s.time_zone);
+        let default_zone = catalog.message_time_zone().to_owned();
         match selected {
             FollowupToolInput::Register{ref trigger, ..}=>{
                 let Some(id)=content.data["followupId"].as_str() else{return Ok(())};
@@ -161,7 +160,7 @@ impl FollowupTools {
                 projected["followupId"]=json!(selected_ref);
                 projected["read"]=json!({"tool":followups::TOOL,"arguments":{"action":"get","followupId":selected_ref}});
                 if job {projected["operationRef"]=json!(selected_ref);}
-                let zone = trigger.explicit_time_zone().or(default_zone.as_deref());
+                let zone = trigger.explicit_time_zone().or(Some(&default_zone));
                 if let Some(original)=content.data.get("trigger") {
                     projected["trigger"]=self::trigger(&mut catalog,serde_json::from_value(original.clone()).map_err(error)?,zone,&c.run_id)?;
                 }
@@ -175,7 +174,7 @@ impl FollowupTools {
                 projected["read"]=json!({"tool":followups::TOOL,"arguments":{"action":"get","followupId":selected_ref}});
                 if job {projected["operationRef"]=json!(selected_ref);}
                 if let Some(original)=content.data.get("trigger") {
-                    projected["trigger"]=self::trigger(&mut catalog,serde_json::from_value(original.clone()).map_err(error)?,default_zone.as_deref(),&c.run_id)?;
+                    projected["trigger"]=self::trigger(&mut catalog,serde_json::from_value(original.clone()).map_err(error)?,Some(&default_zone),&c.run_id)?;
                 }
                 if let Some(fields)=projected.as_object_mut(){fields.remove("threadId");fields.remove("branchId");}
             },
