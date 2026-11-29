@@ -27,6 +27,8 @@ export const COMPOSER_COMMAND_DEFINITIONS: Array<{ meta: WorkbenchCommandMeta & 
   {"name": "remember", "group": "resources", "icon": "save-3", "interaction": "select", "keywords": ["remember", "save"]},
   {"name": "mcp", "group": "resources", "icon": "plug", "interaction": "action", "keywords": ["mcp", "connections"]},
   {"name": "terminal", "group": "resources", "icon": "terminal-box", "interaction": "action", "keywords": ["terminal", "shell"]},
+  {"name": "terminal-resume", "group": "resources", "icon": "terminal-box", "interaction": "action", "keywords": ["terminal", "resume"]},
+  {"name": "terminal-copy", "group": "resources", "icon": "terminal-box", "interaction": "action", "keywords": ["terminal", "fork"]},
   {"name": "settings", "group": "application", "icon": "settings-3", "interaction": "action", "keywords": ["settings", "preferences"]},
   {"name": "shortcuts", "group": "application", "icon": "command", "interaction": "action", "keywords": ["shortcuts", "keyboard"]},
   {"name": "pet", "group": "application", "icon": "emotion-happy", "interaction": "action", "keywords": ["pet", "companion"]},

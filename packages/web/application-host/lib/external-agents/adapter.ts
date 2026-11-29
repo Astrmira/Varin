@@ -5,11 +5,15 @@ import type {
   ExternalInteraction,
   ExternalInteractionResponse,
   ExternalItem,
+  ExternalNativeActivity,
   ExternalTurn,
   ExternalTurnExecution,
 } from '@varin/application-client';
 
 export interface HarnessInput extends Omit<ExternalInput, 'attachments'> {
+  control?: 'compact';
+  /** Catalog identity for controlled writes made during this execution. */
+  recoveryTurnId?: string;
   /** Host-prepared immutable paths. Never accepted from public input. */
   files?: Array<{ attachment: import('@varin/protocol').Attachment; path: string }>;
 }
@@ -17,7 +21,7 @@ export interface HarnessInput extends Omit<ExternalInput, 'attachments'> {
 /** A native acknowledgement, never a claim that the model has read the input. */
 export interface HarnessSteeringReceipt {
   inputId: string;
-  disposition: 'appended' | 'queued' | 'handled';
+  disposition: 'appended' | 'queued' | 'handled' | 'retry_next';
   nativeId?: string;
 }
 export interface HarnessSteeringOptions {
@@ -49,6 +53,72 @@ export interface HarnessSink {
   usage(usage: NonNullable<ExternalTurn['usage']>): void;
 }
 
+type HarnessResult = Awaited<ReturnType<HarnessConnection['prompt']>>;
+type Interaction = Parameters<HarnessSink['interaction']>[0];
+type SessionEvent = { inputId: string } & (
+  | { kind: 'started'; nativeId: string }
+  | { kind: 'execution'; value: ExternalTurnExecution }
+  | { kind: 'item'; item: Parameters<HarnessSink['item']>[0] }
+  | { kind: 'usage'; usage: Parameters<HarnessSink['usage']>[0] }
+  | { kind: 'interaction'; request: Interaction; signal?: AbortSignal | undefined;
+      respond(value: ExternalInteractionResponse): void; reject(reason: unknown): void }
+  | { kind: 'settled'; result: HarnessResult }
+  | { kind: 'failed'; reason: unknown }
+);
+type SessionSubscriber = (event: SessionEvent) => boolean;
+
+/** Connection-lifetime delivery for adapters that still parse native prompt
+ * callbacks. Catalog scheduling and result publication consume one event path. */
+export function createHarnessSessionEvents(connection: HarnessConnection) {
+  const subscribers = new Set<SessionSubscriber>();
+  function emit(event: SessionEvent) {
+    let handled = false;
+    for (const subscriber of subscribers) handled = subscriber(event) || handled;
+    return handled;
+  }
+  return {
+    onEvent(subscriber: SessionSubscriber) {
+      subscribers.add(subscriber);
+      return () => { subscribers.delete(subscriber); };
+    },
+    submit(input: HarnessInput, { inputId, beforeDispatch }: { inputId: string; beforeDispatch?: HarnessSink['beforeDispatch'] }) {
+      void connection.prompt({ ...input, recoveryTurnId: inputId }, {
+        ...(beforeDispatch ? { beforeDispatch } : {}),
+        started: nativeId => emit({ inputId, kind: 'started', nativeId }),
+        execution: value => emit({ inputId, kind: 'execution', value }),
+        item: item => emit({ inputId, kind: 'item', item }),
+        usage: usage => emit({ inputId, kind: 'usage', usage }),
+        interaction: (request, signal) => new Promise((respond, reject) => {
+          if (!emit({ inputId, kind: 'interaction', request, signal, respond, reject })) respond({ cancelled: true });
+        }),
+      }).then(result => emit({ inputId, kind: 'settled', result }), reason => emit({ inputId, kind: 'failed', reason }));
+    },
+  };
+}
+
+export async function observeHarnessInput(events: ReturnType<typeof createHarnessSessionEvents>, inputId: string,
+  input: HarnessInput, observer: HarnessSink) {
+  let dispose: (() => void) | undefined;
+  try {
+    return await new Promise<HarnessResult>((resolve, reject) => {
+      dispose = events.onEvent(event => {
+        if (event.inputId !== inputId) return false;
+        switch (event.kind) {
+          case 'started': observer.started?.(event.nativeId); break;
+          case 'execution': observer.execution?.(event.value); break;
+          case 'item': observer.item(event.item); break;
+          case 'usage': observer.usage(event.usage); break;
+          case 'interaction': void observer.interaction(event.request, event.signal).then(event.respond, event.reject); break;
+          case 'settled': resolve(event.result); break;
+          case 'failed': reject(event.reason); break;
+        }
+        return true;
+      });
+      events.submit(input, { inputId, beforeDispatch: observer.beforeDispatch });
+    });
+  } finally { dispose?.(); }
+}
+
 export function describeTurnExecution(
   capabilities: ExternalAgentCapabilities,
   { model, thinking }: NonNullable<ExternalAgentCapabilities['current']> = capabilities.current ?? {},
@@ -71,6 +141,7 @@ export interface HarnessConnection {
   onContextUsage?(listener: (usage: ExternalContextUsage | undefined) => void): () => void;
   /** Native work may outlive the admitted turn. Unknown tasks are never inferred. */
   readonly backgroundTasks?: number;
+  readonly nativeActivity?: readonly ExternalNativeActivity[];
   onActivity?(listener: () => void): () => void;
   readonly failure?: Error | undefined;
   onFailure?(listener: (error: Error) => void): () => void;

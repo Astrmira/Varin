@@ -2,6 +2,7 @@
 import { query } from '@anthropic-ai/claude-agent-sdk/core';
 import { ClaudeBridge } from './claude-bridge.js';
 import { record } from './transport.js';
+import { claudeHistoryRequest } from './claude-history.js';
 const output = (value: unknown) => process.stdout.write(`${JSON.stringify(value)}\n`);
 const bridge = new ClaudeBridge(query, output, () => {
   // A dead SDK iterator must never leave an apparently reusable worker alive.
@@ -28,7 +29,9 @@ process.stdin.on('data', (buffer: Buffer) => {
       const message = record(JSON.parse(line));
       if (!message.method && message.id !== undefined) bridge.respond(message);
       else
-        void bridge.handle(message).then(
+        void (typeof message.method === 'string' && message.method.startsWith('history/')
+          ? import('@anthropic-ai/claude-agent-sdk').then(sdk => claudeHistoryRequest(sdk, String(message.method), record(message.params)))
+          : bridge.handle(message)).then(
           (result) => output({ jsonrpc: '2.0', id: message.id, result }),
           (error) =>
             output({

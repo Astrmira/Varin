@@ -308,6 +308,7 @@ mod tests {
         let receipt = submit(&mut c, "legacy");
         followups::events::restore_pre_arrangement_fixture(&c.db).unwrap();
         crate::catalog::organization::remove_for_legacy_fixture(&c.db);
+        crate::catalog::external::inputs::restore_legacy_layout(&c.db);
         c.db.execute_batch("DROP TABLE thread_creations;DROP TABLE calendar_invocations;DROP TABLE calendar_legacy_manual_boundaries;DROP INDEX thread_principals; ALTER TABLE threads DROP COLUMN principal_id; DROP TABLE catalog_principal_owner; UPDATE runs SET body=json_remove(body,'$.principal_id'); PRAGMA user_version=86;").unwrap();
         drop(c);
         let mut c = f.open();

@@ -2658,6 +2658,7 @@ pub(crate) struct KernelFileCaptureBatchParams {
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub(crate) struct KernelFileApplyParams {
     pub(crate) journal_binding: Option<KernelFileJournalBinding>,
+    pub(crate) external_journal_binding: Option<KernelExternalFileJournalBinding>,
     pub(crate) operation_id: String,
     pub(crate) workspace_id: String,
     pub(crate) reservation_operation_id: Option<String>,
@@ -4555,6 +4556,14 @@ pub(crate) struct KernelFileJournalBinding {
     pub(crate) anchor: RecoveryAnchor,
     pub(crate) source_mode: varin_runtime::SourceMode,
     pub(crate) tool: String,
+    pub(crate) before_owner_id: Option<String>,
+}
+
+#[derive(Clone, Debug, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub(crate) struct KernelExternalFileJournalBinding {
+    pub(crate) conversation_id: String,
+    pub(crate) turn_id: String,
     pub(crate) before_owner_id: Option<String>,
 }
 

@@ -48,6 +48,8 @@ import { openExternalUrl } from "@/lib/url";
 import { AgentDefaultsFields } from "./ExternalAgentDefaults";
 import "./external-agents.css";
 
+const ExternalSessionBrowser = React.lazy(() => import("@/components/thread/ExternalSessionBrowser"));
+
 const profileFor = (
   settings: ExternalAgentSettings,
   agent: ExternalAgentConfiguration,
@@ -418,6 +420,8 @@ function AgentManager({
               )}
               saving={saving}
               deviceLabel={deviceLabel}
+              owner={owner}
+              hasSessionReader={settings.nativeSessionReaders?.includes(configuration.harness) === true}
               back={() => setSelected(undefined)}
               save={save}
               detect={() => detect(configuration.id)}
@@ -533,6 +537,8 @@ function AgentDetail({
   operation,
   saving,
   deviceLabel,
+  owner,
+  hasSessionReader,
   back,
   save,
   detect,
@@ -547,6 +553,8 @@ function AgentDetail({
   operation?: ExternalAgentInstallations["operations"][number];
   saving: boolean;
   deviceLabel: string;
+  owner?: SourceResourceOwner | undefined;
+  hasSessionReader: boolean;
   back(): void;
   save(agent: ExternalAgentConfiguration, remove?: boolean): Promise<void>;
   detect(): Promise<void>;
@@ -558,6 +566,11 @@ function AgentDetail({
   const [draft, setDraft] = React.useState(agent);
   const [output, setOutput] = React.useState<string>();
   const [uninstall, setUninstall] = React.useState(false);
+  const [historyOpen, setHistoryOpen] = React.useState(false);
+  const [historyMounted, setHistoryMounted] = React.useState(false);
+  const historySelection = React.useMemo(() => ({
+    configurationId: agent.id, ...(owner ? { resourceOwner: owner } : {}),
+  }), [agent.id, owner]);
   const agentKey = JSON.stringify(agent);
   React.useEffect(() => setDraft(JSON.parse(agentKey)), [agentKey]);
   const working = active(operation?.status);
@@ -619,6 +632,11 @@ function AgentDetail({
                 </Button>
               </DropdownMenuTrigger>
               <DropdownMenuContent align="end">
+                {hasSessionReader && agent.enabled && (
+                  <DropdownMenuItem onSelect={() => { setHistoryMounted(true); setHistoryOpen(true); }}>
+                    {t('external.history.title')}
+                  </DropdownMenuItem>
+                )}
                 {profile?.installUrl && (
                   <DropdownMenuItem
                     onSelect={() =>
@@ -878,6 +896,10 @@ function AgentDetail({
             </div>
           </DialogContent>
         </Dialog>
+        {historyMounted && <React.Suspense fallback={null}>
+          <ExternalSessionBrowser selection={historySelection} name={agent.name}
+            open={historyOpen} onOpenChange={setHistoryOpen} onClosed={() => setHistoryMounted(false)} />
+        </React.Suspense>}
       </SettingsPageLayout>
     </div>
   );

@@ -12,6 +12,7 @@ For contributing and local setup, see [CONTRIBUTING.md](../.github/CONTRIBUTING.
 | Multi-agent collaboration, delegation & file handoff | [collaboration.md](collaboration.md) |
 | Long-lived assistant (Varin Bot), coordination, group chats, memory & schedules | [bot.md](bot.md), [bot-appearances.md](bot-appearances.md) |
 | External harnesses (Codex, Claude Code, Pi, ACP) | [external-agents.md](external-agents.md) |
+| Proposed external Agent integration: native sessions, capabilities, input delivery, history and recovery | [External Agent integration design](design/external-agent-integration.md) |
 | Files, attachments, browser resources, sources & recovery | [resources.md](resources.md) |
 | Context preparation, retrieval, materials & knowledge | [retrieval.md](retrieval.md) |
 | Workbench shells, profiles, documents & editor chrome | [workbench.md](workbench.md) |

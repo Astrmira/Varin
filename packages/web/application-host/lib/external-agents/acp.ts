@@ -6,9 +6,10 @@ import {
   type ExternalAuthentication,
   type ExternalItem,
 } from '@varin/application-client';
-import type { HarnessConnection, HarnessSink } from './adapter.js';
+import { assertSteeringContent, HarnessSteeringRejected, type HarnessConnection, type HarnessInput, type HarnessSink } from './adapter.js';
 import {
   HarnessTransport,
+  HarnessProtocolError,
   record,
   text,
   clientInfo,
@@ -16,7 +17,7 @@ import {
 } from './transport.js';
 import { ContextUsage } from './context-usage.js';
 import { AcpOptions } from './acp-options.js';
-import { acpContent, acpToolItem } from './acp-content.js';
+import { acpContent, acpPlan, acpToolItem, appendAcpContent } from './acp-content.js';
 import {
   acpForm,
   acpPermission,
@@ -28,6 +29,17 @@ export interface AcpConnectOptions {
   profile?: ExternalAgentProfile | undefined;
   authMethodId?: string | undefined;
   files?: import('./acp-files.js').AcpFileAccess | undefined;
+}
+
+function acpInput(input: HarnessInput) {
+  return [
+    { type: 'text', text: input.files?.some(file => file.attachment.mimeType.startsWith('image/')) ? `${input.text}\nImages linked as files were not supplied as direct visual input.` : input.text },
+    ...(input.files ?? []).map(({ attachment, path }) => ({
+      type: 'resource_link', uri: pathToFileURL(path).href,
+      name: attachment.filename, mimeType: attachment.mimeType, size: attachment.byteLength,
+    })),
+    ...(input.images ?? []).map(({ data, mimeType }) => ({ type: 'image', data, mimeType })),
+  ];
 }
 
 function authentication(
@@ -93,7 +105,8 @@ export async function connectAcp(
   let closed = false;
   let failure: Error | undefined;
   let segment = 0,
-    lastKind = '';
+    lastKind = '',
+    lastMessageId = '';
   const items = new Map<string, Omit<ExternalItem, 'turnId'>>();
   const requests = new Map<string, AbortController>();
   const capabilityListeners = new Set<() => void>();
@@ -127,10 +140,11 @@ export async function connectAcp(
     }
   };
   let opening = true;
+  let recoveryTurnId: string | undefined;
   const early = new Map<string, RecordValue>();
+  const fileWrites = new Set<Promise<unknown>>();
   const withdraw = () => {
     for (const controller of requests.values()) controller.abort();
-    requests.clear();
   };
   const failed = (error: Error) => {
     if (failure) return;
@@ -179,13 +193,17 @@ export async function connectAcp(
     observeSession(update);
     if (!sink || !dispatched) return;
     if (kind === 'agent_message_chunk' || kind === 'agent_thought_chunk') {
-      if (lastKind !== kind) segment++;
+      const messageId = text(update.messageId);
+      if (lastKind !== kind || (messageId && lastMessageId && messageId !== lastMessageId)) {
+        segment++;
+        lastMessageId = '';
+      }
       lastKind = kind;
+      if (messageId) lastMessageId = messageId;
       const id = `message:${segment}`,
         content = acpContent(update.content),
         previous = items.get(id);
-      if (!content.text && !content.images?.length) return;
-      const images = [...(previous?.images ?? []), ...(content.images ?? [])];
+      if (!content.text && !content.images?.length && !content.blocks?.length) return;
       const item = {
         id,
         responseId: id,
@@ -193,8 +211,7 @@ export async function connectAcp(
           kind === 'agent_message_chunk'
             ? ('assistant' as const)
             : ('reasoning' as const),
-        text: (previous?.text ?? '') + content.text,
-        ...(images.length ? { images } : {}),
+        ...appendAcpContent(previous, content),
       };
       items.set(id, item);
       sink.item(item);
@@ -206,17 +223,9 @@ export async function connectAcp(
         sink.item(item);
       }
     } else if (kind === 'plan') {
-      sink.item({
-        id: 'plan',
-        kind: 'plan',
-        complete: true,
-        text: (Array.isArray(update.entries) ? update.entries : [])
-          .map(
-            (entry) =>
-              `${record(entry).status === 'completed' ? '- [x]' : record(entry).status === 'in_progress' ? '- [/]' : '- [ ]'} ${text(record(entry).content)}`,
-          )
-          .join('\n'),
-      });
+      lastKind = kind;
+      const plan = acpPlan(update);
+      if (plan) sink.item(plan);
     }
   });
 
@@ -270,13 +279,26 @@ export async function connectAcp(
       return interaction ? answer(id, interaction) : { action: 'decline' };
     }
     if ((method === 'fs/read_text_file' || method === 'fs/write_text_file') && matches && options.files) {
+      if (closed || failure) throw new Error('ACP filesystem connection is closed');
+      const writing = method === 'fs/write_text_file';
+      if (writing && (!sink || !dispatched || stopped))
+        throw new Error('ACP file write has no active execution');
+      if (requests.has(id)) throw new Error('Duplicate ACP callback identity');
       const controller = new AbortController();
       requests.set(id, controller);
+      const pending = Promise.resolve().then(() => {
+        controller.signal.throwIfAborted();
+        return options.files!(writing
+          ? { action: 'write', path: text(params.path), content: params.content as string, ...(recoveryTurnId ? { recoveryTurnId } : {}) }
+          : { action: 'read', path: text(params.path), ...(params.line === undefined ? {} : { line: params.line as number }), ...(params.limit === undefined ? {} : { limit: params.limit as number }) }, controller.signal);
+      });
+      if (writing) fileWrites.add(pending);
       try {
-        return await options.files(method === 'fs/read_text_file'
-          ? { action: 'read', path: text(params.path), ...(params.line === undefined ? {} : { line: params.line as number }), ...(params.limit === undefined ? {} : { limit: params.limit as number }) }
-          : { action: 'write', path: text(params.path), content: params.content as string }, controller.signal);
-      } finally { if (requests.get(id) === controller) requests.delete(id); }
+        return await pending;
+      } finally {
+        if (writing) fileWrites.delete(pending);
+        if (requests.get(id) === controller) requests.delete(id);
+      }
     }
     if (options.profile?.id === 'grok' && matches) {
       const interaction = grokInteraction(id, method.replace(/^_/, ''), params);
@@ -374,6 +396,7 @@ export async function connectAcp(
     sessionId = existing ?? text(opened.sessionId);
     if (!sessionId)
       throw new Error('ACP Agent did not return a session identity');
+    capabilities.steering = record(record(opened._meta).steering).supported === true;
     state.adopt(opened);
     opening = false;
     for (const params of early.values())
@@ -419,9 +442,11 @@ export async function connectAcp(
           'This ACP Agent does not advertise image input support',
         );
       sink = next;
+      recoveryTurnId = input.recoveryTurnId;
       items.clear();
       segment = 0;
       lastKind = '';
+      lastMessageId = '';
       stopped = false;
       dispatched = false;
       try {
@@ -442,18 +467,7 @@ export async function connectAcp(
         next.execution?.(state.turnExecution());
         const response = await peer.request('session/prompt', {
           sessionId,
-          prompt: [
-            { type: 'text', text: input.files?.some(file => file.attachment.mimeType.startsWith('image/')) ? `${input.text}\nImages linked as files were not supplied as direct visual input.` : input.text },
-            ...(input.files ?? []).map(({ attachment, path }) => ({
-              type: 'resource_link', uri: pathToFileURL(path).href,
-              name: attachment.filename, mimeType: attachment.mimeType, size: attachment.byteLength,
-            })),
-            ...(input.images ?? []).map((image) => ({
-              type: 'image',
-              data: image.data,
-              mimeType: image.mimeType,
-            })),
-          ],
+          prompt: acpInput(input),
         });
         // ACP implementations disagree about prompt usage scope and cache inclusion.
         // Do not book unknown adapter counters as per-turn billable usage.
@@ -470,9 +484,35 @@ export async function connectAcp(
                 error: `ACP turn ended: ${reason || 'missing stop reason'}`,
               };
       } finally {
-        withdraw();
         dispatched = false;
+        withdraw();
+        await Promise.allSettled([...fileWrites]);
+        recoveryTurnId = undefined;
         sink = undefined;
+      }
+    },
+    async steer(input, options) {
+      assertSteeringContent(input);
+      if (input.images?.length && !capabilities.images)
+        throw new HarnessSteeringRejected('This ACP Agent does not advertise image input support');
+      const owner = sink;
+      if (!capabilities.steering || !owner || !dispatched || stopped || closed || failure)
+        throw new HarnessSteeringRejected('The original ACP execution is no longer accepting supplements');
+      await options.beforeDispatch();
+      if (sink !== owner || stopped || closed || failure)
+        throw new HarnessSteeringRejected('The original ACP execution ended before supplement delivery');
+      const reply = await peer.request('_session/steering', { sessionId, prompt: acpInput(input) }).catch(error => {
+        if (error instanceof HarnessProtocolError && error.code === -32601)
+          return { outcome: 'promptRequired' };
+        throw error;
+      });
+      switch (reply.outcome) {
+        case 'injected': return { inputId: options.inputId, disposition: 'appended' };
+        case 'promptRequired':
+        case 'failed':
+          if (stopped) throw new HarnessSteeringRejected('The ACP execution was stopped before the supplement was accepted');
+          return { inputId: options.inputId, disposition: 'retry_next' };
+        default: throw new Error('The ACP Agent did not confirm whether the supplement was delivered');
       }
     },
     async stop() {
@@ -488,6 +528,7 @@ export async function connectAcp(
     async close() {
       closed = true;
       withdraw();
+      await Promise.allSettled([...fileWrites]);
       await peer.close();
       removeExit();
       removeMessage();

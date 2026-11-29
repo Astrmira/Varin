@@ -1,5 +1,6 @@
 import {writeTerminalFrame} from './stream-backpressure.js';
-import {createHash,randomUUID} from 'node:crypto';
+import {randomUUID} from 'node:crypto';
+import {managedTerminalSessionId} from './managed-owner.js';
 import type {Express,Request,RequestHandler,Response} from 'express';
 import {decodeManagedTerminalRef,encodeManagedTerminalRef,parseProjectSourceSelection,type ManagedTerminalCommand,type ManagedTerminalRef} from '@varin/application-client';
 import type {ManagedSourceClient} from '../harness/managed-remote-client.js';
@@ -27,7 +28,7 @@ export function registerManagedTerminalRoutes(app:Express,options:{requireAuth:R
       ref={resourceOwner,sessionId:typeof input.sessionId==='string'&&input.sessionId?input.sessionId:randomUUID()};
     }
     if(!ref)throw new Error('Original managed terminal identity is required');
-    const sessionId='terminal:'+createHash('sha256').update(JSON.stringify([principal,ref.sessionId])).digest('hex');
+    const sessionId=managedTerminalSessionId(principal,ref.sessionId);
     return {ref,sessionId,client:await options.source(ref.resourceOwner)};
   };
   app.post('/api/terminal/managed',options.requireAuth,async(request,response)=>{

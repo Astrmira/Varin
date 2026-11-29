@@ -14,6 +14,7 @@ import { ToolHeadingText } from './ToolHeadingText';
 import { useToolTargets } from './toolTargetContext';
 import { toolSubject } from './toolSubject';
 import { ChatQuestionTool } from './ChatQuestionTool';
+import { ChatPlanSteps } from './ChatPlanSteps';
 import { memoryFocusId, MemoryNavigationContext } from './memoryNavigation';
 
 /** The memory row a confirmed write names: Bot memory reports it under `result.knowledge`. */
@@ -54,11 +55,7 @@ export function ChatWorkTool({ call, execution, result, status, generating, cwd,
       <Icon name="arrow-right-s" className="tool-disclosure-chevron size-3.5" />
     </summary>
     <div className="tool-work-content">
-      {plan && planItems.length > 0 && <ol className="tool-plan-steps">{planItems.map((value, index) => {
-        const item = toolRecord(value); return <li key={index}><Icon name={item.status === 'completed' ? 'check'
-          : item.status === 'in_progress' ? 'loader-4' : item.status === 'blocked' ? 'error-warning' : 'checkbox-blank-circle-fill'} className="size-3.5 shrink-0" />
-          <span>{toolText(item.text) || toolText(item.content)}</span><span className="typography-micro text-muted-foreground">{toolValueLabel(item.status, t)}</span></li>;
-      })}</ol>}
+      {plan && <ChatPlanSteps items={planItems} />}
       {purposeContent}
       {memory && !purposeContent && <>{Boolean(args.scope ?? data.scope) && <p className="typography-micro text-muted-foreground">{t('chat.tools.scope')} · {toolText(data.scope) || toolText(args.scope)}</p>}
         {content && <blockquote className="tool-memory-text">{content}</blockquote>}</>}

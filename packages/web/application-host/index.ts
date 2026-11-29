@@ -1380,6 +1380,7 @@ async function main(options: StartWebUiServerOptions = {}): Promise<WebUiServerC
     withSourceUse: (owner, work, signal) => managedRemoteTargets!.withSourceUse(owner, work, signal) }),
     ...(providerDefault && { defaultWorkspace: async principal => principal === null || await hostPrincipals().isOwner(principal) ? providerDefault : undefined }),
     kernel: kernelClient, spawn: externalAgentProcesses.spawn, spawnAdmitted: externalAgentProcesses.spawnAdmitted, directory: externalAgentDirectory,
+    terminal: () => terminalRuntime,
     ...(deployment?.externalAgents && { deployment: deployment.externalAgents }),
     environment: platformEnvironmentRuntime,
     fetch: (input, init) => egressRuntime.fetch(input, init), removeProgram: externalAgentProcesses.removeProgram, fileContext: externalAgentProcesses.fileContext,
@@ -2467,6 +2468,18 @@ async function main(options: StartWebUiServerOptions = {}): Promise<WebUiServerC
         const { inspectExecutors } = await import('./lib/external-agents/executor-discovery.js');
         return {result:await inspectExecutors(externalAgents, request.input, signal)};
       }
+      if (request.action === 'external_sessions') {
+        const input = request.input;
+        const owner = run.principal_id ?? null;
+        if (input.action === 'adopt' || input.action === 'fork') {
+          const operation = await agentRuntime.operation(request.operationId, signal);
+          if (operation.run_id !== run.id) throw new Error('External session operation belongs to another Run');
+        }
+        const { externalSessionTool } = await import('./lib/external-agents/executor-discovery.js');
+        return withRequestPrincipal(owner, async () => ({
+          result: await externalSessionTool(externalAgents, input, owner, request.operationId, signal),
+        }));
+      }
       if (request.action === 'ensure_initialized') {
         if (Object.keys(request.input).length) throw new Error('Invalid organization initialization request');
         await ensureOrganization(run.principal_id ?? null);
@@ -2736,6 +2749,7 @@ async function main(options: StartWebUiServerOptions = {}): Promise<WebUiServerC
       capture:{documents:documentsAuthority,prepareResources:threadResources.prepareSourceCapture,inspectInventory:(directory,signal)=>inspectSourceInventory(directory,signal)}})}),
     externalProjectSource:createManagedExternalProjectSourceOwner({kernel:kernelClient,storage:kernelStorageAdapter,hostId}),
     externalSettings: (signal, discover) => externalAgents.settings(signal, undefined, discover),
+    externalNativeSessions: externalAgents.managedNativeSessions,
     externalConfigure: (value, revision, key) => externalAgents.configure(value, revision, key),
     externalInstallations: (input, signal) => externalAgents.installations(input, signal),
     externalInstallationLog: (id, signal) => externalAgents.installationLog(id, signal),
@@ -2743,7 +2757,9 @@ async function main(options: StartWebUiServerOptions = {}): Promise<WebUiServerC
     externalDetect: (id,signal)=>externalAgents.detect(id,signal),
     externalInspect: (id,refresh,signal)=>externalAgents.inspectExecutor(id,refresh,signal),
     prepareExternalLiveSource: liveSources.prepare,
+    privateExternalRoot: externalAgentDirectory,
     externalLaunch: (id, harness, sessionId, signal) => externalAgents.managedLaunch(id,harness,sessionId,signal),
+    externalTerminalLaunch: (session, hostId) => externalAgents.nativeTerminalLaunch(session, hostId),
     workspaceFiles: resourceFiles,
     deviceFileAccess: !workspaceConfig.lockdown,
     executionEnvironment: () => executionEnvironment.snapshot(),

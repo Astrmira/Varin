@@ -1,5 +1,5 @@
 import type { ContentReferenceInput } from './content-reference.js';
-import type { Attachment, AttachmentSelection } from '@varin/protocol';
+import type { Attachment, AttachmentSelection, TodoItem } from '@varin/protocol';
 import { runtimeFetch } from './transport/runtime-fetch.js';
 import {
   getRuntimeEndpointGeneration,
@@ -74,6 +74,8 @@ export interface ExternalAgentSettings {
   detections?: ExternalAgentDetection[];
   /** Auto-discovery configurations whose launch program was found on the execution Host. */
   discoveredAgentIds?: string[];
+  /** Harness adapters with a native session reader on this Host. */
+  nativeSessionReaders?: ExternalHarness[];
 }
 export interface ExternalAgentCapabilityCache {
   capabilities: ExternalAgentCapabilities;
@@ -149,6 +151,7 @@ export interface ExternalAgentCapabilities {
   modes?: Array<{ id: string; name: string }>;
 }
 export interface ExternalConversation {
+  terminalHandoff?: string;
   principalId?: string | null;
   id: string;
   configurationId: string;
@@ -161,6 +164,9 @@ export interface ExternalConversation {
   nativeWorkspace?: {resource_owner:{kind:'local'};mode:'native_workspace';workspace_id:string;execution_workspace_id:string;
     branch_id:string;revision:null;live_root:null;native_scope?:string};
   sessionId?: string;
+  /** Fingerprint of the native session store on the execution Host. */
+  nativeNamespace?: string;
+  nativeHistoryBefore?: string | null;
   revision: number;
   createdAt: number;
   updatedAt: number;
@@ -208,6 +214,14 @@ export interface ExternalTurnExecution {
   thinkingName?: string;
 }
 export interface ExternalTurn {
+  control?: 'compact';
+  settlementPending?: boolean;
+  forkCheckpoint?: string;
+  origin?: 'native_history';
+  recordedOnly?: boolean;
+  inputRevision?: number;
+  inputPreview?: string;
+  withdrawn?: boolean;
   arrangementOccurrenceId?: string;
   arrangementLaunch?: Pick<ExternalAgentConfiguration, 'command' | 'args'>;
   arrangementHoldReason?: string;
@@ -236,6 +250,24 @@ export interface ExternalTurn {
     scope?: 'turn' | 'last_request' | 'conversation' | undefined;
   };
 }
+export type ExternalContentBlock =
+  | { kind: 'file_change'; path: string; before: string | null; after: string | null }
+  | { kind: 'file_patch'; path: string; patch: string; previousPath?: string }
+  | { kind: 'resource'; uri: string; label: string; mimeType?: string; text?: string; textRange?: { start: number; length: number } }
+  | { kind: 'terminal'; terminalId: string }
+  | { kind: 'command'; commandId: string; exitCode?: number }
+  | { kind: 'plan'; steps: Array<TodoItem & { id: string }>; explanation?: string }
+  | { kind: 'activity'; entries: ExternalNativeActivity[] };
+
+export interface ExternalNativeActivity {
+  id: string;
+  parentId?: string;
+  kind: 'agent' | 'task';
+  state: 'starting' | 'running' | 'idle' | 'completed' | 'failed' | 'cancelled' | 'unknown';
+  label?: string;
+  summary?: string;
+}
+
 export type ExternalItem = ContentReferenceInput & {
   attachmentImageReferences?: Record<string, number>;
   attachments?: Attachment[];
@@ -248,6 +280,7 @@ export type ExternalItem = ContentReferenceInput & {
   text: string;
   complete?: boolean;
   images?: Array<{ data: string; mimeType: string; reference?: number }>;
+  blocks?: ExternalContentBlock[];
   tool?: {
     name: string;
     input?: unknown;
@@ -257,6 +290,48 @@ export type ExternalItem = ContentReferenceInput & {
     command?: string | undefined;
   };
 };
+
+export interface ExternalNativeHistorySelection {
+  configurationId: string;
+  resourceOwner?: import('@varin/protocol').SourceResourceOwner;
+}
+export interface ExternalNativeSession {
+  reference: string;
+  title: string;
+  cwd: string;
+  updatedAt?: number | undefined;
+  state: 'active' | 'idle' | 'unknown';
+  fork?: boolean;
+  forkAtTurn?: boolean;
+  rename?: boolean;
+  canResume?: boolean;
+  historyAvailable?: boolean;
+  conversationId?: string;
+}
+export interface ExternalNativeHistoryTurn {
+  nativeId: string;
+  forkCheckpoint?: string;
+  status: 'completed' | 'failed' | 'cancelled' | 'running' | 'recorded';
+  createdAt?: number | undefined;
+  items: Array<Omit<ExternalItem, 'turnId'>>;
+}
+export interface ExternalNativeSessionPage {
+  sessions: ExternalNativeSession[];
+  nextCursor?: string | undefined;
+}
+export interface ExternalNativeHistoryPage {
+  session: ExternalNativeSession;
+  turns: ExternalNativeHistoryTurn[];
+  nextCursor?: string | undefined;
+}
+export interface ExternalSessionGoal {
+  objective: string;
+  status: string;
+  tokenBudget?: number;
+  tokensUsed?: number;
+}
+export type ExternalSessionGoalCommand = { action: 'get' } |
+  { action: 'set'; key: string; objective: string; tokenBudget?: number | null } | { action: 'clear'; key: string };
 export interface ExternalInteractionResponse {
   optionId?: string;
   answers?: Record<string, string[]>;
@@ -335,6 +410,7 @@ export interface ExternalConversationSnapshot {
   contextUsage?: ExternalContextUsage;
   /** The current connection has no measurement, so this is from a previous turn. */
   contextUsageSource?: 'recorded';
+  nativeActivity?: readonly ExternalNativeActivity[] | undefined;
   interactions: ExternalInteraction[];
 }
 export type ExternalObservationChange =
@@ -342,6 +418,7 @@ export type ExternalObservationChange =
   | { kind: 'item'; item: ExternalItem }
   | { kind: 'text_delta'; id: string; turnId: string; text: string; complete?: boolean | undefined }
   | { kind: 'tool_delta'; id: string; turnId: string; field: 'input' | 'output'; text: string }
+  | { kind: 'native_activity'; activity: readonly ExternalNativeActivity[] }
   | { kind: 'unavailable'; message: string };
 export type ExternalObservation = { epoch: string; revision: number } & ExternalObservationChange;
 export interface ExternalDelegation {
@@ -376,6 +453,15 @@ export interface ExternalAgentsAPI {
     resourceOwner?: import('@varin/protocol').SourceResourceOwner, unavailable?: (error: unknown) => void): Promise<void>;
   detect(id: string, signal?: AbortSignal, resourceOwner?: import('@varin/protocol').SourceResourceOwner): Promise<ExternalAgentDetection>;
   list(signal?: AbortSignal): Promise<ExternalConversation[]>;
+  nativeSessions(input: ExternalNativeHistorySelection & { cwd?: string; search?: string; cursor?: string }, signal?: AbortSignal): Promise<ExternalNativeSessionPage>;
+  nativeHistory(input: ExternalNativeHistorySelection & { reference: string; cursor?: string }, signal?: AbortSignal): Promise<ExternalNativeHistoryPage>;
+  adoptNativeSession(input: ExternalNativeHistorySelection & { reference: string; key: string }, signal?: AbortSignal): Promise<ExternalConversation>;
+  forkNativeSession(input: ExternalNativeHistorySelection & { reference: string; key: string; checkpoint?: string }, signal?: AbortSignal): Promise<ExternalConversation>;
+  renameNativeSession(input: ExternalNativeHistorySelection & { reference: string; title: string }, signal?: AbortSignal): Promise<ExternalNativeSession>;
+  forkConversation(id: string, turnId: string, key: string, signal?: AbortSignal): Promise<ExternalConversation>;
+  compact(id: string, key: string, signal?: AbortSignal): Promise<ExternalTurn>;
+  sessionGoal(id: string, command: ExternalSessionGoalCommand, signal?: AbortSignal): Promise<ExternalSessionGoal | null>;
+  openNativeTerminal(id: string, key: string, mode: 'resume' | 'copy', signal?: AbortSignal): Promise<{ id: string; sessionId: string; cwd: string }>;
   children(signal?: AbortSignal): Promise<ExternalDelegation[]>;
   childPresentation(
     operationId: string,
@@ -391,6 +477,9 @@ export interface ExternalAgentsAPI {
   }): Promise<ExternalConversation>;
   read(id: string, before?: number, signal?: AbortSignal): Promise<ExternalConversationSnapshot>;
   send(id: string, key: string, input: ExternalInput, options?: ExternalSendOptions): Promise<ExternalTurn>;
+  queuedInput(id: string, turnId: string, signal?: AbortSignal): Promise<{ text: string; attachments: import('@varin/protocol').Attachment[] }>;
+  editQueuedInput(id: string, turnId: string, revision: number, text: string, attachments?: string[]): Promise<ExternalTurn>;
+  withdrawQueuedInput(id: string, turnId: string, revision: number): Promise<ExternalTurn>;
   uploadAttachment(id: string, request: { key: string; filename: string; mimeType: string; data: Blob }, signal?: AbortSignal): Promise<Attachment>;
   readAttachment(id: string, ref: string, signal?: AbortSignal): Promise<Blob>;
   connect(id: string, signal?: AbortSignal): Promise<ExternalAgentCapabilities>;
@@ -473,10 +562,22 @@ export function createExternalAgentsHttpAPI(generation = getRuntimeEndpointGener
     },
     detect: (id, signal, resourceOwner) => request('detect', { id, ...(resourceOwner ? { resourceOwner } : {}) }, signal),
     list: (signal) => request('list', {}, signal),
+    nativeSessions: (input, signal) => request('native-sessions', input, signal),
+    nativeHistory: (input, signal) => request('native-history', input, signal),
+    adoptNativeSession: (input, signal) => request('adopt-native-session', input, signal),
+    forkNativeSession: (input, signal) => request('fork-native-session', input, signal),
+    renameNativeSession: (input, signal) => request('rename-native-session', input, signal),
+    forkConversation: (id, turnId, key, signal) => request('fork-conversation', { id, turnId, key }, signal),
+    compact: (id, key, signal) => request('compact', { id, key }, signal),
+    sessionGoal: (id, command, signal) => request('session-goal', { id, command }, signal),
+    openNativeTerminal: (id, key, mode, signal) => request('open-native-terminal', { id, key, mode }, signal),
     children: (signal) => request('children', {}, signal),
     childPresentation: (operationId, signal) => request('child-presentation', { operationId }, signal),
     create: (input) => request('create', input),
     read: (id, before, signal) => request('read', { id, before }, signal),
+    queuedInput: (id, turnId, signal) => request('queued-input', { id, turnId }, signal),
+    editQueuedInput: (id, turnId, revision, text, attachments) => request('edit-queued-input', { id, turnId, revision, text, attachments }),
+    withdrawQueuedInput: (id, turnId, revision) => request('withdraw-queued-input', { id, turnId, revision }),
     send: (id, key, input, options) =>
       request('send', {
         id,

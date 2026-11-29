@@ -73,7 +73,7 @@ export interface TerminalHandle {
   onExit(handler: (event: { exitCode: number | null; signal: number }) => void): { dispose(): void };
   /** Authority loss is not an exit event; the writer remains protected. */
   onError?(handler: (error: Error) => void): { dispose(): void };
-  waitForExit(): Promise<{ exitCode: number | null; signal: number | null }>;
+  waitForExit(signal?: AbortSignal): Promise<{ exitCode: number | null; signal: number | null }>;
   terminate(force?: boolean): Promise<void>;
   destroy(): Promise<void>;
 }

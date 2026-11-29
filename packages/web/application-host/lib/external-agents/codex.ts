@@ -4,6 +4,7 @@ import {
   type ExternalAgentConfigOption,
   type ExternalItem,
   type ExternalInteractionResponse,
+  type ExternalNativeActivity,
 } from '@varin/application-client';
 import type { HarnessConnection, HarnessSink, HarnessInput } from './adapter.js';
 import { assertSteeringContent, describeTurnExecution, HarnessSteeringRejected } from './adapter.js';
@@ -11,7 +12,9 @@ import { ContextUsage } from './context-usage.js';
 import { formInteraction } from './interaction-form.js';
 import { fileInputText } from './attachments.js';
 import { dedicatedOptions } from './dedicated-options.js';
-import { HarnessProtocolError, HarnessTransport, record, text, clientInfo, type RecordValue } from './transport.js';
+import { HarnessProtocolError, HarnessTransport, record, text, type RecordValue } from './transport.js';
+import { codexChildActivity, codexObservedItem, initializeCodex } from './codex-history.js';
+import { observedPlan } from './plan-content.js';
 
 async function readCodexCatalog(peer: HarnessTransport, method: 'model/list' | 'permissionProfile/list', params: RecordValue, data: unknown[]) {
   const catalog = method === 'model/list' ? 'model' : 'permission profile';
@@ -46,11 +49,10 @@ export async function connectCodex(
   const stopEarly = peer.onMessage(message => {
     if (['thread/tokenUsage/updated', 'thread/status/changed', 'thread/settings/updated', 'item/started', 'item/completed'].includes(text(message.method))) early.push(message);
   });
-  await peer.request('initialize', { clientInfo, capabilities: { experimentalApi: true } });
-  await peer.send({ jsonrpc: '2.0', method: 'initialized' });
+  await initializeCodex(peer);
   const opened = await peer.request(
     existing ? 'thread/resume' : 'thread/start',
-    existing ? { threadId: existing, cwd } : { cwd },
+    existing ? { threadId: existing, cwd, excludeTurns: true } : { cwd },
   );
   const sessionId = text(record(opened.thread).id);
   if (!sessionId || (existing && existing !== sessionId))
@@ -131,6 +133,7 @@ export async function connectCodex(
   let sink: HarnessSink | undefined;
   let turnId: string | undefined;
   let dispatched = false;
+  let compaction = false;
   let settled = false;
   let identity: Promise<string | undefined> = Promise.resolve(undefined);
   let identify: ((id: string | undefined) => void) | undefined;
@@ -163,50 +166,14 @@ export async function connectCodex(
     sink?.item(item);
   };
   const translate = (raw: RecordValue, complete: boolean) => {
-    const id = text(raw.id);
-    if (!id) return;
-    const type = text(raw.type);
-    if (type === 'agentMessage' || type === 'plan')
-      publish(id, {
-        kind: type === 'plan' ? 'plan' : 'assistant',
-        responseId: id,
-        ...(raw.phase === 'commentary' || raw.phase === 'final_answer' ? { phase: raw.phase } : {}),
-        complete,
-        text: typeof raw.text === 'string' ? raw.text : (items.get(id)?.text ?? ''),
-      });
-    else if (type === 'reasoning')
-      publish(id, {
-        kind: 'reasoning',
-        complete,
-        text:
-          (Array.isArray(raw.summary) ? raw.summary : [])
-            .map((value) => (typeof value === 'string' ? value : text(record(value).text)))
-            .join('\n') ||
-          items.get(id)?.text ||
-          '',
-      });
-    else if (type !== 'userMessage')
-      publish(id, {
-        kind: 'tool',
-        text: '',
-        tool: {
-          name: type,
-          input: raw,
-          output: raw.aggregatedOutput ?? raw.result ?? raw.changes,
-          command: text(raw.command) || undefined,
-          status:
-            raw.status === 'failed' || raw.status === 'declined'
-              ? 'failed'
-              : complete
-                ? 'completed'
-                : 'running',
-        },
-      });
+    if (raw.type === 'userMessage') return;
+    const item = codexObservedItem(raw, complete, items.get(text(raw.id)));
+    if (item) publish(item.id, item);
   };
   const context = new ContextUsage();
   const activity = new Set<() => void>();
   const tasks = new Set<string>();
-  const children = new Set<string>();
+  const children = new Map<string, ExternalNativeActivity>();
   let latestTurn: string | undefined;
   const tokenUsage = (params: RecordValue, owner?: HarnessSink) => {
     if (!text(params.turnId)) return;
@@ -236,12 +203,35 @@ export async function connectCodex(
   };
   const receive = (message: RecordValue) => {
     const params = record(message.params);
-    if (message.method === 'thread/status/changed' && children.has(text(params.threadId))) {
+    const sourceThread = text(params.threadId), child = children.get(sourceThread);
+    if (message.method === 'thread/status/changed' && child) {
       const status = record(params.status).type;
-      if (status === 'idle' || status === 'notLoaded' || status === 'systemError')
-        tasks.delete(`child:${text(params.threadId)}`);
-      else if (status === 'active') tasks.add(`child:${text(params.threadId)}`);
+      if (status === 'active') {
+        tasks.add(`child:${sourceThread}`);
+        children.set(sourceThread, { ...child, state: 'running' });
+      } else if (status === 'idle' || status === 'notLoaded' || status === 'systemError') {
+        tasks.delete(`child:${sourceThread}`);
+        if (child.state === 'running' || child.state === 'starting')
+          children.set(sourceThread, { ...child, state: status === 'systemError' ? 'failed' : 'idle' });
+      }
       for (const listener of activity) listener();
+    }
+    if ((sourceThread === sessionId || child) && (message.method === 'item/started' || message.method === 'item/completed')) {
+      const item = record(params.item);
+      const sender = text(item.senderThreadId);
+      if (sender === sourceThread) for (const entry of codexChildActivity(item)) {
+        if (entry.id === sessionId) continue;
+        const previous = children.get(entry.id);
+        // Operations such as list or wait may report the same child from a
+        // different caller. The spawning edge is the parent relationship.
+        if (!previous && item.tool !== 'spawnAgent') continue;
+        const next = { ...previous, ...entry, parentId: previous?.parentId ?? sender,
+          state: entry.state === 'unknown' ? previous?.state ?? entry.state : entry.state };
+        children.set(entry.id, next);
+        if (next.state === 'running' || next.state === 'starting') tasks.add(`child:${entry.id}`);
+        else tasks.delete(`child:${entry.id}`);
+        for (const listener of activity) listener();
+      }
     }
     if (params.threadId !== sessionId) return;
     if (message.method === 'thread/settings/updated') {
@@ -266,14 +256,6 @@ export async function connectCodex(
         if (item.status === 'inProgress') tasks.add(`command:${id}`);
         else if (['completed', 'failed', 'declined'].includes(text(item.status))) tasks.delete(`command:${id}`);
       }
-      if (item.type === 'collabAgentToolCall' && item.senderThreadId === sessionId) {
-        for (const [id, state] of Object.entries(record(item.agentsStates))) {
-          children.add(id);
-          const status = text(record(state).status);
-          if (['pendingInit', 'running'].includes(status)) tasks.add(`child:${id}`);
-          else if (['completed', 'errored', 'shutdown', 'notFound'].includes(status)) tasks.delete(`child:${id}`);
-        }
-      }
       for (const listener of activity) listener();
     }
     if (!sink || !dispatched || settled) {
@@ -287,7 +269,22 @@ export async function connectCodex(
         ?.abort(new Error('Codex withdrew the native request'));
       return;
     }
-    // Only the response to our turn/start establishes ownership. Notifications and
+    // Prompt receipts identify the turn. Manual compaction instead reports its
+    // identity through the native context-compaction item lifecycle.
+    const compactTurn = message.method === 'turn/started' ? text(record(params.turn).id) :
+      ['item/started', 'item/completed'].includes(text(message.method)) && record(params.item).type === 'contextCompaction' ? text(params.turnId) : '';
+    if (compaction && !turnId && compactTurn && compactTurn !== latestTurn) {
+      turnId = compactTurn;
+      latestTurn = turnId;
+      sink.started?.(turnId);
+      identify?.(turnId);
+      const early = buffered;
+      buffered = [];
+      for (const pending of early) receive(pending);
+      if (stopRequested && !settled)
+        void peer.request('turn/interrupt', { threadId: sessionId, turnId }).catch(markFailed);
+    }
+    // Only the response to our turn/start establishes prompt ownership. Notifications and
     // callbacks can arrive before that response, including delayed previous turns.
     if (!turnId) {
       buffered.push(message);
@@ -301,18 +298,10 @@ export async function connectCodex(
       reroutedModel = text(params.toModel);
       sink.execution?.(describeTurnExecution(capabilities, { model: reroutedModel }));
     }
-    if (method === 'turn/plan/updated')
-      sink.item({
-        id: 'plan',
-        kind: 'plan',
-        complete: true,
-        text: (Array.isArray(params.plan) ? params.plan : [])
-          .map((value) => {
-            const step = record(value);
-            return `- [${step.status === 'completed' ? 'x' : step.status === 'inProgress' || step.status === 'in_progress' ? '/' : ' '}] ${text(step.step)}`;
-          })
-          .join('\n'),
-      });
+    if (method === 'turn/plan/updated') {
+      const plan = observedPlan('plan', params.plan, 'step', params.explanation);
+      if (plan) publish(plan.id, plan);
+    }
     if (method === 'item/started' || method === 'item/completed')
       translate(record(params.item), method === 'item/completed');
     if (
@@ -538,6 +527,7 @@ export async function connectCodex(
     get contextUsage() { return context.value; },
     onContextUsage: context.subscribe,
     get backgroundTasks() { return tasks.size; },
+    get nativeActivity() { return [...children.values()]; },
     onActivity(listener) { activity.add(listener); return () => { activity.delete(listener); }; },
     get failure() {
       return failure;
@@ -565,7 +555,10 @@ export async function connectCodex(
     async prompt(input: HarnessInput, next: HarnessSink) {
       if (failure) throw failure;
       if (sink) throw new Error('Codex turn already active');
+      if (input.control === 'compact' && tasks.size)
+        throw new Error('Wait for Codex background tasks to finish before compacting');
       const selected = dedicatedOptions(input, 'Codex', capabilities.modes);
+      compaction = input.control === 'compact';
       const permission = input.permissionProfile;
       if (permission !== undefined && !profiles.some(profile => profile.value === permission))
         throw new Error('This Codex execution Host does not offer the selected permission profile');
@@ -611,6 +604,15 @@ export async function connectCodex(
         if (stopRequested) return { status: 'cancelled' };
         const beforeStart = settingsRevision;
         dispatched = true;
+        if (compaction) {
+          const response = await peer.request('thread/compact/start', { threadId: sessionId }).catch(error => {
+            if (error instanceof HarnessProtocolError && (error.code === -32601 || error.code === -32602))
+              return { rejected: error.message };
+            throw error;
+          });
+          if (typeof response.rejected === 'string') return { status: 'failed', error: response.rejected };
+          return await completion;
+        }
         const result = await peer.request('turn/start', {
           threadId: sessionId,
           ...(permission === undefined ? {} : { permissions: permission }),
@@ -667,6 +669,7 @@ export async function connectCodex(
         interactions.abort(new Error('The Codex turn ended'));
         buffered = [];
         dispatched = false;
+        compaction = false;
         sink = undefined;
         finish = undefined;
         reject = undefined;
@@ -677,7 +680,7 @@ export async function connectCodex(
       if (failure) throw failure;
       assertSteeringContent(input);
       const owner = sink, expected = turnId;
-      if (!owner || !expected || !dispatched || settled || stopRequested ||
+      if (!owner || !expected || !dispatched || settled || stopRequested || compaction ||
           (options.expectedNativeId && options.expectedNativeId !== expected))
         throw new HarnessSteeringRejected('The selected Codex turn is no longer accepting supplements');
       await options.beforeDispatch(expected);

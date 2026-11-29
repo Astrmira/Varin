@@ -147,10 +147,10 @@ pub(super) fn cancel(tx: &Transaction<'_>, delivery: &ExternalEventDelivery) -> 
     }
     if !matches!(t["status"].as_str(),Some("queued"|"awaiting_input"|"preparing")) { return Ok(false) }
     t["status"] = json!("cancelled");
-    t["inputRef"] = Value::Null;
     put(tx,"external_turns",&delivery.turn_id,&t)?;
+    harness::inputs::revoke(tx,&delivery.conversation_id,&delivery.turn_id)?;
     // Withdrawing one arrangement before dispatch does not withdraw other intentions.
-    tx.execute("UPDATE external_turns SET body=json_remove(body,'$.consumedByTurnId') WHERE conversation_id=?1 AND json_extract(body,'$.consumedByTurnId')=?2",params![delivery.conversation_id,delivery.turn_id])?;
+    harness::inputs::detach_staged(tx,&delivery.turn_id)?;
     tx.execute("DELETE FROM attachment_deliveries WHERE holder_kind='external_turn' AND holder_id=?1",[&delivery.turn_id])?;
     let mut c:Value = record(tx,"external_conversations",&delivery.conversation_id)?;
     if c["activeTurn"] == delivery.turn_id { c.as_object_mut().unwrap().remove("activeTurn"); }
@@ -169,13 +169,16 @@ pub(super) fn retry(tx: &Transaction<'_>, delivery: &ExternalEventDelivery) -> R
     Ok(())
 }
 pub(crate) fn bind_pending(tx: &Transaction<'_>, conversation: &str, turn: &str) -> Result<Vec<String>> {
-    let mut q = tx.prepare("SELECT body FROM external_turns WHERE conversation_id=?1 AND json_extract(body,'$.status') IN ('awaiting_input','queued') AND json_extract(body,'$.consumedByTurnId') IS NULL ORDER BY rowid")?;
+    let mut q = tx.prepare("SELECT t.body FROM external_turns t WHERE t.conversation_id=?1
+        AND json_extract(t.body,'$.status') IN ('awaiting_input','queued')
+        AND NOT EXISTS(SELECT 1 FROM external_input_executions e WHERE e.input_id=t.id AND e.role<>'primary')
+        ORDER BY t.rowid")?;
     let rows = q.query_map([conversation], |r| r.get::<_,String>(0))?.collect::<std::result::Result<Vec<_>,_>>()?;
     let mut bound=vec![];
     let mut passed_current = false;
     let mut join_queued = true;
     for raw in rows {
-        let mut input: Value = serde_json::from_str(&raw)?;
+        let input: Value = serde_json::from_str(&raw)?;
         if input["id"] == turn { passed_current = true; continue; }
         if input["status"] == "queued" {
             if !passed_current || !join_queued { continue; }
@@ -186,9 +189,9 @@ pub(crate) fn bind_pending(tx: &Transaction<'_>, conversation: &str, turn: &str)
             }
         }
         if turn_hold(tx,&input)?.is_some() { continue; }
-        input["consumedByTurnId"] = json!(turn);
-        bound.push(input["id"].as_str().unwrap().to_owned());
-        put(tx,"external_turns",input["id"].as_str().unwrap(),&input)?;
+        let id=input["id"].as_str().unwrap();
+        harness::inputs::link(tx,id,turn,"inform")?;
+        bound.push(id.to_owned());
     }
     Ok(bound)
 }
@@ -199,7 +202,8 @@ pub(crate) fn dispatch_hold(db: &Connection, turn: &Value) -> Result<Option<Stri
         let input=harness::turn(db,turn["conversationId"].as_str().unwrap_or_default(),id)?;
         if input["consumedByTurnId"] != turn["id"] || input["status"]=="cancelled" {return Ok(Some("arrangement_input_changed".into()));}
     }
-    let mut q = db.prepare("SELECT body FROM external_turns WHERE conversation_id=?1 AND json_extract(body,'$.consumedByTurnId')=?2")?;
+    let mut q = db.prepare("SELECT t.body FROM external_turns t JOIN external_input_executions e ON e.input_id=t.id
+        WHERE t.conversation_id=?1 AND e.turn_id=?2 AND e.role<>'primary'")?;
     let rows = q.query_map(params![turn["conversationId"].as_str(),turn["id"].as_str()], |r| r.get::<_,String>(0))?.collect::<std::result::Result<Vec<_>,_>>()?;
     for raw in rows { if let Some(reason) = turn_hold(db,&serde_json::from_str(&raw)?)? { return Ok(Some(reason)); } }
     Ok(None)
@@ -221,14 +225,15 @@ pub(crate) fn deferred(tx: &Transaction<'_>, id: &str, turn: &str, reason: &str)
     t.as_object_mut().unwrap().remove("arrangementInforms");
     if !held { t["blockedReason"]=json!(reason); }
     put(tx,"external_turns",turn,&t)?;
-    tx.execute("UPDATE external_turns SET body=json_remove(body,'$.consumedByTurnId') WHERE conversation_id=?1 AND json_extract(body,'$.consumedByTurnId')=?2",params![id,turn])?;
+    harness::inputs::detach_staged(tx,turn)?;
     let mut c=harness::conversation(tx,id)?;
     if c["activeTurn"] == turn { c.as_object_mut().unwrap().remove("activeTurn"); }
     harness::touch(tx,&mut c)?;
     Ok(t)
 }
 pub(crate) fn delivered(tx: &Transaction<'_>, actual: &Value) -> Result<()> {
-    let mut q=tx.prepare("SELECT body FROM external_turns WHERE id=?1 OR json_extract(body,'$.consumedByTurnId')=?1 ORDER BY rowid")?;
+    let mut q=tx.prepare("SELECT body FROM external_turns WHERE id=?1
+        OR id IN (SELECT input_id FROM external_input_executions WHERE turn_id=?1) ORDER BY rowid")?;
     let rows=q.query_map([actual["id"].as_str().unwrap()],|r|r.get::<_,String>(0))?.collect::<std::result::Result<Vec<_>,_>>()?;
     for raw in rows {
         let turn:Value=serde_json::from_str(&raw)?;
@@ -243,7 +248,8 @@ pub(crate) fn delivered(tx: &Transaction<'_>, actual: &Value) -> Result<()> {
 /// published dispatch receipt. Existing Bot work ingress consumes this durable fact.
 pub(crate) fn publish_reports(tx: &Transaction<'_>, completed: &Value) -> Result<()> {
     let turn_id=completed["id"].as_str().unwrap();
-    let mut q=tx.prepare("SELECT body FROM external_turns WHERE id=?1 OR json_extract(body,'$.consumedByTurnId')=?1 ORDER BY rowid")?;
+    let mut q=tx.prepare("SELECT body FROM external_turns WHERE id=?1
+        OR id IN (SELECT input_id FROM external_input_executions WHERE turn_id=?1) ORDER BY rowid")?;
     let turns=q.query_map([turn_id],|r|r.get::<_,String>(0))?.collect::<std::result::Result<Vec<_>,_>>()?;
     let mut reports = std::collections::BTreeMap::<(String, String), (u64, Vec<Value>)>::new();
     for raw in turns {
@@ -268,7 +274,9 @@ pub(crate) fn report_refs(db:&Connection, data:&Value)->Result<Vec<Value>> {
     if !harness::terminal(turn["status"].as_str().unwrap_or_default()) {return Err(RuntimeError::Conflict("external report has no completed turn".into()));}
     let mut q=db.prepare("SELECT body FROM external_items WHERE turn_id=?1 ORDER BY rowid")?;
     let mut result=q.query_map([turn["id"].as_str().unwrap()],|r|r.get::<_,String>(0))?.map(|r|Ok(serde_json::from_str(&r?)?)).collect::<Result<Vec<Value>>>()?;
-    if turn["inputRef"].is_object() {result.push(turn["inputRef"].clone());}
+    if let Some(reference)=harness::inputs::reference(db,turn["conversationId"].as_str().unwrap_or_default(),turn["id"].as_str().unwrap(),false)? {
+        result.push(reference);
+    }
     Ok(result)
 }
 

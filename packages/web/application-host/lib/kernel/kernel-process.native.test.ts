@@ -308,21 +308,39 @@ it('retains a managed program outside the process cwd until its native tree exit
   await assert.rejects(fs.stat(directory), { code: 'ENOENT' });
 }, 30_000);
 
-it('ACP text callbacks preserve native file conflicts and support creating a file', async () => {
+it('ACP text callbacks capture original file states for their execution and preserve conflicts', async () => {
   const f = await fixture();
-  const files = createAcpFileAccess(async () => ({ client: f.client, ...f.address, canonicalRoot: f.workspace }));
+  const processes = createKernelProcessService({ client: f.host,
+    resolveIdentity: async () => ({ workspaceId: 'ws', executionWorkspaceId: 'ws', canonicalRoot: f.workspace }) });
+  const conversationId = 'external:fixture', recoveryTurnId = 'external-turn:fixture';
+  const context = await processes.fileContext(f.workspace, undefined, { conversationId, transportId: 'acp:fixture' });
+  const files = createAcpFileAccess(async () => context);
   const file = path.join(f.workspace, 'notes.txt');
-  await fs.writeFile(file, 'first\nsecond\nthird\n');
-  assert.deepEqual(await files({ action: 'read', path: file, line: 2, limit: 1 }), { content: 'second\n' });
-  await fs.writeFile(file, 'user edit');
-  await assert.rejects(files({ action: 'write', path: file, content: 'agent edit' }), /changed/);
-  assert.equal(await fs.readFile(file, 'utf8'), 'user edit');
-  await files({ action: 'read', path: file });
-  await files({ action: 'write', path: file, content: 'updated' });
-  await files({ action: 'write', path: path.join(f.workspace, 'new.txt'), content: 'new file' });
-  assert.equal(await fs.readFile(file, 'utf8'), 'updated');
-  assert.equal(await fs.readFile(path.join(f.workspace, 'new.txt'), 'utf8'), 'new file');
-  await assert.rejects(files({ action: 'read', path: path.join(f.workspace, '..', 'outside') }), /outside/);
+  try {
+    await fs.writeFile(file, 'first\nsecond\nthird\n');
+    assert.deepEqual(await files({ action: 'read', path: file, line: 2, limit: 1 }), { content: 'second\n' });
+    await fs.writeFile(file, 'user edit');
+    await assert.rejects(files({ action: 'write', path: file, content: 'agent edit', recoveryTurnId }), /changed/);
+    assert.equal(await fs.readFile(file, 'utf8'), 'user edit');
+    await files({ action: 'read', path: file });
+    await files({ action: 'write', path: file, content: 'updated', recoveryTurnId });
+    await files({ action: 'write', path: file, content: 'updated twice', recoveryTurnId });
+    await files({ action: 'write', path: path.join(f.workspace, 'new.txt'), content: 'new file', recoveryTurnId });
+    assert.equal(await fs.readFile(file, 'utf8'), 'updated twice');
+    assert.equal(await fs.readFile(path.join(f.workspace, 'new.txt'), 'utf8'), 'new file');
+    await assert.rejects(files({ action: 'read', path: path.join(f.workspace, '..', 'outside') }), /outside/);
+  } finally { await context.close?.(); await processes.dispose(); }
+  const store = await f.scoped('external-journal-reader', ['recovery', 'recovery.maintenance']);
+  const selection = { workspaceId: 'ws', conversation: { kind: 'external' as const, conversationId } };
+  const hash = (text: string) => 'sha256-' + createHash('sha256').update(text).digest('hex');
+  expect(await store.recoveryChangeList(selection)).toMatchObject({
+    turns: [{ executionId: recoveryTurnId, status: 'ready', conversation: selection.conversation }],
+    changes: [
+      { path: 'new.txt', before: { kind: 'missing' }, after: { objectHash: hash('new file') } },
+      { path: 'notes.txt', before: { objectHash: hash('user edit') }, after: { objectHash: hash('updated twice') } },
+    ],
+  });
+  expect(await store.recoveryChangeList({ workspaceId: 'ws' })).toMatchObject({ turns: [], changes: [] });
 }, 30_000);
 
 it("native process handles reject another actor and a cwd escaping its admitted root", async () => {

@@ -54,7 +54,7 @@ pub enum RuntimeError {
 }
 type Result<T> = std::result::Result<T, RuntimeError>;
 const LEGACY_FAILED_RESULT: &str = "json_extract(body,'$.phase')='terminal' AND json_extract(body,'$.outcome')='failed' AND json_extract(body,'$.effect')='none' AND json_extract(body,'$.execution_owner.kind')='kernel' AND json_extract(body,'$.call_completion') IS NULL";
-pub(crate) const FORMAT: i64 = 103;
+pub(crate) const FORMAT: i64 = 104;
 fn sql_number(value: u64) -> Result<i64> {
     i64::try_from(value).map_err(|_| RuntimeError::Invalid("integer exceeds catalog range".into()))
 }
@@ -298,6 +298,7 @@ fn initialize_metadata(
         followups::initialize_new(&tx)?;
         calendar::initialize_new(&tx)?;
         external::initialize_new(&tx)?;
+        external::inputs::initialize(&tx)?;
         goals::initialize_new(&tx)?;
         mcp_interactions::initialize_new(&tx)?;
         bot::initialize_new(&tx)?;

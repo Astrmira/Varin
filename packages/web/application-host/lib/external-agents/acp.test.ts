@@ -5,12 +5,138 @@ import type { ExternalItem } from '@varin/application-client';
 import type { KernelManagedProcess } from '../kernel/process-service.js';
 import type { HarnessSink } from './adapter.js';
 import { connectAcp } from './acp.js';
+import { queryAcpSessions } from './acp-history.js';
 import { HarnessTransport, record, type RecordValue } from './transport.js';
 import { ACP_PROFILES, getAcpProfile } from './profiles.js';
 
 const peers: HarnessTransport[] = [];
 afterEach(async () => {
   for (const peer of peers.splice(0)) await peer.close();
+});
+
+it('ties negotiated ACP supplements to the original prompt and distinguishes a queue fallback', async () => {
+  const f = fixture({ opened: { sessionId: 'native-session', _meta: { steering: { supported: true } } } });
+  const connection = await connectAcp(f.peer, '/workspace');
+  expect(connection.capabilities.steering).toBe(true);
+  const prompt = connection.prompt({ text: 'start' }, sink());
+  await vi.waitFor(() => expect(f.latest('session/prompt')).toBeDefined());
+  for (const [outcome, disposition] of [['injected', 'appended'], ['promptRequired', 'retry_next']] as const) {
+    const beforeDispatch = vi.fn(async () => {});
+    const response = connection.steer!({ text: 'same supplement' }, { inputId: outcome, beforeDispatch });
+    await vi.waitFor(() => expect(f.sent.filter(value => value.method === '_session/steering')).toHaveLength(outcome === 'injected' ? 1 : 2));
+    expect(beforeDispatch).toHaveBeenCalledOnce();
+    f.reply(f.latest('_session/steering'), { outcome });
+    await expect(response).resolves.toEqual({ inputId: outcome, disposition });
+  }
+  f.reply(f.latest('session/prompt'), { stopReason: 'end_turn' });
+  await expect(prompt).resolves.toEqual({ status: 'completed' });
+});
+
+it.each([true, false])('discovers authorized ACP sessions with optional replay (%s)', async historyAvailable => {
+  const f = fixture({
+    init: { protocolVersion: 1, agentCapabilities: { sessionCapabilities: { list: {}, resume: {} }, loadSession: historyAvailable } },
+    handle(message, reply) {
+      if (message.method === 'session/list') {
+        reply(message, { sessions: [
+          { sessionId: 'native-session', cwd: '/workspace', title: 'Original' },
+          { sessionId: 'foreign', cwd: '/workspace', additionalDirectories: ['/another-account'], title: 'Foreign' },
+        ] });
+        return true;
+      }
+      if (message.method === 'session/load') {
+        f.update({ sessionUpdate: 'user_message_chunk', content: { type: 'text', text: 'Question' } });
+        f.update({ sessionUpdate: 'agent_message_chunk', content: { type: 'text', text: 'First ' } });
+        f.update({ sessionUpdate: 'agent_message_chunk', content: { type: 'text', text: 'reply' } });
+        f.update({ sessionUpdate: 'plan', entries: [{ content: 'Review files', status: 'in_progress' }] });
+        reply(message, {});
+        return true;
+      }
+      return false;
+    },
+  });
+  const allowed = async (cwd: string) => cwd === '/workspace';
+  const list = await queryAcpSessions(f.peer, 'test-store', { action: 'list' }, allowed);
+  expect(list).toMatchObject({ sessions: [{ nativeId: 'native-session', historyAvailable, canResume: true }] });
+  const read = await queryAcpSessions(f.peer, 'test-store', { action: 'read', nativeId: 'native-session', namespace: 'test-store' }, allowed);
+  expect(read).toMatchObject({ turns: historyAvailable
+    ? [{ status: 'recorded', items: [{ kind: 'user', text: 'Question' }, { kind: 'assistant', text: 'First reply' },
+        { kind: 'plan', blocks: [{ kind: 'plan', steps: [{ text: 'Review files', status: 'in_progress' }] }] }] }]
+    : [] });
+  expect(f.sent.some(value => value.method === 'session/load')).toBe(historyAvailable);
+  expect(f.sent.some(value => value.method === 'session/prompt')).toBe(false);
+});
+
+it('copies an ACP session only through its advertised native copy and keeps its independent identity', async () => {
+  let copied = false;
+  const f = fixture({
+    init: { protocolVersion: 1, agentCapabilities: { sessionCapabilities: { list: {}, resume: {}, fork: {} } } },
+    handle(message, reply) {
+      if (message.method === 'session/list') {
+        reply(message, { sessions: [{ sessionId: 'native-session', cwd: '/workspace', title: 'Original' },
+          ...(copied ? [{ sessionId: 'native-copy', cwd: '/workspace', title: 'Copy' }] : [])] });
+        return true;
+      }
+      if (message.method === 'session/fork') {
+        expect(message.params).toEqual({ sessionId: 'native-session', cwd: '/workspace', mcpServers: [] });
+        copied = true;
+        reply(message, { sessionId: 'native-copy' });
+        return true;
+      }
+      return false;
+    },
+  });
+  const allowed = async (cwd: string) => cwd === '/workspace';
+  const fork = { action: 'fork' as const, nativeId: 'native-session', namespace: 'store' };
+  await expect(queryAcpSessions(f.peer, 'store', { ...fork, checkpoint: 'replay-only' }, allowed))
+    .rejects.toMatchObject({ code: 'native_fork_unsupported' });
+  const result = await queryAcpSessions(f.peer, 'store', fork, allowed);
+  expect(result).toMatchObject({ action: 'fork', session: { nativeId: 'native-copy', fork: true, canResume: true } });
+  expect(await queryAcpSessions(f.peer, 'store', { action: 'read', nativeId: 'native-copy', namespace: 'store' }, allowed))
+    .toMatchObject({ action: 'read', session: { nativeId: 'native-copy', title: 'Copy' } });
+  expect(f.sent.filter(message => message.method === 'session/fork')).toHaveLength(1);
+});
+
+it('revalidates an ACP checkpoint on fresh replay before copying through that reply', async () => {
+  let load = 0, withdrawn = false;
+  const f = fixture({
+    init: { protocolVersion: 1, agentCapabilities: { loadSession: true, sessionCapabilities: { list: {}, fork: {} } } },
+    handle(message, reply) {
+      if (message.method === 'session/list') {
+        reply(message, { sessions: [{ sessionId: 'native-session', cwd: '/workspace' }] });
+        return true;
+      }
+      if (message.method === 'session/load') {
+        load++;
+        const messageId = `reply-${load}`, cursorId = `cursor-${load}`;
+        f.update({ sessionUpdate: 'user_message_chunk', messageId: 'user', content: { type: 'text', text: 'Question' } });
+        f.update({ sessionUpdate: 'agent_message_chunk', messageId, content: { type: 'text', text: 'Answer' } });
+        f.update({ sessionUpdate: 'cursor_update', cursorId, capabilities: { fork: {} },
+          anchor: { type: 'agent_message', position: 'after', messageId } });
+        if (withdrawn) f.update({ sessionUpdate: 'cursor_update', cursorId, capabilities: null });
+        reply(message, {});
+        return true;
+      }
+      if (message.method === 'session/fork') {
+        expect(message.params).toMatchObject({ sessionId: 'native-session', cursorId: 'cursor-2' });
+        reply(message, { sessionId: 'checkpoint-copy' });
+        return true;
+      }
+      return false;
+    },
+  });
+  const selected = { nativeId: 'native-session', namespace: 'store' };
+  const allowed = async (cwd: string) => cwd === '/workspace';
+  const history = await queryAcpSessions(f.peer, 'store', { action: 'read', ...selected }, allowed);
+  if (history.action !== 'read') throw new Error('Expected the original history');
+  const checkpoint = history.turns[0]?.forkCheckpoint;
+  expect(checkpoint).toBeTruthy();
+  const input = { action: 'fork' as const, ...selected, checkpoint: checkpoint! };
+  expect(await queryAcpSessions(f.peer, 'store', input, allowed))
+    .toMatchObject({ action: 'fork', session: { nativeId: 'checkpoint-copy' } });
+  withdrawn = true;
+  await expect(queryAcpSessions(f.peer, 'store', input, allowed))
+    .rejects.toMatchObject({ code: 'native_checkpoint_unavailable' });
+  expect(f.sent.filter(message => message.method === 'session/fork')).toHaveLength(1);
 });
 
 it('maps Kiro metadata and sends native reasoning commands without inventing options', async () => {
@@ -37,14 +163,41 @@ it('maps Kiro metadata and sends native reasoning commands without inventing opt
 });
 
 it('advertises only connected file callbacks and keeps callback session identity', async () => {
-  const f = fixture(), files = vi.fn(async () => ({ content: 'file content' }));
-  await connectAcp(f.peer, '/workspace', undefined, { files });
+  let commit!: () => void;
+  const writing = new Promise<void>(resolve => { commit = resolve; });
+  const f = fixture(), files = vi.fn(async (input: { action: 'read' | 'write' }) => {
+    if (input.action === 'write') { await writing; return {}; }
+    return { content: 'file content' };
+  });
+  const connection = await connectAcp(f.peer, '/workspace', undefined, { files });
   expect(record(f.latest('initialize').params).clientCapabilities).toMatchObject({ fs: { readTextFile: true, writeTextFile: true } });
   f.emit({ jsonrpc: '2.0', id: 'file-read', method: 'fs/read_text_file', params: { sessionId: 'native-session', path: '/workspace/file.txt', line: 2, limit: 3 } });
   await vi.waitFor(() => expect(files).toHaveBeenCalledWith({ action: 'read', path: '/workspace/file.txt', line: 2, limit: 3 }, expect.any(AbortSignal)));
   f.emit({ jsonrpc: '2.0', id: 'foreign-read', method: 'fs/read_text_file', params: { sessionId: 'other', path: '/workspace/file.txt' } });
   await vi.waitFor(() => expect(f.sent.find(message => message.id === 'foreign-read')?.error).toBeDefined());
   expect(files).toHaveBeenCalledTimes(1);
+  const write = (id: string) => f.emit({ jsonrpc: '2.0', id, method: 'fs/write_text_file',
+    params: { sessionId: 'native-session', path: '/workspace/file.txt', content: 'new value' } });
+  write('idle-write');
+  await vi.waitFor(() => expect(f.sent.find(message => message.id === 'idle-write')?.error).toBeDefined());
+  const pending = connection.prompt({ text: 'Edit the file' }, sink());
+  await promptSent(f);
+  write('accepted-write');
+  await vi.waitFor(() => expect(files).toHaveBeenCalledTimes(2));
+  await connection.stop();
+  write('stopped-write');
+  await vi.waitFor(() => expect(f.sent.find(message => message.id === 'stopped-write')?.error).toBeDefined());
+  let settled = false;
+  void pending.then(() => { settled = true; });
+  f.reply(f.latest('session/prompt'), { stopReason: 'cancelled' });
+  f.emit({ jsonrpc: '2.0', id: 'after-stop', method: 'fs/read_text_file',
+    params: { sessionId: 'other', path: '/workspace/file.txt' } });
+  try {
+    await vi.waitFor(() => expect(f.sent.find(message => message.id === 'after-stop')?.error).toBeDefined());
+    expect(settled).toBe(false);
+  } finally { commit(); }
+  await expect(pending).resolves.toMatchObject({ status: 'cancelled' });
+  expect(files).toHaveBeenCalledTimes(2);
 });
 
 // The adapter and transport are real; only the remote process and its wire replies are controlled.
@@ -599,7 +752,7 @@ it('retains text, embedded resources, image output and tool diffs without invent
     sessionUpdate: 'agent_message_chunk',
     content: {
       type: 'resource',
-      resource: { uri: 'file:///workspace/result.txt', text: 'content' },
+      resource: { uri: 'file:///workspace/result.txt', mimeType: 'text/plain', text: 'content' },
     },
   });
   f.update({
@@ -640,14 +793,18 @@ it('retains text, embedded resources, image output and tool diffs without invent
       item.text.includes('Result file:///workspace/result.txt\ncontent'),
     ),
   ).toBe(true);
+  expect(items.find(item => item.blocks?.some(block => block.kind === 'resource'))?.blocks).toEqual([{
+    kind: 'resource', uri: 'file:///workspace/result.txt', mimeType: 'text/plain', label: '', text: 'content',
+    textRange: { start: 'Result '.length, length: 'file:///workspace/result.txt\ncontent'.length },
+  }]);
   expect(
     items.find((item) => item.id === 'edit' && item.complete),
   ).toMatchObject({
     images: [{ data: 'aGVsbG8=', mimeType: 'image/png' }],
+    blocks: [{ kind: 'file_change', path: '/workspace/a.ts', before: 'old', after: 'new' }],
     tool: {
       path: '/workspace/a.ts',
       status: 'completed',
-      output: '--- /workspace/a.ts\nold\n+++ /workspace/a.ts\nnew',
     },
   });
 });

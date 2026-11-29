@@ -463,8 +463,7 @@ impl Catalog {
             self.db.query_row("SELECT body FROM input_history_content WHERE input_id=?1", [id], |row| row.get::<_, String>(0)).optional()
         }).transpose()?.flatten().map(|raw| serde_json::from_str(&raw)).transpose()?;
         let external_input = o.external_delivery.as_ref().map(|delivery| {
-            super::super::external::turn(&self.db, &delivery.conversation_id, &delivery.turn_id)
-                .map(|turn| turn.get("inputRef").filter(|value| value.is_object()).cloned())
+            super::super::external::inputs::reference(&self.db, &delivery.conversation_id, &delivery.turn_id, false)
         }).transpose()?.flatten();
         Ok(FollowupOccurrenceRead {
             input_history,

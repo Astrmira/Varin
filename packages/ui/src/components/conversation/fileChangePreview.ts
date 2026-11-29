@@ -1,6 +1,7 @@
 import { diffArrays } from 'diff';
 import type { ChatToolCall, ChatToolResultMessage } from './types';
 import type { ChatToolExecutionState } from './types';
+import type { ExternalContentBlock } from '@varin/application-client';
 
 export interface FileChangeLine {
   kind: 'add' | 'remove' | 'context' | 'hunk';
@@ -142,6 +143,29 @@ const withCounts = (file: FileChangePreview): FileChangePreview => ({
     },
   }),
 });
+
+export function projectExternalFileChanges(blocks: ExternalContentBlock[]): FileChangePreview[] {
+  return blocks.flatMap(block => {
+    if (block.kind === 'file_change') {
+      const operation = block.before === null ? 'add' : block.after === null ? 'delete' : 'update';
+      return [withCounts({
+        path: block.path, operation, lines: editLines(0, block.before ?? '', block.after ?? '', true, true),
+      })];
+    }
+    if (block.kind !== 'file_patch') return [];
+    const lines: FileChangeLine[] = [];
+    let hunk = false;
+    for (const [index, line] of linesOf(block.patch).entries()) {
+      if (line.startsWith('@@')) {
+        hunk = true;
+        lines.push({ kind: 'hunk', text: line, key: `p${index}` });
+      } else if (hunk && /^[+ -]/.test(line)) {
+        lines.push({ kind: line[0] === '+' ? 'add' : line[0] === '-' ? 'remove' : 'context', text: line.slice(1), key: `p${index}` });
+      }
+    }
+    return lines.length || block.previousPath ? [withCounts({ path: block.path, operation: 'update', lines })] : [];
+  });
+}
 
 /** Tolerates the unfinished final line of incrementally decoded arguments.
  * This is a display projection, never a patch validator or an application path.

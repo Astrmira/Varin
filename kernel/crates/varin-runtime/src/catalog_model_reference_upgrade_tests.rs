@@ -166,6 +166,7 @@ fn supported_generations_include_both_published_catalog_92_layouts() {
             db.db.execute_batch(DROP_COLUMNS).unwrap();
         }
         if from < 95 { crate::catalog::organization::remove_for_legacy_fixture(&db.db); }
+        crate::catalog::external::inputs::restore_legacy_layout(&db.db);
         db.db.pragma_update(None, "user_version", from).unwrap();
         drop(db);
         let bodies = root.bodies();
@@ -285,6 +286,7 @@ fn catalog_92_upgrade_failure_rolls_back_both_layouts_then_retries_once() {
             db.db.execute_batch(DROP_COLUMNS).unwrap();
         }
         if 92 < 95 { crate::catalog::organization::remove_for_legacy_fixture(&db.db); }
+        crate::catalog::external::inputs::restore_legacy_layout(&db.db);
         db.db.pragma_update(None, "user_version", 92).unwrap();
         db.db.execute_batch("CREATE TRIGGER fail_reference_upgrade BEFORE INSERT ON events WHEN NEW.kind='catalog.upgraded' BEGIN SELECT RAISE(ABORT,'reference upgrade interrupted'); END;").unwrap();
         let original_epoch = epoch(&db.db);
@@ -380,6 +382,7 @@ fn empty_reference_indexes_preserve_valid_allocator_states_and_json_targets() {
             db.freeze_model_target("original-operation", "projection", &original, &target)
                 .unwrap();
             if version < 95 { crate::catalog::organization::remove_for_legacy_fixture(&db.db); }
+            if version < FORMAT { crate::catalog::external::inputs::restore_legacy_layout(&db.db); }
             db.db.pragma_update(None, "user_version", version).unwrap();
             let space = db.model_reference_space().unwrap();
             drop(db);

@@ -8,13 +8,18 @@ import { draftImageReferences } from '@/lib/images/references';
 import { externalAttachmentSupported } from './externalAttachments';
 import React from 'react';
 import { ComposerActionForm } from './ComposerActionForm';
-import { startThreadFromNavigation } from '@/lib/agent-runtime/threadNavigation';
+import { ExternalSessionGoalForm } from './ExternalSessionGoalForm';
+import { attachProcessTerminal } from '@/lib/attachProcessTerminal';
+import { openExternalConversationFromNavigation, startThreadFromNavigation } from '@/lib/agent-runtime/threadNavigation';
 import {
   createExternalAgentsHttpAPI,
+  decodeManagedTerminalRef,
+  encodeManagedTerminalRef,
   ExternalAgentError,
   getRuntimeEndpointGeneration,
   subscribeRuntimeEndpointChanged,
   type ExternalConversationSnapshot,
+  type ExternalConversation as ExternalConversationRecord,
   type ExternalItem,
   type ExternalTurn,
   type ExternalObservation,
@@ -33,6 +38,7 @@ import { HarnessIcon } from './HarnessIcon';
 import { Button } from '@/components/ui/button';
 import { Icon } from '@/components/icon/Icon';
 import { MarkdownRenderer } from '@/components/chat/MarkdownRenderer';
+import { renderTerminalOutput } from '@/components/chat/message/parts/toolOutput';
 import { ChatThinkingBlock } from '@/components/conversation/ChatThinkingBlock';
 import { CompletedWorkButton } from '@/components/conversation/CompletedWorkButton';
 import { completedWorkSteps, type WorkPartRole } from '@/components/conversation/completedWork';
@@ -51,16 +57,28 @@ import { Dialog, DialogContent, DialogHeader, DialogTitle } from '@/components/u
 import { ConversationScrollbar } from '@/components/conversation/ConversationScrollbar';
 import { ExternalOverview } from './ExternalOverview';
 import { ChatFileChangePreview } from '@/components/conversation/ChatFileChangePreview';
-import type { FileChangePreview } from '@/components/conversation/fileChangePreview';
+import { projectExternalFileChanges, type FileChangePreview } from '@/components/conversation/fileChangePreview';
 import { PartialJson } from '@/lib/interactive-ui/partial-json';
 import { openFileInMainEditor } from '@/lib/openFileInMainEditor';
+import { resourceIdFromWorkspacePath, workspacePathFromResourceId } from '@/lib/documents/path';
+import { revealResourceInEditor } from '@/lib/agent-editor/navigation';
+import { useMobilePages } from '@/contexts/mobile-pages';
+import type { ParsedFileReference } from '@/components/chat/fileReferenceParser';
 import { toast } from '@/components/ui';
 import { ChatAgentMessageBubble } from '@/components/conversation/ChatAgentMessageBubble';
 import { ExternalInteractionForm } from './ExternalInteractionForm';
+import { ExternalInputQueue } from './ExternalInputQueue';
 import { ExternalConnectionStatus } from './ExternalConnectionStatus';
 import { externalSessionInput, normalizeExternalSessionChoice } from './externalSessionChoice';
 import { removeDraftFile, attachmentImageReferences, selectThreadFiles, prepareDraftFiles } from '@/lib/agent-runtime/fileAttachments';
 import { ThreadAttachments, ThreadFileDrafts } from './ThreadAttachments';
+import { ExternalObservedContent, externalObservedText } from './ExternalObservedContent';
+
+function attachNativeTerminal(c: ExternalConversationRecord, handoff: string) {
+  const owner = c.executionSource?.resource_owner;
+  const session = owner?.kind === 'managed_host' ? encodeManagedTerminalRef({ resourceOwner: owner, sessionId: handoff }) : handoff;
+  attachProcessTerminal(c.cwd, session, c.title, owner);
+}
 
 const describe = (value: unknown): string =>
   typeof value === 'string' ? value : value === undefined ? '' : JSON.stringify(value, null, 2);
@@ -79,21 +97,41 @@ const heading = (item: ExternalItem) => {
     .filter(Boolean)
     .join(' · ');
 };
+function ObservedImages({ item }: { item: ExternalItem }) {
+  const { t } = useI18n();
+  const [selected, setSelected] = React.useState<number>();
+  const image = selected === undefined ? undefined : item.images?.[selected];
+  return <>
+    <div className="mb-3 flex flex-wrap gap-2">
+      {item.images?.map((value, index) => {
+        const number = value.reference ?? index + 1;
+        const label = t('chat.imageReference.token', { number });
+        return <button key={index} type="button" className="relative overflow-hidden rounded-lg border border-border"
+          onClick={() => setSelected(index)} aria-label={label}>
+          <img src={`data:${value.mimeType};base64,${value.data}`} className="size-24 object-cover" alt={label} />
+          <span className="absolute bottom-1 right-1 rounded bg-background/80 px-1 typography-micro text-muted-foreground">{number}</span>
+        </button>;
+      })}
+    </div>
+    {image && selected !== undefined && <ConversationImageViewer src={`data:${image.mimeType};base64,${image.data}`}
+      sourceId={`${item.id}:image:${selected}`} label={t('chat.imageReference.token', { number: image.reference ?? selected + 1 })}
+      onClose={() => setSelected(undefined)} />}
+  </>;
+}
 const Item = React.memo(function Item({
   item,
   active,
   expanded = false,
-  cwd,
+  openFile,
   readAttachment,
 }: {
   readAttachment(ref: string, signal: AbortSignal): Promise<Blob>;
   item: ExternalItem;
   active: boolean;
   expanded?: boolean;
-  cwd: string;
+  openFile(file: ParsedFileReference): void;
 }) {
   const { t } = useI18n();
-  const [image, setImage] = React.useState<{src:string;index:number}>();
   const json = React.useRef({ raw: '', reader: new PartialJson() });
   let input = item.tool?.input;
   if (typeof input === 'string' && input.trimStart().startsWith('{')) {
@@ -125,6 +163,7 @@ const Item = React.memo(function Item({
       })),
     };
   }, [item.tool?.name, item.tool?.status, filePath, content]);
+  const nativeChanges = React.useMemo(() => projectExternalFileChanges(item.blocks ?? []), [item.blocks]);
   if (item.kind === 'reasoning')
     return (
       <ChatThinkingBlock
@@ -146,11 +185,10 @@ const Item = React.memo(function Item({
         <MarkdownRenderer content={item.text} messageId={item.id} variant="assistant" />
       </ChatAgentMessageBubble>
     );
-  if (file)
-    return (
-      <ChatFileChangePreview
-        previewId={item.id}
-        file={file}
+  const previews = (nativeChanges.length ? nativeChanges : file ? [file] : []).map((change, index) => <ChatFileChangePreview
+        key={JSON.stringify([change.path, index])}
+        previewId={nativeChanges.length ? `${item.id}:file:${index}` : item.id}
+        file={change}
         phase={
           item.tool?.status === 'failed'
             ? 'failed'
@@ -160,14 +198,13 @@ const Item = React.memo(function Item({
                 ? 'generating'
                 : 'applying'
         }
-        onOpen={() => {
-          const path = /^(?:[A-Za-z]:[\\/]|[\\/])/.test(file.path) ? file.path : `${cwd}/${file.path}`;
-          if (!openFileInMainEditor(cwd, path)) toast.error(t('external.fileUnavailable'));
-        }}
-      />
-    );
-  if (item.kind === 'tool' && item.tool)
-    return (
+        onOpen={() => openFile({ path: change.path })}
+      />);
+  if (file && !nativeChanges.length && !item.images?.length && !item.blocks?.length) return <>{previews}</>;
+  if (item.kind === 'tool' && item.tool) {
+    const command = item.blocks?.find(block => block.kind === 'command');
+    return <>
+      {previews}
       <ToolDisclosure id={`tool:${item.id}`} initiallyExpanded={expanded} className="my-2">
         <summary className="flex min-w-0 cursor-pointer items-center gap-2 py-2 typography-meta text-muted-foreground">
           <Icon name={item.tool.command ? 'terminal' : 'code-box'} className="size-3.5 shrink-0" />
@@ -184,58 +221,45 @@ const Item = React.memo(function Item({
           <Icon name="arrow-right-s" className="size-3" />
         </summary>
         <div className="space-y-3 border-l border-border/60 pl-4">
-          <pre className="max-h-72 overflow-y-auto whitespace-pre-wrap break-all typography-meta text-muted-foreground">
+          <ExternalObservedContent blocks={item.blocks} openFile={openFile} />
+          {item.images?.length ? <ObservedImages item={item} /> : null}
+          {item.tool.input !== undefined && <pre className="max-h-72 overflow-y-auto whitespace-pre-wrap break-all typography-meta text-muted-foreground">
             {describe(item.tool.input)}
-          </pre>
-          {item.tool.output !== undefined && (
+          </pre>}
+          {command && typeof item.tool.output === 'string' && item.tool.output ?
+            <pre tabIndex={0} className="tool-process-output" data-conversation-tool-scroll="true">
+              {renderTerminalOutput(item.tool.output)}
+            </pre> : item.tool.output !== undefined && item.tool.output !== '' && (
             <pre className="max-h-96 overflow-y-auto whitespace-pre-wrap break-all typography-meta">
               {describe(item.tool.output)}
             </pre>
           )}
         </div>
       </ToolDisclosure>
-    );
+    </>;
+  }
+  const references = item.kind === 'user' && (item.contentReferences?.length || item.contentReferenceOccurrences?.length);
   return (
     <div
       data-conversation-user-message={item.kind === 'user' ? '' : undefined}
       className={item.kind === 'user' ? 'ml-auto w-fit max-w-full rounded-xl bg-[var(--chat-user-message-bg)] px-4 py-3 text-[var(--chat-user-message)]' : 'py-2'}
     >
-      {!(item.kind === 'user' && (item.contentReferences?.length || item.contentReferenceOccurrences?.length)) && item.images?.length ? (
-        <div className="mb-3 flex flex-wrap gap-2">
-          {item.images.map((value, index) => (
-            <button
-              key={index}
-              type="button"
-              className="relative overflow-hidden rounded-lg border border-border"
-              onClick={() => setImage({src:`data:${value.mimeType};base64,${value.data}`,index})}
-              aria-label={t('chat.imageReference.token', { number: value.reference ?? index + 1 })}
-            >
-              <img
-                src={`data:${value.mimeType};base64,${value.data}`}
-                className="size-24 object-cover"
-                alt={t('chat.imageReference.token', { number: value.reference ?? index + 1 })}
-              />
-              <span className="absolute bottom-1 right-1 rounded bg-background/80 px-1 typography-micro text-muted-foreground">
-                {value.reference ?? index + 1}
-              </span>
-            </button>
-          ))}
-        </div>
-      ) : null}
-      {item.kind === 'user' && (item.contentReferences?.length || item.contentReferenceOccurrences?.length) ? <ChatUserReferences message={{ role: 'user', timestamp: 0,
+      {!references && item.images?.length ? <ObservedImages item={item} /> : null}
+      {references ? <ChatUserReferences message={{ role: 'user', timestamp: 0,
         content: [{ type: 'text', text: item.text }, ...(item.images ?? []).map(image => ({ type: 'image' as const, ...image }))], contentReferences: item.contentReferences,
         contentReferenceOccurrences: item.contentReferenceOccurrences, fileAttachments: item.attachments, attachmentImageReferences: item.attachmentImageReferences }} messageId={item.id} plain={false} readAttachment={readAttachment} /> : <MarkdownRenderer
-        content={item.text}
+        content={externalObservedText(item)}
         messageId={item.id}
         isStreaming={active && !item.complete && item.kind === 'assistant'}
         variant={item.kind === 'notice' ? 'tool' : 'assistant'}
+        openFileLink={item.kind === 'assistant' ? openFile : undefined}
       />}
+      <ExternalObservedContent blocks={item.blocks} openFile={openFile} />
       <ThreadAttachments attachments={item.attachments} read={readAttachment} />
-      {image&&<ConversationImageViewer src={image.src} sourceId={`${item.id}:image:${image.index}`} label={t('chat.imageReference.token',{number:item.images?.[image.index]?.reference??image.index+1})} onClose={()=>setImage(undefined)}/>}
     </div>
   );
 });
-function TurnFooter({ turn, answer }: { turn: ExternalTurn; answer?: string }) {
+function TurnFooter({ turn, answer, fork }: { turn: ExternalTurn; answer?: string; fork?: () => void }) {
   const { t } = useI18n();
   const usage = turn.usage;
   const input = usage?.input,
@@ -264,7 +288,11 @@ function TurnFooter({ turn, answer }: { turn: ExternalTurn; answer?: string }) {
             <Icon name="file-copy" className="size-3.5" />
           </button>
         )}
-        <span>{t(`external.status.${turn.status}`)}</span>
+        {fork && <button type="button" className="flex size-6 items-center justify-center rounded hover:bg-interactive-hover hover:text-foreground"
+          title={t('external.history.forkHere')} aria-label={t('external.history.forkHere')} onClick={fork}>
+          <Icon name="git-branch" className="size-3.5" />
+        </button>}
+        {!turn.recordedOnly && <span>{t(`external.status.${turn.status}`)}</span>}
       </div>
       <div className="flex flex-wrap items-center justify-end gap-x-3 gap-y-1 tabular-nums">
         {usage?.scope === 'conversation' && <span>{t('external.conversationUsage')}</span>}
@@ -347,14 +375,16 @@ function projectExternalMessages(items: ExternalItem[], receipts: ExternalTurn[]
   return { groups, turns, work, receiptsById, lastGroupByTurn };
 }
 
-function Messages({ sessionId, items, activeTurn, cwd, receipts, replyHeader, readAttachment }: {
+function Messages({ sessionId, items, activeTurn, openFile, receipts, replyHeader, readAttachment, forkReply, harness }: {
   sessionId: string;
   readAttachment(ref: string, signal: AbortSignal): Promise<Blob>;
   items: ExternalItem[];
   activeTurn?: string;
-  cwd: string;
+  openFile(file: ParsedFileReference): void;
   receipts: ExternalTurn[];
   replyHeader(execution: ExternalTurn['execution']): React.ReactNode;
+  harness: string;
+  forkReply?: (id: string) => void;
 }) {
   const mode = useUIStore(state => state.chatRenderMode);
   const collapseWork = useUIStore(state => state.collapseCompletedWork);
@@ -385,7 +415,7 @@ function Messages({ sessionId, items, activeTurn, cwd, receipts, replyHeader, re
         const content = step && !expanded ? null : group.length === 1 ? (
           <Item readAttachment={readAttachment}
             item={first}
-            cwd={cwd}
+            openFile={openFile}
             active={first.turnId === activeTurn}
             expanded={mode === 'live'}
           />
@@ -398,7 +428,7 @@ function Messages({ sessionId, items, activeTurn, cwd, receipts, replyHeader, re
             </summary>
             <div className="border-l border-border/50 pl-4">
               {group.map((item) => (
-                <Item readAttachment={readAttachment} key={item.id} item={item} cwd={cwd} active={item.turnId === activeTurn} />
+                <Item readAttachment={readAttachment} key={item.id} item={item} openFile={openFile} active={item.turnId === activeTurn} />
               ))}
             </div>
           </ToolDisclosure>
@@ -415,6 +445,8 @@ function Messages({ sessionId, items, activeTurn, cwd, receipts, replyHeader, re
               <>
                 <TurnFooter
                   turn={receipt}
+                  {...(!activeTurn && forkReply && receipt.status !== 'interrupted' &&
+                    (receipt.forkCheckpoint || harness === 'codex' && receipt.nativeId) ? { fork: () => forkReply(receipt.id) } : {})}
                   answer={work.has(receipt.id)
                     ? turns.get(receipt.id)?.filter(item => item.kind === 'assistant' && !work.get(receipt.id)!.has(item)).map(item => item.text).join('\n\n')
                     : turns.get(receipt.id)?.filter(item => item.kind === 'assistant').at(-1)?.text}
@@ -439,9 +471,13 @@ export function ExternalConversationView({ id, readOnly = false, turnId }: { id:
 function ExternalConversationSession({ id, host, readOnly, turnId }: { id: string; host: number; readOnly: boolean; turnId?: string }) {
   const { t } = useI18n();
   const followUpBehavior = useMessageQueueStore(state => state.followUpBehavior);
+  const mobile = useMobilePages();
   const submitMode = React.useRef<'boundary' | 'next_run' | undefined>(undefined);
   const snapshotPublisher = React.useRef({}).current;
   const api = React.useMemo(() => createExternalAgentsHttpAPI(host), [host]);
+  const forkKeys = React.useRef(new Map<string, string>());
+  const terminalKeys = React.useRef(new Map<'resume' | 'copy', string>());
+  const forking = React.useRef(false);
   const settings = useExternalAgents();
   const [snapshot, setSnapshot] = React.useState<ExternalConversationSnapshot>();
   const [error, setError] = React.useState('');
@@ -459,6 +495,29 @@ function ExternalConversationSession({ id, host, readOnly, turnId }: { id: strin
   const mounted = React.useRef(true);
   React.useEffect(() => { mounted.current = true; return () => { mounted.current = false; }; }, []);
   const isCurrent = () => mounted.current && host === getRuntimeEndpointGeneration();
+  const forkReply = async (turn: string) => {
+    if (forking.current || !isCurrent()) return;
+    forking.current = true;
+    const key = forkKeys.current.get(turn) ?? crypto.randomUUID();
+    forkKeys.current.set(turn, key);
+    try {
+      const copy = await api.forkConversation(id, turn, key);
+      forkKeys.current.delete(turn);
+      if (isCurrent()) await openExternalConversationFromNavigation(copy.id);
+    } catch (error) {
+      if (isCurrent()) toast.error(error instanceof Error ? error.message : String(error));
+    } finally { forking.current = false; }
+  };
+  const openNativeTerminal = async (mode: 'resume' | 'copy') => {
+    const key = terminalKeys.current.get(mode) ?? crypto.randomUUID();
+    terminalKeys.current.set(mode, key);
+    const result = await api.openNativeTerminal(id, key, mode);
+    terminalKeys.current.delete(mode);
+    if (!isCurrent()) return;
+    if (result.id !== id) await openExternalConversationFromNavigation(result.id);
+    if (host === getRuntimeEndpointGeneration())
+      attachProcessTerminal(result.cwd, result.sessionId, snapshot?.conversation.title, decodeManagedTerminalRef(result.sessionId)?.resourceOwner);
+  };
   React.useEffect(() => { if (snapshot) useExternalAgentStore.getState().setSnapshot(snapshot, host, snapshotPublisher); }, [snapshot, host, snapshotPublisher]);
   React.useEffect(() => () => useExternalAgentStore.getState().clearSnapshot(id, host, snapshotPublisher), [id, host, snapshotPublisher]);
   const ensureConnected = (force: boolean | 'models' = false): Promise<ExternalConversationSnapshot | undefined> => {
@@ -530,7 +589,8 @@ function ExternalConversationSession({ id, host, readOnly, turnId }: { id: strin
       for (const event of events) {
         if (event.epoch !== current.observationEpoch || event.revision <= current.observationRevision)
           continue;
-        if (event.kind === 'item') items.set(event.item.id, event.item);
+        if (event.kind === 'native_activity') current = { ...current, nativeActivity: event.activity };
+        else if (event.kind === 'item') items.set(event.item.id, event.item);
         else if (event.kind === 'text_delta' || event.kind === 'tool_delta') {
           const old = items.get(event.id);
           if (!old || old.turnId !== event.turnId) {
@@ -694,6 +754,27 @@ function ExternalConversationSession({ id, host, readOnly, turnId }: { id: strin
     .filter(item => !turnId || item.turnId === turnId || item.turnId === consumedTurnId), [earlier, recentItems, turnId, consumedTurnId]);
   const keepLive = !turnId && Boolean(snapshot?.conversation.activeTurn);
   React.useEffect(() => keepLive ? retainParkingObservations(host) : undefined, [host, keepLive]);
+  const workRoot = snapshot?.conversation.executionSource?.live_root?.canonicalRoot ?? snapshot?.conversation.cwd;
+  const workOwner = snapshot?.conversation.executionSource?.resource_owner;
+  const workWorkspace = snapshot?.conversation.workspaceId;
+  const openFile = React.useCallback((file: ParsedFileReference) => {
+    if (!workRoot || file.path.includes('://')) return;
+    const path = /^(?:[A-Za-z]:[\\/]|[\\/])/.test(file.path) ? file.path : `${workRoot}/${file.path}`;
+    const resourceId = resourceIdFromWorkspacePath(workRoot, path);
+    if (!resourceId || resourceId.split('/').includes('..')) { toast.error(t('external.fileUnavailable')); return; }
+    const position = { ...(file.line ? { line: file.line } : {}), ...(file.column ? { column: file.column } : {}) };
+    if (workWorkspace) {
+      const location = { resourceOwner: workOwner ?? { kind: 'local' as const }, root: workRoot, workspaceId: workWorkspace };
+      if (mobile) {
+        mobile.openDocument({ path: workspacePathFromResourceId(workRoot, resourceId), directory: workRoot,
+          ...position, resource: { location, resourceId, ...position } });
+      } else {
+        revealResourceInEditor({ workspaceId: workWorkspace, workspaceRoot: workRoot, resourceId, resourceOwner: workOwner, ...position });
+      }
+    } else if (workOwner?.kind === 'managed_host' || !openFileInMainEditor(workRoot, path, position)) {
+      toast.error(t('external.fileUnavailable'));
+    }
+  }, [workRoot, workOwner, workWorkspace, mobile, t]);
   if (!snapshot)
     return (
       <p role="status" className="p-6 text-muted-foreground">
@@ -703,11 +784,12 @@ function ExternalConversationSession({ id, host, readOnly, turnId }: { id: strin
   const c = snapshot.conversation,
     activeTurn = c.activeTurn,
     active = snapshot.turns.find((v) => v.id === activeTurn);
+  const lastPlan = snapshot.items.filter(item => item.kind === 'plan').at(-1);
   const last = snapshot.turns.filter(turn => !turn.steering && !turn.consumedByTurnId).at(-1),
     queued = snapshot.turns.filter((v) => v.status === 'queued' && !v.steering);
   const capabilities = snapshot.capabilities ?? settings?.capabilityCache?.[c.configurationId]?.capabilities;
   const capabilitiesSource = snapshot.capabilities ? snapshot.capabilitiesSource ?? (snapshot.connected ? 'live' : 'cached') : capabilities ? 'cached' : undefined;
-  const canSteer = Boolean(snapshot.connected && capabilitiesSource === 'live' && capabilities?.steering && active && ['running', 'waiting_user'].includes(active.status));
+  const canSteer = Boolean(snapshot.connected && capabilitiesSource === 'live' && capabilities?.steering && active && !active.control && ['running', 'waiting_user'].includes(active.status));
   const deliveryMode = canSteer && followUpBehavior !== 'queue' ? 'steer' : 'next_turn';
   const model = draft.externalModels?.[c.configurationId] ?? '';
   const unresolvedInput = Boolean(draft.externalInput && !pending);
@@ -780,7 +862,8 @@ function ExternalConversationSession({ id, host, readOnly, turnId }: { id: strin
                     {t('external.history')}
                   </Button>
                 )}
-                <ImageReplyDraftContext.Provider value={readOnly?null:key}><Messages sessionId={JSON.stringify([threadHostKey(), 'external', id])} readAttachment={(ref, signal) => api.readAttachment(id, ref, signal)} items={messages} activeTurn={activeTurn} cwd={c.cwd} receipts={snapshot.turns} replyHeader={replyHeader} /></ImageReplyDraftContext.Provider>
+                <ImageReplyDraftContext.Provider value={readOnly?null:key}><Messages sessionId={JSON.stringify([threadHostKey(), 'external', id])} readAttachment={(ref, signal) => api.readAttachment(id, ref, signal)} items={messages} activeTurn={activeTurn} openFile={openFile} receipts={snapshot.turns} replyHeader={replyHeader}
+                    harness={c.harness} {...(!readOnly && c.nativeNamespace ? { forkReply: (turn: string) => void forkReply(turn) } : {})} /></ImageReplyDraftContext.Provider>
               </ToolDisclosureScope>
             </div>
           </div>
@@ -844,11 +927,7 @@ function ExternalConversationSession({ id, host, readOnly, turnId }: { id: strin
                     });
                   }}>{t('external.terminate')}</Button>
                 </div>}
-                {queued.length > 0 && (
-                  <p className="mb-2 typography-meta text-muted-foreground">
-                    {t('external.queued')} · {queued.length}
-                  </p>
-                )}
+                <ExternalInputQueue api={api} id={id} turns={queued} onChange={() => void refreshView.current()} />
               </div>
               <form
                 onSubmit={(event) => {
@@ -912,24 +991,34 @@ function ExternalConversationSession({ id, host, readOnly, turnId }: { id: strin
                   backendControls={controls}
                   prepareSendMode={mode => { submitMode.current = mode; }}
                   external={{ capabilities, source: capabilitiesSource, choice, delivery: active ? { mode: deliveryMode, canSteer } : undefined, disabled: pending || unresolvedInput, retryDisabled: Boolean(active) || queued.length > 0, retryDisabledReason: snapshot.connected && capabilities?.resume === false && !capabilities.modelsRefresh ? t('external.reconnectUnsupported') : undefined, onChange: changeChoice,
-                    onInteract: kind => { if (kind !== 'input' || !failure) void ensureConnected().catch(() => {}); }, onRetryModels: () => { void ensureConnected(capabilities?.modelsRefresh ? 'models' : true).catch(() => {}); } }}
-                  connectionStatus={<ExternalConnectionStatus snapshot={snapshot} name={settings?.agents.find(agent => agent.id === c.configurationId)?.name}
+                    onInteract: kind => { if (!c.terminalHandoff && (kind !== 'input' || !failure)) void ensureConnected().catch(() => {}); }, onRetryModels: () => { if (!c.terminalHandoff) void ensureConnected(capabilities?.modelsRefresh ? 'models' : true).catch(() => {}); } }}
+                  connectionStatus={c.terminalHandoff ? <Button variant="ghost" size="sm" onClick={() => attachNativeTerminal(c, c.terminalHandoff!)}>
+                    <Icon name="terminal-box" className="size-4" />{t('external.terminal.active')}
+                  </Button> : <ExternalConnectionStatus snapshot={snapshot} name={settings?.agents.find(agent => agent.id === c.configurationId)?.name}
                     busy={connecting} cancelling={cancelling} error={failure ?? (errorText || undefined)} reconnectDisabled={pending || Boolean(active) || queued.length > 0}
                     onReconnect={() => { void ensureConnected(true).catch(() => {}); }} onCancel={() => { void cancelConnection(); }}
                     onAuthenticate={methodId => { void act(() => api.authenticate(id, methodId), true); }} />}
                   backendCommands={capabilities?.commands}
+                  {...(c.harness === 'codex' && c.sessionId && !active && !c.needsReview && !c.terminalHandoff ? { onCompact: () =>
+                    void act(() => api.compact(id, crypto.randomUUID())) } : {})}
                   commandActions={{ tree: { run: () => setDetails(true) },
+                    ...(c.harness === 'codex' && c.sessionId && !c.terminalHandoff ? { goal: { content: (complete: () => void) => <ExternalSessionGoalForm api={api} id={id} done={complete} /> } } : {}),
                     new: { run: async () => { const next = await startThreadFromNavigation({ directory: c.cwd }); if (host === getRuntimeEndpointGeneration()) useThreadDraftStore.getState().patch(next, { harnessId: c.configurationId }); } },
                     rename: { content: complete => <ComposerActionForm initial={c.title} label={t('composer.name')} confirm={async title => { if (host !== getRuntimeEndpointGeneration()) throw new Error(t('composer.scope.changed')); await useExternalAgentStore.getState().update(id, { title }); }} onDone={complete} /> },
                     pin: { run: () => useExternalAgentStore.getState().update(id, { pinned: !c.pinned }), value: t(c.pinned ? 'sessions.sidebar.session.menu.unpin' : 'sessions.sidebar.session.menu.pin') },
                     archive: { run: () => useExternalAgentStore.getState().update(id, { archived: !c.archived }) },
                     delete: { content: complete => <ComposerActionForm danger description={t('sessions.sidebar.dialogs.deleteSession.single', { sessionTitle: c.title })} confirm={() => useExternalAgentStore.getState().update(id, { deleted: true })} onDone={complete} /> },
-                    terminal: { run: () => useUIStore.getState().openContextSurface(c.cwd, 'terminal') },
+                    terminal: { run: () => { if (c.terminalHandoff) attachNativeTerminal(c, c.terminalHandoff);
+                      else useUIStore.getState().openContextSurface(c.cwd, 'terminal'); } },
+                    ...(c.sessionId && c.nativeNamespace && !active && !c.terminalHandoff &&
+                      (c.executionSource?.resource_owner.kind !== 'managed_host' || c.executionSource.mode === 'live_root') && ['codex', 'claude'].includes(c.harness)
+                      ? { 'terminal-resume': { run: () => openNativeTerminal('resume') },
+                          'terminal-copy': { run: () => openNativeTerminal('copy') } } : {}),
                   }}
                   modelDisabled={pending}
                   attachmentDisabled={pending || unresolvedInput}
                   imageDisabled={!capabilities?.images}
-                  sendDisabled={pending || unresolvedInput || Boolean(c.needsReview) || capabilities?.images === false && hasDraftInlineImages(draft) || (!draft.text.trim() && !draft.images.length && !draft.files?.length && !draft.markerObjects?.length)}
+                  sendDisabled={pending || unresolvedInput || Boolean(c.needsReview || c.terminalHandoff) || capabilities?.images === false && hasDraftInlineImages(draft) || (!draft.text.trim() && !draft.images.length && !draft.files?.length && !draft.markerObjects?.length)}
                   pending={pending}
                   active={Boolean(active)}
                   retrying={false}
@@ -940,8 +1029,9 @@ function ExternalConversationSession({ id, host, readOnly, turnId }: { id: strin
                   onGoal={() => {}}
                   hasInput={Boolean(draft.text.trim() || draft.images.length || draft.files?.length || draft.markerObjects?.length)}
                   onWorkspace={() => setDetails(true)}
-                  workspaceLabel={c.privateWorkspace ? t('thread.composer.chatOnly') : formatDirectoryName(c.cwd)}
-                  workspacePath={c.cwd}
+                  workspaceLabel={c.privateWorkspace ? t('thread.composer.chatOnly') : workOwner?.kind === 'managed_host'
+                    ? `${t('thread.composer.workLocationRemote')} · ${formatDirectoryName(c.cwd)}` : formatDirectoryName(c.cwd)}
+                  workspacePath={workOwner?.kind === 'managed_host' ? undefined : c.cwd}
                   imageReferences={draftImageReferences(draft)} attachmentNames={draft.files?.map(file => file.filename) ?? []}
                   skills={[]}
                 >
@@ -962,9 +1052,11 @@ function ExternalConversationSession({ id, host, readOnly, turnId }: { id: strin
         <ExternalOverview
           id={id}
           status={active?.status ?? last?.status}
-          planText={snapshot.items.filter((item) => item.kind === 'plan').at(-1)?.text}
+          planText={lastPlan?.text}
+          planBlock={lastPlan?.blocks?.find(block => block.kind === 'plan')}
           cwd={c.cwd}
           connected={snapshot.connected}
+          activity={snapshot.nativeActivity}
         />
         {scrollElement && <ConversationScrollbar viewport={scrollElement} trackRef={track} />}
       </div>

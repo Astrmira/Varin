@@ -1184,7 +1184,13 @@ pub(crate) fn collect_payloads(db: &Connection) -> Result<()> {
     db.execute("UPDATE followup_events SET content_ref=NULL WHERE content_ref IS NOT NULL
         AND NOT EXISTS(SELECT 1 FROM followup_event_matches m JOIN followups f ON f.id=m.followup_id LEFT JOIN followup_occurrences o ON o.id=m.occurrence_id LEFT JOIN input_queue q ON q.id=o.input_id
             WHERE m.event_id=followup_events.id AND m.discarded=0 AND json_extract(f.body,'$.state')!='cancelled'
-            AND (m.occurrence_id IS NULL OR (o.input_id IS NULL AND (json_extract(o.body,'$.external_delivery') IS NULL OR EXISTS(SELECT 1 FROM external_turns x WHERE x.id=json_extract(o.body,'$.external_delivery.turn_id') AND json_extract(x.body,'$.status') IN ('queued','awaiting_input','preparing') AND (json_extract(x.body,'$.consumedByTurnId') IS NULL OR EXISTS(SELECT 1 FROM external_turns consumer WHERE consumer.id=json_extract(x.body,'$.consumedByTurnId') AND json_extract(consumer.body,'$.status') IN ('queued','preparing')))))) OR (q.state='queued' AND json_extract(q.body,'$.origin.activation.state') NOT IN ('cancelled','failed'))))
+            AND (m.occurrence_id IS NULL OR (o.input_id IS NULL AND (json_extract(o.body,'$.external_delivery') IS NULL OR EXISTS(
+                SELECT 1 FROM external_turns x WHERE x.id=json_extract(o.body,'$.external_delivery.turn_id')
+                  AND json_extract(x.body,'$.status') IN ('queued','awaiting_input','preparing')
+                  AND NOT EXISTS(SELECT 1 FROM external_input_executions e JOIN external_turns consumer ON consumer.id=e.turn_id
+                    WHERE e.input_id=x.id AND e.role<>'primary'
+                    AND json_extract(consumer.body,'$.status') NOT IN ('queued','preparing'))
+            ))) OR (q.state='queued' AND json_extract(q.body,'$.origin.activation.state') NOT IN ('cancelled','failed'))))
         AND NOT EXISTS(SELECT 1 FROM followups f
             JOIN followup_event_sources s ON s.id=followup_events.source_id
             WHERE json_extract(f.body,'$.trigger.kind')='plugin_event' AND json_extract(f.body,'$.state')!='cancelled'

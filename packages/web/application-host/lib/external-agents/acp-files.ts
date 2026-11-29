@@ -1,10 +1,11 @@
 import path from "node:path";
 import { randomUUID } from "node:crypto";
+import { isDeepStrictEqual } from "node:util";
 import type { KernelScopedClient } from "../kernel/kernel-client.js";
 
 export type AcpFileRequest =
   | { action: "read"; path: string; line?: number; limit?: number }
-  | { action: "write"; path: string; content: string };
+  | { action: "write"; path: string; content: string; recoveryTurnId?: string };
 export type AcpFileAccess = (
   input: AcpFileRequest,
   signal?: AbortSignal,
@@ -14,6 +15,7 @@ export interface AcpFileContext {
   workspaceId: string;
   rootId: string;
   canonicalRoot: string;
+  conversationId?: string;
 }
 
 /** ACP text operations use the existing native file owner and its version conflicts.
@@ -40,19 +42,19 @@ export function createAcpFileAccess(
       rootId: context.rootId,
       path: relative.replaceAll("\\", "/"),
     };
-    const capture = async (version?: string) => {
+    const capture = async (version?: string, store = false) => {
       const result = await context.client.fileCapture(
         {
           ...address,
           operationId: `acp-capture:${randomUUID()}`,
-          store: false,
+          store,
           ...(version ? { expectedReadVersion: version } : {}),
         },
         signal,
       );
       if (typeof result.stateJson !== "string")
         throw new Error("File state is unavailable");
-      return result.stateJson;
+      return { stateJson: result.stateJson, ownerId: typeof result.ownerId === "string" ? result.ownerId : undefined };
     };
     if (input.action === "read") {
       for (const value of [input.line, input.limit])
@@ -78,7 +80,7 @@ export function createAcpFileAccess(
           throw new Error("File reader made no progress");
         offset = result.content.nextOffset;
       }
-      observed.set(absolute, await capture(version));
+      observed.set(absolute, (await capture(version)).stateJson);
       if (input.line !== undefined || input.limit !== undefined) {
         const start = (input.line ?? 1) - 1;
         content = content
@@ -93,37 +95,40 @@ export function createAcpFileAccess(
     }
     if (input.action !== "write" || typeof input.content !== "string")
       throw new Error("ACP text content is required");
-    const expected = observed.get(absolute) ?? (await capture());
-    const previous = JSON.parse(expected) as { mode?: number };
-    const stored = await context.client.putBlob(
-      Buffer.from(input.content, "utf8"),
-      `acp-text:${randomUUID()}`,
-      signal,
-    );
+    const original = observed.get(absolute);
+    const journal = context.conversationId && input.recoveryTurnId
+      ? { conversationId: context.conversationId, turnId: input.recoveryTurnId } : undefined;
+    const captured = journal || original === undefined ? await capture(undefined, Boolean(journal)) : undefined;
     try {
-      signal?.throwIfAborted();
-      const result = await context.client.fileApply({
-        ...address,
-        operationId: `acp-write:${randomUUID()}`,
-        expectedJson: expected,
-        ownerId: stored.ownerId,
-        targetJson: JSON.stringify({
-          kind: "regular-file",
-          objectHash: stored.hash,
-          byteLength: stored.byteLength,
-          ...(previous.mode === undefined ? {} : { mode: previous.mode }),
-        }),
-      });
-      if (result.status === "conflict")
+      const expected = original ?? captured!.stateJson;
+      const previous = JSON.parse(expected) as { mode?: number };
+      if (captured && !isDeepStrictEqual(previous, JSON.parse(captured.stateJson)))
         throw new Error(
           "File changed since it was read. Read the current file before writing.",
         );
-      if (result.status !== "applied" || typeof result.stateJson !== "string")
-        throw new Error("File write did not complete");
-      observed.set(absolute, result.stateJson);
-      return {};
+      const stored = await context.client.putBlob(Buffer.from(input.content, "utf8"), `acp-text:${randomUUID()}`, signal);
+      try {
+        signal?.throwIfAborted();
+        const result = await context.client.fileApply({
+          ...address,
+          operationId: `acp-write:${randomUUID()}`,
+          expectedJson: expected,
+          ownerId: stored.ownerId,
+          ...(journal ? { externalJournalBinding: { ...journal, ...(captured?.ownerId ? { beforeOwnerId: captured.ownerId } : {}) } } : {}),
+          targetJson: JSON.stringify({
+            kind: "regular-file",
+            objectHash: stored.hash,
+            byteLength: stored.byteLength,
+            ...(previous.mode === undefined ? {} : { mode: previous.mode }),
+          }),
+        });
+        if (result.status === "conflict") throw new Error("File changed since it was read. Read the current file before writing.");
+        if (result.status !== "applied" || typeof result.stateJson !== "string") throw new Error("File write did not complete");
+        observed.set(absolute, result.stateJson);
+        return {};
+      } finally { await context.client.releaseBlob(stored.ownerId); }
     } finally {
-      await context.client.releaseBlob(stored.ownerId);
+      if (captured?.ownerId) await context.client.releaseBlob(captured.ownerId);
     }
   };
 }

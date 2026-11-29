@@ -119,7 +119,7 @@ impl ExternalHistoryRead {
 impl Catalog {
     pub fn capture_external_conversation_history(&self, caller_run: &str, identity: &str, query: Value) -> Result<ExternalHistoryRead> {
         let id = self.resolve_external_agent(identity)?.ok_or_else(|| RuntimeError::NotFound("External Agent".into()))?;
-        self.require_external_conversation_access(caller_run, &id)?;
+        let conversation = self.require_external_conversation_access(caller_run, &id)?;
         let selected_turn = if identity.contains('/') {
             match self.resolve_execution_reference(identity)?.target {
                 model_references::ExecutionTarget::External {turn_id, ..} => turn_id,
@@ -129,7 +129,14 @@ impl Catalog {
         if query["kind"] != "item" {
             let _: super::super::family::FamilyReadQuery = serde_json::from_value(query.clone())?;
         }
-        let mut statement = self.db.prepare("SELECT native_id,turn_id,body FROM external_items WHERE conversation_id=?1 AND (?2 IS NULL OR turn_id=?2) ORDER BY rowid")?;
+        let sql = if conversation.get("nativeHistoryPage").is_some() {
+            "SELECT i.id,i.turn_id,i.body FROM external_items i JOIN external_turns t ON t.id=i.turn_id
+             WHERE i.conversation_id=?1 AND (?2 IS NULL OR i.turn_id=?2)
+             ORDER BY coalesce(json_extract(t.body,'$.historyPage'),0),i.rowid"
+        } else {
+            "SELECT id,turn_id,body FROM external_items WHERE conversation_id=?1 AND (?2 IS NULL OR turn_id=?2) ORDER BY rowid"
+        };
+        let mut statement = self.db.prepare(sql)?;
         let items = statement.query_map(params![id,selected_turn], |row| Ok((row.get::<_,String>(0)?,row.get::<_,String>(1)?,row.get::<_,String>(2)?)))?
             .map(|row| { let (item,turn,reference)=row?; Ok(json!({"itemId":item,"turnId":turn,"reference":serde_json::from_str::<Value>(&reference)?})) })
             .collect::<Result<Vec<_>>>()?;

@@ -9,6 +9,7 @@ Bridges external coding-agent CLIs and harnesses (Codex, Claude Code, Pi RPC, an
 | [`service.ts`](service.ts), [`routes.ts`](routes.ts) | `ExternalAgentsService` lifecycle/connection pool, SSE observation (`/api/external-agents/observe`), and `/api/external-agents/*` action & attachment routes |
 | [`adapter.ts`](adapter.ts), [`transport.ts`](transport.ts), [`context-usage.ts`](context-usage.ts), [`interaction-form.ts`](interaction-form.ts) | Common `HarnessConnection` contract, JSON-RPC/process transport, protocol context-usage tracking, and structured interaction forms |
 | [`codex.ts`](codex.ts), [`claude.ts`](claude.ts), [`claude-bridge.ts`](claude-bridge.ts), [`claude-worker.ts`](claude-worker.ts), [`claude-content.ts`](claude-content.ts) | Dedicated Codex and Claude Code SDK/worker adapters |
+| [`native-sessions.ts`](native-sessions.ts), [`codex-history.ts`](codex-history.ts), [`claude-history.ts`](claude-history.ts), [`pi-history.ts`](pi-history.ts), [`acp-history.ts`](acp-history.ts) | Original session identity, directory and transcript reads, native checkpoints, and history item projection |
 | [`pi.ts`](pi.ts), [`pi-content.ts`](pi-content.ts), [`pi-version.ts`](pi-version.ts) | Pi >=1.5 delta-only RPC adapter and version gate |
 | [`acp.ts`](acp.ts), [`acp-content.ts`](acp-content.ts), [`acp-files.ts`](acp-files.ts), [`acp-interactions.ts`](acp-interactions.ts), [`acp-options.ts`](acp-options.ts), [`hermes-gateway.ts`](hermes-gateway.ts) | Generic ACP protocol adapter, native-owner file bridge, permission/form interactions, and Hermes gateway bridge |
 | [`profiles.ts`](profiles.ts), [`profile-launch.ts`](profile-launch.ts), [`dedicated-options.ts`](dedicated-options.ts), [`installations.ts`](installations.ts), [`installed-executable.ts`](installed-executable.ts), [`executor-discovery.ts`](executor-discovery.ts), [`capability-cache.ts`](capability-cache.ts) | Built-in CLI profiles, executable discovery/installation, delegation executor choices, and launch-keyed capability cache |
@@ -22,3 +23,27 @@ Bridges external coding-agent CLIs and harnesses (Codex, Claude Code, Pi RPC, an
 - **Immutable inputs & receipts**: Attachments are captured into immutable storage (`attachment-capture.ts`) before reaching an adapter—never forwarded as raw untrusted paths. Steering acknowledgements (`HarnessSteeringReceipt`) are native transport ACKs, never proof the model read the input.
 - **Capability cache & usage**: `capability-cache.ts` keys only on launch identity (`command`/`args`), caching protocol metadata only (never auth methods, credentials, or transient errors). `context-usage.ts` reports self-reported protocol values separately from Varin's native usage ledger.
 - **Managed remote execution**: Target Hosts retain source bytes, capture, and code-exchange mutations locally without creating a target product Thread; the coordinator holds only Catalog records and receipts.
+- **Native session history**: Short-lived readers work independently of the
+  live prompt connection. Paired target Hosts verify
+  the session directory before returning history. The coordinator issues
+  references scoped to the principal, configuration and native store. Catalog
+  inserts the binding and first page together. Older pages commit both content
+  and cursor, and a recovered native turn keeps its original product identity.
+- **Pending inputs**: Catalog 104 moves original and edited input content into
+  `external_inputs`. Queue edits use the same transaction boundary as taking
+  work from the queue. The input key continues to identify the original
+  receipt and the next execution reads the latest committed attachment set.
+- **Connection events**: Host subscriptions receive input-scoped starts, items,
+  interactions, usage and settlement through one event stream. Protocol
+  adapters that still expose prompt callbacks feed the same stream through
+  the compatibility boundary in `adapter.ts`.
+- **Controlled file changes**: ACP writes use a file grant scoped to the
+  original external conversation and transport. The native file transaction
+  retains the original before-image and the confirmed after-image for the
+  external execution. Files edited through direct CLI or shell access require
+  separate checkpoint evidence for Recovery.
+- **Terminal handoff**: The Catalog holds session ownership while the terminal
+  owner runs the Agent's resume command. A managed Host resolves its installed
+  executable, verifies the session and live directory, and returns the existing
+  terminal protocol identity. An observer can reconnect to the same terminal
+  and await its exit and writer release.

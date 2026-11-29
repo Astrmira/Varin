@@ -9,6 +9,7 @@ const states: Record<string, I18nKey> = {
   ready: 'harness.threads.state.running', stopping: 'chat.children.stopping',
   preparation_failed: 'chat.children.preparationFailed',
   waiting: 'harness.threads.state.waiting', completed: 'harness.threads.state.completed',
+  idle: 'harness.threads.state.idle',
   failed: 'harness.threads.state.failed', cancelled: 'harness.threads.state.cancelled',
   settling: 'chat.children.settling',
   waiting_user: 'external.status.waiting_user', interrupted: 'external.status.interrupted',

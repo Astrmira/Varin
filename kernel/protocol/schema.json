@@ -2779,8 +2779,10 @@
       "operationId": {"type": "string"}, "workspaceId": {"type": "string"}, "rootId": {"type": "string"}, "paths": {"type": "string[]"}, "store": {"type": "boolean"}, "leaseId": {"type": "string"}, "expectedStatesJson": {"type": "string", "optional": true}
     }},
     "KernelFileJournalBinding": {"fields":{"anchor":{"type":"RecoveryAnchor"},"sourceMode":{"type":"SourceMode"},"tool":{"type":"string"},"beforeOwnerId":{"type":"string","optional":true}}},
+    "KernelExternalFileJournalBinding": {"fields":{"conversationId":{"type":"string"},"turnId":{"type":"string"},"beforeOwnerId":{"type":"string","optional":true}}},
     "KernelFileApplyParams": {"fields": {
       "journalBinding": {"type":"KernelFileJournalBinding","optional":true},
+      "externalJournalBinding": {"type":"KernelExternalFileJournalBinding","optional":true},
       "operationId": {"type": "string"}, "workspaceId": {"type": "string"}, "reservationOperationId": {"type":"string","optional":true}, "rootId": {"type": "string"}, "path": {"type": "string"}, "targetJson": {"type": "string"}, "expectedJson": {"type": "string", "optional": true}, "ownerId": {"type": "string", "optional": true}, "recordId": {"type": "string", "optional": true}, "slot": {"type": "string", "optional": true}, "leaseId": {"type": "string", "optional": true}
     }},
     "KernelFileMkdirParams": {"fields": {
@@ -2936,7 +2938,7 @@
     "KernelBranchObjectsParams": {"fields": {"branchId": {"type": "string"}, "includeRevisions": {"type": "boolean", "optional": true}, "cursor": {"type": "number", "optional": true}, "pageSize": {"type": "number", "optional": true}}},
     "KernelBranchDeleteParams": {"fields": {"operationId": {"type": "string"}, "branchId": {"type": "string"}}},
     "KernelPinReadParams": {"fields": {"pinId": {"type": "string"}, "paths": {"type": "string[]", "optional": true}, "roots": {"type": "string[]", "optional": true}, "includeEntries": {"type": "boolean", "optional": true}, "cursor": {"type": "number", "optional": true}, "pageSize": {"type": "number", "optional": true}}},
-    "RecoveryConversation": {"taggedUnion":{"thread":{"threadId":"string","branchId":"string"}}},
+    "RecoveryConversation": {"taggedUnion":{"thread":{"threadId":"string","branchId":"string"},"external":{"conversationId":"string"}}},
     "KernelFileRecoveryParams": {"fields":{"workspaceId":{"type":"string"},"rootId":{"type":"string"},"threadId":{"type":"string"},"operationId":{"type":"string","optional":true},"sourceRunId":{"type":"string","optional":true},"journal":{"type":"RecoveryAnchor","optional":true},"sourceMode":{"type":"string","optional":true},"arguments":{"type":"Record<string, unknown>"}}},
     "KernelWorkspaceIdentityParams": {"fields":{"workspaceId":{"type":"string"}}},
     "KernelRecoveryReference": {"fields": {"slot": {"type": "string"}, "objectHash": {"type": "string"}, "ownerId": {"type": "string", "optional": true}}},

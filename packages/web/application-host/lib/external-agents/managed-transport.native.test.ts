@@ -8,6 +8,9 @@ import {createLiveSourceOwner} from '../kernel/live-source.js';
 import {createManagedSourceService} from '../harness/managed-source-service.js';
 import {registerManagedRemoteRoutes} from '../harness/managed-remote-routes.js';
 import {createManagedRemoteTargetRegistry} from '../harness/managed-remote-client.js';
+import {decodeManagedTerminalRef} from '@varin/application-client';
+import {createIsolatedTerminalSessionApi} from '../terminal/isolated-session-api.test-helper.js';
+import {createManagedTerminalOwner,managedTerminalSessionId} from '../terminal/managed-owner.js';
 import {ExternalAgentsService} from './service.js';
 const cleanups:Array<()=>Promise<unknown>>=[];
 afterEach(async()=>{for(const cleanup of cleanups.splice(0).reverse())await cleanup();});
@@ -19,6 +22,10 @@ it('executes the original external Harness on the target Host, streams, resumes 
   const script=path.join(target.root,'remote-program.mjs');
   await writeFile(script,`import{createInterface}from'node:readline';import{appendFileSync,readFileSync}from'node:fs';
 if(process.argv.includes('--version')){console.log('remote fixture 1');process.exit(0)}
+if(process.argv[2]==='resume'){
+  appendFileSync('terminal-sessions',process.argv[3]+'\\n');
+  createInterface({input:process.stdin}).once('line',()=>process.exit(0));
+}else{
 appendFileSync('executions',JSON.stringify({cwd:process.cwd(),program:process.argv[1]})+'\\n');
 const send=v=>process.stdout.write(JSON.stringify(v)+'\\n');const reply=(id,result)=>send({jsonrpc:'2.0',id,result});let n=0;
 createInterface({input:process.stdin}).on('line',line=>{const m=JSON.parse(line);
@@ -26,15 +33,21 @@ if(m.method==='initialize')reply(m.id,{userAgent:'remote fixture'});
 if(m.method==='model/list')reply(m.id,{data:[{id:'remote-model',model:'remote-model',displayName:'Remote'}]});
 if(m.method==='collaborationMode/list'||m.method==='permissionProfile/list')reply(m.id,{data:[]});
 if(m.method==='thread/start'||m.method==='thread/resume'){appendFileSync('sessions',m.method+'\\n');reply(m.id,{thread:{id:'target-native-session'}})}
+if(m.method==='thread/read')reply(m.id,{thread:{id:'target-native-session',cwd:${JSON.stringify(await realpath(directory))},name:'Remote session',status:{type:'idle'}}});
+if(m.method==='thread/turns/list')reply(m.id,{data:[]});
 if(m.method==='turn/start'){if(m.params.input[0].text.startsWith('read:'))appendFileSync('delivered',readFileSync(m.params.input[0].text.slice(5)));const id='turn-'+(++n);reply(m.id,{turn:{id}});send({method:'turn/started',params:{threadId:'target-native-session',turn:{id}}});send({method:'item/agentMessage/delta',params:{threadId:'target-native-session',turnId:id,itemId:'answer'+n,delta:'REMOTE:'+m.params.input[0].text}});send({method:'turn/completed',params:{threadId:'target-native-session',turn:{id,status:'completed'}}})}
-});`);
+});}`);
   const make=(native:typeof target,managed?:ConstructorParameters<typeof ExternalAgentsService>[0]['managed'])=>new ExternalAgentsService({kernel:native.client,spawn:native.service.spawn,
     directory:native.root,...(managed?{managed}:{}),resolveWorkspace:async cwd=>{const found=await native.documents.resolveWorkspace({path:cwd});return{workspaceId:found.workspaceId,root:(await native.documents.inspectWorkspace(found.workspaceId)).root};}});
   const targetService=make(target);cleanups.push(()=>targetService.close());
+  const terminal=createIsolatedTerminalSessionApi({documents:target.documents},b);
+  cleanups.push(()=>terminal.shutdown());
   const settings=await targetService.settings();await targetService.configure({defaultAgent:'remote-only',agents:[{id:'remote-only',name:'Target Fixture',harness:'codex',enabled:true,command:process.execPath,args:[script]}]},settings.revision,'target-config');
   const live=createLiveSourceOwner({kernel:target.client,documents:{getWorkspace:async id=>{const value=await target.documents.inspectWorkspace(id);return{root:value.root,hostId:'target'};},resolveWorkspace:input=>target.documents.resolveWorkspace(input)}});
   const sources=createManagedSourceService({kernel:target.client,hostId:'target',documents:target.documents,validateLiveSource:live.validate,prepareExternalLiveSource:live.prepare,
     prepareSource:async()=>{throw new Error('Native Thread preparation must not be used by external Harness');},externalSettings:signal=>targetService.settings(signal),
+    terminal:createManagedTerminalOwner({terminal:()=>terminal,documents:target.documents}),
+    externalNativeSessions:targetService.managedNativeSessions,externalTerminalLaunch:(session,hostId)=>targetService.nativeTerminalLaunch(session,hostId),
     externalLaunch:(id,harness,session,signal)=>targetService.managedLaunch(id,harness,session,signal)});
   const app=express();app.use(express.json());
   registerManagedRemoteRoutes(app,{service:{hostId:'target',sources:()=>sources,identity:async()=>({protocolVersion:1,hostId:'target',capabilities:['sources'],machine:{machineId:'managed:target',kind:'managed-remote',state:'available'}})} as never,
@@ -44,7 +57,8 @@ if(m.method==='turn/start'){if(m.params.input[0].text.startsWith('read:'))append
   const endpoint=`http://127.0.0.1:${(server.address() as import('node:net').AddressInfo).port}`;
   const registry=createManagedRemoteTargetRegistry({coordinatorHostId:'coordinator',kernel:coordinator.client,resources:{} as never,readSettings:async()=>({desktopHosts:[{id:'target-connection',apiUrl:endpoint}]})});
   const resourceOwner=(await registry.sourceTargets()).targets[0]!.resourceOwner;
-  const service=make(coordinator,()=>({coordinatorHostId:'coordinator',source:registry.source}));cleanups.push(()=>service.close());
+  const managed=()=>({coordinatorHostId:'coordinator',source:registry.source});
+  let service=make(coordinator,managed);cleanups.push(()=>service.close());
   expect((await service.settings(undefined,resourceOwner)).agents.some(a=>a.id==='remote-only')).toBe(true);
   expect((await service.settings()).agents.some(a=>a.id==='remote-only')).toBe(false);
   const conversation=await service.create({key:'remote',configurationId:'remote-only',source:{resourceOwner,path:directory}},'principal');
@@ -55,6 +69,15 @@ if(m.method==='turn/start'){if(m.params.input[0].text.startsWith('read:'))append
   const remote=await registry.source(resourceOwner);
   const saved=await service.inspect(conversation.id) as typeof conversation & {transport:{id:string;authorityId:string;resourceEpoch:string}};
   const address={coordinatorHostId:'coordinator',authorityId:saved.transport.authorityId,resourceEpoch:saved.transport.resourceEpoch};
+  await remote.externalFile({ ...address, processId: saved.transport.id,
+    input: { action: 'write', path: 'journalled.txt', content: 'target write', recoveryTurnId: first.id } });
+  const journal = target.client.scoped(await target.client.issueGrant({grantId:'external-target-journal-check',
+    owningWorkspace:conversation.executionSource!.workspace_id,executionWorkspace:conversation.executionSource!.execution_workspace_id,
+    capabilities:['recovery','recovery.maintenance'],pathScopes:['']}));
+  expect(await journal.recoveryChangeList({workspaceId:conversation.executionSource!.workspace_id,
+    conversation:{kind:'external',conversationId:conversation.id}})).toMatchObject({
+      turns:[{executionId:first.id,status:'ready'}],changes:[{path:'journalled.txt',before:{kind:'missing'},after:{kind:'regular-file'}}],
+    });
   await writeFile(path.join(directory,'original.txt'),'original remote bytes');
   const capture={...address,key:'capture-original',path:'original.txt'};
   const captured=await remote.externalCapture({...capture,action:'capture'}) as {contentHash:string;byteLength:number};
@@ -90,6 +113,17 @@ if(m.method==='turn/start'){if(m.params.input[0].text.startsWith('read:'))append
   const executionRoot=await realpath(directory);
   expect((await readFile(path.join(directory,'executions'),'utf8')).trim().split('\n').map(v=>JSON.parse(v))).toEqual([{cwd:executionRoot,program:script},{cwd:executionRoot,program:script}]);
   expect(await readFile(path.join(directory,'sessions'),'utf8')).toBe('thread/start\nthread/resume\n');
+  const handoff=await service.openNativeTerminal(conversation.id,'terminal','resume','principal');
+  const terminalRef=decodeManagedTerminalRef(handoff.sessionId)!;
+  expect(terminalRef.resourceOwner).toEqual(resourceOwner);
+  await vi.waitFor(async()=>expect(await readFile(path.join(directory,'terminal-sessions'),'utf8')).toBe('target-native-session\n'),{timeout:5000});
+  await service.close();
+  service=make(coordinator,managed);
+  await expect(service.connect(conversation.id)).rejects.toMatchObject({code:'session_in_terminal'});
+  await remote.terminal({coordinatorHostId:'coordinator',sessionId:managedTerminalSessionId('principal',terminalRef.sessionId),
+    command:{action:'write',inputId:'exit-native-cli',data:'exit\r'}});
+  await vi.waitFor(async()=>expect((await service.inspect(conversation.id)).terminalHandoff).toBeUndefined(),{timeout:5000});
+  await service.connect(conversation.id);
   const current=(await service.read(conversation.id)).conversation;await service.update(conversation.id,current.revision,{deleted:true},'delete');
   const stored=await service.inspect(conversation.id) as typeof conversation & {transport:{state:string}};expect(stored.transport.state).toBe('closed');
   expect((await targetService.list())).toEqual([]);

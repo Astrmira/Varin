@@ -42,6 +42,7 @@ export function registerExternalAgentRoutes(
   const authorize = async (id: string, owner: string | null, signal?: AbortSignal) => {
     const conversation = await service.inspect(id, signal);
     if ((conversation.principalId ?? null) !== owner) throw new ExternalAgentError('forbidden', 'Conversation access denied', 403);
+    return conversation;
   };
   const childrenFor = async (owner: string | null, signal?: AbortSignal) => {
     const children = await service.children();
@@ -98,6 +99,15 @@ export function registerExternalAgentRoutes(
     'installation-log': ['id', 'resourceOwner'],
     detect: ['id', 'resourceOwner'],
     list: [],
+    'native-sessions': ['configurationId', 'resourceOwner', 'cwd', 'search', 'cursor'],
+    'native-history': ['configurationId', 'resourceOwner', 'reference', 'cursor'],
+    'adopt-native-session': ['configurationId', 'resourceOwner', 'reference', 'key'],
+    'fork-native-session': ['configurationId', 'resourceOwner', 'reference', 'key', 'checkpoint'],
+    'rename-native-session': ['configurationId', 'resourceOwner', 'reference', 'title'],
+    'fork-conversation': ['id', 'turnId', 'key'],
+    compact: ['id', 'key'],
+    'session-goal': ['id', 'command'],
+    'open-native-terminal': ['id', 'key', 'mode'],
     children: [],
     'child-presentation': ['operationId'],
     create: ['key', 'configurationId', 'cwd', 'title', 'organization', 'source'],
@@ -107,6 +117,9 @@ export function registerExternalAgentRoutes(
     continue: ['id'],
     disconnect: ['id'],
     send: ['id', 'key', 'input', 'options'],
+    'queued-input': ['id', 'turnId'],
+    'edit-queued-input': ['id', 'turnId', 'revision', 'text', 'attachments'],
+    'withdraw-queued-input': ['id', 'turnId', 'revision'],
     stop: ['id', 'turnId', 'force'],
     respond: ['id', 'requestId', 'response'],
     update: ['id', 'expectedRevision', 'patch'],
@@ -128,7 +141,8 @@ export function registerExternalAgentRoutes(
         if (['configure', 'installations', 'installation-log'].includes(action) && resolveAuthContext &&
             !hasHostConnectionAccess(auth, action === 'configure' ? 'configuration' : 'execution'))
           throw new ExternalAgentError('forbidden', 'External program management requires Host configuration access', 403);
-        if (['read', 'connect', 'authenticate', 'continue', 'disconnect', 'send', 'stop', 'respond', 'update'].includes(action)) await authorize(string(body.id), owner, controller.signal);
+        if (['read', 'connect', 'authenticate', 'continue', 'disconnect', 'send', 'stop', 'respond', 'update',
+          'queued-input', 'edit-queued-input', 'withdraw-queued-input', 'fork-conversation', 'compact', 'session-goal', 'open-native-terminal'].includes(action)) await authorize(string(body.id), owner, controller.signal);
         const resourceOwner = () => body.resourceOwner === undefined
           ? service.defaultResourceOwner(owner) : parseSourceResourceOwner(body.resourceOwner);
         let result: unknown;
@@ -159,6 +173,62 @@ export function registerExternalAgentRoutes(
           case 'list':
             result = (await service.list(controller.signal)).filter(conversation => (conversation.principalId ?? null) === owner);
             break;
+          case 'native-sessions':
+          case 'native-history':
+          case 'rename-native-session':
+          case 'fork-native-session':
+          case 'adopt-native-session': {
+            if (resolveAuthContext && !hasHostConnectionAccess(auth, 'execution'))
+              throw new ExternalAgentError('forbidden', 'Browsing native Agent sessions requires Host execution access', 403);
+            const placement = await resourceOwner();
+            const selection = { configurationId: string(body.configurationId), ...(placement ? { resourceOwner: placement } : {}) };
+            const cursor = body.cursor === undefined ? {} : { cursor: string(body.cursor) };
+            if (action === 'native-sessions') {
+              result = await service.nativeSessions({
+                ...selection, ...cursor,
+                ...(body.cwd === undefined ? {} : { cwd: string(body.cwd) }),
+                ...(body.search === undefined ? {} : { search: string(body.search) }),
+              }, owner, controller.signal);
+            } else {
+              const selected = { ...selection, reference: string(body.reference) };
+              if (action === 'native-history') result = await service.nativeHistory({ ...selected, ...cursor }, owner, controller.signal);
+              else if (action === 'rename-native-session') result = await service.renameNativeSession({ ...selected, title: string(body.title) }, owner, controller.signal);
+              else if (action === 'fork-native-session') result = await service.forkNativeSession({
+                ...selected, key: string(body.key), ...(body.checkpoint === undefined ? {} : { checkpoint: string(body.checkpoint) }),
+              }, owner, controller.signal);
+              else result = await service.adoptNativeSession({ ...selected, key: string(body.key) }, owner, controller.signal);
+            }
+            break;
+          }
+          case 'fork-conversation':
+            if (resolveAuthContext && !hasHostConnectionAccess(auth, 'execution'))
+              throw new ExternalAgentError('forbidden', 'Copying a native Agent session requires Host execution access', 403);
+            result = await service.forkConversation(string(body.id), string(body.turnId), string(body.key), owner, controller.signal);
+            break;
+          case 'compact':
+            result = await service.compact(string(body.id), string(body.key), controller.signal);
+            break;
+          case 'open-native-terminal':
+            if (resolveAuthContext && !hasHostConnectionAccess(auth, 'execution'))
+              throw new ExternalAgentError('forbidden', 'Opening a terminal requires Host execution access', 403);
+            if (body.mode !== 'resume' && body.mode !== 'copy') throw new ExternalAgentError('invalid_request', 'Choose resume or copy');
+            result = await service.openNativeTerminal(string(body.id), string(body.key), body.mode, owner, controller.signal);
+            break;
+          case 'session-goal': {
+            const input = object(body.command);
+            const id = string(body.id);
+            if (input.action === 'get') result = await service.sessionGoal(id, { action: 'get' }, controller.signal);
+            else if (input.action === 'clear') result = await service.sessionGoal(id, { action: 'clear', key: string(input.key) }, controller.signal);
+            else if (input.action === 'set') {
+              const objective = string(input.objective);
+              const amount = input.tokenBudget;
+              if (amount !== undefined && amount !== null && (typeof amount !== 'number' || !Number.isSafeInteger(amount) || amount <= 0))
+                throw new ExternalAgentError('invalid_goal', 'The goal token budget must be a positive integer');
+              const budget = amount === undefined ? {} : { tokenBudget: amount };
+              result = await service.sessionGoal(id, { action: 'set', key: string(input.key), objective, ...budget }, controller.signal);
+            } else throw new ExternalAgentError('invalid_goal', 'Choose a valid goal action');
+            break;
+          }
           case 'children':
             result = (await childrenFor(owner, controller.signal)).map((c) => ({
               operationId: c.operation_id,
@@ -203,6 +273,18 @@ export function registerExternalAgentRoutes(
             break;
           case 'connect':
             result = await service.connect(string(body.id));
+            break;
+          case 'queued-input':
+            result = await service.queuedInput(string(body.id), string(body.turnId), controller.signal);
+            break;
+          case 'edit-queued-input':
+            if (typeof body.text !== 'string') throw new ExternalAgentError('invalid_input', 'Enter valid message text');
+            if (body.attachments !== undefined && (!Array.isArray(body.attachments) || body.attachments.some(ref => typeof ref !== 'string' || !ref.startsWith('attachment:'))))
+              throw new ExternalAgentError('invalid_attachments', 'Use retained attachment references');
+            result = await service.editQueuedInput(string(body.id), string(body.turnId), number(body.revision), body.text, body.attachments as string[] | undefined, controller.signal);
+            break;
+          case 'withdraw-queued-input':
+            result = await service.withdrawQueuedInput(string(body.id), string(body.turnId), number(body.revision), controller.signal);
             break;
           case 'authenticate':
             result = await service.authenticate(string(body.id), string(body.methodId));
@@ -271,7 +353,8 @@ export function registerExternalAgentRoutes(
   app.get('/api/external-agents/observe', requireAuth, async (req, res) => {
     try {
       const id = string(req.query.id);
-      if (id !== '*') { await authorize(id, await principal(req, res)); await service.read(id); }
+      const conversation = id !== '*' ? await authorize(id, await principal(req, res)) : undefined;
+      if (conversation?.deleted) throw new ExternalAgentError('conversation_deleted', 'Conversation is unavailable', 404);
       if (res.destroyed) return;
       res
         .status(200)
@@ -282,7 +365,7 @@ export function registerExternalAgentRoutes(
         // A slow reader reconnects to a current snapshot; it does not hold the harness.
         if (!writable) res.end();
         return writable;
-      });
+      }, conversation);
       res.once('close', close);
       if (res.destroyed) close();
     } catch (error) {

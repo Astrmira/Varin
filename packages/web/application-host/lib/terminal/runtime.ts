@@ -307,7 +307,10 @@ export function createTerminalRuntime({
       COLORFGBG: themeMode === 'light' ? '0;15' : '15;0',
     };
     env.NODE_CHANNEL_FD = '';
-    delete env.BASH_XTRACEFD; delete env.BASH_ENV; delete env.ENV; delete env.ELECTRON_RUN_AS_NODE;
+    delete env.BASH_XTRACEFD; delete env.BASH_ENV; delete env.ENV;
+    // Only a trusted explicit launch can opt into the bundled Node runtime.
+    if (spawn.env?.ELECTRON_RUN_AS_NODE !== '1' || spawn.executable !== process.execPath)
+      delete env.ELECTRON_RUN_AS_NODE;
     stripAppImageArgv0Leak(env);
     const launch = resolveLinuxPtyLaunch(spawn.executable, spawn.args);
     const options = { name: 'xterm-256color', cwd, cols, rows, env, ...(process.platform === 'win32' ? { useConpty: true } : {}) };
@@ -856,20 +859,29 @@ export function createTerminalRuntime({
       if (session.failure) { const failure = session.failure; queueMicrotask(() => { if (active) handler(failure); }); }
       return { dispose: () => { active = false; session.errorListeners.delete(handler); } };
     },
-    waitForExit() {
-      if (session.failure) return Promise.reject(session.failure);
+    async waitForExit(signal) {
+      signal?.throwIfAborted();
+      if (session.failure) throw session.failure;
       if (session.status === 'exited') {
-        return Promise.resolve({ exitCode: session.exitCode, signal: session.signal });
+        await session.writerReleasePromise;
+        return { exitCode: session.exitCode, signal: session.signal };
       }
-      return new Promise((resolve, reject) => {
-        const disposable = makeHandle(session).onExit((event) => {
+      const exit = await new Promise<{ exitCode: number | null; signal: number | null }>((resolve, reject) => {
+        const cleanup = () => {
           disposable.dispose(); errors?.dispose();
-          resolve({ exitCode: event.exitCode, signal: event.signal });
+          signal?.removeEventListener('abort', cancelled);
+        };
+        const cancelled = () => { cleanup(); reject(signal!.reason); };
+        const disposable = makeHandle(session).onExit((event) => {
+          cleanup(); resolve({ exitCode: event.exitCode, signal: session.signal });
         });
         const errors = makeHandle(session).onError?.((error) => {
-          disposable.dispose(); errors?.dispose(); reject(error);
+          cleanup(); reject(error);
         });
+        signal?.addEventListener('abort', cancelled, { once: true });
       });
+      await session.writerReleasePromise;
+      return exit;
     },
     async terminate(force = false) {
       const processToTerminate = session.process;

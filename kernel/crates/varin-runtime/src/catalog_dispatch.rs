@@ -639,7 +639,7 @@ impl ChildDispatchSelection {
                 || (choice.binding.configuration_id == *executor && choice.binding.resource_owner.as_ref() == source_owner.or(Some(&local)))).collect::<Vec<_>>();
             if matches.len() != 1 { return Err(RuntimeError::Invalid(format!("Executor {executor} is unavailable or ambiguous on this source Host; use executors to select a concrete configuration"))); }
             let choice = matches[0];
-            if choice.binding.resource_owner.as_ref() != source_owner.or(Some(&local)) {
+            if source_owner.is_some_and(|source| choice.binding.resource_owner.as_ref() != Some(source)) {
                 let location = |owner: &launches::SourceResourceOwner| match owner {
                     launches::SourceResourceOwner::Local => "host:local".to_owned(),
                     launches::SourceResourceOwner::ManagedHost {host_id,..} => format!("host:{host_id}"),

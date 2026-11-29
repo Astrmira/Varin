@@ -8,7 +8,7 @@ import { workLocationCapabilities } from '../kernel/work-location-capabilities.j
 /** The target Host admits its own Source resources. Catalog execution facts stay
  * with the coordinator; this adapter stores neither operations nor grants. */
 import { createHash, randomUUID } from 'node:crypto';
-import { lstat } from 'node:fs/promises';
+import { lstat, mkdir } from 'node:fs/promises';
 import { isDeepStrictEqual } from 'node:util';
 import { parseProjectSourceSelection, type ThreadPrepareSource, type ThreadPreparedSource } from '@varin/application-client';
 import type { DocumentAuthority } from '../documents/authority.js';
@@ -19,6 +19,7 @@ import { admitMaterializedRoot, originalMaterializationLocation } from '../kerne
 import { SourceAdmissionError, sourceReadError } from '../kernel/source-admission-error.js';
 import { normalizeThreadSourcePreparation } from '../kernel/thread-sources.js';
 import { assertResourcePathAllowed } from '../workspace/resource-access.js';
+import { nativeSessionStore } from '../external-agents/native-sessions.js';
 import { canonicalizePathIdentity, normalizePathIdentity } from '../workspace/path-safety.js';
 import { createManagedAttachmentImport } from './managed-attachment-import.js';
 import { ManagedSourceDrainedError } from './managed-source-drain.js';
@@ -48,6 +49,10 @@ export interface ManagedSourceServiceOptions {
   externalDetect?:(id:string,signal?:AbortSignal)=>Promise<import('@varin/application-client').ExternalAgentDetection>;
   externalInspect?:(id:string,refresh:boolean,signal?:AbortSignal)=>Promise<import('@varin/application-client').ExternalExecutorInspection>;
   externalSettings?:(signal?:AbortSignal,discover?:boolean)=>Promise<import('@varin/application-client').ExternalAgentSettings>;
+  externalNativeSessions?: import('../external-agents/native-sessions.js').NativeSessionReader;
+  externalTerminalLaunch?: (session: import('../external-agents/native-sessions.js').NativeTerminalSession, hostId: string) =>
+    Promise<import('../terminal/session-api.js').TerminalSpawnSpec>;
+  privateExternalRoot?: string;
   externalConfigure?: (value: Pick<import('@varin/application-client').ExternalAgentSettings, 'agents' | 'defaultAgent'>, revision: number, key: string) => Promise<import('@varin/application-client').ExternalAgentSettings>;
   externalInstallations?: (input: import('@varin/application-client').ExternalAgentInstallationRequest, signal?: AbortSignal) => Promise<import('@varin/application-client').ExternalAgentInstallations>;
   externalInstallationLog?: (id: string, signal?: AbortSignal) => Promise<string>;
@@ -128,6 +133,11 @@ export function createManagedSourceService(options: ManagedSourceServiceOptions)
   const requireReadPrincipal = (principal: ManagedSourcePrincipal, coordinator: string): void => {
     requirePrincipal(principal, coordinator);
     if (!principal.capabilities.includes('filesystem:read')) throw new SourceAdmissionError('source_authority_denied');
+  };
+  const externalLaunch = async (...args: Parameters<NonNullable<ManagedSourceServiceOptions['externalLaunch']>>) => {
+    const launch = await options.externalLaunch!(...args);
+    const namespace = (await nativeSessionStore(launch.binding.configuration, launch.env, options.hostId))?.namespace;
+    return { ...launch, binding: { ...launch.binding, ...(namespace ? { nativeNamespace: namespace } : {}) } };
   };
   const requireExternalManagement = (principal: ManagedSourcePrincipal, coordinator: string) => {
     requireReadPrincipal(principal, coordinator);
@@ -367,6 +377,26 @@ export function createManagedSourceService(options: ManagedSourceServiceOptions)
       if(!options.externalSettings)throw new SourceAdmissionError('source_unavailable');
       return options.externalSettings(signal, input.discover === true);
     },
+    async externalNativeSessions(principal, input, signal) {
+      requireReadPrincipal(principal, input.coordinatorHostId);
+      if (!options.externalNativeSessions || !principal.capabilities.includes('filesystem:read') ||
+          !principal.capabilities.includes('terminal:use') || !principal.capabilities.includes('process:control'))
+        throw new SourceAdmissionError('source_authority_denied');
+      const query = input.query;
+      if (!query || !['list', 'read', 'fork', 'rename'].includes(query.action) || typeof input.configurationId !== 'string' ||
+          ((query.action === 'list' || query.action === 'read') && query.cursor !== undefined && typeof query.cursor !== 'string') ||
+          (query.action === 'list' && ((query.cwd !== undefined && typeof query.cwd !== 'string') ||
+            (query.search !== undefined && typeof query.search !== 'string'))) ||
+          (query.action !== 'list' && (typeof query.nativeId !== 'string' || typeof query.namespace !== 'string')) ||
+          ((query.action === 'read' || query.action === 'fork') && query.cwd !== undefined && typeof query.cwd !== 'string') ||
+          (query.action === 'rename' && (typeof query.title !== 'string' || !query.title.trim())) ||
+          (query.action === 'fork' && query.checkpoint !== undefined && typeof query.checkpoint !== 'string'))
+        throw new SourceAdmissionError('source_changed');
+      if (query.action === 'rename' && !principal.capabilities.includes('filesystem:write'))
+        throw new SourceAdmissionError('source_authority_denied');
+      const canRead = (cwd: string) => assertResourcePathAllowed(cwd, principal.allowedDirectories).then(() => true, () => false);
+      return options.externalNativeSessions(input.configurationId, query, options.hostId, canRead, signal);
+    },
     async externalFile(principal, input, signal) {
       requireReadPrincipal(principal, input.coordinatorHostId);
       if (input.input.action === 'write' && !principal.capabilities.includes('filesystem:write')) throw new SourceAdmissionError('source_authority_denied');
@@ -376,8 +406,9 @@ export function createManagedSourceService(options: ManagedSourceServiceOptions)
       const key = `${input.authorityId}:${input.resourceEpoch}:${input.processId}`;
       let files = externalFiles.get(key);
       if (!files) {
+        const conversationId = authority.scope.conversationId;
         files = createAcpFileAccess(async () => ({ client: kernel.scoped(kernel.sourceAuthorityGrant(authority)), workspaceId: authority.source.workspace_id,
-          rootId: authority.physicalRoot!.rootId, canonicalRoot: authority.physicalRoot!.canonicalRoot }));
+          rootId: authority.physicalRoot!.rootId, canonicalRoot: authority.physicalRoot!.canonicalRoot, conversationId }));
         externalFiles.set(key, files);
       }
       return files(input.input, signal);
@@ -401,7 +432,18 @@ export function createManagedSourceService(options: ManagedSourceServiceOptions)
       requireReadPrincipal(principal,input.coordinatorHostId);
       if (!options.prepareExternalLiveSource || input.resourceOwner.kind !== 'managed_host' || input.resourceOwner.hostId !== options.hostId
         || !input.conversationId || !['terminal:use','process:control'].every(c=>principal.capabilities.includes(c))) throw new SourceAdmissionError('source_authority_denied');
-      let resolved = await documents.resolveWorkspace({path:input.path});
+      let root = input.path;
+      if (root === undefined) {
+        if (input.privateDirectory !== true || !principal.capabilities.includes('filesystem:write'))
+          throw new SourceAdmissionError('source_authority_denied');
+        if (principal.allowedDirectories?.length === 1) root = principal.allowedDirectories[0];
+        else if (!principal.allowedDirectories?.length && options.privateExternalRoot) {
+          root = options.privateExternalRoot;
+          await mkdir(root, { recursive: true, mode: 0o700 });
+        }
+        if (!root) throw new SourceAdmissionError('source_unavailable');
+      }
+      let resolved = await documents.resolveWorkspace({path:root});
       if(input.expectedWorkspaceId && input.expectedWorkspaceId!==resolved.workspaceId)throw new SourceAdmissionError('source_changed');
       const workspace = await documents.admitWorkspaceRegistration(resolved.workspaceId,signal);
       await assertResourcePathAllowed(workspace.canonicalPath, principal.allowedDirectories);
@@ -440,17 +482,52 @@ export function createManagedSourceService(options: ManagedSourceServiceOptions)
     },
     async terminal(principal,input,signal){requireReadPrincipal(principal,input.coordinatorHostId);if(!options.terminal)throw new SourceAdmissionError('source_unavailable');return options.terminal.command(principal,input,signal);},
     async terminalStream(principal,input,emit,signal){requireReadPrincipal(principal,input.coordinatorHostId);if(!options.terminal)throw new SourceAdmissionError('source_unavailable');return options.terminal.stream(principal,input,emit,signal);},
+    async externalTerminal(principal, input, signal) {
+      requireReadPrincipal(principal, input.coordinatorHostId);
+      if (!options.terminal || !['terminal:use','process:control'].every(cap => principal.capabilities.includes(cap))
+        || typeof input.sessionId !== 'string' || !input.sessionId) throw new SourceAdmissionError('source_authority_denied');
+      if (input.action === 'wait') return options.terminal.waitForExit(principal, input, signal);
+      if (input.action === 'inspect') {
+        const terminal = await options.terminal.inspectExternal(principal, input);
+        return terminal ? { state: 'opened', terminal } : { state: 'unavailable' };
+      }
+      if (input.action !== 'open') throw new SourceAdmissionError('source_changed');
+      let cwd: string, spawn: import('../terminal/session-api.js').TerminalSpawnSpec;
+      try {
+        const { source, native } = input;
+        if (!options.externalTerminalLaunch || !options.externalNativeSessions || !source?.live_root
+          || source.mode !== 'live_root' || !native || !['codex', 'claude'].includes(native.harness)
+          || ![native.configurationId, native.nativeId, native.namespace].every(value => typeof value === 'string' && value))
+          throw new SourceAdmissionError('source_unavailable');
+        await registration(source, signal, false, principal);
+        cwd = source.live_root.canonicalRoot;
+        await assertResourcePathAllowed(cwd, principal.allowedDirectories);
+        const original = await options.externalNativeSessions(native.configurationId,
+          { action: 'describe', namespace: native.namespace, nativeId: native.nativeId }, options.hostId,
+          async originalCwd => normalizePathIdentity(await canonicalizePathIdentity(originalCwd)) === normalizePathIdentity(cwd), signal);
+        if (original.action !== 'describe' || original.namespace !== native.namespace || original.session.nativeId !== native.nativeId)
+          throw new Error('Original external Agent session is unavailable in this working directory');
+        if (original.session.state === 'active') throw new Error('Original external Agent session is still active');
+        spawn = await options.externalTerminalLaunch(native, options.hostId);
+      } catch (error) {
+        return { state: 'not-started', message: error instanceof Error ? error.message : String(error) };
+      }
+      // The installed program and exact native working directory came from the
+      // target's owners. After dispatch, only its real PTY receipt can settle it.
+      const terminal = await options.terminal.resumeExternal(principal, { ...input, cwd, spawn });
+      return { state: 'opened', terminal };
+    },
     async externalBinding(principal, input, signal) {
       requireReadPrincipal(principal,input.coordinatorHostId);
       if (!['terminal:use','process:control'].every(c => principal.capabilities.includes(c)) || !options.externalLaunch) throw new SourceAdmissionError('source_authority_denied');
       await registration(input.source,signal,false,principal);
-      return (await options.externalLaunch(input.configurationId,input.harness,input.sessionId,signal)).binding;
+      return (await externalLaunch(input.configurationId,input.harness,input.sessionId,signal)).binding;
     },
     async externalSpawn(principal,input,signal) {
       if (!['terminal:use','process:control'].every(c => principal.capabilities.includes(c)) || !options.externalLaunch) throw new SourceAdmissionError('source_authority_denied');
       const authority = await admit(principal,input,signal);
       if (authority.purpose !== 'external_harness' || authority.scope.kind !== 'external' || authority.operationId !== input.processId || authority.scope.transportId !== input.processId || !authority.physicalRoot) throw new SourceAdmissionError('source_changed');
-      const launch = await options.externalLaunch(input.launch.configuration.id,input.launch.configuration.harness,input.sessionId,signal);
+      const launch = await externalLaunch(input.launch.configuration.id,input.launch.configuration.harness,input.sessionId,signal);
       if (!isDeepStrictEqual(launch.binding,input.launch)) throw new Error('Original target external Harness configuration changed');
       signal?.throwIfAborted();
       let gateway = externalGateways.get(input.processId);

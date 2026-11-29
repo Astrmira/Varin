@@ -523,8 +523,24 @@ export function createKernelProcessService(options: Options) {
   };
   return {
     spawn: (command: string, args: readonly string[], input: ManagedProgramSpawnOptions) => trackedLaunch(command, args, input, "pipe"),
-    async fileContext(cwd: string, admission?: ManagedProcessAdmission) {
+    async fileContext(cwd: string, admission?: ManagedProcessAdmission, external?: { conversationId: string; transportId: string }) {
       const resolved = await context(cwd, admission);
+      if (external) {
+        const { workspaceId, executionWorkspaceId, canonicalRoot } = resolved.identity;
+        const grant = await options.client.issueGrant({ grantId: 'external-files:' + randomUUID(), owningWorkspace: workspaceId,
+          executionWorkspace: executionWorkspaceId, threadId: external.conversationId, operationId: external.transportId,
+          externalTransportId: external.transportId, capabilities: ['storage.read', 'storage.write'], pathScopes: [''] });
+        try {
+          const client = options.client.scoped(grant);
+          const { rootId } = await client.fileRootRegister({ workspaceId, executionWorkspaceId, canonicalRoot });
+          if (typeof rootId !== 'string') throw new Error('Original external file root is unavailable');
+          return { client, workspaceId, rootId, canonicalRoot, conversationId: external.conversationId,
+            close: () => options.client.retireGrant(grant.grantId) };
+        } catch (error) {
+          await options.client.retireGrant(grant.grantId);
+          throw error;
+        }
+      }
       return { client: resolved.client, workspaceId: resolved.identity.workspaceId, rootId: resolved.rootId, canonicalRoot: resolved.identity.canonicalRoot };
     },
     async removeProgram(directory: string): Promise<void> {

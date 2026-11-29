@@ -3,6 +3,10 @@ use super::*;
 use serde::Deserialize;
 #[path = "catalog_external_history.rs"]
 pub mod history;
+#[path = "catalog_external_native_history.rs"]
+pub mod native_history;
+#[path = "catalog_external_inputs.rs"]
+pub(super) mod inputs;
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(
@@ -53,6 +57,8 @@ pub enum ExternalCommand {
         execution_source: Option<super::launches::SourceSelection>,
         parent: Option<Value>,
         private_workspace: Option<bool>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        native_history: Option<native_history::NativeHistory>,
         #[serde(default, deserialize_with = "principals::optional_principal", skip_serializing_if = "Option::is_none")]
         principal_id: Option<Option<String>>,
     },
@@ -64,6 +70,16 @@ pub enum ExternalCommand {
         #[serde(default, deserialize_with="principals::optional_principal")] principal_id:Option<Option<String>>,
     },
     List,
+    NativeBindings { namespace: String, session_ids: Vec<String>, principal_id: Option<String> },
+    BeginNativeOperation { key: String, intent: Value },
+    FinishNativeOperation { key: String, intent: Value, receipt: Value },
+    BeginTerminalHandoff { id: String, session_id: String },
+    EndTerminalHandoff { id: String, session_id: String },
+    NativeHistoryHead { id: String },
+    QueuedInput { id: String, turn_id: String },
+    EditQueuedInput { id: String, turn_id: String, revision: u64, input: Value },
+    WithdrawQueuedInput { id: String, turn_id: String, revision: u64 },
+    SyncNativeHistory { id: String, native_history: native_history::NativeHistory },
     /// Trusted owner metadata, including tombstones; does not read Harness history.
     Inspect { id: String },
     ConnectionActivity { id: String },
@@ -100,6 +116,7 @@ pub enum ExternalCommand {
     Bind {
         id: String,
         session_id: String,
+        namespace: Option<String>,
     },
     Reconnected {
         id: String,
@@ -120,6 +137,7 @@ pub enum ExternalCommand {
         key: String,
         input: Value,
     },
+    AdmitCompaction { id: String, key: String },
     /// Additional input has its own durable identity, not an independent execution.
     SteerAdmit { id: String, key: String, input: Value, target_turn_id: String },
     SteerPrepare { id: String, turn_id: String, target_turn_id: String },
@@ -175,6 +193,55 @@ mod tests {
     }
     fn create(c: &mut Catalog, id: &str) {
         call(c,json!({"action":"create","id":id,"key":id,"configurationId":"codex","harness":"codex","title":"Task","cwd":"/workspace"})).unwrap();
+    }
+    #[test]
+    fn native_history_reuses_a_binding_and_pages_older_items_before_live_work() {
+        let directory = Fixture::new();
+        let mut c = Catalog::open(directory.path()).unwrap();
+        let turn = |id: &str| json!({
+            "nativeId":id,"status":"completed",
+            "items":[{"id":"message","kind":"assistant","text":id,"complete":true}]
+        });
+        let creation = |id: &str, namespace: &str| json!({
+            "action":"create","id":id,"key":id,"configurationId":"codex","harness":"codex",
+            "title":"Task","cwd":"/workspace","nativeHistory":{
+                "namespace":namespace,"sessionId":"same-id","turns":[turn("recent")],"nextCursor":"older-page"
+            }
+        });
+        let id = "external:first";
+        assert_eq!(call(&mut c, creation(id, "host-a")).unwrap()["id"], id);
+        assert_eq!(call(&mut c, creation("external:second", "host-a")).unwrap()["id"], id);
+        assert_eq!(call(&mut c, creation("external:remote", "host-b")).unwrap()["id"], "external:remote");
+
+        let newest = call(&mut c, json!({"action":"read","id":id})).unwrap();
+        let before = newest["previous"].as_u64().unwrap();
+        let older = json!({"action":"sync_native_history","id":id,"nativeHistory":{
+            "namespace":"host-a","sessionId":"same-id","before":"older-page","turns":[turn("oldest")]
+        }});
+        call(&mut c, older.clone()).unwrap();
+        call(&mut c, older).unwrap();
+        let page = call(&mut c, json!({"action":"read","id":id,"before":before})).unwrap();
+        assert_eq!(page["items"][0]["text"], "oldest");
+        assert_eq!(page["items"].as_array().unwrap().len(), 1);
+        assert_eq!(page["previous"], Value::Null);
+        let history = call(&mut c, json!({"action":"read","id":id})).unwrap();
+        assert_eq!(history["items"][0]["turnId"], history["turns"][0]["id"]);
+        assert_eq!(history["items"][1]["text"], "recent");
+
+        let admitted = call(&mut c, json!({"action":"admit","id":id,"key":"send","input":{"text":"continue"}})).unwrap();
+        let turn_id = admitted["id"].as_str().unwrap();
+        call(&mut c, json!({"action":"begin","id":id,"turnId":turn_id})).unwrap();
+        call(&mut c, json!({"action":"observe","id":id,"turnId":turn_id,"status":"running","nativeId":"lost-result"})).unwrap();
+        call(&mut c, json!({"action":"observe","id":id,"turnId":turn_id,"status":"interrupted"})).unwrap();
+        call(&mut c, json!({"action":"sync_native_history","id":id,"nativeHistory":{
+            "namespace":"host-a","sessionId":"same-id","turns":[turn("lost-result")],
+            "reconcile":{"turnId":turn_id,"nativeId":"lost-result"}
+        }})).unwrap();
+        let product_turn = call(&mut c, json!({"action":"inspect_turn","id":id,"turnId":turn_id})).unwrap();
+        assert_eq!(product_turn["status"], "completed");
+        let history = call(&mut c, json!({"action":"read","id":id})).unwrap();
+        assert_eq!(history["items"].as_array().unwrap().len(), 3);
+        assert_eq!(history["items"][2]["turnId"], turn_id);
     }
     #[test]
     fn external_steering_has_a_durable_input_receipt_and_one_real_execution() {
@@ -549,6 +616,32 @@ mod tests {
     }
 
     #[test]
+    fn old_external_input_keeps_its_receipt_when_the_queued_payload_changes() {
+        let directory = Fixture::new();
+        let mut c = Catalog::open(directory.path()).unwrap();
+        let id = "external:queued-edit";
+        create(&mut c, id);
+        let admitted = json!({"action":"admit","id":id,"key":"original","input":{"text":"first"}});
+        let receipt = call(&mut c, admitted.clone()).unwrap();
+        let turn_id = receipt["id"].as_str().unwrap();
+        inputs::restore_legacy_layout(&c.db);
+        c.db.pragma_update(None, "user_version", 103).unwrap();
+        drop(c);
+
+        let mut c = Catalog::open(directory.path()).unwrap();
+        let edit = json!({"action":"edit_queued_input","id":id,"turnId":turn_id,"revision":1,"input":{"text":"edited"}});
+        assert_eq!(call(&mut c, edit.clone()).unwrap()["inputRevision"], 2);
+        assert!(call(&mut c, edit).is_err());
+        assert_eq!(call(&mut c, admitted).unwrap()["id"], turn_id);
+        let read = |original| json!({"action":"input","id":id,"turnId":turn_id,"original":original});
+        assert_eq!(call(&mut c, read(true)).unwrap()["text"], "first");
+        assert_eq!(call(&mut c, read(false)).unwrap()["text"], "edited");
+        call(&mut c, json!({"action":"begin","id":id,"turnId":turn_id})).unwrap();
+        assert!(call(&mut c, json!({"action":"withdraw_queued_input","id":id,"turnId":turn_id,"revision":2})).is_err());
+        assert_eq!(call(&mut c, read(false)).unwrap()["text"], "edited");
+    }
+
+    #[test]
     fn persisted_executor_availability_migrates_once_without_enabling_old_disabled_defaults() {
         let directory = Fixture::new();
         let c = Catalog::open(directory.path()).unwrap();
@@ -557,6 +650,7 @@ mod tests {
             {"id":"pi","harness":"pi","command":"pi","args":[],"enabled":true}
         ]});
         c.db.execute("UPDATE external_settings SET body=?1 WHERE id='settings'",[original.to_string()]).unwrap();
+        inputs::restore_legacy_layout(&c.db);
         c.db.pragma_update(None,"user_version",99).unwrap();
         drop(c);
         let mut reopened = Catalog::open(directory.path()).unwrap();
@@ -585,6 +679,7 @@ const OPEN_TURN: &str = "json_extract(body,'$.status') NOT IN ('completed','fail
 
 pub(super) fn initialize_activity_index(tx: &Transaction<'_>) -> Result<()> {
     tx.execute_batch(&format!("CREATE INDEX IF NOT EXISTS external_open_turns ON external_turns(conversation_id) WHERE {OPEN_TURN}"))?;
+    native_history::initialize_indexes(tx)?;
     Ok(())
 }
 fn required(s: &str) -> Result<()> {
@@ -648,14 +743,27 @@ pub struct PreparedExternalCommand {
     command: ExternalCommand,
     body: Option<Value>,
     intent: String,
+    native_items: Vec<Vec<Value>>,
     _publication: crate::content::ContentPublication,
 }
 impl ExternalPreparation {
     pub fn load(self) -> Result<PreparedExternalCommand> {
         use sha2::{Digest, Sha256};
-        let intent = hex::encode(Sha256::digest(serde_json::to_vec(&self.command)?));
+        let intent = hex::encode(Sha256::digest(match &self.command {
+            ExternalCommand::Create { id, configuration_id, native_history: Some(history), principal_id, .. } => {
+                serde_json::to_vec(&("adopt", id, configuration_id, &history.namespace, &history.session_id, principal_id))?
+            }
+            _ => serde_json::to_vec(&self.command)?,
+        }));
+        let native_items = match &self.command {
+            ExternalCommand::Create { id, native_history: Some(history), .. }
+            | ExternalCommand::SyncNativeHistory { id, native_history: history } => history.prepare(id, &self.content)?,
+            _ => Vec::new(),
+        };
         let body = match &self.command {
-            ExternalCommand::Admit { input, .. } | ExternalCommand::SteerAdmit { input, .. } => {
+            ExternalCommand::AdmitCompaction { .. } => Some(self.content.save(&json!({"text":""}))?),
+            ExternalCommand::Admit { input, .. } | ExternalCommand::SteerAdmit { input, .. } |
+            ExternalCommand::EditQueuedInput { input, .. } => {
                 let files: Vec<super::attachments::Attachment> = input.get("attachments").cloned()
                     .map(serde_json::from_value).transpose()?.unwrap_or_default();
                 for file in &files { file.validate()?; }
@@ -701,6 +809,7 @@ impl ExternalPreparation {
             command: self.command,
             body,
             intent,
+            native_items,
             _publication: self.publication,
         })
     }
@@ -828,18 +937,22 @@ pub(super) fn conversation(db: &Connection, id: &str) -> Result<Value> {
     Ok(v)
 }
 pub(super) fn turn(db: &Connection, id: &str, turn_id: &str) -> Result<Value> {
-    let v: Value = record(db, "external_turns", turn_id)?;
+    let mut v: Value = record(db, "external_turns", turn_id)?;
     if v["conversationId"] != id {
         return Err(RuntimeError::Invalid(
             "external turn belongs to another conversation".into(),
         ));
     }
+    inputs::project_consumer(db, &mut v)?;
     Ok(v)
 }
 /// Queue order and arrangement holds are identical during discovery and admission.
 fn next_queued_turn(db: &Connection, id: &str) -> Result<Option<Value>> {
     let mut query = db.prepare_cached(&format!("SELECT body FROM external_turns WHERE conversation_id=?1
-        AND {OPEN_TURN} AND json_extract(body,'$.status')='queued' AND json_extract(body,'$.blockedReason') IS NULL ORDER BY rowid"))?;
+        AND {OPEN_TURN} AND json_extract(body,'$.status')='queued' AND json_extract(body,'$.blockedReason') IS NULL
+        AND NOT EXISTS(SELECT 1 FROM external_turns p WHERE p.conversation_id=?1
+          AND json_extract(p.body,'$.steering.state') IN ('accepted','dispatching'))
+        ORDER BY rowid"))?;
     let mut rows = query.query([id])?;
     while let Some(row) = rows.next()? {
         let candidate: Value = serde_json::from_str(&row.get::<_, String>(0)?)?;
@@ -852,14 +965,17 @@ pub(super) fn admit_turn(tx: &Transaction<'_>, id: &str, key: &str, input_ref: &
     required(key)?;
     let old: Option<String> = tx.query_row("SELECT body FROM external_turns WHERE conversation_id=?1 AND request_key=?2",params![id,key],|r|r.get(0)).optional()?;
     if let Some(raw)=old {
-        let turn:Value=serde_json::from_str(&raw)?;
-        if turn["inputRef"] != *input_ref {return Err(RuntimeError::Conflict("external input key changed".into()));}
+        let mut turn:Value=serde_json::from_str(&raw)?;
+        inputs::project_consumer(tx, &mut turn)?;
+        let turn_id = turn["id"].as_str().unwrap_or_default();
+        if inputs::reference(tx,id,turn_id,true)?.as_ref() != Some(input_ref) {return Err(RuntimeError::Conflict("external input key changed".into()));}
         return Ok(turn);
     }
     let mut c=conversation(tx,id)?;
     let turn_id=format!("external-turn:{}",Uuid::new_v4());
-    let turn=json!({"id":turn_id,"conversationId":id,"key":key,"status":"queued","inputRef":input_ref,"createdAt":now(),"updatedAt":now(),"epoch":epoch});
+    let turn=json!({"id":turn_id,"conversationId":id,"key":key,"status":"queued","createdAt":now(),"updatedAt":now(),"epoch":epoch});
     tx.execute("INSERT INTO external_turns VALUES(?1,?2,?3,?4)",params![turn_id,id,key,encode(&turn)?])?;
+    inputs::insert(tx,id,&turn_id,input_ref)?;
     super::model_references::admit_external_turn(tx,id,&turn_id,key)?;
     touch(tx,&mut c)?;
     Ok(turn)
@@ -868,7 +984,7 @@ fn steering_target(db: &Connection, id: &str, target: &str, epoch: u64) -> Resul
     let c = conversation(db, id)?;
     let t = turn(db, id, target)?;
     if c["activeTurn"] != target || c["needsReview"] == true || t["epoch"].as_u64() != Some(epoch) ||
-        !matches!(t["status"].as_str(), Some("running" | "waiting_user")) || !t["steering"].is_null() {
+        !matches!(t["status"].as_str(), Some("running" | "waiting_user")) || !t["steering"].is_null() || !t["control"].is_null() {
         return Err(RuntimeError::Conflict("the selected external execution is no longer accepting supplements".into()));
     }
     Ok(t)
@@ -910,9 +1026,12 @@ impl Catalog {
         let tx = self.db.transaction()?;
         let key = match &p.command {
             ExternalCommand::Configure { key, .. } => Some(format!("configure:{key}")),
+            ExternalCommand::Create { key, principal_id, native_history: Some(_), .. } =>
+                Some(format!("adopt:{}", serde_json::to_string(&(principal_id.as_ref().and_then(Option::as_ref),key))?)),
             ExternalCommand::Create { key, principal_id: Some(Some(principal)), .. } => Some(format!("create:{}", serde_json::to_string(&(principal,key))?)),
             ExternalCommand::Create { key, .. } => Some(format!("create:{key}")),
             ExternalCommand::Admit { id, key, .. } | ExternalCommand::SteerAdmit { id, key, .. } => Some(format!("admit:{id}:{key}")),
+            ExternalCommand::AdmitCompaction { id, key } => Some(format!("compact:{id}:{key}")),
             ExternalCommand::Update { id, key:Some(key), .. } => Some(format!("update:{id}:{key}")),
             _ => None,
         };
@@ -930,11 +1049,12 @@ impl Catalog {
                         "external command key was reused with different input".into(),
                     ));
                 }
-                if let ExternalCommand::Create {principal_id:Some(requested),..}=&p.command {
+                if let ExternalCommand::Create {principal_id:Some(requested),native_history,..}=&p.command {
                     let receipt:Value=serde_json::from_str(&body)?;
                     if let Some(id)=receipt["id"].as_str() {
                         let current:Value=record(&tx,"external_conversations",id)?;
                         if current["principalId"].as_str()!=requested.as_deref(){return Err(RuntimeError::Conflict("Original external creation belongs to another principal".into()));}
+                        if native_history.is_some() && current["deleted"] == true { return Err(RuntimeError::NotFound(id.into())); }
                     }
                 }
                 return Ok(ExternalRead {
@@ -989,7 +1109,7 @@ impl Catalog {
                                 cwd:receipt["cwd"].as_str().unwrap_or("").into(),workspace_id:receipt["workspaceId"].as_str().map(str::to_owned),
                                 native_workspace:receipt.get("nativeWorkspace").cloned().map(serde_json::from_value).transpose()?,
                                 execution_source:selected_source.clone().map(serde_json::from_value).transpose()?,parent:None,
-                                private_workspace:historical_private,principal_id:historical_principal.clone(),organization:organization.clone()};
+                                private_workspace:historical_private,native_history:None,principal_id:historical_principal.clone(),organization:organization.clone()};
                             use sha2::{Digest,Sha256};
                             if hex::encode(Sha256::digest(serde_json::to_vec(&original)?))==intent {matched=true;break;}
                         }
@@ -1012,7 +1132,7 @@ impl Catalog {
             }
             ExternalCommand::NextQueuedTurn { id } => {
                 let conversation = conversation(&tx, &id)?;
-                if conversation["activeTurn"].is_null() && conversation["needsReview"] != true {
+                if conversation["activeTurn"].is_null() && conversation["needsReview"] != true && conversation["terminalHandoff"].is_null() {
                     next_queued_turn(&tx, &id)?.map_or(Value::Null, |turn| json!({"conversation":conversation,"turn":turn}))
                 } else { Value::Null }
             }
@@ -1156,6 +1276,7 @@ impl Catalog {
                 execution_source,
                 parent,
                 private_workspace,
+                native_history,
                 principal_id,
                 ..
             } => {
@@ -1186,6 +1307,18 @@ impl Catalog {
                 } else if let Some(principal)=principal_id { if let Some(value)=&principal {principals::validate(value)?;} principal }
                 else { tx.query_row("SELECT owner_principal_id FROM catalog_principal_owner WHERE id=1",[],|r|r.get::<_,String>(0)).optional()? };
                 v["principalId"]=json!(owner);
+                if let Some(history) = &native_history {
+                    if let Some(existing) = native_history::find(&tx, &history.namespace, &history.session_id, owner.as_deref())? {
+                        if let Some(key) = &key {
+                            tx.execute("INSERT INTO external_commands VALUES(?1,?2,?3)", params![key,p.intent,encode(&existing)?])?;
+                        }
+                        tx.commit()?;
+                        return Ok(ExternalRead { result: existing, content: self.content.clone(), _publication: p._publication });
+                    }
+                    v["nativeNamespace"] = json!(history.namespace);
+                    v["sessionId"] = json!(history.session_id);
+                    v["nativeHistoryBefore"] = json!(history.next_cursor);
+                }
                 let organization_parent = parent.as_ref().and_then(|p|p["threadId"].as_str()).map(|id|super::organization::ConversationRef::Native{id:id.into()});
                 if let Some(parent) = parent { v["parent"] = parent; }
                 if private_workspace == Some(true) {
@@ -1197,6 +1330,9 @@ impl Catalog {
                 )?;
                 super::organization::admit(&tx,owner.as_deref(),&super::organization::ConversationRef::External{id:id.clone()},organization.as_ref(),organization_parent.as_ref(),&format!("external-create:{id}"))?;
                 super::model_references::admit_external_agent(&tx,&id)?;
+                if let Some(history) = &native_history {
+                    history.merge(&tx, &mut v, &p.native_items)?;
+                }
                 event(
                     &tx,
                     &id,
@@ -1213,6 +1349,94 @@ impl Catalog {
                     .map(|row| Ok(serde_json::from_str::<Value>(&row?)?))
                     .collect::<Result<Vec<_>>>()?;
                 json!(values)
+            }
+            ExternalCommand::NativeBindings { namespace, session_ids, principal_id } => {
+                let mut matches = serde_json::Map::new();
+                for session in session_ids {
+                    if let Some(value) = native_history::find(&tx, &namespace, &session, principal_id.as_deref())? {
+                        matches.insert(session, value["id"].clone());
+                    }
+                }
+                Value::Object(matches)
+            }
+            ExternalCommand::BeginNativeOperation { key, intent } => {
+                native_history::begin_operation(&tx, &key, &intent)?
+            }
+            ExternalCommand::FinishNativeOperation { key, intent, receipt } => {
+                native_history::finish_operation(&tx, &key, &intent, &receipt)?
+            }
+            ExternalCommand::BeginTerminalHandoff { id, session_id } => {
+                required(&session_id)?;
+                let mut c = conversation(&tx, &id)?;
+                if c["terminalHandoff"] == session_id { json!({"began":false}) }
+                else {
+                    if !c["terminalHandoff"].is_null() || !c["activeTurn"].is_null() || next_queued_turn(&tx,&id)?.is_some() {
+                        return Err(RuntimeError::Conflict("the external session already has an execution owner".into()));
+                    }
+                    c["terminalHandoff"] = json!(session_id);
+                    touch(&tx, &mut c)?;
+                    json!({"began":true})
+                }
+            }
+            ExternalCommand::EndTerminalHandoff { id, session_id } => {
+                let mut c = conversation(&tx, &id)?;
+                if c["terminalHandoff"] == session_id {
+                    c.as_object_mut().unwrap().remove("terminalHandoff");
+                    touch(&tx, &mut c)?;
+                }
+                Value::Null
+            }
+            ExternalCommand::NativeHistoryHead { id } => {
+                conversation(&tx, &id)?;
+                let last: Option<(String,String,String)> = tx.query_row(
+                    "SELECT t.id,json_extract(t.body,'$.nativeId'),json_extract(t.body,'$.status') FROM external_turns t
+                     WHERE t.conversation_id=?1 AND json_extract(t.body,'$.nativeId') IS NOT NULL
+                     AND NOT EXISTS(SELECT 1 FROM external_input_executions e WHERE e.input_id=t.id AND e.role<>'primary')
+                     AND json_extract(t.body,'$.historyPage') IS NULL ORDER BY t.rowid DESC LIMIT 1",
+                    [&id], |row| Ok((row.get(0)?,row.get(1)?,row.get(2)?)),
+                ).optional()?;
+                last.map(|(turn_id,native_id,status)| json!({"turnId":turn_id,"nativeId":native_id,"status":status})).unwrap_or(Value::Null)
+            }
+            ExternalCommand::QueuedInput { id, turn_id } => {
+                conversation(&tx,&id)?;
+                let t = turn(&tx,&id,&turn_id)?;
+                inputs::require_editable(&tx,&t)?;
+                let reference=inputs::reference(&tx,&id,&turn_id,false)?
+                    .ok_or_else(|| RuntimeError::NotFound("external queued input".into()))?;
+                json!({"externalInputRef":reference})
+            }
+            ExternalCommand::EditQueuedInput { id, turn_id, revision, input } => {
+                let mut c = conversation(&tx,&id)?;
+                let mut t = turn(&tx,&id,&turn_id)?;
+                inputs::require_editable(&tx,&t)?;
+                let version = inputs::edit(&tx,&id,&turn_id,revision,&p.body.unwrap())?;
+                inputs::set_preview(&tx,&turn_id,&input)?;
+                t["updatedAt"] = json!(now());
+                put(&tx,"external_turns",&turn_id,&t)?;
+                touch(&tx,&mut c)?;
+                t["inputRevision"] = json!(version);
+                t
+            }
+            ExternalCommand::WithdrawQueuedInput { id, turn_id, revision } => {
+                let mut c = conversation(&tx,&id)?;
+                let mut t = turn(&tx,&id,&turn_id)?;
+                inputs::require_editable(&tx,&t)?;
+                let expected: Option<u64> = tx.query_row("SELECT revision FROM external_inputs WHERE id=?1 AND conversation_id=?2",
+                    params![turn_id,id], |row| read_number(row,0)).optional()?;
+                if expected != Some(revision) { return Err(RuntimeError::Conflict("external queued input changed while withdrawing".into())); }
+                t["status"] = json!("cancelled");
+                t["withdrawn"] = json!(true);
+                t["updatedAt"] = json!(now());
+                put(&tx,"external_turns",&turn_id,&t)?;
+                touch(&tx,&mut c)?;
+                t
+            }
+            ExternalCommand::SyncNativeHistory { id, native_history } => {
+                let mut value = conversation(&tx, &id)?;
+                if native_history.merge(&tx, &mut value, &p.native_items)? {
+                    touch(&tx, &mut value)?;
+                }
+                value
             }
             ExternalCommand::CleanupList => {
                 let mut s=tx.prepare("SELECT body FROM external_conversations WHERE json_extract(body,'$.deleted')=1 AND json_extract(body,'$.cleanupPending')=1")?;
@@ -1237,14 +1461,27 @@ impl Catalog {
             ExternalCommand::Read { id, before, limit } => {
                 let mut v = conversation(&tx, &id)?;
                 let last_context_usage = v.as_object_mut().unwrap().remove("lastContextUsage");
-                let mut s = tx.prepare(
-                    "SELECT body FROM external_turns WHERE conversation_id=?1 ORDER BY rowid",
-                )?;
+                let order = if v.get("nativeHistoryPage").is_some() {
+                    "coalesce(json_extract(t.body,'$.historyPage'),0),t.rowid"
+                } else { "t.rowid" };
+                let mut s = tx.prepare(&format!("SELECT t.body, i.revision, i.preview,
+                    (SELECT e.turn_id FROM external_input_executions e WHERE e.input_id=t.id AND e.role<>'primary' ORDER BY e.rowid LIMIT 1)
+                    FROM external_turns t
+                    LEFT JOIN external_inputs i ON i.id=t.id AND json_extract(t.body,'$.status')='queued'
+                        AND json_extract(t.body,'$.control') IS NULL
+                        AND json_extract(t.body,'$.arrangementOccurrenceId') IS NULL
+                        AND json_extract(t.body,'$.steering') IS NULL
+                        AND NOT EXISTS(SELECT 1 FROM external_input_executions e WHERE e.input_id=t.id AND e.role<>'primary')
+                        AND NOT EXISTS(SELECT 1 FROM external_children ch WHERE ch.id=t.request_key)
+                    WHERE t.conversation_id=?1 ORDER BY {order}"))?;
                 let turns = s
-                    .query_map([&id], |r| r.get::<_, String>(0))?
+                    .query_map([&id], |r| Ok((r.get::<_,String>(0)?,r.get::<_,Option<i64>>(1)?,r.get::<_,Option<String>>(2)?,r.get::<_,Option<String>>(3)?)))?
                     .map(|row| {
-                        let mut v: Value = serde_json::from_str(&row?)?;
-                        v.as_object_mut().unwrap().remove("inputRef");
+                        let (raw,revision,preview,consumer)=row?;
+                        let mut v: Value = serde_json::from_str(&raw)?;
+                        if let Some(revision)=revision { v["inputRevision"]=json!(revision); }
+                        if let Some(preview)=preview { v["inputPreview"]=json!(preview); }
+                        if let Some(consumer)=consumer { v["consumedByTurnId"]=json!(consumer); }
                         v.as_object_mut().unwrap().remove("epoch");
                         if matches!(v["status"].as_str(),Some("queued"|"preparing"|"awaiting_input")) {
                             if let Some(reason)=followups::external::turn_hold(&tx,&v)? { v["arrangementHoldReason"]=json!(reason); }
@@ -1256,7 +1493,20 @@ impl Catalog {
                 if limit == 0 {
                     return Err(RuntimeError::Invalid("page length must be positive".into()));
                 }
-                let mut s=tx.prepare("SELECT rowid,body FROM external_items WHERE conversation_id=?1 AND (?2 IS NULL OR rowid<?2) ORDER BY rowid DESC LIMIT ?3")?;
+                let sql = if v.get("nativeHistoryPage").is_some() {
+                    "WITH anchor AS (
+                        SELECT coalesce(json_extract(t.body,'$.historyPage'),0) AS page
+                        FROM external_items i JOIN external_turns t ON t.id=i.turn_id
+                        WHERE i.conversation_id=?1 AND i.rowid=?2
+                    )
+                    SELECT i.rowid,i.body FROM external_items i JOIN external_turns t ON t.id=i.turn_id
+                    WHERE i.conversation_id=?1 AND (?2 IS NULL OR
+                        (coalesce(json_extract(t.body,'$.historyPage'),0), i.rowid) < ((SELECT page FROM anchor),?2))
+                    ORDER BY coalesce(json_extract(t.body,'$.historyPage'),0) DESC,i.rowid DESC LIMIT ?3"
+                } else {
+                    "SELECT rowid,body FROM external_items WHERE conversation_id=?1 AND (?2 IS NULL OR rowid<?2) ORDER BY rowid DESC LIMIT ?3"
+                };
+                let mut s=tx.prepare(sql)?;
                 let mut items = s
                     .query_map(
                         params![id, before.map(sql_number).transpose()?, sql_number(limit)?],
@@ -1267,7 +1517,7 @@ impl Catalog {
                         Ok((cursor, serde_json::from_str::<Value>(&body)?))
                     })
                     .collect::<Result<Vec<_>>>()?;
-                let previous = if items.len() as u64 == limit {
+                let previous = if items.len() as u64 == limit || v["nativeHistoryBefore"].is_string() {
                     items.last().map(|v| v.0)
                 } else {
                     None
@@ -1343,14 +1593,22 @@ impl Catalog {
                     v["archived"] = json!(archived);
                 }
                 if let Some(deleted) = deleted {
+                    if deleted && !v["terminalHandoff"].is_null() {
+                        return Err(RuntimeError::Conflict("exit the native terminal before deleting this conversation".into()));
+                    }
                     v["deleted"] = json!(deleted);
                     if deleted {
                         v["cleanupPending"] = json!(true);
                         tx.execute("DELETE FROM external_items WHERE conversation_id=?1", [&id])?;
                         // Keep compact original arrangement receipts after target deletion. Unsent
                         // input stays attributable until the arrangement is rerouted or discarded.
-                        tx.execute("DELETE FROM external_turns WHERE conversation_id=?1 AND json_extract(body,'$.arrangementOccurrenceId') IS NULL AND id NOT IN (SELECT json_extract(body,'$.consumedByTurnId') FROM external_turns WHERE conversation_id=?1 AND json_extract(body,'$.consumedByTurnId') IS NOT NULL)", [&id])?;
-                        tx.execute("UPDATE external_turns SET body=json_set(body,'$.inputRef',NULL) WHERE conversation_id=?1 AND json_extract(body,'$.status') IN ('completed','failed','cancelled','interrupted')",[&id])?;
+                        tx.execute("DELETE FROM external_turns WHERE conversation_id=?1 AND json_extract(body,'$.arrangementOccurrenceId') IS NULL
+                            AND id NOT IN (SELECT e.turn_id FROM external_input_executions e JOIN external_inputs i ON i.id=e.input_id
+                                WHERE i.conversation_id=?1 AND e.role<>'primary')", [&id])?;
+                        tx.execute("DELETE FROM external_inputs WHERE conversation_id=?1 AND id IN (
+                            SELECT id FROM external_turns WHERE conversation_id=?1 AND json_extract(body,'$.status')
+                            IN ('completed','failed','cancelled','interrupted')
+                        )",[&id])?;
                         attachments::retire(&tx)?;
                         tx.execute("DELETE FROM external_commands WHERE json_extract(receipt,'$.conversationId')=?1 OR json_extract(receipt,'$.id')=?1",[&id])?;
                     }
@@ -1395,7 +1653,7 @@ impl Catalog {
                 if receipt["state"] != "closed" { receipt["state"] = json!("closed"); v["transport"] = receipt.clone(); put(&tx,"external_conversations",&id,&v)?; }
                 receipt
             }
-            ExternalCommand::Bind { id, session_id } => {
+            ExternalCommand::Bind { id, session_id, namespace } => {
                 required(&session_id)?;
                 let mut v = conversation(&tx, &id)?;
                 if v.get("sessionId").is_some_and(|old| old != &session_id) {
@@ -1404,6 +1662,13 @@ impl Catalog {
                     ));
                 }
                 v["sessionId"] = json!(session_id);
+                if let Some(namespace) = namespace {
+                    required(&namespace)?;
+                    if v.get("nativeNamespace").is_some_and(|old| old != &namespace) {
+                        return Err(RuntimeError::Conflict("external session store changed".into()));
+                    }
+                    v["nativeNamespace"] = json!(namespace);
+                }
                 touch(&tx, &mut v)?;
                 v
             }
@@ -1415,6 +1680,17 @@ impl Catalog {
                     ));
                 }
                 v.as_object_mut().unwrap().remove("needsReview");
+                let unresolved = {
+                    let mut query = tx.prepare("SELECT body FROM external_turns WHERE conversation_id=?1 AND json_extract(body,'$.settlementPending')=1 ORDER BY rowid")?;
+                    let rows = query.query_map([&id], |row| row.get::<_, String>(0))?;
+                    rows.collect::<std::result::Result<Vec<_>,_>>()?
+                };
+                for raw in unresolved {
+                    let mut settled: Value = serde_json::from_str(&raw)?;
+                    settled.as_object_mut().unwrap().remove("settlementPending");
+                    inputs::put_turn(&tx, settled["id"].as_str().unwrap(), &settled)?;
+                    followups::external::publish_reports(&tx, &settled)?;
+                }
                 tx.execute("UPDATE external_turns SET body=json_remove(body,'$.blockedReason') WHERE conversation_id=?1 AND json_extract(body,'$.status')='queued'",[&id])?;
                 touch(&tx, &mut v)?;
                 v
@@ -1436,10 +1712,25 @@ impl Catalog {
                     ));
                 }
                 t["nativeId"] = json!(native_id);
-                put(&tx, "external_turns", &turn_id, &t)?;
+                inputs::link(&tx, &turn_id, &turn_id, "primary")?;
+                inputs::put_turn(&tx, &turn_id, &t)?;
                 t
             }
-            ExternalCommand::Admit { id, key, .. } => admit_turn(&tx,&id,&key,&p.body.unwrap(),self.epoch)?,
+            ExternalCommand::Admit { id, key, input } => {
+                let result = admit_turn(&tx,&id,&key,&p.body.unwrap(),self.epoch)?;
+                inputs::set_preview(&tx,result["id"].as_str().unwrap(),&input)?;
+                result
+            }
+            ExternalCommand::AdmitCompaction { id, key } => {
+                let conversation = conversation(&tx, &id)?;
+                if conversation["harness"] != "codex" || !conversation["sessionId"].is_string() {
+                    return Err(RuntimeError::Invalid("the external Agent does not have a session to compact".into()));
+                }
+                let mut t = admit_turn(&tx, &id, &format!("compact:{key}"), &p.body.unwrap(), self.epoch)?;
+                t["control"] = json!("compact");
+                put(&tx, "external_turns", t["id"].as_str().unwrap(), &t)?;
+                t
+            }
             ExternalCommand::TurnExecution { id, turn_id, execution } => {
                 let v = conversation(&tx, &id)?;
                 let mut t = turn(&tx, &id, &turn_id)?;
@@ -1452,11 +1743,12 @@ impl Catalog {
                 put(&tx, "external_turns", &turn_id, &t)?;
                 t
             }
-            ExternalCommand::SteerAdmit { id, key, target_turn_id, .. } => {
+            ExternalCommand::SteerAdmit { id, key, target_turn_id, input } => {
                 steering_target(&tx, &id, &target_turn_id, self.epoch)?;
                 let mut t = admit_turn(&tx, &id, &key, &p.body.unwrap(), self.epoch)?;
                 t["status"] = json!("preparing");
                 t["steering"] = json!({"state":"accepted","targetTurnId":target_turn_id});
+                inputs::set_preview(&tx,t["id"].as_str().unwrap(),&input)?;
                 put(&tx, "external_turns", t["id"].as_str().unwrap(), &t)?;
                 t
             }
@@ -1496,7 +1788,7 @@ impl Catalog {
                 if t["epoch"].as_u64() != Some(self.epoch) || !matches!(old, "accepted" | "dispatching") {
                     return Err(RuntimeError::Conflict("this supplement already has a receipt or belongs to an earlier Host".into()));
                 }
-                if !matches!(state.as_str(), "appended" | "queued" | "handled" | "rejected" | "unknown") ||
+                if !matches!(state.as_str(), "appended" | "queued" | "handled" | "rejected" | "unknown" | "retry_next") ||
                     (old == "accepted" && state != "rejected") {
                     return Err(RuntimeError::Invalid("invalid external steering receipt".into()));
                 }
@@ -1507,25 +1799,33 @@ impl Catalog {
                 if let Some(message) = error { t["error"] = json!(message); t["steering"]["error"] = t["error"].clone(); }
                 match state.as_str() {
                     "appended" => {
-                        let native = native_id.filter(|s| !s.trim().is_empty()).ok_or_else(|| RuntimeError::Invalid("appended input needs its native turn receipt".into()))?;
-                        if target["nativeId"] != native { return Err(RuntimeError::Conflict("steering receipt does not identify the original native turn".into())); }
-                        t["nativeId"] = json!(native);
+                        match native_id {
+                            Some(native) if !native.trim().is_empty() && target["nativeId"] == native => t["nativeId"] = json!(native),
+                            None if v["harness"] == "acp" && target["nativeId"].is_null() => {},
+                            _ => return Err(RuntimeError::Conflict("steering receipt does not identify the original execution".into())),
+                        }
+                        inputs::link(&tx, &turn_id, &target_id, "supplement")?;
                         t["consumedByTurnId"] = json!(target_id);
                         t["status"] = target["status"].clone();
                     }
                     "handled" => t["status"] = json!("completed"),
                     "queued" => t["status"] = json!("running"),
+                    "retry_next" => {
+                        t["status"] = json!("queued");
+                        t.as_object_mut().unwrap().remove("steering");
+                        tx.execute("DELETE FROM external_items WHERE conversation_id=?1 AND turn_id=?2 AND native_id='user'",params![id,turn_id])?;
+                    }
                     "rejected" => t["status"] = json!("failed"),
                     _ => { t["status"] = json!("interrupted"); v["needsReview"] = json!(true); }
                 }
-                put(&tx, "external_turns", &turn_id, &t)?;
+                inputs::put_turn(&tx, &turn_id, &t)?;
                 touch(&tx, &mut v)?;
                 t
             }
             ExternalCommand::Begin { id, turn_id } => {
                 let mut v = conversation(&tx, &id)?;
                 let mut t = turn(&tx, &id, &turn_id)?;
-                if t["status"] != "queued" || v.get("activeTurn").is_some() {
+                if t["status"] != "queued" || v.get("activeTurn").is_some() || !v["terminalHandoff"].is_null() {
                     return Err(RuntimeError::Conflict(
                         "external turn is already active or no longer queued".into(),
                     ));
@@ -1540,13 +1840,16 @@ impl Catalog {
                     // No state changes and no synthetic execution while its original control is held.
                     return Err(RuntimeError::Conflict(reason));
                 }
-                t["arrangementInforms"]=json!(followups::external::bind_pending(&tx,&id,&turn_id)?);
+                let is_message = t["control"].is_null();
+                if is_message {
+                    t["arrangementInforms"]=json!(followups::external::bind_pending(&tx,&id,&turn_id)?);
+                    tx.execute("UPDATE external_children SET body=json_set(body,'$.turn_id',?2,'$.state','queued','$.revision',json_extract(body,'$.revision')+1) WHERE json_extract(body,'$.conversation_id')=?1 AND json_extract(body,'$.message_kind')='inform' AND json_extract(body,'$.turn_id') IS NULL AND json_extract(body,'$.report') IS NULL AND json_extract(body,'$.cancel_requested')=0",params![id,turn_id])?;
+                }
                 t["status"] = json!("preparing");
                 t["epoch"] = json!(self.epoch);
                 t["updatedAt"] = json!(now());
                 put(&tx, "external_turns", &turn_id, &t)?;
                 v["activeTurn"] = json!(turn_id);
-                tx.execute("UPDATE external_children SET body=json_set(body,'$.turn_id',?2,'$.state','queued','$.revision',json_extract(body,'$.revision')+1) WHERE json_extract(body,'$.conversation_id')=?1 AND json_extract(body,'$.message_kind')='inform' AND json_extract(body,'$.turn_id') IS NULL AND json_extract(body,'$.report') IS NULL AND json_extract(body,'$.cancel_requested')=0",params![id,turn_id])?;
                 touch(&tx, &mut v)?;
                 t
             }
@@ -1607,15 +1910,22 @@ impl Catalog {
                 }
                 if status == "interrupted" {
                     v["needsReview"] = json!(true);
+                    if v["harness"] == "codex" && v["nativeNamespace"].is_string() && t["nativeId"].is_string() {
+                        t["settlementPending"] = json!(true);
+                    }
                 }
-                put(&tx, "external_turns", &turn_id, &t)?;
+                if status == "completed" && v["activeTurn"].is_null() && matches!(old.as_str(), "running" | "waiting_user" | "stopping") {
+                    inputs::link(&tx, &turn_id, &turn_id, "primary")?;
+                }
+                inputs::put_turn(&tx, &turn_id, &t)?;
                 if status == "running" || terminal(&status) {
-                    tx.execute("UPDATE external_turns SET body=json_set(body,'$.status',?3,'$.updatedAt',?4) WHERE conversation_id=?1 AND json_extract(body,'$.consumedByTurnId')=?2",params![id,turn_id,status,sql_number(now())?])?;
+                    tx.execute("UPDATE external_turns SET body=json_set(body,'$.status',?3,'$.updatedAt',?4) WHERE conversation_id=?1
+                      AND id IN (SELECT input_id FROM external_input_executions WHERE turn_id=?2 AND role<>'primary')",params![id,turn_id,status,sql_number(now())?])?;
                 }
                 if old == "preparing" && status == "running" {followups::external::delivered(&tx,&t)?;}
                 if terminal(&status) {
                     event(&tx, &turn_id, 0, "usage.updated", json!({}))?;
-                    followups::external::publish_reports(&tx,&t)?;
+                    if t["settlementPending"] != true { followups::external::publish_reports(&tx,&t)?; }
                 }
                 touch(&tx, &mut v)?;
                 t
@@ -1660,14 +1970,19 @@ impl Catalog {
                 };
                 let mut trailing = Vec::new();
                 if original != Some(true) {
-                    let mut q=tx.prepare("SELECT json_extract(body,'$.inputRef'), rowid < (SELECT rowid FROM external_turns WHERE id=?2) FROM external_turns WHERE conversation_id=?1 AND json_extract(body,'$.consumedByTurnId')=?2 ORDER BY rowid")?;
+                    let mut q=tx.prepare("SELECT coalesce(i.edited_ref,i.original_ref), t.rowid < (SELECT rowid FROM external_turns WHERE id=?2)
+                        FROM external_turns t JOIN external_inputs i ON i.id=t.id
+                        JOIN external_input_executions e ON e.input_id=i.id
+                        WHERE t.conversation_id=?1 AND e.turn_id=?2 AND e.role<>'primary' ORDER BY t.rowid")?;
                     for row in q.query_map(params![id,turn_id],|r|Ok((r.get::<_,String>(0)?,r.get::<_,bool>(1)?)))? {
                         let (reference, before) = row?;
                         let reference = serde_json::from_str::<Value>(&reference)?;
                         if before { informs.push(reference); } else { trailing.push(reference); }
                     }
                 }
-                json!({"externalInputRef":turn(&tx,&id,&turn_id)?["inputRef"],"externalInforms":informs,"externalTrailingInforms":trailing,"projectEventInputs":original!=Some(true)})
+                turn(&tx,&id,&turn_id)?;
+                let reference=inputs::reference(&tx,&id,&turn_id,original==Some(true))?;
+                json!({"externalInputRef":reference,"externalInforms":informs,"externalTrailingInforms":trailing,"projectEventInputs":original!=Some(true)})
             }
         };
         if let Some(key) = key {
@@ -1688,12 +2003,25 @@ impl Catalog {
         tx.execute("UPDATE external_conversations SET body=json_set(body,'$.needsReview',json('true')) WHERE id IN (SELECT conversation_id FROM external_turns WHERE json_extract(body,'$.steering.state')='dispatching')",[])?;
         tx.execute("UPDATE external_turns SET body=json_set(body,'$.steering.state','unknown','$.steering.error','The Host ended before the native steering receipt was confirmed; do not resend automatically.') WHERE json_extract(body,'$.steering.state')='dispatching'",[])?;
         tx.execute("UPDATE external_turns SET body=json_set(body,'$.steering.state','rejected','$.status','failed','$.steering.error','The Host ended before supplement dispatch.','$.error','The Host ended before supplement dispatch.') WHERE json_extract(body,'$.steering.state')='accepted'",[])?;
-        let interrupted={let mut q=tx.prepare("SELECT id FROM external_turns WHERE json_extract(body,'$.status') IN ('preparing','running','waiting_user','stopping') AND json_extract(body,'$.consumedByTurnId') IS NULL")?;
-            let ids=q.query_map([],|r|r.get::<_,String>(0))?.collect::<std::result::Result<Vec<_>,_>>()?; ids};
-        tx.execute("UPDATE external_turns SET body=json_set(body,'$.status','interrupted','$.error','The Host connection ended before this turn was confirmed complete. Reconnect to inspect the original session.') WHERE json_extract(body,'$.status') IN ('preparing','running','waiting_user','stopping')",[])?;
+        let interrupted = {
+            let mut q = tx.prepare("SELECT t.id FROM external_turns t
+                WHERE json_extract(t.body,'$.status') IN ('preparing','running','waiting_user','stopping')
+                AND NOT EXISTS(SELECT 1 FROM external_input_executions e WHERE e.input_id=t.id AND e.role<>'primary')")?;
+            let rows = q.query_map([], |row| row.get::<_,String>(0))?;
+            rows.collect::<std::result::Result<Vec<_>,_>>()?
+        };
+        tx.execute("UPDATE external_turns SET body=json_set(body,'$.status','interrupted',
+          '$.error','The Host connection ended before this turn was confirmed complete. Reconnect to inspect the original session.')
+          WHERE json_extract(body,'$.status') IN ('preparing','running','waiting_user','stopping')",[])?;
         for id in interrupted {
-            let turn:Value=record(&tx,"external_turns",&id)?;
-            followups::external::publish_reports(&tx,&turn)?;
+            let mut t: Value = record(&tx, "external_turns", &id)?;
+            let c: Value = record(&tx, "external_conversations", t["conversationId"].as_str().unwrap())?;
+            if c["harness"] == "codex" && c["nativeNamespace"].is_string() && t["nativeId"].is_string() {
+                t["settlementPending"] = json!(true);
+                inputs::put_turn(&tx, &id, &t)?;
+            } else {
+                followups::external::publish_reports(&tx, &t)?;
+            }
         }
         tx.execute("UPDATE external_conversations SET body=json_set(json_remove(body,'$.activeTurn'),'$.needsReview',json('true')) WHERE json_type(body,'$.activeTurn') IS NOT NULL",[])?;
         tx.commit()?;
@@ -1756,7 +2084,11 @@ impl Catalog {
         let exact=if identity.contains('/') {Some(self.resolve_execution_reference(identity)?)}else{None};
         let selected_turn=exact.as_ref().and_then(|e|match &e.target{super::model_references::ExecutionTarget::External{turn_id,..}=>turn_id.clone(),_=>None});
         let turns:Vec<Value>=if let Some(turn_id)=selected_turn.as_deref(){vec![turn(&self.db,&id,turn_id)?]}else{
-            let mut query=self.db.prepare("SELECT body FROM external_turns WHERE conversation_id=?1 AND (json_extract(body,'$.status') NOT IN ('completed','failed','cancelled','interrupted') OR rowid=(SELECT max(rowid) FROM external_turns WHERE conversation_id=?1)) ORDER BY rowid DESC")?;
+            let mut query=self.db.prepare("WITH executions AS (
+                SELECT rowid,body FROM external_turns WHERE conversation_id=?1
+                    AND coalesce(json_extract(body,'$.origin'),'')<>'native_history'
+            ) SELECT body FROM executions WHERE json_extract(body,'$.status') NOT IN ('completed','failed','cancelled','interrupted')
+                OR rowid=(SELECT max(rowid) FROM executions) ORDER BY rowid DESC")?;
             let rows=query.query_map([&id],|r|r.get::<_,String>(0))?;rows.map(|row|Ok(serde_json::from_str(&row?)?)).collect::<Result<_>>()?
         };
         let mut executions=Vec::new();

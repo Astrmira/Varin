@@ -15,7 +15,7 @@ export class HarnessProtocolError extends Error {
     this.name = 'HarnessProtocolError';
   }
 }
-export interface HarnessRequestOptions { signal?: AbortSignal; timeoutMs?: number }
+export interface HarnessRequestOptions { signal?: AbortSignal | undefined; timeoutMs?: number }
 
 /** LF-framed bytes preserve both split UTF-8 and Unicode separators inside JSON strings. */
 export class HarnessTransport {

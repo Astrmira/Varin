@@ -55,6 +55,8 @@ import { usePrefersReducedMotion } from '@/hooks/usePrefersReducedMotion';
 import { Departure } from '@/components/motion/Departure';
 import { tapHaptic } from '@/lib/motion/haptics';
 
+const ExternalSessionBrowser = React.lazy(() => import('./ExternalSessionBrowser'));
+
 /** Native composition stays local until send; external preparation binds a session without model input. */
 export function ThreadDraftConversation({ api, draftKey, handoff }: { api: ThreadsAPI; draftKey: string; handoff: MessageHandoff }) {
   const localExternalSettings = useExternalAgents();
@@ -65,16 +67,24 @@ export function ThreadDraftConversation({ api, draftKey, handoff }: { api: Threa
   const snapshotPublisher = React.useRef({}).current;
   const draft = useThreadDraftStore(state => state.drafts[draftKey] ?? EMPTY_THREAD_DRAFT);
   const conversationBot = useConversationBot(draft.botId);
-  const sourceOwner = draft.sourceSelection?.resourceOwner ?? (draft.workspacePath ? { kind: 'local' as const } : undefined);
+  const sourceOwner = React.useMemo(() => draft.sourceSelection?.resourceOwner
+    ?? (draft.workspacePath ? { kind: 'local' as const } : undefined), [draft.sourceSelection?.resourceOwner, draft.workspacePath]);
   const sourceOwnerKey = JSON.stringify(sourceOwner ?? { kind: 'local' });
   const sourceRemote = Boolean(sourceOwner && sourceOwner.kind !== 'local');
   const [agentSelectorOpened, setAgentSelectorOpened] = React.useState(false);
+  const [historyAgentId, setHistoryAgentId] = React.useState<string>();
+  const [historyOpen, setHistoryOpen] = React.useState(false);
   const sourceAgents = useSourceExternalAgents(sourceOwner,
     agentSelectorOpened || Boolean(draft.harnessId) && (sourceRemote || sourceOwner === undefined), agentSelectorOpened);
   const externalSettings = sourceAgents.settings ?? (sourceRemote ? null : localExternalSettings);
+  const historyAgent = externalSettings?.agents.find(item => item.id === historyAgentId);
+  const historySelection = React.useMemo(() => ({
+    configurationId: historyAgentId ?? '', ...(sourceOwner ? { resourceOwner: sourceOwner } : {}),
+  }), [historyAgentId, sourceOwner]);
   const harnessSelector = { settings: externalSettings, sourceRemote, loading: sourceAgents.loading,
     discoveredAgentIds: sourceAgents.settings?.discoveredAgentIds,
     error: sourceAgents.error, onRetry: sourceAgents.retry,
+    onBrowseHistory: (id: string) => { setHistoryAgentId(id); setHistoryOpen(true); },
     onOpenChange: (open: boolean) => { if (open) { if (agentSelectorOpened) sourceAgents.retry(); else setAgentSelectorOpened(true); } } };
   const externalChoiceKey = draft.harnessId ? sourceRemote ? JSON.stringify([sourceOwnerKey, draft.harnessId]) : draft.harnessId : '';
   const workFocus = useThreadWorkFocus(draftKey, draft.workspacePath);
@@ -359,6 +369,10 @@ export function ThreadDraftConversation({ api, draftKey, handoff }: { api: Threa
         onDraftSelection={sourceChanged} chatOnly={draft.sourceDisabled} onUseDefault={draft.harnessId || draft.botId ? undefined : () => { if (!externalSending.current) void preparation.change({ workspacePath: undefined, projectId: undefined, sourceSelection: undefined, sourceDisabled: false, preparedSource: null }); }} active={locked} launch={null} prepared={null} onPrepared={ignorePrepared} onPreparingChange={ignorePrepared}
         onUseChatOnly={() => { if (!externalSending.current) void preparation.change({ workspacePath: undefined, projectId: undefined, sourceSelection: undefined, sourceDisabled: true, preparedSource: null }); }} /></div>}
     </WorkOverviewControl>
+    {historyAgent && <React.Suspense fallback={null}>
+      <ExternalSessionBrowser selection={historySelection} cwd={sourcePath} name={historyAgent.name}
+        open={historyOpen} onOpenChange={setHistoryOpen} onClosed={() => setHistoryAgentId(undefined)} />
+    </React.Suspense>}
     </div>
   </section>;
 }

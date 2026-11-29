@@ -76,7 +76,8 @@ export const useExternalAgentStore = create<{
     if (!conversation) throw new Error('External conversation is unavailable');
     useThreadStore.setState({ selectedIdentity: null, selectedDraftKey: null });
     set({ selectedId: id });
-    useDirectoryStore.getState().setDirectory(conversation.cwd);
+    if (conversation.executionSource?.resource_owner.kind !== 'managed_host')
+      useDirectoryStore.getState().setDirectory(conversation.cwd);
     useUIStore.getState().setActiveMainTab('chat');
     useUIStore.getState().closeMainSurfaces();
   },

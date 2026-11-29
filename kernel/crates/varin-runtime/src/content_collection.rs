@@ -485,7 +485,7 @@ fn capture_roots(db: &Connection, check: &dyn Fn() -> WorkResult<()>, at_root: &
             UNION ALL SELECT json_extract(body,'$.selection.mcp_binding_ref') FROM run_launches WHERE json_extract(body,'$.selection.mcp_binding_ref') IS NOT NULL
             UNION ALL SELECT json_extract(p.value,'$.body') FROM run_launches l,json_each(l.body,'$.selection.policy_models') p");
         roots.push_str(" UNION ALL SELECT json_extract(body,'$.snapshot_ref') FROM calendar_projects UNION ALL SELECT json_extract(body,'$.instruction_ref') FROM calendar_definitions UNION ALL SELECT json_extract(body,'$.input_ref') FROM calendar_definitions UNION ALL SELECT json_extract(body,'$.instruction_ref') FROM calendar_occurrences");
-        roots.push_str(" UNION ALL SELECT json_extract(body,'$.inputRef') FROM external_turns UNION ALL SELECT body FROM external_items UNION ALL SELECT json_extract(body,'$.input_ref') FROM external_children UNION ALL SELECT json_extract(body,'$.report') FROM external_children");
+        roots.push_str(" UNION ALL SELECT original_ref FROM external_inputs UNION ALL SELECT edited_ref FROM external_inputs WHERE edited_ref IS NOT NULL UNION ALL SELECT body FROM external_items UNION ALL SELECT json_extract(body,'$.input_ref') FROM external_children UNION ALL SELECT json_extract(body,'$.report') FROM external_children");
         // External items may be updated while streaming. The original reader's typed,
         // held snapshot retains exactly the observed versions for fixed pagination.
         roots.push_str(" UNION ALL SELECT json_extract(target,'$.snapshotRef') FROM model_references WHERE owner='external_history' AND EXISTS(SELECT 1 FROM model_reference_holders h WHERE h.reference_id=model_references.id)");

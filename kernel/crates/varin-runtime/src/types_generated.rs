@@ -347,4 +347,5 @@ pub enum McpRoute {
 #[serde(tag = "kind", rename_all = "snake_case", deny_unknown_fields)]
 pub enum RecoveryConversation {
     Thread { #[serde(rename = "threadId")] thread_id: String, #[serde(rename = "branchId")] branch_id: String },
+    External { #[serde(rename = "conversationId")] conversation_id: String },
 }

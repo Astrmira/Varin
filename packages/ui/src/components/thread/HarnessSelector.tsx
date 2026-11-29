@@ -24,6 +24,7 @@ type HarnessSelectorProps = {
   onRetry?(): void;
   onOpenChange?(open: boolean): void;
   sourceRemote?: boolean;
+  onBrowseHistory?(id: string): void;
 };
 
 export function HarnessSelector(props: HarnessSelectorProps) {
@@ -47,7 +48,7 @@ function LocalHarnessSelector(props: HarnessSelectorProps) {
 
 function HarnessSelectorContent({
   value, harness, disabled, onChange, settings, discoveredAgentIds = settings?.discoveredAgentIds,
-  loading, error, onRetry, onOpenChange, sourceRemote,
+  loading, error, onRetry, onOpenChange, sourceRemote, onBrowseHistory,
 }: HarnessSelectorProps) {
   const { t } = useI18n();
   const [open, setOpen] = React.useState(false);
@@ -77,6 +78,8 @@ function HarnessSelectorContent({
     onChange(id);
   };
   const checkmark = <Icon name="check" className="size-3.5" />;
+  const historyAgents = selectable.filter(candidate => settings?.nativeSessionReaders?.includes(candidate.harness));
+  const historyAgent = historyAgents.find(candidate => candidate.id === value) ?? historyAgents[0];
 
   return (
     <Popover.Root open={open} onOpenChange={changeOpen}>
@@ -118,6 +121,13 @@ function HarnessSelectorContent({
                 </div>}
               </CommandList>
             </Command>
+            {onBrowseHistory && historyAgent && <div className="shrink-0 border-t border-border/60 p-1">
+              <button type="button" className="flex w-full items-center gap-2 rounded-lg px-2 py-1.5 text-left typography-meta text-muted-foreground hover:bg-interactive-hover hover:text-foreground"
+                onClick={() => { changeOpen(false); onBrowseHistory(historyAgent.id); }}>
+                <HarnessIcon harness={historyAgent.harness} configurationId={historyAgent.id} />
+                {t('external.history.title')}
+              </button>
+            </div>}
             {!sourceRemote && <div className="shrink-0 border-t border-border/60 p-1">
               <button type="button" className="flex w-full items-center gap-2 rounded-lg px-2 py-1.5 text-left typography-meta text-muted-foreground hover:bg-interactive-hover hover:text-foreground"
                 onClick={() => {

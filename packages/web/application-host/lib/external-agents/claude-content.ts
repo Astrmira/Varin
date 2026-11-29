@@ -1,5 +1,6 @@
 import type { ExternalItem } from '@varin/application-client';
 import { record, text, type RecordValue } from './transport.js';
+import { observedPlan } from './plan-content.js';
 
 type Item = Omit<ExternalItem, 'turnId'>;
 interface Block {
@@ -104,22 +105,9 @@ export class ClaudeContent {
         if (!block.item.tool) block.item.complete = true;
         message.blocks.set(index, block);
         this.emit(scope, block);
-        if (
-          type === 'tool_use' &&
-          rawBlock.name === 'TodoWrite' &&
-          Array.isArray(record(rawBlock.input).todos)
-        ) {
-          this.publish({
-            id: `plan:${scope}`,
-            kind: 'plan',
-            complete: true,
-            text: (record(rawBlock.input).todos as unknown[])
-              .map((value) => {
-                const step = record(value);
-                return `- [${step.status === 'completed' ? 'x' : step.status === 'in_progress' ? '/' : ' '}] ${text(step.content)}`;
-              })
-              .join('\n'),
-          });
+        if (type === 'tool_use' && rawBlock.name === 'TodoWrite') {
+          const plan = observedPlan(`plan:${scope}`, record(rawBlock.input).todos, 'content');
+          if (plan) this.publish(plan);
         }
       }
       return;

@@ -58,7 +58,7 @@ import { createStructureSource } from '../structure/source.js';
 import { createTreeSitterStructureProvider } from '../structure/tree-sitter-provider.js';
 import { ExternalAgentsService } from '../external-agents/service.js';
 import { createResourceOwner } from './resource-owner.js';
-import { inspectExecutors } from '../external-agents/executor-discovery.js';
+import { externalSessionTool, inspectExecutors } from '../external-agents/executor-discovery.js';
 import { createExternalSourceOwner } from '../external-agents/source.js';
 import { createKernelProcessService } from './process-service.js';
 import { createExtensionTools } from './extension-tool-owner.js';
@@ -110,7 +110,7 @@ function complete(response: ServerResponse, output: unknown[]) {
 function tool(name: string, args: unknown, id: string) {
   // The provider decoder and gateway select the admitted schema. The fixture only
   // chooses whether a tool is directly disclosed or invoked through discovery.
-  const discovered = ['executors', 'wait_child', 'child_status', 'child_cancel', 'child_report', 'threads', 'read_thread', 'send', 'memory'];
+  const discovered = ['executors', 'external_sessions', 'wait_child', 'child_status', 'child_cancel', 'child_report', 'threads', 'read_thread', 'send', 'memory'];
   if (discovered.includes(name) || CODE_EXCHANGE_TOOL_DECLARATIONS.some(d => d.tool?.name === name)) {
     args = { name, arguments: args }; name = 'tool_invoke';
   }
@@ -321,16 +321,23 @@ async function fixture(reply: (request: RecordedRequest, index: number) => void 
       await fs.writeFile(executable, `import {createInterface} from 'node:readline';import {writeFileSync} from 'node:fs';
 if(process.argv.includes('--version')){process.stdout.write('fixture 1\\n');process.exit(0);}
 const send=v=>process.stdout.write(JSON.stringify(v)+'\\n');
+const savedId='external-saved-session', saved={id:savedId,cwd:${JSON.stringify(workspace)},name:'Prior CLI work',status:{type:'idle'}};
+let sessionId='external-native-session';
 createInterface({input:process.stdin}).on('line',line=>{const m=JSON.parse(line);const reply=result=>send({jsonrpc:'2.0',id:m.id,result});
-if(m.method==='initialize')reply({});if(m.method==='thread/start'||m.method==='thread/resume')reply({thread:{id:'external-native-session'}});
+if(m.method==='initialize')reply({});
+if(m.method==='thread/start'||m.method==='thread/resume'){sessionId=m.params?.threadId??sessionId;reply({thread:{id:sessionId}});}
+if(m.method==='thread/list')reply({data:[saved]});
+if(m.method==='thread/read'&&m.params.threadId===savedId)reply({thread:saved});
+if(m.method==='thread/turns/list')reply({data:m.params.threadId===savedId?[{id:'saved-turn',status:'completed',items:[{id:'saved-answer',type:'agentMessage',text:'PREVIOUS_CLI_REPORT'}]}]:[]});
 if(['model/list','collaborationMode/list','permissionProfile/list'].includes(m.method))reply({data:[]});
 if(m.method==='turn/start'){reply({turn:{id:'external-native-turn'}});writeFileSync('external-result.txt','External harness wrote this');
-send({method:'item/completed',params:{threadId:'external-native-session',turnId:'external-native-turn',item:{id:'external-answer',type:'agentMessage',text:'EXTERNAL_HARNESS_RESULT'}}});
-send({method:'turn/completed',params:{threadId:'external-native-session',turn:{id:'external-native-turn',status:'completed'}}});}});`);
+send({method:'item/completed',params:{threadId:sessionId,turnId:'external-native-turn',item:{id:'external-answer',type:'agentMessage',text:'EXTERNAL_HARNESS_RESULT'}}});
+send({method:'turn/completed',params:{threadId:sessionId,turn:{id:'external-native-turn',status:'completed'}}});}});`);
       const configuration = await external.settings();
       await external.configure({ defaultAgent: null, agents: [{ id: 'fixture', name: 'External fixture', harness: 'codex', enabled: true, command: process.execPath, args: [executable] }] }, configuration.revision, 'external-fixture');
-      kernel.setResourceOwner(createResourceOwner({runtime,resources,organization:async(request,_run,signal)=>{
+      kernel.setResourceOwner(createResourceOwner({runtime,resources,organization:async(request,run,signal)=>{
         if(request.action==='executors')return {result:await inspectExecutors(external,request.input,signal)};
+        if(request.action==='external_sessions')return {result:await externalSessionTool(external,request.input,run.principal_id??null,request.operationId,signal)};
         throw new Error('Unsupported fixture organization query');
       }}));
       external.startChildren(createExternalSourceOwner({ kernel, storage, ...(managedRegistry?{managed:{coordinatorHostId:runtime.coordinatorHostId,source:runtime.managedSource.bind(runtime)}}:{}), capture: { documents, prepareResources: resources.prepareSourceCapture, inspectInventory: async () => ({ kind: 'directory' }) } }));
@@ -493,6 +500,47 @@ function waitArguments(body: Record<string, unknown>) {
   expect(content).toHaveProperty('operationId', acceptance.operation_id);
   return { operationId: job(body) };
 }
+
+it('finds, reads and continues saved external work through the model tools', async () => {
+  let reference = '', conversationId = '';
+  const f = await fixture(({ body, response }, index) => {
+    assertPairing(body);
+    const step = index - 1;
+    const selection = { executor: 'fixture' };
+    const read = (action: 'list' | 'read' | 'adopt', name: string) => tool('external_sessions', {
+      action, ...selection, ...(action === 'list' ? {} : { reference }),
+    }, name);
+    if (step === 0) return complete(response, [read('list', 'native-list')]);
+    const completion = result(body, step < 4 ? 'external_sessions' : step === 4 ? 'read_thread' : 'send');
+    expect(completion, JSON.stringify(completion)).toMatchObject({ outcome: 'succeeded' });
+    if (step === 1) {
+      const page = completion!.content as { sessions: Array<{ title: string; reference: string }> };
+      expect(page.sessions[0]?.title).toBe('Prior CLI work');
+      reference = page.sessions[0]!.reference;
+      return complete(response, [read('read', 'native-read')]);
+    }
+    if (step === 2) {
+      expect(JSON.stringify(completion!.content)).toContain('PREVIOUS_CLI_REPORT');
+      expect(JSON.stringify(completion!.content)).toContain('other-agent data');
+      return complete(response, [read('adopt', 'native-adopt')]);
+    }
+    if (step === 3) {
+      conversationId = String((completion!.content as { conversationId: string }).conversationId);
+      return complete(response, [tool('read_thread', { threadId: conversationId, query: { kind: 'overview' } }, 'adopted-overview')]);
+    }
+    if (step === 4) return complete(response, [tool('send', { targetThreadId: conversationId, kind: 'request', text: 'Continue the saved work' }, 'adopted-request')]);
+    return complete(response, [answer('Continued original CLI work', 'adopted-done')]);
+  });
+  const h = await f.openHost({ external: true });
+  const identity = await h.api.create('discover-native-work');
+  const { workspaceId } = await h.documents.resolveWorkspace({ path: f.workspace });
+  const prepared = await h.api.prepareSource({ ...identity, key: 'discover-source', resourceOwner: { kind: 'local' },
+    workspaceId, content: { mode: 'saved-files' }, captureScopes: [], mode: 'live_root' });
+  const receipt = await h.api.submit({ ...identity, key: 'discover', expectedHead: null, text: 'Find my earlier work', model, source: prepared.source });
+  await expect.poll(async () => (await h.runtime.run(receipt.run_id)).state, { timeout: 35_000 }).toBe('completed');
+  await expect.poll(async () => (await h.external!.read(conversationId)).items.map(item => item.text), { timeout: 10_000 }).toContain('EXTERNAL_HARNESS_RESULT');
+  expect((await h.external!.inspect(conversationId)).sessionId).toBe('external-saved-session');
+});
 
 it.each(['shared', 'isolated_write'] as const)('external harness dispatch uses its real %s source, returns its report and resumes the parent without a synthetic child Run', async workMode => {
   let operationId = '', executionRef = ''; let step = 0; let preset = '';

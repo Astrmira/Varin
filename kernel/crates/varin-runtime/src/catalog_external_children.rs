@@ -63,6 +63,7 @@ impl ExternalChild {
         let source = self.source.as_ref().unwrap();
         let owner = &source["executionSource"]["resource_owner"];
         if owner["kind"] != "managed_host" || prepared["resourceOwner"] != *owner
+            || (source["kind"] == "private" && self.binding.resource_owner.as_ref().map(serde_json::to_value).transpose()?.as_ref() != Some(owner))
             || prepared["configurationId"] != self.binding.configuration_id
             || prepared["harness"] != self.binding.harness
             || prepared["configurationIdentity"].as_str().is_none_or(str::is_empty)

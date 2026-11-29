@@ -1,12 +1,13 @@
 import { closeManagedExternalTransport, openManagedExternalTransport, type ManagedExternalOwner } from './managed-transport.js';
 import { prepareQuoteSelections } from '../kernel/thread-quotes.js';
 import { parseAttachmentImageReferences } from '../kernel/thread-images.js';
-import { randomUUID, createHash } from 'node:crypto';
+import { randomUUID, createHash, randomBytes, createHmac, timingSafeEqual } from 'node:crypto';
 import { mkdir } from 'node:fs/promises';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { isDeepStrictEqual } from 'node:util';
 import {
+  encodeManagedTerminalRef,
   ExternalAgentError,
   isExternalInteractionValueValid,
   type ExternalAgentConfiguration,
@@ -19,6 +20,9 @@ import {
   type ExternalInteraction,
   type ExternalInteractionResponse,
   type ExternalItem,
+  type ExternalNativeHistoryPage,
+  type ExternalNativeHistorySelection,
+  type ExternalNativeSessionPage,
   type ExternalTurn,
   type ExternalObservation,
   type ExternalObservationChange,
@@ -29,7 +33,7 @@ import type { createKernelProcessService } from '../kernel/process-service.js';
 import { createPlatformEnvironmentRuntime } from '../platform/environment-runtime.js';
 import { HarnessTransport, record, text } from './transport.js';
 import type { HarnessConnection } from './adapter.js';
-import { HarnessSteeringRejected } from './adapter.js';
+import { createHarnessSessionEvents, HarnessSteeringRejected, observeHarnessInput } from './adapter.js';
 import { EXTERNAL_AGENT_PROFILES, getExternalAgentProfile } from './profiles.js';
 import { ExternalAgentInstaller } from './installations.js';
 import { createAcpFileAccess } from './acp-files.js';
@@ -37,6 +41,10 @@ import { createExternalPrograms, externalProgramConfigurations, validateExternal
 import { removePrivateExternalWorkspace } from './private-workspace.js';
 import { cacheableCapabilities, capabilityConfiguration } from './capability-cache.js';
 import { connectCodex } from './codex.js';
+import { readCodexHistory } from './codex-history.js';
+import { codexGoal } from './codex-goal.js';
+import { NATIVE_SESSION_READERS, nativeSessionStore, requireNativeSessionReader, type NativeSessionMetadata, type NativeSessionQuery, type NativeSessionReader, type NativeTerminalSession } from './native-sessions.js';
+import { managedTerminalSessionId } from '../terminal/managed-owner.js';
 import { connectPi } from './pi.js';
 import { connectAcp } from './acp.js';
 import { connectClaude } from './claude.js';
@@ -60,6 +68,7 @@ interface Live {
   dispose: Array<() => void>;
   launchKey: string;
   connection: HarnessConnection;
+  events: ReturnType<typeof createHarnessSessionEvents>;
   peer: HarnessTransport;
   interactions: Map<
     string,
@@ -76,13 +85,22 @@ const ended = (turn: ExternalTurn) =>
 const launchKey = (launch: (Pick<ExternalAgentConfiguration, 'command' | 'args'> & {configurationIdentity?:string})) =>
   JSON.stringify([launch.command, launch.args]);
 
+type TerminalObservation = { cwd: string; status: 'running' | 'exited' | 'error' };
+interface ExternalTerminalOwner {
+  reference: string;
+  inspect(signal?: AbortSignal): Promise<TerminalObservation | undefined>;
+  launch(native: NativeTerminalSession): Promise<string>;
+  waitForExit(signal?: AbortSignal): Promise<boolean>;
+}
+
 export class ExternalAgentsService {
+  private readonly historyReferenceKey = randomBytes(32);
   private readonly installer: ExternalAgentInstaller;
   private readonly programs: ReturnType<typeof createExternalPrograms>;
   activity() {
     return {
       sessions: this.connections.size,
-      opening: this.connecting.size + this.authenticating.size,
+      opening: this.connecting.size + this.authenticating.size + this.historyRefreshes.size,
       running: this.running.size + this.childTasks.size,
       stopping: this.disconnecting.size + this.reclaiming.size,
       installations: this.installer.activeOperations(),
@@ -95,6 +113,8 @@ export class ExternalAgentsService {
   private readonly connecting = new Map<string, Promise<Live>>();
   private readonly authenticating = new Set<string>();
   private readonly disconnecting = new Map<string, Promise<void>>();
+  private readonly terminalObservers = new Map<string, AbortController>();
+  private readonly historyRefreshes = new Map<string, { controller: AbortController; work: Promise<void> }>();
   private readonly connectionControllers = new Map<string, AbortController>();
   private readonly running = new Map<string, Promise<void>>();
   private readonly liveUses = new Map<string, number>();
@@ -164,6 +184,7 @@ export class ExternalAgentsService {
       managed?: () => ManagedExternalOwner;
       defaultWorkspace?(principal: string | null): Promise<{ resourceOwner: Extract<SourceResourceOwner, { kind: 'managed_host' }>; path: string } | undefined>;
       kernel: KernelClient;
+      terminal?(): import('../terminal/session-api.js').TerminalSessionApi | null;
       spawn: Spawn;
       spawnAdmitted?: ReturnType<typeof createKernelProcessService>['spawnAdmitted'];
       directory: string;
@@ -279,6 +300,30 @@ export class ExternalAgentsService {
       this.discoveringChildren = false;
     }
   }
+  private async preparePrivateChildSource(child: ExternalChild, signal: AbortSignal) {
+    const id = child.conversation_id, target = child.binding.resource_owner;
+    if (target?.kind === 'managed_host') {
+      if (!this.deps.managed) throw new Error('Managed external Source transport is unavailable');
+      const owner = this.deps.managed();
+      const configured = this.deps.defaultWorkspace
+        ? await this.deps.defaultWorkspace(await this.childPrincipal(child, signal)) : undefined;
+      const root = configured && isDeepStrictEqual(configured.resourceOwner, target) ? configured.path : undefined;
+      const prepare = async () => (await owner.source(target, signal)).externalPrepare({
+        coordinatorHostId: owner.coordinatorHostId, conversationId: id, resourceOwner: target,
+        privateDirectory: true, ...(root ? { path: root } : {}),
+      }, signal);
+      const executionSource = await (owner.withSourceUse ? owner.withSourceUse(target, prepare, signal) : prepare());
+      const cwd = executionSource.live_root?.canonicalRoot;
+      if (!cwd) throw new Error('The target Host did not prepare a private Agent directory');
+      return { cwd, kind: 'private', workspaceId: executionSource.workspace_id,
+        executionWorkspaceId: executionSource.execution_workspace_id, executionSource };
+    }
+    this.requirePlacement();
+    const cwd = path.join(this.deps.directory, 'workspaces', createHash('sha256').update(id).digest('hex'));
+    await mkdir(cwd, { recursive: true });
+    const workspace = await this.deps.resolveWorkspace(cwd);
+    return { cwd, workspaceId: workspace.workspaceId, executionWorkspaceId: workspace.workspaceId, kind: 'private' };
+  }
   private async advanceChild(child: ExternalChild, signal: AbortSignal) {
     const id = child.conversation_id;
     if (child.message_kind === 'inform' && !child.turn_id && !child.cancel_requested) return;
@@ -292,8 +337,10 @@ export class ExternalAgentsService {
       return;
     }
     if (child.turn_id) {
-      const turn = (await this.read(id)).turns.find((t) => t.id === child.turn_id);
+      const snapshot = await this.read(id);
+      const turn = snapshot.turns.find((t) => t.id === child.turn_id);
       if (!turn) throw new Error('The original external delegated turn is unavailable');
+      if (turn.settlementPending && !child.cancel_requested) return;
       if (!ended(turn)) {
         if (child.cancel_requested) {
           // A request sharing another execution is not authority to stop it.
@@ -324,22 +371,7 @@ export class ExternalAgentsService {
       if (!text(source.cwd)) {
         source = (child.handoff || child.project_source)
           ? await this.sources!.prepare(child, signal)
-          : await (async () => {
-              this.requirePlacement();
-              const cwd = path.join(
-                this.deps.directory,
-                'workspaces',
-                createHash('sha256').update(id).digest('hex'),
-              );
-              await mkdir(cwd, { recursive: true });
-              const workspace = await this.deps.resolveWorkspace(cwd);
-              return {
-                cwd,
-                workspaceId: workspace.workspaceId,
-                executionWorkspaceId: workspace.workspaceId,
-                kind: 'private',
-              };
-            })();
+          : await this.preparePrivateChildSource(child, signal);
         // Retain this original preparation result for failure cleanup as well.
         child = {...child, source};
         // Resolve the actual target configuration once, at the same original
@@ -432,6 +464,15 @@ export class ExternalAgentsService {
       if (!child.turn_id && !child.message_kind && !child.dispatch_operation_id)
         try {
           await this.sources!.remove(child, true);
+          const source = record(child.source);
+          if (!saved && source.kind === 'private' && source.executionSource && this.deps.managed) {
+            const selected = source.executionSource as import('../kernel/protocol.generated.js').LaunchSource;
+            if (selected.resource_owner.kind === 'managed_host') {
+              const managed = this.deps.managed();
+              const client = await managed.source(selected.resource_owner);
+              await client.externalRemovePrivateSource({ coordinatorHostId: managed.coordinatorHostId, conversationId: id, source: selected });
+            }
+          }
         } catch (error) {
           cleanup = error;
         }
@@ -469,19 +510,31 @@ export class ExternalAgentsService {
   private removeObserver(id: string, listener: (event: ExternalObservation) => boolean) {
     const listeners = this.observers.get(id);
     if (!listeners?.delete(listener)) return;
-    if (!listeners.size) { this.observers.delete(id); this.touchActivity(id); }
+    if (!listeners.size) {
+      this.observers.delete(id);
+      this.historyRefreshes.get(id)?.controller.abort();
+      this.touchActivity(id);
+    }
   }
   private touchActivity(id: string) {
     const live = this.connections.get(id);
     if (live) live.idleSince = this.observers.get(id)?.size ? undefined : Date.now();
   }
-  subscribe(id: string, listener: (event: ExternalObservation) => boolean): () => void {
+  subscribe(id: string, listener: (event: ExternalObservation) => boolean, conversation?: ExternalConversation): () => void {
     const listeners = this.observers.get(id) ?? new Set();
+    const first = !listeners.size;
     this.observers.set(id, listeners);
     listeners.add(listener);
     this.touchActivity(id);
     if (!listener({ kind: 'refresh', epoch: this.observationEpoch, revision: this.revisions.get(id) ?? 0 }))
       this.removeObserver(id, listener);
+    else if (first && conversation) this.refreshObservedHistory(conversation);
+    const sessionId = conversation?.terminalHandoff;
+    if (sessionId && !this.terminalObservers.has(sessionId)) {
+      void this.terminalOwner(conversation, sessionId)
+        .then(owner => this.watchTerminalHandoff(id, sessionId, owner))
+        .catch(error => this.deps.onError?.(id, error));
+    }
     return () => this.removeObserver(id, listener);
   }
   private async claimCapabilities(configuration: ExternalAgentConfiguration) {
@@ -595,6 +648,7 @@ export class ExternalAgentsService {
     return this.projectSettings({
       ...value,
       profiles: [...EXTERNAL_AGENT_PROFILES],
+      nativeSessionReaders: [...NATIVE_SESSION_READERS],
       host: { platform: process.platform, architecture: process.arch },
       agents, ...(detections.length ? { detections } : {}),
       ...(discover ? { discoveredAgentIds: await this.programs.discoverPrograms(agents.filter(agent => !this.executionDenial(agent)), signal) } : {}),
@@ -743,6 +797,361 @@ export class ExternalAgentsService {
   list(signal?: AbortSignal) {
     return this.command<ExternalConversation[]>({ action: 'list' }, signal);
   }
+  private nativeReference(namespace: string, configurationId: string, principal: string | null, nativeId: string, cwd?: string) {
+    const payload = Buffer.from(JSON.stringify([namespace, configurationId, principal, nativeId, cwd])).toString('base64url');
+    return `${payload}.${createHmac('sha256', this.historyReferenceKey).update(payload).digest('base64url')}`;
+  }
+  private resolveNativeReference(reference: string, configurationId: string, principal: string | null) {
+    const [payload, signature, extra] = reference.split('.');
+    if (payload && signature && extra === undefined) {
+      const expected = createHmac('sha256', this.historyReferenceKey).update(payload).digest();
+      const received = Buffer.from(signature, 'base64url');
+      if (received.length === expected.length && timingSafeEqual(expected, received)) {
+        const [store, configuration, owner, nativeId, cwd] = JSON.parse(Buffer.from(payload, 'base64url').toString('utf8'));
+        if (typeof store === 'string' && configuration === configurationId && owner === principal && typeof nativeId === 'string')
+          return { namespace: store, nativeId, ...(typeof cwd === 'string' ? { cwd } : {}) };
+      }
+    }
+    throw new ExternalAgentError('native_reference_expired', 'Refresh the session list to get its current reference', 409);
+  }
+  managedNativeSessions: NativeSessionReader = async (id, query, hostId, canRead, signal) => {
+    const config = await this.configuration(id);
+    const managed = await this.installer.inspect(config);
+    return this.programs.nativeSessions(config, query, hostId, canRead, signal, managed?.directory);
+  };
+  private async queryNativeSessions(selection: ExternalNativeHistorySelection, query: NativeSessionQuery, signal?: AbortSignal) {
+    if (selection.resourceOwner?.kind === 'managed_host') {
+      if (!this.deps.managed) throw new ExternalAgentError('native_history_unsupported', 'Native session browsing is unavailable on this execution Host');
+      const owner = this.deps.managed(), resource = selection.resourceOwner;
+      // Apply coordinator profile policy as well as the target's own program policy.
+      if (this.deps.deployment?.profiles) await this.configuration(selection.configurationId, resource);
+      const read = async () => (await owner.source(resource, signal)).externalNativeSessions({
+        configurationId: selection.configurationId, coordinatorHostId: owner.coordinatorHostId, query,
+      }, signal);
+      return owner.withSourceUse ? owner.withSourceUse(resource, read, signal) : read();
+    }
+    await this.deps.kernel.start();
+    const hostId = this.deps.kernel.handshake?.hostId;
+    if (!hostId) throw new Error('The native session Host identity is unavailable');
+    return this.managedNativeSessions(selection.configurationId, query, hostId, async () => true, signal);
+  }
+  private async projectNativeSessions(sessions: NativeSessionMetadata[], namespace: string, configurationId: string, principal: string | null, signal?: AbortSignal) {
+    if (!sessions.length) return [];
+    const bound = await this.command<Record<string, string>>({ action: 'native_bindings', namespace, sessionIds: sessions.map(v => v.nativeId), principalId: principal }, signal);
+    return sessions.map(({ nativeId, ...session }) => ({
+      ...session, reference: this.nativeReference(namespace, configurationId, principal, nativeId, session.cwd),
+      ...(Object.hasOwn(bound, nativeId) ? { conversationId: bound[nativeId]! } : {}),
+    }));
+  }
+  async nativeSessions(input: ExternalNativeHistorySelection & { cwd?: string; search?: string; cursor?: string }, principal: string | null, signal?: AbortSignal): Promise<ExternalNativeSessionPage> {
+    const { configurationId, resourceOwner: _owner, ...filters } = input;
+    const page = await this.queryNativeSessions(input, { action: 'list', ...filters }, signal);
+    if (page.action !== 'list') throw new Error('Invalid native session list');
+    return { nextCursor: page.nextCursor, sessions: await this.projectNativeSessions(page.sessions, page.namespace, configurationId, principal, signal) };
+  }
+  private async readNativeSelection(input: ExternalNativeHistorySelection & { reference: string; cursor?: string }, principal: string | null, signal?: AbortSignal) {
+    const selected = this.resolveNativeReference(input.reference, input.configurationId, principal);
+    const page = await this.queryNativeSessions(input, { action: 'read', ...selected, ...(input.cursor ? { cursor: input.cursor } : {}) }, signal);
+    if (page.action !== 'read' || page.namespace !== selected.namespace || page.session.nativeId !== selected.nativeId)
+      throw new Error('The native session history belongs to another binding');
+    return page;
+  }
+  async nativeHistory(input: ExternalNativeHistorySelection & { reference: string; cursor?: string }, principal: string | null, signal?: AbortSignal): Promise<ExternalNativeHistoryPage> {
+    const { session, namespace, turns, nextCursor } = await this.readNativeSelection(input, principal, signal);
+    return { turns, nextCursor, session: (await this.projectNativeSessions([session], namespace, input.configurationId, principal, signal))[0]! };
+  }
+  async renameNativeSession(input: ExternalNativeHistorySelection & { reference: string; title: string }, principal: string | null, signal?: AbortSignal) {
+    const { namespace, nativeId } = this.resolveNativeReference(input.reference, input.configurationId, principal);
+    const title = input.title.trim();
+    if (!title) throw new ExternalAgentError('invalid_request', 'An Agent session title is required');
+    signal?.throwIfAborted();
+    const result = await this.queryNativeSessions(input, { action: 'rename', namespace, nativeId, title });
+    if (result.action !== 'rename' || result.namespace !== namespace || result.session.nativeId !== nativeId || result.session.title !== title)
+      throw new ExternalAgentError('native_rename_unconfirmed', 'Refresh the original Agent session to verify its title', 409);
+    return (await this.projectNativeSessions([result.session], namespace, input.configurationId, principal))[0]!;
+  }
+  async adoptNativeSession(input: ExternalNativeHistorySelection & { reference: string; key: string }, principal: string | null, signal?: AbortSignal) {
+    const history = await this.readNativeSelection(input, principal, signal);
+    return this.bindNativeSession(input, history, principal, signal);
+  }
+  private async bindNativeSession(input: ExternalNativeHistorySelection & { key: string }, history: Extract<import('./native-sessions.js').NativeSessionResult, { action: 'read' }>, principal: string | null, signal?: AbortSignal) {
+    const { session, turns, namespace, nextCursor } = history;
+    const config = await this.configuration(input.configurationId, input.resourceOwner);
+    requireNativeSessionReader(config);
+    const [existing] = await this.projectNativeSessions([session], namespace, config.id, principal, signal);
+    if (existing?.conversationId) return this.inspect(existing.conversationId, signal);
+    if (session.canResume === false)
+      throw new ExternalAgentError('resume_unsupported', 'This Agent lists its saved sessions but does not allow continuing them', 409);
+    if (session.state === 'active') throw new ExternalAgentError('native_session_busy', 'Stop the original Agent execution before continuing this session', 409);
+    const id = `external:${createHash('sha256').update(JSON.stringify(['adopt', principal, input.key])).digest('hex')}`;
+    const placement = await this.prepareNativeSessionSource(id, session.cwd, input.resourceOwner, signal);
+    const result = await this.command<ExternalConversation>({
+      action: 'create', key: `adopt:${input.key}`, id, configurationId: config.id, profileId: config.profileId ?? config.id,
+      harness: config.harness, cwd: session.cwd, ...placement, title: session.title, principalId: principal,
+      nativeHistory: { namespace, sessionId: session.nativeId, turns, nextCursor },
+    }, signal);
+    this.notify(result.id, true);
+    return result;
+  }
+  async forkNativeSession(input: ExternalNativeHistorySelection & { key: string; reference: string; checkpoint?: string }, principal: string | null, signal?: AbortSignal) {
+    const selected = this.resolveNativeReference(input.reference, input.configurationId, principal);
+    const config = await this.configuration(input.configurationId, input.resourceOwner);
+    const harness = requireNativeSessionReader(config);
+    if (harness === 'pi')
+      throw new ExternalAgentError('native_fork_unsupported', 'This Agent has no supported native fork operation', 409);
+    const query = { action: 'fork' as const, ...selected, ...(input.checkpoint ? { checkpoint: input.checkpoint } : {}) };
+    const key = createHash('sha256').update(JSON.stringify([principal, input.key])).digest('hex');
+    const intent = { principal, configurationId: config.id, owner: input.resourceOwner ?? null, query };
+    const update = (receipt: { state: 'confirmed'; nativeId: string } | { state: 'rejected'; code: string; message: string }) =>
+      this.command({ action: 'finish_native_operation', key, intent, receipt });
+    type Receipt = { state: 'begin' | 'dispatched' } | { state: 'confirmed'; nativeId: string }
+      | { state: 'rejected'; code: string; message: string };
+    const receipt = await this.command<Receipt>({ action: 'begin_native_operation', key, intent }, signal);
+    let nativeId: string;
+    switch (receipt.state) {
+      case 'rejected': throw new ExternalAgentError(receipt.code, receipt.message, 409);
+      case 'dispatched': throw new ExternalAgentError('native_fork_unconfirmed', 'The original copy request may still finish. Refresh the native session list before starting another copy.', 409);
+      case 'confirmed': nativeId = receipt.nativeId; break;
+      case 'begin': {
+        try {
+          // Once owned by the Catalog, finish recording the native response even if the dialog closes.
+          const result = await this.queryNativeSessions(input, query);
+          if (result.action !== 'fork' || result.namespace !== selected.namespace) throw new Error('The native fork returned a different binding');
+          nativeId = result.session.nativeId;
+          await update({ state: 'confirmed', nativeId });
+        } catch (error) {
+          if (error instanceof ExternalAgentError && ['native_session_busy', 'native_session_missing', 'native_fork_unsupported', 'native_checkpoint_unavailable', 'native_reference_expired', 'native_store_unavailable'].includes(error.code)) {
+            await update({ state: 'rejected', code: error.code, message: error.message });
+            throw error;
+          }
+          this.deps.onError?.('external-native-fork', error);
+          throw new ExternalAgentError('native_fork_unconfirmed', 'The Agent did not confirm the copy. Refresh the native session list to check the original request.', 409);
+        }
+        break;
+      }
+    }
+    const history = await this.queryNativeSessions(input, { action: 'read', namespace: selected.namespace, nativeId, ...(
+      selected.cwd ? { cwd: selected.cwd } : {}
+    ) }, signal);
+    if (history.action !== 'read' || history.namespace !== selected.namespace || history.session.nativeId !== nativeId)
+      throw new Error('The copied history belongs to another binding');
+    return this.bindNativeSession({ ...input, key: `fork:${key}` }, history, principal, signal);
+  }
+  async forkConversation(id: string, turnId: string, key: string, principal: string | null, signal?: AbortSignal) {
+    const c = await this.inspect(id, signal);
+    const turn = await this.inspectTurn(id, turnId);
+    const checkpoint = turn?.forkCheckpoint ?? (c.harness === 'codex' ? turn?.nativeId : undefined);
+    if (!c.nativeNamespace || !c.sessionId || !turn || !checkpoint ||
+        !['completed', 'failed', 'cancelled'].includes(turn.status) || turn.consumedByTurnId || turn.steering)
+      throw new ExternalAgentError('native_checkpoint_unavailable', 'The selected reply has no original Agent checkpoint', 409);
+    return this.forkNativeSession({
+      key, checkpoint, configurationId: c.configurationId,
+      reference: this.nativeReference(c.nativeNamespace, c.configurationId, principal, c.sessionId, c.cwd),
+      ...(c.executionSource ? { resourceOwner: c.executionSource.resource_owner } : {}),
+    }, principal, signal);
+  }
+  async compact(id: string, key: string, signal?: AbortSignal) {
+    const receipt = await this.command<ExternalTurn>({ action: 'admit_compaction', id, key }, signal);
+    this.notify(id, true);
+    this.advance(id);
+    return receipt;
+  }
+  async nativeTerminalLaunch(session: NativeTerminalSession, hostId: string) {
+    return this.programs.terminalLaunch(await this.configuration(session.configurationId), session, hostId);
+  }
+  private async terminalOwner(conversation: ExternalConversation, sessionId: string, signal?: AbortSignal): Promise<ExternalTerminalOwner> {
+    const source = conversation.executionSource;
+    if (source?.resource_owner.kind === 'managed_host') {
+      if (!this.deps.managed || source.mode !== 'live_root')
+        throw new ExternalAgentError('terminal_handoff_unavailable', 'Terminal handoff requires the target Host’s live directory', 409);
+      const owner = this.deps.managed(), resourceOwner = source.resource_owner;
+      const client = await owner.source(resourceOwner, signal);
+      const address = { coordinatorHostId: owner.coordinatorHostId,
+        sessionId: managedTerminalSessionId(conversation.principalId ?? null, sessionId) };
+      const terminal = (result: import('../harness/managed-remote-types.js').ManagedExternalTerminalResult) => {
+        if (result.state === 'not-started') throw new ExternalAgentError('terminal_not_started', result.message, 409);
+        if (result.state === 'unavailable') return undefined;
+        if (result.state !== 'opened' || result.terminal.sessionId !== address.sessionId) throw new Error('The original target terminal identity changed');
+        return result.terminal;
+      };
+      return {
+        reference: encodeManagedTerminalRef({ resourceOwner, sessionId }),
+        inspect: async signal => terminal(await client.externalTerminal({ ...address, action: 'inspect' }, signal)),
+        async launch(native) {
+          const opened = terminal(await client.externalTerminal({ ...address, action: 'open', source: source!, native }));
+          if (!opened) throw new Error('The original terminal launch is unconfirmed');
+          return opened.cwd;
+        },
+        async waitForExit(signal) {
+          const wait = async () => (await client.externalTerminal({ ...address, action: 'wait' }, signal)).state === 'exited';
+          return owner.withSourceUse ? owner.withSourceUse(resourceOwner, wait, signal) : wait();
+        },
+      };
+    }
+    const terminal = this.deps.terminal?.();
+    if (!terminal) throw new ExternalAgentError('terminal_handoff_unavailable', 'The local terminal is unavailable', 409);
+    return {
+      reference: sessionId,
+      inspect: async () => terminal.inspectSession(sessionId) ?? undefined,
+      launch: async native => {
+        const hostId = this.deps.kernel.handshake?.hostId;
+        if (!hostId) throw new ExternalAgentError('terminal_not_started', 'The native session Host is unavailable', 409);
+        const { executionCwd, spawn } = await (async () => {
+          try {
+            const spawn = await this.nativeTerminalLaunch(native, hostId);
+            return { ...await this.executionSource(conversation, signal ?? new AbortController().signal), spawn };
+          } catch (error) {
+            throw new ExternalAgentError('terminal_not_started', error instanceof Error ? error.message : String(error), 409);
+          }
+        })();
+        const handle = await terminal.createTerminalSession({
+          sessionId, cwd: executionCwd, owner: 'harness', registerProcessWriter: true, retainWhenDetached: true, spawn,
+        });
+        return handle.cwd;
+      },
+      waitForExit: async signal => {
+        const handle = terminal.attachTerminalSession(sessionId);
+        if (!handle) return false;
+        await handle.waitForExit(signal);
+        return true;
+      },
+    };
+  }
+  private async releaseTerminalHandoff(id: string, sessionId: string) {
+    await this.command({ action: 'end_terminal_handoff', id, sessionId });
+    this.notify(id, true);
+    this.advance(id);
+    if (this.observers.get(id)?.size) void this.inspect(id).then(conversation => {
+      if (this.observers.get(id)?.size) this.refreshObservedHistory(conversation);
+    }).catch(error => this.deps.onError?.(id, error));
+  }
+  private watchTerminalHandoff(id: string, sessionId: string, owner: ExternalTerminalOwner) {
+    if (this.terminalObservers.has(sessionId) || this.stopping) return;
+    const controller = new AbortController();
+    this.terminalObservers.set(sessionId, controller);
+    void owner.waitForExit(controller.signal).then(async stopped => {
+      if (stopped && !controller.signal.aborted) await this.releaseTerminalHandoff(id, sessionId);
+    }).catch(error => {
+      if (!controller.signal.aborted) this.deps.onError?.(id, error);
+    }).finally(() => this.terminalObservers.delete(sessionId));
+  }
+  private async checkTerminalHandoff(conversation: ExternalConversation, sessionId: string, signal?: AbortSignal) {
+    const owner = await this.terminalOwner(conversation, sessionId, signal);
+    const terminal = await owner.inspect(signal);
+    if (terminal?.status === 'exited' && await owner.waitForExit(signal)) {
+      await this.releaseTerminalHandoff(conversation.id, sessionId);
+      return;
+    }
+    if (terminal?.status === 'running') {
+      this.watchTerminalHandoff(conversation.id, sessionId, owner);
+      throw new ExternalAgentError('session_in_terminal', 'This session is open in a terminal. Exit the CLI to continue here.', 409);
+    }
+    throw new ExternalAgentError('terminal_handoff_unconfirmed', 'The original terminal exit is unconfirmed', 409);
+  }
+  async openNativeTerminal(id: string, key: string, mode: 'resume' | 'copy', principal: string | null, signal?: AbortSignal) {
+    const original = await this.inspect(id, signal);
+    if (!original.sessionId || !original.nativeNamespace ||
+        (original.harness !== 'codex' && original.harness !== 'claude'))
+      throw new ExternalAgentError('terminal_handoff_unavailable', 'This Agent session has no supported terminal handoff', 409);
+    const resourceOwner = original.executionSource?.resource_owner;
+    const target = mode === 'resume' ? original : await this.forkNativeSession({
+      key: `terminal:${key}`, configurationId: original.configurationId,
+      reference: this.nativeReference(original.nativeNamespace, original.configurationId, principal, original.sessionId, original.cwd),
+      ...(resourceOwner ? { resourceOwner } : {}),
+    }, principal, signal);
+    if (!target.sessionId || !target.nativeNamespace || target.harness !== original.harness)
+      throw new Error('The terminal session belongs to another Agent configuration');
+    const sessionId = `external-terminal:${createHash('sha256').update(JSON.stringify([target.id, key])).digest('hex')}`;
+    const owner = await this.terminalOwner(target, sessionId, signal);
+    const result = (cwd: string) => ({ id: target.id, sessionId: owner.reference, cwd });
+    const previous = await owner.inspect(signal);
+    if (previous?.status === 'exited') {
+      await this.checkTerminalHandoff(target, sessionId, signal);
+      return result(previous.cwd);
+    }
+    const started = await this.command<{ began: boolean }>({ action: 'begin_terminal_handoff', id: target.id, sessionId }, signal);
+    if (!started.began) {
+      if (previous?.status === 'running') {
+        this.watchTerminalHandoff(target.id, sessionId, owner);
+        return result(previous.cwd);
+      }
+      throw new ExternalAgentError('terminal_handoff_unconfirmed', 'The original terminal launch is still being checked', 409);
+    }
+    this.notify(target.id, true);
+    try {
+      await this.disconnect(target.id);
+    } catch (error) {
+      await this.releaseTerminalHandoff(target.id, sessionId);
+      throw error;
+    }
+    try {
+      const cwd = await owner.launch({ configurationId: target.configurationId, harness: target.harness,
+        nativeId: target.sessionId, namespace: target.nativeNamespace });
+      this.watchTerminalHandoff(target.id, sessionId, owner);
+      return result(cwd);
+    } catch (error) {
+      if (error instanceof ExternalAgentError && error.code === 'terminal_not_started')
+        await this.releaseTerminalHandoff(target.id, sessionId);
+      else this.watchTerminalHandoff(target.id, sessionId, owner);
+      throw error;
+    }
+  }
+  async sessionGoal(id: string, request: import('@varin/application-client').ExternalSessionGoalCommand, signal?: AbortSignal) {
+    return this.withLiveUse(id, async () => {
+      const conversation = await this.inspect(id, signal);
+      if (conversation.harness !== 'codex' || !conversation.sessionId || conversation.deleted)
+        throw new ExternalAgentError('native_goal_unsupported', 'Open a Codex session before managing its goal', 409);
+      const session = conversation.sessionId;
+      const live = await this.connection(id);
+      if (live.connection.sessionId !== session) throw new Error('The original session identity changed');
+      if (request.action === 'get') return codexGoal(live.peer, session, request, signal);
+      const intent = { conversationId: id, session, action: request.action, ...(request.action === 'set' ?
+        { objectiveHash: createHash('sha256').update(request.objective).digest('hex'), tokenBudget: request.tokenBudget } : {}) };
+      const key = createHash('sha256').update(JSON.stringify(['goal', id, request.key])).digest('hex');
+      type Goal = import('@varin/application-client').ExternalSessionGoal;
+      type Receipt = { state: 'begin' | 'dispatched' } | { state: 'confirmed'; goal: Goal | null } |
+        { state: 'rejected'; message: string };
+      const current = await this.command<Receipt>({ action: 'begin_native_operation', key, intent }, signal);
+      const finish = async (receipt: Exclude<Receipt, { state: 'begin' | 'dispatched' }>) =>
+        this.command({ action: 'finish_native_operation', key, intent, receipt: { conversationId: id, ...receipt } });
+      if (current.state === 'confirmed') return current.goal;
+      if (current.state === 'rejected') throw new ExternalAgentError('native_goal_unsupported', current.message, 409);
+      const matches = (goal: Goal | null) => request.action === 'clear' ? goal === null
+        : goal?.objective === request.objective && (request.tokenBudget === undefined || (goal.tokenBudget ?? null) === request.tokenBudget);
+      if (current.state === 'dispatched') {
+        const goal = await codexGoal(live.peer, session, { action: 'get' }, signal);
+        if (!matches(goal)) throw new ExternalAgentError('native_goal_unconfirmed', 'The original goal change is unconfirmed. Check the current goal before changing it again.', 409);
+        await finish({ state: 'confirmed', goal });
+        return goal;
+      }
+      try {
+        const goal = await codexGoal(live.peer, session, request);
+        if (!matches(goal)) throw new Error('Codex returned a different goal state');
+        await finish({ state: 'confirmed', goal });
+        return goal;
+      } catch (error) {
+        if (error instanceof ExternalAgentError && error.code === 'native_goal_unsupported')
+          await finish({ state: 'rejected', message: error.message });
+        throw error;
+      }
+    });
+  }
+  private async prepareNativeSessionSource(id: string, cwd: string, resourceOwner?: SourceResourceOwner, signal?: AbortSignal) {
+    if (resourceOwner?.kind === 'managed_host' && this.deps.managed) {
+      const owner = this.deps.managed();
+      const prepare = async () => {
+        const client = await owner.source(resourceOwner, signal);
+        const executionSource = await client.externalPrepare({ coordinatorHostId: owner.coordinatorHostId, conversationId: id, resourceOwner, path: cwd }, signal);
+        return { executionSource, workspaceId: executionSource.workspace_id };
+      };
+      return owner.withSourceUse ? owner.withSourceUse(resourceOwner, prepare, signal) : prepare();
+    }
+    if (!path.isAbsolute(cwd)) throw new ExternalAgentError('invalid_directory', 'The native session work directory is unavailable');
+    const source = await this.deps.resolveWorkspace(cwd);
+    const native = await this.deps.kernel.nativeWorkspaces?.resolvePath(cwd);
+    return { workspaceId: source.workspaceId,
+      ...(native ? { nativeWorkspace: { ...native.reference, resource_owner: { kind: 'local' }, mode: 'native_workspace', revision: null, live_root: null } } : {}) };
+  }
   async defaultResourceOwner(principal: string | null): Promise<SourceResourceOwner | undefined> {
     return (await this.deps.defaultWorkspace?.(principal))?.resourceOwner;
   }
@@ -812,12 +1221,28 @@ export class ExternalAgentsService {
   async read(id: string, before?: number, signal?: AbortSignal): Promise<ExternalConversationSnapshot> {
     let value: Omit<
       ExternalConversationSnapshot,
-      'connected' | 'interactions' | 'observationEpoch' | 'observationRevision' | 'contextUsage' | 'contextUsageSource'
+      'connected' | 'interactions' | 'observationEpoch' | 'observationRevision' | 'contextUsage' | 'contextUsageSource' | 'nativeActivity'
     > & { lastContextUsage?: ExternalContextUsage };
+    const seenCursors = new Set<string>();
     for (;;) {
       const revision = this.structuralRevisions.get(id) ?? 0;
       value = await this.command({ action: 'read', id, ...(before === undefined ? {} : { before }) }, signal);
-      if (revision === (this.structuralRevisions.get(id) ?? 0)) break;
+      if (revision !== (this.structuralRevisions.get(id) ?? 0)) continue;
+      const c = value.conversation;
+      const cursor = c.nativeHistoryBefore;
+      if (before === undefined || value.items.length || !cursor || !c.nativeNamespace || !c.sessionId) break;
+      if (seenCursors.has(cursor)) throw new Error('The native session repeated its history cursor');
+      seenCursors.add(cursor);
+      const resourceOwner = c.executionSource?.resource_owner;
+      const page = await this.queryNativeSessions({
+        configurationId: c.configurationId, ...(resourceOwner ? { resourceOwner } : {}),
+      }, { action: 'read', namespace: c.nativeNamespace, nativeId: c.sessionId, cursor }, signal);
+      if (page.action !== 'read' || page.namespace !== c.nativeNamespace || page.session.nativeId !== c.sessionId)
+        throw new Error('The native session history belongs to another binding');
+      await this.command({ action: 'sync_native_history', id, nativeHistory: {
+        namespace: page.namespace, sessionId: c.sessionId, turns: page.turns, before: cursor, nextCursor: page.nextCursor,
+      } }, signal);
+      this.notify(id);
     }
     const live = this.connections.get(id);
     const items = new Map(value.items.map((v) => [v.id, v]));
@@ -839,6 +1264,7 @@ export class ExternalAgentsService {
       ...(connected || cached ? { capabilitiesSource: connected ? 'live' as const : 'cached' as const } : {}),
       connection: connected ? { status: 'connected' } : state?.status === 'connected' ? { status: 'disconnected' } : state ?? { status: 'disconnected' },
       ...(contextUsage ? { contextUsage, ...(!liveContextUsage ? { contextUsageSource: 'recorded' as const } : {}) } : {}),
+      ...(connected && live!.connection.nativeActivity?.length ? { nativeActivity: live!.connection.nativeActivity } : {}),
       interactions: [...(live?.interactions.values() ?? [])].map((v) => v.request),
     };
   }
@@ -868,6 +1294,8 @@ export class ExternalAgentsService {
       await this.connecting.get(id)?.catch(() => {});
       const live = this.connections.get(id);
       if (live) {
+        if (snapshot.conversation.terminalHandoff && live.connection.backgroundTasks)
+          throw new ExternalAgentError('turn_active', 'Wait for the Agent’s background work before moving this session to a terminal', 409);
         this.cancelInteractions(live);
         live.closing = true;
         await live.connection.close();
@@ -924,6 +1352,7 @@ export class ExternalAgentsService {
       await pending;
       return this.connection(id, launch, authMethodId);
     }
+    this.historyRefreshes.get(id)?.controller.abort();
     const controller = new AbortController();
     this.connectionControllers.set(id, controller);
     const opening = Promise.resolve()
@@ -1002,13 +1431,14 @@ export class ExternalAgentsService {
   ): Promise<Live> {
     if (this.stopping) throw new Error('External Agent service is stopping');
     const { conversation: c } = await this.read(id);
+    if (c.terminalHandoff) await this.checkTerminalHandoff(c, c.terminalHandoff, signal);
     const prepared = await (async () => {
       if (c.executionSource?.resource_owner.kind === 'managed_host') {
         if (!this.deps.managed) throw new Error('Managed external Source transport is unavailable');
         if (this.deps.deployment?.profiles) await this.configuration(c.configurationId, c.executionSource.resource_owner);
         const remote = await openManagedExternalTransport(this.deps.managed(),c,input=>this.command(input),error=>this.deps.onError?.(id,error),signal, undefined,
           this.deps.deployment?.profiles ? configuration => { this.requireProfile(configuration); } : undefined);
-        return {config:remote.launch.configuration, capabilityGeneration:null, launch:remote.launch,
+        return {config:remote.launch.configuration, capabilityGeneration:null, launch:remote.launch, namespace:remote.launch.nativeNamespace,
           version:remote.launch.version,child:remote.child,executionCwd:remote.executionCwd,start:remote.start,close:remote.close,capture:remote.capture,files:remote.files,attachments:this.attachments ? remote.attachmentOwner(this.attachments) : undefined};
       }
       const config = await this.configuration(c.configurationId);
@@ -1019,6 +1449,10 @@ export class ExternalAgentsService {
     const { admittedSource, executionCwd } = await this.executionSource(c, signal);
     const capabilityGeneration = await this.claimCapabilities(config);
     const launch = await this.programs.executable(config);
+    const hostId = this.deps.kernel.handshake?.hostId;
+    const namespace = hostId ? (await nativeSessionStore(config, launch.env, hostId))?.namespace : undefined;
+    if (c.nativeNamespace && namespace !== c.nativeNamespace)
+      throw new ExternalAgentError('native_store_changed', 'Select the original external Agent session store to reconnect', 409);
     const version = await this.programs.probeVersion(launch, signal, getExternalAgentProfile(config.profileId ?? config.id)).catch(error => {
       if (signal.aborted || config.harness === 'pi' || error instanceof AggregateError) throw error;
       return undefined;
@@ -1052,15 +1486,24 @@ export class ExternalAgentsService {
       : await this.deps.spawn(command, args, spawnOptions); }
     catch (error) { await gateway.release(); throw error; }
     let closing: Promise<void> | undefined;
+    type FileContext = Awaited<ReturnType<NonNullable<typeof this.deps.fileContext>>>;
+    let fileContext: Promise<FileContext> | undefined;
+    const openFiles = this.deps.fileContext;
+    const files = config.harness === 'acp' && openFiles ? createAcpFileAccess(() => {
+      return fileContext ??= openFiles(executionCwd, admittedSource ? async () => admittedSource! : undefined,
+        { conversationId: c.id, transportId: 'acp:' + randomUUID() }).catch(error => { fileContext = undefined; throw error; });
+    }) : undefined;
     const close = () => closing ??= (async () => {
       if (!child.exitConfirmed) await child.requestTermination(true);
       await child.completion;
+      const context = await fileContext?.catch(() => undefined);
+      await context?.close?.();
       await child.release();
       await gateway.release();
     })().catch(error => { closing = undefined; throw error; });
-      return {config, capabilityGeneration, launch, version, child, executionCwd, start:async()=>{},close,capture:undefined,files:this.deps.fileContext ? createAcpFileAccess(() => this.deps.fileContext!(executionCwd, admittedSource ? async () => admittedSource! : undefined)) : undefined,attachments:this.attachments};
+      return {config, capabilityGeneration, launch, version, child, executionCwd, namespace, start:async()=>{},close,capture:undefined,files,attachments:this.attachments};
     })();
-    const {config, capabilityGeneration, launch, version, child, executionCwd} = prepared;
+    const {config, capabilityGeneration, launch, version, child, executionCwd, namespace} = prepared;
     const peer = new HarnessTransport(child, config.harness === 'pi' ? 'pi' : 'rpc',prepared.close);
     try {
       await prepared.start();
@@ -1074,10 +1517,25 @@ export class ExternalAgentsService {
               : await connectAcp(peer, executionCwd, c.sessionId, { profile: getExternalAgentProfile(config.profileId ?? config.id), authMethodId, files: prepared.files });
       const agentVersion = version ?? connection.capabilities.protocol?.agentVersion;
       signal.throwIfAborted();
-      await this.command({ action: 'bind', id, sessionId: connection.sessionId });
+      await this.command({ action: 'bind', id, sessionId: connection.sessionId, ...(namespace ? { namespace } : {}) });
+      if (namespace && c.sessionId && (config.harness === 'codex' || config.harness === 'claude')) {
+        try {
+          const nativeId = c.sessionId;
+          await this.catchUpNativeHistory(c, namespace, nativeId, signal,
+            config.harness === 'codex'
+              ? (cursor, metadataOnly) => readCodexHistory(peer, nativeId, cursor, signal, metadataOnly ? 'notLoaded' : 'full')
+              : async cursor => await peer.request('history/read', {
+                nativeId, cwd: executionCwd, cursor,
+              }, { signal }) as unknown as Awaited<ReturnType<typeof readCodexHistory>>);
+        } catch (error) {
+          if (signal.aborted || peer.disconnected) throw error;
+          if (!(error instanceof ExternalAgentError && error.code === 'native_history_unsupported'))
+            this.deps.onError?.(id, new Error('Could not synchronize the original native session history'));
+        }
+      }
       if (this.stopping) throw new Error('External Agent service stopped during connection');
       const live: Live = { ...(prepared.capture?{capture:prepared.capture}:{}), ...(prepared.attachments ? {attachments:prepared.attachments} : {}), generation: randomUUID(), configuration: config, capabilityGeneration, ...(agentVersion ? { agentVersion } : {}),
-        dispose: [], connection, peer, interactions: new Map(), launchKey: launchKey(config) };
+        dispose: [], connection, events: createHarnessSessionEvents(connection), peer, interactions: new Map(), launchKey: launchKey(config) };
       await this.cacheCapabilities(live);
       signal.throwIfAborted();
       if (this.stopping) throw new Error('External Agent service stopped during connection');
@@ -1107,9 +1565,18 @@ export class ExternalAgentsService {
       if (connection.onContextUsage) live.dispose.push(connection.onContextUsage(() => {
         if (this.connections.get(id) === live) this.notify(id);
       }));
-      if (connection.onActivity) live.dispose.push(connection.onActivity(() => {
-        if (this.connections.get(id) === live) this.touchActivity(id);
-      }));
+      if (connection.onActivity) {
+        let previous = connection.nativeActivity;
+        live.dispose.push(connection.onActivity(() => {
+          if (this.connections.get(id) !== live) return;
+          this.touchActivity(id);
+          const activity = connection.nativeActivity;
+          if (!isDeepStrictEqual(previous, activity)) {
+            previous = activity;
+            this.notify(id, false, { kind: 'native_activity', activity: activity ?? [] });
+          }
+        }));
+      }
       this.notify(id, true);
       return live;
     } catch (error) {
@@ -1124,6 +1591,75 @@ export class ExternalAgentsService {
       if (signal.aborted) throw signal.reason;
       throw error;
     }
+  }
+  private refreshObservedHistory(c: ExternalConversation) {
+    const { id, sessionId, nativeNamespace: namespace, executionSource } = c;
+    if (this.stopping || c.deleted || c.activeTurn || c.terminalHandoff || !sessionId || !namespace ||
+        (c.harness !== 'codex' && c.harness !== 'claude') || this.connections.has(id) || this.connecting.has(id)) return;
+    const previous = this.historyRefreshes.get(id);
+    if (previous && !previous.controller.signal.aborted) return;
+    const controller = new AbortController();
+    const work = (previous?.work ?? Promise.resolve()).then(async () => {
+      const signal = controller.signal;
+      signal.throwIfAborted();
+      const changed = await this.catchUpNativeHistory(c, namespace, sessionId, signal, async cursor => {
+        const result = await this.queryNativeSessions({
+          configurationId: c.configurationId, ...(executionSource ? { resourceOwner: executionSource.resource_owner } : {}),
+        }, { action: 'read', namespace, nativeId: sessionId, cwd: c.cwd, ...(cursor ? { cursor } : {}) }, signal);
+        if (result.action !== 'read' || result.namespace !== namespace || result.session.nativeId !== sessionId)
+          throw new Error('The original Agent history binding changed');
+        return { turns: result.turns, nextCursor: result.nextCursor };
+      });
+      if (changed) this.notify(id);
+    }).catch(error => {
+      if (!controller.signal.aborted) this.deps.onError?.(id, error);
+    }).finally(() => {
+      if (this.historyRefreshes.get(id)?.controller === controller) this.historyRefreshes.delete(id);
+    });
+    this.historyRefreshes.set(id, { controller, work });
+  }
+  private async catchUpNativeHistory(c: ExternalConversation, namespace: string, sessionId: string, signal: AbortSignal,
+    read: (cursor?: string, metadataOnly?: boolean) => ReturnType<typeof readCodexHistory>) {
+    const head = await this.command<{ turnId: string; nativeId: string; status: ExternalTurn['status'] } | null>({
+      action: 'native_history_head', id: c.id,
+    }, signal);
+    const reconcile = head?.status === 'interrupted' ? { turnId: head.turnId, nativeId: head.nativeId } : undefined;
+    const anchorIndex = (turns: Awaited<ReturnType<typeof readCodexHistory>>['turns']) =>
+      turns.findIndex(turn => turn.nativeId === head?.nativeId);
+    let revision = c.revision;
+    const commit = async (page: Awaited<ReturnType<typeof readCodexHistory>>) => {
+      const anchor = anchorIndex(page.turns);
+      const turns = anchor < 0 ? page.turns : page.turns.slice(reconcile ? anchor : anchor + 1);
+      if (turns.length) {
+        const result = await this.command<ExternalConversation>({
+          action: 'sync_native_history', id: c.id, nativeHistory: { namespace, sessionId, turns, reconcile },
+        }, signal);
+        revision = result.revision;
+      }
+    };
+    const newest = await read();
+    if (head && anchorIndex(newest.turns) < 0) {
+      // For a long gap, find the recorded turn using metadata first. Keep only
+      // cursors between it and the recent page, then commit content in order.
+      const pages = new Set<string>();
+      let cursor = newest.nextCursor;
+      while (cursor) {
+        if (pages.has(cursor)) throw new Error('The native session repeated its history cursor');
+        pages.add(cursor);
+        const metadata = await read(cursor, true);
+        if (anchorIndex(metadata.turns) >= 0) {
+          const anchored = await read(cursor);
+          if (anchorIndex(anchored.turns) < 0) throw new Error('The native session history changed during synchronization');
+          await commit(anchored);
+          pages.delete(cursor);
+          for (const between of [...pages].reverse()) await commit(await read(between));
+          break;
+        }
+        cursor = metadata.nextCursor;
+      }
+    }
+    await commit(newest);
+    return revision !== c.revision;
   }
   async send(id: string, key: string, input: ExternalInput, options: ExternalSendOptions = {}): Promise<ExternalTurn> {
     if (!options || typeof options !== 'object' || Array.isArray(options) ||
@@ -1219,6 +1755,59 @@ export class ExternalAgentsService {
       return receipt;
     });
   }
+  private loadQueuedInput(id: string, turnId: string, signal?: AbortSignal) {
+    return this.command<AcceptedExternalInput>({ action: 'queued_input', id, turnId }, signal);
+  }
+  async queuedInput(id: string, turnId: string, signal?: AbortSignal) {
+    const input = await this.loadQueuedInput(id, turnId, signal);
+    return { text: input.text, attachments: input.attachments ?? [] };
+  }
+  async editQueuedInput(id: string, turnId: string, revision: number, body: string, attachments?: string[], signal?: AbortSignal) {
+    const original = await this.loadQueuedInput(id, turnId, signal);
+    const input = { ...original, text: body };
+    const occurrences = original.contentReferenceOccurrences;
+    if (occurrences?.length && body !== original.text) {
+      const old = original.text;
+      let start = 0, oldEnd = old.length, newEnd = body.length;
+      while (start < Math.min(oldEnd, newEnd) && old[start] === body[start]) start++;
+      while (oldEnd > start && newEnd > start && old[oldEnd - 1] === body[newEnd - 1]) { oldEnd--; newEnd--; }
+      const displacement = newEnd - oldEnd;
+      input.contentReferenceOccurrences = occurrences.map(occurrence => {
+        if (occurrence.end <= start) return occurrence;
+        if (occurrence.start >= oldEnd) return { ...occurrence, start: occurrence.start + displacement, end: occurrence.end + displacement };
+        throw new ExternalAgentError('queued_reference_changed', 'Edit around the original quoted references, or withdraw and send a new message', 409);
+      });
+    }
+    if (attachments) {
+      const refs = new Set(attachments);
+      const retainedQuotes = (original.contentReferences ?? []).some(ref => ref.attachmentRef && !refs.has(ref.attachmentRef));
+      const retainedImages = Object.keys(original.attachmentImageReferences ?? {}).some(ref => !refs.has(ref));
+      if (retainedQuotes || retainedImages)
+        throw new ExternalAgentError('queued_reference_changed', 'Keep the files referenced in the text, or withdraw and send a new message', 409);
+      const existing = new Map((original.attachments ?? []).map(file => [file.ref, file]));
+      const added = [...refs].filter(ref => !existing.has(ref));
+      if (added.length) {
+        const editKey = createHash('sha256').update(JSON.stringify([turnId, revision, added])).digest('hex');
+        const conversation = await this.inspect(id, signal);
+        const captured = await this.requireAttachments().prepareExternal(conversation, `queue-edit:${editKey}`, added.map(ref => ({ ref })), signal);
+        for (const file of captured) existing.set(file.ref, file);
+      }
+      input.attachments = [...refs].map(ref => {
+        const file = existing.get(ref);
+        if (!file) throw new Error('The queued attachment could not be retained');
+        return file;
+      });
+    }
+    const result = await this.command<ExternalTurn>({ action: 'edit_queued_input', id, turnId, revision, input }, signal);
+    this.notify(id, true);
+    return result;
+  }
+  async withdrawQueuedInput(id: string, turnId: string, revision: number, signal?: AbortSignal) {
+    const result = await this.command<ExternalTurn>({ action: 'withdraw_queued_input', id, turnId, revision }, signal);
+    this.notify(id, true);
+    this.advance(id);
+    return result;
+  }
   private async steerChildInput(child: ExternalChild, turn: ExternalTurn, signal: AbortSignal): Promise<boolean> {
     if (child.message_kind !== 'request' || turn.status !== 'queued' || turn.steering) return false;
     const id = child.conversation_id, live = this.connections.get(id);
@@ -1249,6 +1838,7 @@ export class ExternalAgentsService {
       const result = await this.command<ExternalTurn>({ action: 'steer_receipt', id, turnId: receipt.id, state,
         ...(error ? { error } : {}), ...(nativeId ? { nativeId } : {}) });
       this.notify(id, true);
+      this.advance(id);
       return result;
     };
     try {
@@ -1371,9 +1961,8 @@ export class ExternalAgentsService {
         let progress: ExternalObservationChange = { kind: 'item', item: value };
         if (
           previous &&
-          previous.kind === value.kind &&
-          previous.phase === value.phase && previous.responseId === value.responseId &&
           (value.kind === 'assistant' || value.kind === 'reasoning') &&
+          isDeepStrictEqual({ ...previous, text: '', complete: undefined }, { ...value, text: '', complete: undefined }) &&
           value.text.startsWith(previous.text)
         )
           progress = {
@@ -1383,7 +1972,8 @@ export class ExternalAgentsService {
             text: value.text.slice(previous.text.length),
             complete: value.complete,
           };
-        else if (previous?.tool && value.tool)
+        else if (previous?.tool && value.tool &&
+          isDeepStrictEqual({ ...previous, tool: undefined }, { ...value, tool: undefined }))
           for (const field of ['input', 'output'] as const) {
             const old = previous.tool[field],
               next = value.tool[field];
@@ -1437,7 +2027,7 @@ export class ExternalAgentsService {
             ...(message.senderThreadId === undefined ? {} : { senderThreadId: message.senderThreadId }),
             ...(message.attachments?.length ? { attachments: message.attachments } : {}),
           });
-        publish({
+        if (!turn.control) publish({
           id: 'user',
           kind: turn.arrangementOccurrenceId && !input._userInput ? 'notice' : 'user',
           text: input.task ?? input.text,
@@ -1466,7 +2056,7 @@ export class ExternalAgentsService {
           if (this.attachmentPreparations.get(id) === preparation) this.attachmentPreparations.delete(id);
         }
         const generation = live.generation;
-        const result = await live.connection.prompt(harnessInput, {
+        const result = await observeHarnessInput(live.events, turn.id, { ...harnessInput, ...(turn.control ? { control: turn.control } : {}) }, {
           beforeDispatch: async () => {
             if (dispatched) throw new Error('This external input has already been dispatched');
             if (this.connections.get(id)?.generation !== generation || live!.connection.failure)
@@ -1766,14 +2356,17 @@ export class ExternalAgentsService {
     return work;
   }
   async close() {
+    this.stopping = true;
+    for (const refresh of this.historyRefreshes.values()) refresh.controller.abort();
+    await Promise.allSettled([...this.historyRefreshes.values()].map(refresh => refresh.work));
     await this.installer.close();
     await this.programs.close();
-    this.stopping = true;
     clearInterval(this.idleTimer);
     await Promise.all([...this.inputAdmissions.keys()].map(id => this.drainInputAdmissions(id)));
     for (const preparation of this.attachmentPreparations.values()) preparation.controller.abort(new Error('Application Host is stopping'));
     this.removeChildrenListener?.();
     for (const task of this.childTasks.values()) task.controller.abort();
+    for (const controller of this.terminalObservers.values()) controller.abort();
     for (const controller of this.connectionControllers.values())
       controller.abort(new Error('Application Host is stopping'));
     // Start native termination before joining tasks that may themselves be

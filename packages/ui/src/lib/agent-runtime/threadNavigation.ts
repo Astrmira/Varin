@@ -30,6 +30,8 @@ export async function openExternalConversationFromNavigation(id: string): Promis
   const surface = useUIStore.getState().mainSurfaceSelectionRevision;
   const current = () => { if (host !== getRuntimeEndpointGeneration() || request !== navigation || surface !== useUIStore.getState().mainSurfaceSelectionRevision) throw new Error('Conversation navigation was superseded'); };
   const { useExternalAgentStore } = await import('@/stores/useExternalAgentStore');
+  const state = useExternalAgentStore.getState();
+  if (state.host !== host || !state.conversations.some(conversation => conversation.id === id)) await state.refresh();
   current(); await selectConversationShell(false, current); current();
   useExternalAgentStore.getState().select(id);
   useUIStore.getState().setSettingsDialogOpen(false);

@@ -11,6 +11,7 @@ impl Storage {
             .ok_or_else(|| KernelError::Operation("recovery conversation must be tagged".into()))?;
         let fields: &[&str] = match value["kind"].as_str() {
             Some("thread") => &["kind", "threadId", "branchId"],
+            Some("external") => &["kind", "conversationId"],
             _ => {
                 return Err(KernelError::Operation(
                     "invalid recovery conversation kind".into(),
@@ -75,7 +76,7 @@ impl Storage {
         }
         if params_value.get("conversation").is_some() {
             let conversation = Self::recovery_conversation(params_value)?;
-            self.require_recovery_owner(grant_id, None, conversation["threadId"].as_str(), params_value["runId"].as_str())?;
+            self.require_recovery_conversation_owner(grant_id, &conversation, params_value["runId"].as_str())?;
         }
         // Original persisted owners are checked before a cached transition can return.
         if let Some(operation) = params_value.get("operationId").and_then(Value::as_str) {
@@ -94,7 +95,8 @@ impl Storage {
             ).optional()?;
             if let Some((session, conversation, run)) = owner {
                 let conversation = Self::recovery_conversation(&json!({"conversation":serde_json::from_str::<Value>(&conversation)?}))?;
-                self.require_recovery_owner(grant_id, session.as_deref(), conversation["threadId"].as_str(), run.as_deref())?;
+                if session.is_some() { return Err(KernelError::Authorization("legacy session cannot authorize Recovery".into())); }
+                self.require_recovery_conversation_owner(grant_id, &conversation, run.as_deref())?;
             }
         }
         if let Some(checkpoint) = params_value.get("checkpointId").and_then(Value::as_str) {
@@ -108,11 +110,26 @@ impl Storage {
                 }
                 if let Some(conversation) = conversation {
                     let conversation = Self::recovery_conversation(&json!({"conversation":serde_json::from_str::<Value>(&conversation)?}))?;
-                    self.require_recovery_owner(grant_id, None, conversation["threadId"].as_str(), None)?;
+                    self.require_recovery_conversation_owner(grant_id, &conversation, None)?;
                 }
             }
         }
         Ok(workspace_id.to_string())
+    }
+
+    pub(super) fn require_recovery_conversation_owner(
+        &self, grant_id: &str, conversation: &Value, run_id: Option<&str>,
+    ) -> Result<(), KernelError> {
+        if conversation["kind"] != "external" {
+            return self.require_recovery_owner(grant_id, None, conversation["threadId"].as_str(), run_id);
+        }
+        let grant = self.load_grant(grant_id)?;
+        if run_id.is_some() || !(grant.capabilities.contains("recovery.maintenance")
+            || grant.capabilities.contains("storage.admin")
+            || grant.external_transport_id.is_some() && grant.thread_id.as_deref() == conversation["conversationId"].as_str()) {
+            return Err(KernelError::Authorization("Recovery conversation differs from the original external owner".into()));
+        }
+        Ok(())
     }
 
     pub(super) fn require_recovery_owner(
@@ -525,12 +542,7 @@ impl Storage {
             .ok_or_else(|| KernelError::Operation("executionId is required".to_string()))?;
         let conversation = Self::recovery_conversation(params_value)?;
         let session_id = conversation.get("sessionId").and_then(Value::as_str);
-        self.require_recovery_owner(
-            grant_id,
-            session_id,
-            conversation.get("threadId").and_then(Value::as_str),
-            params_value.get("runId").and_then(Value::as_str),
-        )?;
+        self.require_recovery_conversation_owner(grant_id, &conversation, params_value["runId"].as_str())?;
         let conversation_json = serde_json::to_string(&conversation)?;
         let operation_id = params_value
             .get("operationId")
@@ -618,12 +630,7 @@ impl Storage {
             .unwrap_or(Value::Null);
         if !turn.is_null() {
             let conversation = Self::recovery_conversation(&turn)?;
-            self.require_recovery_owner(
-                grant_id,
-                conversation["sessionId"].as_str(),
-                conversation["threadId"].as_str(),
-                turn["runId"].as_str(),
-            )?;
+            self.require_recovery_conversation_owner(grant_id, &conversation, turn["runId"].as_str())?;
             if params_value
                 .get("conversation")
                 .is_some_and(|requested| requested != &conversation)
@@ -823,7 +830,9 @@ impl Storage {
                 "pageSize must be positive".to_string(),
             ));
         }
-        let rows: Vec<String> = self.conn.prepare("SELECT id FROM recovery_checkpoints WHERE workspace_id = ?1 AND sequence < ?2 ORDER BY sequence DESC LIMIT ?3")?.query_map(params![workspace_id, if cursor > 0 { cursor } else { i64::MAX }, page_size + 1], |row| row.get(0))?.collect::<Result<_, _>>()?;
+        let rows: Vec<String> = self.conn.prepare("SELECT id FROM recovery_checkpoints WHERE workspace_id = ?1 AND sequence < ?2
+            AND coalesce(json_extract(conversation_json,'$.kind'),'')<>'external' ORDER BY sequence DESC LIMIT ?3")?
+            .query_map(params![workspace_id, if cursor > 0 { cursor } else { i64::MAX }, page_size + 1], |row| row.get(0))?.collect::<Result<_, _>>()?;
         let has_more = rows.len() as i64 > page_size;
         let ids = rows
             .into_iter()
@@ -849,12 +858,7 @@ impl Storage {
     ) -> Result<Value, KernelError> {
         let workspace_id = self.recovery_workspace(params_value, grant_id)?;
         let conversation = Self::recovery_conversation(params_value)?;
-        self.require_recovery_owner(
-            grant_id,
-            conversation.get("sessionId").and_then(Value::as_str),
-            conversation.get("threadId").and_then(Value::as_str),
-            None,
-        )?;
+        self.require_recovery_conversation_owner(grant_id, &conversation, None)?;
         let conversation_json = serde_json::to_string(&conversation)?;
         let entry_id = params_value
             .get("entryId")
@@ -919,12 +923,7 @@ impl Storage {
                 "recovery change does not belong to the actor turn".to_string(),
             ));
         }
-        self.require_recovery_owner(
-            grant_id,
-            conversation.get("sessionId").and_then(Value::as_str),
-            conversation.get("threadId").and_then(Value::as_str),
-            None,
-        )?;
+        self.require_recovery_conversation_owner(grant_id, &conversation, None)?;
         let references = self.recovery_references(params_value, &workspace_id, grant_id)?;
         Self::require_recovery_state_reference(&before, "beforeJson", &references)?;
         let now = format!("{}", chrono_like_now());
@@ -984,12 +983,7 @@ impl Storage {
             .as_deref()
             .map(|value| Self::recovery_conversation(&json!({"conversation": serde_json::from_str::<Value>(value)?})))
             .transpose()?;
-        self.require_recovery_owner(
-            grant_id,
-            conversation.as_ref().and_then(|v| v["sessionId"].as_str()),
-            conversation.as_ref().and_then(|v| v["threadId"].as_str()),
-            None,
-        )?;
+        self.require_recovery_conversation_owner(grant_id, &conversation.unwrap_or(Value::Null), None)?;
         Ok(
             json!({"workspaceId": workspace_id, "checkpointId": checkpoint_id, "path": path, "executionId": execution_id, "before": serde_json::from_str::<Value>(&before_json)?, "after": after_json.and_then(|value| serde_json::from_str::<Value>(&value).ok()), "state": state, "updatedAt": updated_at, "revision": revision}),
         )
@@ -1016,27 +1010,18 @@ impl Storage {
             .get("conversation")
             .map(|_| Self::recovery_conversation(params_value))
             .transpose()?;
-        self.require_recovery_owner(
-            grant_id,
-            conversation
-                .as_ref()
-                .and_then(|value| value.get("sessionId"))
-                .and_then(Value::as_str),
-            conversation
-                .as_ref()
-                .and_then(|value| value.get("threadId"))
-                .and_then(Value::as_str),
-            None,
-        )?;
+        self.require_recovery_conversation_owner(grant_id, conversation.as_ref().unwrap_or(&Value::Null), None)?;
         let conversation_json = conversation
             .map(|value| serde_json::to_string(&value))
             .transpose()?;
 
         let mut statement = self.conn.prepare(
-            "SELECT t.execution_id, t.checkpoint_id, c.sequence, t.status, t.conversation_json, t.user_entry_id, t.assistant_entry_id, t.active_writer_scopes_json, t.unrecorded_resource_ids_json, t.failure_json FROM recovery_turns t JOIN recovery_checkpoints c ON c.workspace_id = t.workspace_id AND c.id = t.checkpoint_id WHERE t.workspace_id = ?1 ORDER BY c.sequence ASC",
+            "SELECT t.execution_id, t.checkpoint_id, c.sequence, t.status, t.conversation_json, t.user_entry_id, t.assistant_entry_id, t.active_writer_scopes_json, t.unrecorded_resource_ids_json, t.failure_json
+             FROM recovery_turns t JOIN recovery_checkpoints c ON c.workspace_id = t.workspace_id AND c.id = t.checkpoint_id
+             WHERE t.workspace_id = ?1 AND (?2 OR json_extract(t.conversation_json,'$.kind')<>'external') ORDER BY c.sequence ASC",
         )?;
         let rows = statement
-            .query_map(params![workspace_id], |row| {
+            .query_map(params![workspace_id, conversation_json.is_some()], |row| {
                 Ok((
                     row.get::<_, String>(0)?,
                     row.get::<_, String>(1)?,
@@ -1183,12 +1168,7 @@ impl Storage {
                 "recovery change does not belong to the actor turn".to_string(),
             ));
         }
-        self.require_recovery_owner(
-            grant_id,
-            conversation.get("sessionId").and_then(Value::as_str),
-            conversation.get("threadId").and_then(Value::as_str),
-            None,
-        )?;
+        self.require_recovery_conversation_owner(grant_id, &conversation, None)?;
         if revision != expected {
             return Err(KernelError::Operation(
                 "recovery change revision conflict".to_string(),

@@ -318,7 +318,7 @@ impl Catalog {
         )?;
         if a.input.kind == MessageKind::Request {
             let id = format!("external-turn:{}", Uuid::new_v4());
-            let turn = json!({"id":id,"conversationId":child.conversation_id,"key":child.operation_id,"status":"queued","inputRef":child.input_ref,"createdAt":child.accepted_at_ms,"updatedAt":child.accepted_at_ms,"epoch":self.epoch});
+            let turn = json!({"id":id,"conversationId":child.conversation_id,"key":child.operation_id,"status":"queued","createdAt":child.accepted_at_ms,"updatedAt":child.accepted_at_ms,"epoch":self.epoch});
             tx.execute(
                 "INSERT INTO external_turns VALUES(?1,?2,?3,?4)",
                 params![
@@ -328,6 +328,7 @@ impl Catalog {
                     encode(&turn)?
                 ],
             )?;
+            super::external::inputs::insert(&tx, &child.conversation_id, &id, &child.input_ref)?;
             child.turn_id = Some(id);
             super::external::touch(&tx, &mut c)?;
         }

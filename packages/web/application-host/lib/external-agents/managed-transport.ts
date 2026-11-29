@@ -72,6 +72,8 @@ async function openManagedProcess(coordinatorHostId: string, client: ManagedSour
   const launch = await client.externalBinding({coordinatorHostId,source,
     configurationId:conversation.configurationId,harness:conversation.harness,...(conversation.sessionId?{sessionId:conversation.sessionId}:{})},signal);
   admitConfiguration?.(launch.configuration);
+  if (conversation.nativeNamespace && launch.nativeNamespace !== conversation.nativeNamespace)
+    throw new Error('The original target native session store changed');
   if(expectedLaunch && (!isDeepStrictEqual({command:launch.configuration.command,args:launch.configuration.args},{command:expectedLaunch.command,args:expectedLaunch.args}) || expectedLaunch.configurationIdentity !== undefined && expectedLaunch.configurationIdentity !== launch.configurationIdentity))throw new Error('Original target external Harness launch changed after input admission');
   const binding = await client.bind({coordinatorHostId,scope:{kind:'external',conversationId:conversation.id,transportId:receipt.id},
     purpose:'external_harness',operationId:receipt.processId,retention:'caller',source:resourceThreadSource(source)!},signal);
@@ -119,7 +121,10 @@ async function openManagedProcess(coordinatorHostId: string, client: ManagedSour
       if(page.hash!==metadata.contentHash||page.byteLength!==metadata.byteLength||page.offset!==offset||page.nextOffset!==offset+bytes.length||!bytes.length)throw new Error('Original remote capture changed');offset=page.nextOffset;yield bytes;}})();
     return {...metadata,chunks,readPage,release:async(committed)=>{await client.externalCapture({...request,action:'release',...(committed?{committed}: {})});}};
   };
-  const files: import('./acp-files.js').AcpFileAccess = (input, fileSignal) => client.externalFile({ ...address, input }, fileSignal);
+  const files: import('./acp-files.js').AcpFileAccess = (input, fileSignal) => {
+    fileSignal?.throwIfAborted();
+    return client.externalFile({ ...address, input }, input.action === 'read' ? fileSignal : undefined);
+  };
   return {child,start:()=>child.start(),close,launch,executionCwd:binding.physicalRoot.canonicalRoot,attachmentOwner,capture,files};
 }
 

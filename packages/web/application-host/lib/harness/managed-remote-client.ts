@@ -678,6 +678,8 @@ export function createManagedRemoteTargetRegistry(options: ManagedRemoteTargetRe
       projectManagement: (input, signal) => request('projectManagement', input, signal),
       externalProjectSource: (input, signal) => request('externalProjectSource', input, signal),
       externalSettings: (input, signal) => request('externalSettings', input, signal),
+      externalNativeSessions: (input, signal) => request('externalNativeSessions', input, signal),
+      externalTerminal: (input, signal) => request('externalTerminal', input, signal),
       externalFile: (input, signal) => request('externalFile', input, signal),
       externalConfigure: (input, signal) => request('externalConfigure', input, signal),
       externalInstallations: (input, signal) => request('externalInstallations', input, signal),

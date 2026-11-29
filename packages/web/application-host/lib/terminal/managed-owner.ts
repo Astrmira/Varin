@@ -6,9 +6,13 @@ import {parseProjectSourceSelection} from '@varin/application-client';
 import {canonicalizePathIdentity, normalizePathIdentity, normalizeWorkspaceRelativePath} from '../workspace/path-safety.js';
 import type {ManagedTerminalRequest,ManagedTerminalResult} from '@varin/application-client';
 import type {ManagedSourcePrincipal} from '../harness/managed-remote-types.js';
-import type {TerminalSessionApi, TerminalSessionInfo, TerminalWorkspaceSource} from './session-api.js';
+import type {TerminalSessionApi, TerminalSessionInfo, TerminalSpawnSpec, TerminalWorkspaceSource} from './session-api.js';
 import type {DocumentAuthority} from '../documents/authority.js';
 import {assertResourcePathAllowed} from '../workspace/resource-access.js';
+
+export const managedTerminalSessionId = (principal: string | null, ref: string) =>
+  'terminal:' + createHash('sha256').update(JSON.stringify([principal, ref])).digest('hex');
+
 export function createManagedTerminalOwner(options:{terminal:()=>TerminalSessionApi|null;documents:DocumentAuthority;nativeWorkspaces?:Pick<import('../kernel/native-workspaces.js').NativeWorkspaceOwner,'prepareSelection'>}){
   const identity=(principal:ManagedSourcePrincipal,input:{coordinatorHostId:string;sessionId:string})=>{
     if(!principal.principalId||!input.coordinatorHostId||!input.sessionId||!principal.capabilities.includes('terminal:use')||!principal.capabilities.includes('process:control'))throw new Error('Terminal access is denied');
@@ -31,6 +35,31 @@ export function createManagedTerminalOwner(options:{terminal:()=>TerminalSession
   };
   const owner=()=>{const terminal=options.terminal();if(!terminal)throw new Error('Target terminal owner is unavailable');return terminal;};
   return {
+    async resumeExternal(principal: ManagedSourcePrincipal, input: { coordinatorHostId: string; sessionId: string; cwd: string; spawn: TerminalSpawnSpec }): Promise<ManagedTerminalResult> {
+      const id = identity(principal, input);
+      const terminal = owner(), cwd = await permitted(principal, input.cwd);
+      if (normalizePathIdentity(cwd) !== normalizePathIdentity(input.cwd))
+        throw new Error('The original native terminal directory changed');
+      await terminal.createTerminalSession({ sessionId: id, cwd, owner: 'harness',
+        registerProcessWriter: true, retainWhenDetached: true, spawn: input.spawn });
+      const session = terminal.inspectSession(id);
+      if (!session) throw new Error('Original target terminal session is unavailable');
+      return { sessionId: input.sessionId, cwd: session.cwd, cols: session.cols ?? 80, rows: session.rows ?? 24, status: session.status };
+    },
+    async waitForExit(principal: ManagedSourcePrincipal, input: { coordinatorHostId: string; sessionId: string }, signal?: AbortSignal) {
+      const id = identity(principal, input), terminal = owner();
+      const info = terminal.inspectSession(id), handle = terminal.attachTerminalSession(id);
+      if (!info || info.owner !== 'harness' || !handle) return { state: 'unavailable' as const };
+      await permittedSession(principal, info);
+      const exit = await handle.waitForExit(signal);
+      return { state: 'exited' as const, ...exit };
+    },
+    async inspectExternal(principal: ManagedSourcePrincipal, input: { coordinatorHostId: string; sessionId: string }): Promise<ManagedTerminalResult | undefined> {
+      const id = identity(principal, input), session = owner().inspectSession(id);
+      if (!session || session.owner !== 'harness') return undefined;
+      await permittedSession(principal, session);
+      return { sessionId: input.sessionId, cwd: session.cwd, cols: session.cols ?? 80, rows: session.rows ?? 24, status: session.status };
+    },
     async command(principal:ManagedSourcePrincipal,input:ManagedTerminalRequest,signal?:AbortSignal):Promise<ManagedTerminalResult>{
       signal?.throwIfAborted();const id=identity(principal,input),terminal=owner(),command=input.command;
       if(!command||!['create','write','resize','appearance','stop','close','inspect'].includes(command.action))throw new Error('Invalid terminal operation');

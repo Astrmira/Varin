@@ -1,5 +1,5 @@
 import { randomUUID } from 'node:crypto';
-import type { ExternalAgentCapabilities } from '@varin/application-client';
+import type { ExternalAgentCapabilities, ExternalNativeActivity } from '@varin/application-client';
 import { fileInputText } from './attachments.js';
 import { dedicatedOptions } from './dedicated-options.js';
 import { ContextUsage } from './context-usage.js';
@@ -50,6 +50,8 @@ export async function connectClaude(
   const background = new Map<string, string>();
   const runs = new Map<string, string>();
   const terminal = new Map<string, string>();
+  const nativeWork = new Map<string, ExternalNativeActivity>();
+  const ambient = new Set<string>();
   let hasTaskSnapshot = false;
   const activity = new Set<() => void>();
   const refreshContext = async () => {
@@ -78,26 +80,53 @@ export async function connectClaude(
     const message = record(params.message);
     if (frame.method === 'activity' && params.sessionId === sessionId &&
         message.session_id === sessionId && message.type === 'system') {
+      const projectTask = (task: RecordValue, state: ExternalNativeActivity['state']) => {
+        const id = text(task.task_id);
+        const previous = nativeWork.get(id);
+        const parentId = text(task.parent_task_id) || previous?.parentId;
+        const label = text(task.description) || text(task.subagent_type) || previous?.label;
+        const summary = text(task.summary);
+        const agent = text(task.task_type) === 'local_agent' || Boolean(text(task.subagent_type)) || previous?.kind === 'agent';
+        if (task.ambient === true || task.skip_transcript === true) ambient.add(id);
+        else if (task.ambient === false) ambient.delete(id);
+        nativeWork.set(id, { id, kind: agent ? 'agent' : 'task', state,
+          ...(parentId ? { parentId } : {}), ...(label ? { label } : {}), ...(summary ? { summary } : {}) });
+      };
       if (message.subtype === 'background_tasks_changed') {
         if (!Array.isArray(message.tasks) || message.tasks.some(task => !text(record(task).task_id))) return;
         // Level snapshots are authoritative. Do not mix unordered edge bookends
         // into this set once this CLI has provided the level protocol.
         hasTaskSnapshot = true;
+        const closed = new Set(background.keys());
         background.clear();
         for (const value of message.tasks) {
-          const task = record(value), id = text(task.task_id);
-          if (id) background.set(id, text(task.run_id));
+          const task = record(value), id = text(task.task_id), run = text(task.run_id);
+          background.set(id, run);
+          closed.delete(id);
+          const prior = runs.get(id);
+          if (run && (!prior || run > prior)) runs.set(id, run);
+          // The level and bookends can arrive in either order; keep an exact
+          // terminal receipt even if the matching level still includes it.
+          if (!terminal.has(id) || terminal.get(id) !== run) projectTask(task, 'running');
         }
-      } else if (!hasTaskSnapshot) {
+        for (const id of closed) {
+          const observed = nativeWork.get(id);
+          if (observed?.state === 'running') nativeWork.set(id, { ...observed, state: 'idle' });
+        }
+      } else {
         const id = text(message.task_id), run = text(message.run_id), prior = runs.get(id);
         if (!id || prior && (!run || run < prior)) return;
         if (run) runs.set(id, run);
         if (message.subtype === 'task_notification' &&
             ['completed', 'failed', 'stopped'].includes(text(message.status))) {
-          background.delete(id);
+          if (!hasTaskSnapshot) background.delete(id);
           terminal.set(id, run);
-        } else if ((message.subtype === 'task_started' || message.subtype === 'task_progress') && terminal.get(id) !== run)
-          background.set(id, run);
+          projectTask(message, message.status === 'completed' ? 'completed' : message.status === 'failed' ? 'failed' : 'cancelled');
+        } else if ((message.subtype === 'task_started' || message.subtype === 'task_progress') && terminal.get(id) !== run) {
+          if (!hasTaskSnapshot) background.set(id, run);
+          if (!hasTaskSnapshot || background.has(id) || message.is_backgrounded === false)
+            projectTask(message, 'running');
+        }
       }
       for (const listener of activity) listener();
       return;
@@ -343,6 +372,7 @@ export async function connectClaude(
     get contextUsage() { return context.value; },
     onContextUsage: context.subscribe,
     get backgroundTasks() { return background.size; },
+    get nativeActivity() { return [...nativeWork.values()].filter(task => !ambient.has(task.id)); },
     onActivity(listener) { activity.add(listener); return () => { activity.delete(listener); }; },
     get failure() {
       return failure;

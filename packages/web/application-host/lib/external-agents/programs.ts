@@ -10,7 +10,12 @@ import { connectHermesGateway } from './hermes-gateway.js';
 import { findInstalledExternalExecutable } from './installed-executable.js';
 import { assertProfilePlatform, profileVersionArguments } from './profile-launch.js';
 import { ACP_DEFAULTS, getExternalAgentProfile } from './profiles.js';
-import { text } from './transport.js';
+import { HarnessTransport, text } from './transport.js';
+import { initializeCodex, queryCodexSessions } from './codex-history.js';
+import { queryClaudeSessions } from './claude-history.js';
+import { createPiSessionReader } from './pi-history.js';
+import { queryAcpSessions } from './acp-history.js';
+import { nativeSessionStore, requireNativeSessionReader, type NativeSessionQuery } from './native-sessions.js';
 
 const defaults: ExternalAgentConfiguration[] = [
   { id: 'codex', name: 'Codex', harness: 'codex', command: 'codex', args: [], enabled: false },
@@ -62,6 +67,44 @@ export function createExternalPrograms(options: {
 }) {
   const gateways = new Set<() => Promise<void>>();
   const probeDirectory = path.join(options.directory, 'probe');
+  const readPiSessions = createPiSessionReader();
+  async function nativeSessions(config: ExternalAgentConfiguration, query: NativeSessionQuery, hostId: string,
+    canRead: (cwd: string) => Promise<boolean>, signal?: AbortSignal, programDirectory?: string) {
+    const harness = requireNativeSessionReader(config);
+    const launch = harness === 'codex' || harness === 'acp' ? await executable(config) : undefined;
+    const env = launch?.env ?? options.environment.getLaunchEnvironment();
+    const store = await nativeSessionStore(config, env, hostId);
+    if (!store) throw new ExternalAgentError('native_store_unavailable', 'Configure an absolute Agent session directory to browse sessions');
+    const { root, namespace } = store;
+    if (query.action !== 'list' && query.namespace !== namespace)
+      throw new ExternalAgentError('native_reference_expired', 'The original Agent session store changed', 409);
+    if (query.action === 'fork' && harness === 'pi')
+      throw new ExternalAgentError('native_fork_unsupported', 'This Agent has no supported native fork operation', 409);
+    if (query.action === 'rename' && (harness === 'pi' || harness === 'acp'))
+      throw new ExternalAgentError('native_rename_unsupported', 'This Agent has no supported native rename operation', 409);
+    if (harness === 'pi') return readPiSessions(root, namespace, query, canRead, signal);
+    await mkdir(probeDirectory, { recursive: true });
+    signal?.throwIfAborted();
+    const command = launch?.command ?? process.execPath;
+    const args = launch ? [...launch.args, ...(harness === 'codex' ? ['app-server'] : [])] : [fileURLToPath(new URL('./claude-worker.js', import.meta.url))];
+    const gateway = harness === 'acp' && launch ? await connectProgramGateway(config, launch, signal) : undefined;
+    try {
+      const child = await options.spawn(command, args, {
+        cwd: probeDirectory, env: harness === 'claude' ? { ...env, ELECTRON_RUN_AS_NODE: '1' } : gateway?.env ?? env,
+        stdio: ['pipe', 'pipe', 'pipe'], windowsHide: true,
+        ...(programDirectory ? { programDirectory } : {}), ...(signal ? { signal } : {}),
+      });
+      const peer = new HarnessTransport(child);
+      try {
+        if (harness === 'claude') return await queryClaudeSessions(peer, namespace, query, canRead, signal);
+        if (harness === 'acp') return await queryAcpSessions(peer, namespace, query, canRead, signal);
+        await initializeCodex(peer, signal);
+        return await queryCodexSessions(peer, namespace, query, canRead, signal);
+      } finally { await peer.close(); }
+    } finally {
+      await gateway?.release();
+    }
+  }
   async function connectProgramGateway(configuration: ExternalAgentConfiguration, launch: { command: string; args: string[]; env: NodeJS.ProcessEnv }, signal?: AbortSignal) {
     if ((configuration.profileId ?? configuration.id) !== 'hermes' || launch.env.HERMES_TUI_GATEWAY_URL)
       return { env: launch.env, release: async () => {} };
@@ -112,7 +155,7 @@ export function createExternalPrograms(options: {
       const bundledNode = path.join(path.dirname(executable), 'node.exe');
       const node = (await stat(bundledNode).catch(() => null))?.isFile() ? bundledNode
         : options.environment.searchPathFor('node', env.PATH ?? env.Path) ?? process.execPath;
-      return {
+  return {
         executable,
         command: node,
         args: [path.resolve(path.dirname(executable), entry), ...config.args],
@@ -175,6 +218,21 @@ export function createExternalPrograms(options: {
     const binding = {configurationIdentity,configuration:config,command:launch.command,args:launch.args,...(version ? {version} : {})};
     return { binding, command, args, env };
   }
-  return { executable, discoverPrograms, probeVersion, managedLaunch, connectProgramGateway,
+  async function terminalLaunch(config: ExternalAgentConfiguration, session: import('./native-sessions.js').NativeTerminalSession, hostId: string) {
+    if (!config.enabled || config.id !== session.configurationId || config.harness !== session.harness || !session.nativeId)
+      throw new ExternalAgentError('terminal_handoff_unavailable', 'The original external Agent configuration changed', 409);
+    const launch = await executable(config);
+    const store = await nativeSessionStore(config, launch.env, hostId);
+    if (store?.namespace !== session.namespace)
+      throw new ExternalAgentError('native_store_changed', 'Select the original external Agent session store to reconnect', 409);
+    if (process.platform === 'win32' && /\.(cmd|bat)$/i.test(launch.command))
+      throw new ExternalAgentError('terminal_handoff_unavailable', 'Choose the direct Agent executable for terminal handoff', 409);
+    return {
+      executable: launch.command,
+      args: [...launch.args, session.harness === 'codex' ? 'resume' : '--resume', session.nativeId],
+      env: Object.fromEntries(Object.entries(launch.env).filter((entry): entry is [string, string] => typeof entry[1] === 'string')),
+    };
+  }
+  return { executable, discoverPrograms, probeVersion, managedLaunch, connectProgramGateway, nativeSessions, terminalLaunch,
     close: async () => { await Promise.all([...gateways].map(close => close())); } };
 }

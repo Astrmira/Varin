@@ -332,6 +332,7 @@ mod tests {
         }
         drop(db);
         let raw = Connection::open(fixture.0.join("conversation.sqlite")).unwrap();
+        crate::catalog::external::inputs::restore_legacy_layout(&raw);
         raw.execute_batch("DROP INDEX events_thread_cursor; ALTER TABLE events DROP COLUMN thread_id; ALTER TABLE events DROP COLUMN branch_id; PRAGMA user_version=98;").unwrap();
         drop(raw);
         let db = Catalog::open(&fixture.0).unwrap();

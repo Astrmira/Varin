@@ -66,7 +66,7 @@ export interface ManagedSourceAddress {
 export interface ManagedSourceProcessAddress extends ManagedSourceAddress { processId: string }
 /** Target-owned executable/profile resolution. Environment values never leave that Host. */
 export interface ManagedExternalLaunchRequest { coordinatorHostId: string; source: LaunchSource; configurationId: string; harness: import('@varin/application-client').ExternalHarness; sessionId?: string }
-export interface ManagedExternalLaunchBinding { configurationIdentity: string; configuration: import('@varin/application-client').ExternalAgentConfiguration; command: string; args: string[]; version?: string }
+export interface ManagedExternalLaunchBinding { configurationIdentity: string; configuration: import('@varin/application-client').ExternalAgentConfiguration; command: string; args: string[]; version?: string; nativeNamespace?: string }
 export interface ManagedExternalSpawnRequest extends ManagedSourceProcessAddress { launch: ManagedExternalLaunchBinding; sessionId?: string }
 export interface ManagedExternalControlRequest { coordinatorHostId: string; conversationId: string; transportId: string; processId: string; source: LaunchSource; stop: boolean; releaseCaptures?:boolean; release?:boolean }
 export interface ManagedExternalControlReceipt { conversationId: string; transportId: string; processId: string; source: LaunchSource; accepted: boolean; executorStopped: boolean; notStarted?:boolean; outputReleased?:boolean; process: (import('../kernel/protocol.generated.js').KernelProcessSnapshot & {treeConfirmed?:boolean}) | null; authorities: Array<{authorityId:string;resourceEpoch:string;phase:string}> }
@@ -184,6 +184,15 @@ export interface ManagedSourceLocalScope {
 /** Original durable attribution for cleanup; it cannot be used as a current source reader. */
 export type ManagedSourceCleanupScope = Omit<ManagedSourceLocalScope, 'grant'> & { operationId: string | null };
 export type ManagedSourceServiceHandler = (scope: ManagedSourceLocalScope, operation: SourceServiceOperation, signal?: AbortSignal) => Promise<unknown>;
+export type ManagedExternalTerminalRequest = { coordinatorHostId: string; sessionId: string } & (
+  | { action: 'open'; source: LaunchSource; native: import('../external-agents/native-sessions.js').NativeTerminalSession }
+  | { action: 'inspect' | 'wait' }
+);
+export type ManagedExternalTerminalResult =
+  | { state: 'opened'; terminal: import('@varin/application-client').ManagedTerminalResult }
+  | { state: 'exited'; exitCode: number | null; signal: number | null }
+  | { state: 'not-started'; message: string }
+  | { state: 'unavailable' };
 /** The target Host composes its existing Documents, WorkingState and native resource owners.
  * Network routes only supply authenticated principal and the closed request. */
 export interface ManagedSourceService {
@@ -204,11 +213,16 @@ export interface ManagedSourceService {
   externalDetect(principal:ManagedSourcePrincipal,input:{coordinatorHostId:string;configurationId:string},signal?:AbortSignal):Promise<import('@varin/application-client').ExternalAgentDetection>;
   externalInspect(principal:ManagedSourcePrincipal,input:{coordinatorHostId:string;configurationId:string;refresh?:boolean},signal?:AbortSignal):Promise<import('@varin/application-client').ExternalExecutorInspection>;
   externalSettings(principal:ManagedSourcePrincipal,input:{coordinatorHostId:string;discover?:boolean},signal?:AbortSignal):Promise<import('@varin/application-client').ExternalAgentSettings>;
+  externalNativeSessions(principal: ManagedSourcePrincipal, input: {
+    coordinatorHostId: string; configurationId: string; query: import('../external-agents/native-sessions.js').NativeSessionQuery;
+  }, signal?: AbortSignal): Promise<import('../external-agents/native-sessions.js').NativeSessionResult>;
   externalFile(principal: ManagedSourcePrincipal, input: ManagedSourceAddress & { processId: string; input: import('../external-agents/acp-files.js').AcpFileRequest }, signal?: AbortSignal): Promise<{ content?: string }>;
+  externalTerminal(principal: ManagedSourcePrincipal, input: ManagedExternalTerminalRequest, signal?: AbortSignal): Promise<ManagedExternalTerminalResult>;
   externalConfigure(principal: ManagedSourcePrincipal, input: { coordinatorHostId: string; value: Pick<import('@varin/application-client').ExternalAgentSettings, 'agents' | 'defaultAgent'>; expectedRevision: number; key: string }, signal?: AbortSignal): Promise<import('@varin/application-client').ExternalAgentSettings>;
   externalInstallations(principal: ManagedSourcePrincipal, input: { coordinatorHostId: string; input: import('@varin/application-client').ExternalAgentInstallationRequest }, signal?: AbortSignal): Promise<import('@varin/application-client').ExternalAgentInstallations>;
   externalInstallationLog(principal: ManagedSourcePrincipal, input: { coordinatorHostId: string; id: string }, signal?: AbortSignal): Promise<string>;
-  externalPrepare(principal: ManagedSourcePrincipal, input: {coordinatorHostId:string;conversationId:string;resourceOwner:ManagedHostSourceOwner;path:string;expectedWorkspaceId?:string;privateDirectory?:true}, signal?:AbortSignal): Promise<LaunchSource>;
+  externalPrepare(principal: ManagedSourcePrincipal, input: {coordinatorHostId:string;conversationId:string;resourceOwner:ManagedHostSourceOwner} &
+    ({path:string;expectedWorkspaceId?:string;privateDirectory?:true} | {path?:never;expectedWorkspaceId?:never;privateDirectory:true}), signal?:AbortSignal): Promise<LaunchSource>;
   externalRemovePrivateSource(principal: ManagedSourcePrincipal, input: {coordinatorHostId:string;conversationId:string;source:LaunchSource}, signal?:AbortSignal): Promise<{removed:true}>;
   externalBinding(principal: ManagedSourcePrincipal, input: ManagedExternalLaunchRequest, signal?: AbortSignal): Promise<ManagedExternalLaunchBinding>;
   externalSpawn(principal: ManagedSourcePrincipal, input: ManagedExternalSpawnRequest, signal?: AbortSignal): Promise<import('../kernel/protocol.generated.js').KernelProcessSnapshot>;

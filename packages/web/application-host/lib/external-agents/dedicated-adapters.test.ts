@@ -1048,7 +1048,8 @@ it('captures Codex restore occupancy before the response and never reuses it for
 it('guards observed Codex commands and child activity after the parent turn stops', async () => {
   const peer = new Peer(), connection = await connectCodex(peer.transport, '/workspace');
   peer.event('item/started', codexEvent('turn', { item: { id: 'shell', type: 'commandExecution', status: 'inProgress' } }));
-  peer.event('item/completed', codexEvent('turn', { item: { id: 'spawn', type: 'collabAgentToolCall', senderThreadId: 'thread', agentsStates: { child: { status: 'running' } } } }));
+  peer.event('item/completed', codexEvent('turn', { item: { id: 'spawn', type: 'collabAgentToolCall', tool: 'spawnAgent', senderThreadId: 'thread', agentsStates: { child: { status: 'running' } } } }));
+  expect(connection.nativeActivity).toEqual([{ id: 'child', parentId: 'thread', kind: 'agent', state: 'running' }]);
   expect(connection.backgroundTasks).toBe(2);
   peer.event('thread/status/changed', { threadId: 'foreign', status: { type: 'idle' } });
   expect(connection.backgroundTasks).toBe(2);
@@ -1056,6 +1057,7 @@ it('guards observed Codex commands and child activity after the parent turn stop
   expect(connection.backgroundTasks).toBe(1);
   peer.event('thread/status/changed', { threadId: 'child', status: { type: 'idle' } });
   expect(connection.backgroundTasks).toBe(0);
+  expect(connection.nativeActivity).toEqual([{ id: 'child', parentId: 'thread', kind: 'agent', state: 'idle' }]);
 });
 
 it('captures Claude startup background work and ignores malformed or stale lifecycle evidence', async () => {
