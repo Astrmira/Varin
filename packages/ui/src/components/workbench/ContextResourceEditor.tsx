@@ -49,9 +49,9 @@ export const ContextResourceEditor: React.FC<{
   const tab = requested ?? (active?.resourceId === resourceId && !active.providerPinned ? active
     : allTabs.find(candidate => candidate.resourceId === resourceId && !candidate.providerPinned));
   React.useEffect(() => {
-    if (workspaceId && resourceId && !tab) openWorkbenchEditor(workspaceId, resourceId, undefined, { preview: true });
+    if (workspaceId && resourceId !== null && !tab) openWorkbenchEditor(workspaceId, resourceId, undefined, { preview: true });
   }, [workspaceId, resourceId, tab, viewId]);
-  if (!resourceId) {
+  if (resourceId === null) {
     return (
       <div className="flex h-full items-center justify-center p-4 text-center typography-ui text-muted-foreground">
         {t('filesView.document.outsideWorkspace')}

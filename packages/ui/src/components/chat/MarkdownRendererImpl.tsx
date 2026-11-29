@@ -50,6 +50,7 @@ import {
   isAbsoluteReferencePath,
   isLikelyFilePathValue,
   normalizeReferencePath,
+  parseFileLink,
   parseFileReference,
   type ParsedFileReference,
 } from './fileReferenceParser';
@@ -161,10 +162,46 @@ interface MarkdownRendererProps {
   variant?: MarkdownVariant;
   onShowPopup?: (content: ToolPopupContent) => void;
   enableFileReferences?: boolean;
+  openFileLink?: ((file: ParsedFileReference) => void) | undefined;
   onContentChange?: (reason?: ContentChangeReason) => void;
 }
 
 const FILE_LINK_SELECTOR = '[data-varin-file-link="true"]';
+const HISTORY_FILE_LINK = 'data-varin-history-file';
+
+function decorateHistoryFileLinks(root: HTMLElement) {
+  for (const anchor of root.querySelectorAll<HTMLAnchorElement>('a[data-md-file-href]')) {
+    anchor.setAttribute(HISTORY_FILE_LINK, anchor.getAttribute('data-md-file-href')!);
+    anchor.removeAttribute('data-md-file-href');
+    anchor.removeAttribute('href');
+    anchor.removeAttribute('target');
+    anchor.setAttribute('role', 'button');
+    anchor.tabIndex = 0;
+    anchor.classList.add('cursor-pointer');
+  }
+}
+
+function useHistoryFileLinks(containerRef: React.RefObject<HTMLDivElement | null>, openFileLink: MarkdownRendererProps['openFileLink']) {
+  React.useEffect(() => {
+    const container = containerRef.current;
+    if (!container || !openFileLink) return;
+    const follow = (event: MouseEvent | KeyboardEvent) => {
+      if (event.defaultPrevented || ('key' in event && event.key !== 'Enter' && event.key !== ' ')) return;
+      const anchor = event.target instanceof Element ? event.target.closest(`[${HISTORY_FILE_LINK}]`) : null;
+      if (!anchor) return;
+      const file = parseFileLink(anchor.getAttribute(HISTORY_FILE_LINK)!);
+      if (!file) return;
+      event.preventDefault();
+      openFileLink(file);
+    };
+    container.addEventListener('click', follow);
+    container.addEventListener('keydown', follow);
+    return () => {
+      container.removeEventListener('click', follow);
+      container.removeEventListener('keydown', follow);
+    };
+  }, [containerRef, openFileLink]);
+}
 const BLOCK_PATH_TOKEN_ATTR = 'data-varin-block-path-token';
 const BLOCK_PATH_TOKEN_SELECTOR = `[${BLOCK_PATH_TOKEN_ATTR}]`;
 const CODE_BLOCK_PATH_SCANNED_ATTR = 'data-varin-block-paths-scanned';
@@ -477,12 +514,12 @@ const useFileReferenceInteractions = ({
         wrapBlockCodePathTokens(container);
       }
       const candidates = container.querySelectorAll<HTMLElement>(
-        `[data-markdown="inline-code"], a, ${BLOCK_PATH_TOKEN_SELECTOR}`,
+        `[data-markdown="inline-code"], a:not([${HISTORY_FILE_LINK}]), ${BLOCK_PATH_TOKEN_SELECTOR}`,
       );
       let linkedCount = 0;
 
       for (const candidate of Array.from(candidates)) {
-        if (candidate.closest('[data-md-image-link], [data-md-image-src]')) continue;
+        if (candidate.closest(`[data-md-image-link], [data-md-image-src], [${HISTORY_FILE_LINK}]`)) continue;
         const rawCandidate = extractPathCandidateFromElement(candidate);
         const resolved = getResolvedReference(rawCandidate, effectiveDirectory);
         clearFileLinkAttributes(candidate);
@@ -811,6 +848,7 @@ const useMorphdomMarkdown = ({
   onContentChange,
   ink,
   images,
+  historyFileLinks = false,
   sourceOffset = 0,
 }: {
   containerRef: React.RefObject<HTMLDivElement | null>;
@@ -824,6 +862,7 @@ const useMorphdomMarkdown = ({
   /** Ink front for streamed text; rewrapped after each morph. */
   ink?: MarkdownInk;
   images: Pick<ReturnType<typeof useMarkdownImages>, 'labels' | 'refresh'>;
+  historyFileLinks?: boolean;
 }) => {
   const boundReferences = React.useContext(BoundReferenceContext);
   const onContentChangeRef = React.useRef(onContentChange);
@@ -873,6 +912,7 @@ const useMorphdomMarkdown = ({
       // the structure here keeps the async morph to syntax colors only.
       decorateMarkdownImages(block, imageLabels);
       decorateMarkdown(block, ctx);
+      if (historyFileLinks) decorateHistoryFileLinks(block);
       target.appendChild(block);
       decorateBoundReferences(target, text, boundReferences, sourceOffset);
       refreshImages();
@@ -880,7 +920,7 @@ const useMorphdomMarkdown = ({
         refreshMermaidViewers();
       }
     }
-  }, [containerRef, text, sourceOffset, ctx, refreshMermaidViewers, imageLabels, refreshImages, boundReferences]);
+  }, [containerRef, text, sourceOffset, ctx, refreshMermaidViewers, imageLabels, refreshImages, boundReferences, historyFileLinks]);
 
   React.useEffect(() => () => {
     mermaidViewerRef.current?.cleanup();
@@ -906,8 +946,9 @@ const useMorphdomMarkdown = ({
       const existing = Array.from(target.children) as HTMLElement[];
       let changed = false;
       const changedBlocks = new Set<Element>();
+      const blockId = (id: string) => historyFileLinks ? `history:${id}` : id;
       const inking = Boolean(ink && (streaming || ink.engaged));
-      if (inking && (existing.length !== blocks.length || blocks.some((block, index) => existing[index]?.getAttribute('data-md-id') !== block.id))) {
+      if (inking && (existing.length !== blocks.length || blocks.some((block, index) => existing[index]?.getAttribute('data-md-id') !== blockId(block.id)))) {
         ink!.prepare();
       }
 
@@ -924,19 +965,21 @@ const useMorphdomMarkdown = ({
           changed = true;
         }
         bindRenderedMarkdownSource(el, text, sourceOffset, block.offset);
-        if (el.getAttribute('data-md-id') === block.id) return;
+        const id = blockId(block.id);
+        if (el.getAttribute('data-md-id') === id) return;
 
         const temp = document.createElement('div');
         temp.innerHTML = block.html;
         decorateMarkdownImages(temp, imageLabels);
         decorateMarkdown(temp, ctx);
+        if (historyFileLinks) decorateHistoryFileLinks(temp);
         const hadMermaidBlock = shouldRefreshMermaidViewers(el);
         const tempHasMermaidBlock = shouldRefreshMermaidViewers(temp);
         morphdom(el, temp, {
           childrenOnly: true,
           onBeforeElUpdated: (fromEl, toEl) => !preserveMarkdownImage(fromEl, toEl) && !fromEl.isEqualNode(toEl),
         });
-        el.setAttribute('data-md-id', block.id);
+        el.setAttribute('data-md-id', id);
         changedBlocks.add(el);
         changed = true;
         if (hadMermaidBlock || tempHasMermaidBlock || shouldRefreshMermaidViewers(el)) {
@@ -971,7 +1014,7 @@ const useMorphdomMarkdown = ({
     return () => {
       active = false;
     };
-  }, [containerRef, text, sourceOffset, streaming, cacheKey, blockStream, ctx, refreshMermaidViewers, ink, fenceRevision, imageLabels, refreshImages, boundReferences]);
+  }, [containerRef, text, sourceOffset, streaming, cacheKey, blockStream, ctx, refreshMermaidViewers, ink, fenceRevision, imageLabels, refreshImages, boundReferences, historyFileLinks]);
 
   React.useEffect(() => {
     const container = containerRef.current;
@@ -1019,6 +1062,7 @@ const MarkdownRendererImpl: React.FC<MarkdownRendererProps> = ({
   variant = 'assistant',
   onShowPopup,
   enableFileReferences = true,
+  openFileLink,
   onContentChange,
 }) => {
   streamPerfCount('ui.markdown_renderer.render');
@@ -1047,6 +1091,7 @@ const MarkdownRendererImpl: React.FC<MarkdownRendererProps> = ({
     effectiveDirectory,
     enabled: enableFileReferences && !isStreaming,
   });
+  useHistoryFileLinks(containerRef, openFileLink);
   useExternalLinkInteractions({ containerRef });
   usePdfMaterialLinkInteractions({ containerRef });
 
@@ -1064,6 +1109,7 @@ const MarkdownRendererImpl: React.FC<MarkdownRendererProps> = ({
     onContentChange,
     ink,
     images,
+    historyFileLinks: Boolean(openFileLink),
   });
 
   const markdownContent = (
@@ -1097,6 +1143,7 @@ const MarkdownTextRenderer = React.memo(MarkdownRendererImpl, (prev, next) => {
     && prev.onShowPopup === next.onShowPopup
     && prev.onContentChange === next.onContentChange
     && prev.enableFileReferences === next.enableFileReferences
+    && prev.openFileLink === next.openFileLink
     && prev.part?.id === next.part?.id;
 });
 

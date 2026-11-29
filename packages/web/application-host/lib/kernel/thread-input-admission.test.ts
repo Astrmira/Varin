@@ -1,4 +1,7 @@
 import express from 'express';
+import fs from 'node:fs/promises';
+import os from 'node:os';
+import path from 'node:path';
 import request from 'supertest';
 import { afterEach, expect, it, vi } from 'vitest';
 import { createThreadsHttpAPI, ThreadRequestError, type ThreadSubmit } from '@varin/application-client';
@@ -33,7 +36,7 @@ function fixture() {
   };
   const queued = {
     enqueueReceipt: vi.fn(async () => null), childExecutions: vi.fn(async () => []),
-    modelSelections: vi.fn(async () => ({ desired: null, active: null, exchange_closed: true })), launch: vi.fn(async () => null), run: vi.fn(async () => ({ id: 'run', configuration })),
+    modelSelections: vi.fn(async () => ({ desired: null, active: null, exchange_closed: true })), launch: vi.fn<AgentRuntimeClient['launch']>(async () => null), run: vi.fn(async () => ({ id: 'run', configuration })),
     enqueue: vi.fn(async () => ({ input_id: 'queued', run_id: 'run', mode: 'boundary' as const, cursor: 2 })),
     childForThread: vi.fn(async () => ({ child_branch_id: identity.branchId, operation_id: 'child' })),
     acceptChildContinuation: vi.fn(async () => ({ execution_id: 'continued' })),
@@ -65,11 +68,12 @@ it('opens a cross-workspace read on its operation owner even when the launch has
   const resolveRemoteSource = vi.fn(async () => ({ resourceOwner: owner, workspaceId: 'test-docs', path: root }));
   const validateLiveSource = vi.fn();
   f.adapter.bindFileResolver(createThreadFileTargetResolver({ storageRoot: '/state',
-    documents: {} as Parameters<typeof createThreadFileTargetResolver>[0]['documents'], validateLiveSource, resolveRemoteSource }));
+    documents: {} as Parameters<typeof createThreadFileTargetResolver>[0]['documents'], validateLiveSource, resolveLocation: resolveRemoteSource }));
   const input = { ...identity, itemId: entry.id, path: 'build.log' };
   await expect(f.api.fileTarget(input)).resolves.toEqual({
     kind: 'document', workspaceId: 'test-docs', root, resourceId: 'build.log', resourceOwner: owner,
   });
+  await expect(f.api.fileTarget({ ...input, path: 'C:/logs/build.log' })).resolves.toMatchObject({ resourceId: 'build.log', resourceOwner: owner });
   expect(f.runtime.operation).toHaveBeenCalledWith('request:tool:read', expect.any(AbortSignal));
   expect(resolveRemoteSource).toHaveBeenCalledWith({ resourceOwner: owner, path: root }, expect.any(AbortSignal));
   expect(validateLiveSource).not.toHaveBeenCalled();
@@ -77,6 +81,33 @@ it('opens a cross-workspace read on its operation owner even when the launch has
   f.runtime.operation.mockResolvedValueOnce({ id: 'request:tool:read', run_id: entry.run_id } as Awaited<ReturnType<AgentRuntimeClient['operation']>>);
   await expect(f.api.fileTarget(input)).resolves.toMatchObject({ kind: 'unavailable' });
   expect(f.queued.launch).not.toHaveBeenCalled();
+});
+
+it('resolves a report from the historical Run and reports a missing file in that location', async () => {
+  const f = fixture();
+  const root = await fs.realpath(await fs.mkdtemp(path.join(os.tmpdir(), 'varin-calendar-file-')));
+  const file = path.join(root, '日筛报告.md');
+  try {
+    await fs.writeFile(file, 'original report');
+    const entry = { id: 'calendar-answer', source: 'assistant' as const, run_id: 'calendar-run', thread_id: identity.threadId, parent: null, content_ref: 'report' };
+    f.runtime.historyPage.mockResolvedValue({ head: entry.id, previous: null, items: [entry] });
+    f.runtime.historyItem.mockResolvedValue({ ...entry, provider: null, content: { content: { kind: 'text', text: 'Report' } } });
+    const owner = { kind: 'local' as const };
+    const selection = { source: { mode: 'live_root', resource_owner: owner, workspace_id: 'calendar-workspace',
+      execution_workspace_id: 'calendar-workspace', live_root: { hostId: 'host', rootId: 'calendar-root', canonicalRoot: root } } };
+    f.queued.launch.mockResolvedValue({ run_id: entry.run_id, selection } as Awaited<ReturnType<AgentRuntimeClient['launch']>>);
+    const documents = { resolveWorkspace: vi.fn(async () => ({ workspaceId: 'calendar-workspace' })), admitWorkspaceRegistration: vi.fn() };
+    f.adapter.bindFileResolver(createThreadFileTargetResolver({ storageRoot: root, validateLiveSource: vi.fn(),
+      documents: documents as unknown as Parameters<typeof createThreadFileTargetResolver>[0]['documents'] }));
+    const link = { ...identity, itemId: entry.id, path: file };
+    await expect(f.api.fileTarget(link)).resolves.toEqual({ kind: 'document', root, resourceId: '日筛报告.md', workspaceId: 'calendar-workspace' });
+    expect(f.queued.launch).toHaveBeenCalledWith(entry.run_id, expect.any(AbortSignal));
+    await fs.unlink(file);
+    await expect(f.api.fileTarget(link)).resolves.toEqual({ kind: 'unavailable', reason: 'missing_file' });
+  } finally {
+    await fs.rm(file, { force: true });
+    await fs.rmdir(root);
+  }
 });
 
 it('supplies a device default for source-less sends while keeping explicit sources and inheritance intent', async () => {

@@ -158,6 +158,17 @@ export const parseFileReference = (value: string): ParsedFileReference | null =>
     return { path: pathOnly };
 };
 
+/** File paths authored as Markdown destinations, distinct from web URLs. */
+export function parseFileLink(href: string): ParsedFileReference | null {
+    if (href.startsWith('//') || href.startsWith('#') || href.includes('?')
+        || (/^[a-z][a-z0-9+.-]*:/i.test(href) && !/^[a-z]:[\\/]/i.test(href))) return null;
+    const reference = parseFileReference(href);
+    if (!reference) return null;
+    let path = reference.path;
+    try { path = decodeURIComponent(path); } catch { /* A literal percent is a valid filename character. */ }
+    return isLikelyFilePathValue(path) ? { ...reference, path } : null;
+}
+
 // Matches `path[:line[:col]]` or `path:start-end` inside shell/grep-style
 // output. Requires a file extension (1-8 alphanumerics) so plain words don't
 // qualify; the path itself must contain at least one extension-bearing

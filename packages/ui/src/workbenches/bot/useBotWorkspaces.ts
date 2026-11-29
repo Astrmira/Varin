@@ -37,7 +37,14 @@ export function useBotWorkspaces(model: BotPanelModel | null, enabled: boolean, 
   }) : undefined, [enabled]);
   const revealRef = React.useRef(reveal); revealRef.current = reveal;
   const open = React.useCallback((view: BotWorkspaceView) => {
-    setSpaces(current => { const previous = current[botId]?.views ?? []; return { ...current, [botId]: { views: previous.some(item => item.key === view.key) ? previous.map(item => item.key === view.key && view.kind === 'work' ? view : item) : [...previous, view], activeKey: view.key } }; });
+    setSpaces(current => {
+      const previous = current[botId]?.views ?? [];
+      const update = view.kind === 'work' || view.kind === 'files' && Boolean(view.initialFile);
+      const views = previous.some(item => item.key === view.key)
+        ? previous.map(item => item.key === view.key && update ? view : item)
+        : [...previous, view];
+      return { ...current, [botId]: { views, activeKey: view.key } };
+    });
     focus();
     revealRef.current();
   }, [botId]);
@@ -47,6 +54,11 @@ export function useBotWorkspaces(model: BotPanelModel | null, enabled: boolean, 
   return {
     views, activeKey, focusRevision, sources, computers, error, refresh, open, select, close,
     files: (owner, title, task, path) => open({ kind: 'files', key: JSON.stringify(['files', owner, task ?? null, path ?? null]), owner, title, ...(task ? { task } : {}), ...(path ? { path } : {}) }),
+    openFile: (location, resourceId, position) => open({
+      kind: 'files', key: JSON.stringify(['file', location.resourceOwner, location.workspaceId, resourceId]),
+      owner: location.resourceOwner, title: (resourceId || location.root).split(/[\\/]/).at(-1) || location.root,
+      initialFile: { location, resourceId, ...position },
+    }),
     computer: desktop => open({ kind: 'computer', key: `computer:${desktop.id}`, title: desktop.label, desktop }),
     connections: () => { const ui = useUIStore.getState(); ui.setSettingsPage('connections'); ui.setSettingsDialogOpen(true); },
     cite: async (location, path, target) => {

@@ -66,6 +66,7 @@ export function BotScheduleResult({ name, record, locale, open, onClose, finalFo
               <BotFigure bot={bot} state="idle" size={20} still />{bot.name}
             </div>
             {result.reply.map(item => <ThreadContent key={item.itemId} api={threads} identity={identity} messageId={item.itemId} parts={item.parts}
+              onFileOpened={onClose}
               holder={{ kind: 'family', threadId, branchId, runId: runId!, anchor: item.anchor, itemId: item.itemId }} />)}
           </article> : <p className="text-sm text-muted-foreground">{t('bot.schedule.noReply')}</p>)}
       {!ready && !record.failure_code && !record.failure_message && record.state !== 'failed' && <p className="text-sm text-muted-foreground">

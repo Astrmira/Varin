@@ -21,6 +21,7 @@ import { BotReturnChip } from '@/workbenches/bot/BotReturnChip';
 
 const SettingsView = lazyWithChunkRecovery(() => import('@/components/views/SettingsView').then(m => ({ default: m.SettingsView })));
 const Files = lazyWithChunkRecovery(() => import('@/apps/MobileFilesSurface').then(m => ({ default: m.MobileFilesSurface })));
+const ResourceFiles = lazyWithChunkRecovery(() => import('@/components/views/ResourceFilesView').then(m => ({ default: m.ResourceFilesView })));
 
 type Navigation = { open: boolean; toggle(): void };
 export function MobileWorkspaceFrame({ scope, conversationKey, identity, directory, title, actions, detail, detailLabel, detailFocus, onDetailClose, children, scheduledGroup, beforeBack, initialSettingsStage }: {
@@ -69,8 +70,11 @@ export function MobileWorkspaceFrame({ scope, conversationKey, identity, directo
     <div className="mobile-workspace-content" hidden={settings.open} inert={settings.open}>
       <div className="contents" inert={schedulePageOpen}><MobileConversationPages listOpen={list} split={split} sideBySide={wide && layout.isLandscape && layout.viewportWidth >= (split ? 1100 : 900)} directory={directory(split || list)}
         detail={details ? { title: documentLink ? t('mobile.menu.files') : detailLabel, close: () => setPanel(false),
-          content: documentLink ? <ErrorBoundary><React.Suspense fallback={null}><Files initialFile={documentLink} quoteTarget={identity}
-            onQuoted={() => setPanel(false)} /></React.Suspense></ErrorBoundary> : detail(true, () => setPanel(false)) } : undefined}>
+          content: documentLink ? <ErrorBoundary><React.Suspense fallback={null}>{documentLink.resource
+            ? <ResourceFiles key={JSON.stringify(documentLink.resource)} active view={{ kind: 'files', key: documentLink.path,
+              owner: documentLink.resource.location.resourceOwner, title: t('mobile.menu.files'), initialFile: documentLink.resource }} />
+            : <Files initialFile={documentLink} quoteTarget={identity} onQuoted={() => setPanel(false)} />}
+          </React.Suspense></ErrorBoundary> : detail(true, () => setPanel(false)) } : undefined}>
         <header className="mobile-chat-heading">
           <div>{wide ? <button type="button" className="mobile-page-action" aria-expanded={rail} aria-label={t('mobile.sessions.openSheetAria')}
             onClick={() => { if (list) navigate({ kind: 'chat' }); setRail(v => !v); }}><Icon name="layout-left" className="size-5" /></button>

@@ -4568,6 +4568,7 @@ export const dict: Record<I18nKey, string> = {
   "chat.files.no_source": "这条记录的文件来源不可用。",
   "chat.files.fixed_source": "此结果来自固定快照，可在工具结果中查看内容。",
   "chat.files.managed_source": "此文件位于远端来源 Host，请在该 Host 中打开。",
+  "chat.files.missing_file": "原工作區中已找不到這個檔案。",
   "chat.children.preparationFailed": "准备失败",
   "chat.children.messages": "任务消息",
   "chat.children.profiles": "子任务配置",

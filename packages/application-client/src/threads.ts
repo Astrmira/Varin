@@ -273,7 +273,7 @@ export interface ThreadRunUsage {
 }
 /** Current file in the historical operation's original source, never the navigation project. */
 export type ThreadFileTarget = { kind: 'document'; workspaceId: string; root: string; resourceId: string; resourceOwner?: SourceResourceOwner }
-  | { kind: 'unavailable'; reason: 'no_source' | 'fixed_source' | 'managed_source' };
+  | { kind: 'unavailable'; reason: 'no_source' | 'fixed_source' | 'managed_source' | 'missing_file' };
 /** Display metadata from the original frozen request; absent for non-model history. */
 export interface ThreadHistoryItem extends HistoryItem {
   modelRequest?: import('@varin/protocol').ModelPresentation;

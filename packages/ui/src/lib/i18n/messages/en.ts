@@ -4803,6 +4803,7 @@ export const dict = {
   "chat.files.no_source": "The file source for this record is unavailable.",
   "chat.files.fixed_source": "This result belongs to a fixed snapshot. Its contents are shown in the tool result.",
   "chat.files.managed_source": "This file belongs to a remote source Host. Open it on that Host.",
+  "chat.files.missing_file": "The file no longer exists in the original workspace.",
   "chat.children.preparationFailed": "Preparation failed",
   "chat.children.messages": "Task messages",
   "chat.children.profiles": "Task profiles",

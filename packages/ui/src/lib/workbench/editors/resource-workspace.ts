@@ -48,7 +48,7 @@ export function openProjectResourceFile(location: ProjectEditorFileLocation, res
   const opened = openWorkbenchEditor(workspace.workspaceId, resourceId, options?.providerId, options);
   const tab = activeEditorTab(opened);
   if (options?.target === 'context' && tab) {
-    useUIStore.getState().openContextPanelTab(useDirectoryStore.getState().currentDirectory || location.root, { mode: 'file', targetPath: workspacePathFromResourceId(location.root, resourceId), targetDirectory: location.root, editorWorkspaceId: workspace.workspaceId, editorViewId: tab.viewId, dedupeKey: `${workspace.workspaceId}:${resourceId}` });
+    useUIStore.getState().openContextPanelTab(useDirectoryStore.getState().currentDirectory ?? '', { mode: 'file', targetPath: workspacePathFromResourceId(location.root, resourceId), targetDirectory: location.root, editorWorkspaceId: workspace.workspaceId, editorViewId: tab.viewId, dedupeKey: `${workspace.workspaceId}:${resourceId}` });
   } else useUIStore.getState().setActiveMainTab('files');
   if (typeof window !== 'undefined') window.dispatchEvent(new Event('varin:ide-focus-editor'));
   return opened;

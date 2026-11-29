@@ -348,7 +348,8 @@ export class ThreadAdapter {
         if (call.arguments?.location) return { kind: 'unavailable', reason: 'no_source' } as const;
       }
     }
-    return this.fileResolver(entry.run_id, (await originalLaunch())?.selection.source ?? null, input.path, signal);
+    const selection = (await originalLaunch())?.selection;
+    return this.fileResolver(entry.run_id, selection?.source ?? selection?.lazy_work_location ?? null, input.path, signal);
   }
   async usage(identity: ThreadIdentity, signal?: AbortSignal) {
     await this.requireIdentity(identity, signal);

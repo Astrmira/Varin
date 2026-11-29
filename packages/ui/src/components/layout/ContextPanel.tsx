@@ -1114,7 +1114,7 @@ export const ContextPanel: React.FC<{
             <div className="h-full min-w-0 flex-1">
               {hasOpenEditorFile ? (
                 <React.Suspense fallback={null}>
-                  {activeTab?.targetPath && directoryKey ? (
+                  {activeTab?.targetPath && (activeTab.targetDirectory || directoryKey) ? (
                     <ContextResourceEditor
                       filePath={activeTab.targetPath}
                       viewId={activeTab.id}

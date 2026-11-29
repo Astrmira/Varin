@@ -9,6 +9,7 @@ import { liveFenceLines, parseOpenFence, renderOpenFence } from './liveFence';
 import { MarkdownBlockStream, type MarkdownBlockSource } from './markdownBlocks';
 import { escapeRawMarkdownHtml, MARKDOWN_FORBIDDEN_TAGS } from './markdownSecurity';
 import { groupMarkdownImageBlocks, isImageHref, markdownImagePlaceholder } from './imageSources';
+import { parseFileLink } from '../fileReferenceParser';
 
 const escapeAttr = (value: string): string =>
   value.replace(/&/g, '&amp;').replace(/"/g, '&quot;').replace(/</g, '&lt;').replace(/>/g, '&gt;');
@@ -122,7 +123,10 @@ const parser = marked.use({
         return `<a href="${escapeAttr(target)}" data-skill-name="${escapeAttr(skillName)}" class="text-primary hover:underline">${label}</a>`;
       }
       const titleAttr = title ? ` title="${escapeAttr(title)}"` : '';
-      return `<a href="${escapeAttr(target)}"${titleAttr} class="external-link" target="_blank" rel="noopener noreferrer">${label}</a>`;
+      // A drive-letter path can lose its href during HTML sanitization. The
+      // data attribute carries the authored file name without granting URL navigation.
+      const fileAttr = parseFileLink(target) ? ` data-md-file-href="${escapeAttr(target)}"` : '';
+      return `<a href="${escapeAttr(target)}"${titleAttr}${fileAttr} class="external-link" target="_blank" rel="noopener noreferrer">${label}</a>`;
     },
   },
 });

@@ -12,7 +12,8 @@ import type { EditorSessionLink } from './types';
 import { getVarinExtensionCatalogState } from '@/lib/extensions/catalog-store';
 import { resolveVarinWorkbenchLayout, VARIN_WORKBENCH_IDE_PROFILE_ID } from '@varin/extension-contract';
 import { varinSurfaceRuntime } from '@/lib/extensions/surface-runtime';
-import { useUIStore } from '@/stores/useUIStore';
+import { getResolvedWorkbenchWorkspaceId } from '@/lib/extensions/workbench-workspace';
+import { useDirectoryStore } from '@/stores/useDirectoryStore';
 
 const byResource = new Map<string, EditorSessionLink>();
 
@@ -31,8 +32,8 @@ export const revealResourceInEditor = (input: {
   resourceId: string;
   workspaceRoot: string;
   resourceOwner?: SourceResourceOwner | undefined;
-  line?: number;
-  column?: number;
+  line?: number | undefined;
+  column?: number | undefined;
   thread?: ThreadIdentity;
   entryId?: string;
   toolCallId?: string;
@@ -49,24 +50,18 @@ export const revealResourceInEditor = (input: {
     if (input.toolCallId) link.toolCallId = input.toolCallId;
     rememberEditorSessionLink(link);
   };
-  if (input.resourceOwner?.kind === 'managed_host') {
-    const opened = openProjectResourceFile({ resourceOwner: input.resourceOwner, root: input.workspaceRoot, workspaceId: input.workspaceId }, input.resourceId, {
-      target: inAgent ? 'context' : 'editor', preview: true,
+  const inContextPanel = inAgent || Boolean(input.entryId
+    && getResolvedWorkbenchWorkspaceId(useDirectoryStore.getState().currentDirectory ?? '') !== input.workspaceId);
+  if (inContextPanel || input.resourceOwner?.kind === 'managed_host') {
+    const opened = openProjectResourceFile({ resourceOwner: input.resourceOwner ?? { kind: 'local' }, root: input.workspaceRoot, workspaceId: input.workspaceId }, input.resourceId, {
+      target: inContextPanel ? 'context' : 'editor', preview: true,
       ...(input.line ? { viewState: createLegacyTextEditorViewState({ cursorLine: input.line, ...(input.column ? { cursorColumn: input.column } : {}) }) } : {}),
     });
     remember(opened.workspaceId);
     return;
   }
   remember(input.workspaceId);
-  if (inAgent) {
-    const opened = openWorkbenchEditor(input.workspaceId, input.resourceId, undefined, { preview: true });
-    const tab = activeEditorTab(opened);
-    useUIStore.getState().openContextPanelTab(input.workspaceRoot, {
-      mode: 'file', targetPath: path, targetDirectory: input.workspaceRoot,
-      ...(tab ? { editorViewId: tab.viewId } : {}),
-    });
-  }
-  const openedInMain = inAgent || openFileInMainEditor(input.workspaceRoot, path, {
+  const openedInMain = openFileInMainEditor(input.workspaceRoot, path, {
     ...(typeof input.line === 'number' ? { line: input.line } : {}),
     ...(typeof input.column === 'number' ? { column: input.column } : {}),
     focus: true,

@@ -60,6 +60,7 @@ import {
   type ChatSortedTurnProjection,
 } from './chatSortedTurnProjection';
 import { ChatMoreButton, ChatTextSource } from './ChatContextMenu';
+import { AssistantFileMarkdown } from '@/components/thread/ThreadFileMarkdown';
 import { ChatToolQuote, ChatToolQuoteGroup } from './ChatToolQuotes';
 import { ChatFileChangePreview, ChatFileChangePreviewScope } from './ChatFileChangePreview';
 import { createFileChangeProjector, fileChangePhase, fileChangeStreamLength, isFileChangeTool, paceFileChangeCall } from './fileChangePreview';
@@ -695,7 +696,6 @@ const AssistantMessage: React.FC<{
   resultByCallId: ReadonlyMap<string, ChatToolResultMessage>;
   streaming?: boolean;
 }> = ({ cwd, entryId, executionById, hiddenThinkingLabel, message, resultByCallId, streaming = false }) => {
-  const preview = React.useContext(ConversationPreviewContext);
   const rendered: React.ReactNode[] = [];
   for (let index = 0; index < message.content.length;) {
     const content = message.content[index]!;
@@ -716,11 +716,11 @@ const AssistantMessage: React.FC<{
         rendered.push(
           <ChatTextSource role="assistant" streaming={streaming} contentIdentity={content.id} contentIndex={content.contentIndex ?? index} key={`${entryId}:text:${index}`} entryId={entryId} text={content.text}
             offset={message.content.slice(0, index).filter((part) => part.type === 'text').reduce((total, part) => total + part.text.length + 1, 0)}>
-            <MarkdownRenderer
+            <AssistantFileMarkdown
+              itemId={entryId}
               content={content.text}
               messageId={`${entryId}:text:${index}`}
               isStreaming={streaming}
-              enableFileReferences={!preview}
             />
           </ChatTextSource>,
         );
@@ -753,13 +753,12 @@ export const ChatDialogueBlock: React.FC<{
   extensionPresentation?: ReadonlyMap<string, () => React.ReactNode>;
 }> = ({ item, cwd, sessionId, executions, results, active, expanded, onExpandedChange, extensionPresentation }) => {
   const { t } = useI18n();
-  const preview = React.useContext(ConversationPreviewContext);
   const renderPart = (part: Exclude<DialogueItem, { kind: 'process' }> | DialogueActivity): React.ReactNode => {
     if (part.kind === 'entry') return <ChatTimelineEntryList cwd={cwd} sessionId={sessionId} entries={[part.entry]}
       toolExecutions={executions} projectedResultByCallId={results} part="body" presentationMode="live" extensionPresentation={extensionPresentation} />;
     return <div className="min-w-0" data-conversation-entry-id={part.sourceId} data-conversation-message-role="assistant">
       {part.kind === 'text' ? <ChatTextSource role="assistant" streaming={part.streaming} contentIdentity={part.content.id} entryId={part.sourceId} text={part.content.text} offset={part.offset} contentIndex={part.contentIndex}>
-        <MarkdownRenderer content={part.content.text} messageId={part.id} isStreaming={part.streaming} enableFileReferences={!preview} />
+        <AssistantFileMarkdown itemId={part.sourceId} content={part.content.text} messageId={part.id} isStreaming={part.streaming} />
       </ChatTextSource> : part.kind === 'tool' ? <ChatToolCard call={part.call} cwd={cwd} generating={part.streaming}
         execution={executions[part.call.id]} executionById={executions} result={results.get(part.call.id)} />
         : part.kind === 'thinking' ? <ChatThinkingBlock content={part.content} messageId={part.id} streaming={active && part.streaming} label={t('chat.reasoningTrace.thinking')} />
@@ -783,7 +782,6 @@ export const ChatSortedActivityGroup: React.FC<{
 }> = ({ cwd, executionById, hiddenThinkingLabel, projection, resultByCallId, part, expanded: controlledExpanded, onExpandedChange }) => {
   const { t } = useI18n();
   const activityRenderMode = useUIStore((state) => state.activityRenderMode);
-  const preview = React.useContext(ConversationPreviewContext);
   const showThinking = useUIStore(state => state.showReasoningTraces);
   const independent = projection.activity.filter((item): item is Extract<typeof item, { kind: 'tool' }> => item.kind === 'tool' && item.standalone === true);
   const activity = projection.activity.filter(item => (showThinking || item.kind !== 'thinking') && !(item.kind === 'tool' && item.standalone));
@@ -873,12 +871,12 @@ export const ChatSortedActivityGroup: React.FC<{
                   <div className="conversation-activity-prose" data-conversation-activity-kind="justification">
                     <ChatTextSource role="assistant" streaming={item.streaming} contentIdentity={item.content.id} entryId={item.sourceId} text={item.content.text} offset={0}
                       contentIndex={item.content.type === 'text' ? item.content.contentIndex ?? Number(item.id.slice(item.id.lastIndexOf(':') + 1)) : undefined}>
-                      <MarkdownRenderer
+                      <AssistantFileMarkdown
+                        itemId={item.sourceId}
                         content={item.content.text}
                         messageId={item.id}
                         isStreaming={item.streaming}
                         variant="assistant"
-                        enableFileReferences={!preview}
                       />
                     </ChatTextSource>
                   </div>

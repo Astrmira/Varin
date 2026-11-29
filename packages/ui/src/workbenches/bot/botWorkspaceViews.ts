@@ -2,12 +2,13 @@ import React from 'react';
 import type { ResourceFileLocation, ThreadIdentity, ThreadSourceTargets } from '@varin/application-client';
 import type { SourceResourceOwner, ComputerDesktop } from '@varin/protocol';
 import type { ComputerCatalog } from '@/lib/computers';
+import type { InitialResourceFile, ResourceFilesViewLocation } from '@/components/views/ResourceFilesView';
 
 export type BotWorkspaceView =
   | { kind: 'external'; key: string; id: string; title: string }
   | { kind: 'work'; key: string; identity: ThreadIdentity; title: string; operationId?: string }
   | { kind: 'computer'; key: string; desktop: ComputerDesktop; title: string }
-  | { kind: 'files'; key: string; owner: SourceResourceOwner; title: string; task?: ThreadIdentity; path?: string };
+  | ResourceFilesViewLocation;
 export interface BotWorkspaceNavigation {
   views: BotWorkspaceView[];
   activeKey: string | null;
@@ -20,6 +21,7 @@ export interface BotWorkspaceNavigation {
   select(key: string | null): void;
   close(key: string): void;
   files(owner: SourceResourceOwner, title: string, task?: ThreadIdentity, path?: string): void;
+  openFile(location: ResourceFileLocation, resourceId: string, position: Pick<InitialResourceFile, 'line' | 'column'>): void;
   computer(desktop: ComputerDesktop): void;
   connections(): void;
   cite(location: ResourceFileLocation, path: string, target?: ThreadIdentity): Promise<void>;

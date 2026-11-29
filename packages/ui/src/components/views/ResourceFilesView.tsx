@@ -23,7 +23,8 @@ import type { SourceResourceOwner } from '@varin/protocol';
 type FileSelection = Pick<ResourceFileEntry, 'path' | 'name' | 'kind'> & Partial<Pick<ResourceFileEntry, 'size' | 'modifiedAt' | 'unavailable'>> & { match?: import('@varin/application-client').WorkspaceContentSearchHit };
 type FileViewPage = Omit<ResourceFilePage, 'entries'> & { entries: FileSelection[]; incomplete?: boolean };
 const workKey = (identity: ThreadIdentity) => `${identity.threadId}\u0000${identity.branchId}`;
-export interface ResourceFilesViewLocation { selection?: import('@varin/application-client').ProjectSourceSelection; kind: 'files'; key: string; owner: SourceResourceOwner; title: string; task?: ThreadIdentity; path?: string }
+export type InitialResourceFile = { location: ResourceFileLocation; resourceId: string; line?: number | undefined; column?: number | undefined };
+export interface ResourceFilesViewLocation { selection?: import('@varin/application-client').ProjectSourceSelection; kind: 'files'; key: string; owner: SourceResourceOwner; title: string; task?: ThreadIdentity; path?: string; initialFile?: InitialResourceFile }
 export interface ResourceFilesNavigation { sources: ThreadSourceTargets | null; cite(location: ResourceFileLocation, path: string, target?: ThreadIdentity): Promise<void> }
 
 const join = (...parts: string[]) => parts.filter(Boolean).join('/').replace(/\/{2,}/g, '/');
@@ -34,10 +35,11 @@ const mime = (name: string) => /\.png$/i.test(name) ? 'image/png' : /\.jpe?g$/i.
 export function ResourceFilesView({ view, active, setCloseGuard, workItems, navigation }: { view: ResourceFilesViewLocation; active: boolean; setCloseGuard?(guard: (() => boolean) | null): void; workItems?: BotWorkItem[]; navigation?: ResourceFilesNavigation | null }) {
   const { t } = useI18n();
   const api = React.useMemo(createResourceFilesHttpAPI, []);
-  const [location, setLocation] = React.useState<ResourceFileLocation>();
+  const [location, setLocation] = React.useState(view.initialFile?.location);
+  const singleFile = view.initialFile?.resourceId === '' && location?.root === view.initialFile.location.root;
   const [roots, setRoots] = React.useState<string[]>([]);
-  const [rootDraft, setRootDraft] = React.useState(view.path ?? '');
-  const [directory, setDirectory] = React.useState('');
+  const [rootDraft, setRootDraft] = React.useState(view.initialFile?.location.root ?? view.path ?? '');
+  const [directory, setDirectory] = React.useState(() => view.initialFile?.resourceId.split('/').slice(0, -1).join('/') ?? '');
   const [query, setQuery] = React.useState('');
   const search = React.useDeferredValue(query);
   const [searchMode, setSearchMode] = React.useState<'files' | 'content'>('files');
@@ -93,7 +95,7 @@ export function ResourceFilesView({ view, active, setCloseGuard, workItems, navi
   };
   React.useEffect(() => { if (active && !location && !error && !operation.current) void perform(() => openRoot(view.path, view.task, view.selection)); });
   React.useEffect(() => {
-    if (!location || !active) return;
+    if (!location || !active || singleFile) return;
     const abort = new AbortController();
     const nextKey = JSON.stringify([location, directory, search, searchMode, showHidden, showGitignored]);
     const count = listKey.current === nextKey ? currentPage.current?.entries.length ?? 0 : 0;
@@ -125,7 +127,7 @@ export function ResourceFilesView({ view, active, setCloseGuard, workItems, navi
       if (!abort.signal.aborted) { setPage(result); setError(undefined); }
     }, error => { if (!abort.signal.aborted && !(error instanceof Error && error.name === 'AbortError')) setError(String(error)); });
     return () => abort.abort();
-  }, [api, location, directory, search, searchMode, showHidden, showGitignored, revision, active]);
+  }, [api, location, directory, search, searchMode, showHidden, showGitignored, revision, active, singleFile]);
   React.useEffect(() => {
     if (!location || !active) return;
     let frame = 0;
@@ -151,20 +153,43 @@ export function ResourceFilesView({ view, active, setCloseGuard, workItems, navi
       offset = result.nextOffset;
     }
   };
-  const pick = async (entry: FileSelection) => {
-    if (selected?.path === entry.path && selected.match?.line === entry.match?.line && selected.match?.column === entry.match?.column) return;
+  const pick = async (entry: FileSelection, position?: Pick<InitialResourceFile, 'line' | 'column'>) => {
+    if (selected?.path === entry.path && selected.match?.line === entry.match?.line && selected.match?.column === entry.match?.column) {
+      if (position?.line && identity) requestFileEditorNavigation(identity, position.line, position.column ?? 1, editorViewId);
+      return;
+    }
     if (!location || !mayLeave()) return;
     const current = ++generation.current;
+    if (position) setDirectory(entry.path.split('/').slice(0, -1).join('/'));
     setSelected(entry); setPreview(undefined); setEditing(false); setEditorState({});
     if (entry.kind === 'directory') return;
     await scope.documents.open({ workspaceId: location.workspaceId, resourceId: entry.path }, { revalidate: true });
     if (current !== generation.current) return;
-    if (entry.match) requestFileEditorNavigation({ workspaceId: location.workspaceId, resourceId: entry.path }, entry.match.line, entry.match.column, editorViewId);
+    const line = position?.line ?? entry.match?.line;
+    if (line) requestFileEditorNavigation({ workspaceId: location.workspaceId, resourceId: entry.path }, line, position?.column ?? entry.match?.column ?? 1, editorViewId);
     if (mime(entry.name) !== 'application/octet-stream') {
       const blob = await bytes(entry.path);
       if (current === generation.current) setPreview(URL.createObjectURL(blob));
     }
   };
+  const shownFile = React.useRef<InitialResourceFile | undefined>(undefined);
+  const showInitialSelection = React.useEffectEvent(() => {
+    const file = view.initialFile;
+    if (!file || shownFile.current === file || !location || operation.current) return;
+    if (file.location.workspaceId !== location.workspaceId || file.location.root !== location.root) {
+      if (!mayLeave()) { shownFile.current = file; return; }
+      setLocation(file.location);
+      setRootDraft(file.location.root);
+      setPage(undefined);
+      setSelected(undefined);
+      setPreview(undefined);
+      return;
+    }
+    shownFile.current = file;
+    const name = (file.resourceId || file.location.root).split(/[\\/]/).at(-1) || file.resourceId;
+    void perform(() => pick({ path: file.resourceId, kind: 'file', name }, file));
+  });
+  React.useEffect(() => { if (active) showInitialSelection(); }, [active, busy, location, view.initialFile]);
   const save = () => perform(async () => {
     if (!identity) return;
     const result = await scope.documents.save(identity);
@@ -208,7 +233,7 @@ export function ResourceFilesView({ view, active, setCloseGuard, workItems, navi
       <DropdownMenu><DropdownMenuTrigger asChild><Button variant="ghost" size="sm" aria-label={t('bot.workspace.location')}><Icon name="arrow-down-s" className="size-4" /></Button></DropdownMenuTrigger><DropdownMenuContent>{roots.map(root => <DropdownMenuItem key={root} onSelect={() => void perform(() => openRoot(root))}>{root}</DropdownMenuItem>)}{roots.length > 0 && <DropdownMenuSeparator />}<DropdownMenuItem onSelect={() => void perform(async () => { const result = await api.request({ resourceOwner: view.owner, command: { kind: 'locations' } }); if (result.kind === 'locations') setRoots(result.locations); })}>{t('bot.workspace.refreshLocations')}</DropdownMenuItem></DropdownMenuContent></DropdownMenu>
       <form onSubmit={event => { event.preventDefault(); void perform(() => openRoot(rootDraft, undefined)); }}><Input aria-label={t('bot.workspace.path')} value={rootDraft} onChange={event => setRootDraft(event.target.value)} placeholder={t('bot.workspace.defaultDirectory')} /><Button size="sm" type="submit" disabled={busy}>{t('bot.workspace.open')}</Button></form>
     </div>
-    <div className="bot-files-toolbar"><button type="button" disabled={!directory || busy} onClick={() => go(directory.split('/').slice(0, -1).join('/'))} aria-label={t('bot.workspace.parent')}><Icon name="arrow-up" className="size-4" /></button>
+    {!singleFile && <><div className="bot-files-toolbar"><button type="button" disabled={!directory || busy} onClick={() => go(directory.split('/').slice(0, -1).join('/'))} aria-label={t('bot.workspace.parent')}><Icon name="arrow-up" className="size-4" /></button>
       <nav aria-label={t('bot.workspace.location')}>{location && <button type="button" onClick={() => go('')}>{location.root}</button>}{directory.split('/').filter(Boolean).map((part, i, all) => <React.Fragment key={i}><Icon name="arrow-right-s" className="size-3" /><button type="button" onClick={() => go(all.slice(0, i + 1).join('/'))}>{part}</button></React.Fragment>)}</nav>
       <button type="button" aria-label={t('bot.workspace.refresh')} onClick={refresh}><Icon name="refresh" className="size-4" /></button>
     </div>
@@ -218,11 +243,12 @@ export function ResourceFilesView({ view, active, setCloseGuard, workItems, navi
       <Button size="sm" variant="ghost" disabled={!location || busy} onClick={() => openDialog('newFile')} aria-label={t('bot.workspace.newFile')}><Icon name="add" className="size-4" /></Button>
       <input ref={upload} hidden type="file" multiple onChange={event => { const files = [...event.target.files ?? []]; event.target.value = ''; void perform(async () => { if (!location) return; for (const file of files) { setNotice(`${t('bot.workspace.upload')} · ${file.name}`); await api.upload(location, join(directory, file.name), file, crypto.randomUUID()); } setNotice(t('bot.workspace.transferDone')); refresh(); }); }} />
     </div>
+    </>}
     {error && <p role="alert" className="bot-files-feedback text-destructive">{error} <button onClick={() => { setError(undefined); refresh(); }}>{t('settings.harness.retry')}</button></p>}
     {page?.incomplete && <p role="status" className="bot-files-feedback text-muted-foreground">{t('files.search.incomplete')}</p>}
     {notice && <p role="status" className="bot-files-feedback text-muted-foreground">{notice}</p>}
     <div className="bot-files-body">
-      <nav className="bot-files-roots" aria-label={t('bot.workspace.location')}>{roots.map(root => <button type="button" key={root} onClick={() => void perform(() => openRoot(root, undefined))}><Icon name="folder" className="size-3.5" />{root}</button>)}</nav>
+      {!singleFile && <><nav className="bot-files-roots" aria-label={t('bot.workspace.location')}>{roots.map(root => <button type="button" key={root} onClick={() => void perform(() => openRoot(root, undefined))}><Icon name="folder" className="size-3.5" />{root}</button>)}</nav>
       <div className="bot-file-list" role="list" aria-label={t('bot.workspace.files')}>
         {!page && !error && <p role="status">{t('common.loading')}</p>}
         {page?.entries.map(entry => <button type="button" key={`${entry.path}:${entry.match?.line ?? 0}:${entry.match?.column ?? 0}`} role="listitem" className="bot-file-row" aria-current={selected?.path === entry.path} onClick={() => void perform(() => pick(entry))} onDoubleClick={() => { if (entry.kind === 'directory') go(entry.path); }} onContextMenu={event => { event.preventDefault(); void perform(() => pick(entry)); }}>
@@ -230,13 +256,15 @@ export function ResourceFilesView({ view, active, setCloseGuard, workItems, navi
         {page && !page.entries.length && <p>{t(query ? 'bot.workspace.noMatch' : 'bot.workspace.emptyDirectory')}</p>}
         {page?.nextCursor && <Button size="sm" variant="ghost" disabled={busy} onClick={() => void perform(async () => { const result = await api.request({ ...location!, command: { kind: 'list', path: directory, query: search, cursor: page.nextCursor! } }); if (result.kind === 'list') setPage({ ...result.page, entries: [...page.entries, ...result.page.entries] }); })}>{t('bot.workspace.more')}</Button>}
       </div>
+      </>}
       {selected && <section className="bot-file-preview" aria-label={t('bot.workspace.preview')}>
         <header><button type="button" className="float-right p-1 text-muted-foreground" aria-label={t('bot.workspace.close')} onClick={() => { if (mayLeave()) { setSelected(undefined); setPreview(undefined); setEditing(false); } }}><Icon name="close" className="size-4" /></button><b>{selected.name}</b><small>{selected.unavailable ?? `${selected.size === undefined ? '' : size(selected.size)} · ${selected.modifiedAt === undefined ? '' : new Date(selected.modifiedAt).toLocaleString()}`}</small></header>
         {identity && <div className="bot-file-conflict"><DocumentConflictBanner identity={identity} registry={scope.documents} /><DocumentEncodingNotice identity={identity} registry={scope.documents} /></div>}
         <div className="bot-file-content">{preview ? mime(selected.name) === 'application/pdf' ? <iframe title={selected.name} src={preview} /> : <img alt={selected.name} src={preview} />
           : identity && document && ['ready', 'conflict', 'deleted'].includes(document.status) ? isMobile ? <DocumentCodeMirror identity={identity} registry={view.owner.kind === 'local' ? undefined : scope.documents} readOnly={!editing || busy} className="h-full" />
             : <DocumentMonacoEditor identity={identity} path={`${location?.root}/${selected.path}`} providerId={BUILTIN_EDITOR_PROVIDER_IDS.text} viewId={editorViewId} viewState={editorState} onViewStateChange={setEditorState} scope={view.owner.kind === 'local' ? undefined : scope} readOnly={!editing || busy} className="h-full" />
-            : document && document.status !== 'loading' ? <p>{t('bot.workspace.noPreview')}</p> : selected.kind === 'directory' ? null : <p>{t('common.loading')}</p>}</div>
+            : document?.status === 'missing' ? <p role="alert">{t('chat.context.fileMissing')}</p>
+              : document && document.status !== 'loading' ? <p>{document.errorMessage || t('bot.workspace.noPreview')}</p> : selected.kind === 'directory' ? null : <p>{t('common.loading')}</p>}</div>
         <div className="bot-file-actions">
           {selected.kind === 'directory' && <Button size="sm" onClick={() => go(selected.path)}>{t('bot.workspace.open')}</Button>}
           {selected.kind !== 'directory' && <><Button size="sm" variant="outline" disabled={busy || !location || !navigation} onClick={() => void perform(async () => { await navigation?.cite(location!, selected.path); setNotice(t('bot.workspace.referenced')); })}>{t('bot.workspace.reference')}</Button>
