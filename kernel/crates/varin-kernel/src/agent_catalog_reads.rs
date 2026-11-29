@@ -478,6 +478,12 @@ fn dispatch_read(
                     .map_err(domain)?,
             )?)
         }
+        "runtime.bot.session.recent" => {
+            let p: BotRecentSessionParams = serde_json::from_value(params)?;
+            Ok(serde_json::to_value(
+                catalog.recent_bot_session(&p.bot_id, p.principal_id.0.as_deref())?,
+            )?)
+        }
         "runtime.bot.history.read" => {
             let p: BotHistoryReadParams = serde_json::from_value(params)?;
             Ok(serde_json::to_value(

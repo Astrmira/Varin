@@ -362,6 +362,15 @@ export function registerBotRoutes(app: Express, { bots, computers, memory, organ
     }
   });
 
+  app.get('/api/harness/bots/:botId/sessions/recent', requireAuth, async (request: Request, response: Response) => {
+    response.setHeader('Cache-Control', 'no-store');
+    try {
+      response.json({ recent: await bots.recentSession(botIdOf(request)) });
+    } catch (error) {
+      sendError(response, error, 'Unable to open the most recent Bot conversation');
+    }
+  });
+
   /** The Bot's own conversations, primary entry first. */
   app.get("/api/harness/bots/:botId/sessions", requireAuth, async (request: Request, response: Response) => {
     response.setHeader("Cache-Control", "no-store");

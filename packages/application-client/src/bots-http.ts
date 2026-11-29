@@ -1,4 +1,4 @@
-import type { BotsAPI, BotEntry, BotEntryResult, BotPresence, BotSession, BotSummary, BotWorkItem, BotMemoryItem } from './bots.js';
+import type { BotsAPI, BotEntry, BotEntryResult, BotModelSelection, BotPresence, BotSession, BotSummary, BotWorkItem, BotMemoryItem } from './bots.js';
 import type { ThreadMemoryDraft, ChatMemoryOwner, ChatMemoryReceipt } from './chat-memory.js';
 import type { BotActivityPage, MemorySourceExcerpt } from '@varin/protocol';
 import { runtimeFetch } from './transport/runtime-fetch.js';
@@ -16,6 +16,13 @@ const string = (value: unknown): string => typeof value === 'string' ? value : i
 const nullableString = (value: unknown) => value === null || typeof value === 'string';
 const strings = (value: unknown): string[] => Array.isArray(value) ? value.map(string) : invalid();
 const array = <T>(value: unknown, decode: (item: unknown) => T): T[] => Array.isArray(value) ? value.map(decode) : invalid();
+const modelSelection = (value: unknown): BotModelSelection | null => {
+  if (value === null) return null;
+  const model = record(value);
+  string(model.providerId);
+  string(model.modelId);
+  return model as unknown as BotModelSelection;
+};
 const entry = (value: unknown): BotEntry => {
   const input = record(value);
   if (input.runtime === 'agent' && typeof input.threadId === 'string' && input.threadId && typeof input.branchId === 'string' && input.branchId) {
@@ -29,7 +36,7 @@ export const decodeBot = (value: unknown): BotSummary => {
   entry(bot.entry);
   if (!Number.isSafeInteger(bot.revision) || Number(bot.revision) < 1) invalid();
   if (typeof bot.archived !== 'boolean' || !nullableString(bot.instructions)) invalid();
-  if (bot.model !== null) { const model = record(bot.model); string(model.providerId); string(model.modelId); }
+  modelSelection(bot.model);
   if (bot.pinnedAt !== undefined && !nullableString(bot.pinnedAt)) invalid();
   if (bot.archiveRequested !== undefined && typeof bot.archiveRequested !== 'boolean') invalid();
   if (bot.appearance !== undefined) parseBotAppearance(bot.appearance);
@@ -61,8 +68,7 @@ export const decodeBotEntryResult = (value: unknown): BotEntryResult => {
   const result = record(value); const bot = decodeBot(result.bot); const target = entry(result.entry);
   // Catalog resolves a live session after the original entry is archived or deleted.
   // The profile keeps that original identity; it is not the navigation target.
-  if (result.model !== null) { const model = record(result.model); string(model.providerId); string(model.modelId); }
-  return { bot, entry: target, model: result.model } as BotEntryResult;
+  return { bot, entry: target, model: modelSelection(result.model) };
 };
 export const decodeBotWork = (value: unknown): BotWorkItem => {
   const work = record(value); const thread = record(work.thread);
@@ -283,6 +289,12 @@ export function createBotsHttpAPI(): BotsAPI {
     },
     sessions: {
       list: async (id, signal) => array((await request(`${path(id)}/sessions`, 'GET', undefined, signal)).sessions, decodeBotSession),
+      recent: async (id, signal) => {
+        const { recent } = await request(`${path(id)}/sessions/recent`, 'GET', undefined, signal);
+        if (recent === null) return null;
+        const result = record(recent);
+        return { entry: entry(result.entry), profileModel: modelSelection(result.profileModel), model: modelSelection(result.model) };
+      },
       create: async (id, options) => decodeBotSession((await request(`${path(id)}/sessions`, 'POST', { key: crypto.randomUUID(), ...options })).session),
     },
     memory: {

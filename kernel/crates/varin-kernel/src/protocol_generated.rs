@@ -31,6 +31,7 @@ pub(crate) const KERNEL_READ_METHODS: &[&str] = &[
     "runtime.observer.read",
     "runtime.bot.matters.list",
     "runtime.bot.scope.inspect",
+    "runtime.bot.session.recent",
     "runtime.admission.inspect",
     "runtime.events.read",
     "runtime.operation.inspect",
@@ -182,6 +183,7 @@ pub(crate) const KERNEL_CONTROL_METHODS: &[&str] = &[
     "runtime.bot.matters.list",
     "runtime.bot.matters.update",
     "runtime.bot.scope.inspect",
+    "runtime.bot.session.recent",
     "runtime.bot.gate.publish",
     "runtime.bot.thread.create",
     "runtime.bot.entry.resolve",
@@ -283,6 +285,7 @@ pub(crate) const KERNEL_CONTROL_RESPONSE_METHODS: &[&str] = &[
     "runtime.bot.matters.list",
     "runtime.bot.matters.update",
     "runtime.bot.scope.inspect",
+    "runtime.bot.session.recent",
     "runtime.bot.gate.publish",
     "runtime.bot.thread.create",
     "runtime.bot.entry.resolve",
@@ -1855,6 +1858,14 @@ pub(crate) struct ModelPresentationParams {
 }
 
 pub(crate) type ThreadCatalogQuery = varin_runtime::catalog::threads::ThreadListQuery;
+
+#[derive(Clone, Debug, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub(crate) struct BotRecentSessionParams {
+    pub(crate) bot_id: String,
+    #[serde(deserialize_with = "required_nullable")]
+    pub(crate) principal_id: RequiredNullable<String>,
+}
 
 pub(crate) type PrincipalQuery = varin_runtime::catalog::principals::PrincipalQuery;
 
@@ -5749,6 +5760,11 @@ pub(crate) fn validate_generated_method_params(method: &str, params: &Value) -> 
         }
         "runtime.thread.catalog.list" => {
             serde_json::from_value::<ThreadCatalogQuery>(params.clone())
+                .map(|_| ())
+                .map_err(|error| error.to_string())
+        }
+        "runtime.bot.session.recent" => {
+            serde_json::from_value::<BotRecentSessionParams>(params.clone())
                 .map(|_| ())
                 .map_err(|error| error.to_string())
         }

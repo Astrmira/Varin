@@ -3,7 +3,7 @@ import { currentRequestPrincipal } from '../kernel/request-principal.js';
 import type { AgentRuntimeClient } from '../kernel/agent-runtime-client.js';
 import { GROUP_THREAD_PREFIX } from './bot-group-chat.js';
 
-export function createBotSessions(getRuntime: () => Pick<AgentRuntimeClient, 'botScope' | 'threadCatalog' | 'thread' | 'createBotThread' | 'resolveBotEntry'>, prepareOrganization?: (identity: ThreadIdentity, placement: ConversationOrganizationPlacement) => Promise<import('@varin/application-client').ConversationCreationDefaults | null>) {
+export function createBotSessions(getRuntime: () => Pick<AgentRuntimeClient, 'botScope' | 'threadCatalog' | 'thread' | 'createBotThread' | 'resolveBotEntry' | 'recentBotSession'>, prepareOrganization?: (identity: ThreadIdentity, placement: ConversationOrganizationPlacement) => Promise<import('@varin/application-client').ConversationCreationDefaults | null>) {
   const session = (bot: BotSummary, thread: ThreadSummary): BotSession => ({
     identity: { runtime: 'agent', threadId: thread.thread_id, branchId: thread.main_branch_id },
     thread,
@@ -39,5 +39,10 @@ export function createBotSessions(getRuntime: () => Pick<AgentRuntimeClient, 'bo
     return { runtime: 'agent', ...identity };
   }
 
-  return { ensureEntry, listSessions, createSession };
+  async function recentSession(bot: BotSummary): Promise<ThreadIdentity | null> {
+    const identity = await getRuntime().recentBotSession(bot.id, currentRequestPrincipal() ?? null);
+    return identity ? { runtime: 'agent', ...identity } : null;
+  }
+
+  return { ensureEntry, recentSession, listSessions, createSession };
 }

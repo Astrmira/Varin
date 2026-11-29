@@ -50,7 +50,7 @@ const setup = async () => {
   };
   const options: BotServiceOptions = {
     client: { subscribeExit: () => () => {}, issueGrant: async () => ({}), scoped: () => catalog } as unknown as BotServiceOptions["client"],
-    dataDir, hostId: "test", agent: { ensureEntry, model: async bot => bot.model, listWork, listSessions, createSession, applyProfile },
+    dataDir, hostId: "test", agent: { ensureEntry, recentSession: async () => null, model: async bot => bot.model, listWork, listSessions, createSession, applyProfile },
     removeData, onDeleted, lifecycle: () => lifecycle,
 
   };

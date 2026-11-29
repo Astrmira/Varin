@@ -518,6 +518,33 @@ impl Catalog {
     pub fn resolve_bot_entry(&mut self, thread_id: &str, branch_id: &str, bot_id: &str) -> Result<forks::BranchForkReceipt> {
         self.resolve_bot_entry_with_principal(thread_id,branch_id,bot_id,None)
     }
+    /// Sidebar navigation uses visible activity and can also open readable legacy
+    /// public conversations. Independent calendar runs have no direct Bot binding.
+    pub fn recent_bot_session(&self, bot_id: &str, principal: Option<&str>) -> Result<Option<forks::BranchForkReceipt>> {
+        if let Some(principal) = principal {
+            principals::validate(principal)?;
+        }
+        Ok(self.db.prepare_cached(
+            "SELECT t.id,b.id
+             FROM bot_thread_bindings binding
+             JOIN threads t ON t.id=binding.thread_id
+             JOIN branches b ON b.thread_id=t.id
+             LEFT JOIN events activity ON activity.cursor=t.activity_cursor AND activity.thread_id=t.id
+             LEFT JOIN thread_creations creation ON creation.thread_id=t.id
+             WHERE binding.bot_id=?1 AND (t.principal_id IS NULL OR t.principal_id=?2)
+               AND t.deleted_at_ms IS NULL AND t.archived=0 AND t.hidden_kind IS NULL
+               AND t.activity_cursor>0 AND t.id NOT GLOB 'thread:bot-group:*'
+               AND NOT EXISTS(SELECT 1 FROM child_tasks c WHERE c.child_thread_id=t.id)
+               AND NOT EXISTS(SELECT 1 FROM events e WHERE e.subject=b.id AND e.kind='branch.deleted')
+             ORDER BY t.activity_cursor DESC, (b.id IS activity.branch_id) DESC,
+                      (b.id IS creation.initial_branch_id) DESC, b.rowid
+             LIMIT 1",
+        )?.query_row(params![bot_id, principal], |row| Ok(forks::BranchForkReceipt {
+            thread_id: row.get(0)?,
+            branch_id: row.get(1)?,
+        })).optional()?)
+    }
+
     /// An HTTP principal is exact, including public null. A shared Bot's profile
     /// entry may name another principal's session; never claim that identity.
     pub fn resolve_bot_entry_scoped(&mut self, thread_id: &str, branch_id: &str, bot_id: &str, principal: Option<String>) -> Result<forks::BranchForkReceipt> {

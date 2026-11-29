@@ -4,7 +4,7 @@ import { createRoot, type Root } from 'react-dom/client';
 import { parseHTML } from 'linkedom';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { CalendarOccurrence, Run, ThreadSummary } from '@varin/protocol';
-import { defaultBotAppearance, type BotEntryResult } from '@varin/application-client';
+import { defaultBotAppearance, type BotEntryResult, type BotRecentSession } from '@varin/application-client';
 import { BotWorkspaceShell } from './BotWorkspaceShell';
 import { threadComposerKey, threadHostKey, useThreadStore } from '@/stores/useThreadStore';
 import { useConversationTreeStore } from '@/stores/useConversationTreeStore';
@@ -17,7 +17,7 @@ import { useOpenThreadContext } from '@/lib/openThreadContext';
 
 const state = vi.hoisted(() => ({
   profileId: 'varin.bot', mobile: false, directory: false,
-  list: vi.fn(), ensure: vi.fn(), primary: vi.fn(), work: vi.fn(), sessions: vi.fn(), createSession: vi.fn(), memory: vi.fn(), schedules: vi.fn(),
+  list: vi.fn(), ensure: vi.fn(), recent: vi.fn(), primary: vi.fn(), work: vi.fn(), sessions: vi.fn(), createSession: vi.fn(), memory: vi.fn(), schedules: vi.fn(),
   create: vi.fn(), update: vi.fn(), archive: vi.fn(), open: vi.fn(), change: vi.fn(), openWork: vi.fn(), activity: vi.fn(), presence: vi.fn(),
   fork: vi.fn(), copy: vi.fn(), arrangements: vi.fn(), eventSources: vi.fn(),
   groupChat: vi.fn(),
@@ -33,6 +33,7 @@ vi.mock('@/lib/bots', async original => ({
   ensurePrimaryBot: state.primary,
   listBotWork: state.work,
   listBotSessions: state.sessions,
+  recentBotSession: state.recent,
   createBotSession: state.createSession,
   listBotMemory: state.memory,
   listBotSchedules: state.schedules,
@@ -206,6 +207,7 @@ describe('Bot workbench', () => {
     state.list.mockReset().mockResolvedValue([bot('a'), bot('b')]);
     state.groupChat.mockReset().mockResolvedValue([]);
     state.ensure.mockReset().mockImplementation(async (id: string) => ({ bot: bot(id), model: null, entry: { runtime: 'agent', threadId: `entry-${id}`, branchId: `branch-${id}` } }));
+    state.recent.mockReset().mockImplementation(async (id: string) => ({ profileModel: null, model: null, entry: bot(id).entry }));
     state.primary.mockReset().mockResolvedValue({ ...bot('primary'), name: 'Varin' });
     state.work.mockReset().mockResolvedValue([]);
     state.sessions.mockReset().mockImplementation(async (id: string) => [sessionOf(id, `entry-${id}`, `branch-${id}`, {}, true)]);
@@ -372,7 +374,10 @@ describe('Bot workbench', () => {
     expect(useThreadStore.getState().selectedIdentity?.threadId).toBe('ordinary');
   });
 
-  it('reopens the current Bot identity and switches to another durable entry', async () => {
+  it('restores the current Bot identity and opens another Bot’s latest conversation branch', async () => {
+    const recent = sessionOf('a', 'trip', 'trip-main', { title: 'Trip planning' });
+    const entry = { ...recent.identity, branchId: 'trip-followup' };
+    state.recent.mockResolvedValue({ profileModel: null, entry, model: null });
     useBotNavigation.setState({ botId: 'b', entry: null });
     await render();
     expect(state.ensure).toHaveBeenCalledWith('b', expect.any(AbortSignal));
@@ -380,8 +385,45 @@ describe('Bot workbench', () => {
     expect(centre()).not.toBeNull();
     expect(centre()?.getAttribute('data-surface')).toBe('bot');
     await click('Bot a');
-    expect(useBotNavigation.getState().entry).toEqual(bot('a').entry);
+    expect(useBotNavigation.getState().entry).toEqual(entry);
+    expect(centre()?.getAttribute('data-branch')).toBe(entry.branchId);
+    const mounted = centre();
+    const selection = useBotNavigation.getState().entry;
+    state.recent.mockResolvedValue({ profileModel: null, entry: { ...entry }, model: null });
+    await click('Bot a');
+    expect(centre()).toBe(mounted);
+    expect(useBotNavigation.getState().entry).toBe(selection);
+    expect(state.ensure.mock.calls.map(([id]) => id)).toEqual(['b']);
     expect(state.create).not.toHaveBeenCalled();
+  });
+
+  it.each([false, true])('expands another Bot without opening its conversation (mobile: %s)', async mobile => {
+    state.mobile = mobile;
+    const recent = sessionOf('b', 'trip', 'trip-main', { title: 'Trip planning' });
+    state.sessions.mockImplementation(async (id: string) => id === 'b' ? [recent] : [sessionOf('a', 'entry-a', 'branch-a', {}, true)]);
+    await render();
+    const row = container.querySelector('[data-sidebar-row="bot:b"]')!.closest('.bot-nav-group')!;
+    const expand = row.querySelector<HTMLButtonElement>('button[aria-expanded]')!;
+    await act(async () => expand.click());
+    await settle();
+    expect(expand.getAttribute('aria-expanded')).toBe('true');
+    expect(row.textContent).toContain('Trip planning');
+    expect(useBotNavigation.getState().entry).toEqual(bot('a').entry);
+    expect(state.recent).not.toHaveBeenCalled();
+  });
+
+  it('reuses the local draft when the Bot has no recent visible conversation', async () => {
+    state.recent.mockResolvedValue(null);
+    await render();
+    await click('Bot b');
+    await settle();
+    const draft = container.querySelector('[data-bot-draft]')?.getAttribute('data-bot-draft');
+    expect(draft).toBe(useThreadStore.getState().selectedDraftKey);
+    await click('Bot b');
+    await settle();
+    expect(container.querySelector('[data-bot-draft]')?.getAttribute('data-bot-draft')).toBe(draft);
+    expect(state.ensure.mock.calls.map(([id]) => id)).toEqual(['a']);
+    expect(state.createSession).not.toHaveBeenCalled();
   });
 
   it('opens arrangements on demand through the resolved session after the original entry was deleted', async () => {
@@ -499,7 +541,8 @@ describe('Bot workbench', () => {
     await click('Bot a');
     await settle();
     expect(centre()?.getAttribute('data-agent')).toBe('entry-a');
-    expect(state.ensure.mock.calls.map(([id]) => id)).toEqual(['a']);
+    expect(state.recent).toHaveBeenCalledWith('a', expect.any(AbortSignal));
+    expect(state.ensure).not.toHaveBeenCalled();
   });
 
   it('reveals the selected session or Bot from the schedule page, including repeated selection', async () => {
@@ -523,9 +566,9 @@ describe('Bot workbench', () => {
   it('retains the current conversation and schedule page when another Bot cannot open', async () => {
     await render();
     const previous = useBotNavigation.getState().entry;
-    state.ensure.mockImplementation(async (id: string) => {
+    state.recent.mockImplementation(async (id: string) => {
       if (id === 'b') throw new Error('Bot unavailable');
-      return { bot: bot(id), entry: bot(id).entry, model: null };
+      return { profileModel: null, entry: bot(id).entry, model: null };
     });
     await act(async () => useUIStore.getState().setScheduledTasksDialogOpen(true));
     await click('Bot b');
@@ -548,10 +591,10 @@ describe('Bot workbench', () => {
 
   it('discards a pending Bot switch after the user reselects the current conversation', async () => {
     await render();
-    let finish!: (value: BotEntryResult) => void;
-    state.ensure.mockImplementation(async (id: string) => id === 'b'
-      ? new Promise<BotEntryResult>(resolve => { finish = resolve; })
-      : { bot: bot(id), entry: bot(id).entry, model: null });
+    let finish!: (value: BotRecentSession) => void;
+    state.recent.mockImplementation(async (id: string) => id === 'b'
+      ? new Promise<BotRecentSession>(resolve => { finish = resolve; })
+      : { profileModel: null, entry: bot(id).entry, model: null });
     await act(async () => useUIStore.getState().setScheduledTasksDialogOpen(true));
     await click('Bot b');
     expect(useUIStore.getState().isScheduledTasksDialogOpen).toBe(true);
@@ -559,7 +602,7 @@ describe('Bot workbench', () => {
     expect(current).not.toBeNull();
     await act(async () => current!.click());
     expect(useUIStore.getState().isScheduledTasksDialogOpen).toBe(false);
-    await act(async () => finish({ bot: bot('b'), entry: bot('b').entry, model: null }));
+    await act(async () => finish({ profileModel: null, entry: bot('b').entry, model: null }));
     await settle();
     expect(useBotNavigation.getState().entry).toEqual(bot('a').entry);
   });
@@ -568,10 +611,10 @@ describe('Bot workbench', () => {
     'retains a newer %s page when a previously requested Bot lookup completes', async surface => {
       await render();
       if (surface === 'same-schedule') await act(async () => useUIStore.getState().setScheduledTasksDialogOpen(true));
-      let finish!: (value: BotEntryResult) => void;
-      state.ensure.mockImplementation(async (id: string) => id === 'b'
-        ? new Promise<BotEntryResult>(resolve => { finish = resolve; })
-        : { bot: bot(id), entry: bot(id).entry, model: null });
+      let finish!: (value: BotRecentSession) => void;
+      state.recent.mockImplementation(async (id: string) => id === 'b'
+        ? new Promise<BotRecentSession>(resolve => { finish = resolve; })
+        : { profileModel: null, entry: bot(id).entry, model: null });
       await click('Bot b');
       await act(async () => {
         const ui = useUIStore.getState();
@@ -581,7 +624,7 @@ describe('Bot workbench', () => {
         else ui.setScheduledTasksDialogOpen(true);
       });
       const chosen = useUIStore.getState();
-      await act(async () => finish({ bot: bot('b'), entry: bot('b').entry, model: null }));
+      await act(async () => finish({ profileModel: null, entry: bot('b').entry, model: null }));
       await settle();
       expect(useBotNavigation.getState().entry).toEqual(bot('a').entry);
       expect(useUIStore.getState()).toMatchObject({

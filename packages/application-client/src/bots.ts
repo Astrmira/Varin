@@ -26,6 +26,7 @@ export type BotEntry = ThreadIdentity;
 export type BotReadyEntry = ThreadIdentity;
 /** `entry` is the Catalog-resolved live session, which may differ from the profile's original entry. */
 export interface BotEntryResult { bot: BotSummary; entry: BotReadyEntry; model: BotModelSelection | null }
+export interface BotRecentSession { entry: BotReadyEntry; profileModel: BotModelSelection | null; model: BotModelSelection | null }
 export interface BotCreateInput { name?: string; instructions?: string; model?: BotModelSelection; appearance?: import('./bot-appearance.js').BotAppearance }
 export interface BotUpdateInput { expectedRevision?: number; name?: string; instructions?: string | null; model?: BotModelSelection | null; pinned?: boolean; appearance?: import('./bot-appearance.js').BotAppearance }
 
@@ -189,6 +190,7 @@ export interface BotsAPI {
   presence(botId: string, signal?: AbortSignal): Promise<BotPresence>;
   sessions: {
     list(botId: string, signal?: AbortSignal): Promise<BotSession[]>;
+    recent(botId: string, signal?: AbortSignal): Promise<BotRecentSession | null>;
     create(botId: string, options?: { key?: string; organization?: import('./conversation-organization.js').ConversationOrganizationPlacement }): Promise<BotSession>;
   };
   memory: {

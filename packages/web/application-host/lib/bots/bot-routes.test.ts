@@ -12,6 +12,7 @@ function fixture(memory?: Parameters<typeof registerBotRoutes>[1]['memory']) {
   const organization = { read: vi.fn(async () => ({ revision: 0, groups: [], ungrouped: [] })), update: vi.fn() };
   const create = vi.fn(async () => bot); const update = vi.fn(async () => bot);
   const ensureEntry = vi.fn(async () => ({ bot, entry, model: null }));
+  const recentSession = vi.fn<BotService['recentSession']>(async () => null);
   const listWork = vi.fn(async () => [{ runtime: 'agent', identity: entry, thread: { thread_id: entry.threadId, bot_id: bot.id, branches: [], parent_thread_id: null, observer_project_ids: [null] }, activeRun: null, purpose: 'work' }]);
   const session = { identity: { runtime: 'agent' as const, threadId: 'bot-thread-2', branchId: 'bot-branch-2' }, primary: false,
     thread: { thread_id: 'bot-thread-2', main_branch_id: 'bot-branch-2', bot_id: bot.id, branches: [] } };
@@ -24,14 +25,14 @@ function fixture(memory?: Parameters<typeof registerBotRoutes>[1]['memory']) {
   ] }));
   const router = Router();
   const directRouter = router as unknown as { handle(request: Request, response: Response, next: NextFunction): void };
-  registerBotRoutes(router as unknown as Express, { ...(memory ? { memory } : {}), bots: { organization, create, update, ensureEntry, get: async () => bot, listWork, listSessions, createSession } as unknown as BotService,
+  registerBotRoutes(router as unknown as Express, { ...(memory ? { memory } : {}), bots: { organization, create, update, ensureEntry, recentSession, get: async () => bot, listWork, listSessions, createSession } as unknown as BotService,
     work: { botActivity, botScope, activeOperations: async () => [] } as unknown as NonNullable<Parameters<typeof registerBotRoutes>[1]['work']> });
   const call = (method: string, url: string, body?: unknown) => new Promise<{ status: number; body: unknown }>((resolve, reject) => {
     let status = 200;
     const response = { setHeader() {}, status(value: number) { status = value; return this; }, json(value: unknown) { resolve({ status, body: value }); return this; } };
     directRouter.handle({ method, url, body, headers: {}, query: Object.fromEntries(new URL(url, 'http://host').searchParams) } as unknown as Request, response as unknown as Response, (error?: unknown) => error ? reject(error) : reject(new Error('No matching route')));
   });
-  return { organization, create, update, ensureEntry, listWork, listSessions, createSession, botActivity, botScope, session, call };
+  return { organization, create, update, ensureEntry, recentSession, listWork, listSessions, createSession, botActivity, botScope, session, call };
 }
 describe('Bot routes without a network listener', () => {
   it('reads and edits the shared Bot directory through the public client and reports conflicts', async () => {
@@ -97,6 +98,23 @@ describe('Bot routes without a network listener', () => {
     const created = await f.call('POST', '/api/harness/bots/bot/sessions');
     expect(created.body).toEqual({ session: f.session });
     expect(f.createSession).toHaveBeenCalledWith('bot');
+  });
+  it('reads the recent branch through the public client and returns null for an empty Bot', async () => {
+    const f = fixture(), originalFetch = globalThis.fetch;
+    const recent = { entry: f.session.identity, profileModel: null, model: { providerId: 'channel', modelId: 'model' } };
+    f.recentSession.mockResolvedValueOnce(recent);
+    globalThis.fetch = async (url, init) => {
+      const result = await f.call(init?.method ?? 'GET', new URL(String(url), 'http://host').pathname);
+      return globalThis.Response.json(result.body, { status: result.status });
+    };
+    try {
+      const api = createBotsHttpAPI().sessions;
+      expect(await api.recent(bot.id)).toEqual(recent);
+      expect(await api.recent(bot.id)).toBeNull();
+      expect(f.recentSession).toHaveBeenCalledWith(bot.id);
+      expect(f.ensureEntry).not.toHaveBeenCalled();
+      expect(f.createSession).not.toHaveBeenCalled();
+    } finally { globalThis.fetch = originalFetch; }
   });
   it('keeps Bot conversations out of the delegated work list', async () => {
     const f = fixture();

@@ -15,6 +15,7 @@ import type {
   BotCreateInput,
   BotUpdateInput,
   BotEntryResult,
+  BotRecentSession,
   ThreadIdentity,
   BotSleepWork,
   BotSleepMachine,
@@ -64,6 +65,7 @@ export interface BotServiceOptions {
   dataDir: string;
   agent: {
     ensureEntry(bot: BotSummary): Promise<ThreadIdentity>;
+    recentSession(bot: BotSummary): Promise<ThreadIdentity | null>;
     model(bot: BotSummary): Promise<BotModelSelection | null>;
     listWork(bot: BotSummary, includeEntry: boolean): Promise<BotWorkItem[]>;
     /** Directly bound conversations, primary entry first. */
@@ -173,6 +175,7 @@ export interface BotService {
   dispose(): Promise<void>;
   /** Materialize and resolve the allocated native entry without changing its identity. */
   ensureEntry(botId: string): Promise<BotEntryResult>;
+  recentSession(botId: string): Promise<BotRecentSession | null>;
   /** Threads owned by the Bot's owner scope, including original executor references. */
   listWork(botId: string, includeEntry?: boolean): Promise<BotWorkItem[]>;
   /** The Bot's own conversations; each is an independent Thread bound to the Bot. */
@@ -606,6 +609,14 @@ export function createBotService(options: BotServiceOptions): BotService {
     return options.agent.listWork(bot, includeEntry);
   };
 
+  const recentSession: BotService["recentSession"] = async (botId) => {
+    const bot = await get(botId);
+    if (!bot) throw new HarnessServiceError('not-found', 'Unknown Bot');
+    if (bot.deletion) throw new HarnessServiceError('unavailable', 'This Bot is being deleted');
+    const entry = await options.agent.recentSession(bot);
+    return entry ? { entry, profileModel: bot.model, model: await options.agent.model(bot) } : null;
+  };
+
   const listSessions: BotService["listSessions"] = async (botId, view) => {
     const bot = await get(botId);
     if (!bot) throw new HarnessServiceError('not-found', 'Unknown Bot');
@@ -685,6 +696,7 @@ export function createBotService(options: BotServiceOptions): BotService {
       await Promise.allSettled(operations.values());
     },
     ensureEntry,
+    recentSession,
     listWork,
     listSessions,
     createSession,

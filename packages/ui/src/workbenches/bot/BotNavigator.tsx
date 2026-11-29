@@ -1,6 +1,7 @@
 import { useConversationOrganization, refreshConversationOrganization } from '@/stores/useConversationOrganizationStore';
 import { ConversationOrganizationTree, type OrganizationNavigationHandle } from '@/components/conversation/ConversationOrganizationTree';
 import { useRuntimeAPIs } from '@/hooks/useRuntimeAPIs';
+import { listBotSessions } from '@/lib/bots';
 import React from 'react';
 import type { BotGroupSummary, BotSummary, ThreadIdentity } from '@varin/application-client';
 import { GroupFaces } from './BotGroupChat';
@@ -18,7 +19,7 @@ import { formatSessionCompactDateLabel } from '@/lib/sessionDateLabels';
 import { cn } from '@/lib/utils';
 import { BotFigure } from './BotFigure';
 import { BotSessionMenu, type BotSessionAction } from './BotSessionMenu';
-import { isWaitingStatus, liveRun, runStatus, shortState, type BotFigureState, type BotSessionView } from './botPresentation';
+import { isWaitingStatus, liveRun, runStatus, sessionViews, shortState, type BotFigureState, type BotSessionView } from './botPresentation';
 import { useBotLayout } from './botLayout';
 import { BotOrganizationList } from './BotOrganizationList';
 import { BotOrganizationDialog, type BotOrganizationDialogState } from './BotOrganizationDialog';
@@ -37,14 +38,16 @@ function SessionMark({ waiting, running, unread }: { waiting: boolean; running: 
 
 /**
  * Bot → conversation → branch, the same structure as the workbench's project → session (§3).
- * Only the selected Bot lists its conversations; the others stay folded until chosen.
+ * Keep the selected Bot's conversations live. Load another list only when
+ * someone expands it, without changing the open conversation.
  */
-export function BotNavigator({ bots, selectedId, sessions, current, figures, busy, showArchived, isMobile, sessionTitle, organization,
+export function BotNavigator({ bots, selectedId, sessions, current, figures, busy, showArchived, isMobile, sessionTitle, organization, sessionRevision,
   onSelectBot, onSelectSession, onSessionAction, onNewSession, onConversationNavigate, onBotAction, onCreateBot, onToggleArchived, onRefresh, onOpenSettings, groupChats, currentGroup, onGroup, onCreateGroup }: {
   bots: BotSummary[] | null;
   organization: BotOrganizationController;
   selectedId: string | null;
   sessions: BotSessionView[] | null;
+  sessionRevision: number;
   current: ThreadIdentity | null;
   figures: ReadonlyMap<string, BotFigureState>;
   busy: boolean;
@@ -76,9 +79,23 @@ export function BotNavigator({ bots, selectedId, sessions, current, figures, bus
   const [query, setQuery] = React.useState('');
   const [searching, setSearching] = React.useState(false);
   const [mobileBranches, setMobileBranches] = React.useState<string | null>(null);
+  const [previewBot, setPreviewBot] = React.useState<string | null>(null);
+  const [preview, setPreview] = React.useState<{ botId: string; scope: string; sessions?: BotSessionView[]; error?: string }>();
   const [searchFolded, setSearchFolded] = React.useState<{ query: string; bots: Record<string, boolean> }>({ query: '', bots: {} });
   const folded = useBotLayout(state => state.navigatorFolded), setFolded = useBotLayout(state => state.setNavigatorFolded);
   const scope = useThreadStore(state => state.hostKey);
+  const browsedBot = isMobile ? mobileBranches : previewBot;
+  const previewId = browsedBot && browsedBot !== selectedId ? browsedBot : null;
+  React.useEffect(() => {
+    if (!previewId) { setPreview(undefined); return; }
+    const controller = new AbortController();
+    void listBotSessions(previewId, controller.signal).then(items => {
+      if (!controller.signal.aborted) setPreview({ botId: previewId, scope, sessions: sessionViews(items, [], []) });
+    }).catch((cause: unknown) => {
+      if (!controller.signal.aborted) setPreview({ botId: previewId, scope, error: cause instanceof Error ? cause.message : String(cause) });
+    });
+    return () => controller.abort();
+  }, [previewId, scope, sessionRevision]);
   const [organizationDialog, setOrganizationDialog] = React.useState<BotOrganizationDialogState | null>(null);
   const selected = bots?.find(bot => bot.id === selectedId) ?? null;
   const managedBot = apis.conversationOrganization ? bots?.find(bot => bot.id === managedBotId && !bot.deletion) : undefined;
@@ -97,24 +114,22 @@ export function BotNavigator({ bots, selectedId, sessions, current, figures, bus
   };
   const currentRow = currentGroup ? `group-chat:${currentGroup}` : current ? rowId(current) : null;
   const needle = query.trim().toLocaleLowerCase();
-  const shownSessions = sessions?.filter(session => !needle || sessionTitle(session).toLocaleLowerCase().includes(needle))
+  const matchingSessions = (items: BotSessionView[] | null | undefined) => items
+    ?.filter(session => !needle || sessionTitle(session).toLocaleLowerCase().includes(needle))
     .sort((a, b) => Number(b.thread.pinned) - Number(a.thread.pinned)) ?? null;
-  const archivedSessions = shownSessions?.filter(session => session.thread.archived) ?? [];
+  const shownSessions = matchingSessions(sessions);
+  const activePreview = preview?.scope === scope && preview.botId === previewId ? preview : undefined;
+  const previewSessions = matchingSessions(activePreview?.sessions);
   const matchingGroups = new Set(organization.value.groups.filter(group => group.name.toLocaleLowerCase().includes(needle)).flatMap(group => group.botIds));
   const shownBots = bots?.filter(bot => bot.archived === showArchived && (!needle || bot.name.toLocaleLowerCase().includes(needle)
-    || matchingGroups.has(bot.id) || bot.id === selectedId && !!shownSessions?.length)) ?? [];
+    || matchingGroups.has(bot.id) || bot.id === selectedId && !!shownSessions?.length || bot.id === previewId && !!previewSessions?.length)) ?? [];
   const displayedChats = groupChats?.filter(group => !needle || group.name.toLocaleLowerCase().includes(needle)) ?? [];
-  const listLayoutKey = JSON.stringify([managedBot?.id, selectedId, displayedChats.map(group => group.id), shownBots.map(bot => bot.id), shownSessions?.map(session => [rowId(session.identity), session.branches.map(rowId), session.thread.archived]), folded, searchFolded, !!needle, organization.value.revision]);
+  const listLayoutKey = JSON.stringify([managedBot?.id, selectedId, displayedChats.map(group => group.id), shownBots.map(bot => bot.id), shownSessions?.map(session => [rowId(session.identity), session.branches.map(rowId), session.thread.archived]), previewId, previewSessions?.map(session => rowId(session.identity)), mobileBranches, folded, searchFolded, !!needle, organization.value.revision]);
   useSelectionGlide(list, currentRow, listLayoutKey);
   useHoverPill(list);
-  const titleCounts = new Map<string, number>();
-  for (const session of sessions ?? []) {
-    const title = sessionTitle(session);
-    titleCounts.set(title, (titleCounts.get(title) ?? 0) + 1);
-  }
   const rowClass = 'flex w-full items-center gap-2 rounded-md px-2 py-2 text-left typography-ui-label text-muted-foreground transition-colors hover:bg-interactive-hover hover:text-foreground disabled:opacity-50';
 
-  const renderSession = (session: BotSessionView) => {
+  const renderSession = (session: BotSessionView, titleCounts: Map<string, number>, botId: string) => {
     const main = session.identity;
     const mainCurrent = current?.threadId === main.threadId && current.branchId === main.branchId;
     const title = sessionTitle(session);
@@ -122,7 +137,7 @@ export function BotNavigator({ bots, selectedId, sessions, current, figures, bus
     return <React.Fragment key={main.threadId}>
       <BotSessionMenu session={session} identity={main} label={title} disabled={busy} onAction={action => onSessionAction(session, main, action)}>
       <button type="button" data-sidebar-row={rowId(main)} data-current={mainCurrent || undefined} aria-current={mainCurrent ? 'page' : undefined}
-        className="bot-nav-row bot-nav-session" disabled={busy && !mainCurrent} onClick={() => onSelectSession(main)}>
+        className="bot-nav-row bot-nav-session" disabled={busy && !mainCurrent} onClick={() => onSelectSession(main, botId)}>
         <Icon name="chat-3" className="size-3.5 shrink-0 text-muted-foreground" />
         <span className="min-w-0 flex-1 truncate">{title}</span>
         {session.thread.pinned ? <Icon name="pushpin" className="size-3 shrink-0 text-muted-foreground" /> : null}
@@ -136,7 +151,7 @@ export function BotNavigator({ bots, selectedId, sessions, current, figures, bus
         const status = runStatus(liveRun(session.thread, branch.branchId, null));
         return <BotSessionMenu key={branch.branchId} session={session} identity={branch} label={`${title} · ${t('bot.session.branch', { index: index + 1 })}`} disabled={busy} onAction={action => onSessionAction(session, branch, action)}>
         <button type="button" data-sidebar-row={rowId(branch)} data-current={branchCurrent || undefined} data-branch=""
-          aria-current={branchCurrent ? 'page' : undefined} className="bot-nav-row bot-nav-session" disabled={busy && !branchCurrent} onClick={() => onSelectSession(branch)}>
+          aria-current={branchCurrent ? 'page' : undefined} className="bot-nav-row bot-nav-session" disabled={busy && !branchCurrent} onClick={() => onSelectSession(branch, botId)}>
           <Icon name="git-branch" className="size-3.5 shrink-0 text-muted-foreground" />
           <span className="min-w-0 truncate">{t('bot.session.branch', { index: index + 1 })}</span>
           <SessionMark waiting={isWaitingStatus(status)} running={status !== null && !isWaitingStatus(status)} unread={false} />
@@ -214,7 +229,25 @@ export function BotNavigator({ bots, selectedId, sessions, current, figures, bus
       <BotOrganizationList bots={shownBots} organization={organization} selectedId={selectedId} query={query} scope={scope} onDialog={setOrganizationDialog} renderBot={bot => {
         const isSelected = bot.id === selectedId;
         const foldKey = JSON.stringify([scope, 'bot', bot.id]);
-        const open = isSelected && (isMobile ? mobileBranches === bot.id : needle ? !(searchFolded.query === needle && searchFolded.bots[bot.id]) : !folded[foldKey]);
+        const open = isMobile ? mobileBranches === bot.id : isSelected
+          ? needle ? !(searchFolded.query === needle && searchFolded.bots[bot.id]) : !folded[foldKey]
+          : previewId === bot.id;
+        const displayed = isSelected ? shownSessions : previewId === bot.id ? previewSessions : null;
+        const previewError = activePreview?.botId === bot.id ? activePreview.error : undefined;
+        const archivedSessions = displayed?.filter(session => session.thread.archived) ?? [];
+        const titleCounts = new Map<string, number>();
+        for (const session of displayed ?? []) {
+          const title = sessionTitle(session);
+          titleCounts.set(title, (titleCounts.get(title) ?? 0) + 1);
+        }
+        const render = (session: BotSessionView) => renderSession(session, titleCounts, bot.id);
+        const toggle = () => {
+          if (isMobile) setMobileBranches(open ? null : bot.id);
+          else if (!isSelected) setPreviewBot(open ? null : bot.id);
+          else if (needle) setSearchFolded(previous => ({ query: needle, bots: { ...(previous.query === needle ? previous.bots : {}), [bot.id]: open } }));
+          else setFolded(foldKey, open);
+        };
+        const expandLabel = t(open ? 'organization.collapse' : 'organization.expand', { name: bot.name });
         const figure = figures.get(bot.id) ?? 'idle';
         const short = shortState(figure);
         return <div key={bot.id} className="bot-nav-group" data-open={open}>
@@ -222,15 +255,12 @@ export function BotNavigator({ bots, selectedId, sessions, current, figures, bus
             onNewConversation={!bot.archived ? () => onNewSession(bot) : undefined}
             onManageConversations={apis.conversationOrganization ? () => manageConversations(bot) : undefined}
             onMove={organization.ready ? () => setOrganizationDialog({ kind: 'move', bot }) : undefined}>
-            <button type="button" data-sidebar-row={`bot:${bot.id}`} aria-expanded={!isMobile && isSelected ? open : undefined}
-              aria-label={!isMobile && isSelected ? t(open ? 'bot.sidebar.collapse' : 'bot.sidebar.expand', { name: bot.name }) : bot.name}
+            {!isMobile && <button type="button" className="bot-nav-expand" aria-expanded={open} aria-label={expandLabel} onClick={toggle}>
+              <Icon name="arrow-down-s" className="bot-nav-chevron size-3" />
+            </button>}
+            <button type="button" data-sidebar-row={`bot:${bot.id}`} aria-label={bot.name}
               className="bot-nav-row bot-nav-bot min-w-0 flex-1"
-              onClick={() => {
-                if (isMobile || !isSelected || currentGroup) onSelectBot(bot.id);
-                else if (needle) setSearchFolded(previous => ({ query: needle, bots: { ...(previous.query === needle ? previous.bots : {}), [bot.id]: open } }));
-                else setFolded(foldKey, open);
-              }}>
-              {!isMobile && <Icon name="arrow-down-s" className="bot-nav-chevron size-3 shrink-0" />}
+              onClick={() => onSelectBot(bot.id)}>
               <BotFigure bot={bot} state={figure} size={22} still />
               <span className="truncate">{bot.name}</span>
               {bot.pinnedAt ? <Icon name="pushpin" className="size-3 shrink-0 text-muted-foreground" /> : null}
@@ -239,13 +269,14 @@ export function BotNavigator({ bots, selectedId, sessions, current, figures, bus
               </span>
             </button>
           </BotMenu>
-          {isMobile && isSelected && !!sessions?.length && <button type="button" className="mobile-bot-branches" aria-expanded={open}
-            onClick={() => setMobileBranches(open ? null : bot.id)} aria-label={t(open ? 'bot.sidebar.collapse' : 'bot.sidebar.expand', { name: bot.name })}>
+          {isMobile && <button type="button" className="mobile-bot-branches" aria-expanded={open}
+            onClick={toggle} aria-label={expandLabel}>
             <Icon name="git-branch" className="size-4" /></button>}
-          {isSelected ? <div className="bot-nav-sessions" inert={!open}><div>
-            {shownSessions === null ? <p role="status" className="py-2 pl-9 typography-meta text-muted-foreground">{t('common.loading')}</p> : null}
-            {shownSessions?.length === 0 && needle ? <p className="py-2 pl-9 typography-meta text-muted-foreground">{t('bot.session.noMatch')}</p> : null}
-            {shownSessions?.filter(session => !session.thread.archived).map(renderSession)}
+          {isSelected || previewId === bot.id ? <div className="bot-nav-sessions" inert={!open}><div>
+            {previewError ? <p role="alert" className="py-2 pl-9 typography-meta text-destructive">{previewError}</p>
+              : displayed === null ? <p role="status" className="py-2 pl-9 typography-meta text-muted-foreground">{t('common.loading')}</p> : null}
+            {displayed?.length === 0 && needle ? <p className="py-2 pl-9 typography-meta text-muted-foreground">{t('bot.session.noMatch')}</p> : null}
+            {displayed?.filter(session => !session.thread.archived).map(render)}
             {archivedSessions.length > 0 ? <Collapsible key={needle ? 'search-archive' : 'archive'} defaultOpen={Boolean(needle)}>
               <CollapsibleTrigger className="bot-nav-archive typography-meta justify-start gap-2 text-muted-foreground [&[data-panel-open]>svg:last-child]:rotate-90">
                 <Icon name="archive" className="size-3.5 shrink-0" />
@@ -253,7 +284,7 @@ export function BotNavigator({ bots, selectedId, sessions, current, figures, bus
                 <span className="tabular-nums">{archivedSessions.length}</span>
                 <Icon name="arrow-right-s" className="size-3 shrink-0 transition-transform" />
               </CollapsibleTrigger>
-              <CollapsibleContent>{archivedSessions.map(renderSession)}</CollapsibleContent>
+              <CollapsibleContent>{archivedSessions.map(render)}</CollapsibleContent>
             </Collapsible> : null}
           </div></div> : null}
         </div>;

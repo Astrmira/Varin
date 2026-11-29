@@ -21,6 +21,60 @@ fn bot_submit(db: &mut Catalog) -> Receipt {
     db.create_bot_thread("thread", "main", "bot").unwrap();
     db.submit(&command()).unwrap()
 }
+
+#[test]
+fn recent_bot_session_follows_durable_visible_activity() {
+    let f = Fixture::new();
+    let mut db = f.open();
+    db.publish_bot_gate(gate(1, true)).unwrap();
+    db.create_bot_thread("thread", "main", "bot").unwrap();
+    assert_eq!(db.recent_bot_session("bot", Some("alice")).unwrap(), None);
+    db.submit(&command()).unwrap();
+
+    db.create_bot_thread("later", "later-main", "bot").unwrap();
+    let later = db.submit(&SubmitInput {
+        key: "later-input".into(),
+        thread_id: "later".into(),
+        branch_id: "later-main".into(),
+        ..command()
+    }).unwrap();
+    db.fork_branch("later-main", "side", Some(&later.input_id)).unwrap();
+    db.submit(&SubmitInput {
+        key: "side-input".into(),
+        thread_id: "later".into(),
+        branch_id: "side".into(),
+        expected_head: Some(later.input_id),
+        ..command()
+    }).unwrap();
+
+    db.create_bot_thread("thread:bot-group:room", "room", "bot").unwrap();
+    db.create_bot_thread_with_placement("bobs", "bobs-main", "bot", Some("bob"), None).unwrap();
+    for (thread_id, branch_id) in [("thread:bot-group:room", "room"), ("bobs", "bobs-main")] {
+        db.submit(&SubmitInput {
+            key: format!("input:{branch_id}"),
+            thread_id: thread_id.into(),
+            branch_id: branch_id.into(),
+            ..command()
+        }).unwrap();
+    }
+    db.update_thread(&threads::ThreadUpdate {
+        thread_id: "thread".into(),
+        key: "rename".into(),
+        expected_revision: db.inspect_thread("thread").unwrap()["revision"].as_u64().unwrap(),
+        title: Some("Renamed".into()),
+        pinned: Some(true),
+        archived: None,
+        title_mode: None,
+        model: None,
+    }).unwrap();
+
+    drop(db);
+    let db = f.open();
+    let recent = db.recent_bot_session("bot", Some("alice")).unwrap().unwrap();
+    assert_eq!((recent.thread_id.as_str(), recent.branch_id.as_str()), ("later", "side"));
+    assert_eq!(db.recent_bot_session("bot", Some("bob")).unwrap().unwrap().thread_id, "bobs");
+}
+
 #[test]
 fn bot_gate_reopen_preserves_original_wait_trigger_and_revalidates_epoch() {
     let f = Fixture::new();
