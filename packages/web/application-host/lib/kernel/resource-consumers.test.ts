@@ -9,6 +9,7 @@ import { ThreadAdapter } from './thread-adapter.js';
 import type { AgentRuntimeClient } from './agent-runtime-client.js';
 import type { ExistingHostCredentialOwner } from './credential-owner.js';
 import { createThreadContext, resourceSource, type ContextPreparer } from './thread-context.js';
+import { DEFAULT_AGENT_PREAMBLE } from '../agent-resources/render.js';
 import { ResourceScopeError } from './thread-resource-scope.js';
 import { createThreadSkillInputPreparer } from './thread-skill-input.js';
 import { resourceScopeFixture } from './resource-scope.test-helper.js';
@@ -93,6 +94,21 @@ it('renders selected resources once and exposes skill metadata while retaining r
   expect(f.context.resources?.snapshot.capturedFiles.some(file => file.content.includes('ORIGINAL SKILL BODY'))).toBe(true);
   expect(f.context.instructionSources.some(source => source.includes('AGENTS.md'))).toBe(true);
   expect(f.composition).toHaveBeenCalledTimes(1);
+});
+
+it('leads a Bot conversation with its own identity and keeps a selected system file first', async () => {
+  const f = await fixture();
+  const prepare = createThreadContext({ resources: f.resources,
+    personalization: { catalog: async () => ({ revision: 1, prompts: {}, memories: [] }) }, projectForWorkspace: async () => undefined,
+    botForThread: async () => ({ id: 'bot:resources', name: 'Resource Bot', instructions: 'BOT NOTE', revision: 1 }) });
+  const selected = (await prepare.main(identity, null)).effectiveSystemPrompt;
+  expect(selected).toMatch(/^SELECTED USER SYSTEM\n\n<bot_profile>\nYou are Resource Bot/);
+  expect(selected).toContain('BOT NOTE');
+  await fs.rm(path.join(f.agentDir, 'SYSTEM.md'));
+  const fallback = (await prepare.main(identity, null)).effectiveSystemPrompt;
+  expect(fallback).toMatch(/^<bot_profile>\nYou are Resource Bot/);
+  expect(fallback).not.toContain(DEFAULT_AGENT_PREAMBLE);
+  expect(fallback).toContain('USER CONTEXT');
 });
 
 it('refresh and compaction preserve frozen child instructions and resources while only compaction updates notes', async () => {

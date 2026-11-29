@@ -170,7 +170,7 @@ pub(crate) fn schemas(mut tools: Vec<ToolSchema>) -> Vec<ToolSchema> {
         } else if schema.name == collaboration::STATUS_TOOL {
             schema.description = "Read current Agent progress with target=Agent short code, or an exact execution with target=Agent/sequence. Current progress shows real messages, waits and parallel work. Existing operationId/executionId retain original exact legacy semantics.".into();
         } else {
-            schema.description = "Wait for one exact delegated execution. target accepts its execution reference, or a unique Agent execution fixed at acceptance. Existing operationId waits only for the original dispatch. Cancelling this observation does not cancel the child.".into();
+            schema.description = "Wait for one exact delegated execution. target accepts its execution reference, or a unique Agent execution fixed at acceptance. Existing operationId waits only for the original dispatch. Cancelling this observation does not cancel the child. The report reaches the requesting conversation without this wait; waiting matters when the current turn needs the result.".into();
         }
     }
     let dispatch = tools.last_mut().expect("dispatch declaration");

@@ -27,9 +27,12 @@ export function resourceSections(snapshot: PromptResources, runtimePreamble: str
   return sections;
 }
 
+/** Used when no system file is selected. A Bot conversation states its own identity instead. */
+export const DEFAULT_AGENT_PREAMBLE = 'You are Varin, a personal assistant working in a conversation.';
+
 /** Shared by ordinary execution and the current settings preview. */
 export function agentSystemSections(resources: PromptResources): Record<string, string> {
-  const { preamble, ...sections } = resourceSections(resources, 'You are Varin, a personal assistant working in a conversation.', 'resource_read');
+  const { preamble, ...sections } = resourceSections(resources, DEFAULT_AGENT_PREAMBLE, 'resource_read');
   return {
     preamble: preamble!,
     conversation_content: 'Assistant replies can mix Markdown, images and inline interaction. A top-level varin-ui code fence can contain a simple choice: {"type":"choice","label":"Style","options":["Short","Long"],"action":"Continue with this style"}. '
