@@ -248,7 +248,15 @@ fn metric_registration_rejects_shape_errors_and_requires_original_scope_even_wit
             FollowupRegistration {
                 repeat: FollowupRepeat::Once,
                 trigger: FollowupRegistrationTrigger::Any {
-                    sources: vec![FollowupRegistrationSource::At { at_ms: 0 }, leaf()],
+                    sources: vec![
+                        FollowupRegistrationSource::At {
+                            at: None,
+                            after: None,
+                            time_zone: None,
+                            at_ms: Some(0),
+                        },
+                        leaf(),
+                    ],
                 },
                 instruction: "x".into(),
                 wait: None,

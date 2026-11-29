@@ -419,7 +419,10 @@ grant_id: "source".into(),
             varin_runtime::catalog::followups::FollowupRegistration {
                 repeat: varin_runtime::catalog::followups::FollowupRepeat::Once,
                 trigger: varin_runtime::catalog::followups::FollowupRegistrationTrigger::At {
-                    at_ms: 0,
+                    at: None,
+                    after: None,
+                    time_zone: None,
+                    at_ms: Some(0),
                 },
                 instruction: "Inspect the job once even if it is still running".into(),
                 wait: None,

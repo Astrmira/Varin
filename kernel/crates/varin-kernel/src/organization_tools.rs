@@ -91,7 +91,7 @@ const ACTIONS: &[&str] = &[
 ];
 pub(crate) fn schema() -> ToolSchema {
     ToolSchema {name:"organization".into(),version:"1".into(),requirements:None,output_schema:None,metadata:None,
-        description:"发现并整理与用户共享的会话分类。list 浏览分组、项目和会话，describe 返回指定操作的输入合同。使用返回的稳定对象引用，变更携带 observation 引用以保护读到的版本；无需用户ID、内部ID或revision。分类不改变执行来源，归档不停止执行，解散分组提升成员而不删除历史。".into(),
+        description:"Browse and organize shared conversation groups and placements. Use action='list' to inspect groups, projects, and conversations, and action='describe' to read an operation's input fields. Pass returned object and observation references on mutations; organizing never changes execution sources, stops running work, or deletes history when dissolving a group.".into(),
         schema:json!({"type":"object","properties":{"action":{"type":"string","enum":ACTIONS},"input":{"type":"object"}},"required":["action"],"additionalProperties":false})}
 }
 #[derive(Deserialize)]
@@ -202,8 +202,8 @@ fn action_schema(action: &str) -> Result<Value, ExecutionError> {
         "targets"=>json!({"type":"array","minItems":1,"items":text}),
         "limit"=>json!({"type":"integer","minimum":1}),
         "archived"=>json!({"type":"string","enum":["exclude","include","only"]}),
-        "icon"|"color"=>json!({"type":["string","null"],"description":"null 恢复主题默认"}),
-        "container"=>json!({"type":["string","null"],"description":"稳定容器引用；省略或null为根下，不改变已有会话的执行来源"}),
+        "icon"|"color"=>json!({"type":["string","null"],"description":"null restores the theme default"}),
+        "container"=>json!({"type":["string","null"],"description":"Container reference; omit or pass null for the root level without changing execution sources"}),
         _=>text.clone(),
     });
     }

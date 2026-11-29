@@ -734,8 +734,14 @@ export type KernelTextDecodeResult = {kind:'text';content?:string;format:KernelT
 
 export type KernelTextSerializeResult = {kind:'serialized';bytesBase64:string;format:KernelTextFormat;byteLength:number} | {kind:'unrepresentable';encoding:string;position:number;character:string;message:string} | {kind:'invalid'|'binary'|'unsupported-encoding';message:string};
 
+export interface MessageTimeConfigParams {
+  enabled: boolean;
+  timeZone?: string | null;
+}
+
 export interface BotWorkPendingParams {
   inactivityMinutes?: number;
+  messageTime?: MessageTimeConfigParams;
 }
 
 export interface ColdBotWork {
@@ -4447,7 +4453,7 @@ export interface FollowupOccurrencesResult {
 
 export type FollowupControlAction = 'pause' | 'resume' | 'cancel';
 
-export type FollowupRegistrationSource = { kind: 'at'; atMs: number } | { kind: 'process_stopped'; operationId: string } | { kind: 'job_stopped'; operationId: string } | { kind: 'file'; path: string; condition: FileCondition } | { kind: 'artifact'; operationId: string; artifactId?: string; name?: string } | { kind: 'collection'; operationId: string } | { kind: 'log_literal'; operationId: string; stream: LogStream; literal: string; fromOffset?: number } | { kind: 'log_end'; operationId: string; stream: LogStream } | { kind: 'metric'; machineId: string; metric: MetricKind; gpuUuid?: string; predicate: MetricPredicate; threshold: number };
+export type FollowupRegistrationSource = { kind: 'at'; atMs?: number; at?: string; after?: string; timeZone?: string } | { kind: 'process_stopped'; operationId: string } | { kind: 'job_stopped'; operationId: string } | { kind: 'file'; path: string; condition: FileCondition } | { kind: 'artifact'; operationId: string; artifactId?: string; name?: string } | { kind: 'collection'; operationId: string } | { kind: 'log_literal'; operationId: string; stream: LogStream; literal: string; fromOffset?: number } | { kind: 'log_end'; operationId: string; stream: LogStream } | { kind: 'metric'; machineId: string; metric: MetricKind; gpuUuid?: string; predicate: MetricPredicate; threshold: number };
 
 export type FollowupRegistrationTrigger = FollowupRegistrationSource | { kind: 'any' | 'all'; sources: FollowupRegistrationSource[] };
 
@@ -4796,6 +4802,7 @@ export interface HistoryItem {
   content: unknown;
   provider: ProviderOriginal | null;
   run_id: string;
+  delivered_time?: string;
 }
 
 export interface RuntimeEvent {

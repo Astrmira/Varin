@@ -1010,7 +1010,7 @@ export const settingsDict = {
   'settings.page.harness.context.tab': '上下文',
   'settings.page.harness.context.messageTime.title': '时间信息',
   'settings.page.harness.context.messageTime.enabled': '附带时间信息',
-  'settings.page.harness.context.messageTime.description': '发送新消息时附带当时的时间和时区，同轮工具调用沿用这份信息。默认关闭。',
+  'settings.page.harness.context.messageTime.description': '开启新一轮的输入附带发送或送达时间与时区，同轮工具调用沿用这份信息。',
   'settings.page.harness.context.messageTime.timeZone': '发送时区',
   'settings.page.harness.context.messageTime.device': '跟随当前设备（{timeZone}）',
   'settings.page.harness.context.messageTime.custom': '指定时区',

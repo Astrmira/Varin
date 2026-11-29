@@ -20,8 +20,10 @@ function Condition({ source, observed, inactive }: { source: Record<string, unkn
   const kind = toolText(source.kind);
   const labels = { at: 'atTime', process_stopped: 'processStopped', job_stopped: 'jobStopped', file: 'fileCondition', artifact: 'artifactReady', collection: 'collectionReady', log_literal: 'logMatch', log_end: 'logEnded', metric: 'metricCondition', run_completed: 'runCompleted', goal_requested: 'goalContinues' } as const;
   const label = labels[kind as keyof typeof labels];
-  const subject = kind === 'plugin_event' ? [toolRecord(source.source).sourceId, toolRecord(source.source).connectionId].filter(Boolean).join(' · ') : kind === 'at' ? new Date(Number(source.at_ms ?? source.atMs)).toLocaleString()
-    : kind === 'file' ? toolText(source.path) + ' · ' + toolValueLabel(source.condition, t)
+  const atMillis = Number(source.at_ms ?? source.atMs);
+  const subject = kind === 'plugin_event' ? [toolRecord(source.source).sourceId, toolRecord(source.source).connectionId].filter(Boolean).join(' · ')
+    : kind === 'at' ? (Number.isFinite(atMillis) ? new Date(atMillis).toLocaleString() : toolText(source.atLocal) || [toolText(source.at) || toolText(source.after), toolText(source.timeZone)].filter(Boolean).join(' · '))
+      : kind === 'file' ? toolText(source.path) + ' · ' + toolValueLabel(source.condition, t)
       : kind === 'metric' ? [source.machine_id ?? source.machineId, source.metric, source.predicate, source.threshold].join(' · ')
         : toolText(source.name) || toolText(source.literal) || toolText(source.operation_id) || toolText(source.operationId);
   return <li className="tool-follow-condition" data-observed={observed}><Icon name={observed ? 'checkbox-circle' : 'checkbox-blank-circle'} className="size-3.5" />

@@ -94,7 +94,7 @@ impl ToolKind {
     fn description(self) -> &'static str {
         match self {
             Self::FileRead => {
-                "Read an immutable attachment by ref, or a bounded decoded text range by path. Live sources accept absolute device paths or paths relative to the working directory; isolated sources use their own file view. For binary attachments the original bytes are returned as base64. Use the returned file ref directly for reads, file_write and file_edit; it fixes the source, observed version and text format. nextRead continues the same observation. Paths and explicit readVersion/sourceFormat remain available."
+                "Read file text or bytes by path, batch multiple reads in files, or read an attachment or nextRead continuation by ref. Returns a reusable file ref that pins source, version, and text format for file_write and file_edit. Read unit, encoding, and range options via tool_describe({\"name\":\"file_read\"})."
             }
             Self::FileList => "List files and directories with pagination. Live sources accept absolute device paths or paths relative to the working directory; isolated sources use their own file view.",
             Self::FileSearch => "Search file text and return bounded matches. Live sources accept absolute device paths or paths relative to the working directory; isolated sources use their own file view.",
@@ -1961,7 +1961,7 @@ impl KernelToolExecutor {
                 requirements: if *kind == ToolKind::FileRead { None } else { Some(kind.requirements()) },
                 description: kind.description().into(),
                 output_schema: None,
-                metadata: None,
+                metadata: if *kind == ToolKind::FileRead { Some(read::metadata()) } else { None },
                 name: kind.name().into(),
                 version: "2".into(),
                 schema: tool_schema(*kind),
@@ -2284,10 +2284,12 @@ impl KernelToolExecutor {
             .iter()
             .find(|schema| schema.name == call.name)
             .expect("selected tool");
-        if !request.tools.iter().any(|schema| schema == expected ||
-            // Already frozen v1 requests keep their original declaration. The
-            // resource parser/owner still validates the same legacy arguments.
-            (call.schema_version == "1" && schema.name == call.name && schema.version == "1")) {
+        if !request.tools.iter().any(|schema| schema == expected
+            // Same-version built-in wording/disclosure updates and frozen v1 requests
+            // keep their admitted call contract; ResourceOperation::parse validates arguments.
+            || (schema.name == call.name
+                && schema.version == call.schema_version
+                && (call.schema_version == expected.version || call.schema_version == "1"))) {
             return Err(ExecutionError::new(
                 "stale_tool_schema",
                 "tool does not match the frozen request schema",

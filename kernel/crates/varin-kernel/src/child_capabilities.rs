@@ -64,7 +64,10 @@ pub(crate) fn select(names: &[String]) -> Result<Vec<ToolSchema>, varin_runtime:
 pub(crate) fn supports_frozen_builtin(original: &ToolSchema, current: &ToolSchema) -> bool {
     original.name == current.name && (original.version == current.version
         || (original.version == "1" && current.version == "2"
-            && ToolKind::all().any(|kind| kind.name() == original.name)))
+            && ToolKind::all().any(|kind| kind.name() == original.name))
+        || (original.name == varin_runtime::catalog::followups::TOOL
+            && original.version == "10"
+            && current.version == "11"))
 }
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub(crate) enum ChildFileRoute { Existing, Project, Deferred }
@@ -96,11 +99,15 @@ pub(crate) fn select_frozen(
                 }
                 return Err(unsupported());
             }
+            // The delegation lists the parent's actual tools. A Bot's memory stays with the Bot,
+            // and the Agent receiving the work gets ordinary notes.
+            if let Some(ordinary) = original.and_then(crate::memory::delegated_schema) {
+                return Ok(ordinary);
+            }
             let granted = match original {
                 Some(tool) if selected.frozen.source.is_some() && catalogued()
                     && crate::work_locations::wraps_lazy_native(tool, current) => Some(current),
-                Some(tool) if supports_frozen_builtin(tool, current)
-                    || *tool == crate::memory::bot_schema(true) || *tool == crate::memory::bot_schema(false) => Some(tool),
+                Some(tool) if supports_frozen_builtin(tool, current) => Some(tool),
                 // Keep the actual v3 declaration frozen in the parent. A child can inherit
                 // only the wrapped ordinary reader already present in its own frozen catalog.
                 Some(tool) if crate::work_locations::wraps_native(tool, current) && catalogued() => Some(current),
@@ -223,26 +230,39 @@ impl varin_runtime::execution::ContextPreparation for BindingPreparation {
             let selected=read.load().map_err(|e|error(e.to_string()))?;
             let view=discovery(&selected);
             let available=|id:&str|view["presets"].as_array().is_some_and(|presets|presets.iter().any(|preset|preset["id"]==id && preset["unavailable"].is_null()));
-            let main=self.catalog.lock().map_err(|e|error(e.to_string()))?.child_task_for_thread(&run.thread_id).map_err(|e|error(e.to_string()))?.is_none();
+            let (is_root, is_bot_dispatched_main) = {
+                let owner = self.catalog.lock().map_err(|e| error(e.to_string()))?;
+                let root = owner.child_task_for_thread(&run.thread_id).map_err(|e| error(e.to_string()))?.is_none();
+                let bot_main = owner.parent_direct_bot_for_thread(&run.thread_id).map_err(|e| error(e.to_string()))?.is_some();
+                (root, bot_main)
+            };
+            let main_goal = (is_root && !launch.bot_conversation) || is_bot_dispatched_main;
             let mut text=String::new();
-            if main {text.push_str("Advance the user's goal while maintaining an understanding of the overall task, related work, and current progress. Use findings and results to adjust the work and judge the overall delivery.");}
-            if binding.tools.iter().any(|tool|tool.name=="dispatch") {
-                if available("worker") {text.push_str("\nYou can delegate work to Agents and organize collaboration as the task requires.");}
-                if available("verifier") {text.push_str("\nYou can delegate verification to an independent Agent and proceed with implementation in parallel. When a verification Agent handles verification, you can let implementers focus on implementation and leave test writing and execution to the verifier as needed.");}
+            if main_goal {text.push_str("Advance the user's goal while maintaining an understanding of the overall task, related work, and current progress. Use findings and results to adjust the work and judge the overall delivery.");}
+            if !launch.bot_conversation && binding.tools.iter().any(|tool|tool.name=="dispatch") {
+                if available("worker") {
+                    if !text.is_empty() { text.push('\n'); }
+                    text.push_str("You can delegate work to Agents and organize collaboration as the task requires.");
+                }
+                if available("verifier") {
+                    if !text.is_empty() { text.push('\n'); }
+                    text.push_str("You can delegate verification to an independent Agent and proceed with implementation in parallel. When a verification Agent handles verification, you can let implementers focus on implementation and leave test writing and execution to the verifier as needed.");
+                }
             }
-            if (!main || view["presets"].as_array().is_some_and(|presets|presets.iter().any(|preset|preset["unavailable"].is_null())))
-                && binding.tools.iter().any(|tool|tool.name=="send") {
+            if (!is_root || is_bot_dispatched_main || view["presets"].as_array().is_some_and(|presets|presets.iter().any(|preset|preset["unavailable"].is_null())))
+                && binding.tools.iter().any(|tool|tool.name=="send") && !launch.bot_conversation {
+                if !text.is_empty() { text.push('\n'); }
                 text.push_str(if binding.tools.iter().any(|tool|tool.name=="submit_code") {
-                    "\nYou can communicate directly with related Agents, inspect one another's work, exchange code changes, and coordinate dependencies."
-                } else { "\nYou can communicate directly with related Agents, inspect one another's work, and coordinate dependencies." });
+                    "You can communicate directly with related Agents, inspect one another's work, exchange code changes, and coordinate dependencies."
+                } else { "You can communicate directly with related Agents, inspect one another's work, and coordinate dependencies." });
             }
             if !text.is_empty() {
                 let identity=hex::encode(Sha256::digest(text.as_bytes()));
                 context.push(ConversationItem{id:format!("collaboration:{identity}"),resource_activation:None,provenance:Provenance::SystemInstruction{source:"agent_collaboration".into()},content:Content::Text{text},opaque:None}.into());
             }
         }
-        if binding.tools.iter().any(|tool| tool.name == "dispatch")
-            && !varin_runtime::tool_disclosure::enabled(&binding.tools) {
+        if binding.tools.iter().any(|tool| tool.name == "dispatch") {
+            let disclosure_enabled = varin_runtime::tool_disclosure::enabled(&binding.tools);
             let text = if let Some(reference) = binding
                 .child_dispatch
                 .as_ref()
@@ -254,28 +274,38 @@ impl varin_runtime::execution::ContextPreparation for BindingPreparation {
                     .map_err(|e| error(e.to_string()))?
                     .capture_child_dispatch(reference);
                 let selected = read.load().map_err(|e| error(e.to_string()))?;
-                discovery(&selected).to_string()
+                if disclosure_enabled {
+                    dispatch_roster(&selected, launch.bot_conversation)
+                } else {
+                    Some(discovery(&selected).to_string())
+                }
+            } else if !disclosure_enabled {
+                Some(
+                    "Child dispatch unavailable: no configuration snapshot was selected for this Run."
+                        .into(),
+                )
             } else {
-                "Child dispatch unavailable: no configuration snapshot was selected for this Run."
-                    .into()
+                None
             };
-            // This is fixed request context, not a per-Run history event. Its original frozen
-            // authority and complete content determine identity; equal bindings keep the prefix.
-            let identity = hex::encode(Sha256::digest(
-                serde_json::to_vec(&serde_json::json!({
-                    "child_dispatch": binding.child_dispatch, "text": text,
-                }))
-                .map_err(|e| error(e.to_string()))?,
-            ));
-            context.push(ConversationItem {
-                id: format!("child-dispatch:sha256-{identity}"),
-                resource_activation: None,
-                provenance: Provenance::SystemInstruction {
-                    source: "child_dispatch_configuration".into(),
-                },
-                content: Content::Text { text },
-                opaque: None,
-            }.into());
+            if let Some(text) = text {
+                // This is fixed request context, not a per-Run history event. Its original frozen
+                // authority and complete content determine identity; equal bindings keep the prefix.
+                let identity = hex::encode(Sha256::digest(
+                    serde_json::to_vec(&serde_json::json!({
+                        "child_dispatch": binding.child_dispatch, "text": text,
+                    }))
+                    .map_err(|e| error(e.to_string()))?,
+                ));
+                context.push(ConversationItem {
+                    id: format!("child-dispatch:sha256-{identity}"),
+                    resource_activation: None,
+                    provenance: Provenance::SystemInstruction {
+                        source: "child_dispatch_configuration".into(),
+                    },
+                    content: Content::Text { text },
+                    opaque: None,
+                }.into());
+            }
         }
         Ok(context)
     }
@@ -302,6 +332,68 @@ impl varin_runtime::execution::ContextPreparation for BindingPreparation {
         self.inner
             .prepare_request(epoch, view, serialized, budget_protocol, preview, cancel)
     }
+}
+
+/// The dispatch targets this conversation can choose, as context text. A Bot starts main Agents,
+/// so its roster names work focuses and custom Agents; role presets belong to the Agents that run
+/// the work. Both list the configured external harnesses.
+fn dispatch_roster(
+    selected: &varin_runtime::catalog::dispatch::ChildDispatchSelection,
+    bot_conversation: bool,
+) -> Option<String> {
+    let view = discovery(selected);
+    let presets = view["presets"].as_array().map(Vec::as_slice).unwrap_or_default();
+    let available = |preset: &&serde_json::Value| preset["unavailable"].is_null();
+    let entry = |preset: &serde_json::Value, note: &str| {
+        let id = preset["id"].as_str().unwrap_or_default();
+        match preset["description"].as_str().filter(|text| !text.is_empty()) {
+            Some(description) => format!("- `{id}`{note}: {description}"),
+            None => format!("- `{id}`{note} ({})", preset["name"].as_str().unwrap_or(id)),
+        }
+    };
+    let mut lines = Vec::new();
+    if bot_conversation {
+        lines.push("Agents you can dispatch. A Varin Agent is chosen by workFocus, without a preset:".to_owned());
+        for (focus, summary) in [
+            ("general", "everyday tasks, planning, files and web reading"),
+            ("code", "software work: code search and edits, terminal, scripts and tests"),
+            ("research", "literature and web search, document reading, material collections and synthesis"),
+            ("office", "reading, writing and formatting DOCX, XLSX and PPTX"),
+        ] {
+            lines.push(format!("- `{focus}`: {summary}"));
+        }
+        let custom: Vec<_> = presets.iter().filter(available)
+            .filter(|preset| preset["id"].as_str().is_some_and(|id| id.starts_with("custom:")))
+            .map(|preset| entry(preset, "")).collect();
+        if !custom.is_empty() {
+            lines.push("Custom Agents, chosen by preset:".to_owned());
+            lines.extend(custom);
+        }
+    } else {
+        let current = selected.frozen.work_focus.as_deref().unwrap_or("general");
+        let roles: Vec<_> = presets.iter().filter(available).map(|preset| {
+            let focuses: Vec<_> = preset["work_focus"].as_array().into_iter().flatten().filter_map(|focus| focus.as_str()).collect();
+            let note = if focuses.is_empty() || focuses.contains(&current) { String::new() }
+                else { format!(" (with workFocus {})", focuses.join(" or ")) };
+            entry(preset, &note)
+        }).collect();
+        if !roles.is_empty() {
+            lines.push("Presets you can pass to dispatch; each adds a role, and without one the Agent has no role instructions:".to_owned());
+            lines.extend(roles);
+        }
+    }
+    let executors: Vec<_> = selected.catalog.executors.iter().filter(|choice| choice.availability == "enabled").map(|choice| {
+        let host = match &choice.binding.resource_owner {
+            Some(varin_runtime::catalog::launches::SourceResourceOwner::ManagedHost { host_id, .. }) => format!(", host `{host_id}`"),
+            _ => String::new(),
+        };
+        format!("- `{}` ({}, {}{host})", choice.reference, choice.name, choice.binding.harness)
+    }).collect();
+    if !executors.is_empty() {
+        lines.push("External harnesses, chosen by executor. Each uses its own configured model and tools, so tools and workFocus do not apply:".to_owned());
+        lines.extend(executors);
+    }
+    (!lines.is_empty()).then(|| lines.join("\n"))
 }
 
 pub(crate) fn discovery(

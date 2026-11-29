@@ -130,11 +130,7 @@ impl ExecutionPreparation {
         };
         let mut items = Vec::new();
         for item in history {
-            items.extend(super::execution_persistence::history_input_items(
-                &item.id,
-                item.source,
-                &item.content,
-            )?);
+            items.extend(super::execution_persistence::history_entry_items(&item)?);
         }
         Ok(ExecutionInput {
             run_id: self.run.id.clone(),

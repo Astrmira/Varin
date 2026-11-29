@@ -1000,7 +1000,12 @@ grant_id: "parent".into(),
                     repeat: varin_runtime::catalog::followups::FollowupRepeat::Once,
                     trigger: FollowupRegistrationTrigger::All {
                         sources: vec![
-                            FollowupRegistrationSource::At { at_ms: 0 },
+                            FollowupRegistrationSource::At {
+                                at: None,
+                                after: None,
+                                time_zone: None,
+                                at_ms: Some(0),
+                            },
                             FollowupRegistrationSource::ProcessStopped {
                                 operation_id: child_process.clone(),
                             },

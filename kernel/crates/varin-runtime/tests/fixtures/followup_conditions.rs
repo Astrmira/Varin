@@ -22,7 +22,12 @@ pub(super) fn register(
     f.db.admit_followup_registration(p).unwrap().followup
 }
 fn at_source(at_ms: u64) -> FollowupRegistrationSource {
-    FollowupRegistrationSource::At { at_ms }
+    FollowupRegistrationSource::At {
+        at: None,
+        after: None,
+        time_zone: None,
+        at_ms: Some(at_ms),
+    }
 }
 fn process_source(id: &str) -> FollowupRegistrationSource {
     FollowupRegistrationSource::ProcessStopped {

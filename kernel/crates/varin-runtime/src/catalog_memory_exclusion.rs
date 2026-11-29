@@ -252,11 +252,7 @@ fn expand_background(
             )?;
             for metadata in metadata {
                 let original = content.hydrate_history(metadata)?;
-                result.extend(super::execution_persistence::history_input_items(
-                    &original.id,
-                    original.source,
-                    &original.content,
-                )?);
+                result.extend(super::execution_persistence::history_entry_items(&original)?);
             }
         } else {
             result.push(item);

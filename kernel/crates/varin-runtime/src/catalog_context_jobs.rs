@@ -760,11 +760,7 @@ pub(super) fn hydrate_source(
     let mut history = Vec::new();
     for item in metadata {
         let item = content.hydrate_history(item)?;
-        history.extend(super::execution_persistence::history_input_items(
-            &item.id,
-            item.source,
-            &item.content,
-        )?);
+        history.extend(super::execution_persistence::history_entry_items(&item)?);
     }
     Ok(history)
 }

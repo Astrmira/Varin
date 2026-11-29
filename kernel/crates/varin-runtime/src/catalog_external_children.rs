@@ -676,6 +676,7 @@ pub fn deliver_waits(owner: &std::sync::Mutex<Catalog>) -> Result<()> {
             },
             content: reference,
             provider: None,
+            delivered_time: super::delivery_timestamp_tx(&tx)?,
         };
         if let Some(input) = &queued {
             let current:inputs::QueuedInputMetadata=record(&tx,"input_queue",&input.id)?;

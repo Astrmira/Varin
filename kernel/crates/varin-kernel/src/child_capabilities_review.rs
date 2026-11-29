@@ -13,12 +13,20 @@ fn bot_default_delegation_excludes_main_only_tools_and_still_resolves() {
     let fixture=fixture::Fixture::new_extended_parent_with_schemas(read.clone(),dispatch,wait);
     let mut selection=fixture.db.capture_child_dispatch_invocation(&fixture.context).unwrap().load().unwrap();
     let mut parent=selection.frozen.allowed_delegation.clone();
-    parent.extend([crate::bot_work_tools::schema(),crate::agent_goals::schema()]);
+    parent.retain(|tool|tool.name!="memory");
+    parent.extend([crate::bot_work_tools::schema(),crate::agent_goals::schema(),crate::memory::bot_schema(true)]);
     selection.frozen.allowed_delegation=delegated(&parent);
     let mut input=fixture.input.clone();input.tools=None;
     let (_,tools)=crate::collaboration::resolve_selection(&selection,&input).unwrap();
     assert!(tools.contains(&read));
     assert!(!tools.iter().any(|tool|matches!(tool.name.as_str(),"matters"|"goal_report")));
+    // A Bot's Agents are ordinary Agents: they get ordinary notes, never the Bot's memory.
+    assert!(tools.contains(&crate::memory::schema(true)));
+    selection.frozen.allowed_delegation.retain(|tool|tool.name!="memory");
+    selection.frozen.allowed_delegation.push(crate::memory::bot_schema(false));
+    let (_,tools)=crate::collaboration::resolve_selection(&selection,&input).unwrap();
+    assert!(tools.contains(&crate::memory::schema(false)));
+    assert!(!tools.iter().any(|tool|tool.version.starts_with("bot-")));
     let root=fixture.root.clone();drop(selection);drop(fixture);std::fs::remove_dir_all(root).unwrap();
 }
 #[path = "../../varin-runtime/tests/fixtures/child_dispatch.rs"]

@@ -367,6 +367,7 @@ impl Catalog {
             source: HistorySource::Environment,
             content: p.history,
             provider: None,
+            delivered_time: super::delivery_timestamp_tx(&tx)?,
         };
         tx.execute(
             "INSERT INTO history(id,thread_id,parent,run_id,body) VALUES(?1,?2,?3,?4,?5)",

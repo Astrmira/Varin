@@ -35,7 +35,14 @@ pub enum FollowupRegistrationSource {
     },
 
     At {
-        at_ms: u64,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        at_ms: Option<u64>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        at: Option<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        after: Option<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        time_zone: Option<String>,
     },
     ProcessStopped {
         operation_id: String,
@@ -108,7 +115,9 @@ impl FollowupRegistrationSource {
             Self::JobStopped { operation_id } => FollowupSource::JobStopped {
                 operation_id: operation_id.clone(),
             },
-            Self::At { at_ms } => FollowupSource::At { at_ms: *at_ms },
+            Self::At { at_ms, .. } => FollowupSource::At {
+                at_ms: at_ms.expect("resolved follow-up instant"),
+            },
             Self::File { path, condition } => FollowupSource::File {
                 path: path.clone(),
                 condition: *condition,
@@ -163,7 +172,14 @@ pub enum FollowupRegistrationTrigger {
         condition: FileCondition,
     },
     At {
-        at_ms: u64,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        at_ms: Option<u64>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        at: Option<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        after: Option<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        time_zone: Option<String>,
     },
     ProcessStopped {
         operation_id: String,
@@ -192,6 +208,110 @@ impl FollowupRegistrationTrigger {
             _ => (),
         }
         Ok(())
+    }
+    fn validate_at_inputs(&self) -> Result<()> {
+        match self {
+            Self::At {
+                at_ms,
+                at,
+                after,
+                time_zone,
+            } => {
+                crate::message_time::resolve_followup_instant(
+                    at.as_deref(),
+                    after.as_deref(),
+                    *at_ms,
+                    time_zone.as_deref(),
+                    None,
+                    0,
+                )?;
+            }
+            Self::Any { sources } | Self::All { sources } => {
+                for source in sources {
+                    if let FollowupRegistrationSource::At {
+                        at_ms,
+                        at,
+                        after,
+                        time_zone,
+                    } = source
+                    {
+                        crate::message_time::resolve_followup_instant(
+                            at.as_deref(),
+                            after.as_deref(),
+                            *at_ms,
+                            time_zone.as_deref(),
+                            None,
+                            0,
+                        )?;
+                    }
+                }
+            }
+            _ => (),
+        }
+        Ok(())
+    }
+    fn resolve_at_instants(&mut self, fallback_zone: Option<&str>, now_ms: u64) -> Result<()> {
+        match self {
+            Self::At {
+                at_ms,
+                at,
+                after,
+                time_zone,
+            } => {
+                let (resolved, zone) = crate::message_time::resolve_followup_instant(
+                    at.as_deref(),
+                    after.as_deref(),
+                    *at_ms,
+                    time_zone.as_deref(),
+                    fallback_zone,
+                    now_ms,
+                )?;
+                *at_ms = Some(resolved);
+                *at = None;
+                *after = None;
+                if time_zone.is_none() {
+                    *time_zone = zone;
+                }
+            }
+            Self::Any { sources } | Self::All { sources } => {
+                for source in sources {
+                    if let FollowupRegistrationSource::At {
+                        at_ms,
+                        at,
+                        after,
+                        time_zone,
+                    } = source
+                    {
+                        let (resolved, zone) = crate::message_time::resolve_followup_instant(
+                            at.as_deref(),
+                            after.as_deref(),
+                            *at_ms,
+                            time_zone.as_deref(),
+                            fallback_zone,
+                            now_ms,
+                        )?;
+                        *at_ms = Some(resolved);
+                        *at = None;
+                        *after = None;
+                        if time_zone.is_none() {
+                            *time_zone = zone;
+                        }
+                    }
+                }
+            }
+            _ => (),
+        }
+        Ok(())
+    }
+    pub fn explicit_time_zone(&self) -> Option<&str> {
+        match self {
+            Self::At { time_zone, .. } => time_zone.as_deref(),
+            Self::Any { sources } | Self::All { sources } => sources.iter().find_map(|s| match s {
+                FollowupRegistrationSource::At { time_zone, .. } => time_zone.as_deref(),
+                _ => None,
+            }),
+            _ => None,
+        }
     }
     fn trigger(&self) -> FollowupTrigger {
         match self {
@@ -242,7 +362,9 @@ impl FollowupRegistrationTrigger {
             Self::JobStopped { operation_id } => FollowupTrigger::JobStopped {
                 operation_id: operation_id.clone(),
             },
-            Self::At { at_ms } => FollowupTrigger::At { at_ms: *at_ms },
+            Self::At { at_ms, .. } => FollowupTrigger::At {
+                at_ms: at_ms.unwrap_or(0),
+            },
             Self::File { path, condition } => FollowupTrigger::File {
                 path: path.clone(),
                 condition: *condition,
@@ -302,6 +424,7 @@ impl FollowupRegistration {
                 "follow-up instruction is required".into(),
             ));
         }
+        self.trigger.validate_at_inputs()?;
         let sources = self.trigger.trigger().sources();
         if sources.is_empty() {
             return Err(RuntimeError::Invalid(
@@ -489,6 +612,9 @@ pub struct FollowupRegistrationPreparation {
     epoch: u64,
     existing: Option<Value>,
     accepted: bool,
+    accepted_trigger: Option<FollowupTrigger>,
+    fallback_time_zone: Option<String>,
+    now_ms: u64,
     pending_files: Vec<FileObservationRequest>,
     invocation: Option<(ToolInvocationRead, ToolCall, ToolSchema)>,
     operation: Option<Operation>,
@@ -664,14 +790,21 @@ impl Catalog {
                 r.get(0)
             })
             .optional()?;
-        let accepted = optional_record::<Definition>(&self.db, "followups", &id)?.is_some();
+        let accepted_def = optional_record::<Definition>(&self.db, "followups", &id)?;
+        let accepted = accepted_def.is_some();
+        let accepted_trigger = accepted_def.map(|d| d.trigger);
         let pending_files = self.pending_file_registration(&id)?;
         let original_input = input.clone();
         let mut input = input;
         self.resolve_followup_process_references(&mut input.trigger)?;
+        let fallback_time_zone = self.message_time_settings()?.time_zone;
+        let now_ms = observations::wall_time_ms()?;
         Ok(FollowupRegistrationPreparation {
             original_input,
             accepted,
+            accepted_trigger,
+            fallback_time_zone,
+            now_ms,
             pending_files,
             id,
             run: self.run(run)?,
@@ -885,9 +1018,16 @@ impl FollowupRegistrationPreparation {
             })
             .transpose()?;
         self.input.trigger.normalize_paths()?;
+        self.input
+            .trigger
+            .resolve_at_instants(self.fallback_time_zone.as_deref(), self.now_ms)?;
+        let effective_trigger = self
+            .accepted_trigger
+            .clone()
+            .unwrap_or_else(|| self.input.trigger.trigger());
         let instruction = self.content.save(&json!(self.input.instruction))?;
         let completion=invocation.as_ref().map(|_|->Result<_>{
-            let completion=if self.input.wait.is_some(){ToolCompletion::JobAccepted{operation_id:self.operation.as_ref().expect("operation").id.clone(),phase:"awaiting_followup".into(),effect:Effect::Confirmed,lifetime:Lifetime::Thread, content: Some(json!({"accepted":true,"followupId":self.id,"threadId":self.run.thread_id,"branchId":self.run.branch_id,"trigger":self.input.trigger.trigger()}).into()),}}else{ToolCompletion::Result{outcome:Outcome::Succeeded,effect:Effect::Confirmed,content:json!({"accepted":true,"followupId":self.id,"threadId":self.run.thread_id,"branchId":self.run.branch_id,"trigger":self.input.trigger.trigger()}).into()}};
+            let completion=if self.input.wait.is_some(){ToolCompletion::JobAccepted{operation_id:self.operation.as_ref().expect("operation").id.clone(),phase:"awaiting_followup".into(),effect:Effect::Confirmed,lifetime:Lifetime::Thread, content: Some(json!({"accepted":true,"followupId":self.id,"threadId":self.run.thread_id,"branchId":self.run.branch_id,"trigger":effective_trigger}).into()),}}else{ToolCompletion::Result{outcome:Outcome::Succeeded,effect:Effect::Confirmed,content:json!({"accepted":true,"followupId":self.id,"threadId":self.run.thread_id,"branchId":self.run.branch_id,"trigger":effective_trigger}).into()}};
             let metadata=result_content::ToolCompletionMetadata::write(&self.content,&completion)?;Ok((completion,metadata))
         }).transpose()?;
         Ok(PreparedFollowupRegistration {

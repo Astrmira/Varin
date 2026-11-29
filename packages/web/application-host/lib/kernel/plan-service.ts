@@ -23,8 +23,12 @@ export class PlanService {
     if (!basis) throw new PlanScopeUnavailable('plan-not-ready');
     if (basis.threadId !== identity.threadId) throw new Error('Context belongs to another Thread');
     // Mode alone is not authority: a Bot keeps its original Catalog identity.
-    const bot = (await this.runtime.thread(identity.threadId)).bot_id;
-    if (basis.mode !== (bot ? 'bot' : 'agent')) {
+    const thread = await this.runtime.thread(identity.threadId);
+    const directBot = Boolean(thread.bot_id && !thread.parent_thread_id);
+    const validMode = directBot
+      ? basis.mode === 'bot'
+      : basis.mode === 'agent' || (Boolean(thread.bot_id) && basis.mode === 'bot');
+    if (!validMode) {
       throw new PlanScopeUnavailable('plan-unsupported');
     }
     if (!['agent', 'bot'].includes(basis.mode) || (basis.threadRole !== 'main' && !await this.runtime.childForThread(identity.threadId))) {

@@ -310,7 +310,7 @@ const DEFAULT_HARNESS_CONTEXT_SETTINGS: HarnessContextSettings = {
   backgroundPreparation: true,
   preparationWaterline: 0.75,
   compactionRecovery: { enabled: true, streamIdleMs: 120_000, responseWaitMs: 300_000, maxRetries: 1 },
-  messageTime: { enabled: false, timeZone: null },
+  messageTime: { enabled: true, timeZone: null },
 };
 
 export function resolveMessageTimeSettings(value: unknown): MessageTimeSettings {
@@ -326,7 +326,7 @@ export function resolveMessageTimeSettings(value: unknown): MessageTimeSettings 
   if (timeZone !== null && (typeof timeZone !== 'string' || !isTimeZone(timeZone))) {
     throw new HarnessSettingsValidationError('harness.context.messageTime.timeZone must be a valid time zone or null');
   }
-  return { enabled: input.enabled ?? false, timeZone };
+  return { enabled: input.enabled ?? true, timeZone };
 }
 
 export function resolveCompactionRecoverySettings(value: unknown): CompactionRecoverySettings {

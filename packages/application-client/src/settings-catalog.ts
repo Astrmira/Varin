@@ -351,7 +351,7 @@ const CATALOG_ENTRIES: readonly SettingsCatalogEntry[] = [
   {
     id: 'harness.context.messageTime', category: 'harness', owner: 'agent-settings',
     fields: [
-      { path: 'harness.context.messageTime.enabled', kind: 'boolean', scope: 'user', default: false },
+      { path: 'harness.context.messageTime.enabled', kind: 'boolean', scope: 'user', default: true },
       { path: 'harness.context.messageTime.timeZone', kind: 'string', scope: 'user', nullable: true, default: null,
         note: 'null follows the sending device; otherwise an IANA time zone, independent of execution Host. Applies to new messages; accepted message times are retained.' },
     ],

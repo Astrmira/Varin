@@ -321,7 +321,10 @@ fn impossible_log_all_removes_its_clock_deadline_without_observing_more_facts() 
             sources: vec![
                 literal(&b),
                 FollowupRegistrationSource::At {
-                    at_ms: u64::MAX / 2_000_000,
+                    at: None,
+                    after: None,
+                    time_zone: None,
+                    at_ms: Some(u64::MAX / 2_000_000),
                 },
             ],
         },

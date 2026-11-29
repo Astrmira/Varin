@@ -23,7 +23,7 @@ fn input(call: &ToolCall) -> Result<Input, ExecutionError> {
 }
 pub(crate) fn schema() -> ToolSchema {
     ToolSchema { name: NAME.into(), version: "1".into(), requirements: None, output_schema: None, metadata: None,
-        description: "Stop the exact execution selected by target=Agent/sequence, or a unique Agent execution fixed at acceptance. Original operationId retains legacy child-tree cancellation, including descendants and preparation. Returns accepted cancellation, not proof that every executor has stopped; child_status retains the final result and cleanup state.".into(),
+        description: "Request cancellation of a delegated execution (target=shortCode/N or a unique active Agent). Returns once cancellation is recorded; inspect child_status for executor teardown and cleanup state.".into(),
         schema: json!({"type":"object","properties":{"target":{"type":"string","minLength":1},"operationId":{"type":"string","minLength":1}},"anyOf":[{"required":["target"]},{"required":["operationId"]}],"additionalProperties":false}) }
 }
 pub(crate) fn builtin() -> crate::run_tools::BuiltinSchema {

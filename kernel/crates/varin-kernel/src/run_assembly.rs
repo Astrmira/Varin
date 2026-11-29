@@ -105,7 +105,7 @@ impl RunAssembly {
         let host_authority = runtime.catalog().lock().map_err(|_| KernelError::Storage("catalog owner failed".into()))?
             .thread_has_host_authority(&run.thread_id).map_err(domain)?;
         if !host_authority && tool_binding.is_some() { return Err(KernelError::Authorization("Member work cannot acquire Host resources".into())); }
-        let is_bot = runtime.catalog().lock().map_err(|_| KernelError::Storage("catalog owner failed".into()))?.bot_for_thread(&run.thread_id).map_err(domain)?.is_some();
+        let is_bot = runtime.catalog().lock().map_err(|_| KernelError::Storage("catalog owner failed".into()))?.direct_bot_for_thread(&run.thread_id).map_err(domain)?.is_some();
         let saved_schema_generation = runtime
             .catalog()
             .lock()
@@ -491,11 +491,20 @@ impl RunAssembly {
                     &launch.selection.tools, p.run_id.clone(), runtime.catalog(), resources.clone(),
                 ));
             }
+            let legacy_bot_memory = saved_launch
+                .as_ref()
+                .is_some_and(|launch| {
+                    launch
+                        .selection
+                        .tools
+                        .iter()
+                        .any(|tool| tool.name == "memory" && tool.version.starts_with("bot-"))
+                });
             declarations.push(crate::memory::declaration(
                 runtime.catalog(),
                 memory_bridge.clone(),
                 true,
-                is_bot,
+                is_bot || legacy_bot_memory,
             ));
         }
         if plan_eligible {

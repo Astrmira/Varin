@@ -880,6 +880,7 @@ fn append_item(
         source,
         content: body_reference.clone(),
         provider: None,
+        delivered_time: None,
     };
     tx.execute(
         "INSERT INTO history(id,thread_id,parent,body,run_id) VALUES(?1,?2,?3,?4,?5)",
@@ -1229,7 +1230,7 @@ impl Catalog {
     pub fn execution_history(&self, branch: &str) -> Result<crate::execution::ConversationHistory> {
         let mut result = Vec::new();
         for item in self.history(branch)? {
-            result.extend(history_input_items(&item.id, item.source, &item.content)?);
+            result.extend(history_entry_items(&item)?);
         }
         Ok(result)
     }
@@ -2399,6 +2400,35 @@ impl Catalog {
         )?
         .load()
     }
+}
+
+pub(super) fn history_entry_items(
+    item: &HistoryItem,
+) -> Result<crate::execution::ConversationHistory> {
+    let mut items = history_input_items(&item.id, item.source, &item.content)?;
+    if item.source != HistorySource::User {
+        if let Some(time) = item.delivered_time.as_deref() {
+            // The fact precedes the input, whose last item keeps the entry identity. Its own ID
+            // must not extend the entry ID: kinds of non-user entries are told apart by prefix.
+            let pos = items.len().saturating_sub(1);
+            items.insert(
+                pos,
+                ConversationItem {
+                    id: format!("delivered-time:{}", item.id),
+                    resource_activation: None,
+                    provenance: Provenance::EnvironmentFact {
+                        event_id: format!("delivered-time:{}", item.id),
+                    },
+                    content: Content::Text {
+                        text: format!("Delivered at: {time}"),
+                    },
+                    opaque: None,
+                }
+                .into(),
+            );
+        }
+    }
+    Ok(items)
 }
 
 pub(super) fn history_input_items(

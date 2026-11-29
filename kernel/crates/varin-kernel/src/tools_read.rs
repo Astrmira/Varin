@@ -47,22 +47,77 @@ fn project_range(observation:Value,_args:&FileReadArgs)->Value {
     observation
 }
 
+pub(super) fn metadata() -> varin_runtime::execution::ToolMetadata {
+    use varin_runtime::execution::{RegisteredToolCompletion, ToolMetadata, ToolOperation};
+    use varin_runtime::tool_documentation::{ToolDisclosure, ToolDocumentationOperation};
+    ToolMetadata {
+        disclosure: Some(ToolDisclosure {
+            summary: "Read file ranges, syntax units, batches, or delivered attachments.".into(),
+            aliases: vec!["read".into(), "cat".into(), "读取".into(), "文件".into()],
+            namespace: Some("files".into()),
+            operations: vec![
+                ToolDocumentationOperation {
+                    name: "path".into(),
+                    description: "Read a file by path (absolute or working-directory-relative on live sources; relative in isolated views). Choose startLine/endLine (1-based inclusive) or byte offset/length (default 65536); follow nextRead to continue. Auto encoding checks BOM, UTF-8, then GBK; raw:true returns base64 bytes.".into(),
+                    paths: vec!["/oneOf/0".into()],
+                },
+                ToolDocumentationOperation {
+                    name: "unit".into(),
+                    description: "Read a complete syntax declaration via {path, unit:{symbol:'exactName', line?, revision?}} or {path, unit:{line:24}}. Multiple matches return candidates to disambiguate with unit.line; offset/length page within the unit via nextRead.".into(),
+                    paths: vec!["/oneOf/0".into()],
+                },
+                ToolDocumentationOperation {
+                    name: "batch".into(),
+                    description: "Read several files or ranges in one call via {files:[{path,...} | {ref,...}, ...]}; results preserve input order, versions, and per-item errors.".into(),
+                    paths: vec!["/oneOf/0".into()],
+                },
+                ToolDocumentationOperation {
+                    name: "ref".into(),
+                    description: "Read a delivered attachment, file observation ref, or nextRead continuation via {ref, startLine?, endLine?, offset?, length?, encoding?, raw?}. Binary attachments return base64 bytes.".into(),
+                    paths: vec!["/oneOf/1".into()],
+                },
+            ],
+        }),
+        always_declared: true,
+        service_id: "kernel.files".into(),
+        service_version: 2,
+        completion: RegisteredToolCompletion::Result,
+        lifetime: None,
+        operation: ToolOperation::Read,
+        examples: None,
+        source: None,
+    }
+}
+
 pub(super) fn schema() -> Value {
-    let properties = json!({"encoding":{"type":"string","description":"Optional explicit file interpretation. Auto defaults to BOM, strict UTF-8, then GBK compatibility. Pass returned content.format as sourceFormat on mutations."},"raw":{"type":"boolean","description":"Return exact original bytes instead of decoded text."},"path":{"type":"string","minLength":1},
-        "offset":{"type":"integer","minimum":0,"description":"Byte offset; continue with content.nextOffset and verify readVersion."},
-        "length":{"type":"integer","minimum":0,"default":65536,"description":"Byte page size. Explicit pages are delivered without a second preview truncation."},
-        "startLine":{"type":"integer","minimum":1,"description":"First line, 1-based. Use instead of offset/length."},
-        "endLine":{"type":"integer","minimum":1,"description":"Last line, inclusive; requires startLine."},
-        "unit":{"type":"object","additionalProperties":false,"anyOf":[{"required":["line"]},{"required":["symbol"]}],
-            "description":"Read a complete syntax unit, for example {path: 'file.ts', unit: {symbol: 'functionName'}} or unit: {line: 24}. symbol belongs inside unit and is an exact declaration name, not a filename. Multiple matches return candidates; add unit.line to disambiguate. offset/length page within the selected unit; continue with nextRead. Uncovered lines return source context and nearby units; incomplete/unavailable structure returns plain context with its reason.",
-            "properties":{"line":{"type":"integer","minimum":1},"symbol":{"type":"string","minLength":1},"revision":{"type":"string","description":"Retain the returned revision when continuing a unit."}}}});
-    let mut reference_properties = properties.clone();
-    reference_properties.as_object_mut().unwrap().remove("path");
-    reference_properties["ref"] = json!({"type":"string","minLength":1,"description":"A fixed file observation, delivered attachment, or immutable nextRead continuation."});
+    let unit_bare = json!({"type":"object","additionalProperties":false,"anyOf":[{"required":["line"]},{"required":["symbol"]}],
+        "properties":{"line":{"type":"integer","minimum":1},"symbol":{"type":"string","minLength":1},"revision":{"type":"string"}}});
+    let mut unit_described = unit_bare.clone();
+    unit_described["description"] = json!("Syntax declaration selector: {symbol} or {line} (both to disambiguate).");
+    let bare = json!({"encoding":{"type":"string"},"raw":{"type":"boolean"},"offset":{"type":"integer","minimum":0},
+        "length":{"type":"integer","minimum":0,"default":65536},"startLine":{"type":"integer","minimum":1},"endLine":{"type":"integer","minimum":1},"unit":unit_bare});
+    let mut path_bare = bare.clone();
+    path_bare["path"] = json!({"type":"string","minLength":1});
+    let mut ref_bare = bare;
+    ref_bare["ref"] = json!({"type":"string","minLength":1});
+    let single = json!({"oneOf":[
+        {"type":"object","additionalProperties":false,"properties":path_bare,"required":["path"]},
+        {"type":"object","additionalProperties":false,"properties":ref_bare.clone(),"required":["ref"]}
+    ]});
+    let mut reference_properties = ref_bare;
+    reference_properties["ref"] = json!({"type":"string","minLength":1,"description":"Attachment, file observation, or nextRead ref."});
     let reference_read = json!({"type":"object","additionalProperties":false,"properties":reference_properties,"required":["ref"]});
-    let single = json!({"oneOf":[{"type":"object","additionalProperties":false,"properties":properties,"required":["path"]},reference_read]});
-    let mut properties = properties;
-    properties["files"] = json!({"type":"array","minItems":1,"items":single,"description":"Read multiple files or ranges. Results retain input order, versions and individual errors."});
+    let properties = json!({
+        "path":{"type":"string","minLength":1},
+        "startLine":{"type":"integer","minimum":1,"description":"1-based first line (use instead of offset/length)."},
+        "endLine":{"type":"integer","minimum":1,"description":"Inclusive last line (requires startLine)."},
+        "offset":{"type":"integer","minimum":0},
+        "length":{"type":"integer","minimum":0,"default":65536},
+        "unit":unit_described,
+        "encoding":{"type":"string","description":"Text encoding override; pass returned content.format as sourceFormat on writes."},
+        "raw":{"type":"boolean"},
+        "files":{"type":"array","minItems":1,"items":single,"description":"Batch multiple file or ref reads in one call."}
+    });
     let path_reads = json!({"type":"object","additionalProperties":false,"properties":properties,
         "oneOf":[{"required":["path"],"not":{"required":["files"]}},{"required":["files"],"not":{"anyOf":[{"required":["path"]},{"required":["offset"]},{"required":["length"]},{"required":["startLine"]},{"required":["endLine"]},{"required":["unit"]}]}}]});
     json!({"type":"object","oneOf":[path_reads,reference_read]})

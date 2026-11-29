@@ -12,19 +12,19 @@ fn error(value: impl ToString) -> ExecutionError {
     ExecutionError::new("summary_read", value.to_string())
 }
 pub fn schema() -> ToolSchema {
-    ToolSchema{requirements:None,name:"summary_read".into(),version:"1".into(),description:"读取摘要固定来源的原始材料。history 默认读取近期历史，query.kind 可选 recent/range/search；output/item 按 itemId 分页读取原始输出或条目；tasks 查询协作任务目录；records 读取当前跟进、目标与相关排程。历史返回 anchor 和 cursor，当前记录带观察时间。".into(),output_schema:None,metadata:None,schema:json!({"type":"object","properties":{
+    ToolSchema{requirements:None,name:"summary_read".into(),version:"1".into(),description:"Read source material for context summarization: history (recent, range, or search), output or item pages by itemId, tasks in the collaboration directory, or active follow-up/goal/schedule records.".into(),output_schema:None,metadata:None,schema:json!({"type":"object","properties":{
         "kind":{"type":"string","enum":["history","output","item","tasks","records"]},
         "query":{"type":"object","properties":{
             "kind":{"type":"string","enum":["recent","range","search"]},
-            "direction":{"type":"string","enum":["older","newer"],"description":"range/search 的读取方向"},
-            "afterId":{"type":"string"},"beforeId":{"type":"string"},"text":{"type":"string","description":"history search 的检索文本"},
+            "direction":{"type":"string","enum":["older","newer"],"description":"Traversal direction for range or search."},
+            "afterId":{"type":"string"},"beforeId":{"type":"string"},"text":{"type":"string","description":"Search query text for history."},
             "limit":{"type":"integer","minimum":1},"maxItemBytes":{"type":"integer","minimum":1},"scanLimit":{"type":"integer","minimum":1},
-            "scope":{"type":"string","enum":["current","history","all"],"description":"tasks 的任务范围，默认 all"},
-            "query":{"type":"string","description":"tasks 的名称、短码或 Thread ID"},"filePath":{"type":"string","description":"tasks 的成果文件路径"},
+            "scope":{"type":"string","enum":["current","history","all"],"description":"Task lifecycle filter for tasks (default: all)."},
+            "query":{"type":"string","description":"Task name, short code, or thread ID filter."},"filePath":{"type":"string","description":"Published result file path filter for tasks."},
             "parentThreadId":{"type":"string"},"parentBranchId":{"type":"string"},"workspaceId":{"type":"string"},
             "updatedAfterMs":{"type":"integer"},"updatedBeforeMs":{"type":"integer"}
         },"additionalProperties":false},
-        "itemId":{"type":"string"},"pointer":{"type":"string","description":"output 中的 JSON Pointer，默认完整输出"},
+        "itemId":{"type":"string"},"pointer":{"type":"string","description":"JSON Pointer within output (omit for the full output)."},
         "anchor":{"type":"string"},"cursor":{"type":"string"},"offset":{"type":"integer","minimum":0},"maxBytes":{"type":"integer","minimum":1}
     },"required":["kind"],"additionalProperties":false})}
 }

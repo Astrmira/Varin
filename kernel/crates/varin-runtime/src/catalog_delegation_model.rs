@@ -871,6 +871,7 @@ mod history_tests {
                 source,
                 content,
                 provider: None,
+                delivered_time: None,
             };
             self.db
                 .execute(

@@ -102,13 +102,55 @@ pub(crate) fn builtin_schema() -> crate::run_tools::BuiltinSchema {
     crate::run_tools::BuiltinSchema::child(schema(), None, &[Worker, Retrieval])
 }
 pub(crate) fn schema() -> ToolSchema {
+    use varin_runtime::tool_documentation::{ToolDisclosure, ToolDocumentationOperation};
     ToolSchema { requirements: None, name:"resource_read".into(),version:"4".into(),
-        description:"Read a skill, its bundle file, admitted instructions, an attached file, or interactive content (kind ui). For kind attachment use ref and view:path to prepare one fixed read-only file in the actual execution environment, or view:content for a bounded byte/text page. Do not pass the opaque ref to shell commands. UI views: summary, source (file defaults to the HTML entry; optional line range), state, screen, structure. ui: selects source; ui-view: observes that connected client; ui-snapshot: and ui-selection: retain a fixed observation. UI offset/limit are UTF-8 bytes; use returned next for a fixed continuation. Skill activationId selects its retained original version; otherwise use the invocation's frozen catalog.".into(),
-        output_schema:None,metadata:None,
+        description:"Read a skill, skill bundle file, directory instruction scope, delivered attachment, or interactive UI work. For attachments, view='path' stages a read-only file in the execution environment (never pass opaque refs to shell commands) and view='content' reads paged bytes or text. Inspect per-kind fields via tool_describe({\"name\":\"resource_read\"}).".into(),
+        output_schema:None,metadata:Some(ToolMetadata {
+            disclosure: Some(ToolDisclosure {
+                summary: "Read skills, instruction scopes, staged attachments, or interactive UI state.".into(),
+                aliases: vec!["skill".into(), "attachment".into(), "ui".into(), "技能".into(), "附件".into()],
+                namespace: Some("documents".into()),
+                operations: vec![
+                    ToolDocumentationOperation {
+                        name: "attachment".into(),
+                        description: "Read a delivered attachment by ref: view='path' materializes a read-only file path on the execution host; view='content' reads a byte/text page using offset and limit.".into(),
+                        paths: vec!["/oneOf/0".into()],
+                    },
+                    ToolDocumentationOperation {
+                        name: "skill".into(),
+                        description: "Read a skill's instructions by resourceId (optional activationId selects an explicit input's pinned version).".into(),
+                        paths: vec!["/oneOf/1".into()],
+                    },
+                    ToolDocumentationOperation {
+                        name: "skill-resource".into(),
+                        description: "Read a supporting file inside a skill bundle by resourceId and relativePath.".into(),
+                        paths: vec!["/oneOf/2".into()],
+                    },
+                    ToolDocumentationOperation {
+                        name: "instruction-scope".into(),
+                        description: "Read directory or file instruction rules applicable to targetPath.".into(),
+                        paths: vec!["/oneOf/3".into()],
+                    },
+                    ToolDocumentationOperation {
+                        name: "ui".into(),
+                        description: "Read an interactive UI work by ref (ui: for saved source, ui-view: for live client state, ui-snapshot:/ui-selection: for captured views) with view='summary'|'source'|'state'|'screen'|'structure'; offset/limit count UTF-8 bytes and return next for continuation.".into(),
+                        paths: vec!["/oneOf/4".into()],
+                    },
+                ],
+            }),
+            always_declared: false,
+            service_id: "kernel.resources".into(),
+            service_version: 4,
+            completion: RegisteredToolCompletion::Result,
+            lifetime: None,
+            operation: ToolOperation::Read,
+            examples: None,
+            source: None,
+        }),
         schema:json!({"type":"object","oneOf":[
             {"type":"object","properties":{"kind":{"const":"attachment"},"ref":{"type":"string","minLength":1},"view":{"enum":["path","content"]},"offset":{"type":"integer","minimum":0},"limit":{"type":"integer","minimum":0}},"required":["kind","ref","view"],"additionalProperties":false},
-            {"type":"object","properties":{"kind":{"const":"skill"},"resourceId":{"type":"string","minLength":1},"activationId":{"type":"string","minLength":1,"description":"Use the activationId from a retained explicit skill input to read that original resource version."}},"required":["kind","resourceId"],"additionalProperties":false},
-            {"type":"object","properties":{"kind":{"const":"skill-resource"},"resourceId":{"type":"string","minLength":1},"activationId":{"type":"string","minLength":1,"description":"Use the activationId from a retained explicit skill input to read that original resource version."},"relativePath":{"type":"string"}},"required":["kind","resourceId","relativePath"],"additionalProperties":false},
+            {"type":"object","properties":{"kind":{"const":"skill"},"resourceId":{"type":"string","minLength":1},"activationId":{"type":"string","minLength":1,"description":"Activation ID from an explicit skill invocation."}},"required":["kind","resourceId"],"additionalProperties":false},
+            {"type":"object","properties":{"kind":{"const":"skill-resource"},"resourceId":{"type":"string","minLength":1},"activationId":{"type":"string","minLength":1,"description":"Activation ID from an explicit skill invocation."},"relativePath":{"type":"string"}},"required":["kind","resourceId","relativePath"],"additionalProperties":false},
             {"type":"object","properties":{"kind":{"const":"instruction-scope"},"targetPath":{"type":"string"},"targetType":{"type":"string","enum":["file","directory"]}},"required":["kind","targetPath"],"additionalProperties":false},
             {"type":"object","properties":{"kind":{"const":"ui"},"ref":{"type":"string","minLength":1},"view":{"enum":["summary","source","state","screen","structure"]},"file":{"type":"string"},"startLine":{"type":"integer","minimum":1},"endLine":{"type":"integer","minimum":1},"offset":{"type":"integer","minimum":0},"limit":{"type":"integer","minimum":1}},"required":["kind","ref"],"additionalProperties":false}
         ]}),

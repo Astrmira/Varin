@@ -129,7 +129,12 @@ fn accepted_job_discovery_and_registration_reject_unaccepted_process_and_foreign
                     repeat: varin_runtime::catalog::followups::FollowupRepeat::Once,
                     trigger: FollowupRegistrationTrigger::Any {
                         sources: vec![
-                            FollowupRegistrationSource::At { at_ms: 0 },
+                            FollowupRegistrationSource::At {
+                    at: None,
+                    after: None,
+                    time_zone: None,
+                    at_ms: Some(0),
+                },
                             FollowupRegistrationSource::JobStopped {
                                 operation_id: id.clone(),
                             },
@@ -156,7 +161,12 @@ fn job_unknown_without_stop_never_wins_then_original_stop_delivers_active_input_
         "job-all",
         FollowupRegistrationTrigger::All {
             sources: vec![
-                FollowupRegistrationSource::At { at_ms: 0 },
+                FollowupRegistrationSource::At {
+                    at: None,
+                    after: None,
+                    time_zone: None,
+                    at_ms: Some(0),
+                },
                 source(&binding),
             ],
         },
@@ -319,7 +329,12 @@ fn any_winner_and_stop_race_keep_one_fact_while_cancellation_never_cancels_the_j
         "winner",
         FollowupRegistrationTrigger::Any {
             sources: vec![
-                FollowupRegistrationSource::At { at_ms: 0 },
+                FollowupRegistrationSource::At {
+                    at: None,
+                    after: None,
+                    time_zone: None,
+                    at_ms: Some(0),
+                },
                 source(&binding),
             ],
         },

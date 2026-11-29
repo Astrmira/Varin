@@ -167,7 +167,7 @@ describe("harness settings", () => {
       backgroundPreparation: true,
       preparationWaterline: 0.75,
       compactionRecovery: { enabled: true, streamIdleMs: 120_000, responseWaitMs: 300_000, maxRetries: 1 },
-      messageTime: { enabled: false, timeZone: null },
+      messageTime: { enabled: true, timeZone: null },
     });
     assert.equal(
       mergeHarnessSettings({ context: { backgroundPreparation: false } }, {}).context.backgroundPreparation,
@@ -263,8 +263,10 @@ describe("harness settings", () => {
     assert.throws(() => resolveHarnessContextSettings({ compactionRecovery: { maxRetries: 1.5 } }), /maxRetries/);
   });
 
-  it('keeps message time opt-in and user-owned, with a named zone independent of projects', () => {
-    assert.deepEqual(mergeHarnessSettings({}, { context: { messageTime: { enabled: true, timeZone: 'UTC' } } }).context.messageTime,
+  it('defaults message time on while keeping the toggle and named zone user-owned', () => {
+    assert.deepEqual(mergeHarnessSettings({}, { context: { messageTime: { enabled: false, timeZone: 'UTC' } } }).context.messageTime,
+      { enabled: true, timeZone: null });
+    assert.deepEqual(mergeHarnessSettings({ context: { messageTime: { enabled: false } } }, {}).context.messageTime,
       { enabled: false, timeZone: null });
     assert.deepEqual(mergeHarnessSettings({ context: { messageTime: { enabled: true, timeZone: 'Asia/Shanghai' } } }, {}).context.messageTime,
       { enabled: true, timeZone: 'Asia/Shanghai' });

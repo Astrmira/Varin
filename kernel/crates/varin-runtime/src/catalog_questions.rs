@@ -270,6 +270,7 @@ impl Catalog {
             source: HistorySource::User,
             content,
             provider: None,
+            delivered_time: None,
         };
         tx.execute(
             "INSERT INTO history(id,thread_id,parent,body,run_id) VALUES(?1,?2,?3,?4,?5)",

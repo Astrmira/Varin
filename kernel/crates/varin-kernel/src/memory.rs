@@ -56,29 +56,76 @@ pub(crate) fn builtin_schema(bot: bool) -> crate::run_tools::BuiltinSchema {
     )
 }
 pub(crate) fn schema(mutations: bool) -> ToolSchema {
-    ToolSchema { requirements: None, description: "Read and maintain persistent notes. save with content creates a note; updating an existing id or deleting requires the revision returned by read/search. Scopes follow the conversation identity. Saved notes commit immediately; system memory snapshots update at successful compaction.".into(), output_schema: None, metadata: None,
+    ToolSchema { requirements: None, description: "Read, search, save, or delete persistent notes scoped to global, project, or currentThread. Updating or deleting an existing note requires its revision from read/search; writes commit immediately and prompt snapshots refresh on compaction.".into(), output_schema: None, metadata: None,
         name: TOOL.into(),
         version: if mutations { "1" } else { "1-read" }.into(),
         schema: json!({"type":"object",
         "properties":{"action":{"type":"string","enum":if mutations {vec!["read","search","save","delete"]} else {vec!["read","search"]}},"scope":{"type":"string","enum":["global","project","currentThread"]},"id":{"type":"integer","minimum":1},"content":{"type":"string"},"query":{"type":"string"},"revision":{"type":"integer","minimum":0}},"required":["action"],"additionalProperties":false}),
     }
 }
+/// Bot memory stays with the Bot's own conversations. An Agent it delegates to is an ordinary
+/// Agent, so delegation offers the ordinary notes with the same read or write access.
+pub(crate) fn delegated_schema(tool: &ToolSchema) -> Option<ToolSchema> {
+    (tool.name == TOOL && tool.version.starts_with("bot-")).then(|| schema(!tool.version.ends_with("-read")))
+}
 pub(crate) fn bot_schema(mutations: bool) -> ToolSchema {
-    ToolSchema { requirements: None, description: "Read, recall and maintain this Bot's durable Knowledge memory. Omitted/bot scope means this Bot; user scope means shared user memory; session scope means this original Thread. Get returns exact values and a revision for updates or derived accounts. Remember/correct can cite several original passages through sources or same-scope memory revisions through derivedFrom. Archive removes an understanding from current recall while preserving its history; forget also excludes its supporting source passages from future model context. Recall includes associated work and shared memory. The original Knowledge owner commits writes; repeating an Operation returns its original receipt.".into(), output_schema: None, metadata: None,
+    use varin_runtime::tool_documentation::{ToolDisclosure, ToolDocumentationOperation};
+    let mut ops = vec![
+        ToolDocumentationOperation {
+            name: "recall".into(),
+            description: "Search or inspect memories ({action:'recall'|'search', query?, scope?:'bot'|'user'|'session', k?}) or read one entry and its revision/sources ({action:'get', id, scope?, includeSource?}).".into(),
+            paths: vec![],
+        },
+    ];
+    if mutations {
+        ops.extend([
+            ToolDocumentationOperation {
+                name: "remember".into(),
+                description: "Save or update a memory ({action:'remember'|'correct', id?, expected?, scope?, content, trigger?, nature?:'experience'|'decision'|'preference'|'judgment'|'instruction', sources?:[{itemId, quote}], derivedFrom?:[{id, revision}]}). nature='instruction' requires user-authored source quotes.".into(),
+                paths: vec![],
+            },
+            ToolDocumentationOperation {
+                name: "archive_forget".into(),
+                description: "Archive removes a memory from active recall while keeping history ({action:'archive', id, expected}); forget also excludes its cited source passages from future model context ({action:'forget', id, expected}).".into(),
+                paths: vec![],
+            },
+            ToolDocumentationOperation {
+                name: "rewrite".into(),
+                description: "Atomically merge, split, or summarize same-scope memories ({action:'rewrite', inputs:[{id, revision}], retire:[id...], outputs:[{content, trigger?, sources:[id...], overview?}], reason?}), or run background maintenance ({action:'organize'|'maintenance_status'|'maintenance_cancel', ids?, key?, reason?}).".into(),
+                paths: vec![],
+            },
+        ]);
+    }
+    ToolSchema { requirements: None, description: "Search, recall, or maintain durable Bot, shared user, or session memories. Writes commit immediately; correct/forget/archive require expected values from get, and forget also excludes cited source passages from future model context. Inspect citation, rewrite, and maintenance fields via tool_describe({\"name\":\"memory\"}).".into(), output_schema: None, metadata: Some(ToolMetadata {
+        disclosure: Some(ToolDisclosure {
+            summary: "Recall, save, correct, archive, forget, or reorganize Bot and user memories.".into(),
+            aliases: vec!["knowledge".into(), "remember".into(), "记忆".into()],
+            namespace: Some("memory".into()),
+            operations: ops,
+        }),
+        always_declared: false,
+        service_id: "kernel.memory".into(),
+        service_version: 2,
+        completion: RegisteredToolCompletion::Result,
+        lifetime: None,
+        operation: if mutations { ToolOperation::Effect } else { ToolOperation::Read },
+        examples: None,
+        source: None,
+    }),
         name: TOOL.into(), version: if mutations { "bot-2" } else { "bot-2-read" }.into(),
         schema: json!({"type":"object","properties":{
             "action":{"type":"string","enum":if mutations { vec!["get","search","recall","remember","correct","forget","archive","rewrite","organize","maintenance_status","maintenance_cancel"] } else { vec!["get","search","recall","maintenance_status"] }},
-            "ids":{"type":"array","items":{"type":"integer","minimum":1},"description":"Optional existing memory scope for background organization; omit for a general review."},
-            "key":{"type":"string","description":"Original maintenance key returned by organize."},
-            "reason":{"type":"string","description":"What this organization should help with; no prescribed plan required."},
-            "inputs":{"type":"array","items":{"type":"object","properties":{"id":{"type":"integer","minimum":1},"revision":{"type":"string"}},"required":["id","revision"],"additionalProperties":false},"description":"For rewrite: exact same-scope memory revisions read with get."},
+            "ids":{"type":"array","items":{"type":"integer","minimum":1}},
+            "key":{"type":"string"},
+            "reason":{"type":"string"},
+            "inputs":{"type":"array","items":{"type":"object","properties":{"id":{"type":"integer","minimum":1},"revision":{"type":"string"}},"required":["id","revision"],"additionalProperties":false}},
             "retire":{"type":"array","items":{"type":"integer","minimum":1}},
-            "outputs":{"type":"array","items":{"type":"object","properties":{"content":{"type":"string"},"trigger":{"type":"string"},"sources":{"type":"array","items":{"type":"integer","minimum":1}},"overview":{"type":"boolean"}},"required":["content","sources"],"additionalProperties":false},"description":"For rewrite: replacement or overview accounts. Sources refer to inputs; retain detail by leaving it out of retire. Empty outputs can archive retired inputs."},
+            "outputs":{"type":"array","items":{"type":"object","properties":{"content":{"type":"string"},"trigger":{"type":"string"},"sources":{"type":"array","items":{"type":"integer","minimum":1}},"overview":{"type":"boolean"}},"required":["content","sources"],"additionalProperties":false}},
             "scope":{"type":"string","enum":["bot","user","session"]},"id":{"type":"integer","minimum":1},
             "content":{"type":"string"},"trigger":{"type":"string"},"nature":{"type":"string","enum":["experience","decision","preference","judgment","instruction"]},
             "sourceText":{"type":"string"},"sourceItemId":{"type":"string"},"includeSource":{"type":"boolean"},
-            "sources":{"type":"array","items":{"type":"object","properties":{"itemId":{"type":"string"},"quote":{"type":"string"}},"required":["itemId","quote"],"additionalProperties":false},"description":"Original supporting passages; several can support one connected account."},
-            "derivedFrom":{"type":"array","items":{"type":"object","properties":{"id":{"type":"integer","minimum":1},"revision":{"type":"string"}},"required":["id","revision"],"additionalProperties":false},"description":"Same-scope memories read with get. The returned revision binds this derived account to its actual sources."},
+            "sources":{"type":"array","items":{"type":"object","properties":{"itemId":{"type":"string"},"quote":{"type":"string"}},"required":["itemId","quote"],"additionalProperties":false}},
+            "derivedFrom":{"type":"array","items":{"type":"object","properties":{"id":{"type":"integer","minimum":1},"revision":{"type":"string"}},"required":["id","revision"],"additionalProperties":false}},
             "query":{"type":"string"},"k":{"type":"integer","minimum":1},
             "expected":{"type":"object","properties":{"content":{"type":"string"},"trigger":{"type":"string"},"status":{"type":"string","enum":["suggested","accepted","dismissed"]},"invalidAt":{"type":["number","null"]}},"required":["content","trigger","status","invalidAt"],"additionalProperties":false}
         },"required":["action"],"additionalProperties":false}) }
@@ -142,10 +189,21 @@ fn scope(
 ) -> Result<Value, ExecutionError> {
     let catalog = catalog.lock().map_err(error)?;
     let run = catalog.run(run_id).map_err(error)?;
-    let bot_id = catalog.bot_for_thread(&run.thread_id).map_err(error)?;
-    if (basis.mode == "bot") != bot_id.is_some() {
+    let direct_bot = catalog.direct_bot_for_thread(&run.thread_id).map_err(error)?;
+    let ancestral_bot = catalog.bot_for_thread(&run.thread_id).map_err(error)?;
+    let valid = if basis.mode == "bot" {
+        direct_bot.is_some() || ancestral_bot.is_some()
+    } else {
+        direct_bot.is_none()
+    };
+    if !valid {
         return Err(error("memory mode differs from the actual Bot binding"));
     }
+    let bot_id = if basis.mode == "bot" {
+        ancestral_bot
+    } else {
+        None
+    };
     Ok(
         json!({"mode":basis.mode,"threadId":basis.thread_id,"projectId":basis.project_id,"threadRole":basis.thread_role,"botId":bot_id,"branchId":run.branch_id}),
     )

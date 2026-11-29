@@ -457,6 +457,17 @@ impl Catalog {
         thread_bot(&self.db, thread_id)
     }
 
+    pub fn direct_bot_for_thread(&self, thread_id: &str) -> Result<Option<String>> {
+        direct_bot(&self.db, thread_id)
+    }
+
+    pub fn parent_direct_bot_for_thread(&self, thread_id: &str) -> Result<Option<String>> {
+        match self.child_task_for_thread(thread_id)? {
+            Some(child) => direct_bot(&self.db, &child.parent_thread_id),
+            None => Ok(None),
+        }
+    }
+
     pub fn publish_bot_gate(&mut self, gate: BotGate) -> Result<()> {
         if gate.bot_id.trim().is_empty()
             || gate.profile_revision == 0

@@ -967,7 +967,7 @@ it('retains an exact absolute time across an uncertain retry and exposes explici
     actor: { kind: 'user' }, has_instruction: true, registered_at_ms: 1_700_000_000_000, observation: null,
     trigger: { kind: 'at', at_ms: 0 }, wait: { id: 'time-wait', kind: 'at', after_cursor: 0, trigger_cursor: null, state: 'waiting' }, occurrence: null };
   const register = vi.fn<ThreadsAPI['followups']['register']>().mockRejectedValueOnce(new Error('reply lost')).mockImplementation(async input => {
-    followup.trigger = { kind: 'at', at_ms: input.trigger.kind === 'at' ? input.trigger.atMs : 0 }; f.view.followups = [followup]; return followup;
+    followup.trigger = { kind: 'at', at_ms: input.trigger.kind === 'at' ? (input.trigger.atMs ?? 0) : 0 }; f.view.followups = [followup]; return followup;
   }); f.api.followups.register = register;
   await act(async () => root.render(<ThreadConversation api={f.api} identity={identity} />));
   await openOverview('followups');

@@ -20,7 +20,22 @@ fn operation(catalog: &mut Catalog, id: &str, process: bool, holder: &str) -> Re
     else if original.host_job.is_none() {return Err(error("Original accepted job is unavailable"));}
     catalog.operation_model_reference(id,holder).map_err(error)
 }
-fn trigger(catalog: &mut Catalog, mut trigger: T, holder: &str) -> Result<Value, ExecutionError> {
+fn attach_local_time(value: &mut Value, zone: Option<&str>) {
+    if value["kind"] == "at" {
+        if let Some(ms) = value["at_ms"].as_u64().or_else(|| value["atMs"].as_u64()) {
+            if let Ok(local) = varin_runtime::message_time::format_timestamp_ms(ms, zone) {
+                value["atLocal"] = json!(local);
+            }
+        }
+    } else if matches!(value["kind"].as_str(), Some("any" | "all")) {
+        if let Some(sources) = value["sources"].as_array_mut() {
+            for source in sources {
+                attach_local_time(source, zone);
+            }
+        }
+    }
+}
+fn trigger(catalog: &mut Catalog, mut trigger: T, zone: Option<&str>, holder: &str) -> Result<Value, ExecutionError> {
     fn leaf(catalog:&mut Catalog, source:&mut S, holder:&str)->Result<(),ExecutionError> {
         let selected = match source {
             S::ProcessStopped{operation_id}=>Some((operation_id,true)),
@@ -37,7 +52,9 @@ fn trigger(catalog: &mut Catalog, mut trigger: T, holder: &str) -> Result<Value,
         T::Any{sources}|T::All{sources}=>{for source in sources {leaf(catalog,source,holder)?;} None}, _=>None,
     };
     if let Some((id,process))=selected {*id=operation(catalog,id,process,holder)?;}
-    serde_json::to_value(trigger).map_err(error)
+    let mut value = serde_json::to_value(trigger).map_err(error)?;
+    attach_local_time(&mut value, zone);
+    Ok(value)
 }
 fn registration(catalog:&mut Catalog, mut trigger:RT, holder:&str)->Result<Value,ExecutionError> {
     fn leaf(catalog:&mut Catalog, source:&mut RS, holder:&str)->Result<(),ExecutionError> {
@@ -81,6 +98,15 @@ fn evidence(catalog:&mut Catalog, original:&followups::TriggerEvidence, holder:&
             for field in ["receipt_id","proof","position"] {fields.remove(field);}
             if let Some(state)=fields.get_mut("state").and_then(Value::as_object_mut) {state.remove("native");state.remove("objectHash");}
         },
+        E::At { at_ms, observed_at_ms } => {
+            let zone = catalog.message_time_settings().ok().and_then(|s| s.time_zone);
+            if let Ok(local) = varin_runtime::message_time::format_timestamp_ms(*at_ms, zone.as_deref()) {
+                value["atLocal"] = json!(local);
+            }
+            if let Ok(local) = varin_runtime::message_time::format_timestamp_ms(*observed_at_ms, zone.as_deref()) {
+                value["observedAtLocal"] = json!(local);
+            }
+        },
         _=>(),
     }
     Ok(value)
@@ -97,10 +123,17 @@ fn occurrence(catalog:&mut Catalog, id:&str, value:&followups::FollowupOccurrenc
 fn reference_followup(catalog:&mut Catalog,id:&str,holder:&str)->Result<String,ExecutionError>{reference(catalog,id,holder)}
 fn summary(catalog:&mut Catalog, followup:&followups::Followup,holder:&str)->Result<Value,ExecutionError> {
     let reference=reference(catalog,&followup.id,holder)?;
-    Ok(json!({"followupId":reference,"name":followup.name,"revision":followup.revision,"state":followup.state,
-        "repeat":followup.repeat,"trigger":trigger(catalog,followup.trigger.clone(),holder)?,"pendingOccurrences":followup.pending_occurrences,
+    let default_zone = catalog.message_time_settings().ok().and_then(|s| s.time_zone);
+    let mut out = json!({"followupId":reference,"name":followup.name,"revision":followup.revision,"state":followup.state,
+        "repeat":followup.repeat,"trigger":trigger(catalog,followup.trigger.clone(),default_zone.as_deref(),holder)?,"pendingOccurrences":followup.pending_occurrences,
         "pendingEvents":followup.pending_events,"exhausted":followup.exhausted,"nextDeliveryAtMs":followup.next_delivery_at_ms,
-        "read":{"tool":followups::TOOL,"arguments":{"action":"get","followupId":reference}}}))
+        "read":{"tool":followups::TOOL,"arguments":{"action":"get","followupId":reference}}});
+    if let Some(ms) = followup.next_delivery_at_ms {
+        if let Ok(local) = varin_runtime::message_time::format_timestamp_ms(ms, default_zone.as_deref()) {
+            out["nextDeliveryAtLocal"] = json!(local);
+        }
+    }
+    Ok(out)
 }
 impl FollowupTools {
     pub(super) fn project_references(&self,c:&ToolExecutionContext,call:&ToolCall,completion:&mut ToolCompletion)->Result<(),ExecutionError> {
@@ -112,24 +145,37 @@ impl FollowupTools {
         let tools=crate::collaboration::original_tools(&self.catalog,c,call)?;
         let schema=tools.iter().find(|schema|schema.name==call.name && schema.version==call.schema_version)
             .ok_or_else(||error("The original follow-up declaration is missing"))?;
-        let reference_reads=schema.schema["oneOf"].as_array().is_some_and(|variants|variants.iter().any(|variant|
-            variant["properties"]["action"]["const"]=="read" && variant["properties"].get("ref").is_some()));
-        // Existing v10 registrations retain their original IDs and after cursor;
+        let reference_reads=call.schema_version != "9" && (call.schema_version == "11" || schema.schema["oneOf"].as_array().is_some_and(|variants|variants.iter().any(|variant|
+            variant["properties"]["action"]["const"]=="read" && variant["properties"].get("ref").is_some())));
+        // Existing v9/legacy registrations retain their original IDs and after cursor;
         // their frozen action union does not admit the new read/ref continuation.
         if !reference_reads { return Ok(()); }
         let selected=input(&self.catalog,call)?;
         let mut projected=content.data.clone();
         let mut catalog=self.catalog.lock().map_err(error)?;
+        let default_zone = catalog.message_time_settings().ok().and_then(|s| s.time_zone);
         match selected {
-            FollowupToolInput::Register{..}|FollowupToolInput::Arrange{..}|FollowupToolInput::Route{..}
+            FollowupToolInput::Register{ref trigger, ..}=>{
+                let Some(id)=content.data["followupId"].as_str() else{return Ok(())};
+                let selected_ref=reference(&mut catalog,id,&c.run_id)?;
+                projected["followupId"]=json!(selected_ref);
+                projected["read"]=json!({"tool":followups::TOOL,"arguments":{"action":"get","followupId":selected_ref}});
+                if job {projected["operationRef"]=json!(selected_ref);}
+                let zone = trigger.explicit_time_zone().or(default_zone.as_deref());
+                if let Some(original)=content.data.get("trigger") {
+                    projected["trigger"]=self::trigger(&mut catalog,serde_json::from_value(original.clone()).map_err(error)?,zone,&c.run_id)?;
+                }
+                if let Some(fields)=projected.as_object_mut(){fields.remove("threadId");fields.remove("branchId");}
+            },
+            FollowupToolInput::Arrange{..}|FollowupToolInput::Route{..}
             |FollowupToolInput::Backlog{..}|FollowupToolInput::Control{..}=>{
                 let Some(id)=content.data["followupId"].as_str() else{return Ok(())};
-                let selected=reference(&mut catalog,id,&c.run_id)?;
-                projected["followupId"]=json!(selected);
-                projected["read"]=json!({"tool":followups::TOOL,"arguments":{"action":"get","followupId":selected}});
-                if job {projected["operationRef"]=json!(selected);}
+                let selected_ref=reference(&mut catalog,id,&c.run_id)?;
+                projected["followupId"]=json!(selected_ref);
+                projected["read"]=json!({"tool":followups::TOOL,"arguments":{"action":"get","followupId":selected_ref}});
+                if job {projected["operationRef"]=json!(selected_ref);}
                 if let Some(original)=content.data.get("trigger") {
-                    projected["trigger"]=trigger(&mut catalog,serde_json::from_value(original.clone()).map_err(error)?,&c.run_id)?;
+                    projected["trigger"]=self::trigger(&mut catalog,serde_json::from_value(original.clone()).map_err(error)?,default_zone.as_deref(),&c.run_id)?;
                 }
                 if let Some(fields)=projected.as_object_mut(){fields.remove("threadId");fields.remove("branchId");}
             },
@@ -139,7 +185,11 @@ impl FollowupTools {
             },
             FollowupToolInput::Get{..}=>{
                 let value:followups::FollowupView=serde_json::from_value(content.data.clone()).map_err(error)?;
-                projected=json!({"followup":summary(&mut catalog,&value.followup,&c.run_id)?,"instruction":value.instruction,
+                let mut summary_val = summary(&mut catalog,&value.followup,&c.run_id)?;
+                if let Some(explicit_zone) = value.registration_trigger.as_ref().and_then(|t| t.explicit_time_zone()) {
+                    attach_local_time(&mut summary_val["trigger"], Some(explicit_zone));
+                }
+                projected=json!({"followup":summary_val,"instruction":value.instruction,
                     "registrationTrigger":value.registration_trigger.map(|trigger|registration(&mut catalog,trigger,&c.run_id)).transpose()?});
             },
             FollowupToolInput::Occurrences{followup_id,..}=>{

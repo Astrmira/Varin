@@ -9,7 +9,7 @@ import { ThreadAdapter } from './thread-adapter.js';
 import type { AgentRuntimeClient } from './agent-runtime-client.js';
 import type { ExistingHostCredentialOwner } from './credential-owner.js';
 import { createThreadContext, resourceSource, type ContextPreparer } from './thread-context.js';
-import { DEFAULT_AGENT_PREAMBLE } from '../agent-resources/render.js';
+import { DEFAULT_AGENT_PREAMBLE, SUBTASK_SITUATION_PROMPT } from '../agent-resources/render.js';
 import { ResourceScopeError } from './thread-resource-scope.js';
 import { createThreadSkillInputPreparer } from './thread-skill-input.js';
 import { resourceScopeFixture } from './resource-scope.test-helper.js';
@@ -109,6 +109,26 @@ it('leads a Bot conversation with its own identity and keeps a selected system f
   expect(fallback).toMatch(/^<bot_profile>\nYou are Resource Bot/);
   expect(fallback).not.toContain(DEFAULT_AGENT_PREAMBLE);
   expect(fallback).toContain('USER CONTEXT');
+});
+
+it('prepares an Agent a Bot dispatched as an ordinary main Agent, and other delegated work with its situation', async () => {
+  const f = await fixture();
+  const bot = { id: 'bot:resources', name: 'Resource Bot', instructions: 'BOT NOTE', revision: 1 };
+  const owners = { resources: f.resources, projectForWorkspace: async () => undefined, botForThread: async () => null,
+    personalization: { catalog: async () => ({ revision: 1, prompts: {}, memories: [
+      { id: 3, scope: { kind: 'global' as const }, content: 'ORDINARY NOTE', updatedAt: '2026-10-10T01:00:00Z' }] }) } };
+  const dispatched = (await createThreadContext({ ...owners, botLineageForThread: async () => ({ bot, directChildOfBot: true }) })(
+    identity, null, { mode: 'agent', threadRole: 'main', userFacing: true, projectId: null })).effectiveSystemPrompt;
+  expect(dispatched).toMatch(/^SELECTED USER SYSTEM/);
+  expect(dispatched).toContain('ORDINARY NOTE');
+  expect(dispatched).toContain('<communication>');
+  expect(dispatched).toContain('Resource Bot, the user’s Bot, started this work.');
+  expect(dispatched).not.toContain('<bot_profile>');
+  expect(dispatched).not.toContain('BOT NOTE');
+  const worker = (await createThreadContext(owners)(identity, null, { mode: 'agent', threadRole: 'worker', projectId: null })).effectiveSystemPrompt;
+  expect(worker).toContain(SUBTASK_SITUATION_PROMPT);
+  expect(worker).not.toContain('<communication>');
+  expect(worker).not.toContain('<conversation_content>');
 });
 
 it('refresh and compaction preserve frozen child instructions and resources while only compaction updates notes', async () => {

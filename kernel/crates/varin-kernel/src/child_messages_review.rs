@@ -615,7 +615,12 @@ fn followup_get_list_and_control_consume_real_retained_user_instruction_from_bot
                 &f.run.id,
                 FollowupRegistration {
                     repeat: varin_runtime::catalog::followups::FollowupRepeat::Once,
-                    trigger: FollowupRegistrationTrigger::At { at_ms },
+                    trigger: FollowupRegistrationTrigger::At {
+                        at: None,
+                        after: None,
+                        time_zone: None,
+                        at_ms: Some(at_ms),
+                    },
                     instruction: "User retained original instruction".into(),
                     wait: None,
                 },

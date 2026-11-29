@@ -1073,8 +1073,11 @@ export class AgentRuntimeClient {
   botMatters(botId: string, signal?: AbortSignal, principalId?: string | null): Promise<import('./protocol.generated.js').BotMatter[]> {
     return this.kernel.agentRuntimeRequest('runtime.bot.matters.list', { botId, ...(principalId === undefined ? {} : { principalId }) }, signal);
   }
-  pendingBotWork(signal?: AbortSignal, inactivityMinutes?: number): Promise<import('./protocol.generated.js').ColdBotWork[]> {
-    return this.kernel.agentRuntimeRequest('runtime.bot.work.pending', inactivityMinutes === undefined ? {} : { inactivityMinutes }, signal);
+  pendingBotWork(signal?: AbortSignal, inactivityMinutes?: number, messageTime?: import('./protocol.generated.js').MessageTimeConfigParams): Promise<import('./protocol.generated.js').ColdBotWork[]> {
+    return this.kernel.agentRuntimeRequest('runtime.bot.work.pending', {
+      ...(inactivityMinutes === undefined ? {} : { inactivityMinutes }),
+      ...(messageTime === undefined ? {} : { messageTime }),
+    }, signal);
   }
   holdColdWork(input: import('./protocol.generated.js').BotWorkHoldParams, signal?: AbortSignal): Promise<unknown> {
     return this.kernel.agentRuntimeRequest('runtime.bot.work.hold', input, signal);

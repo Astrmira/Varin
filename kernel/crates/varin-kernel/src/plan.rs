@@ -79,12 +79,20 @@ pub(crate) fn eligible(catalog: &Catalog, run_id: &str) -> Result<bool, Executio
     }
     let basis = catalog.run_context_scope(run_id).map_err(error)?;
     let Some(basis) = basis else { return Ok(false) };
-    let bot = catalog
+    let direct_bot = catalog
+        .direct_bot_for_thread(&run.thread_id)
+        .map_err(error)?
+        .is_some();
+    let ancestral_bot = catalog
         .bot_for_thread(&run.thread_id)
         .map_err(error)?
         .is_some();
-    let mode = if bot { "bot" } else { "agent" };
-    if basis.mode != mode || basis.thread_id != run.thread_id {
+    let valid_mode = if direct_bot {
+        basis.mode == "bot"
+    } else {
+        basis.mode == "agent" || (ancestral_bot && basis.mode == "bot")
+    };
+    if !valid_mode || basis.thread_id != run.thread_id {
         return Ok(false);
     }
     // A display role cannot manufacture child admission. Historical/cancelled child

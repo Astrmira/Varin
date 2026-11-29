@@ -54,12 +54,12 @@ fn build_schemas() -> Vec<ToolSchema> {
         .collect::<Vec<_>>()
         .join("; ");
     [
-        (DESCRIBE, format!("查询当前目录中的真实工具。省略参数浏览分组；query 搜索简短候选，namespace 浏览分组。已知名称用 name 或 names；复合工具展示真实操作，operation 选择要阅读的操作文档，实际调用使用返回的 parameters 和 invocation（操作字段可能是 action 等名称）。detail: full 读取原契约。结果中的 next 可续读，path 读取原说明的 JSON 结构。已知工具可以直接调用，无需重复发现。未直接声明的目标用 tool_invoke({{name,arguments:目标参数}})，不要再次嵌套 arguments。脚本中使用 tools.invoke({{name,arguments:目标参数}})，读取 result.completion.kind、result.completion.content.data 和 parts。分组是导航，模型可自由组合文件、程序、脚本、应用和服务；MCP 沿 mcp_discover/mcp_call。分组索引：{index}。"),
+        (DESCRIBE, format!("Inspect available tools in this session's directory. Omit all parameters to list groups; pass namespace to browse a group or query to search candidates. Use name or names for known tools; multi-operation tools return an operation list—pass operation to read one operation's documentation and schema, or detail:'full' for the complete contract (follow next to page, or path for a JSON pointer such as /examples). Directly declared tools are called directly; deferred tools are called via tool_invoke({{name, arguments: targetArgs}}) without nesting arguments twice. In scripts use tools.invoke({{name, arguments: targetArgs}}) and read result.completion.kind, result.completion.content.data, and parts. MCP servers use mcp_discover/mcp_call. Groups: {index}."),
          json!({"type":"object","additionalProperties":false,"properties":{"namespace":{"type":"string","minLength":1},"name":{"type":"string","minLength":1},
              "names":{"type":"array","minItems":1,"uniqueItems":true,"items":{"type":"string","minLength":1}},
              "query":{"type":"string","minLength":1},"detail":{"type":"string","enum":["summary","full"]},
              "operation":{"type":"string","minLength":1},"path":{"type":"string"},"cursor":{"type":"string","minLength":1,"description":"Use alone; continues the same frozen directory and query."}}})),
-        (INVOKE, "按名称 name 和目标参数 arguments 调用当前可用工具。已知名称与参数即可调用；需要了解能力或修正参数时可用 tool_describe。执行使用本次请求的工具定义与权限。".into(),
+        (INVOKE, "Invoke an available tool by name with its target arguments object. Use tool_describe first when you need to discover a deferred tool or verify its parameter schema. Execution uses this request's tool definitions and permissions.".into(),
          json!({"type":"object","additionalProperties":false,"required":["name","arguments"],"properties":{
              "name":{"type":"string","minLength":1},
              "arguments":{"type":"object"}}})),
@@ -203,8 +203,8 @@ pub fn direct_tools(tools: &[ToolSchema], presentation: Presentation) -> Option<
                 | "child_status" | "child_report" | "wait_child" | "child_cancel" | "ask_user" | "question_status"
                 | "todo" | "memory" | "render_ui" | "goal_report"),
             Presentation::Code => is_always_declared(name),
-            _ => (is_always_declared(name) && !matches!(name, "process_resize" | "script_open" | "script_run" | "script_close" | "threads" | "read_thread")
-                && !(presentation == Presentation::Office && matches!(name, "file_restore" | "recovery_points" | "follow_up")))
+            _ => (is_always_declared(name) && !matches!(name, "process_resize" | "script_open" | "script_run" | "script_close")
+                && !(presentation == Presentation::Office && matches!(name, "threads" | "read_thread" | "file_restore" | "recovery_points" | "follow_up")))
                 || name == "document_read"
                 || presentation == Presentation::Office && (name.starts_with("browser_") || name.starts_with("office_") || matches!(name,
                     "script_open" | "script_run" | "script_close" | "materials"

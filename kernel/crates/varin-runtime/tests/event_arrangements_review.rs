@@ -711,7 +711,12 @@ fn catalog_88_upgrade_preserves_original_work_and_does_not_replay_an_occurrence(
             &run.run_id,
             FollowupRegistration {
                 repeat: FollowupRepeat::Once,
-                trigger: FollowupRegistrationTrigger::At { at_ms: 1 },
+                trigger: FollowupRegistrationTrigger::At {
+                    at: None,
+                    after: None,
+                    time_zone: None,
+                    at_ms: Some(1),
+                },
                 instruction: "Original instruction".into(),
                 wait: None,
             },

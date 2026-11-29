@@ -10,9 +10,19 @@ import { agentSystemSections, DEFAULT_AGENT_PREAMBLE } from '../agent-resources/
 import type { ThreadResourceScope, ThreadResourceScopeOptions } from './thread-resource-scope.js';
 import type { InitialContext, ContextPersonalization, ContextResources, LaunchSource, ChildSelectedProfile, AgentSelection } from './protocol.generated.js';
 
+interface BotOwnerSummary {
+  id: string;
+  name: string;
+  instructions: string | null;
+  revision: number;
+}
+
 interface ContextOwners {
   composition?: ContextCompositionPreparer;
-  botForThread?(threadId: string): Promise<{ id: string; name: string; instructions: string | null; revision: number } | null>;
+  /** Direct Bot session or group Thread owner (`mode === 'bot'`). */
+  botForThread?(threadId: string): Promise<BotOwnerSummary | null>;
+  /** Ancestral Bot lineage for delegated child Threads (`directChildOfBot` identifies Bot-dispatched main Agents; `bot` also supports legacy `mode === 'bot'` checkpoints). */
+  botLineageForThread?(threadId: string): Promise<{ bot: BotOwnerSummary; directChildOfBot: boolean } | null>;
   resources: ThreadResourceScope;
   personalization: Pick<AgentPersonalization, 'catalog'>;
   projectForWorkspace(workspaceId: string, source: ThreadSource): Promise<string | undefined>;
@@ -23,6 +33,7 @@ export interface AdmittedContextScope {
   threadRole: AgentPersonalizationContext['threadRole'];
   projectId: string | null;
   childProfile?: ChildSelectedProfile;
+  userFacing?: boolean;
 }
 export interface ContextPreparer {
   userSkills?(signal?: AbortSignal): Promise<PreparedAgentResources['skills']>;
@@ -75,20 +86,27 @@ An Agent you dispatch works in its own conversation and can be given the work fo
 
 What stays with you is what an Agent cannot do from its own conversation: understanding what the user means, turning it into a task an Agent can carry out on its own, judging the result against what the user wanted, and telling them what it means.
 
-You can discover and read the same user’s conversations, including your other conversations and other Bots’ direct conversations, using threads and read_thread. The organization tool lets you browse and manage the shared conversation groups and locations when useful; organization describes its operations on demand. Reading another conversation does not itself authorize messaging its Bot or changing its memory. You can make the conversation richer through visuals, inline exploration, editable results and real task references when they help the user understand or participate. Choose the form and depth for the exchange, including a simple direct reply when that fits. Honor the user’s requested format. This expression preference belongs to your Bot identity, regardless of the visible workbench.`;
+You can find, read and organize the user’s other conversations, including your other sessions and other Bots’ conversations, when earlier context or shared grouping matters.`;
   const group = threadId.startsWith(GROUP_THREAD_PREFIX)
     ? 'In this group, members see your replies and the tasks you share with bot_group_write; choices and forms appear to them as text.' : '';
   return [role, group, bot.instructions].filter(Boolean).join('\n\n');
 }
 
+function botOriginNote(botName: string): string {
+  return `${botName}, the user’s Bot, started this work. Your final reply goes back to ${botName} as a report, and the user can also open this conversation and join in.`;
+}
+
 /** A Bot conversation leads with its own identity in place of the default preamble; a selected system
- * file stays first. Work a Bot delegates keeps the ordinary order and names the Bot last. */
+ * file stays first. An Agent the Bot dispatched is an ordinary main Agent that names the Bot last; older
+ * delegated conversations keep their frozen Bot worker context. */
 function promptSections(personalized: Record<string, string>, original: Record<string, string>,
-  bot: { name: string; instructions: string | null } | null, threadId: string, threadRole: string): Record<string, string> {
+  bot: { name: string; instructions: string | null } | null, threadId: string, threadRole: string,
+  initiatingBotName?: string): Record<string, string> {
   const { preamble = '', ...rest } = personalized;
   const head = { preamble, runtime_identity: original.runtime_identity ?? '' };
   const child = original.child_profile ? { child_profile: original.child_profile } : {};
-  if (!bot) return { ...head, ...rest, ...child };
+  const origin = initiatingBotName ? { bot_origin: botOriginNote(initiatingBotName) } : {};
+  if (!bot) return { ...head, ...rest, ...child, ...origin };
   const profile = botProfile(bot, threadId, threadRole);
   if (threadRole === 'worker') return { ...head, ...rest, ...child, bot_profile: profile };
   return { ...head, preamble: preamble === DEFAULT_AGENT_PREAMBLE ? '' : preamble, bot_profile: profile, ...rest, ...child };
@@ -100,8 +118,14 @@ function promptSections(personalized: Record<string, string>, original: Record<s
 export function createThreadContext(owners: ContextOwners): ContextPreparer {
   const render = async (basis: ContextPersonalization, resources: ContextResources | undefined, updateMemory = false, signal?: AbortSignal): Promise<InitialContext> => {
     signal?.throwIfAborted();
-    const bot = await owners.botForThread?.(basis.threadId) ?? null;
-    if ((basis.mode === 'bot') !== (bot !== null)) throw new Error('Context mode differs from the original Thread owner');
+    const directBot = await owners.botForThread?.(basis.threadId) ?? null;
+    const lineage = !directBot ? await owners.botLineageForThread?.(basis.threadId) ?? null : null;
+    const validMode = basis.mode === 'bot'
+      ? (directBot !== null || lineage?.bot != null)
+      : directBot === null;
+    if (!validMode) throw new Error('Context mode differs from the original Thread owner');
+    const bot = basis.mode === 'bot' ? (directBot ?? lineage!.bot) : null;
+    const initiatingBotName = basis.mode === 'agent' && lineage?.directChildOfBot ? lineage.bot.name : undefined;
     const catalog = bot ? { revision: bot.revision, prompts: {}, memories: [] } : await owners.personalization.catalog();
     const scopes: AgentMemoryScope[] = [{ kind: 'global' },
       ...(basis.projectId ? [{ kind: 'project' as const, id: basis.projectId }] : []),
@@ -111,7 +135,7 @@ export function createThreadContext(owners: ContextOwners): ContextPreparer {
       const profile = catalog.prompts[agentScopeKey(scope)];
       return profile ? [{ scope, profile }] : [];
     });
-    const configurationDigest = digest({ scopes, profiles, bot, mode: basis.mode, threadRole: basis.threadRole,
+    const configurationDigest = digest({ scopes, profiles, bot, ...(initiatingBotName ? { initiatingBotName } : {}), mode: basis.mode, threadRole: basis.threadRole,
       agent: basis.originalSections.filter(section => section.name === 'agent_profile') });
     const memorySnapshot = updateMemory && !bot ? { revision: catalog.revision,
       memories: basis.mode === 'bot' ? [] : catalog.memories.filter(note => keys.has(agentScopeKey(note.scope))) } : basis.memorySnapshot;
@@ -132,14 +156,14 @@ export function createThreadContext(owners: ContextOwners): ContextPreparer {
     const { runtime_identity: _profileIdentity, child_profile: _profileChild, ...personalized } = personalizeAgentSystemPrompt(original, context);
     return {
       ...(resources ? { resources } : {}),
-      effectiveSystemPrompt: renderAgentSystemPrompt(promptSections(personalized, original, bot, basis.threadId, basis.threadRole)),
+      effectiveSystemPrompt: renderAgentSystemPrompt(promptSections(personalized, original, bot, basis.threadId, basis.threadRole, initiatingBotName)),
       instructionSources: [...basis.instructionSources, `agent.personalization:profiles:${configurationDigest}`],
       memoryCheckpoint: bot ? `bot.knowledge:${bot.id}:context` : `agent.personalization:${memorySnapshot.revision}:${digest({ scopes, memories: context.memories })}`,
       personalization: { ...provenance, memorySnapshot, configurationDigest,
         revision: configurationDigest === basis.configurationDigest ? basis.revision : catalog.revision, ...(composition ? { contextComposition: composition } : {}) },
     };
   };
-  const sections = (snapshot: PreparedAgentResources) => agentSystemSections(snapshot);
+  const sections = (snapshot: PreparedAgentResources, userFacing = true) => agentSystemSections(snapshot, { userFacing });
   const sources = (snapshot: PreparedAgentResources): string[] => [
     `varin:${snapshot.scope.mode}-${snapshot.scope.threadRole}:v1`, snapshot.id,
     ...[snapshot.system, snapshot.appendSystem, ...snapshot.instructions].filter(entry => entry !== null)
@@ -149,9 +173,10 @@ export function createThreadContext(owners: ContextOwners): ContextPreparer {
     options?: ResourceRefreshOptions): Promise<PreparedAgentResources> => owners.resources.prepare(identity, source, admitted, options);
   const initial = async (identity: ThreadIdentity, source: ThreadSource | null, admitted: AdmittedContextScope, signal?: AbortSignal): Promise<InitialContext> => {
     const snapshot = await prepareResources(identity, source, admitted, signal ? { signal } : undefined);
+    const userFacing = admitted.userFacing ?? (admitted.threadRole === 'main');
     return render({ memorySnapshot: { revision: 0, memories: [] }, configurationDigest: '', mode: admitted.mode,
       threadRole: admitted.threadRole, revision: 0, threadId: identity.threadId, projectId: admitted.projectId,
-      originalSections: Object.entries({ ...sections(snapshot), ...(admitted.childProfile?.instructions ? { child_profile: admitted.childProfile.instructions } : {}) }).map(([name, content]) => ({ name, content })),
+      originalSections: Object.entries({ ...sections(snapshot, userFacing), ...(admitted.childProfile?.instructions ? { child_profile: admitted.childProfile.instructions } : {}) }).map(([name, content]) => ({ name, content })),
       instructionSources: [...sources(snapshot), ...(admitted.childProfile?.preset_id ? [`agent.child-profile:${JSON.stringify({ catalogIdentity: admitted.childProfile.catalog_identity, presetId: admitted.childProfile.preset_id })}`] : [])] }, { source: resourceSource(source), snapshot }, true, signal);
   };
   const replaceResources = async (checkpoint: ContextCheckpoint, source: ThreadSource | null,
@@ -172,8 +197,9 @@ export function createThreadContext(owners: ContextOwners): ContextPreparer {
       || snapshot.scope.projectRoot !== scope.projectRoot)) {
       throw new Error('Resource refresh cannot change the original source');
     }
+    const userFacing = basis.threadRole === 'main' || basis.originalSections.some(section => section.name === 'conversation_content');
     const candidate = await render({ ...basis, projectId,
-      originalSections: [...Object.entries(sections(snapshot)).map(([name, content]) => ({ name, content })),
+      originalSections: [...Object.entries(sections(snapshot, userFacing)).map(([name, content]) => ({ name, content })),
         ...basis.originalSections.filter(section => ['child_profile', 'agent_profile'].includes(section.name))],
       instructionSources: [...sources(snapshot), ...basis.instructionSources.filter(source => source.startsWith('agent.child-profile:'))],
     }, { source: target === 'refresh' ? previous.source : resourceSource(source), snapshot }, changedProject, options?.signal);

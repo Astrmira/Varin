@@ -315,6 +315,7 @@ impl Catalog {
                     RuntimeError::Invalid("prepared process history missing".into())
                 })?,
                 provider: None,
+                delivered_time: super::delivery_timestamp_tx(&tx)?,
             };
             tx.execute(
                 "INSERT INTO history(id,thread_id,parent,body,run_id) VALUES(?1,?2,?3,?4,?5)",

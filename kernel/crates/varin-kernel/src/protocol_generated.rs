@@ -840,6 +840,7 @@ pub(crate) struct BotWorkHoldParams {
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub(crate) struct BotWorkPendingParams {
     pub(crate) inactivity_minutes: Option<i64>,
+    pub(crate) message_time: Option<varin_runtime::message_time::MessageTimeConfig>,
 }
 
 #[derive(Clone, Debug, Deserialize)]

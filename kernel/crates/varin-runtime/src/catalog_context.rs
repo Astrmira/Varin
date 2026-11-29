@@ -851,11 +851,7 @@ impl ContextRead {
             let item = content.hydrate_history(metadata)?;
             prefix
                 .history
-                .extend(super::execution_persistence::history_input_items(
-                    &item.id,
-                    item.source,
-                    &item.content,
-                )?);
+                .extend(super::execution_persistence::history_entry_items(&item)?);
         }
         prefix.head = head;
         // Only immutable checkpoint and conversation material is reusable. Current memory and

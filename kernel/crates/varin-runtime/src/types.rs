@@ -149,6 +149,8 @@ pub struct HistoryItem {
     pub source: HistorySource,
     pub content: Value,
     pub provider: Option<ProviderOriginal>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub delivered_time: Option<String>,
 }
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
 pub struct ProviderOriginal {

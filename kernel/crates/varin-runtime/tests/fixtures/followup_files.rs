@@ -106,7 +106,10 @@ fn file_exists_enters_original_active_input_once_and_normalizes_only_source_path
         FollowupRegistrationTrigger::Any {
             sources: vec![
                 FollowupRegistrationSource::At {
-                    at_ms: varin_runtime::catalog::observations::MAX_DEADLINE_MS,
+                    at: None,
+                    after: None,
+                    time_zone: None,
+                    at_ms: Some(varin_runtime::catalog::observations::MAX_DEADLINE_MS),
                 },
                 FollowupRegistrationSource::File {
                     path: "out\\nested//./result.txt".into(),
@@ -190,7 +193,12 @@ fn file_all_partial_progress_and_gap_survive_restart_without_inventing_offline_c
         "file-all",
         FollowupRegistrationTrigger::All {
             sources: vec![
-                FollowupRegistrationSource::At { at_ms: 0 },
+                FollowupRegistrationSource::At {
+                    at: None,
+                    after: None,
+                    time_zone: None,
+                    at_ms: Some(0),
+                },
                 FollowupRegistrationSource::File {
                     path: "result.txt".into(),
                     condition: FileCondition::Changed,

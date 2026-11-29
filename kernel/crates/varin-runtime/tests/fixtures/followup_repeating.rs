@@ -241,7 +241,15 @@ fn repeating_any_consumes_finite_at_once_and_never_lends_it_to_later_file_checks
         &mut f,
         "any",
         FollowupRegistrationTrigger::Any {
-            sources: vec![FollowupRegistrationSource::At { at_ms: 0 }, file("result")],
+            sources: vec![
+                FollowupRegistrationSource::At {
+                    at: None,
+                    after: None,
+                    time_zone: None,
+                    at_ms: Some(0),
+                },
+                file("result"),
+            ],
         },
     );
     edge(&mut f, "any", 1, "new", 1);

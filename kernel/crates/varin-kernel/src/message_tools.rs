@@ -15,11 +15,38 @@ pub(crate) fn builtin_schema() -> crate::run_tools::BuiltinSchema {
     crate::run_tools::BuiltinSchema::child(schema(), None, &[Worker, Retrieval])
 }
 pub(crate) fn schema() -> ToolSchema {
-    let mut schema = ToolSchema { requirements: None, name:messages::SEND_TOOL.into(),version:"5".into(),description:"Send a durable inform or request message to an accessible product conversation, or another branch of the same native Thread. Communication does not adopt the recipient or grant tree cancellation, source exchange or cleanup rights. Accepts a stable Agent short code in targetThreadId; branch may be omitted for the delegated branch. Optional sourceAgent selects a related Agent’s file stage for the next execution of an isolated child, preserving its own changes. Optional name updates the purpose name with this request. Set afterCurrent:true to queue separate work after the current execution rather than changing its active task. replyTo accepts the msg: reference or original messageId received on your branch; read_thread ref reads that original message directly. An explicit reply target must match the original sender. Attachments select a fixed file reference or a path in your current Source. Text may be empty when attachments are supplied. An inform is retained for the target's next normal processing and does not start or wake a model. Returns an accepted message ID, not proof that the target handled it. A request enters an active Run at a closed input boundary or starts a new idle Run, while preserving explicit pauses, unanswered questions and Goal limits. An explicit wait:{} observes only an actual replyTo this message without a deadline; wait:{timeoutMs:N} fixes a deadline at acceptance (0 ends immediately). It returns the original operation handle and parks this Run until all its observations end. Cancelling observation never withdraws the accepted message.".into(),output_schema:None,metadata:None,
-        schema:json!({"type":"object","properties":{"afterCurrent":{"type":"boolean","description":"Deliver after the recipient current Run ends, rather than at its next model request. Inform remains passive and does not wake a model."},"sourceAgent":{"type":"string","minLength":1},"name":{"type":"string","minLength":1},"targetThreadId":{"type":"string","minLength":1},"targetBranchId":{"type":"string","minLength":1},"replyTo":{"type":"string","minLength":1},"kind":{"type":"string","enum":["inform","request"]},"text":{"type":"string"},"wait":{"type":"object","properties":{"timeoutMs":{"type":"integer","minimum":0,"maximum":9007199254740991u64}},"additionalProperties":false}},"required":["kind"],"anyOf":[{"required":["text"],"properties":{"text":{"minLength":1}}},{"required":["attachments"],"properties":{"attachments":{"minItems":1}}}],"additionalProperties":false}) };
+    use varin_runtime::tool_documentation::{ToolDisclosure, ToolDocumentationOperation};
+    let mut schema = ToolSchema { requirements: None, name:messages::SEND_TOOL.into(),version:"5".into(),description:"Send a message or attachments to an accessible conversation or branch (targetThreadId accepts an Agent short code; omit targetBranchId for its delegated branch). kind='inform' queues passively without waking an idle recipient; kind='request' delivers at the next input boundary or starts a new turn when idle (respecting pauses, unanswered questions, and goal limits). Sending a message grants no cancel, file, or memory permissions over the recipient.".into(),output_schema:None,metadata:Some(ToolMetadata {
+        disclosure: Some(ToolDisclosure {
+            summary: "Send an inform or request message (with optional attachments or reply wait) to another conversation.".into(),
+            aliases: vec!["message".into(), "reply".into(), "消息".into(), "发送".into()],
+            namespace: Some("collaboration".into()),
+            operations: vec![
+                ToolDocumentationOperation {
+                    name: "request".into(),
+                    description: "Deliver active work ({kind:'request', targetThreadId, text?, attachments?, afterCurrent?, sourceAgent?, name?, replyTo?, wait?}). afterCurrent:true waits for the recipient's current turn to finish before starting a new turn. sourceAgent seeds an isolated child's next turn from a related Agent's file state. wait:{} suspends this turn until a replyTo arrives (or wait:{timeoutMs} sets a deadline; cancelling the wait never withdraws the sent message).".into(),
+                    paths: vec![],
+                },
+                ToolDocumentationOperation {
+                    name: "inform".into(),
+                    description: "Queue passive context ({kind:'inform', targetThreadId, text?, attachments?, replyTo?}) for the recipient's next turn without waking or interrupting it.".into(),
+                    paths: vec![],
+                },
+            ],
+        }),
+        always_declared: false,
+        service_id: "kernel.message".into(),
+        service_version: 5,
+        completion: RegisteredToolCompletion::Result,
+        lifetime: None,
+        operation: ToolOperation::Effect,
+        examples: None,
+        source: None,
+    }),
+        schema:json!({"type":"object","properties":{"afterCurrent":{"type":"boolean","description":"Queue after the recipient's current turn finishes rather than at its next request boundary."},"sourceAgent":{"type":"string","minLength":1},"name":{"type":"string","minLength":1},"targetThreadId":{"type":"string","minLength":1},"targetBranchId":{"type":"string","minLength":1},"replyTo":{"type":"string","minLength":1},"kind":{"type":"string","enum":["inform","request"]},"text":{"type":"string"},"wait":{"type":"object","properties":{"timeoutMs":{"type":"integer","minimum":0,"maximum":9007199254740991u64}},"additionalProperties":false}},"required":["kind"],"anyOf":[{"required":["text"],"properties":{"text":{"minLength":1}}},{"required":["attachments"],"properties":{"attachments":{"minItems":1}}}],"additionalProperties":false}) };
     schema.schema["properties"]["executorOptions"] = json!({"type":"object","properties":{
         "model":{"type":"string","minLength":1},"thinking":{"type":"string","minLength":1},"mode":{"type":"string","minLength":1},
-        "config":{"type":"object"}},"additionalProperties":false,"description":"Existing external conversation only: actual supported options for the next turn. Does not change an active turn; omit to retain its session defaults."});
+        "config":{"type":"object"}},"additionalProperties":false,"description":"External conversation overrides for the next turn; omit to keep session defaults."});
     schema.schema["properties"]["attachments"] = crate::attachment_tools::selector_schema();
     schema
 }

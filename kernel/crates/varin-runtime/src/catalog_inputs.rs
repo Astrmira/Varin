@@ -775,14 +775,21 @@ fn deliver_projected(tx: &Transaction<'_>, run: &Run, input: &QueuedInputMetadat
         [&run.branch_id],
         |row| row.get(0),
     )?;
+    let source = input.origin.history_source();
+    let delivered_time = if source != HistorySource::User && input.mode == InputMode::NextRun {
+        super::delivery_timestamp_tx(tx)?
+    } else {
+        None
+    };
     let item = HistoryItem {
         run_id: run.id.clone(),
         id: input.id.clone(),
         thread_id: run.thread_id.clone(),
         parent,
-        source: input.origin.history_source(),
+        source,
         content: history_content,
         provider: None,
+        delivered_time,
     };
     tx.execute(
         "INSERT INTO history(id,thread_id,parent,body,run_id) VALUES(?1,?2,?3,?4,?5)",

@@ -849,7 +849,12 @@ fn at(f: &mut Fixture, key: &str, instant: u64, text: &str) -> Followup {
             &f.run,
             FollowupRegistration {
                 repeat: varin_runtime::catalog::followups::FollowupRepeat::Once,
-                trigger: FollowupRegistrationTrigger::At { at_ms: instant },
+                trigger: FollowupRegistrationTrigger::At {
+                    at: None,
+                    after: None,
+                    time_zone: None,
+                    at_ms: Some(instant),
+                },
                 instruction: text.into(),
                 wait: None,
             },
@@ -877,7 +882,12 @@ fn explicit_instants_deliver_once_while_thread_process_is_running_and_cancel_onl
             &f.run,
             FollowupRegistration {
                 repeat: varin_runtime::catalog::followups::FollowupRepeat::Once,
-                trigger: FollowupRegistrationTrigger::At { at_ms: 1 },
+                trigger: FollowupRegistrationTrigger::At {
+                    at: None,
+                    after: None,
+                    time_zone: None,
+                    at_ms: Some(1),
+                },
                 instruction: "Check the still-running job once".into(),
                 wait: None
             }

@@ -661,11 +661,7 @@ impl DriverInputRead {
         .expect("uncancelled history read");
         let mut items = Vec::new();
         for item in history {
-            items.extend(super::execution_persistence::history_input_items(
-                &item.id,
-                item.source,
-                &item.content,
-            )?);
+            items.extend(super::execution_persistence::history_entry_items(&item)?);
         }
         Ok(ExecutionInput {
             run_id: self.run.id,
@@ -1400,6 +1396,7 @@ impl Catalog {
             source: HistorySource::Assistant,
             content: prepared.reference,
             provider: None,
+            delivered_time: None,
         };
         tx.execute(
             "INSERT INTO history(id,thread_id,parent,body,run_id) VALUES(?1,?2,?3,?4,?5)",

@@ -2390,11 +2390,25 @@ async function main(options: StartWebUiServerOptions = {}): Promise<WebUiServerC
   const threadResources = createThreadResourceScope({ ...threadResourceOwners, remote: managedSourceConsumers.resources });
   const threadContext = createThreadContext({ personalization: agentPersonalization,
       botForThread: async threadId => {
-        const botId = (await agentRuntime.thread(threadId)).bot_id;
-        if (!botId) return null;
-        const bot = await botService.get(botId);
+        const thread = await agentRuntime.thread(threadId);
+        if (!thread.bot_id || thread.parent_thread_id) return null;
+        const bot = await botService.get(thread.bot_id);
         if (!bot) throw new Error('Bot profile is unavailable');
         return { id: bot.id, name: bot.name, instructions: bot.instructions, revision: (await botService.executionGate(bot.id)).profileRevision };
+      },
+      botLineageForThread: async threadId => {
+        const thread = await agentRuntime.thread(threadId);
+        if (!thread.bot_id || !thread.parent_thread_id) return null;
+        const [bot, parent] = await Promise.all([
+          botService.get(thread.bot_id),
+          agentRuntime.thread(thread.parent_thread_id).catch(() => null),
+        ]);
+        if (!bot) throw new Error('Bot profile is unavailable');
+        const revision = (await botService.executionGate(bot.id)).profileRevision;
+        return {
+          bot: { id: bot.id, name: bot.name, instructions: bot.instructions, revision },
+          directChildOfBot: Boolean(parent?.bot_id && !parent.parent_thread_id),
+        };
       },
       resources: threadResources,
       composition: createContextComposition(extensionRuntime),
@@ -2653,10 +2667,22 @@ async function main(options: StartWebUiServerOptions = {}): Promise<WebUiServerC
     botInactivityMinutes = minutes;
     void agentRuntime.pendingBotWork(undefined, minutes).catch(error => console.error('[Bots] Inactivity configuration failed', error));
   });
-  threads.bindMessageTime(async () => {
+  const currentMessageTime = async () => {
     const settings = await modelsService.readGlobalInferenceSettings();
     return resolveMessageTimeSettings((settings.harness as { context?: { messageTime?: unknown } } | undefined)?.context?.messageTime);
+  };
+  threads.bindMessageTime(currentMessageTime);
+  const syncRuntimeMessageTime = async () => {
+    const mt = await currentMessageTime();
+    await agentRuntime.pendingBotWork(undefined, undefined, {
+      enabled: mt.enabled,
+      timeZone: mt.timeZone ?? Intl.DateTimeFormat().resolvedOptions().timeZone,
+    });
+  };
+  extensionConfigurationListeners.add(() => {
+    void syncRuntimeMessageTime().catch(error => console.error('[Context] Message time configuration failed', error));
   });
+  void syncRuntimeMessageTime().catch(error => console.error('[Context] Message time configuration failed', error));
   threads.bindCompaction(contextCompaction);
   threads.bindContextAgent(contextAgent);
   scheduledTaskService.bindSourceDirectory(sourceDirectory);

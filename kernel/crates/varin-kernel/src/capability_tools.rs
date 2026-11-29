@@ -512,6 +512,9 @@ impl Call {
                 ));
             };
             value["operation"] = operation.clone().into();
+            if !selected.description.is_empty() {
+                value["operationDescription"] = selected.description.clone().into();
+            }
             let index = self.owner.index(&self.frozen)?;
             let mut views = index.operation_views.lock().map_err(error)?;
             let key = (tool.name.clone(), operation.clone());

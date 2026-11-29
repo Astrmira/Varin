@@ -76,20 +76,30 @@ impl Catalog {
     ) -> Result<MemoryStatePreparation> {
         let run = self.run(run_id)?;
         fence(&run, epoch)?;
-        let bot = self.bot_for_thread(&run.thread_id)?;
-        if bot.as_deref()
-            != state
-                .bot_knowledge
-                .as_ref()
-                .map(|state| state.bot_id.as_str())
+        let context = self
+            .capture_active_checkpoint(&run.branch_id)?
+            .ok_or_else(|| RuntimeError::Invalid("memory requires an admitted context".into()))?;
+        let is_bot_mode = context.scope.as_ref().is_some_and(|scope| scope.mode == "bot");
+        if is_bot_mode {
+            let bot = self.bot_for_thread(&run.thread_id)?;
+            if bot.is_none()
+                || bot.as_deref()
+                    != state
+                        .bot_knowledge
+                        .as_ref()
+                        .map(|state| state.bot_id.as_str())
+            {
+                return Err(RuntimeError::Invalid(
+                    "memory projection differs from the actual Bot binding".into(),
+                ));
+            }
+        } else if self.direct_bot_for_thread(&run.thread_id)?.is_some()
+            || state.bot_knowledge.is_some()
         {
             return Err(RuntimeError::Invalid(
                 "memory projection differs from the actual Bot binding".into(),
             ));
         }
-        let context = self
-            .capture_active_checkpoint(&run.branch_id)?
-            .ok_or_else(|| RuntimeError::Invalid("memory requires an admitted context".into()))?;
         self.prepare_memory_state(run, Some(epoch), context, Mutation::Synchronize(state))
     }
     pub fn prepare_memory_receipt(

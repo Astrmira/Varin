@@ -90,6 +90,31 @@ fn optional_record<T: DeserializeOwned>(
         Err(e) => Err(e),
     }
 }
+
+pub(crate) fn message_time_settings_tx(
+    db: &Connection,
+) -> Result<crate::message_time::MessageTimeConfig> {
+    let raw: Option<String> = db
+        .query_row(
+            "SELECT data FROM events WHERE subject='message-time' AND kind='context.message_time_configured' ORDER BY cursor DESC LIMIT 1",
+            [],
+            |row| row.get(0),
+        )
+        .optional()?;
+    match raw {
+        Some(data) => Ok(serde_json::from_str(&data)?),
+        None => Ok(crate::message_time::MessageTimeConfig::default()),
+    }
+}
+
+pub(crate) fn delivery_timestamp_tx(db: &Connection) -> Result<Option<String>> {
+    let settings = message_time_settings_tx(db)?;
+    if !settings.enabled {
+        return Ok(None);
+    }
+    let now = observations::wall_time_ms()?;
+    crate::message_time::format_timestamp_ms(now, settings.time_zone.as_deref()).map(Some)
+}
 fn put<T: Serialize>(db: &Connection, table: &str, key: &str, v: &T) -> Result<()> {
     if matches!(table,"run_launches"|"delegated_executions"|"external_conversations"|"external_children") {
         source_retention::assert_record_available(db,table,&serde_json::to_value(v)?)?;
@@ -652,20 +677,29 @@ impl Catalog {
         }
         let input_id = prepared.input_id.clone();
         let run_id = prepared.run_id.clone();
+        let source = if let submissions::SubmissionOrigin::Ingress { input, .. } = origin {
+            input.origin.history_source()
+        } else if matches!(origin, submissions::SubmissionOrigin::Child { user: false, .. }) {
+            HistorySource::Agent
+        } else {
+            HistorySource::User
+        };
+        let delivered_time = if source != HistorySource::User
+            && !matches!(origin, submissions::SubmissionOrigin::Summary { .. })
+        {
+            delivery_timestamp_tx(tx)?
+        } else {
+            None
+        };
         let history = HistoryItem {
             run_id: run_id.to_owned(),
             id: input_id.clone(),
             thread_id: thread.clone(),
             parent: head,
-            source: if let submissions::SubmissionOrigin::Ingress { input, .. } = origin {
-                input.origin.history_source()
-            } else if matches!(origin, submissions::SubmissionOrigin::Child { user: false, .. }) {
-                HistorySource::Agent
-            } else {
-                HistorySource::User
-            },
+            source,
             content: history_content,
             provider: None,
+            delivered_time,
         };
         tx.execute(
             "INSERT INTO history(id,thread_id,parent,body,run_id) VALUES(?1,?2,?3,?4,?5)",
@@ -703,7 +737,7 @@ impl Catalog {
         let mut parent = input_id.clone();
         for reference in &prepared.environment {
             let item = HistoryItem { id: id(), run_id: run_id.clone(), thread_id: run.thread_id.clone(),
-                parent: Some(parent), source: HistorySource::Environment, content: reference.clone(), provider: None };
+                parent: Some(parent), source: HistorySource::Environment, content: reference.clone(), provider: None, delivered_time: None };
             tx.execute("INSERT INTO history(id,thread_id,parent,body,run_id) VALUES(?1,?2,?3,?4,?5)",
                 params![item.id,item.thread_id,item.parent,encode(&item)?,run_id])?;
             parent = item.id;
@@ -775,6 +809,30 @@ impl Catalog {
     }
     pub fn run(&self, id: &str) -> Result<Run> {
         record(&self.db, "runs", id)
+    }
+    pub fn configure_message_time(
+        &mut self,
+        config: crate::message_time::MessageTimeConfig,
+    ) -> Result<()> {
+        if let Some(zone) = config.time_zone.as_deref() {
+            crate::message_time::resolve_time_zone(Some(zone))?;
+        }
+        if message_time_settings_tx(&self.db)? == config {
+            return Ok(());
+        }
+        let tx = self.db.transaction()?;
+        event(
+            &tx,
+            "message-time",
+            0,
+            "context.message_time_configured",
+            serde_json::to_value(&config)?,
+        )?;
+        tx.commit()?;
+        Ok(())
+    }
+    pub fn message_time_settings(&self) -> Result<crate::message_time::MessageTimeConfig> {
+        message_time_settings_tx(&self.db)
     }
     pub fn transition_run(
         &mut self,
@@ -907,6 +965,7 @@ impl Catalog {
             source,
             content: body_reference,
             provider: None,
+            delivered_time: None,
         };
         tx.execute(
             "INSERT INTO history(id,thread_id,parent,body,run_id) VALUES(?1,?2,?3,?4,?5)",

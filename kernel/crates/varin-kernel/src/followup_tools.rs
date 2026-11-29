@@ -16,7 +16,7 @@ pub(crate) fn builtin_schema() -> crate::run_tools::BuiltinSchema {
     };
     crate::run_tools::BuiltinSchema::child(schema(), None, &[Worker, Retrieval])
 }
-pub(crate) fn schema() -> ToolSchema {
+pub(crate) fn schema_v10() -> ToolSchema {
     let text = json!({"type":"string","minLength":1});
     let leaf = json!({"oneOf":[
         {"type":"object","description":"Observe this Host resource directory's committed machine samples. cpu_percent and gpu_percent values and thresholds use %. memory_mb and gpu_memory_mb values and thresholds use MiB (1,048,576 bytes). CPU/memory use machineId; GPU metrics select the stable GPU UUID, not an ordinal. Unknown, missing and stale values never satisfy or re-arm a condition.",
@@ -90,6 +90,127 @@ pub(crate) fn schema() -> ToolSchema {
         ]}),
     }
 }
+
+pub(crate) fn schema() -> ToolSchema {
+    use varin_runtime::tool_documentation::{ToolDisclosure, ToolDocumentationOperation};
+    let text = json!({"type":"string","minLength":1});
+    let trigger = json!({
+        "type":"object",
+        "description":"Condition for action=register. Common kinds: at ({kind:'at', at:'2026-05-01T09:00:00+08:00'} or {kind:'at', at:'2026-05-01T09:00:00', timeZone:'Asia/Shanghai'} or {kind:'at', after:'30m'}), file ({kind:'file', path, condition:'exists'|'changed'|'ready'}), process_stopped ({kind:'process_stopped', operationId}). For metric, job_stopped, artifact, log_literal, log_end, collection, or any/all, read tool_describe({name:'follow_up', operation:'register'}).",
+        "properties":{
+            "kind":{"type":"string","enum":["at","file","process_stopped","job_stopped","metric","artifact","log_literal","log_end","collection","any","all"]},
+            "at":text,
+            "after":text,
+            "timeZone":text,
+            "atMs":{"type":"integer","minimum":0,"maximum":varin_runtime::catalog::observations::MAX_DEADLINE_MS},
+            "path":text,
+            "condition":{"enum":["exists","changed","ready"]},
+            "operationId":text,
+            "sources":{"type":"array","minItems":1,"items":{"type":"object","additionalProperties":true}}
+        },
+        "required":["kind"],
+        "additionalProperties":true
+    });
+    ToolSchema {
+        requirements: None,
+        name: followups::TOOL.into(),
+        version: "11".into(),
+        description: "Schedule an instruction to continue this conversation when a condition fires, or manage Bot-owned plugin event subscriptions. Registration returns immediately (echoing local time for at triggers); when triggered, an idle conversation starts a new turn while pauses, unanswered questions, and goal limits stay in effect. Use tool_describe({\"name\":\"follow_up\"}) for advanced triggers, plugin event arrangements, routing, and occurrence inspection.".into(),
+        output_schema: None,
+        metadata: Some(ToolMetadata {
+            disclosure: Some(ToolDisclosure {
+                summary: "Schedule time/file/process/job continuations or manage Bot plugin event watches.".into(),
+                aliases: vec!["reminder".into(), "timer".into(), "watch".into(), "提醒".into(), "定时".into(), "监听".into()],
+                namespace: Some("collaboration".into()),
+                operations: vec![
+                    ToolDocumentationOperation {
+                        name: "register".into(),
+                        description: "Register a continuation ({action:'register', trigger, instruction, repeat?:'once'|'each', wait?:{}}). Trigger kinds: at (supply one of at ISO 8601 with offset/zone or local ISO with timeZone, after relative duration like '30m'/'2h'/'PT15M', or atMs Unix ms; echoes atLocal), file ({path, condition:'exists'|'changed'|'ready'}), process_stopped ({operationId}), job_stopped ({operationId} from jobs), metric ({machineId, metric:'cpu_percent'|'memory_mb'|'gpu_percent'|'gpu_memory_mb', gpuUuid? required for gpu_*, predicate:'above'|'below', threshold}; % or MiB), artifact ({operationId, artifactId? | name?}), log_literal ({operationId, stream:'stdout'|'stderr', literal, fromOffset?}), log_end ({operationId, stream}), collection ({operationId}), or {kind:'any'|'all', sources:[...]}. wait:{} also suspends the current turn until the first occurrence without cancelling the registration if interrupted.".into(),
+                        paths: vec![],
+                    },
+                    ToolDocumentationOperation {
+                        name: "arrange".into(),
+                        description: "Create or update a Bot-owned plugin event watch ({action:'arrange', followupId?, expectedRevision?, name, instruction, source:{extensionId, sourceId, connectionId, accountId, host?:{hostId, connectionId, endpointIdentity}}, filter?, timing?:{kind:'immediate'|'passive'}|{kind:'batch', windowMs}|{kind:'scheduled', calendarId, runEmpty}, repeat?:'once'|'each', threadId?, branchId?, externalConversationId?:string|null, firstContact?:'create_bot_session'}). Call action:'sources' first to discover valid source identities and exact filter fields. Updating preserves existing targets unless target fields are passed (null resets externalConversationId).".into(),
+                        paths: vec![],
+                    },
+                    ToolDocumentationOperation {
+                        name: "sources".into(),
+                        description: "List available plugin event sources, account identities, and exact filter schemas ({action:'sources'}).".into(),
+                        paths: vec![],
+                    },
+                    ToolDocumentationOperation {
+                        name: "route".into(),
+                        description: "Bind an external source object to an existing task ({action:'route', followupId, expectedRevision, objectId, threadId, branchId, externalConversationId?}).".into(),
+                        paths: vec![],
+                    },
+                    ToolDocumentationOperation {
+                        name: "backlog".into(),
+                        description: "Process or discard queued event material on an arrangement ({action:'backlog', followupId, expectedRevision, control:'process_now'|'discard'}).".into(),
+                        paths: vec![],
+                    },
+                    ToolDocumentationOperation {
+                        name: "control".into(),
+                        description: "Pause, resume, or cancel a registration ({action:'control', followupId, expectedRevision, control:'pause'|'resume'|'cancel'}). Pause holds observation and pending delivery; cancel removes future and undelivered occurrences while keeping prior results.".into(),
+                        paths: vec![],
+                    },
+                    ToolDocumentationOperation {
+                        name: "list".into(),
+                        description: "List follow-ups and event watches visible to this conversation ({action:'list'}), or accepted task-family jobs ({action:'jobs'}).".into(),
+                        paths: vec![],
+                    },
+                    ToolDocumentationOperation {
+                        name: "get".into(),
+                        description: "Read a follow-up's instruction and trigger details ({action:'get', followupId}), list delivery history ({action:'occurrences', followupId, after?}), inspect one occurrence ({action:'occurrence', followupId, occurrenceId}), or follow a returned nextRead ({action:'read', ref}).".into(),
+                        paths: vec![],
+                    },
+                ],
+            }),
+            always_declared: false,
+            service_id: "kernel.followup".into(),
+            service_version: 11,
+            completion: RegisteredToolCompletion::Result,
+            lifetime: None,
+            operation: ToolOperation::Effect,
+            examples: None,
+            source: None,
+        }),
+        schema: json!({
+            "type":"object",
+            "properties":{
+                "action":{"type":"string","enum":["register","list","get","control","occurrences","occurrence","sources","arrange","route","backlog","jobs","read"]},
+                "instruction":text,
+                "trigger":trigger,
+                "repeat":{"enum":["once","each"]},
+                "wait":{"type":"object","additionalProperties":false},
+                "followupId":text,
+                "expectedRevision":{"type":"integer","minimum":1},
+                "control":{"enum":["pause","resume","cancel","process_now","discard"]},
+                "ref":text,
+                "occurrenceId":text,
+                "after":{"type":"integer","minimum":0},
+                "name":text,
+                "source":{"type":"object","additionalProperties":true},
+                "filter":{"type":"object"},
+                "timing":{"type":"object","additionalProperties":true},
+                "objectId":text,
+                "threadId":text,
+                "branchId":text,
+                "externalConversationId":{"anyOf":[text,{"type":"null"}]},
+                "firstContact":{"enum":["create_bot_session"]}
+            },
+            "required":["action"],
+            "additionalProperties":false
+        }),
+    }
+}
+
+fn schema_for_version(version: &str) -> Option<ToolSchema> {
+    match version {
+        "11" => Some(schema()),
+        "10" => Some(schema_v10()),
+        _ => None,
+    }
+}
 fn input(catalog: &Arc<Mutex<Catalog>>, call: &ToolCall) -> Result<FollowupToolInput, ExecutionError> {
     let mut input: FollowupToolInput = serde_json::from_value(call.arguments.clone()).map_err(error)?;
     catalog.lock().map_err(error)?.resolve_followup_tool_input(&mut input).map_err(error)?;
@@ -136,9 +257,12 @@ impl ToolExecutor for FollowupTools {
         if cancel.is_cancelled() {
             return Err(error("follow-up cancelled"));
         }
-        let selected = schema();
+        let Some(selected) = schema_for_version(&call.schema_version) else {
+            return Err(error(
+                "follow_up was not selected in the original invocation",
+            ));
+        };
         if call.name != selected.name
-            || call.schema_version != selected.version
             || !frozen.tools.iter().any(|tool|tool.name==call.name && tool.version==call.schema_version)
         {
             return Err(error(
@@ -183,13 +307,15 @@ impl ToolExecutor for FollowupTools {
         if cancel.is_cancelled() {
             return Err(error("follow-up cancelled"));
         }
+        let selected = schema_for_version(&call.schema_version)
+            .ok_or_else(|| error("follow_up was not selected in the original invocation"))?;
         match input(&self.catalog, call)? {
             FollowupToolInput::Arrange { source, filter, .. } => {
                 let p = self
                     .catalog
                     .lock()
                     .map_err(error)?
-                    .prepare_event_tool(c, call.clone(), schema())
+                    .prepare_event_tool(c, call.clone(), selected)
                     .map_err(error)?
                     .load()
                     .map_err(error)?;
@@ -210,7 +336,7 @@ impl ToolExecutor for FollowupTools {
                     .catalog
                     .lock()
                     .map_err(error)?
-                    .prepare_event_tool(c, call.clone(), schema())
+                    .prepare_event_tool(c, call.clone(), selected)
                     .map_err(error)?
                     .load()
                     .map_err(error)?;
@@ -228,7 +354,7 @@ impl ToolExecutor for FollowupTools {
                     .prepare_tool_followup_registration(
                         c,
                         call.clone(),
-                        schema(),
+                        selected,
                         value.registration().expect("register"),
                     )
                     .map_err(error)?;
@@ -251,7 +377,7 @@ impl ToolExecutor for FollowupTools {
                     .prepare_tool_followup_control(
                         c,
                         call.clone(),
-                        schema(),
+                        selected,
                         &followup_id,
                         expected_revision,
                         control,
@@ -269,7 +395,7 @@ impl ToolExecutor for FollowupTools {
                     .catalog
                     .lock()
                     .map_err(error)?
-                    .capture_tool_followups(c, call.clone(), schema())
+                    .capture_tool_followups(c, call.clone(), selected)
                     .map_err(error)?;
                 let p = p.load().map_err(error)?;
                 self.catalog
@@ -289,6 +415,8 @@ impl ToolExecutor for FollowupTools {
         cancel: &CancellationToken,
     ) -> ToolCompletion {
         let result = (|| -> Result<ToolCompletion, ExecutionError> {
+            let selected = schema_for_version(&call.schema_version)
+                .ok_or_else(|| error("follow_up was not selected in the original invocation"))?;
             match input(&self.catalog, call)? {
                 value @ (FollowupToolInput::Arrange { .. }
                 | FollowupToolInput::Backlog { .. }
@@ -297,7 +425,7 @@ impl ToolExecutor for FollowupTools {
                         .catalog
                         .lock()
                         .map_err(error)?
-                        .prepare_event_tool(c, call.clone(), schema())
+                        .prepare_event_tool(c, call.clone(), selected)
                         .map_err(error)?
                         .load()
                         .map_err(error)?;
@@ -323,7 +451,7 @@ impl ToolExecutor for FollowupTools {
                         .catalog
                         .lock()
                         .map_err(error)?
-                        .capture_tool_followups(c, call.clone(), schema())
+                        .capture_tool_followups(c, call.clone(), selected)
                         .map_err(error)?
                         .load()
                         .map_err(error)?;
@@ -354,7 +482,7 @@ impl ToolExecutor for FollowupTools {
                         .prepare_tool_followup_registration(
                             c,
                             call.clone(),
-                            schema(),
+                            selected,
                             value.registration().expect("register"),
                         )
                         .map_err(error)?;
@@ -411,7 +539,7 @@ impl ToolExecutor for FollowupTools {
                         .prepare_tool_followup_control(
                             c,
                             call.clone(),
-                            schema(),
+                            selected,
                             &followup_id,
                             expected_revision,
                             control,
@@ -432,7 +560,7 @@ impl ToolExecutor for FollowupTools {
                         .catalog
                         .lock()
                         .map_err(error)?
-                        .capture_tool_followups(c, call.clone(), schema())
+                        .capture_tool_followups(c, call.clone(), selected)
                         .map_err(error)?;
                     let p = p.load().map_err(error)?;
                     let value = match value {

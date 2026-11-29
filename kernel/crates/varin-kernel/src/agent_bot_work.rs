@@ -17,9 +17,11 @@ pub(super) fn execute(
     }
     if method == "runtime.bot.work.pending" {
         let p: BotWorkPendingParams = serde_json::from_value(params)?;
-        if let Some(minutes) = p.inactivity_minutes { lock()?.configure_bot_inactivity(minutes).map_err(domain)?; }
+        let mut catalog = lock()?;
+        if let Some(minutes) = p.inactivity_minutes { catalog.configure_bot_inactivity(minutes).map_err(domain)?; }
+        if let Some(message_time) = p.message_time { catalog.configure_message_time(message_time).map_err(domain)?; }
         return Ok(serde_json::to_value(
-            lock()?.pending_cold_bot_work().map_err(domain)?,
+            catalog.pending_cold_bot_work().map_err(domain)?,
         )?);
     }
     if method == "runtime.bot.work.hold" {

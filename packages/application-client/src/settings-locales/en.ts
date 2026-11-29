@@ -3583,7 +3583,7 @@ export const settingsDict = {
   "settings.models.removeCredential": "Remove credential",
   'settings.page.harness.context.messageTime.title': 'Time information',
   'settings.page.harness.context.messageTime.enabled': 'Include time information',
-  'settings.page.harness.context.messageTime.description': 'Include the sending time and time zone with new messages. Tool calls in the same turn reuse this observation. Off by default.',
+  'settings.page.harness.context.messageTime.description': 'Include the sending or delivery time and time zone with new turn inputs. Tool calls in the same turn reuse this observation.',
   'settings.page.harness.context.messageTime.timeZone': 'Sending time zone',
   'settings.page.harness.context.messageTime.device': 'Follow this device ({timeZone})',
   'settings.page.harness.context.messageTime.custom': 'Choose a time zone',

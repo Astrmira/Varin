@@ -2152,7 +2152,7 @@ fn mode_selection_and_model_call_validation_share_the_frozen_direct_set() {
         let mut request = view(family);
         let prototype = request.binding.tools[0].clone();
         request.binding.tools = crate::tool_disclosure::schemas();
-        for name in ["file_read", "document_read", "script_run", "research_search", "browser_read", "follow_up", "process_spawn", "organization", "threads", "bot_group_write", "mcp_call", "mcp__saved__search"] {
+        for name in ["file_read", "document_read", "script_run", "research_search", "browser_read", "follow_up", "process_spawn", "organization", "threads", "read_thread", "bot_group_write", "mcp_call", "mcp__saved__search"] {
             let mut tool = prototype.clone();
             tool.name = name.into();
             tool.metadata = None;
@@ -2180,7 +2180,8 @@ fn mode_selection_and_model_call_validation_share_the_frozen_direct_set() {
                 ("process_spawn", focus != Bot),
                 ("organization", focus == Bot),
                 ("bot_group_write", focus == Bot),
-                ("threads", matches!(focus, Code | Research | Bot)),
+                ("threads", matches!(focus, General | Code | Research | Bot)),
+                ("read_thread", matches!(focus, General | Code | Research | Bot)),
             ] {
                 assert_eq!(tools.contains(name), expected, "{family}/{focus:?}: declaration of {name}");
                 assert_eq!(crate::tool_disclosure::model_tool_for(&request.binding.tools, request.binding.direct_tools.as_deref(), name).is_ok(), expected,

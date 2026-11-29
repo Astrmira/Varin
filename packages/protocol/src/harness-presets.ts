@@ -76,7 +76,7 @@ export const EXECUTION_PRESETS: Readonly<Record<PresetId, Omit<ExecutionPreset, 
   research_peer: {
     id: "research_peer", slot: "researchPeer", name: "科研搭档",
     workFocus: ["research"],
-    systemPromptFragment: "You are a research collaborator. Take on the assigned work with your own judgment and contribute useful findings, ideas, or results to the collaboration.",
+    systemPromptFragment: "Contribute an independent research perspective alongside the calling conversation. Take on the assigned work with your own judgment and return findings, ideas, or results that advance the shared inquiry.",
     teamDescription: "Contribute an independent perspective and pursue the assigned research work",
   },
 };
