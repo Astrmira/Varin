@@ -48,14 +48,16 @@ it('keeps group controls local and renders all option bodies without executing a
   expect(container.textContent).not.toContain('varin-ui');
 });
 
-it('opens a file from an earlier turn of the publishing branch, including paginated history', async () => {
+it('opens a presentation card’s file from an earlier turn of the publishing branch, including paginated history', async () => {
   const read = vi.fn().mockResolvedValueOnce({ items: [{ id: 'published', runId: source.runId }], nextCursor: null })
     .mockResolvedValueOnce({ items: [], nextCursor: 'older' }).mockResolvedValueOnce({
     items: [{ id: 'source-item', runId: 'prior-run', tool: { role: 'call', callId: 'call' } }], nextCursor: null,
   });
   const fileTarget = vi.fn().mockResolvedValue({ kind: 'document', root: '/project', workspaceId: 'original-workspace', resourceId: 'report.md' });
   const api = { family: { read }, fileTarget } as unknown as ThreadsAPI;
-  await act(async () => root.render(<GroupReplyContent id="room-post" text={block({ type: 'object', ref: 'file:call/report.md' })} source={source} api={api} onOpenWork={onOpenWork} />));
+  await act(async () => root.render(<GroupReplyContent id="room-post" text={block({ type: 'cards', items: [{ title: 'Report', detail: 'Ready for review', ref: 'file:call/report.md' }] })} source={source} api={api} onOpenWork={onOpenWork} />));
+  expect(container.querySelector('article')?.textContent).toContain('Ready for review');
+  expect(read).not.toHaveBeenCalled();
   await openObject();
   expect(read.mock.calls.map(([, params]) => [params.threadId, params.branchId, params.runId, params.query.beforeId, params.cursor])).toEqual([
     [source.threadId, source.branchId, source.runId, undefined, undefined],

@@ -20,6 +20,7 @@ export interface ConversationPresentation {
   uiEmbeds?: Record<string, import('@/lib/interactive-ui/embed-projection').UiEmbedPlacement>;
   uiCards?: Record<string, UiCardProjection>;
   sourceEntry?(callId: string): string | undefined;
+  findMaterial?(snapshotId: string): { title: string; finalUrl?: string } | undefined;
   liveGeneration?: import('@/lib/agent-runtime/thread-projection').ProgressActivity;
   quote(text: string): void;
   revealQuestion?(operationId: string): void;

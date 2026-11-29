@@ -13,11 +13,11 @@ import { appendThreadDraftText } from '@/lib/agent-runtime/threadNavigation';
 import { toast } from '@/components/ui';
 
 const record = (value: unknown): Record<string, unknown> | undefined => value !== null && typeof value === 'object' && !Array.isArray(value) ? value as Record<string, unknown> : undefined;
-type Material = PdfMaterialCitation & { title: string; format?: OfficeFormat; section?: string; objectId?: string; web?: WebSourceCitation };
+type Material = PdfMaterialCitation & { title: string; finalUrl?: string; format?: OfficeFormat; section?: string; objectId?: string; web?: WebSourceCitation };
 const officeFormat = (value: unknown): value is OfficeFormat => value === 'docx' || value === 'xlsx' || value === 'pptx';
 
 /** Inspect only the Web domain's explicit FetchResult/WebSearchResult fields. Hashes are never authority. */
-function threadPdfMaterials(data: unknown): Material[] {
+export function threadMaterialsFromResult(data: unknown): Material[] {
   const result = record(data);
   if (!result) return [];
   const candidates = Array.isArray(result.papers) ? result.papers.map(paper => ({ status: 'ok', snapshot: record(record(paper)?.source)?.snapshot })) : Array.isArray(result.items) ? result.items.flatMap(item => {
@@ -40,8 +40,9 @@ function threadPdfMaterials(data: unknown): Material[] {
     const document = record(selected.document);
     const hash = record(document?.source)?.contentHash;
     const overview = record(fetched.overview);
-    const title = typeof selected.title === 'string' ? selected.title : typeof fetched.title === 'string' ? fetched.title : typeof overview?.title === 'string' ? overview.title : typeof fetched.finalUrl === 'string' ? fetched.finalUrl : 'PDF material';
-    found.set(selected.snapshotId, { snapshotId: selected.snapshotId, page: 1, title,
+    const finalUrl = typeof selected.finalUrl === 'string' ? selected.finalUrl : typeof fetched.finalUrl === 'string' ? fetched.finalUrl : undefined;
+    const title = typeof selected.title === 'string' ? selected.title : typeof fetched.title === 'string' ? fetched.title : typeof overview?.title === 'string' ? overview.title : finalUrl || 'Document';
+    found.set(selected.snapshotId, { snapshotId: selected.snapshotId, page: 1, title, finalUrl,
       ...(!document ? { web: { snapshotId: selected.snapshotId, ...(typeof selected.contentHash === 'string' ? { contentHash: selected.contentHash } : {}) } } : {}),
       ...(officeFormat(document?.kind) ? { format: document.kind } : {}),
       ...(typeof hash === 'string' ? { sourceHash: hash } : {}) });
@@ -52,7 +53,7 @@ function threadPdfMaterials(data: unknown): Material[] {
 export function ThreadMaterialLinks({ data }: { data: unknown }) {
   const open = React.useContext(MaterialLinkContext);
   if (!open) return null;
-  return <>{threadPdfMaterials(data).map(material => <Button key={material.snapshotId} type="button" variant="outline" size="sm"
+  return <>{threadMaterialsFromResult(data).map(material => <Button key={material.snapshotId} type="button" variant="outline" size="sm"
     onClick={() => open(material.web ? formatWebSourceCitation(material.web) : formatPdfMaterialCitationUrl(material) + (material.format ? `&format=${material.format}` : ''), material.title)}>{material.title} ↗</Button>)}</>;
 }
 
@@ -79,9 +80,9 @@ export function ThreadMaterials({ api, identity, onAddRegion, children, readOnly
     if (!material || current.current !== owner || !owner.active || host !== getRuntimeEndpointGeneration()) return;
     opening.current?.abort();
     const controller = new AbortController(); opening.current = controller;
-    const select = (kind?: OfficeFormat, isWeb = false) => {
+    const select = (kind?: OfficeFormat, isWeb = false, retainedTitle?: string) => {
       if (controller.signal.aborted || current.current !== owner || !owner.active) return;
-      setSelected({ owner, material: { ...material, title: title || 'Document', ...(kind ? { format: kind } : {}),
+      setSelected({ owner, material: { ...material, title: retainedTitle || title || 'Document', ...(kind ? { format: kind } : {}),
         ...(isWeb ? { web: web ?? { snapshotId: material.snapshotId } } : {}),
         ...(query.get('section') ? { section: query.get('section')! } : {}), ...(query.get('objectId') ? { objectId: query.get('objectId')! } : {}) } });
     };
@@ -90,7 +91,7 @@ export function ThreadMaterials({ api, identity, onAddRegion, children, readOnly
     void api.read(owner.identity, { snapshotId: material.snapshotId, view: 'overview' }, controller.signal).then(result => {
       if (result.status !== 'ok') throw new Error('reason' in result ? result.reason : 'Document unavailable');
       const kind = result.snapshot?.document?.kind;
-      select(officeFormat(kind) ? kind : undefined, !kind);
+      select(officeFormat(kind) ? kind : undefined, !kind, result.snapshot?.title || result.title);
     }).catch(error => { if (!controller.signal.aborted && owner.active) toast.error(String(error)); });
   }, [api, host, owner]);
   const canAddRegion = Boolean(onAddRegion);

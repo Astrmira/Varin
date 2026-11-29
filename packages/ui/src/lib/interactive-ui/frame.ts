@@ -1,3 +1,5 @@
+import { UI_WORK_CSS } from './builtin-modules';
+
 // Runs inside an opaque sandbox. No Host endpoint, credential, or parent DOM is supplied.
 function frameRuntime() {
   const channel = document.documentElement.dataset.channel!;
@@ -77,7 +79,11 @@ function frameRuntime() {
       for (const property of style) copy.style.setProperty(property, style.getPropertyValue(property));
       for (const attribute of [...copy.attributes]) if (/^on/i.test(attribute.name)) copy.removeAttribute(attribute.name);
       if (element instanceof HTMLCanvasElement) { try { const image = document.createElement('img'); image.src = element.toDataURL(); image.style.cssText = copy.style.cssText; copy.replaceWith(image); } catch { copy.textContent = '[Canvas pixels unavailable]'; } }
-      if (element instanceof HTMLInputElement) copy.setAttribute('value', element.value);
+      if (element instanceof HTMLInputElement) {
+        if (element.type !== 'file') copy.setAttribute('value', element.value);
+        copy.toggleAttribute('checked', element.checked);
+      } else if (element instanceof HTMLTextAreaElement) copy.textContent = element.value;
+      else if (element instanceof HTMLOptionElement) copy.toggleAttribute('selected', element.selected);
     });
     clone.querySelectorAll('script,style,link').forEach(element => element.remove());
     const markup = new XMLSerializer().serializeToString(clone);
@@ -195,7 +201,16 @@ function frameRuntime() {
         if (spec.src) { script.src = resolve(message.entry, spec.src); script.async = false; }
         else if (spec.type === 'module') { const url = URL.createObjectURL(new Blob([spec.text], { type: 'text/javascript' })); assets.push(url); script.src = url; }
         else script.textContent = spec.text;
-        const loaded = spec.src || spec.type === 'module' ? new Promise<void>(resolve => { script.onload = () => resolve(); script.onerror = () => { renderState = 'error'; send({ type: 'error', message: '脚本加载失败' }); resolve(); }; }) : null;
+        const loaded = spec.src || spec.type === 'module' ? new Promise<void>(done => {
+          script.onload = () => done();
+          script.onerror = () => {
+            renderState = 'error';
+            const dependencies = spec.type === 'module' ? Object.keys(imports).filter(key => /^https?:\/\/|^\/\//i.test(imports[key]!)) : [];
+            if (spec.src && /^https?:\/\/|^\/\//i.test(spec.src)) dependencies.unshift(spec.src);
+            send({ type: 'script-load-error', dependencies });
+            done();
+          };
+        }) : null;
         dom().append(script);
         if (loaded) await loaded;
       }
@@ -243,12 +258,21 @@ function frameRuntime() {
   };
   addEventListener('mouseup', () => send({ type: 'selection', ...selectionDetails() }));
   // Controls keep their editing/application menus; ordinary content opens the message menu.
-  const ownsMenu = (target: EventTarget | null) => target instanceof Element && target.closest('input,textarea,select,button,a[href],[contenteditable]:not([contenteditable="false"]),canvas,svg,video,audio,[role="application"],[role="button"],[role="slider"],[role="textbox"]');
+  const ownsMenu = (target: EventTarget | null) => target instanceof Element && target.closest('input,textarea,select,button,a[href],[contenteditable]:not([contenteditable="false"]),video,audio,[role="application"],[role="button"],[role="slider"],[role="textbox"]');
+  const ownsScrollKeys = (target: EventTarget | null) => ownsMenu(target) || target instanceof Element && target.closest('canvas,svg');
   window.addEventListener('contextmenu', event => {
     if (event.defaultPrevented || ownsMenu(event.target) || ('pointerType' in event && event.pointerType === 'touch')) return;
-    event.preventDefault();
-    send({ type: 'context-menu', x: event.clientX, y: event.clientY, ...selectionDetails() });
-  });
+    // Register at capture time so authored window handlers can also claim the event.
+    const forward = (current: MouseEvent) => {
+      if (current !== event) return;
+      window.removeEventListener('contextmenu', forward);
+      if (event.defaultPrevented) return;
+      event.preventDefault();
+      send({ type: 'context-menu', x: event.clientX, y: event.clientY, ...selectionDetails() });
+    };
+    window.addEventListener('contextmenu', forward);
+    setTimeout(() => window.removeEventListener('contextmenu', forward), 0);
+  }, true);
   window.addEventListener('keydown', event => {
     if (event.defaultPrevented || ownsMenu(event.target) || !(event.key === 'ContextMenu' || event.shiftKey && event.key === 'F10')) return;
     event.preventDefault();
@@ -272,7 +296,7 @@ function frameRuntime() {
     if (!event.defaultPrevented && !event.ctrlKey && event.deltaY && scrollIntent(event.target, event.deltaY) && document.documentElement.dataset.anchored === 'true') event.preventDefault();
   }, { passive: false });
   window.addEventListener('keydown', event => {
-    if (document.documentElement.dataset.anchored !== 'true' || event.defaultPrevented || event.ctrlKey || event.metaKey || event.altKey || ownsMenu(event.target)) return;
+    if (document.documentElement.dataset.anchored !== 'true' || event.defaultPrevented || event.ctrlKey || event.metaKey || event.altKey || ownsScrollKeys(event.target)) return;
     const away = ['ArrowUp', 'PageUp', 'Home'].includes(event.key) || event.key === ' ' && event.shiftKey;
     if (!away && !['ArrowDown', 'PageDown', 'End', ' '].includes(event.key)) return;
     // The Host owns the outer viewport and computes page/edge distances there.
@@ -285,8 +309,9 @@ function frameRuntime() {
     if (!event.defaultPrevented && touchY !== undefined && y !== undefined && y !== touchY && scrollIntent(event.target, touchY - y) && document.documentElement.dataset.anchored === 'true') event.preventDefault();
     touchY = y;
   }, { passive: false });
-  addEventListener('error', () => { renderState = 'error'; send({ type: 'error', message: '页面运行出错，可查看源码继续修改' }); });
-  addEventListener('unhandledrejection', () => { renderState = 'error'; send({ type: 'error', message: '页面运行出错，可查看源码继续修改' }); });
+  const reportRuntimeError = () => { renderState = 'error'; send({ type: 'error' }); };
+  addEventListener('error', reportRuntimeError);
+  addEventListener('unhandledrejection', reportRuntimeError);
   new ResizeObserver(measure).observe(dom());
   // Overflowing/positioned descendants can change without resizing the work box.
   // Coalesce DOM, resource and font changes with the normal layout observation.
@@ -319,11 +344,11 @@ export function uiFrameDocument(channel: string, inline = false, anchored = fals
     #work :where(pre,code){white-space:pre-wrap;overflow-wrap:anywhere}
     #work :where(img,video,svg,canvas){max-width:100%}
   ` : '';
-  return `<!doctype html><html data-channel="${channel}" data-anchored="${anchored}"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><base href="https://varin.invalid/"><style id="theme"></style><style>html{color-scheme:light dark}:where(body){margin:0;padding:16px;font:14px/1.55 system-ui}*{box-sizing:border-box}img,canvas,svg{max-width:100%}button,input,select,textarea{font:inherit}button{cursor:pointer}a{color:var(--primary)}:focus-visible{outline:2px solid var(--primary);outline-offset:2px}@media(prefers-reduced-motion:reduce){*,*::before,*::after{scroll-behavior:auto!important;animation:none!important;transition:none!important}}${layout}</style></head><body><div id="work"></div><script>(${frameRuntime.toString()})()</script></body></html>`;
+  return `<!doctype html><html data-channel="${channel}" data-anchored="${anchored}"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><base href="https://varin.invalid/"><style id="theme"></style><style>html{color-scheme:light dark}:where(body){margin:0;padding:16px;font:14px/1.55 system-ui}*{box-sizing:border-box}img,canvas,svg{max-width:100%}button,input,select,textarea{font:inherit}button{cursor:pointer}a{color:var(--primary)}:focus-visible{outline:2px solid var(--primary);outline-offset:2px}@media(prefers-reduced-motion:reduce){*,*::before,*::after{scroll-behavior:auto!important;animation:none!important;transition:none!important}}${layout}</style><style id="varin-controls-style">${UI_WORK_CSS}</style></head><body><div id="work"></div><script>(${frameRuntime.toString()})()</script></body></html>`;
 }
 export function uiThemeCss(element: Element = document.body) {
   const computed = getComputedStyle(document.documentElement);
-  const vars = ['background', 'foreground', 'muted', 'muted-foreground', 'primary', 'primary-foreground', 'border', 'card', 'card-foreground'].map(name => `--${name}:${computed.getPropertyValue(`--${name}`)};`).join('');
+  const vars = ['background', 'foreground', 'muted', 'muted-foreground', 'primary', 'primary-foreground', 'border', 'card', 'card-foreground', 'destructive'].map(name => `--${name}:${computed.getPropertyValue(`--${name}`)};`).join('');
   const typography = getComputedStyle(element);
   return `:root{${vars}color-scheme:${document.documentElement.classList.contains('dark') ? 'dark' : 'light'}}:where(html){background:var(--background);color:var(--foreground)}:where(body){font-family:${typography.fontFamily};font-size:${typography.fontSize};line-height:${typography.lineHeight}}`;
 }

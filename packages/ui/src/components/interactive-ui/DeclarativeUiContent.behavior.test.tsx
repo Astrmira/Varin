@@ -42,6 +42,27 @@ beforeEach(() => {
 });
 afterEach(() => { act(() => root.unmount()); container.remove(); vi.unstubAllGlobals(); });
 const choice = { type: 'choice', key: 'hair', label: 'Hair', options: ['Short', 'Long'], action: 'Continue' };
+it('mounts inline presentation cards without registering or attaching a UI view', async () => {
+  const content = '```varin-ui\n' + JSON.stringify({ type: 'cards', label: 'Estimates', items: [{ title: 'Plan A', value: '$99', detail: 'Before tax.' }], note: 'Monthly.' }) + '\n```';
+  await act(async () => root.render(<ConversationContext.Provider value={presentation}>
+    <ChatTextSourceContext.Provider value={{ role: 'assistant', entryId: 'native-message', text: content, offset: 12 }}>
+      <ConversationContent content={content} messageId="display-id" renderMarkdown={text => <p>{text}</p>} />
+    </ChatTextSourceContext.Provider>
+  </ConversationContext.Provider>));
+  expect(container.querySelector('article')?.textContent).toContain('Plan A$99Before tax.');
+  expect(container.textContent).toContain('Monthly.');
+  expect(api.registerFragment).not.toHaveBeenCalled();
+  expect(api.attach).not.toHaveBeenCalled();
+});
+
+it('renders a fixed card work revision without a live view lease', async () => {
+  const session = uiSession('card-work', presentation.identity, getRuntimeEndpointGeneration());
+  await act(async () => root.render(<ConversationContext.Provider value={presentation}><DeclarativeUiContent
+    node={normalizeConversationUi({ type: 'cards', items: [{ title: 'First revision', value: '$99' }] })} sourceKey={session.key} session={session} source={{ ref: 'ui:original@1' }} />
+  </ConversationContext.Provider>));
+  expect(container.querySelector('article')?.textContent).toBe('First revision$99');
+  expect(api.attach).not.toHaveBeenCalled();
+});
 async function render(value: unknown, branchId = 'main') {
   await act(async () => root.render(<ConversationContext.Provider value={{ ...presentation, identity: { ...presentation.identity, branchId } }}><DeclarativeUiContent node={normalizeConversationUi(value)} sourceKey="message:offset:0" fragment={{ messageId: 'message', fragmentKey: 'offset:0' }} /></ConversationContext.Provider>));
 }
@@ -145,9 +166,9 @@ it('shows required-field errors and resets a removed selected meaning without af
   await render(form); await action(); expect(compose).not.toHaveBeenCalled(); expect(container.textContent).toContain('ui.fragment.required');
   await choose(0); await action(); expect(compose.mock.lastCall?.[0].text).toContain('Budget：10');
   await act(async () => { const input = container.querySelector<HTMLInputElement>('input[type="range"]')!; input.value = '35'; input.dispatchEvent(new window.Event('input', { bubbles: true })); });
-  expect(container.querySelector('output')?.textContent).toBe('35 hours');
+  expect(container.querySelector<HTMLInputElement>('input[type="number"]')?.value).toBe('35');
   await render({ ...form, fields: [{ ...form.fields[0], options: ['Long'] }, form.fields[1]] });
-  expect(container.textContent).toContain('ui.fragment.reselect'); expect(container.querySelector('output')?.textContent).toBe('35 hours');
+  expect(container.textContent).toContain('ui.fragment.reselect'); expect(container.querySelector<HTMLInputElement>('input[type="number"]')?.value).toBe('35');
 });
 
 it('supports complete streamed previews then aligns the same values with the committed source', async () => {

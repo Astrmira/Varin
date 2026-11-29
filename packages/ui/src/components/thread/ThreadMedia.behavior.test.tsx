@@ -100,6 +100,19 @@ it('does not reinterpret obsolete inline attachments or malformed declared media
   expect(container.querySelector('img')).toBeNull(); expect(api.mediaRead).not.toHaveBeenCalled();
 });
 
+it('loads retained MCP audio when requested and releases its player URL when the view unmounts', async () => {
+  const audio = { ...media, media_type: 'audio/wav' };
+  const holder = { kind: 'operation', operationId: 'mcp', output: 'mcp_task_result' } as const;
+  const api = { mediaRead: vi.fn<ThreadsAPI['mediaRead']>(async input => response(input, audio)) };
+  await act(async () => renderContent(<ThreadMedia api={api} identity={identity} holder={holder} media={audio} partIndex={0} />));
+  expect(api.mediaRead).not.toHaveBeenCalled();
+  await click(dict['chat.media.playAudio']);
+  expect(container.querySelector('audio[controls]')?.getAttribute('src')).toBe('blob:media-1');
+  expect(api.mediaRead.mock.calls[0]?.[0].holder).toEqual(holder);
+  await act(async () => root.render(null));
+  expect(URL.revokeObjectURL).toHaveBeenCalledWith('blob:media-1');
+});
+
 it('saves retained image bytes through the workspace file owner, gates repeated clicks and preserves the image after save failure', async () => {
   const { RuntimeAPIContext } = await import('@/contexts/runtimeAPIContext');
   let rejectSave!: (reason: Error) => void;

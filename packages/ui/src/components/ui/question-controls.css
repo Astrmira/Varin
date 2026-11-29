@@ -5,6 +5,17 @@
 .question-field-number { flex-shrink: 0; color: var(--muted-foreground); font-size: var(--text-micro); font-variant-numeric: tabular-nums; font-weight: 400; }
 .question-field-meta { flex-shrink: 0; margin-inline-start: auto; color: var(--muted-foreground); font-size: var(--text-micro); font-weight: 400; }
 .question-choices { display: flex; flex-direction: column; gap: 2px; min-width: 0; }
+.question-selection-count { display: block; padding-inline: 10px; color: var(--muted-foreground); font-size: var(--text-meta); }
+.question-choice-trigger { display: flex; align-items: center; justify-content: space-between; gap: .75rem; min-height: 36px; width: 100%; padding: .4rem .65rem; border: 1px solid var(--border); border-radius: 7px; text-align: start; font-size: var(--text-meta); }
+.question-choice-trigger > span { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.question-choice-trigger .question-selection-count { padding: 0; }
+.question-choice-trigger svg { width: 1em; height: 1em; flex: none; }
+.question-choice-trigger:hover:not(:disabled) { background: var(--interactive-hover); }
+.question-choice-positioner { z-index: var(--z-popover, 70); }
+.question-choice-popup { display: flex; flex-direction: column; gap: 4px; width: min(max(var(--anchor-width), 13rem), var(--available-width)); max-height: min(21rem, var(--available-height)); overflow: hidden; padding: 5px; background: var(--popover); color: var(--popover-foreground); border: 1px solid var(--border); border-radius: 9px; box-shadow: 0 8px 24px #0002; }
+.question-choice-popup .question-choices { overflow: auto; overscroll-behavior: contain; }
+.question-choice-search { width: 100%; min-width: 0; padding: .5rem .65rem; border: 1px solid var(--border); border-radius: 6px; background: var(--background); font-size: var(--text-meta); }
+@media (pointer: coarse) { .question-choice, .question-choice-trigger, .question-choice-search, .question-supplement-toggle { min-height: 44px; } }
 .question-choice { position: relative; display: flex; align-items: flex-start; gap: 10px; min-width: 0; padding: 9px 10px; border-radius: 7px; cursor: pointer; color: var(--foreground); font-size: var(--text-markdown); line-height: 1.65; transition: background-color var(--motion-dur-fade, 160ms) var(--motion-ease-out, ease); }
 .question-choice > input { position: absolute; inset-inline-start: 17px; top: 16px; width: 1px; height: 1px; margin: 0; opacity: 0; }
 .question-choice-label { min-width: 0; flex: 1; white-space: pre-wrap; overflow-wrap: anywhere; }

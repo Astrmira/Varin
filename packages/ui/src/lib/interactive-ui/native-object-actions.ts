@@ -21,7 +21,7 @@ export function useNativeObjectOpener() {
     const plan = ref.startsWith('plan:') && conversation.api.plan ? await conversation.api.plan.read(conversation.identity) : undefined;
     if (host !== getRuntimeEndpointGeneration()) throw new Error(t('ui.native.connectionChanged'));
     const object = resolveNativeObject(ref, { snapshot: conversation.snapshot, threads: useThreadStore.getState().threads, plan,
-      usage: useThreadContextUsageStore.getState().views[contextUsageKey(conversation.identity)]?.usage });
+      usage: useThreadContextUsageStore.getState().views[contextUsageKey(conversation.identity)]?.usage, findMaterial: conversation.findMaterial });
     if (object.kind === 'unavailable') throw new Error(object.title);
     if (object.kind === 'thread') { await openThreadFromNavigation(object); return; }
     if (object.kind === 'file') { await conversation.openFile(object.callId, object.path); return; }
@@ -39,7 +39,7 @@ export function useNativeObjectActions() {
     const host = getRuntimeEndpointGeneration();
     const plan = ref.startsWith('plan:') && conversation.api.plan ? await conversation.api.plan.read(conversation.identity) : undefined;
     const object = resolveNativeObject(ref, { snapshot: conversation.snapshot, threads: useThreadStore.getState().threads, plan,
-      usage: useThreadContextUsageStore.getState().views[contextUsageKey(conversation.identity)]?.usage });
+      usage: useThreadContextUsageStore.getState().views[contextUsageKey(conversation.identity)]?.usage, findMaterial: conversation.findMaterial });
     if (object.kind === 'unavailable') throw new Error(object.title);
     // Only a resolved file owner may confer a readable file reference; paths alone are not evidence.
     if (object.kind === 'file') {

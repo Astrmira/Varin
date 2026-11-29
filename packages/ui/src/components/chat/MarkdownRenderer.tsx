@@ -1,7 +1,7 @@
 import React from 'react';
 import { lazyWithChunkRecovery } from '@/lib/chunkLoadRecovery';
 import { cn } from '@/lib/utils';
-import { parseConversationContent } from '@varin/application-client';
+import { conversationContentText } from '@varin/application-client';
 import { ConversationPreviewContext } from '@/components/conversation/ConversationContext';
 import { ChatTextSourceContext } from '@/components/conversation/chatTextSourceContext';
 import { loadMarkdownRendererModule } from './markdownRendererLoader';
@@ -36,7 +36,7 @@ const MarkdownFallback = (props: { content?: unknown; className?: unknown; varia
 
   return (
     <div className={cn('break-words w-full min-w-0 whitespace-pre-wrap', fallbackContentClassName(props.variant), typeof props.className === 'string' ? props.className : undefined)}>
-      {parseConversationContent(props.content, { role: !preview && source?.role === 'assistant' && (props.variant ?? 'assistant') === 'assistant' ? 'assistant' : 'text', streaming: props.isStreaming }).filter(part => part.kind !== 'pending').map(part => part.kind === 'markdown' ? part.text : part.raw).join('')}
+      {conversationContentText(props.content, { role: !preview && source?.role === 'assistant' && (props.variant ?? 'assistant') === 'assistant' ? 'assistant' : 'text', streaming: props.isStreaming, omitPending: true })}
     </div>
   );
 };

@@ -510,7 +510,7 @@ export interface VarinDesktopCommandMap {
   desktop_browser_read: { args: import('@varin/protocol').BrowserReadRequest; result: import('@varin/protocol').BrowserObservation };
   desktop_browser_control: { args: { pageId: string; paused: boolean }; result: import('@varin/protocol').BrowserPage };
   desktop_capture_page_rect: {
-    args: { x?: number; y?: number; width?: number; height?: number };
+    args: { x?: number; y?: number; width?: number; height?: number; format?: 'jpeg' | 'png' };
     result: DesktopCaptureResult;
   };
   desktop_save_markdown_file: { args: { defaultFileName: string; content: string }; result: string | null };

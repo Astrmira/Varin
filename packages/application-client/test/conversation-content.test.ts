@@ -1,8 +1,14 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { parseConversationContent, normalizeConversationUi, conversationUiText, migrateConversationUiState, createConversationContentParser } from '../src/conversation-content.js';
+import { parseConversationContent, normalizeConversationUi, conversationUiText, conversationContentText, migrateConversationUiState, createConversationContentParser } from '../src/conversation-content.js';
 const definition = { type: 'choice', label: '发型', options: ['短发', '长发'], action: '继续设计' };
 const fence = (value: unknown) => '```varin-ui\n' + JSON.stringify(value) + '\n```\n';
+
+test('copies card detail, fields, notes and source links in display order', () => {
+  const cards = { type: 'cards', label: 'Estimates', items: [{ title: 'Plan A', value: '$99', detail: '[Price sheet](https://example.test/prices)', fields: [{ label: 'Tax', value: 'Excluded' }], ref: 'file:call/prices.csv' }, { title: 'Plan B', value: '$120' }], note: 'Monthly prices' };
+  assert.equal(conversationContentText(fence(cards), { role: 'assistant' }), 'Estimates\n\nPlan A — $99\n\n[Price sheet](https://example.test/prices)\n\n- Tax: Excluded\n\nfile:call/prices.csv\n\nPlan B — $120\n\nMonthly prices\n');
+  assert.deepEqual(migrateConversationUiState(normalizeConversationUi(definition), normalizeConversationUi(cards), { root: 'label:短发' }).values, Object.create(null));
+});
 
 test('only assistant top-level dedicated fences activate; outer examples, quotes and user content stay opaque', () => {
   const text = 'Before\n\n' + fence(definition) + '\nAfter';

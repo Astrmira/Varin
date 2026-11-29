@@ -3,13 +3,15 @@ import { parseHTML } from 'linkedom';
 import { MarkdownBlockStream, renderMarkdownBlocks, renderMarkdownSync } from './markdownCore';
 import { bindRenderedMarkdownSource } from './sourceBlocks';
 import { captureChatSourceBlock, findChatSourceElement } from '@/components/conversation/chatSelection';
+import { decorateMarkdown, type DecorateContext } from './decorate';
+import { renderMermaidASCII, renderMermaidSVG } from 'beautiful-mermaid';
 vi.mock('dompurify', () => ({ default: { isSupported: true, addHook() {}, sanitize: (html: string) => html } }));
 vi.mock('./markdown-worker', () => ({ highlightCodeInWorker: async () => null }));
 afterEach(() => vi.unstubAllGlobals());
 function rendered(text: string, html = renderMarkdownSync(text), offset = 0) {
   const { document, window } = parseHTML(`<html><body><article data-conversation-source-id="entry" data-conversation-source-offset="${offset}"><div>${html}</div></article></body></html>`);
   vi.stubGlobal('document', document); vi.stubGlobal('Node', window.Node);
-  const root = document.querySelector('article')!, block = root.firstElementChild!;
+  const root = document.querySelector('article')!, block = root.querySelector<HTMLElement>('div')!;
   bindRenderedMarkdownSource(block, text);
   const sources = new Map([[root, { entryId: 'entry', text, offset, role: 'assistant' }]]);
   return { root, block, capture: (selector: string) => captureChatSourceBlock(root.querySelector(selector)!, sources) };
@@ -49,4 +51,17 @@ it('retains CRLF source positions across block streaming and interactive prose s
   const view = rendered(raw, blocks.map(block => `<section>${block.html}</section>`).join(''));
   [...view.block.children].forEach((element, index) => bindRenderedMarkdownSource(element, raw, 0, blocks[index]!.offset));
   expect(view.capture('section:last-child p')?.passages).toEqual([{ entryId: 'entry', start: 9, text: 'Second\r\nline' }]);
+});
+
+it('renders both series from a Mermaid xychart in assistant Markdown', () => {
+  const body = '```mermaid\nxychart-beta\n  x-axis [Jan, Feb, Mar]\n  y-axis "Requests" 0 --> 20\n  bar [3, 9, 14]\n  line [5, 10, 16]\n```';
+  const { block } = rendered(body);
+  const ctx = { labels: {}, mermaidControls: {}, codeBlockLineWrap: false,
+    renderMermaid: (source: string) => ({ svg: renderMermaidSVG(source) }) } as DecorateContext;
+  decorateMarkdown(block, ctx);
+  expect(block.querySelectorAll('[data-markdown="mermaid"] .xychart-bar').length).toBeGreaterThanOrEqual(3);
+  expect(block.querySelector('[data-markdown="mermaid"] .xychart-line')).not.toBeNull();
+  const ascii = rendered(body);
+  decorateMarkdown(ascii.block, { ...ctx, renderMermaid: source => ({ ascii: renderMermaidASCII(source) }) });
+  expect(ascii.block.querySelector('[data-mermaid-render="ascii"]')?.textContent).toContain('Jan');
 });

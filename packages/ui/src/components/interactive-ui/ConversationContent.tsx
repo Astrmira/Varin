@@ -5,6 +5,9 @@ import { ConversationPreviewContext } from '@/components/conversation/Conversati
 import { DeclarativeUiContent } from './DeclarativeUiContent';
 import { useI18n } from '@/lib/i18n';
 import { InteractionDisclosure } from './InteractionDisclosure';
+import { PresentationCards } from './PresentationCards';
+import { NativeObjectContent } from './NativeObjectContent';
+import { cardSources } from '@/lib/interactive-ui/card-source';
 
 /** React owns controls; the Markdown DOM owner only receives original prose slices. */
 export function ConversationContent({ content, messageId, variant = 'assistant', isStreaming, renderMarkdown }: {
@@ -26,6 +29,7 @@ export function ConversationContent({ content, messageId, variant = 'assistant',
       // Native source parts are addressed locally; source.offset belongs only to text selection.
       const fragmentKey = `offset:${part.start}`;
       const sourceKey = source?.contentIdentity ? `${source.contentIdentity}:offset:${part.start}` : `${source?.entryId ?? messageId}:${source?.contentIndex ?? 0}:${fragmentKey}`;
+      if (part.node.type === 'cards') return <PresentationCards key={sourceKey} node={part.node} sources={cardSources(part)} renderObject={ref => <NativeObjectContent refValue={ref} />} />;
       return <DeclarativeUiContent key={sourceKey} node={part.node} sourceKey={sourceKey} isStreaming={isStreaming}
         fragment={source?.entryId ? { messageId: source.entryId, fragmentKey, contentIndex: source.contentIndex } : undefined} />;
     }

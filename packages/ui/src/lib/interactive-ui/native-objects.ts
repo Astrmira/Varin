@@ -8,8 +8,8 @@ import { summarizePlan } from '@/lib/planSummary';
 
 export type NativeObject =
   | { kind: 'thread'; title: string; threadId: string; branchId: string; avatar?: string | null; state?: string }
-  | { kind: 'file'; title: string; callId: string; path: string }
-  | { kind: 'material'; title: string; ref: string }
+  | { kind: 'file'; title: string; callId: string; path: string; directory?: string }
+  | { kind: 'material'; title: string; ref: string; domain?: string; lines?: string; web: boolean }
   | { kind: 'section'; title: string; section: 'plan' | 'recovery' | 'context'; state?: string }
   | { kind: 'unavailable'; title: string };
 export interface NativeObjectFacts {
@@ -18,11 +18,20 @@ export interface NativeObjectFacts {
   plan?: ThreadPlanState;
   planError?: string;
   usage?: { totalTokens: number; contextLimit: number } | null;
+  findMaterial?(snapshotId: string): { title: string; finalUrl?: string } | undefined;
 }
 const unavailable = (title: string): NativeObject => ({ kind: 'unavailable', title });
 /** References select original owner identities. No filesystem URL or arbitrary navigation fallback. */
 export function resolveNativeObject(ref: string, facts: NativeObjectFacts): NativeObject {
-  if (parsePdfMaterialCitationUrl(ref) || parseWebSourceCitation(ref)) return { kind: 'material', title: ref, ref };
+  const web = parseWebSourceCitation(ref);
+  const citation = web ?? parsePdfMaterialCitationUrl(ref);
+  if (citation) {
+    const material = facts.findMaterial?.(citation.snapshotId);
+    let domain: string | undefined;
+    if (material?.finalUrl) try { domain = new URL(material.finalUrl).hostname || undefined; } catch { /* Local sources have no domain. */ }
+    const lines = web?.startLine ? `L${web.startLine}${web.endLine && web.endLine !== web.startLine ? `–L${web.endLine}` : ''}` : undefined;
+    return { kind: 'material', title: material?.title || t('ui.native.material'), ref, domain, lines, web: Boolean(web) };
+  }
   const snapshot = facts.snapshot;
   const child = childTaskRows(snapshot?.children ?? [], snapshot?.childExecutions ?? [], snapshot?.childActivity)
     .find(row => row.child.child_thread_id === ref || row.child.operation_id === ref);
@@ -39,7 +48,9 @@ export function resolveNativeObject(ref: string, facts: NativeObjectFacts): Nati
     if (!match) return unavailable(t('ui.native.invalidFile'));
     try { const callId = decodeURIComponent(match[1]!), path = decodeURIComponent(match[2]!);
       if (!callId || !path || [...path].some(character => character.charCodeAt(0) < 32)) return unavailable(t('ui.native.invalidFile'));
-      return { kind: 'file', title: path, callId, path };
+      const separator = Math.max(path.lastIndexOf('/'), path.lastIndexOf('\\'));
+      const directory = separator < 0 ? undefined : path.slice(0, separator || 1);
+      return { kind: 'file', title: path.slice(separator + 1) || path, callId, path, directory };
     } catch { return unavailable(t('ui.native.invalidFile')); }
   }
   if (ref.startsWith('plan:')) {

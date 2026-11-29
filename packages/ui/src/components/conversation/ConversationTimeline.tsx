@@ -2,6 +2,7 @@ import { shareSnapshot } from '@/lib/agent-runtime/structural-sharing';
 import type { ThreadStreamingStore } from '@/lib/agent-runtime/thread-streaming-store';
 import { countUiWork } from '@/lib/performance-observation';
 import React from 'react';
+import { threadMaterialsFromResult } from '@/components/thread/ThreadMaterials';
 import { InlineUiViews } from '@/components/interactive-ui/InlineUiViews';
 import { presentInvocation, invocationData } from './toolInvocation';
 import { prepareUiEmbeds } from '@/lib/interactive-ui/embed-projection';
@@ -67,6 +68,19 @@ function Timeline({ api, identity, snapshot, history, runUsage, historyReady, hi
     return next;
   }, [history, snapshot, runUsage, toolProgress, projector]);
   const entries = React.useMemo(() => contextTimelineEntries(view.entries, snapshot), [view.entries, snapshot]);
+  const findMaterial = React.useMemo(() => {
+    let index: Map<string, ReturnType<typeof threadMaterialsFromResult>[number]> | undefined;
+    return (snapshotId: string) => {
+      if (!index) {
+        index = new Map();
+        for (const entry of view.entries) {
+          if (entry.type !== 'message' || entry.message.role !== 'toolResult') continue;
+          for (const material of threadMaterialsFromResult(entry.message.details)) index.set(material.snapshotId, material);
+        }
+      }
+      return index.get(snapshotId);
+    };
+  }, [view.entries]);
   const openContext = React.useCallback((runId?: string) => openThreadContext(identity, cwd, runId, readOnly), [identity, cwd, readOnly, openThreadContext]);
   const head = history.at(-1)?.id ?? null;
   const sourceView = React.useRef(view);
@@ -241,8 +255,8 @@ function Timeline({ api, identity, snapshot, history, runUsage, historyReady, hi
   }, [fileTarget, identity]);
   const forkEntry = React.useCallback<NonNullable<ChatTimelineProps['onFork']>>(entry => onFork?.(entry.id), [onFork]);
   const recoverEntry = React.useCallback<NonNullable<ChatTimelineProps['onRecover']>>(entry => onRecover?.(entry.id), [onRecover]);
-  const context = React.useMemo(() => ({ api, identity, head, fileDirectory: cwd, readOnly, quote: onQuote, revealQuestion: onQuestion, openFile, fileTarget, openContext, memory, followups: snapshot?.followups, snapshot, openSection: onOpenSection, toolExecutions: view.toolExecutions, uiCards, uiInlineViews: true, uiEmbeds: uiPlacement.embeds, sourceEntry, renderExtras, liveGeneration, resourceTargets, unavailableResources }),
-    [api, identity, head, cwd, readOnly, onQuote, onQuestion, openFile, fileTarget, openContext, memory, view.toolExecutions, uiCards, uiPlacement, snapshot, onOpenSection, sourceEntry, renderExtras, liveGeneration, resourceTargets, unavailableResources]);
+  const context = React.useMemo(() => ({ api, identity, head, fileDirectory: cwd, readOnly, quote: onQuote, revealQuestion: onQuestion, openFile, fileTarget, openContext, memory, followups: snapshot?.followups, snapshot, openSection: onOpenSection, toolExecutions: view.toolExecutions, uiCards, uiInlineViews: true, uiEmbeds: uiPlacement.embeds, sourceEntry, renderExtras, liveGeneration, resourceTargets, unavailableResources, findMaterial }),
+    [api, identity, head, cwd, readOnly, onQuote, onQuestion, openFile, fileTarget, openContext, memory, view.toolExecutions, uiCards, uiPlacement, snapshot, onOpenSection, sourceEntry, renderExtras, liveGeneration, resourceTargets, unavailableResources, findMaterial]);
   return <ConversationContext.Provider value={context}>{preparedEntry === entryKey && <ChatTimeline historyCursorFor={historyCursorFor} key={entryKey} sessionId={timelineKey} cwd={cwd} earlierHistory={earlierHistory} navigation={navigation}
     onScrollContainerChange={onScrollContainerChange}
     entries={entries} toolExecutions={view.toolExecutions} liveAssistant={liveAssistant} liveUser={liveUser} liveUserStatus={liveUserStatus} leafId={head}

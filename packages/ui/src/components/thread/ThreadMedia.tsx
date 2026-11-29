@@ -30,7 +30,10 @@ function MediaView({ api, identity, holder, media, partIndex, host, thumbnail = 
   const [expanded, setExpanded] = React.useState(false);
   const runtime = React.useContext(RuntimeAPIContext);
   const [saveDirectory, setSaveDirectory] = React.useState('');
-  const [saveName, setSaveName] = React.useState(`image-${partIndex}.${media.media_type === 'image/jpeg' ? 'jpg' : media.media_type.split('/')[1] || 'bin'}`);
+  const [kind, subtype] = media.media_type.split(';', 1)[0]!.split('/');
+  const player = kind === 'audio' || kind === 'video' ? kind : undefined;
+  const extension = subtype === 'jpeg' ? 'jpg' : media.media_type === 'audio/mpeg' ? 'mp3' : subtype || 'bin';
+  const [saveName, setSaveName] = React.useState(`${kind === 'image' ? 'image' : player ?? 'attachment'}-${partIndex}.${extension}`);
   const [saving, setSaving] = React.useState(false);
   const [savedPath, setSavedPath] = React.useState<string>();
   const [saveError, setSaveError] = React.useState<string>();
@@ -48,7 +51,7 @@ function MediaView({ api, identity, holder, media, partIndex, host, thumbnail = 
     objectUrl.current = undefined; loaded.current = null;
   }, []);
   React.useEffect(() => clear, [clear]);
-  const image = media.media_type.startsWith('image/');
+  const image = kind === 'image';
   const load = React.useCallback(async () => {
     clear();
     const controller = new AbortController(); pending.current = controller;
@@ -124,16 +127,24 @@ function MediaView({ api, identity, holder, media, partIndex, host, thumbnail = 
   </>;
   return <figure ref={element => { figure.current = element; quoteTarget(element); }} data-chat-quote-object={api.attachments ? true : undefined} className={thumbnail ? "tool-viewed-image-media" : "my-2 max-w-full space-y-2"} aria-label="Stored media">
     {imageReference !== undefined && <figcaption className="typography-micro text-muted-foreground">{t('chat.imageReference.token', { number: imageReference })}</figcaption>}
-    {!image && <figcaption className="typography-meta text-muted-foreground">{media.media_type}</figcaption>}
+    {!image && !player && <figcaption className="typography-meta text-muted-foreground">{media.media_type}</figcaption>}
     {error && <p role="alert" className={thumbnail ? "sr-only" : "typography-meta text-destructive"}>{error}</p>}
     {url && image && !displayFailed && <button type="button" className={thumbnail ? "tool-viewed-image" : "block max-w-full overflow-hidden rounded-lg border border-border/70 bg-background"} onClick={() => setExpanded(true)} aria-label={t('chat.media.view')}>
       <img src={url} alt={t('chat.media.image')} className={thumbnail ? "h-full w-full object-contain" : "max-h-[32rem] max-w-full object-contain"} decoding="async" onError={() => {
         setDisplayFailed(true); setError('The browser could not display this image.');
       }} />
     </button>}
+    {url && player && !displayFailed && React.createElement(player, {
+      src: url, controls: true, autoPlay: true, preload: 'metadata', playsInline: player === 'video' ? true : undefined,
+      className: player === 'audio' ? 'block w-full max-w-sm' : 'block max-h-[32rem] max-w-full rounded-md',
+      'aria-label': t(player === 'audio' ? 'chat.media.playAudio' : 'chat.media.playVideo'),
+      onError: () => { setDisplayFailed(true); setError(t('chat.media.playFailed')); },
+    })}
     {!thumbnail && actions}
     {thumbnail && api.attachments && <button type="button" className="typography-micro text-muted-foreground" onClick={() => void quote()}>{t('chat.context.quoteImage')}</button>}
-    {(!url || displayFailed) && !loading && <Button type="button" variant="ghost" size="sm" title={error} onClick={() => void load()}>{t(error ? 'chat.media.retry' : image ? 'chat.media.view' : 'chat.media.read')}</Button>}
+    {(!url || displayFailed && image) && !loading && <Button type="button" variant="ghost" size="sm" title={error} onClick={() => void load()}>
+      {player && !error && <Icon name="play" className="size-4" />}{t(error ? 'chat.media.retry' : image ? 'chat.media.view' : player === 'audio' ? 'chat.media.playAudio' : player === 'video' ? 'chat.media.playVideo' : 'chat.media.read')}
+    </Button>}
     {loading && <span role="status" className="inline-flex items-center gap-2 typography-meta text-muted-foreground"><Icon name="loader-4" className="size-3.5 animate-spin" />{t('chat.media.loading')}</span>}
     {url && image && expanded && <ConversationImageViewer src={url} identity={identity} sourceId={JSON.stringify([holder,partIndex,media])} sourceReference={{ kind: 'chat', thread: identity, itemId: holder.kind === 'history' ? holder.itemId : undefined, passages: [] }} label={saveName} onClose={()=>setExpanded(false)} footer={thumbnail?actions:undefined} />}
   </figure>;

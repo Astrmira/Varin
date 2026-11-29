@@ -1,7 +1,9 @@
 import { parseHTML } from 'linkedom';
 import { afterEach, expect, it, vi } from 'vitest';
 import { bindRenderedMarkdownSource } from '@/components/chat/markdown/sourceBlocks';
-import { captureChatSelection, chatTextSourceOffset, type ChatTextSource } from './chatSelection';
+import { captureChatSelection, captureChatSourceBlock, chatTextSourceOffset, findChatSourceElement, type ChatTextSource } from './chatSelection';
+import { parseConversationContent } from '@varin/application-client';
+import { bindCardSource, cardSources } from '@/lib/interactive-ui/card-source';
 
 // Linkedom supplies the actual rendered tree/walker; its missing Range intersection
 // methods are supplied from explicit text-node boundaries, not source-text matching.
@@ -16,6 +18,27 @@ function selection(html: string, source: ChatTextSource, selectors: string[], vi
   return captureChatSelection(range, new Map([[root, source]]));
 }
 afterEach(() => vi.unstubAllGlobals());
+it('quotes the second card when visible values repeat and can locate the original card', () => {
+  const text = 'Intro\r\n\r\n```varin-ui\r\n' + JSON.stringify({ type: 'cards', items: [{ title: 'Plan A', value: '$99' }, { title: 'Plan B', value: '$99' }] }) + '\r\n```';
+  const part = parseConversationContent(text, { role: 'assistant' })[1]!;
+  if (part.kind !== 'ui') throw new Error('Expected cards');
+  const positions = cardSources(part)!;
+  const { document, window } = parseHTML('<html><body><main data-conversation-source-id="message" data-conversation-source-offset="12"><section data-chat-card-source><article data-chat-card-source><span>$99</span></article><article data-chat-card-source><span>$99</span></article></section></main></body></html>');
+  vi.stubGlobal('document', document); vi.stubGlobal('Node', window.Node); vi.stubGlobal('NodeFilter', { SHOW_TEXT: 4 });
+  const root = document.querySelector('main')!, section = root.querySelector('section')!;
+  bindCardSource(section, positions.block);
+  const cards = section.querySelectorAll('article');
+  cards.forEach((card, index) => bindCardSource(card, positions.items[index]!));
+  const node = cards[1]!.querySelector('span')!.firstChild!;
+  const range = { startContainer: node, startOffset: 0, endContainer: node, endOffset: 3, toString: () => '$99',
+    intersectsNode: (target: Node) => target === node || target.contains(node) } as unknown as Range;
+  const map = new Map([[root, { entryId: 'message', text, offset: 12, role: 'assistant' }]]);
+  const selected = captureChatSelection(range, map);
+  const expected = { entryId: 'message', start: 12 + text.indexOf('{"title":"Plan B"'), text: '{"title":"Plan B","value":"$99"}' };
+  expect(selected).toMatchObject({ text: '$99', cardTitle: 'Plan B', passages: [expected] });
+  expect(captureChatSourceBlock(cards[1]!, map)).toMatchObject({ text: 'Plan B — $99', passages: [expected] });
+  expect(findChatSourceElement(document.body, 'message', expected.start)).toBe(cards[1]);
+});
 const fence = '```varin-ui\n{"type":"choice","label":"Repeat","options":["Repeat"],"action":"Repeat"}\n```\n';
 it('maps prose after a control to its real source occurrence rather than matching hidden JSON or control labels', () => {
   const text = 'Before\n\n' + fence + '\nRepeat';

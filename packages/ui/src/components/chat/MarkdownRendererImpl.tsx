@@ -38,6 +38,7 @@ import {
   applyMarkdownCodeBlockWrapState,
   decorateMarkdown,
   getMarkdownCodeText,
+  extractTableData,
   type DecorateContext,
   type DecorateLabels,
   type MermaidControlOptions,
@@ -57,6 +58,7 @@ import {
 import { streamPerfCount, streamPerfObserve } from '@/stores/utils/streamDebug';
 import { decorateMarkdownImages, preserveMarkdownImage } from './markdown/markdownImages';
 import { useMarkdownImages } from './markdown/useMarkdownImages';
+import { Dialog, DialogContent, DialogTitle } from '@/components/ui/dialog';
 
 type ContentChangeReason = 'text' | 'structural' | 'permission' | 'animation';
 
@@ -805,6 +807,7 @@ const useDecorateContext = (
     disableCodeWrap: t('markdownRenderer.code.actions.disableWrapTitle'),
     copyTable: t('markdownRenderer.table.actions.copyTitle'),
     downloadTable: t('markdownRenderer.table.actions.downloadTitle'),
+    expandTable: t('markdownRenderer.table.actions.expandTitle'),
     copyDiagram: t('markdownRenderer.mermaid.actions.copySourceTitle'),
     downloadDiagram: t('markdownRenderer.mermaid.actions.downloadSvgTitle'),
     zoomInDiagram: t('markdownRenderer.mermaid.actions.zoomInTitle'),
@@ -850,9 +853,11 @@ const useMorphdomMarkdown = ({
   images,
   historyFileLinks = false,
   sourceOffset = 0,
+  onExpandTable,
 }: {
   containerRef: React.RefObject<HTMLDivElement | null>;
   sourceOffset?: number;
+  onExpandTable?: (table: HTMLTableElement, trigger: HTMLElement) => void;
   text: string;
   streaming: boolean;
   cacheKey: string;
@@ -1019,8 +1024,8 @@ const useMorphdomMarkdown = ({
   React.useEffect(() => {
     const container = containerRef.current;
     if (!container) return;
-    return attachMarkdownInteractions(container, ctx);
-  }, [containerRef, ctx]);
+    return attachMarkdownInteractions(container, ctx, onExpandTable);
+  }, [containerRef, ctx, onExpandTable]);
 
   // Apply syntax CSS variables imperatively so they survive morphdom updates.
   React.useEffect(() => {
@@ -1097,6 +1102,7 @@ const MarkdownRendererImpl: React.FC<MarkdownRendererProps> = ({
 
   const syntaxVars = React.useMemo(() => getMarkdownSyntaxVars(currentTheme, variant === 'assistant' ? 'prose' : 'code'), [currentTheme, variant]);
   const ctx = useDecorateContext(currentTheme, live, DEFAULT_MERMAID_CONTROLS);
+  const table = useMarkdownTablePreview({ effectiveDirectory, enableFileReferences, openFileLink });
 
   useMorphdomMarkdown({
     containerRef,
@@ -1110,12 +1116,14 @@ const MarkdownRendererImpl: React.FC<MarkdownRendererProps> = ({
     ink,
     images,
     historyFileLinks: Boolean(openFileLink),
+    onExpandTable: table.open,
   });
 
   const markdownContent = (
     <div className={cn('break-words w-full min-w-0', className)} ref={containerRef}>
       <div className={markdownContentClassName(variant)} data-markdown-content />
       {images.viewer}
+      {table.dialog}
     </div>
   );
 
@@ -1202,6 +1210,7 @@ const SimpleMarkdownRendererImpl: React.FC<{
 
   const syntaxVars = React.useMemo(() => getMarkdownSyntaxVars(currentTheme, variant === 'assistant' ? 'prose' : 'code'), [currentTheme, variant]);
   const ctx = useDecorateContext(currentTheme, false, mermaidControls);
+  const table = useMarkdownTablePreview({ effectiveDirectory, enableFileReferences, disableLinkSafety });
 
   useMorphdomMarkdown({
     containerRef,
@@ -1212,15 +1221,97 @@ const SimpleMarkdownRendererImpl: React.FC<{
     ctx,
     onContentChange,
     images,
+    onExpandTable: table.open,
   });
 
   return (
     <div className={cn('break-words w-full min-w-0', className)} ref={containerRef}>
       <div className={markdownContentClassName(variant)} data-markdown-content />
       {images.viewer}
+      {table.dialog}
     </div>
   );
 };
+
+interface TablePreviewOptions {
+  effectiveDirectory: string;
+  enableFileReferences: boolean;
+  openFileLink?: MarkdownRendererProps['openFileLink'];
+  disableLinkSafety?: boolean;
+}
+
+function useMarkdownTablePreview(options: TablePreviewOptions) {
+  const [source, setSource] = React.useState<{ table: HTMLTableElement; trigger: HTMLElement }>();
+  const open = React.useCallback((table: HTMLTableElement, trigger: HTMLElement) => setSource({ table: table.cloneNode(true) as HTMLTableElement, trigger }), []);
+  return { open, dialog: source && <MarkdownTableDialog {...options} {...source} close={() => setSource(undefined)} /> };
+}
+
+const tableCollator = new Intl.Collator(undefined, { numeric: true, sensitivity: 'base' });
+function compareTableCell(left: string, right: string) {
+  if (left && right && Number.isFinite(Number(left)) && Number.isFinite(Number(right))) return Number(left) - Number(right);
+  return tableCollator.compare(left, right);
+}
+
+function MarkdownTableDialog({ trigger, close, ...preview }: TablePreviewOptions & {
+  table: HTMLTableElement; trigger: HTMLElement; close(): void;
+}) {
+  const { t } = useI18n();
+  return <Dialog open onOpenChange={value => { if (!value) close(); }}>
+    <DialogContent className="max-w-6xl overflow-hidden" finalFocus={() => trigger.isConnected ? trigger : null}>
+      <DialogTitle>{t('markdownRenderer.table.previewTitle')}</DialogTitle>
+      <MarkdownTablePreview {...preview} />
+    </DialogContent>
+  </Dialog>;
+}
+
+function MarkdownTablePreview({ table, effectiveDirectory, enableFileReferences, openFileLink, disableLinkSafety }: TablePreviewOptions & { table: HTMLTableElement }) {
+  const { t } = useI18n();
+  const containerRef = React.useRef<HTMLDivElement>(null);
+  const [data] = React.useState(() => extractTableData(table));
+  const headers = React.useMemo(() => [...table.querySelectorAll<HTMLTableCellElement>('thead th')], [table]);
+  const rows = React.useMemo(() => [...table.querySelectorAll<HTMLTableRowElement>('tbody tr')].filter(row => row.querySelector('td')), [table]);
+  const [sort, setSort] = React.useState<{ column: number; descending: boolean }>();
+  useExternalLinkInteractions({ containerRef, enabled: !disableLinkSafety });
+  usePdfMaterialLinkInteractions({ containerRef });
+  useFileReferenceInteractions({ containerRef, effectiveDirectory, enabled: enableFileReferences });
+  useHistoryFileLinks(containerRef, openFileLink);
+
+  React.useLayoutEffect(() => {
+    containerRef.current?.append(table);
+    const buttons = headers.map((header, column) => {
+      const button = document.createElement('button');
+      button.type = 'button';
+      button.dataset.tableSort = String(column);
+      button.className = 'ml-1 inline-flex min-h-7 min-w-7 items-center justify-center rounded-md text-muted-foreground hover:bg-interactive-hover hover:text-foreground [@media(pointer:coarse)]:min-h-11';
+      button.setAttribute('aria-label', t('markdownRenderer.table.actions.sortBy', { column: data.headers[column] || String(column + 1) }));
+      header.append(button);
+      return button;
+    });
+    return () => { buttons.forEach(button => button.remove()); table.remove(); };
+  }, [table, headers, data, t]);
+
+  React.useLayoutEffect(() => {
+    headers.forEach((header, column) => {
+      const active = sort?.column === column;
+      if (active) header.setAttribute('aria-sort', sort.descending ? 'descending' : 'ascending');
+      else header.removeAttribute('aria-sort');
+      const button = header.querySelector('button[data-table-sort]');
+      if (button) button.textContent = active ? sort.descending ? '↓' : '↑' : '↕';
+    });
+    if (!sort) return;
+    const order = rows.map((row, index) => ({ row, text: data.rows[index]?.[sort.column] ?? '' }));
+    order.sort((left, right) => compareTableCell(left.text, right.text) * (sort.descending ? -1 : 1));
+    for (const { row } of order) row.parentElement?.append(row);
+  }, [headers, rows, data, sort, t]);
+
+  return <div ref={containerRef} tabIndex={0} className="markdown-content min-h-0 overflow-auto" onClick={event => {
+    const button = (event.target as Element).closest<HTMLButtonElement>('button[data-table-sort]');
+    if (button) {
+      const column = Number(button.dataset.tableSort);
+      setSort(previous => ({ column, descending: previous?.column === column && !previous.descending }));
+    }
+  }} />;
+}
 
 export const SimpleMarkdownRenderer = React.memo(SimpleMarkdownRendererImpl, (prev, next) => {
   const prevMermaidControls = prev.mermaidControls ?? DEFAULT_MERMAID_CONTROLS;

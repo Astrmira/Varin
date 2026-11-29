@@ -4,8 +4,17 @@ export interface ConversationUiAction { type: 'compose' | 'copy' | 'reference' |
 interface Base { key: string; label?: string; action?: string | ConversationUiAction }
 export interface ConversationUiChoice extends Base { type: 'choice'; options: { key: string; label: string; content?: string }[]; multiple?: boolean; required?: boolean; allowOther?: boolean }
 export interface ConversationUiInput extends Base { type: 'input'; inputType: 'text' | 'number' | 'range' | 'date' | 'textarea'; required?: boolean; min?: number; max?: number; step?: number; placeholder?: string; unit?: string }
+export interface ConversationUiCard {
+  key: string;
+  title: string;
+  value?: string;
+  detail?: string;
+  fields?: { label: string; value: string }[];
+  ref?: string;
+}
+export interface ConversationUiCards extends Base { type: 'cards'; items: ConversationUiCard[]; note?: string }
 export type ConversationUiField = ConversationUiChoice | ConversationUiInput;
-export type ConversationUiNode = ConversationUiField
+export type ConversationUiNode = ConversationUiField | ConversationUiCards
   | (Base & { type: 'form'; fields: ConversationUiField[] })
   | (Base & { type: 'disclosure'; content: string })
   | (Base & { type: 'tabs'; tabs: { key: string; label: string; content: string }[] })
@@ -27,6 +36,26 @@ export function normalizeConversationUi(value: unknown, fallbackKey = 'root'): C
   const key = v.key === undefined ? fallbackKey : string(v.key, 'key');
   const base: Base = { key };
   if (v.label !== undefined) base.label = string(v.label, 'label');
+  if (v.type === 'cards') {
+    if (!Array.isArray(v.items) || !v.items.length) throw new Error('Cards need items');
+    const items = v.items.map((item, index): ConversationUiCard => {
+      const card = object(item);
+      const result: ConversationUiCard = { key: card.key === undefined ? `item:${index}` : string(card.key, 'item.key'), title: string(card.title, 'item.title') };
+      for (const field of ['value', 'detail', 'ref'] as const) {
+        if (card[field] !== undefined) result[field] = string(card[field], `item.${field}`);
+      }
+      if (card.fields !== undefined) {
+        if (!Array.isArray(card.fields)) throw new Error('Item fields must be an array');
+        result.fields = card.fields.map(field => {
+          const entry = object(field);
+          return { label: string(entry.label, 'item.field.label'), value: string(entry.value, 'item.field.value') };
+        });
+      }
+      return result;
+    });
+    unique(items.map(item => item.key));
+    return { ...base, type: 'cards', items, ...(v.note === undefined ? {} : { note: string(v.note, 'note') }) };
+  }
   if (v.action !== undefined) {
     if (typeof v.action === 'string') base.action = string(v.action, 'action');
     else { const action = object(v.action), type = action.type;
@@ -148,6 +177,7 @@ export function selectedConversationUiOptions(field: ConversationUiChoice, value
 }
 
 export function conversationUiText(node: ConversationUiNode, values?: Record<string, JsonValue>): string {
+  if (node.type === 'cards') return [node.label, ...node.items.map(conversationUiCardText), node.note].filter(Boolean).join('\n\n');
   const lines: string[] = [];
   const fields = conversationUiFields(node);
   const hasOptionContent = fields.some(field => field.type === 'choice' && field.options.some(option => option.content));
@@ -171,6 +201,12 @@ export function conversationUiText(node: ConversationUiNode, values?: Record<str
   if (node.type === 'tabs') lines.push(node.label ?? '', ...node.tabs.map(tab => `${tab.label}\n${tab.content}`));
   if (node.type === 'embed' || node.type === 'object') lines.push(node.label ?? '', node.ref);
   return lines.filter(Boolean).join('\n\n');
+}
+
+export function conversationUiCardText(card: ConversationUiCard): string {
+  const heading = card.value ? `${card.title} — ${card.value}` : card.title;
+  const fields = card.fields?.map(field => `- ${field.label}: ${field.value}`).join('\n');
+  return [heading, card.detail, fields, card.ref].filter(Boolean).join('\n\n');
 }
 export function migrateConversationUiState(previous: ConversationUiNode, next: ConversationUiNode, values: Record<string, JsonValue>): { values: Record<string, JsonValue>; resetKeys: string[] } {
   const old = new Map(conversationUiFields(previous).map(field => [field.key, field]));
@@ -228,9 +264,10 @@ export function createConversationContentParser() {
 /** Readable copy/export projection. Raw history and range offsets remain untouched.
  * No view values are inferred: whole-message exports describe available controls.
  * Unsupported, invalid and unfinished content retains its original source. */
-export function conversationContentText(text: string, options: { role: string; streaming?: boolean }): string {
+export function conversationContentText(text: string, options: { role: string; streaming?: boolean; omitPending?: boolean }): string {
   return parseConversationContent(text, options).map(part => {
     if (part.kind === 'markdown') return part.text;
+    if (part.kind === 'pending' && options.omitPending) return '';
     if (part.kind !== 'ui') return part.raw;
     return conversationUiText(part.node) + (part.raw.endsWith('\n') ? '\n' : '');
   }).join('');

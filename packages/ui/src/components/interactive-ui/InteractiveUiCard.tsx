@@ -25,6 +25,11 @@ import { ContextMenu, ContextMenuTrigger, ContextMenuContent, ContextMenuItem, C
 import { copyTextToClipboard } from '@/lib/clipboard';
 import { useI18n } from '@/lib/i18n';
 import { CHAT_TIMELINE_SCROLL_INTENT_EVENT } from '@/components/conversation/chatTimelineScrollState';
+import { highlightLinesInWorker } from '@/components/chat/markdown/markdown-worker';
+import { getMarkdownSyntaxVars } from '@/components/chat/markdown/markdownSyntaxVars';
+import { getLanguageFromExtension } from '@/lib/toolHelpers';
+import { useOptionalThemeSystem } from '@/contexts/useThemeSystem';
+import { getDefaultTheme } from '@/lib/theme/themes';
 
 export function InteractiveUiCard({ call, ownerCallId, execution, result, cwd, generating }: { call: ChatToolCall; ownerCallId?: string; execution?: ChatToolExecutionState; result?: ChatToolResultMessage; cwd: string; generating: boolean }) {
   const conversation = useOptionalConversationPresentation();
@@ -130,14 +135,14 @@ function UiWorkViewContent({ session, source, files, assets = {}, entry, title, 
       }
       if (anchored) { const anchor = uiInlineAnchor(session)?.element; if (anchor) { const clip = inlineViewportClip(anchor); left = Math.max(left, clip.left); right = Math.min(right, clip.right); top = Math.max(top, clip.top); bottom = Math.min(bottom, clip.bottom); } }
       if (right <= left || bottom <= top) throw new Error(t('ui.content.notVisible'));
-      const image = await invokeDesktop('desktop_capture_page_rect', { x: left, y: top, width: right - left, height: bottom - top }).catch(() => null);
-      if (!image) {
+      const image = await invokeDesktop('desktop_capture_page_rect', { x: left, y: top, width: right - left, height: bottom - top, format: 'png' }).catch(() => null);
+      if (image?.mime !== 'image/png') {
         const rasterId = crypto.randomUUID();
         return new Promise<UiObservation>((resolve, reject) => { captures.current.set(rasterId, { resolve, reject }); send({ type: 'capture', id: rasterId, raster: true,
           bounds: { x: left - rect.x, y: top - rect.y, width: right - left, height: bottom - top } }); });
       }
       observation.stateCapturedAt = observation.capturedAt;
-      observation.image = { mimeType: 'image/png', data: image.base64, method: 'screen', capturedAt: new Date().toISOString(), bounds: { x: left - rect.x, y: top - rect.y, width: right - left, height: bottom - top } };
+      observation.image = { mimeType: image.mime, data: image.base64, method: 'screen', capturedAt: new Date().toISOString(), bounds: { x: left - rect.x, y: top - rect.y, width: right - left, height: bottom - top } };
     }
     return observation;
   }, [ready, send, t, anchored, session]);
@@ -177,6 +182,10 @@ function UiWorkViewContent({ session, source, files, assets = {}, entry, title, 
       }
       if (message.type === 'focus') { session.interacting = message.editing === true; notifyUiSessions(); }
       if (message.type === 'error') setError(t('ui.content.scriptFailed'));
+      if (message.type === 'script-load-error') {
+        const dependencies = Array.isArray(message.dependencies) ? message.dependencies.filter((value: unknown) => typeof value === 'string').join(', ') : '';
+        setError(dependencies ? t('ui.content.networkScriptFailed', { dependencies }) : t('ui.content.scriptLoadFailed'));
+      }
       if (!panel && message.type === 'scroll-intent' && (message.intent === 'away-from-end' || message.intent === 'toward-end')) {
         const anchor = anchored ? uiInlineAnchor(session)?.element : undefined;
         (anchor ?? surface.current)?.dispatchEvent(new CustomEvent(CHAT_TIMELINE_SCROLL_INTENT_EVENT, { bubbles: true, detail: message.intent }));
@@ -308,6 +317,16 @@ function UiWorkViewContent({ session, source, files, assets = {}, entry, title, 
     finally { insertion.dispose(); }
   };
   const startRegion = async () => { try { setRegionImage(await capture(true)); setRectangle(undefined); } catch (failure) { toast.error(String((failure as Error).message)); } };
+  const saveImage = async () => {
+    const menuButton = surface.current?.querySelector<HTMLButtonElement>('[data-ui-inline-menu]');
+    if (menuButton) menuButton.style.visibility = 'hidden';
+    try {
+      const { image } = await capture(true);
+      if (!image) throw new Error(t('ui.content.notVisible'));
+      downloadWork(await (await fetch(`data:${image.mimeType};base64,${image.data}`)).blob(), title, 'png');
+    } catch (failure) { toast.error(failure instanceof Error ? failure.message : String(failure)); }
+    finally { if (menuButton) menuButton.style.visibility = ''; }
+  };
   const regionPoint = (event: React.PointerEvent<HTMLDivElement>) => {
     const rect = event.currentTarget.getBoundingClientRect();
     const bounds = regionImage!.image!.bounds ?? { x: 0, y: 0, width: regionImage!.viewport.width, height: regionImage!.viewport.height };
@@ -365,7 +384,7 @@ function UiWorkViewContent({ session, source, files, assets = {}, entry, title, 
   };
   React.useEffect(() => { const escape = (event: KeyboardEvent) => { if (event.key === 'Escape') setRegionImage(undefined); }; window.addEventListener('keydown', escape); return () => window.removeEventListener('keydown', escape); }, []);
   return <ContextMenu><ContextMenuTrigger asChild><section ref={surface} data-interactive-ui data-chat-view-ref={session.viewRef} data-chat-revision-ref={source.ref} tabIndex={0}
-    className={`relative min-w-0 ${panel ? 'flex h-full min-h-0 flex-col bg-background' : 'my-3'}`} aria-label={title}
+    className={`group/ui-work relative min-w-0 ${panel ? 'flex h-full min-h-0 flex-col bg-background' : 'my-3'}`} aria-label={title}
     onContextMenu={event => event.stopPropagation()}
     onKeyDown={event => {
       if (event.target !== event.currentTarget || !(event.key === 'ContextMenu' || event.shiftKey && event.key === 'F10')) return;
@@ -378,8 +397,8 @@ function UiWorkViewContent({ session, source, files, assets = {}, entry, title, 
       <Button size="sm" variant="ghost" onClick={returnInline}>{t('ui.content.return')}</Button>
       <Button size="icon" variant="ghost" aria-label={t('ui.content.more')} onClick={event => showMenu(event.currentTarget)}><Icon name="more" className="size-4" /></Button>
     </header>}
-    {!panel && <button type="button" aria-label={t('ui.content.more')} onClick={event => showMenu(event.currentTarget)}
-      className={`absolute right-0 top-0 z-10 size-7 items-center justify-center rounded text-muted-foreground hover:bg-muted ${mobile ? 'flex' : 'hidden [@media(any-pointer:coarse)]:flex'}`}><Icon name="more" className="size-4" /></button>}
+    {!panel && <button type="button" data-ui-inline-menu aria-label={t('ui.content.more')} onClick={event => showMenu(event.currentTarget)}
+      className={`absolute right-1 top-1 z-10 flex size-8 items-center justify-center rounded-md border border-border bg-popover text-muted-foreground shadow-sm hover:text-foreground [@media(pointer:coarse)]:size-11 ${mobile ? '' : 'pointer-events-none opacity-0 transition-opacity group-hover/ui-work:pointer-events-auto group-hover/ui-work:opacity-100 group-focus-within/ui-work:pointer-events-auto group-focus-within/ui-work:opacity-100 [@media(any-pointer:coarse)]:pointer-events-auto [@media(any-pointer:coarse)]:opacity-100'}`}><Icon name="more" className="size-4" /></button>}
     {visible ? <>
       <div className={`relative min-h-0 ${panel ? 'flex-1' : ''}`}>
         <iframe ref={iframe} title={title} sandbox="allow-scripts" referrerPolicy="no-referrer" srcDoc={frameDoc}
@@ -408,7 +427,7 @@ function UiWorkViewContent({ session, source, files, assets = {}, entry, title, 
         ? <UiSourceView session={session} files={files} entry={entry} title={title} onReturn={returnInline} />
         : <UiWorkView session={session} source={source} files={files} assets={assets} entry={entry} title={title} cwd={cwd} committed={committed} status={status} panel onReturn={() => setFullView(false)} />}
     </DialogContent></Dialog>}
-  </section></ContextMenuTrigger><ContextMenuContent className="min-w-48">
+  </section></ContextMenuTrigger><ContextMenuContent className="min-w-48 data-[ending-style]:invisible">
     {selectedText && <><ContextMenuItem onClick={() => void copyTextToClipboard(selectedText)}>{t('chat.context.copy')}</ContextMenuItem>
       <ContextMenuItem onClick={() => void citeText()}>{t('ui.content.citeText')}</ContextMenuItem><ContextMenuSeparator /></>}
     <ContextMenuItem onClick={() => expand('source')}>{t('ui.content.source')}</ContextMenuItem>
@@ -418,6 +437,7 @@ function UiWorkViewContent({ session, source, files, assets = {}, entry, title, 
     <ContextMenuSeparator />
     <ContextMenuItem onClick={() => void copyTextToClipboard(files[entry] ?? '')}>{t('ui.content.copy')}</ContextMenuItem>
     <ContextMenuItem onClick={() => void downloadUi(files, assets, entry, title, state.current).catch(failure => toast.error(failure.message))}>{t('ui.content.download')}</ContextMenuItem>
+    <ContextMenuItem disabled={!ready || Boolean(regionImage)} onClick={() => void saveImage()}>{t('ui.content.saveVisibleImage')}</ContextMenuItem>
     <ContextMenuItem onClick={reset}>{t('ui.content.reset')}</ContextMenuItem>
   </ContextMenuContent></ContextMenu>;
 }
@@ -425,20 +445,37 @@ function UiWorkViewContent({ session, source, files, assets = {}, entry, title, 
 function UiSourceView({ session, files, entry, title, onReturn }: { session: UiSession; files: Record<string, string>; entry: string; title: string; onReturn(): void }) {
   const { t } = useI18n();
   const [file, setFile] = React.useState(entry);
+  const path = Object.hasOwn(files, file) ? file : entry;
+  const code = files[path] ?? '';
+  const language = getLanguageFromExtension(path) ?? 'text';
+  const theme = useOptionalThemeSystem()?.currentTheme ?? getDefaultTheme(document.documentElement.classList.contains('dark'));
+  const syntaxVars = React.useMemo(() => getMarkdownSyntaxVars(theme), [theme]);
+  const [highlight, setHighlight] = React.useState<{ code: string; language: string; html: string }>();
+  React.useEffect(() => {
+    let current = true;
+    if (code && language !== 'text') void highlightLinesInWorker(code, language).then(lines => {
+      if (current && lines) setHighlight({ code, language, html: lines.join('\n') });
+    });
+    return () => { current = false; };
+  }, [code, language]);
   return <section data-interactive-ui className="flex h-full min-h-0 flex-col" aria-label={title} onContextMenu={event => event.stopPropagation()}>
     <header className="flex items-center gap-2 border-b px-3 py-2 text-sm"><span className="min-w-0 flex-1 truncate">{title}</span>
       <Button size="sm" variant="ghost" onClick={() => openUiSessionPanel(session, 'preview')}>{t('ui.content.preview')}</Button>
       <Button size="sm" variant="ghost" onClick={onReturn}>{t('ui.content.return')}</Button></header>
-    <div className="flex items-center gap-2 p-2"><select aria-label={t('ui.content.source')} value={file in files ? file : entry} onChange={event => setFile(event.target.value)} className="min-w-0 flex-1 rounded border bg-background px-2 py-1 text-sm">
+    <div className="flex items-center gap-2 p-2"><select aria-label={t('ui.content.source')} value={path} onChange={event => setFile(event.target.value)} className="min-w-0 flex-1 rounded border bg-background px-2 py-1 text-sm">
       {Object.keys(files).map(path => <option key={path}>{path}</option>)}</select>
-      <Button size="sm" variant="ghost" onClick={() => void copyTextToClipboard(files[file] ?? files[entry] ?? '')}>{t('ui.content.copy')}</Button></div>
-    <pre className="min-h-0 flex-1 overflow-auto px-4 pb-4 text-xs"><code>{files[file] ?? files[entry] ?? ''}</code></pre>
+      <Button size="sm" variant="ghost" onClick={() => void copyTextToClipboard(code)}>{t('ui.content.copy')}</Button></div>
+    <pre className="min-h-0 flex-1 overflow-auto px-4 pb-4 text-xs" style={syntaxVars as React.CSSProperties}>{highlight?.code === code && highlight.language === language
+      ? <code dangerouslySetInnerHTML={{ __html: highlight.html }} /> : <code>{code}</code>}</pre>
   </section>;
 }
 async function downloadUi(files: Record<string, string>, assets: UiSource['assets'], entry: string, title: string, state?: UiViewState) {
   const html = await createUiExport(files, assets, entry, state, uiThemeCss());
-  const url = URL.createObjectURL(new Blob([html], { type: 'text/html;charset=utf-8' }));
-  const link = document.createElement('a'); link.href = url; link.download = `${title.replace(/[\\/:*?"<>|]/g, '-')}.html`; link.click(); setTimeout(() => URL.revokeObjectURL(url), 0);
+  downloadWork(new Blob([html], { type: 'text/html;charset=utf-8' }), title, 'html');
+}
+function downloadWork(blob: Blob, title: string, extension: 'html' | 'png') {
+  const url = URL.createObjectURL(blob);
+  const link = document.createElement('a'); link.href = url; link.download = `${title.replace(/[\\/:*?"<>|]/g, '-')}.${extension}`; link.click(); setTimeout(() => URL.revokeObjectURL(url), 0);
 }
 export function InteractiveUiPanel({ sessionKey, identity, contentRef, directory, onReturn }: { sessionKey: string; identity?: ThreadIdentity; contentRef?: string; directory?: string; onReturn?(): void }) {
   const { t } = useI18n();

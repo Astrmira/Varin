@@ -5,6 +5,7 @@ import { InteractionDisclosure } from '@/components/interactive-ui/InteractionDi
 import { InteractionTabs } from '@/components/interactive-ui/InteractionTabs';
 import { useI18n } from '@/lib/i18n';
 import { GroupObjectLink } from './GroupObjectLink';
+import { PresentationCards } from '@/components/interactive-ui/PresentationCards';
 
 export function GroupReplyContent({ text, id, source, api, onOpenWork, streaming }: {
   text: string; id: string; source?: BotGroupPost['source']; api?: ThreadsAPI | null;
@@ -20,6 +21,8 @@ export function GroupReplyContent({ text, id, source, api, onOpenWork, streaming
     const node = part.node;
     if (node.type === 'disclosure') return <InteractionDisclosure key={part.start} title={node.label ?? t('ui.fragment.details')}><SimpleMarkdownRenderer content={node.content} enableFileReferences={false} /></InteractionDisclosure>;
     if (node.type === 'tabs') return <InteractionTabs key={part.start} node={node} enableFileReferences={false} />;
+    if (node.type === 'cards') return <PresentationCards key={part.start} node={node} enableFileReferences={false}
+      renderObject={ref => source && api ? <GroupObjectLink source={source} api={api} objectRef={ref} onOpenWork={onOpenWork} /> : <span className="typography-meta">{ref}</span>} />;
     if (node.type === 'object' && source && api) return <GroupObjectLink key={part.start} source={source} api={api} label={node.label} objectRef={node.ref} onOpenWork={onOpenWork} />;
     return <div key={part.start} className="whitespace-pre-wrap break-words">{conversationUiText(node)}</div>;
   })}</>;

@@ -4244,9 +4244,10 @@ const handleInvoke = async (
       }
 
       const image = await browserWindow.webContents.capturePage(rect);
-      const buffer = image.toJPEG(82);
+      const png = args.format === 'png';
+      const buffer = png ? image.toPNG() : image.toJPEG(82);
       return {
-        mime: 'image/jpeg',
+        mime: png ? 'image/png' : 'image/jpeg',
         base64: buffer.toString('base64'),
         width: image.getSize().width,
         height: image.getSize().height,

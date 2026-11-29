@@ -1,6 +1,7 @@
 import { marked } from 'marked';
 import { renderedMarkdownSource, renderedSourceRange } from '@/components/chat/markdown/sourceBlocks';
 import { parseConversationContent, type ChatMemoryPassage } from '@varin/application-client';
+import { renderedCardSource } from '@/lib/interactive-ui/card-source';
 
 interface TextMap { text: string; starts: number[]; ends: number[] }
 type Token = { type: string; raw?: string; text?: string; tokens?: Token[]; items?: Token[];
@@ -113,6 +114,8 @@ const IGNORED = 'button:not([data-bound-reference]), summary, [aria-hidden="true
 export function captureChatSelection(range: Range, sources: ReadonlyMap<HTMLElement, ChatTextSource>, visibleText = range.toString()) {
   const passages: ChatMemoryPassage[] = [];
   let complete = true;
+  let hasCard = false;
+  const cardTitles = new Set<string>();
   let selectedText = '';
   const visibleSource = (element: HTMLElement) => {
     if (!element.isConnected || element.closest('[hidden],[aria-hidden="true"]')) return false;
@@ -132,6 +135,7 @@ export function captureChatSelection(range: Range, sources: ReadonlyMap<HTMLElem
     let start: number | undefined;
     let end: number | undefined;
     let segment: number | undefined;
+    const cards = new Set<Element>();
     const flushPassage = () => {
       if (start !== undefined && end !== undefined && source.entryId) passages.push({ entryId: source.entryId, start: active.offset + start, text: active.text.slice(start, end) });
       start = undefined; end = undefined;
@@ -139,6 +143,24 @@ export function captureChatSelection(range: Range, sources: ReadonlyMap<HTMLElem
     while (walker.nextNode()) {
       const node = walker.currentNode as Text;
       if (node.parentElement?.closest(IGNORED) || !node.data) continue;
+      const card = renderedCardSource(node.parentElement);
+      if (card) {
+        if (!range.intersectsNode(node)) continue;
+        const from = range.startContainer === node ? range.startOffset : 0;
+        const to = range.endContainer === node ? range.endOffset : node.data.length;
+        const part = node.data.slice(from, to);
+        if (!part.trim()) continue;
+        selectedText += part;
+        hasCard = true;
+        if (card.title) cardTitles.add(card.title);
+        flushPassage();
+        segment = undefined;
+        if (source.entryId && !cards.has(card.block)) {
+          cards.add(card.block);
+          passages.push({ entryId: source.entryId, start: source.offset + card.start, text: card.raw });
+        }
+        continue;
+      }
       // The rendered generation can lag React's streaming source. Each painted
       // Markdown block carries its own immutable source, including repeated text.
       const rendered = node.parentElement && renderedMarkdownSource(node.parentElement);
@@ -172,12 +194,21 @@ export function captureChatSelection(range: Range, sources: ReadonlyMap<HTMLElem
     flushPassage();
   }
   const text = visibleText.trim() ? visibleText : '';
-  return { text, passages, complete: complete && passages.length > 0
+  // A card is rendered from structured data. The selection text is readable,
+  // but the exact source slice is JSON and cannot be used for memory extraction.
+  return { text, passages, ...(cardTitles.size ? { cardTitle: [...cardTitles].join(' · ') } : {}), complete: !hasCard && complete && passages.length > 0
     && selectedText.replace(/\s/gu, '') === text.replace(/\s/gu, '') };
 }
 
 /** Find the precise rendered source block, without guessing from DOM text. */
 export function captureChatSourceBlock(element: Element, sources: ReadonlyMap<HTMLElement, ChatTextSource>) {
+  const card = renderedCardSource(element);
+  if (card) {
+    const source = [...sources].find(([root]) => root.contains(card.block))?.[1];
+    if (!source) return undefined;
+    return { text: card.text, kind: 'block' as const, source, cardTitle: card.title, passages: source.entryId
+      ? [{ entryId: source.entryId, start: source.offset + card.start, text: card.raw }] : [] };
+  }
   let block = element.closest<HTMLElement>('[data-chat-source-start][data-chat-source-end]');
   if (block && !['code', 'table'].includes(block.dataset.chatSourceKind ?? '')) block = block.closest<HTMLElement>('li[data-chat-source-start]') ?? block;
   if (!block) return undefined;
@@ -193,7 +224,7 @@ export function captureChatSourceBlock(element: Element, sources: ReadonlyMap<HT
   const text = mapped.text.trimEnd();
   if (!text.trim()) return undefined;
   const offset = source.offset + mapped.start;
-  return { text, kind: block.dataset.chatSourceKind === 'code' ? 'code' as const : 'block' as const,
+  return { text, cardTitle: undefined, kind: block.dataset.chatSourceKind === 'code' ? 'code' as const : 'block' as const,
     source, passages: source.entryId ? [{ entryId: source.entryId, start: offset, text }] : [] };
 }
 
@@ -202,6 +233,12 @@ export function findChatSourceElement(container: Element, entryId: string, start
     if (root.dataset.conversationSourceId !== entryId) continue;
     if (start === undefined) return root;
     const offset = Number(root.dataset.conversationSourceOffset ?? 0);
+    let cardTarget: HTMLElement | undefined;
+    for (const block of root.querySelectorAll<HTMLElement>('[data-chat-card-source]')) {
+      const card = renderedCardSource(block);
+      if (card && offset + card.start <= start && offset + card.end >= (end ?? start)) cardTarget = block;
+    }
+    if (cardTarget) return cardTarget;
     for (const block of root.querySelectorAll<HTMLElement>('[data-chat-source-start][data-chat-source-end]')) {
       const rendered = renderedMarkdownSource(block);
       if (!rendered) continue;

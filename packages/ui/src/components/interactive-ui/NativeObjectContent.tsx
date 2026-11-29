@@ -9,6 +9,8 @@ import { useThreadContextUsageStore, contextUsageKey } from '@/stores/useThreadC
 import { useNativeObjectOpener } from '@/lib/interactive-ui/native-object-actions';
 import { resolveNativeObject, type NativeObject } from '@/lib/interactive-ui/native-objects';
 import { nativePlanObservation } from '@/lib/interactive-ui/native-plan';
+import { FileTypeIcon } from '@/components/icons/FileTypeIcon';
+import { Icon } from '@/components/icon/Icon';
 
 const empty: { plan?: ThreadPlanState; error?: string } = {};
 const noSubscription = () => () => {};
@@ -22,9 +24,16 @@ function useNativeFacts(ref: string) {
     ? nativePlanObservation(conversation.api.plan, conversation.identity, host) : undefined,
   [ref, conversation?.api.plan, conversation?.identity, host]);
   const plan = React.useSyncExternalStore(observer?.subscribe ?? noSubscription, observer?.getSnapshot ?? emptySnapshot, observer?.getSnapshot ?? emptySnapshot);
-  return { conversation, facts: { snapshot: conversation?.snapshot, threads, usage, plan: plan.plan, planError: plan.error } };
+  return { facts: { snapshot: conversation?.snapshot, threads, usage, plan: plan.plan, planError: plan.error, findMaterial: conversation?.findMaterial } };
 }
 function ObjectLabel({ object }: { object: NativeObject }) {
+  if (object.kind === 'file' || object.kind === 'material') {
+    const secondary = object.kind === 'file' ? object.directory : [object.domain, object.lines].filter(Boolean).join(' · ');
+    return <><span className="grid size-8 shrink-0 place-items-center rounded-md bg-muted/70">
+      {object.kind === 'file' ? <FileTypeIcon filePath={object.path} /> : <Icon name={object.web ? 'global' : 'file-text'} className="size-4" />}
+    </span><span className="min-w-0 flex-1"><span className="block truncate font-medium">{object.title}</span>
+      {secondary && <span className="block truncate typography-micro text-muted-foreground">{secondary}</span>}</span></>;
+  }
   return <>{object.kind === 'thread' && <AgentAvatar identity={object.threadId} avatar={object.avatar} size={22} />}
     <span className="min-w-0 flex-1 truncate">{object.title}</span>
     {'state' in object && object.state && <ChildState state={object.state} />}</>;
@@ -38,7 +47,7 @@ export function NativeObjectContent({ refValue }: { refValue: string }) {
   React.useEffect(() => setError(''), [refValue]);
   return <div className="my-2 min-w-0" data-native-object-ref={refValue}>
     {object.kind === 'unavailable' ? <p role="status" className="typography-meta text-muted-foreground">{object.title}</p>
-      : <button type="button" className="flex w-full items-center gap-2 rounded-md px-2 py-1.5 text-left typography-meta hover:bg-interactive-hover" title={refValue}
+      : <button type="button" className={`flex w-full items-center gap-2 rounded-md px-2 py-1.5 text-left typography-meta hover:bg-interactive-hover ${object.kind === 'file' || object.kind === 'material' ? 'border border-border' : ''}`} title={object.kind === 'file' ? object.path : object.title}
         onClick={() => { setError(''); void open(refValue).catch(cause => setError(cause instanceof Error ? cause.message : String(cause))); }}><ObjectLabel object={object} /><span aria-hidden="true">↗</span></button>}
     {error && <p role="alert" className="typography-meta text-destructive">{error}</p>}
   </div>;

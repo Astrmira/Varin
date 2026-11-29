@@ -18,8 +18,6 @@
 .conversation-ui-range { width: min(100%, 30rem); }
 .conversation-ui-range-heading { display: flex; align-items: baseline; gap: 18px; }
 .conversation-ui-range-heading .question-field-title { flex: 1; width: auto; margin: 0; }
-.conversation-ui-range-heading output { flex-shrink: 0; color: var(--foreground); font-size: var(--text-meta); font-variant-numeric: tabular-nums; }
-.conversation-ui-range-heading output span { color: var(--muted-foreground); }
 .conversation-ui-range-input { display: block; appearance: none; width: 100%; height: 28px; margin: 6px 0 0; padding: 0; background: transparent; cursor: pointer; accent-color: var(--primary); }
 .conversation-ui-range-input::-webkit-slider-runnable-track { height: 3px; border-radius: 2px; background: linear-gradient(to right, var(--primary) var(--range-progress), var(--border) var(--range-progress)); }
 .conversation-ui-range-input::-webkit-slider-thumb { appearance: none; width: 14px; height: 14px; margin-top: -5.5px; border: 2px solid var(--background); border-radius: 50%; background: var(--primary); box-shadow: 0 0 0 1px color-mix(in srgb, var(--primary) 40%, transparent); }
@@ -51,3 +49,19 @@
 @media (prefers-reduced-motion: reduce) { .conversation-ui-reveal { transition-property: opacity; } .conversation-ui-disclosure > button > svg { transition: none; } }
 @media (prefers-reduced-motion: reduce) { .conversation-ui-tab::after { transition-property: opacity; } }
 @media (forced-colors: active) { .conversation-ui-range-input { appearance: auto; } .conversation-ui-tab[aria-selected="true"] { border-bottom: 2px solid Highlight; } }
+.conversation-cards { display: grid; gap: 0.65rem; }
+.conversation-cards-label { font-weight: 600; }
+.conversation-cards-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 14rem), 1fr)); gap: 0.55rem; }
+.conversation-card { display: flex; min-width: 0; flex-direction: column; gap: 0.5rem; overflow-wrap: anywhere; border: 1px solid var(--border); border-radius: 0.75rem; padding: 0.85rem; background: var(--card); }
+.conversation-card-title { font-weight: 600; }
+.conversation-card-value { font-size: 1.35em; font-weight: 600; font-variant-numeric: tabular-nums; }
+.conversation-card-fields { display: grid; gap: 0.3rem; font-size: 0.875em; }
+.conversation-card-fields > div { display: flex; justify-content: space-between; gap: 1rem; }
+.conversation-card-fields dt, .conversation-cards-note { color: var(--muted-foreground); }
+.conversation-card-fields dd { margin: 0; text-align: end; }
+.conversation-cards-note { font-size: 0.875em; }
+.conversation-ui-range-value { display: flex; align-items: center; gap: .25rem; color: var(--muted-foreground); font-size: var(--text-meta); }
+.conversation-ui-range-value input { appearance: textfield; width: 6ch; min-height: 30px; padding-inline: .3rem; border: 1px solid transparent; border-radius: 5px; color: var(--foreground); text-align: end; font-variant-numeric: tabular-nums; }
+.conversation-ui-range-value input::-webkit-inner-spin-button { appearance: none; }
+.conversation-ui-range-value input:is(:hover, :focus) { border-color: var(--border); background: var(--background); }
+@media (pointer: coarse) { .conversation-ui-range-value input, .conversation-ui-submit, .conversation-ui-control, .conversation-ui-range-input { min-height: 44px; } }

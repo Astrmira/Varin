@@ -1,4 +1,4 @@
-import { parseConversationContent, type ChatMemoryPassage } from '@varin/application-client';
+import { parseConversationContent, conversationUiText, type ChatMemoryPassage } from '@varin/application-client';
 import type { ChatAssistantMessage, ChatSessionEntry } from './types';
 
 /** Explicit turn capture reads real messages in order, excluding controls/thinking/tools. */
@@ -9,6 +9,10 @@ export function captureAssistantTurn(entries: readonly ChatSessionEntry[], live?
     for (const part of message.content) {
       if (part.type !== 'text') continue;
       for (const segment of parseConversationContent(part.text, { role: 'assistant', streaming: message === live })) {
+        if (segment.kind === 'ui' && segment.node.type === 'cards') {
+          parts.push(conversationUiText(segment.node));
+          if (entryId) passages.push({ entryId, start: offset + segment.start, text: segment.raw });
+        }
         if (segment.kind !== 'markdown') continue;
         if (segment.text.trim()) {
           const text = segment.text.replace(/^(?:\r?\n)+|(?:\r?\n)+$/gu, '');

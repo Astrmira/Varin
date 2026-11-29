@@ -153,7 +153,7 @@ export const ChatContextMenu: React.FC<Pick<ChatTimelineProps,
           const role = roles.size === 1 ? [...roles][0] : undefined;
           const sourceRole = role === 'user' || role === 'assistant' || role === 'tool' ? role : undefined;
           return { kind: 'selection', ...captured, selection: range, sourceRole,
-            title: sourceRole === 'user' ? t('chat.context.userSource') : sourceRole === 'assistant' ? 'Varin' : t('chat.context.quoteSelection'),
+            title: captured.cardTitle || (sourceRole === 'user' ? t('chat.context.userSource') : sourceRole === 'assistant' ? 'Varin' : t('chat.context.quoteSelection')),
             sourceEntryId: captured.passages[0]?.entryId, ...common };
         }
       }
@@ -188,7 +188,7 @@ export const ChatContextMenu: React.FC<Pick<ChatTimelineProps,
     const entry = props.entries.find((row): row is ChatSessionMessageEntry => row.id === source?.entryId && row.type === 'message');
     const body = block ? { text: block.text, passages: block.passages, sourceEntryId: source?.entryId, entry,
       sourceRole: source?.role === 'user' || entry?.message.role === 'user' ? 'user' as const : 'assistant' as const,
-      title: source?.role === 'user' || entry?.message.role === 'user' ? t('chat.context.userSource') : 'Varin', streaming: source?.streaming, ...common } : undefined;
+      title: block.cardTitle || (source?.role === 'user' || entry?.message.role === 'user' ? t('chat.context.userSource') : 'Varin'), streaming: source?.streaming, ...common } : undefined;
     const link = element.closest<HTMLAnchorElement>('a[href]');
     if (link) return { kind: 'link', text: '', ...body, href: link.href, element: link, ...common,
       turn: source?.role === 'assistant' && turn.text ? turn : undefined };

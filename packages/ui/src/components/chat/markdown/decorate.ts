@@ -18,6 +18,7 @@ export type DecorateLabels = {
   disableCodeWrap: string;
   copyTable: string;
   downloadTable: string;
+  expandTable?: string;
   copyDiagram: string;
   downloadDiagram: string;
   zoomInDiagram: string;
@@ -51,6 +52,7 @@ const ICONS = {
   copy: spriteIcon('file-copy'),
   check: spriteIcon('check'),
   download: spriteIcon('download'),
+  expand: spriteIcon('fullscreen'),
   zoomIn: spriteIcon('add'),
   zoomOut: spriteIcon('subtract'),
   fit: spriteIcon('refresh'),
@@ -259,7 +261,7 @@ const decorateCodeBlocks = (root: HTMLElement, ctx: DecorateContext): void => {
 // Tables: wrapper + copy/download toolbars
 // ---------------------------------------------------------------------------
 
-const extractTableData = (table: HTMLTableElement): { headers: string[]; rows: string[][] } => {
+export const extractTableData = (table: HTMLTableElement): { headers: string[]; rows: string[][] } => {
   const headers: string[] = [];
   const rows: string[][] = [];
   const headerCells = table.querySelectorAll('thead th');
@@ -339,6 +341,11 @@ const decorateTables = (root: HTMLElement, labels: DecorateLabels): void => {
 
     toolbar.appendChild(copyGroup);
     toolbar.appendChild(downloadGroup);
+    if (labels.expandTable) {
+      const expand = makeIconButton('expand', labels.expandTable, 'table-expand');
+      expand.classList.add('[@media(pointer:coarse)]:size-11', '[@media(pointer:coarse)]:grid', 'place-items-center');
+      toolbar.appendChild(expand);
+    }
 
     const scroll = document.createElement('div');
     scroll.setAttribute('data-md-table-scroll', '');
@@ -500,6 +507,7 @@ const closeAllMenus = (container: HTMLElement): void => {
 export const attachMarkdownInteractions = (
   container: HTMLElement,
   ctx: DecorateContext,
+  onExpandTable?: (table: HTMLTableElement, trigger: HTMLElement) => void,
 ): (() => void) => {
   const handleClick = (event: MouseEvent) => {
     const target = event.target;
@@ -523,6 +531,13 @@ export const attachMarkdownInteractions = (
     if (action === 'toggle-code-wrap') {
       event.preventDefault();
       ctx.onToggleCodeBlockLineWrap?.();
+      return;
+    }
+
+    if (action === 'table-expand') {
+      const table = actionEl.closest('[data-markdown="table-wrapper"]')?.querySelector('table');
+      if (table instanceof HTMLTableElement) onExpandTable?.(table, actionEl);
+      closeAllMenus(container);
       return;
     }
 

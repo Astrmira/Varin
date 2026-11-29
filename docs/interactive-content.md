@@ -2,17 +2,18 @@
 
 Assistant responses support two interactive tiers alongside normal Markdown/math/tables/Mermaid:
 
-1. **Inline declarative widgets (`varin-ui` fenced JSON)**: Lightweight choices, inputs, forms, disclosures, tabs, embeds, and live native object links placed directly between prose paragraphs.
+1. **Inline declarative blocks (`varin-ui` fenced JSON)** display choices, inputs, forms, disclosures, tabs, embeds, native object links and read-only card grids between prose paragraphs.
 2. **Custom HTML/JS artifacts (`render_ui`)**: Full sandboxed interactive charts, calculators, and custom tools rendered inline at natural content height (or expanded to sidebar/fullscreen).
 
 ## Inline Declarative Blocks (`varin-ui`)
 
 - Only top-level `varin-ui` fences in assistant messages execute (user messages, tool raw outputs, quotes, and nested code examples stay plain text). Incomplete streaming blocks show placeholders; invalid JSON shows readable errors + raw text without auto-calling the model.
-- Supported `type`s: `choice` (`multiple`, `allowOther`), `input` (`text` | `textarea` | `number` | `range` | `date`), `form` (`fields`), `disclosure`, `tabs`, `embed` (`ref: "ui:<id>@<rev>"`), and `object` (`ref: "<nativeRef>"`).
+- Supported `type`s include `choice` (`multiple`, `allowOther`), `input` (`text` | `textarea` | `number` | `range` | `date`), `form` (`fields`), `disclosure`, `tabs`, `embed` (`ref: "ui:<id>@<rev>"`), `object` (`ref: "<nativeRef>"`) and `cards`.
 - **Actions**: String `action` fills an editable draft in the composer; object `action` supports `compose | reference | copy | open | send`. Selections never auto-send — explicit `send` runs through a platform-owned button outside the widget using the normal thread input/queue owner.
-- A choice lets the assistant finish its turn while the user considers the options. Use `ask_user` when execution should wait for an answer. A selectable draft stores each option's full Markdown body in `{key, label, content}`. The card shows the selected body and the compose action includes it in the draft.
+- Long option lists in `choice` and `ask_user` open a searchable menu. Filtering preserves the selected answers and their preview. Multi-select shows the selected count. A selectable draft stores each option's full Markdown body in `{key, label, content}`. The selected body stays visible and the compose action includes it in the draft. Range inputs accept both slider movement and typed numbers, aligned to the slider bounds and step.
+- A `cards` block has optional `label` and `note` and an `items` array. Each item has a `title` and can include a prominent `value`, Markdown `detail`, labelled `fields`, and a native object `ref`. Cards mount without registering a UI view. Inline cards render directly from the message, and cards created through `render_ui` retain their work revision. Copy and export include the card details, fields, references and note.
 - Detailed model examples live in `render_ui`'s on-demand metadata (`tool_describe({ name: "render_ui", detail: "full", path: "/examples" })`), not permanently stuffed into system prompts.
-- Group timelines render Bot-authored disclosures, tabs and native object links from the publishing execution. Choices, inputs, forms and embeds use the same readable text as an export. Group posts have no inline compose, reference, send or HTML view actions. User messages remain plain text.
+- Group timelines render Bot-authored cards, disclosures, tabs and native object links from the publishing execution. Choices, inputs, forms and embeds use the same readable text as an export. User messages remain plain text.
 - **Copy & Export**: Turn copy and Markdown export convert valid declarative blocks to readable text from the original assistant message; JSON export preserves raw definitions; HTML download produces a standalone snapshot with embedded media/state (no host save/send channel).
 
 ## Native Object References (`type: "object"`)
@@ -21,8 +22,8 @@ References never grant new access; opening/reading goes through the owning servi
 
 - **Task / Agent.** A Thread ID or dispatch operation ID opens the original conversation. Calls to `dispatch` and `send` already render their own cards. An object link lets the assistant refer back to that work in another reply.
 - **Plan**: `plan:...` → scoped to `(Host, Thread, branch)`; mismatched older refs stay explicit instead of substituting latest plan.
-- **File**: `file:<encodeURIComponent(callId)>/<encodeURIComponent(path)>` → resolves via the original file tool call's owner.
-- **Material**: `varin-material://...` or Web citation → verified by Thread material scope.
+- **File** cards show the file type, name and containing directory. `file:<encodeURIComponent(callId)>/<encodeURIComponent(path)>` resolves via the original file tool call's owner.
+- **Material** cards use the retained tool result's title and final URL to show the title and domain where available, along with the cited line range. Opening a `varin-material://` citation checks the Thread material scope. Rendering the card requires no request to the original site.
 - **Recovery / Usage**: `recovery:<opId>` opens the recovery panel. In a group, it opens the publishing branch’s read-only recovery history at that operation. `usage:<threadId>/<branchId>` shows context usage.
 
 ## HTML Artifact Creation & Revision (`render_ui`)
@@ -44,12 +45,16 @@ type RenderUiInput = {
 - Omit `ref` to create; pass `ref` to create a new immutable revision (CAS-checked against the admitted base revision). Paths are artifact-relative only (no `..`, absolute paths, or project file writes).
 - Streaming deltas update iframe DOM per paint frame with scripts disabled until the saved revision commits. Each revision executes scripts once per iframe (reconnects do not re-run scripts).
 - A Bot can embed a work created by a child Agent by placing the fixed revision returned by `render_ui` in an inline `embed`. The work is scoped to the task family’s root Thread. When a tool result and an embed refer to the same work in one turn, they share one full inline view. View sessions preserve state and scroll position across virtual list unmount and sidebar expansion.
+- The inline work menu is available on hover and focus on desktop and stays visible on touch. Right-clicking a canvas or SVG opens the work menu when the page leaves the event unhandled. Editing controls, links and application widgets still receive their own menu events. Source view highlights supported source files with the active theme.
+- **Save visible area as image** exports a PNG of the work inside the current viewport, including canvas pixels and current form values. The desktop client captures the visible frame. Web uses a DOM redraw, whose image can omit externally loaded images and fonts.
 
 ### Sandbox & `window.varinUI` Bridge
 
 HTML runs in an `allow-scripts` sandbox with an isolated origin, inheriting Varin theme CSS variables (`--background`, `--foreground`, `--muted`, `--primary`, `--border`, `--card`, etc.) and reduced-motion preference.
 
 - Local module imports resolve against artifact files; `@varin/ui` provides built-in `controls` (`install`, `button`, `field`, `status`); `media:<resourceId>` pins session image bytes; `d3` and `chart.js/auto` map to pinned CDN versions.
+- The frame styles `varin-card`, `varin-grid`, `varin-row`, `varin-stack`, `varin-metric`, `varin-badge`, `varin-progress`, `varin-segments`, `varin-range` and `varin-controls` during preview, execution and standalone HTML export. Authors can use the classes in plain HTML.
+- A failed network module can surface the possible import-map dependencies. Map tiles reveal the visible map area to the provider. Use a provider compatible with the frame’s no-referrer policy. Public OpenStreetMap raster tiles require attribution and a valid web Referer. [OpenStreetMap tile policy](https://operations.osmfoundation.org/policies/tiles/)
 - Fixed page API (no `send`, no model/FS/credential access):
   - `window.varinUI.state`: initial saved JSON state (`null` if unsaved)
   - `await window.varinUI.saveState(json)`: persists sequentially via Host `ui.view`
@@ -67,9 +72,15 @@ HTML runs in an `allow-scripts` sandbox with an isolated origin, inheriting Vari
 
 ## User Quoting & Draggable Composer Markers
 
-- **Capture**: Text selection (cross-paragraph/message), block context menu (paragraph/list/code/table), explicit "Quote full turn" (assistant prose only, excluding tool summaries/thinking), tool call results (individual real call), images/files (via real media/attachment owners), declarative state, and HTML context/box-select screenshot.
+- **Capture** supports text selections, block context menus, whole-turn assistant prose and cards, individual tool results, file and image owners, declarative state, and HTML context or selected regions. Selecting text inside a presentation card keeps the selected text and the original message and card position.
 - **Draft model**: Quotes enter `ThreadDraft` as structured objects with atomic CodeMirror markers (`[Quote N]` / `[Image N]`) movable/deletable/undoable as one transaction. Deleting a marker keeps the attached object; removing the attachment deletes all its markers and renumbers. Typed plain text `[Quote N]` never fabricates references.
 - **Contract**: `ContentReference` separates human text + real media/attachments from `source` metadata (internal IDs/URLs are never appended to user prose). History messages render clickable markers opening frozen previews; "Locate source" is separate and fails gracefully when moved/deleted.
+
+## Charts, Tables & Media
+
+- Mermaid `mermaid` fences with `xychart-beta` support static bar and line charts in single conversations and group messages. HTML works can add input, filtering and hover interactions.
+- **Expand table** opens a detached table preview with sortable columns. The in-chat table retains its original row order and message offsets.
+- The browser plays typed audio and video output with its native controls. Selecting play fetches the original bytes from the media owner. The preview releases its local URL when closed or unmounted.
 
 ## Ownership, Branching & GC
 
