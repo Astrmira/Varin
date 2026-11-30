@@ -18,7 +18,7 @@ fn recent_directory_orders_across_containers_and_keeps_manual_cursors_independen
     ] {
         db.execute("INSERT INTO threads(id,principal_id,agent_code,title,updated_at_ms,pinned) VALUES(?1,?2,?1,?1,?3,?4)", rusqlite::params![id, principal, updated, pinned]).unwrap();
     }
-    db.execute("INSERT INTO external_conversations(id,body) VALUES('latest-external',?1)", [json!({"id":"latest-external","title":"External","principalId":"alice","revision":1,"updatedAt":40}).to_string()]).unwrap();
+    db.execute("INSERT INTO external_conversations(id,body) VALUES('latest-external',?1)", [json!({"id":"latest-external","title":"External","principalId":"alice","revision":1,"updatedAt":40,"nativeHistoryBefore":null}).to_string()]).unwrap();
     db.execute("INSERT INTO organization_positions(scope,kind,id,container_id,sort_order,revision,is_explicit) VALUES(?1,'native','latest-native','first-category',0,1,1)", [serde_json::to_string(&Some("alice")).unwrap()]).unwrap();
     let query = OrganizationQuery { page_nodes: true, kind: Some("conversations".into()), sort: Some("recent".into()), limit: Some(2), ..Default::default() };
     let first = catalog.organization_snapshot(Some("alice"), query.clone()).unwrap();
@@ -72,6 +72,7 @@ fn siblings(c: &Catalog) -> Vec<OrganizationObject> {
     objects.into_iter().map(|(_, o)| o).collect()
 }
 fn remove_for_legacy_fixture(db: &Connection) {
+    db.execute_batch(include_str!("fixtures/catalog-pre-external-inputs.sql")).unwrap();
     db.execute_batch(include_str!("fixtures/catalog-pre-read-views.sql")).unwrap();
     db.execute_batch("DROP TABLE organization_retired_containers;DROP TABLE organization_positions;DROP TABLE organization_containers;DROP TABLE organization_commands;DROP TABLE organization_spaces;").unwrap();
 }
@@ -842,6 +843,7 @@ fn format_96_restores_readable_legacy_project_membership_without_reassigning_use
     let moved = move_command(&c, "keep-user-move", vec![OrganizationObject::Native { id: "own".into() }], None);
     let receipt = c.organization_command(Some("alice"), moved.clone()).unwrap();
     let original = c.inspect_thread("public").unwrap();
+    raw(&f).execute_batch(include_str!("fixtures/catalog-pre-external-inputs.sql")).unwrap();
     raw(&f).execute_batch(include_str!("fixtures/catalog-pre-read-views.sql")).unwrap();
     raw(&f).pragma_update(None, "user_version", 96).unwrap();
     drop(c);
@@ -1017,6 +1019,7 @@ fn external_product_position_is_typed_and_delete_receipt_survives_tombstone() {
         &mut c,
         json!({"action":"create","id":"same-id","key":"external-create","configurationId":"codex","harness":"codex","title":"External","cwd":"/original","principalId":"alice","organization":{"containerId":"a"}}),
     );
+    external(&mut c, json!({"action":"admit","id":"same-id","key":"first-message","input":{"text":"Project work"}}));
     let snapshot = snap(&c);
     assert_eq!(snapshot.conversations.len(), 2);
     let entry = c
@@ -1041,7 +1044,7 @@ fn external_product_position_is_typed_and_delete_receipt_survives_tombstone() {
         external(&mut c, json!({"action":"inspect","id":"same-id"}))["cwd"],
         "/original"
     );
-    let update = json!({"action":"update","id":"same-id","key":"delete","expectedRevision":1,"deleted":true});
+    let update = json!({"action":"update","id":"same-id","key":"delete","expectedRevision":entry.revision,"deleted":true});
     let deleted = external(&mut c, update.clone());
     assert_eq!(deleted["deleted"], true);
     assert_eq!(external(&mut c, update.clone()), deleted);
@@ -1669,6 +1672,7 @@ fn published_foundation_95_upgrades_positions_without_rewriting_creation_receipt
         .unwrap()
         .collect::<Result<Vec<_>, _>>()
         .unwrap();
+    raw(&f).execute_batch(include_str!("fixtures/catalog-pre-external-inputs.sql")).unwrap();
     raw(&f).execute_batch(include_str!("fixtures/catalog-pre-read-views.sql")).unwrap();
     raw(&f)
         .execute_batch(
@@ -2306,7 +2310,8 @@ fn actual_external_dispatch_explicit_project_and_original_receipt_share_admissio
     let context=f.admit_policy_call(ToolCall{call_id:"external-project".into(),name:"dispatch".into(),schema_version:"1".into(),arguments:serde_json::to_value(&input).unwrap()});
     let selected=f.db.capture_child_dispatch_invocation(&context).unwrap().load().unwrap();let preset=selected.external_preset(&input).unwrap().unwrap();
     let prepared=f.db.prepare_external_child(&context,&input,&selected,&preset,None).unwrap().load().unwrap();let child=f.db.accept_external_child(prepared).unwrap();
-    let command=serde_json::from_value(json!({"action":"create","id":child.conversation_id,"key":"external-conversation","configurationId":"codex","harness":"codex","title":"External worker","cwd":"/registered/project-B"})).unwrap();let prepared=f.db.prepare_external(command).load().unwrap();f.db.execute_external(prepared).unwrap().load().unwrap();
+    let command=serde_json::from_value(json!({"action":"create","id":child.conversation_id,"key":"external-conversation","configurationId":"codex","harness":"codex","title":"External worker","cwd":"/registered/project-B",
+        "parent":{"threadId":child.parent_thread_id,"branchId":child.parent_branch_id,"operationId":child.operation_id}})).unwrap();let prepared=f.db.prepare_external(command).load().unwrap();f.db.execute_external(prepared).unwrap().load().unwrap();
     let reference=ConversationRef::External{id:child.conversation_id.clone()};
     assert_eq!(f.db.organization_conversation(None,&reference).unwrap().position.container_id,Some(project.id.clone()));
     dissolve_public(&mut f.db,&project.id,"external-project-dissolved");

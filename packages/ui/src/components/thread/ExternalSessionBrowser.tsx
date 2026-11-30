@@ -7,7 +7,8 @@ import { Icon } from '@/components/icon/Icon';
 import { MarkdownRenderer } from '@/components/chat/MarkdownRenderer';
 import { useI18n } from '@/lib/i18n';
 import { openExternalConversationFromNavigation } from '@/lib/agent-runtime/threadNavigation';
-import { ExternalObservedContent, externalObservedText } from './ExternalObservedContent';
+import { ExternalObservedContent } from './ExternalObservedContent';
+import { externalObservedText } from './externalObservedText';
 
 export default function ExternalSessionBrowser({ selection, name, cwd, open, onOpenChange, onClosed }: {
   selection: ExternalNativeHistorySelection;

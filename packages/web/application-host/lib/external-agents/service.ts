@@ -2118,7 +2118,7 @@ export class ExternalAgentsService {
           }),
         });
         await flush();
-        await this.command({
+        const recorded = await this.command<ExternalTurn>({
           action: 'observe',
           id,
           turnId: turn.id,
@@ -2128,6 +2128,7 @@ export class ExternalAgentsService {
           usage,
           contextUsage: live.connection.contextUsage,
         });
+        this.confirmInterruptedTurn(id, recorded, live);
       } catch (error) {
         await flush().catch(() => {});
         const current = await this.inspectTurn(id, turn.id);
@@ -2138,7 +2139,7 @@ export class ExternalAgentsService {
           await this.command({ action: 'defer', id, turnId: turn.id, reason: error instanceof Error ? error.message : String(error) });
           return;
         }
-        await this.command({
+        const recorded = await this.command<ExternalTurn>({
           action: 'observe',
           id,
           turnId: turn.id,
@@ -2146,6 +2147,7 @@ export class ExternalAgentsService {
           error: error instanceof Error ? error.message : String(error),
           contextUsage: dispatched ? live?.connection.contextUsage : undefined,
         });
+        this.confirmInterruptedTurn(id, recorded, live);
         return;
       } finally {
         if (live) this.cancelInteractions(live, turn.id);
@@ -2154,6 +2156,16 @@ export class ExternalAgentsService {
         this.maintenance?.();
       }
     }
+  }
+  private confirmInterruptedTurn(id: string, turn: ExternalTurn, live: Live | undefined) {
+    if (!turn.settlementPending || !live) return;
+    // Closing joins the exact original process (and checks its stop receipt on a
+    // managed Host). A stream disconnect alone cannot settle the report.
+    void live.connection.close().then(async () => {
+      await this.command({ action: 'confirm_interrupted', id, turnId: turn.id });
+      this.notify(id, true);
+      this.maintenance?.();
+    }).catch(error => this.deps.onError?.(id, error));
   }
   async stop(id: string, turnId: string, force = false) {
     const snapshot = await this.read(id);

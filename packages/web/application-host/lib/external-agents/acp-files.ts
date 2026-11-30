@@ -2,6 +2,7 @@ import path from "node:path";
 import { randomUUID } from "node:crypto";
 import { isDeepStrictEqual } from "node:util";
 import type { KernelScopedClient } from "../kernel/kernel-client.js";
+import { normalizePathIdentity, stripWindowsNamespacePrefix } from "../workspace/path-safety.js";
 
 export type AcpFileRequest =
   | { action: "read"; path: string; line?: number; limit?: number }
@@ -28,8 +29,10 @@ export function createAcpFileAccess(
     const context = await resolve();
     if (!input || typeof input.path !== "string" || !input.path.trim())
       throw new Error("ACP file path is required");
-    const absolute = path.resolve(context.canonicalRoot, input.path);
-    const relative = path.relative(context.canonicalRoot, absolute);
+    const root = process.platform === "win32" ? stripWindowsNamespacePrefix(context.canonicalRoot) : context.canonicalRoot;
+    const target = process.platform === "win32" ? stripWindowsNamespacePrefix(input.path) : input.path;
+    const absolute = path.resolve(root, target);
+    const relative = path.relative(root, absolute);
     if (
       !relative ||
       relative === ".." ||
@@ -42,6 +45,7 @@ export function createAcpFileAccess(
       rootId: context.rootId,
       path: relative.replaceAll("\\", "/"),
     };
+    const identity = normalizePathIdentity(absolute);
     const capture = async (version?: string, store = false) => {
       const result = await context.client.fileCapture(
         {
@@ -80,7 +84,7 @@ export function createAcpFileAccess(
           throw new Error("File reader made no progress");
         offset = result.content.nextOffset;
       }
-      observed.set(absolute, (await capture(version)).stateJson);
+      observed.set(identity, (await capture(version)).stateJson);
       if (input.line !== undefined || input.limit !== undefined) {
         const start = (input.line ?? 1) - 1;
         content = content
@@ -95,7 +99,7 @@ export function createAcpFileAccess(
     }
     if (input.action !== "write" || typeof input.content !== "string")
       throw new Error("ACP text content is required");
-    const original = observed.get(absolute);
+    const original = observed.get(identity);
     const journal = context.conversationId && input.recoveryTurnId
       ? { conversationId: context.conversationId, turnId: input.recoveryTurnId } : undefined;
     const captured = journal || original === undefined ? await capture(undefined, Boolean(journal)) : undefined;
@@ -124,7 +128,7 @@ export function createAcpFileAccess(
         });
         if (result.status === "conflict") throw new Error("File changed since it was read. Read the current file before writing.");
         if (result.status !== "applied" || typeof result.stateJson !== "string") throw new Error("File write did not complete");
-        observed.set(absolute, result.stateJson);
+        observed.set(identity, result.stateJson);
         return {};
       } finally { await context.client.releaseBlob(stored.ownerId); }
     } finally {

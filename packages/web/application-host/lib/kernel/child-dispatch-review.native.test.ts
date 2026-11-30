@@ -2119,8 +2119,8 @@ it('keeps large UTF-8 reports as references with bounded Wait preview and exact 
           if (item.role !== 'user' || !Array.isArray(item.content)) return [];
           const text = responsesMetadataText(item.content);
           if (!text.startsWith('{')) return [];
-          const metadata = JSON.parse(text) as Record<string, unknown>;
-          return metadata.kind === 'child_report' && metadata.ref === executionRef ? [{ item, metadata }] : [];
+          const metadata = JSON.parse(text) as { kind?: string; read?: { tool?: string; arguments?: { target?: string } } };
+          return metadata.kind === 'child_report' && metadata.read?.arguments?.target === executionRef ? [{ item, metadata }] : [];
         });
         expect(reports).toHaveLength(1);
         waitPayload = JSON.stringify(reports[0]!.item);
@@ -2957,7 +2957,8 @@ it.each(['report', 'cancel'] as const)('a three-level child tree preserves origi
       else { siblingOperation = (await acceptedDispatch(h, body)).operationId; complete(response, [answer('Parent finished independently of accepted children', 'root-report')]); }
       return;
     }
-    const firstInput = (body.input as Array<Record<string, unknown>>).find(item => item.role === 'user');
+    const firstInput = (body.input as Array<Record<string, unknown>>).find(item =>
+      item.role === 'user' && !(typeof item.content === 'string' && item.content.startsWith('Delivered at: ')));
     const task = JSON.stringify(firstInput);
     if (task.includes('SIBLING_LEVEL')) {
       siblingSteps++; siblingResponse = response; siblingEntered.release(); return;
@@ -3128,14 +3129,20 @@ it('a real remote external failure reaches the parent model with its original st
     if(step===2){({operationId,executionRef}=await acceptedDispatch(h,body));return complete(response,[tool('wait_child',{target:executionRef},'remote-failure-wait')]);}
     if(step!==3)throw new Error(`Unexpected remote failure step ${step}`);
     const original=(await h.external!.children()).find(row=>row.operation_id===operationId)!;
-    const reports=(Array.isArray(body.input)?body.input:[]).flatMap(row=>Array.isArray(row.content)?row.content:[]).flatMap(part=>{
-      try{return [JSON.parse(typeof part.text==='string'?part.text:'null')];}catch{return [];}
-    }).filter(value=>value?.kind==='child_report');
     expect(original.report,JSON.stringify(original)).toMatchObject({status:'interrupted',items:[]});
     const originalReport=original.report as Record<string,unknown>;
-    expect(typeof originalReport.detail).toBe('string');
-    expect(originalReport.detail).not.toBe('');
-    expect(reports.at(-1)).toMatchObject({status:originalReport.status,detail:originalReport.detail});
+    const detail = String(originalReport.detail ?? '');
+    expect(detail).not.toBe('');
+    const reports = (body.input as Array<{ content?: Array<{ text?: string }> }>).flatMap(({ content }) => {
+      if (!Array.isArray(content)) return [];
+      const metadata = content[0]?.text;
+      if (!metadata?.startsWith('{')) return [];
+      const report = JSON.parse(metadata);
+      return report.kind === 'child_report' ? [{ report, content }] : [];
+    });
+    expect(reports).toHaveLength(1);
+    expect(reports[0]!.report).toMatchObject({ status: originalReport.status, read: { arguments: { target: executionRef } } });
+    expect(reports[0]!.report.detail === detail || reports[0]!.content.some(part => part.text?.includes(detail))).toBe(true);
     return complete(response,[answer('The original target failure is visible','remote-failure-final')]);
   });
   const target=await remoteExternalReviewTarget(f.root);cleanup.push(()=>target.close());
@@ -3153,8 +3160,10 @@ it('a real remote external failure reaches the parent model with its original st
   const prepared=await h.api.prepareSource({...identity,key:'remote-failure-parent-source',resourceOwner,workspaceId:workspace,
     mode:'live_root',content:{mode:'saved-files'},captureScopes:[]});
   const parent=await h.api.submit({...identity,key:'remote-failure-parent-input',expectedHead:null,text:'Observe the original target failure',model,source:prepared.source});
-  await combinedFixtureTerminal(h.runtime,parent.run_id).catch(async error=>{
-    console.error('Remote external failure evidence',{parent:await h.runtime.run(parent.run_id),children:await h.external!.children(),errors:h.errors});throw error;
+  await expect.poll(async () => (await h.runtime.run(parent.run_id)).state, { timeout: 20_000 }).toBe('completed').catch(async error=>{
+    const child = (await h.external!.children()).find(row => row.operation_id === operationId);
+    const evidence = { step, parent: (await h.runtime.run(parent.run_id)).state, child: child?.state, reportPublished: child?.receipt_published, errors: h.errors.map(String) };
+    throw new Error(JSON.stringify(evidence), { cause: error });
   });
   expect(step).toBe(3);expect((await h.runtime.run(parent.run_id)).state).toBe('completed');
 },45_000);

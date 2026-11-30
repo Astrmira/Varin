@@ -2,7 +2,7 @@ import { shareSnapshot } from '@/lib/agent-runtime/structural-sharing';
 import type { ThreadStreamingStore } from '@/lib/agent-runtime/thread-streaming-store';
 import { countUiWork } from '@/lib/performance-observation';
 import React from 'react';
-import { threadMaterialsFromResult } from '@/components/thread/ThreadMaterials';
+import { threadMaterialsFromResult } from '@/components/thread/threadMaterialsFromResult';
 import { InlineUiViews } from '@/components/interactive-ui/InlineUiViews';
 import { presentInvocation, invocationData } from './toolInvocation';
 import { prepareUiEmbeds } from '@/lib/interactive-ui/embed-projection';

@@ -82,7 +82,7 @@ fn external_history_pages_hold_original_item_versions_and_never_start_a_turn() {
     }
     let read=f.db.capture_external_conversation_history(&f.context.run_id,"manual",json!({"kind":"recent","limit":1,"maxItemBytes":64})).unwrap().load().unwrap();
     let first=f.db.publish_external_history_page(&f.context.run_id,read).unwrap();
-    assert_eq!(first.data["page"]["items"][0]["itemId"],"second");
+    assert_eq!(first.data["page"]["items"][0]["itemId"],format!("{}:second",turn["id"].as_str().unwrap()));
     let next=first.data["page"]["nextRead"]["arguments"]["ref"].as_str().unwrap().to_owned();
     external(&mut f.db,json!({"action":"item","id":"manual","turnId":turn["id"],"itemId":"first","content":{"id":"first","turnId":turn["id"],"kind":"assistant","text":"Changed later","complete":true}}));
     let collection=f.db.prepare_content_collection(Default::default()).run();

@@ -130,9 +130,9 @@ async function expectCompletion(f: Awaited<ReturnType<typeof fixture>>, runId: s
 }
 const messages = (body: Record<string, unknown>) => body.input as Array<{ role?: string; content?: unknown }>;
 const system = (body: Record<string, unknown>) => messages(body).filter(value => value.role === 'system');
-function tool(response: ServerResponse, name: string, args: Record<string, unknown>, serial: number) {
+function tool(response: ServerResponse, name: string, args: Record<string, unknown>, serial: number, callName = name) {
   response.writeHead(200, { 'content-type': 'text/event-stream' });
-  response.end(`data: ${JSON.stringify({ type: 'response.completed', response: { output: [{ id: `item-${serial}`, type: 'function_call', call_id: `${name}-${serial}`, name, arguments: JSON.stringify(args) }] } })}\n\n`);
+  response.end(`data: ${JSON.stringify({ type: 'response.completed', response: { output: [{ id: `item-${serial}`, type: 'function_call', call_id: `${callName}-${serial}`, name, arguments: JSON.stringify(args) }] } })}\n\n`);
 }
 let answerSerial = 0;
 function done(response: ServerResponse) {
@@ -147,18 +147,20 @@ it('accepts a Bot greeting and uses the restricted Host workspace for file and p
     const output = lastOutput(body);
     if (++turn === 1) return done(response);
     if (!output) return tool(response, 'file_read', { path: 'expense-handoff/receipts.csv' }, turn);
-    const result = JSON.parse(responsesMetadataText(output.output));
+    const result = responsesToolResult(body)!;
     expect(result.error, JSON.stringify(result)).toBeUndefined();
     const call = String(output.call_id);
     if (call.startsWith('file_read-')) {
       expect(JSON.stringify(result.content)).toContain('train,18');
       return tool(response, 'file_write', { path: 'expense-handoff/summary.csv', content: 'category,total\ntrain,18\n' }, turn);
     }
-    if (call.startsWith('file_write-')) return tool(response, 'process_spawn', { cwd: '', command: process.execPath,
-      args: ['-e', 'const fs=require("node:fs"); fs.copyFileSync("expense-handoff/summary.csv","expense-handoff/checked.csv")'], mode: 'pipe' }, turn);
-    if (call.startsWith('process_spawn-')) processId = result.operation_id;
-    else if (!result.content.writerActive) return done(response);
-    return tool(response, 'process_inspect', { processId }, turn);
+    if (call.startsWith('file_write-')) return tool(response, 'tool_invoke', { name: 'process_spawn', arguments: { cwd: '', command: process.execPath,
+      args: ['-e', 'const fs=require("node:fs"); fs.copyFileSync("expense-handoff/summary.csv","expense-handoff/checked.csv")'], mode: 'pipe' } }, turn, 'process_spawn');
+    if (call.startsWith('process_spawn-')) {
+      expect(result).toMatchObject({ kind: 'job_accepted', operation_id: expect.any(String) });
+      processId = String(result.operation_id);
+    } else if (!(result.content as { writerActive?: boolean }).writerActive) return done(response);
+    return tool(response, 'tool_invoke', { name: 'process_inspect', arguments: { processId } }, turn, 'process_inspect');
   }, { restricted: true });
   const botId = 'qa', home = path.join(f.root, 'data', 'bots', botId);
   const project = path.join(f.workspace, 'expense-handoff');

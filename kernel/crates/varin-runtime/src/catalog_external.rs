@@ -123,6 +123,10 @@ pub enum ExternalCommand {
         id: String,
         session_id: String,
     },
+    ConfirmInterrupted {
+        id: String,
+        turn_id: String,
+    },
     NativeTurn {
         id: String,
         turn_id: String,
@@ -1781,6 +1785,17 @@ impl Catalog {
                 tx.execute("UPDATE external_turns SET body=json_remove(body,'$.blockedReason') WHERE conversation_id=?1 AND json_extract(body,'$.status')='queued'",[&id])?;
                 touch(&tx, &mut v)?;
                 v
+            }
+            ExternalCommand::ConfirmInterrupted { id, turn_id } => {
+                let mut c = conversation(&tx, &id)?;
+                let mut settled = turn(&tx, &id, &turn_id)?;
+                if settled["status"] == "interrupted" && settled.get("settlementPending").is_some() {
+                    settled.as_object_mut().unwrap().remove("settlementPending");
+                    inputs::put_turn(&tx, &turn_id, &settled)?;
+                    followups::external::publish_reports(&tx, &settled)?;
+                    touch(&tx, &mut c)?;
+                }
+                settled
             }
             ExternalCommand::NativeTurn {
                 id,

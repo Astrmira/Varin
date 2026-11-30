@@ -4,7 +4,7 @@ import path from 'node:path';
 import { createInterface } from 'node:readline';
 import { ExternalAgentError, type ExternalItem, type ExternalNativeHistoryTurn } from '@varin/application-client';
 import { nativeHistoryPage, nativeListOffset, nativeUserItem, type NativeSessionMetadata, type NativeSessionQuery, type NativeSessionResult } from './native-sessions.js';
-import { record, text, type RecordValue } from './transport.js';
+import { record, text } from './transport.js';
 
 async function* entries(filename: string, signal?: AbortSignal) {
   const file = createReadStream(filename, { encoding: 'utf8', ...(signal ? { signal } : {}) });

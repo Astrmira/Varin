@@ -28,11 +28,12 @@ it('publishes original builtin contracts and valid operation addresses through t
 it('publishes usable interaction examples through the original disclosure metadata', () => {
     const tool = extensionToolSchema(parseVarinExtensionServiceProvision(INTERACTIVE_UI_TOOL_DECLARATIONS[0]!));
     const validate = compileToolJsonSchema(tool.schema);
-    const examples = tool.metadata?.examples as Array<{ arguments: { content?: unknown; changes?: unknown[] } }>;
-    expect(examples.length).toBeGreaterThan(0);
-    for (const example of examples) {
-        expect(validate(example.arguments), JSON.stringify(validate.errors)).toBe(true);
-        if (example.arguments.content) expect(() => normalizeConversationUi(example.arguments.content)).not.toThrow();
+    const examples = tool.metadata?.examples as Array<{ arguments?: { content?: unknown; changes?: unknown[] } }>;
+    const calls = examples.flatMap(example => example.arguments ? [example.arguments] : []);
+    expect(calls.length).toBeGreaterThan(0);
+    for (const input of calls) {
+        expect(validate(input), JSON.stringify(validate.errors)).toBe(true);
+        if (input.content) expect(() => normalizeConversationUi(input.content)).not.toThrow();
     }
     expect(validate({ content: { type: 'choice', options: ['A', 'B'], multiple: true, allowOther: true } })).toBe(true);
     expect(validate({ content: { type: 'form', fields: [{ type: 'input', label: 'Notes', inputType: 'textarea' }] } })).toBe(true);

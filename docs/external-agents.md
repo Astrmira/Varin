@@ -47,6 +47,8 @@ can settle an interrupted turn when its original native
 history contains a final result. Claude Code's saved messages can fill in
 recorded content while the execution remains interrupted. History observations
 leave task reports and billing attached to the original accepted executions.
+If the original Codex process stops during a live turn without a final reply,
+Varin reports the interruption after the process owner confirms exit.
 
 Version-compatible Codex and Claude Code sessions can be copied through their
 native APIs. The copy uses the original work location and gets its own native

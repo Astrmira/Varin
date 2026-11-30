@@ -49,16 +49,7 @@ pub(in crate::catalog) fn check_format(db: &Connection) -> Result<()> {
 
 #[cfg(test)]
 pub(in crate::catalog) fn restore_legacy_layout(db: &Connection) {
-    db.execute_batch(
-        "UPDATE external_turns AS t SET body=json_set(body,'$.inputRef',json((
-           SELECT original_ref FROM external_inputs i WHERE i.id=t.id
-         ))) WHERE EXISTS(SELECT 1 FROM external_inputs i WHERE i.id=t.id);
-         UPDATE external_turns AS t SET body=json_set(body,'$.consumedByTurnId',(
-           SELECT turn_id FROM external_input_executions e WHERE e.input_id=t.id AND e.role<>'primary' ORDER BY e.rowid LIMIT 1
-         )) WHERE EXISTS(SELECT 1 FROM external_input_executions e WHERE e.input_id=t.id AND e.role<>'primary');
-         DROP TABLE external_input_executions;
-         DROP TABLE external_inputs;"
-    ).unwrap();
+    db.execute_batch(include_str!("../tests/fixtures/catalog-pre-external-inputs.sql")).unwrap();
 }
 
 pub(in crate::catalog) fn link(db: &Connection, input: &str, execution: &str, role: &str) -> Result<()> {

@@ -72,7 +72,8 @@ import { ExternalConnectionStatus } from './ExternalConnectionStatus';
 import { externalSessionInput, normalizeExternalSessionChoice } from './externalSessionChoice';
 import { removeDraftFile, attachmentImageReferences, selectThreadFiles, prepareDraftFiles } from '@/lib/agent-runtime/fileAttachments';
 import { ThreadAttachments, ThreadFileDrafts } from './ThreadAttachments';
-import { ExternalObservedContent, externalObservedText } from './ExternalObservedContent';
+import { ExternalObservedContent } from './ExternalObservedContent';
+import { externalObservedText } from './externalObservedText';
 
 function attachNativeTerminal(c: ExternalConversationRecord, handoff: string) {
   const owner = c.executionSource?.resource_owner;
