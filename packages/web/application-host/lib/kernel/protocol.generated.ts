@@ -661,6 +661,7 @@ export interface ModelReferenceRegisterParams {
 export interface ModelReferenceResolveParams {
   kind: ModelReferenceKind;
   reference: string;
+  holderRunId?: string;
 }
 
 export interface ModelReferenceTargetParams {

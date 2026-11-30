@@ -99,10 +99,10 @@ impl ToolKind {
             Self::FileList => "List files and directories with pagination. Live sources accept absolute device paths or paths relative to the working directory; isolated sources use their own file view.",
             Self::FileSearch => "Search file text and return bounded matches. Live sources accept absolute device paths or paths relative to the working directory; isolated sources use their own file view.",
             Self::FileWrite => {
-                "Create a new file or replace an existing file using its read version."
+                "Create a new file with path and content, or write against a file observation using its ref and content. Reuse the returned ref for the next change."
             }
             Self::FileEdit => {
-                "Apply exact text edits against a file read version in the admitted writable workspace."
+                "Edit an existing file using the ref returned by file_read or the previous write. Returns the updated file ref."
             }
             Self::RecoveryPoints => "Find file recovery points by conversation round, or inspect a point and its affected paths.",
             Self::FileRestore => "Restore recorded files to a recovery point or undo a restore. current:before restores the start of this entire conversation round, including deleting files created in this round; it does not mean undo the last edit. Use recovery_points to inspect the selected point and affected paths first. paths selects files. Returns per-file results and keeps the conversation active.",
@@ -1963,7 +1963,7 @@ impl KernelToolExecutor {
                 output_schema: None,
                 metadata: if *kind == ToolKind::FileRead { Some(read::metadata()) } else { None },
                 name: kind.name().into(),
-                version: "2".into(),
+                version: if matches!(kind, ToolKind::FileWrite | ToolKind::FileEdit) { "5" } else { "2" }.into(),
                 schema: tool_schema(*kind),
             })
             .collect()
@@ -1981,7 +1981,8 @@ impl KernelToolExecutor {
                 "tool execution identity does not match bound Run",
             ));
         }
-        if !matches!(call.schema_version.as_str(), "1" | "2") {
+        if !matches!(call.schema_version.as_str(), "1" | "2")
+            && !(call.schema_version == "5" && matches!(call.name.as_str(), "file_write" | "file_edit")) {
             return Err(ExecutionError::new(
                 "stale_tool_schema",
                 "tool schema version is not bound",
@@ -2232,8 +2233,15 @@ impl KernelToolExecutor {
             return self
                 .remote_tool("authorize", context, call, cancel)
                 .and_then(|value| {
-                    serde_json::from_value(value)
-                        .map_err(|e| ExecutionError::new("source_contract", e.to_string()))
+                    let mut contract: ToolContract = serde_json::from_value(value)
+                        .map_err(|e| ExecutionError::new("source_contract", e.to_string()))?;
+                    if call.schema_version == "5" && matches!(operation, ResourceOperation::FileMutation(_)) {
+                        if contract.name != call.name || contract.schema_version != "2" {
+                            return Err(ExecutionError::new("source_contract", "Unexpected source file contract"));
+                        }
+                        contract.schema_version.clone_from(&call.schema_version);
+                    }
+                    Ok(contract)
                 });
         }
         let mut contract = self.contract(call, operation);
@@ -2278,6 +2286,15 @@ impl KernelToolExecutor {
                 "request Run does not match tool binding",
             ));
         }
+        if call.schema_version == "5" && matches!(call.name.as_str(), "file_write" | "file_edit") {
+            let args = &call.arguments;
+            let by_ref = args.get("ref").is_some();
+            if args.get("path").is_some() == by_ref || call.name == "file_edit" && !by_ref
+                || ["mode", "readVersion", "sourceFormat"].iter().any(|k| args.get(k).is_some()) {
+                return Err(ExecutionError::new("invalid_tool_arguments",
+                    "Create with file_write({path, content}). To change an existing file, use the ref returned by file_read or the last successful write."));
+            }
+        }
         let operation = self.operation(None, call)?;
         let expected = self
             .schemas
@@ -2289,7 +2306,8 @@ impl KernelToolExecutor {
             // keep their admitted call contract; ResourceOperation::parse validates arguments.
             || (schema.name == call.name
                 && schema.version == call.schema_version
-                && (call.schema_version == expected.version || call.schema_version == "1"))) {
+                && (call.schema_version == expected.version || call.schema_version == "1"
+                    || call.schema_version == "2" && expected.version == "5"))) {
             return Err(ExecutionError::new(
                 "stale_tool_schema",
                 "tool does not match the frozen request schema",
@@ -2323,6 +2341,7 @@ impl ToolExecutor for KernelToolExecutor {
             executor: self_,
             call: call.clone(),
             request: request.clone(),
+            prepared_file: Default::default(),
             operation,
         }))
     }
@@ -2435,6 +2454,10 @@ impl KernelToolExecutor {
         let mut resolved_call = call.clone();
         if let Some(kind) = ToolKind::from_name(&call.name) {
             resolved_call.arguments = self.resolve_resource_arguments(kind, &call.arguments)?;
+            if call.schema_version == "5" && matches!(kind, ToolKind::FileEdit | ToolKind::FileWrite) {
+                // Source nodes consume resolved paths/versions; the new public selector never crosses this wire.
+                resolved_call.schema_version = "2".into();
+            }
         }
         // The coordinator invocation retains `call` exactly. This private source
         // admission carries its already selected original resource target.
@@ -2700,7 +2723,8 @@ impl KernelToolExecutor {
                 let (code, message) = match result["reason"].as_str() {
                     Some("create_target_exists") => ("file_exists", "The create target already exists. Choose another path, or read it and explicitly replace/edit it if that is intended."),
                     Some("replace_target_missing") => ("file_missing", "The replace target does not exist. Use mode: create if a new file is intended."),
-                    _ => ("file_version_conflict", "File version conflict; read the current file to obtain its readVersion before retrying."),
+                    _ if call.schema_version == "1" => ("file_version_conflict", "Read the current path and use the returned readVersion."),
+                    _ => ("file_version_conflict", "Read the current path with file_read, review its contents, then use the returned ref to write or edit."),
                 };
                 let mut details = json!({"path":result["path"],"reason":result["reason"]});
                 if code == "file_version_conflict" {
@@ -2772,6 +2796,7 @@ struct KernelCall {
     executor: Arc<KernelToolExecutor>,
     call: ToolCall,
     request: FrozenToolContext,
+    prepared_file: std::sync::OnceLock<ToolContract>,
     operation: ResourceOperation,
 }
 fn execution_context(run_id: &str, call: &ToolCall, origin: &ToolOrigin) -> ToolExecutionContext {
@@ -2824,12 +2849,14 @@ impl PreparedToolCall for KernelCall {
         Ok(self.executor.plan_operation(&self.call, &self.operation))
     }
     fn prepare(&self, cancel: &CancellationToken) -> Result<ToolContract, ExecutionError> {
-        self.executor.planned_contract(
+        let contract = self.executor.planned_contract(
             &execution_context(&self.request.run_id, &self.call, &self.request.origin),
-            &self.call,
-            &self.operation,
-            cancel,
-        )
+            &self.call, &self.operation, cancel,
+        )?;
+        if self.executor.binding.remote_authority.is_none() && self.executor.physical_file(&self.operation) {
+            let _ = self.prepared_file.set(contract.clone());
+        }
+        Ok(contract)
     }
     fn execution_class(
         &self,
@@ -2861,8 +2888,14 @@ impl PreparedToolCall for KernelCall {
             && self.request.source.as_ref()!=Some(&self.executor.binding.source_selection().map_err(|error|ExecutionError::new("source_changed",error.to_string()))?) {
             return Err(ExecutionError::new("source_changed","Retrieval source differs from the original frozen request"));
         }
-        self.executor
-            .authorize_operation(context, &self.call, &self.operation, contract, cancel)
+        if self.prepared_file.get() == Some(contract)
+            && context.run_id == self.request.run_id
+            && context.operation_id == self.request.origin.operation_id(&self.call.call_id) {
+            if let ResourceOperation::FileRead(args) = &self.operation { self.executor.require_search_path(&args.path)?; }
+            // Actual I/O validates the live grant and the approved resource key when acquiring its lease.
+            return Ok(());
+        }
+        self.executor.authorize_operation(context, &self.call, &self.operation, contract, cancel)
     }
     fn execute(
         &self,
@@ -2942,6 +2975,51 @@ impl PreparedToolCall for KernelCall {
 }
 
 fn tool_schema(kind: ToolKind) -> Value {
+    if matches!(kind, ToolKind::FileWrite | ToolKind::FileEdit) {
+        let mut fields = json!({"ref":{"type":"string","description":"File observation returned by file_read or a successful write."},
+            "targetFormat":crate::text::target_schema()});
+        if kind == ToolKind::FileWrite {
+            fields["path"] = json!({"type":"string","description":"Create this file only if it is missing."});
+            fields["content"] = json!({"type":"string"});
+            return json!({"type":"object","additionalProperties":false,"properties":fields,"required":["content"],
+                "oneOf":[{"required":["path"]},{"required":["ref"]}]});
+        }
+        fields["edits"] = json!({"type":"array","minItems":1,"items":{"type":"object","additionalProperties":false,
+            "properties":{"oldText":{"type":"string","minLength":1},"newText":{"type":"string"}},"required":["oldText","newText"]}});
+        return json!({"type":"object","additionalProperties":false,"properties":fields,"required":["ref","edits"]});
+    }
+    v2_tool_schema(kind)
+}
+
+/// Reconstruct the inner native declaration of an already selected legacy route.
+pub(crate) fn frozen_file_schema(schema: &mut ToolSchema, selected: &[ToolSchema]) {
+    let Some(original) = selected.iter().find(|tool| tool.name == schema.name) else { return };
+    if schema.name == "file_read" {
+        // A wrapper compares the complete frozen declaration, including descriptions.
+        const OLD: &str = "Text encoding override; pass returned content.format as sourceFormat on writes.";
+        let field = "/oneOf/0/properties/encoding/description";
+        if original.schema.pointer(field).and_then(Value::as_str) == Some(OLD) {
+            if let Some(description) = schema.schema.pointer_mut(field) { *description = json!(OLD); }
+        }
+        return;
+    }
+    if schema.version != "5" { return; }
+    if !matches!(original.version.as_str(), "1" | "2" | "3" | "4") { return; }
+    legacy_file_schema(schema);
+}
+
+pub(crate) fn legacy_file_schema(schema: &mut ToolSchema) {
+    let kind = ToolKind::from_name(&schema.name).expect("native file mutation");
+    schema.version = "2".into();
+    schema.schema = v2_tool_schema(kind);
+    schema.description = match kind {
+        ToolKind::FileWrite => "Create a new file or replace an existing file using its read version.",
+        ToolKind::FileEdit => "Apply exact text edits against a file read version in the admitted writable workspace.",
+        _ => unreachable!(),
+    }.into();
+}
+
+fn v2_tool_schema(kind: ToolKind) -> Value {
     let (properties, required) = match kind {
         ToolKind::CodeRetrieval => return retrieval::schema(),
         ToolKind::FileList | ToolKind::FileSearch => {
@@ -3232,7 +3310,7 @@ pub(crate) fn prepare_resource(
         if request.binding.source_mode != SourceMode::FixedBranch {
             let expected = request.expected_resource_key.clone().ok_or_else(|| KernelError::Authorization("File read has no original canonical resource admission".into()))?;
             let task = storage.prepare_file_read(&authorized, &grant, request.cancellation.shared_flag())?
-                .with_expected_key(expected).with_live_root(request.binding.live_root.clone()).with_text_receipts(args.encoding.as_deref().is_none_or(|e|e=="auto"));
+                .with_observed_version(args.expected_read_version.clone()).with_expected_key(expected).with_live_root(request.binding.live_root.clone()).with_text_receipts(args.encoding.as_deref().is_none_or(|e|e=="auto"));
             return Ok(ResourceWork::BlobRead(crate::storage::blob_reads::BlobReadTask::File(task)));
         }
         if request.expected_resource_key.as_deref().is_some_and(|key|key!=fixed_read_key(&request.binding,&args.path)) {
@@ -3252,7 +3330,7 @@ pub(crate) fn prepare_resource(
             .ok_or_else(|| KernelError::Storage("branch read omitted entries".into()))?;
         let Some(state) = entries.first().and_then(|entry| entry.get("state")) else {
             return Ok(ResourceWork::Ready(
-                json!({"path":args.path,"source":source,"missing":true,"readVersion":crate::storage::file_mutations::read_version(
+                json!({"path":args.path,"source":source,"missing":true,"readVersion":crate::storage::file_mutations::observation_version(args.expected_read_version.as_deref(),
                     &crate::storage::file_mutations::fixed_read_namespace(&request.binding.workspace_id,source),&args.path,&varin_runtime::catalog::followups::FileState::Missing)?}),
             ));
         };
@@ -3287,7 +3365,7 @@ pub(crate) fn prepare_resource(
         Ok(ResourceWork::BlobRead(task.with_text_receipt(format).with_file_output(
             args.path.clone(),
             serde_json::to_value(source)?,
-            crate::storage::file_mutations::read_version(&crate::storage::file_mutations::fixed_read_namespace(&request.binding.workspace_id,source),
+            crate::storage::file_mutations::observation_version(args.expected_read_version.as_deref(), &crate::storage::file_mutations::fixed_read_namespace(&request.binding.workspace_id,source),
                 &args.path,&serde_json::from_value(state.clone())?)?,
         )))
     })();

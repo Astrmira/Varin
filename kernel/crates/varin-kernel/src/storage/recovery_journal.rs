@@ -185,9 +185,13 @@ impl Storage {
         }
         let existing:Option<(String,Option<String>)>=self.conn.query_row("SELECT before_json,after_json FROM recovery_changes WHERE workspace_id=?1 AND checkpoint_id=?2 AND path=?3",params![workspace,checkpoint,path],|r|Ok((r.get(0)?,r.get(1)?))).optional()?;
         if let Some((_, after)) = &existing {
-            if after.as_ref().is_none_or(|after| {
-                serde_json::from_str::<Value>(after).ok().as_ref() != Some(&before)
-            }) {
+            let continuous = match after {
+                Some(after) if intent["textChoice"].is_boolean() =>
+                    super::text_commit::same_content(&serde_json::from_str(after)?, &serde_json::from_value(before.clone())?),
+                Some(after) => serde_json::from_str::<Value>(after)? == before,
+                None => false,
+            };
+            if !continuous {
                 self.conn.execute("UPDATE recovery_turns SET status='incomplete',failure_json=?3,unrecorded_resource_ids_json=json_insert(unrecorded_resource_ids_json,'$[#]',?4),revision=revision+1 WHERE workspace_id=?1 AND execution_id=?2",params![workspace,execution,json!({"code":"checkpoint-incomplete","message":"The file changed outside its controlled turn journal","retryable":false}).to_string(),path])?;
             }
         } else {
@@ -347,8 +351,7 @@ mod tests {
         };
         let first = write(&mut storage, "write-1", "B", &anchor);
         let first_attachment=storage.operation_get(&json!({"operationId":"write-1"})).unwrap()["result"]["attachment"].clone();
-        assert_eq!(first_attachment["byteLength"],1);
-        let first_reference=first_attachment["ref"].as_str().expect("applied write produces a fixed attachment").to_owned();
+        assert!(first_attachment.is_null(), "workspace writes only pin attachments on explicit delivery");
         let again = storage
             .file_mutate(
                 "workspace",
@@ -388,13 +391,10 @@ mod tests {
             changes["changes"][1]["before"]["objectHash"],
             json!(format!("sha256-{}", hex::encode(Sha256::digest(b"D"))))
         );
-        let original_record=storage.domain_record_get(&json!({"workspaceId":"workspace","recordId":first_reference}),"actor").unwrap();
-        let original_hash=original_record["references"][0]["objectHash"].as_str().unwrap().to_owned();
-        assert_eq!(fs::read(super::object_path(&storage.root,&original_hash).unwrap()).unwrap(),b"B");
+        let final_hash = changes["changes"][0]["after"]["objectHash"].as_str().unwrap().to_owned();
         drop(storage);
         let storage = Storage::open(&root.join("storage"), "host").unwrap();
-        assert_eq!(storage.domain_record_get(&json!({"workspaceId":"workspace","recordId":first_reference}),"actor").unwrap(),original_record);
-        assert_eq!(fs::read(super::object_path(&storage.root,&original_hash).unwrap()).unwrap(),b"B");
+        assert_eq!(fs::read(super::object_path(&storage.root,&final_hash).unwrap()).unwrap(),b"D");
         assert_eq!(
             storage
                 .recovery_turn_value("workspace", "run:input-1")

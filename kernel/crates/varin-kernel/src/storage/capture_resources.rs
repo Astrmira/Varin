@@ -30,6 +30,17 @@ pub(super) fn observe_effect(root: &FileRoot, path: &str, grant: &Grant, cancel:
             KernelError::SnapshotChanged(message) => KernelError::Operation(message), other => other,
         })
 }
+/// A stopped text writer has only two candidate byte sequences. A stable native
+/// identity covers its single hash pass. Unversioned filesystems use capture verification.
+pub(super) fn observe_text_effect(root: &FileRoot, path: &str, grant: &Grant, cancel: &AtomicBool) -> Result<FileState, KernelError> {
+    let resolve = || resolve_admitted_resource(root, path, grant, false);
+    let hooks = CaptureHooks::default();
+    let entry = read_entry(resolve, cancel, &hooks)?;
+    if entry.identity.is_none() && !matches!(entry.state, FileState::Missing) {
+        return verify_entry(entry, resolve, None, cancel, &hooks).map(|result| result.state);
+    }
+    Ok(entry.state)
+}
 pub(crate) struct CapturePreparation {
     request: CaptureRequest,
     root: FileRoot,
@@ -211,7 +222,7 @@ fn digest_reader(
 /// attachment. Compare its underlying original file-state CAS at the Rust owner.
 fn validate_read_version(expected: Option<&str>, root: &str, path: &str, state: &FileState) -> Result<(), KernelError> {
     if let Some(expected) = expected {
-        let actual = super::file_mutations::read_version(root, path, state)?;
+        let actual = super::file_mutations::observation_version(Some(expected), root, path, state)?;
         if super::file_mutations::read_basis(expected).0 != actual {
             return Err(KernelError::SnapshotChanged(format!("file reference is stale: {path}")));
         }
@@ -446,7 +457,9 @@ impl CaptureTask {
                 None
             };
             result.push(json!({"path":entry.path,"stateJson":serde_json::to_string(&entry.state)?,"ownerId":owner,
-                "readVersion":super::file_mutations::read_version(&self.root.root_id,&entry.path,&entry.state)?}));
+                "readVersion":super::file_mutations::observation_version(match &self.request {
+                    CaptureRequest::Single(params) => params.expected_read_version.as_deref(), _ => None
+                },&self.root.root_id,&entry.path,&entry.state)?}));
         }
         let response = if single {
             result.remove(0)
@@ -514,6 +527,9 @@ fn read_entry(
         },
         Some(metadata) if metadata.is_file() => {
             let mut source = open_regular(&resource.absolute)?;
+            if identity.is_some() && super::file_identity::handle_identity(&source) != identity {
+                return Err(KernelError::SnapshotChanged(format!("File changed before reading {}",resource.path)));
+            }
             let (hash, length) =
                 digest_reader(&mut source, None, cancel, hooks, CapturePhase::Read)?;
             FileState::RegularFile {
@@ -669,10 +685,11 @@ impl Storage {
         let state: FileState = serde_json::from_str(payload["stateJson"].as_str()
             .ok_or_else(|| KernelError::Storage("Capture state missing".into()))?)?;
         // Replay validates the immutable selected state, never today's pathname.
-        let version = payload["readVersion"].as_str().map(str::to_owned)
+        let mut version = payload["readVersion"].as_str().map(str::to_owned)
             .unwrap_or(super::file_mutations::read_version(&params.root_id, &params.path, &state)?);
-        if params.expected_read_version.as_deref().is_some_and(|expected| super::file_mutations::read_basis(expected).0 != version) {
-            return Err(KernelError::SnapshotChanged(format!("file reference differs from retained capture: {}",params.path)));
+        if let Some(expected) = params.expected_read_version.as_deref().filter(|expected| super::file_mutations::read_basis(expected).0 != version) {
+            validate_read_version(Some(expected), &params.root_id, &params.path, &state)?;
+            version = super::file_mutations::read_basis(expected).0.to_owned();
         }
         Ok(Some(json!({"path":payload["path"],"stateJson":payload["stateJson"],"recordId":record_id,"ownerId":null,"readVersion":version})))
     }

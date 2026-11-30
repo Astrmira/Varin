@@ -15,8 +15,8 @@ export function createHostModelReferences(kernel: Pick<KernelClient, 'agentRunti
     async register(kind: ModelReferenceKind, owner: string, target: Record<string, unknown>, holder: string): Promise<string> {
       return (await kernel.agentRuntimeRequest<{ reference: string }, 'runtime.model_reference.register'>('runtime.model_reference.register', {kind,owner,target,holder})).reference;
     },
-    resolve(kind: ModelReferenceKind, reference: string, signal?: AbortSignal): Promise<ModelReferenceRecord> {
-      return kernel.agentRuntimeRequest('runtime.model_reference.resolve', {kind,reference}, signal);
+    resolve(kind: ModelReferenceKind, reference: string, signal?: AbortSignal, holderRunId?: string): Promise<ModelReferenceRecord> {
+      return kernel.agentRuntimeRequest('runtime.model_reference.resolve', {kind,reference,...(holderRunId ? { holderRunId } : {})}, signal);
     },
     async thread(runId:string, identity:string, signal?:AbortSignal):Promise<string> {
       const run=await kernel.agentRuntimeRequest<import('./protocol.generated.js').Run,'runtime.run.inspect'>('runtime.run.inspect',{runId},signal);

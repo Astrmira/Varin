@@ -421,6 +421,15 @@ impl RunAssembly {
             collaboration_source = Some(collaboration_binding);
         }
         if !is_context_job {
+            let admitted = saved_launch.as_ref().map(|launch| launch.selection.tools.as_slice()).unwrap_or_default();
+            for declaration in &mut declarations {
+                crate::tools::frozen_file_schema(&mut declaration.schema, admitted);
+            }
+            let native_schemas = |kinds: &std::collections::BTreeSet<crate::tools::ToolKind>| {
+                let mut schemas = crate::tools::KernelToolExecutor::selected_schemas(kinds);
+                for schema in &mut schemas { crate::tools::frozen_file_schema(schema, admitted); }
+                schemas
+            };
             let path_read = declarations.iter().any(|declaration| declaration.schema.name == "file_read");
             if !is_child && host_authority && (path_read && crate::work_locations::eligible(launch_source.as_ref()) || lazy_work_location.is_some()) {
                 let lazy_schemas = if let Some(launch) = saved_launch.as_ref().filter(|_| lazy_work_location.is_some()) {
@@ -428,7 +437,7 @@ impl RunAssembly {
                         crate::work_locations::binds_location(kind.name())
                             && launch.selection.tools.iter().any(|tool| tool.name == kind.name())
                     }).collect();
-                    crate::tools::KernelToolExecutor::selected_schemas(&kinds)
+                    native_schemas(&kinds)
                 } else { Vec::new() };
                 crate::work_locations::route_declarations(&mut declarations, p.run_id.clone(), launch_source.clone(),
                     lazy_work_location.clone(), lazy_schemas, retrieval, language_bridge.clone(), runtime.catalog(),
@@ -440,7 +449,7 @@ impl RunAssembly {
                         && launch.selection.tools.iter().any(|tool| tool.name == kind.name())
                 }).collect();
                 declarations.extend(crate::work_locations::child_declarations(
-                    p.run_id.clone(), location.clone(), crate::tools::KernelToolExecutor::selected_schemas(&kinds), language_bridge.clone(),
+                    p.run_id.clone(), location.clone(), native_schemas(&kinds), language_bridge.clone(),
                     runtime.catalog(), resources.clone().with_journal_catalog(runtime.catalog()),
                 ));
             }
@@ -465,6 +474,7 @@ impl RunAssembly {
             ));
             declarations.push(crate::questions::status_declaration(runtime.catalog()));
             if !is_child {
+                declarations.push(crate::file_delivery::declaration(runtime.catalog(), Some(self.resource.clone())));
                 declarations.push(crate::agent_goals::declaration(runtime.catalog()));
             }
             declarations.extend(crate::collaboration::declarations_with_attachments(

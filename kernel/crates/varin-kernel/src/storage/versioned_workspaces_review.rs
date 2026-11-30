@@ -344,7 +344,7 @@ fn partial_file_fork_keeps_only_changed_ranges_and_survives_reopen_and_collectio
         path: "export.bin".into(), absolute: directory.join("export.bin"), native: None,
     };
     let state = serde_json::from_value(selected["state"].clone()).unwrap();
-    super::file_resources::apply_physical_state(&directory, &physical, &state, &AtomicBool::new(false)).unwrap();
+    super::file_resources::apply_physical_state(&directory, &physical, &state, &AtomicBool::new(false), false).unwrap();
     let mut expected = bytes.clone(); expected[4096..5120].fill(b'x');
     assert_eq!(fs::read(&physical.absolute).unwrap(), expected);
     assert!(super::file_content::matches_file(&directory, &reference, bytes.len() as u64,

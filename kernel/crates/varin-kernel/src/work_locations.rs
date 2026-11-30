@@ -38,7 +38,7 @@ fn routed_schema(mut original: ToolSchema) -> ToolSchema {
     if original.name == "file_read" {
         return read_schema(original);
     }
-    original.version = "3".into();
+    original.version = if original.version == "5" { "6" } else { "3" }.into();
     let property = json!({"type":"string","description":"A work_locations reference. Omit for the request's default location or the original source of a file/read reference."});
     if original.schema.get("properties").is_some() {
         original.schema["properties"]["location"] = property;
@@ -117,9 +117,8 @@ fn read_schema(mut original: ToolSchema) -> ToolSchema {
 /// The location branch and its executor belong to the parent Run, never the child.
 pub(crate) fn wraps_native(routed: &ToolSchema, native: &ToolSchema) -> bool {
     alternate_tool(&native.name)
-        && native.version == "2"
+        && matches!(native.version.as_str(), "2" | "5")
         && routed.name == native.name
-        && routed.version == "3"
         && *routed == routed_schema(native.clone())
 }
 pub(crate) fn add_schemas(tools: &mut Vec<ToolSchema>) {
@@ -172,7 +171,7 @@ fn add_context_revision(schema: &mut ToolSchema) {
     }
 }
 pub(crate) fn wraps_lazy_native(routed: &ToolSchema, native: &ToolSchema) -> bool {
-    if native.version != "2" || routed.name != native.name { return false; }
+    if !matches!(native.version.as_str(), "2" | "5") || routed.name != native.name { return false; }
     if matches!(native.name.as_str(), "process_inspect" | "process_read") {
         let mut dormant = native.clone();
         dormant.requirements = None;
@@ -182,7 +181,7 @@ pub(crate) fn wraps_lazy_native(routed: &ToolSchema, native: &ToolSchema) -> boo
     }
 }
 pub(crate) fn child_schema(mut native: ToolSchema) -> ToolSchema {
-    native.version = "4".into();
+    native.version = if native.version == "5" { "7" } else { "4" }.into();
     add_context_revision(&mut native);
     native
 }
@@ -1332,6 +1331,24 @@ mod tests {
         );
         drop(catalog);
         std::fs::remove_dir_all(root).unwrap();
+    }
+    #[test]
+    fn frozen_writes_keep_their_native_contract_across_location_and_child_routes() {
+        for kind in [ToolKind::FileWrite, ToolKind::FileEdit] {
+            let fresh = KernelToolExecutor::selected_schemas(&[kind].into_iter().collect()).remove(0);
+            assert_eq!(fresh.version, "5");
+            assert_eq!(route_schema(fresh.clone(),true).version, "6");
+            assert_eq!(child_schema(fresh.clone()).version, "7");
+            assert!(fresh.schema["properties"].get("readVersion").is_none());
+            let mut old = fresh.clone();
+            crate::tools::legacy_file_schema(&mut old);
+            for frozen in [old.clone(),route_schema(old.clone(),true),child_schema(old.clone())] {
+                let mut native = fresh.clone();
+                crate::tools::frozen_file_schema(&mut native,std::slice::from_ref(&frozen));
+                assert_eq!(native,old);
+                assert!(native.schema["properties"].get("readVersion").is_some());
+            }
+        }
     }
     #[test]
     fn declaration_preserves_v2_while_only_v3_offers_confined_explicit_reads() {

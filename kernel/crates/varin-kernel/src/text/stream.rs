@@ -3,6 +3,185 @@
 use super::*;
 use std::io::{BufReader, Read, Seek, SeekFrom};
 
+/// Capture the requested portion while the file owner already has the bytes for
+/// hashing and codec detection. Decode it only if the completed probe chose UTF-8.
+pub(crate) struct Utf8Page {
+    bytes: Vec<u8>,
+    base: u64,
+    end: u64,
+    lines: Option<(u64, u64)>,
+    line: u64,
+    last_selected: Option<u64>,
+    after_cr: bool,
+    overflow: bool,
+}
+impl Utf8Page {
+    pub(crate) fn new(params: &Value, size: u64) -> Self {
+        let start = params["offset"].as_u64().unwrap_or(0).min(size);
+        let end = start
+            .saturating_add(params["length"].as_u64().unwrap_or(size))
+            .min(size);
+        Self {
+            bytes: vec![],
+            base: start.saturating_sub(3),
+            end: end.saturating_add(3), // One partial UTF-8 scalar on either side.
+            lines: params["startLine"]
+                .as_u64()
+                .map(|n| (n, params["endLine"].as_u64().unwrap_or(u64::MAX))),
+            line: 1,
+            last_selected: None,
+            after_cr: false,
+            overflow: false,
+        }
+    }
+    pub(crate) fn push(&mut self, at: u64, chunk: &[u8]) {
+        if self.overflow {
+            return;
+        }
+        if let Some((first, last)) = self.lines {
+            for (i, &byte) in chunk.iter().enumerate() {
+                if self.after_cr && byte != b'\n' {
+                    self.line += 1;
+                }
+                if self.line > last {
+                    break;
+                }
+                if self.line >= first {
+                    if self.bytes.is_empty() {
+                        self.base = at + i as u64;
+                    }
+                    self.last_selected = Some(self.line);
+                    self.bytes.push(byte);
+                    if self.bytes.len() > crate::protocol::MAX_BLOB_RESPONSE_BYTES + 3 {
+                        self.overflow = true;
+                        self.bytes.clear();
+                        return;
+                    }
+                }
+                self.after_cr = byte == b'\r';
+                if byte == b'\n' {
+                    self.line += 1;
+                }
+            }
+        } else {
+            let from = self.base.saturating_sub(at).min(chunk.len() as u64) as usize;
+            let to = self.end.saturating_sub(at).min(chunk.len() as u64) as usize;
+            if from < to {
+                self.bytes.extend_from_slice(&chunk[from..to]);
+            }
+        }
+    }
+    pub(crate) fn finish(
+        &self,
+        params: &Value,
+        size: u64,
+        format: &Format,
+        check: &impl Fn() -> Result<(), KernelError>,
+    ) -> Result<Value, KernelError> {
+        check()?;
+        let too_big = || {
+            KernelError::Operation("Requested text exceeds one response frame; request fewer lines or a smaller byte range".into())
+        };
+        if self.overflow {
+            return Err(too_big());
+        }
+        let bom = if format.bom { 3u64 } else { 0 };
+        let start = params["offset"].as_u64().unwrap_or(0).min(size);
+        let end = start
+            .saturating_add(params["length"].as_u64().unwrap_or(size))
+            .min(size);
+        let (from, to) = if self.lines.is_some() {
+            (bom.saturating_sub(self.base) as usize, self.bytes.len())
+        } else if start >= end || end <= bom {
+            (0, 0)
+        } else {
+            let mut from = (start.max(bom) - self.base) as usize;
+            let mut to = (end - self.base) as usize;
+            while from > 0 && self.bytes[from] & 0xc0 == 0x80 {
+                from -= 1;
+            }
+            while to < self.bytes.len() && self.bytes[to] & 0xc0 == 0x80 {
+                to += 1;
+            }
+            (from, to)
+        };
+        let text = if from >= to {
+            ""
+        } else {
+            std::str::from_utf8(&self.bytes[from..to])
+                .map_err(|_| KernelError::Operation("Invalid UTF-8 character".into()))?
+        };
+        if text.len() > crate::protocol::MAX_BLOB_RESPONSE_BYTES {
+            return Err(too_big());
+        }
+        let (offset, next) = if text.is_empty() {
+            if self.lines.is_some() {
+                (size, size)
+            } else {
+                (start, end)
+            }
+        } else {
+            let at = self.base + from as u64;
+            (
+                if at == bom && start == 0 { 0 } else { at },
+                self.base + to as u64,
+            )
+        };
+        let mut result = json!({"byteLength":size,"offset":offset,"nextOffset":next,"returnedBytes":next-offset,"eof":next>=size,"text":text,"format":format});
+        if let Some((first, _)) = self.lines {
+            let last = self.last_selected.filter(|_| !text.is_empty());
+            result["startLine"] = json!(first);
+            result["endLine"] = json!(last);
+            result["nextLine"] = json!(last.filter(|_| next < size).map(|n| n + 1));
+        }
+        Ok(result)
+    }
+}
+
+#[cfg(test)]
+#[test]
+fn captured_utf8_pages_match_reader_at_scalar_and_line_boundaries() {
+    for input in ["", "abc", "🐈春\r\nxyz\r第\n", "\u{feff}猫\n🐈\r\n"] {
+        let bytes = input.as_bytes();
+        let format = probe(&mut std::io::Cursor::new(bytes), &json!({}), &|| Ok(()))
+            .unwrap()
+            .unwrap();
+        let size = bytes.len() as u64;
+        let mut requests = Vec::new();
+        for start in 0..=size + 1 {
+            for length in [0, 1, 4, size] {
+                requests.push(json!({"offset":start,"length":length}));
+            }
+        }
+        for first in 1..=6 {
+            for last in first..=7 {
+                requests.push(json!({"startLine":first,"endLine":last}));
+            }
+        }
+        for args in requests {
+            let mut captured = Utf8Page::new(&args, size);
+            for (i, chunk) in bytes.chunks(2).enumerate() {
+                captured.push((i * 2) as u64, chunk);
+            }
+            let expected = page(
+                &mut std::io::Cursor::new(bytes),
+                size,
+                &args,
+                Ok(format.clone()),
+                &|| Ok(()),
+            )
+            .unwrap();
+            assert_eq!(
+                captured
+                    .finish(&args, size, &format, &|| Ok(()))
+                    .unwrap_or_else(|e| panic!("{input:?} {args}: {e}")),
+                expected,
+                "{input:?} {args}"
+            );
+        }
+    }
+}
+
 pub(crate) fn probe<R: Read + Seek + ?Sized>(
     reader: &mut R,
     params: &Value,

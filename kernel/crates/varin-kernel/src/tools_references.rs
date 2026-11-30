@@ -75,7 +75,9 @@ impl KernelToolExecutor {
                     let Some(entry) = projection["files"].as_array_mut().and_then(|entries|entries.get_mut(index)) else {continue};
                     if entry["result"]["status"] != "ready" && entry["result"]["status"] != "missing" {continue;}
                     let mut result = ToolCompletion::Result {outcome:Outcome::Succeeded,effect:Effect::None,content:entry["result"].clone().into()};
-                    self.project_resource_completion(context,call,&operation,&mut result)?;
+                    let mut member = call.clone();
+                    member.arguments = call.arguments["files"].get(index).unwrap_or(request).clone();
+                    self.project_resource_completion(context,&member,&operation,&mut result)?;
                     if let ToolCompletion::Result {content,..} = result {entry["result"] = content.model_data().clone();}
                     entry.as_object_mut().unwrap().remove("request");
                 }
@@ -95,7 +97,24 @@ impl KernelToolExecutor {
         match operation {
             ResourceOperation::FileRead(args) => {
                 let Some(version) = output.data["readVersion"].as_str() else { return Ok(()); };
-                let format = output.data["content"].get("format").cloned().map(serde_json::from_value).transpose().map_err(|e|ExecutionError::new("resource_reference",e.to_string()))?;
+                let mut format: Option<crate::text::Format> = output.data["content"].get("format").cloned().map(serde_json::from_value).transpose().map_err(|e|ExecutionError::new("resource_reference",e.to_string()))?;
+                if let Some(codec) = format.as_mut().filter(|f| f.source == "explicit") {
+                    let continuation;
+                    let input = if let Some(reference) = call.arguments["ref"].as_str().filter(|r|r.starts_with("read:")) {
+                        continuation = refs::resolve::<ReadTarget>(&catalog,ReferenceKind::Read,reference)?.arguments;
+                        &continuation
+                    } else { &call.arguments };
+                    // A decoder may receive an explicit codec from a project rule or an earlier
+                    // observation. Only the original selection constitutes a per-file choice.
+                    if let Some(reference) = input["ref"].as_str().filter(|r|r.starts_with("file:")) {
+                        if let FileTarget::Observation{format:Some(prior),..} = refs::resolve(&catalog,ReferenceKind::File,reference)? {
+                            codec.source = prior.source;
+                        }
+                    } else if input["encoding"].as_str().is_none_or(|encoding|encoding == "auto") {
+                        codec.source = "inherited".into();
+                    }
+                    projected["content"]["format"] = json!(codec);
+                }
                 let target = FileTarget::Observation { source:source.clone(),path:args.path.clone(),read_version:version.into(),format,location:self.resources.read_location.clone() };
                 let reference = refs::register(&mut catalog,ReferenceKind::File,&owner,&target,&context.run_id)?;
                 projected["ref"] = json!(reference);

@@ -114,7 +114,7 @@ pub(super) fn schema() -> Value {
         "offset":{"type":"integer","minimum":0},
         "length":{"type":"integer","minimum":0,"default":65536},
         "unit":unit_described,
-        "encoding":{"type":"string","description":"Text encoding override; pass returned content.format as sourceFormat on writes."},
+        "encoding":{"type":"string","description":"Text encoding override for this read. Use the returned file ref to preserve that interpretation when editing."},
         "raw":{"type":"boolean"},
         "files":{"type":"array","minItems":1,"items":single,"description":"Batch multiple file or ref reads in one call."}
     });

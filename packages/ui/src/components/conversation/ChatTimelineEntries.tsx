@@ -69,6 +69,7 @@ import { FileChangeTrayContext } from './fileChangeTray';
 import { CODE_PACE } from '@/lib/motion/pace';
 import { ChatExploreCard, ChatExploreScope } from './ChatExploreCard';
 import { explorePresentation } from './explorePresentation';
+import { ThreadAttachments } from '../thread/ThreadAttachments';
 import { ChatThreadMessageCard } from './ChatThreadMessageCard';
 import { ChatReceivedThreadMessage } from './ChatReceivedThreadMessage';
 import { ChatTurnUsageFooter } from './ChatTurnUsageFooter';
@@ -460,6 +461,9 @@ const ChatToolCardBody: React.FC<{
     arguments: call.arguments,
     details,
   }).text;
+  if (call.name === 'deliver_file' && conversation && result?.attachments?.length) {
+    return <ThreadAttachments api={conversation.api} identity={conversation.identity} attachments={result.attachments} />;
+  }
   if (call.name === 'send') return <ChatThreadMessageCard {...specific} />;
   if (['script_open', 'script_run', 'script_close'].includes(call.name)) return <ChatScriptCard call={call} execution={execution}
     executions={executionById} status={status} result={result} sessionId={sessionId ?? 'preview'} preview={preview} generating={generating}

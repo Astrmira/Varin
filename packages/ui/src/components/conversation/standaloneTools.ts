@@ -4,7 +4,7 @@ import { toolRecord } from './toolInvocation';
 
 /** Existing collaboration, user input and usable output views stay independent. */
 export const isStandaloneTool = (name: string, execution?: ChatToolExecutionState, result?: ChatToolResultMessage) =>
-  ['dispatch', 'send', 'ask_user', 'render_ui', 'image_generate', 'image_edit'].includes(name) || viewedImages(name, result, execution).length > 0;
+  ['dispatch', 'send', 'deliver_file', 'ask_user', 'render_ui', 'image_generate', 'image_edit'].includes(name) || viewedImages(name, result, execution).length > 0;
 
 const emptyDescendants: ReadonlyMap<string, ChatToolCall[]> = new Map();
 const descendantsByExecutionSnapshot = new WeakMap<Record<string, ChatToolExecutionState>, ReadonlyMap<string, ChatToolCall[]>>();

@@ -188,6 +188,7 @@ pub(crate) fn builtin_definitions(
     tools.extend(crate::family_tools::builtin_schemas());
     tools.extend([
         crate::message_tools::builtin_schema(),
+        BuiltinSchema::main_only(crate::file_delivery::schema()),
         crate::followup_tools::builtin_schema(),
         crate::memory::builtin_schema(bot),
         crate::agent_resources::builtin_schema(),

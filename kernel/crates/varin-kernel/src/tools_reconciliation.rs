@@ -116,12 +116,13 @@ impl KernelResourceClient {
             let executor = local_executor.as_ref().expect("local executor initialized");
             let mut call = admitted.call.clone();
             let mut admitted_contract = admitted.contract.clone();
-            if call.schema_version == "3" && crate::work_locations::alternate_tool(&call.name) {
-                call.schema_version = "2".into();
+            if matches!(call.schema_version.as_str(), "3" | "4" | "6" | "7") && crate::work_locations::alternate_tool(&call.name) {
+                call.schema_version = if matches!(call.schema_version.as_str(), "6" | "7") { "5" } else { "2" }.into();
                 if let Some(arguments) = call.arguments.as_object_mut() {
                     arguments.remove("location");
+                    arguments.remove("resource_context");
                 }
-                admitted_contract.schema_version = "2".into();
+                admitted_contract.schema_version.clone_from(&call.schema_version);
             }
             let original = executor
                 .operation(Some(&context), &call)

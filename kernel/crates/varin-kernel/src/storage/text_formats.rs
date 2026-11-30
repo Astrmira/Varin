@@ -495,6 +495,8 @@ fn branch_text_key(branch: &str, revision: i64) -> String {
 #[derive(Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 struct Evidence {
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    explicit_choice: bool,
     source: Source,
     path: String,
     /// Assigned at the sole owner's commit boundary, never inferred from clocks.
@@ -844,6 +846,22 @@ impl Projection {
 }
 
 impl Storage {
+    /// A newly admitted live read can pick up a deliberate choice from an earlier run.
+    /// The caller authorized this path; the worker also checks its raw byte hash.
+    pub(super) fn text_format_for_path(&self, grant: &Grant, root: &FileRoot, path: &str) -> Snapshot {
+        let source = Source::new(grant, root);
+        let fact = self.text_formats.current_roots.get(&root_key(&source))
+            .and_then(|paths| paths.get(path))
+            .and_then(|key| self.text_formats.current_facts.get(key))
+            .map(|fact| &fact.evidence)
+            .filter(|entry| entry.explicit_choice && root.native.is_none() && entry.source_mode.as_deref() == Some("live_root")
+                && entry.source.canonical_root == source.canonical_root);
+        if let Some(entry) = fact {
+            return Snapshot(Arc::new(BTreeMap::from([(path.to_owned(), (entry.target_hash.clone(), entry.after.clone()))])));
+        }
+        self.text_formats.sources.get(&source).cloned().unwrap_or_default()
+    }
+
     pub(crate) fn text_format_receipts(
         &self,
         grant: &Grant,
@@ -1353,6 +1371,12 @@ impl Storage {
             ));
         }
         let source = Source::new(&grant, &root);
+        // Keep explicit format choices as the bytes evolve; ordinary codec detection is reproducible.
+        if intent["textChoice"] == false
+            && !self.text_formats.current_roots.get(&root_key(&source)).is_some_and(|paths| paths.contains_key(intent["path"].as_str().unwrap_or_default()))
+            && !self.text_formats.source_operations.get(&source).is_some_and(|paths| paths.contains_key(intent["path"].as_str().unwrap_or_default())) {
+            return Ok(());
+        }
         let branch = intent["__textBranchId"]
             .as_str()
             .map(str::to_owned)
@@ -1550,8 +1574,12 @@ impl Storage {
                 })
                 .and_then(|prior| prior.conversion.clone())
         };
+        let explicit_choice = intent["textChoice"] == true || self.text_formats.current_roots.get(&root_key(&source))
+            .and_then(|paths| paths.get(&path)).and_then(|key| self.text_formats.current_facts.get(key))
+            .is_some_and(|fact| fact.evidence.explicit_choice && source_hash.as_deref() == Some(&fact.evidence.target_hash)
+                && after.encoding == fact.evidence.after.encoding);
         Ok(Some(serde_json::to_value(Evidence {
-            source,
+            explicit_choice, source,
             path,
             sequence: self
                 .text_formats
@@ -1974,6 +2002,69 @@ mod tests {
         fn drop(&mut self) {
             let _ = fs::remove_dir_all(&self.directory);
         }
+    }
+
+    #[test]
+    fn text_write_ref_tracks_bytes_through_permission_changes_and_rejects_an_external_edit() {
+        let mut f = Fixture::new();
+        let path = f.directory.join("files/a.txt");
+        fs::write(&path, "version A").unwrap();
+        let reader = f.storage.prepare_file_read(&json!({"workspaceId":"workspace","rootId":f.root,"path":"a.txt"}),
+            &f.grant,Arc::new(AtomicBool::new(false))).unwrap();
+        let read = f.storage.finish_file_read(&reader,reader.run(),&f.grant).unwrap();
+        let version = read["readVersion"].as_str().unwrap().to_owned();
+        assert!(super::file_mutations::read_basis(&version).0.starts_with("content-v1:"));
+        let write = |f: &mut Fixture, id: &str, version: String, content: &str| {
+            let mutation = TextMutation::Write(FileWriteArgs {
+                path:"a.txt".into(),read_version:version,content:content.into(),mode:None,source_format:None,target_format:None
+            });
+            f.storage.file_mutate("workspace",&f.root,id,&mutation,&f.grant,None,
+                varin_runtime::SourceMode::LiveRoot,true,&mut false,None).unwrap()
+        };
+        let file = OpenOptions::new().write(true).open(&path).unwrap();
+        file.set_modified(std::time::SystemTime::UNIX_EPOCH + std::time::Duration::from_secs(1_700_000_000)).unwrap();
+        drop(file);
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            fs::set_permissions(&path, fs::Permissions::from_mode(0o750)).unwrap();
+        }
+        #[cfg(windows)]
+        let stream = {
+            let mut name = path.as_os_str().to_owned();
+            name.push(":varin-content-test");
+            match fs::write(&name,b"alternate stream") {
+                Ok(()) => Some(name),
+                Err(error) if matches!(error.raw_os_error(), Some(1 | 50 | 123)) => None,
+                Err(error) => panic!("{error}"),
+            }
+        };
+        let result=write(&mut f,"content-mtime",version,"version B");
+        assert_eq!(result["status"],"applied");
+        assert!(result.get("attachment").is_none());
+        assert!(f.storage.text_formats.sources.is_empty());
+        #[cfg(unix)]
+        assert_eq!(super::file_resources::file_mode(&fs::metadata(&path).unwrap()),0o750);
+        #[cfg(windows)]
+        if let Some(name) = stream { assert_eq!(fs::read(name).unwrap(),b"alternate stream"); }
+        let next=result["readVersion"].as_str().unwrap().to_owned();
+        fs::write(&path,"version C").unwrap();
+        assert_eq!(write(&mut f,"conflict",next,"version D")["status"],"conflict");
+        assert_eq!(fs::read(&path).unwrap(),b"version C");
+    }
+
+    #[test]
+    #[ignore = "manual before/after measurement of a real journalled text write"]
+    fn repeated_text_write_timing() {
+        let mut f = Fixture::new();
+        let mut content = "line of UTF-8 text\n".repeat(32_768);
+        fs::write(f.directory.join("files/a.txt"), &content).unwrap();
+        let start = std::time::Instant::now();
+        for n in 0..8 {
+            content.push('x');
+            f.mutation(&format!("timing-{n}"), &content, "utf-8", "utf-8", None, true);
+        }
+        eprintln!("8 journalled replacements ({} bytes): {:?}", content.len(), start.elapsed());
     }
 
     #[test]

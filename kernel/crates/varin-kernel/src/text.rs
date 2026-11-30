@@ -824,8 +824,20 @@ pub(crate) fn serialize(
     let decoded = source
         .map(|b| decode(b, source_format.map(|f| f.encoding.as_str()), None))
         .transpose()?;
+    serialize_decoded(content, source, decoded.as_ref(), source_format, target, normalized, edits)
+}
+
+/// The mutation worker already decoded this exact byte buffer to locate edits.
+pub(crate) fn serialize_decoded(
+    content: &str,
+    source: Option<&[u8]>,
+    decoded: Option<&(Cow<'_, str>, Format)>,
+    source_format: Option<&Format>,
+    target: Option<&TargetFormat>,
+    normalized: bool,
+    edits: Option<&[Edit]>,
+) -> Result<(Vec<u8>, Format), Failure> {
     let mut format = decoded
-        .as_ref()
         .map(|(_, f)| f.clone())
         .or_else(|| source_format.cloned())
         .unwrap_or(Format {
@@ -836,6 +848,7 @@ pub(crate) fn serialize(
             source: "default".into(),
         });
     format.encoding = canonical(&format.encoding)?;
+    if let Some(observed) = source_format { format.source.clone_from(&observed.source); }
     let original = format.clone();
     if let Some(target) = target {
         if let Some(encoding) = &target.encoding {
@@ -878,7 +891,7 @@ pub(crate) fn serialize(
     } else {
         Cow::Borrowed(content)
     };
-    if let Some((old, _)) = &decoded {
+    if let Some((old, _)) = decoded {
         let old_comparison = if normalized {
             Cow::Owned(normalize(old))
         } else {

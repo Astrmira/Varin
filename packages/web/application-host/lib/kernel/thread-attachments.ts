@@ -210,8 +210,12 @@ export function createThreadAttachments(options: {
         if (target.kind === 'attachment') return capture(scope,{ref:target.reference},operationId,index,runId,signal,frozenSource);
         if (!runId) throw new HarnessServiceError('unavailable','A file observation needs its original execution source');
         const source = frozenSource ?? (await options.runtime.launch(runId,signal))?.selection.source;
-        if (!isDeepStrictEqual(source,target.source)) throw new HarnessServiceError('conflict','This file observation belongs to a different source; read the path in the selected source to choose a new observation');
-        return capture(scope,{path:target.path},operationId,index,runId,signal,source,{reference:selectedRef,target});
+        if (!isDeepStrictEqual(source,target.source)) {
+          // Routed reads may have selected a different location from the run default.
+          // An observation held by this run identifies it; capture still admits the original authority.
+          await references.resolve('file', selectedRef, signal, runId);
+        }
+        return capture(scope,{path:target.path},operationId,index,runId,signal,target.source,{reference:selectedRef,target});
       }
       if (selectedRef.startsWith('attachment:')) {
         const existing = await inScope(scope, 'attachment-read', async context => context.records.get(recordId(selectedRef)));

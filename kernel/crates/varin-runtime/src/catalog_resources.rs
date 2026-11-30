@@ -613,6 +613,11 @@ fn snapshot_consumer(call:&crate::execution::ToolCall)->Result<Option<ResourceRe
             if input.attachments.is_empty() {return Err(denied());}
             Ok(None)
         }
+        ("deliver_file","1") => {
+            let selected: super::attachments::AttachmentSelection = serde_json::from_value(call.arguments.clone())?;
+            selected.validate()?;
+            Ok(None)
+        }
         ("dispatch","8"|"9"|"10")=> {
             let input=super::dispatch::DispatchInput::from_tool_call(&call.name,&call.arguments)?;
             if input.attachments.is_empty() {return Err(denied());}

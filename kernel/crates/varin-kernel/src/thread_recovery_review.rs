@@ -96,7 +96,7 @@ impl ModelProvider for Model {
                 }
                 if result.call_id == read_id {
                     if let ToolCompletion::Result { content, .. } = &result.completion {
-                        version = content.data["readVersion"].as_str().map(str::to_owned);
+                        version = content.model_data()["ref"].as_str().map(str::to_owned);
                     }
                 }
             }
@@ -105,7 +105,7 @@ impl ModelProvider for Model {
             (
                 write_id,
                 "file_write",
-                json!({"path":self.path,"readVersion":version,"content":if later {"C"}else{"B"}}),
+                json!({"ref":version,"content":if later {"C"}else{"B"}}),
             )
         } else {
             (read_id, "file_read", json!({"path":self.path}))

@@ -49,6 +49,8 @@ pub(crate) fn original_invocation(
     }
     let schema = if call.name == "send" {
         Some(crate::message_tools::schema())
+    } else if call.name == crate::file_delivery::NAME {
+        Some(crate::file_delivery::schema())
     } else {
         crate::collaboration::schemas(Vec::new())
             .into_iter()

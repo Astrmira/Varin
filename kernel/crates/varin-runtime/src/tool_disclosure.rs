@@ -233,6 +233,7 @@ pub fn related(name: &str) -> &'static [&'static str] {
             &["computer_list", "computer_observe", "computer_query", "computer_await", "computer_act", "computer_control", "computer_request", "computer_release"],
         "research_search" => &["websearch", "webfetch", "document_read", "materials"],
         "document_read" | "materials" => &["document_read", "materials", "office_read", "office_render"],
+        "file_write" | "file_edit" => &["file_read", "deliver_file"],
         "dispatch" => &["child_status", "child_report", "wait_child", "child_cancel", "send", "threads", "read_thread", "agent_rename"],
         "process_spawn" | "process_read" | "process_write" => &["process_inspect", "process_read", "process_write", "process_stop", "wait_process"],
         "file_restore" | "recovery_points" => &["file_read", "file_restore", "recovery_points"],
@@ -305,7 +306,7 @@ pub fn namespace(name: &str) -> Option<&'static str> {
     if matches!(name, DESCRIBE | INVOKE) { return None; }
     if name.starts_with("mcp_") { return Some("mcp"); }
     Some(match name {
-        "work_locations" | "file_read" | "file_write" | "file_edit" | "file_search" | "file_list" | "file_restore" | "recovery_points" => "files",
+        "work_locations" | "file_read" | "file_write" | "file_edit" | "file_search" | "file_list" | "file_restore" | "recovery_points" | "deliver_file" => "files",
         "process_spawn" | "process_read" | "process_write" | "process_inspect" | "process_stop" | "process_resize" | "wait_process"
         | "script_open" | "script_run" | "script_close" => "execution",
         "dispatch" | "child_status" | "child_report" | "child_cancel" | "wait_child" | "threads" | "read_thread"

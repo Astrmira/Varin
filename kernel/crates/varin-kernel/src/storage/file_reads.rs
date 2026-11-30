@@ -20,6 +20,8 @@ pub(crate) struct FileReadTask {
     identity_only: bool,
     regular_only: bool,
     retained_lease: bool,
+    recovery_metadata: bool,
+    expected_version: Option<String>,
     identity_method: Option<&'static str>,
     expected_key: Option<String>,
     live_root: Option<varin_runtime::catalog::launches::LiveRoot>,
@@ -29,9 +31,11 @@ pub(crate) struct FileReadTask {
 pub(crate) struct PreparedFileRead {
     pub value: Value,
     pub state: FileState,
+    pub(super) bytes: Option<Vec<u8>>,
+    pub(super) identity: Option<String>,
     resource: crate::model::CanonicalFileLeaseResource,
 }
-fn unchanged(before: &fs::Metadata, after: &fs::Metadata) -> io::Result<bool> {
+pub(super) fn unchanged(before: &fs::Metadata, after: &fs::Metadata) -> io::Result<bool> {
     #[allow(unused_mut)]
     let mut same = after.is_file()
         && !after.file_type().is_symlink()
@@ -46,6 +50,7 @@ fn unchanged(before: &fs::Metadata, after: &fs::Metadata) -> io::Result<bool> {
     Ok(same)
 }
 impl FileReadTask {
+    pub(crate) fn with_observed_version(mut self, version: Option<String>) -> Self { self.expected_version = version; self }
     pub(crate) fn with_text_receipts(mut self, allowed: bool)->Self {self.use_text_receipts=allowed; self}
 
     #[cfg(test)]
@@ -197,6 +202,7 @@ impl FileReadTask {
                 }
             }
             return Ok(PreparedFileRead {
+                bytes: None, identity: None,
                 value: json!({"resourceKey":serde_json::to_string(&["file", self.grant.host_id.as_str(), canonical.absolute.to_str().unwrap()])?}),
                 state: FileState::Unsupported,
                 resource: canonical,
@@ -240,7 +246,7 @@ impl FileReadTask {
             }
             let mut value = json!({"path":requested,"source":{"rootId":self.root.root_id},"missing":matches!(state,FileState::Missing)});
             if matches!(state, FileState::Missing) {
-                value["readVersion"] = json!(super::file_mutations::read_version(
+                value["readVersion"] = json!(super::file_mutations::observation_version(self.expected_version.as_deref(),
                     &self.root.root_id,
                     &resource.path,
                     &state
@@ -249,7 +255,7 @@ impl FileReadTask {
                 value["state"] = serde_json::to_value(&state)?;
             }
             return Ok(PreparedFileRead {
-                value,
+                bytes: None, identity: None, value,
                 state,
                 resource: canonical,
             });
@@ -263,6 +269,7 @@ impl FileReadTask {
         }
         let file = options.open(&resource.absolute)?;
         let before = file.metadata()?;
+        let identity = self.retained_lease.then(|| super::file_identity::handle_identity(&file)).flatten();
         if !before.is_file() || !unchanged(metadata.as_ref().unwrap(), &before)? {
             return Err(KernelError::Operation("File changed before read".into()));
         }
@@ -292,6 +299,8 @@ impl FileReadTask {
         file.seek(SeekFrom::Start(0))?;
         let mut hash = Sha256::new();
         let mut position = 0u64;
+        let mut original = self.retained_lease.then(Vec::new);
+        let mut utf8_page = (!self.retained_lease && self.params["raw"] != true).then(|| crate::text::stream::Utf8Page::new(&self.params,before.len()));
         let mut probe=crate::text::Probe::with_encoding(self.params["encoding"].as_str(),self.params["defaultEncoding"].as_str());
         let mut buffer = [0u8; 128 * 1024];
         while position < before.len() {
@@ -302,8 +311,10 @@ impl FileReadTask {
                 break;
             }
             hash.update(&buffer[..count]);
+            if let Some(page) = &mut utf8_page { page.push(position,&buffer[..count]); }
             let next = position + count as u64;
-            probe.push(&buffer[..count]);
+            if let Some(bytes) = &mut original { bytes.extend_from_slice(&buffer[..count]); }
+            else { probe.push(&buffer[..count]); }
             position = next;
         }
         self.check()?;
@@ -334,17 +345,29 @@ impl FileReadTask {
             byte_length: position,
             mode: Some(file_mode(&after)),
         };
-        let attributes=match &resource.native{Some(owner)=>owner.attributes(&resource.path)?,None=>crate::native_metadata::observe(&resource.absolute)?.attributes};
-        if resource.native.is_some(){if let FileState::RegularFile{mode,..}=&mut state{*mode=Some(attributes.mode);}}
-        state.set_native(crate::native_metadata::recoverable(&attributes,resource.native.is_some())?);
-        let version = super::file_mutations::read_version(
+        let legacy = self.expected_version.as_deref().is_some_and(|v| !super::file_mutations::read_basis(v).0.starts_with("content-v1:"));
+        if (self.retained_lease && (cfg!(unix) || self.recovery_metadata)) || legacy || resource.native.is_some() {
+            let attributes=match &resource.native {Some(owner)=>owner.attributes(&resource.path)?,None=>crate::native_metadata::observe(&resource.absolute)?.attributes};
+            if resource.native.is_some(){if let FileState::RegularFile{mode,..}=&mut state{*mode=Some(attributes.mode);}}
+            state.set_native(crate::native_metadata::recoverable(&attributes,resource.native.is_some())?);
+        }
+        if original.is_some() {
+            if identity.is_some() && identity != super::file_identity::capture_identity(&resource.absolute) {
+                return Err(KernelError::SnapshotChanged("File changed while reading the edit baseline".into()));
+            }
+            return Ok(PreparedFileRead { value: Value::Null, state, resource: canonical, bytes: original, identity });
+        }
+        let version = super::file_mutations::observation_version(self.expected_version.as_deref(),
             self.params["rootId"].as_str().expect("admitted root"),
             &resource.path,
             &state,
         )?;
         let selected=if self.use_text_receipts {self.text_receipts.format(&resource.path,&content_hash).cloned().map(Ok)} else {None}.unwrap_or_else(||probe.finish(self.params["encoding"].as_str(),self.params["defaultEncoding"].as_str()));
         let selected=crate::text::stream::validate(&mut file,selected,&||self.check())?;
-        let mut content=crate::text::stream::page(&mut file,position,&self.params,selected,&||self.check())?;
+        let mut content=match (utf8_page,selected) {
+            (Some(page),Ok(format)) if format.encoding=="utf-8" => page.finish(&self.params,position,&format,&||self.check())?,
+            (_,format) => crate::text::stream::page(&mut file,position,&self.params,format,&||self.check())?,
+        };
         content["hash"]=json!(content_hash);
         let version=content["format"]["encoding"].as_str().map(|encoding|super::file_mutations::text_read_version(&version,encoding)).unwrap_or(version);
         // The page is read after the validating hash pass, so retain the same
@@ -355,6 +378,7 @@ impl FileReadTask {
         Ok(PreparedFileRead {
             value: json!({"path":self.params["path"],"source":{"rootId":self.params["rootId"]},
             "missing":false,"readVersion":version,"content":content}),
+            bytes: None, identity: None,
             state,
             resource: canonical,
         })
@@ -369,8 +393,11 @@ impl Storage {
     ) -> Result<FileReadTask, KernelError> {
         self.prepare_file_read_inner(params, grant, cancellation, true, false)
     }
-    pub(super) fn prepare_retained_mutation_read(&self, params: &Value, grant: &Grant, cancellation: Arc<AtomicBool>) -> Result<FileReadTask, KernelError> {
-        self.prepare_file_read_inner(params, grant, cancellation, false, true)
+    pub(super) fn prepare_retained_mutation_read(&self, params: &Value, grant: &Grant, cancellation: Arc<AtomicBool>, version: &str, recovery: bool) -> Result<FileReadTask, KernelError> {
+        let mut task = self.prepare_file_read_inner(params, grant, cancellation, false, true)?;
+        task.expected_version = (!version.is_empty()).then(|| version.to_owned());
+        task.recovery_metadata = recovery;
+        Ok(task)
     }
     fn prepare_file_read_inner(
         &self,
@@ -402,14 +429,14 @@ impl Storage {
             params: params.clone(),
             cancellation,
             root: self.admitted_file_root(root_id, grant)?,
-            text_receipts:self.text_format_receipts(grant,root_id)?,
+            text_receipts:self.text_format_for_path(grant,&self.admitted_file_root(root_id,grant)?,&path),
             use_text_receipts:params["encoding"].as_str().is_none_or(|e|e=="auto"),
             grant: grant.clone(),
             leases: self.file_leases.values().cloned().collect(),
             response,
             identity_only: false,
             regular_only: false,
-            retained_lease,
+            retained_lease, recovery_metadata: false, expected_version: None,
             identity_method: None,
             expected_key: None,
             live_root: None,

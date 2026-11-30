@@ -285,18 +285,13 @@ fn managed_source_original_effects_survive_epoch_fence_and_reject_foreign_author
         std::fs::read_to_string(work.join("note.txt")).unwrap(),
         "after"
     );
-    let artifact = &applied["result"]["completion"]["content"]["data"]["attachment"];
-    assert!(artifact["ref"].is_string(), "{applied}");
+    assert!(applied["result"]["completion"]["content"]["data"].get("attachment").is_none());
     let original_file = json!({"principalId":"client","coordinatorHostId":"coordinator","threadId":"thread","runId":"run","source":source,"operationId":"request:tool:write"});
     let fixed = owner.rpc("source.file.receipt", original_file.clone(), None).unwrap();
     assert_eq!(fixed["state"], "committed");
     assert_eq!(fixed["grantId"], "first");
-    assert_eq!(fixed["receipt"]["attachment"], *artifact);
-    let retained = owner.rpc("storage.record.get", json!({"workspaceId":"workspace","recordId":artifact["ref"]}), Some("first")).unwrap();
-    let retained_payload: Value = serde_json::from_str(retained["payloadJson"].as_str().unwrap()).unwrap();
-    assert_eq!(retained_payload["managedSource"], true);
-    assert_eq!(retained_payload["sourceGrantId"], "first");
-    assert_eq!(retained["runId"], "run");
+    assert_eq!(fixed["receipt"]["status"], "applied");
+    assert!(fixed["receipt"].get("attachment").is_none());
     // A valid authority with the same user-supplied Thread/Run names still
     // cannot read another principal's or coordinator's exact write receipt.
     for (grant, principal, coordinator) in [("foreign-principal", "other-client", "coordinator"), ("foreign-coordinator", "client", "other-coordinator")] {

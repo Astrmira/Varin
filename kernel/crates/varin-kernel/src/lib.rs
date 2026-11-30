@@ -2,6 +2,7 @@
 mod agent_goals;
 mod agent_resources;
 mod attachment_tools;
+mod file_delivery;
 mod attachment_reads;
 mod work_locations;
 mod agent_runtime;

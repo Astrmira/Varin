@@ -1808,7 +1808,7 @@
     "ModelReferenceKind": {"raw":"export type ModelReferenceKind = 'message'|'item'|'file'|'media'|'read'|'process'|'script'|'page'|'observation'|'settings'|'material'|'followup'|'forward'|'job'|'report';","rustType":"varin_runtime::catalog::model_references::ReferenceKind"},
     "ModelReferenceRecord": {"fields":{"reference":{"type":"string"},"spaceId":{"type":"string"},"kind":{"type":"ModelReferenceKind"},"owner":{"type":"string"},"target":{"type":"unknown"}},"rustType":"varin_runtime::catalog::model_references::ModelReference"},
     "ModelReferenceRegisterParams": {"fields":{"kind":{"type":"ModelReferenceKind"},"owner":{"type":"string"},"target":{"type":"unknown"},"holder":{"type":"string"}}},
-    "ModelReferenceResolveParams": {"fields":{"kind":{"type":"ModelReferenceKind"},"reference":{"type":"string"}}},
+    "ModelReferenceResolveParams": {"fields":{"kind":{"type":"ModelReferenceKind"},"reference":{"type":"string"},"holderRunId":{"type":"string","optional":true}}},
     "ModelReferenceTargetParams": {"fields":{"operationId":{"type":"string"},"purpose":{"type":"string"},"original":{"type":"unknown"},"target":{"type":"unknown","optional":true}}},
     "KernelProcessChannelEnd": {"fields":{"channel":{"type":"'stdout' | 'stderr'"},"offset":{"type":"number"},"error":{"type":"string","optional":true}}},
     "KernelProcessSourceRange": {"fields":{"offset":{"type":"number"},"byteLength":{"type":"number"}}},

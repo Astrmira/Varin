@@ -144,6 +144,7 @@ pub(super) fn parse_file_params<T: DeserializeOwned>(
     // validation rejects it; it remains part of the durable intent identity.
     if let Some(object) = value.as_object_mut() {
         object.remove("__nativeRequestHash");
+        object.remove("textChoice");
         object.remove("__textFormat");
         object.remove("__textConversion");
         object.remove("__textSourceFormat");
@@ -730,17 +731,17 @@ impl Storage {
         if result["status"]!="applied" {return Ok(None);}
         let turn=&intent["__recoveryTurn"];
         let (Some(workspace),Some(thread),Some(path),Some(raw_state))=(turn["workspaceId"].as_str(),turn["conversation"]["threadId"].as_str(),intent["path"].as_str(),intent["targetJson"].as_str()) else {return Ok(None);};
-        if !matches!(intent["__recoveryTool"].as_str(),Some("file_write"|"file_edit"|"office_write"|"office_export"|"browser_files")) {return Ok(None);}
+        if !matches!(intent["__recoveryTool"].as_str(),Some("office_write"|"office_export"|"browser_files")) {return Ok(None);}
         let state:FileState=serde_json::from_str(raw_state)?;
         let FileState::RegularFile{object_hash,byte_length,..}=state else {return Ok(None);};
         let reference=format!("attachment:operation_{}",base64::engine::general_purpose::URL_SAFE_NO_PAD.encode(operation.as_bytes()));
         let filename=path.rsplit('/').next().filter(|name|!name.is_empty()).ok_or_else(||KernelError::Storage("File artifact name missing".into()))?;
-        let mime=if matches!(intent["__recoveryTool"].as_str(),Some("file_write"|"file_edit")) {"text/plain"} else {match filename.rsplit('.').next().unwrap_or("").to_ascii_lowercase().as_str(){
+        let mime=match filename.rsplit('.').next().unwrap_or("").to_ascii_lowercase().as_str(){
             "png"=>"image/png","jpg"|"jpeg"=>"image/jpeg","gif"=>"image/gif","webp"=>"image/webp","svg"=>"image/svg+xml",
             "txt"|"md"=>"text/plain","csv"=>"text/csv","html"|"htm"=>"text/html","json"=>"application/json",
             "pdf"=>"application/pdf","docx"=>"application/vnd.openxmlformats-officedocument.wordprocessingml.document",
             "xlsx"=>"application/vnd.openxmlformats-officedocument.spreadsheetml.sheet","pptx"=>"application/vnd.openxmlformats-officedocument.presentationml.presentation",
-            _=>"application/octet-stream"}};
+            _=>"application/octet-stream"};
         let attachment=varin_runtime::catalog::attachments::Attachment{ model_ref: None,reference:reference.clone(),filename:filename.into(),mime_type:mime.into(),byte_length};
         let grant_id=intent.get("__artifactGrantId").or_else(||intent.get("__nativeGrantId")).and_then(Value::as_str)
             .ok_or_else(||KernelError::Storage("File artifact has no original writer grant".into()))?;
@@ -1047,7 +1048,7 @@ mod non_directory_ancestor_review;
 /// Filesystem effects execute on the admitted worker. Content authority and the
 /// retained lease have already been checked by the original Storage owner.
 pub(super) fn apply_physical_state(storage_root: &Path, resource: &ResolvedFileResource,
-    state: &FileState, cancellation: &AtomicBool) -> Result<(), KernelError> {
+    state: &FileState, cancellation: &AtomicBool, create_only: bool) -> Result<bool, KernelError> {
     if cancellation.load(Ordering::Acquire) { return Err(KernelError::Cancelled); }
         if resource.path.is_empty() {
             return Err(KernelError::Authorization(
@@ -1055,7 +1056,7 @@ pub(super) fn apply_physical_state(storage_root: &Path, resource: &ResolvedFileR
             ));
         }
         match state {
-            FileState::Missing => remove_existing(&resource.absolute),
+            FileState::Missing => remove_existing(&resource.absolute).map(|_|true),
             FileState::Directory { mode, .. } => {
                 match fs::symlink_metadata(&resource.absolute) {
                     Ok(metadata) if metadata.is_dir() && !metadata.file_type().is_symlink() => {}
@@ -1064,7 +1065,7 @@ pub(super) fn apply_physical_state(storage_root: &Path, resource: &ResolvedFileR
                     Err(error) => return Err(error.into()),
                 }
                 fs::create_dir_all(&resource.absolute)?;
-                apply_mode(&resource.absolute, *mode)
+                apply_mode(&resource.absolute, *mode).map(|_|true)
             }
             FileState::Symlink {
                 symlink_target,
@@ -1075,7 +1076,7 @@ pub(super) fn apply_physical_state(storage_root: &Path, resource: &ResolvedFileR
                 if let Some(parent) = resource.absolute.parent() {
                     fs::create_dir_all(parent)?;
                 }
-                create_symlink(symlink_target, &resource.absolute)
+                create_symlink(symlink_target, &resource.absolute).map(|_|true)
             }
             FileState::RegularFile {
                 object_hash,
@@ -1087,9 +1088,8 @@ pub(super) fn apply_physical_state(storage_root: &Path, resource: &ResolvedFileR
                 if let Some(parent) = resource.absolute.parent() {
                     fs::create_dir_all(parent)?;
                 }
-                let temporary = resource.absolute.with_file_name(format!(".varin-kernel-{}", Uuid::new_v4()));
-                let mut installed = OpenOptions::new().read(true).write(true).create_new(true).open(&temporary)?;
-                let mut owned = EffectTemporary(Some(temporary.clone()));
+                let (mut owned, mut installed) = super::atomic_file::Temporary::create(resource.absolute.parent().expect("file parent"),false)?;
+                let temporary = &owned.path;
                 let ranged = super::file_content::is_range(object_hash);
                 let mut ranged_input = if ranged {
                     Some(super::file_content::Reader::open(storage_root, object_hash, *byte_length,
@@ -1117,36 +1117,22 @@ pub(super) fn apply_physical_state(storage_root: &Path, resource: &ResolvedFileR
                 installed.sync_all()?;
                 drop(installed);
                 if cancellation.load(Ordering::Acquire) { return Err(KernelError::Cancelled); }
-                if fs::symlink_metadata(&resource.absolute).is_ok_and(|meta| meta.is_dir() && !meta.file_type().is_symlink()) {
-                    fs::remove_dir(&resource.absolute)?;
+                if create_only {
+                    if !owned.publish_new(&resource.absolute)? { return Ok(false); }
+                } else {
+                    if fs::symlink_metadata(&resource.absolute).is_ok_and(|meta| meta.is_dir() && !meta.file_type().is_symlink()) {
+                        fs::remove_dir(&resource.absolute)?;
+                    }
+                    durable_rename(temporary, &resource.absolute)?;
+                    owned.moved();
                 }
-                durable_rename(&temporary, &resource.absolute)?;
-                owned.0 = None;
                 if let Some(parent) = resource.absolute.parent() {
                     sync_directory(parent)?;
                 }
-                Ok(())
+                Ok(true)
             }
             FileState::Unsupported => Err(KernelError::Operation(
                 "unsupported file states cannot be applied".to_string(),
             )),
         }
-}
-
-/// Only the worker that successfully created this unique path owns its cleanup.
-struct EffectTemporary(Option<PathBuf>);
-impl Drop for EffectTemporary {
-    fn drop(&mut self) {
-        if let Some(path) = self.0.take() {
-            #[cfg(windows)]
-            if let Ok(meta) = fs::symlink_metadata(&path) {
-                if meta.permissions().readonly() {
-                    let mut permissions = meta.permissions();
-                    permissions.set_readonly(false);
-                    let _ = fs::set_permissions(&path, permissions);
-                }
-            }
-            let _ = fs::remove_file(path);
-        }
-    }
 }

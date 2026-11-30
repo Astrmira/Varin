@@ -544,6 +544,7 @@ pub(crate) struct ModelReferenceRegisterParams {
 pub(crate) struct ModelReferenceResolveParams {
     pub(crate) kind: varin_runtime::catalog::model_references::ReferenceKind,
     pub(crate) reference: String,
+    pub(crate) holder_run_id: Option<String>,
 }
 
 #[derive(Clone, Debug, Deserialize)]

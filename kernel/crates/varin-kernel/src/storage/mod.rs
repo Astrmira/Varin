@@ -50,6 +50,8 @@ pub(crate) mod file_reads;
 pub(crate) mod line_reads;
 pub(crate) mod file_mutations;
 pub(crate) mod file_mutation_tasks;
+mod text_commit;
+mod atomic_file;
 pub(crate) mod file_observations;
 mod file_reconciliation;
 mod file_resource_leases;
@@ -103,6 +105,25 @@ pub(crate) fn sync_directory(path: &Path) -> io::Result<()> {
     }
 }
 
+#[cfg(windows)]
+fn wide_path(path: &Path) -> io::Result<Vec<u16>> {
+    use std::os::windows::ffi::OsStrExt;
+    // Unlike Rust's filesystem APIs, a direct Win32 call does not expand
+    // long paths for us. Resolve syntax without following the final link.
+    let absolute = std::path::absolute(path)?;
+    let (prefix, skip) = match absolute.components().next() {
+        Some(std::path::Component::Prefix(prefix)) => match prefix.kind() {
+            std::path::Prefix::Disk(_) => (r"\\?\", 0),
+            std::path::Prefix::UNC(_, _) => (r"\\?\UNC\", 2),
+            _ => ("", 0),
+        },
+        _ => ("", 0),
+    };
+    Ok(std::ffi::OsStr::new(prefix).encode_wide()
+        .chain(absolute.as_os_str().encode_wide().skip(skip))
+        .chain(std::iter::once(0)).collect())
+}
+
 pub(crate) fn durable_rename(source: &Path, target: &Path) -> io::Result<()> {
     #[cfg(unix)]
     {
@@ -110,29 +131,13 @@ pub(crate) fn durable_rename(source: &Path, target: &Path) -> io::Result<()> {
     }
     #[cfg(windows)]
     {
-        use std::os::windows::ffi::OsStrExt;
         const MOVEFILE_REPLACE_EXISTING: u32 = 0x0000_0001;
         const MOVEFILE_WRITE_THROUGH: u32 = 0x0000_0008;
         #[link(name = "kernel32")]
         unsafe extern "system" {
             fn MoveFileExW(existing: *const u16, replacement: *const u16, flags: u32) -> i32;
         }
-        fn wide_path(path: &Path) -> io::Result<Vec<u16>> {
-            // Unlike Rust's filesystem APIs, a direct Win32 call does not expand
-            // long paths for us. Resolve syntax without following the final link.
-            let absolute = std::path::absolute(path)?;
-            let (prefix, skip) = match absolute.components().next() {
-                Some(std::path::Component::Prefix(prefix)) => match prefix.kind() {
-                    std::path::Prefix::Disk(_) => (r"\\?\", 0),
-                    std::path::Prefix::UNC(_, _) => (r"\\?\UNC\", 2),
-                    _ => ("", 0),
-                },
-                _ => ("", 0),
-            };
-            Ok(std::ffi::OsStr::new(prefix).encode_wide()
-                .chain(absolute.as_os_str().encode_wide().skip(skip))
-                .chain(std::iter::once(0)).collect())
-        }
+
         let existing = wide_path(source)?;
         let replacement = wide_path(target)?;
         let moved = unsafe {

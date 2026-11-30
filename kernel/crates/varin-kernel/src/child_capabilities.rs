@@ -90,9 +90,20 @@ pub(crate) fn select_frozen(
             }
             let unsupported = || varin_runtime::RuntimeError::Invalid(format!("unsupported child capability: {name}"));
             let current = available.iter().find(|tool| &tool.name == name).ok_or_else(unsupported)?;
+            let original = selected.frozen.allowed_delegation.iter().find(|tool| &tool.name == name);
+            let mut legacy;
+            let current = if let Some(reader) = original.filter(|_| current.name == "file_read") {
+                legacy = current.clone();
+                crate::tools::frozen_file_schema(&mut legacy, std::slice::from_ref(reader));
+                &legacy
+            } else if current.version == "5" && matches!(name.as_str(), "file_write" | "file_edit")
+                && selected.catalog.native_capabilities.iter().any(|cap| cap.name == *name && cap.version == "2") {
+                legacy = current.clone();
+                crate::tools::legacy_file_schema(&mut legacy);
+                &legacy
+            } else { current };
             let catalogued = || selected.catalog.native_capabilities.iter()
                 .any(|capability| capability.name == current.name && capability.version == current.version);
-            let original = selected.frozen.allowed_delegation.iter().find(|tool| &tool.name == name);
             if route == ChildFileRoute::Deferred && varin_runtime::catalog::dispatch::lazy_child_file_tool(name) {
                 if original.is_some_and(|tool| crate::work_locations::wraps_lazy_native(tool, current)) && catalogued() {
                     return Ok(crate::work_locations::child_schema(current.clone()));

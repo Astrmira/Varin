@@ -26,6 +26,7 @@ pub(crate) struct Task {
     pub(super) lease_id: String,
     private_lease: bool,
     root_metadata: bool,
+    text_intent: Option<Arc<super::text_commit::TextIntent>>,
 }
 struct Plan {
     ready: Option<Value>,
@@ -98,30 +99,43 @@ impl Task {
         &self,
         mut port: workspace_session::StoragePort,
     ) -> Result<Value, KernelError> {
-        self.run_with(&mut port, false)
+        self.run_with(&mut port, false, None)
     }
     pub(super) fn run_local(&self, storage: &mut Storage) -> Result<Value, KernelError> {
-        self.run_with(&mut Local(storage), false)
+        self.run_with(&mut Local(storage), false, None)
     }
     pub(super) fn run_borrowed(&self, owner: &mut impl Control) -> Result<Value, KernelError> {
-        self.run_with(owner, true)
+        self.run_with(owner, true, None)
     }
     pub(super) fn run_control(&self, owner: &mut impl Control) -> Result<Value, KernelError> {
-        self.run_with(owner, false)
+        self.run_with(owner, false, None)
     }
-    fn run_with(&self, owner: &mut impl Control, borrowed: bool) -> Result<Value, KernelError> {
+    /// The mutation has already resolved and leased this exact path. Only the
+    /// persisted operation uses the same wire representation as older journals.
+    pub(super) fn for_text(storage_root: &Path, root: &FileRoot, grant: &Grant,
+        before: &FileState, intent: super::text_commit::TextIntent, cancellation: Arc<AtomicBool>) -> Result<Self,KernelError> {
+        let file = &intent.file;
+        let params = json!({"workspaceId":root.owning_workspace_id,"operationId":file.operation,"rootId":root.root_id,
+            "path":file.path,"leaseId":file.lease,"expectedJson":serde_json::to_string(before)?,
+            "targetJson":serde_json::to_string(&file.target)?,"ownerId":file.owner});
+        Ok(Self {
+            params, cancellation, method:"file.apply", access_method:"file.apply",
+            root:root.clone(), grant:grant.clone(), storage_root:storage_root.to_owned(),
+            resources:vec![FileLeaseResource {path:file.path.clone(),subtree:false}], lease_id:file.lease.clone(),
+            root_metadata:false, private_lease:false, text_intent:Some(Arc::new(intent)),
+        })
+    }
+    pub(super) fn commit_text(&self, owner: &mut impl Control, text: super::text_commit::TextCommit, admitted: &CanonicalFileLeaseResource) -> Result<Value, KernelError> {
+        self.run_with(owner, true, Some((&text,admitted)))
+    }
+    fn run_with(&self, owner: &mut impl Control, borrowed: bool, text: Option<(&super::text_commit::TextCommit,&CanonicalFileLeaseResource)>) -> Result<Value, KernelError> {
         let mut retained = false;
         let outcome = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
             self.check()?;
-            let canonical = self.canonical()?;
+            let canonical = match text { Some((_,admitted)) => vec![admitted.clone()], None => self.canonical()? };
             let (task, proof) = (self.clone(), canonical.clone());
             owner.call(move |s| s.retain_file_effect(&task, &proof, borrowed))?;
             retained = true;
-            if self.canonical()? != canonical {
-                return Err(KernelError::Authorization(
-                    "File resource changed during effect admission".into(),
-                ));
-            }
             let physical = self
                 .resources
                 .iter()
@@ -130,10 +144,30 @@ impl Task {
                         .map(|resolved| resolved.absolute)
                 })
                 .collect::<Result<Vec<_>, _>>()?;
+            for (path, admitted) in physical.iter().zip(&canonical) {
+                if canonical_lease_path(path.clone())? != admitted.absolute {
+                    return Err(KernelError::Authorization("File resource changed during effect admission".into()));
+                }
+            }
             let task = self.clone();
             let plan = owner.call(move |s| s.begin_file_effect(&task, &physical))?;
             if let Some(value) = plan.ready {
                 return Ok(value);
+            }
+            if let Some((text,admitted)) = text.filter(|(text,_)| self.root.native.is_none() && !plan.resuming && plan.reservations.is_none()
+                && (text.before_identity.is_some() || matches!(text.before, FileState::Missing))) {
+                self.check()?;
+                let task=self.clone();
+                owner.call(move |s| s.validate_file_effect(&task).map(|_| ()))?;
+                let target=self.resolve("path")?;
+                if canonical_lease_path(target.absolute.clone())? != admitted.absolute {
+                    return Err(KernelError::Authorization("The text destination changed".into()));
+                }
+                let result=text.install(&target.absolute,&self.cancellation,
+                    self.text_intent.as_ref().is_some_and(|intent|intent.recovery.is_some()))?;
+                let (task,receipt)=(self.clone(),result.clone());
+                owner.call(move |s| s.finish_file_effect(&task,&receipt))?;
+                return Ok(result);
             }
             let mut observations = Vec::new();
             if matches!(self.method, "file.apply" | "file.rename") {
@@ -142,7 +176,10 @@ impl Task {
                 } else {
                     &["path"][..]
                 } {
-                    observations.push(super::capture_resources::observe_effect(
+                    let observe = if plan.resuming && self.root.native.is_none() && self.params["textChoice"].is_boolean() {
+                        super::capture_resources::observe_text_effect
+                    } else { super::capture_resources::observe_effect };
+                    observations.push(observe(
                         &self.root,
                         self.params[*field].as_str().expect("validated effect path"),
                         &self.grant,
@@ -296,12 +333,13 @@ impl Task {
                     for value in [&mut left,&mut right]{match value{FileState::RegularFile{mode,native,..}|FileState::Directory{mode,native,..}|FileState::Symlink{mode,native,..}=>{*mode=None;*native=None;},_=>()}}
                     left==right
                 });
-                if !content_unchanged {super::file_resources::apply_physical_state(
+                if !content_unchanged && !super::file_resources::apply_physical_state(
                     &self.storage_root,
                     &resource,
                     &target,
                     &self.cancellation,
-                )?;}
+                    matches!(before.first(),Some(FileState::Missing)) && self.params["expectedJson"].is_string(),
+                )? {return Ok(json!({"status":"conflict","reason":"create_target_exists"}));}
                 let mode=match &target{FileState::RegularFile{mode,..}|FileState::Directory{mode,..}|FileState::Symlink{mode,..}=>*mode,_=>None};
                 if let Some(metadata)=target.native(){
                     if let Some(native)=&resource.native{native.apply(&resource.path,mode,metadata)?;}
@@ -469,6 +507,7 @@ impl Storage {
         let lease = value["leaseId"].as_str();
         let task = Task {
             params: file_params_value(value),
+            text_intent: None,
             cancellation,
             method,
             access_method: method,
@@ -606,7 +645,9 @@ impl Storage {
         physical: &[PathBuf],
     ) -> Result<Plan, KernelError> {
         let grant = self.validate_file_effect(task)?;
-        let journalled = if task.method == "file.apply" {
+        let journalled = if let Some(intent) = &task.text_intent {
+            Some(intent.journal(&task.params)?)
+        } else if task.method == "file.apply" {
             self.journal_for_file_reservation(&task.params, &grant)?
         } else {
             None
@@ -634,20 +675,34 @@ impl Storage {
             return Ok(plan);
         }
         if task.method == "file.apply" {
-            let params: KernelFileApplyParams = parse_file_params(&task.params)?;
-            let target: FileState = serde_json::from_str(&params.target_json)?;
-            if params.record_id.is_some() || params.slot.is_some() {
+            let public;
+            let parsed;
+            let (target,owner_id,record_id,slot) = if let Some(intent) = &task.text_intent {
+                (&intent.file.target,intent.file.owner.as_ref(),None,None)
+            } else {
+                public = parse_file_params::<KernelFileApplyParams>(&task.params)?;
+                parsed = serde_json::from_str::<FileState>(&public.target_json)?;
+                (&parsed,public.owner_id.as_ref(),public.record_id.as_ref(),public.slot.as_ref())
+            };
+            // A live, non-journalled native text commit already owns its bytes.
+            // A restarted worker only inspects the original durable intent.
+            if owner_id.is_none() && (task.text_intent.is_some() || resuming && input["textChoice"].is_boolean())
+                && input.get("__recoveryTurn").is_none() && task.root.native.is_none()
+                && !grant.capabilities.contains("recovery.maintenance") {
+                return Ok(plan);
+            }
+            if record_id.is_some() || slot.is_some() {
                 let FileState::RegularFile { object_hash, .. } = &target else {
                     return Err(KernelError::Authorization(
                         "only a file target can use a content record".into(),
                     ));
                 };
-                let mut reference = json!({"recordId":params.record_id,"slot":params.slot});
-                if let Some(owner) = &params.owner_id {
+                let mut reference = json!({"recordId":record_id,"slot":slot});
+                if let Some(owner) = owner_id {
                     reference["ownerId"] = json!(owner);
                 }
                 self.validate_blob_read_source(&reference, object_hash, &grant.grant_id, false)?;
-            } else if let Some(owner) = &params.owner_id {
+            } else if let Some(owner) = owner_id {
                 let FileState::RegularFile { object_hash, .. } = &target else {
                     return Err(KernelError::Authorization(
                         "only a file target can consume an object owner".into(),
@@ -704,7 +759,10 @@ impl Storage {
                 let params: KernelFileApplyParams = parse_file_params(comparisons)?;
                 let target: FileState = serde_json::from_str(&params.target_json)?;
                 let current = &states[0];
-                if Self::file_state_matches(current, &target) {
+                if resuming && task.params["textChoice"].is_boolean() {
+                    let before: FileState = serde_json::from_str(params.expected_json.as_deref().ok_or_else(||KernelError::Storage("Missing original text state".into()))?)?;
+                    Some(super::text_commit::evidence(&before,&target,current)?.ok_or_else(||KernelError::Operation("Interrupted text write: the file now has different contents".into()))?)
+                } else if Self::file_state_matches(current, &target) {
                     Some(
                         json!({"status":"applied","reconciled":resuming,"stateJson":serde_json::to_string(&original_states[0])?}),
                     )

@@ -13,8 +13,12 @@ pub(super) fn execute(runtime: Arc<RunSupervisor>, method: &str, params: Value) 
             p.root_id.and_then(|root| root.0).or_else(||p.read_version.as_ref().map(|_|String::new())).ok_or_else(|| KernelError::Protocol("Physical file source has no original root".into()))?
         };
         let state: varin_runtime::catalog::followups::FileState = serde_json::from_value(serde_json::to_value(p.state)?)?;
-        let version = match p.read_version { Some(version) => version, None => crate::storage::file_mutations::read_version(&namespace, &p.path, &state)? };
-        if p.expected_read_version.and_then(|version| version.0).as_deref().is_some_and(|expected| crate::storage::file_mutations::read_basis(expected).0 != version) {
+        let expected = p.expected_read_version.and_then(|version| version.0);
+        let version = match p.read_version {
+            Some(version) if namespace.is_empty() || expected.as_deref().is_none_or(|v| crate::storage::file_mutations::read_basis(v).0.starts_with("content-v1:")) => version,
+            _ => crate::storage::file_mutations::observation_version(expected.as_deref(), &namespace, &p.path, &state)?,
+        };
+        if expected.as_deref().is_some_and(|expected| crate::storage::file_mutations::read_basis(expected).0 != version) {
             return Err(KernelError::Operation("The file changed after it was read; read its path again to select the new version".into()));
         }
         return Ok(json!({"readVersion":version}));
@@ -43,6 +47,12 @@ pub(super) fn execute(runtime: Arc<RunSupervisor>, method: &str, params: Value) 
         }
         "runtime.model_reference.resolve" => {
             let p: ModelReferenceResolveParams = serde_json::from_value(params)?;
+            if let Some(holder) = &p.holder_run_id {
+                db.run(holder).map_err(domain)?;
+                if !db.holds_model_reference(&p.reference,holder).map_err(domain)? {
+                    return Err(KernelError::Authorization("This run has not observed that file".into()));
+                }
+            }
             Ok(serde_json::to_value(db.resolve_model_reference(p.kind, &p.reference).map_err(domain)?)?)
         }
         "runtime.model_reference.target" => {

@@ -3,19 +3,37 @@
 use super::*;
 
 pub(super) fn capture_identity(path: &Path) -> Option<String> {
-    let metadata = fs::symlink_metadata(path).ok()?;
+    #[cfg(unix)]
+    { unix_identity(&fs::symlink_metadata(path).ok()?) }
+    #[cfg(windows)]
+    {
+        use std::os::windows::fs::OpenOptionsExt;
+        use windows_sys::Win32::Storage::FileSystem::{FILE_FLAG_BACKUP_SEMANTICS, FILE_FLAG_OPEN_REPARSE_POINT};
+        let file = OpenOptions::new().access_mode(0).custom_flags(FILE_FLAG_BACKUP_SEMANTICS | FILE_FLAG_OPEN_REPARSE_POINT).open(path).ok()?;
+        handle_identity(&file)
+    }
+    #[cfg(not(any(unix, windows)))]
+    { let _ = path; None }
+}
+
+#[cfg(unix)]
+fn unix_identity(metadata: &fs::Metadata) -> Option<String> {
+    use std::os::unix::fs::MetadataExt;
+    Some(format!("{}:{}:{}:{}:{}:{}:{}:{}", metadata.dev(), metadata.ino(), metadata.ctime(), metadata.ctime_nsec(),
+        metadata.mtime(), metadata.mtime_nsec(), metadata.len(), metadata.mode()))
+}
+
+pub(super) fn handle_identity(file: &File) -> Option<String> {
+    let metadata = file.metadata().ok()?;
     #[cfg(unix)]
     {
-        use std::os::unix::fs::MetadataExt;
-        Some(format!("{}:{}:{}:{}:{}:{}:{}:{}", metadata.dev(), metadata.ino(),
-            metadata.ctime(), metadata.ctime_nsec(), metadata.mtime(), metadata.mtime_nsec(), metadata.len(), metadata.mode()))
+        unix_identity(&metadata)
     }
     #[cfg(windows)]
     {
-        use std::os::windows::{fs::OpenOptionsExt, io::AsRawHandle};
+        use std::os::windows::io::AsRawHandle;
         use windows_sys::Win32::Storage::FileSystem::{GetFileInformationByHandle, GetFileInformationByHandleEx,
-            BY_HANDLE_FILE_INFORMATION, FILE_BASIC_INFO, FileBasicInfo, FILE_FLAG_BACKUP_SEMANTICS, FILE_FLAG_OPEN_REPARSE_POINT};
-        let file = OpenOptions::new().access_mode(0).custom_flags(FILE_FLAG_BACKUP_SEMANTICS | FILE_FLAG_OPEN_REPARSE_POINT).open(path).ok()?;
+            BY_HANDLE_FILE_INFORMATION, FILE_BASIC_INFO, FileBasicInfo};
         let mut basic: FILE_BASIC_INFO = unsafe { std::mem::zeroed() };
         let mut identity: BY_HANDLE_FILE_INFORMATION = unsafe { std::mem::zeroed() };
         let handle = file.as_raw_handle();

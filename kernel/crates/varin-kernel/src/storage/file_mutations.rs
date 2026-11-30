@@ -1,6 +1,5 @@
-//! Text tools adapt the existing leased, conditional file.apply journal.
-//! Read versions are scoped digests of the existing FileState receipt, not a
-//! second document authority. No model argument supplies a root, grant or owner.
+//! Text observations bind a path in its admitted source to the exact file bytes.
+//! The full filesystem state remains available to snapshots and recovery.
 use super::file_resources::FileState;
 use super::*;
 use serde::{Deserialize, Serialize};
@@ -76,12 +75,19 @@ pub(crate) fn read_version(
     path: &str,
     state: &FileState,
 ) -> Result<String, KernelError> {
-    hash_json(&json!([
-        "file-state-v2",
-        root_id,
-        path,
-        state
-    ]))
+    let content = match state {
+        FileState::RegularFile { object_hash, byte_length, .. } => json!(["file", object_hash, byte_length]),
+        FileState::Missing => json!(["missing"]),
+        other => serde_json::to_value(other)?,
+    };
+    Ok(format!("content-v1:{}", hash_json(&json!([root_id, path, content]))?))
+}
+
+pub(crate) fn observation_version(expected: Option<&str>, root: &str, path: &str, state: &FileState) -> Result<String, KernelError> {
+    if expected.is_some_and(|v| !v.is_empty() && !read_basis(v).0.starts_with("content-v1:")) {
+        return hash_json(&json!(["file-state-v2", root, path, state]));
+    }
+    read_version(root, path, state)
 }
 pub(crate) fn fixed_read_namespace(workspace: &str, source: &crate::tools::FixedFileSource) -> String {
     format!("fixed:{workspace}:{}@{}",source.branch_id,source.revision)

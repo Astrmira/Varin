@@ -14,15 +14,10 @@ use super::*;
 use crate::model::CanonicalFileLeaseResource;
 use varin_runtime::catalog::journal::JournalAnchor;
 
-fn string<'a>(value: &'a Value, field: &str) -> Result<&'a str, KernelError> {
-    value[field].as_str().ok_or_else(|| {
-        KernelError::Storage(format!("Text mutation content upload omitted {field}"))
-    })
-}
-
 #[derive(Clone)]
 pub(crate) struct Task {
     workspace: String,
+    storage_root: PathBuf,
     root: FileRoot,
     operation: String,
     mutation: Arc<TextMutation>,
@@ -104,40 +99,52 @@ impl Task {
     ) -> Result<Value, KernelError> {
         self.run_with(&mut Local(s), dispatched)
     }
-    fn upload(
-        &self,
-        owner: &mut impl Control,
-        bytes: &[u8],
-        label: &str,
-    ) -> Result<Value, KernelError> {
-        let stream = format!("text-{}", Uuid::new_v4());
-        let upload = json!({"workspaceId":self.workspace,"operationId":format!("{label}:{}",self.operation),"streamId":stream,"byteLength":bytes.len()});
-        let begin = upload.clone();
+    fn retain_content(&self, owner: &mut impl Control, bytes: &[u8], hash: &str, label: &str) -> Result<String, KernelError> {
+        let operation = format!("{label}:{}", self.operation);
+        let id = blob_owner_id(&operation);
+        let (key, owner_id, key_operation) = (hash.to_owned(), id.clone(), operation.clone());
+        let pin = self.control(owner, move |t, s| {
+            t.authorize(s)?;
+            if s.verified_objects.contains(&key) {
+                s.record_object_owner(&owner_id, &key, Some(&t.workspace), Some(&key_operation), &t.grant.grant_id)?;
+                return Ok(None);
+            }
+            Ok(Some(s.blob_read_roots.retain(&key)))
+        })?;
+        let Some(_pin) = pin else { return Ok(id) };
+
+        let target = object_path(&self.storage_root, hash)?;
+        let length = bytes.len() as u64;
+        let mut stage = if target.try_exists()? {
+            if hash_file(&target)? != (hash.to_owned(), length) {
+                return Err(KernelError::Storage(format!("Corrupt content object {hash}")));
+            }
+            None
+        } else {
+            let (stage, mut file) = super::atomic_file::Temporary::create(&self.storage_root.join("staging"), true)?;
+            file.write_all(bytes)?;
+            file.sync_all()?;
+            Some(stage)
+        };
+        let hash = hash.to_owned();
         self.control(owner, move |t, s| {
             t.authorize(s)?;
-            s.begin_blob_stream(&begin, &t.grant.grant_id)
-        })?;
-        let outcome = (|| {
-            for (sequence, bytes) in bytes.chunks(65536).enumerate() {
-                self.check()?;
-                let (stream, bytes) = (stream.clone(), bytes.to_vec());
-                self.control(owner, move |t, s| {
-                    t.authorize(s)?;
-                    s.stream_blob_bytes(&stream, sequence as u64, &bytes, &t.grant.grant_id)
-                })?;
+            if let Some(stage) = stage.as_mut().filter(|_| !s.verified_objects.contains(&hash)) {
+                let shard = target.parent().expect("content shard");
+                if !shard.exists() {
+                    fs::create_dir_all(shard)?;
+                    sync_directory(&s.root.join("objects"))?;
+                }
+                durable_rename(&stage.path, &target)?;
+                stage.moved();
+                sync_directory(shard)?;
             }
-            let finish = upload.clone();
-            self.control(owner, move |t, s| {
-                t.authorize(s)?;
-                s.finish_blob_stream(&finish, &t.grant.grant_id)
-            })
-        })();
-        if outcome.is_err() {
-            let _ = self.control(owner, move |t, s| {
-                s.abort_blob_stream(&upload, &t.grant.grant_id)
-            });
-        }
-        outcome
+            let length = i64::try_from(length).map_err(|_| KernelError::Operation("Text content is too large".into()))?;
+            s.conn.execute("INSERT OR IGNORE INTO blobs(hash,byte_length) VALUES (?1,?2)", params![hash,length])?;
+            s.record_object_owner(&id, &hash, Some(&t.workspace), Some(&operation), &t.grant.grant_id)?;
+            s.verified_objects.insert(hash);
+            Ok(id)
+        })
     }
     fn run_with(
         &self,
@@ -203,12 +210,14 @@ impl Task {
             }
             let reader=self.control(owner,|t,s|{
                 let grant=t.authorize(s)?;
-                s.prepare_retained_mutation_read(&json!({"rootId":t.root.root_id,"path":t.mutation.path(),"offset":0,"raw":true,"leaseId":t.lease}),&grant,t.cancellation.clone())
+                s.prepare_retained_mutation_read(&json!({"rootId":t.root.root_id,"path":t.mutation.path(),"offset":0,"raw":true,"leaseId":t.lease}),&grant,t.cancellation.clone(),t.mutation.read_version(),t.journal.is_some())
             })?;
-            let prepared=reader.run()?;
+            let mut prepared=reader.run()?;
+            let previous=prepared.bytes.take();
+            let before_identity=prepared.identity.take();
             let expected=prepared.state.clone();
-            let observed=self.control(owner,move |t,s|s.finish_file_read(&reader,Ok(prepared),&t.authorize(s)?))?;
-            let current_version=read_version(&self.root.root_id,self.mutation.path(),&expected)?;
+            self.control(owner,move |t,s|s.finish_file_read(&reader,Ok(prepared),&t.authorize(s)?))?;
+            let current_version=super::file_mutations::observation_version(Some(self.mutation.read_version()),&self.root.root_id,self.mutation.path(),&expected)?;
             if let TextMutation::Write(args)=&*self.mutation {
                 let missing=matches!(expected,FileState::Missing);
                 if (args.mode==Some(FileWriteMode::Create)&&!missing)||(args.mode==Some(FileWriteMode::Replace)&&missing){
@@ -225,7 +234,7 @@ impl Task {
                     })?;
                     let state=original["entries"].as_array().and_then(|entries|entries.first()).and_then(|entry|entry.get("state")).cloned().unwrap_or_else(||json!({"kind":"missing"}));
                     let mut state:FileState=serde_json::from_value(state)?;
-                    if read_version(&fixed_read_namespace(&self.workspace,baseline),self.mutation.path(),&state)?==self.mutation.raw_read_version(){
+                    if super::file_mutations::observation_version(Some(self.mutation.read_version()),&fixed_read_namespace(&self.workspace,baseline),self.mutation.path(),&state)?==self.mutation.raw_read_version(){
                         #[cfg(windows)]
                         if let FileState::RegularFile{mode:Some(mode),..}=&mut state{*mode=if *mode&0o222==0{0o444}else{0o666};}
                         if let FileState::RegularFile{object_hash,..}=&mut state {
@@ -238,7 +247,9 @@ impl Task {
                                 *object_hash=reader.content_digest()?;
                             }
                         }
-                        version_matches=Storage::file_state_matches(&expected,&state);
+                        version_matches=if self.mutation.raw_read_version().starts_with("content-v1:") {
+                            read_version(&self.root.root_id,self.mutation.path(),&expected)?==read_version(&self.root.root_id,self.mutation.path(),&state)?
+                        } else {Storage::file_state_matches(&expected,&state)};
                     }
                 }
             }
@@ -250,64 +261,77 @@ impl Task {
                 FileState::Missing=>None,FileState::RegularFile{mode,..}=>*mode,
                 _=>return Err(KernelError::Operation("text mutation requires a regular file or a missing write target".into()))
             };
-            let previous=if matches!(expected,FileState::RegularFile{..}){
-                let encoded=observed["content"]["bytesBase64"].as_str().ok_or_else(||KernelError::Storage("Original file read omitted raw bytes".into()))?;
-                Some(BASE64.decode(encoded).map_err(|_|KernelError::Storage("Invalid original bytes".into()))?)
-            }else{None};
+
             if let (Some(encoding),Some(format))=(self.mutation.read_encoding(),self.mutation.source_format()){
                 if crate::text::canonical(encoding).map_err(crate::text::Failure::kernel)?!=crate::text::canonical(&format.encoding).map_err(crate::text::Failure::kernel)?{
                     return Err(KernelError::Operation("sourceFormat differs from the original read interpretation; read again with the requested encoding".into()));
                 }
             }
-            let text_receipts=self.control(owner,|t,s|s.text_format_receipts(&t.authorize(s)?,&t.root.root_id))?;
-            let receipt_format=observed["content"]["hash"].as_str().and_then(|hash|text_receipts.format(self.mutation.path(),hash));
+            let text_receipts=self.control(owner,|t,s| Ok(s.text_format_for_path(&t.authorize(s)?,&t.root,t.mutation.path())))?;
+            let receipt_format=match &expected { FileState::RegularFile { object_hash, .. } => text_receipts.format(self.mutation.path(),object_hash), _ => None };
             let decoded=previous.as_deref().map(|bytes|crate::text::decode(bytes,self.mutation.read_encoding().or_else(||self.mutation.source_format().map(|f|f.encoding.as_str())).or_else(||receipt_format.map(|f|f.encoding.as_str())).or_else(||self.text_policy.as_ref().and_then(|p|p.encoding(self.mutation.path()))),self.text_policy.as_ref().and_then(|p|p.default_for(self.mutation.path())))).transpose().map_err(crate::text::Failure::kernel)?;
             let empty_format=if previous.is_none(){Some(crate::text::decode(&[],self.text_policy.as_ref().and_then(|p|p.encoding(self.mutation.path())),self.text_policy.as_ref().and_then(|p|p.default_for(self.mutation.path()))).map_err(crate::text::Failure::kernel)?.1)}else{None};
-            let source_format=decoded.as_ref().map(|(_,format)|format).or(self.mutation.source_format()).or(empty_format.as_ref());
+            let mut source_format=decoded.as_ref().map(|(_,format)|format.clone()).or_else(||empty_format.clone());
+            if let (Some(actual),Some(observed))=(&mut source_format,self.mutation.source_format().or(receipt_format)) {
+                actual.source.clone_from(&observed.source);
+            }
+            let source_format=source_format.as_ref();
             let (content,edits,normalized)=match &*self.mutation{
                 TextMutation::Write(args)=>(args.content.clone(),None,false),
                 TextMutation::Edit(args)=>{let(content,edits,normalized)=located_edits(decoded.as_ref().map(|(text,_)|text.as_ref()).ok_or_else(||KernelError::Operation("cannot edit a missing file".into()))?,&args.edits)?;(content,Some(edits),normalized)}
             };
             if content.contains('\0'){return Err(KernelError::Operation("text mutation content must not contain NUL bytes".into()));}
-            let (content,format)=crate::text::serialize(&content,previous.as_deref(),source_format,self.mutation.target_format(),normalized,edits.as_deref()).map_err(crate::text::Failure::kernel)?;
-            let stored=self.upload(owner,&content,"text-content")?;
-            let content_owner=string(&stored,"ownerId")?.to_owned();provisional.push(content_owner.clone());
+            let (content,format)=crate::text::serialize_decoded(&content,previous.as_deref(),decoded.as_ref(),source_format,self.mutation.target_format(),normalized,edits.as_deref()).map_err(crate::text::Failure::kernel)?;
+            let hash=format!("sha256-{}", hex::encode(Sha256::digest(&content)));
+            let direct = self.root.native.is_none() && (before_identity.is_some() || matches!(expected, FileState::Missing))
+                && !self.grant.capabilities.contains("recovery.maintenance");
+            let content_owner = if self.journal.is_some() || !direct {
+                let id = self.retain_content(owner,&content,&hash,"text-content")?;
+                provisional.push(id.clone());
+                Some(id)
+            } else { None };
             let native=expected.native().map(|metadata|{
                 let mut value=metadata.clone();if previous.as_deref()==Some(content.as_slice()){return value;}let now=super::workspace_metadata::Timestamp::now();
                 value.modified=varin_runtime::catalog::followups::FileTimestamp{seconds:now.seconds,nanos:now.nanos};value
             });
-            let target=FileState::RegularFile{object_hash:string(&stored,"hash")?.into(),byte_length:content.len() as u64,mode,native};
+            let target=FileState::RegularFile{object_hash:hash.clone(),byte_length:content.len() as u64,mode,native};
             let turn=self.control(owner,|t,s|{
                 let grant=t.authorize(s)?;
                 t.journal.as_ref().map(|anchor|s.prepare_journal_turn(&t.workspace,&t.root.root_id,anchor,t.source_mode,&grant)).transpose()
             })?;
             let mut before_owner=None;
-            if turn.is_some(){
-                if let Some(bytes)=&previous{
-                    let stored=self.upload(owner,bytes,"journal-before")?;
-                    let id=string(&stored,"ownerId")?.to_owned();provisional.push(id.clone());before_owner=Some(id);
-                    if serde_json::to_value(&expected)?["objectHash"]!=stored["hash"]{
-                        return Err(KernelError::Storage("captured journal before-image differs".into()));
-                    }
+            if let (Some(turn), Some(bytes), FileState::RegularFile{object_hash,..})=(&turn,&previous,&expected) {
+                let checkpoint=turn["checkpointId"].as_str().expect("prepared checkpoint").to_owned();
+                let recorded:bool=self.control(owner,move |t,s| Ok(s.conn.query_row(
+                    "SELECT EXISTS(SELECT 1 FROM recovery_changes WHERE workspace_id=?1 AND checkpoint_id=?2 AND path=?3)",
+                    params![t.workspace,checkpoint,t.mutation.path()],|r|r.get(0))?))?;
+                if !recorded {
+                    let id=self.retain_content(owner,bytes,object_hash,"journal-before")?;
+                    provisional.push(id.clone());
+                    before_owner=Some(id);
                 }
             }
-            let mut params=json!({"workspaceId":self.workspace,"operationId":self.operation,"rootId":self.root.root_id,"path":self.mutation.path(),
-                "leaseId":self.lease,"targetJson":serde_json::to_string(&target)?,"expectedJson":serde_json::to_string(&expected)?,
-                "ownerId":content_owner,"__textFormat":format,"__textSourceFormat":source_format,"__nativeRequestHash":request_hash,"__nativeGrantId":self.grant.grant_id,"__nativeEpoch":self.grant.kernel_epoch});
-            if let Some(branch)=&self.text_branch {params["__textBranchId"]=json!(branch);}
-            params["__textSourceMode"]=json!(self.source_mode);
-            if let Some(root)=self.text_policy.as_ref().and_then(|p|p.root.as_ref()){params["__textPolicyRoot"]=json!(root);}
-            if self.mutation.target_format().and_then(|target|target.encoding.as_ref()).is_some() && source_format.is_some_and(|source|source.encoding!=format.encoding) {
-                params["__textConversion"]=json!({"sourceEncoding":source_format.unwrap().encoding,"targetEncoding":format.encoding,"rawHash":string(&stored,"hash")?,"choiceRevision":self.text_policy.as_ref().and_then(|p|p.choice_revision(self.mutation.path())).unwrap_or(0)});
-            }
-            if let Some(turn)=turn{
-                params["__recoveryTurn"]=turn;params["__recoveryBeforeOwner"]=json!(before_owner);
-                params["__recoveryTool"]=json!(match &*self.mutation{TextMutation::Write(_)=>"file_write",TextMutation::Edit(_)=>"file_edit"});
-            }
+            let selected_encoding = self.mutation.target_format().and_then(|choice| choice.encoding.as_ref());
+            let conversion = source_format.filter(|source| selected_encoding.is_some() && source.encoding != format.encoding)
+                .map(|source| super::text_commit::EncodingChange {
+                    source_encoding:source.encoding.clone(), target_encoding:format.encoding.clone(), raw_hash:hash,
+                    choice_revision:self.text_policy.as_ref().and_then(|p|p.choice_revision(self.mutation.path())).unwrap_or(0),
+                });
+            let intent = super::text_commit::TextIntent {
+                file:super::text_commit::TextFile { operation:self.operation.clone(), path:self.mutation.path().to_owned(),
+                    lease:self.lease.clone(), target:target.clone(), owner:content_owner },
+                grant:self.grant.grant_id.clone(), epoch:self.grant.kernel_epoch.clone(), request_hash,
+                explicit_encoding:selected_encoding.is_some() || self.mutation.source_format().is_some_and(|f| f.source=="explicit"),
+                original_format:source_format.cloned(), format, conversion, source_mode:self.source_mode,
+                branch:self.text_branch.clone(), policy_root:self.text_policy.as_ref().and_then(|p|p.root.clone()),
+                recovery:turn.map(|turn|super::text_commit::RecoveryIntent {turn, before_owner,
+                    tool:match &*self.mutation {TextMutation::Write(_)=>"file_write",TextMutation::Edit(_)=>"file_edit"} }),
+            };
             self.check()?;
-            let effect=self.control(owner,move |t,s|s.prepare_file_effect("file.apply",&params,&t.authorize(s)?,t.cancellation.clone()))?;
+            let effect=super::file_effects::Task::for_text(&self.storage_root,&self.root,&self.grant,&expected,intent,self.cancellation.clone())?;
             *dispatched=true;
-            let receipt=effect.run_borrowed(owner)?;
+            let commit=super::text_commit::TextCommit { before:expected, before_identity, target, bytes:content };
+            let receipt=effect.commit_text(owner,commit,&canonical)?;
             self.control(owner,move |t,s|{let committed=s.operation_get(&json!({"operationId":t.operation}))?;s.mutation_receipt(if committed["state"]=="committed"{committed["result"].clone()}else{receipt},&t.root.root_id,t.mutation.path())})
         })).unwrap_or_else(|_|Err(KernelError::Storage("Text mutation worker panicked; inspect its original operation receipt".into())));
         let cleanup = self.control(owner, move |t, s| {
@@ -373,6 +397,7 @@ impl Storage {
         }
         let task = Task {
             workspace: workspace.into(),
+            storage_root: self.root.clone(),
             root: admitted,
             operation: operation.into(),
             mutation: Arc::new(mutation),

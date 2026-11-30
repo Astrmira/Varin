@@ -530,7 +530,7 @@ impl ModelProvider for AttachmentPages {
             }
             _ => None,
         }).collect::<Vec<_>>();
-        let done = pages.len() == 3;
+        let done = pages.len() == 4;
         let content = if done {
             let batch = pages[1].model_data();
             assert_eq!(batch["status"], "partial");
@@ -540,7 +540,8 @@ impl ModelProvider for AttachmentPages {
             assert_eq!(batch["files"][1]["result"]["content"]["text"], "def");
             assert_eq!(pages[2].model_data()["content"]["text"], "ghi");
             assert!(pages[2].model_data().get("nextRead").is_none());
-            Content::Text { text: "Read the original immutable file through all three pages.".into() }
+            assert!(pages[3].parts.iter().any(|part| matches!(part, varin_runtime::output::OutputPart::Attachment{attachment} if attachment.reference == "attachment:fixed")));
+            Content::Text { text: "Delivered the selected version.".into() }
         } else {
             let arguments = match pages.len() {
                 0 => json!({"ref":"attachment:fixed","offset":0,"length":3}),
@@ -555,9 +556,11 @@ impl ModelProvider for AttachmentPages {
                     assert!(next["arguments"]["ref"].as_str().unwrap().starts_with("read:"));
                     next["arguments"].clone()
                 }
+                3 => json!({"ref":pages[0].model_data()["ref"]}),
                 _ => panic!("attachment pagination did not stop"),
             };
-            let selected = request.view.binding.tools.iter().find(|schema| schema.name == "file_read").unwrap();
+            let name = if pages.len() == 3 { "deliver_file" } else { "file_read" };
+            let selected = request.view.binding.tools.iter().find(|schema| schema.name == name).unwrap();
             Content::ToolCall { call: ToolCall {
                 call_id: format!("page-{}", pages.len()),
                 name: selected.name.clone(),
@@ -619,6 +622,7 @@ fn routed_attachment_file_reads_keep_the_original_owner_in_batches_and_continuat
     let workspace = varin_runtime::composition::tools::ToolDeclaration::new(file_read, Arc::new(WorkspaceReader));
     let directory = Arc::new(ToolDirectory::assemble(vec![
         crate::attachment_reads::declaration(Some(workspace), db.clone(), bridge.clone()),
+        crate::file_delivery::declaration(db.clone(),Some(bridge.clone())),
     ]).unwrap());
     let binding = RequestBinding {
         pricing: None, tool_output_visible_bytes: None, mcp_tools: vec![], execution_environment: None,
@@ -659,6 +663,15 @@ fn routed_attachment_file_reads_keep_the_original_owner_in_batches_and_continuat
                     bridge.receive(json!({"v":1,"kind":"resource-response","id":denied["id"],"kernelEpoch":"epoch","result":{"status":"denied","reason":"Attachment is not visible on this branch"}}));
                 }
             }
+            let frame = frames.recv_timeout(std::time::Duration::from_secs(5)).unwrap();
+            let mut query = frame["query"].clone();
+            let request = query.as_object_mut().unwrap().remove("request").unwrap();
+            assert_eq!(request["kind"], "attachment_prepare");
+            assert_eq!(request["targetThreadId"], "thread");
+            assert_eq!(request["attachments"], json!([{"ref":"attachment:fixed"}]));
+            execute_rpc(db.clone(), "runtime.resources.snapshot", query, Arc::new(AtomicBool::new(false))).unwrap();
+            bridge.receive(json!({"v":1,"kind":"resource-response","id":frame["id"],"kernelEpoch":"epoch",
+                "result":{"status":"ready","attachments":[{"ref":"attachment:fixed","filename":"fixed.txt","mimeType":"text/plain","byteLength":9}]}}));
         })
     };
     let engine = ExecutionEngine {
@@ -669,9 +682,11 @@ fn routed_attachment_file_reads_keep_the_original_owner_in_batches_and_continuat
     let report = engine.run(input, CancellationToken::default()).unwrap();
     responder.join().unwrap();
     assert_eq!(report.state, varin_runtime::RunState::Completed, "{report:?}");
-    assert_eq!(report.model_steps, 4);
+    assert_eq!(report.model_steps, 5);
     let sql = rusqlite::Connection::open(root.join("conversation.sqlite")).unwrap();
-    assert_eq!(sql.query_row("SELECT count(*) FROM operations", [], |row| row.get::<_, i64>(0)).unwrap(), 0);
+    let operations = sql.prepare("SELECT id FROM operations").unwrap().query_map([], |row|row.get::<_, String>(0)).unwrap().collect::<Result<Vec<_>,_>>().unwrap();
+    assert_eq!(operations.len(), 1, "only explicit delivery should create an operation");
+    assert!(operations[0].ends_with(":tool:page-3"));
     drop(sql);
     bridge.close();
     drop(engine);
