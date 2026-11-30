@@ -14,7 +14,7 @@ Varin connects to external CLI/SDK agents running on an execution Host — **Cod
 
 ## Composer, Capabilities & Context Display
 
-- **Lazy preparation**: Selecting an external backend and focusing/typing or opening its model/mode menus prepares the connection (pure chat uses a private Host working dir; workspace chat uses the selected Host/dir). Opening a default draft without interaction does not spawn a process. Backend locks once the first input is admitted.
+- **Lazy preparation**: Selecting an external backend and focusing/typing or opening its model/mode menus prepares the connection (pure chat uses a private Host working dir; workspace chat uses the selected Host/dir). Opening a default draft without interaction does not spawn a process. The first accepted input publishes the draft in the conversation directory and locks the backend. Explicitly adopted native sessions and delegated work appear when created.
 - **Capability cache**: Host caches real model/thinking/mode catalogs per launch config + version for display during preparation, then validates once live; stale cached choices are cleared rather than assumed sendable. Codex/Pi support metadata refresh without restart; Claude requires reconnect.
 - **Per-turn overrides**: Model, thinking, mode, and Codex native permission shield choices are durably admitted with the next input and recorded on each reply header. Slash commands from the backend insert into the draft only (never auto-execute).
 - **Context & usage**: Context window occupancy (`usage_update`, Codex window usage, Claude/Pi reports) displays when reported, marked as last-recorded on history reopen. Billing usage stays separate from window occupancy.

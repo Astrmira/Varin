@@ -116,6 +116,7 @@ export function registerExternalAgentRoutes(
     authenticate: ['id', 'methodId'],
     continue: ['id'],
     disconnect: ['id'],
+    'discard-draft': ['id'],
     send: ['id', 'key', 'input', 'options'],
     'queued-input': ['id', 'turnId'],
     'edit-queued-input': ['id', 'turnId', 'revision', 'text', 'attachments'],
@@ -141,7 +142,7 @@ export function registerExternalAgentRoutes(
         if (['configure', 'installations', 'installation-log'].includes(action) && resolveAuthContext &&
             !hasHostConnectionAccess(auth, action === 'configure' ? 'configuration' : 'execution'))
           throw new ExternalAgentError('forbidden', 'External program management requires Host configuration access', 403);
-        if (['read', 'connect', 'authenticate', 'continue', 'disconnect', 'send', 'stop', 'respond', 'update',
+        if (['read', 'connect', 'authenticate', 'continue', 'disconnect', 'discard-draft', 'send', 'stop', 'respond', 'update',
           'queued-input', 'edit-queued-input', 'withdraw-queued-input', 'fork-conversation', 'compact', 'session-goal', 'open-native-terminal'].includes(action)) await authorize(string(body.id), owner, controller.signal);
         const resourceOwner = () => body.resourceOwner === undefined
           ? service.defaultResourceOwner(owner) : parseSourceResourceOwner(body.resourceOwner);
@@ -294,6 +295,9 @@ export function registerExternalAgentRoutes(
             break;
           case 'disconnect':
             result = await service.disconnect(string(body.id));
+            break;
+          case 'discard-draft':
+            await service.discardDraft(string(body.id));
             break;
           case 'send':
             result = await service.send(

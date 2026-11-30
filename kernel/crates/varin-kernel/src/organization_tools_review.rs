@@ -54,6 +54,10 @@ fn original_external_delete_tool_replays_after_owner_commit_before_tool_settleme
         json!({"action":"create","id":"external-delete-target","key":"external-create","configurationId":"codex","harness":"codex","title":"Original external conversation","cwd":"/workspace"}),
     );
     assert_eq!(created["id"], "external-delete-target");
+    external(
+        &mut fixture.db,
+        json!({"action":"admit","id":"external-delete-target","key":"first-message","input":{"text":"Original work"}}),
+    );
     let selected = fixture
         .db
         .external_agent_reference("external-delete-target")

@@ -70,6 +70,7 @@ pub enum ExternalCommand {
         #[serde(default, deserialize_with="principals::optional_principal")] principal_id:Option<Option<String>>,
     },
     List,
+    DiscardDraft { id: String },
     NativeBindings { namespace: String, session_ids: Vec<String>, principal_id: Option<String> },
     BeginNativeOperation { key: String, intent: Value },
     FinishNativeOperation { key: String, intent: Value, receipt: Value },
@@ -193,6 +194,54 @@ mod tests {
     }
     fn create(c: &mut Catalog, id: &str) {
         call(c,json!({"action":"create","id":id,"key":id,"configurationId":"codex","harness":"codex","title":"Task","cwd":"/workspace"})).unwrap();
+    }
+    #[test]
+    fn prepared_external_drafts_stay_out_of_both_directories_until_input_admission() {
+        let directory = Fixture::new();
+        let mut c = Catalog::open(directory.path()).unwrap();
+        let id = "external:draft";
+        let discard = "external:discard";
+        for id in [id, discard] {
+            create(&mut c, id);
+            call(&mut c, json!({"action":"bind","id":id,"sessionId":id,"namespace":"codex"})).unwrap();
+        }
+        let reference = super::super::organization::ConversationRef::External { id: id.into() };
+        let list = json!({"action":"list"});
+        assert_eq!(call(&mut c, list.clone()).unwrap(), json!([]));
+        assert!(c.organization_snapshot(None, Default::default()).unwrap().conversations.is_empty());
+        assert!(c.organization_conversation(None, &reference).is_err());
+        assert_eq!(call(&mut c, json!({"action":"read","id":id})).unwrap()["conversation"]["sessionId"], id);
+        let remove = json!({"action":"discard_draft","id":discard});
+        let deleted = call(&mut c, remove.clone()).unwrap();
+        assert_eq!(deleted["deleted"], true);
+        assert_eq!(call(&mut c, remove).unwrap(), deleted);
+        call(&mut c, json!({"action":"admit","id":id,"key":"first-input","input":{"text":"Hello"}})).unwrap();
+        assert_eq!(call(&mut c, json!({"action":"list"})).unwrap()[0]["id"], id);
+        let entry = c.organization_conversation(None, &reference).unwrap();
+        assert_eq!(entry.conversation, reference);
+        assert!(c.events_after(0, 100).unwrap().iter().any(|event| {
+            event.kind == "organization.changed" && event.data["conversation"]["id"] == id
+        }));
+        assert!(matches!(call(&mut c, json!({"action":"discard_draft","id":id})), Err(RuntimeError::Conflict(_))));
+        assert_eq!(call(&mut c, list).unwrap()[0]["id"], id);
+    }
+
+    #[test]
+    fn explicitly_adopting_a_prepared_native_binding_publishes_the_same_conversation() {
+        let directory = Fixture::new();
+        let mut c = Catalog::open(directory.path()).unwrap();
+        create(&mut c, "external:draft");
+        call(&mut c, json!({"action":"bind","id":"external:draft","sessionId":"codex-session","namespace":"local"})).unwrap();
+        let bindings = json!({"action":"native_bindings","namespace":"local","sessionIds":["codex-session"]});
+        assert_eq!(call(&mut c, bindings.clone()).unwrap(), json!({}));
+        let adopted = call(&mut c, json!({
+            "action":"create","id":"external:adopt","key":"adopt","configurationId":"codex","harness":"codex",
+            "title":"Existing session","cwd":"/workspace",
+            "nativeHistory":{"namespace":"local","sessionId":"codex-session","turns":[]}
+        })).unwrap();
+        assert_eq!(adopted["id"], "external:draft");
+        assert_eq!(call(&mut c, bindings).unwrap(), json!({"codex-session":"external:draft"}));
+        assert_eq!(call(&mut c, json!({"action":"list"})).unwrap(), json!([adopted]));
     }
     #[test]
     fn native_history_reuses_a_binding_and_pages_older_items_before_live_work() {
@@ -676,6 +725,17 @@ pub(super) fn terminal(s: &str) -> bool {
     matches!(s, "completed" | "failed" | "cancelled" | "interrupted")
 }
 const OPEN_TURN: &str = "json_extract(body,'$.status') NOT IN ('completed','failed','cancelled','interrupted')";
+// A transport binding can exist before the first input. Explicit native adoption
+// and delegated conversations are already work, even if they have no turns yet.
+pub(super) const PUBLISHED_CONVERSATION: &str = "(
+    json_type(external_conversations.body,'$.nativeHistoryBefore') IS NOT NULL
+    OR json_type(external_conversations.body,'$.parent')='object'
+    OR EXISTS(SELECT 1 FROM external_turns WHERE conversation_id=external_conversations.id)
+)";
+
+fn published(db: &Connection, id: &str) -> Result<bool> {
+    Ok(db.query_row(&format!("SELECT EXISTS(SELECT 1 FROM external_conversations WHERE id=?1 AND {PUBLISHED_CONVERSATION})"), [id], |row| row.get(0))?)
+}
 
 pub(super) fn initialize_activity_index(tx: &Transaction<'_>) -> Result<()> {
     tx.execute_batch(&format!("CREATE INDEX IF NOT EXISTS external_open_turns ON external_turns(conversation_id) WHERE {OPEN_TURN}"))?;
@@ -972,12 +1032,14 @@ pub(super) fn admit_turn(tx: &Transaction<'_>, id: &str, key: &str, input_ref: &
         return Ok(turn);
     }
     let mut c=conversation(tx,id)?;
+    let first_publication = !published(tx, id)?;
     let turn_id=format!("external-turn:{}",Uuid::new_v4());
     let turn=json!({"id":turn_id,"conversationId":id,"key":key,"status":"queued","createdAt":now(),"updatedAt":now(),"epoch":epoch});
     tx.execute("INSERT INTO external_turns VALUES(?1,?2,?3,?4)",params![turn_id,id,key,encode(&turn)?])?;
     inputs::insert(tx,id,&turn_id,input_ref)?;
     super::model_references::admit_external_turn(tx,id,&turn_id,key)?;
     touch(tx,&mut c)?;
+    if first_publication { super::organization::publish_external(tx, c["principalId"].as_str(), id)?; }
     Ok(turn)
 }
 fn steering_target(db: &Connection, id: &str, target: &str, epoch: u64) -> Result<Value> {
@@ -1014,6 +1076,63 @@ pub(super) fn touch(tx: &Transaction<'_>, v: &mut Value) -> Result<()> {
     )?;
     Ok(())
 }
+fn delete_conversation(tx: &Transaction<'_>, id: &str, v: &mut Value) -> Result<()> {
+    if v.get("activeTurn").is_some() {
+        return Err(RuntimeError::Conflict(
+            "stop the active external turn before deleting its conversation".into(),
+        ));
+    }
+    for mut child in read_all::<super::external_children::ExternalChild>(
+        tx,
+        "external_children",
+    )? {
+        if child.conversation_id != id
+            || child.message_kind != Some(MessageKind::Inform)
+            || child.turn_id.is_some()
+            || child.report.is_some()
+        {
+            continue;
+        }
+        child.state = "cancelled".into();
+        child.report = Some(
+            json!({"conversationId":id,"status":"cancelled","items":[],"detail":"The external conversation was deleted before this passive message was consumed."}),
+        );
+        child.receipt_published = true;
+        child.resources_released = true;
+        child.finished_at_ms = Some(now());
+        child.revision += 1;
+        put(tx, "external_children", &child.operation_id, &child)?;
+        event(
+            tx,
+            &child.operation_id,
+            child.revision,
+            "external.child_settled",
+            Value::Null,
+        )?;
+    }
+    if tx.query_row("SELECT EXISTS(SELECT 1 FROM external_children WHERE json_extract(body,'$.conversation_id')=?1 AND json_extract(body,'$.report') IS NULL)",[id],|r|r.get::<_,bool>(0))? {
+        return Err(RuntimeError::Conflict("wait for the original external delegation to settle before deleting its conversation".into()));
+    }
+    if !v["terminalHandoff"].is_null() {
+        return Err(RuntimeError::Conflict("exit the native terminal before deleting this conversation".into()));
+    }
+    v["deleted"] = json!(true);
+    v["cleanupPending"] = json!(true);
+    tx.execute("DELETE FROM external_items WHERE conversation_id=?1", [id])?;
+    // Keep compact original arrangement receipts after target deletion. Unsent
+    // input stays attributable until the arrangement is rerouted or discarded.
+    tx.execute("DELETE FROM external_turns WHERE conversation_id=?1 AND json_extract(body,'$.arrangementOccurrenceId') IS NULL
+        AND id NOT IN (SELECT e.turn_id FROM external_input_executions e JOIN external_inputs i ON i.id=e.input_id
+            WHERE i.conversation_id=?1 AND e.role<>'primary')", [id])?;
+    tx.execute("DELETE FROM external_inputs WHERE conversation_id=?1 AND id IN (
+        SELECT id FROM external_turns WHERE conversation_id=?1 AND json_extract(body,'$.status')
+        IN ('completed','failed','cancelled','interrupted')
+    )",[id])?;
+    attachments::retire(tx)?;
+    tx.execute("DELETE FROM external_commands WHERE json_extract(receipt,'$.conversationId')=?1 OR json_extract(receipt,'$.id')=?1",[id])?;
+    Ok(())
+}
+
 impl Catalog {
     pub fn prepare_external(&self, command: ExternalCommand) -> ExternalPreparation {
         ExternalPreparation {
@@ -1308,7 +1427,13 @@ impl Catalog {
                 else { tx.query_row("SELECT owner_principal_id FROM catalog_principal_owner WHERE id=1",[],|r|r.get::<_,String>(0)).optional()? };
                 v["principalId"]=json!(owner);
                 if let Some(history) = &native_history {
-                    if let Some(existing) = native_history::find(&tx, &history.namespace, &history.session_id, owner.as_deref())? {
+                    if let Some(mut existing) = native_history::find(&tx, &history.namespace, &history.session_id, owner.as_deref())? {
+                        if !published(&tx, existing["id"].as_str().unwrap())? {
+                            existing["nativeHistoryBefore"] = json!(history.next_cursor);
+                            history.merge(&tx, &mut existing, &p.native_items)?;
+                            touch(&tx, &mut existing)?;
+                            super::organization::publish_external(&tx, owner.as_deref(), existing["id"].as_str().unwrap())?;
+                        }
                         if let Some(key) = &key {
                             tx.execute("INSERT INTO external_commands VALUES(?1,?2,?3)", params![key,p.intent,encode(&existing)?])?;
                         }
@@ -1343,7 +1468,7 @@ impl Catalog {
                 v
             }
             ExternalCommand::List => {
-                let mut s=tx.prepare("SELECT body FROM external_conversations WHERE json_extract(body,'$.deleted')=0 ORDER BY json_extract(body,'$.updatedAt') DESC")?;
+                let mut s=tx.prepare(&format!("SELECT body FROM external_conversations WHERE json_extract(body,'$.deleted')=0 AND {PUBLISHED_CONVERSATION} ORDER BY json_extract(body,'$.updatedAt') DESC"))?;
                 let values = s
                     .query_map([], |r| r.get::<_, String>(0))?
                     .map(|row| Ok(serde_json::from_str::<Value>(&row?)?))
@@ -1354,7 +1479,9 @@ impl Catalog {
                 let mut matches = serde_json::Map::new();
                 for session in session_ids {
                     if let Some(value) = native_history::find(&tx, &namespace, &session, principal_id.as_deref())? {
-                        matches.insert(session, value["id"].clone());
+                        if published(&tx, value["id"].as_str().unwrap())? {
+                            matches.insert(session, value["id"].clone());
+                        }
                     }
                 }
                 Value::Object(matches)
@@ -1433,8 +1560,12 @@ impl Catalog {
             }
             ExternalCommand::SyncNativeHistory { id, native_history } => {
                 let mut value = conversation(&tx, &id)?;
+                let was_published = published(&tx, &id)?;
                 if native_history.merge(&tx, &mut value, &p.native_items)? {
                     touch(&tx, &mut value)?;
+                    if !was_published && published(&tx, &id)? {
+                        super::organization::publish_external(&tx, value["principalId"].as_str(), &id)?;
+                    }
                 }
                 value
             }
@@ -1529,6 +1660,17 @@ impl Catalog {
                 }
                 result
             }
+            ExternalCommand::DiscardDraft { id } => {
+                let mut v: Value = record(&tx, "external_conversations", &id)?;
+                if v["deleted"] != true {
+                    if published(&tx, &id)? {
+                        return Err(RuntimeError::Conflict("external draft has already become a conversation".into()));
+                    }
+                    delete_conversation(&tx, &id, &mut v)?;
+                    touch(&tx, &mut v)?;
+                }
+                v
+            }
             ExternalCommand::Update {
                 id,
                 expected_revision,
@@ -1544,44 +1686,6 @@ impl Catalog {
                         "external conversation changed".into(),
                     ));
                 }
-                if deleted == Some(true) && v.get("activeTurn").is_some() {
-                    return Err(RuntimeError::Conflict(
-                        "stop the active external turn before deleting its conversation".into(),
-                    ));
-                }
-                if deleted == Some(true) {
-                    for mut child in read_all::<super::external_children::ExternalChild>(
-                        &tx,
-                        "external_children",
-                    )? {
-                        if child.conversation_id != id
-                            || child.message_kind != Some(MessageKind::Inform)
-                            || child.turn_id.is_some()
-                            || child.report.is_some()
-                        {
-                            continue;
-                        }
-                        child.state = "cancelled".into();
-                        child.report = Some(
-                            json!({"conversationId":id,"status":"cancelled","items":[],"detail":"The external conversation was deleted before this passive message was consumed."}),
-                        );
-                        child.receipt_published = true;
-                        child.resources_released = true;
-                        child.finished_at_ms = Some(now());
-                        child.revision += 1;
-                        put(&tx, "external_children", &child.operation_id, &child)?;
-                        event(
-                            &tx,
-                            &child.operation_id,
-                            child.revision,
-                            "external.child_settled",
-                            Value::Null,
-                        )?;
-                    }
-                }
-                if deleted==Some(true) && tx.query_row("SELECT EXISTS(SELECT 1 FROM external_children WHERE json_extract(body,'$.conversation_id')=?1 AND json_extract(body,'$.report') IS NULL)",[&id],|r|r.get::<_,bool>(0))? {
-                    return Err(RuntimeError::Conflict("wait for the original external delegation to settle before deleting its conversation".into()));
-                }
                 if let Some(title) = title {
                     required(&title)?;
                     v["title"] = json!(title);
@@ -1593,25 +1697,8 @@ impl Catalog {
                     v["archived"] = json!(archived);
                 }
                 if let Some(deleted) = deleted {
-                    if deleted && !v["terminalHandoff"].is_null() {
-                        return Err(RuntimeError::Conflict("exit the native terminal before deleting this conversation".into()));
-                    }
-                    v["deleted"] = json!(deleted);
-                    if deleted {
-                        v["cleanupPending"] = json!(true);
-                        tx.execute("DELETE FROM external_items WHERE conversation_id=?1", [&id])?;
-                        // Keep compact original arrangement receipts after target deletion. Unsent
-                        // input stays attributable until the arrangement is rerouted or discarded.
-                        tx.execute("DELETE FROM external_turns WHERE conversation_id=?1 AND json_extract(body,'$.arrangementOccurrenceId') IS NULL
-                            AND id NOT IN (SELECT e.turn_id FROM external_input_executions e JOIN external_inputs i ON i.id=e.input_id
-                                WHERE i.conversation_id=?1 AND e.role<>'primary')", [&id])?;
-                        tx.execute("DELETE FROM external_inputs WHERE conversation_id=?1 AND id IN (
-                            SELECT id FROM external_turns WHERE conversation_id=?1 AND json_extract(body,'$.status')
-                            IN ('completed','failed','cancelled','interrupted')
-                        )",[&id])?;
-                        attachments::retire(&tx)?;
-                        tx.execute("DELETE FROM external_commands WHERE json_extract(receipt,'$.conversationId')=?1 OR json_extract(receipt,'$.id')=?1",[&id])?;
-                    }
+                    if deleted { delete_conversation(&tx, &id, &mut v)?; }
+                    else { v["deleted"] = json!(false); }
                 }
                 touch(&tx, &mut v)?;
                 v

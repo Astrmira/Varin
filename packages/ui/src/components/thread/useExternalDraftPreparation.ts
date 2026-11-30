@@ -131,10 +131,10 @@ export function useExternalDraftPreparation({ draftKey, host, configurationId, c
         if (!current()) return false;
         update({ busy: true, error: undefined }); activity.current++;
         if (conversationId) {
-          const snapshot = await api.read(conversationId).catch(error => { if (error instanceof ExternalAgentError && error.status === 404) return undefined; throw error; });
-          if (!current()) return false;
-          if (snapshot?.turns.length || useThreadDraftStore.getState().drafts[draftKey]?.externalInput) throw new Error(t('external.inputExists'));
-          if (snapshot) await api.update(conversationId, snapshot.conversation.revision, { deleted: true });
+          if (latest?.externalInput) throw new Error(t('external.inputExists'));
+          await api.discardDraft(conversationId).catch(error => {
+            if (!(error instanceof ExternalAgentError && error.status === 404)) throw error;
+          });
           if (!current()) return false;
         }
         useThreadDraftStore.getState().patch(draftKey, { ...token.value, externalConversationId: undefined, externalPreparationKey: undefined, externalConversationHost: undefined, externalInput: undefined });

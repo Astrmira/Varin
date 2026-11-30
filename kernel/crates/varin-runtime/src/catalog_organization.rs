@@ -437,7 +437,7 @@ fn require_conversation(
 ) -> Result<()> {
     let available=match reference {
         ConversationRef::Native{id}=>db.query_row("SELECT EXISTS(SELECT 1 FROM threads t LEFT JOIN thread_creations c ON c.thread_id=t.id WHERE t.id=?1 AND (t.principal_id IS NULL OR t.principal_id IS ?2) AND t.deleted_at_ms IS NULL AND (c.domain IS NULL OR c.domain NOT IN('summary','memory')) AND NOT EXISTS(SELECT 1 FROM context_jobs j JOIN runs r ON r.id=j.run_id JOIN branches b ON b.id=r.branch_id WHERE b.thread_id=t.id) AND NOT EXISTS(SELECT 1 FROM operations o JOIN runs r ON r.id=o.run_id JOIN branches b ON b.id=r.branch_id WHERE b.thread_id=t.id AND json_extract(o.body,'$.intent.kind')='memory_work_v1') AND NOT EXISTS(SELECT 1 FROM child_tasks ch JOIN operations o ON o.id=ch.id WHERE ch.child_thread_id=t.id AND json_extract(o.body,'$.executor')='code_retrieval'))",params![id,principal],|r|r.get::<_,bool>(0))?,
-        ConversationRef::External{id}=>db.query_row("SELECT EXISTS(SELECT 1 FROM external_conversations WHERE id=?1 AND json_extract(body,'$.principalId') IS ?2 AND coalesce(json_extract(body,'$.deleted'),0)=0)",params![id,principal],|r|r.get(0))?,
+        ConversationRef::External{id}=>db.query_row(&format!("SELECT EXISTS(SELECT 1 FROM external_conversations WHERE id=?1 AND json_extract(body,'$.principalId') IS ?2 AND coalesce(json_extract(body,'$.deleted'),0)=0 AND {})", super::external::PUBLISHED_CONVERSATION),params![id,principal],|r|r.get(0))?,
     };
     if !available {
         return Err(RuntimeError::NotFound(
@@ -545,6 +545,21 @@ fn bump_parent(db: &Connection, scope: &str, parent: Option<&str>) -> Result<()>
             [scope],
         )?;
     }
+    Ok(())
+}
+pub(super) fn publish_external(tx: &Transaction<'_>, principal: Option<&str>, id: &str) -> Result<()> {
+    let scope = scope(principal)?;
+    ensure_space(tx, &scope)?;
+    let reference = ConversationRef::External { id: id.into() };
+    let parent = position(tx, &scope, &reference)?.container_id;
+    bump_parent(tx, &scope, parent.as_deref())?;
+    let revision = tx.query_row(
+        "UPDATE organization_spaces SET revision=revision+1 WHERE scope=?1 RETURNING revision",
+        [&scope],
+        |row| read_number(row, 0),
+    )?;
+    event(tx, &format!("organization:{scope}"), revision, "organization.changed",
+        json!({"scope":scope,"conversation":reference}))?;
     Ok(())
 }
 fn check_parents(
@@ -1611,7 +1626,7 @@ fn snapshot(
         })
         .transpose()?;
     let mut metadata = db.prepare("SELECT t.id,t.title,t.archived,t.pinned,t.revision,t.updated_at_ms FROM threads t LEFT JOIN thread_creations c ON c.thread_id=t.id WHERE (t.principal_id IS NULL OR t.principal_id IS ?1) AND t.deleted_at_ms IS NULL AND (c.domain IS NULL OR c.domain NOT IN('summary','memory')) AND NOT EXISTS(SELECT 1 FROM context_jobs j JOIN runs r ON r.id=j.run_id JOIN branches b ON b.id=r.branch_id WHERE b.thread_id=t.id) AND NOT EXISTS(SELECT 1 FROM operations o JOIN runs r ON r.id=o.run_id JOIN branches b ON b.id=r.branch_id WHERE b.thread_id=t.id AND json_extract(o.body,'$.intent.kind')='memory_work_v1') AND NOT EXISTS(SELECT 1 FROM child_tasks ch JOIN operations o ON o.id=ch.id WHERE ch.child_thread_id=t.id AND json_extract(o.body,'$.executor')='code_retrieval') ORDER BY t.id")?.query_map([principal],|r|Ok((ConversationRef::Native{id:r.get(0)?},r.get::<_,String>(1)?,r.get::<_,bool>(2)?,r.get::<_,bool>(3)?,read_number(r,4)?,read_number(r,5)?)))?.collect::<std::result::Result<Vec<_>,_>>()?;
-    metadata.extend(db.prepare("SELECT id,coalesce(json_extract(body,'$.title'),''),coalesce(json_extract(body,'$.archived'),0),coalesce(json_extract(body,'$.pinned'),0),coalesce(json_extract(body,'$.revision'),1),coalesce(json_extract(body,'$.updatedAt'),0) FROM external_conversations WHERE json_extract(body,'$.principalId') IS ?1 AND coalesce(json_extract(body,'$.deleted'),0)=0 ORDER BY id")?.query_map([principal],|r|Ok((ConversationRef::External{id:r.get(0)?},r.get::<_,String>(1)?,r.get::<_,bool>(2)?,r.get::<_,bool>(3)?,read_number(r,4)?,read_number(r,5)?)))?.collect::<std::result::Result<Vec<_>,_>>()?);
+    metadata.extend(db.prepare(&format!("SELECT id,coalesce(json_extract(body,'$.title'),''),coalesce(json_extract(body,'$.archived'),0),coalesce(json_extract(body,'$.pinned'),0),coalesce(json_extract(body,'$.revision'),1),coalesce(json_extract(body,'$.updatedAt'),0) FROM external_conversations WHERE json_extract(body,'$.principalId') IS ?1 AND coalesce(json_extract(body,'$.deleted'),0)=0 AND {} ORDER BY id", super::external::PUBLISHED_CONVERSATION))?.query_map([principal],|r|Ok((ConversationRef::External{id:r.get(0)?},r.get::<_,String>(1)?,r.get::<_,bool>(2)?,r.get::<_,bool>(3)?,read_number(r,4)?,read_number(r,5)?)))?.collect::<std::result::Result<Vec<_>,_>>()?);
     let all_containers = containers(db, &scope)?;
     let mut directory = DirectoryMetadata::load(db, principal, &scope, &all_containers)?;
     // Names are a request-local projection from Settings. Keep only identities

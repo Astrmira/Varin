@@ -486,6 +486,7 @@ export interface ExternalAgentsAPI {
   authenticate(id: string, methodId: string): Promise<ExternalAgentCapabilities>;
   continueConversation(id: string): Promise<void>;
   disconnect(id: string): Promise<void>;
+  discardDraft(id: string): Promise<void>;
   stop(id: string, turnId: string, force?: boolean): Promise<void>;
   respond(
     id: string,
@@ -623,6 +624,7 @@ export function createExternalAgentsHttpAPI(generation = getRuntimeEndpointGener
     stop: (id, turnId, force) => request('stop', { id, turnId, ...(force ? { force } : {}) }),
     respond: (id, requestId, response) => request('respond', { id, requestId, response }),
     update: (id, expectedRevision, patch) => request('update', { id, expectedRevision, patch }),
+    discardDraft: (id) => request('discard-draft', { id }),
     async observe(id, listener, signal) {
       const controller = new AbortController(),
         abort = () => controller.abort();

@@ -115,6 +115,7 @@ function fixture() {
     read: vi.fn<ExternalAgentsAPI['read']>(async id => structuredClone(views.get(id)!)),
     send: vi.fn<ExternalAgentsAPI['send']>(async (id, key) => ({ id: 'turn', conversationId: id, key, status: 'queued', createdAt: 1, updatedAt: 1 })),
     update: vi.fn<ExternalAgentsAPI['update']>(async (id, _revision, patch) => ({ ...views.get(id)!.conversation, ...patch })),
+    discardDraft: vi.fn<ExternalAgentsAPI['discardDraft']>(async () => {}),
     disconnect: vi.fn<ExternalAgentsAPI['disconnect']>(async id => { views.get(id)!.connected = false; views.get(id)!.capabilities = undefined; }),
     respond: vi.fn<ExternalAgentsAPI['respond']>(async () => {}), stop: vi.fn<ExternalAgentsAPI['stop']>(async () => {}),
     observe: vi.fn<ExternalAgentsAPI['observe']>(async (_id, next) => { listener = next; }),
@@ -233,7 +234,7 @@ it('retains the durable ID on connection failure and cleans an empty binding bef
   expect(container.textContent).toContain('Protocol handshake failed'); expect(useThreadDraftStore.getState().drafts.draft!.externalConversationId).toBe('prepared');
   await focusComposer(); expect(api.create).toHaveBeenCalledOnce(); expect(api.connect).toHaveBeenCalledTimes(2);
   await click('Choose another Agent');
-  expect(api.update).toHaveBeenCalledWith('prepared', 1, { deleted: true });
+  expect(api.discardDraft).toHaveBeenCalledWith('prepared');
   expect(useThreadDraftStore.getState().drafts.draft).toMatchObject({ harnessId: 'other', text: 'Original question', externalConversationId: 'prepared' });
   await focusComposer(); expect(api.create.mock.calls[1]![0]).toMatchObject({ configurationId: 'other', cwd: '/project' });
   expect(api.create.mock.calls[1]![0].key).not.toBe(originalKey); expect(api.send).not.toHaveBeenCalled();
@@ -243,7 +244,7 @@ it('preserves an uncertain create key on retry and does not lose the old backend
   const { api } = fixture(); api.create.mockRejectedValueOnce(new Error('Reply lost'));
   await renderDraft(); await focusComposer(); await focusComposer();
   expect(api.create.mock.calls[0]![0].key).toBe(api.create.mock.calls[1]![0].key);
-  api.update.mockRejectedValueOnce(new Error('Connection could not stop'));
+  api.discardDraft.mockRejectedValueOnce(new Error('Connection could not stop'));
   await click('Choose another Agent');
   expect(container.textContent).toContain('Connection could not stop');
   expect(useThreadDraftStore.getState().drafts.draft).toMatchObject({ harnessId: 'agent', externalConversationId: 'prepared' });
@@ -251,7 +252,7 @@ it('preserves an uncertain create key on retry and does not lose the old backend
 
 it('cleans a prepared binding before changing its folder and ignores a late create after a Host change', async () => {
   const { api } = fixture(); await renderDraft(); await focusComposer(); await click('Workspace'); await click('Choose another folder');
-  expect(api.update).toHaveBeenCalledWith('prepared', 1, { deleted: true }); expect(useThreadDraftStore.getState().drafts.draft!.workspacePath).toBe('/other');
+  expect(api.discardDraft).toHaveBeenCalledWith('prepared'); expect(useThreadDraftStore.getState().drafts.draft!.workspacePath).toBe('/other');
   let finish!: () => void; api.create.mockImplementationOnce(() => new Promise(resolve => { finish = () => resolve(snapshot('old-host').conversation); }));
   await focusComposer();
   await act(async () => { f.host++; f.listeners.forEach(listener => listener()); });
@@ -357,7 +358,7 @@ it('cancels preparation through the Host, keeps its binding, and can retry witho
   api.disconnect.mockImplementationOnce(async () => { reject(new Error('Connection cancelled')); });
   await renderDraft(); await focusComposer(); expect(button('Cancel connection').disabled).toBe(false);
   await act(async () => { button('Cancel connection').click(); button('Cancel connection').click(); });
-  expect(api.disconnect).toHaveBeenCalledExactlyOnceWith('prepared'); expect(api.update).not.toHaveBeenCalled();
+  expect(api.disconnect).toHaveBeenCalledExactlyOnceWith('prepared'); expect(api.discardDraft).not.toHaveBeenCalled();
   expect(useThreadDraftStore.getState().drafts.draft!.externalConversationId).toBe('prepared');
   expect(container.textContent).not.toContain('Connection cancelled'); expect(button('Reconnect').disabled).toBe(false);
   await focusComposer(); expect(api.create).toHaveBeenCalledOnce(); expect(api.connect).toHaveBeenCalledTimes(2); expect(api.send).not.toHaveBeenCalled();
@@ -369,7 +370,7 @@ it('retains a cancelling connection and offers retry when disconnect fails inste
   api.disconnect.mockRejectedValueOnce(new Error('Process still stopping'));
   await renderDraft(); await focusComposer(); await click('Cancel connection');
   expect(container.textContent).toContain('Process still stopping'); expect(button('Cancel connection').disabled).toBe(false);
-  expect(useThreadDraftStore.getState().drafts.draft!.externalConversationId).toBe('prepared'); expect(api.update).not.toHaveBeenCalled();
+  expect(useThreadDraftStore.getState().drafts.draft!.externalConversationId).toBe('prepared'); expect(api.discardDraft).not.toHaveBeenCalled();
   api.disconnect.mockImplementationOnce(async () => { reject(new Error('Cancelled')); });
   await click('Cancel connection'); expect(button('Reconnect').disabled).toBe(false);
 });
@@ -445,14 +446,13 @@ it.each([
   }
 });
 
-it('recovers a lost cleanup response only after the original binding is confirmed unavailable', async () => {
+it('recovers a lost cleanup response by retrying the same draft retirement', async () => {
   const { api } = fixture(); await renderDraft(); await focusComposer();
-  api.update.mockRejectedValueOnce(new Error('Delete response lost'));
+  api.discardDraft.mockRejectedValueOnce(new Error('Delete response lost'));
   await click('Choose another Agent'); expect(useThreadDraftStore.getState().drafts.draft!.harnessId).toBe('agent');
-  api.read.mockRejectedValueOnce(new ExternalAgentError('external_agent_failed', 'not found: external conversation was deleted', 404));
   await click('Choose another Agent');
   expect(useThreadDraftStore.getState().drafts.draft).toMatchObject({ harnessId: 'other', externalConversationId: 'prepared' });
-  expect(api.update).toHaveBeenCalledOnce();
+  expect(api.discardDraft.mock.calls).toEqual([['prepared'], ['prepared']]);
 });
 
 it('does not reuse the current model’s session effort menu or retained effort for an alternate model with unknown levels', async () => {
@@ -565,10 +565,10 @@ it('switches away during unresolved creation only after cancelling and confirmin
   api.create.mockImplementationOnce(() => new Promise(resolve => { finish = () => resolve(snapshot().conversation); }));
   await renderDraft(); await focusComposer(); await click('Choose another Agent');
   expect(useThreadDraftStore.getState().drafts.draft.harnessId).toBe('agent');
-  expect(api.update).not.toHaveBeenCalled();
+  expect(api.discardDraft).not.toHaveBeenCalled();
   await act(async () => finish());
   expect(api.disconnect).toHaveBeenCalledExactlyOnceWith('prepared');
-  expect(api.update).toHaveBeenCalledExactlyOnceWith('prepared', 1, { deleted: true });
+  expect(api.discardDraft).toHaveBeenCalledExactlyOnceWith('prepared');
   expect(api.create).toHaveBeenCalledTimes(2); expect(api.create.mock.calls[1]![0].configurationId).toBe('other');
   expect(api.connect).toHaveBeenCalledOnce(); expect(api.send).not.toHaveBeenCalled();
 });
@@ -657,7 +657,7 @@ it('keeps the latest rapid backend switch while an older preparation is being ca
   await act(async () => { button('Choose another Agent').click(); button('Choose third Agent').click(); });
   await act(async () => finish());
   expect(useThreadDraftStore.getState().drafts.draft.harnessId).toBe('third');
-  expect(api.disconnect).toHaveBeenCalledOnce(); expect(api.update).toHaveBeenCalledOnce();
+  expect(api.disconnect).toHaveBeenCalledOnce(); expect(api.discardDraft).toHaveBeenCalledOnce();
   expect(api.create.mock.calls.map(([input]) => input.configurationId)).toEqual(['agent', 'third']);
   expect(api.connect).toHaveBeenCalledOnce(); expect(api.send).not.toHaveBeenCalled();
 });
@@ -753,7 +753,7 @@ it('retains the original draft source and preparation key until source-switch cl
   const { api } = fixture();
   await renderDraft(); await focusComposer();
   const key = useThreadDraftStore.getState().drafts.draft?.externalPreparationKey;
-  api.update.mockRejectedValueOnce(new Error('Cleanup outcome unknown'));
+  api.discardDraft.mockRejectedValueOnce(new Error('Cleanup outcome unknown'));
   await click('Workspace'); await click('Choose source Host');
   expect(useThreadDraftStore.getState().drafts.draft).toMatchObject({ externalPreparationKey: key, externalConversationId: 'prepared', workspacePath: '/project' });
   expect(useThreadDraftStore.getState().drafts.draft?.sourceSelection).toBeUndefined();

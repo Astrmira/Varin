@@ -2289,24 +2289,38 @@ export class ExternalAgentsService {
       this.notify(id, true);
       return value;
     }
+    return this.retireConversation(id, () => this.command<ExternalConversation>({
+      action: 'update',
+      ...(key === undefined ? {} : { key }),
+      id,
+      expectedRevision,
+      ...patch,
+    }), false);
+  }
+  async discardDraft(id: string): Promise<void> {
+    await this.retireConversation(id, () => this.command<ExternalConversation>({ action: 'discard_draft', id }), true);
+  }
+  private async retireConversation(id: string, commit: () => Promise<ExternalConversation>, draftOnly: boolean) {
     if (this.retiring.has(id) || this.authenticating.has(id)) throw new ExternalAgentError('conversation_busy', 'This conversation is authenticating, disconnecting or being deleted');
     this.retiring.add(id);
     try {
-      await this.drainInputAdmissions(id);
-      if ((await this.read(id)).conversation.activeTurn)
-        throw new ExternalAgentError('turn_active', 'Stop this turn before deleting the conversation');
-      await this.connecting.get(id);
+      if (draftOnly) {
+        if (this.inputAdmissions.get(id)?.size) throw new ExternalAgentError('conversation_busy', 'Wait for the first input to be accepted before discarding this draft', 409);
+        await this.connecting.get(id)?.catch(() => {});
+      } else {
+        await this.drainInputAdmissions(id);
+        if ((await this.read(id)).conversation.activeTurn)
+          throw new ExternalAgentError('turn_active', 'Stop this turn before deleting the conversation');
+        await this.connecting.get(id);
+      }
+      // Confirm draft ownership in the Catalog before touching the transport.
+      // A first input accepted by another owner must leave that transport intact.
+      const discarded = draftOnly ? await commit() : undefined;
       const live = this.connections.get(id);
       await live?.connection.close();
       for (const dispose of live?.dispose ?? []) dispose();
       this.connections.delete(id);
-      const value = await this.command<ExternalConversation>({
-        action: 'update',
-        ...(key === undefined ? {} : { key }),
-        id,
-        expectedRevision,
-        ...patch,
-      });
+      const value = discarded ?? await commit();
       this.notify(id, true);
       await this.cleanupDeleted();
       this.maintenance?.();

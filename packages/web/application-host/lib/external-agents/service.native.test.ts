@@ -153,7 +153,11 @@ createInterface({ input: process.stdin }).on('line', line => {
 it('round-trips external input, real protocol approval, queued turns and durable history without a native model Run', async () => {
   const { service, conversation } = await fixture();
   expect((await service.detect('fixture')).status).toBe('available');
+  await service.connect(conversation.id);
+  expect((await service.read(conversation.id)).conversation.sessionId).toBe('native-thread');
+  expect(await service.list()).toEqual([]);
   const first = await service.send(conversation.id, 'first', { text: 'permission' });
+  expect((await service.list()).map(value => value.id)).toEqual([conversation.id]);
   const duplicate = await service.send(conversation.id, 'first', { text: 'permission' });
   expect(duplicate.id).toBe(first.id);
   const second = await service.send(conversation.id, 'second', { text: '第二轮' });
