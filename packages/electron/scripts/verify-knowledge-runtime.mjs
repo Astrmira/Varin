@@ -31,12 +31,13 @@ try {
   await installFixture('varin-0.9.53-recovered-wal', 'legacy');
   store = await openWorkspaceKnowledge({ dataDir, hostId: 'native-smoke', workspaceId: 'legacy', embedding: null });
   const upgradedId = await store.putKnowledge({ scope: 'workspace', status: 'accepted', content: 'Upgraded release verification', trigger: 'release verification' });
-  assert.equal(upgradedId, 2);
   assert.equal((await store.recall('release verification', 5))[0]?.node.id, upgradedId);
   await store.close(); store = null;
   const { TriviumDB } = require('triviumdb');
   const reader = new TriviumDB(path.join(knowledgeDir, 'legacy.store/current/database.tdb'), { dim: 8, accessMode: 'readOnly' });
-  try { assert.equal(reader.getPayload(1).content, 'pending WAL'); }
-  finally { reader.close(); }
+  try {
+    assert.equal(reader.getPayload(1)?.content, 'pending WAL');
+    assert.equal(reader.getPayload(upgradedId)?.content, 'Upgraded release verification');
+  } finally { reader.close(); }
 } finally { await store?.close(); await fs.rm(dataDir, { recursive: true, force: true }); }
 console.log('[electron] verified the private packaged knowledge process');
