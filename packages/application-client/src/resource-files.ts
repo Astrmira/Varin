@@ -43,7 +43,7 @@ export type ResourceFileCommand =
   | { kind: 'readlink'; path: string }
   | { kind: 'symlink'; path: string; target: string; key: string }
   | { kind: 'mkdir'; path: string }
-  | { kind: 'remove'; path: string; key: string; expectedHash?: string; expectedLink?: string; emptyDirectory?: boolean }
+  | { kind: 'remove'; path: string; key: string; expectedHash?: string; expectedLink?: string; emptyDirectory?: boolean; force?: boolean }
   | { kind: 'rename'; path: string; destination: string; key: string }
   | { kind: 'copy'; path: string; destination: string; key: string };
 export type ResourceFileResult =
@@ -57,6 +57,8 @@ export type ResourceFileResult =
   | { kind: 'done' };
 export interface ResourceFileRequest { selection?: import('./threads.js').ProjectSourceSelection; resourceOwner: SourceResourceOwner; root?: string; workspaceId?: string; task?: ThreadIdentity; command: ResourceFileCommand }
 export interface ResourceFileTransfer { source: ResourceFileLocation; path: string; destination: ResourceFileLocation; destinationPath: string; move: boolean; key: string }
+
+export interface ResourceDirectoryEntry { path: string; data?: Blob }
 
 export function createResourceFilesHttpAPI() {
   return {
@@ -83,6 +85,25 @@ export function createResourceFilesHttpAPI() {
       const result = await response.json();
       if (generation !== getRuntimeEndpointGeneration()) throw new Error('The selected Varin service changed');
       if (!response.ok) throw new Error(result.error ?? 'Upload failed');
+    },
+    async uploadDirectoryBatch(location: ResourceFileLocation, stagingPath: string, key: string, entries: readonly ResourceDirectoryEntry[], signal: AbortSignal): Promise<void> {
+      const generation = getRuntimeEndpointGeneration();
+      const encoder = new TextEncoder();
+      const parts: BlobPart[] = [];
+      for (const entry of entries) {
+        const bytes = encoder.encode(JSON.stringify({ path: entry.path, ...(entry.data ? { byteLength: entry.data.size } : {}) }));
+        const length = new Uint8Array(4);
+        new DataView(length.buffer).setUint32(0, bytes.byteLength);
+        parts.push(length, bytes);
+        if (entry.data) parts.push(entry.data);
+      }
+      const input = encodeURIComponent(JSON.stringify({ ...location, stagingPath, key }));
+      const response = await runtimeFetch(`/api/resource-files/upload-directory?input=${input}`, {
+        method: 'POST', headers: { 'Content-Type': 'application/octet-stream' }, body: new Blob(parts), signal,
+      });
+      const result = await response.json();
+      if (generation !== getRuntimeEndpointGeneration()) throw new Error('The selected Varin service changed');
+      if (!response.ok) throw new Error(result.error ?? 'Directory upload failed');
     },
     async retain(location: ResourceFileLocation, path: string, identity: ThreadIdentity, key: string): Promise<import('@varin/protocol').Attachment> {
       const generation = getRuntimeEndpointGeneration();

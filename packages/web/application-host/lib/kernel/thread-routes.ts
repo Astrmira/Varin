@@ -203,6 +203,7 @@ export function registerThreadRoutes(app: Express, adapter: ThreadAdapter, requi
     'source/draft-files': ['source', 'query', 'type', 'limit', 'cursor'],
     'source/list': ['runtime', 'threadId', 'branchId', 'refresh'],
     'source/resolve': ['runtime', 'threadId', 'branchId', 'resourceOwner', 'path'],
+    'source/directory-import-target': ['runtime', 'threadId', 'branchId', 'key', 'source'],
     'source/prepare': ['selection', 'resourceOwner', 'runtime', 'threadId', 'branchId', 'key', 'workspaceId', 'mode', 'content', 'captureScopes'],
     'context/compact': ['runtime', 'threadId', 'branchId', 'key', 'throughId', 'expectedRevision', 'model'],
     'context/history': ['runtime', 'threadId', 'branchId', 'runId', 'headId', 'beforeId'],
@@ -697,6 +698,8 @@ export function registerThreadRoutes(app: Express, adapter: ThreadAdapter, requi
   post('source/set-default', 'write', (body, signal) => adapter.setBranchWorkspace(identity(body),
     revision(body.expectedRevision), body.source === null ? null : threadSource(body.source), signal));
   post('source/resolve', 'read', (body, signal) => adapter.resolveSource(identity(body), { resourceOwner: parseSourceResourceOwner(body.resourceOwner), path: text(body.path) }, signal));
+  post('source/directory-import-target', 'write', (body, signal) => adapter.directoryImportTarget(identity(body), text(body.key),
+    body.source === undefined || body.source === null ? body.source : threadSource(body.source), signal));
   post('source/prepare', 'write', (body, signal) => {
     if (body.mode !== 'fixed_branch' && body.mode !== 'materialized' && body.mode !== 'live_root'&&body.mode!=='native_workspace') throw new Error('Invalid source mode');
     return adapter.prepareSource(normalizeThreadSourcePreparation({ ...identity(body), resourceOwner: parseSourceResourceOwner(body.resourceOwner), key: text(body.key), workspaceId: text(body.workspaceId), mode: body.mode,

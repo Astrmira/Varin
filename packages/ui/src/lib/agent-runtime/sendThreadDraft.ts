@@ -10,6 +10,7 @@ import { getDocumentRegistry } from '@/lib/documents/session';
 import { deliverThreadInput } from './threadInputDelivery';
 import { prepareThreadFiles, attachmentImageReferences } from './fileAttachments';
 import { prepareDraftMarkerImages } from './draftImages';
+import { acknowledgeDirectoryImports, prepareDirectoryImports } from './directoryImports';
 
 const sending = new Map<string, Promise<string | undefined>>();
 type Preparation = { input: ThreadPrepareSource; release?: () => Promise<void>; unsubscribe?: () => void };
@@ -84,16 +85,22 @@ export function sendThreadDraft(api: ThreadsAPI, draftKey: string, request: Thre
         const materials = read().materials.map(({ snapshotId }) => ({ snapshotId }));
         const quotedFiles = await prepareQuotedFiles({ contentReferences: request.contentReferences, contentReferenceOccurrences: request.contentReferenceOccurrences, attachments: [...attachments.map(({ ref }) => ({ ref })), ...selected], attachmentImageReferences: { ...request.attachmentImageReferences, ...attachmentImageReferences(request.files, attachments).attachmentImageReferences } }, identity, input => api.attachments.upload(identity, input), api, request.imageObjects);
         assertHost();
+        const directoryInput = await prepareDirectoryImports(api, draftKey, identity, request.directoryImportIds,
+          request.sourceDisabled ? null : preparedSource?.source, request.text, request.references);
+        assertHost();
+        const inputSource = directoryInput.source ?? preparedSource;
         const input: ThreadPendingInput = { kind: 'submit', status: 'sending', fingerprint: request.key,
+          directoryImportIds: request.directoryImportIds,
           editorText: request.editorText, editorImages: request.images, markerObjectIds: request.markerObjectIds, markerOccurrenceIds: request.markerOccurrenceIds, fileIds: request.files.map(file => file.id), selectedAttachmentIds: request.selectedAttachments?.map(file => file.id), editorContext: request.editorContext, inlineContext: request.inlineContext,
           preparedSource, goalObjective: request.goalObjective, goalBudget: request.goalBudget,
-          input: { ...identity, key: request.key, expectedHead: null, text: request.text, images, ...quotedFiles, materials, skills: request.skills, references: request.references,
-            model: request.model, ...(request.agent ? { agent: request.agent } : {}), ...(request.sourceDisabled ? { source: null } : preparedSource ? { source: preparedSource.source } : {}) } };
+          input: { ...identity, key: request.key, expectedHead: null, text: directoryInput.text, images, ...quotedFiles, materials, skills: request.skills, references: directoryInput.references,
+            model: request.model, ...(request.agent ? { agent: request.agent } : {}), ...(request.sourceDisabled ? { source: null } : inputSource ? { source: inputSource.source } : {}) } };
         patch({ pendingInput: input });
       }
       const original = read().pendingInput!;
       assertHost();
       const acceptedInputId = await deliverThreadInput(api, original, pendingInput => patch({ pendingInput }));
+      acknowledgeDirectoryImports(draftKey, original.directoryImportIds);
       acknowledgeEditorContextAttachments(original.editorContext ?? [], draftKey);
       for (const bucket of original.inlineContext ?? []) useInlineCommentDraftStore.getState().acknowledgeDrafts(bucket.key, bucket.drafts);
       patch(current => ({ firstSend: undefined, pendingInput: undefined, preparedSource: null,

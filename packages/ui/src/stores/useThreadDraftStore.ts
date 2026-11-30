@@ -13,6 +13,7 @@ import { readUnsentComposer, writeUnsentComposer } from './utils/unsentComposerS
 
 export type ThreadPendingInput = {
   fingerprint: string;
+  directoryImportIds?: readonly string[];
   editorText: string;
   editorImages?: readonly ImageAttachment[];
   fileIds?: readonly string[];
@@ -67,6 +68,7 @@ export interface DraftSourceSelection {
 }
 export interface DraftSelectedAttachment { id: string; host: number; filename: string; selection: import('@varin/protocol').AttachmentSelection; sourceKey?: string; attachment?: Attachment }
 export interface ThreadFirstSend extends ContentReferenceInput {
+  directoryImportIds?: readonly string[];
   imageObjects?: readonly ComposerMarkerObject[];
   attachmentImageReferences?: Record<string, number>;
   markerObjectIds?: readonly string[];
@@ -94,6 +96,7 @@ export interface ThreadFirstSend extends ContentReferenceInput {
   error?: string;
 }
 export interface ThreadDraft {
+  directoryImports?: import('@/lib/agent-runtime/directoryImports').DirectoryImportDraft[];
   /** Frozen at draft creation. Navigation moves never reselect this work's project/source. */
   organization?: import('@varin/application-client').ConversationOrganizationPlacement;
   projectId?: string;

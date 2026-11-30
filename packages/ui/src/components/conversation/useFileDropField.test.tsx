@@ -10,7 +10,7 @@ let win: Window;
 
 function Harness({ disabled = false, onFiles }: { disabled?: boolean; onFiles: (files: File[]) => void }) {
   const frame = React.useRef<HTMLDivElement>(null);
-  useFileDropField(frame, { disabled, onFiles });
+  useFileDropField(frame, { disabled, onDrop: data => onFiles(Array.from(data.files)) });
   return <section className="regular-chat-view">
     <p data-outside>conversation</p>
     <div ref={frame} data-frame><span data-inside>composer</span></div>

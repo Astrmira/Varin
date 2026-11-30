@@ -1,4 +1,4 @@
-import { contextBridge, ipcRenderer } from 'electron';
+import { contextBridge, ipcRenderer, webUtils } from 'electron';
 import { recordOf } from './runtime-types.js';
 import {
   isVarinDesktopEvent,
@@ -204,6 +204,7 @@ const desktopBridge: VarinDesktopBridge = {
     return await ipcRenderer.invoke('varin:invoke', cmd, invocation[0] ?? {});
   },
   openDialog: (options) => ipcRenderer.invoke('varin:dialog:open', options || {}),
+  ...(isLocalPage && { droppedFilePath: (file: File) => webUtils.getPathForFile(file) }),
   grantFileAccess: (filePath) => ipcRenderer.invoke('varin:file:grant-existing', filePath),
   openExternal: (url) => ipcRenderer.invoke('varin:invoke', 'desktop_open_external_url', { url }),
   listen: async (event, handler) => addListener(event, handler),

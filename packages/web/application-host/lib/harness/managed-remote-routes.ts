@@ -300,8 +300,17 @@ export function registerManagedRemoteRoutes(
   app.post(`${base}/sources/workspaceUpload`, requireAuth, requireSourceAuth, route(async (request, response) => {
     const input = JSON.parse(decodeURIComponent(asString(request.header('x-varin-file-upload'), 'Upload metadata'))) as Parameters<ManagedSourceService['workspaceUpload']>[1];
     authorize(request, input.coordinatorHostId);
-    const result = await service.sources().workspaceUpload(principals.get(request)!, input, request);
-    if (!response.destroyed) response.json(result);
+    const controller = new AbortController();
+    const close = () => { if (!response.writableEnded) controller.abort(); };
+    request.once('aborted', close);
+    response.once('close', close);
+    try {
+      const result = await service.sources().workspaceUpload(principals.get(request)!, input, request, controller.signal);
+      if (!response.destroyed) response.json(result);
+    } finally {
+      request.off('aborted', close);
+      response.off('close', close);
+    }
   }));
 
   app.post(`${base}/sources/processSubscribe`, requireAuth, requireSourceAuth, route(async (request, response) => {

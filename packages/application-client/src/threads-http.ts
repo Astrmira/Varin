@@ -234,6 +234,7 @@ export function createThreadsHttpAPI(): ThreadsAPI {
     navigate: input => post('navigate', input),
     navigationReceipt: input => post('navigation/receipt', input),
     sources: { setDefault: (identity, request, signal) => post('source/set-default', { ...identity, ...request }, signal),
+      directoryImportTarget: (identity, request, signal) => post('source/directory-import-target', { ...identity, ...request }, signal),
       files: (identity, options, signal) => post('source/files', { ...identity, ...options }, signal),
       draftFiles: (options, signal) => post('source/draft-files', options, signal),
       list: (identity, signal, options) => post('source/list', { ...identity, ...(options?.refresh === undefined ? {} : {refresh:options.refresh}) }, signal),

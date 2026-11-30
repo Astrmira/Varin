@@ -11,6 +11,8 @@ import type { ResourceFilesOwner, ResourceWorkspaceUpload } from './resource-fil
 import type { AgentRuntimeClient } from '../kernel/agent-runtime-client.js';
 import type { ManagedSourceOwner } from '../kernel/managed-source-bridge.js';
 import { parseSourceResourceOwner } from '../kernel/thread-sources.js';
+import { receiveDirectoryBatch } from './directory-upload.js';
+import { assertResourcePathAllowed } from './resource-access.js';
 
 export function createResourceFileTransfer(options: {
   local: ResourceFilesOwner; remote: ManagedSourceOwner;
@@ -185,6 +187,40 @@ export function registerResourceFileRoutes(app: Express, options: {
         : await (await options.remote(owner)).workspaceUpload({ ...input, coordinatorHostId: options.runtime.coordinatorHostId }, request);
       if (!response.destroyed) response.json(result);
     } catch (error) { failure(response, error); }
+  });
+  app.post('/api/resource-files/upload-directory', options.requireAuth, async (request, response) => {
+    const controller = new AbortController();
+    const close = () => { if (!response.writableEnded) controller.abort(); };
+    response.once('close', close);
+    request.once('aborted', close);
+    try {
+      if (!request.is('application/octet-stream')) throw new Error('Send the original directory bytes');
+      const input = JSON.parse(String(request.query.input)) as ResourceFileLocation & { stagingPath: string; key: string };
+      if (typeof input.key !== 'string' || !/^[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}$/i.test(input.key) || input.stagingPath !== `.varin-import-${input.key}`) throw new Error('Invalid directory import identity');
+      const owner = parseSourceResourceOwner(input.resourceOwner);
+      const remote = owner.kind === 'managed_host' ? await options.remote(owner) : null;
+      if (typeof input.root !== 'string' || !input.root || typeof input.workspaceId !== 'string' || !input.workspaceId) throw new Error('Choose a file location first');
+      if (!remote) await assertResourcePathAllowed(input.root, request.varinAuth?.client?.allowedDirectories);
+      const location = { root: input.root, workspaceId: input.workspaceId };
+      const signal = controller.signal;
+      await receiveDirectoryBatch(request.iterator({ destroyOnReturn: false }), signal, async (entry, bytes) => {
+        const path = `${input.stagingPath}/${entry.path}`;
+        if (entry.byteLength === undefined) {
+          const command = { kind: 'mkdir' as const, path };
+          if (remote) await remote.workspace({ ...location, command, coordinatorHostId: options.runtime.coordinatorHostId }, signal);
+          else await options.local.request({ ...location, command }, signal, request.varinAuth?.client?.allowedDirectories);
+        } else {
+          const key = `directory-upload:${input.key}:${createHash('sha256').update(entry.path).digest('hex')}`;
+          const upload = { ...location, path, key, byteLength: entry.byteLength };
+          if (remote) await remote.workspaceUpload({ ...upload, coordinatorHostId: options.runtime.coordinatorHostId }, bytes, signal);
+          else await options.local.upload(upload, bytes, signal);
+        }
+      });
+      if (!response.destroyed) response.json({ kind: 'done' });
+    } catch (error) {
+      if (!controller.signal.aborted) failure(response, error);
+      request.resume();
+    } finally { response.off('close', close); request.off('aborted', close); }
   });
   app.post('/api/resource-files/retain', options.requireAuth, async (request, response) => {
     try {

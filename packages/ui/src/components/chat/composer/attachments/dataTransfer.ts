@@ -14,6 +14,25 @@
 
 import { parseDroppedFileReferences, VS_CODE_DROP_DATA_TYPES } from './filePaths';
 
+export interface DroppedDirectory {
+    entry: FileSystemDirectoryEntry;
+    file: File | null;
+}
+
+/** Directory entries are only available while handling the actual drop event. */
+export function collectComposerDrop(dataTransfer: DataTransfer | null | undefined): { files: File[]; directories: DroppedDirectory[] } {
+    const directories: DroppedDirectory[] = [];
+    const files: File[] = [];
+    for (const item of Array.from(dataTransfer?.items ?? [])) {
+        if (item.kind !== 'file') continue;
+        const entry = item.webkitGetAsEntry?.();
+        const file = item.getAsFile();
+        if (entry?.isDirectory) directories.push({ entry: entry as FileSystemDirectoryEntry, file });
+        else if (file) files.push(file);
+    }
+    return { files: directories.length || files.length ? files : collectDroppedFiles(dataTransfer), directories };
+}
+
 /** Data type marking a drag that started in Varin's own file tree. */
 export const INTERNAL_FILE_PATH_TYPE = 'application/x-varin-file-path';
 

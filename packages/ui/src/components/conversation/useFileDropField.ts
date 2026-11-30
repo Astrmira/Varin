@@ -1,5 +1,4 @@
 import React from 'react';
-import { collectDroppedFiles } from '@/components/chat/composer/attachments/dataTransfer';
 import { documentMotionLevel } from '@/lib/motion/preference';
 import { requestFrame, type FrameHandle } from '@/lib/motion/frame';
 
@@ -42,7 +41,7 @@ interface FieldState {
 
 export function useFileDropField(
   anchor: React.RefObject<HTMLElement | null>,
-  options: { disabled: boolean; onFiles: (files: File[]) => void },
+  options: { disabled: boolean; onDrop: (data: DataTransfer) => void },
 ): void {
   const optionsRef = React.useRef(options);
   optionsRef.current = options;
@@ -187,12 +186,9 @@ export function useFileDropField(
       const point = local(event);
       // The composer frame takes the drops that land on it itself.
       const onFrame = event.target instanceof Node && frame.contains(event.target);
-      if (!onFrame && !optionsRef.current.disabled) {
-        const files = collectDroppedFiles(event.dataTransfer);
-        if (files.length) {
-          event.preventDefault();
-          optionsRef.current.onFiles(files);
-        }
+      if (!onFrame && !optionsRef.current.disabled && event.dataTransfer) {
+        event.preventDefault();
+        optionsRef.current.onDrop(event.dataTransfer);
       }
       state.ripple = { ...point, at: performance.now() };
       state.pointer = point;

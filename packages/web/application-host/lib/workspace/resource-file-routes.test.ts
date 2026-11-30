@@ -84,3 +84,45 @@ it('propagates a cancelled recursive search to its original target owner', async
   await entered;controller.abort();await stopped;await request;
   expect(workspace.mock.calls[0]?.[1].aborted).toBe(true);
 });
+
+function directoryFrame(path: string, data?: Buffer, size = data?.length): Buffer {
+  const header = Buffer.from(JSON.stringify({ path, byteLength: size }));
+  const length = Buffer.alloc(4);
+  length.writeUInt32BE(header.length);
+  return Buffer.concat([length, header, data ?? Buffer.alloc(0)]);
+}
+
+it('streams a directory tree through the real HTTP route, including empty directories and files', async () => {
+  const received = new Map<string, Buffer>();
+  const workspace = vi.fn(async () => ({ kind: 'done' }));
+  const workspaceUpload = vi.fn(async (input: {path: string}, body: AsyncIterable<Uint8Array>) => {
+    const chunks: Uint8Array[] = [];
+    for await (const chunk of body) chunks.push(chunk);
+    received.set(input.path, Buffer.concat(chunks));
+    return { kind: 'done' };
+  });
+  const local = { upload: vi.fn() };
+  const f = await server({ workspace, workspaceUpload }, local);
+  const key = '84412345-8321-4321-a123-222233334444';
+  const stagingPath = `.varin-import-${key}`;
+  const metadata = encodeURIComponent(JSON.stringify({ resourceOwner: owner, root: '/srv/work', workspaceId: 'work', key, stagingPath }));
+  const url = `${f.base}/api/resource-files/upload-directory?input=${metadata}`;
+  const largeFile = Buffer.alloc(2 * 1024 * 1024 + 23, 148);
+  const options = { method: 'POST', headers: { 'Content-Type': 'application/octet-stream' } };
+  const response = await fetch(url, { ...options, body: Buffer.concat([
+    directoryFrame('empty-dir'), directoryFrame('稿件'), directoryFrame('稿件/large.bin', largeFile), directoryFrame('empty.txt', Buffer.alloc(0)),
+  ]) });
+  expect(response.status).toBe(200);
+  expect(workspace.mock.calls.length).toBe(2);
+  expect(workspace).toHaveBeenLastCalledWith(expect.objectContaining({ command: { kind: 'mkdir', path: `${stagingPath}/稿件` } }), expect.any(AbortSignal));
+  expect(received.get(`${stagingPath}/稿件/large.bin`)).toEqual(largeFile);
+  expect(received.get(`${stagingPath}/empty.txt`)).toEqual(Buffer.alloc(0));
+  expect(local.upload).not.toHaveBeenCalled();
+
+  const truncated = await fetch(url, { ...options, body: directoryFrame('unfinished.txt', Buffer.from('partial'), 100) });
+  expect(truncated.status).toBe(400);
+  expect(received.has(`${stagingPath}/unfinished.txt`)).toBe(false);
+  const invalid = await fetch(url, { ...options, body: directoryFrame('../elsewhere', Buffer.from('outside')) });
+  expect(invalid.status).toBe(400);
+  expect(workspaceUpload.mock.calls.length).toBe(3);
+});

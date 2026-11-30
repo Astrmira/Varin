@@ -983,6 +983,7 @@ function ExternalConversationSession({ id, host, readOnly, turnId }: { id: strin
                   value={draft.text}
                   onChange={(text, references) => patch({ text, references })}
                   references={draft.references} backendIdentity={`${c.configurationId}:${c.id}`}
+                  directoryLocation={{ local: !workOwner || workOwner.kind === 'local', path: workRoot, live: !c.executionSource || c.executionSource.mode === 'live_root' }}
                   identityKey={key}
                   models={[]}
                   providerId=""

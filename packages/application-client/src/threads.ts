@@ -170,6 +170,8 @@ export interface ThreadResolvedSource {
   path: string;
 }
 export interface ThreadSourcesAPI {
+  /** Names the writable location for a directory import without replacing a running Source. */
+  directoryImportTarget?(identity: ThreadIdentity, request: { key: string; source?: ThreadSource | null }, signal?: AbortSignal): Promise<ThreadPreparedSource>;
   /** Confirm the default for subsequent native work. A conflict requires a fresh branch view. */
   setDefault?(identity: ThreadIdentity, request: { expectedRevision: number; source: ThreadSource | null }, signal?: AbortSignal): Promise<import('@varin/protocol').BranchWorkspace>;
   /** Metadata only from the current branch Source or an explicitly prepared replacement. */

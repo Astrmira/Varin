@@ -199,7 +199,13 @@ export function createResourceFilesOwner(documents: DocumentAuthority, files: Ke
             || command.expectedLink !== undefined && (captured.state.kind !== 'symlink' || captured.state.symlinkTarget !== command.expectedLink)) throw new Error('The source changed after it was copied; it was not removed');
           const applied = await files.applyStateDetailed(identity, file.relativePath, { kind: 'missing' }, { expected: captured.state, operationId: command.key });
           if (applied.status !== 'applied') throw new Error('The source changed; it was not removed');
-        } else await files.remove(identity, file.relativePath, { recursive: !command.emptyDirectory, operationId: command.key });
+        } else {
+          if (command.force && !(await fs.lstat(file.absolutePath).catch(error => {
+            if (['ENOENT', 'ENOTDIR'].includes((error as NodeJS.ErrnoException).code ?? '')) return null;
+            throw error;
+          }))) return;
+          await files.remove(identity, file.relativePath, { recursive: !command.emptyDirectory, force: command.force === true, operationId: command.key });
+        }
       });
       else if (command.kind === 'rename' || command.kind === 'copy') {
         const destination = await entryTarget(root, command.destination);

@@ -145,7 +145,12 @@ export class ThreadAdapter {
     const attachmentSelections = [...attachments, ...(selected ?? []).map(material => ({ ref: material.snapshotId }))];
     const skills = parseThreadSkills(input.skills, input.text);
     const references = parseThreadObjectReferences(input.references, input.text);
-    const text = references?.length && !options.rawReferences ? await createThreadObjectInputPreparer({ runtime: this.runtime, admitSource: this.admitSource })({ ...input, references }, signal) : input.text;
+    const text = references?.length && !options.rawReferences ? await createThreadObjectInputPreparer({
+      runtime: this.runtime, admitSource: this.admitSource,
+      resolveLazySource: async (location, signal) => (await this.prepareDirectoryLocation(input, `${input.key}:directory-reference`, {
+        resourceOwner: location.resource_owner, path: location.path, ...(location.workspace_id ? { workspaceId: location.workspace_id } : {}),
+      }, signal)).source,
+    })({ ...input, references }, signal) : input.text;
     const hasReferences = Boolean(references?.length || quoteSelection.quotes.contentReferences?.length || quoteSelection.quotes.contentReferenceOccurrences?.length);
     const explicit = { ...(skills?.length ? { skills } : {}), ...(references?.length ? { references } : {}), ...(hasReferences ? { referenceIntent: { text: input.text,
       ...(selected?.length ? { materials: selected } : {}), ...(attachmentSelections.length ? { attachmentSelections, originalImageCount: inputImages?.length ?? 0 } : {}),
@@ -364,6 +369,39 @@ export class ThreadAdapter {
     await this.requireIdentity(identity);
     if (!this.sourceDirectory) throw new Error('Source directory is unavailable');
     return this.sourceDirectory.resolve(request, signal);
+  }
+  async directoryImportTarget(identity: ThreadIdentity, key: string, selected?: ThreadSource | null, signal?: AbortSignal): Promise<ThreadPreparedSource> {
+    const thread = await this.requireIdentity(identity, signal);
+    const branch = thread.branches.find(branch => branch.branch_id === identity.branchId)!;
+    const runId = branch.active_run_id ?? undefined;
+    let location: DefaultWorkLocationSelection;
+    if (runId) {
+      const launch = (await this.runtime.launch(runId, signal))?.selection;
+      const lazy = launch?.lazy_work_location;
+      location = resourceThreadSource(launch?.source ?? null) ?? (lazy
+        ? { lazyWorkLocation: { resourceOwner: lazy.resource_owner, path: lazy.path, ...(lazy.workspace_id ? { workspaceId: lazy.workspace_id } : {}) } }
+        : null);
+    } else if (selected !== undefined) {
+      location = selected;
+    } else {
+      location = branch.workspace_default ? await this.workspaceSource(branch.workspace_default, signal)
+        : await this.defaultDeviceSource?.(identity, thread, signal) ?? null;
+    }
+    if (location && 'lazyWorkLocation' in location) return this.prepareDirectoryLocation(identity, key, location.lazyWorkLocation, signal);
+    if (location?.mode !== 'live_root') throw new Error('Choose a writable live workspace to import this directory');
+    await this.admitSource(location, identity, runId, signal);
+    return { path: location.liveRoot.canonicalRoot, source: location };
+  }
+
+  private async prepareDirectoryLocation(identity: ThreadIdentity, key: string, location: LazyDefaultWorkLocation, signal?: AbortSignal) {
+    const resolved = await this.resolveSource(identity, location, signal);
+    if (!isDeepStrictEqual(location.resourceOwner, resolved.resourceOwner)
+      || location.workspaceId && resolved.workspaceId !== location.workspaceId) throw new Error('The original directory workspace changed');
+    const { runtime, threadId, branchId } = identity;
+    const prepared = await this.prepareSource({ runtime, threadId, branchId, key, resourceOwner: resolved.resourceOwner, workspaceId: resolved.workspaceId,
+      mode: 'live_root', content: { mode: 'saved-files' }, captureScopes: [] }, signal);
+    if (prepared.source.mode !== 'live_root') throw new Error('Choose a writable live workspace to import this directory');
+    return prepared;
   }
 
   private prepareRecoveryFiles?: (input: ThreadIdentity & { entryId: string }, selection: Awaited<ReturnType<ThreadAdapter['prepareNavigation']>>, signal?: AbortSignal) => Promise<import('@varin/extension-contract').WorkspaceCombinedRecoveryPrepareResult | null>;

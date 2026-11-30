@@ -10,7 +10,7 @@ import type { ComposerMarkerObject } from '@/components/chat/composer/editor/mar
 import type { InteractionRange } from '@/components/chat/composer/editor/interactionRanges';
 import { registerUiComposer } from '@/lib/interactive-ui/compose';
 import { flushSync } from 'react-dom';
-import { getRuntimeEndpointGeneration, remapThinkingLevel, type ThreadDraftSkillOptions, type ThreadsAPI, type ThreadIdentity, type ThreadSource, type ThreadModelInfo, type ThreadThinkingLevel } from '@varin/application-client';
+import { getRuntimeEndpointGeneration, getRuntimeKey, remapThinkingLevel, type ThreadDraftSkillOptions, type ThreadsAPI, type ThreadIdentity, type ThreadSource, type ThreadModelInfo, type ThreadThinkingLevel } from '@varin/application-client';
 import { Icon } from '@/components/icon/Icon';
 import { ComposerEditor, type ComposerEditorHandle } from '@/components/chat/composer/editor/ComposerEditor';
 import { ComposerDictation } from '@/components/dictation/ComposerDictation';
@@ -42,15 +42,25 @@ import { WorkbenchContributionSlot } from '@/lib/extensions/workbench-registry';
 import { externalThinkingOptions } from './externalSessionChoice';
 import { ExternalModelControls, ExternalModeControls, ExternalOptionMenu, ExternalChoiceValidation, type ExternalComposerOptions } from './ExternalComposerControls';
 import { ThreadPermissionControl } from './ThreadPermissionControl';
+import { collectComposerDrop } from '@/components/chat/composer/attachments/dataTransfer';
+import { desktopDroppedFilePath } from '@/lib/desktop';
+import { addDirectoryImport } from '@/lib/agent-runtime/directoryImports';
+import { DirectoryImportCards } from './DirectoryImportCards';
 
 const COMPOSER_LAYOUT_TRANSITION = { layout: springTransition('travel') };
+const directoryPathKey = (path: string) => {
+  const normalized = path.replaceAll('\\', '/').replace(/\/+$/u, '');
+  return /^[a-z]:/iu.test(normalized) || normalized.startsWith('//') ? normalized.toLowerCase() : normalized;
+};
 
 export function ThreadComposer({ editorRef, value, onChange, interactions, models, providerId, modelId, thinkingLevel, onModelChange,
   modelDisabled, attachmentDisabled, imageDisabled, sendDisabled, pending, active, stopping = false, retrying, suggestion, suggestionError, onSuggestionDismiss, prepareSendMode,
-  onFiles, onAttachImages, onAttachPdfs, onStop, onGoal, goalArmed, children, attachmentNames, imageReferences, skills, hasInput, onWorkspace, workspaceLabel, workspacePath, permissionWorkspacePath, identityKey, messageHistory: sentMessageHistory = [], placement = 'bottom', queue, onCompact, onOpenHistory, agentControls, backendControls, api, identity, source, references, commandActions, onReferenceSelect, backendCommands, referenceScope, pendingSource, attachmentCandidates, backendIdentity, external, connectionStatus, groupDelivery }: {
+  onFiles, onAttachImages, onAttachPdfs, onStop, onGoal, goalArmed, children, attachmentNames, imageReferences, skills, hasInput, onWorkspace, workspaceLabel, workspacePath, permissionWorkspacePath, identityKey, messageHistory: sentMessageHistory = [], placement = 'bottom', queue, onCompact, onOpenHistory, agentControls, backendControls, api, identity, source, references, commandActions, onReferenceSelect, backendCommands, referenceScope, pendingSource, directoryLocation, allowDirectoryImport = true, attachmentCandidates, backendIdentity, external, connectionStatus, groupDelivery }: {
   editorRef: React.Ref<ComposerEditorHandle>; value: string; onChange(value: string, references?: readonly ComposerReference[], interactions?: readonly InteractionRange[]): void;
   interactions?: readonly InteractionRange[];
   referenceScope?: string; references?: readonly ComposerReference[]; api?: ThreadsAPI; identity?: ThreadIdentity; source?: ThreadSource | null; pendingSource?: ThreadDraftSkillOptions['source'];
+  directoryLocation?: { local: boolean; path?: string; live: boolean } | null;
+  allowDirectoryImport?: boolean;
   external?: ExternalComposerOptions; connectionStatus?: React.ReactNode;
   backendIdentity?: string; attachmentCandidates?: readonly ComposerAttachmentCandidate[];
   backendCommands?: Array<{ name: string; description: string; inputHint?: string }>;
@@ -96,11 +106,67 @@ export function ThreadComposer({ editorRef, value, onChange, interactions, model
   const expansion = useComposerExpansion(frameRef, inputFrameRef, isExpandedInput, reducedMotion);
   useComposerHeightGlide(inputFrameRef, inputContentRef, value === '');
   // Files dragged over the conversation raise the drop field; anywhere in it takes them.
-  useFileDropField(inputFrameRef, { disabled: attachmentDisabled || Boolean(external && !external.capabilities?.files && !external.capabilities?.images), onFiles: files => acceptFiles(files) });
+  useFileDropField(inputFrameRef, { disabled: attachmentDisabled, onDrop: data => acceptDrop(data) });
   const acceptFiles = (files: File[]) => {
     if (attachmentDisabled) return;
     if (external && files.some(file => !externalAttachmentSupported(external.capabilities, file))) { setCommandError(t(external.capabilities ? 'external.filesUnsupported' : 'external.capabilitiesUnknown')); return; }
     onFiles(files);
+  };
+  const acceptDrop = (data: DataTransfer) => {
+    if (attachmentDisabled) return;
+    const { files, directories } = collectComposerDrop(data);
+    if (files.length) acceptFiles(files);
+    if (!directories.length) return;
+    const dropScope = currentIdentity.current;
+    const selected = directoryLocation ?? (pendingSource && { local: pendingSource.resourceOwner.kind === 'local', path: pendingSource.path, live: true });
+    const nativeDirectoryImport = allowDirectoryImport && !external && !backendIdentity && !groupDelivery;
+    void (async () => {
+      try {
+        if (groupDelivery) throw new Error(t('composer.directory.unsupported'));
+        if (directoryLocation === null) throw new Error(t('composer.directory.workspace'));
+        const candidates = directories.map(({ entry, file }) => ({
+          entry, path: file && getRuntimeKey() === 'local' ? desktopDroppedFilePath(file) : undefined,
+        }));
+        let useDesktopPath = selected?.local === true && selected.live;
+        if (!selected && api && candidates.some(candidate => candidate.path)) {
+          // A desktop can have a default execution workspace on another machine.
+          const directory = await api.sources.list(identity ?? null, undefined, { refresh: false }).catch(() => undefined);
+          const workspaces = directory?.workspace;
+          const defaultId = markerDraft.botId
+            ? workspaces?.locations.find(location => location.id === 'deployment:workspace')?.id
+            : workspaces?.defaultId;
+          const defaultLocation = workspaces?.locations.find(location => location.id === defaultId);
+          useDesktopPath = Boolean(workspaces && (!defaultId || defaultLocation && 'resourceOwner' in defaultLocation
+            && defaultLocation.resourceOwner.kind === 'local' && defaultLocation.selection?.mode !== 'native_workspace'));
+        }
+        if (dropScope !== currentIdentity.current) return;
+        for (const { entry, path } of candidates) {
+          if (path && inputRef.current && useDesktopPath) {
+            const editor = inputRef.current;
+            const pathKey = directoryPathKey(path);
+            const rootKey = selected?.path === undefined ? undefined : directoryPathKey(selected.path);
+            let { start, end } = editor.getSelection();
+            const prefix = start && !/\s/u.test(editor.getValue()[start - 1]) ? ' ' : '';
+            if (nativeDirectoryImport && referenceScope && rootKey !== undefined && pathKey.startsWith(`${rootKey}/`)) {
+              if (prefix) {
+                editor.replaceRange(start, end, prefix);
+                start++; end = start;
+              }
+              const relative = path.replaceAll('\\', '/').slice(rootKey.length + 1);
+              editor.insertReference(start, end, `@${entry.name}`, { id: crypto.randomUUID(), host: getRuntimeEndpointGeneration(),
+                target: { kind: 'directory', path: relative, workspacePath: selected?.path ?? '', sourceKey: referenceScope } });
+            } else {
+              editor.insertText(`${prefix}${/\s/u.test(path) ? `"${path}"` : path} `);
+            }
+            editor.focus();
+          } else {
+            if (!nativeDirectoryImport) throw new Error(t('composer.directory.unsupported'));
+            if (!identityKey || !api?.sources.directoryImportTarget || selected && !selected.live) throw new Error(t('composer.directory.workspace'));
+            addDirectoryImport(identityKey, entry);
+          }
+        }
+      } catch (error) { if (dropScope === currentIdentity.current) setCommandError(error instanceof Error ? error.message : String(error)); }
+    })();
   };
   const bindEditor = React.useCallback((handle: ComposerEditorHandle | null) => {
     inputRef.current = handle;
@@ -122,7 +188,7 @@ export function ThreadComposer({ editorRef, value, onChange, interactions, model
   const [activeOption, setActiveOption] = React.useState<string>();
   const menuId = React.useId();
   const dismissed = React.useRef<string | undefined>(undefined);
-  const scope = JSON.stringify([getRuntimeEndpointGeneration(), identityKey, source, pendingSource, workspacePath, referenceScope, backendIdentity]);
+  const scope = JSON.stringify([getRuntimeEndpointGeneration(), identityKey, source, pendingSource, workspacePath, referenceScope, backendIdentity, directoryLocation]);
   const currentIdentity = React.useRef(scope); currentIdentity.current = scope;
   const latestDraft = React.useRef({ value, references }); latestDraft.current = { value, references };
   const closeMenu = React.useCallback(() => { dismissed.current = inputRef.current?.getValue() ?? value; setAutocomplete(null); setLayer(undefined); setCommandError(undefined); }, [value]);
@@ -404,18 +470,19 @@ export function ThreadComposer({ editorRef, value, onChange, interactions, model
           data-conversation-composer-input-frame="true"
           data-startup-part="composer"
           onDragOver={(event) => {
-            if ([...event.dataTransfer.items].some((item) => item.kind === 'file')) event.preventDefault();
+            if ([...event.dataTransfer.items].some(item => item.kind === 'file') || event.dataTransfer.types.includes('Files')) event.preventDefault();
           }}
           onDrop={(event) => {
-            const files = [...event.dataTransfer.files];
-            if (files.length === 0) return;
+            if (!event.dataTransfer.files.length && ![...event.dataTransfer.items].some(item => item.kind === 'file')) return;
             event.preventDefault();
-            acceptFiles(files);
+            acceptDrop(event.dataTransfer);
           }}
         >
         {/* Measured by the height glide; the frame around it is what animates. */}
         <motion.div layout={reducedMotion ? false : 'position'} layoutDependency={isExpandedInput} transition={COMPOSER_LAYOUT_TRANSITION} ref={inputContentRef} className="flex min-w-0 shrink-0 flex-col" data-conversation-composer-input-content="true">
         {children}
+        {identityKey && Boolean(markerDraft.directoryImports?.length) && <DirectoryImportCards draftKey={identityKey}
+          imports={markerDraft.directoryImports!} locked={Boolean(markerDraft.pendingInput)} preparing={pending} />}
         {external && <ExternalChoiceValidation key={backendIdentity} options={external} />}
         {external?.delivery && <p className="px-3 pt-1 typography-micro text-muted-foreground" data-external-delivery-mode={external.delivery.mode}>
           {t(external.delivery.mode === 'steer' ? 'external.sendCurrentTurn' : 'external.sendNextTurn')} · {t('external.nextTurnOptionsHint')}

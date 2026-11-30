@@ -83,6 +83,7 @@ import { Button } from '@/components/ui/button';
 import { ThreadComposer } from './ThreadComposer';
 import { useThreadNextStep } from './useThreadNextStep';
 import { setThreadComposerModel } from '@/lib/agent-runtime/threadComposerModel';
+import { acknowledgeDirectoryImports, prepareDirectoryImports } from '@/lib/agent-runtime/directoryImports';
 import { threadConfigurationModel, useThreadModelSelection } from './useThreadModelSelection';
 import { ThreadAgentControls } from './ThreadAgentControls';
 import { useThreadWorkFocus } from './useThreadWorkFocus';
@@ -456,6 +457,13 @@ export function ThreadConversation({ api, identity, onBranchCreated, initialWork
   const memorySelection = getRegisteredRuntimeAPIs()?.bots?.selection;
   const composerSource = active ? launch?.selection.source
     : draft.sourceDisabled ? null : preparedSource?.source ?? confirmedWorkspaceSource;
+  const lazyDirectory = launch?.selection.lazy_work_location;
+  const directoryLocation = !active && (draft.sourceDisabled || branchDefault?.source === null && !preparedSource && !draft.sourceSelection) ? null : composerSource
+    ? { local: ('resource_owner' in composerSource ? composerSource.resource_owner : composerSource.resourceOwner).kind === 'local',
+      path: ('resource_owner' in composerSource ? composerSource.live_root : composerSource.liveRoot)?.canonicalRoot, live: composerSource.mode === 'live_root' }
+    : !active && draft.sourceSelection ? { local: draft.sourceSelection.resourceOwner.kind === 'local', path: draft.sourceSelection.path, live: draft.sourceSelection.mode === 'live_root' }
+      : lazyDirectory ? { local: lazyDirectory.resource_owner.kind === 'local', path: lazyDirectory.path, live: true }
+        : workspacePath && !run ? { local: true, path: workspacePath, live: true } : undefined;
   const referenceScope = JSON.stringify([host, draftKey, composerSource === undefined ? workspacePath : composerSource]);
   const dismissInboxRejection = (inboxId: string) => act(() => api.dismissInboxRejection!(identity, inboxId));
   const restoreInboxDraft = (rejection: ThreadInboxRejection) => {
@@ -474,13 +482,15 @@ export function ThreadConversation({ api, identity, onBranchCreated, initialWork
     }));
     void dismissInboxRejection(rejection.inboxId);
   };
-  const submissionFingerprint = () => JSON.stringify([identity.threadId, identity.branchId, projectedText, draft.references, draft.markerObjects, draft.selectedAttachments, requestImages, materials, draft.files?.map(file => file.id), providerId, modelId, thinkingLevel, preparedSource?.source, draft.sourceDisabled, agent]);
+  const directoryImportIds = draft.directoryImports?.map(job => job.id);
+  const directoryBusy = draft.directoryImports?.some(job => job.status === 'scanning' || job.status === 'cancelling');
+  const submissionFingerprint = () => JSON.stringify([identity.threadId, identity.branchId, projectedText, draft.references, draft.markerObjects, draft.selectedAttachments, requestImages, materials, draft.files?.map(file => file.id), directoryImportIds, providerId, modelId, thinkingLevel, preparedSource?.source, draft.sourceDisabled, agent]);
   const sourceCannotBeApplied = active && Boolean(preparedSource) && !pendingInput.current;
   const sendBlocked = pending || (!draft.pendingInput && (!snapshot || preparingDelegation || preparingSource || sourceCannotBeApplied
     || (hasDraftInlineImages(draft) && acceptsImages === false)
     || (!active && (delegated ? !api.collaboration || !run : !providerId || !modelId))));
-  const hasComposerInput = Boolean(text.trim() || images.length || materials.length || draft.files?.length || draft.selectedAttachments?.length || inlineDrafts.length || editorContext.length || draft.markerObjects?.length);
-  const sendDisabled = sendBlocked || (!draft.pendingInput && !hasComposerInput);
+  const hasComposerInput = Boolean(text.trim() || images.length || materials.length || draft.files?.length || draft.selectedAttachments?.length || directoryImportIds?.length || inlineDrafts.length || editorContext.length || draft.markerObjects?.length);
+  const sendDisabled = sendBlocked || (!draft.pendingInput && (directoryBusy || !hasComposerInput));
   // Trusted platform buttons use the native input owner without consuming the composer.
   // Registration follows the exact visible Host/branch; retained attempts live in its draft.
   React.useLayoutEffect(() => registerUiSender(draftKey, async action => {
@@ -696,12 +706,12 @@ export function ThreadConversation({ api, identity, onBranchCreated, initialWork
       event.preventDefault();
       const requestedMode = submitMode.current ?? inputMode;
       submitMode.current = undefined;
-      if (draft.firstSend || draft.identity && !run && (draft.sourceSelection || draft.files?.length)) {
+      if (draft.firstSend || draft.identity && !run && (draft.sourceSelection || draft.files?.length || directoryImportIds?.length)) {
         if (pending || !draft.firstSend && sendDisabled) return;
         try {
         const settings = useUIStore.getState();
         const request = draft.firstSend ?? { key: crypto.randomUUID(), status: 'sending' as const, editorText: text, text: projectedText,
-          images: requestImages, imageObjects: draft.markerObjects, files: draft.files ?? [], selectedAttachments: draft.selectedAttachments, referenceScope, model: { providerId, modelId, thinkingLevel, ...(temperature === undefined ? {} : { temperature }) }, ...(!botSurface && !snapshot?.thread.bot_id && !delegated ? { agent } : {}), workspacePath,
+          images: requestImages, imageObjects: draft.markerObjects, files: draft.files ?? [], directoryImportIds, selectedAttachments: draft.selectedAttachments, referenceScope, model: { providerId, modelId, thinkingLevel, ...(temperature === undefined ? {} : { temperature }) }, ...(!botSurface && !snapshot?.thread.bot_id && !delegated ? { agent } : {}), workspacePath,
           sourceSelection: draft.sourceSelection, sourceDisabled: draft.sourceDisabled, attachmentImageReferences: draftAttachmentImageReferences(draft), editorContext, inlineContext, markerObjectIds: draft.markerObjects?.map(object => object.id), markerOccurrenceIds: draft.references?.filter(reference => reference.target.kind === 'quote' || reference.target.kind === 'image').map(reference => reference.id), ...freezeDraftContentReferences(draft), ...composerInputReferences(text, draft.references, referenceScope),
           ...(draft.goalArmed && text.trim() ? { goalObjective: text.trim(), ...(settings.sessionGoalDefaultBudgetEnabled ? { goalBudget: settings.sessionGoalDefaultBudget } : {}) } : {}) };
         tapHaptic();
@@ -740,14 +750,21 @@ export function ThreadConversation({ api, identity, onBranchCreated, initialWork
             ...(retained.length || selections.length ? { attachments: [...retained.map(({ ref }) => ({ ref })), ...selections] } : {}) };
           const quotedFiles = await prepareQuotedFiles({ ...freezeDraftContentReferences(draft), ...attachments }, identity, input => api.attachments.upload(identity, input), api, draft.markerObjects);
           if (generation !== identityGeneration.current || host !== getRuntimeEndpointGeneration()) return;
-          const submit = { ...identity, key, text: projectedText, images: preparedImages, ...quotedFiles, ...composerInputReferences(text, draft.references, referenceScope), ...attachments, ...quotedFiles, expectedHead: branch?.head ?? null, model: { providerId, modelId, thinkingLevel, ...(temperature === undefined ? {} : { temperature }) }, ...(!botSurface && !snapshot?.thread.bot_id && !delegated ? { agent } : {}), ...(draft.sourceDisabled ? { source: null } : sourceForInput ? { source: sourceForInput.source } : {}) };
-          const queued = { ...identity, key, text: projectedText, images: preparedImages, ...quotedFiles, ...composerInputReferences(text, draft.references, referenceScope), ...attachments, ...quotedFiles, mode: requestedMode };
-          const continuation = { ...identity, key, text: projectedText, images: preparedImages, ...quotedFiles, ...composerInputReferences(text, draft.references, referenceScope), ...attachments, ...quotedFiles, previousRunId: run?.id ?? '', expectedHead: branch?.head ?? null };
+          const { skills, references } = composerInputReferences(text, draft.references, referenceScope);
+          if (delegated && directoryImportIds?.length) throw new Error(t('composer.directory.unsupported'));
+          const directoryInput = await prepareDirectoryImports(api, draftKey, identity, directoryImportIds,
+            draft.sourceDisabled && !active ? null : sourceForInput?.source, projectedText, references);
+          if (host !== getRuntimeEndpointGeneration()) return;
+          const inputSource = directoryInput.source ?? sourceForInput;
+          const body = { ...identity, key, text: directoryInput.text, images: preparedImages, skills, references: directoryInput.references, ...attachments, ...quotedFiles };
+          const submit = { ...body, expectedHead: branch?.head ?? null, model: { providerId, modelId, thinkingLevel, ...(temperature === undefined ? {} : { temperature }) }, ...(!botSurface && !snapshot?.thread.bot_id && !delegated ? { agent } : {}), ...(draft.sourceDisabled ? { source: null } : inputSource ? { source: inputSource.source } : {}) };
+          const queued = { ...body, mode: requestedMode };
+          const continuation = { ...body, previousRunId: run?.id ?? '', expectedHead: branch?.head ?? null };
           if (!active && delegated && (!api.collaboration || !run)) throw new Error('Child continuation is unavailable');
           const goalSettings = useUIStore.getState();
           const goal = !botSurface && draft.goalArmed && !active && !delegated && text.trim() ? { goalObjective: text.trim(),
             ...(goalSettings.sessionGoalDefaultBudgetEnabled ? { goalBudget: goalSettings.sessionGoalDefaultBudget } : {}) } : {};
-          pendingInput.current = { fingerprint, editorText: text, editorImages: requestImages, markerObjectIds: draft.markerObjects?.map(object => object.id), markerOccurrenceIds: draft.references?.filter(reference => reference.target.kind === 'quote' || reference.target.kind === 'image').map(reference => reference.id), fileIds: files.map(file => file.id), selectedAttachmentIds: draft.selectedAttachments?.map(file => file.id), editorContext, inlineContext, preparedSource: sourceForInput, ...goal, status: 'sending', ...(active ? { kind: 'enqueue' as const, input: queued }
+          pendingInput.current = { fingerprint, directoryImportIds, editorText: text, editorImages: requestImages, markerObjectIds: draft.markerObjects?.map(object => object.id), markerOccurrenceIds: draft.references?.filter(reference => reference.target.kind === 'quote' || reference.target.kind === 'image').map(reference => reference.id), fileIds: files.map(file => file.id), selectedAttachmentIds: draft.selectedAttachments?.map(file => file.id), editorContext, inlineContext, preparedSource: sourceForInput, ...goal, status: 'sending', ...(active ? { kind: 'enqueue' as const, input: queued }
             : delegated ? { kind: 'continue' as const, input: continuation } : { kind: 'submit' as const, input: submit }) };
         }
         const original = pendingInput.current;
@@ -771,6 +788,7 @@ export function ThreadConversation({ api, identity, onBranchCreated, initialWork
           ...acknowledgeDraftMarkers(current, original.editorText, original.markerObjectIds, original.markerOccurrenceIds, { images: original.editorImages ?? original.input.images, fileIds: original.fileIds, selectedAttachmentIds: original.selectedAttachmentIds }),
             materials: current.materials.filter(material => !(original.input.materials ?? []).some(item => item.snapshotId === material.snapshotId)),
         } : {});
+        acknowledgeDirectoryImports(draftKey, original.directoryImportIds);
         if (inboxId) return DURABLE_INBOX_ACCEPTED;
         if (generation !== identityGeneration.current || host !== getRuntimeEndpointGeneration()) return;
         returnToLatest();
@@ -827,7 +845,7 @@ export function ThreadConversation({ api, identity, onBranchCreated, initialWork
           onWorkFocusChange={workFocus => useThreadDraftStore.getState().patch(draftKey, { workFocus })} /> : undefined}
         messageHistory={visibleHistory.filter(item => item.source === 'user').slice().reverse().map(item => typeof item.content === 'string' ? item.content : typeof (item.content as { userText?: unknown })?.userText === 'string' ? (item.content as { userText: string }).userText : typeof (item.content as { text?: unknown })?.text === 'string' ? (item.content as { text: string }).text : '')}
         onCompact={branch?.head && !active && providerId && modelId ? async () => { showOverview('context'); await compactThrough(branch.head!); } : undefined}
-        editorRef={messageInput} value={text} onChange={(text, references, interactions) => useThreadDraftStore.getState().patch(draftKey, { text, references, interactions })} references={draft.references} interactions={draft.interactions} api={api} identity={identity} source={active ? undefined : draft.sourceDisabled ? null : nextPrepared?.source} models={models}
+        editorRef={messageInput} value={text} onChange={(text, references, interactions) => useThreadDraftStore.getState().patch(draftKey, { text, references, interactions })} references={draft.references} interactions={draft.interactions} api={api} identity={identity} source={active ? undefined : draft.sourceDisabled ? null : nextPrepared?.source} directoryLocation={directoryLocation} allowDirectoryImport={!delegated} models={models}
         suggestion={nextStep.text} suggestionError={nextStep.error} onSuggestionDismiss={nextStep.dismiss}
         providerId={providerId} modelId={modelId} thinkingLevel={thinkingLevel} onModelChange={selectModel}
         modelDisabled={pending || Boolean(draft.firstSend) || (delegated && !active)} attachmentDisabled={pending || Boolean(draft.firstSend || draft.pendingInput)}

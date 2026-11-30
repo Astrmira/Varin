@@ -605,6 +605,7 @@ export interface VarinDesktopBridge {
     ...invocation: VarinDesktopCommandInvocation<K>
   ): Promise<VarinDesktopCommandResult<K>>;
   openDialog(options?: DesktopDialogOptions): Promise<DesktopDialogResult>;
+  droppedFilePath?(file: File): string;
   grantFileAccess(filePath: string): Promise<DesktopDialogFileGrant>;
   openExternal(url: string): Promise<null>;
   listen<E extends VarinDesktopEvent>(

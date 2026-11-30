@@ -29,6 +29,7 @@ export function parseThreadObjectReferences(value: unknown, text: string): Threa
 export function createThreadObjectInputPreparer(owners: {
   runtime: Pick<AgentRuntimeClient, 'familyList' | 'thread' | 'launch'>;
   admitSource(source: ThreadSource, identity: ThreadIdentity, runId?: string, signal?: AbortSignal): Promise<void>;
+  resolveLazySource?(location: import('./protocol.generated.js').LazyWorkLocation, signal?: AbortSignal): Promise<ThreadSource>;
 }) {
   return async (input: ThreadIdentity & { text: string; references: ThreadObjectReference[]; source?: ThreadSource | null }, signal?: AbortSignal): Promise<string> => {
     input = { ...input, ...(input.source ? { source: structuredClone(input.source) } : {}) };
@@ -59,6 +60,9 @@ export function createThreadObjectInputPreparer(owners: {
           runId = branch?.active_run_id ?? branch?.latest_run?.id;
           const launch = runId ? await owners.runtime.launch(runId, signal) : null;
           source = resourceThreadSource(launch?.selection.source ?? null);
+          if (!source && launch?.selection.lazy_work_location && owners.resolveLazySource) {
+            source = await owners.resolveLazySource(launch.selection.lazy_work_location, signal);
+          }
         }
       }
       if (!source) throw Object.assign(new Error('A directory reference needs an admitted execution source'), { code: 'reference-unavailable' });

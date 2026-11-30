@@ -242,6 +242,9 @@ const getDesktopBridge = (): DesktopBridgeGlobal | null => {
 
 export const isElectronShell = (): boolean => getElectronRuntime()?.runtime === 'electron';
 
+export const desktopDroppedFilePath = (file: File): string | undefined =>
+  getDesktopBridge()?.droppedFilePath?.(file) || undefined;
+
 export const getElectronPlatform = (): string | null => {
   if (typeof window === 'undefined') return null;
   const platform = (window as unknown as { __VARIN_PLATFORM__?: string }).__VARIN_PLATFORM__;
