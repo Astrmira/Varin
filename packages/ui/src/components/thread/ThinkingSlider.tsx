@@ -24,12 +24,13 @@ export function ThinkingSlider<T extends string>({ label, stops, value, disabled
   const motion = useMotionLevel();
   const last = stops.length - 1;
   const selected = stops.findIndex(stop => stop.id === value);
-  const index = preview ?? saving?.index ?? selected;
+  const committed = saving?.index ?? selected;
+  const index = preview ?? committed;
   const stop = stops[index];
   const name = stop?.name ?? t('external.notReported');
   const budget = stop?.id === 'budget' && budgetTokens ? budgetTokens.toLocaleString(getCurrentIntlLocale()) + ' tokens' : '';
   const hasOff = stops[0]?.id === 'off';
-  const target = Math.max(0, saving?.index ?? selected) / last;
+  const target = Math.max(0, committed) / last;
   const initial = React.useRef({ target, motion });
   React.useLayoutEffect(() => {
     const owner = mountThinkingTrack(track.current!, last + 1, hasOff, initial.current.target, initial.current.motion);
@@ -47,7 +48,7 @@ export function ThinkingSlider<T extends string>({ label, stops, value, disabled
   }, [target]);
   React.useLayoutEffect(() => { if (disabled && drag.current) release(true); }, [disabled, release]);
   function commit(i: number) {
-    if (disabled) return;
+    if (disabled || i === committed) return;
     const result = onSelect(stops[i].id);
     if (result) {
       const change = { index: i };
@@ -77,7 +78,7 @@ export function ThinkingSlider<T extends string>({ label, stops, value, disabled
       onPointerUp={event => {
         if (drag.current?.pointer !== event.pointerId || !surface.current) return;
         const next = surface.current.drag(event.clientX, drag.current.offset);
-        release(false); commit(next);
+        release(next === committed); commit(next);
       }}
       onPointerCancel={event => { if (drag.current?.pointer === event.pointerId) release(true); }}
       onLostPointerCapture={event => { if (drag.current?.pointer === event.pointerId) release(true); }}

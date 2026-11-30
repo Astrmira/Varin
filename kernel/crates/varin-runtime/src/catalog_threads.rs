@@ -313,19 +313,19 @@ fn save_command(tx: &Transaction<'_>, key: &str, intent: &Value, thread_id: &str
     )?;
     Ok(summary)
 }
-fn require_revision(db: &Connection, thread_id: &str, expected: u64) -> Result<()> {
+fn checked_revision(db: &Connection, thread_id: &str, expected: Option<u64>) -> Result<u64> {
     require_available(db, thread_id)?;
     let actual = db.query_row(
         "SELECT revision FROM threads WHERE id=?1",
         [thread_id],
         |r| read_number(r, 0),
     )?;
-    if actual != expected {
+    if expected.is_some_and(|expected| actual != expected) {
         return Err(RuntimeError::Conflict(
             "Thread metadata revision changed".into(),
         ));
     }
-    Ok(())
+    Ok(actual)
 }
 impl Catalog {
     pub fn agent_identity(&self, identity: &str) -> Result<Value> {
@@ -380,10 +380,15 @@ impl Catalog {
         if let Some(receipt) = existing_command(&tx, &command.key, &intent)? {
             return Ok(receipt);
         }
-        require_revision(&tx, &command.thread_id, command.expected_revision)?;
-        if command.title.is_none() && command.pinned.is_none() && command.archived.is_none() && command.title_mode.is_none() && command.model.is_none() {
+        let metadata_patch = command.title.is_some() || command.pinned.is_some()
+            || command.archived.is_some() || command.title_mode.is_some();
+        if !metadata_patch && command.model.is_none() {
             return Err(RuntimeError::Invalid("Thread update is empty".into()));
         }
+        // A model-only choice assigns the preference on the current Thread. Other
+        // settings keep their original compare-and-swap contract, including mixed edits.
+        let revision = checked_revision(&tx, &command.thread_id,
+            metadata_patch.then_some(command.expected_revision))?;
         let title = command.title.as_deref().map(str::trim);
         if title.is_some_and(str::is_empty) {
             return Err(RuntimeError::Invalid("Thread title is empty".into()));
@@ -399,7 +404,7 @@ impl Catalog {
         event(
             &tx,
             &command.thread_id,
-            command.expected_revision + 1,
+            revision + 1,
             "thread.updated",
             json!({"title":title,"pinned":command.pinned,"archived":command.archived,"titleMode":command.title_mode}),
         )?;
@@ -413,7 +418,7 @@ impl Catalog {
         if let Some(receipt) = existing_command(&tx, &command.key, &intent)? {
             return Ok(receipt);
         }
-        require_revision(&tx, &command.thread_id, command.expected_revision)?;
+        checked_revision(&tx, &command.thread_id, Some(command.expected_revision))?;
         tx.execute("UPDATE threads SET deleted_at_ms=?2,revision=revision+1,updated_at_ms=max(updated_at_ms,?2) WHERE id=?1", params![command.thread_id, sql_number(now_ms()?)?])?;
         event(
             &tx,

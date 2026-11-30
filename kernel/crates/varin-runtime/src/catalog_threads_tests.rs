@@ -76,6 +76,38 @@ fn an_existing_catalog_starts_with_inherited_models_and_keeps_each_choice_on_reo
 }
 
 #[test]
+fn model_choices_apply_after_unrelated_metadata_moves_and_keep_other_settings() {
+    let f = Fixture::new();
+    let mut db = f.open();
+    db.create_thread("thread", "main").unwrap();
+    let mut rename = patch("rename", 1);
+    rename.title = Some("Changed while the picker was open".into());
+    let renamed = db.update_thread(&rename).unwrap();
+
+    let preference = |level: &str| json!({"providerId":"personal","modelId":"sol","thinkingLevel":level});
+    let mut choose = patch("choose-high", 1);
+    choose.model = Some(serde_json::from_value(preference("high")).unwrap());
+    let high = db.update_thread(&choose).unwrap();
+    assert_eq!(high["title"], renamed["title"]);
+    assert_eq!(high["model_preference"], preference("high"));
+    assert_eq!(high["revision"], 3);
+
+    let mut choose_low = patch("choose-low", 1);
+    choose_low.model = Some(serde_json::from_value(preference("low")).unwrap());
+    assert_eq!(db.update_thread(&choose_low).unwrap()["model_preference"], preference("low"));
+    // A retry of an already applied choice acknowledges it without replacing the latest selection.
+    assert_eq!(db.update_thread(&choose).unwrap(), high);
+    assert_eq!(db.inspect_thread("thread").unwrap()["model_preference"], preference("low"));
+    let mut mixed = patch("stale-archive-and-model", 1);
+    mixed.model = choose.model;
+    mixed.archived = Some(true);
+    assert!(matches!(db.update_thread(&mixed), Err(RuntimeError::Conflict(_))));
+
+    let events = db.events_after(0, 100).unwrap();
+    assert_eq!(events.iter().filter(|event| event.kind == "thread.updated").map(|event| event.revision).collect::<Vec<_>>(), vec![2, 3, 4]);
+}
+
+#[test]
 fn catalog_metadata_commands_are_atomic_idempotent_and_recoverable() {
     let f = Fixture::new();
     let mut db = f.open();
