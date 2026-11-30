@@ -58,7 +58,7 @@
     },
     "packages/web": {
       "name": "@varin/web",
-      "version": "0.9.56",
+      "version": "0.9.57",
       "bin": {
         "varin": "./bin/cli.js",
       },
