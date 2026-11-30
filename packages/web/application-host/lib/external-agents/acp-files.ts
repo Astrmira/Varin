@@ -16,7 +16,17 @@ export interface AcpFileContext {
   workspaceId: string;
   rootId: string;
   canonicalRoot: string;
+  executionDirectoryAlias?: { path: string; canonicalPath: string };
   conversationId?: string;
+}
+
+const localPath = (value: string) =>
+  process.platform === "win32" ? stripWindowsNamespacePrefix(value) : value;
+
+function relativeFilePath(root: string, target: string): string | undefined {
+  const relative = path.relative(root, target);
+  if (relative && relative !== ".." && !relative.startsWith(`..${path.sep}`) && !path.isAbsolute(relative))
+    return relative;
 }
 
 /** ACP text operations use the existing native file owner and its version conflicts.
@@ -29,23 +39,22 @@ export function createAcpFileAccess(
     const context = await resolve();
     if (!input || typeof input.path !== "string" || !input.path.trim())
       throw new Error("ACP file path is required");
-    const root = process.platform === "win32" ? stripWindowsNamespacePrefix(context.canonicalRoot) : context.canonicalRoot;
-    const target = process.platform === "win32" ? stripWindowsNamespacePrefix(input.path) : input.path;
-    const absolute = path.resolve(root, target);
-    const relative = path.relative(root, absolute);
-    if (
-      !relative ||
-      relative === ".." ||
-      relative.startsWith(`..${path.sep}`) ||
-      path.isAbsolute(relative)
-    )
-      throw new Error("File is outside this conversation’s execution Source");
+    const root = localPath(context.canonicalRoot);
+    const absolute = path.resolve(root, localPath(input.path));
+    const alias = context.executionDirectoryAlias;
+    let relative = relativeFilePath(root, absolute);
+    if (relative === undefined && alias) {
+      const suffix = relativeFilePath(localPath(alias.path), absolute);
+      if (suffix !== undefined)
+        relative = relativeFilePath(root, path.resolve(localPath(alias.canonicalPath), suffix));
+    }
+    if (relative === undefined) throw new Error("File is outside this conversation’s execution Source");
     const address = {
       workspaceId: context.workspaceId,
       rootId: context.rootId,
       path: relative.replaceAll("\\", "/"),
     };
-    const identity = normalizePathIdentity(absolute);
+    const identity = normalizePathIdentity(path.resolve(root, relative));
     const capture = async (version?: string, store = false) => {
       const result = await context.client.fileCapture(
         {

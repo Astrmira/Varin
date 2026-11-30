@@ -7,8 +7,9 @@ import type { SpawnOptions } from "node:child_process";
 import { Readable, Writable } from "node:stream";
 import { StringDecoder } from "node:string_decoder";
 import { requireAppliedProcessInteraction } from "./process-interaction.js";
+import type { AcpFileContext } from "../external-agents/acp-files.js";
 import { ManagedProcessLaunchError, type ManagedPipedProcessHandle, type ManagedProcessIdentity, type ManagedProcessAdmission } from "../process/types.js";
-import { canonicalizePathIdentity } from "../workspace/path-safety.js";
+import { canonicalizePathIdentity, isPathWithinRoot } from "../workspace/path-safety.js";
 import type { KernelClient, KernelGrantHandle, KernelScopedClient, KernelProcessSubscription } from "./kernel-client.js";
 import type { KernelMethodParams, KernelProcessSnapshot, KernelProcessStreamEvent } from "./protocol.generated.js";
 
@@ -523,10 +524,15 @@ export function createKernelProcessService(options: Options) {
   };
   return {
     spawn: (command: string, args: readonly string[], input: ManagedProgramSpawnOptions) => trackedLaunch(command, args, input, "pipe"),
-    async fileContext(cwd: string, admission?: ManagedProcessAdmission, external?: { conversationId: string; transportId: string }) {
+    async fileContext(cwd: string, admission?: ManagedProcessAdmission, external?: { conversationId: string; transportId: string }): Promise<AcpFileContext & { close?: () => Promise<unknown> }> {
       const resolved = await context(cwd, admission);
       if (external) {
         const { workspaceId, executionWorkspaceId, canonicalRoot } = resolved.identity;
+        // ACP also receives the launch directory as supplied by the Source. Resolve
+        // that alias once so callbacks can address it without probing their paths.
+        const canonicalCwd = isPathWithinRoot(cwd, canonicalRoot) ? undefined : await canonicalizePathIdentity(cwd);
+        const executionDirectoryAlias = canonicalCwd && isPathWithinRoot(canonicalCwd, canonicalRoot)
+          ? { path: cwd, canonicalPath: canonicalCwd } : undefined;
         const grant = await options.client.issueGrant({ grantId: 'external-files:' + randomUUID(), owningWorkspace: workspaceId,
           executionWorkspace: executionWorkspaceId, threadId: external.conversationId, operationId: external.transportId,
           externalTransportId: external.transportId, capabilities: ['storage.read', 'storage.write'], pathScopes: [''] });
@@ -535,6 +541,7 @@ export function createKernelProcessService(options: Options) {
           const { rootId } = await client.fileRootRegister({ workspaceId, executionWorkspaceId, canonicalRoot });
           if (typeof rootId !== 'string') throw new Error('Original external file root is unavailable');
           return { client, workspaceId, rootId, canonicalRoot, conversationId: external.conversationId,
+            ...(executionDirectoryAlias && { executionDirectoryAlias }),
             close: () => options.client.retireGrant(grant.grantId) };
         } catch (error) {
           await options.client.retireGrant(grant.grantId);

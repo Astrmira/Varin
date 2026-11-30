@@ -310,22 +310,24 @@ it('retains a managed program outside the process cwd until its native tree exit
 
 it('ACP text callbacks capture original file states for their execution and preserve conflicts', async () => {
   const f = await fixture();
+  const alias = path.join(f.root, 'workspace-alias');
+  await fs.symlink(f.workspace, alias, process.platform === 'win32' ? 'junction' : 'dir');
   const processes = createKernelProcessService({ client: f.host,
     resolveIdentity: async () => ({ workspaceId: 'ws', executionWorkspaceId: 'ws', canonicalRoot: f.workspace }) });
   const conversationId = 'external:fixture', recoveryTurnId = 'external-turn:fixture';
-  const context = await processes.fileContext(f.workspace, undefined, { conversationId, transportId: 'acp:fixture' });
+  const context = await processes.fileContext(alias, undefined, { conversationId, transportId: 'acp:fixture' });
   const files = createAcpFileAccess(async () => context);
-  const file = path.join(f.workspace, 'notes.txt');
+  const file = path.join(context.canonicalRoot, 'notes.txt');
   try {
     await fs.writeFile(file, 'first\nsecond\nthird\n');
-    assert.deepEqual(await files({ action: 'read', path: file, line: 2, limit: 1 }), { content: 'second\n' });
+    assert.deepEqual(await files({ action: 'read', path: path.join(alias, 'notes.txt'), line: 2, limit: 1 }), { content: 'second\n' });
     await fs.writeFile(file, 'user edit');
     await assert.rejects(files({ action: 'write', path: file, content: 'agent edit', recoveryTurnId }), /changed/);
     assert.equal(await fs.readFile(file, 'utf8'), 'user edit');
     await files({ action: 'read', path: file });
     await files({ action: 'write', path: file, content: 'updated', recoveryTurnId });
     await files({ action: 'write', path: file, content: 'updated twice', recoveryTurnId });
-    await files({ action: 'write', path: path.join(f.workspace, 'new.txt'), content: 'new file', recoveryTurnId });
+    await files({ action: 'write', path: path.join(alias, 'new.txt'), content: 'new file', recoveryTurnId });
     assert.equal(await fs.readFile(file, 'utf8'), 'updated twice');
     assert.equal(await fs.readFile(path.join(f.workspace, 'new.txt'), 'utf8'), 'new file');
     await assert.rejects(files({ action: 'read', path: path.join(f.workspace, '..', 'outside') }), /outside/);
