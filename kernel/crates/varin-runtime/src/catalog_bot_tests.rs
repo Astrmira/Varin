@@ -645,6 +645,38 @@ fn bot_scope_delete_keeps_the_usage_of_its_removed_conversations() {
 }
 
 #[test]
+fn bot_scope_delete_waits_for_dispatch_to_end_but_can_remove_an_interrupted_model_step() {
+    let f = Fixture::new();
+    let mut db = f.open();
+    let input = bot_submit(&mut db);
+    driver::bind(&db.db, &input.run_id, &crate::driver::DriverSelection::default()).unwrap();
+    let epoch = db.epoch();
+    db.commit_execution(&input.run_id, epoch, &ExecutionRecord::RequestPrepared {
+        snapshot: request_snapshot(&input).into(),
+    }).unwrap();
+    db.commit_execution(&input.run_id, epoch, &ExecutionRecord::ModelDispatched {
+        request_id: "model-1".into(),
+    }).unwrap();
+    db.publish_bot_gate(gate(2, false)).unwrap();
+    assert!(db.remove_bot_scope(&suspension(2)).is_err());
+    assert!(db.model_step("model-1").is_ok());
+    drop(db);
+
+    let mut db = f.open();
+    db.publish_bot_gate(gate(2, false)).unwrap();
+    db.suspend_bot_scope(suspension(2)).unwrap();
+    assert_eq!(db.model_step("model-1").unwrap().state, ModelStepState::Interrupted);
+    db.publish_bot_gate(gate(3, true)).unwrap();
+    assert_eq!(db.resume_bot_scope(&suspension(3)).unwrap().blocked_run_ids, vec![input.run_id.clone()]);
+    db.publish_bot_gate(gate(4, false)).unwrap();
+    db.cancel_tree(dispatch::TreeCancelTarget::Thread { thread_id: input.thread_id.clone() }).unwrap();
+    db.remove_bot_scope(&suspension(4)).unwrap();
+    assert!(db.model_step("model-1").is_err());
+    assert!(driver::metadata(&db.db, &input.run_id).unwrap().is_none());
+    assert!(db.inspect_thread(&input.thread_id).unwrap()["deleted_at_ms"].is_number());
+}
+
+#[test]
 fn bot_session_input_stays_in_its_own_session_and_scope_lists_sessions_in_order() {
     let fixture = Fixture::new();
     let mut db = fixture.open();

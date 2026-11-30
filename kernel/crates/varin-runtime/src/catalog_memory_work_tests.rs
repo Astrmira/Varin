@@ -164,6 +164,40 @@ fn dispatched_unknown_preserves_frozen_batch_and_cannot_replay_or_block_another_
     admit(&mut db, &admission("other", MemoryWorkMode::Automatic, 20));
 }
 #[test]
+fn bot_scope_delete_can_remove_stopped_memory_inference_with_an_unknown_provider_result() {
+    use crate::catalog::bot::{BotGate, BotSuspension};
+    let path = root();
+    let mut db = open_bot_catalog(&path).unwrap();
+    let p = admission("delete-stopped-work", MemoryWorkMode::Selection, 0);
+    let id = admit(&mut db, &p);
+    let request = generation(&p, &id);
+    let body = db.prepare_inference_content().write(&serde_json::to_value(&request).unwrap()).unwrap();
+    let inference = db.admit_inference_generation(&request, body).unwrap();
+    db.dispatch_inference_generation(&inference.operation_id).unwrap();
+    let suspension = BotSuspension { bot_id: "original".into(), activity_operation_id: "delete".into(), profile_revision: 2 };
+    db.publish_bot_gate(BotGate { bot_id: suspension.bot_id.clone(), activity_operation_id: Some(suspension.activity_operation_id.clone()), profile_revision: 2, permitted: false }).unwrap();
+    assert!(db.remove_bot_scope(&suspension).is_err());
+
+    let receipt = InferenceReceipt {
+        request_started: Some(true),
+        provider_completed: false,
+        local_executor_stopped: true,
+        usage: InferenceUsage::default(),
+        http_status: None,
+        problem: None,
+    };
+    let response = generation_body(None, &GenerationOutput::default(), Some(&receipt), None, None);
+    let body = db.prepare_inference_content().write(&response).unwrap();
+    db.settle_inference_generation(&inference.operation_id, body, receipt, None).unwrap();
+    change(&mut db, &id, &p.execution_owner, MemoryWorkAction::Finish).unwrap();
+    change(&mut db, &id, &p.execution_owner, MemoryWorkAction::Release).unwrap();
+    assert_eq!(db.operation(&inference.operation_id).unwrap().effect, Effect::Unknown);
+    db.remove_bot_scope(&suspension).unwrap();
+    assert!(db.operation(&id).is_err());
+    assert!(db.operation(&inference.operation_id).is_err());
+}
+
+#[test]
 fn original_generation_receipt_and_batch_survive_consumption_and_observer_ack_retries() {
     let path = root();
     let mut db = open_bot_catalog(&path).unwrap();

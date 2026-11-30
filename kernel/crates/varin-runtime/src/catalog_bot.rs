@@ -306,9 +306,20 @@ impl Catalog {
         self.check_bot_scope_gate(suspension, Some(false))?;
         let runs = self.bot_scope_run_ids(&suspension.bot_id)?;
         for id in &runs {
-            let (stops, effects, models) = self.bot_run_barriers(id)?;
-            if !stops.is_empty() || !effects.is_empty() || !models.is_empty() {
-                return Err(RuntimeError::Conflict(format!("Bot deletion is blocked by original Run {id}. Reconcile its pending executor, effect or model request, then retry Delete.")));
+            if !self.bot_unproven_executor_stops(id)?.is_empty() {
+                return Err(RuntimeError::Conflict(format!("Bot deletion is waiting for an executor to stop in Run {id}.")));
+            }
+            // An ended inference can leave provider output or usage unknown. That
+            // blocks replay, but deletion discards the conversation and keeps the
+            // usage ledger. Unresolved tool effects still retain their evidence.
+            let pending: bool = self.db.query_row(
+                "SELECT EXISTS(SELECT 1 FROM model_steps WHERE run_id=?1 AND state='dispatched')
+                     OR EXISTS(SELECT 1 FROM operations WHERE run_id=?1 AND json_extract(body,'$.effect')='unknown'
+                       AND NOT (json_extract(body,'$.phase')='terminal' AND coalesce(json_extract(body,'$.intent.kind'),'')='inference_request_v1'))",
+                [id], |row| row.get(0),
+            )?;
+            if pending {
+                return Err(RuntimeError::Conflict(format!("Bot deletion is blocked by an active model request or unresolved tool effect in Run {id}.")));
             }
         }
         let mut threads = std::collections::BTreeSet::new();
@@ -398,6 +409,9 @@ impl Catalog {
             format!("DELETE FROM context_job_nodes WHERE run_id {r}"),
             format!("DELETE FROM context_jobs WHERE run_id {r}"),
             format!("DELETE FROM run_launches WHERE id {r}"),
+            format!("DELETE FROM driver_calls WHERE run_id {r}"),
+            format!("DELETE FROM driver_checkpoints WHERE run_id {r}"),
+            format!("DELETE FROM run_drivers WHERE run_id {r}"),
             format!("DELETE FROM bot_run_holds WHERE run_id {r}"),
             format!("DELETE FROM commands WHERE json_extract(receipt,'$.run_id') {r}"),
             format!("DELETE FROM runs WHERE id {r}"),
@@ -830,6 +844,10 @@ impl Catalog {
         let effects = q
             .query_map([run_id], |r| r.get::<_, String>(0))?
             .collect::<std::result::Result<Vec<_>, _>>()?;
+        Ok((self.bot_unproven_executor_stops(run_id)?, effects, models))
+    }
+
+    fn bot_unproven_executor_stops(&self, run_id: &str) -> Result<Vec<String>> {
         let mut q = self.db.prepare("SELECT o.id FROM operations o WHERE o.run_id=?1 AND json_extract(o.body,'$.execution_owner') IS NOT NULL
           AND NOT (
             (json_extract(o.body,'$.execution_owner.kind')='kernel' AND EXISTS(SELECT 1 FROM events e WHERE e.subject=o.id AND e.kind='operation.kernel_executor_stopped' AND json_extract(e.data,'$.operationEpoch')=json_extract(o.body,'$.epoch')))
@@ -842,7 +860,7 @@ impl Catalog {
         let stops = q
             .query_map([run_id], |r| r.get::<_, String>(0))?
             .collect::<std::result::Result<Vec<_>, _>>()?;
-        Ok((stops, effects, models))
+        Ok(stops)
     }
 
     pub(crate) fn bot_held_run_ids(&self, suspension: &BotSuspension) -> Result<Vec<String>> {
