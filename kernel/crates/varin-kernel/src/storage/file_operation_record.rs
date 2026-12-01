@@ -74,7 +74,7 @@ fn put<T: Serialize>(body: &mut Map<String, Value>, name: &str, fact: Option<T>)
 
 /// Keep both SQL access fields and the historical request digest independent
 /// of the representation of privileged provenance.
-pub(super) fn encode(mut value: Value, started: bool) -> Result<Value, KernelError> {
+pub(super) fn encode(mut value: Value, started: bool, evidence: Option<&Evidence>) -> Result<Value, KernelError> {
     let body = match if started { value.get_mut("intent") } else { Some(&mut value) }
         .and_then(Value::as_object_mut) {
         Some(body) => body,
@@ -85,7 +85,7 @@ pub(super) fn encode(mut value: Value, started: bool) -> Result<Value, KernelErr
         text_restore: take(body, "restoredText")?,
         text_legacy: take_fields(body, TEXT),
         recovery: take_fields(body, RECOVERY),
-        evidence: take(body, "__textReceipt")?,
+        evidence: evidence.cloned(),
     };
     if provenance.text_write.is_none() && provenance.text_restore.is_none()
         && provenance.text_legacy.is_empty() && provenance.recovery.is_empty()

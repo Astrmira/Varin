@@ -68,7 +68,7 @@ pub(super) struct TextProvenance {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub recovery: Option<RecoveryIntent>,
     #[serde(skip_serializing_if = "Option::is_none")]
-    pub admission: Option<Value>,
+    pub admission: Option<super::text_formats::TextAdmission>,
 }
 
 pub(super) struct TextFile {

@@ -738,7 +738,7 @@ impl Storage {
             )?;
         }
         self.admit_text_receipt(&mut identity_params)?;
-        let envelope = super::file_operation_record::encode(json!({"intent": &identity_params}), true)?;
+        let envelope = super::file_operation_record::encode(json!({"intent": &identity_params}), true, None)?;
         self.conn.execute_batch("BEGIN IMMEDIATE")?;
         let outcome = (|| {
             self.operation_begin(operation_id, kind, &params_hash)?;
@@ -849,18 +849,17 @@ impl Storage {
                 durable_result["__recoveryTool"] = intent["__recoveryTool"].clone();
             }
         }
-        if let Some(intent) = &journal_intent {
-            if let Some(evidence) = self.text_receipt_evidence(operation_id, intent, result)? {
-                durable_result["__textReceipt"] = evidence;
-            }
-        }
+        let evidence = journal_intent.as_ref()
+            .map(|intent| self.text_receipt_evidence(operation_id, intent, result))
+            .transpose()?.flatten();
+        let sequence = evidence.as_ref().map(|value| value.sequence);
         self.conn.execute_batch("BEGIN IMMEDIATE")?;
         let outcome = (|| {
             if let Some(intent)=&journal_intent {
                 if let Some(attachment)=self.retain_file_artifact(operation_id,intent,result)? {durable_result["attachment"]=json!(attachment);}
             }
-            self.operation_finish(operation_id, &super::file_operation_record::encode(durable_result.clone(), false)?)?;
-            self.persist_current_text_format(operation_id, &durable_result)?;
+            self.operation_finish(operation_id, &super::file_operation_record::encode(durable_result, false, evidence.as_ref())?)?;
+            self.persist_current_text_format(operation_id, evidence)?;
             if let Some(intent)=&journal_intent { self.journal_file_receipt(operation_id,intent,result)?; }
             if let (Some(owner_id), Some(workspace_id)) = (owner_id, workspace_id) {
                 self.conn.execute(
@@ -873,7 +872,7 @@ impl Storage {
         match outcome {
             Ok(()) => {
                 self.conn.execute_batch("COMMIT")?;
-                if let Some(sequence) = durable_result["__textReceipt"]["sequence"].as_i64() {
+                if let Some(sequence) = sequence {
                     self.text_formats.sequence = sequence;
                 }
                 Ok(())

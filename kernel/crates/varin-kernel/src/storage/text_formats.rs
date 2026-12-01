@@ -34,6 +34,17 @@ impl Source {
 
 #[derive(Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
+pub(super) struct TextAdmission {
+    source: Source,
+    branch: Option<String>,
+    base_root: Option<String>,
+    branch_path: Option<String>,
+    policy_root: Option<String>,
+    source_mode: Option<String>,
+}
+
+#[derive(Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
 pub(super) struct RestoredText {
     grant: String,
     epoch: String,
@@ -45,7 +56,7 @@ pub(super) struct RestoredText {
     source_mode: varin_runtime::SourceMode,
     conversion: Option<super::text_commit::EncodingChange>,
     #[serde(skip_serializing_if = "Option::is_none")]
-    admission: Option<Value>,
+    admission: Option<TextAdmission>,
 }
 
 pub(super) struct RestoreTextMetadata {
@@ -560,7 +571,7 @@ pub(super) struct Evidence {
     source: Source,
     path: String,
     /// Assigned at the sole owner's commit boundary, never inferred from clocks.
-    sequence: i64,
+    pub(super) sequence: i64,
     source_hash: Option<String>,
     target_hash: String,
     before: Option<Format>,
@@ -1208,7 +1219,14 @@ impl Storage {
                     None => path.to_owned(),
                 }
             });
-        let admission = json!({"source":source,"branch":branch,"baseRoot":base_root,"branchPath":branch_path,"policyRoot":text.policy_root(),"sourceMode":text.source_mode()});
+        let admission = serde_json::to_value(TextAdmission {
+            source,
+            branch,
+            base_root,
+            branch_path: Some(branch_path),
+            policy_root: text.policy_root().as_str().map(str::to_owned),
+            source_mode: text.source_mode().as_str().map(str::to_owned),
+        })?;
         if let Some(text) = intent.get_mut("textMutation") {
             text["admission"] = admission;
         } else if let Some(text) = intent.get_mut("restoredText") {
@@ -1238,7 +1256,7 @@ impl Storage {
         operation: &str,
         intent: &Value,
         result: &Value,
-    ) -> Result<Option<Value>, KernelError> {
+    ) -> Result<Option<Evidence>, KernelError> {
         let text = super::text_commit::Journal::of(intent);
         if result["status"] != "applied" || text.format().is_null() {
             return Ok(None);
@@ -1257,7 +1275,8 @@ impl Storage {
         else {
             return Ok(None);
         };
-        let source: Source = serde_json::from_value(admission["source"].clone())?;
+        let TextAdmission { source, branch, base_root, branch_path, policy_root, source_mode } =
+            TextAdmission::deserialize(admission)?;
         let path = field("path")?.to_owned();
         let expected: Value = serde_json::from_str(field("expectedJson")?)?;
         let state: Value = serde_json::from_str(
@@ -1268,9 +1287,7 @@ impl Storage {
         let Some(target_hash) = state["objectHash"].as_str() else {
             return Ok(None);
         };
-        let branch = admission["branch"].as_str().map(str::to_owned);
-        let base_root = admission["baseRoot"].as_str().map(str::to_owned);
-        let branch_path = admission["branchPath"].as_str().unwrap_or(&path).to_owned();
+        let branch_path = branch_path.unwrap_or_else(|| path.clone());
         let first_branch_source = if let (Some(branch), Some(base_root)) = (&branch, &base_root) {
             let mut statement = self.conn.prepare_cached(
                 "SELECT json_extract(evidence,'$.source') FROM file_text_history
@@ -1299,8 +1316,6 @@ impl Storage {
             .transpose()?;
         let after: Format = serde_json::from_value(text.format().clone())?;
         let source_hash = expected["objectHash"].as_str().map(str::to_owned);
-        let policy_root = admission["policyRoot"].as_str().map(str::to_owned);
-        let source_mode = admission["sourceMode"].as_str().map(str::to_owned);
         let conversion = if let Some(choice) = text.conversion().as_object() {
             if choice["rawHash"].as_str() != Some(target_hash)
                 || choice["targetEncoding"].as_str() != Some(after.encoding.as_str())
@@ -1337,7 +1352,7 @@ impl Storage {
                     && source_hash.as_deref() == Some(&fact.evidence.target_hash)
                     && after.encoding == fact.evidence.after.encoding
             });
-        Ok(Some(serde_json::to_value(Evidence {
+        Ok(Some(Evidence {
             explicit_choice,
             source,
             path,
@@ -1359,15 +1374,14 @@ impl Storage {
             policy_root,
             source_mode,
             conversion,
-        })?))
+        }))
     }
     pub(super) fn persist_current_text_format(
         &self,
         operation: &str,
-        result: &Value,
+        evidence: Option<Evidence>,
     ) -> Result<(), KernelError> {
-        if let Some(value) = result.get("__textReceipt") {
-            let evidence: Evidence = serde_json::from_value(value.clone())?;
+        if let Some(evidence) = evidence {
             let key = current_key(&evidence)?;
             let fact = CurrentFact {
                 operation_id: operation.into(),
