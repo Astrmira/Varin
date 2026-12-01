@@ -1,14 +1,7 @@
 import { threadHostKey as getRuntimeKey } from '@/stores/useThreadStore';
 import { resourceIdFromWorkspacePath } from '@/lib/documents/path';
-import type { DocumentIdentity } from '@/lib/documents/types';
 import type { AgentFileChangeHint, AgentFileChangeKind, ToolFileChange } from './types';
-
-const listeners = new Set<() => void>();
-const hints = new Map<string, AgentFileChangeHint>();
-let snapshotRevision = 0;
-const snapshotCache = new Map<string, { revision: number; value: AgentFileChangeHint[] }>();
-
-const hintKey = (workspaceId: string, resourceId: string): string => `${workspaceId}\0${resourceId}`;
+import { getAgentEditorSession } from './session';
 
 const resourceIdForHint = (workspaceRoot: string, filePath: string): string | undefined => {
   const fromAbsolute = resourceIdFromWorkspacePath(workspaceRoot, filePath);
@@ -18,12 +11,6 @@ const resourceIdForHint = (workspaceRoot: string, filePath: string): string | un
   const segments = normalized.split('/');
   if (segments.some((segment) => !segment || segment === '.' || segment === '..')) return undefined;
   return segments.join('/');
-};
-
-const emit = (): void => {
-  snapshotRevision += 1;
-  snapshotCache.clear();
-  for (const listener of listeners) listener();
 };
 
 const isRecord = (value: unknown): value is Record<string, unknown> => (
@@ -88,46 +75,6 @@ export const extractToolFileChanges = (toolName: string, args: unknown): ToolFil
   return [{ path, kind }];
 };
 
-export const subscribeAgentFileChangeHints = (listener: () => void): (() => void) => {
-  listeners.add(listener);
-  return () => {
-    listeners.delete(listener);
-  };
-};
-
-export const listAgentFileChangeHints = (workspaceId: string): AgentFileChangeHint[] => {
-  const cached = snapshotCache.get(workspaceId);
-  if (cached?.revision === snapshotRevision) return cached.value;
-  const items: AgentFileChangeHint[] = [];
-  for (const hint of hints.values()) {
-    if (hint.workspaceId === workspaceId) items.push(hint);
-  }
-  const value = items.sort((left, right) => right.at - left.at || left.resourceId.localeCompare(right.resourceId));
-  snapshotCache.set(workspaceId, { revision: snapshotRevision, value });
-  return value;
-};
-
-export const peekAgentFileChangeHint = (identity: DocumentIdentity): AgentFileChangeHint | undefined => (
-  hints.get(hintKey(identity.workspaceId, identity.resourceId))
-);
-
-const recordAgentFileChangeHint = (hint: AgentFileChangeHint): AgentFileChangeHint | undefined => {
-  if (hint.runtimeKey !== getRuntimeKey()) return undefined;
-  const existing = hints.get(hintKey(hint.workspaceId, hint.resourceId));
-  if (
-    existing
-    && existing.runtimeKey === hint.runtimeKey
-    && existing.threadKey === hint.threadKey
-    && existing.toolCallId === hint.toolCallId
-  ) {
-    return existing;
-  }
-  hints.set(hintKey(hint.workspaceId, hint.resourceId), hint);
-  if (hint.fromResourceId) hints.delete(hintKey(hint.workspaceId, hint.fromResourceId));
-  emit();
-  return hint;
-};
-
 export const recordHintsFromToolCall = (input: {
   runtimeKey: string;
   threadKey: string;
@@ -138,7 +85,8 @@ export const recordHintsFromToolCall = (input: {
   workspaceRoot: string;
   entryId?: string;
   at?: number;
-}): AgentFileChangeHint[] => {
+}, session = getAgentEditorSession()): AgentFileChangeHint[] => {
+  if (session.signal.aborted || input.runtimeKey !== getRuntimeKey()) return [];
   const recorded: AgentFileChangeHint[] = [];
   for (const change of extractToolFileChanges(input.toolName, input.args)) {
     const resourceId = resourceIdForHint(input.workspaceRoot, change.path);
@@ -157,14 +105,8 @@ export const recordHintsFromToolCall = (input: {
     };
     if (fromResourceId) hint.fromResourceId = fromResourceId;
     if (input.entryId) hint.entryId = input.entryId;
-    const stored = recordAgentFileChangeHint(hint);
+    const stored = session.recordHint(hint);
     if (stored) recorded.push(stored);
   }
   return recorded;
-};
-
-export const resetAgentFileChangeHints = (): void => {
-  if (hints.size === 0) return;
-  hints.clear();
-  emit();
 };

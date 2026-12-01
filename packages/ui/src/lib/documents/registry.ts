@@ -19,7 +19,6 @@ import type {
 } from '@varin/application-client';
 import { DocumentsError, applyTextChanges, composeDocumentEdits, documentBaseEdits, invertTextChanges } from '@varin/application-client';
 import { parseAgentInputContext, type AgentInputContext, type AgentInputSnapshotConsumer } from '@varin/protocol';
-import { peekAgentFileChangeHint } from '@/lib/agent-editor/hints';
 import { getRuntimeEndpointGeneration } from '@varin/application-client';
 import { detectLineEnding, normalizeEditorLineEndings, serializeEditorContent } from './line-ending';
 import { requireWorkspaceEpoch } from './mutation-token';
@@ -186,6 +185,7 @@ const sameResourceSet = (left: ReadonlySet<string>, right: ReadonlySet<string>):
 type RegistryOptions = {
   documents: DocumentsAPI;
   hostSignal?: AbortSignal;
+  hasAgentFileHint?(identity: DocumentIdentity): boolean;
   getGeneration?: () => number;
   recoverySessionId?: string;
   journalDebounceMs?: number;
@@ -384,6 +384,7 @@ export class DocumentRegistry {
   private readonly documents: DocumentsAPI;
   private readonly getGeneration: () => number;
   private readonly hostSignal?: AbortSignal;
+  private readonly hasAgentFileHint: RegistryOptions['hasAgentFileHint'];
   private readonly journalDebounceMs: number;
   private readonly createDocumentInstanceId: () => string;
   private readonly formatUndo = new Map<string, Array<{ before: EditableFormat; after: EditableFormat; textState: number }>>();
@@ -426,6 +427,7 @@ export class DocumentRegistry {
   constructor(options: RegistryOptions) {
     this.documents = options.documents;
     this.hostSignal = options.hostSignal;
+    this.hasAgentFileHint = options.hasAgentFileHint;
     this.getGeneration = options.getGeneration ?? getRuntimeEndpointGeneration;
     this.recoverySessionId = options.recoverySessionId ?? getDocumentRecoverySessionId();
     this.dirtyOwnerId = `document-surface:${this.recoverySessionId}:${crypto.randomUUID()}`;
@@ -1873,7 +1875,7 @@ export class DocumentRegistry {
         epoch: requireWorkspaceEpoch(current.workspaceEpoch),
         resource: current.identity,
       });
-      const externalSource = peekAgentFileChangeHint(current.identity) ? 'agent' : 'disk';
+      const externalSource = this.hasAgentFileHint?.(current.identity) ? 'agent' : 'disk';
       this.commit({ ...deleted, externalSource });
       return;
     }
@@ -1907,7 +1909,7 @@ export class DocumentRegistry {
         if (this.disposed) return;
         const latest = this.records.get(this.keyFor(record.identity));
         if (!latest) return;
-        const externalSource = peekAgentFileChangeHint(record.identity) ? 'agent' : 'disk';
+        const externalSource = this.hasAgentFileHint?.(record.identity) ? 'agent' : 'disk';
         if (latest.externalSource === externalSource) return;
         this.commit({ ...latest, externalSource });
       }).catch(error => this.reportJournalFailure(error));

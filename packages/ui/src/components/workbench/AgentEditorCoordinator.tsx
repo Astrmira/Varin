@@ -1,5 +1,5 @@
 import React from 'react';
-import type {VarinWorkspaceIdentity}from '@varin/application-client';
+import { subscribeRuntimeEndpointChanged, type VarinWorkspaceIdentity } from '@varin/application-client';
 import {useRuntimeAPIs}from '@/hooks/useRuntimeAPIs';
 import { toast } from '@/components/ui';
 import { useI18n, type I18nKey } from '@/lib/i18n';
@@ -7,7 +7,7 @@ import { useWorkbenchWorkspaceId } from '@/lib/extensions/workbench-workspace';
 import { recordHintsFromToolCall } from '@/lib/agent-editor/hints';
 import { attachEditorContext } from '@/lib/agent-editor/attach';
 import { attachActiveEditorContext } from '@/features/agent-editor/attach-active-editor';
-import { peekEditorSessionLink } from '@/lib/agent-editor/navigation';
+import { getAgentEditorSession } from '@/lib/agent-editor/session';
 import { registerWorkbenchCommand } from '@/lib/workbench/editors/commands';
 import { registerWorkbenchMenuItem } from '@/lib/workbench/editors/menus';
 import { setWorkbenchContextKey } from '@/lib/workbench/editors/context-keys';
@@ -40,6 +40,7 @@ const OWNER = 'varin.builtin.workbench';
 export const AgentEditorCoordinator: React.FC = () => {
   const { t } = useI18n();
   const workspaceId = useWorkbenchWorkspaceId();
+  const editorSession = React.useSyncExternalStore(subscribeRuntimeEndpointChanged, getAgentEditorSession, getAgentEditorSession);
   const apis=useRuntimeAPIs();
   const [nativeWorkspace,setNativeWorkspace]=React.useState<VarinWorkspaceIdentity['nativeSource']>();
   const directory = useDirectoryStore((state) => state.currentDirectory);
@@ -59,9 +60,9 @@ export const AgentEditorCoordinator: React.FC = () => {
   const activeOwnerId = tab ? `view:${tab.viewId}` : null;
   React.useEffect(()=>{
     let active=true;setNativeWorkspace(undefined);
-    if(workspaceId)void apis.documents.resolveWorkspace({workspaceId}).then(value=>{if(active)setNativeWorkspace(value.nativeSource);}).catch(()=>undefined);
+    if(workspaceId)void apis.documents.resolveWorkspace({workspaceId}).then(value=>{if(active&&!editorSession.signal.aborted)setNativeWorkspace(value.nativeSource);}).catch(()=>undefined);
     return()=>{active=false;};
-  },[apis.documents,workspaceId,directory]);
+  },[apis.documents,workspaceId,directory,editorSession]);
 
   React.useEffect(() => {
     activateEditorContextOwner(activeOwnerId);
@@ -93,15 +94,16 @@ export const AgentEditorCoordinator: React.FC = () => {
       if (execution.run_id !== snapshot?.activeRun?.id) continue;
       const intent = execution.intent as { call?: { name?: string; arguments?: unknown } } | null;
       if (!intent?.call?.name || execution.outcome !== 'succeeded') continue;
-      recordHintsFromToolCall({ runtimeKey, threadKey: sessionId, toolCallId: execution.id, toolName: intent.call.name, args: intent.call.arguments, workspaceId, workspaceRoot: directory });
+      recordHintsFromToolCall({ runtimeKey, threadKey: sessionId, toolCallId: execution.id, toolName: intent.call.name, args: intent.call.arguments, workspaceId, workspaceRoot: directory }, editorSession);
     }
-  }, [directory,nativeWorkspace, runtimeKey, sessionId, snapshot?.activeRun?.id, snapshot?.launch?.selection.source, toolExecutions, workspaceId]);
+  }, [directory, editorSession, nativeWorkspace, runtimeKey, sessionId, snapshot?.activeRun?.id, snapshot?.launch?.selection.source, toolExecutions, workspaceId]);
 
   React.useEffect(() => {
     const notify = (status: 'missing-editor' | 'missing-selection' | 'missing-document' | 'wrong-runtime' | 'no-session') => {
       toast.error(t(ATTACH_ERROR_KEYS[status]));
     };
     const attach = (kind: 'editor' | 'selection') => {
+      if (editorSession.signal.aborted) return;
       if (!sessionId || !workspaceId || !directory) {
         notify('no-session');
         return;
@@ -118,6 +120,7 @@ export const AgentEditorCoordinator: React.FC = () => {
       registerWorkbenchCommand('varin.editor.attachActiveFile', OWNER, () => attach('editor')),
       registerWorkbenchCommand('varin.editor.attachSelection', OWNER, () => attach('selection')),
       registerWorkbenchCommand('varin.editor.attachProblem', OWNER, () => {
+        if (editorSession.signal.aborted) return;
         if (!sessionId || !workspaceId) {
           notify('no-session');
           return;
@@ -149,13 +152,13 @@ export const AgentEditorCoordinator: React.FC = () => {
       }),
       registerWorkbenchCommand('varin.editor.revealInSession', OWNER, () => {
         const currentTab = tabRef.current;
-        if (!workspaceId || !currentTab) return;
-        const link = peekEditorSessionLink({ workspaceId, resourceId: currentTab.resourceId });
+        if (editorSession.signal.aborted || !workspaceId || !currentTab) return;
+        const link = editorSession.peekLink({ workspaceId, resourceId: currentTab.resourceId });
         if (!link?.entryId) return;
         void openThreadFromNavigation(link.thread);
       }),
       registerWorkbenchCommand('varin.editor.showChanges', OWNER, () => {
-        if (workspaceId) showWorkbenchPanel(workspaceId, 'changes');
+        if (!editorSession.signal.aborted && workspaceId) showWorkbenchPanel(workspaceId, 'changes');
       }),
       registerWorkbenchMenuItem({
         id: 'varin.editor.attachActiveFile',
@@ -168,7 +171,7 @@ export const AgentEditorCoordinator: React.FC = () => {
     return () => {
       for (const close of dispose) close();
     };
-  }, [directory, sessionId, t, workspaceId]);
+  }, [directory, editorSession, sessionId, t, workspaceId]);
 
   return null;
 };

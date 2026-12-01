@@ -1,6 +1,7 @@
 import { renameWorkbenchResourcePrefix } from '@/lib/workbench/editors/session';
 import type { DocumentsAPI } from '@varin/application-client';
 import { getHostSessionResource, registerRuntimeEndpointSwitchBlocker } from '@varin/application-client';
+import { getAgentEditorSession } from '@/lib/agent-editor/session';
 import { DocumentRegistry } from './registry';
 
 const documentRegistry = Symbol('local document registry');
@@ -39,7 +40,12 @@ export const bindDocumentRegistry = (documents: DocumentsAPI): DocumentRegistry 
   const state = currentRegistry();
   if (state.registry && state.api === documents) return state.registry;
   disposeRegistry(state);
-  const registry = new DocumentRegistry({ documents, hostSignal: state.signal });
+  const editorSession = getAgentEditorSession();
+  const registry = new DocumentRegistry({
+    documents,
+    hostSignal: state.signal,
+    hasAgentFileHint: identity => Boolean(editorSession.peekHint(identity)),
+  });
   registry.subscribeResourceMoves((from, to) => {
     if (from.workspaceId === to.workspaceId) renameWorkbenchResourcePrefix(from.workspaceId, from.resourceId, to.resourceId);
   });

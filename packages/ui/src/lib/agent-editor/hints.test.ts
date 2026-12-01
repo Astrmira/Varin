@@ -1,16 +1,13 @@
-import { expect, test } from 'vitest';
+import { expect, test, vi } from 'vitest';
 
 import { threadHostKey as getRuntimeKey } from '@/stores/useThreadStore';
-import {
-  listAgentFileChangeHints,
-  recordHintsFromToolCall,
-  resetAgentFileChangeHints,
-} from './hints';
+import { recordHintsFromToolCall } from './hints';
+import { getAgentEditorSession } from './session';
 
 test('keeps external-store snapshots stable until the hint state changes', () => {
-  resetAgentFileChangeHints();
-  const initial = listAgentFileChangeHints('workspace-a');
-  expect(listAgentFileChangeHints('workspace-a')).toBe(initial);
+  const session = getAgentEditorSession();
+  const initial = session.getHints('workspace-a');
+  expect(session.getHints('workspace-a')).toBe(initial);
 
   recordHintsFromToolCall({
     args: { path: 'src/example.ts' },
@@ -22,10 +19,21 @@ test('keeps external-store snapshots stable until the hint state changes', () =>
     workspaceRoot: '/workspace',
   });
 
-  const changed = listAgentFileChangeHints('workspace-a');
+  const changed = session.getHints('workspace-a');
   expect(changed).not.toBe(initial);
   expect(changed).toHaveLength(1);
-  expect(listAgentFileChangeHints('workspace-a')).toBe(changed);
-
-  resetAgentFileChangeHints();
+  const notified = vi.fn();
+  const unsubscribe = session.subscribeHints('workspace-a', notified);
+  recordHintsFromToolCall({
+    args: { path: 'src/example.ts' },
+    runtimeKey: getRuntimeKey(),
+    threadKey: 'session-b',
+    toolCallId: 'tool-b',
+    toolName: 'write',
+    workspaceId: 'workspace-b',
+    workspaceRoot: '/workspace',
+  });
+  expect(session.getHints('workspace-a')).toBe(changed);
+  expect(notified).not.toHaveBeenCalled();
+  unsubscribe();
 });

@@ -4,7 +4,8 @@ import type { DocumentsAPI, VarinDocumentReadResult, VarinResourceReference } fr
 import { threadHostKey as getRuntimeKey } from '@/stores/useThreadStore';
 import { bindDocumentRegistry, resetDocumentRegistry } from '@/lib/documents/session';
 import { applyPatchDecisionsToDocument } from './document-write';
-import { recordHintsFromToolCall, resetAgentFileChangeHints } from './hints';
+import { recordHintsFromToolCall } from './hints';
+import { getAgentEditorSession } from './session';
 
 const resource = (resourceId = 'note.txt'): VarinResourceReference => ({
   workspaceId: 'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa',
@@ -57,7 +58,7 @@ const createMemoryDocuments = () => {
 
 afterEach(() => {
   resetDocumentRegistry();
-  resetAgentFileChangeHints();
+  getAgentEditorSession().resetHints();
 });
 
 describe('document patch writes', () => {

@@ -9,6 +9,8 @@ Document Registry / DocumentsAPI.
 - `ContentReference` attachments — fixed chat, image, PDF and UI selections; numbered draft chips,
   capability-aware image projection, and original-batch acknowledgement after input acceptance
 - `hints.ts` — tool path hints only; file watch events remain authoritative
+- `session.ts` — hints and editor-to-conversation links belong to the active Host connection.
+  Hint subscriptions and cached lists are scoped to a workspace. Reconnecting releases the old hints and links.
 - `patch.ts` / `document-write.ts` — hunk apply/revert with expected revision; dirty buffers never overwritten
 - `merge.ts` — three-way ancestor/ours/theirs regions
 - `navigation.ts` — original Thread/branch and entry linked to a resource

@@ -2,7 +2,8 @@ import { afterEach, describe, expect, test } from 'vitest';
 import { threadHostKey as getRuntimeKey } from '@/stores/useThreadStore';
 import { addEditorContextAttachment, consumeEditorContextAttachments, listEditorContextAttachments, resetEditorContextAttachments, acknowledgeEditorContextAttachments, restoreEditorContextAttachments } from './attachments';
 import { projectEditorContextAttachments } from './projection';
-import { extractToolFileChanges, recordHintsFromToolCall, peekAgentFileChangeHint, resetAgentFileChangeHints } from './hints';
+import { extractToolFileChanges, recordHintsFromToolCall } from './hints';
+import { getAgentEditorSession } from './session';
 import { applyHunkDecisions, parseUnifiedHunks } from './patch';
 import { computeThreeWayMerge, applyMergeDecisions } from './merge';
 import { sliceDocumentRange } from './range';
@@ -12,7 +13,7 @@ const runtimeKey = getRuntimeKey();
 
 afterEach(() => {
   resetEditorContextAttachments();
-  resetAgentFileChangeHints();
+  getAgentEditorSession().resetHints();
 });
 
 const attachment = (overrides: Partial<EditorContextAttachment> = {}): EditorContextAttachment => ({
@@ -166,7 +167,7 @@ describe('agent file change hints', () => {
       workspaceId: 'ws-1',
       workspaceRoot: 'D:/work',
     });
-    expect(peekAgentFileChangeHint({ workspaceId: 'ws-1', resourceId: 'src/a.ts' })?.toolCallId).toBe('tool-1');
+    expect(getAgentEditorSession().peekHint({ workspaceId: 'ws-1', resourceId: 'src/a.ts' })?.toolCallId).toBe('tool-1');
   });
 
   test('does not project tool paths outside the authoritative workspace', () => {

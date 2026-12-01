@@ -1,4 +1,5 @@
 import { getEditorResourceWorkspace } from '@/lib/workbench/editors/resource-workspace';
+import { subscribeRuntimeEndpointChanged } from '@varin/application-client';
 import React from 'react';
 
 import { TerminalView } from '@/components/views/TerminalView';
@@ -15,10 +16,11 @@ import {
 } from '@/lib/workbench/editors/panels';
 import type { WorkbenchPanelId, WorkbenchPanelLayout } from '@/lib/workbench/editors/types';
 import { useUIStore } from '@/stores/useUIStore';
-import { listAgentFileChangeHints, subscribeAgentFileChangeHints } from '@/lib/agent-editor/hints';
+import { getAgentEditorSession } from '@/lib/agent-editor/session';
+import type { AgentFileChangeHint } from '@/lib/agent-editor/types';
 import { getDocumentRegistry } from '@/lib/documents/session';
 import { useDirtyResourceIds } from '@/lib/documents/hooks';
-import { peekEditorSessionLink, revealResourceInEditor } from '@/lib/agent-editor/navigation';
+import { revealResourceInEditor } from '@/lib/agent-editor/navigation';
 import { openThreadFromNavigation } from '@/lib/agent-runtime/threadNavigation';
 import {
   VARIN_WORKBENCH_REPLACEMENT_TARGETS,
@@ -52,7 +54,7 @@ const HIDDEN_LAYOUT: WorkbenchPanelLayout = {
   size: 0.3,
 };
 
-const EMPTY_HINTS: ReturnType<typeof listAgentFileChangeHints> = [];
+const EMPTY_HINTS: AgentFileChangeHint[] = [];
 
 export const WorkbenchPanelArea: React.FC<WorkbenchPanelAreaProps> = ({
   workspaceId,
@@ -70,9 +72,14 @@ export const WorkbenchPanelArea: React.FC<WorkbenchPanelAreaProps> = ({
     () => HIDDEN_LAYOUT,
   );
   const dirtyIds = useDirtyResourceIds(documentWorkspaceId, registry);
+  const editorSession = React.useSyncExternalStore(subscribeRuntimeEndpointChanged, getAgentEditorSession, getAgentEditorSession);
+  const subscribeHints = React.useCallback(
+    (listener: () => void) => editorSession.subscribeHints(workspaceId, listener),
+    [editorSession, workspaceId],
+  );
   const hints = React.useSyncExternalStore(
-    subscribeAgentFileChangeHints,
-    () => listAgentFileChangeHints(workspaceId),
+    subscribeHints,
+    () => editorSession.getHints(workspaceId),
     () => EMPTY_HINTS,
   );
   const documentEpoch = React.useSyncExternalStore(
@@ -176,8 +183,8 @@ export const WorkbenchPanelArea: React.FC<WorkbenchPanelAreaProps> = ({
                   <ul className="flex flex-col gap-1">
                     {resourceIds.map((resourceId) => {
                       const meta = registry.meta({ workspaceId: documentWorkspaceId, resourceId });
-                      const hint = hints.find((item) => item.resourceId === resourceId);
-                      const link = peekEditorSessionLink({ workspaceId, resourceId });
+                      const hint = editorSession.peekHint({ workspaceId, resourceId });
+                      const link = editorSession.peekLink({ workspaceId, resourceId });
                       const stateLabel = meta?.status === 'conflict'
                         ? t('workbench.panel.changesConflict')
                         : meta?.dirty
@@ -194,6 +201,7 @@ export const WorkbenchPanelArea: React.FC<WorkbenchPanelAreaProps> = ({
                             className="h-auto w-full justify-start whitespace-normal py-1 text-left"
                             aria-label={t('workbench.panel.changesOpenAria', { resourceId })}
                             onClick={() => {
+                              if (editorSession.signal.aborted) return;
                               revealResourceInEditor({
                                 workspaceId,
                                 resourceId,
