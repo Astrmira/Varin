@@ -1580,6 +1580,40 @@ describe("computer service (BC7 virtual machines)", () => {
     expect(calls.some(({ args }) => args[0] === "shutdown" && args[1] === machine.vm!.domainUuid)).toBe(true);
   });
 
+  it("drains an admitted VM operation and its receipt before Computer shutdown completes", async () => {
+    const { exec } = libvirtFixture();
+    let enter!: () => void;
+    let release!: () => void;
+    const entered = new Promise<void>(resolve => { enter = resolve; });
+    const hold = new Promise<void>(resolve => { release = resolve; });
+    const { service, kernel } = makeVmService(async (command, args, options) => {
+      if (args[2] === "define") {
+        enter();
+        await hold;
+      }
+      return exec(command, args, options);
+    });
+    const events: string[] = [];
+    const creation = service.createVm({ providerId: "hv1", name: "devbox" }).then(result => {
+      events.push("recorded");
+      return result;
+    });
+    await entered;
+    const shutdown = service.dispose().then(() => { events.push("stopped"); });
+    try {
+      await expect(service.listVms()).rejects.toThrow("Computer VM service is closed");
+      await new Promise<void>(resolve => setImmediate(resolve));
+      expect(events).toEqual([]);
+    } finally {
+      release();
+    }
+    const { machine } = await creation;
+    await shutdown;
+    expect(events).toEqual(["recorded", "stopped"]);
+    const record = await kernel.client.scoped().getRecord("__varin_computers__", `computer.machine:${machine.id}`);
+    expect(JSON.parse(record!.payloadJson).vm.steps.at(-1)).toMatchObject({ step: "define", status: "done" });
+  });
+
   it("delete archives the record and only removes disks when asked", async () => {
     const { exec, volumes } = libvirtFixture();
     const { service } = makeVmService(exec);

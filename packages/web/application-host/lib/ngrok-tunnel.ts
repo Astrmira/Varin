@@ -7,6 +7,7 @@ import {
 import { getTunnelDependencyInstallInfo } from './tunnels/install-help.js';
 import { TUNNEL_PROVIDER_NGROK } from './tunnels/types.js';
 import type { TunnelController } from './tunnels/types.js';
+import { ownTunnelProcess } from './tunnels/provider-process.js';
 
 const DEFAULT_STARTUP_TIMEOUT_MS = 30000;
 const NGROK_API_URL = 'http://127.0.0.1:4040/api/tunnels';
@@ -269,15 +270,17 @@ async function fetchNgrokPublicUrl(fetchImpl: typeof fetch = globalThis.fetch): 
   }
 }
 
-export async function startNgrokQuickTunnel({ port }: { port: number | null }): Promise<TunnelController & {
+export async function startNgrokQuickTunnel({ port, signal }: { port: number | null; signal?: AbortSignal | undefined }): Promise<TunnelController & {
   process: ReturnType<typeof spawnNgrok>;
 }> {
   const ngrokCheck = await checkNgrokAvailable();
+  signal?.throwIfAborted();
   if (!ngrokCheck.available) {
     throw new Error(getNgrokInstallInfo().message);
   }
 
   const authtokenCheck = await checkNgrokAuthtokenConfigured(ngrokCheck.path);
+  signal?.throwIfAborted();
   if (!authtokenCheck.configured) {
     throw new Error(`ngrok authtoken is not configured. ${authtokenCheck.detail || NGROK_AUTHTOKEN_HELP}`);
   }
@@ -290,6 +293,8 @@ export async function startNgrokQuickTunnel({ port }: { port: number | null }): 
     ['http', '--log=stdout', '--log-format=json', `127.0.0.1:${port}`],
     ngrokCheck.path ?? 'ngrok',
   );
+  const stop = ownTunnelProcess(child);
+  child.on('error', error => { console.error(`Ngrok error: ${error.message}`); });
   let publicUrl: string | null = null;
   const recentOutput: string[] = [];
 
@@ -322,7 +327,7 @@ export async function startNgrokQuickTunnel({ port }: { port: number | null }): 
     process.stderr.write(text);
   });
 
-  await new Promise<void>((resolve, reject) => {
+  const ready = new Promise<void>((resolve, reject) => {
     let settled = false;
     const finish = <T>(handler: (value: T) => void, value: T): void => {
       if (settled) {
@@ -333,16 +338,18 @@ export async function startNgrokQuickTunnel({ port }: { port: number | null }): 
       clearInterval(checkReady);
       child.off('error', onError);
       child.off('exit', onExit);
+      signal?.removeEventListener('abort', onAbort);
       handler(value);
     };
 
     const timeout = setTimeout(() => {
-      try { child.kill('SIGINT'); } catch { /* ignore */ }
       finish(reject, new Error(appendNgrokOutputSummary('Ngrok tunnel URL not received within 30 seconds', recentOutput)));
     }, DEFAULT_STARTUP_TIMEOUT_MS);
 
     const checkReady = setInterval(async () => {
-      publicUrl = publicUrl || await fetchNgrokPublicUrl();
+      const observedUrl = publicUrl || await fetchNgrokPublicUrl();
+      if (settled) return;
+      publicUrl ??= observedUrl;
       if (publicUrl) {
         finish(resolve, undefined);
       }
@@ -355,21 +362,24 @@ export async function startNgrokQuickTunnel({ port }: { port: number | null }): 
     const onExit = (code: number | null): void => {
       finish(reject, new Error(appendNgrokOutputSummary(`Ngrok exited while starting (code ${code ?? 'unknown'})`, recentOutput)));
     };
+    const onAbort = () => finish(reject, signal?.reason ?? new Error('Ngrok startup was stopped'));
 
     child.once('error', onError);
     child.once('exit', onExit);
+    signal?.addEventListener('abort', onAbort, { once: true });
+    if (signal?.aborted) onAbort();
   });
+  try {
+    await ready;
+  } catch (error) {
+    await stop();
+    throw error;
+  }
 
   return {
     mode: 'quick' as const,
-    stop: () => {
-      try {
-        child.kill('SIGINT');
-      } catch {
-        // Ignore.
-      }
-    },
+    stop,
     process: child,
-    getPublicUrl: () => publicUrl,
+    getPublicUrl: () => child.exitCode === null && child.signalCode === null ? publicUrl : null,
   };
 }

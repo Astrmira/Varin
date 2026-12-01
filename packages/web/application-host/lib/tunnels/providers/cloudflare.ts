@@ -245,6 +245,7 @@ export function createCloudflareTunnelProvider(): TunnelProvider {
           token: request.token,
           hostname: request.hostname,
           tokenFilePath: undefined,
+          signal: context.signal,
         });
         return { ...controller, mode: TUNNEL_MODE_MANAGED_REMOTE };
       }
@@ -253,6 +254,7 @@ export function createCloudflareTunnelProvider(): TunnelProvider {
         const controller = await startCloudflareManagedLocalTunnel({
           configPath: request.configPath,
           hostname: request.hostname,
+          signal: context.signal,
         });
         return { ...controller, mode: TUNNEL_MODE_MANAGED_LOCAL };
       }
@@ -263,12 +265,11 @@ export function createCloudflareTunnelProvider(): TunnelProvider {
 
       const controller = await startCloudflareQuickTunnel({
         originUrl: context.originUrl,
+        signal: context.signal,
       });
       return { ...controller, mode: TUNNEL_MODE_QUICK };
     },
-    stop: (controller) => {
-      controller?.stop?.();
-    },
+    stop: controller => controller.stop?.(),
     resolvePublicUrl: (controller) => controller?.getPublicUrl?.() ?? null,
     getMetadata: (controller) => ({
       configPath: controller?.getEffectiveConfigPath?.() ?? null,

@@ -19,11 +19,13 @@ This module contains tunnel provider orchestration for Varin, including provider
 
 `createTunnelService` accepts an optional Host-owned `getStartContext(request)` for provider backends. When supplied, its values override start options; without it, existing Cloudflare/ngrok loopback behavior is unchanged. Explicit unsupported start providers/modes fail rather than falling back to another provider.
 
+Cloudflare and ngrok start, replace, and stop through the same transition queue. A stop aborts startup, waits for the original child and its pipes to close, and releases any controller returned during startup. Host shutdown also closes admission. HTTP route failures leave the controller with that lifecycle so a failed replacement or retry cannot orphan a running provider. Legacy tunnels, self-hosted access, and operator ingress share one Host slot. An opening or active backend retains its lease through shutdown or disable.
+
 The existing-proxy adapter has its own `reverse-proxy` provider/mode and `reverseProxy` configuration (`publicOrigin`, `backend.host`, `backend.port`). The origin must be HTTPS without credentials, a non-root path, query, or fragment. The backend port is fixed, not dynamically reassigned on conflicts. Only the injected `openPublicIngress` may bind it; the adapter does not create another server or auth owner. That opener must finish binding a **guarded, initially disabled** listener before returning. The adapter enables it after validating the bound port, disables it synchronously on stop, and returns an idempotent asynchronous close operation.
 
 `getPublicUrl()` is an address, not a readiness assertion. `getEndpointVerification()` and the service's `endpointVerification` result are `unverified` for the existing-proxy adapter; legacy providers return `null` until they supply evidence. Public HTTPS, current-Host identity, and full proxy reachability have not been checked merely because the local listener is bound.
 
-The adapter is intentionally **not registered in the legacy Cloudflare/ngrok registry**. The self-hosted lifecycle below calls it directly because legacy stop and URL-based status do not represent asynchronous release or endpoint verification. The adapter itself does not run the public HTTPS check; the assembled Host owner below does.
+The self-hosted lifecycle calls the existing-proxy adapter directly and exposes its configured and active revisions. The assembled Host owner performs public HTTPS verification.
 
 ## Public exports (`routes.ts`)
 - `createTunnelRoutesRuntime(dependencies)`: creates tunnel routes runtime and helpers.

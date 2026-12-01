@@ -484,6 +484,13 @@ export function createComputerRuntime({ kernel, runtime, computers, enabled }: {
     removers.push(kernel.onToolReleased(wake), runtime.onReady(wake), runtime.onEvent(event => { if (event.stream === 'durable') wake(); }));
     wake();
   };
-  const stop = () => { stopped = true; for (const remove of removers.splice(0)) remove(); };
+  const stop = async () => {
+    stopped = true;
+    for (const remove of removers.splice(0)) remove();
+    // Planning may already be reading the owners of accepted assignments.
+    // Wait for it before draining any final release or decision it scheduled.
+    await planning?.catch(() => undefined);
+    await Promise.allSettled([...executionTasks.values(), ...requestTasks.values()]);
+  };
   return { capability, user, resolve, prepareConfiguration, acceptControlEvent, cancelControlEvents, reconcileExecutions, start, stop };
 }

@@ -1,6 +1,7 @@
 import { describe, expect, it } from 'vitest';
 
 import { createTunnelService } from './index.js';
+import { createExternalAccessSlot } from './external-access-runtime.js';
 import {
   TUNNEL_INTENT_EPHEMERAL_PUBLIC,
   TUNNEL_MODE_QUICK,
@@ -61,7 +62,7 @@ describe('createTunnelService', () => {
     const started = await service.start({}, { activePort: 3000, originUrl: 'http://127.0.0.1:3000' });
     expect(started.endpointVerification).toBe('unverified');
     expect(service.getEndpointVerification()).toBe('unverified');
-    service.stop();
+    await service.stop();
     expect(service.getEndpointVerification()).toBeNull();
   });
 
@@ -175,5 +176,45 @@ describe('createTunnelService', () => {
     expect(ngrokStarted).toBe(true);
     expect(result.provider).toBe(TUNNEL_PROVIDER_NGROK);
     expect(result.publicUrl).toBe('https://demo.ngrok-free.app');
+  });
+
+  it('releases a provider that finishes starting after Host shutdown begins', async () => {
+    let controller: TunnelController | null = null;
+    let enter!: () => void;
+    let publish!: (value: TunnelController) => void;
+    let release!: () => void;
+    const entered = new Promise<void>(resolve => { enter = resolve; });
+    const opening = new Promise<TunnelController>(resolve => { publish = resolve; });
+    const stopping = new Promise<void>(resolve => { release = resolve; });
+    const slot = createExternalAccessSlot();
+    let signal: AbortSignal | undefined;
+    const provider = createProvider({
+      provider: TUNNEL_PROVIDER_CLOUDFLARE,
+      start: (_request, context) => { signal = context.signal; enter(); return opening; },
+    });
+    const service = createTunnelService({
+      registry: createRegistry({ [TUNNEL_PROVIDER_CLOUDFLARE]: provider }),
+      getController: () => controller,
+      setController: value => { controller = value; },
+      getActivePort: () => 3000,
+      reserveIngress: () => slot.reserve('tunnel')!,
+    });
+    const start = service.start({});
+    await entered;
+    const rejected = expect(start).rejects.toMatchObject({ code: 'startup_cancelled' });
+    const shutdown = service.close();
+    expect(signal?.aborted).toBe(true);
+    publish({ mode: TUNNEL_MODE_QUICK, getPublicUrl: () => 'https://late.example', stop: () => stopping });
+    await rejected;
+    await expect(service.start({})).rejects.toMatchObject({ code: 'startup_cancelled' });
+    expect(controller).toBeNull();
+    expect(slot.reserve('self-hosted')).toBeNull();
+    release();
+    await shutdown;
+    expect(service.getPublicUrl()).toBeNull();
+    expect(controller).toBeNull();
+    const releaseSelfHosted = slot.reserve('self-hosted');
+    expect(releaseSelfHosted).toBeTypeOf('function');
+    releaseSelfHosted?.();
   });
 });

@@ -74,6 +74,7 @@ export interface TunnelAvailability extends Record<string, unknown> {
 export interface TunnelStartContext extends Record<string, unknown> {
   activePort: number | null;
   originUrl?: string | undefined;
+  signal?: AbortSignal | undefined;
 }
 
 export interface TunnelProvider {

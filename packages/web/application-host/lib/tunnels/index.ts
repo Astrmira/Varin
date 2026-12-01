@@ -20,7 +20,7 @@ export interface TunnelServiceDependencies {
   // Supplied only by Host wiring, never copied from an HTTP request body.
   getStartContext?(request: TunnelStartRequest): TunnelStartContext | Promise<TunnelStartContext>;
   onQuickTunnelWarning?: (() => void) | undefined;
-  reserveStart?: (() => () => void) | undefined;
+  reserveIngress?: (() => () => void) | undefined;
   registry: Pick<TunnelProviderRegistry, 'get'>;
   setController(controller: TunnelController | null): void;
 }
@@ -32,7 +32,7 @@ export function createTunnelService({
   getActivePort,
   getStartContext,
   onQuickTunnelWarning,
-  reserveStart,
+  reserveIngress,
 }: TunnelServiceDependencies) {
   if (!registry) {
     throw new Error('Tunnel service requires a provider registry');
@@ -54,21 +54,22 @@ export function createTunnelService({
     return controller.provider as TunnelProviderId;
   };
 
-  const stop = (): boolean => {
-    const controller = getController();
-    if (!controller) {
-      return false;
-    }
-
+  let releaseIngress: (() => void) | undefined;
+  let lateController: TunnelController | undefined;
+  const stopController = (controller: TunnelController) => {
     const providerId = typeof controller.provider === 'string' ? controller.provider : '';
     const provider = providerId ? registry.get(providerId) : null;
-    if (provider?.stop) {
-      provider.stop(controller);
-    } else {
-      controller.stop?.();
-    }
+    return provider ? provider.stop(controller) : controller.stop?.();
+  };
+
+  const stopActive = async () => {
+    const controller = getController() ?? lateController;
+    if (!controller) return;
+    await stopController(controller);
     setController(null);
-    return true;
+    lateController = undefined;
+    releaseIngress?.();
+    releaseIngress = undefined;
   };
 
   const checkAvailability = async (providerId: unknown): Promise<TunnelAvailability> => {
@@ -80,19 +81,33 @@ export function createTunnelService({
     return result;
   };
 
-  // Mutex to prevent concurrent tunnel starts from orphaning child processes.
-  let startLock: Promise<void> = Promise.resolve();
+  let transitions = Promise.resolve();
+  let stopRevision = 0;
+  let opening: AbortController | undefined;
+  let shutdown: Promise<void> | undefined;
+  const enqueue = <T>(operation: () => Promise<T>) => {
+    const pending = transitions.then(operation);
+    transitions = pending.then(() => undefined, () => undefined);
+    return pending;
+  };
+  const stop = () => {
+    stopRevision += 1;
+    opening?.abort(new TunnelServiceError('startup_cancelled', 'Tunnel startup was stopped'));
+    return enqueue(stopActive);
+  };
+  const close = () => shutdown ??= stop();
 
   const start = async (rawRequest: Record<string, unknown>, options: Record<string, unknown> = {}) => {
-    const releaseReservation = reserveStart?.();
-    let releaseLock: () => void = () => undefined;
-    const lockPromise = new Promise<void>((resolve) => { releaseLock = resolve; });
-    const previousLock = startLock;
-    startLock = lockPromise;
-
-    await previousLock;
-
-    try {
+    if (shutdown) throw new TunnelServiceError('startup_cancelled', 'Application Host is shutting down');
+    let releaseReservation = reserveIngress?.();
+    const launch = new AbortController();
+    const revision = stopRevision;
+    const ensureStarting = () => {
+      if (revision !== stopRevision) throw new TunnelServiceError('startup_cancelled', 'Tunnel startup was stopped');
+    };
+    return enqueue(async () => {
+      ensureStarting();
+      opening = launch;
       const request = normalizeTunnelStartRequest(rawRequest);
       const provider = registry.get(request.provider);
 
@@ -108,13 +123,15 @@ export function createTunnelService({
       const activeMode = resolveActiveMode();
       const activeProvider = resolveActiveProvider();
 
-      if (publicUrl && (activeMode !== request.mode || activeProvider !== request.provider)) {
-        stop();
+      if (lateController || (getController() && (!publicUrl || activeMode !== request.mode || activeProvider !== request.provider))) {
+        await stopActive();
+        ensureStarting();
         publicUrl = null;
       }
 
       if (!publicUrl) {
         const availability = await provider.checkAvailability();
+        ensureStarting();
         if (!availability?.available) {
           const missingDependencyMessage = typeof availability?.message === 'string' && availability.message.trim().length > 0
             ? availability.message
@@ -133,7 +150,8 @@ export function createTunnelService({
           const context = getStartContext
             ? { ...options, originUrl: undefined, ...await getStartContext(request) }
             : { activePort, originUrl, ...options };
-          controller = await provider.start(request, context);
+          ensureStarting();
+          controller = await provider.start(request, { ...context, signal: launch.signal });
         } catch (error) {
           if (error instanceof TunnelServiceError) {
             throw error;
@@ -144,11 +162,18 @@ export function createTunnelService({
           throw new TunnelServiceError('startup_failed', message);
         }
         controller.provider = request.provider;
+        releaseIngress = releaseReservation;
+        releaseReservation = undefined;
+        // The queued stop owns a late result without publishing its endpoint.
+        if (revision !== stopRevision) {
+          lateController = controller;
+          ensureStarting();
+        }
         setController(controller);
 
         publicUrl = provider.resolvePublicUrl(controller);
         if (!publicUrl) {
-          stop();
+          await stopActive();
           throw new TunnelServiceError('startup_failed', 'Tunnel started but no public URL was assigned');
         }
 
@@ -165,10 +190,10 @@ export function createTunnelService({
         providerMetadata: provider.getMetadata?.(getController()) ?? null,
         endpointVerification: getController()?.getEndpointVerification?.() ?? null,
       };
-    } finally {
-      releaseLock();
+    }).finally(() => {
+      if (opening === launch) opening = undefined;
       releaseReservation?.();
-    }
+    });
   };
 
   const getPublicUrl = (): string | null => {
@@ -195,6 +220,7 @@ export function createTunnelService({
   return {
     start,
     stop,
+    close,
     checkAvailability,
     getPublicUrl,
     getProviderMetadata,

@@ -8,6 +8,7 @@ import {
   resolveExecutableLaunchTarget,
 } from './tunnels/executable-search.js';
 import type { TunnelController } from './tunnels/types.js';
+import { ownTunnelProcess } from './tunnels/provider-process.js';
 
 const TRY_CF_URL_REGEX = /https:\/\/[a-z0-9-]+\.trycloudflare\.com/i;
 
@@ -309,7 +310,7 @@ export function inspectManagedLocalCloudflareConfig({
 
 async function waitForManagedTunnelReady(
   child: ReturnType<typeof spawnCloudflared>,
-  { modeLabel }: { modeLabel: string },
+  { modeLabel, signal }: { modeLabel: string; signal?: AbortSignal | undefined },
 ): Promise<void> {
   await new Promise<void>((resolve, reject) => {
     let settled = false;
@@ -325,6 +326,8 @@ async function waitForManagedTunnelReady(
       child.stdout?.off('data', onStdout);
       child.stderr?.off('data', onStderr);
       child.off('exit', onExit);
+      child.off('error', onError);
+      signal?.removeEventListener('abort', onAbort);
       handler(value);
     };
 
@@ -357,10 +360,13 @@ async function waitForManagedTunnelReady(
     const onExit = (code: number | null): void => {
       finish(reject, new Error(`Cloudflared exited while starting ${modeLabel} (code ${code ?? 'unknown'})`));
     };
+    const onError = (error: Error) => finish(reject, error);
+    const onAbort = () => finish(reject, signal?.reason);
 
     child.stdout?.on('data', onStdout);
     child.stderr?.on('data', onStderr);
     child.once('exit', onExit);
+    child.once('error', onError);
 
     const fallbackTimer = setTimeout(() => {
       if (sawOutput) {
@@ -371,13 +377,16 @@ async function waitForManagedTunnelReady(
     const hardTimeout = setTimeout(() => {
       finish(reject, new Error(`Timed out waiting for cloudflared to initialize ${modeLabel}. Check your tunnel config and credentials.`));
     }, MANAGED_TUNNEL_STARTUP_TIMEOUT_MS);
+    signal?.addEventListener('abort', onAbort, { once: true });
+    if (signal?.aborted) onAbort();
   });
 }
 
-export async function startCloudflareQuickTunnel({ originUrl }: { originUrl: string }): Promise<TunnelController & {
+export async function startCloudflareQuickTunnel({ originUrl, signal }: { originUrl: string; signal?: AbortSignal | undefined }): Promise<TunnelController & {
   process: ReturnType<typeof spawnCloudflared>;
 }> {
   const cfCheck = await checkCloudflaredAvailable();
+  signal?.throwIfAborted();
 
   if (!cfCheck.available) {
     printCloudflareTunnelInstallHelp();
@@ -389,32 +398,9 @@ export async function startCloudflareQuickTunnel({ originUrl }: { originUrl: str
   const tempDir = fs.mkdtempSync(path.join(os.tmpdir(), 'varin-cf-'));
 
   const child = spawnCloudflared(['tunnel', '--url', originUrl], { HOME: tempDir }, cfCheck.path ?? 'cloudflared');
+  const stop = ownTunnelProcess(child);
 
   let publicUrl: string | null = null;
-  let tunnelReady = false;
-
-  const onData = (chunk: string | Buffer, isStderr: boolean): void => {
-    const text = chunk.toString('utf8');
-
-    if (!tunnelReady) {
-      const match = text.match(TRY_CF_URL_REGEX);
-      if (match) {
-        publicUrl = match[0];
-        tunnelReady = true;
-      }
-    }
-
-    process.stderr.write(isStderr ? text : '');
-  };
-
-  child.stdout.on('data', (chunk) => onData(chunk, false));
-  child.stderr.on('data', (chunk) => onData(chunk, true));
-
-  child.on('error', (error) => {
-    console.error(`Cloudflared error: ${error.message}`);
-    cleanupTempDir();
-  });
-
   const cleanupTempDir = (): void => {
     try {
       if (fs.existsSync(tempDir)) {
@@ -424,45 +410,50 @@ export async function startCloudflareQuickTunnel({ originUrl }: { originUrl: str
       // Ignore cleanup errors
     }
   };
+  child.once('close', cleanupTempDir);
+  child.on('error', error => { console.error(`Cloudflared error: ${error.message}`); });
+  child.stdout.resume();
+  child.stderr.on('data', chunk => { process.stderr.write(chunk); });
 
-  await new Promise<void>((resolve, reject) => {
-    const timeout = setTimeout(() => {
-      if (!publicUrl) {
-        try { child.kill('SIGINT'); } catch { /* ignore */ }
-        cleanupTempDir();
-        reject(new Error('Tunnel URL not received within 30 seconds'));
-      }
-    }, DEFAULT_STARTUP_TIMEOUT_MS);
-
-    const checkReady = setInterval(() => {
-      if (publicUrl) {
+  try {
+    await new Promise<void>((resolve, reject) => {
+      const finish = (error?: unknown) => {
         clearTimeout(timeout);
-        clearInterval(checkReady);
-        resolve();
-      }
-    }, 100);
-
-    child.on('exit', (code) => {
-      clearTimeout(timeout);
-      clearInterval(checkReady);
-      cleanupTempDir();
-      if (code !== null && code !== 0) {
-        reject(new Error(`Cloudflared exited with code ${code}`));
-      }
+        child.stdout.off('data', scan);
+        child.stderr.off('data', scan);
+        child.off('exit', onExit);
+        child.off('error', finish);
+        signal?.removeEventListener('abort', onAbort);
+        if (error === undefined) resolve();
+        else reject(error);
+      };
+      const scan = (chunk: string | Buffer) => {
+        const match = chunk.toString().match(TRY_CF_URL_REGEX);
+        if (match) {
+          publicUrl = match[0];
+          finish();
+        }
+      };
+      const onExit = (code: number | null) => finish(new Error(`Cloudflared exited while starting (code ${code ?? 'unknown'})`));
+      const onAbort = () => finish(signal?.reason ?? new Error('Cloudflared startup was stopped'));
+      const timeout = setTimeout(() => finish(new Error('Tunnel URL not received within 30 seconds')), DEFAULT_STARTUP_TIMEOUT_MS);
+      child.stdout.on('data', scan);
+      child.stderr.on('data', scan);
+      child.once('exit', onExit);
+      child.once('error', finish);
+      signal?.addEventListener('abort', onAbort, { once: true });
+      if (signal?.aborted) onAbort();
     });
-  });
+  } catch (error) {
+    await stop();
+    throw error;
+  }
 
   return {
     mode: TUNNEL_MODE_QUICK,
-    stop: () => {
-      try {
-        child.kill('SIGINT');
-      } catch {
-        // Ignore
-      }
-    },
+    stop,
     process: child,
-    getPublicUrl: () => publicUrl,
+    getPublicUrl: () => child.exitCode === null && child.signalCode === null ? publicUrl : null,
   };
 }
 
@@ -470,10 +461,12 @@ export async function startCloudflareManagedRemoteTunnel({
   token,
   hostname,
   tokenFilePath,
-}: { token: unknown; hostname: unknown; tokenFilePath?: string | undefined }): Promise<TunnelController & {
+  signal,
+}: { token: unknown; hostname: unknown; tokenFilePath?: string | undefined; signal?: AbortSignal | undefined }): Promise<TunnelController & {
   process: ReturnType<typeof spawnCloudflared>;
 }> {
   const cfCheck = await checkCloudflaredAvailable();
+  signal?.throwIfAborted();
 
   if (!cfCheck.available) {
     printCloudflareTunnelInstallHelp();
@@ -501,6 +494,7 @@ export async function startCloudflareManagedRemoteTunnel({
   }
 
   const child = spawnCloudflared(['tunnel', 'run', '--token-file', effectiveTokenFilePath], {}, cfCheck.path ?? 'cloudflared');
+  const stop = ownTunnelProcess(child);
   const publicUrl = `https://${normalizedHost}`;
 
   child.stdout.on('data', () => {
@@ -529,40 +523,32 @@ export async function startCloudflareManagedRemoteTunnel({
     cleanupTempTokenFile();
   });
 
-  child.on('exit', () => {
-    cleanupTempTokenFile();
-  });
+  child.once('close', cleanupTempTokenFile);
 
   try {
-    await waitForManagedTunnelReady(child, { modeLabel: 'managed-remote tunnel' });
+    await waitForManagedTunnelReady(child, { modeLabel: 'managed-remote tunnel', signal });
   } catch (error) {
-    try { child.kill('SIGINT'); } catch { /* ignore */ }
-    cleanupTempTokenFile();
+    await stop();
     throw error;
   }
 
   return {
     mode: TUNNEL_MODE_MANAGED_REMOTE,
-    stop: () => {
-      try {
-        child.kill('SIGINT');
-      } catch {
-        // Ignore
-      }
-      cleanupTempTokenFile();
-    },
+    stop,
     process: child,
-    getPublicUrl: () => publicUrl,
+    getPublicUrl: () => child.exitCode === null && child.signalCode === null ? publicUrl : null,
   };
 }
 
 export async function startCloudflareManagedLocalTunnel({
   configPath,
   hostname,
-}: { configPath: unknown; hostname: unknown }): Promise<TunnelController & {
+  signal,
+}: { configPath: unknown; hostname: unknown; signal?: AbortSignal | undefined }): Promise<TunnelController & {
   process: ReturnType<typeof spawnCloudflared>;
 }> {
   const cfCheck = await checkCloudflaredAvailable();
+  signal?.throwIfAborted();
 
   if (!cfCheck.available) {
     printCloudflareTunnelInstallHelp();
@@ -596,6 +582,7 @@ export async function startCloudflareManagedLocalTunnel({
   args.push('run');
 
   const child = spawnCloudflared(args, {}, cfCheck.path ?? 'cloudflared');
+  const stop = ownTunnelProcess(child);
   const publicUrl = `https://${resolvedHost}`;
 
   child.stdout.on('data', () => {
@@ -612,23 +599,17 @@ export async function startCloudflareManagedLocalTunnel({
   });
 
   try {
-    await waitForManagedTunnelReady(child, { modeLabel: 'managed-local tunnel' });
+    await waitForManagedTunnelReady(child, { modeLabel: 'managed-local tunnel', signal });
   } catch (error) {
-    try { child.kill('SIGINT'); } catch { /* ignore */ }
+    await stop();
     throw error;
   }
 
   return {
     mode: TUNNEL_MODE_MANAGED_LOCAL,
-    stop: () => {
-      try {
-        child.kill('SIGINT');
-      } catch {
-        // Ignore
-      }
-    },
+    stop,
     process: child,
-    getPublicUrl: () => publicUrl,
+    getPublicUrl: () => child.exitCode === null && child.signalCode === null ? publicUrl : null,
     getResolvedHostname: () => resolvedHost,
     getEffectiveConfigPath: () => effectiveConfigPath,
   };

@@ -119,12 +119,10 @@ export function createNgrokTunnelProvider(): TunnelProvider {
       if (request.mode !== TUNNEL_MODE_QUICK) {
         throw new TunnelServiceError('mode_unsupported', `Ngrok only supports '${TUNNEL_MODE_QUICK}' mode right now`);
       }
-      const controller = await startNgrokQuickTunnel({ port: context.activePort });
+      const controller = await startNgrokQuickTunnel({ port: context.activePort, signal: context.signal });
       return { ...controller, mode: TUNNEL_MODE_QUICK };
     },
-    stop: (controller) => {
-      controller?.stop?.();
-    },
+    stop: controller => controller.stop?.(),
     resolvePublicUrl: (controller) => controller?.getPublicUrl?.() ?? null,
     getMetadata: () => null,
   };

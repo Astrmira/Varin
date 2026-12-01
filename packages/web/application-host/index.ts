@@ -257,9 +257,9 @@ import { resolveBotModelSelection } from './lib/bots/bot-model.js';
 import { createBotLifecycleRuntime } from './lib/bots/bot-lifecycle-runtime.js';
 import { registerBotRoutes } from './lib/bots/bot-routes.js';
 import { createBotPresencePublisher } from './lib/bots/bot-presence.js';
-import { createComputerService } from './lib/computer/computer-service.js';
+import { createHostComputers } from './lib/computer/host-computers.js';
 import { ComputerError } from './lib/computer/computer-error.js';
-import { createComputerRuntime, COMPUTER_CAPABILITY } from './lib/kernel/computer-runtime.js';
+import { COMPUTER_CAPABILITY } from './lib/kernel/computer-runtime.js';
 import { createEnvironmentForwardJobRuntime, ENVIRONMENT_FORWARD_CAPABILITY } from './lib/kernel/environment-forward-runtime.js';
 
 import { HostSshManager } from './lib/connections/ssh-manager.js';
@@ -329,6 +329,7 @@ import { PluginEventSources } from './lib/extensions/event-sources.js';
 import { PluginEventTransport, registerPluginEventTransportRoutes } from './lib/extensions/event-transport.js';
 import { createManagedTunnelConfigRuntime } from './lib/tunnels/managed-config.js';
 import { createSelfHostedAccess } from './lib/tunnels/self-hosted-access.js';
+import { createExternalAccessSlot } from './lib/tunnels/external-access-runtime.js';
 import { EXTERNAL_ACCESS_SETTINGS_KEY, readExternalAccessRecord } from './lib/tunnels/external-access-config.js';
 import { registerExternalAccessRoutes } from './lib/tunnels/external-access-routes.js';
 import { createExternalAccessDiagnostics } from './lib/tunnels/external-access-diagnostics.js';
@@ -995,15 +996,14 @@ async function startHost(options: StartWebUiServerOptions, resources: HostResour
     isDraining: () => isShuttingDown,
   });
   const externalIngress = externalIngressConfig ? createIngress(externalIngressConfig) : null;
-  let legacyReservations = 0;
-  let envOpening = 0;
-  let selfHostedReservations = 0;
-  const reserveLegacyStart = () => {
-    if (selfHostedReservations || envOpening || externalIngress?.enabled) {
+  const externalAccessSlot = createExternalAccessSlot();
+  let releaseOperatorIngress: (() => void) | undefined;
+  const reserveLegacyIngress = () => {
+    const release = externalAccessSlot.reserve('tunnel');
+    if (!release) {
       throw new TunnelServiceError('validation_error', 'Disable self-hosted external access before starting another tunnel.');
     }
-    legacyReservations++;
-    return () => { legacyReservations--; };
+    return release;
   };
   const frpcComponents = createFrpcComponentService({ dataDirectory: path.resolve(VARIN_DATA_DIR) });
   const selfHosted = createSelfHostedAccess({
@@ -1025,12 +1025,11 @@ async function startHost(options: StartWebUiServerOptions, resources: HostResour
       return changed;
     },
     reserve: () => {
-      if (externalIngress || legacyReservations || activeTunnelController) {
+      const release = externalIngress ? null : externalAccessSlot.reserve('self-hosted');
+      if (!release) {
         throw Object.assign(new Error('Another external access method is active'), { code: 'provider_in_use' });
       }
-      selfHostedReservations++;
-      let held = true;
-      return () => { if (held) { held = false; selfHostedReservations--; } };
+      return release;
     },
   });
   const externalAccessDiagnostics = createExternalAccessDiagnostics(() => externalIngress ?? selfHosted.getIngress());
@@ -1041,6 +1040,7 @@ async function startHost(options: StartWebUiServerOptions, resources: HostResour
   resources.own("externalIngress.close", async () => {
     unsubscribeExternalIngressRevocation();
     await externalIngress?.close();
+    releaseOperatorIngress?.();
     const managedStop = await selfHosted.shutdown();
     if (managedStop.state === 'failed') throw new Error('Self-hosted external access did not stop cleanly');
   });
@@ -1604,7 +1604,6 @@ async function startHost(options: StartWebUiServerOptions, resources: HostResour
   // ── Phase 2: Knowledge store, memory agent, observers ────────────
   let knowledgeVectors: KnowledgeVectorRuntime | null = null;
   const hostId = extensionRuntime.services.hostId;
-  const computerServiceRef: { current?: ReturnType<typeof createComputerService> } = {};
   const memoryOrganizerRef: { current?: ReturnType<typeof createMemoryOrganizer> } = {};
   const knowledgeStores = createHostKnowledgeStores({
     dataDir: VARIN_DATA_DIR,
@@ -1777,67 +1776,31 @@ async function startHost(options: StartWebUiServerOptions, resources: HostResour
     readSettings: async () => await readSettingsFromDisk() as Record<string, unknown>,
     updateSettings: (mutator) => updateSettingsOnDisk((current) => mutator(current as Record<string, unknown>) as typeof current),
   });
-  const desktopControlHolder = `desktop:${hostId}`;
   const managedMcpInteractionsOwner: { current?: ReturnType<typeof createManagedMcpInteractions> } = {};
   const managedMcpOwner: { current?: ReturnType<typeof createManagedMcpPreparer> } = {};
   const mcpTaskRuntimeOwner: { current?: ReturnType<typeof createMcpTaskRuntime> } = {};
   const mcpResourceRuntimeOwner: { current?: ReturnType<typeof createMcpResourceRuntime> } = {};
   const scriptRuntimeOwner: { current?: ReturnType<typeof createScriptRuntime> } = {};
   const collaborationOwner: { current?: ThreadCollaboration } = {};
-  const computerRuntimeOwner: { current?: ReturnType<typeof createComputerRuntime> } = {};
   const imageRuntimeOwner: { current?: ReturnType<typeof createImageRuntime> } = {};
   const extensionConfigurationListeners = new Set<() => void>();
   const researchDiscoveryOwner: { current?: ReturnType<typeof createResearchDiscoveryRuntime> } = {};
   const webRuntimeOwner: { current?: ReturnType<typeof createWebRuntime> } = {};
   const officeRuntimeOwner: { current?: ReturnType<typeof createOfficeRuntime> } = {};
   const browserRuntimeOwner: { current?: ReturnType<typeof createBrowserRuntime> } = {};
-  const resolveComputerWork = async (work: import('@varin/protocol').ComputerWorkRef) => {
-    if (!computerRuntimeOwner.current) throw new ComputerError('computer-owner-unavailable', 'The Agent Computer identity owner is unavailable');
-    return computerRuntimeOwner.current.resolve(work);
-  };
-  const computerService = createComputerService({
-    localControlHolder: options.onComputerControlsReady ? desktopControlHolder : undefined,
-    resolveActor: async work => (await resolveComputerWork(work))?.actor ?? null,
-    resolveScope: async work => (await resolveComputerWork(work))?.scope ?? null,
+  const computerHost = createHostComputers({
+    desktop: options,
+    emit: broadcastGlobalUiEvent,
     cancelExecutor: async (actor, desktopIds) => {
       if (!scriptRuntimeOwner.current) throw new ComputerError('computer-owner-unavailable', 'The original script executor is unavailable');
       await scriptRuntimeOwner.current.cancelComputer(actor.execution.runId, desktopIds);
     },
-    onAutomationInvalidated: (event) => broadcastGlobalUiEvent?.({ type: 'varin:computer-automation-invalidated', properties: event }),
-    onAutomationChange: (state) => {
-      // A previous Run can finish releasing input after the next one has started. Project the
-      // registry's current root execution, never publish that old cleanup as the new round's state.
-      void computerServiceRef.current?.automation.snapshot(state.rootWork).then(current => {
-        broadcastGlobalUiEvent?.({ type: 'varin:computer-automation', properties: current });
-      }).catch(error => console.error('[Computer] State projection failed:', errorMessage(error)));
-    },
-    onActivityChange: (entry) => broadcastGlobalUiEvent?.({ type: 'varin:computer-activity', properties: entry }),
-    onGesture: (gesture, localConsole) => { if (localConsole) options.onComputerGesture?.(gesture); },
-    onControlChange: control => options.onComputerControl?.(control),
-    controlWindows: options.computerControlWindows,
     client: kernelClient,
     hostId,
     dataDir: VARIN_DATA_DIR,
     appVersion: VARIN_VERSION,
     registerVmGuest: vmGuestRegistration.register,
     removeVmGuest: vmGuestRegistration.remove,
-    resolveWork: async (work) => {
-      const thread = await agentRuntime.thread(work.threadId).catch(error => {
-        if (error instanceof KernelClientError && error.code === 'not-found') return null;
-        throw error;
-      });
-      if (!thread) return null;
-      if (!thread.branches.some(branch => branch.branch_id === work.branchId)) return null;
-      return { scopeId: thread.bot_id ? botScopeId(thread.bot_id) : threadScopeId(thread.thread_id), threadId: thread.thread_id };
-    },
-    onControlEventCancel: async (command) => {
-      if (!computerRuntimeOwner.current) throw new ComputerError('computer-owner-unavailable', 'The Agent Computer input owner is unavailable');
-      await computerRuntimeOwner.current.cancelControlEvents(command);
-    },
-    onControlEvent: async (event) => {
-      if (!computerRuntimeOwner.current) throw new ComputerError('computer-owner-unavailable', 'The Computer input owner is unavailable; the original fact remains pending');
-      await computerRuntimeOwner.current.acceptControlEvent(event);
-    },
     // BC6: remote desktops are served by the same `desktopHosts` connection
     // settings managed-remote resolves — apiUrl + clientToken authenticate
     // Host-to-Host computer calls; no local credentials cross the wire.
@@ -1847,16 +1810,9 @@ async function startHost(options: StartWebUiServerOptions, resources: HostResour
     // (qemu:///system or qemu+ssh://…); virsh auth stays in the environment.
     vmProviders: async () => connectionPolicy.ssh ? configuredVmProviders(await readSettingsFromDisk() as unknown as Record<string, unknown>) : [],
   });
+  const computerService = computerHost.service;
   resources.own("process:computerService", () => computerService.dispose());
-  computerServiceRef.current = computerService;
-  options.onComputerControlsReady?.({
-    holderId: desktopControlHolder,
-    takeover: async () => { await computerService.takeover({ desktopId: 'local-console', holderId: desktopControlHolder }); },
-    handback: async () => { await computerService.handback({ desktopId: 'local-console', holderId: desktopControlHolder }); },
-    cancel: async () => {
-      await computerService.automation.cancelDesktop('local-console');
-    },
-  });
+  computerHost.publishDesktopControls();
   // BC1: unified memory domain. The same service backs the harness memory.*
   // methods, the UI routes, and later the background organizer — one writer
   // semantics for accepted/suggested, dedupe, correction, and forgetting.
@@ -1942,9 +1898,6 @@ async function startHost(options: StartWebUiServerOptions, resources: HostResour
   observeThreadIntegrationParentChange = (workspaceId, resourceIds) => {
     threadIntegrationCoordinator.invalidateWorkspace(workspaceId, resourceIds);
   };
-  void computerService.reconcileControlEvents().catch((error) => {
-    console.error('[Computer] Handback delivery will retry:', errorMessage(error));
-  });
   registerProjectTrustRoutes(app, projectTrust, uiAuthController.requireAuth);
   const modelsService = new ModelsService(VARIN_DATA_DIR, { settings: agentSettings, fetch: egressRuntime.fetch as typeof globalThis.fetch,
     directorySnapshot: modelDirectorySnapshot,
@@ -2235,13 +2188,12 @@ async function startHost(options: StartWebUiServerOptions, resources: HostResour
     subscribeConfiguration: listener => { extensionConfigurationListeners.add(listener); return () => extensionConfigurationListeners.delete(listener); },
     prepareConfiguration: async (run, required) => {
     if (!scriptRuntimeOwner.current) throw new Error('Script tool preparation is unavailable');
-    if (!computerRuntimeOwner.current) throw new ComputerError('computer-owner-unavailable', 'Computer tool preparation is unavailable');
     if (!webRuntimeOwner.current) throw new Error('Web tool preparation is unavailable');
     if (!researchDiscoveryOwner.current) throw new Error('Scholarly search tool preparation is unavailable');
     if (!imageRuntimeOwner.current) throw new Error('Image tool preparation is unavailable');
     if (!officeRuntimeOwner.current) throw new Error('Office tool preparation is unavailable');
     if (!browserRuntimeOwner.current) throw new Error('Browser tool preparation is unavailable');
-    let configuration = await computerRuntimeOwner.current.prepareConfiguration(run, required);
+    let configuration = await computerHost.requireExecution().prepareConfiguration(run, required);
     configuration = await scriptRuntimeOwner.current.prepareConfiguration(configuration, run.source, required, run.lazyWorkLocation);
     configuration = await webRuntimeOwner.current.prepareConfiguration(run, required, configuration);
     configuration = await researchDiscoveryOwner.current.prepareConfiguration(run, required, configuration);
@@ -2933,12 +2885,12 @@ async function startHost(options: StartWebUiServerOptions, resources: HostResour
     prepareDormantDefault: modelWorkLocations.prepareScriptDefault, withSourceUse: managedRemoteTargets.withSourceUse,
     onError: () => console.error('[Script] Original environment requires reconciliation') });
   resources.own("scriptRuntimeOwner.current?.dispose", () => scriptRuntimeOwner.current?.dispose());
-  computerRuntimeOwner.current = createComputerRuntime({ kernel: kernelClient, runtime: agentRuntime, computers: computerService, enabled: async runId => {
+  const computerExecution = computerHost.bindRuntime(agentRuntime, async runId => {
     const launch = await kernelClient.agentRuntimeRequest<import('./lib/kernel/protocol.generated.js').LaunchIntent | null, 'runtime.launch.inspect'>('runtime.launch.inspect', { runId });
     const workspace = launch?.selection.source?.resource_owner.kind === 'local' ? await documentsAuthority.admitWorkspaceRegistration(launch.selection.source.workspace_id) : undefined;
     return (await modelsService.settings.harness(workspace?.canonicalPath)).tools?.computer !== false;
-  } });
-  resources.own("computerRuntimeOwner.current?.stop", () => computerRuntimeOwner.current?.stop());
+  });
+  resources.own("computerExecution.stop", computerExecution.stop);
   const mcpInteractionRuntime = createMcpInteractionRuntime({kernel:kernelClient,runtime:agentRuntime,onError:()=>console.error('[MCP] Original user interaction requires reconciliation')});
   resources.own("mcpInteractionRuntime.dispose", () => mcpInteractionRuntime.dispose());
   agentRuntime.setMcpInteractionOwner(mcpInteractionRuntime);
@@ -2979,7 +2931,7 @@ async function startHost(options: StartWebUiServerOptions, resources: HostResour
   });
   resources.own("researchRuntime.dispose", () => researchRuntime.dispose());
   researchOwner.current = researchRuntime;
-  computerRuntimeOwner.current.start(error => console.error('[Computer] Native execution cleanup is unconfirmed:', error instanceof Error ? error.message : String(error)));
+  computerExecution.start(error => console.error('[Computer] Native execution cleanup is unconfirmed:', error instanceof Error ? error.message : String(error)));
   const pluginCredentials = new PluginCredentialCapability(extensionRuntime,
     new HostCredentialService(extensionRuntime.services.hostId, fileSecretStore(path.join(VARIN_DATA_DIR, 'plugin-credentials.json'))),
     new AuthorizationFlows());
@@ -2997,7 +2949,7 @@ async function startHost(options: StartWebUiServerOptions, resources: HostResour
   kernelClient.setFollowupEventOwner(createFollowupEventOwner(agentRuntime, pluginEventSources));
   const conversationOrganization = new ConversationOrganizationService({ runtime: agentRuntime, threads, external: externalAgents, readSettings: readSettingsFromDisk });
   registerConversationOrganizationRoutes(app, conversationOrganization, uiAuthController.requireAuth, (req, res) => uiAuthController!.resolveAuthContext(req, res));
-  registerThreadRoutes(app, threads, uiAuthController?.requireAuth ?? ((_request, _response, next) => next()), researchRuntime.user, computerRuntimeOwner.current.user, webRuntimeOwner.current.user, userIntegrations, pluginEventSources, threadWriteAdmission);
+  registerThreadRoutes(app, threads, uiAuthController?.requireAuth ?? ((_request, _response, next) => next()), researchRuntime.user, computerExecution.user, webRuntimeOwner.current.user, userIntegrations, pluginEventSources, threadWriteAdmission);
   if (authenticateInboxReplay) {
     app.post(INBOX_RECONCILE_PATH, async (req, res) => {
       const actor = await authenticateInboxReplay(req);
@@ -3398,7 +3350,7 @@ async function startHost(options: StartWebUiServerOptions, resources: HostResour
   resources.own("unregisterRunDriverCapability", unregisterRunDriverCapability);
   const unregisterScriptCapability = extensionRuntime.capabilities.register(SCRIPT_CAPABILITY, scriptRuntimeOwner.current.capability);
   resources.own("unregisterScriptCapability", unregisterScriptCapability);
-  const unregisterComputerCapability = extensionRuntime.capabilities.register(COMPUTER_CAPABILITY, computerRuntimeOwner.current.capability);
+  const unregisterComputerCapability = extensionRuntime.capabilities.register(COMPUTER_CAPABILITY, computerExecution.capability);
   resources.own("unregisterComputerCapability", unregisterComputerCapability);
   const unregisterBotGroupCapability = extensionRuntime.capabilities.register(BOT_GROUP_CAPABILITY, createBotGroupToolOwner(botGroupChats, agentRuntime));
   resources.own("unregisterBotGroupCapability", unregisterBotGroupCapability);
@@ -3585,8 +3537,12 @@ async function startHost(options: StartWebUiServerOptions, resources: HostResour
     remove: selfHosted.remove,
     actions: { enable: selfHosted.enable, disable: selfHosted.disable, retry: selfHosted.retry },
   });
-  tunnelRuntimeContext = tunnelWiringRuntime.initialize(app, port, reserveLegacyStart);
+  tunnelRuntimeContext = tunnelWiringRuntime.initialize(app, port, reserveLegacyIngress);
   const { tunnelService, startTunnelWithNormalizedRequest } = tunnelRuntimeContext;
+  resources.own("legacyTunnel.close", async () => {
+    tunnelAuthController.clearActiveTunnel();
+    await tunnelService.close();
+  });
   const relayService = createRelayService({
     crypto,
     readSettingsFromDisk,
@@ -3797,22 +3753,29 @@ async function startHost(options: StartWebUiServerOptions, resources: HostResour
   const setExternalIngressEnabled = async (enabled: boolean): Promise<void> => {
     if (!externalIngress) throw new Error('External ingress is not configured');
     if (enabled && isShuttingDown) throw new Error('Application Host is shutting down');
-    if (enabled && (legacyReservations || activeTunnelController)) {
-      throw new Error('Disable the active tunnel before enabling the environment-managed ingress');
+    if (!enabled) {
+      ingressActivation += 1;
+      externalIngress.setEnabled(false);
+      releaseOperatorIngress?.();
+      releaseOperatorIngress = undefined;
+      return;
     }
+    let release = externalAccessSlot.reserve('operator');
+    if (!release) throw new Error('Disable the active tunnel before enabling the environment-managed ingress');
     const activation = ++ingressActivation;
-    if (!enabled) { externalIngress.setEnabled(false); return; }
-    envOpening++;
     try {
       await externalIngress.listen();
       if (isShuttingDown || activation !== ingressActivation) return;
       externalIngress.setEnabled(true);
+      releaseOperatorIngress?.();
+      releaseOperatorIngress = release;
+      release = null;
       externalIngressError = undefined;
     } catch (error) {
       if (activation === ingressActivation) externalIngressError = error instanceof Error ? error.message : String(error);
       throw error;
     } finally {
-      envOpening--;
+      release?.();
     }
   };
   const controller: WebUiServerController = {
@@ -3844,6 +3807,7 @@ async function startHost(options: StartWebUiServerOptions, resources: HostResour
       ingressActivation += 1;
       externalIngress?.setEnabled(false);
       selfHosted.beginShutdown();
+      void tunnelService.close().catch(() => undefined);
       kernelClient.beginDraining();
       terminalRuntime?.beginDraining();
       realtimeProxyRuntime.beginDraining();

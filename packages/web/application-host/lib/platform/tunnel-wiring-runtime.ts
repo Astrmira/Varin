@@ -2,10 +2,14 @@ import { printTunnelWarning } from '../cloudflare-tunnel.js';
 import { createTunnelService } from '../tunnels/index.js';
 import { createTunnelRoutesRuntime } from '../tunnels/routes.js';
 import type { TunnelRoutesDependencies } from '../tunnels/routes.js';
+import type { TunnelController } from '../tunnels/types.js';
 import type { Express } from 'express';
 
 export const createTunnelWiringRuntime = (
-  dependencies: Omit<TunnelRoutesDependencies, 'getActivePort' | 'tunnelService'>,
+  dependencies: Omit<TunnelRoutesDependencies, 'getActivePort' | 'tunnelService'> & {
+    getActiveTunnelController(): TunnelController | null;
+    setActiveTunnelController(controller: TunnelController | null): void;
+  },
 ) => {
   const {
     crypto,
@@ -36,7 +40,7 @@ export const createTunnelWiringRuntime = (
     setRuntimeManagedRemoteTunnelToken,
   } = dependencies;
 
-  const initialize = (app: Express, initialPort: number, reserveStart?: () => () => void) => {
+  const initialize = (app: Express, initialPort: number, reserveIngress?: () => () => void) => {
     let activePort = initialPort;
 
     const tunnelService = createTunnelService({
@@ -44,7 +48,7 @@ export const createTunnelWiringRuntime = (
       getController: getActiveTunnelController,
       setController: setActiveTunnelController,
       getActivePort: () => activePort,
-      reserveStart,
+      reserveIngress,
       onQuickTunnelWarning: () => {
         printTunnelWarning();
       },
@@ -77,8 +81,6 @@ export const createTunnelWiringRuntime = (
       setRuntimeManagedRemoteTunnelHostname,
       getRuntimeManagedRemoteTunnelToken,
       setRuntimeManagedRemoteTunnelToken,
-      getActiveTunnelController,
-      setActiveTunnelController,
     });
 
     tunnelRoutesRuntime.registerRoutes(app);

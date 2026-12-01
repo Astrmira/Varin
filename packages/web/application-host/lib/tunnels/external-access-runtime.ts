@@ -77,6 +77,26 @@ export class ExternalAccessRuntimeError extends Error {
   }
 }
 
+type IngressOwner = 'tunnel' | 'self-hosted' | 'operator';
+
+/** Opening and active listeners hold the same slot until their resource is released. */
+export function createExternalAccessSlot() {
+  let holder: { owner: IngressOwner; leases: number } | undefined;
+  return {
+    reserve(owner: IngressOwner) {
+      if (holder && holder.owner !== owner) return null;
+      const reservation = holder ??= { owner, leases: 0 };
+      reservation.leases += 1;
+      let held = true;
+      return () => {
+        if (!held) return;
+        held = false;
+        if (--reservation.leases === 0) holder = undefined;
+      };
+    },
+  };
+}
+
 type Target<Config> = { config: Config; revision: number };
 type Active<Config> = Target<Config> & { resource: ExternalAccessResource; controller: AbortController };
 

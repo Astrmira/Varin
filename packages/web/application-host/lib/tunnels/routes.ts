@@ -1,5 +1,5 @@
 import type { Express, Request, Response } from 'express';
-import type { TunnelController, TunnelIntent, TunnelMode, TunnelProviderId } from './types.js';
+import type { TunnelIntent, TunnelMode, TunnelProviderId } from './types.js';
 import type { TunnelProviderRegistry } from './registry.js';
 
 type TunnelService = ReturnType<typeof import('./index.js').createTunnelService>;
@@ -15,7 +15,6 @@ export interface TunnelRoutesDependencies {
   URL: typeof URL;
   crypto: { randomUUID(): string };
   getActivePort(): number | null;
-  getActiveTunnelController(): TunnelController | null;
   getRuntimeManagedRemoteTunnelHostname(): string;
   getRuntimeManagedRemoteTunnelToken(): string;
   isSupportedTunnelMode: typeof import('./types.js').isSupportedTunnelMode;
@@ -28,7 +27,6 @@ export interface TunnelRoutesDependencies {
   readManagedRemoteTunnelConfigFromDisk: ManagedConfigRuntime['readManagedRemoteTunnelConfigFromDisk'];
   readSettingsFromDisk(): Promise<Record<string, unknown>>;
   resolveManagedRemoteTunnelToken: ManagedConfigRuntime['resolveManagedRemoteTunnelToken'];
-  setActiveTunnelController(controller: TunnelController | null): void;
   setRuntimeManagedRemoteTunnelHostname(value: string): void;
   setRuntimeManagedRemoteTunnelToken(value: string): void;
   tunnelAuthController: TunnelAuth;
@@ -69,8 +67,6 @@ export const createTunnelRoutesRuntime = (dependencies: TunnelRoutesDependencies
     setRuntimeManagedRemoteTunnelHostname,
     getRuntimeManagedRemoteTunnelToken,
     setRuntimeManagedRemoteTunnelToken,
-    getActiveTunnelController,
-    setActiveTunnelController,
   } = dependencies;
 
   const resolveActiveNormalizedTunnelMode = (): TunnelMode => {
@@ -630,11 +626,12 @@ export const createTunnelRoutesRuntime = (dependencies: TunnelRoutesDependencies
         });
       } catch (error) {
         console.error('Failed to start tunnel:', error);
-        setActiveTunnelController(null);
-        tunnelAuthController.clearActiveTunnel();
+        if (!tunnelService.getPublicUrl()) tunnelAuthController.clearActiveTunnel();
         if (error instanceof TunnelServiceError) {
           const status = error.code === 'missing_dependency'
             ? 400
+            : error.code === 'startup_cancelled'
+              ? 409
             : (error.code === 'validation_error' || error.code === 'provider_unsupported' || error.code === 'mode_unsupported'
               ? 422
               : 500);
@@ -644,7 +641,7 @@ export const createTunnelRoutesRuntime = (dependencies: TunnelRoutesDependencies
       }
     });
 
-    app.post('/api/varin/tunnel/stop', (_req, res) => {
+    app.post('/api/varin/tunnel/stop', async (_req, res) => {
       let revokedBootstrapCount = 0;
       let invalidatedSessionCount = 0;
       const activeTunnelId = tunnelAuthController.getActiveTunnelId();
@@ -655,13 +652,14 @@ export const createTunnelRoutesRuntime = (dependencies: TunnelRoutesDependencies
         invalidatedSessionCount = revoked.invalidatedSessionCount;
       }
 
-      if (getActiveTunnelController()) {
-        console.log('Stopping active tunnel (user requested)...');
-        tunnelService.stop();
-      }
-
       tunnelAuthController.clearActiveTunnel();
-      res.json({ ok: true, revokedBootstrapCount, invalidatedSessionCount });
+      try {
+        await tunnelService.stop();
+        res.json({ ok: true, revokedBootstrapCount, invalidatedSessionCount });
+      } catch (error) {
+        console.error('Failed to stop tunnel:', error);
+        res.status(500).json({ ok: false, error: 'Failed to stop tunnel', code: 'stop_failed' });
+      }
     });
   };
 
