@@ -2,6 +2,8 @@
 //! profile registry: Catalog retains immutable selection bodies and the original call.
 use super::*;
 use crate::execution::{RequestBinding, ToolSchema};
+use super::tool_content::LiveToolBinding;
+use std::sync::Arc;
 use crate::providers::auth::CredentialScope;
 use serde::Deserialize;
 
@@ -1095,62 +1097,76 @@ impl ChildDispatchRead {
     }
 }
 
+enum ChildInvocationBody {
+    Driver(super::driver::DriverCallMetadata),
+    Model { request_id: String, reference: Value },
+    Policy { action_id: String, node_id: String, reference: Value },
+}
+
 pub struct ChildInvocationRead {
     retrieval_source: Option<launches::SourceSelection>,
     organization_project_id: Option<String>,
-    body: Value,
-    context: crate::execution::ToolExecutionContext,
+    body: ChildInvocationBody,
+    live: Option<Arc<LiveToolBinding>>,
+    run_id: String,
     content: crate::content::ContentStore,
     _publication: crate::content::ContentPublication,
 }
 impl ChildInvocationRead {
     pub fn load(self) -> Result<ChildDispatchSelection> { self.load_for(true) }
     pub fn load_for(self, inherit_history: bool) -> Result<ChildDispatchSelection> {
-        use crate::execution::{RequestSnapshot, ToolOrigin};
+        use crate::execution::{PolicyGraphIntent, RequestSnapshot};
         let mut history = None;
-        let reference = match &self.context.origin {
-            ToolOrigin::Driver { invocation_id } => {
-                let original: super::driver::DriverCallMetadata = serde_json::from_value(self.body.clone())?;
-                if original.id != *invocation_id || original.run_id != self.context.run_id { return Err(RuntimeError::Conflict("driver dispatch owner changed".into())); }
-                let frozen: crate::execution::FrozenToolContext = serde_json::from_value(self.content.load(&original.frozen_ref)?)?;
+        let reference = match self.body {
+            ChildInvocationBody::Driver(original) => {
                 if inherit_history {
                     if let Some(reference) = &original.dispatch_history { history = Some(self.content.load_items(reference, &|| false)?); }
                 }
-                frozen.child_dispatch
+                match self.live.as_deref() {
+                    Some(LiveToolBinding::Driver { frozen, .. }) => frozen.child_dispatch.clone(),
+                    _ => {
+                        let frozen: crate::execution::FrozenToolContext = serde_json::from_value(self.content.load(&original.frozen_ref)?)?;
+                        frozen.child_dispatch
+                    }
+                }
             }
-            ToolOrigin::ModelStep { request_id } => {
-                if !inherit_history && self.body.get("dispatch").is_some() {
-                    let metadata = &self.body["dispatch"];
-                    if metadata["requestId"] != *request_id || metadata["runId"] != self.context.run_id {
+            ChildInvocationBody::Model { request_id, reference } => {
+                if let Some(LiveToolBinding::Model { snapshot, .. }) = self.live.as_deref() {
+                    if inherit_history { history = Some(snapshot.view.history.clone()); }
+                    snapshot.view.binding.child_dispatch.clone()
+                } else if !inherit_history && reference.get("dispatch").is_some() {
+                    let metadata = &reference["dispatch"];
+                    if metadata["requestId"] != request_id || metadata["runId"] != self.run_id {
                         return Err(RuntimeError::Invalid("dispatch request belongs to another origin".into()));
                     }
                     metadata.get("childDispatch").filter(|v| !v.is_null()).cloned()
                 } else {
-                    let snapshot: RequestSnapshot = self.content.load_snapshot(&self.body)?;
-                    if snapshot.view.request_id != *request_id || snapshot.view.run_id != self.context.run_id {
+                    let snapshot: RequestSnapshot = self.content.load_snapshot(&reference)?;
+                    if snapshot.view.request_id != request_id || snapshot.view.run_id != self.run_id {
                         return Err(RuntimeError::Invalid("dispatch request belongs to another origin".into()));
                     }
-                    history = Some(snapshot.view.history);
+                    if inherit_history { history = Some(snapshot.view.history); }
                     snapshot.view.binding.child_dispatch
                 }
             }
-            ToolOrigin::PolicyAction { action_id, node_id } => {
-                let body: super::policy_body::PolicyGraphBody = serde_json::from_value(self.content.load(&self.body)?)?;
-                if body.action_id != *action_id {
-                    return Err(RuntimeError::Invalid(
-                        "dispatch graph belongs to another origin".into(),
-                    ));
+            ChildInvocationBody::Policy { action_id, node_id, reference } => {
+                if let Some(LiveToolBinding::Policy { graph, .. }) = self.live.as_deref() {
+                    let PolicyGraphIntent::PolicyToolGraphV1 { dispatch_history, .. } = graph.as_ref();
+                    if inherit_history { history = dispatch_history.clone(); }
+                    graph.nodes().iter().find(|node| node.node.id == node_id)
+                        .ok_or_else(|| RuntimeError::NotFound("dispatch graph node".into()))?.context.child_dispatch.clone()
+                } else {
+                    let body: super::policy_body::PolicyGraphBody = serde_json::from_value(self.content.load(&reference)?)?;
+                    if body.action_id != action_id {
+                        return Err(RuntimeError::Invalid("dispatch graph belongs to another origin".into()));
+                    }
+                    if let Some(reference) = body.dispatch_history.as_ref().filter(|_| inherit_history) {
+                        history = Some(self.content.load_items(reference, &|| false)?);
+                    }
+                    body.nodes.into_iter().find(|node| node.node.id == node_id)
+                        .ok_or_else(|| RuntimeError::NotFound("dispatch graph node".into()))?.child_dispatch
                 }
-                if let Some(reference) = body.dispatch_history.as_ref().filter(|_| inherit_history) {
-                    history = Some(self.content.load_items(reference, &|| false)?);
-                }
-                body.nodes
-                    .into_iter()
-                    .find(|node| node.node.id == *node_id)
-                    .ok_or_else(|| RuntimeError::NotFound("dispatch graph node".into()))?
-                    .child_dispatch
             }
-            ToolOrigin::NestedCall { .. } => unreachable!("resolved root invocation"),
         }
         .ok_or_else(|| {
             RuntimeError::Invalid("dispatch has no frozen configuration selection".into())
@@ -1290,39 +1306,43 @@ impl Catalog {
             _ => None,
         };
         let context = super::tool_content::root_tool_context(&self.db, context, false)?;
-        let body = match &context.origin {
+        let (body, live) = match &context.origin {
             ToolOrigin::Driver { invocation_id } => {
                 let original = super::driver::driver_call_metadata(&self.db, invocation_id)?;
-                if original.run_id != context.run_id { return Err(RuntimeError::Conflict("driver dispatch Run changed".into())); }
+                if original.id != *invocation_id || original.run_id != context.run_id {
+                    return Err(RuntimeError::Conflict("driver dispatch Run changed".into()));
+                }
                 super::driver::require_driver(&self.db, &context.run_id, &original.driver_id)?;
-                serde_json::to_value(original)?
+                let binding = self.live_tool_bindings.lookup(invocation_id, &original.frozen_ref);
+                (ChildInvocationBody::Driver(original), binding)
             }
             ToolOrigin::ModelStep { request_id } => {
                 let step: ModelStep = record(&self.db, "model_steps", request_id)?;
                 if step.run_id != context.run_id {
                     return Err(RuntimeError::Invalid("dispatch request Run changed".into()));
                 }
-                step.request
+                let binding = self.live_tool_bindings.lookup(request_id, &step.request);
+                (ChildInvocationBody::Model { request_id: request_id.clone(), reference: step.request }, binding)
             }
-            ToolOrigin::PolicyAction { action_id, .. } => {
+            ToolOrigin::PolicyAction { action_id, node_id } => {
                 let operation = self.operation(action_id)?;
                 if operation.run_id != context.run_id {
                     return Err(RuntimeError::Invalid("dispatch policy Run changed".into()));
                 }
-                super::policy_body::PolicyActionMetadata::from_operation(&operation)?
+                let metadata = super::policy::graph_metadata(&operation)?
                     .ok_or_else(|| {
-                        RuntimeError::Invalid("dispatch origin is not a policy action".into())
-                    })?
-                    .body_ref()
-                    .clone()
+                        RuntimeError::Invalid("dispatch origin is not a policy graph".into())
+                    })?;
+                let binding = self.live_tool_bindings.lookup(action_id, metadata.body_ref());
+                (ChildInvocationBody::Policy { action_id: action_id.clone(), node_id: node_id.clone(), reference: metadata.body_ref().clone() }, binding)
             }
             ToolOrigin::NestedCall { .. } => unreachable!("resolved root invocation"),
         };
 
         Ok(ChildInvocationRead {
             retrieval_source, organization_project_id,
-            body,
-            context: context.clone(),
+            body, live,
+            run_id: context.run_id,
             content: self.content.clone(),
             _publication: self.content.begin_publication(),
         })

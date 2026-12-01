@@ -1,7 +1,7 @@
 //! Frozen tool arguments are immutable content; control transitions use their identities.
 use super::*;
 use crate::execution::{
-    AdmittedTool, FrozenToolContext, HistoryRange, RequestSnapshot, ToolCall, ToolContract,
+    AdmittedTool, FrozenToolContext, RequestSnapshot, ToolCall, ToolContract,
     ToolExecutionContext, ToolInvocation, ToolOrigin,
 };
 use serde::Deserialize;
@@ -636,7 +636,7 @@ pub(super) fn require_job_invocation(
 
 /// Immutable bodies whose persisted identity has already been accepted by Catalog.
 pub(super) enum LiveToolBinding {
-    Model { reference: Value, history_range: HistoryRange, frozen: Arc<FrozenToolContext> },
+    Model { reference: Value, snapshot: Arc<RequestSnapshot>, frozen: Arc<FrozenToolContext> },
     Driver { reference: Value, frozen: FrozenToolContext },
     Policy { reference: Value, graph: Arc<crate::execution::PolicyGraphIntent> },
 }
@@ -774,7 +774,8 @@ impl ToolInvocationRead {
                 (metadata.history_range.clone(), frozen, metadata.epoch)
             }
             InvocationOwner::Model { step, binding } => match binding.as_deref() {
-                Some(LiveToolBinding::Model { history_range, frozen, .. }) => {
+                Some(LiveToolBinding::Model { snapshot, frozen, .. }) => {
+                    let history_range = &snapshot.view.binding.history_range;
                     if history_range.branch_id != self.branch_id {
                         return Err(RuntimeError::Conflict("invocation is not its admitted conversation snapshot".into()));
                     }
@@ -857,7 +858,7 @@ impl ToolInvocationRead {
 }
 impl Catalog {
     pub(super) fn retain_model_tool_batch(
-        &self, epoch: u64, snapshot: &RequestSnapshot, frozen: Arc<FrozenToolContext>,
+        &self, epoch: u64, snapshot: &Arc<RequestSnapshot>, frozen: Arc<FrozenToolContext>,
     ) -> Result<Option<Arc<LiveToolBindingGuard>>> {
         let request_id = &snapshot.view.request_id;
         let step = self.model_step_metadata(request_id)?;
@@ -869,7 +870,7 @@ impl Catalog {
         }
         Ok(Some(self.live_tool_bindings.retain(request_id, LiveToolBinding::Model {
             reference: step.request,
-            history_range: history_range.clone(),
+            snapshot: snapshot.clone(),
             frozen,
         })))
     }

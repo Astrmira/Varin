@@ -1823,7 +1823,7 @@ pub trait Persistence: Send + Sync + 'static {
     /// Retain the admitted request's immutable binding while this batch can
     /// call back into Catalog. Other Persistence implementations may load it.
     fn retain_model_tool_batch(
-        &self, _epoch: u64, _snapshot: &RequestSnapshot, _frozen: Arc<FrozenToolContext>,
+        &self, _epoch: u64, _snapshot: &Arc<RequestSnapshot>, _frozen: Arc<FrozenToolContext>,
     ) -> Result<Option<Arc<crate::catalog::tool_content::LiveToolBindingGuard>>, ExecutionError> {
         Ok(None)
     }
@@ -3307,7 +3307,7 @@ impl<
     pub(crate) fn execute_batch(
         &self,
         input: &ExecutionInput,
-        snapshot: &RequestSnapshot,
+        snapshot: &Arc<RequestSnapshot>,
         calls: Vec<ToolCall>,
         cancel: &CancellationToken,
         cached: &BTreeMap<String, ToolResult>,

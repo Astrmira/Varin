@@ -911,7 +911,7 @@ fn missing_or_incompatible_policy_on_reopen_cannot_erase_graph_facts() {
     let epoch = f.db.lock().unwrap().epoch();
     let retained = f.db.policy_graph(&f.input.run_id, epoch).unwrap().unwrap();
     assert_eq!(retained.result.receipts.get("a"), Some(&receipt));
-    assert_eq!(retained.intent, intent);
+    assert_eq!(retained.intent.as_ref(), &intent);
 }
 
 #[test]

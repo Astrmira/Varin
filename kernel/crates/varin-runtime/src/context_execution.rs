@@ -250,7 +250,7 @@ fn execute_node(
     let (queries,metadata)=engine.persistence.lock().map_err(error)?.context_node_recovery(&input.run_id,node).map_err(error)?;
     let mut recovered=compiler.history(metadata).map_err(error)?;
     for reference in queries {
-        let snapshot=compiler.snapshot(&reference).map_err(error)?;
+        let snapshot=Arc::new(compiler.snapshot(&reference).map_err(error)?);
         let calls=recovered.iter().filter_map(|item|match &item.content {Content::ToolCall{call} if item.id.starts_with(&format!("model-item:{}:{}:",snapshot.view.request_id.len(),snapshot.view.request_id))=>Some(call.clone()),_=>None}).collect::<Vec<_>>();
         let cached=recovered.iter().filter_map(|item|match &item.content{Content::ToolResult{result} if result.request_id==snapshot.view.request_id=>Some((result.call_id.clone(),result.clone())),_=>None}).collect::<BTreeMap<_,_>>();
         if calls.iter().any(|call|!cached.contains_key(&call.call_id)) {
