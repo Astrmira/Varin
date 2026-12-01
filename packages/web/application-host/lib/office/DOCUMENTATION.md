@@ -1,33 +1,48 @@
 # Office format owner
 
-`OfficePackage` reads the original DOCX/XLSX/PPTX package and addresses paragraphs, table cells,
-worksheet cells, shapes and notes by package-local object IDs. IDs are used with the read revision.
-Local edits update selected XML parts and retain unrelated package entries, including embedded
-workbooks, charts, styles and custom XML. Unsupported shared/array formula edits report a concrete
-capability gap. Formula text, stored values and recalculation state remain distinct.
+## Reading and editing
 
-`create.ts` lazily loads docx, ExcelJS and PptxGenJS for new editable files. `renderer.ts` uses an
-installed LibreOffice executable (or `VARIN_LIBREOFFICE_COMMAND`) through the original managed
-process service, in a private conversion profile. Rendering reports the actual engine/version;
-missing LibreOffice leaves structural reading and editing available. No fabricated PDF preview or
-formula evaluator substitutes for this engine. Process cancellation retains scratch files until the
-original executor confirms exit.
+`document_read` serves PDF and Office in new Runs. Office provides a directory and feature summary
+in `overview`, compact anchored text and worksheet grids in `text`, detailed object rows in
+`structure`, and rendered pages in `page-image`. Continuations stay on the same retained material.
+The former Office read and render declarations remain available to their retained tool bindings.
+The material uploader and workbench reader identify Office files by their contents. The workbench
+uses the structured reader for section navigation, selections and quotes.
 
-`reader.ts` retains source bytes through WebMaterialStore. `office-runtime.ts` consumes the original
-frozen tool invocation; byte transformations never write the workspace themselves. `binary-file-owner.ts`
-applies a revision-checked native transaction with the turn's recovery journal. Managed sources forward
-the same invocation to their source Host. Lost responses are unknown until the original file receipt is
-read; later file changes do not overwrite that receipt.
+`OfficePackage` owns editable OOXML, including the macro and template variants. Word paragraph
+identities, worksheet addresses, and PowerPoint shape identities are used when available.
+Positional anchors require the revision that produced them. Preview and write share the original
+file owner. A group of edits starts from one revision and publishes through the conditional native
+file transaction. Recovery retains the original bytes and the actual write receipt. In-place edits
+preserve unrelated parts. A new file can use an admitted file or material as its base. The output
+format determines whether VBA is retained. Legacy binary and ODF files use a converted copy.
+Encrypted files are identified at read time.
 
-Workbench readers use the selected physical file or its matching admitted source. Conversation readers
-use fixed material snapshots and expose actual section/object references. A converted PDF retains its
-Office source association. Office JSON structure and rendered pages are separate views.
+Word supports tracked text edits, comments, revision resolution, anchored paragraph and table
+changes, and local formatting. Spreadsheet reads use Excel number formats while keeping formula,
+cached value and recalculation state distinct. A1 formula fill preserves absolute references.
+PowerPoint copies slide charts, their embedded workbooks and notes as separate parts. The same
+object comparison feeds the write summary, chat cards, and Recovery. The model's output reader can
+page through the retained changes, and the chat card pages through links to affected objects.
+Recovery can also render both versions and list the pages whose pixels differ.
 
-The model-facing `document_read` defaults to readable content for both original paths and retained
-snapshots. Explicit overview remains an index with human section names, `textStatus:not-requested`
-and a `nextRead` for the original snapshot. Content pages retain selectors and return exact nextOffset
-continuations. Conflicting general/Office views fail explicitly. PDF ingestion used only to register
-uploaded material can still request metadata without extracting the entire body.
+## Engines
+
+`renderer.ts` runs candidates through the Host's managed process owner. In automatic mode the
+Windows helper uses an available Office application for compatible packages on an interactive
+desktop. LibreOffice handles other conversions using a private profile. The Host setting
+`harness.documentReading.officeEngine` selects an engine. `VARIN_OFFICE_ENGINE` can override it,
+and `VARIN_LIBREOFFICE_COMMAND` selects the LibreOffice executable. `office_environment` reports
+available registrations and the actual engine/version used by results. Structural spreadsheet
+edits and Word field updates use Office COM or LibreOffice with Python UNO on Linux. Source
+formats and engine capabilities determine which conversions and edits are available.
+
+The Windows conversion entry opens a private scratch copy with macro execution disabled. It closes
+its PowerPoint document without quitting the user's application. The live `computer_office` entry
+uses the desktop control lane and keeps app edits distinct from saving the file to disk.
+Microsoft's [AutomationSecurity contract](https://learn.microsoft.com/en-us/office/vba/api/office.msoautomationsecurity)
+defines the macro restriction. The original file owner commits candidate bytes after the engine
+finishes. A missing write response is resolved with the original file receipt.
 
 ## Archive resource budgets
 
@@ -50,6 +65,6 @@ stay compressed and preserved during local edits. External LibreOffice conversio
 unused parts, so its original renderer validates the whole archive's expansion and checksums before
 starting the process. Raise the Host budget only for an intentionally large, trusted document.
 
-Focused format tests cover cross-run Word text edits, retained table/custom XML parts, formula cache
-invalidation, and editable presentation charts with retained embedded workbooks. Real rendering needs
-a Host with LibreOffice; component detection is not evidence of a completed render.
+Focused tests cover tracked changes and comments, mixed A1 references and display formats, slide
+copy with independent charts, and retained package parts. Verify layout, formula recalculation and
+the live document bridge with the selected Office application on an actual desktop.

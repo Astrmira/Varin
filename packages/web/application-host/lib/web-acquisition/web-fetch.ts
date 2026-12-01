@@ -275,6 +275,9 @@ export function createWebFetch(deps: WebFetchDeps) {
       range: { startLine, endLine: Math.min(endLine, totalLines), totalLines },
     });
     switch (position.kind) {
+      case "range":
+      case "object":
+        return unsupported(position.kind);
       case "lines": {
         if (position.startLine < 1 || position.startLine > totalLines) {
           return notFound(`lines ${position.startLine}.. outside 1..${totalLines}`);

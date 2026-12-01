@@ -11,6 +11,7 @@ type Ok = Extract<FetchResult, { status: "ok" }>;
 type Materials = Pick<WebMaterialStore, "put" | "read"> & Partial<Pick<WebMaterialStore, "findAnalysis" | "findAnalysisConfig">>;
 
 export interface DocumentReaderContext {
+  legacyOfficeRead?: boolean;
   workspaceId: string;
   authority: WebMaterialAuthority;
   signal?: AbortSignal;
@@ -73,6 +74,8 @@ const validateRequest = (request: DocumentReadRequest): string | null => {
         break;
       case "page": if (!isPage(position.page)) return "invalid page position"; break;
       case "section": if (typeof position.title !== "string" || !position.title.trim()) return "invalid section position"; break;
+      case "range": if (typeof position.range !== "string" || !position.range.trim()) return "invalid worksheet range"; break;
+      case "object": if (typeof position.id !== "string" || !position.id.trim()) return "invalid object anchor"; break;
       case "element": if (!["table", "figure", "formula"].includes(position.element) || !isPage(position.index)) return "invalid element position"; break;
       case "appendix": break;
       default: return "invalid position kind";
@@ -216,6 +219,7 @@ const slicePosition = (
     const next = structure.headings.find((entry) => entry.line > heading.line && entry.level <= heading.level);
     return take(heading.line, (next?.line ?? totalLines + 1) - 1);
   }
+  if (position.kind !== "element") return unavailable(position.kind);
   const parserElements = structure?.elements?.filter((entry) => entry.kind === position.element);
   if (parserElements?.length) {
     const element = parserElements[position.index - 1];

@@ -1,5 +1,8 @@
 # Third-party notices
 
+Office reads use SheetJS `ssf` for spreadsheet number formatting and `cfb` for compound document
+identification. Both are distributed under Apache-2.0 with their dependency license files.
+
 `@varin/web` is licensed as part of Varin under `AGPL-3.0-only`. Incorporated OpenChamber-derived
 portions retain the following notice:
 

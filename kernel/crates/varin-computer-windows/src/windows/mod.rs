@@ -2,6 +2,7 @@ pub mod capture;
 mod control;
 pub mod input;
 mod operations;
+pub mod office;
 pub mod uia;
 pub mod window;
 use crate::protocol::{Failure, Request, Result};

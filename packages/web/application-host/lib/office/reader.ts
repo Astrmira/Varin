@@ -4,6 +4,11 @@ import type { DocumentMaterialSources } from '../materials/document-material.js'
 import type { WebMaterialStore } from '../materials/web-materials.js';
 import type { OfficePackage } from './package.js';
 import type { OfficeRenderer } from './renderer.js';
+import { identifyOfficeFile, isOoxmlFileType } from './formats.js';
+import { OFFICE_FAMILIES, OFFICE_FILE_TYPES, type OfficeFileType } from '@varin/protocol';
+import { projectOffice } from './projection.js';
+import { observeOfficeOpenFile } from './open-document.js';
+import { createHash } from 'node:crypto';
 
 export const OFFICE_MIME = OFFICE_FORMAT_MIME_TYPES;
 export const isOfficeFormat = (value: unknown): value is OfficeFormat => value === 'docx' || value === 'xlsx' || value === 'pptx';
@@ -12,17 +17,27 @@ const bodyText = (result: OfficeReadResult): string => (result.objects ?? []).ma
   : object.kind === 'table' && object.rows ? object.rows.map(row => row.cells.map(cell => cell.text).join('\t')).join('\n') : object.text ?? '').filter(Boolean).join('\n');
 
 export function createOfficeReader(options: { materials: Pick<WebMaterialStore, 'put' | 'read'>; pdf: DocumentReader; renderer: OfficeRenderer }) {
+  let recentCopy: { source: string; engine: string; snapshotId: string } | undefined;
+  const engines = async () => {
+    const environment = await options.renderer.environment();
+    return JSON.stringify([environment.preference, environment.engines, environment.rendering]);
+  };
   const load = async (input: Pick<OfficeReadRequest, 'path' | 'snapshotId' | 'ref'>, context: DocumentReaderContext,
-    sources: DocumentMaterialSources, captured?: DocumentIngestInput): Promise<{ package: OfficePackage; bytes: Buffer; snapshot: WebSnapshotRef; fileObservation?: DocumentIngestInput['fileObservation'] }> => {
+    sources: DocumentMaterialSources, captured?: DocumentIngestInput, identified?: OfficeFileType): Promise<{
+      package: OfficePackage; bytes: Buffer; snapshot: WebSnapshotRef; fileObservation?: DocumentIngestInput['fileObservation'];
+      conversion?: { format: OfficeFileType; engine: string; version: string };
+      openFile?: NonNullable<Awaited<ReturnType<typeof observeOfficeOpenFile>>>;
+    }> => {
     context.signal?.throwIfAborted();
-    if (!captured && [input.path, input.snapshotId, input.ref].filter(Boolean).length !== 1) throw new Error('Choose exactly one Office ref, path or snapshotId');
     const { OfficePackage } = await import('./package.js');
     let source = captured;
     if (input.snapshotId) {
       const snapshot = await options.materials.read(context.workspaceId, input.snapshotId, context.authority, { includeSource: true, ...(context.signal ? { signal: context.signal } : {}) });
       if (!snapshot?.source) throw new Error('The original Office snapshot is unavailable to this task');
-      if (!isOfficeFormat(snapshot.ref.document?.kind)) throw new Error('This snapshot is not an Office file; use document_read for PDF material');
-      return { package: new OfficePackage(snapshot.source.bytes), bytes: snapshot.source.bytes, snapshot: snapshot.ref };
+      const description = snapshot.ref.document;
+      if (!description || !isOfficeFormat(description.kind)) throw new Error('This snapshot is not an Office file; use document_read for PDF material');
+      return { package: new OfficePackage(snapshot.source.bytes), bytes: snapshot.source.bytes, snapshot: snapshot.ref,
+        ...(description.officeConversion ? { conversion:description.officeConversion } : {}) };
     }
     if (!source && input.ref) {
       if (!sources.readRef) throw new Error('The original attachment reader is unavailable');
@@ -32,22 +47,43 @@ export function createOfficeReader(options: { materials: Pick<WebMaterialStore, 
       if (!input.path || !sources.readPath) throw new Error('Choose exactly one Office file path or snapshotId from this task');
       source = await sources.readPath(input.path, context.signal);
     }
-    const document = new OfficePackage(source.source);
+    const format = identified ?? identifyOfficeFile(source.source);
+    if (format === 'encrypted-office') throw new Error('This Office document is encrypted and requires a password');
+    if (!format) throw new Error('The file is not a recognized Office document');
+    const originalType = isOoxmlFileType(format);
+    const originalIdentity = originalType ? undefined : JSON.stringify([source.sourceUrl, createHash('sha256').update(source.source).digest('hex'), format]);
+    const previous = recentCopy;
+    if (originalIdentity && previous?.source === originalIdentity && previous.engine === await engines()) {
+      const cached = await options.materials.read(context.workspaceId, previous.snapshotId, context.authority,
+        { includeSource: true, ...(context.signal ? { signal:context.signal } : {}) });
+      if (cached?.source && cached.ref.document?.officeConversion) return {
+        package:new OfficePackage(cached.source.bytes), bytes:cached.source.bytes, snapshot:cached.ref, conversion:cached.ref.document.officeConversion,
+      };
+    }
+    const converted = originalType ? undefined : await options.renderer.convert(source.source, format, OFFICE_FAMILIES[format], context.signal);
+    const bytes = converted?.bytes ?? source.source;
+    const document = new OfficePackage(bytes);
+    const openFile = source.fileObservation ? await observeOfficeOpenFile(source.sourceUrl) : undefined;
+    const conversion = converted ? { format, engine: converted.engine.name, version: converted.engine.version } : undefined;
     const body = document.sections().map(section => `${section.name}\t${section.id}`).join('\n');
     const snapshot = await options.materials.put(context.workspaceId, { sourceUrl: source.sourceUrl, finalUrl: source.finalUrl ?? source.sourceUrl,
-      ...(source.title ? { title: source.title } : {}), contentType: OFFICE_MIME[document.format], representation: 'ooxml-index',
-      document: { kind: document.format, parser: 'ooxml', ...(document.format === 'pptx' ? { pageCount: document.sections().length } : {}) } },
-      Buffer.from(body), context.authority, { source: { bytes: source.source, contentType: OFFICE_MIME[document.format] } });
+      ...(source.title ? { title: converted ? source.title.replace(/\.[^.]+$/, '') + '.' + document.fileType : source.title } : {}),
+      contentType: OFFICE_FILE_TYPES[document.fileType], representation: 'ooxml-index',
+      document: { kind: document.format, parser: 'ooxml', ...(conversion ? { officeConversion:conversion } : {}),
+        ...(document.format === 'pptx' ? { pageCount: document.sections().length } : {}) } },
+      Buffer.from(body), context.authority, { source: { bytes, contentType: OFFICE_FILE_TYPES[document.fileType] } });
     context.signal?.throwIfAborted();
-    return { package: document, bytes: source.source, snapshot, ...(source.fileObservation ? {fileObservation:source.fileObservation}:{}) };
+    if (originalIdentity && converted) recentCopy = { source:originalIdentity, engine:await engines(), snapshotId:snapshot.snapshotId };
+    return { package: document, bytes, snapshot, ...(conversion ? { conversion } : {}), ...(openFile ? { openFile } : {}),
+      ...(!conversion && source.fileObservation ? {fileObservation:source.fileObservation}:{}) };
   };
   const render = async (input: { ref?: string; path?: string; snapshotId?: string; page?: number; scale?: number }, context: DocumentReaderContext, sources: DocumentMaterialSources,
-    captured?: DocumentIngestInput): Promise<FetchResult> => {
+      captured?: DocumentIngestInput, pageRequest?: DocumentReadRequest): Promise<FetchResult> => {
     const original = await load(input, context, sources, captured);
-    const converted = await options.renderer.convert(original.bytes, original.package.format, 'pdf', context.signal);
+    const converted = await options.renderer.convert(original.bytes, original.package.fileType, 'pdf', context.signal);
     const result = await options.pdf.ingest({ source: converted.bytes, sourceUrl: `${original.snapshot.sourceUrl}#render=${original.package.revision}`,
       title: `${original.snapshot.title ?? original.package.format}.pdf`, contentType: 'application/pdf' }, context,
-      { view: input.page === undefined ? 'overview' : 'page-image', ...(input.page === undefined ? {} : { page: input.page }), ...(input.scale === undefined ? {} : { scale: input.scale }) });
+      pageRequest ?? { view: input.page === undefined ? 'overview' : 'page-image', ...(input.page === undefined ? {} : { page: input.page }), ...(input.scale === undefined ? {} : { scale: input.scale }) });
     return result.status === 'ok' ? { ...result, rendered: true, sourceSnapshot: original.snapshot,
       rendering: { engine: converted.engine.name, version: converted.engine.version } } : result;
   };
@@ -60,11 +96,47 @@ export function createOfficeReader(options: { materials: Pick<WebMaterialStore, 
     },
     /** The ordinary document entry also recognizes Office material without changing PDF behavior. */
     async document(input: DocumentReadRequest, context: DocumentReaderContext, captured?: DocumentIngestInput): Promise<FetchResult | undefined> {
+      const legacy = context.legacyOfficeRead || !!input.office;
+      let format: OfficeFileType | undefined;
       if (input.snapshotId) {
         const metadata = await options.materials.read(context.workspaceId, input.snapshotId, context.authority,
           { byteRange: { offset: 0, length: 0 }, ...(context.signal ? { signal: context.signal } : {}) });
         if (!isOfficeFormat(metadata?.ref.document?.kind)) return undefined;
-      } else if (!captured || captured.source[0] !== 0x50 || captured.source[1] !== 0x4b) return undefined;
+      } else {
+        if (!captured) return undefined;
+        const identified = identifyOfficeFile(captured.source);
+        if (identified === 'encrypted-office') return { status: 'failed', url: captured.sourceUrl, reason: 'This Office document is encrypted and requires a password' };
+        if (!identified) return undefined;
+        format = identified;
+      }
+      if (!legacy) {
+        if (input.view === 'page-image') {
+          const page = input.position?.kind === 'page' ? input.position.page : input.page ?? (input.pages ? undefined : 1);
+          const { snapshotId, scale, pages, region, ocr } = input;
+          return render({ ...(snapshotId ? { snapshotId } : {}) }, context, {}, captured, {
+            view: 'page-image', ...(page !== undefined ? { page } : pages ? { pages } : {}), ...(region ? { region } : {}),
+            ...(scale === undefined ? {} : { scale }), ...(ocr === undefined ? {} : { ocr }),
+          });
+        }
+        const original = await load(input, context, {}, captured, format);
+        const projection = projectOffice(original.package, input);
+        const { view = 'text', position, find } = input;
+        const snapshotId = original.snapshot.snapshotId;
+        const nextRead: DocumentReadRequest | undefined = projection.nextOffset === undefined
+          ? view === 'overview' ? { snapshotId, view: 'text' } : undefined
+          : { snapshotId, view, ...(position ? { position } : {}), ...(find ? { find } : {}), offset: projection.nextOffset };
+        const markdown = [
+          original.conversion && `Converted ${original.conversion.format.toUpperCase()} copy · ${original.conversion.engine} ${original.conversion.version}`,
+          original.openFile && `Open-file marker: ${original.openFile.application}${original.openFile.owner ? ' · ' + original.openFile.owner : ''}`,
+          projection.text,
+        ].filter(Boolean).join('\n');
+        return { status:'ok', url: original.snapshot.sourceUrl, finalUrl: original.snapshot.finalUrl, snapshot: original.snapshot,
+          bytes: Buffer.byteLength(markdown), markdown, fromCache: !!input.snapshotId, rendered:false,
+          contentType: OFFICE_FILE_TYPES[original.package.fileType], view, textStatus: view === 'overview' ? 'not-requested' : 'available',
+          documentRevision: original.package.revision,
+          ...(original.fileObservation ? { sourceObservation: original.fileObservation } : {}),
+          ...(nextRead ? { nextRead } : {}), ...(original.snapshot.title ? { title:original.snapshot.title } : {}) };
+      }
       const officeView = input.office?.view;
       if (officeView && input.view && (input.view === 'page-image'
         || (input.view === 'overview') !== (officeView === 'overview'))) {

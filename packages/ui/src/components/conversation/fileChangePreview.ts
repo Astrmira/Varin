@@ -34,8 +34,19 @@ export const isFileChangeTool = (name: string): boolean => name === 'apply_patch
 const record = (value: unknown): Record<string, unknown> | undefined =>
   value !== null && typeof value === 'object' && !Array.isArray(value) ? value as Record<string, unknown> : undefined;
 
-/** Turn summaries only need file identities; do not diff or split full writes. */
-export function fileChangeTargets(call: ChatToolCall): Array<Pick<FileChangePreview, 'path' | 'operation'>> {
+/** Prefer the canonical paths in the settled receipt to the model's arguments. */
+export function fileChangeTargets(call: ChatToolCall, result?: ChatToolResultMessage,
+  execution?: ChatToolExecutionState): Array<Pick<FileChangePreview, 'path' | 'operation'>> {
+  const receipt = record(result?.details ?? execution?.result);
+  const mutation = record(receipt?.mutation);
+  if (Array.isArray(mutation?.results)) return mutation.results.flatMap(value => {
+    const file = record(value);
+    if (typeof file?.path !== 'string') return [];
+    return [{ path: file.path, operation: file.kind === 'delete' || file.operation === 'delete' ? 'delete' : 'update' }];
+  });
+  if (receipt?.fileJournal === true && typeof receipt.path === 'string' && receipt.status === 'applied'
+      && typeof receipt.operationId === 'string') return [{ path: receipt.path, operation: 'write' }];
+  // Earlier text tools reported the effect without including a path in the receipt.
   const args = record(call.arguments);
   if (!args) return [];
   if ((call.name === 'file_write' || call.name === 'file_edit') && typeof args.path === 'string' && args.path) {

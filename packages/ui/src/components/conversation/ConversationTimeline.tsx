@@ -243,13 +243,13 @@ function Timeline({ api, identity, snapshot, history, runUsage, historyReady, hi
     if (target.kind === 'unavailable') throw new Error(t(`chat.files.${target.reason}`));
     return target;
   }, [api, identity, key, t, sourceEntry]);
-  const openFile = React.useCallback(async (callId: string, path: string, line?: number) => {
+  const openFile = React.useCallback(async (callId: string, path: string, line?: number, office?: { objectId?: string; changed?: string[] }) => {
     const host = getRuntimeEndpointGeneration();
     try {
       const target = await fileTarget(callId, path);
       if (!alive.current || host !== getRuntimeEndpointGeneration()) return;
       revealResourceInEditor({ workspaceId: target.workspaceId, workspaceRoot: target.root, resourceId: target.resourceId,
-        resourceOwner: target.resourceOwner, thread: identity, toolCallId: callId, ...(line ? { line } : {}) });
+        resourceOwner: target.resourceOwner, thread: identity, toolCallId: callId, ...(line ? { line } : {}), ...(office ? { office } : {}) });
     } catch (error) { if (alive.current && host === getRuntimeEndpointGeneration() && !(error instanceof DOMException && error.name === 'AbortError'))
       toast.error(error instanceof Error ? error.message : String(error)); }
   }, [fileTarget, identity]);

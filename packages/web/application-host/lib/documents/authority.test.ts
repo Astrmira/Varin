@@ -50,6 +50,15 @@ describe('document authority contract', () => {
     await harness?.cleanup();
   });
 
+  it('reports the Office MIME from the file bytes when the extension is unknown', async () => {
+    const { createOfficeFile } = await import('../office/create.js');
+    const bytes = await createOfficeFile({ format: 'docx', blocks: [{ kind: 'paragraph', text: 'Report' }] },
+      async () => { throw new Error('No image'); }, new AbortController().signal);
+    await fs.promises.writeFile(path.join(harness.workspaceRoot, 'report.bin'), bytes);
+    expect(await harness.authority.read(harness.resource('report.bin'))).toMatchObject({ status: 'binary',
+      mime: 'application/vnd.openxmlformats-officedocument.wordprocessingml.document' });
+  });
+
   it('lets a journal reader finish before replacing the same journal file', async () => {
     const resource = harness.resource('notes.txt');
     let signalReaderStarted!: () => void;

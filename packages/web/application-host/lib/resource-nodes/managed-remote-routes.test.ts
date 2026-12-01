@@ -3,6 +3,7 @@ import express from "express";
 import { describe, expect, it } from "vitest";
 import { registerManagedRemoteRoutes } from "./managed-remote-routes.js";
 import type { ManagedRemoteExecutionService } from "./managed-remote-service.js";
+import type { OfficeRenderer } from '../office/renderer.js';
 
 describe("managed remote shell observation cancellation", () => {
   it.each(["exec", "read"])("releases a %s wait when its HTTP client disconnects", async (kind) => {
@@ -79,4 +80,33 @@ describe('managed MCP draining control lane', () => {
       expect(calls).toHaveLength(3);
     } finally { server.closeAllConnections(); await new Promise<void>(resolve => server.close(() => resolve())); }
   });
+});
+
+it('carries an Office edit plan larger than the HTTP header budget in the candidate body', async () => {
+  const plan = Array.from({ length: 240 }, (_, index) => ({ action: 'rename_sheet', sheet: `Report ${index}`, name: `Monthly total ${index}` }));
+  const original = Buffer.from('original workbook');
+  const app = express(); app.use(express.json());
+  const office = { convert: async (bytes, source, format, _signal, edits) => {
+    expect(bytes).toEqual(original);
+    expect(source).toBe('xlsx'); expect(format).toBe('xlsx'); expect(edits).toEqual(plan);
+    return { bytes: Buffer.from('updated workbook'), format, engine: { name: 'Fixture', version: '1' }, recalculated: true };
+  } } satisfies Pick<OfficeRenderer, 'convert'>;
+  registerManagedRemoteRoutes(app, {
+    service: { hostId: 'remote-host' } as ManagedRemoteExecutionService,
+    office: office as OfficeRenderer,
+    resolveAuthContext: async () => ({ type: 'client', clientId: 'test-principal', client: { capabilities: ['terminal:use', 'process:control'] } as never }),
+  });
+  const server = createServer(app);
+  try {
+    await new Promise<void>(resolve => server.listen(0, '127.0.0.1', resolve));
+    const endpoint = `http://127.0.0.1:${(server.address() as import('node:net').AddressInfo).port}/api/harness/managed-execution/v1/office/convert`;
+    const planBytes = Buffer.from(JSON.stringify(plan));
+    expect(planBytes.byteLength).toBeGreaterThan(16_384);
+    const result = await fetch(endpoint, { method: 'POST', body: new Uint8Array(Buffer.concat([planBytes, original])),
+      headers: { 'content-type': 'application/vnd.varin.office-candidate', 'x-varin-office-plan-bytes': String(planBytes.byteLength),
+        'x-varin-office-source': 'xlsx', 'x-varin-office-format': 'xlsx' } });
+    expect(result.status).toBe(200);
+    expect(result.headers.get('x-varin-office-edits-applied')).toBe(String(plan.length));
+    expect(await result.text()).toBe('updated workbook');
+  } finally { server.closeAllConnections(); await new Promise<void>(resolve => server.close(() => resolve())); }
 });

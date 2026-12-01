@@ -1,4 +1,4 @@
-import type { SourceResourceOwner } from '@varin/protocol';
+import { OFFICE_FAMILIES, type SourceResourceOwner } from '@varin/protocol';
 import type { ManagedRemoteTargetRegistry } from '../resource-nodes/managed-remote-client.js';
 import type { OfficeRenderer } from './renderer.js';
 
@@ -8,27 +8,35 @@ export function createManagedOfficeRenderer(
   targets: Pick<ManagedRemoteTargetRegistry, 'withSourceUse' | 'forwardTarget' | 'clientFor'>,
   owner: Extract<SourceResourceOwner, { kind: 'managed_host' }>,
 ): OfficeRenderer {
+  const environment: OfficeRenderer['environment'] = () => targets.withSourceUse(owner, async () => {
+    const target = await targets.forwardTarget(owner);
+    return targets.clientFor(target).request('/office/environment', { method: 'GET' });
+  });
   return {
-    environment: () => targets.withSourceUse(owner, async () => {
-      const target = await targets.forwardTarget(owner);
-      return targets.clientFor(target).request('/office/environment', { method: 'GET' });
-    }),
-    convert: (bytes, sourceFormat, format, signal) => targets.withSourceUse(owner, async () => {
+    environment,
+    recalculationAvailable: async () => (await environment()).formats.xlsx.recalculate,
+    convert: (bytes, sourceFormat, format, signal, edits) => targets.withSourceUse(owner, async () => {
       const target = await targets.forwardTarget(owner, signal);
       const client = targets.clientFor(target);
       // A lost conversion response leaves only target-owned scratch. The Host
       // has no file operation to reconcile until it receives the output bytes.
+      const plan = edits?.length ? Buffer.from(JSON.stringify(edits)) : undefined;
+      const body = plan ? Buffer.concat([plan, bytes]) : bytes;
       const response = await client.response('/office/convert', { method: 'POST',
-        headers: { 'content-type': 'application/octet-stream', 'content-length': String(bytes.byteLength),
-          'x-varin-office-source': sourceFormat, 'x-varin-office-format': format },
-        body: new Uint8Array(bytes), ...(signal ? { signal } : {}) });
+        headers: { 'content-type': plan ? 'application/vnd.varin.office-candidate' : 'application/octet-stream',
+          'content-length': String(body.byteLength), 'x-varin-office-source': sourceFormat, 'x-varin-office-format': format,
+          ...(plan ? { 'x-varin-office-plan-bytes': String(plan.byteLength) } : {}) },
+        body: new Uint8Array(body), ...(signal ? { signal } : {}) });
       const output = Buffer.from(await response.arrayBuffer());
       if (response.headers.get('x-varin-office-format') !== format || !output.byteLength)
         throw new Error('The target returned an invalid Office result');
+      if (plan && response.headers.get('x-varin-office-edits-applied') !== String(edits!.length))
+        throw new Error('This Resource Node does not support structural Office edits. Upgrade it before saving the candidate.');
       const encodedVersion = response.headers.get('x-varin-office-version');
-      return { bytes: output, format, engine: { name: 'LibreOffice',
+      const recalculated = response.headers.get('x-varin-office-recalculated');
+      return { bytes: output, format, engine: { name: response.headers.get('x-varin-office-engine') ?? 'LibreOffice',
         version: encodedVersion ? Buffer.from(encodedVersion, 'base64url').toString('utf8') : '' },
-        recalculated: sourceFormat === 'xlsx' && format === 'xlsx' };
+        recalculated: recalculated === null ? OFFICE_FAMILIES[sourceFormat] === 'xlsx' && format === 'xlsx' : recalculated === 'true' };
     }, signal),
   };
 }

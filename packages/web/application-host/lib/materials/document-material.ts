@@ -34,6 +34,8 @@ export async function readDocumentMaterial(reader: DocumentReader, request: Docu
   }
   context.signal?.throwIfAborted();
   request = { ...request, view: request.view ?? (request.office?.view === 'overview' ? 'overview' : 'text') };
+  if (request.view === 'page-image' && request.position?.kind === 'page' && request.page === undefined && request.pages === undefined)
+    request = { ...request, page: request.position.page };
   if (snapshotId) return await alternate?.(request, context) ?? reader.read(request, context);
   let input: DocumentIngestInput;
   if (ref) {

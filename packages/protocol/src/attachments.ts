@@ -1,4 +1,5 @@
 import type { AttachmentSelection } from './agent-runtime.generated.js';
+import { documentMimeType } from './office.js';
 
 /** Selectors carry no authority; the original Host owner resolves each one. */
 export function parseAttachmentSelections(value: unknown): AttachmentSelection[] | undefined {
@@ -16,9 +17,9 @@ export function parseAttachmentSelections(value: unknown): AttachmentSelection[]
 /** MIME is presentation metadata, never an upload allowlist or executable instruction. */
 export function attachmentMimeType(filename: string, supplied = ''): string {
   if (/^[a-zA-Z0-9!#$&^_.+-]+\/[a-zA-Z0-9!#$&^_.+-]+$/.test(supplied)) return supplied.toLowerCase();
+  const document = documentMimeType(filename);
+  if (document) return document.toLowerCase();
   const extension = filename.split('.').at(-1)?.toLowerCase() ?? '';
   return ({ pdf: 'application/pdf', csv: 'text/csv', tsv: 'text/tab-separated-values', txt: 'text/plain', md: 'text/markdown',
-    json: 'application/json', zip: 'application/zip', png: 'image/png', jpg: 'image/jpeg', jpeg: 'image/jpeg', gif: 'image/gif', webp: 'image/webp',
-    docx: 'application/vnd.openxmlformats-officedocument.wordprocessingml.document', xlsx: 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet',
-    pptx: 'application/vnd.openxmlformats-officedocument.presentationml.presentation' } as Record<string, string>)[extension] ?? 'application/octet-stream';
+    json: 'application/json', zip: 'application/zip', png: 'image/png', jpg: 'image/jpeg', jpeg: 'image/jpeg', gif: 'image/gif', webp: 'image/webp' } as Record<string, string>)[extension] ?? 'application/octet-stream';
 }

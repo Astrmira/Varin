@@ -56,8 +56,12 @@ export function WorkbenchOfficeReader({ workspaceId, workspaceRoot, identity, ta
   const saved = state?.providerId === BUILTIN_EDITOR_PROVIDER_IDS.office && state.value && typeof state.value === 'object' && !Array.isArray(state.value) ? state.value : undefined;
   if (!scope && !apis.files.readOffice && !resource) return <div className="space-y-3 p-4 text-sm"><p role={error ? 'alert' : 'status'}>{error || t('office.reader.sourceRequired')}</p><button onClick={onOpenOriginal}>{t('office.reader.openOriginal')}</button></div>;
   return <OfficeMaterialReader reader={reader} title={tab.resourceId.split('/').at(-1) || tab.resourceId} presentation="inline" path={path} refreshKey={revision}
-    initialSection={typeof saved?.section === 'string' ? saved.section : undefined} onOpenOriginal={onOpenOriginal}
-    onSectionChange={section => patchEditorViewState(workspaceId, tab.viewId, { providerState: { providerId: BUILTIN_EDITOR_PROVIDER_IDS.office, schemaVersion: 1, value: { section } } })}
+    initialSection={typeof saved?.section === 'string' ? saved.section : undefined}
+    initialObjectId={typeof saved?.objectId === 'string' ? saved.objectId : undefined}
+    changedObjects={Array.isArray(saved?.changed) ? saved.changed.filter((value): value is string => typeof value === 'string') : undefined}
+    onOpenOriginal={onOpenOriginal}
+    onSectionChange={section => patchEditorViewState(workspaceId, tab.viewId, { providerState: { providerId: BUILTIN_EDITOR_PROVIDER_IDS.office,
+      schemaVersion: 1, value: { section, ...(Array.isArray(saved?.changed) ? { changed: saved.changed } : {}) } } })}
     onQuote={identity && scope ? quote => {
       if (!reader.isCurrent()) return;
       const href = formatPdfMaterialCitationUrl({ snapshotId: quote.snapshotId, sourceHash: quote.sourceHash, page: 1 })

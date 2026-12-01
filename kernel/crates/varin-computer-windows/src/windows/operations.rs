@@ -79,7 +79,7 @@ impl Runtime {
             if request.tool == "capabilities" {
                 let available = window::desktop_available();
                 response["capabilities"] = json!({"platform":"windows","driver":"windows-uia","driverVersion":env!("VARIN_COMPUTER_VERSION"),
-                    "applicationTools":{"browser":false,"office":false},"observeTree":available&&!self.capture_only,"screenshot":available,
+                    "applicationTools":{"browser":false,"office":available&&!self.capture_only&&super::office::live_available()},"observeTree":available&&!self.capture_only,"screenshot":available,
                     "elementAction":available&&!self.capture_only,
                     "semanticQuery":available&&!self.capture_only,"scopedObservation":available&&!self.capture_only,
                     "semanticActions":if available&&!self.capture_only {json!(["set_checked","set_expanded","select","scroll_into_view"])} else {json!([])},"semanticEvents":"polling","coordinateInput":available&&!self.capture_only,"textInput":available&&!self.capture_only,
@@ -127,6 +127,13 @@ impl Runtime {
                 Ok(json!({"ok":true}))
             }
             "open" => open(&self.owner, request),
+            "office" => {
+                self.owner.mechanism("office_automation");
+                let mut result = super::office::live(request, || self.owner.semantic().map_err(|error| error.to_string().into()))
+                    .map_err(|error| Failure::new("driver-error", error.to_string()))?;
+                result["receipt"] = self.owner.receipt(None);
+                Ok(result)
+            }
             "click"
             | "perform_secondary_action"
             | "scroll"

@@ -469,6 +469,8 @@ const CATALOG_ENTRIES: readonly SettingsCatalogEntry[] = [
       { path: 'harness.documentReading.doclingCommand', kind: 'string', scope: 'user', authority: 'permissions', default: DEFAULT_HARNESS_SETTINGS.documentReading.doclingCommand, note: 'Host executable name/path for optional PDF structure parsing.' },
       { path: 'harness.documentReading.tesseractCommand', kind: 'string', scope: 'user', authority: 'permissions', default: DEFAULT_HARNESS_SETTINGS.documentReading.tesseractCommand, note: 'Host executable name/path for optional OCR.' },
       { path: 'harness.documentReading.ocrLanguage', kind: 'string', scope: 'user', default: DEFAULT_HARNESS_SETTINGS.documentReading.ocrLanguage },
+      { path: 'harness.documentReading.officeEngine', kind: 'enum', scope: 'user', default: 'auto',
+        options: [{ value: 'auto' }, { value: 'microsoft' }, { value: 'wps' }, { value: 'libreoffice' }] },
     ],
     apply: 'next-run',
     helpRef: 'Optional Host-side PDF structure parsing and OCR executables; base text and page-image reading do not require them.',

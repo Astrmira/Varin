@@ -100,6 +100,7 @@ export interface WebSnapshotDocument {
   parser: string;
   /** The original, immutable material record. Derived analyses point back here. */
   sourceSnapshotId?: string;
+  officeConversion?: { format: import('./office.js').OfficeFileType; engine: string; version: string };
   pages?: DocumentPageGeometry[];
   analysis?: DocumentAnalysis;
   ocr?: {
@@ -231,6 +232,8 @@ export interface DocumentReadRequest {
   parser?: "native" | "docling";
   position?: WebReadPosition;
   find?: string;
+  /** Offset returned by an Office continuation on the same snapshot. */
+  offset?: number;
 }
 
 /** A structural or line-range selector into a fixed snapshot body. */
@@ -238,6 +241,8 @@ export type WebReadPosition =
   | { kind: "lines"; startLine: number; endLine?: number }
   | { kind: "page"; page: number }
   | { kind: "section"; title: string }
+  | { kind: "range"; range: string }
+  | { kind: "object"; id: string }
   | { kind: "element"; element: "table" | "figure" | "formula"; index: number }
   | { kind: "appendix" };
 

@@ -13,10 +13,10 @@ type Dispatch = (capability: string, method: string, input: JsonValue, context: 
 type Route = { capability: string; method: string; runtimeQuery?: boolean };
 const routes = new Map<string, Map<string, Route>>();
 function family(owner: string, declarations: readonly { id: string; version: number }[], capability: string,
-  method: (id: string) => string, runtimeQuery = false) {
+  method: (id: string, version: number) => string, runtimeQuery = false) {
   const services = routes.get(owner) ?? new Map<string, Route>();
   for (const declaration of declarations) services.set(`${declaration.id}@${declaration.version}`, {
-    capability, method: method(declaration.id), runtimeQuery,
+    capability, method: method(declaration.id, declaration.version), runtimeQuery,
   });
   routes.set(owner, services);
 }
@@ -24,8 +24,10 @@ const suffix = (prefix: string) => (id: string) => {
   if (!id.startsWith(prefix)) throw new Error(`Unexpected bundled service namespace: ${id}`);
   return id.slice(prefix.length);
 };
-family(builtins.VARIN_BUILTIN_WEB_EXTENSION_ID, builtins.WEB_TOOL_DECLARATIONS, builtins.WEB_CAPABILITY, suffix('varin.web.'));
-family(builtins.VARIN_BUILTIN_OFFICE_EXTENSION_ID, builtins.OFFICE_TOOL_DECLARATIONS, builtins.OFFICE_CAPABILITY, suffix('varin.office.'));
+family(builtins.VARIN_BUILTIN_WEB_EXTENSION_ID, builtins.WEB_TOOL_DECLARATIONS, builtins.WEB_CAPABILITY,
+  (id, version) => id === 'varin.web.read' && version === 1 ? 'read-legacy' : suffix('varin.web.')(id));
+family(builtins.VARIN_BUILTIN_OFFICE_EXTENSION_ID, builtins.OFFICE_TOOL_DECLARATIONS, builtins.OFFICE_CAPABILITY,
+  (id, version) => ['varin.office.write', 'varin.office.export'].includes(id) && version === 1 ? suffix('varin.office.')(id) + '-legacy' : suffix('varin.office.')(id));
 family(builtins.VARIN_BUILTIN_BROWSER_EXTENSION_ID, builtins.BROWSER_TOOL_DECLARATIONS, builtins.BROWSER_CAPABILITY, suffix('varin.browser.'));
 family(builtins.VARIN_BUILTIN_CODE_EXCHANGE_EXTENSION_ID, builtins.CODE_EXCHANGE_TOOL_DECLARATIONS, builtins.CODE_EXCHANGE_CAPABILITY, suffix('varin.code.'));
 family(builtins.VARIN_BUILTIN_IMAGES_EXTENSION_ID, builtins.IMAGE_TOOL_DECLARATIONS, builtins.IMAGES_CAPABILITY, suffix('varin.images.'));

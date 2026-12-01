@@ -27,6 +27,7 @@ import { getDocumentRegistry } from '@/lib/documents/session';
 import { useDocumentRecord } from '@/lib/documents/hooks';
 import { workspacePathFromResourceId } from '@/lib/documents/path';
 import { createResourceAssetUrl, getRuntimeUrlResolver } from '@varin/application-client';
+import { OFFICE_FILE_TYPES } from '@varin/protocol';
 import { isDrawioFile, isImageFile, isPdfFile, isSvgFile } from '@/lib/toolHelpers';
 import { useI18n } from '@/lib/i18n';
 import { BUILTIN_EDITOR_PROVIDER_IDS } from '@/lib/workbench/editors/types';
@@ -79,6 +80,7 @@ const stringArray = (value: unknown): string[] => (
   Array.isArray(value) ? value.filter((item): item is string => typeof item === 'string' && item.length > 0) : []
 );
 const EMPTY_PROVIDER_IDS: readonly string[] = [];
+const OFFICE_MIME_TYPES = new Set<string>(Object.values(OFFICE_FILE_TYPES));
 
 const TEXT_PROVIDERS = new Set<string>([
   BUILTIN_EDITOR_PROVIDER_IDS.text,
@@ -152,16 +154,20 @@ export const ResourceEditorHost: React.FC<ResourceEditorHostProps> = ({
   const pinnedProviderId = tab.providerPinned === true && isEditorProviderEnabled(tab.providerId)
     ? tab.providerId
     : undefined;
-  const activeProviderId = pinnedProviderId
+  const initialProviderId = pinnedProviderId
     ?? (selection.status === 'selected'
       ? selection.providerId
       : (isEditorProviderEnabled(tab.providerId) ? tab.providerId : BUILTIN_EDITOR_PROVIDER_IDS.text));
-  const surfaceContribution = surfaceContributionById.get(activeProviderId);
-  const needsText = TEXT_PROVIDERS.has(activeProviderId) && isEditorProviderEnabled(activeProviderId);
-  const needsGitWorkingDocument = activeProviderId === BUILTIN_EDITOR_PROVIDER_IDS.gitDiff
+  const surfaceContribution = surfaceContributionById.get(initialProviderId);
+  const needsGitWorkingDocument = initialProviderId === BUILTIN_EDITOR_PROVIDER_IDS.gitDiff
     && (tab.viewState.diffScope ?? 'working') === 'working';
-  const needsDocument = needsText || needsGitWorkingDocument || Boolean(surfaceContribution) || activeProviderId === BUILTIN_EDITOR_PROVIDER_IDS.office;
+  const needsDocument = TEXT_PROVIDERS.has(initialProviderId) && isEditorProviderEnabled(initialProviderId)
+    || needsGitWorkingDocument || Boolean(surfaceContribution) || initialProviderId === BUILTIN_EDITOR_PROVIDER_IDS.office;
   const record = useDocumentRecord(needsDocument ? identity : undefined, registry);
+  const activeProviderId = !pinnedProviderId && initialProviderId === BUILTIN_EDITOR_PROVIDER_IDS.text
+    && record?.status === 'binary' && record.binaryMime && OFFICE_MIME_TYPES.has(record.binaryMime)
+    && isEditorProviderEnabled(BUILTIN_EDITOR_PROVIDER_IDS.office) ? BUILTIN_EDITOR_PROVIDER_IDS.office : initialProviderId;
+  const needsText = TEXT_PROVIDERS.has(activeProviderId) && isEditorProviderEnabled(activeProviderId);
   const [desktopImageSrc, setDesktopImageSrc] = React.useState('');
   const autoSaveEnabled = useUIStore((state) => state.autoSaveEnabled);
   const setAutoSaveEnabled = useUIStore((state) => state.setAutoSaveEnabled);

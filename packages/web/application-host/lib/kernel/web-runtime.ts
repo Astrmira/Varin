@@ -36,7 +36,8 @@ import { captureSearchSource, captureScholarlySource } from '../materials/web-so
 import { MaterialCollectionMutationError, type createMaterialCollections } from '../materials/material-collections.js';
 
 export { WEB_CAPABILITY };
-const declarations = new Map(WEB_TOOL_DECLARATIONS.map(declaration => [declaration.id.slice('varin.web.'.length),
+const declarations = new Map(WEB_TOOL_DECLARATIONS.map(declaration => [declaration.id === 'varin.web.read' && declaration.version === 1
+  ? 'read-legacy' : declaration.id.slice('varin.web.'.length),
   { declaration, validator: deferToolJsonSchema(declaration.tool!.inputSchema) }]));
 const object = (value: unknown): value is Record<string, unknown> => value !== null && typeof value === 'object' && !Array.isArray(value);
 const sourceCitation = (result: FetchResult): FetchResult => {
@@ -272,14 +273,12 @@ export function createWebRuntime(options: WebRuntimeOptions) {
         || typeof request.filename !== 'string' || !request.filename.trim() || /[\\/]/.test(request.filename)
         || [...request.filename].some(character => character.charCodeAt(0) < 32 || character.charCodeAt(0) === 127)
         || !DOCUMENT_MIME_TYPES.includes(request.mimeType) || typeof request.data !== 'string' || !request.data.length) {
-        throw new HarnessServiceError('invalid-params', 'Upload a PDF, DOCX, XLSX or PPTX with its filename, MIME type and original base64 bytes');
+        throw new HarnessServiceError('invalid-params', 'Upload a PDF or supported Office file with its filename, MIME type and original base64 bytes');
       }
       const owner = await scope(identity, signal);
       const source = Buffer.from(request.data, 'base64');
-      if (source.toString('base64') !== request.data || (request.mimeType === 'application/pdf'
-        ? !source.subarray(0, 1024).includes(Buffer.from('%PDF-')) : source[0] !== 0x50 || source[1] !== 0x4b)) {
-        throw new HarnessServiceError('invalid-params', 'The upload does not contain the selected document format');
-      }
+      if (source.toString('base64') !== request.data) throw new HarnessServiceError('invalid-params', 'The upload does not contain valid base64 bytes');
+      const pdf = source.subarray(0, 1024).includes(Buffer.from('%PDF-'));
       const runId = owner.branch.activeRunId ?? owner.branch.latestRun?.runId;
       const launch = runId ? await options.runtime.launch(runId, signal) : null;
       const config = capture(await options.settings(launch?.selection.source ?? null));
@@ -287,11 +286,11 @@ export function createWebRuntime(options: WebRuntimeOptions) {
       const sourceHash = createHash('sha256').update(source).digest('hex');
       const captured = { source,
         sourceUrl: `thread-upload:${encodeURIComponent(identity.threadId)}/${sourceHash}/${encodeURIComponent(request.filename)}`,
-        contentType: request.mimeType, title: request.filename };
-      return request.mimeType === 'application/pdf'
-        ? options.documentReader.ingest(captured, context(owner, config, signal), { view: 'overview' })
-        : await options.alternateDocumentReader?.({ view: 'overview' }, context(owner, config, signal), captured)
-          ?? { status: 'failed', url: captured.sourceUrl, reason: 'The Office document reader is unavailable' };
+        title: request.filename };
+      if (pdf) return options.documentReader.ingest({ ...captured, contentType: 'application/pdf' }, context(owner, config, signal), { view: 'overview' });
+      const office = await options.alternateDocumentReader?.({ view: 'overview' }, context(owner, config, signal), captured);
+      if (!office) throw new HarnessServiceError('invalid-params', 'The upload does not contain a recognized PDF or Office document');
+      return office;
     },
     async read(identity, request, signal = new AbortController().signal) {
       decode('read', request);
@@ -369,7 +368,7 @@ export function createWebRuntime(options: WebRuntimeOptions) {
         let result = method === 'search' ? await search.handle(input as WebSearchRequest, { owner, config, signal: call.signal, invocation })
           : method === 'fetch' ? await fetchPage(input as WebFetchRequest, owner, config, call.signal, invocation)
             : await readMaterial(input as unknown as DocumentReadRequest,
-              context(owner, config, call.signal), options.documentSources?.tool(invocation));
+              { ...context(owner, config, call.signal), ...(method === 'read-legacy' ? { legacyOfficeRead: true } : {}) }, options.documentSources?.tool(invocation));
         if ('items' in result) {
           // Retain each actual observation before projecting it. A failed material
           // write must not discard a completed search or claim a readable source.
@@ -452,6 +451,7 @@ export function createWebRuntime(options: WebRuntimeOptions) {
     }, descriptor => {
       if (!WEB_TOOL_DECLARATIONS.some(value => value.id === descriptor.id && value.version === descriptor.version)) return undefined;
       if (!captured || 'error' in captured) return undefined;
+      if (descriptor.id === 'varin.web.read' && descriptor.version === 1) return false;
       if (captured.value.disabledTools.includes(descriptor.tool!.name)) return false;
       // Missing search settings means the product-provided anonymous route.
       // Explicit disabling and invalid assets must never turn into that default.

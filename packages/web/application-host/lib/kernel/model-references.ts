@@ -180,6 +180,8 @@ export async function resolveHostToolArguments(refs: HostModelReferences, call: 
     return target.snapshotId;
   };
   if ((builtin(declaration,'web') || builtin(declaration,'office')) && isModelReference(args.snapshotId)) args.snapshotId = await snapshot(args.snapshotId);
+  if (builtin(declaration,'office') && call.name === 'office_write' && object(args.base) && isModelReference(args.base.snapshotId))
+    args.base.snapshotId = await snapshot(args.base.snapshotId);
   if (builtin(declaration,'web') && call.name==='materials') {
     if (isModelReference(args.collectionId)) {
       const target=await resolve('material',args.collectionId,owner.material);
@@ -333,6 +335,12 @@ export async function projectHostToolData(refs: HostModelReferences, call: HostT
       : await register('file','attachment',{kind:'attachment',reference:materialAttachmentRef(raw.snapshotId)});
     delete output.sourceObservation;
     if (object(raw.sourceObservation)) delete output.revision;
+  }
+  if (builtin(declaration,'web') && call.name === 'document_read' && source && object(raw.sourceObservation)
+    && typeof raw.sourceObservation.path === 'string' && typeof raw.sourceObservation.readVersion === 'string') {
+    output.ref = await register('file',JSON.stringify(source.resource_owner),{kind:'observation',source,
+      path:raw.sourceObservation.path,readVersion:raw.sourceObservation.readVersion,format:null});
+    delete output.sourceObservation;
   }
   if ((builtin(declaration,'web') || builtin(declaration,'office') || builtin(declaration,'browser')) && typeof raw.snapshotId === 'string') {
     output.snapshotId = await register('material',owner.material,{snapshotId:raw.snapshotId});

@@ -241,12 +241,14 @@ export interface HarnessDocumentReadingSettings {
   doclingCommand: string;
   tesseractCommand: string;
   ocrLanguage: string;
+  officeEngine?: "auto" | "microsoft" | "wps" | "libreoffice";
 }
 
 export interface HarnessDocumentReadingSettingsInput {
   doclingCommand?: unknown;
   tesseractCommand?: unknown;
   ocrLanguage?: unknown;
+  officeEngine?: unknown;
 }
 
 const DEFAULT_HARNESS_NEXT_STEP_SETTINGS: HarnessNextStepSettings = { enabled: false };
@@ -263,7 +265,7 @@ export function resolveHarnessDocumentReadingSettings(value: unknown): HarnessDo
     throw new HarnessSettingsValidationError("harness.documentReading must be an object");
   }
   const input = value as HarnessDocumentReadingSettingsInput;
-  const resolveString = (key: keyof HarnessDocumentReadingSettings): string => {
+  const resolveString = (key: "doclingCommand" | "tesseractCommand" | "ocrLanguage"): string => {
     const candidate = input[key];
     if (candidate === undefined) return DEFAULT_HARNESS_DOCUMENT_READING_SETTINGS[key];
     if (typeof candidate !== "string") {
@@ -271,10 +273,14 @@ export function resolveHarnessDocumentReadingSettings(value: unknown): HarnessDo
     }
     return candidate.trim() || DEFAULT_HARNESS_DOCUMENT_READING_SETTINGS[key];
   };
+  const officeEngine = input.officeEngine;
+  if (officeEngine !== undefined && officeEngine !== "auto" && officeEngine !== "microsoft" && officeEngine !== "wps" && officeEngine !== "libreoffice")
+    throw new HarnessSettingsValidationError("harness.documentReading.officeEngine is invalid");
   return {
     doclingCommand: resolveString("doclingCommand"),
     tesseractCommand: resolveString("tesseractCommand"),
     ocrLanguage: resolveString("ocrLanguage"),
+    ...(officeEngine !== undefined ? { officeEngine } : {}),
   };
 }
 

@@ -77,6 +77,7 @@ import { createLinuxBrowserResources } from './lib/browser/linux-browser-owner.j
 import { ManagedBrowserPeers, registerManagedBrowserRoutes } from './lib/browser/browser-managed.js';
 import { createOfficeReader } from './lib/office/reader.js';
 import { createOfficeRenderer } from './lib/office/renderer.js';
+import { createOfficePageComparison } from './lib/office/page-comparison.js';
 import { createPrivateProcessService } from './lib/kernel/private-process-service.js';
 import { createManagedOfficeRenderer } from './lib/office/managed-renderer.js';
 import { createBinaryFileOwner } from './lib/kernel/binary-file-owner.js';
@@ -1487,8 +1488,15 @@ async function startHost(options: StartWebUiServerOptions, resources: HostResour
   const officeRenderer = providerDefault
     ? createManagedOfficeRenderer(managedRemoteTargets, providerDefault.resourceOwner)
     : createOfficeRenderer({ spawn: documentProcesses.spawn, temporaryRoot: documentReadingDirectory,
-      command: () => process.env.VARIN_LIBREOFFICE_COMMAND });
+      command: () => process.env.VARIN_LIBREOFFICE_COMMAND, preferredEngine: async () => {
+        const explicit = process.env.VARIN_OFFICE_ENGINE;
+        if (explicit) return explicit;
+        const { document } = await agentSettings.read();
+        const harness = document.harness as { documentReading?: { officeEngine?: string } } | undefined;
+        return harness?.documentReading?.officeEngine;
+      } });
   const officeReader = createOfficeReader({ materials: materialStore, pdf: documentReader, renderer: officeRenderer });
+  const compareOfficePages = createOfficePageComparison(officeRenderer);
   const webFetchService = createWebFetch({
     egress: egressRuntime,
     documentReader,
@@ -2559,7 +2567,7 @@ async function startHost(options: StartWebUiServerOptions, resources: HostResour
       return { path: prepared.path, originalRoot: registration.canonicalPath };
     },
     search: { files: catalogFileSearch, content: workspaceContentSearch },
-    renderOffice: (bytes, format, signal) => officeRenderer.convert(bytes, format, 'pdf', signal),
+    renderOffice: (bytes, format, signal, output = 'pdf') => officeRenderer.convert(bytes, format, output, signal),
   });
   registerResourceFileRoutes(app, { local: resourceFiles, remote: owner => managedRemoteTargets!.source(owner), runtime: agentRuntime, attachments: threadAttachments, requireAuth: uiAuthController.requireAuth });
   const transferResourceFiles = createResourceFileTransfer({ local: resourceFiles, remote: owner => managedRemoteTargets!.source(owner), runtime: agentRuntime });
@@ -2580,7 +2588,7 @@ async function startHost(options: StartWebUiServerOptions, resources: HostResour
   const childCapture = { documents: documentsAuthority, prepareResources: threadResources.prepareSourceCapture,
     inspectInventory: inspectSourceInventory };
   const { sourceServices, targetRecovery, targetMcpService, userIntegrations, readThreadCodeExchange } = createHostSourceServices({
-    hostId, resources, childCapture, deviceFileAccess: !workspaceConfig.lockdown,
+    hostId, resources, childCapture, deviceFileAccess: !workspaceConfig.lockdown, compareOfficePages,
     owners: { kernel: kernelClient, runtime: agentRuntime, storage: kernelStorageAdapter, documents: documentsAuthority,
       recovery: foundationalRecoveryEngine, metadataReader: kernelRecoveryStore, coordinator: threadIntegrationCoordinator,
       resolveLiveSource: liveSources.validate, requireIdentity: identity => threads.requireIdentity(identity) },
@@ -2638,7 +2646,8 @@ async function startHost(options: StartWebUiServerOptions, resources: HostResour
   const localRecoveryFileResolver = createThreadRecoveryFileResolver(threadRecoveryOwners);
   recoveryFileTargetResolver=async target=>targetRecovery.resolveFileTarget(target)??await localRecoveryFileResolver.resolveTarget(target);
   const fileRecoveryService = createFileRecoveryService({ runtime: agentRuntime, kernel: kernelClient,
-    storage: kernelStorageAdapter, store: kernelRecoveryStore, documents: documentsAuthority, sourceDirectory, resolveFiles: localRecoveryFileResolver });
+    storage: kernelStorageAdapter, store: kernelRecoveryStore, documents: documentsAuthority, sourceDirectory, resolveFiles: localRecoveryFileResolver,
+    compareOfficePages });
   kernelRecoveryContentStore.bindTargetResources(async identity =>
     await targetRecovery.resolveFileResources(identity) ?? localRecoveryFileResolver(identity));
   threads.bindRecoveryPlanner(async (input, selection, signal) => {
@@ -3453,7 +3462,7 @@ async function startHost(options: StartWebUiServerOptions, resources: HostResour
       const { dispatcher: _dispatcher, ...request } = init ?? {};
       return egressRuntime.fetch(url, request);
     },
-    renderOffice: (bytes, format, signal) => officeRenderer.convert(bytes, format, 'pdf', signal),
+    renderOffice: (bytes, format, signal, output = 'pdf') => officeRenderer.convert(bytes, format, output, signal),
     crypto,
     os,
     path,

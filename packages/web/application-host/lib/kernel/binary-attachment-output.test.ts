@@ -92,3 +92,19 @@ it('Office replacement inherits the observed version and rejects conflicting rev
   }
   expect(write).toHaveBeenCalledOnce();expect(write.mock.calls[0]![1]).toMatchObject({path:'report.docx',expectedRevision:revision});
 });
+
+it('retains changes beyond the first chat page with the spreadsheet write receipt', async () => {
+  const { createOfficeFile } = await import('../office/create.js');
+  const signal = new AbortController().signal;
+  const rows = Array.from({ length: 35 }, (_, index) => [index, { formula: `A${index + 1}*2` }]);
+  const bytes = await createOfficeFile({ format: 'xlsx', sheets: [{ name: 'Totals', rows }] }, async () => { throw new Error('No image'); }, signal);
+  const office = createOfficeRuntime({ runtime, settings, files: files(), sources: { tool: () => ({ readPath: async () => ({ source: bytes }) }) },
+    renderer: { recalculationAvailable: async () => false },
+  } as unknown as Parameters<typeof createOfficeRuntime>[0]);
+  const result = await invoke(office.capability, 'write', 'office_write', {
+    action: 'edit', path: 'report.xlsx', edits: [{ action: 'set_cells', sheet: 'Totals', start: 'A1', values: rows.map(([value]) => [Number(value) + 100]) }],
+  });
+  expect(result).toMatchObject({ completion: { content: { data: { changeCount: 35, requiresRecalculation: true, recalculationAvailable: false } } } });
+  if (result?.completion.kind !== 'result') throw new Error('Missing Office write result');
+  expect(result.completion.content.data).toHaveProperty('changes.34.after', expect.stringContaining('134'));
+});

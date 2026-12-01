@@ -29,6 +29,7 @@ export function createFileRecoveryService(options: {
   documents: RecoveryEditors;
   sourceDirectory?: Pick<SourceDirectory, 'list'>;
   resolveFiles(identity: RecoveryIdentity): Promise<KernelFileResourceBackend>;
+  compareOfficePages?: ReturnType<typeof import('../office/page-comparison.js').createOfficePageComparison>;
 }) {
   const request = async (input: FileRecoveryRequest, sourceRunId: string, source: LaunchSource, device?: string): Promise<Record<string, unknown>> => {
     const run = await options.runtime.run(sourceRunId);
@@ -51,6 +52,7 @@ export function createFileRecoveryService(options: {
     }
     if (input.action === 'history') args.operations = true;
     const preview = input.action === 'preview' ? { path: input.path!,
+      ...(input.visualPage !== undefined ? { visualPage:input.visualPage } : {}),
       ...(input.currentOffset !== undefined ? { currentOffset: input.currentOffset } : {}),
       ...(input.targetOffset !== undefined ? { targetOffset: input.targetOffset } : {}) } : undefined;
     // One identifier survives a transport retry; undo identifies a new operation.
@@ -98,7 +100,7 @@ export function createFileRecoveryService(options: {
         threadId: run.thread_id, runId: sourceRunId, rootId, canonicalRoot: root, sourceMode: source.mode } };
     const files = await options.resolveFiles(identity);
     const result: Record<string, unknown> = input.action === 'storage' ? { storage: await files.recoveryStorage(identity) }
-      : preview ? { preview: await files.previewRecoveryFile(identity, command, preview) }
+      : preview ? { preview: await files.previewRecoveryFile(identity, command, preview, undefined, options.compareOfficePages) }
       : method === 'recovery.files.restore'
       ? await restoreFilesWithEditors(options.documents, files, identity, command)
       : await files.recoveryFiles(identity, method, command);

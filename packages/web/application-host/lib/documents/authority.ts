@@ -33,6 +33,7 @@ import {
 } from './errors.js';
 import { assertDocumentText, documentTextEncodings, serializeDocumentText, inspectDocumentBytes, isDocumentEncoding, isDocumentTextFormat, isDocumentTextEdits, sameDocumentTextFormat, revisionFromBytes } from './inspect.js';
 import { KernelClientError } from '../kernel/kernel-error.js';
+import { sniffOfficeMime } from '../office/formats.js';
 import { createWorkspaceMutationAuthority, type CaptureToken } from './mutation-authority.js';
 import { createCaptureInventory } from './capture-inventory.js';
 import {
@@ -105,7 +106,7 @@ interface ResolveResourceResult {
 
 type SnapshotResult =
   | { status: 'missing'; resource: DocumentResource; format?: VarinTextFormat }
-  | { status: 'binary'; resource: DocumentResource; revision: string; byteLength: number; modifiedAt: string }
+  | { status: 'binary'; resource: DocumentResource; revision: string; byteLength: number; modifiedAt: string; mime?: string }
   | { status: 'unsupported-encoding'; resource: DocumentResource; revision: string; byteLength: number; modifiedAt: string; candidates?: string[] }
   | { status: 'ready'; resource: DocumentResource; revision: string; content: string; encoding: string; bom: boolean; format?: VarinTextFormat; byteLength: number; modifiedAt: string };
 
@@ -880,9 +881,11 @@ export const createDocumentAuthority = (options: DocumentAuthorityOptions) => {
     }
     const bytes = await fsPromises.readFile(absolutePath, { signal });
     const revision = revisionFromBytes(bytes);
+    const modifiedAt = toIso(stat.mtimeMs);
+    const officeMime = includeContent && !interpretation?.encoding ? sniffOfficeMime(bytes) : undefined;
+    if (officeMime) return { bytes, snapshot: { status: 'binary', resource, revision, byteLength: bytes.byteLength, modifiedAt, mime: officeMime } };
     const rule = interpretation ?? (reconcilePending ? await reconcilePendingRead(resource, revision) : undefined) ?? await options.resolveTextEncoding?.(resource) ?? {};
     const inspected = includeContent ? await inspectDocumentBytes(bytes, true, rule) : await inspectDocumentBytes(bytes, false, rule);
-    const modifiedAt = toIso(stat.mtimeMs);
     if (inspected.kind === 'binary') {
       return { bytes, snapshot: {
         status: 'binary',

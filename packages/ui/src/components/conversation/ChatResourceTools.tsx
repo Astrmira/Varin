@@ -33,10 +33,11 @@ function SymbolChildren({ items, callId, path, prefix }: { items: unknown[]; cal
   </ToolDisclosure>;
 }
 
-export function ToolFileLink({ callId, path, line, label }: { callId: string; path: string; line?: number; label?: string }) {
+export function ToolFileLink({ callId, path, line, label, office }: { callId: string; path: string; line?: number; label?: string;
+  office?: { objectId?: string; changed?: string[] } }) {
   const conversation = useOptionalConversationPresentation();
   const target = React.useMemo<ChatFileTarget | null>(() => conversation ? {
-    path, runtimeKey: getRuntimeKey(), open: () => conversation.openFile(callId, path, line),
+    path, runtimeKey: getRuntimeKey(), open: () => conversation.openFile(callId, path, line, office),
     resolve: async () => {
       const resolved = await conversation.fileTarget(callId, path);
       return { path: workspacePathFromResourceId(resolved.root, resolved.resourceId), directory: resolved.root,
@@ -44,11 +45,11 @@ export function ToolFileLink({ callId, path, line, label }: { callId: string; pa
         ...(resolved.resourceOwner?.kind === 'managed_host'
           ? { location: { resourceOwner: resolved.resourceOwner, root: resolved.root, workspaceId: resolved.workspaceId } } : {}) };
     },
-  } : null, [conversation, callId, path, line]);
+  } : null, [conversation, callId, path, line, office]);
   const ref = useChatFileTarget(target);
   return <button ref={ref} type="button" className="tool-file-link" title={path} disabled={!conversation || !path}
     data-varin-file-link={target && path ? 'true' : undefined} data-varin-file-path={path}
-    onClick={() => void conversation?.openFile(callId, path, line).catch(error => toast.error(String(error)))}>
+    onClick={() => void conversation?.openFile(callId, path, line, office).catch(error => toast.error(String(error)))}>
     <FileTypeIcon filePath={path} className="size-3.5 shrink-0" />
     <span className="truncate">{label || path}</span>{line !== undefined && <span className="shrink-0 font-mono typography-micro">L{line}</span>}
   </button>;

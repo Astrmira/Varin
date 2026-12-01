@@ -33,14 +33,54 @@ const edits = array({ oneOf: [
   object({ action: { const: 'add_sheet' }, name: text }, ['action', 'name']),
   object({ action: { const: 'move_shape' }, objectId: text, ...geometry }, ['action', 'objectId']),
 ] });
+const index = { type: 'integer', minimum: 1 };
+const action = (name: string, properties: JsonObject, required: string[] = []) =>
+  object({ action: { const: name }, ...properties }, ['action', ...required]);
+const changes = [
+  { ...action('replace_text', { objectId:text, section:text, oldText:text, newText:string, all:{type:'boolean'}, trackChanges:{type:'boolean'} }, ['oldText','newText']),
+    oneOf:[{required:['objectId']},{required:['section']}] },
+  action('set_text', {objectId:text,text:string,trackChanges:{type:'boolean'}}, ['objectId','text']),
+  action('insert_paragraph', {afterId:text,text:string,style:text,before:{type:'boolean'}}, ['afterId','text']),
+  action('insert_table', {afterId:text,rows,before:{type:'boolean'}}, ['afterId','rows']),
+  ...((edits.items as JsonObject).oneOf as JsonObject[]).slice(3),
+  action('delete_object', {objectId:text}, ['objectId']),
+  action('edit_table_row', {objectId:text,row:index,operation:{enum:['insert','delete']},cells:array(string)}, ['objectId','row','operation']),
+  action('set_table_cell', {objectId:text,row:index,column:index,text:string}, ['objectId','row','column','text']),
+  action('add_comment', {objectId:text,text,selection:text}, ['objectId','text']),
+  action('resolve_revisions', {objectId:text,decision:{enum:['accept','reject']},author:text}, ['decision']),
+  action('format_paragraph', {objectId:text,style:text}, ['objectId','style']),
+  action('format_text', {objectId:text,selection:text,bold:{type:'boolean'},italic:{type:'boolean'},
+    color:{type:'string',pattern:'^[0-9A-Fa-f]{6}$'},highlight:{enum:['yellow','green','cyan','magenta','blue','red','darkBlue','darkCyan','darkGreen','darkMagenta','darkRed','darkYellow','darkGray','lightGray','black','white','none']}}, ['objectId','selection']),
+  action('clear_cells', {sheet:text,range:text}, ['sheet','range']),
+  action('fill_formula', {sheet:text,from:text,range:text}, ['sheet','from','range']),
+  action('append_table_rows', {sheet:text,table:text,values}, ['sheet','table','values']),
+  action('edit_slide', {slide:text,operation:{enum:['copy','move','delete']},index}, ['slide','operation']),
+  action('add_slide', {layout:text,placeholders:{type:'object',additionalProperties:string},index}, ['layout','placeholders']),
+  action('replace_image', {objectId:text,path:text}, ['objectId','path']),
+  action('update_chart', {objectId:text,series:array(object({name:text,categories:array(string),values:array(number)},['name','categories','values']))}, ['objectId','series']),
+  action('update_fields', {}),
+  action('shift_sheet', {sheet:text,axis:{enum:['rows','columns']},index,count:index,operation:{enum:['insert','delete']}}, ['sheet','axis','index','count','operation']),
+  action('rename_sheet', {sheet:text,name:text}, ['sheet','name']),
+  action('sort_range', {sheet:text,range:{type:'string',pattern:'^\\$?[A-Za-z]{1,3}\\$?[1-9][0-9]*(?::\\$?[A-Za-z]{1,3}\\$?[1-9][0-9]*)?$'},column:index,descending:{type:'boolean'},header:{type:'boolean'}}, ['sheet','range','column']),
+  action('refresh_pivot', {sheet:text,name:text}, ['sheet','name']),
+  action('chart_source', {sheet:text,chart:text,range:{type:'string',pattern:'^\\$?[A-Za-z]{1,3}\\$?[1-9][0-9]*(?::\\$?[A-Za-z]{1,3}\\$?[1-9][0-9]*)?$'}}, ['sheet','chart','range']),
+];
 const source: JsonObject = { path: text, snapshotId: text, ref: text };
 const exactlyOneSource = { oneOf: [{ required: ['path'] }, { required: ['snapshotId'] }, { required: ['ref'] }] };
-const declaration = (method: string, description: string, inputSchema: JsonObject, operation: 'read' | 'effect' = 'read', physical = false): VarinExtensionServiceProvision => ({
-  id: `varin.office.${method}`, version: 1,
+const declaration = (method: string, description: string, inputSchema: JsonObject, operation: 'read' | 'effect' = 'read', physical = false, version = 1): VarinExtensionServiceProvision => ({
+  id: `varin.office.${method}`, version,
   tool: { name: `office_${method}`, description, inputSchema, operation, completion: 'result', outputSchema: { type: 'object' },
     disclosure: { summary: ({read:'Read Office structure, paragraphs, cells, shapes and revision-bound objects.',write:'Create, replace or edit DOCX, XLSX and PPTX files.',render:'Render Office files through the available LibreOffice engine.',export:'Convert Office formats and recalculate spreadsheets through LibreOffice.',environment:'Inspect Office libraries, renderer availability and supported operations.'} as Record<string,string>)[method]!,
       aliases:['Office','办公','文档','表格','演示'], namespace:'office',
-      ...(method === 'write' ? { operations: [
+      ...(method === 'write' ? { operations: version === 2 ? [
+        {name:'create',description:'Create a new file with content or reuse an existing file as the base.',paths:['/oneOf/0','/oneOf/1']},
+        {name:'replace',description:'Replace an existing file with new content.',paths:['/oneOf/2']},
+        {name:'edit',description:'Edit the current file using anchors, worksheet addresses or original text.',paths:['/oneOf/3']},
+        ...changes.map((change,index) => {
+          const name = ((change as JsonObject).properties as Record<string,{const:string}>).action!.const;
+          return {name:`edit.${name}`,description:`Office edit action ${name}.`,paths:['/oneOf/3',`/$defs/edits/items/oneOf/${index}`]};
+        }),
+      ] : [
         ...['create','replace'].flatMap((action,index) => [
           {name:action, description:`${action} an Office file; all content formats.`, paths:[`/oneOf/${index}`]},
           ...['docx','xlsx','pptx'].map((format,formatIndex) => ({name:`${action}.${format}`,description:`${action} ${format.toUpperCase()} content.`,paths:[`/oneOf/${index}`,`/$defs/content/oneOf/${formatIndex}`]})),
@@ -71,4 +111,19 @@ export const OFFICE_TOOL_DECLARATIONS = [
     expectedRevision: text, format: { enum: ['pdf', 'docx', 'xlsx', 'pptx', 'csv'] },
   }, ['path', 'format']), oneOf: [{ required: ['sourcePath'] }, { required: ['snapshotId'] }, { required: ['ref'] }] } as JsonObject, 'effect', true),
   declaration('environment', 'Inspect the reusable Office environment: available format operations, bundled library module paths for JavaScript work, and the actual local LibreOffice renderer. Advanced application operations are available through computer_office on supported connected desktops; process and script tools remain usable for tasks beyond these format operations.', object({})),
+  declaration('write', 'Create, replace or edit a Word document, spreadsheet or presentation. Create with content, or use base from an existing path, file ref or snapshot and apply edits to the copy. Edit accepts stable object anchors, worksheet addresses or a section with original text. For positional anchors, supply expectedRevision from document_read or use its file ref or snapshot. Set base.expectedRevision when using a mutable base path. Word text edits can use trackChanges and add comments. A successful save returns its committed revision and a preview of the changes.', {
+    $defs: {content:create, edits:array({oneOf:changes})},
+    oneOf: [
+      action('create',{path:text,content:{$ref:'#/$defs/content'}},['path','content']),
+      action('create',{path:text,base:{...object({...source,expectedRevision:text}),...exactlyOneSource},edits:{$ref:'#/$defs/edits'}},['path','base']),
+      action('replace',{path:text,expectedRevision:text,content:{$ref:'#/$defs/content'}},['path','content']),
+      action('edit',{path:text,expectedRevision:text,edits:{$ref:'#/$defs/edits'}},['path','edits']),
+    ],
+  },'effect',true,2),
+  declaration('export', 'Convert an Office file to an output path or recalculate a spreadsheet. Select one input with ref, sourcePath or snapshotId. Supply expectedRevision when replacing an existing output. The result reports the engine and saved revision.', {
+    ...object({ ref:text, sourcePath:text, snapshotId:text, path:text, expectedRevision:text,
+      format:{enum:['pdf','docx','xlsx','pptx','csv','doc','xls','ppt','odt','ods','odp','rtf','xlsb']},
+    }, ['path','format']),
+    oneOf:[{required:['ref']},{required:['sourcePath']},{required:['snapshotId']}],
+  },'effect',true,2),
 ] as const;

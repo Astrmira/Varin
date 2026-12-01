@@ -23,7 +23,7 @@ export function threadProducts(history: ThreadSnapshot['history'], snapshot: Thr
       const call = presentInvocation(original);
       const originalResult = results.get(call.id);
       const result = originalResult ? { ...originalResult, details: invocationData(originalResult.details, call) as ChatToolResultMessage['details'] } : undefined;
-      for (const file of fileChangeTargets(call)) {
+      for (const file of fileChangeTargets(call, result, view.toolExecutions[call.id])) {
         const phase = fileChangePhase(view.toolExecutions[call.id], result, false, file.path);
         if (!['applied', 'draft', 'branch'].includes(phase)) continue;
         const key = JSON.stringify([entry.runId, file.path]);

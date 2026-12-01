@@ -37,7 +37,7 @@ const action = schema({ kind: { enum: ['click', 'type', 'key', 'scroll', 'drag',
 const declaration = (method: string, operation: 'read' | 'effect', description: string, inputSchema: JsonObject, job = false): VarinExtensionServiceProvision => ({
   id: `varin.computer.${method}`, version: ['observe', 'act'].includes(method) ? 2 : 1,
   tool: { name: `computer_${method}`, description, completion: job ? 'job' : 'result', ...(job ? { lifetime: 'thread' as const } : {}), operation, inputSchema, outputSchema: { type: 'object' },
-    disclosure:{summary:({observe:'Observe an assigned application window, accessibility tree and optional screenshot.',act:'Send input to an assigned application using its observation and automation epoch.',browser_read:'Read assigned Chromium tabs, snapshots or screenshots.',browser:'Launch or operate assigned Chromium.',office_read:'Read live LibreOffice documents and unsaved content.',office:'Launch, open or operate live LibreOffice documents.'} as Record<string,string>)[method] ?? description,
+    disclosure:{summary:({observe:'Observe an assigned application window, accessibility tree and optional screenshot.',act:'Send input to an assigned application using its observation and automation epoch.',browser_read:'Read assigned Chromium tabs, snapshots or screenshots.',browser:'Launch or operate assigned Chromium.',office_read:'Read open Office documents and unsaved content.',office:'Open, edit or save documents in an assigned Office application.'} as Record<string,string>)[method] ?? description,
       aliases:['桌面','应用',...(method==='observe'||method==='browser_read'?['截图','屏幕']:[])],
       namespace:method.startsWith('browser')?'browser':method.startsWith('office')?'office':['prepare','install','desktop_lifecycle'].includes(method)?'environment':'desktop',
       ...(Array.isArray(inputSchema.oneOf)?{operations:(inputSchema.oneOf as JsonObject[]).flatMap((branch,index)=>{
@@ -78,11 +78,11 @@ export const COMPUTER_TOOL_DECLARATIONS = [
     schema({ ...browserFields, op: { const: 'launch' }, binary: string, profile: string }, ['op']),
     schema({ ...browserFields, op: { const: 'act' }, act: browserAction }, ['op', 'act']),
   ] }),
-  declaration('office_read', 'read', 'Read live LibreOffice status, documents and unsaved content. Before writing, acquire computer_control and read the current document state.', { oneOf: [
+  declaration('office_read', 'read', 'Read running Office applications, open document IDs and unsaved content. For a live spreadsheet select an A1 range. On Windows use selection or paragraph:N in Word, or slide:N/shape:N in PowerPoint. Acquire computer_control and read the current document state before writing.', { oneOf: [
     schema({ ...desktop, op: { enum: ['status', 'docs'] } }, ['op']),
     schema({ ...desktop, op: { const: 'act' }, act: schema({ ...officeFields, kind: { const: 'read' } }, ['kind']) }, ['op', 'act']),
   ] }),
-  declaration('office', 'effect', 'Launch, open, edit, save or export a live LibreOffice document. Requires control and the current automationEpoch. Paths refer to the assigned desktop.', { oneOf: [
+  declaration('office', 'effect', 'Launch, open, edit, save or export a live Office document on the assigned desktop. Read its document ID and automationEpoch first. Edit the live selection or range, then save when requested.', { oneOf: [
     schema({ ...desktop, ...epoch, op: { const: 'launch' } }, ['op']),
     schema({ ...desktop, ...epoch, op: { const: 'open' }, path: string, url: string }, ['op']),
     schema({ ...desktop, ...epoch, op: { const: 'act' }, act: officeAction }, ['op', 'act']),

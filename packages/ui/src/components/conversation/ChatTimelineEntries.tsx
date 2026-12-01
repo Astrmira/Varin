@@ -309,7 +309,7 @@ const ScriptCallResult: React.FC<{ operation: import('@varin/protocol').Operatio
   const view = operationInvocation(operation, live ?? (loaded?.id === gateway?.operationId ? loaded : undefined));
   const source = React.useMemo(() => conversation ? {
     ...conversation,
-    openFile: (_callId: string, path: string, line?: number) => conversation.openFile(sourceCallId, path, line),
+    openFile: (_callId: string, path: string, line?: number, office?: { objectId?: string; changed?: string[] }) => conversation.openFile(sourceCallId, path, line, office),
     fileTarget: (_callId: string, path: string) => conversation.fileTarget(sourceCallId, path),
     sourceEntry: () => conversation.sourceEntry?.(sourceCallId),
   } : null, [conversation, sourceCallId]);

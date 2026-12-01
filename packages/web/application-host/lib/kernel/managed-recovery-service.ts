@@ -32,6 +32,7 @@ export interface ManagedRecoveryServiceOptions {
   store: Pick<KernelRecoveryStore, 'recordTurnStart' | 'recordTurnSettled' | 'getTurn'>;
   recovery?: RecoveryFileParticipantEngine;
   validateLiveSource: LiveSourceResolver;
+  compareOfficePages?: ReturnType<typeof import('../office/page-comparison.js').createOfficePageComparison>;
 }
 
 export function createManagedRecoveryService(options: ManagedRecoveryServiceOptions) {
@@ -171,7 +172,7 @@ export function createManagedRecoveryService(options: ManagedRecoveryServiceOpti
         const identity = { authorityId: 'kernel', workspaceId: target.target.workspaceId,
           canonicalRoot: target.target.canonicalRoot, filesystemProfile: process.platform, fileTarget: target.target };
         const result: Record<string, unknown> = action.storage ? { storage: await files.recoveryStorage(identity) } : action.preview
-          ? { preview: await files.previewRecoveryFile(identity, action.input, action.preview, signal) }
+          ? { preview: await files.previewRecoveryFile(identity, action.input, action.preview, signal, options.compareOfficePages) }
           : action.method === 'recovery.files.restore'
           ? await restoreFilesWithEditors(options.documents, files, identity, action.input, signal)
           : await files.recoveryFiles(identity, action.method, action.input, signal);

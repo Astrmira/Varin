@@ -46,6 +46,7 @@ export type DocumentRecord = {
   connectionGeneration: number;
   workspaceEpoch: number;
   status: DocumentLoadStatus;
+  binaryMime?: string | null;
   dirty: boolean;
   saving: boolean;
   baseContent: string;

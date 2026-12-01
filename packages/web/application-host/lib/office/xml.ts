@@ -4,6 +4,7 @@ import { createRequire } from 'node:module';
 // API local so the Node Host retains Node's streams, fetch and WebCrypto types.
 export interface XmlNode {
   readonly nodeType: number;
+  readonly localName: string | null;
   readonly childNodes: ArrayLike<XmlNode>;
   readonly parentNode: XmlElement | null;
   readonly nextSibling: XmlNode | null;
@@ -24,14 +25,23 @@ export interface XmlElement extends XmlNode {
   appendChild(node: XmlNode): XmlNode;
   insertBefore(node: XmlNode, before: XmlNode | null): XmlNode;
   removeChild(node: XmlNode): XmlNode;
+  replaceChild(node: XmlNode, previous: XmlNode): XmlNode;
 }
 export interface XmlDocument extends XmlNode {
   readonly documentElement: XmlElement;
   getElementsByTagName(name: string): ArrayLike<XmlElement>;
   createElementNS(namespace: string, name: string): XmlElement;
 }
-const xml = createRequire(import.meta.url)('@xmldom/xmldom') as {
-  DOMParser: new(options: { onError(level: 'warning' | 'error' | 'fatalError', message: string): void }) => { parseFromString(source: string, mime: string): XmlDocument };
+type XmlCodec = {
+  DOMParser: new(options?: { onError(level: 'warning' | 'error' | 'fatalError', message: string): void }) => { parseFromString(source: string, mime: string): XmlDocument };
   XMLSerializer: new() => { serializeToString(node: XmlNode): string };
 };
-export const { DOMParser, XMLSerializer } = xml;
+const require = createRequire(import.meta.url);
+let codec: XmlCodec | undefined;
+const xml = () => codec ??= require('@xmldom/xmldom') as XmlCodec;
+export function parseOfficeXml(source: string, options?: ConstructorParameters<XmlCodec['DOMParser']>[0]): XmlDocument {
+  return new (xml().DOMParser)(options).parseFromString(source, 'application/xml');
+}
+export function serializeOfficeXml(node: XmlNode): string {
+  return new (xml().XMLSerializer)().serializeToString(node);
+}

@@ -35,6 +35,16 @@ export function WebSettings({ harness, update }: HarnessSettingsPageProps) {
     <SettingsSection title={t('settings.page.harness.web.documentReading.title')}
       description={t('settings.page.harness.web.documentReading.description')}
       settingsItem="harness.document-reading" contentClassName="space-y-4">
+      <SettingsFieldRow label={t('office.reader.engine')}>
+        <select aria-label={t('office.reader.engine')} className="rounded-md border border-border bg-background px-3 py-1.5 text-sm"
+          value={harness.documentReading.officeEngine ?? 'auto'}
+          onChange={event => update({ documentReading: { officeEngine: event.target.value === 'auto' ? undefined : event.target.value } })}>
+          <option value="auto">{t('office.reader.engineAutomatic')}</option>
+          <option value="microsoft">Microsoft Office</option>
+          <option value="wps">WPS Office</option>
+          <option value="libreoffice">LibreOffice</option>
+        </select>
+      </SettingsFieldRow>
       <SettingsDisclosure title={t('settings.experience.documentComponents')}>
       <SettingsFieldRow label={t('settings.page.harness.web.documentReading.doclingCommand')}
         description={t('settings.page.harness.web.documentReading.executableHint')}

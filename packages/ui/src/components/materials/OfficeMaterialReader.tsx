@@ -12,7 +12,7 @@ export interface OfficeQuote {
 export interface OfficeMaterialReaderProps {
   reader: PdfMaterialReaderPort | OfficeFileReaderPort; title: string; snapshotId?: string; path?: string; sourceHash?: string;
   presentation?: 'dialog' | 'inline'; onOpenChange?(open: boolean): void; onOpenOriginal?(): void;
-  onQuote?(quote: OfficeQuote): void; refreshKey?: string; initialSection?: string; initialObjectId?: string;
+  onQuote?(quote: OfficeQuote): void; refreshKey?: string; initialSection?: string; initialObjectId?: string; changedObjects?: string[];
   onSectionChange?(section: string): void;
 }
 export interface OfficeFileReaderPort {
@@ -46,6 +46,9 @@ export function OfficeMaterialReader(props: OfficeMaterialReaderProps) {
   const [renderEngine, setRenderEngine] = React.useState('');
   const [rendering, setRendering] = React.useState(false);
   const [objectId, setObjectId] = React.useState(props.initialObjectId);
+  const [cellRange, setCellRange] = React.useState('');
+  const contentRef = React.useRef<HTMLDivElement>(null);
+  const changed = new Set(props.changedObjects);
   const busy = opening || loading;
   React.useEffect(() => {
     setSection(props.initialSection ?? ''); setObjectId(props.initialObjectId); setOffset(0); setQuery(''); setQueryDraft('');
@@ -54,7 +57,7 @@ export function OfficeMaterialReader(props: OfficeMaterialReaderProps) {
     const controller = new AbortController(); setOpening(true); setLoading(false); setRendering(false); setError(''); setSnapshot(undefined); setFileRevision(undefined); setPdf(undefined); setData(undefined); setFilePreview(undefined); setRenderEngine('');
     const opened = 'readOffice' in reader
       ? reader.readOffice({ view: 'overview' }, controller.signal).then(office => ({ office, snapshotId: undefined as string | undefined }))
-      : reader.read({ ...(props.snapshotId ? { snapshotId: props.snapshotId } : { path: props.path! }), view: 'overview' }, controller.signal).then(result => {
+      : reader.read({ ...(props.snapshotId ? { snapshotId: props.snapshotId } : { path: props.path! }), view: 'overview', office: { view: 'overview' } }, controller.signal).then(result => {
         if (result.status !== 'ok' || !result.office || !result.snapshot) throw new Error('reason' in result ? result.reason : 'The Office document is unavailable');
         return { office: result.office, snapshotId: result.snapshot.snapshotId };
       });
@@ -62,11 +65,18 @@ export function OfficeMaterialReader(props: OfficeMaterialReaderProps) {
       if (controller.signal.aborted || !reader.isCurrent()) return;
       if (props.sourceHash && result.office.revision !== props.sourceHash) throw new Error('This material no longer matches the selected document revision');
       setData(result.office); setSnapshot(result.snapshotId); setFileRevision(result.office.revision);
-      setSection(current => result.office!.sections.some(item => item.id === current) ? current : result.office!.sections[0]?.id ?? '');
+      setSection(current => {
+        if (props.initialObjectId) {
+          const anchor = props.initialObjectId.split(':')[0];
+          return result.office.sections.find(item => item.id.split('/').at(-1) === anchor + '.xml')?.id
+            ?? (props.initialObjectId.includes('#') ? props.initialObjectId.split('#')[0]! : '');
+        }
+        return result.office.sections.some(item => item.id === current) ? current : result.office.sections[0]?.id ?? '';
+      });
     }).catch(cause => { if (!controller.signal.aborted) setError(cause instanceof Error ? cause.message : String(cause)); })
       .finally(() => { if (!controller.signal.aborted) setOpening(false); });
     return () => controller.abort();
-  }, [reader, props.snapshotId, props.path, props.sourceHash, props.refreshKey, refresh]);
+  }, [reader, props.snapshotId, props.path, props.sourceHash, props.refreshKey, props.initialObjectId, refresh]);
   React.useEffect(() => {
     if (!fileRevision || view !== 'content') return;
     const controller = new AbortController(); setLoading(true); setError('');
@@ -113,7 +123,44 @@ export function OfficeMaterialReader(props: OfficeMaterialReaderProps) {
   }, [reader, view, fileRevision]);
   const quote = (object: OfficeObject) => {
     if (opening || loading || !snapshot || !data || !reader.isCurrent()) return;
-    onQuote?.({ snapshotId: snapshot, sourceHash: data.revision, format: data.format, section, objectId: object.id, text: textOf(object) });
+    onQuote?.({ snapshotId: snapshot, sourceHash: data.revision, format: data.format, section, objectId: object.anchor ?? object.id, text: textOf(object) });
+  };
+  const quoteSelection = async () => {
+    if (!onQuote || !snapshot || !data || 'readOffice' in reader || !reader.isCurrent()) return;
+    setError('');
+    if (data.format === 'xlsx') {
+      const address = cellRange.trim().toUpperCase();
+      if (!address) return;
+      try {
+        const cells: OfficeObject[] = [];
+        let offset = 0;
+        for (;;) {
+          const result = await reader.read({ snapshotId:snapshot, view:'structure',
+            office:{ view:'content', section, range:address, offset, limit:1000 } });
+          if (!reader.isCurrent()) return;
+          if (result.status !== 'ok' || !result.office?.objects) throw new Error(t('office.reader.empty'));
+          cells.push(...result.office.objects);
+          if (result.office.nextOffset === undefined) break;
+          if (result.office.nextOffset <= offset) throw new Error(t('office.reader.empty'));
+          offset = result.office.nextOffset;
+        }
+        if (!cells.length) throw new Error(t('office.reader.empty'));
+        const grouped = new Map<string, string[]>();
+        for (const cell of cells) {
+          const row = cell.address?.match(/\d+$/)?.[0] ?? '';
+          const values = grouped.get(row) ?? [];
+          values.push(`${cell.address}: ${cell.displayValue ?? textOf(cell)}`); grouped.set(row, values);
+        }
+        onQuote({ snapshotId:snapshot, sourceHash:data.revision, format:data.format, section,
+          objectId:cells[0]!.anchor ?? cells[0]!.id, text:address + '\n' + [...grouped.values()].map(row => row.join('\t')).join('\n') });
+      } catch (cause) { if (reader.isCurrent()) setError(cause instanceof Error ? cause.message : String(cause)); }
+      return;
+    }
+    const selection = contentRef.current?.ownerDocument.getSelection();
+    if (!selection?.rangeCount || !contentRef.current?.contains(selection.anchorNode) || !contentRef.current.contains(selection.focusNode)) return;
+    const text = selection.toString().trim();
+    const first = Array.from(contentRef.current.querySelectorAll<HTMLElement>('[data-office-anchor]')).find(element => selection.getRangeAt(0).intersectsNode(element));
+    if (text && first?.dataset.officeAnchor) onQuote({ snapshotId:snapshot, sourceHash:data.revision, format:data.format, section, objectId:first.dataset.officeAnchor, text });
   };
   const cells = (data?.objects ?? []).filter(object => object.kind === 'cell');
   const columns = [...new Set(cells.map(cell => cell.address!.replace(/\d+$/, '')))].sort((a, b) => columnNumber(a) - columnNumber(b));
@@ -129,6 +176,16 @@ export function OfficeMaterialReader(props: OfficeMaterialReaderProps) {
         onChange={event => { setSection(event.target.value); setObjectId(undefined); setOffset(0); props.onSectionChange?.(event.target.value); }}>
         {data.sections.map(item => <option key={item.id} value={item.id}>{item.name}</option>)}
       </select>}
+      {view === 'content' && objectId && <Button size="sm" type="button" variant="ghost" onClick={() => { setObjectId(undefined); setOffset(0); }}>
+        {t('office.reader.showSection')}
+      </Button>}
+      {view === 'content' && onQuote && snapshot && data && <div className="flex items-center gap-2">
+        {data.format === 'xlsx' && <input aria-label={t('office.reader.quoteRange')} placeholder="A1:C9"
+          className="w-24 rounded border border-border/50 bg-transparent px-2 py-1 text-sm" value={cellRange} onChange={event => setCellRange(event.target.value)}
+          onKeyDown={event => { if (event.key === 'Enter') { event.preventDefault(); void quoteSelection(); } }} />}
+        <Button size="sm" type="button" variant="ghost" disabled={busy || data.format === 'xlsx' && !cellRange.trim()}
+          onMouseDown={event => event.preventDefault()} onClick={() => void quoteSelection()}>{t('office.reader.quoteSelection')}</Button>
+      </div>}
       <span className="flex-1" />
       {props.onOpenOriginal && <Button type="button" size="sm" variant="ghost" onClick={props.onOpenOriginal}>{t('office.reader.openOriginal')}</Button>}
       <Button type="button" size="sm" variant="ghost" disabled={busy || rendering} onClick={() => setRefresh(value => value + 1)}>{t('office.reader.refresh')}</Button>
@@ -142,17 +199,19 @@ export function OfficeMaterialReader(props: OfficeMaterialReaderProps) {
     {view === 'preview' ? 'readOffice' in reader && filePreview ? <iframe title={title} src={filePreview} className="min-h-0 w-full flex-1 border-0" />
       : pdf && !('readOffice' in reader) ? <div className="min-h-0 flex-1"><PdfMaterialReader reader={reader} title={title} presentation="inline" snapshotId={pdf.snapshotId} sourceHash={pdf.sourceHash} /></div>
       : <div role="status" className="p-6 text-sm text-muted-foreground">{rendering ? t('office.reader.rendering') : ''}</div>
-      : <div className={`min-h-0 min-w-0 flex-1 overflow-auto px-4 py-3 transition-opacity ${busy ? 'opacity-60' : ''}`} aria-busy={busy}>
+      : <div ref={contentRef} className={`min-h-0 min-w-0 flex-1 overflow-auto px-4 py-3 transition-opacity ${busy ? 'opacity-60' : ''}`} aria-busy={busy}>
         {!data?.objects && busy && <p role="status" className="text-sm text-muted-foreground">{t('office.reader.loading')}</p>}
         {data?.format === 'xlsx' && cells.length > 0 ? <table className="border-collapse text-sm"><thead className="sticky top-0 z-10 bg-background"><tr><th className="border border-border/50 px-2 py-1" />{columns.map(column => <th key={column} className="min-w-28 border border-border/50 px-3 py-1 text-left font-medium">{column}</th>)}</tr></thead>
           <tbody>{rows.map(row => <tr key={row}><th className="sticky left-0 border border-border/50 bg-background px-2 py-2 font-normal text-muted-foreground">{row}</th>{columns.map(column => {
             const cell = byAddress.get(`${column}${row}`);
-            return <td key={column} className="group relative min-w-28 max-w-72 whitespace-pre-wrap break-words border border-border/50 px-3 py-2 align-top">
-              {cell?.formula ? <><div className="font-mono text-xs text-muted-foreground">={cell.formula.text}</div><div title={t(cell.calculation === 'needs-recalculation' ? 'office.reader.needsRecalculation' : 'office.reader.cachedValue')}>{cell.cachedValue === null ? <span className="text-xs text-muted-foreground">{t('office.reader.needsRecalculation')}</span> : String(cell.cachedValue ?? '')}</div></> : String(cell?.value ?? '')}
+            return <td key={column} data-office-anchor={cell?.anchor ?? cell?.id}
+              className={`group relative min-w-28 max-w-72 whitespace-pre-wrap break-words border border-border/50 px-3 py-2 align-top ${cell && changed.has(cell.anchor ?? cell.id) ? 'bg-accent/20' : ''}`}>
+              {cell?.formula ? <><div className="font-mono text-xs text-muted-foreground">={cell.formula.text}</div><div title={t(cell.calculation === 'needs-recalculation' ? 'office.reader.needsRecalculation' : 'office.reader.cachedValue')}>{cell.cachedValue === null ? <span className="text-xs text-muted-foreground">{t('office.reader.needsRecalculation')}</span> : cell.displayValue ?? String(cell.cachedValue ?? '')}</div></> : cell?.displayValue ?? String(cell?.value ?? '')}
               {cell && onQuote && <button type="button" aria-label={t('office.reader.quote')} onClick={() => quote(cell)} className="ml-2 text-xs text-muted-foreground opacity-0 transition-opacity group-hover:opacity-100 focus:opacity-100">↗</button>}
             </td>;
           })}</tr>)}</tbody></table>
-          : <div className="mx-auto max-w-3xl space-y-4">{data?.objects?.map(object => <div key={object.id} className="group relative min-w-0">
+          : <div className="mx-auto max-w-3xl space-y-4">{data?.objects?.map(object => <div key={object.id} data-office-anchor={object.anchor ?? object.id}
+            className={`group relative min-w-0 ${changed.has(object.anchor ?? object.id) ? 'rounded bg-accent/20' : ''}`}>
             {object.rows ? <div className="max-w-full overflow-auto"><table className="w-full border-collapse text-sm"><tbody>{object.rows.map((row, index) => <tr key={index}>{row.cells.map((cell, column) => <td key={column} colSpan={cell.columnSpan} className="whitespace-pre-wrap break-words border border-border/50 px-3 py-2 align-top">{cell.text}</td>)}</tr>)}</tbody></table></div>
               : <div className={`whitespace-pre-wrap break-words ${/^Heading[1-3]$/i.test(String(object.style?.style)) ? 'mt-5 text-lg font-semibold' : object.kind === 'notes' || object.kind === 'comment' ? 'text-sm text-muted-foreground' : 'text-sm leading-7'}`}>
                 {object.text || (object.kind === 'picture' ? t('office.reader.picture') : object.kind === 'chart' ? t('office.reader.chart') : '')}

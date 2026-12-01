@@ -12,7 +12,10 @@ import { SourceAdmissionError, sourceFailureCode } from '../kernel/source-admiss
 import { KernelClientError } from '../kernel/kernel-error.js';
 import { registerDocumentRoutes } from '../documents/routes.js';
 import { assertResourcePathAllowed } from '../workspace/resource-access.js';
-import type { OfficeRenderer } from '../office/renderer.js';
+import { isOfficeExportFormat, type OfficeRenderer } from '../office/renderer.js';
+import { OFFICE_FAMILIES, isOfficeEngineEdit, type OfficeEdit, type OfficeEngineEdit, type OfficeFileType } from '@varin/protocol';
+import { OFFICE_TOOL_DECLARATIONS } from '@varin/extension-builtins';
+import { deferToolJsonSchema } from '../models/schema.js';
 import { readManagedBinaryWrite } from './managed-binary-wire.js';
 import {
   MANAGED_EXECUTION_PATH, isManagedMcpObservation, managedExecutionRoutes, managedSourcePath, managedSourceRoutes, managedSourceStreamRoutes,
@@ -36,6 +39,8 @@ export interface ManagedRemoteRoutesOptions {
     client?: VarinAuthenticatedClient | null;
   } | null>;
 }
+const validateOfficePlan = deferToolJsonSchema(OFFICE_TOOL_DECLARATIONS.find(tool =>
+  tool.id === 'varin.office.write' && tool.version === 2)!.tool!.inputSchema);
 
 const noAuth: RequestHandler = (_request, _response, next) => next();
 const value = (input: unknown): Record<string, unknown> => input && typeof input === "object" && !Array.isArray(input) ? input as Record<string, unknown> : {};
@@ -157,13 +162,16 @@ export function registerManagedRemoteRoutes(
     app.post(`${base}/office/convert`, requireAuth, requireConversion, route(async (request, response) => {
       if (isDraining()) { response.status(503).json({ error: 'The target is shutting down' }); return; }
       const source = request.get('x-varin-office-source'), format = request.get('x-varin-office-format');
-      if ((source !== 'docx' && source !== 'xlsx' && source !== 'pptx') ||
-          (format !== 'docx' && format !== 'xlsx' && format !== 'pptx' && format !== 'pdf' && format !== 'csv') ||
-          request.get('content-type') !== 'application/octet-stream') {
+      const type = request.get('content-type');
+      const hasPlan = type === 'application/vnd.varin.office-candidate';
+      const planBytes = hasPlan ? Number(request.get('x-varin-office-plan-bytes')) : 0;
+      if (!source || !Object.hasOwn(OFFICE_FAMILIES, source) || !isOfficeExportFormat(format) ||
+          (hasPlan ? !Number.isSafeInteger(planBytes) || planBytes <= 0 : type !== 'application/octet-stream')) {
         response.status(400).json({ error: 'Office conversion requires original Office bytes and supported formats' });
         return;
       }
       try {
+        let editCount = 0;
         const converted = await whileResponseOpen(response, async signal => {
           const chunks: Uint8Array[] = [];
           for await (const bytes of requestBodyChunks(request)) {
@@ -172,10 +180,23 @@ export function registerManagedRemoteRoutes(
           }
           signal.throwIfAborted();
           if (isDraining()) throw new Error('The target is shutting down');
-          return office.convert(Buffer.concat(chunks), source, format, signal);
+          const body = Buffer.concat(chunks);
+          let edits: OfficeEngineEdit[] = [];
+          if (hasPlan) {
+            if (planBytes >= body.byteLength) throw new Error('The Office candidate must contain both a plan and original bytes');
+            const decoded: unknown = JSON.parse(body.toString('utf8', 0, planBytes));
+            if (!Array.isArray(decoded) || !decoded.length || !validateOfficePlan()({ action:'edit', path:'private', edits:decoded })
+              || !(decoded as (OfficeEdit | OfficeEngineEdit)[]).every(isOfficeEngineEdit)) throw new Error('The Office structural edit plan is invalid');
+            edits = decoded as OfficeEngineEdit[];
+            editCount = edits.length;
+          }
+          return office.convert(body.subarray(planBytes), source as OfficeFileType, format, signal, edits);
         });
         response.setHeader('x-varin-office-format', converted.format);
         response.setHeader('x-varin-office-version', Buffer.from(converted.engine.version).toString('base64url'));
+        response.setHeader('x-varin-office-engine', converted.engine.name);
+        response.setHeader('x-varin-office-recalculated', String(converted.recalculated));
+        if (hasPlan) response.setHeader('x-varin-office-edits-applied', String(editCount));
         response.type('application/octet-stream').send(converted.bytes);
       } catch (error) {
         if (response.destroyed) return;

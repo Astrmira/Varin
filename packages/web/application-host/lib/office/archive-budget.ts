@@ -98,7 +98,7 @@ export function openOfficeArchive(source: Uint8Array, overrides?: Partial<Office
     expanded.set(entry.entryName, result.length);
     return result;
   };
-  return { zip, read,
+  return { zip, read, limits,
     /** External Office rendering can expand parts that structural reads never touch. Validate
      * the entire archive before dispatching it to that process, without retaining inflated bytes. */
     validateAll() {

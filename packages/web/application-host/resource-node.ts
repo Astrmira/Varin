@@ -37,6 +37,7 @@ import { createPrivateProcessService } from './lib/kernel/private-process-servic
 import { createExternalPrograms } from './lib/external-agents/programs.js';
 import { createResourceExternalOwner } from './lib/external-agents/resource-owner.js';
 import { createOfficeRenderer } from './lib/office/renderer.js';
+import { createOfficePageComparison } from './lib/office/page-comparison.js';
 import { registerGitRoutes } from './lib/git/routes.js';
 import { drainWorktreeBootstraps, hasActiveWorktreeBootstrap } from './lib/git/service.js';
 import { createManagedProjectManagementOwner } from './lib/projects/managed-project-management.js';
@@ -183,7 +184,7 @@ export async function startResourceNode(options: NodeOptions) {
     const documentProcesses = createPrivateProcessService(kernel, `document-reading:${hostId}`, documentReadingDirectory);
     resources.own('documents.processes.dispose', () => documentProcesses.dispose());
     const office = createOfficeRenderer({ spawn: documentProcesses.spawn, temporaryRoot: documentReadingDirectory,
-      command: () => process.env.VARIN_LIBREOFFICE_COMMAND });
+      command: () => process.env.VARIN_LIBREOFFICE_COMMAND, preferredEngine: () => process.env.VARIN_OFFICE_ENGINE });
     const environment = createPlatformEnvironmentRuntime();
     const externalDirectory = path.join(dataDir, 'external-agents');
     const externalProcesses = createPrivateProcessService(kernel, `external-agents:${hostId}`, externalDirectory);
@@ -250,9 +251,11 @@ export async function startResourceNode(options: NodeOptions) {
       },
       cleanupSource: sourceQuery.cleanup,
       recovery: createManagedRecoveryService({ kernel, hostId, documents, deviceFileAccess: false,
-        storage: storage.kernelStorageAdapter, store: storage.kernelRecoveryStore, validateLiveSource: liveSources.validate }).handle,
+        storage: storage.kernelStorageAdapter, store: storage.kernelRecoveryStore, validateLiveSource: liveSources.validate,
+        compareOfficePages:createOfficePageComparison(office) }).handle,
       terminal: createManagedTerminalOwner({ terminal: () => terminal, documents }),
-      workspaceFiles: createResourceFilesOwner(documents, storage.kernelRecoveryFileResources, { restrictedRoot: workspaceRoot }),
+      workspaceFiles: createResourceFilesOwner(documents, storage.kernelRecoveryFileResources, { restrictedRoot: workspaceRoot,
+        renderOffice:(bytes, format, signal, output = 'pdf') => office.convert(bytes, format, output, signal) }),
       async prepareSource(input, signal) {
         if (input.mode !== 'live_root' || input.resourceOwner.kind !== 'local' || input.selection?.mode === 'native_workspace')
           throw new SourceAdmissionError('source_unavailable');

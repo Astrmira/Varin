@@ -30,7 +30,11 @@ it('reads Office body by path and snapshot, continues exact object pages, and ke
   const read = (request: Parameters<typeof readDocumentMaterial>[1]) => readDocumentMaterial(pdf, request, context, sources, reader.document);
   const first = await read({ path: 'report.docx' });
   expect(first.status).toBe('ok'); if (first.status !== 'ok') throw new Error('Missing body');
-  expect(first).toMatchObject({ view: 'text', textStatus: 'available', markdown: 'First paragraph 中文\nSecond paragraph' });
+  expect(first).toMatchObject({ view: 'text', textStatus: 'available' });
+  expect(first.markdown).toMatch(/\[document:p:1\] First paragraph 中文\n\[document:p:2\] Second paragraph/);
+  expect(first.office).toBeUndefined();
+  expect(await read({ snapshotId: first.snapshot!.snapshotId, position: { kind: 'object', id: 'document:p:2' } }))
+    .toMatchObject({ status:'ok', markdown: expect.stringContaining('Second paragraph') });
   const pinned = await read({ snapshotId: first.snapshot!.snapshotId });
   expect(pinned).toMatchObject({ status: 'ok', view: 'text', markdown: first.markdown });
   const overview = await read({ snapshotId: first.snapshot!.snapshotId, view: 'overview' });

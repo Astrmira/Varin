@@ -34,6 +34,8 @@ export interface FileRecoveryPreview {
   path: string;
   current: FileRecoveryTextSlice;
   target: FileRecoveryTextSlice;
+  office?: boolean;
+  pages?: { changed: number[]; image?: { page: number; current?: string; target?: string } };
 }
 export interface FileRecoveryPath {
   path: string;
@@ -62,6 +64,8 @@ export interface FileRecoveryRequest {
   path?: string;
   currentOffset?: number;
   targetOffset?: number;
+  /** Zero compares all rendered pages. A positive value opens the selected page. */
+  visualPage?: number;
   sourceRunId?: string;
   sourceId?: string;
   point?: string;
@@ -98,7 +102,7 @@ export function parseFileRecoveryRequest(input: unknown): FileRecoveryRequest {
   for (const key of ['paths', 'overwritePaths'] as const) {
     if (value[key] !== undefined && (!Array.isArray(value[key]) || value[key].some(path => typeof path !== 'string' || !path))) throw new Error(`${key} must contain file paths`);
   }
-  for (const key of ['cursor', 'limit', 'currentOffset', 'targetOffset'] as const) {
+  for (const key of ['cursor', 'limit', 'currentOffset', 'targetOffset', 'visualPage'] as const) {
     if (value[key] !== undefined && (!Number.isSafeInteger(value[key]) || value[key]! < (key === 'limit' ? 1 : 0))) throw new Error(`${key} is invalid`);
   }
   if (['inspect', 'preview', 'restore', 'release'].includes(value.action) && !value.point) throw new Error('A recovery point is required');
@@ -108,7 +112,7 @@ export function parseFileRecoveryRequest(input: unknown): FileRecoveryRequest {
   return {
     action: value.action,
     conversation: { kind: 'thread', threadId: value.conversation.threadId, branchId: value.conversation.branchId },
-    ...Object.fromEntries(['sourceRunId', 'sourceId', 'point', 'operationId', 'requestId', 'paths', 'overwritePaths', 'name', 'cursor', 'limit', 'path', 'currentOffset', 'targetOffset']
+    ...Object.fromEntries(['sourceRunId', 'sourceId', 'point', 'operationId', 'requestId', 'paths', 'overwritePaths', 'name', 'cursor', 'limit', 'path', 'currentOffset', 'targetOffset', 'visualPage']
       .filter(key => (value as unknown as Record<string, unknown>)[key] !== undefined)
       .map(key => [key, (value as unknown as Record<string, unknown>)[key]])),
   };
@@ -160,7 +164,19 @@ export function parseFileRecoveryResult(input: unknown): FileRecoveryResult {
         nextOffset: part.nextOffset as number, eof: part.eof,
         ...(part.kind === 'text' ? { text: text(part.text) } : {}), ...(part.version ? { version: text(part.version) } : {}) };
     };
-    result.preview = { path: text(preview.path), current: slice(preview.current), target: slice(preview.target) };
+    result.preview = { path: text(preview.path), current: slice(preview.current), target: slice(preview.target), ...(preview.office === true ? { office:true } : {}) };
+    if (preview.pages !== undefined) {
+      const pages = object(preview.pages);
+      const isPage = (page: unknown): page is number => Number.isSafeInteger(page) && (page as number) > 0;
+      if (!Array.isArray(pages.changed) || !pages.changed.every(isPage)) throw new Error('Invalid page comparison');
+      result.preview.pages = { changed: pages.changed };
+      if (pages.image !== undefined) {
+        const image = object(pages.image);
+        if (!isPage(image.page)) throw new Error('Invalid comparison page');
+        result.preview.pages.image = { page:image.page,
+          ...(image.current ? { current:text(image.current) } : {}), ...(image.target ? { target:text(image.target) } : {}) };
+      }
+    }
   }
   if (row.points !== undefined) {
     if (!Array.isArray(row.points)) throw new Error('Invalid recovery points');

@@ -13,6 +13,7 @@ import { resolveVarinWorkbenchLayout, VARIN_WORKBENCH_IDE_PROFILE_ID } from '@va
 import { varinSurfaceRuntime } from '@/lib/extensions/surface-runtime';
 import { getResolvedWorkbenchWorkspaceId } from '@/lib/extensions/workbench-workspace';
 import { useDirectoryStore } from '@/stores/useDirectoryStore';
+import { BUILTIN_EDITOR_PROVIDER_IDS, type EditorViewState } from '@/lib/workbench/editors/types';
 
 export const revealResourceInEditor = (input: {
   workspaceId: string;
@@ -24,6 +25,7 @@ export const revealResourceInEditor = (input: {
   thread?: ThreadIdentity;
   entryId?: string;
   toolCallId?: string;
+  office?: { objectId?: string; changed?: string[] };
 }): void => {
   const session = getAgentEditorSession();
   const path = workspacePathFromResourceId(input.workspaceRoot, input.resourceId);
@@ -40,10 +42,14 @@ export const revealResourceInEditor = (input: {
   };
   const inContextPanel = inAgent || Boolean(input.entryId
     && getResolvedWorkbenchWorkspaceId(useDirectoryStore.getState().currentDirectory ?? '') !== input.workspaceId);
+  const officeState: EditorViewState | undefined = input.office ? {
+    providerState: { providerId: BUILTIN_EDITOR_PROVIDER_IDS.office, schemaVersion: 1,
+      value: { ...(input.office.objectId ? { objectId: input.office.objectId } : {}), changed: input.office.changed ?? [] } },
+  } : undefined;
   if (inContextPanel || input.resourceOwner?.kind === 'managed_host') {
     const opened = openProjectResourceFile({ resourceOwner: input.resourceOwner ?? { kind: 'local' }, root: input.workspaceRoot, workspaceId: input.workspaceId }, input.resourceId, {
       target: inContextPanel ? 'context' : 'editor', preview: true,
-      ...(input.line ? { viewState: createLegacyTextEditorViewState({ cursorLine: input.line, ...(input.column ? { cursorColumn: input.column } : {}) }) } : {}),
+      ...(officeState ? { viewState: officeState } : input.line ? { viewState: createLegacyTextEditorViewState({ cursorLine: input.line, ...(input.column ? { cursorColumn: input.column } : {}) }) } : {}),
     });
     remember(opened.workspaceId);
     return;
@@ -57,6 +63,7 @@ export const revealResourceInEditor = (input: {
   if (!openedInMain) openWorkbenchEditor(input.workspaceId, input.resourceId);
   const workbench = peekEditorWorkbench(input.workspaceId);
   const active = workbench ? activeEditorTab(workbench) : undefined;
+  if (active?.resourceId === input.resourceId && officeState) patchEditorViewState(input.workspaceId, active.viewId, officeState);
   if (active?.resourceId === input.resourceId && input.line) {
     patchEditorViewState(input.workspaceId, active.viewId, createLegacyTextEditorViewState({
       cursorLine: input.line,

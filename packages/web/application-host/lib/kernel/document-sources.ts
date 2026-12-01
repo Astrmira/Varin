@@ -1,4 +1,4 @@
-import { kernelResultBytes } from './binary-result.js';
+import { readOwnedFileBytes as sourceBytes } from './binary-result.js';
 import { createHostModelReferences, resolveFileReference } from './model-references.js';
 /** Adapters into the original Run source and Experiment owners for PDF ingestion. */
 import path from 'node:path';
@@ -7,13 +7,13 @@ import { randomUUID } from 'node:crypto';
 import { pathToFileURL } from 'node:url';
 import { isDeepStrictEqual } from 'node:util';
 import type { ThreadIdentity, ThreadResearchSelection } from '@varin/application-client';
-import type { DocumentReadRequest } from '@varin/protocol';
+import { documentMimeType, type DocumentReadRequest } from '@varin/protocol';
 import type { DocumentIngestInput } from '../materials/document-reading.js';
 import type { DocumentArtifactSource, DocumentMaterialSources } from '../materials/document-material.js';
 import type { ExperimentService } from '../research/experiments.js';
 import { HarnessServiceError } from '../service-error.js';
 import type { AgentRuntimeClient } from './agent-runtime-client.js';
-import type { KernelBlobReadSource, KernelClient, KernelScopedClient } from './kernel-client.js';
+import type { KernelClient, KernelScopedClient } from './kernel-client.js';
 import type { LiveSourceResolver } from './live-source.js';
 import { resourceThreadSource } from './thread-context.js';
 import type { LaunchSource, LiveRoot, KernelBranchState } from './protocol.generated.js';
@@ -21,12 +21,7 @@ import { createResearchAccess, researchCaller } from './research-access.js';
 import { admitRunSourceAuthority, savedSourceLaunch, sourceToolSchemas } from './source-launch.js';
 import type { ToolInvocationAuthority } from './tool-invocation.js';
 
-const contentType = (filename: string): string => ({
-  '.pdf': 'application/pdf',
-  '.docx': 'application/vnd.openxmlformats-officedocument.wordprocessingml.document',
-  '.xlsx': 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet',
-  '.pptx': 'application/vnd.openxmlformats-officedocument.presentationml.presentation',
-}[path.extname(filename).toLowerCase()] ?? 'application/octet-stream');
+const contentType = (filename: string): string => documentMimeType(filename) ?? 'application/octet-stream';
 
 export interface DocumentSources {
   bindAttachments(owner: ThreadAttachmentOwner): void;
@@ -37,25 +32,6 @@ export interface DocumentSources {
   artifact(selection: ThreadResearchSelection, artifact: NonNullable<DocumentReadRequest['artifact']>, signal?: AbortSignal): Promise<DocumentArtifactSource>;
 }
 
-/** Page the original immutable reader rather than imposing a PDF size limit. */
-async function sourceBytes(client: Pick<KernelScopedClient, 'getBlob'>, state: Extract<KernelBranchState, { kind: 'regular-file' }>,
-  source: KernelBlobReadSource, signal?: AbortSignal): Promise<Buffer> {
-  const parts: Buffer[] = [];
-  let offset = 0;
-  for (;;) {
-    signal?.throwIfAborted();
-    const page = await client.getBlob(state.objectHash, source, { offset, length: 256 * 1024, signal });
-    const bytes = kernelResultBytes(page);
-    if (page.offset !== offset || page.hash !== state.objectHash || page.byteLength !== state.byteLength
-      || page.nextOffset !== offset + bytes.byteLength || page.nextOffset > state.byteLength
-      || page.eof !== (page.nextOffset === state.byteLength) || !page.eof && page.nextOffset <= offset) {
-      throw new HarnessServiceError('unavailable', 'The original document bytes are incomplete');
-    }
-    parts.push(bytes);
-    if (page.eof) return Buffer.concat(parts);
-    offset = page.nextOffset;
-  }
-}
 
 const regularFile = (state: KernelBranchState | undefined): Extract<KernelBranchState, { kind: 'regular-file' }> => {
   if (!state || state.kind === 'missing') throw new HarnessServiceError('not-found', 'The document is missing from its original source');

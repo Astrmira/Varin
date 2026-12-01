@@ -17,6 +17,8 @@ import type { RecoveryOperationConflict } from "../recovery/journal-engine.js";
 import { canonicalizePathIdentity } from "../workspace/path-safety.js";
 import type { KernelFileAuthorityContext, KernelStorageAdapter } from "./storage-adapter.js";
 import type { KernelFileApplyParams } from './protocol.generated.js';
+import { documentMimeType } from '@varin/protocol';
+import { readOwnedFileBytes } from './binary-result.js';
 
 export interface KernelExecutionRoot {
   workspaceId: string;
@@ -146,7 +148,8 @@ export class KernelFileResourceBackend implements RecoveryFileStore {
   }
 
   async previewRecoveryFile(identity: RecoveryIdentity, command: Parameters<KernelFileResourceBackend['recoveryFiles']>[2],
-    input: { path: string; currentOffset?: number; targetOffset?: number }, signal?: AbortSignal): Promise<import('@varin/extension-contract').FileRecoveryPreview> {
+    input: { path: string; currentOffset?: number; targetOffset?: number; visualPage?: number }, signal?: AbortSignal,
+    comparePages?: ReturnType<typeof import('../office/page-comparison.js').createOfficePageComparison>): Promise<import('@varin/extension-contract').FileRecoveryPreview> {
     const context = await this.bind(identity);
     const selected = await this.recoveryFiles(identity, 'recovery.points', { ...command,
       arguments: { point: command.arguments.point, paths: [input.path], references: true } }, signal);
@@ -156,6 +159,39 @@ export class KernelFileResourceBackend implements RecoveryFileStore {
     // Same page size as existing recovery object reads. Further pages are requested by the viewer.
     const length = 256 * 1024;
     type Slice = import('@varin/extension-contract').FileRecoveryTextSlice;
+    const mime = documentMimeType(input.path);
+    if (mime && mime !== 'application/pdf') {
+      const [{ OfficePackage }, { officeComparison }] = await Promise.all([import('../office/package.js'), import('../office/projection.js')]);
+      const project = (state: RecoveryState, bytes: Buffer | undefined, offset: number): Slice => {
+        if (state.kind === 'missing') return { kind:'missing', byteLength:0, nextOffset:0, eof:true };
+        if (state.kind !== 'regular-file' || !bytes) return { kind:'unsupported', byteLength:0, nextOffset:0, eof:true };
+        try {
+          const data = [...officeComparison(new OfficePackage(bytes)).values()].map(row => row.text).join('\n');
+          let nextOffset = Math.min(offset + length, data.length);
+          if (nextOffset < data.length && /[\uDC00-\uDFFF]/.test(data[nextOffset]!)) nextOffset--;
+          return { kind:'text', text:data.slice(offset, nextOffset), byteLength:state.byteLength, nextOffset, eof:nextOffset === data.length, version:state.objectHash };
+        } catch {
+          return { kind:'binary', byteLength:state.byteLength, nextOffset:0, eof:true, version:state.objectHash };
+        }
+      };
+      const captured = await context.client.fileCapture({ workspaceId:identity.workspaceId, rootId:context.rootId, path:input.path,
+        store:true, operationId:`office-recovery-preview:${randomUUID()}` }, signal);
+      const current = parseCaptured(captured).state;
+      const ownerId = typeof captured.ownerId === 'string' ? captured.ownerId : undefined;
+      try {
+        if (item.target.kind === 'regular-file' && !item.targetSource) throw new Error('The recorded file content is unavailable');
+        const [currentBytes, targetBytes] = await Promise.all([
+          current.kind === 'regular-file' && ownerId ? readOwnedFileBytes(context.client, current, { ownerId }, signal) : undefined,
+          item.target.kind === 'regular-file' && item.targetSource ? readOwnedFileBytes(context.client, item.target, item.targetSource, signal) : undefined,
+        ]);
+        if (input.visualPage !== undefined && !comparePages) throw new Error('Office page comparison is unavailable on the original resource Host');
+        const pages = input.visualPage === undefined ? undefined : await comparePages!(currentBytes, targetBytes, input.visualPage, signal);
+        return { path:input.path, current:project(current, currentBytes, input.currentOffset ?? 0),
+          target:project(item.target, targetBytes, input.targetOffset ?? 0), office:true, ...(pages ? { pages } : {}) };
+      } finally {
+        if (ownerId) await context.client.releaseBlob(ownerId);
+      }
+    }
     const target = async (): Promise<Slice> => {
       const state = item.target;
       if (state.kind === 'missing') return { kind: 'missing', byteLength: 0, nextOffset: 0, eof: true };

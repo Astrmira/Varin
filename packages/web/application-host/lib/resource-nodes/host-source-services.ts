@@ -27,6 +27,7 @@ type SourceServicesOptions = {
   mcp: Omit<Parameters<typeof createManagedMcpTarget>[0], 'hostId' | 'kernel' | 'documents' | 'onError'>;
   scheduledTasks: ManagedScheduleServiceOptions['service'];
   deviceFileAccess: boolean;
+  compareOfficePages?: ReturnType<typeof import('../office/page-comparison.js').createOfficePageComparison>;
 };
 
 /** Assemble the full Host's Source services over the same local authorities
@@ -47,7 +48,8 @@ export function createHostSourceServices(options: SourceServicesOptions) {
   resources.own('userIntegrations.dispose', () => userIntegrations.dispose());
 
   const targetRecovery = createManagedRecoveryService({ hostId, kernel, documents, storage, recovery,
-    store: metadataReader, validateLiveSource, deviceFileAccess: options.deviceFileAccess });
+    store: metadataReader, validateLiveSource, deviceFileAccess: options.deviceFileAccess,
+    ...(options.compareOfficePages ? { compareOfficePages:options.compareOfficePages } : {}) });
   const receipts = createKernelManagedScheduleReceipts(kernel,
     operationId => console.error('[Schedules] Original target receipt publication requires attention:', operationId));
   resources.own('targetScheduleReceipts.dispose', () => receipts.dispose());

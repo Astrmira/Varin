@@ -104,7 +104,7 @@ export function ChatDialogueActivity({ process, executions, results, active, exp
     const kind = category(item.call.name);
     if (kind === 'changes' && isFileChangeTool(item.call.name)) {
       const effects = new Set<Category>();
-      for (const file of fileChangeTargets(item.call)) {
+      for (const file of fileChangeTargets(item.call, result, execution)) {
         const phase = fileChangePhase(execution, result, false, file.path);
         if (phase === 'applied') effects.add('changes');
         if (phase === 'draft') effects.add('drafts');

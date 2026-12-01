@@ -274,6 +274,7 @@ const applyRead = (record: DocumentRecord, result: VarinDocumentReadResult): Doc
     return {
       ...record,
       status: 'binary',
+      binaryMime: result.mime ?? null,
       workspaceEpoch: result.epoch,
       baseRevision: result.revision,
       byteLength: result.byteLength,

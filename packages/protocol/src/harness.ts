@@ -166,6 +166,8 @@ export type FetchResult =
     /** Exact continuation on the retained source, including Office object pagination. */
     nextRead?: import('./harness-web.js').WebFetchRequest;
     office?: import('./office.js').OfficeReadResult;
+    documentRevision?: string;
+    sourceObservation?: { path: string; readVersion: string };
     rendering?: { engine: string; version: string };
     pageImages?: DocumentPageImage[];
     analysis?: DocumentAnalysis;

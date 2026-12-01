@@ -16,6 +16,18 @@ const en = {
   'office.reader.picture': 'Image',
   'office.reader.chart': 'Chart',
   'office.reader.sourceRequired': 'Select a conversation associated with this file source to read it here, or open the original file.',
+  'office.reader.showSection': 'Show section',
+  'office.reader.quoteRange': 'Worksheet cell range',
+  'office.reader.quoteSelection': 'Quote selection',
+  'office.reader.comparePages': 'Compare pages',
+  'office.reader.pagesUnchanged': 'No changed pages',
+  'office.reader.pageComparisonUnavailable': 'Page comparison is unavailable on this Host.',
+  'office.reader.engine': 'Office engine',
+  'office.reader.engineAutomatic': 'Automatic',
+  'office.reader.signatureChanged': 'This change invalidated the document signature.',
+  'office.reader.macrosRemoved': 'Macros were removed from the new copy.',
+  'office.reader.openFileMarker': 'Open-file marker',
+  'office.reader.recalculationUnavailable': 'No recalculation engine is available on this Host',
 } as const;
 const localized: Record<string, string[]> = {
   'zh-CN': '内容|版面预览|章节|打开原文件|刷新|在当前章节中查找|正在生成版面预览…|正在读取文档…|此范围没有内容。|上一组|下一组|引用到输入框|保存的缓存值，尚未确认重新计算|待重新计算|图片|图表|选择关联此文件来源的会话后即可在此读取，也可以打开原文件。'.split('|'),
@@ -29,5 +41,16 @@ const localized: Record<string, string[]> = {
   uk: 'Вміст|Перегляд сторінок|Розділ|Відкрити оригінал|Оновити|Знайти в цьому розділі|Створення перегляду…|Читання документа…|У цьому діапазоні немає вмісту.|Попередні|Наступні|Цитувати в повідомленні|Збережене значення; перерахунок не перевірено|Потрібен перерахунок|Зображення|Діаграма|Виберіть розмову, пов’язану з цим джерелом, або відкрийте оригінальний файл.'.split('|'),
 };
 export function officeReaderMessages(locale: string): Record<keyof typeof en, string> {
-  return Object.fromEntries(Object.entries(en).map(([key, value], index) => [key, localized[locale]?.[index] ?? value])) as Record<keyof typeof en, string>;
+  const messages = Object.fromEntries(Object.entries(en).map(([key, value], index) => [key, localized[locale]?.[index] ?? value])) as Record<keyof typeof en, string>;
+  if (locale === 'zh-CN') Object.assign(messages, { 'office.reader.showSection':'查看所在节', 'office.reader.quoteRange':'单元格区域', 'office.reader.quoteSelection':'引用选区',
+    'office.reader.comparePages':'对比页面', 'office.reader.pagesUnchanged':'没有变化的页面', 'office.reader.pageComparisonUnavailable':'这台服务暂时无法对比页面。',
+    'office.reader.engine':'Office 引擎', 'office.reader.engineAutomatic':'自动',
+    'office.reader.signatureChanged':'本次修改使文档签名失效。', 'office.reader.macrosRemoved':'已从副本移除宏。', 'office.reader.openFileMarker':'检测到占用标记',
+    'office.reader.recalculationUnavailable':'这台服务没有可用的重算引擎' });
+  if (locale === 'zh-TW') Object.assign(messages, { 'office.reader.showSection':'查看所在節', 'office.reader.quoteRange':'儲存格範圍', 'office.reader.quoteSelection':'引用選取範圍',
+    'office.reader.comparePages':'比較頁面', 'office.reader.pagesUnchanged':'頁面沒有變更', 'office.reader.pageComparisonUnavailable':'這台服務暫時無法比較頁面。',
+    'office.reader.engine':'Office 引擎', 'office.reader.engineAutomatic':'自動',
+    'office.reader.signatureChanged':'這次修改使文件簽章失效。', 'office.reader.macrosRemoved':'已從副本移除巨集。', 'office.reader.openFileMarker':'偵測到占用標記',
+    'office.reader.recalculationUnavailable':'這台服務沒有可用的重算引擎' });
+  return messages;
 }

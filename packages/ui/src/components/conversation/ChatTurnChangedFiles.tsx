@@ -19,8 +19,9 @@ export const ChatTurnChangedFiles: React.FC<{
     if (!enabled) return [];
     for (const message of messages) for (const call of message.content) {
       if (call.type !== 'toolCall' || message.stopReason === 'pending') continue;
-      for (const file of fileChangeTargets(call)) {
-        if (fileChangePhase(executions[call.id], results.get(call.id), false, file.path) !== 'applied') continue;
+      const result = results.get(call.id), execution = executions[call.id];
+      for (const file of fileChangeTargets(call, result, execution)) {
+        if (fileChangePhase(execution, result, false, file.path) !== 'applied') continue;
         changed.set(file.path, { path: file.path, callId: call.id, deleted: file.operation === 'delete' });
       }
     }

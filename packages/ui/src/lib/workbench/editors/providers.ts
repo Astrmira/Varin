@@ -4,6 +4,7 @@ import {
   type EditorProviderSelection,
 } from './types';
 import { languageIdFromResourceId } from '@/lib/language-services/language-id';
+import { OFFICE_FILE_TYPES } from '@varin/protocol';
 
 const extensionOf = (resourceId: string): string => {
   const name = resourceId.split('/').pop() ?? resourceId;
@@ -67,7 +68,7 @@ export const BUILTIN_EDITOR_PROVIDERS: EditorProviderContribution[] = [
     id: BUILTIN_EDITOR_PROVIDER_IDS.office,
     extensionId: 'varin.builtin.editors',
     enabled: true,
-    languages: ['docx', 'xlsx', 'pptx'],
+    languages: Object.keys(OFFICE_FILE_TYPES),
     priority: 20,
   },
   {
