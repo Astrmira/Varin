@@ -13,7 +13,7 @@ impl Storage {
         self.admit_workspace_branch_request(method, authorized_params)?;
         self.sweep_compute_readers()?;
         // Ownership is rechecked before idempotent dispatch can return a stored receipt.
-        if matches!(method, "storage.record.put" | "storage.record.release" | "working.result.put" | "working.result.release" | "working.draft.put" | "working.draft.release") {
+        if matches!(method, "working.result.put" | "working.result.release" | "working.draft.put" | "working.draft.release") {
             self.validate_domain_record_identity(authorized_params, grant_id.unwrap_or(""))?;
             if let (Some(workspace), Some(record)) = (
                 authorized_params.get("workspaceId").and_then(Value::as_str),
@@ -90,9 +90,14 @@ impl Storage {
             "file.mkdir" => storage.file_mkdir(authorized_params, authorized_grant),
             "file.remove" => storage.file_remove(authorized_params, authorized_grant),
             "file.rename" => storage.file_rename(authorized_params, authorized_grant),
-            "storage.record.put" => idempotent(storage, method, authorized_params, |storage| {
-                storage.domain_record_put(authorized_params, grant_id.unwrap_or(""))
-            }),
+            #[cfg(test)]
+            "storage.record.put" | "storage.record.release" => {
+                let mut input = authorized_params.clone();
+                input.as_object_mut().expect("record mutation fixture").remove("__pathScopes");
+                super::records::RecordMutation::decode(method, &input)?
+                    .ok_or_else(|| KernelError::Protocol(format!("Unknown record method {method}")))?
+                    .execute(storage, authorized_grant, input)
+            }
             #[cfg(test)]
             "storage.record.get" => {
                 storage.domain_record_get(authorized_params, grant_id.unwrap_or(""))
@@ -115,9 +120,6 @@ impl Storage {
                 storage.domain_record_workspaces(authorized_params, grant_id.unwrap_or(""))
             }
             "storage.ui.cleanup" => storage.ui_cleanup(authorized_params, grant_id.unwrap_or("")),
-            "storage.record.release" => idempotent(storage, method, authorized_params, |storage| {
-                storage.domain_record_release(authorized_params, grant_id.unwrap_or(""))
-            }),
             "working.result.prepare" => storage
                 .prepare_working_result(authorized_params, grant_id.unwrap_or(""))
                 .and_then(|receipt| {

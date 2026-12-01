@@ -584,6 +584,28 @@ fn native_source_scope_scan_rechecks_record_and_original_grant_owners() {
 
 
 #[test]
+fn typed_record_write_replays_a_preexisting_digest_without_running_the_writer() {
+    let (mut storage, root) = fixture();
+    let input = json!({"operationId":"older-put","workspaceId":"workspace","recordId":"ui.work:older",
+        "recordType":"ui.work","state":"active","payloadJson":"{}","ownerIds":[],"references":[]});
+    let (grant, original) = storage.authorize(Some("actor"), "epoch", "host", "generation", "storage.record.put", &input).unwrap();
+    let digest = crate::protocol::hash_json(&original).unwrap();
+    let receipt = json!({"recordId":"ui.work:older","workspaceId":"workspace","recordRevision":3});
+    storage.operation_begin("older-put", "storage.record.put", &digest).unwrap();
+    storage.record_operation_workspace("older-put", Some("workspace")).unwrap();
+    storage.operation_finish("older-put", &receipt).unwrap();
+    let perform = |storage: &mut Storage, input: Value| super::records::RecordMutation::decode("storage.record.put", &input)
+        .unwrap().unwrap().execute(storage, &grant, input);
+    assert_eq!(perform(&mut storage, input.clone()).unwrap(), receipt);
+    assert!(storage.domain_record_value("workspace", "ui.work:older").unwrap().is_none());
+    let mut changed = input;
+    changed["payloadJson"] = json!("{\"changed\":true}");
+    assert!(matches!(perform(&mut storage, changed), Err(KernelError::Operation(message)) if message.contains("different parameters")));
+    drop(storage);
+    fs::remove_dir_all(root).unwrap();
+}
+
+#[test]
 fn managed_attachment_capture_intent_has_exact_native_identity() {
     let (mut storage,root)=fixture();
     let capture="a".repeat(64);

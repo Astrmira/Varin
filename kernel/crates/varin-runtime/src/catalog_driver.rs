@@ -1119,7 +1119,7 @@ impl Catalog {
         epoch: u64,
         selection: &DriverSelection,
         prepared: PreparedDriverCall,
-    ) -> Result<DriverCallMetadata> {
+    ) -> Result<(DriverCallMetadata, std::sync::Arc<super::tool_content::LiveToolBindingGuard>)> {
         let tx = self.db.transaction()?;
         let (run, _) = bound(&tx, run_id, epoch, selection, true)?;
         let frozen = &prepared.frozen;
@@ -1172,7 +1172,10 @@ impl Catalog {
                     "driver invocation identity reused with different input".into(),
                 ));
             }
-            return Ok(previous);
+            let binding = self.live_tool_bindings.retain(&previous.id, super::tool_content::LiveToolBinding::Driver {
+                reference: previous.frozen_ref.clone(), frozen: prepared.frozen,
+            });
+            return Ok((previous, binding));
         }
         let occupied:bool = tx.query_row("SELECT EXISTS(SELECT 1 FROM operations WHERE id=?1) OR EXISTS(SELECT 1 FROM model_steps WHERE id=?1)", [&call.id], |row| row.get(0))?;
         if occupied {
@@ -1196,7 +1199,10 @@ impl Catalog {
             json!({"runId":run_id,"driverId":call.driver_id}),
         )?;
         tx.commit()?;
-        Ok(call)
+        let binding = self.live_tool_bindings.retain(&call.id, super::tool_content::LiveToolBinding::Driver {
+            reference: call.frozen_ref.clone(), frozen: prepared.frozen,
+        });
+        Ok((call, binding))
     }
     pub fn commit_driver_pre_dispatch_completion(
         &mut self,

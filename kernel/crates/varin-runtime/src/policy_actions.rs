@@ -115,11 +115,12 @@ pub struct PolicyGraphResult {
 }
 #[derive(Debug, Clone)]
 pub struct PolicyGraphState {
-    pub intent: PolicyGraphIntent,
+    pub intent: Arc<PolicyGraphIntent>,
     pub result: PolicyGraphResult,
     pub terminal: bool,
     pub decision: Option<PolicyDecision>,
     pub cancel_requested: bool,
+    pub(crate) _binding: Arc<crate::catalog::tool_content::LiveToolBindingGuard>,
 }
 
 /// Worker-authenticated evidence and the exact ordinary-memory facts its original body carries.

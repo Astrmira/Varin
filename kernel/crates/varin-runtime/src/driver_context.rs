@@ -627,7 +627,7 @@ impl DriverContext {
         let prepared = preparation
             .call(&call, &frozen, &input.binding.history_range, &input.history)
             .map_err(error)?;
-        let original = self
+        let (original, _invocation_binding) = self
             .catalog
             .lock()
             .map_err(error)?

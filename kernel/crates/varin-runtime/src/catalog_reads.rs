@@ -147,7 +147,7 @@ impl Catalog {
             content: self.content.clone(),
             resource_admission: self.resource_admission.clone(),
             nested_tools: self.nested_tools.clone(),
-            live_model_tools: self.live_model_tools.clone(),
+            live_tool_bindings: self.live_tool_bindings.clone(),
             _owner: None,
             database_path: self.database_path.clone(),
             epoch: self.epoch,

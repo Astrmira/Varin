@@ -123,6 +123,45 @@ pub(super) fn file_params_value(params_value: &Value) -> Value {
     params
 }
 
+// The on-disk digest and old reader use the original field names. Live file
+// executors pass the journal and encoding bindings separately.
+pub(super) fn file_effect_receipt_input<'a>(
+    args: &'a Value,
+    text: Option<&super::text_commit::TextIntent>,
+    restore: Option<&super::file_effects::RestoreBinding>,
+    journal: Option<&super::recovery_journal::FileJournalIntent>,
+    restored_text: Option<&super::text_formats::RestoredText>,
+) -> Result<std::borrow::Cow<'a, Value>, KernelError> {
+    if text.is_none() && restore.is_none() && journal.is_none() && restored_text.is_none() {
+        return Ok(std::borrow::Cow::Borrowed(args));
+    }
+    let mut input = args.clone();
+    if let Some(text) = text {
+        input["textMutation"] = serde_json::to_value(text)?;
+    }
+    if let Some(restore) = restore {
+        if let Some(text) = &restore.text {
+            input.as_object_mut().expect("file restore receipt").extend(text.legacy_fields());
+        }
+        if let Some(turn) = &restore.turn {
+            input["__recoveryTurn"] = turn.clone();
+            input["__recoveryTool"] = json!("file_restore");
+        }
+    }
+    if let Some(journal) = journal {
+        input["__recoveryTurn"] = journal.turn.clone();
+        input["__recoveryTool"] = json!(journal.tool);
+        if let Some(grant) = &journal.artifact_grant {
+            input["__recoveryBeforeOwner"] = json!(journal.before_owner);
+            input["__artifactGrantId"] = json!(grant);
+        }
+    }
+    if let Some(restored_text) = restored_text {
+        input["restoredText"] = serde_json::to_value(restored_text)?;
+    }
+    Ok(std::borrow::Cow::Owned(input))
+}
+
 fn public_file_result(mut result: Value) -> Value {
     if let Some(object) = result.as_object_mut() {
         object.remove("textMutation");

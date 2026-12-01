@@ -2,8 +2,9 @@
 //! Workers do path/body I/O; every admission and durable receipt returns to the
 //! same Storage owner. Local owner fixtures drive these identical stages.
 use super::file_resource_leases::{canonical_lease_path, FileLeaseRequest, RetainedFileLease};
+use super::recovery_journal::JournalBinding;
 use super::file_resources::{
-    file_params_value, parse_file_params, parse_persisted_file_effect, resolve_admitted_resource,
+    file_effect_receipt_input, file_params_value, parse_file_params, parse_persisted_file_effect, resolve_admitted_resource,
     FileState, ResolvedFileResource,
 };
 use super::*;
@@ -33,6 +34,28 @@ pub(crate) enum Effect {
         target_must_be_missing: bool,
     },
 }
+
+pub(crate) struct EffectAddress {
+    operation: String,
+    workspace: String,
+    root: String,
+    path: String,
+    destination: Option<String>,
+    lease: Option<String>,
+    document_revision: Option<String>,
+    reservation: Option<String>,
+    journal: Option<JournalBinding>,
+}
+impl EffectAddress {
+    fn single(operation: String, workspace: String, root: String, path: String, lease: Option<String>) -> Self {
+        Self { operation, workspace, root, path, lease, destination: None, document_revision: None,
+            reservation: None, journal: None }
+    }
+    fn paths(&self) -> impl Iterator<Item = &str> {
+        std::iter::once(self.path.as_str()).chain(self.destination.as_deref())
+    }
+}
+
 fn decode_params<T: serde::de::DeserializeOwned>(
     method: &str, value: &Value, persisted: bool,
 ) -> Result<T, KernelError> {
@@ -44,31 +67,48 @@ fn decode_params<T: serde::de::DeserializeOwned>(
 }
 
 impl Effect {
-    pub(crate) fn decode(method: &str, value: &Value, persisted: bool) -> Result<(&'static str, Self), KernelError> {
+    pub(crate) fn decode(method: &str, value: &Value, persisted: bool) -> Result<(&'static str, EffectAddress, Self), KernelError> {
         let parse_state = |raw: Option<String>| -> Result<Option<FileState>, KernelError> {
             raw.as_deref().map(serde_json::from_str).transpose().map_err(Into::into)
         };
         Ok(match method {
             "file.apply" => {
                 let params: KernelFileApplyParams = decode_params(method, value, persisted)?;
-                ("file.apply", Effect::Apply {
+                let mut address = EffectAddress::single(params.operation_id, params.workspace_id, params.root_id, params.path, params.lease_id);
+                address.journal = JournalBinding::from_wire(params.journal_binding, params.external_journal_binding, params.reservation_operation_id.as_deref())?;
+                address.reservation = params.reservation_operation_id;
+                address.document_revision = params.expected_revision;
+                let expected = match params.expected_json {
+                    Some(raw) if address.journal.is_some() => {
+                        let state = serde_json::from_str(&raw)?;
+                        Storage::validate_recovery_state(&state, "before")?;
+                        Some(serde_json::from_value(state)?)
+                    }
+                    raw => parse_state(raw)?,
+                };
+                ("file.apply", address, Effect::Apply {
                     target: serde_json::from_str(&params.target_json)?,
-                    expected: parse_state(params.expected_json)?,
+                    expected,
                     owner: params.owner_id, record: params.record_id, slot: params.slot,
                     recovery_format: params.recovery_text_format,
                 })
             }
             "file.mkdir" => {
                 let params: KernelFileMkdirParams = decode_params(method, value, persisted)?;
-                ("file.mkdir", Effect::Mkdir { recursive: params.recursive })
+                ("file.mkdir", EffectAddress::single(params.operation_id, params.workspace_id, params.root_id, params.path, params.lease_id),
+                    Effect::Mkdir { recursive: params.recursive })
             }
             "file.remove" => {
                 let params: KernelFileRemoveParams = decode_params(method, value, persisted)?;
-                ("file.remove", Effect::Remove { recursive: params.recursive, force: params.force })
+                ("file.remove", EffectAddress::single(params.operation_id, params.workspace_id, params.root_id, params.path, params.lease_id),
+                    Effect::Remove { recursive: params.recursive, force: params.force })
             }
             "file.rename" => {
                 let params: KernelFileRenameParams = decode_params(method, value, persisted)?;
-                ("file.rename", Effect::Rename {
+                let mut address = EffectAddress::single(params.operation_id, params.workspace_id, params.root_id, params.from_path, params.lease_id);
+                address.destination = Some(params.to_path);
+                address.document_revision = params.expected_revision;
+                ("file.rename", address, Effect::Rename {
                     expected_from: parse_state(params.expected_from_json)?,
                     expected_to: parse_state(params.expected_to_json)?,
                     target_must_be_missing: params.target_must_be_missing.unwrap_or(false),
@@ -101,7 +141,9 @@ impl Effect {
 
 #[derive(Clone)]
 pub(crate) struct Task {
-    pub params: Value,
+    receipt_input: Arc<Value>,
+    address: Arc<EffectAddress>,
+    historical_text: bool,
     effect: Arc<Effect>,
     pub cancellation: Arc<AtomicBool>,
     pub(super) method: &'static str,
@@ -162,15 +204,13 @@ impl Control for workspace_session::StoragePort {
 }
 impl Task {
     pub(super) fn operation(&self) -> &str {
-        self.params["operationId"]
-            .as_str()
-            .expect("validated file operation")
+        &self.address.operation
     }
     fn workspace(&self) -> &str {
         &self.root.owning_workspace_id
     }
     fn document_revision(&self) -> Option<&str> {
-        self.params["expectedRevision"].as_str()
+        self.address.document_revision.as_deref()
     }
     pub(super) fn check(&self) -> Result<(), KernelError> {
         if self.cancellation.load(Ordering::Acquire) {
@@ -179,10 +219,13 @@ impl Task {
             Ok(())
         }
     }
-    pub(super) fn resolve(&self, field: &str) -> Result<ResolvedFileResource, KernelError> {
+    pub(super) fn paths(&self) -> impl Iterator<Item = &str> {
+        self.address.paths()
+    }
+    pub(super) fn resolve(&self, path: &str) -> Result<ResolvedFileResource, KernelError> {
         resolve_admitted_resource(
             &self.root,
-            self.params[field].as_str().expect("validated file path"),
+            path,
             &self.grant,
             self.root_metadata,
         )
@@ -230,7 +273,10 @@ impl Task {
             record: None, slot: None, recovery_format: None,
         });
         Ok(Self {
-            params, effect, cancellation, method:"file.apply",
+            receipt_input: Arc::new(params),
+            address: Arc::new(EffectAddress::single(file.operation.clone(), root.owning_workspace_id.clone(),
+                root.root_id.clone(), file.path.clone(), Some(file.lease.clone()))),
+            historical_text: false, effect, cancellation, method:"file.apply",
             root:root.clone(), grant, authority, storage_root:storage_root.to_owned(),
             resources:vec![FileLeaseResource {path:file.path.clone(),subtree:false}], lease_id:file.lease.clone(),
             root_metadata:false, private_lease:false, text_intent:Some(Arc::new(intent)), restore_binding:None,
@@ -246,7 +292,7 @@ impl Task {
         let (task, expected) = (self.clone(), reservations.to_vec());
         owner.call(move |s| {
             s.validate_file_effect(&task)?;
-            if s.recovery_file_reservations(task.workspace(), task.params["reservationOperationId"].as_str())? != expected {
+            if s.recovery_file_reservations(task.workspace(), task.address.reservation.as_deref())? != expected {
                 return Err(KernelError::Operation("Integration reservations changed before the file effect".into()));
             }
             Ok(())
@@ -288,7 +334,7 @@ impl Task {
                     let task=self.clone();
                     owner.call(move |s| s.validate_file_effect(&task).map(|_| ()))?;
                 }
-                let target=self.resolve("path")?;
+                let target=self.resolve(&self.address.path)?;
                 if canonical_lease_path(target.absolute.clone())? != admitted.absolute {
                     return Err(KernelError::Authorization("The text destination changed".into()));
                 }
@@ -301,15 +347,10 @@ impl Task {
             let mut observations = Vec::new();
             let mut before_identity = None;
             if matches!(self.method, "file.apply" | "file.rename") {
-                for field in if self.method == "file.rename" {
-                    &["fromPath", "toPath"][..]
-                } else {
-                    &["path"][..]
-                } {
-                    let path = self.params[*field].as_str().expect("validated effect path");
+                for (position, path) in self.paths().enumerate() {
                     if self.document_revision().is_some() {
-                        if *field == "toPath" && !plan.resuming {
-                            let target = self.resolve(field)?;
+                        if position == 1 && !plan.resuming {
+                            let target = self.resolve(path)?;
                             observations.push(match fs::symlink_metadata(&target.absolute) {
                                 Ok(_) => FileState::Unsupported,
                                 Err(error) if error.kind() == io::ErrorKind::NotFound => FileState::Missing,
@@ -319,12 +360,12 @@ impl Task {
                             let (state, identity) = super::capture_resources::observe_versioned_effect(
                                 &self.root, path, &self.grant, &self.cancellation,
                             )?;
-                            if *field != "toPath" { before_identity = identity; }
+                            if position == 0 { before_identity = identity; }
                             observations.push(state);
                         }
                         continue;
                     }
-                    let observe = if plan.resuming && self.root.native.is_none() && super::text_commit::Journal::of(&self.params).is_text_write() {
+                    let observe = if plan.resuming && self.root.native.is_none() && (self.historical_text || self.text_intent.is_some()) {
                         super::capture_resources::observe_text_effect
                     } else { super::capture_resources::observe_effect };
                     observations.push(observe(
@@ -429,8 +470,8 @@ impl Task {
 
     fn apply_document(&self, revision: &str, before: &FileState, identity: Option<&str>) -> Result<Value, KernelError> {
         let moving = self.method == "file.rename";
-        let source = self.resolve(if moving { "fromPath" } else { "path" })?;
-        let target = if moving { Some(self.resolve("toPath")?) } else { None };
+        let source = self.resolve(&self.address.path)?;
+        let target = self.address.destination.as_deref().map(|path| self.resolve(path)).transpose()?;
         if let Some(parent) = target.as_ref().and_then(|target| target.absolute.parent()) {
             fs::create_dir_all(parent)?;
         }
@@ -482,7 +523,7 @@ impl Task {
                         }
                     }
                 }
-                let resource = self.resolve("path")?;
+                let resource = self.resolve(&self.address.path)?;
                 if let Some(metadata)=target.native() {
                     super::workspace_metadata::validate_file_metadata(metadata)?;
                     if let Some(bytes)=&metadata.reparse_data{
@@ -527,7 +568,7 @@ impl Task {
                 )
             }
             Effect::Mkdir { recursive } => {
-                let resource = self.resolve("path")?;
+                let resource = self.resolve(&self.address.path)?;
                 match fs::symlink_metadata(&resource.absolute) {
                     Ok(meta) if meta.is_dir() && !meta.file_type().is_symlink() => {}
                     Ok(_) => {
@@ -550,7 +591,7 @@ impl Task {
                 Ok(json!({"status":"created","reconciled":resuming}))
             }
             Effect::Remove { recursive, force } => {
-                let resource = self.resolve("path")?;
+                let resource = self.resolve(&self.address.path)?;
                 if resuming {
                     if fs::symlink_metadata(&resource.absolute)
                         .is_err_and(|error| error.kind() == io::ErrorKind::NotFound)
@@ -577,8 +618,8 @@ impl Task {
                 Ok(json!({"status":"removed","reconciled":false}))
             }
             Effect::Rename { .. } => {
-                let source = self.resolve("fromPath")?;
-                let target = self.resolve("toPath")?;
+                let source = self.resolve(&self.address.path)?;
+                let target = self.resolve(self.address.destination.as_deref().expect("rename target"))?;
                 if let Some(parent) = target.absolute.parent() {
                     fs::create_dir_all(parent)?;
                 }
@@ -614,7 +655,8 @@ impl Storage {
         let effect = Effect::Apply {
             target: input.target, expected: Some(input.expected), owner: None, record, slot, recovery_format: None,
         };
-        let mut task = self.prepare_decoded_file_effect("file.apply", effect, &receipt, grant, cancellation, None)?;
+        let address = EffectAddress::single(input.operation, workspace.clone(), root.root_id.clone(), input.path, Some(input.lease));
+        let mut task = self.prepare_decoded_file_effect("file.apply", address, effect, &receipt, grant, cancellation, None)?;
         task.restore_binding = Some(Arc::new(input.binding));
         Ok(task)
     }
@@ -637,25 +679,20 @@ impl Storage {
         cancellation: Arc<AtomicBool>,
         inspection_method: Option<&'static str>,
     ) -> Result<Task, KernelError> {
-        let (method, effect) = Effect::decode(method, value, true)?;
-        self.prepare_decoded_file_effect(method, effect, value, grant, cancellation, inspection_method)
+        let (method, address, effect) = Effect::decode(method, value, true)?;
+        self.prepare_decoded_file_effect(method, address, effect, value, grant, cancellation, inspection_method)
     }
 
     pub(crate) fn prepare_decoded_file_effect(
         &self,
         method: &'static str,
+        address: EffectAddress,
         effect: Effect,
         value: &Value,
         grant: &Grant,
         cancellation: Arc<AtomicBool>,
         inspection_method: Option<&'static str>,
     ) -> Result<Task, KernelError> {
-        let field = |name| {
-            value[name]
-                .as_str()
-                .ok_or_else(|| KernelError::Operation(format!("File {name} is missing")))
-        };
-        field("operationId")?;
         if let Effect::Apply { target, expected, recovery_format: Some(_), .. } = &effect {
             if !grant.capabilities.contains("recovery.maintenance")
                 || !matches!(target, FileState::RegularFile { .. }) || expected.is_none()
@@ -663,7 +700,7 @@ impl Storage {
                 return Err(KernelError::Authorization("A recovery format requires a conditional file restore by its recovery owner".into()));
             }
         }
-        if value["expectedRevision"].is_string() {
+        if address.document_revision.is_some() {
             let delete = matches!(effect, Effect::Apply { target: FileState::Missing, .. })
                 && value.get("expectedJson").is_none()
                 && value.get("journalBinding").is_none()
@@ -673,28 +710,26 @@ impl Storage {
             if !delete && !rename {
                 return Err(KernelError::Operation("A document revision requires a conditional move or delete".into()));
             }
-            if inspection_method.is_none() { field("leaseId")?; }
+            if inspection_method.is_none() && address.lease.is_none() {
+                return Err(KernelError::Operation("File leaseId is missing".into()));
+            }
         }
-        let root = self.admitted_file_root(field("rootId")?, grant)?;
-        if root.owning_workspace_id != field("workspaceId")? {
+        let root = self.admitted_file_root(&address.root, grant)?;
+        if root.owning_workspace_id != address.workspace {
             return Err(KernelError::Authorization(
                 "File effect workspace differs from its original root".into(),
             ));
         }
         let mut resources = Vec::new();
-        let root_metadata = method == "file.apply" && matches!(value["path"].as_str(), Some("" | "."));
+        let root_metadata = method == "file.apply" && matches!(address.path.as_str(), "" | ".");
         if root_metadata && !matches!(effect, Effect::Apply {
             target: FileState::Directory { .. },
             expected: Some(FileState::Directory { .. }), ..
         }) {
             return Err(KernelError::Authorization("workspace root accepts a conditional directory metadata update only".into()));
         }
-        for name in if method == "file.rename" {
-            &["fromPath", "toPath"][..]
-        } else {
-            &["path"][..]
-        } {
-            let path = super::file_resources::resource_path(&root, field(*name)?, grant, root_metadata)?;
+        for path in address.paths() {
+            let path = super::file_resources::resource_path(&root, path, grant, root_metadata)?;
             if !path_allowed(grant, &path) {
                 return Err(KernelError::Authorization(
                     "File effect is outside grant scope".into(),
@@ -702,17 +737,17 @@ impl Storage {
             }
             resources.push(FileLeaseResource {
                 path,
-                subtree: method == "file.rename"
-                    || method == "file.mkdir"
-                    || (method == "file.remove" && value["recursive"] == true),
+                subtree: matches!(effect, Effect::Rename { .. } | Effect::Mkdir { .. } | Effect::Remove { recursive: true, .. }),
             });
         }
         resources.sort_by(|a, b| a.path.cmp(&b.path).then(a.subtree.cmp(&b.subtree)));
         resources.dedup();
-        let lease = value["leaseId"].as_str();
+        let lease = address.lease.clone();
         require_capability(grant, inspection_method.unwrap_or(method))?;
         let task = Task {
-            params: file_params_value(value),
+            receipt_input: Arc::new(file_params_value(value)),
+            historical_text: super::text_commit::Journal::of(value).is_text_write(),
+            address: Arc::new(address),
             effect: Arc::new(effect),
             text_intent: None,
             restore_binding: None,
@@ -725,9 +760,7 @@ impl Storage {
             resources,
             private_lease: lease.is_none(),
             root_metadata,
-            lease_id: lease
-                .map(str::to_owned)
-                .unwrap_or_else(|| format!("file-effect:{}", Uuid::new_v4())),
+            lease_id: lease.unwrap_or_else(|| format!("file-effect:{}", Uuid::new_v4())),
         };
         task.check()?;
         Ok(task)
@@ -836,37 +869,23 @@ impl Storage {
         physical: &[PathBuf],
     ) -> Result<Plan, KernelError> {
         let grant = self.validate_file_effect(task)?;
-        let mut journalled = if let Some(intent) = &task.text_intent {
-            let mut record=task.params.clone();
-            record["textMutation"]=serde_json::to_value(intent.as_ref())?;
-            Some(record)
-        } else if let Some(binding) = &task.restore_binding {
-            let mut input = task.params.clone();
-            if let Some(text) = &binding.text {
-                input.as_object_mut().expect("file restore receipt").extend(text.legacy_fields());
+        let journal = match task.effect.as_ref() {
+            Effect::Apply { expected, .. } if task.text_intent.is_none() && task.restore_binding.is_none() => {
+                self.bind_file_journal(task.workspace(), &task.root.root_id, task.operation(), &grant,
+                    task.address.journal.as_ref(), task.address.reservation.as_deref(), expected.as_ref())?
             }
-            if let Some(turn) = &binding.turn {
-                input["__recoveryTurn"] = turn.clone();
-                input["__recoveryTool"] = json!("file_restore");
-            }
-            Some(input)
-        } else if task.method == "file.apply" {
-            self.journal_for_file_reservation(&task.params, &grant)?
-        } else {
-            None
+            _ => None,
         };
-        if let Effect::Apply { target, expected: Some(expected), recovery_format: Some(format), .. } = task.effect.as_ref() {
+        let restored_text = if let Effect::Apply { target, expected: Some(expected), recovery_format: Some(format), .. } = task.effect.as_ref() {
             let mode = if task.root.native.is_some() { varin_runtime::SourceMode::NativeWorkspace }
                 else { varin_runtime::SourceMode::LiveRoot };
-            let metadata = self.restore_text_metadata(&grant, &task.root.root_id, task.params["path"].as_str().unwrap(),
+            self.restore_text_metadata(&grant, &task.root.root_id, &task.address.path,
                 &serde_json::to_value(expected)?, &serde_json::to_value(target)?,
-                Some(&serde_json::to_value(format)?), mode)?;
-            if let Some(intent) = &metadata.intent {
-                let record = journalled.get_or_insert_with(|| task.params.clone());
-                record["restoredText"] = serde_json::to_value(intent)?;
-            }
-        }
-        let input = journalled.as_ref().unwrap_or(&task.params);
+                Some(&serde_json::to_value(format)?), mode)?.intent
+        } else { None };
+        let receipt_input = file_effect_receipt_input(&task.receipt_input, task.text_intent.as_deref(),
+            task.restore_binding.as_deref(), journal.as_ref(), restored_text.as_ref())?;
+        let input = receipt_input.as_ref();
         let maintenance = grant.capabilities.contains("recovery.maintenance");
         if maintenance && (task.method == "file.apply" || task.document_revision().is_some()) {
             for resource in physical {
@@ -893,14 +912,14 @@ impl Storage {
         if maintenance && (task.method == "file.apply" || task.document_revision().is_some()) {
             plan.reservations = Some(self.recovery_file_reservations(
                 task.workspace(),
-                task.params["reservationOperationId"].as_str(),
+                task.address.reservation.as_deref(),
             )?);
         }
         if let Effect::Apply { target, owner, record, slot, .. } = task.effect.as_ref() {
             let (owner_id, record_id, slot) = (owner.as_ref(), record.as_ref(), slot.as_ref());
             // A live, non-journalled native text commit already owns its bytes.
             // A restarted worker only inspects the original durable intent.
-            if owner_id.is_none() && (task.text_intent.is_some() || resuming && super::text_commit::Journal::of(input).is_text_write())
+            if owner_id.is_none() && (task.text_intent.is_some() || resuming && task.historical_text)
                 && super::text_commit::Journal::of(input).turn().is_null() && task.root.native.is_none()
             {
                 return Ok(plan);
@@ -1017,7 +1036,7 @@ impl Storage {
         let result = match comparisons {
             Effect::Apply { target, expected, recovery_format, .. } => {
                 let current = &states[0];
-                if resuming && super::text_commit::Journal::of(&task.params).is_text_write() {
+                if resuming && (task.historical_text || task.text_intent.is_some()) {
                     let before = expected.as_ref().ok_or_else(|| KernelError::Storage("Missing original text state".into()))?;
                     Some(super::text_commit::evidence(before,target,current)?.ok_or_else(||KernelError::Operation("Interrupted text write: the file now has different contents".into()))?)
                 } else if !resuming && task.text_intent.is_some()
@@ -1094,11 +1113,7 @@ impl Storage {
         self.finish_file_operation_owned(
             task.operation(),
             result,
-            if task.method == "file.apply" {
-                task.params["ownerId"].as_str()
-            } else {
-                None
-            },
+            match task.effect.as_ref() { Effect::Apply { owner, .. } => owner.as_deref(), _ => None },
             Some(task.workspace()),
         )
     }

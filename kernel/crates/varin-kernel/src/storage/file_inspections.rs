@@ -273,13 +273,9 @@ impl Task {
                 ));
             }
             let mut states = Vec::new();
-            for field in if row.kind == "file.rename" {
-                &["fromPath", "toPath"][..]
-            } else {
-                &["path"][..]
-            } {
+            for path in effect.paths() {
                 effect.check()?;
-                let resource = effect.resolve(field)?;
+                let resource = effect.resolve(path)?;
                 let state = if matches!(row.kind.as_str(), "file.mkdir" | "file.remove") {
                     match fs::symlink_metadata(&resource.absolute) {
                         Ok(meta) if meta.is_dir() && !meta.file_type().is_symlink() => {

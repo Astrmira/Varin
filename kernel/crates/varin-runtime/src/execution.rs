@@ -1824,7 +1824,7 @@ pub trait Persistence: Send + Sync + 'static {
     /// call back into Catalog. Other Persistence implementations may load it.
     fn retain_model_tool_batch(
         &self, _epoch: u64, _snapshot: &RequestSnapshot, _frozen: Arc<FrozenToolContext>,
-    ) -> Result<Option<crate::catalog::tool_content::ModelToolBatchGuard>, ExecutionError> {
+    ) -> Result<Option<Arc<crate::catalog::tool_content::LiveToolBindingGuard>>, ExecutionError> {
         Ok(None)
     }
 

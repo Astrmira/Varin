@@ -121,6 +121,7 @@ impl Fixture {
         self.db()
             .admit_driver_call(&run, epoch, selection, prepared)
             .unwrap()
+            .0
     }
 }
 impl Drop for Fixture {

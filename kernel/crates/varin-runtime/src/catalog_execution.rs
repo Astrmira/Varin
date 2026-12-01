@@ -737,7 +737,7 @@ impl Persistence for Mutex<Catalog> {
 
     fn retain_model_tool_batch(
         &self, epoch: u64, snapshot: &RequestSnapshot, frozen: Arc<FrozenToolContext>,
-    ) -> std::result::Result<Option<super::tool_content::ModelToolBatchGuard>, ExecutionError> {
+    ) -> std::result::Result<Option<std::sync::Arc<super::tool_content::LiveToolBindingGuard>>, ExecutionError> {
         self.lock()
             .map_err(|_| ExecutionError::new("catalog_poisoned", "catalog owner failed"))?
             .retain_model_tool_batch(epoch, snapshot, frozen)

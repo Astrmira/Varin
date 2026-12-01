@@ -617,12 +617,13 @@ impl Kernel {
         use crate::storage::file_inventory::InventoryQuery;
         use crate::storage::file_lease_tasks::LeaseAction;
         use crate::storage::objects::BlobUpload;
-        use crate::storage::records::RecordQuery;
+        use crate::storage::records::{RecordMutation, RecordQuery};
         use crate::storage::recovery::{RecoveryQuery, RecoveryTransition};
         let upload = BlobUpload::decode(method, &params_value)?;
         let recovery_query = RecoveryQuery::decode(method, &params_value)?;
         let recovery_transition = RecoveryTransition::decode(method, &params_value)?;
         let record_query = RecordQuery::decode(method, &params_value)?;
+        let record_mutation = RecordMutation::decode(method, &params_value)?;
         let inspection = Inspection::decode(method, &params_value)?;
         let inventory = InventoryQuery::decode(method, &params_value)?;
         let file_root = if method == "file.root.register" {
@@ -658,7 +659,8 @@ impl Kernel {
                 None
             }
             "file.writeText" | "file.read" | "file.read.check" => None,
-            _ if upload.is_some() || recovery_query.is_some() || recovery_transition.is_some() || record_query.is_some() || inspection.is_some()
+            _ if upload.is_some() || recovery_query.is_some() || recovery_transition.is_some() || record_query.is_some()
+                || record_mutation.is_some() || inspection.is_some()
                 || inventory.is_some() || file_root.is_some() || lease.is_some() || release_lease.is_some() => None,
             _ => { validate_method_params(method, &params_value)?; None }
         };
@@ -827,6 +829,14 @@ impl Kernel {
             storage.sweep_compute_readers()?;
             return Ok(Some(response_ok(id, query.execute(storage, &grant)?)));
         }
+        if let Some(mutation) = record_mutation {
+            let (grant, _) = storage.authorize_subject(grant_id, &self.epoch, host_id, host_generation, method, &params_value)?;
+            storage.sweep_compute_readers()?;
+            storage.set_cancellation(cancellation);
+            let result = mutation.execute(storage, &grant, params_value);
+            storage.clear_cancellation();
+            return Ok(Some(response_ok(id, result?)));
+        }
         if let Some(transition) = recovery_transition {
             let (grant, _) = storage.authorize_subject(grant_id, &self.epoch, host_id, host_generation, method, &params_value)?;
             storage.sweep_compute_readers()?;
@@ -881,8 +891,8 @@ impl Kernel {
             self.file_workers.push((cancellation, worker));
             return Ok(None);
         }
-        if let Some((method, effect)) = effect {
-            let task = storage.prepare_decoded_file_effect(method, effect, &params_value, &authorized_grant, cancellation.clone(), None)?;
+        if let Some((method, address, effect)) = effect {
+            let task = storage.prepare_decoded_file_effect(method, address, effect, &params_value, &authorized_grant, cancellation.clone(), None)?;
             let (port, completed, request) = (Self::workspace_port(completions), completions.clone(), request.clone());
             if authorized_params["expectedRevision"].is_string() {
                 // Document mutations already hold a Host-acquired lease.

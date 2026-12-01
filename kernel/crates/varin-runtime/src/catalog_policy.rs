@@ -1,11 +1,13 @@
 //! Policy graphs share one immutable tool directory and commit each node receipt independently.
 use super::policy_body::{PolicyActionMetadata, PolicyGraphBody, PolicyGraphProgress};
 use super::result_content::ToolCompletionMetadata;
+use super::tool_content::{LiveToolBinding, LiveToolBindings};
 use super::*;
 use crate::execution::*;
 use serde::Deserialize;
 use sha2::{Digest, Sha256};
 use std::collections::BTreeMap;
+use std::sync::Arc;
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
 #[serde(deny_unknown_fields)]
@@ -182,17 +184,19 @@ pub struct PolicyGraphRead {
     pub(crate) metadata: PolicyActionMetadata,
     op: Operation,
     content: crate::content::ContentStore,
-    database: std::path::PathBuf,
+    reader: super::reads::CatalogReadSource,
     checkpoint: Option<super::policy_checkpoint::PolicyCheckpointRead>,
     _publication: crate::content::ContentPublication,
+    bindings: Arc<LiveToolBindings>,
 }
 impl PolicyGraphRead {
     pub fn load(self) -> Result<PolicyGraphState> {
-        let intent = self.metadata.load_graph(&self.content, &self.op.run_id)?;
-        let mut database = Connection::open_with_flags(
-            &self.database,
-            rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY | rusqlite::OpenFlags::SQLITE_OPEN_NO_MUTEX,
-        )?;
+        let live = self.bindings.lookup(&self.op.id, self.metadata.body_ref());
+        let intent = match live.as_deref() {
+            Some(LiveToolBinding::Policy { graph, .. }) => graph.clone(),
+            _ => Arc::new(self.metadata.load_graph(&self.content, &self.op.run_id)?),
+        };
+        let mut database = self.reader.checkout()?;
         let snapshot = database.transaction()?;
         let op: Operation = record(&snapshot, "operations", &self.op.id)?;
         if op.epoch != self.op.epoch
@@ -265,18 +269,23 @@ impl PolicyGraphRead {
         }
         drop(statement);
         drop(snapshot);
+        drop(database);
         let decision = self
             .checkpoint
             .map(|checkpoint| checkpoint.load_pending())
             .transpose()?
             .flatten()
             .filter(|decision| !matches!(decision.action, PolicyAction::ToolGraph { .. }));
+        let binding = self.bindings.retain(&op.id, LiveToolBinding::Policy {
+            reference: self.metadata.body_ref().clone(), graph: intent.clone(),
+        });
         Ok(PolicyGraphState {
             intent,
             result: PolicyGraphResult { receipts },
             terminal: op.phase == OperationPhase::Terminal,
             decision,
             cancel_requested: op.cancel_requested,
+            _binding: binding,
         })
     }
 }
@@ -347,12 +356,9 @@ impl Catalog {
             op,
             checkpoint,
             content: self.content.clone(),
-            database: self
-                .db
-                .path()
-                .ok_or_else(|| RuntimeError::Invalid("Catalog has no persistent database".into()))?
-                .into(),
+            reader: self.read_source(),
             _publication: self.content.begin_publication(),
+            bindings: self.live_tool_bindings.clone(),
         })
     }
     pub fn prepare_policy_graph_read(
