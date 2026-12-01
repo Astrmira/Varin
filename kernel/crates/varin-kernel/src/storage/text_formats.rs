@@ -32,7 +32,7 @@ impl Source {
     }
 }
 
-#[derive(Serialize)]
+#[derive(Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub(super) struct RestoredText {
     grant: String,
@@ -44,6 +44,8 @@ pub(super) struct RestoredText {
     policy_root: Option<String>,
     source_mode: varin_runtime::SourceMode,
     conversion: Option<super::text_commit::EncodingChange>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    admission: Option<Value>,
 }
 
 pub(super) struct RestoreTextMetadata {
@@ -552,7 +554,7 @@ fn branch_text_key(branch: &str, revision: i64) -> String {
 
 #[derive(Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
-struct Evidence {
+pub(super) struct Evidence {
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     explicit_choice: bool,
     source: Source,
@@ -1221,7 +1223,9 @@ impl Storage {
     /// choice or an already frozen publication candidate.
     pub(super) fn load_text_sequence(&mut self) -> Result<(), KernelError> {
         self.text_formats.sequence=self.conn.query_row("SELECT max(
-            coalesce((SELECT max(json_extract(result_json,'$.__textReceipt.sequence')) FROM operations INDEXED BY text_receipt_sequence WHERE kind='file.apply' AND state='committed' AND json_type(result_json,'$.__textReceipt')='object'),0),
+            coalesce((SELECT max(coalesce(json_extract(result_json,'$.provenance.evidence.sequence'),json_extract(result_json,'$.__textReceipt.sequence')))
+                FROM operations INDEXED BY text_receipt_sequence WHERE kind='file.apply' AND state='committed'
+                AND coalesce(json_type(result_json,'$.provenance.evidence'),json_type(result_json,'$.__textReceipt'))='object'),0),
             coalesce((SELECT max(json_extract(value,'$.evidence.sequence')) FROM metadata INDEXED BY text_fact_sequence WHERE key GLOB 'file-text-format-v1:*'),0),
             coalesce((SELECT max(json_extract(result_json,'$.__textReceiptSequence')) FROM operations INDEXED BY text_candidate_sequence WHERE kind='working.result.prepare' AND state='committed'),0))",[],|r|r.get(0))?;
         Ok(())
@@ -1442,7 +1446,7 @@ impl Storage {
             original_format: safety.clone(), explicit_encoding: true,
             branch: current.and_then(|current| current.branch.clone()),
             policy_root: current.and_then(|current| current.policy_root.clone()),
-            source_mode: mode, conversion,
+            source_mode: mode, conversion, admission: None,
         };
         Ok(RestoreTextMetadata { safety, changed, intent: Some(intent) })
     }
@@ -1781,16 +1785,23 @@ mod tests {
         let (first, first_receipt) = f.mutation("first", "text", "gbk", "utf-8", None, true);
         // A previous kernel kept the writer and codec in flat receipt fields.
         // Exercise that actual persisted shape alongside the next current receipt.
-        f.storage.conn.execute("UPDATE operations SET result_json=json_remove(json_set(result_json,
-            '$.__nativeRequestHash',json_extract(result_json,'$.textMutation.requestHash'),
-            '$.__nativeGrantId',json_extract(result_json,'$.textMutation.grant'),
-            '$.__nativeEpoch',json_extract(result_json,'$.textMutation.epoch'),
-            '$.__textFormat',json_extract(result_json,'$.textMutation.format'),
-            '$.__textSourceFormat',json_extract(result_json,'$.textMutation.originalFormat'),
-            '$.__textConversion',json_extract(result_json,'$.textMutation.conversion'),
-            '$.__recoveryTurn',json_extract(result_json,'$.textMutation.recovery.turn'),
-            '$.__recoveryTool',json_extract(result_json,'$.textMutation.recovery.tool')),
-            '$.textMutation') WHERE operation_id='first'",[]).unwrap();
+        let raw: String = f.storage.conn.query_row(
+            "SELECT result_json FROM operations WHERE operation_id='first'", [], |row| row.get(0),
+        ).unwrap();
+        let saved: Value = serde_json::from_str(&raw).unwrap();
+        assert_eq!(saved["fileRecordVersion"], 1);
+        assert!(saved.get("textMutation").is_none());
+        let previous = super::super::file_operation_record::decode(&raw, false).unwrap();
+        f.storage.conn.execute("UPDATE operations SET result_json=json_remove(json_set(?1,
+            '$.__nativeRequestHash',json_extract(?1,'$.textMutation.requestHash'),
+            '$.__nativeGrantId',json_extract(?1,'$.textMutation.grant'),
+            '$.__nativeEpoch',json_extract(?1,'$.textMutation.epoch'),
+            '$.__textFormat',json_extract(?1,'$.textMutation.format'),
+            '$.__textSourceFormat',json_extract(?1,'$.textMutation.originalFormat'),
+            '$.__textConversion',json_extract(?1,'$.textMutation.conversion'),
+            '$.__recoveryTurn',json_extract(?1,'$.textMutation.recovery.turn'),
+            '$.__recoveryTool',json_extract(?1,'$.textMutation.recovery.tool')),
+            '$.textMutation') WHERE operation_id='first'",[previous.to_string()]).unwrap();
         let first_hash = first_receipt["state"]["objectHash"]
             .as_str()
             .unwrap()

@@ -339,7 +339,7 @@ impl Task {
                     return Err(KernelError::Authorization("The text destination changed".into()));
                 }
                 let result=text.install(&target.absolute,&self.cancellation,
-                    self.text_intent.as_ref().is_some_and(|intent|intent.recovery.is_some()))?;
+                    self.text_intent.as_ref().is_some_and(|intent|intent.provenance.recovery.is_some()))?;
                 let (task,receipt)=(self.clone(),result.clone());
                 owner.call(move |s| s.finish_file_effect(&task,&receipt))?;
                 return Ok(result);

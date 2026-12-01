@@ -5,6 +5,7 @@ use super::*;
 enum CatalogFormat {
     EncodedMetadata,
     TypedMetadata,
+    MetadataRoots,
     Current,
 }
 
@@ -13,6 +14,7 @@ impl CatalogFormat {
         match format {
             "22" => Some(Self::EncodedMetadata),
             "23" => Some(Self::TypedMetadata),
+            "24" => Some(Self::MetadataRoots),
             STORAGE_FORMAT_VERSION => Some(Self::Current),
             _ => None,
         }
@@ -22,6 +24,7 @@ impl CatalogFormat {
         match self {
             Self::EncodedMetadata => LEGACY_CATALOG_USER_VERSION,
             Self::TypedMetadata => TYPED_METADATA_USER_VERSION,
+            Self::MetadataRoots => METADATA_ROOTS_USER_VERSION,
             Self::Current => CATALOG_USER_VERSION,
         }
     }
@@ -29,9 +32,13 @@ impl CatalogFormat {
     fn contains(self, table: &str) -> bool {
         match table {
             "workspace_file_metadata" => self != Self::EncodedMetadata,
-            "workspace_metadata_roots" | "workspace_metadata_roots_target" => self == Self::Current,
+            "workspace_metadata_roots" | "workspace_metadata_roots_target" => self.has_metadata_roots(),
             _ => true,
         }
+    }
+
+    fn has_metadata_roots(self) -> bool {
+        matches!(self, Self::MetadataRoots | Self::Current)
     }
 }
 
@@ -51,9 +58,13 @@ impl Storage {
             digest.update(b"\n");
             digest.update(WORKSPACE_METADATA_SCHEMA.as_bytes());
         }
-        if format == CatalogFormat::Current {
+        if format.has_metadata_roots() {
             digest.update(b"\n");
             digest.update(WORKSPACE_METADATA_ROOTS_SCHEMA.as_bytes());
+        }
+        if format == CatalogFormat::Current {
+            digest.update(b"\n");
+            digest.update(super::file_operation_record::SCHEMA_IDENTITY);
         }
         format!("sha256-{}", hex::encode(digest.finalize()))
     }
@@ -216,14 +227,22 @@ impl Storage {
                 Some(format) => Self::validate_schema_version(&tx, format)?,
                 None => tx.execute_batch(CATALOG_SCHEMA)?,
             }
-            if previous_format != Some(CatalogFormat::TypedMetadata) {
+            if previous_format.is_none() || previous_format == Some(CatalogFormat::EncodedMetadata) {
                 tx.execute_batch(WORKSPACE_METADATA_SCHEMA)?;
             }
-            tx.execute_batch(WORKSPACE_METADATA_ROOTS_SCHEMA)?;
+            if !previous_format.is_some_and(CatalogFormat::has_metadata_roots) {
+                tx.execute_batch(WORKSPACE_METADATA_ROOTS_SCHEMA)?;
+            }
             tx.execute_batch(CATALOG_QUERY_INDEXES)?;
-            if previous_format.is_some() {
+            if previous_format.is_some_and(|format| !format.has_metadata_roots()) {
                 workspace_metadata::migrate_legacy_roots(&tx)?;
             }
+            if previous_format.is_some() {
+                tx.execute_batch("DROP VIEW IF EXISTS file_text_history;
+                    DROP INDEX IF EXISTS text_receipt_path; DROP INDEX IF EXISTS text_receipt_branch;
+                    DROP INDEX IF EXISTS text_receipt_point; DROP INDEX IF EXISTS text_receipt_sequence;")?;
+            }
+            tx.execute_batch(include_str!("text_formats.sql"))?;
             tx.execute(
                 "INSERT INTO metadata(key, value) VALUES ('format_version', ?1), ('schema_fingerprint', ?2)
                  ON CONFLICT(key) DO UPDATE SET value = excluded.value",
@@ -234,8 +253,8 @@ impl Storage {
         } else {
             Self::validate_catalog_schema(&conn)?;
             conn.execute_batch(CATALOG_QUERY_INDEXES)?;
+            conn.execute_batch(include_str!("text_formats.sql"))?;
         }
-        conn.execute_batch(include_str!("text_formats.sql"))?;
         for directory in ["objects", "staging"] {
             fs::create_dir_all(root.join(directory))?;
         }
@@ -328,6 +347,35 @@ impl Storage {
 #[cfg(test)]
 mod format_tests {
     use super::*;
+
+    #[test]
+    fn format_24_preserves_pending_file_identity_and_indexes_the_old_receipts() {
+        let root = std::env::temp_dir().join(format!("varin-file-record-upgrade-{}", Uuid::new_v4()));
+        let mut storage = Storage::open(&root, "host").unwrap();
+        let pending = json!({"intent":{"workspaceId":"ws","rootId":"root","path":"notes.txt",
+            "operationId":"pending","__artifactGrantId":"original-grant","__recoveryBeforeOwner":null}});
+        storage.operation_begin("pending", "file.apply", "original-hash").unwrap();
+        storage.conn.execute("UPDATE operations SET result_json=?1 WHERE operation_id='pending'", [pending.to_string()]).unwrap();
+        storage.operation_begin("old-receipt", "file.apply", "first-hash").unwrap();
+        storage.operation_finish("old-receipt", &json!({"status":"applied","__textReceipt":{"sequence":17}})).unwrap();
+        let format = CatalogFormat::MetadataRoots;
+        storage.conn.execute("UPDATE metadata SET value='24' WHERE key='format_version'", []).unwrap();
+        storage.conn.execute("UPDATE metadata SET value=?1 WHERE key='schema_fingerprint'",
+            [Storage::schema_fingerprint(format)]).unwrap();
+        storage.conn.pragma_update(None, "user_version", format.user_version()).unwrap();
+        drop(storage);
+
+        assert_eq!(Storage::format_preflight(&root).unwrap()["status"], "upgrade");
+        let storage = Storage::open(&root, "host").unwrap();
+        let row = storage.operation_get(&json!({"operationId":"pending"})).unwrap();
+        assert_eq!(row["result"], pending);
+        assert_eq!(row["paramsHash"], "original-hash");
+        assert_eq!(storage.text_receipt_sequence(), 17);
+        drop(storage);
+        assert_eq!(Storage::format_preflight(&root).unwrap()["current"], "25");
+        fs::remove_dir_all(root).unwrap();
+    }
+
     #[test]
     fn obsolete_storage_rejection_preserves_catalog_objects_and_inflight_streams() {
         let root = std::env::temp_dir().join(format!("varin-rejected-storage-{}", Uuid::new_v4()));

@@ -501,6 +501,33 @@ describe("computer service (BC4)", () => {
     expect(order.lastIndexOf("release_input")).toBeGreaterThan(order.indexOf("type_text"));
   });
 
+  it('can retire after a desktop input release settles', async () => {
+    const release = deferred<DriverResponse>();
+    const enteredRelease = deferred();
+    let stopping = false;
+    const driver = makeDriver(async op => {
+      if (!stopping || op.tool !== 'release_input') return okResponse();
+      enteredRelease.resolve();
+      return release.promise;
+    });
+    const { service } = makeService(driver);
+    try {
+      await service.ensureLocal();
+      await service.listApps('local-console');
+      expect(await service.canRetire()).toBe(true);
+      stopping = true;
+      const pending = service.cancel('local-console');
+      await enteredRelease.promise;
+      expect(await service.canRetire()).toBe(false);
+      release.resolve(okResponse());
+      expect(await pending).toMatchObject({ released: true });
+      expect(await service.canRetire()).toBe(true);
+    } finally {
+      release.resolve(okResponse());
+      await service.dispose();
+    }
+  });
+
   it.each(['cancel-read', 'takeover-revoke', 'takeover-write', 'automation-cancel-read'] as const)(
     'physically stops the bound desktop before a blocked %s dependency', async mode => {
       const gate = deferred(), gateEntered = deferred(), actionStarted = deferred(), physicallyStopped = deferred();

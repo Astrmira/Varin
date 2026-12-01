@@ -44,11 +44,14 @@ pub(super) fn evidence(
 
 /// The public file effect and private text provenance occupy separate fields of
 /// the durable intent. Historical intents keep their original request hash.
-#[derive(serde::Serialize)]
-#[serde(rename_all = "camelCase")]
 pub(super) struct TextIntent {
-    #[serde(skip)]
     pub file: TextFile,
+    pub provenance: TextProvenance,
+}
+
+#[derive(serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub(super) struct TextProvenance {
     pub request_hash: String,
     pub grant: String,
     pub epoch: String,
@@ -64,6 +67,8 @@ pub(super) struct TextIntent {
     pub conversion: Option<EncodingChange>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub recovery: Option<RecoveryIntent>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub admission: Option<Value>,
 }
 
 pub(super) struct TextFile {
@@ -74,7 +79,7 @@ pub(super) struct TextFile {
     pub owner: Option<String>,
 }
 
-#[derive(serde::Serialize)]
+#[derive(serde::Serialize, serde::Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub(super) struct EncodingChange {
     pub source_encoding: String,
@@ -82,12 +87,12 @@ pub(super) struct EncodingChange {
     pub raw_hash: String,
     pub choice_revision: u64,
 }
-#[derive(serde::Serialize)]
+#[derive(serde::Serialize, serde::Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub(super) struct RecoveryIntent {
     pub turn: Value,
     pub before_owner: Option<String>,
-    pub tool: &'static str,
+    pub tool: String,
 }
 
 /// View the original journal without rewriting a retry's persisted identity.

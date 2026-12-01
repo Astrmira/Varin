@@ -194,7 +194,6 @@ import crypto from 'crypto';
 import express, { type Request, type Response } from 'express';
 import fs from 'fs';
 import http from 'http';
-import http2 from 'node:http2';
 import os from 'os';
 import path from 'path';
 import { spawn } from 'child_process';
@@ -352,11 +351,7 @@ import { createFsSearchRuntime as createFsSearchRuntimeFactory } from './lib/fs/
 import { mintOutsideFileGrant } from './lib/fs/routes.js';
 import { registerNotificationRoutes } from './lib/notifications/routes.js';
 import { createGlobalUiEventBroadcaster, createNotificationEmitterRuntime } from './lib/notifications/emitter-runtime.js';
-import { createPushRuntime } from './lib/notifications/push-runtime.js';
-import { createApnsRuntime } from './lib/notifications/apns-runtime.js';
-import { createMobileDeviceStore } from './lib/mobile/device-store.js';
-import { createMobilePairingRuntime } from './lib/mobile/pairing-runtime.js';
-import { createMobilePushRuntime } from './lib/mobile/push-runtime.js';
+import { createHostNotificationChannels } from './lib/notifications/host-channels.js';
 import { registerMobileRoutes } from './lib/mobile/routes.js';
 import { createGracefulShutdownRuntime, ShutdownDeadline, resolveShutdownTimeoutMs, reportShutdownOutcome } from './lib/shutdown-runtime.js';
 import { createHostResources, type HostResources } from './lib/host-resources.js';
@@ -611,43 +606,6 @@ const {
   isRequestOriginAllowed,
 } = requestSecurityRuntime;
 
-const pushRuntime = createPushRuntime({
-  PUSH_SUBSCRIPTIONS_FILE_PATH,
-  readSettingsFromDisk,
-  updateSettingsOnDisk,
-});
-const {
-  getOrCreateVapidKeys,
-  addOrUpdatePushSubscription,
-  removePushSubscription,
-  sendPushToAllUiSessions,
-  isUiVisible,
-  ensurePushInitialized,
-  setPushInitialized,
-  updateUiVisibility,
-} = pushRuntime;
-
-const mobileDeviceStore = createMobileDeviceStore({
-  crypto,
-  mobileDevicesFilePath: MOBILE_DEVICES_FILE_PATH,
-});
-const mobilePushRuntime = createMobilePushRuntime({ deviceStore: mobileDeviceStore });
-const { sendMobilePushToAllDevices } = mobilePushRuntime;
-const mobilePairingRuntime = createMobilePairingRuntime({ crypto, deviceStore: mobileDeviceStore });
-const apnsRuntime = createApnsRuntime({
-  fsPromises,
-  crypto,
-  http2,
-  APNS_TOKENS_FILE_PATH,
-  readSettingsFromDisk,
-  updateSettingsOnDisk,
-});
-const {
-  addOrUpdateApnsToken,
-  removeApnsToken,
-  sendApnsToAllUiSessions,
-} = apnsRuntime;
-
 const desktopNotifyEnabled = process.env.VARIN_DESKTOP_NOTIFY === 'true'
   || process.env.VARIN_RUNTIME === 'desktop';
 
@@ -810,6 +768,12 @@ async function startHost(options: StartWebUiServerOptions, resources: HostResour
   if (typeof options.exitOnShutdown === 'boolean') exitOnShutdown = options.exitOnShutdown;
   const uiNotificationClients = new Set<Response>();
   const uiVarinEventClients = new Set<Response>();
+  const notifications = createHostNotificationChannels({
+    readSettingsFromDisk, updateSettingsOnDisk,
+    webSubscriptions: PUSH_SUBSCRIPTIONS_FILE_PATH,
+    apnsTokens: APNS_TOKENS_FILE_PATH,
+    mobileDevices: MOBILE_DEVICES_FILE_PATH,
+  });
   const { writeSseEvent, emitDesktopNotification, broadcastUiNotification } = createNotificationEmitterRuntime({
     process,
     getDesktopNotifyEnabled: () => desktopNotifyEnabled,
@@ -1087,28 +1051,28 @@ async function startHost(options: StartWebUiServerOptions, resources: HostResour
     normalizeTunnelSessionTtlMs,
     sayTTSCapability,
     allowLocalSpeech,
-    ensurePushInitialized,
-    getOrCreateVapidKeys,
+    ensurePushInitialized: notifications.web.ensurePushInitialized,
+    getOrCreateVapidKeys: notifications.web.getOrCreateVapidKeys,
     getUiSessionTokenFromRequest,
     updateSettingsOnDisk,
-    addOrUpdatePushSubscription,
-    removePushSubscription,
-    addOrUpdateApnsToken,
-    removeApnsToken,
-    updateUiVisibility,
+    addOrUpdatePushSubscription: notifications.web.addOrUpdatePushSubscription,
+    removePushSubscription: notifications.web.removePushSubscription,
+    addOrUpdateApnsToken: notifications.apns.addOrUpdateApnsToken,
+    removeApnsToken: notifications.apns.removeApnsToken,
+    updateUiVisibility: notifications.web.updateUiVisibility,
     clearPendingPushBadge: () => {},
-    isUiVisible,
+    isUiVisible: notifications.web.isUiVisible,
     getUiNotificationClients: () => uiNotificationClients,
     writeSseEvent,
-    setPushInitialized,
+    setPushInitialized: notifications.web.setPushInitialized,
     fs,
     path,
     server,
     __dirname,
     varinDataDir: VARIN_DATA_DIR,
-    mobileDeviceStore,
-    mobilePairingRuntime,
-    mobilePushRuntime,
+    mobileDeviceStore: notifications.mobileDeviceStore,
+    mobilePairingRuntime: notifications.mobilePairingRuntime,
+    mobilePushRuntime: notifications.mobilePushRuntime,
   });
   uiAuthController = bootstrapResult.uiAuthController;
   app.get('/api/system/deployment-policy', uiAuthController.requireAuth, (_req, res) => {
@@ -2297,7 +2261,9 @@ async function startHost(options: StartWebUiServerOptions, resources: HostResour
       desktop: (payload, settings) => options.getIsWindowFocused?.() && settings.notificationMode !== 'always'
         ? false : emitDesktopNotification(payload),
       broadcast: broadcastUiNotification,
-      webPush: sendPushToAllUiSessions, mobilePush: sendMobilePushToAllDevices, apns: sendApnsToAllUiSessions,
+      webPush: notifications.web.sendPushToAllUiSessions,
+      mobilePush: notifications.mobilePushRuntime.sendMobilePushToAllDevices,
+      apns: notifications.apns.sendApnsToAllUiSessions,
     }),
   });
   resources.own("threadNotifications.dispose", () => threadNotifications.dispose());

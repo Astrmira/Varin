@@ -1,6 +1,6 @@
 import React from 'react';
-import { create } from 'zustand';
-import { getRuntimeEndpointGeneration, subscribeRuntimeEndpointChanged, type ThreadComputerAPI } from '@varin/application-client';
+import { createStore, useStore } from 'zustand';
+import { getHostSessionResource, getRuntimeEndpointGeneration, subscribeRuntimeEndpointChanged, type ThreadComputerAPI } from '@varin/application-client';
 import { computerWorkKey, sameComputerExecution, sameComputerWork, type ComputerAccessRequest, type ComputerAutomationProjection, type ComputerExecutionRef, type ComputerWorkRef } from '@varin/protocol';
 import { useI18n } from '@/lib/i18n';
 import { computerErrorText } from '@/lib/computerErrors';
@@ -8,20 +8,27 @@ import { subscribeVarinEvents } from '@/lib/varinEvents';
 
 type View = { state: ComputerAutomationProjection['state'] | null; activities: ComputerAutomationProjection['activities']; busy: boolean; decisionRequestId: string | null; error: unknown | null };
 const EMPTY: View = { state: null, activities: [], busy: false, decisionRequestId: null, error: null };
-const useProjection = create<{ views: Record<string, View> }>(() => ({ views: {} }));
 type Decision = Parameters<ThreadComputerAPI['decide']>[1];
 type RequestRevision = Pick<ComputerAccessRequest, 'id' | 'revision'>;
 type Watcher = { refs: number; close(): void; refresh(): Promise<void>; stop(execution: ComputerExecutionRef, desktopId?: string): Promise<void>;
   decide(request: RequestRevision, decision: Decision['decision']): Promise<void> };
-const watchers = new Map<string, Watcher>();
-const update = (key: string, change: (view: View) => View) => useProjection.setState(store => ({ views: { ...store.views, [key]: change(store.views[key] ?? EMPTY) } }));
+const sessionViews = Symbol('Computer work observations');
+function createComputerViews(signal: AbortSignal) {
+  const projection = createStore<{ views: Record<string, View> }>(() => ({ views: {} }));
+  const watchers = new Map<string, Watcher>();
+  signal.addEventListener('abort', () => { for (const watcher of watchers.values()) watcher.close(); }, { once: true });
+  const update = (key: string, change: (view: View) => View) =>
+    projection.setState(store => ({ views: { ...store.views, [key]: change(store.views[key] ?? EMPTY) } }));
+  return { projection, watchers, signal, update };
+}
 const belongs = (view: View, work: ComputerWorkRef | undefined, selected: ComputerWorkRef) => Boolean(work && (sameComputerWork(work, selected)
   || view.state && sameComputerWork(work, view.state.rootWork)
   || view.state?.leases.some(item => sameComputerWork(item.actor.execution.work, work))
   || view.state?.requests.some(item => sameComputerWork(item.actor.execution.work, work))
   || view.state?.cleanups.some(item => sameComputerWork(item.execution.work, work))));
 
-function watch(key: string, work: ComputerWorkRef, host: number, api: ThreadComputerAPI) {
+function watch({ projection, watchers, signal, update }: ReturnType<typeof createComputerViews>,
+  key: string, work: ComputerWorkRef, api: ThreadComputerAPI) {
   const existing = watchers.get(key);
   if (existing) { existing.refs += 1; return existing; }
   let active = true, read = 0, stateRevision = 0, activityRevision = 0, invalidationRevision = 0;
@@ -30,8 +37,9 @@ function watch(key: string, work: ComputerWorkRef, host: number, api: ThreadComp
   let deciding: AbortController | undefined;
   // Transport retries retain their original command, never a key reused for a different choice.
   const decisions = new Map<string, Decision>();
-  const current = () => active && host === getRuntimeEndpointGeneration();
+  const current = () => active && !signal.aborted;
   const refresh = async () => {
+    if (!current()) return;
     refreshAgain = false;
     reading?.abort();
     const controller = new AbortController(); reading = controller;
@@ -56,7 +64,7 @@ function watch(key: string, work: ComputerWorkRef, host: number, api: ThreadComp
   };
   const unsubscribe = subscribeVarinEvents(event => {
     if (!current()) return;
-    const view = useProjection.getState().views[key] ?? EMPTY;
+    const view = projection.getState().views[key] ?? EMPTY;
     if (event.type === 'stream-ready') { void refresh(); return; }
     if (event.type === 'computer-automation-invalidated') {
       if (sameComputerWork(event.work, work) || view.state && sameComputerWork(event.work, view.state.rootWork)) {
@@ -86,7 +94,7 @@ function watch(key: string, work: ComputerWorkRef, host: number, api: ThreadComp
   const watcher: Watcher = {
     refs: 1, refresh,
     async decide(request, decision) {
-      const displayed = useProjection.getState().views[key];
+      const displayed = projection.getState().views[key];
       const original = displayed?.state?.requests.find(item => item.id === request.id && item.revision === request.revision);
       if (!current() || displayed?.busy || displayed?.decisionRequestId
         || !displayed?.state || !sameComputerWork(work, displayed.state.rootWork)
@@ -117,9 +125,9 @@ function watch(key: string, work: ComputerWorkRef, host: number, api: ThreadComp
       } finally { if (current()) update(key, view => ({ ...view, decisionRequestId: null })); }
     },
     async stop(execution, desktopId) {
-      if (!current() || useProjection.getState().views[key]?.busy) return;
+      if (!current() || projection.getState().views[key]?.busy) return;
       const stateAt = stateRevision, readAt = read, invalidationAt = invalidationRevision;
-      const displayed = useProjection.getState().views[key]?.state;
+      const displayed = projection.getState().views[key]?.state;
       const preservesExecution = (before: ComputerExecutionRef | null | undefined, after: ComputerExecutionRef | null) =>
         before == null ? after === null : after === null ? sameComputerExecution(before, execution) : sameComputerExecution(before, after);
       // Retain the button's exact execution, even if another Run starts before its response.
@@ -140,8 +148,9 @@ function watch(key: string, work: ComputerWorkRef, host: number, api: ThreadComp
       } finally { if (current()) update(key, view => ({ ...view, busy: false })); }
     },
     close() {
+      if (!active) return;
       active = false; reading?.abort(); deciding?.abort(); unsubscribe(); watchers.delete(key);
-      useProjection.setState(store => { const views = { ...store.views }; delete views[key]; return { views }; });
+      projection.setState(store => { const views = { ...store.views }; delete views[key]; return { views }; });
     },
   };
   watchers.set(key, watcher); void refresh(); return watcher;
@@ -150,34 +159,32 @@ function watch(key: string, work: ComputerWorkRef, host: number, api: ThreadComp
 /** One read-only projection per Host and work, shared by its overview and desktop launcher. */
 export function useComputerAutomation(work: ComputerWorkRef, api: ThreadComputerAPI, observedRunId?: string | null) {
   const { t } = useI18n();
-  const host = React.useSyncExternalStore(subscribeRuntimeEndpointChanged, getRuntimeEndpointGeneration, getRuntimeEndpointGeneration);
-  const workKey = computerWorkKey(work);
-  const key = JSON.stringify([host, workKey]);
+  React.useSyncExternalStore(subscribeRuntimeEndpointChanged, getRuntimeEndpointGeneration, getRuntimeEndpointGeneration);
+  const owner = getHostSessionResource(sessionViews, createComputerViews);
+  const key = computerWorkKey(work);
   // A caller may construct its DTO during render; identity is defined by the protocol key.
-  const selected = React.useMemo(() => work, [workKey]); // eslint-disable-line react-hooks/exhaustive-deps
-  const view = useProjection(state => state.views[key] ?? EMPTY);
-  const mounted = React.useRef<{ key: string; watcher: Watcher } | null>(null);
+  const selected = React.useMemo(() => work, [key]); // eslint-disable-line react-hooks/exhaustive-deps
+  const view = useStore(owner.projection, state => state.views[key] ?? EMPTY);
   React.useEffect(() => {
-    const watcher = watch(key, selected, host, api);
-    const binding = { key, watcher }; mounted.current = binding;
-    return () => {
-      if (mounted.current === binding) mounted.current = null;
-      watcher.refs -= 1; if (!watcher.refs) watcher.close();
-    };
-  }, [key, selected, host, api]);
-  const previousRun = React.useRef({ key, observedRunId });
+    if (owner.signal.aborted) return;
+    const watcher = watch(owner, key, selected, api);
+    return () => { watcher.refs -= 1; if (!watcher.refs) watcher.close(); };
+  }, [owner, key, selected, api]);
+  const previousRun = React.useRef({ owner, key, observedRunId });
   React.useEffect(() => {
-    if (previousRun.current.key === key && previousRun.current.observedRunId !== observedRunId) void watchers.get(key)?.refresh();
-    previousRun.current = { key, observedRunId };
-  }, [key, observedRunId]);
+    if (previousRun.current.owner === owner && previousRun.current.key === key && previousRun.current.observedRunId !== observedRunId) {
+      void owner.watchers.get(key)?.refresh();
+    }
+    previousRun.current = { owner, key, observedRunId };
+  }, [owner, key, observedRunId]);
   const execution = view.state?.currentExecution ?? null;
   const stop = React.useCallback(async (target: ComputerExecutionRef | null = execution, desktopId?: string) => {
-    if (target && host === getRuntimeEndpointGeneration()) await watchers.get(key)?.stop(target, desktopId);
-  }, [key, host, execution]);
-  const refresh = React.useCallback(async () => { if (host === getRuntimeEndpointGeneration()) await watchers.get(key)?.refresh(); }, [host, key]);
+    if (target) await owner.watchers.get(key)?.stop(target, desktopId);
+  }, [owner, key, execution]);
+  const refresh = React.useCallback(async () => { await owner.watchers.get(key)?.refresh(); }, [owner, key]);
   const decide = React.useCallback(async (request: RequestRevision, decision: Decision['decision']) => {
-    if (mounted.current?.key === key && host === getRuntimeEndpointGeneration()) await mounted.current.watcher.decide(request, decision);
-  }, [host, key]);
+    await owner.watchers.get(key)?.decide(request, decision);
+  }, [owner, key]);
   const canDecideRequests = Boolean(view.state && sameComputerWork(view.state.rootWork, work));
   return { ...view, error: view.error === null ? null : computerErrorText(view.error, t), activities: view.activities.filter(entry => entry.activity.status === 'running'), stop, refresh, decide, canDecideRequests };
 }

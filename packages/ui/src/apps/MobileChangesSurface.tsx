@@ -8,11 +8,12 @@ import { ChangesPanel, type ChangesGroupConfig } from '@/components/views/git/Ch
 import { CommitSection } from '@/components/views/git/CommitSection';
 import { SyncActions } from '@/components/views/git/SyncActions';
 import { PierreDiffViewer } from '@/components/views/PierreDiffViewer';
-import { useRuntimeAPIs } from '@/hooks/useRuntimeAPIs';
-import { useEffectiveDirectory } from '@/hooks/useEffectiveDirectory';
+import { useProjectGit } from '@/hooks/useProjectGit';
+import { useRepositoryRemotes } from '@/hooks/useRepositoryRemotes';
+import { useRepositoryActions } from '@/components/views/git/useRepositoryActions';
 import type { GitStatus } from '@varin/application-client';
 import { useI18n } from '@/lib/i18n';
-import { generateCommitMessage, stageGitFile, stageGitFiles, unstageGitFile, unstageGitFiles } from '@/lib/gitApi';
+import { generateCommitMessage } from '@/lib/gitApi';
 import type { GitRemote } from '@/lib/gitApi';
 import { getLanguageFromExtension, isImageFile } from '@/lib/toolHelpers';
 import {
@@ -21,12 +22,7 @@ import {
   useIsGitRepo,
   useGitLoadingStatus,
 } from '@/stores/useGitStore';
-import { getRuntimeKey } from '@varin/application-client';
-
-type SyncAction = 'fetch' | 'pull' | 'push' | 'sync' | null;
-type CommitAction = 'commit' | 'commitAndPush' | null;
-
-const normalizePath = (value?: string | null): string => (value || '').replace(/\\/g, '/').replace(/\/+$/g, '');
+import { getActiveHostSession, getRuntimeKey } from '@varin/application-client';
 
 const isStagedStatusFile = (file: GitStatus['files'][number]): boolean => {
   const indexStatus = file.index?.trim();
@@ -53,10 +49,18 @@ type MobileChangesSurfaceProps = {
   initialDiffStaged?: boolean;
 };
 
-export const MobileChangesSurface: React.FC<MobileChangesSurfaceProps> = ({ onClose, initialDiffPath, initialDiffStaged = false }) => {
+export const MobileChangesSurface: React.FC<MobileChangesSurfaceProps> = props => {
+  const repository = useProjectGit();
+  return <MobileRepositoryChanges key={JSON.stringify([repository.generation, repository.directory])}
+    {...props} repository={repository} signal={getActiveHostSession().controller.signal} />;
+};
+
+const MobileRepositoryChanges: React.FC<MobileChangesSurfaceProps & {
+  repository: ReturnType<typeof useProjectGit>;
+  signal: AbortSignal;
+}> = ({ onClose, initialDiffPath, initialDiffStaged = false, repository, signal }) => {
   const { t } = useI18n();
-  const { git } = useRuntimeAPIs();
-  const currentDirectory = normalizePath(useEffectiveDirectory() ?? null);
+  const { git, directory: currentDirectory } = repository;
   const status = useGitStatus(currentDirectory || null);
   const isGitRepo = useIsGitRepo(currentDirectory || null);
   const isLoadingStatus = useGitLoadingStatus(currentDirectory || null);
@@ -83,16 +87,13 @@ export const MobileChangesSurface: React.FC<MobileChangesSurfaceProps> = ({ onCl
         : { type: 'diff', path: initialDiffPath, staged: initialDiffStaged }
     ));
   }, [initialDiffPath, initialDiffStaged]);
-  const [syncAction, setSyncAction] = React.useState<SyncAction>(null);
-  const [commitAction, setCommitAction] = React.useState<CommitAction>(null);
   const [commitMessage, setCommitMessage] = React.useState('');
   const [revertingPaths, setRevertingPaths] = React.useState<Set<string>>(new Set());
   const [isRevertingAll, setIsRevertingAll] = React.useState(false);
   const [isGeneratingMessage, setIsGeneratingMessage] = React.useState(false);
   const [generatedHighlights, setGeneratedHighlights] = React.useState<string[]>([]);
   const [visibleChangePaths, setVisibleChangePaths] = React.useState<string[]>([]);
-  const [remotes, setRemotes] = React.useState<GitRemote[]>([]);
-  const [remoteUrl, setRemoteUrl] = React.useState<string | null>(null);
+  const { remotes, remoteUrl, refreshRemotes } = useRepositoryRemotes(currentDirectory, git, true);
   const [diffLoadError, setDiffLoadError] = React.useState<string | null>(null);
   const [diffRetryNonce, setDiffRetryNonce] = React.useState(0);
 
@@ -148,34 +149,11 @@ export const MobileChangesSurface: React.FC<MobileChangesSurfaceProps> = ({ onCl
     }
   }, [currentDirectory, fetchBranches, fetchStatus, git, t]);
 
-  const refreshRemotes = React.useCallback(async () => {
-    if (!currentDirectory) {
-      setRemotes([]);
-      setRemoteUrl(null);
-      return;
-    }
-    try {
-      const [remoteList, url] = await Promise.all([
-        git.getRemotes(currentDirectory).catch(() => []),
-        git.getRemoteUrl ? git.getRemoteUrl(currentDirectory).catch(() => null) : Promise.resolve(null),
-      ]);
-      setRemotes(remoteList);
-      setRemoteUrl(url);
-    } catch {
-      setRemotes([]);
-      setRemoteUrl(null);
-    }
-  }, [currentDirectory, git]);
-
   React.useEffect(() => {
     if (!currentDirectory) return;
     setActiveDirectory(currentDirectory);
     void ensureAll(currentDirectory, git);
   }, [currentDirectory, ensureAll, git, setActiveDirectory]);
-
-  React.useEffect(() => {
-    void refreshRemotes();
-  }, [refreshRemotes]);
 
   React.useEffect(() => {
     if (!currentDirectory || changeEntries.length === 0) return;
@@ -224,65 +202,36 @@ export const MobileChangesSurface: React.FC<MobileChangesSurfaceProps> = ({ onCl
     };
   }, [currentDirectory, diffRetryNonce, getDiff, git, route, setDiff]);
 
-  const handleSyncAction = async (action: Exclude<SyncAction, null>, remote?: GitRemote) => {
-    if (!currentDirectory) return;
-    setSyncAction(action);
-    try {
-      const getPullOptions = (pullRemote: GitRemote) => {
-        const trackingPrefix = `${pullRemote.name}/`;
-        const trackedBranch = status?.tracking?.startsWith(trackingPrefix)
-          ? status.tracking.slice(trackingPrefix.length)
-          : undefined;
-        return { remote: pullRemote.name, branch: trackedBranch, rebase: true };
-      };
-
-      if (action === 'fetch') {
-        if (!remote) throw new Error(t('mobile.changes.noRemote'));
-        await git.gitFetch(currentDirectory, { remote: remote.name });
-        toast.success(t('gitView.toast.fetchedFromRemote', { name: remote.name }));
-      } else if (action === 'sync') {
-        if (!remote) throw new Error(t('mobile.changes.noRemote'));
-        await git.gitFetch(currentDirectory, { remote: remote.name });
-        const afterFetch = await git.getGitStatus(currentDirectory);
-        if ((afterFetch.behind ?? 0) > 0) {
-          if ((afterFetch.files?.length ?? 0) > 0) {
-            toast.error(t('gitView.toast.commitOrStashBeforeSync'));
-            return;
-          }
-          await git.gitPull(currentDirectory, getPullOptions(remote));
-        }
-        const afterPull = await git.getGitStatus(currentDirectory);
-        if ((afterPull.ahead ?? 0) > 0) {
-          await git.gitPush(currentDirectory);
-        }
-        toast.success(t('gitView.toast.alreadyUpToDate'));
-      }
+  const { sync: handleSyncAction, commit, syncAction, commitAction } = useRepositoryActions({
+    directory: currentDirectory, signal, git, tracking: status?.tracking, remotes: effectiveRemotes,
+    refresh: async () => {
       await refreshStatusAndBranches(false);
-      await refreshRemotes();
-    } catch (error) {
-      toast.error(error instanceof Error ? error.message : t('gitView.toast.syncActionFailed', { action: t('gitView.sync.syncChanges') }));
-    } finally {
-      setSyncAction(null);
-    }
-  };
+      if (!signal.aborted) await refreshRemotes();
+    },
+    onCommit: message => {
+      setCommitMessage(current => current === message ? '' : current);
+      setGeneratedHighlights([]);
+    },
+  });
 
   const moveChangePaths = React.useCallback(async (paths: string[], direction: 'stage' | 'unstage') => {
-    if (!currentDirectory || paths.length === 0) return;
+    if (!currentDirectory || paths.length === 0 || signal.aborted) return;
     try {
       if (direction === 'stage') {
-        if (paths.length > 1) await stageGitFiles(currentDirectory, paths);
-        else await stageGitFile(currentDirectory, paths[0]);
+        if (paths.length > 1 && git.stageGitFiles) await git.stageGitFiles(currentDirectory, paths);
+        else for (const path of paths) { signal.throwIfAborted(); await git.stageGitFile(currentDirectory, path); }
       } else {
-        if (paths.length > 1) await unstageGitFiles(currentDirectory, paths);
-        else await unstageGitFile(currentDirectory, paths[0]);
+        if (paths.length > 1 && git.unstageGitFiles) await git.unstageGitFiles(currentDirectory, paths);
+        else for (const path of paths) { signal.throwIfAborted(); await git.unstageGitFile(currentDirectory, path); }
       }
-      await refreshStatusAndBranches(false);
+      if (!signal.aborted) await refreshStatusAndBranches(false);
     } catch (error) {
+      if (signal.aborted) return;
       toast.error(error instanceof Error ? error.message : direction === 'stage'
         ? t('gitView.toast.stageFileFailed')
         : t('gitView.toast.unstageFileFailed'));
     }
-  }, [currentDirectory, refreshStatusAndBranches, t]);
+  }, [currentDirectory, git, refreshStatusAndBranches, signal, t]);
 
   const handleViewChangeDiff = React.useCallback((path: string, staged = false) => {
     setRoute({ type: 'diff', path, staged });
@@ -354,58 +303,7 @@ export const MobileChangesSurface: React.FC<MobileChangesSurfaceProps> = ({ onCl
     }
   }, [currentDirectory, stagedChangeEntries, t]);
 
-  const handleCommit = async (options: { pushAfter?: boolean } = {}) => {
-    if (!currentDirectory) return;
-    if (!commitMessage.trim()) {
-      toast.error(t('gitView.toast.enterCommitMessage'));
-      return;
-    }
-    const filesToCommit = stagedChangeEntries.map((file) => file.path).sort();
-    if (filesToCommit.length === 0) {
-      toast.error(t('gitView.toast.selectFileToCommit'));
-      return;
-    }
-
-    setCommitAction(options.pushAfter ? 'commitAndPush' : 'commit');
-    try {
-      await git.createGitCommit(currentDirectory, commitMessage.trim(), { files: filesToCommit });
-      toast.success(t('gitView.toast.commitCreated'));
-      setCommitMessage('');
-      setGeneratedHighlights([]);
-
-      if (options.pushAfter) {
-        const trackingRemoteName = status?.tracking?.split('/')[0];
-        const remote = effectiveRemotes.find((entry) => entry.name === trackingRemoteName) ?? effectiveRemotes[0];
-        if (!remote) throw new Error(t('mobile.changes.noRemote'));
-        setSyncAction('sync');
-        const trackingPrefix = `${remote.name}/`;
-        const trackedBranch = status?.tracking?.startsWith(trackingPrefix)
-          ? status.tracking.slice(trackingPrefix.length)
-          : undefined;
-
-        await git.gitFetch(currentDirectory, { remote: remote.name });
-        const afterFetch = await git.getGitStatus(currentDirectory);
-        if ((afterFetch.behind ?? 0) > 0) {
-          await git.gitPull(currentDirectory, { remote: remote.name, branch: trackedBranch, rebase: true });
-        }
-
-        const afterPull = await git.getGitStatus(currentDirectory);
-        if ((afterPull.ahead ?? 0) > 0) {
-          await git.gitPush(currentDirectory);
-        }
-
-        await refreshStatusAndBranches(false);
-        await refreshRemotes();
-      } else {
-        await refreshStatusAndBranches(false);
-      }
-    } catch (error) {
-      toast.error(error instanceof Error ? error.message : t('gitView.toast.createCommitFailed'));
-    } finally {
-      setCommitAction(null);
-      if (options.pushAfter) setSyncAction(null);
-    }
-  };
+  const handleCommit = (pushAfter: boolean) => commit(commitMessage, stagedChangeEntries.map(file => file.path), pushAfter);
 
   const changeGroups = React.useMemo<ChangesGroupConfig[]>(() => {
     const groups: ChangesGroupConfig[] = [];
@@ -550,8 +448,8 @@ export const MobileChangesSurface: React.FC<MobileChangesSurfaceProps> = ({ onCl
               onInsertHighlights={handleInsertHighlights}
               onGenerateMessage={handleGenerateCommitMessage}
               isGeneratingMessage={isGeneratingMessage}
-              onCommit={() => void handleCommit({ pushAfter: false })}
-              onCommitAndPush={() => void handleCommit({ pushAfter: true })}
+              onCommit={() => void handleCommit(false)}
+              onCommitAndPush={() => void handleCommit(true)}
               commitAction={commitAction}
               gitmojiEnabled={false}
               onOpenGitmojiPicker={() => {}}

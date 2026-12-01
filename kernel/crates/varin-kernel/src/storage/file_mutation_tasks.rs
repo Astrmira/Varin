@@ -361,13 +361,16 @@ impl Task {
             let intent = super::text_commit::TextIntent {
                 file:super::text_commit::TextFile { operation:self.operation.clone(), path:self.mutation.path().to_owned(),
                     lease:self.lease.clone(), target:target.clone(), owner:content_owner },
+                provenance: super::text_commit::TextProvenance {
                 grant:self.grant.grant_id.clone(), epoch:self.grant.kernel_epoch.clone(), request_hash,
                 // The Documents settings owner commits explicit encoding preferences.
                 explicit_encoding:self.document.is_none() && (selected_encoding.is_some() || self.mutation.source_format().is_some_and(|f| f.source=="explicit")),
                 original_format:source_format.cloned(), format:format.clone(), conversion:if self.document.is_none(){conversion}else{None}, source_mode:self.source_mode,
                 branch:self.text_branch.clone(), policy_root:self.text_policy.as_ref().and_then(|p|p.root.clone()),
                 recovery:turn.map(|turn|super::text_commit::RecoveryIntent {turn, before_owner,
-                    tool:match &*self.mutation {TextMutation::Write(_)=>"file_write",TextMutation::Edit(_)=>"file_edit"} }),
+                    tool:match &*self.mutation {TextMutation::Write(_)=>"file_write",TextMutation::Edit(_)=>"file_edit"}.into() }),
+                admission: None,
+                },
             };
             self.check()?;
             let effect=super::file_effects::Task::for_text(&self.storage_root,&self.root,self.authority.clone(),&expected,intent,self.cancellation.clone())?;

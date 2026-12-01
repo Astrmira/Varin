@@ -59,6 +59,7 @@ import { StashDialog } from './git/StashDialog';
 import { InProgressOperationBanner } from './git/InProgressOperationBanner';
 import { BranchIntegrationSection } from './git/BranchIntegrationSection';
 import { useBranchIntegration } from './git/useBranchIntegration';
+import { useRepositoryActions } from './git/useRepositoryActions';
 import { deriveBaseBranch } from './git/baseBranch';
 import { getFreshestPrStatusForBranch, useGitHubPrStatusStore } from '@/stores/useGitHubPrStatusStore';
 import { createGitIndexMutationQueue, type GitIndexMutationDirection, type GitIndexMutationQueue } from './git/gitIndexMutationQueue';
@@ -68,9 +69,6 @@ import { cn } from '@/lib/utils';
 import { generateCommitMessage as generateSessionCommitMessage, getGitWorktreeBootstrapStatus } from '@/lib/gitApi';
 import { workspaceEvents } from '@/lib/workspaceEvents';
 import { useI18n } from '@/lib/i18n';
-
-type SyncAction = 'fetch' | 'pull' | 'push' | 'sync' | null;
-type CommitAction = 'commit' | 'commitAndPush' | null;
 
 type GitViewProps = {
   isActive?: boolean;
@@ -495,9 +493,7 @@ const GitRepositoryView: React.FC<GitViewProps & {
   const [visibleChangePaths, setVisibleChangePaths] = React.useState<string[]>([]);
   const [isGitmojiPickerOpen, setIsGitmojiPickerOpen] = React.useState(false);
   const actionPanelScrollRef = React.useRef<HTMLElement | null>(null);
-  const [syncAction, setSyncAction] = React.useState<SyncAction>(null);
   const [isStashesDialogOpen, setIsStashesDialogOpen] = React.useState(false);
-  const [commitAction, setCommitAction] = React.useState<CommitAction>(null);
   const [logMaxCountLocal, setLogMaxCountLocal] = React.useState<number>(25);
   const [isSettingIdentity, setIsSettingIdentity] = React.useState(false);
   const { triggerFireworks } = useFireworksCelebration();
@@ -759,105 +755,6 @@ const GitRepositoryView: React.FC<GitViewProps & {
     };
   }, [changeEntries, currentDirectory, git, prefetchDiffs, stagedChangeEntries, visibleChangePaths]);
 
-  const getPushedRemoteName = (result?: Awaited<ReturnType<typeof git.gitPush>>) => {
-    return result?.pushed[0]?.remote
-      || status?.tracking?.split('/')[0]
-      || effectiveRemotes.find((remote) => remote.name === 'origin')?.name
-      || effectiveRemotes[0]?.name
-      || 'origin';
-  };
-
-  const handleSyncAction = async (action: Exclude<SyncAction, null>, remote?: GitRemote) => {
-    if (!currentDirectory) return;
-    setSyncAction(action);
-
-    try {
-      const getPullOptions = (pullRemote: GitRemote) => {
-        const trackingPrefix = `${pullRemote.name}/`;
-        const trackedBranch = status?.tracking?.startsWith(trackingPrefix)
-          ? status.tracking.slice(trackingPrefix.length)
-          : undefined;
-        return {
-          remote: pullRemote.name,
-          branch: trackedBranch,
-          rebase: true,
-        };
-      };
-
-      if (action === 'fetch') {
-        if (!remote) {
-          throw new Error('No remote available for fetch');
-        }
-        await git.gitFetch(currentDirectory, { remote: remote.name });
-        toast.success(t('gitView.toast.fetchedFromRemote', { name: remote.name }));
-      } else if (action === 'pull') {
-        if (!remote) {
-          throw new Error('No remote available for pull');
-        }
-        const result = await git.gitPull(currentDirectory, getPullOptions(remote));
-        toast.success(
-          result.files.length === 1
-            ? t('gitView.toast.pulledFilesSingle', { count: result.files.length, name: remote.name })
-            : t('gitView.toast.pulledFilesPlural', { count: result.files.length, name: remote.name })
-        );
-      } else if (action === 'push') {
-        const result = await git.gitPush(currentDirectory);
-        toast.success(t('gitView.toast.pushedToUpstream', { name: getPushedRemoteName(result) }));
-      } else if (action === 'sync') {
-        if (!remote) {
-          throw new Error('No remote available for sync');
-        }
-        let pulledFileCount = 0;
-        let pushedChanges = false;
-        await git.gitFetch(currentDirectory, { remote: remote.name });
-        const afterFetch = await git.getGitStatus(currentDirectory);
-
-        if ((afterFetch.behind ?? 0) > 0) {
-          if ((afterFetch.files?.length ?? 0) > 0) {
-            toast.error(t('gitView.toast.commitOrStashBeforeSync'));
-            return;
-          }
-          const pullResult = await git.gitPull(currentDirectory, getPullOptions(remote));
-          pulledFileCount = pullResult.files.length;
-        }
-
-        const afterPull = await git.getGitStatus(currentDirectory);
-        if ((afterPull.ahead ?? 0) > 0) {
-          await git.gitPush(currentDirectory);
-          pushedChanges = true;
-        }
-        if (pulledFileCount > 0 && pushedChanges) {
-          toast.success(
-            pulledFileCount === 1
-              ? t('gitView.toast.syncedPulledSingleAndPushed', { count: pulledFileCount, name: remote.name })
-              : t('gitView.toast.syncedPulledPluralAndPushed', { count: pulledFileCount, name: remote.name })
-          );
-        } else if (pulledFileCount > 0) {
-          toast.success(
-            pulledFileCount === 1
-              ? t('gitView.toast.pulledFilesSingle', { count: pulledFileCount, name: remote.name })
-              : t('gitView.toast.pulledFilesPlural', { count: pulledFileCount, name: remote.name })
-          );
-        } else if (pushedChanges) {
-          toast.success(t('gitView.toast.pushedToUpstream', { name: remote.name }));
-        } else {
-          toast.success(t('gitView.toast.alreadyUpToDate'));
-        }
-      }
-
-      await refreshStatusAndBranches(false);
-      await refreshLog();
-    } catch (err) {
-      const message =
-        err instanceof Error
-          ? err.message
-          : t('gitView.toast.syncActionFailed', { action: action === 'sync' ? t('gitView.sync.syncChanges') : action === 'pull' ? t('gitView.sync.pull') : action });
-      toast.error(message);
-    } finally {
-      setSyncAction(null);
-    }
-  };
-
   const handleRemoveRemote = React.useCallback(async (remote: GitRemote) => {
     if (!currentDirectory) return;
 
@@ -886,83 +783,6 @@ const GitRepositoryView: React.FC<GitViewProps & {
       setRemovingRemoteName(null);
     }
   }, [currentDirectory, git, refreshRemotes, refreshStatusAndBranches, t]);
-
-  const handleCommit = async (options: { pushAfter?: boolean } = {}) => {
-    if (!currentDirectory) return;
-    if (!commitMessage.trim()) {
-      toast.error(t('gitView.toast.enterCommitMessage'));
-      return;
-    }
-
-    const filesToCommit = stagedChangeEntries.map((file) => file.path).sort();
-    if (filesToCommit.length === 0) {
-      toast.error(t('gitView.toast.stageFileToCommit'));
-      return;
-    }
-
-    const action: CommitAction = options.pushAfter ? 'commitAndPush' : 'commit';
-    setCommitAction(action);
-
-    try {
-      await git.createGitCommit(currentDirectory, commitMessage.trim(), {
-        files: filesToCommit,
-        stageFiles: [],
-      });
-      bumpIndexRevision(currentDirectory);
-      toast.success(t('gitView.toast.commitCreated'));
-      setCommitMessage('');
-      clearGeneratedHighlights();
-
-      await refreshStatusAndBranches();
-
-      if (options.pushAfter) {
-        const trackingRemoteName = status?.tracking?.split('/')[0];
-        const remote = effectiveRemotes.find((entry) => entry.name === trackingRemoteName) ?? effectiveRemotes[0];
-        if (!remote) {
-          throw new Error(t('mobile.changes.noRemote'));
-        }
-
-        setSyncAction('sync');
-        const trackingPrefix = `${remote.name}/`;
-        const trackedBranch = status?.tracking?.startsWith(trackingPrefix)
-          ? status.tracking.slice(trackingPrefix.length)
-          : undefined;
-
-        await git.gitFetch(currentDirectory, { remote: remote.name });
-        const afterFetch = await git.getGitStatus(currentDirectory);
-        if ((afterFetch.behind ?? 0) > 0) {
-          if ((afterFetch.files?.length ?? 0) > 0) {
-            toast.error(t('gitView.toast.commitOrStashBeforeSync'));
-            await refreshStatusAndBranches(false);
-            return;
-          }
-          await git.gitPull(currentDirectory, { remote: remote.name, branch: trackedBranch, rebase: true });
-        }
-
-        const afterPull = await git.getGitStatus(currentDirectory);
-        let result: Awaited<ReturnType<typeof git.gitPush>> | undefined;
-        if ((afterPull.ahead ?? 0) > 0) {
-          result = await git.gitPush(currentDirectory);
-        }
-        toast.success(t('gitView.toast.pushedToUpstream', { name: getPushedRemoteName(result) }));
-        triggerFireworks();
-        await refreshStatusAndBranches(false);
-      } else {
-        await refreshStatusAndBranches(false);
-      }
-
-      await refreshLog();
-      setIntegrateRefreshKey((v) => v + 1);
-    } catch (err) {
-      const message = err instanceof Error ? err.message : t('gitView.toast.createCommitFailed');
-      toast.error(message);
-    } finally {
-      setCommitAction(null);
-      if (options.pushAfter) {
-        setSyncAction(null);
-      }
-    }
-  };
 
   const handleGenerateCommitMessage = React.useCallback(async () => {
     if (!currentDirectory) return;
@@ -1155,6 +975,22 @@ const GitRepositoryView: React.FC<GitViewProps & {
       pushUrl: remoteUrl ?? '',
     }));
   }, [remotes, remoteBranches, remoteUrl, status?.tracking]);
+
+  const { sync: handleSyncAction, commit, syncAction, commitAction } = useRepositoryActions({
+    directory: currentDirectory, signal: session.controller.signal, git, tracking: status?.tracking, remotes: effectiveRemotes,
+    refresh: async () => {
+      await refreshStatusAndBranches(false);
+      if (!session.controller.signal.aborted) await refreshLog();
+    },
+    onCommit: message => {
+      if (currentDirectory) bumpIndexRevision(currentDirectory);
+      setCommitMessage(current => current === message ? '' : current);
+      clearGeneratedHighlights();
+      setIntegrateRefreshKey(value => value + 1);
+    },
+    onPublished: triggerFireworks,
+  });
+  const handleCommit = (pushAfter: boolean) => commit(commitMessage, stagedChangeEntries.map(file => file.path), pushAfter);
 
   const currentBranch = status?.current ?? null;
   const defaultBranch = React.useMemo(() => {
@@ -1727,8 +1563,8 @@ const GitRepositoryView: React.FC<GitViewProps & {
                         onInsertHighlights={handleInsertHighlights}
                         onGenerateMessage={handleGenerateCommitMessage}
                         isGeneratingMessage={isGeneratingMessage}
-                        onCommit={() => handleCommit({ pushAfter: false })}
-                        onCommitAndPush={() => handleCommit({ pushAfter: true })}
+                        onCommit={() => handleCommit(false)}
+                        onCommitAndPush={() => handleCommit(true)}
                         commitAction={commitAction}
                         hasPendingIndexMutation={hasPendingIndexMutation}
                         gitmojiEnabled={settingsGitmojiEnabled}

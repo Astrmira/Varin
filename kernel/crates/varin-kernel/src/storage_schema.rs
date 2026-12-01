@@ -46,7 +46,8 @@ pub(crate) const CATALOG_SCHEMA: &str = "CREATE TABLE IF NOT EXISTS metadata (ke
 
 pub(crate) const LEGACY_CATALOG_USER_VERSION: i64 = 16;
 pub(crate) const TYPED_METADATA_USER_VERSION: i64 = 17;
-pub(crate) const CATALOG_USER_VERSION: i64 = 18;
+pub(crate) const METADATA_ROOTS_USER_VERSION: i64 = 18;
+pub(crate) const CATALOG_USER_VERSION: i64 = 19;
 pub(crate) const WORKSPACE_METADATA_SCHEMA: &str =
     "CREATE TABLE workspace_file_metadata (
         node_hash TEXT PRIMARY KEY REFERENCES trie_nodes(hash) ON DELETE CASCADE,

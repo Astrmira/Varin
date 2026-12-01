@@ -1,6 +1,8 @@
 import { outlineObservation, semanticBaseline, semanticCondition, waitForSemanticSample, semanticDeadline } from './semantic-wait.js';
 import { BINARY_EVENT_CONTENT_TYPE, decodeBinaryEvents } from '@varin/application-client';
 import { ComputerError } from './computer-error.js';
+import { createDesktopObservations, observationElement, observationPage } from './observations.js';
+import { createDesktopInputRelease, type DesktopInputStop } from './input-release.js';
 import { parseComputerWorkRef, sameComputerWork, sameComputerExecution, type ComputerWorkRef, type ComputerExecutionRef, type ComputerWorkScope } from '@varin/protocol';
 import { decodeComputerRuntime, type ComputerPhysicalControl, type PendingComputerControlEvent, type PendingComputerControlCancellation, type ComputerInterrupted } from './computer-records.js';
 /**
@@ -416,7 +418,7 @@ interface DesktopLane {
   physicalControl?: ComputerPhysicalControl;
   runtimeError?: Error;
   releasedInputOwnerId?: string;
-  inputStop?: { generation: number; writerStopped: boolean; done: Promise<boolean> };
+  inputStop?: DesktopInputStop;
   activity?: ComputerActivity;
   queue: QueuedOp[];
   running: boolean;
@@ -747,10 +749,10 @@ export function createComputerService(options: ComputerServiceOptions): Computer
   let localReady: Promise<{ machine: ComputerMachine; desktop: ComputerDesktop }> | null = null;
   const capabilityProbes = new Map<string, Promise<ComputerDesktop>>();
   /** Retained semantic references; screenshot freshness is tracked independently below. */
-  const observations = new Map<string, Map<string, ComputerObservation>>();
-  const coordinateObservations = new Map<string, string>();
-  const coordinateKey = (observation: ComputerObservation) => JSON.stringify([observation.desktopId, observation.app.pid, observation.windowHandle]);
-  const observationOwners = new Map<string, { key: string; actor: ComputerActor }>();
+  const observations = createDesktopObservations((desktopId, elements) => {
+    const driver = drivers.get(desktopId);
+    if (driver?.alive()) void driver.request({ tool: 'release_elements', elements }).catch(() => undefined);
+  });
   const remoteClaims = new Map<string, RemoteDesktopClaim>();
   const assignmentStreams = new Map<string, () => void>();
   const claimKey = (lease: ComputerLease) => lease.id;
@@ -1172,8 +1174,8 @@ export function createComputerService(options: ComputerServiceOptions): Computer
 
   const beginActivity = (desktopId: string, app: string, operation: ComputerActivity["operation"]) => {
     const lane = laneFor(desktopId);
-    const knownApp = [...(observations.get(desktopId)?.values() ?? [])]
-      .find(observation => String(observation.app.pid) === app || observation.app.name.toLowerCase() === app.toLowerCase());
+    const knownApp = observations.latest(desktopId,
+      observation => String(observation.app.pid) === app || observation.app.name.toLowerCase() === app.toLowerCase());
     const execution = automation.context.getStore()?.actor.execution;
     const activity: ComputerActivity = { ...(execution ? { execution } : {}), app: knownApp?.app.name ?? app, operation, status: "running", updatedAt: new Date().toISOString() };
     const publish = () => {
@@ -1390,13 +1392,7 @@ export function createComputerService(options: ComputerServiceOptions): Computer
     remoteClaims.delete(claimKey(lease));
     return { released: true };
   };
-  const clearObservations = (id: string) => {
-    for (const key of observations.get(id)?.keys() ?? []) observationOwners.delete(key);
-    const removed = [...(observations.get(id)?.values() ?? [])];
-    observations.delete(id);
-    for (const observation of removed) coordinateObservations.delete(coordinateKey(observation));
-    releaseObservationElements(id, removed);
-  };
+  const clearObservations = observations.clearDesktop;
 
   /**
    * Mirror remote Host catalogs into local machine/desktop records (BC6).
@@ -1954,64 +1950,11 @@ export function createComputerService(options: ComputerServiceOptions): Computer
       : [];
   };
 
-  const nativeElementKey = (element: ComputerElement): string | undefined => element.nativeElementId ?? element.targetId ?? element.automationId;
-  const releaseObservationElements = (desktopId: string, removed: ComputerObservation[], protectedObservations: ComputerObservation[] = []) => {
-    const driver = drivers.get(desktopId);
-    if (!driver?.alive()) return;
-    // Enqueue directly on the original helper. New reads cannot overtake this
-    // release; references retained by another execution are never disposed.
-    const retained = new Set([...(observations.get(desktopId)?.values() ?? []), ...protectedObservations].flatMap(observation => observation.elements.flatMap(element => nativeElementKey(element) ?? [])));
-    const elements = [...new Map(removed.flatMap(observation => observation.elements).flatMap(element => {
-      const key = nativeElementKey(element); return key && !retained.has(key) ? [[key, element] as const] : [];
-    })).values()];
-    if (elements.length) void driver.request({ tool: 'release_elements', elements }).catch(() => undefined);
-  };
-  const desktopForObservation = (observationId: string) => {
-    for (const [desktopId, map] of observations) if (map.has(observationId)) return desktopId;
-    return undefined;
-  };
+  const desktopForObservation = (observationId: string) => observations.find(observationId)?.desktopId;
   const rememberObservation = (observation: ComputerObservation) => {
-    const admission = automation.context.getStore();
-    const map = observations.get(observation.desktopId) ?? new Map<string, ComputerObservation>();
-    // Reading another region does not revoke existing native identities. The
-    // original driver validates its window/process instance at every use.
-    map.set(observation.id, observation);
-    if (admission) observationOwners.set(observation.id, { key: admission.key, actor: admission.actor });
-    observations.set(observation.desktopId, map);
-    if (observation.screenshot) coordinateObservations.set(coordinateKey(observation), observation.id);
+    observations.remember(observation, automation.context.getStore());
   };
 
-  const elementRecordFor = (observation: ComputerObservation, index: number): Record<string, unknown> => {
-    const element = observation.elements.find((entry) => entry.index === index);
-    if (!element) {
-      throw new HarnessServiceError(
-        "invalid-params",
-        `Element index ${index} is not in observation ${observation.id}; observe the app again`,
-      );
-    }
-    return element as unknown as Record<string, unknown>;
-  };
-
-  const observationPage = (observation: ComputerObservation, params: Pick<Parameters<ComputerService['observe']>[0], 'offset' | 'textLimit' | 'includeScreenshot' | 'includeWindows'>): ComputerObservation => {
-    const offset = params.offset ?? 0;
-    const limit = params.textLimit ?? 100;
-    if (!Number.isSafeInteger(offset) || offset < 0 || (limit !== 'max' && (!Number.isSafeInteger(limit) || limit < 1))) {
-      throw new HarnessServiceError('invalid-params', 'Observation offset must be non-negative; textLimit must be positive or max');
-    }
-    const total = observation.treeLines.length;
-    if (offset > total) throw new HarnessServiceError('invalid-params', `Observation has ${total} tree lines; offset ${offset} is outside it`);
-    const end = limit === 'max' ? total : Math.min(total, offset + limit);
-    const treeLines = observation.treeLines.slice(offset, end);
-    const indexes = new Set(treeLines.flatMap(line => { const match = /^\s*(\d+)\s/.exec(line); return match ? [Number(match[1])] : []; }));
-    const { screenshot, windows, app, ...rest } = observation;
-    const { windows: appWindows, ...target } = app;
-    const inventory = windows ?? appWindows;
-    return { ...rest, app: target, treeLines, elements: observation.elements.filter(element => indexes.has(element.index)),
-      ...(inventory ? { windowCount: inventory.length } : {}),
-      ...(params.includeWindows === true && inventory ? { windows: inventory } : {}),
-      treePage: { offset, total, ...(end < total ? { nextOffset: end } : {}) },
-      ...(params.includeScreenshot === true && screenshot ? { screenshot } : {}) };
-  };
 
   const observeImpl: ComputerService["observe"] = async (params) => {
     params.signal?.throwIfAborted();
@@ -2021,8 +1964,8 @@ export function createComputerService(options: ComputerServiceOptions): Computer
     if (!params.app && !params.within && !params.observationId) throw new HarnessServiceError('invalid-params', 'Observe requires an app or original region');
     if (params.within && params.observationId) throw new HarnessServiceError('invalid-params', 'Choose a fresh region read or a retained observation page, not both');
     if (params.observationId) {
-      const observation = observations.get(id)?.get(params.observationId);
-      if (observation && observationOwners.get(observation.id)?.key !== automation.context.getStore()?.key) {
+      const observation = observations.get(id, params.observationId);
+      if (observation && observations.ownerKey(observation.id) !== automation.context.getStore()?.key) {
         throw new HarnessServiceError('forbidden', 'This observation belongs to another execution');
       }
       if (observation && (!observation.treePage || observation.treePage.total === observation.treeLines.length)
@@ -2076,7 +2019,7 @@ export function createComputerService(options: ComputerServiceOptions): Computer
       params.signal?.throwIfAborted();
       const finish = beginActivity(id, params.app ?? 'Observed region', "observe");
       const within = referenceOp(params.within);
-      if (params.within && !observations.get(id)?.has(params.within.observationId)) throw new HarnessServiceError('not-found', 'Original native session ended; observe again');
+      if (params.within && !observations.get(id, params.within.observationId)) throw new HarnessServiceError('not-found', 'Original native session ended; observe again');
       const response = await requestWithAbort(driver, {
         tool: "get_app_state",
         ...(within.element ? { within: within.element } : {}),
@@ -2107,11 +2050,11 @@ export function createComputerService(options: ComputerServiceOptions): Computer
   const referencedParams = <P extends { desktopId?: string; app?: string; window?: number | string }>(params: P, ref?: ComputerElementRef, observationId?: string): P => {
     const id = ref?.observationId ?? observationId;
     if (!id) return params;
-    const desktopId = desktopForObservation(id);
-    if (!desktopId) throw new HarnessServiceError('not-found', 'Observation is no longer retained; observe the original desktop again');
+    const observation = observations.find(id);
+    if (!observation) throw new HarnessServiceError('not-found', 'Observation is no longer retained; observe the original desktop again');
+    const { desktopId } = observation;
     if (params.desktopId !== undefined && params.desktopId !== desktopId) throw new HarnessServiceError('invalid-params', 'Desktop conflicts with the original observation');
-    const observation = observations.get(desktopId)!.get(id)!;
-    if (observationOwners.get(id)?.key !== automation.context.getStore()?.key) throw new HarnessServiceError('forbidden', 'This observation belongs to another execution');
+    if (observations.ownerKey(id) !== automation.context.getStore()?.key) throw new HarnessServiceError('forbidden', 'This observation belongs to another execution');
     if (params.app !== undefined && ![observation.app.name, String(observation.app.pid), observation.app.windowTitle, observation.windowTitle].some(value => value?.toLowerCase() === params.app?.toLowerCase())) {
       throw new HarnessServiceError('invalid-params', 'App conflicts with the original observation');
     }
@@ -2119,16 +2062,15 @@ export function createComputerService(options: ComputerServiceOptions): Computer
       : params.window.toLowerCase() !== (observation.windowTitle ?? observation.app.windowTitle)?.toLowerCase())) {
       throw new HarnessServiceError('invalid-params', 'Window conflicts with the original observation');
     }
-    if (ref) elementRecordFor(observation, ref.elementIndex);
+    if (ref) observationElement(observation, ref.elementIndex);
     return { ...params, desktopId, app: String(observation.app.pid), ...(observation.windowHandle !== undefined ? { window: observation.windowHandle } : {}) };
   };
   const referenceOp = (ref?: ComputerElementRef): { observation?: ComputerObservation; element?: Record<string, unknown> } => {
     if (!ref) return {};
-    const desktopId = desktopForObservation(ref.observationId);
-    const observation = desktopId ? observations.get(desktopId)?.get(ref.observationId) : undefined;
+    const observation = observations.find(ref.observationId);
     if (!observation) throw new HarnessServiceError('not-found', 'Original observation is no longer retained');
-    if (observationOwners.get(observation.id)?.key !== automation.context.getStore()?.key) throw new HarnessServiceError('forbidden', 'This observation belongs to another execution');
-    return { observation, element: elementRecordFor(observation, ref.elementIndex) };
+    if (observations.ownerKey(observation.id) !== automation.context.getStore()?.key) throw new HarnessServiceError('forbidden', 'This observation belongs to another execution');
+    return { observation, element: observationElement(observation, ref.elementIndex) };
   };
 
   const validateSemanticQuery = (params: ComputerQueryParams) => {
@@ -2153,7 +2095,7 @@ export function createComputerService(options: ComputerServiceOptions): Computer
       if (inputOwnerId && inputOwnerId !== driverPool.inputOwnerId(driver)) return { result: { status: 'target_lost', complete: false, reason: 'The original native session ended' }, code: 'target_lost' };
       // Helper restart invalidates all native objects, even if a former target
       // was copied into this closure before the old helper died.
-      if ((params.target || params.within) && !observations.get(id)?.has((params.target ?? params.within)!.observationId)) {
+      if ((params.target || params.within) && !observations.get(id, (params.target ?? params.within)!.observationId)) {
         return { result: { status: 'target_lost', complete: false, reason: 'The original native session ended; observe again' }, code: 'target_lost' };
       }
       const response = await driver.request({
@@ -2254,7 +2196,7 @@ export function createComputerService(options: ComputerServiceOptions): Computer
         inputOwnerId ??= sample.inputOwnerId;
         const previous = last?.observation;
         last = sample.result;
-        if (previous) releaseObservationElements(id, [previous], last.observation ? [last.observation] : []);
+        if (previous) observations.release(id, [previous], last.observation ? [last.observation] : []);
         if (sample.code === 'window_lost') return done(params.condition === 'window_closed' ? 'satisfied' : 'target_lost', last.reason);
         if (sample.code === 'window_not_found' && params.condition === 'window_opened' && !pinned) { /* still waiting for its first instance */ }
         else if (last.status === 'target_lost') return done('target_lost', last.reason);
@@ -2278,7 +2220,7 @@ export function createComputerService(options: ComputerServiceOptions): Computer
     } finally {
       deadline?.();
       finish(false);
-      if (last?.observation && !observations.get(id)?.has(last.observation.id)) releaseObservationElements(id, [last.observation]);
+      if (last?.observation && !observations.get(id, last.observation.id)) observations.release(id, [last.observation]);
     }
   };
 
@@ -2290,24 +2232,23 @@ export function createComputerService(options: ComputerServiceOptions): Computer
   const assertObservationFresh = (desktopId: string, action: ComputerAction) => {
     const requiresObservation = action.elementIndex !== undefined || action.x !== undefined || action.kind === "drag";
     if (!requiresObservation && !action.observationId) return undefined;
-    const observation = action.observationId ? observations.get(desktopId)?.get(action.observationId) : undefined;
+    const observation = action.observationId ? observations.get(desktopId, action.observationId) : undefined;
     if (!observation) {
       throw new HarnessServiceError(
         "invalid-params",
         "Pass a current observationId from this desktop before using element indexes or screenshot coordinates",
       );
     }
-    if (observationOwners.get(observation.id)?.key !== automation.context.getStore()?.key) throw new HarnessServiceError('forbidden', 'This observation belongs to another execution; observe the assigned desktop from this thread');
+    if (observations.ownerKey(observation.id) !== automation.context.getStore()?.key) throw new HarnessServiceError('forbidden', 'This observation belongs to another execution; observe the assigned desktop from this thread');
     if (action.elementIndex !== undefined) {
       const element = observation.elements.find(element => element.index === action.elementIndex);
       if (!element?.nativeElementId && !element?.targetId && !element?.automationId && !element?.runtimeId?.length) {
-        const newest = [...(observations.get(desktopId)?.values() ?? [])].filter(item => item.app.pid === observation.app.pid
-          && item.windowHandle === observation.windowHandle && observationOwners.get(item.id)?.key === observationOwners.get(observation.id)?.key).at(-1);
+        const newest = observations.latestFromWindow(observation);
         if (newest?.id !== observation.id) throw new HarnessServiceError('invalid-params', 'This driver cannot retain the older element identity; use the latest observed elements');
       }
     }
     const coordinates = action.kind === 'drag' || action.elementIndex === undefined && (action.x !== undefined || action.y !== undefined);
-    if (coordinates && coordinateObservations.get(coordinateKey(observation)) !== observation.id) {
+    if (coordinates && !observations.hasCurrentScreenshot(observation)) {
       throw new HarnessServiceError('invalid-params', 'Coordinates require the latest screenshot of this window; observe with includeScreenshot:true');
     }
     if (action.app && ![observation.app.name.toLowerCase(), String(observation.app.pid), observation.app.windowTitle?.toLowerCase(), observation.windowTitle?.toLowerCase()]
@@ -2329,7 +2270,7 @@ export function createComputerService(options: ComputerServiceOptions): Computer
     const latest = assertObservationFresh(desktopId, action);
     const windowBounds = latest?.windowBounds;
     const element = action.elementIndex !== undefined && latest
-      ? elementRecordFor(latest, action.elementIndex)
+      ? observationElement(latest, action.elementIndex)
       : undefined;
     const rasterCoordinates = action.kind === "drag" || !element && (action.x !== undefined || action.y !== undefined);
     const screenshot = latest?.screenshot;
@@ -2481,7 +2422,7 @@ export function createComputerService(options: ComputerServiceOptions): Computer
     if (remote) {
       // The remote Host owns its lane and control state — forward the action
       // verbatim; element indexes resolve against its own observation record.
-      const observed = action.observationId ? observations.get(id)?.get(action.observationId) : undefined;
+      const observed = action.observationId ? observations.get(id, action.observationId) : undefined;
       const finish = beginActivity(id, observed?.app.name ?? action.app ?? 'Observed target', action.kind);
       try {
         await recordUsage(id).catch(() => undefined);
@@ -2534,7 +2475,7 @@ export function createComputerService(options: ComputerServiceOptions): Computer
         params.signal?.throwIfAborted();
         assertAdmission();
         submitted = true;
-        const observed = action.observationId ? observations.get(id)?.get(action.observationId) : undefined;
+        const observed = action.observationId ? observations.get(id, action.observationId) : undefined;
         const finish = beginActivity(id, observed?.app.name ?? action.app ?? 'Observed target', action.kind);
         const admission = automation.context.getStore();
         const gestureId = randomUUID();
@@ -2604,41 +2545,10 @@ export function createComputerService(options: ComputerServiceOptions): Computer
     }
   };
 
-  /** Starts the existing physical stop channel before any catalog or script-revocation work.
-   * The lane barrier still proves the old callback drained, including non-driver operations. */
-  const stopLocalInput = (id: string, restoreFocus = true): Promise<boolean> => {
-    const lane = laneFor(id), driver = drivers.get(id);
-    const stop = { generation: lane.generation, writerStopped: false, done: Promise.resolve(false) };
-    lane.inputStop = stop;
-    const confirm = async (inputOwnerId?: string) => {
-      const marker = lane.physicalControl;
-      stop.writerStopped = !marker ? !lane.runtimeError : marker.owner.hostId === options.hostId && marker.owner.controlEpoch === controlEpoch
-        && (marker.owner.inputOwnerId === inputOwnerId || marker.owner.inputOwnerId === lane.releasedInputOwnerId);
-      return stop.writerStopped && await confirmPhysicalRelease(id, inputOwnerId);
-    };
-    driver?.cancel();
-    stop.done = (async () => {
-      if (driver?.interrupt) {
-        const released = (await driver.interrupt({ restoreFocus })).released;
-        if (released && drivers.get(id) === driver) drivers.delete(id);
-        await enqueue(id, 'observe', async () => undefined);
-        return released && await confirm(driverPool.inputOwnerId(driver));
-      }
-      return enqueue(id, 'observe', async () => {
-        const current = drivers.get(id);
-        if (!current) {
-          if (lane.physicalControl) return confirm(lane.releasedInputOwnerId);
-          stop.writerStopped = driver === undefined && !lane.runtimeError && (!lane.inputReleaseUnconfirmed || Boolean(lane.releasedInputOwnerId));
-          return driver === undefined && !lane.runtimeError;
-        }
-        if (!current.alive()) return false;
-        const response = await current.request({ tool: 'release_input' });
-        if (!response.ok) throw new ComputerError('computer-input-release-unconfirmed', response.error ?? 'The input helper did not confirm release');
-        return confirm(driverPool.inputOwnerId(current));
-      });
-    })();
-    return stop.done;
-  };
+  const stopLocalInput = createDesktopInputRelease({
+    hostId: options.hostId, controlEpoch, laneFor, drivers, inputOwnerId: driverPool.inputOwnerId,
+    barrier: (id, run) => enqueue(id, 'observe', run), confirmPhysicalRelease,
+  });
 
   const cancelImpl: ComputerService["cancel"] = async (desktopId) => {
     const bound = boundLocalDesktop(desktopId);
@@ -3847,19 +3757,12 @@ export function createComputerService(options: ComputerServiceOptions): Computer
       ]);
       const failure = stopped.find(result => result.status === 'rejected');
       if (failure?.status === 'rejected') throw failure.reason;
-      const matches = (actor: ComputerActor | undefined) => actor && sameComputerExecution(actor.execution, execution);
+      const matches = (actor: ComputerActor | undefined) => actor !== undefined && sameComputerExecution(actor.execution, execution);
       for (const [id, lane] of lanes) {
         if (matches(lane.lastController)) delete lane.lastController;
         broadcastControl(id);
       }
-      for (const [desktopId, map] of observations) {
-        const removed: ComputerObservation[] = [];
-        for (const [id, observation] of map) if (matches(observationOwners.get(id)?.actor)) {
-          removed.push(observation); map.delete(id); observationOwners.delete(id);
-          if (coordinateObservations.get(coordinateKey(observation)) === id) coordinateObservations.delete(coordinateKey(observation));
-        }
-        releaseObservationElements(desktopId, removed);
-      }
+      observations.releaseMatching(matches);
     },
     async claimDesktop(origin, assignmentId, actor, desktopId, access) {
       await desktopRecord(desktopId);
@@ -3869,14 +3772,7 @@ export function createComputerService(options: ComputerServiceOptions): Computer
     async dropDesktopClaim(origin, assignmentId, actor, desktopId, access) {
       await desktopRecord(desktopId);
       const revokedActor = await automation.dropClaim(origin, assignmentId, actor, desktopId, access);
-      if (revokedActor) {
-        const removed: ComputerObservation[] = [];
-        for (const [id, observation] of observations.get(desktopId) ?? []) if (observationOwners.get(id)?.actor === revokedActor) {
-          observations.get(desktopId)!.delete(id); observationOwners.delete(id); removed.push(observation);
-          if (coordinateObservations.get(coordinateKey(observation)) === id) coordinateObservations.delete(coordinateKey(observation));
-        }
-        releaseObservationElements(desktopId, removed);
-      }
+      if (revokedActor) observations.releaseActor(desktopId, revokedActor);
       const held = laneFor(desktopId).physicalControl?.holder;
       if (access === 'control' && held?.kind === 'assignment' && held.origin === origin && held.assignmentId === assignmentId) {
         if (!sameComputerExecution(held.actor.execution, actor.execution)) throw new HarnessServiceError('forbidden', 'Original desktop claim identity changed');
@@ -3888,7 +3784,7 @@ export function createComputerService(options: ComputerServiceOptions): Computer
     async canRetire() {
       await restoreRuntimeRecords();
       return !automation.hasActiveWork() && !controlDeliveries.size &&
-        ![...lanes.values()].some(lane => lane.running || lane.queue.length || lane.transitioning || lane.inputStop ||
+        ![...lanes.values()].some(lane => lane.running || lane.queue.length || lane.transitioning || lane.inputStop?.pending ||
           lane.physicalControl || lane.inputReleaseUnconfirmed || lane.runtimeError);
     },
     preparationTarget, prepareDesktop, desktopLifecycle, mediaTarget,

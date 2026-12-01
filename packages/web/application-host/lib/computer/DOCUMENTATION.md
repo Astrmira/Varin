@@ -10,6 +10,8 @@
 | [`computer-actor.ts`](computer-actor.ts), [`computer-request.ts`](computer-request.ts), [`computer-records.ts`](computer-records.ts) | Work/execution refs, child request/decision orchestration, and `runtimeVersion: 5` desktop record codec |
 | [`action-receipt.ts`](action-receipt.ts), [`computer-evidence.ts`](computer-evidence.ts), [`computer-error.ts`](computer-error.ts), [`semantic-wait.ts`](semantic-wait.ts) | Typed action receipts, evidence journal, error classification, and `computer_await` sampling |
 | [`desktop-drivers.ts`](desktop-drivers.ts), [`driver-host.ts`](driver-host.ts), [`desktop-media.ts`](desktop-media.ts), [`desktop-artifact-files.ts`](desktop-artifact-files.ts) | Native helper pool, media decoding/frame streams, and registered desktop artifact downloads |
+| [`observations.ts`](observations.ts) | Retained observation lookup, screenshot identity, tree pagination, and native element release for the original desktop and execution |
+| [`input-release.ts`](input-release.ts) | Physical input release from the original helper and the lane drain receipt. A settled stop no longer keeps an idle Computer Node awake |
 | [`linux-desktop.ts`](linux-desktop.ts), [`vm-lifecycle.ts`](vm-lifecycle.ts), [`libvirt-provider.ts`](libvirt-provider.ts), [`vm-guest-*.ts`](vm-guest-connection.ts) | Managed Linux sessions, serialized VM operations, and VM guest provisioning and reconciliation |
 | [`computer-routes.ts`](computer-routes.ts) | Authenticated `/api/computers/*` routes (viewer streams, desktop stop, remote peer dispatch, artifact download) |
 

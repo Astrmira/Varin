@@ -28,7 +28,7 @@ use crate::protocol::*;
 use crate::storage_schema::{
     CATALOG_QUERY_INDEXES, CATALOG_SCHEMA, CATALOG_USER_VERSION, LEGACY_CATALOG_USER_VERSION,
     REQUIRED_COLUMNS, REQUIRED_INDEXES, REQUIRED_TABLES, TYPED_METADATA_USER_VERSION,
-    WORKSPACE_METADATA_ROOTS_SCHEMA, WORKSPACE_METADATA_SCHEMA,
+    METADATA_ROOTS_USER_VERSION, WORKSPACE_METADATA_ROOTS_SCHEMA, WORKSPACE_METADATA_SCHEMA,
 };
 
 mod authority_store;
@@ -59,6 +59,7 @@ mod file_reconciliation;
 mod file_resource_leases;
 pub(crate) mod file_lease_tasks;
 pub(crate) mod file_effects;
+mod file_operation_record;
 pub(crate) mod file_inspections;
 pub(crate) mod file_roots;
 pub(crate) mod file_resources;

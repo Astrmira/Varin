@@ -516,7 +516,7 @@ impl Storage {
             ));
         }
         let envelope = raw
-            .map(|raw| serde_json::from_str::<Value>(&raw))
+            .map(|raw| super::file_operation_record::decode(&raw, state == "started"))
             .transpose()?
             .ok_or_else(|| KernelError::Storage("Original file operation has no body".into()))?;
         if state == "started" && envelope["intent"]["rootId"] != root.root_id {
@@ -563,7 +563,7 @@ impl Storage {
             let raw: String = row.get(2)?;
             rows.push(Row {
                 id: row.get(0)?, kind: row.get(1)?, state: "started".into(),
-                envelope: serde_json::from_str(&raw)?, created: row.get(3)?, updated: row.get(4)?,
+                envelope: super::file_operation_record::decode(&raw, true)?, created: row.get(3)?, updated: row.get(4)?,
             });
         }
         let total = total.unwrap_or(rows.len() as i64);

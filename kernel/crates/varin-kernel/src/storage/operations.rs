@@ -117,7 +117,13 @@ impl Storage {
             "kind": kind,
             "paramsHash": params_hash,
             "state": state,
-            "result": result.map(|text| serde_json::from_str::<Value>(&text)).transpose()?,
+            "result": result.map(|text| {
+                if kind.starts_with("file.") {
+                    super::file_operation_record::decode(&text, state == "started")
+                } else {
+                    Ok(serde_json::from_str::<Value>(&text)?)
+                }
+            }).transpose()?,
             "createdAt": created_at,
             "updatedAt": updated_at,
         }))
