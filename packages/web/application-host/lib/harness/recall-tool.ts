@@ -11,7 +11,7 @@
  */
 
 import type { KnowledgeStore, RecallResult } from "../knowledge/store.js";
-import { scopeOfScopeId } from "./owner-scope.js";
+import { scopeOfScopeId } from "../knowledge/owner-scope.js";
 import {
   recallSources,
   type KnowledgeRecallDetails,
@@ -86,55 +86,3 @@ export async function executeRecall(
 
 export const RECALL_PROMPT_SNIPPET =
   "recall: search this workspace's memory of past sessions and decisions";
-
-// ── User store ─────────────────────────────────────────────────────
-
-/**
- * Open the user-level knowledge store at
- * {dataDir}/knowledge/{hostId}/user.tdb.
- * Knowledge nodes and explicitly scoped native plans share this physical owner.
- * Run observation events remain prohibited; native plans are excluded from recall.
- */
-export async function openUserKnowledgeStore(
-  deps: {
-    dataDir: string;
-    hostId: string;
-    embedding: import("../knowledge/store.js").EmbeddingProvider | null;
-    onKnowledgeChanged?: (ids: readonly number[]) => void;
-    onPlanChanged?: (change: import("@varin/protocol").PlanChanged) => void;
-  },
-): Promise<KnowledgeStore> {
-  // Reuse openWorkspaceKnowledge with a special workspaceId "user"
-  const { openWorkspaceKnowledge } = await import("../knowledge/store.js");
-  const store = await openWorkspaceKnowledge({
-    dataDir: deps.dataDir,
-    hostId: deps.hostId,
-    workspaceId: "user",
-    embedding: deps.embedding,
-    ...(deps.onKnowledgeChanged ? { onKnowledgeChanged: deps.onKnowledgeChanged } : {}),
-    ...(deps.onPlanChanged ? { onPlanChanged: deps.onPlanChanged } : {}),
-  });
-
-  // Wrap to reject non-knowledge writes
-  const origPutKnowledge = store.putKnowledge.bind(store);
-
-  return {
-    ...store,
-    async putEvent() {
-      throw new Error("user.tdb only allows knowledge nodes");
-    },
-    async putKnowledge(input) {
-      if (input.scope !== "user") throw new Error("user.tdb only allows user-scoped knowledge");
-      return origPutKnowledge(input);
-    },
-    async touchFile() {
-      throw new Error("user.tdb does not allow file graph nodes");
-    },
-    async replaceFileSymbols() {
-      throw new Error("user.tdb does not allow symbol graph nodes");
-    },
-    async removeFileSymbols() {
-      throw new Error("user.tdb does not allow file graph nodes");
-    },
-  };
-}

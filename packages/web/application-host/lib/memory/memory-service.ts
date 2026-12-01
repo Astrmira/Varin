@@ -14,7 +14,7 @@ import type {
 } from "../knowledge/store.js";
 import { KnowledgeMutationError } from "../knowledge/store.js";
 import { recallSources, type KnowledgeVectorRuntime, type MemoryRecallAssociation } from "../knowledge/vectors/index.js";
-import { botScopeId, threadScopeId } from "../harness/owner-scope.js";
+import { botScopeId, threadScopeId } from "../knowledge/owner-scope.js";
 import type { MemorySourceExcerpt, MemorySourceSpan } from "@varin/protocol";
 import { sourceRevision } from "./memory-sources.js";
 

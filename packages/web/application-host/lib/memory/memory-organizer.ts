@@ -28,7 +28,7 @@ import {
   type ModelSelection,
   type MemorySourceSpan,
 } from "@varin/protocol";
-import { botIdFromScopeId, isBotScopeId } from "../harness/owner-scope.js";
+import { botIdFromScopeId, isBotScopeId } from "../knowledge/owner-scope.js";
 import {
   KnowledgeMutationError,
   MEMORY_NATURES,

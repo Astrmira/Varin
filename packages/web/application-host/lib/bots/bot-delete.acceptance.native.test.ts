@@ -5,7 +5,7 @@ import { tmpdir } from 'node:os';
 import { createKernelClient } from '../kernel/kernel-client.js';
 import { KernelStorageAdapter } from '../kernel/storage-adapter.js';
 import { KernelFileResourceBackend } from '../kernel/file-resource-backend.js';
-import { botScopeId, knowledgeStoreKeyForScope } from '../harness/owner-scope.js';
+import { botScopeId, knowledgeStoreKeyForScope } from '../knowledge/owner-scope.js';
 import { createBotService, type BotLifecycleRuntime } from './bot-service.js';
 import { createBotDataCleanup } from './bot-data-cleanup.js';
 

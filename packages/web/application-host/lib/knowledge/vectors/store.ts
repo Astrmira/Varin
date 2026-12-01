@@ -12,7 +12,7 @@ import {
 import type { SemanticVectorCache } from "../semantic/vector-cache.js";
 import type { EmbedScheduler } from "../semantic/embed-scheduler.js";
 import type { KnowledgeScope } from "../store.js";
-import { knowledgeStoreKeyForScope } from "../../harness/owner-scope.js";
+import { knowledgeStoreKeyForScope } from "../owner-scope.js";
 
 export type KnowledgeVectorStore = SemanticGenerationStore;
 

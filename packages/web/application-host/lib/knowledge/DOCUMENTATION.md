@@ -36,7 +36,7 @@ Stores containing only file indexes acquire the revision record on their first m
 
 ## Bot memory storage boundary
 
-- Bot and Thread scopes use filename-safe hashed keys via [`../harness/owner-scope.ts`](../harness/owner-scope.ts) inside the authority storage worker. `user.tdb` is opened exclusively through the Host's user store owner (never reopened by workspace directory discovery).
+- [Host knowledge stores](host-stores.ts) own each lazy open, including the shared user store. They coalesce concurrent opens, drain in-flight opens at shutdown, and close a retiring scope before Bot file cleanup. Bot and Thread scope IDs map to filename-safe keys through [`owner-scope.ts`](owner-scope.ts). Vector reconciliation receives the original scope ID.
 - Memories carry original-source ranges (HistoryItem, event, or Run report + revision + UTF-16 offsets) and exact same-scope dependencies (`sources.memories`). Updates/retirement invalidate dependent accounts in the same transaction; `invalidAt` archives while `forgottenAt` excludes original spans and dependents from future model reads.
 - Organizer progress (`OrganizerProgress.workId`) references Catalog `MemoryWork` stages (the KnowledgeStore is not an inference scheduler). Covered/retired ranges exclude rediscovery; explicit selection preview/save uses [`../memory/thread-memory.ts`](../memory/thread-memory.ts) and [`../memory/thread-memory-routes.ts`](../memory/thread-memory-routes.ts). See [Bot background inference](../memory/DOCUMENTATION.md#bot-background-inference).
 

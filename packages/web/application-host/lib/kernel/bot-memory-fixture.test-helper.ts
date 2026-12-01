@@ -1,4 +1,4 @@
-import { knowledgeStoreKeyForScope, scopeOfScopeId, threadScopeId } from '../harness/owner-scope.js';
+import { knowledgeStoreKeyForScope, scopeOfScopeId, threadScopeId } from '../knowledge/owner-scope.js';
 import { createKnowledgeContextRuntime } from '../knowledge/context-runtime.js';
 import { openWorkspaceKnowledge, type KnowledgeStore } from '../knowledge/store.js';
 import { createBotHistory } from '../memory/bot-history.js';

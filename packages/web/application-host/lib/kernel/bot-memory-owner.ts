@@ -7,7 +7,7 @@ import type { BotHistory } from '../memory/bot-history.js';
 import type { BotRecallWork } from '../memory/bot-recall-context.js';
 import type { MemoryOwner, MemoryService } from '../memory/memory-service.js';
 import { KnowledgeMutationError, type KnowledgeExpectedRevision } from '../knowledge/store.js';
-import { botScopeId } from '../harness/owner-scope.js';
+import { botScopeId } from '../knowledge/owner-scope.js';
 import { sourceRevision, uncoveredSourceSpans, overlappingSource } from '../memory/memory-sources.js';
 import type { createMemoryOrganizer } from '../memory/memory-organizer.js';
 import { memoryExpected, memoryVersion } from '../memory/memory-maintenance-state.js';

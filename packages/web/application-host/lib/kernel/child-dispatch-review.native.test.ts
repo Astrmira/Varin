@@ -26,7 +26,7 @@ import { configureRuntimeUrlResolver, createAgentProfilesHttpAPI, createThreadsH
 import { ModelsService } from '../models/service.js';
 import { createDocumentAuthority } from '../documents/authority.js';
 import { createAgentPersonalization } from '../memory/agent-personalization.js';
-import { openUserKnowledgeStore } from '../harness/recall-tool.js';
+import { openUserKnowledgeStore } from '../knowledge/user-store.js';
 import { createPlanOwner } from './plan-owner.js';
 import { PlanService } from './plan-service.js';
 import { registerCommonRequestMiddleware } from '../platform/core-routes.js';

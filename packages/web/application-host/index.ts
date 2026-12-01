@@ -222,8 +222,7 @@ import { createWorkspaceContentSearch } from './lib/search/content.js';
 import { createDocumentRootGuard } from './lib/documents/allowed-roots.js';
 import { createWorkspaceConfig } from './lib/workspace/workspace-config.js';
 
-import { openWorkspaceKnowledge, type KnowledgeStore } from './lib/knowledge/store.js';
-import { knowledgeDatabaseExists, LEGACY_CHECKPOINT_REQUIRED } from './lib/knowledge/database-files.js';
+import { LEGACY_CHECKPOINT_REQUIRED } from './lib/knowledge/database-files.js';
 
 import { createKnowledgeContextRuntime } from './lib/knowledge/context-runtime.js';
 import { createContextObservationPublication } from './lib/knowledge/context-publication.js';
@@ -238,9 +237,9 @@ import { createKnowledgeVectorRuntime } from './lib/knowledge/vectors/index.js';
 import type { KnowledgeVectorRuntime, MemoryRecallSource } from './lib/knowledge/vectors/index.js';
 import { recallMemories } from './lib/memory/memory-recall.js';
 
-import { openUserKnowledgeStore } from './lib/harness/recall-tool.js';
+import { createHostKnowledgeStores } from './lib/knowledge/host-stores.js';
 
-import { threadScopeId, isThreadScopeId, threadIdFromScopeId, isBotScopeId, botIdFromScopeId, botScopeId, knowledgeStoreKeyForScope, scopeOfScopeId } from './lib/harness/owner-scope.js';
+import { threadScopeId, threadIdFromScopeId, isBotScopeId, botIdFromScopeId, botScopeId, scopeOfScopeId } from './lib/knowledge/owner-scope.js';
 import { createMemoryService } from './lib/memory/memory-service.js';
 import { createMemoryOrganizer } from './lib/memory/memory-organizer.js';
 
@@ -1603,24 +1602,47 @@ async function startHost(options: StartWebUiServerOptions, resources: HostResour
   // Scholarly APIs share the same Host network and proxy routing.
   const researchSearchService = createResearchSearchService({ fetch: egressRuntime.fetch });
   // ── Phase 2: Knowledge store, memory agent, observers ────────────
-  // Knowledge stores are opened lazily per workspace and cached.
-  const knowledgeStores = new Map<string, KnowledgeStore>();
-  resources.own("knowledge.close", async () => {
-    for (const [workspaceId, store] of knowledgeStores) {
-      await store.close();
-      if (knowledgeStores.get(workspaceId) === store) knowledgeStores.delete(workspaceId);
-    }
-  });
-  const knowledgeStoreLoads = new Map<string, Promise<KnowledgeStore>>();
-  resources.own("knowledge.open-stores.drain", () => Promise.allSettled([...knowledgeStoreLoads.values()]));
-  let userKnowledgeStore: KnowledgeStore | null = null;
-  resources.own("userKnowledge.close", async () => { await userKnowledgeStore?.close(); userKnowledgeStore = null; });
-  let userKnowledgeStoreLoad: Promise<KnowledgeStore> | null = null;
-  resources.own("userKnowledge.load", () => userKnowledgeStoreLoad?.catch(() => null));
   let knowledgeVectors: KnowledgeVectorRuntime | null = null;
   const hostId = extensionRuntime.services.hostId;
   const computerServiceRef: { current?: ReturnType<typeof createComputerService> } = {};
   const memoryOrganizerRef: { current?: ReturnType<typeof createMemoryOrganizer> } = {};
+  const knowledgeStores = createHostKnowledgeStores({
+    dataDir: VARIN_DATA_DIR,
+    hostId,
+    async assertOwner({ scopeId, scope }) {
+      if (scope === 'session' && !(await agentRuntime.thread(threadIdFromScopeId(scopeId))).bot_id) {
+        throw new Error('Thread memory has no Bot owner');
+      }
+      if (scope === 'bot') {
+        const bot = await botService.get(botIdFromScopeId(scopeId));
+        if (!bot || bot.deletion) throw new Error('Bot memory owner is unavailable');
+      }
+    },
+    onChanged({ scopeId, scope }, store, ids) {
+      if (scope === 'user') {
+        knowledgeVectors?.notify(store, 'user', 'user', undefined, ids);
+        void memoryOrganizerRef.current?.noteSharedKnowledge(ids).catch(error => console.error('[Memory] Shared maintenance admission failed:', error));
+      } else {
+        knowledgeVectors?.notify(store, scope, scopeId, scopeId, ids);
+        if (scope === 'bot') void memoryOrganizerRef.current?.noteKnowledge(scopeId, ids).catch(error => console.error('[Memory] Maintenance admission failed:', error));
+      }
+    },
+    onOpened({ scopeId, scope }, store) {
+      if (scope === 'bot') {
+        knowledgeVectors?.scheduleReconcile(store, 'bot', scopeId, scopeId);
+        const userStore = knowledgeStores.getCached('user');
+        if (userStore) knowledgeVectors?.scheduleReconcile(userStore, 'user', 'user', scopeId);
+      } else if (scope === 'user') {
+        for (const botScope of knowledgeStores.loadedScopes('bot')) {
+          knowledgeVectors?.scheduleReconcile(store, 'user', 'user', botScope);
+        }
+      }
+    },
+    onPlanChanged: change => broadcastGlobalUiEvent?.({ type: 'varin:plan-changed', properties: { ...change } }),
+  });
+  const getKnowledgeStoreForScope = knowledgeStores.get;
+  const getUserKnowledgeStore = () => knowledgeStores.get('user');
+  resources.own('knowledge.stores.close', knowledgeStores.close);
   let botAdmissionReady = false;
   let botLifecycleRuntime: ReturnType<typeof createBotLifecycleRuntime> | null = null;
   const canExecuteBotScope = async (scopeId: string): Promise<boolean> => !isBotScopeId(scopeId)
@@ -1714,13 +1736,9 @@ async function startHost(options: StartWebUiServerOptions, resources: HostResour
         await kernelClient.agentRuntimeRequest('runtime.bot.scope.remove', { botId: bot.id, profileRevision: gate.profileRevision, activityOperationId: gate.activityOperationId });
       },
       releaseRemoteScope: (scopeId) => managedRemoteTargets.releaseScope(scopeId),
-      closeMemory: async (scopeId, storeKey) => {
+      closeMemory: scopeId => knowledgeStores.releaseScope(scopeId, async () => {
         await knowledgeVectors?.releaseScope(scopeOfScopeId(scopeId), scopeId);
-        const loading = knowledgeStoreLoads.get(storeKey);
-        if (loading) await Promise.allSettled([loading]);
-        await knowledgeStores.get(storeKey)?.close();
-        knowledgeStores.delete(storeKey);
-      },
+      }),
       files: new KernelFileResourceBackend(kernelStorageAdapter, { authorityPurpose: 'bot-data-cleanup' }),
     }),
     onError: (error) => {
@@ -1845,7 +1863,7 @@ async function startHost(options: StartWebUiServerOptions, resources: HostResour
   const memoryService = createMemoryService({
     storeForScopeId: getKnowledgeStoreForScope,
     userStore: getUserKnowledgeStore,
-    threadStoreIfPresent: async threadId => await knowledgeStoreExistsForScope(threadScopeId(threadId)) ? getKnowledgeStoreForScope(threadScopeId(threadId)) : null,
+    threadStoreIfPresent: threadId => knowledgeStores.getIfPresent(threadScopeId(threadId)),
     ownerForThread: async threadId => {
       const thread = await agentRuntime.thread(threadId);
       if (!thread.bot_id) throw new Error('Thread is not bound to a Bot');
@@ -1877,11 +1895,7 @@ async function startHost(options: StartWebUiServerOptions, resources: HostResour
   // native inference owner. All commits go through memoryService, so inferred output
   // keeps suggested/accepted semantics, dedupe, and correction CAS.
   const memoryOrganizer = createMemoryOrganizer({
-    sharedStoreIfPresent: async () => {
-      if (userKnowledgeStore) return userKnowledgeStore;
-      if (!await knowledgeDatabaseExists(path.join(VARIN_DATA_DIR, 'knowledge', hostId, 'user.tdb'))) return null;
-      return getUserKnowledgeStore();
-    },
+    sharedStoreIfPresent: () => knowledgeStores.getIfPresent('user'),
     getInference: () => memoryInference,
     hasNativeSources: scopeId => botHistory.hasSources(botIdFromScopeId(scopeId)),
     nativeMaterials: async (scopeId, afterHeads, sourceChars) => {
@@ -1892,10 +1906,7 @@ async function startHost(options: StartWebUiServerOptions, resources: HostResour
     readNativeSource: async (scopeId, span) => (await botHistory.read(botIdFromScopeId(scopeId), span)).text,
     scopeForThread: async threadId => { const botId = (await agentRuntime.thread(threadId)).bot_id; return botId ? botScopeId(botId) : null; },
     storeForScopeId: getKnowledgeStoreForScope,
-    hasStoreForScope: async (scopeId) => {
-      const storePath = path.join(VARIN_DATA_DIR, 'knowledge', hostId, `${knowledgeStoreKeyForScope(scopeId)}.tdb`);
-      return knowledgeDatabaseExists(storePath);
-    },
+    hasStoreForScope: knowledgeStores.exists,
     listScopeIds: async () => {
       return (await botService.list()).map((bot) => botScopeId(bot.id)).sort();
     },
@@ -3131,86 +3142,6 @@ async function startHost(options: StartWebUiServerOptions, resources: HostResour
     ...(uiAuthController ? { requireAuth: uiAuthController.requireAuth } : {}),
   });
 
-  async function getKnowledgeStoreForScope(scopeId: string): Promise<KnowledgeStore> {
-    // HR0: scope ids are either project workspace ids or `session:<id>`; only
-    // the persisted store key differs — records keep their real scope. BC0
-    // adds `bot:<id>` scopes that resolve to the Bot's own memory store.
-    const scope = isBotScopeId(scopeId) ? 'bot' as const
-      : isThreadScopeId(scopeId) ? 'session' as const
-        : 'workspace' as const;
-    const assertMemoryOwner = async () => {
-      if (isThreadScopeId(scopeId)) { if (!(await agentRuntime.thread(threadIdFromScopeId(scopeId))).bot_id) throw new Error('Thread memory has no Bot owner'); return; }
-      if (scope !== 'bot') return;
-      const bot = await botService.get(botIdFromScopeId(scopeId));
-      if (!bot) throw new Error('Bot memory owner is unavailable');
-    };
-    await assertMemoryOwner();
-    const storeKey = knowledgeStoreKeyForScope(scopeId);
-    const existing = knowledgeStores.get(storeKey);
-    if (existing) return existing;
-    const pending = knowledgeStoreLoads.get(storeKey);
-    if (pending) return pending;
-    const loading = openWorkspaceKnowledge({
-      dataDir: VARIN_DATA_DIR,
-      hostId,
-      workspaceId: storeKey,
-      scope,
-      embedding: null, // Authority .tdb stays placeholder-dim; knowledge vectors are derived (D-196)
-      onKnowledgeChanged: (ids) => {
-        const store = knowledgeStores.get(storeKey);
-        if (!store) return;
-        knowledgeVectors?.notify(store, scope, scopeId, scopeId, ids);
-        if (scope === 'bot') void memoryOrganizerRef.current?.noteKnowledge(scopeId, ids).catch(error => console.error('[Memory] Maintenance admission failed:', error));
-      },
-
-    }).then(async (store) => {
-      try { await assertMemoryOwner(); }
-      catch (error) { await store.close(); throw error; }
-      knowledgeStores.set(storeKey, store);
-      if (scope === 'bot') knowledgeVectors?.scheduleReconcile(store, scope, scopeId, scopeId);
-      if (scope === 'bot' && userKnowledgeStore) knowledgeVectors?.scheduleReconcile(userKnowledgeStore, 'user', 'user', scopeId);
-      return store;
-    });
-    knowledgeStoreLoads.set(storeKey, loading);
-    try {
-      return await loading;
-    } finally {
-      knowledgeStoreLoads.delete(storeKey);
-    }
-  }
-
-  async function getUserKnowledgeStore(): Promise<KnowledgeStore> {
-    if (userKnowledgeStore) return userKnowledgeStore;
-    if (!userKnowledgeStoreLoad) {
-      userKnowledgeStoreLoad = openUserKnowledgeStore({
-        onPlanChanged: change => broadcastGlobalUiEvent?.({ type: 'varin:plan-changed', properties: { ...change } }),
-        dataDir: VARIN_DATA_DIR,
-        hostId,
-        embedding: null,
-        onKnowledgeChanged: (ids) => {
-          if (!userKnowledgeStore) return;
-          knowledgeVectors?.notify(userKnowledgeStore, 'user', 'user', undefined, ids);
-          void memoryOrganizerRef.current?.noteSharedKnowledge(ids).catch(error => console.error('[Memory] Shared maintenance admission failed:', error));
-        },
-      }).then((store) => {
-        userKnowledgeStore = store;
-        for (const workspaceId of knowledgeStores.keys()) {
-          knowledgeVectors?.scheduleReconcile(store, 'user', 'user', workspaceId);
-        }
-        return store;
-      });
-    }
-    try {
-      return await userKnowledgeStoreLoad;
-    } finally {
-      userKnowledgeStoreLoad = null;
-    }
-  }
-
-  const knowledgeStoreExistsForScope = async (scopeId: string): Promise<boolean> => {
-    const file = path.join(VARIN_DATA_DIR, 'knowledge', hostId, `${knowledgeStoreKeyForScope(scopeId)}.tdb`);
-    return knowledgeDatabaseExists(file);
-  };
 
   const environmentObservations = createEnvironmentObservationRuntime({
     port: createObservationPort(kernelClient),
@@ -3223,7 +3154,7 @@ async function startHost(options: StartWebUiServerOptions, resources: HostResour
     }
   });
   const contextObservationPublication = createContextObservationPublication(kernelClient, {
-    getLegacyStore: async workspaceId => await knowledgeStoreExistsForScope(workspaceId) ? getKnowledgeStoreForScope(workspaceId) : null,
+    getLegacyStore: knowledgeStores.getIfPresent,
     onError: error => console.error('[ContextObservations] Original legacy import awaits recovery:', errorMessage(error)),
     onUnavailable: (error, owner) => console.error('[ContextObservations] Workspace notifications unavailable; conversation continues:',
       { workspaceId: error.workspaceId, runId: owner.runId, reason: error.reason,
@@ -3242,10 +3173,12 @@ async function startHost(options: StartWebUiServerOptions, resources: HostResour
       const goals = await agentRuntime.goals(threadId);
       return goals.findLast(goal => goal.control === 'active')?.objective;
     },
-    getThreadStore: async threadId => await knowledgeStoreExistsForScope(threadScopeId(threadId)) ? getKnowledgeStoreForScope(threadScopeId(threadId)) : null,
+    getThreadStore: threadId => knowledgeStores.getIfPresent(threadScopeId(threadId)),
     recallForThread: async ({ workspaceId, store, threadId, query, associated, goal, signal }) => {
       const sources: MemoryRecallSource[] = [{ authority: store, scope: 'bot', scopeId: workspaceId }];
-      if (await knowledgeStoreExistsForScope(threadScopeId(threadId))) sources.push({ authority: await getKnowledgeStoreForScope(threadScopeId(threadId)), scope: 'session', scopeId: threadScopeId(threadId) });
+      const scopeId = threadScopeId(threadId);
+      const threadStore = await knowledgeStores.getIfPresent(scopeId);
+      if (threadStore) sources.push({ authority: threadStore, scope: 'session', scopeId });
       const user = await getUserKnowledgeStore();
       if (user) sources.push({ authority: user, scope: 'user', scopeId: 'user' });
       const { results } = await recallMemories({ sources, query, k: 5, workspaceId, judgeWorkspaceId: workspaceId,

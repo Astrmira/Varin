@@ -1,7 +1,7 @@
 import { readdir } from 'node:fs/promises';
 import path from 'node:path';
 import type { BotSummary } from '@varin/application-client';
-import { botScopeId, threadScopeId, knowledgeStoreKeyForScope, scopeOfScopeId } from '../harness/owner-scope.js';
+import { botScopeId, threadScopeId, knowledgeStoreKeyForScope, scopeOfScopeId } from '../knowledge/owner-scope.js';
 import type { KernelFileResourceBackend } from '../kernel/file-resource-backend.js';
 import { knowledgeVectorScopeKey } from '../knowledge/vectors/store.js';
 import type { RecoveryIdentity } from '../recovery/journal-files.js';
@@ -11,7 +11,7 @@ export function createBotDataCleanup(options: {
   dataDir: string;
   hostId: string;
   deleteAgentScope(bot: BotSummary): Promise<void>;
-  closeMemory(scopeId: string, storeKey: string): Promise<void>;
+  closeMemory(scopeId: string): Promise<void>;
   releaseRemoteScope(scopeId: string): Promise<void>;
   files: Pick<KernelFileResourceBackend, 'remove'>;
 }) {
@@ -29,14 +29,15 @@ export function createBotDataCleanup(options: {
       authorityId: scopeId, workspaceId: scopeId, canonicalRoot: options.dataDir, filesystemProfile: 'host-data',
     };
     const knowledgeDir = path.join('knowledge', options.hostId);
+    // Sleep's original Run refs survive Catalog cleanup and retain local-store cleanup on retry.
+    const stores = new Set([scopeId, ...bot.activity.work.map(work => threadScopeId(work.threadId))]);
+    for (const ownedScope of stores) await options.closeMemory(ownedScope);
+    // Closing a native store may finish publishing its last checkpoint files.
     let names: string[];
     try { names = await readdir(path.join(options.dataDir, knowledgeDir)); }
     catch (error) { if ((error as NodeJS.ErrnoException).code !== 'ENOENT') throw error; names = []; }
-    // Sleep's original Run refs survive Catalog cleanup and retain local-store cleanup on retry.
-    const stores = new Set([scopeId, ...bot.activity.work.map(work => threadScopeId(work.threadId))]);
     for (const ownedScope of stores) {
       const storeKey = knowledgeStoreKeyForScope(ownedScope);
-      await options.closeMemory(ownedScope, storeKey);
       for (const name of names.filter(name => name.startsWith(`${storeKey}.`))) {
         await options.files.remove(identity, path.join(knowledgeDir, name), { force: true, ...(name === storeKey + '.store' && { recursive: true }) });
       }

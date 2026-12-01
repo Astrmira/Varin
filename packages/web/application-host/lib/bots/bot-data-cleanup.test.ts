@@ -4,7 +4,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import type { BotSummary } from '@varin/application-client';
 import { createBotDataCleanup } from './bot-data-cleanup.js';
-import { botScopeId, knowledgeStoreKeyForScope } from '../harness/owner-scope.js';
+import { botScopeId, knowledgeStoreKeyForScope } from '../knowledge/owner-scope.js';
 
 const directories: string[] = [];
 afterEach(async () => { for (const dir of directories.splice(0)) await rm(dir, { recursive: true, force: true }); });
@@ -28,11 +28,13 @@ async function fixture() {
     await writeFile(join(dataDir, 'knowledge', 'host', name), 'fixture');
   }
   const deleteAgentScope = vi.fn(async () => {});
-  const closeMemory = vi.fn(async () => {});
+  const closeMemory = vi.fn(async (owner: string) => {
+    if (owner === scope) await writeFile(join(dataDir, 'knowledge', 'host', `${key}.tdb.publish`), 'last checkpoint');
+  });
   const releaseRemoteScope = vi.fn(async () => {});
   const remove = vi.fn(async (identity: { canonicalRoot: string }, relative: string, opts: object) => {
     expect(identity.canonicalRoot).toBe(dataDir);
-    expect(closeMemory).toHaveBeenCalledWith(scope, key);
+    expect(closeMemory).toHaveBeenCalledWith(scope);
     await rm(join(dataDir, relative), opts);
   });
   const clean = createBotDataCleanup({ dataDir, hostId: 'host', deleteAgentScope, closeMemory, releaseRemoteScope, files: { remove } });

@@ -1,7 +1,7 @@
 import type { BotSummary, BotSleepMachine, BotActivity } from "@varin/application-client";
 import type { ComputerDesktop, ComputerVmDescriptor, ComputerExecutionRef } from "@varin/protocol";
 import type { ComputerService } from "../computer/computer-service.js";
-import { botScopeId } from "../harness/owner-scope.js";
+import { botScopeId } from "../knowledge/owner-scope.js";
 import type { BotLifecycleRuntime } from "./bot-service.js";
 
 import { drainBotComputerExecutions } from './bot-computer-drain.js';

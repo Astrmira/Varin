@@ -2,7 +2,7 @@ import { afterEach, expect, it, vi } from 'vitest';
 import { mkdtemp, rm } from 'node:fs/promises';
 import path from 'node:path';
 import os from 'node:os';
-import { botScopeId, knowledgeStoreKeyForScope } from '../harness/owner-scope.js';
+import { botScopeId, knowledgeStoreKeyForScope } from '../knowledge/owner-scope.js';
 import { openKnowledgeStoreEngine } from '../knowledge/store-engine.js';
 import { createMemoryService } from './memory-service.js';
 import { createThreadRemember } from './thread-remember.js';

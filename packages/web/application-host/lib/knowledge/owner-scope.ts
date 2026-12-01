@@ -1,6 +1,6 @@
 import { createHash } from "node:crypto";
 
-/** Knowledge owners are workspace, user, native Thread, or Bot identities. */
+/** Knowledge scopes identify a workspace, user, native Thread, or Bot. */
 export const THREAD_SCOPE_PREFIX = "thread:";
 export const threadScopeId = (threadId: string): string => `${THREAD_SCOPE_PREFIX}${threadId}`;
 export const isThreadScopeId = (value: unknown): value is string => typeof value === 'string' && value.startsWith(THREAD_SCOPE_PREFIX);

@@ -3,7 +3,8 @@ import { mkdtempSync, rmSync, mkdirSync, existsSync } from "node:fs";
 import { join } from "node:path";
 import { tmpdir } from "node:os";
 import { openWorkspaceKnowledge, type KnowledgeStore } from "../knowledge/store.js";
-import { executeRecall, openUserKnowledgeStore } from "./recall-tool.js";
+import { executeRecall } from "./recall-tool.js";
+import { openUserKnowledgeStore } from "../knowledge/user-store.js";
 
 // Keep scratch stores separate from the source tree.
 const TEST_DIR = mkdtempSync(join(tmpdir(), "varin-test-recall-"));

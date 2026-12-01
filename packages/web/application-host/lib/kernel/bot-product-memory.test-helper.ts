@@ -4,7 +4,7 @@ import { openWorkspaceKnowledge, type KnowledgeStore } from '../knowledge/store.
 import { createKnowledgeContextRuntime } from '../knowledge/context-runtime.js';
 import { createMemoryService } from '../memory/memory-service.js';
 import { createBotHistory } from '../memory/bot-history.js';
-import { botScopeId, knowledgeStoreKeyForScope, scopeOfScopeId, threadScopeId } from '../harness/owner-scope.js';
+import { botScopeId, knowledgeStoreKeyForScope, scopeOfScopeId, threadScopeId } from '../knowledge/owner-scope.js';
 import { createMemoryOwner } from './memory-owner.js';
 import { createBotMemoryOwner } from './bot-memory-owner.js';
 import type { AgentRuntimeClient } from './agent-runtime-client.js';

@@ -1,6 +1,6 @@
 import type { ChatMemoryOwner, ThreadMemoryAPI, ThreadMemoryPassage, ThreadMemorySelection } from '@varin/application-client';
 import { KnowledgeMutationError, MEMORY_NATURES } from '../knowledge/store.js';
-import { botScopeId } from '../harness/owner-scope.js';
+import { botScopeId } from '../knowledge/owner-scope.js';
 import type { MemoryService } from './memory-service.js';
 import type { BotHistory } from './bot-history.js';
 import type { MemorySelectionRequest } from './memory-inference.js';

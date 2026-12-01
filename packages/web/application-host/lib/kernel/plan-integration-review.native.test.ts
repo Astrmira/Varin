@@ -19,7 +19,7 @@ import type { ModelSessionConfiguration, InputSubmitReceipt, InitialContext } fr
 import { PlanService } from './plan-service.js';
 import { registerThreadRoutes } from './thread-routes.js';
 import { registerCommonRequestMiddleware } from '../platform/core-routes.js';
-import { openUserKnowledgeStore } from '../harness/recall-tool.js';
+import { openUserKnowledgeStore } from '../knowledge/user-store.js';
 import { createPlanOwner, type PlanQuery } from './plan-owner.js';
 import { createMemoryOwner } from './memory-owner.js';
 import { createThreadContext } from './thread-context.js';
