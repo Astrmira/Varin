@@ -98,6 +98,25 @@ it('an incomplete project settings read cannot be an empty authoritative calenda
   expect(await readScheduledProjects(async () => ({ projects: [] }), () => [])).toEqual([]);
 });
 
+it('stopping during initial asset discovery drains the original scan without publishing it', async () => {
+  let finishDiscovery!: (projects: Array<{ id: string; path: string }>) => void;
+  const discovery = new Promise<Array<{ id: string; path: string }>>(resolve => { finishDiscovery = resolve; });
+  const calendarProjects = vi.fn(async () => ['original']);
+  const client = { onExit: () => () => {}, onReady: () => () => {}, onEvent: () => () => {}, calendarProjects };
+  const config = createProjectConfigRuntime({ fsPromises: fs, path, projectsDirPath: '/fixture' });
+  const runtime = createScheduledTasksRuntime({ projectConfigRuntime: config, listProjects: () => discovery });
+  runtime.setCalendarOwner(new CalendarOwner({ runtime: client as unknown as AgentRuntimeClient, projects: async () => [],
+    prepare: async () => occurrence, onChanged() {}, onError(error) { throw error; } }));
+  const starting = runtime.start();
+  const stopped = vi.fn();
+  const stopping = runtime.stop().then(stopped);
+  await new Promise(resolve => setImmediate(resolve));
+  expect(stopped).not.toHaveBeenCalled();
+  finishDiscovery([{ id: 'project', path: '/fixture' }]);
+  await Promise.all([starting, stopping]);
+  expect(calendarProjects).not.toHaveBeenCalled();
+});
+
 it('cancels preparation observation on removal or shutdown without claiming original work failed', async () => {
   let release!: () => void;
   let observedSignal!: AbortSignal;
@@ -122,8 +141,12 @@ it('cancels preparation observation on removal or shutdown without claiming orig
     pending.preparations = [];
     await owner.recover();
     expect(observedSignal.aborted).toBe(true);
-    owner.stop(); release();
+    const stopped = vi.fn();
+    const stopping = owner.stop().then(stopped);
     await new Promise(resolve => setImmediate(resolve));
+    expect(stopped).not.toHaveBeenCalled();
+    release();
+    await stopping;
     expect(client.failCalendarPreparation).not.toHaveBeenCalled();
     expect(errors).toEqual([]);
     await owner.recover(); expect(prepare).toHaveBeenCalledOnce();

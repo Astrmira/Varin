@@ -84,6 +84,11 @@ Same-definition synchronization does not reset the generation, cursor or consume
 once acceptance belongs solely to Catalog, with no external owner-handoff field or asset-state writer.
 After a restart, new activation requires successful current asset synchronization.
 
+The Host stops Calendar listeners and directory watchers before closing the kernel. Asset
+discovery keeps the original kernel epoch and drops obsolete scans before publishing. Shutdown
+waits for accepted asset synchronization and occurrence preparation, including canceled work
+still finishing from an earlier epoch.
+
 ## Failure and lifecycle boundaries
 
 Invalid project/config reads never become empty authoritative scans. Each valid project can synchronize

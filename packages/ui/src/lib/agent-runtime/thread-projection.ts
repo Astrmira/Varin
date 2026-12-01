@@ -1,10 +1,10 @@
 import { countUiWork } from '../performance-observation';
-import { getRuntimeEndpointGeneration, getThreadObservationBus, subscribeRuntimeEndpointWillChange } from '@varin/application-client';
+import { getActiveHostSession, getHostSessionResource, getThreadObservationBus } from '@varin/application-client';
 import type { ThreadIdentity, ThreadSnapshot, ThreadsAPI, ThreadObservationEvent } from '@varin/application-client';
 import type { AgentResourceReference } from '@varin/protocol';
 import { shareSnapshot } from './structural-sharing';
 import { PartialJson } from '@/lib/interactive-ui/partial-json';
-import { useThreadContextUsageStore } from '@/stores/useThreadContextUsageStore';
+import { getThreadContextUsageStore } from '@/stores/useThreadContextUsageStore';
 
 interface ProgressView {
   generation?: import('@varin/protocol').GenerationMetrics;
@@ -39,21 +39,42 @@ interface SharedProjection {
   tools: StreamingToolCall[];
   toolProgress: ToolExecutionProgress[];
 }
-const projections = new WeakMap<ThreadsAPI, Map<string, SharedProjection>>();
+const threadProjections = Symbol('thread projections');
+const currentProjections = () => getHostSessionResource(threadProjections, signal => {
+  const byApi = new Map<ThreadsAPI, Map<string, SharedProjection>>();
+  signal.addEventListener('abort', () => {
+    for (const entries of byApi.values()) {
+      for (const entry of entries.values()) {
+        entry.owner.close();
+        entry.subscribers.clear();
+        entry.snapshot = undefined;
+        entry.error = undefined;
+        entry.progress = [[]];
+        entry.tools = [];
+        entry.toolProgress = [];
+      }
+      entries.clear();
+    }
+    byApi.clear();
+  }, { once: true });
+  return byApi;
+});
 
 /** Each view owns its subscription; one projection reads each Host/branch. */
 export class ThreadProjection {
+  private readonly host = getActiveHostSession();
   private entry?: SharedProjection;
   private release?: () => void;
   constructor(...args: ProjectionArguments) { this.args = args; }
   private readonly args: ProjectionArguments;
 
   start(): void {
-    if (this.entry) return;
+    if (this.entry || this.host.controller.signal.aborted) return;
     const [api, identity, publish, report, progress, tools, toolProgress, options] = this.args;
-    let entries = projections.get(api);
-    if (!entries) { entries = new Map(); projections.set(api, entries); }
-    const key = JSON.stringify([getRuntimeEndpointGeneration(), identity.runtime, identity.threadId, identity.branchId]);
+    const byApi = currentProjections();
+    let entries = byApi.get(api);
+    if (!entries) { entries = new Map(); byApi.set(api, entries); }
+    const key = JSON.stringify([identity.runtime, identity.threadId, identity.branchId]);
     let entry = entries.get(key);
     const created = !entry;
     if (!entry) {
@@ -68,7 +89,8 @@ export class ThreadProjection {
           value => { shared.toolProgress = value; for (const args of subscribers) args[6]?.(value); },
           { get contextInspection() { return [...subscribers].some(args => args[7]?.contextInspection !== false); } }),
       };
-      entry = shared; entries.set(key, entry);
+      entry = shared;
+      entries.set(key, entry);
     }
     const inspectPreviously = [...entry.subscribers].some(args => args[7]?.contextInspection !== false);
     this.entry = entry;
@@ -76,7 +98,11 @@ export class ThreadProjection {
     const shared = entry;
     this.release = () => {
       shared.subscribers.delete(this.args);
-      if (!shared.subscribers.size) { shared.owner.close(); entries.delete(key); }
+      if (!shared.subscribers.size) {
+        shared.owner.close();
+        entries.delete(key);
+        if (!entries.size) byApi.delete(api);
+      }
     };
     if (created) entry.owner.start();
     else {
@@ -93,6 +119,7 @@ export class ThreadProjection {
 /** Rebuildable view only. No model history or running state is written by the UI. */
 class ThreadProjectionOwner {
   private readonly abort = new AbortController();
+  private readonly contextUsage = getThreadContextUsageStore();
   private cursor = 0;
   private initialized = false;
   private refreshing = false;
@@ -108,7 +135,6 @@ class ThreadProjectionOwner {
   private readonly committedRequests = new Set<string>();
   private readonly completedTools = new Set<string>();
   private readonly toolProgress = new Map<string, ToolExecutionProgress & { stream: string; sequence: number }>();
-  private removeEndpoint: (() => void) | undefined;
   private contextSnapshot?: ThreadSnapshot;
   private contextRefreshing = false;
   private contextDirty = false;
@@ -197,9 +223,9 @@ class ThreadProjectionOwner {
         try {
           const inspection = await this.api.contextInspection(this.identity, { headId: snapshot.historyPage.head }, this.abort.signal);
           if (inspection.head !== snapshot.historyPage.head) throw new Error('Context inspection did not match the selected history');
-          if (!this.abort.signal.aborted) useThreadContextUsageStore.getState().observe(snapshot, inspection);
+          if (!this.abort.signal.aborted) this.contextUsage.getState().observe(snapshot, inspection);
         } catch (error) {
-          if (!this.abort.signal.aborted && !this.contextSnapshot) useThreadContextUsageStore.getState().observe(snapshot, undefined,
+          if (!this.abort.signal.aborted && !this.contextSnapshot) this.contextUsage.getState().observe(snapshot, undefined,
             error instanceof Error ? error.message : String(error));
         }
       }
@@ -216,15 +242,18 @@ class ThreadProjectionOwner {
   start(): void {
     // Snapshot carries a cursor captured before its reads. Replay covers commits made during
     // those reads, without replaying every older thread merely to display this branch.
-    this.removeEndpoint = subscribeRuntimeEndpointWillChange(() => this.close());
     this.unsubscribe = getThreadObservationBus(this.api).subscribe({ threadId: this.identity.threadId, branchId: this.identity.branchId }, this.observe);
     void this.refresh();
   }
   close(): void {
-    this.removeEndpoint?.(); this.unsubscribe?.();
+    if (this.abort.signal.aborted) return;
+    this.abort.abort();
+    this.unsubscribe?.();
     for (const unsubscribe of this.relatedSubscriptions.values()) unsubscribe();
     this.relatedSubscriptions.clear();
-    this.abort.abort(); this.progress.clear(); this.toolProgress.clear();
+    this.progress.clear(); this.toolProgress.clear();
+    this.snapshot = this.contextSnapshot = undefined;
+    this.committedRequests.clear(); this.completedTools.clear(); this.interruptedTools = [];
   }
 
   private syncRelatedSubscriptions(snapshot: ThreadSnapshot) {

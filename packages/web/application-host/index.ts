@@ -792,11 +792,7 @@ async function startHost(options: StartWebUiServerOptions, resources: HostResour
   let botCalendarScopes: () => Promise<Array<{ id: string; path: string }>> = async () => [];
   const scheduledScopes = async () => [...await readScheduledProjects(readSettingsFromDisk, sanitizeProjects), ...await botCalendarScopes()];
   const scheduledTasksRuntime = createScheduledTasksRuntime({ projectConfigRuntime, listProjects: scheduledScopes, logger: console });
-  let calendarStartup: Promise<void> | undefined;
-  resources.own("scheduledTasksRuntime.stop", async () => {
-    await scheduledTasksRuntime.stop();
-    await calendarStartup;
-  });
+  resources.own("scheduledTasksRuntime.stop", scheduledTasksRuntime.stop);
   const scheduledTaskService = createScheduledTaskService({ additionalProjects: () => botCalendarScopes(),
     readSettingsFromDisk, sanitizeProjects, projectConfigRuntime, scheduledTasksRuntime });
   const getDesktopRuntimeConfig = typeof options.getDesktopRuntimeConfig === 'function'
@@ -3783,7 +3779,7 @@ async function startHost(options: StartWebUiServerOptions, resources: HostResour
     terminalCommandSubscription = started.terminalRuntime.subscribeCommands(record => {
       void terminalCommandProjector.project(record);
     });
-    calendarStartup = scheduledTasksRuntime.start().catch((error) => {
+    const calendarStartup = scheduledTasksRuntime.start().catch((error) => {
       console.warn('[ScheduledTasks] Failed to start runtime:', error?.message || error);
     });
     if (isShuttingDown) throw new Error('Application Host stopped during startup');

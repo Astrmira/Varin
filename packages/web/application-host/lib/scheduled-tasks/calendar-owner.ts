@@ -36,10 +36,12 @@ export class CalendarOwner {
   private epoch = new AbortController();
   private suspended = false;
   private stopped = false;
-  private pumping = false;
+  private pumping: Promise<void> | undefined;
   private dirty = false;
-  private synchronizeAssets: (() => Promise<void>) | undefined;
-  private readonly flights = new Map<string, { controller: AbortController; work: Promise<void>; recheck: boolean }>();
+  private synchronizeAssets: ((signal: AbortSignal) => Promise<void>) | undefined;
+  private readonly pendingWork = new Set<Promise<void>>();
+  private stopping: Promise<void> | undefined;
+  private readonly flights = new Map<string, { controller: AbortController; recheck: boolean }>();
   private readonly removers: Array<() => void>;
   constructor(private readonly owners: CalendarOwners) {
     const runtime = owners.runtime;
@@ -50,32 +52,47 @@ export class CalendarOwner {
     }), runtime.onReady(() => {
       if (this.stopped) return;
       if (this.suspended) { this.epoch = new AbortController(); this.suspended = false; }
-      void this.resynchronize();
+      void this.refreshAssets();
     }), runtime.onEvent(event => {
       if (event.stream !== 'durable' || this.stopped || this.suspended) return;
       this.owners.onChanged();
       void this.recover();
     })];
   }
-  async start(synchronizeAssets: () => Promise<void>): Promise<void> {
+  async start(synchronizeAssets: (signal: AbortSignal) => Promise<void>): Promise<void> {
     this.synchronizeAssets = synchronizeAssets;
-    await this.resynchronize();
+    await this.refreshAssets();
   }
-  private async resynchronize(): Promise<void> {
-    if (!this.synchronizeAssets || this.stopped || this.suspended) return;
-    try { await this.synchronizeAssets(); }
-    catch (error) { if (!this.epoch.signal.aborted) this.owners.onError(error); }
-    finally { await this.recover(); }
+  refreshAssets(): Promise<void> {
+    const synchronize = this.synchronizeAssets;
+    if (!synchronize || this.stopped || this.suspended) return Promise.resolve();
+    const signal = this.epoch.signal;
+    return this.track((async () => {
+      try { await synchronize(signal); }
+      catch (error) { if (!signal.aborted) this.owners.onError(error); }
+      finally { if (!signal.aborted) await this.recover(); }
+    })());
   }
-  stop(): void {
-    this.stopped = true; this.epoch.abort();
+  private track(work: Promise<void>): Promise<void> {
+    this.pendingWork.add(work);
+    void work.finally(() => this.pendingWork.delete(work)).catch(() => undefined);
+    return work;
+  }
+  stop(): Promise<void> {
+    if (this.stopping) return this.stopping;
+    this.stopped = true;
+    this.epoch.abort();
     for (const flight of this.flights.values()) flight.controller.abort();
     for (const remove of this.removers) remove();
+    this.stopping = Promise.allSettled(this.pendingWork).then(() => undefined);
+    return this.stopping;
   }
   /** Caller serializes the original successful asset read and this publication. */
-  async sync(projectId: string, tasks: ScheduledTask[]): Promise<ScheduledTask[]> {
-    const signal = this.epoch.signal; signal.throwIfAborted();
+  async sync(projectId: string, tasks: ScheduledTask[], caller?: AbortSignal): Promise<ScheduledTask[]> {
+    const signal = caller ? AbortSignal.any([caller, this.epoch.signal]) : this.epoch.signal;
+    signal.throwIfAborted();
     const previous = await this.owners.runtime.calendar({ projectId }, signal);
+    signal.throwIfAborted();
     if (tasks.some(task => task.runtime !== 'agent')) throw new Error('Scheduled task format is unsupported; its assets have been preserved');
     const definitions: CalendarDefinitionInput[] = tasks.filter(task => !task.loopShadowed).map(task => {
       if (!task.target) throw new Error('Calendar target is unavailable');
@@ -94,9 +111,12 @@ export class CalendarOwner {
       return { ...task, calendar: { definition, occurrences: await this.owners.runtime.calendarOccurrences({ definitionId: definition.id }, signal) } };
     }));
   }
-  async removeMissingProjects(projectIds: Set<string>): Promise<void> {
-    for (const projectId of await this.owners.runtime.calendarProjects()) {
-      if (!projectIds.has(projectId)) await this.sync(projectId, []);
+  async removeMissingProjects(projectIds: Set<string>, signal: AbortSignal = this.epoch.signal): Promise<void> {
+    signal.throwIfAborted();
+    const existing = await this.owners.runtime.calendarProjects(signal);
+    signal.throwIfAborted();
+    for (const projectId of existing) {
+      if (!projectIds.has(projectId)) await this.sync(projectId, [], signal);
     }
   }
   async status(projectId?: string): Promise<{ enabled: number; running: number }> {
@@ -155,19 +175,28 @@ export class CalendarOwner {
   }
   /** Listeners are installed before discovery. Expensive work never blocks this short scan or
    * the existing child/process continuation consumer. The map only joins live preparations. */
-  async recover(): Promise<void> {
-    if (this.stopped || this.suspended) return;
-    this.dirty = true; if (this.pumping) return;
-    this.pumping = true; const epoch = this.epoch;
+  recover(): Promise<void> {
+    if (this.stopped || this.suspended) return Promise.resolve();
+    this.dirty = true;
+    if (this.pumping) return this.pumping;
+    const pump = this.scanPending(this.epoch.signal).finally(() => {
+      this.pumping = undefined;
+      if (this.dirty && !this.stopped && !this.suspended) void this.recover();
+    });
+    this.pumping = this.track(pump);
+    return this.pumping;
+  }
+  private async scanPending(epoch: AbortSignal): Promise<void> {
     try {
-      while (this.dirty && !epoch.signal.aborted) {
+      while (this.dirty && !epoch.aborted) {
         this.dirty = false;
-        const pending = await this.owners.runtime.calendarPending(epoch.signal);
+        const pending = await this.owners.runtime.calendarPending(epoch);
+        epoch.throwIfAborted();
         const wanted = new Set<string>();
         for (const calculation of pending.calculations) {
           const key = `calculation:${calculation.definition_id}:${calculation.revision}:${calculation.owner_epoch}`;
           wanted.add(key);
-          this.startFlight(key, epoch.signal, async signal => {
+          this.startFlight(key, epoch, async signal => {
             let result: ReturnType<typeof calculateCalendarSlots> | null = null;
             let failureCode: string | null = null;
             try { result = calculateCalendarSlots(calculation); }
@@ -179,7 +208,7 @@ export class CalendarOwner {
         for (const occurrence of pending.preparations) {
           const key = `preparation:${occurrence.id}:${occurrence.revision}`;
           wanted.add(key);
-          this.startFlight(key, epoch.signal, async signal => {
+          this.startFlight(key, epoch, async signal => {
             const work = await this.owners.runtime.prepareCalendar({ occurrenceId: occurrence.id }, signal);
             try {
               const project = (await this.owners.projects()).find(value => value.id === work.definition.project_id);
@@ -197,23 +226,19 @@ export class CalendarOwner {
         }
         for (const [key, flight] of this.flights) if (!wanted.has(key)) flight.controller.abort();
       }
-    } catch (error) { if (!epoch.signal.aborted) this.owners.onError(error); }
-    finally {
-      this.pumping = false;
-      if (epoch !== this.epoch && this.dirty && !this.stopped && !this.suspended) void this.recover();
-    }
+    } catch (error) { if (!epoch.aborted) this.owners.onError(error); }
   }
   private startFlight(key: string, epoch: AbortSignal, work: (signal: AbortSignal) => Promise<void>): void {
     const existing = this.flights.get(key);
     if (existing) { existing.recheck = true; return; }
     const controller = new AbortController(), signal = AbortSignal.any([epoch, controller.signal]);
-    const flight = { controller, work: Promise.resolve(), recheck: false };
+    const flight = { controller, recheck: false };
     this.flights.set(key, flight);
-    flight.work = work(signal).catch(error => { if (!signal.aborted) this.owners.onError(error); })
+    void this.track(work(signal).catch(error => { if (!signal.aborted) this.owners.onError(error); })
        .finally(() => {
         if (this.flights.get(key) !== flight) return;
         this.flights.delete(key);
         if (flight.recheck && !this.stopped && !this.suspended) void this.recover();
-      });
+      }));
   }
 }

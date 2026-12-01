@@ -1,5 +1,6 @@
-import { create } from 'zustand';
-import { subscribeRuntimeEndpointWillChange } from '@varin/application-client';
+import { useSyncExternalStore } from 'react';
+import { createStore, useStore } from 'zustand';
+import { getActiveHostSession, getHostSessionResource, subscribeRuntimeEndpointChanged } from '@varin/application-client';
 import type { ThreadContextInspection, ThreadIdentity, ThreadSnapshot } from '@varin/application-client';
 import type { ModelPresentation, ModelSessionConfiguration } from '@varin/protocol';
 import { contextJobPhase, latestContextJob, type ContextPhase } from '@/lib/contextPresentation';
@@ -51,7 +52,7 @@ interface ContextUsageState {
 }
 
 /** Shared header/sidebar projection. Full-branch facts arrive independently of message bodies. */
-export const useThreadContextUsageStore = create<ContextUsageState>()(set => ({
+const createContextUsageStore = () => createStore<ContextUsageState>()(set => ({
   views: {},
   observe: (snapshot, inspection, error) => set(state => {
     const key = contextUsageKey(snapshot.identity);
@@ -68,4 +69,12 @@ export const useThreadContextUsageStore = create<ContextUsageState>()(set => ({
   }),
 }));
 
-subscribeRuntimeEndpointWillChange(() => useThreadContextUsageStore.setState({ views: {} }));
+const contextUsage = Symbol('thread context usage');
+export const getThreadContextUsageStore = () => getHostSessionResource(contextUsage, createContextUsageStore);
+export const useThreadContextUsageStore = Object.assign(function useContextUsage<T>(selector: (state: ContextUsageState) => T): T {
+  useSyncExternalStore(subscribeRuntimeEndpointChanged, getActiveHostSession, getActiveHostSession);
+  return useStore(getThreadContextUsageStore(), selector);
+}, {
+  getState: () => getThreadContextUsageStore().getState(),
+  setState: (state: Partial<ContextUsageState>) => getThreadContextUsageStore().setState(state),
+});

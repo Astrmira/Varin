@@ -1,5 +1,5 @@
 import { afterEach, expect, it, vi } from 'vitest';
-import type { ThreadIdentity, ThreadSnapshot, ThreadsAPI } from '@varin/application-client';
+import { getRuntimeKey, switchRuntimeEndpoint, type ThreadIdentity, type ThreadSnapshot, type ThreadsAPI } from '@varin/application-client';
 import { KERNEL_PROTOCOL_VERSION } from '../../../../web/application-host/lib/kernel/protocol.generated.js';
 import { ThreadProjection, type StreamingTextPart } from './thread-projection';
 import { ThreadHistoryWindow } from './thread-history';
@@ -45,6 +45,41 @@ it('cancels an unfinished snapshot when leaving a conversation without reporting
   expect(reading?.aborted).toBe(true);
   expect(f.report).not.toHaveBeenCalled();
   expect(f.publish).not.toHaveBeenCalled();
+});
+
+it('retires a snapshot on a reconnect before either view unmounts', async () => {
+  const guardedFetch = globalThis.fetch;
+  vi.stubGlobal('fetch', (input: RequestInfo | URL, init?: RequestInit) =>
+    input === '/auth/url-token' && init?.method === 'POST'
+      ? Promise.resolve(new Response(null, { status: 404 }))
+      : guardedFetch(input, init));
+  const pending = deferred();
+  const original = snapshotView();
+  const current = { ...original, eventCursor: original.eventCursor + 1 };
+  const snapshot = vi.fn<ThreadsAPI['snapshot']>()
+    .mockImplementationOnce(async () => { await pending.promise; return original; })
+    .mockResolvedValue(current);
+  const api = { snapshot, observe: async (_cursor, _listener, options) => {
+    await new Promise<void>(resolve => options.signal.addEventListener('abort', () => resolve(), { once: true }));
+  } } as Pick<ThreadsAPI, 'snapshot' | 'observe'> as ThreadsAPI;
+  const publishOld = vi.fn();
+  const publishCurrent = vi.fn();
+  const old = new ThreadProjection(api, identity, publishOld, vi.fn(), undefined, undefined, undefined, { contextInspection: false });
+  let next: ThreadProjection | undefined;
+  try {
+    old.start();
+    switchRuntimeEndpoint({ apiBaseUrl: '', runtimeKey: getRuntimeKey() });
+    expect(snapshot.mock.calls[0]?.[1]?.aborted).toBe(true);
+    next = new ThreadProjection(api, identity, publishCurrent, vi.fn(), undefined, undefined, undefined, { contextInspection: false });
+    next.start();
+    pending.resolve();
+    await vi.waitFor(() => expect(publishCurrent).toHaveBeenCalledExactlyOnceWith(current));
+    expect(publishOld).not.toHaveBeenCalled();
+  } finally {
+    old.close();
+    next?.close();
+    vi.unstubAllGlobals();
+  }
 });
 
 it('reconnects from the last durable cursor and replaces lossy progress with authoritative history', async () => {
