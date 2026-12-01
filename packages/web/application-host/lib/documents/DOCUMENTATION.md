@@ -41,6 +41,9 @@ and checks the baseline, encodes the new bytes, replaces the file and records th
 coordinates open editors and remembered project encoding. Embedders without native Storage recheck
 the physical file before replacing it.
 
+Native file operations within one lease reuse its original root registration and grant. The kernel
+validates the current root, grant and covered paths when it executes the operation.
+
 For a native editor move or delete, Host forwards the expected raw revision under the admitted
 workspace lease. Storage checks the source and records the effect under its operation ID. A move
 publishes into an absent destination and returns the original file state, so Host can relay the

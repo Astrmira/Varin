@@ -38,7 +38,8 @@ interface BoundFileContext extends KernelFileAuthorityContext {
 }
 
 interface LeaseContext {
-  key: string;
+  binding: BoundFileContext;
+  requestedRoot: string;
   leaseId: string;
   signal?: AbortSignal;
   observed: Map<string, RecoveryState>;
@@ -90,6 +91,12 @@ export class KernelFileResourceBackend implements RecoveryFileStore {
   }
 
   private async bind(identity: RecoveryIdentity): Promise<BoundFileContext> {
+    const held = this.leaseContext.getStore();
+    if (held?.binding.owningWorkspaceId === identity.workspaceId && sameFsPath(held.requestedRoot, identity.canonicalRoot)) {
+      // Keep the root and grant that acquired the lease. The kernel still
+      // checks them when admitting the effect and resolving its actual paths.
+      return held.binding;
+    }
     if (this.options.authority) {
       const authority = this.options.authority;
       if (identity.workspaceId !== authority.owningWorkspaceId) {
@@ -126,7 +133,8 @@ export class KernelFileResourceBackend implements RecoveryFileStore {
   private leaseFor(context: BoundFileContext): LeaseContext | undefined {
     const current = this.leaseContext.getStore();
     if (!current) return undefined;
-    return current.key === `${context.owningWorkspaceId}\0${context.rootId}` ? current : undefined;
+    return current.binding.owningWorkspaceId === context.owningWorkspaceId && current.binding.rootId === context.rootId
+      ? current : undefined;
   }
 
   async recoveryFiles(identity: RecoveryIdentity, method: Parameters<KernelFileAuthorityContext['client']['recoveryFiles']>[0],
@@ -239,7 +247,8 @@ export class KernelFileResourceBackend implements RecoveryFileStore {
         }
         const leaseId = await this.acquire(context, resources, options.signal);
         const lease: LeaseContext = {
-          key: `${context.owningWorkspaceId}\0${context.rootId}`,
+          binding: context,
+          requestedRoot: identity.canonicalRoot,
           leaseId,
           ...(options.signal ? { signal: options.signal } : {}),
           observed: new Map(),

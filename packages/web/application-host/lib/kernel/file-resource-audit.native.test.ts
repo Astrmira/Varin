@@ -4,7 +4,7 @@ import fs from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
-import { afterEach, it as vitestIt } from "vitest";
+import { afterEach, it as vitestIt, vi } from "vitest";
 import { createDocumentAuthorityHarness } from "../documents/contract-fixtures.js";
 import { KernelRecoveryContentStore, KernelRecoveryStore } from "./kernel-recovery-store.js";
 import { KernelFileResourceBackend } from "./file-resource-backend.js";
@@ -414,6 +414,7 @@ it("audit: a pending materialization retains its source root across branch delet
 
 it("audit: real Documents write, stale save, move and delete use the kernel Recovery gate", async () => {
   const f = await fixture();
+  const registerRoot = vi.spyOn(f.host, "fileRootRegister");
   let sourceReads = 0;
   const countedFs = new Proxy(fs, {
     get(target, prop, receiver) {
@@ -443,10 +444,12 @@ it("audit: real Documents write, stale save, move and delete use the kernel Reco
     assert.equal(written.status, "written");
     if (written.status !== "written") throw new Error("expected a real disk write");
     sourceReads = 0;
+    registerRoot.mockClear();
     const edit = { resource: h.resource("saved.txt"), token: h.token(), content: "edited\n".repeat(50_000), encoding: "utf-8", bom: false, expectedRevision: written.revision, operationId: "editor-update" };
     const updated = await h.authority.write(edit);
     if (updated.status !== "written") throw new Error("expected a real disk update");
     assert.equal(sourceReads, 0, "The kernel owns the successful save's baseline read");
+    assert.equal(registerRoot.mock.calls.length, 1);
     assert.equal(await fs.readFile(path.join(h.workspaceRoot, "saved.txt"), "utf8"), edit.content);
     assert.deepEqual(await h.authority.write(edit), updated, "A retry returns the original receipt");
     const stale = await h.authority.write({ resource: h.resource("saved.txt"), token: h.token(), content: "stale", encoding: "utf-8", bom: false, expectedRevision: null });
@@ -457,18 +460,22 @@ it("audit: real Documents write, stale save, move and delete use the kernel Reco
     assert.equal(await fs.readFile(path.join(h.workspaceRoot, "saved.txt"), "utf8"), "externally edited");
     await fs.writeFile(path.join(h.workspaceRoot, "saved.txt"), edit.content);
     sourceReads = 0;
+    registerRoot.mockClear();
     const move = { from: h.resource("saved.txt"), to: h.resource("nested/moved.txt"), token: h.token(), expectedRevision: updated.revision, operationId: "editor-move" };
     const moved = await h.authority.move(move);
     assert.equal(moved.status, "moved");
     if (moved.status !== "moved") throw new Error("expected a real disk rename");
+    assert.equal(registerRoot.mock.calls.length, 1);
     assert.equal(await fs.readFile(path.join(h.workspaceRoot, "nested/moved.txt"), "utf8"), edit.content);
     assert.equal(moved.revision, updated.revision);
     assert.equal(moved.byteLength, Buffer.byteLength(edit.content));
     assert.deepEqual(await h.authority.move(move), moved);
     assert.equal(sourceReads, 0, "Moving and replaying return the kernel receipt without reading the body in Host");
+    registerRoot.mockClear();
     const remove = { resource: h.resource("nested/moved.txt"), token: h.token(), expectedRevision: moved.revision, operationId: "editor-delete" };
     const removed = await h.authority.delete(remove);
     assert.equal(removed.status, "deleted");
+    assert.equal(registerRoot.mock.calls.length, 1);
     await assert.rejects(fs.stat(path.join(h.workspaceRoot, "nested/moved.txt")), { code: "ENOENT" });
     const movedPath = path.join(h.workspaceRoot, "nested/moved.txt");
     await fs.writeFile(movedPath, "replacement");
