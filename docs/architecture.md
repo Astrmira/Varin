@@ -28,7 +28,18 @@ Web / Electron / Mobile renderer
 - **Browser Use & Office**: Embedded Browser Use is owned by Electron's trusted `BrowserOwner` (remote Hosts without it never borrow local browser login state). Office conversion (DOCX/XLSX/PPTX) runs in Host and commits output via native file transactions.
 - **Assembly entrypoint**: [application-host/index.ts](../packages/web/application-host/index.ts). Trace owners from there; UI routes, path strings, and type tags never grant authority.
 
+The protocol schema generates three surfaces: the private Host/kernel wire, public runtime types,
+and the extension SDK. The Host and its bundled kernel ship as a matched build. Resource Nodes and
+mobile clients can upgrade independently; use the capability advertised by the destination before
+dispatching a new operation. Public SDK exports follow the package's compatibility contract. See
+[Host services](../packages/web/application-host/lib/HOST-SERVICES.md) and [extensions](extensions.md).
+
 The Application Host creates its calendar, paired-client authorization, legacy tunnel owner and notification channels for each start. Push registrations are persisted and client visibility belongs to the running Host. The tunnel owner retains its bootstrap sessions, live provider and pending transitions through shutdown. An embedded Host leaves process signals and uncaught exceptions to its parent. The standalone entry attaches those handlers for its own lifetime. Readiness starts after the listener and its producers are installed. A listener bind failure drains the owners created for that start.
+
+Both Host roles stop admitting resource requests and close long-lived observers before draining
+admitted resource requests. On the Application Host, Recovery drains before Documents, and external
+Agents drain before their process and terminal owners. The original owner settles admitted work and
+writes its receipts before storage closes. See the [shutdown order](../packages/web/application-host/lib/host-resources.ts).
 
 ## State Ownership
 
@@ -55,9 +66,17 @@ Catalog and kernel Storage have independent schemas and format checks. Storage u
 Project registrations live in Application Host Settings (shared across clients of that Host); Catalog conversation organization references only `projectId` per authenticated principal. `ProjectEntry.source` binds a `SourceResourceOwner` + target workspace ID (defaulting to local); identical names or paths on different Hosts are never merged.
 
 The authenticated Thread identity endpoint lets the client recognize the same Host through a
-different address or relay. A connection switch runs the current editor's save barrier, flushes
-unsent composer text, retires the old connection's reads, and restores data for the selected
-owner. Dispatched work continues on its original Host. Older Hosts use their connection scope.
+different address or relay. A [Host session](../packages/application-client/src/transport/runtime-switch.ts)
+owns the authenticated transport, in-flight reads, caches, and subscriptions for that connection.
+A switch runs the current editor's save barrier and flushes unsent composer text before retiring
+the old connection. The previous view remains available if the barrier fails. Retired responses
+stay with their origin. Dispatched work continues on its original Host. Older Hosts use their
+connection scope. Device-local actions keep their own transport during a switch.
+
+Host HTTP calls use [explicit transport](../packages/application-client/src/transport/runtime-fetch.ts)
+for destination, authentication and relay routing. The [shared SSE parser](../packages/application-client/src/transport/sse-stream.ts)
+decodes frames; each subscriber owns its cursor and retry rules. Browser-loaded images, previews,
+and worker scripts use URLs resolved for their resource or application owner.
 
 ## Admission, Execution & Observation
 
