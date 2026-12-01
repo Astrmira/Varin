@@ -94,15 +94,17 @@ export function createModelWorkLocations(options: {
       // Only the actual accepted, explicitly scoped native dispatch can
       // authorize a child borrow. The parent ID or a plan alone is not a grant.
       const tool = query.tool;
-      if (!lazy || query.kind !== 'work_location_bind' || query.default !== true || query.key !== undefined || query.toolVersion !== '4' ||
+      const matchesDispatchTool = (schema: { name: string; version: string }) =>
+        schema.name === tool && schema.version === query.toolVersion;
+      if (!lazy || query.kind !== 'work_location_bind' || query.default !== true || query.key !== undefined || !nonempty(query.toolVersion) ||
         typeof tool !== 'string' || !['file_read','file_list','file_search','file_write','file_edit'].includes(tool)
-        || !tools.some(schema => schema.name === tool)) throw denied();
+        || !tools.some(matchesDispatchTool)) throw denied();
       const child = await runtime.childExecutionForRun?.(run.id, signal);
       if (!child || child.trigger.kind !== 'dispatch' || child.cancel_requested || child.report || child.resources_released
         || child.receipt?.run_id !== run.id || child.child_thread_id !== run.thread_id || child.child_branch_id !== run.branch_id
         || child.parent_thread_id !== thread.parent_thread_id || child.source?.kind !== 'absent'
         || child.launch.source !== null || !isDeepStrictEqual(child.launch.lazy_work_location, lazy)
-        || !child.launch.tools.some(schema => schema.name === tool)) throw denied();
+        || !child.launch.tools.some(matchesDispatchTool)) throw denied();
       const [dispatch, parent, parentLaunch] = await Promise.all([
         runtime.operation(child.child_operation_id, signal),runtime.run(child.parent_run_id, signal),runtime.launch(child.parent_run_id, signal),
       ]);

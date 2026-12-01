@@ -44,7 +44,7 @@ impl ToolExecutor for Delivery {
         frozen: &FrozenToolContext,
         _: &CancellationToken,
     ) -> Result<ToolContract, ExecutionError> {
-        if call.name != NAME || call.schema_version != "1" || !frozen.tools.contains(&schema()) {
+        if call.name != NAME || call.schema_version != "1" || !frozen.selects(&schema()) {
             return Err(ExecutionError::new(
                 "stale_tool_schema",
                 "File delivery was not selected for this request",

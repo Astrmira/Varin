@@ -483,7 +483,7 @@ impl ToolExecutor for ProcessWaitTools {
         .into_iter()
         .find(|tool| tool.name == call.name)
         .ok_or_else(|| error("process control or wait is not selected"))?;
-        if call.schema_version != "1" || !frozen.tools.contains(&schema) {
+        if call.schema_version != "1" || !frozen.selects(&schema) {
             return Err(error("process tool schema is not frozen"));
         }
         let handle: Handle = serde_json::from_value(self.arguments(call)?).map_err(error)?;
@@ -737,7 +737,7 @@ impl ToolExecutor for LazyProcess {
         self.prepare(call, frozen, cancel).map(ToolPreparation::Ready)
     }
     fn prepare(&self, call: &ToolCall, frozen: &FrozenToolContext, _: &CancellationToken) -> Result<ToolContract, ExecutionError> {
-        if frozen.run_id != self.run_id || frozen.source.is_some() || !frozen.tools.contains(&self.schema)
+        if frozen.run_id != self.run_id || frozen.source.is_some() || !frozen.selects(&self.schema)
             || call.name != self.schema.name || call.schema_version != self.schema.version
         {
             return Err(error("process capability differs from the frozen lazy launch"));

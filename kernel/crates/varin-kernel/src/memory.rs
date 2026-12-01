@@ -319,7 +319,7 @@ impl ToolExecutor for MemoryTools {
         } else {
             schema(self.mutations)
         };
-        if call.schema_version != schema.version || !request.tools.contains(&schema) {
+        if call.schema_version != schema.version || !request.selects(&schema) {
             return Err(error("memory schema is not bound"));
         }
         let read_only = if self.bot {

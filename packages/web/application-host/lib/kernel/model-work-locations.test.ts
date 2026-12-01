@@ -33,7 +33,7 @@ function fixture(captureLocationContext?: Parameters<typeof createModelWorkLocat
   const kernel = {issueGrant:vi.fn(),scoped:vi.fn(),retireGrant:vi.fn()};
   const work = createModelWorkLocations({runtime,kernel,directory,prepare,captureLocationContext} as unknown as Parameters<typeof createModelWorkLocations>[0]);
   const discover = async () => (await work.query(discovery,signal) as {locations:{key?:unknown;name:string;device:string;path:string;unavailable?:string}[]}).locations[0]!;
-  return {runtime,client,principalCanUseHostResources,run,thread,launch,workspace,targets,row,directory,work,discover,prepare,kernel};
+  return {bound,runtime,client,principalCanUseHostResources,run,thread,launch,workspace,targets,row,directory,work,discover,prepare,kernel};
 }
 
 describe('model location admission',()=>{
@@ -123,10 +123,14 @@ describe('model location admission',()=>{
     expect(f.client.bind).not.toHaveBeenCalled();
     expect(await f.work.query({...request,resourceContext:updated.revision},signal)).toMatchObject({grantId:'read-only'});
   });
-  it('borrows only the recorded default of the exact native child dispatch and rejects changed lineage before resolution',async()=>{
+  it.each([['file_read','4'], ['file_write','7']])('borrows the recorded default for the frozen child %s v%s',async(tool,version)=>{
     const f=fixture();
+    const request={...selection,tool};
+    if (tool==='file_write') {
+      f.bound.capabilities = {tools:[{name:tool}],grantCapabilities:['storage.read','storage.write']};
+    }
     const lazy = {resource_owner:owner,path:'/logs',workspace_id:'logs'};
-    Object.assign(f.launch.selection,{source:null,lazy_work_location:lazy});
+    Object.assign(f.launch.selection,{source:null,lazy_work_location:lazy,tools:[{name:tool,version}]});
     f.thread.parent_thread_id='parent-thread';
     const parent={...f.run,id:'parent-run',thread_id:'parent-thread',branch_id:'parent-branch'};
     f.runtime.run.mockImplementation(async id=>id==='parent-run' ? parent : f.run);
@@ -138,13 +142,13 @@ describe('model location admission',()=>{
     };
     f.runtime.childExecutionForRun.mockResolvedValue(child);
     f.runtime.operation.mockResolvedValue({id:'parent-dispatch',run_id:parent.id,cancel_requested:false});
-    await expect(f.work.query({...selection,key:{id:'favorite'}},signal)).rejects.toMatchObject({code:'source_authority_denied'});
-    await expect(f.work.query({...selection,default:true,toolVersion:'3'},signal)).rejects.toMatchObject({code:'source_authority_denied'});
+    await expect(f.work.query({...request,key:{id:'favorite'}},signal)).rejects.toMatchObject({code:'source_authority_denied'});
+    await expect(f.work.query({...request,default:true,toolVersion:'3'},signal)).rejects.toMatchObject({code:'source_authority_denied'});
     child.parent_branch_id='different-branch';
-    await expect(f.work.query({...selection,default:true,toolVersion:'4'},signal)).rejects.toMatchObject({code:'source_authority_denied'});
+    await expect(f.work.query({...request,default:true,toolVersion:version},signal)).rejects.toMatchObject({code:'source_authority_denied'});
     expect(f.directory.resolve).not.toHaveBeenCalled();
     child.parent_branch_id=parent.branch_id;
-    expect(await f.work.query({...selection,default:true,toolVersion:'4'},signal)).toMatchObject({grantId:'read-only',resourceOwner:owner});
+    expect(await f.work.query({...request,default:true,toolVersion:version},signal)).toMatchObject({grantId:'read-only',resourceOwner:owner});
     expect(f.directory.resolve).toHaveBeenCalledOnce();
   });
   it('rejects changed, removed, offline and newly same-named targets; never resolves a path on the coordinator',async()=>{

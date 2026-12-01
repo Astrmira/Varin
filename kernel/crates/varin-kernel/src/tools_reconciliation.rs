@@ -96,7 +96,7 @@ impl KernelResourceClient {
                 let file = &saved["receipt"];
                 let applied = file["status"] == "applied";
                 let content = crate::file_tool_reconciliation::recovered_output(file, &operation.id)?;
-                let epoch = file["__nativeEpoch"].as_str().filter(|epoch| !epoch.is_empty())
+                let epoch = saved["epoch"].as_str().or_else(||file["__nativeEpoch"].as_str()).filter(|epoch| !epoch.is_empty())
                     .ok_or_else(|| KernelError::Storage("Original mutation epoch is missing".into()))?;
                 receipts.push((operation.id.clone(), ExternalReceipt {
                     executor: admitted.call.name, identity: operation.id, epoch: epoch.into(),
@@ -116,8 +116,8 @@ impl KernelResourceClient {
             let executor = local_executor.as_ref().expect("local executor initialized");
             let mut call = admitted.call.clone();
             let mut admitted_contract = admitted.contract.clone();
-            if matches!(call.schema_version.as_str(), "3" | "4" | "6" | "7") && crate::work_locations::alternate_tool(&call.name) {
-                call.schema_version = if matches!(call.schema_version.as_str(), "6" | "7") { "5" } else { "2" }.into();
+            if matches!(call.schema_version.as_str(), "3" | "4" | "6" | "7" | "8") && crate::work_locations::alternate_tool(&call.name) {
+                call.schema_version = if matches!(call.schema_version.as_str(), "6" | "7" | "8") { "5" } else { "2" }.into();
                 if let Some(arguments) = call.arguments.as_object_mut() {
                     arguments.remove("location");
                     arguments.remove("resource_context");

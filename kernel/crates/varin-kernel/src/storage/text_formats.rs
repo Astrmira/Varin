@@ -1,7 +1,6 @@
-//! Text interpretation is evidence attached to an original committed file operation.
-//! The index is disposable. Original receipts and one small current format fact
-//! per root/path live in the same Storage catalog; neither retains file bodies.
-//! A live override never crosses a grant, Run, root, path or raw-content identity.
+//! A committed file operation owns its encoding evidence. One current choice per
+//! root/path survives release of the original operation. Indexed queries select
+//! only the evidence needed by a read, a branch publication, or a restore.
 use super::*;
 use crate::text::Format;
 use serde::{Deserialize, Serialize};
@@ -194,7 +193,7 @@ pub(super) struct CheckpointText {
     baseline: BranchSnapshot,
     original: BranchSnapshot,
     working: WorkingSnapshot,
-    sequence: u64,
+    sequence: i64,
     receipts: Snapshot,
     receipt_revisions: BTreeMap<String, u64>,
     policy_is_relative: bool,
@@ -500,7 +499,7 @@ struct Evidence {
     source: Source,
     path: String,
     /// Assigned at the sole owner's commit boundary, never inferred from clocks.
-    sequence: u64,
+    sequence: i64,
     source_hash: Option<String>,
     target_hash: String,
     before: Option<Format>,
@@ -538,32 +537,6 @@ fn current_key(evidence: &Evidence) -> Result<String, KernelError> {
     ))
 }
 
-type BranchKey = (String, String, String);
-#[derive(Clone, Eq, Hash, PartialEq)]
-struct BranchSource {
-    workspace: String,
-    execution_workspace: String,
-    grant: String,
-    run: Option<String>,
-    epoch: String,
-    host: String,
-    branch: String,
-}
-impl BranchSource {
-    fn new(source: &Source, branch: &str) -> Self {
-        Self {
-            workspace: source.workspace.clone(),
-            execution_workspace: source.execution_workspace.clone(),
-            grant: source.grant.clone(),
-            run: source.run.clone(),
-            epoch: source.epoch.clone(),
-            host: source.host.clone(),
-            branch: branch.into(),
-        }
-    }
-}
-type RecoveryKey = (String, String, String);
-type ReceiptHistory = BTreeMap<u64, String>;
 type RootKey = (String, String, String, String);
 fn root_key(source: &Source) -> RootKey {
     (
@@ -573,293 +546,111 @@ fn root_key(source: &Source) -> RootKey {
         source.root.clone(),
     )
 }
-#[derive(Default)]
-struct BranchPath {
-    first: Option<String>,
-    operations: Vec<String>,
-}
-#[derive(Default)]
-struct BranchFormats {
-    paths: BTreeMap<String, ReceiptHistory>,
-    snapshot: Snapshot,
-}
+
 #[derive(Default)]
 pub(super) struct Projection {
-    sequence: u64,
-    receipts: HashMap<String, Evidence>,
-    operation_keys: HashMap<String, ReceiptHistory>,
-    retained_receipts: std::collections::HashSet<String>,
-    sources: HashMap<Source, Snapshot>,
-    branch_sources: HashMap<BranchSource, BranchFormats>,
-    source_operations: HashMap<Source, BTreeMap<String, String>>,
-    root_operations: HashMap<RootKey, BTreeMap<String, ReceiptHistory>>,
-    current_facts: HashMap<String, CurrentFact>,
-    current_roots: HashMap<RootKey, BTreeMap<String, String>>,
-    branches: HashMap<BranchKey, BTreeMap<String, BranchPath>>,
-    recoveries: HashMap<RecoveryKey, String>,
+    pub(super) sequence: i64,
     fixed: std::cell::RefCell<HashMap<(String, i64), BranchSnapshot>>,
-}
-impl Projection {
-    fn insert(&mut self, operation: &str, evidence: Evidence, retained: bool) {
-        // Released operation IDs can be reused. Only the same commit is a
-        // replay; metadata references include its original commit sequence.
-        let key = format!("{}:{operation}", evidence.sequence);
-        if retained {
-            self.retained_receipts.insert(key.clone());
-        }
-        if self.receipts.contains_key(&key) {
-            return;
-        }
-        self.sequence = self.sequence.max(evidence.sequence);
-        // A more recent write to this physical/logical root invalidates an
-        // older grant's interpretation even when ASCII bytes have the same hash.
-        if let Some((prior_key, prior)) = self
-            .root_operations
-            .get(&root_key(&evidence.source))
-            .and_then(|paths| paths.get(&evidence.path))
-            .and_then(|history| history.last_key_value())
-            .and_then(|(_, id)| {
-                self.receipts
-                    .get(id)
-                    .map(|prior| (id.clone(), prior.clone()))
-            })
-        {
-            self.deactivate_source(&prior, &prior_key);
-        }
-        self.root_operations
-            .entry(root_key(&evidence.source))
-            .or_default()
-            .entry(evidence.path.clone())
-            .or_default()
-            .insert(evidence.sequence, key.clone());
-        self.activate_source(&evidence, &key);
-        if let (Some(branch), Some(base_root)) = (&evidence.branch, &evidence.base_root) {
-            let formats = self
-                .branch_sources
-                .entry(BranchSource::new(&evidence.source, branch))
-                .or_default();
-            formats
-                .paths
-                .entry(evidence.branch_path.clone())
-                .or_default()
-                .insert(evidence.sequence, key.clone());
-            Arc::make_mut(&mut formats.snapshot.0).insert(
-                evidence.branch_path.clone(),
-                (evidence.target_hash.clone(), evidence.after.clone()),
-            );
-            let path = self
-                .branches
-                .entry((
-                    evidence.source.workspace.clone(),
-                    branch.clone(),
-                    base_root.clone(),
-                ))
-                .or_default()
-                .entry(evidence.branch_path.clone())
-                .or_default();
-            if evidence.first_branch_source && path.first.is_none() {
-                path.first = Some(key.clone());
-            }
-            path.operations.push(key.clone());
-        }
-        if evidence.first_checkpoint_source {
-            if let Some(checkpoint) = &evidence.checkpoint {
-                self.recoveries
-                    .entry((
-                        evidence.source.workspace.clone(),
-                        checkpoint.clone(),
-                        evidence.path.clone(),
-                    ))
-                    .or_insert_with(|| key.clone());
-            }
-        }
-        self.operation_keys
-            .entry(operation.into())
-            .or_default()
-            .insert(evidence.sequence, key.clone());
-        self.receipts.insert(key, evidence);
-    }
-    fn activate_source(&mut self, evidence: &Evidence, key: &str) {
-        self.source_operations
-            .entry(evidence.source.clone())
-            .or_default()
-            .insert(evidence.path.clone(), key.into());
-        Arc::make_mut(&mut self.sources.entry(evidence.source.clone()).or_default().0).insert(
-            evidence.path.clone(),
-            (evidence.target_hash.clone(), evidence.after.clone()),
-        );
-    }
-    fn deactivate_source(&mut self, evidence: &Evidence, key: &str) {
-        let Some(paths) = self.source_operations.get_mut(&evidence.source) else {
-            return;
-        };
-        if paths.get(&evidence.path).map(String::as_str) != Some(key) {
-            return;
-        }
-        paths.remove(&evidence.path);
-        if paths.is_empty() {
-            self.source_operations.remove(&evidence.source);
-        }
-        if let Some(snapshot) = self.sources.get_mut(&evidence.source) {
-            Arc::make_mut(&mut snapshot.0).remove(&evidence.path);
-            if snapshot.0.is_empty() {
-                self.sources.remove(&evidence.source);
-            }
-        }
-    }
-
-    /// Remove only this receipt's projections. Current format facts keep their
-    /// own evidence after release, until another write or source cleanup replaces it.
-    fn remove_receipt(&mut self, key: &str) {
-        let Some(evidence) = self.receipts.remove(key) else {
-            return;
-        };
-        self.retained_receipts.remove(key);
-        let operation = key.split_once(':').expect("commit receipt identity").1;
-        if let Some(history) = self.operation_keys.get_mut(operation) {
-            history.remove(&evidence.sequence);
-            if history.is_empty() {
-                self.operation_keys.remove(operation);
-            }
-        }
-        self.deactivate_source(&evidence, key);
-        let root = root_key(&evidence.source);
-        let mut successor = None;
-        if let Some(paths) = self.root_operations.get_mut(&root) {
-            if let Some(history) = paths.get_mut(&evidence.path) {
-                let latest = history
-                    .last_key_value()
-                    .is_some_and(|(_, value)| value == key);
-                history.remove(&evidence.sequence);
-                if latest {
-                    successor = history.last_key_value().map(|(_, id)| id.clone());
-                }
-                if history.is_empty() {
-                    paths.remove(&evidence.path);
-                }
-            }
-            if paths.is_empty() {
-                self.root_operations.remove(&root);
-            }
-        }
-        if let Some(successor) =
-            successor.and_then(|id| self.receipts.get(&id).cloned().map(|value| (id, value)))
-        {
-            self.activate_source(&successor.1, &successor.0);
-        }
-        if let (Some(branch), Some(base_root)) = (&evidence.branch, &evidence.base_root) {
-            let branch_key = (
-                evidence.source.workspace.clone(),
-                branch.clone(),
-                base_root.clone(),
-            );
-            let scope = BranchSource::new(&evidence.source, branch);
-            if let Some(paths) = self.branches.get_mut(&branch_key) {
-                if let Some(history) = paths.get_mut(&evidence.branch_path) {
-                    history.operations.retain(|id| id != key);
-                    if history.first.as_deref() == Some(key) {
-                        history.first = None;
-                    }
-                    if history.operations.is_empty() {
-                        paths.remove(&evidence.branch_path);
-                    }
-                }
-                if paths.is_empty() {
-                    self.branches.remove(&branch_key);
-                }
-            }
-            if let Some(formats) = self.branch_sources.get_mut(&scope) {
-                if let Some(history) = formats.paths.get_mut(&evidence.branch_path) {
-                    let latest = history.last_key_value().is_some_and(|(_, id)| id == key);
-                    history.remove(&evidence.sequence);
-                    if latest {
-                        let snapshot = Arc::make_mut(&mut formats.snapshot.0);
-                        if let Some(receipt) = history
-                            .last_key_value()
-                            .and_then(|(_, id)| self.receipts.get(id))
-                        {
-                            snapshot.insert(
-                                evidence.branch_path.clone(),
-                                (receipt.target_hash.clone(), receipt.after.clone()),
-                            );
-                        } else {
-                            snapshot.remove(&evidence.branch_path);
-                        }
-                    }
-                    if history.is_empty() {
-                        formats.paths.remove(&evidence.branch_path);
-                    }
-                }
-                if formats.paths.is_empty() {
-                    self.branch_sources.remove(&scope);
-                }
-            }
-        }
-        if let Some(checkpoint) = evidence.checkpoint {
-            let recovery = (evidence.source.workspace, checkpoint, evidence.path);
-            if self.recoveries.get(&recovery).map(String::as_str) == Some(key) {
-                self.recoveries.remove(&recovery);
-            }
-        }
-    }
-    fn retain_current_fact(&mut self, operation: &str, evidence: Evidence) {
-        let sequence = evidence.sequence;
-        let key = current_key(&evidence).expect("validated text format identity");
-        self.current_roots
-            .entry(root_key(&evidence.source))
-            .or_default()
-            .insert(evidence.path.clone(), key.clone());
-        let prior = self.current_facts.insert(
-            key,
-            CurrentFact {
-                operation_id: operation.into(),
-                evidence,
-            },
-        );
-        if let Some(prior) = prior.filter(|prior| prior.evidence.sequence != sequence) {
-            let prior_key = format!("{}:{}", prior.evidence.sequence, prior.operation_id);
-            if !self.retained_receipts.contains(&prior_key) {
-                self.remove_receipt(&prior_key);
-            }
-        }
-    }
-    pub(super) fn release(&mut self, operation: &str) {
-        let Some(key) = self
-            .operation_keys
-            .get(operation)
-            .and_then(|history| history.last_key_value())
-            .map(|(_, key)| key.clone())
-        else {
-            return;
-        };
-        self.retained_receipts.remove(&key);
-        let current = self
-            .receipts
-            .get(&key)
-            .and_then(|evidence| current_key(evidence).ok())
-            .and_then(|current| self.current_facts.get(&current))
-            .is_some_and(|fact| format!("{}:{}", fact.evidence.sequence, fact.operation_id) == key);
-        if !current {
-            self.remove_receipt(&key);
-        }
-    }
 }
 
 impl Storage {
-    /// A newly admitted live read can pick up a deliberate choice from an earlier run.
-    /// The caller authorized this path; the worker also checks its raw byte hash.
-    pub(super) fn text_format_for_path(&self, grant: &Grant, root: &FileRoot, path: &str) -> Snapshot {
-        let source = Source::new(grant, root);
-        let fact = self.text_formats.current_roots.get(&root_key(&source))
-            .and_then(|paths| paths.get(path))
-            .and_then(|key| self.text_formats.current_facts.get(key))
-            .map(|fact| &fact.evidence)
-            .filter(|entry| entry.explicit_choice && root.native.is_none() && entry.source_mode.as_deref() == Some("live_root")
-                && entry.source.canonical_root == source.canonical_root);
-        if let Some(entry) = fact {
-            return Snapshot(Arc::new(BTreeMap::from([(path.to_owned(), (entry.target_hash.clone(), entry.after.clone()))])));
+    fn current_text_fact(
+        &self,
+        source: &Source,
+        path: &str,
+    ) -> Result<Option<CurrentFact>, KernelError> {
+        let key = format!(
+            "{CURRENT_PREFIX}{}",
+            hash_json(&json!([root_key(source), path]))?
+        );
+        let value: Option<String> = self
+            .conn
+            .query_row("SELECT value FROM metadata WHERE key=?1", [&key], |r| {
+                r.get(0)
+            })
+            .optional()?;
+        let fact = value
+            .map(|body| serde_json::from_str::<CurrentFact>(&body))
+            .transpose()?;
+        if let Some(fact) = &fact {
+            if root_key(&fact.evidence.source) != root_key(source) || fact.evidence.path != path {
+                return Err(KernelError::Storage(
+                    "Current text format identity is corrupt".into(),
+                ));
+            }
         }
-        self.text_formats.sources.get(&source).cloned().unwrap_or_default()
+        Ok(fact)
+    }
+
+    /// SQLite supplies the original retained operation or its surviving current fact.
+    /// The caller selects the scope and ordering; only those receipts are decoded.
+    fn visit_text_evidence(
+        &self,
+        sql: &str,
+        args: impl rusqlite::Params,
+        mut visit: impl FnMut(Evidence),
+    ) -> Result<(), KernelError> {
+        let mut stmt = self.conn.prepare_cached(sql)?;
+        let mut rows = stmt.query(args)?;
+        while let Some(row) = rows.next()? {
+            let body = row
+                .get_ref(0)?
+                .as_str()
+                .map_err(|_| KernelError::Storage("Invalid text receipt evidence".into()))?;
+            visit(serde_json::from_str(body)?);
+        }
+        Ok(())
+    }
+
+    fn one_text_evidence(
+        &self,
+        sql: &str,
+        args: impl rusqlite::Params,
+    ) -> Result<Option<Evidence>, KernelError> {
+        let mut evidence = None;
+        self.visit_text_evidence(sql, args, |entry| evidence = Some(entry))?;
+        Ok(evidence)
+    }
+
+    fn latest_path_evidence(
+        &self,
+        source: &Source,
+        path: &str,
+    ) -> Result<Option<Evidence>, KernelError> {
+        self.one_text_evidence("SELECT evidence FROM file_text_history WHERE root=?1 AND workspace=?2 AND path=?3
+            AND json_extract(evidence,'$.source.executionWorkspace')=?4 AND json_extract(evidence,'$.source.host')=?5
+            ORDER BY sequence DESC LIMIT 1", params![source.root,source.workspace,path,source.execution_workspace,source.host])
+    }
+
+    pub(super) fn text_format_for_path(
+        &self,
+        grant: &Grant,
+        root: &FileRoot,
+        path: &str,
+    ) -> Result<Snapshot, KernelError> {
+        if self.text_formats.sequence == 0 {
+            return Ok(Snapshot::default());
+        }
+        let source = Source::new(grant, root);
+        let current = self.current_text_fact(&source, path)?;
+        let entry = if let Some(fact) = current {
+            let e = fact.evidence;
+            (e.source == source
+                || e.explicit_choice
+                    && root.native.is_none()
+                    && e.source_mode.as_deref() == Some("live_root")
+                    && e.source.canonical_root == source.canonical_root)
+                .then_some(e)
+        } else {
+            self.latest_path_evidence(&source, path)?
+                .filter(|e| e.source == source)
+        };
+        Ok(Snapshot(Arc::new(
+            entry
+                .into_iter()
+                .map(|e| (e.path, (e.target_hash, e.after)))
+                .collect(),
+        )))
     }
 
     pub(crate) fn text_format_receipts(
@@ -867,36 +658,16 @@ impl Storage {
         grant: &Grant,
         root_id: &str,
     ) -> Result<Snapshot, KernelError> {
-        let root = self.admitted_file_root(root_id, grant)?;
-        Ok(self
-            .text_formats
-            .sources
-            .get(&Source::new(grant, &root))
-            .cloned()
-            .unwrap_or_default())
-    }
-
-    pub(crate) fn text_format_receipts_for_branch(&self, grant: &Grant, branch: &str) -> Snapshot {
-        let Some(workspace) = &grant.owning_workspace else {
-            return Snapshot::default();
-        };
-        let key = BranchSource {
-            workspace: workspace.clone(),
-            execution_workspace: grant
-                .execution_workspace
-                .clone()
-                .unwrap_or_else(|| workspace.clone()),
-            grant: grant.grant_id.clone(),
-            run: grant.run_id.clone(),
-            epoch: grant.kernel_epoch.clone(),
-            host: grant.host_id.clone(),
-            branch: branch.into(),
-        };
-        self.text_formats
-            .branch_sources
-            .get(&key)
-            .map(|formats| formats.snapshot.clone())
-            .unwrap_or_default()
+        let source = Source::new(grant, &self.admitted_file_root(root_id, grant)?);
+        let mut paths = BTreeMap::new();
+        self.visit_text_evidence("SELECT evidence FROM (
+            SELECT evidence, row_number() OVER (PARTITION BY path ORDER BY sequence DESC) AS rank
+            FROM file_text_history WHERE root=?1 AND workspace=?2 AND json_extract(evidence,'$.source.host')=?3
+              AND json_extract(evidence,'$.source.executionWorkspace')=?4) WHERE rank=1",
+            params![root_id,source.workspace,source.host,source.execution_workspace], |e| {
+            if e.source==source { paths.insert(e.path,(e.target_hash,e.after)); }
+        })?;
+        Ok(Snapshot(Arc::new(paths)))
     }
 
     /// A new Run may consume the interpretation frozen with this exact
@@ -960,40 +731,15 @@ impl Storage {
             &head.base_root,
             Some(sequence),
             grant,
-        );
+        )?;
         let mut receipts = BTreeMap::new();
         let mut receipt_revisions = BTreeMap::new();
-        if let Some(paths) = self.text_formats.branches.get(&(
-            head.workspace_id.clone(),
-            branch.into(),
-            head.base_root.clone(),
-        )) {
-            for (path, history) in paths {
-                if let Some(receipt) = history
-                    .operations
-                    .iter()
-                    .rev()
-                    .filter_map(|key| self.text_formats.receipts.get(key))
-                    .find(|receipt| {
-                        receipt.sequence <= sequence
-                            && receipt.source_mode.as_deref() == Some("native_workspace")
-                    })
-                {
-                    receipts.insert(
-                        path.clone(),
-                        (receipt.target_hash.clone(), receipt.after.clone()),
-                    );
-                    receipt_revisions.insert(
-                        path.clone(),
-                        receipt
-                            .conversion
-                            .as_ref()
-                            .map(|choice| choice.choice_revision)
-                            .unwrap_or(0),
-                    );
-                }
-            }
-        }
+        self.visit_text_evidence("SELECT evidence FROM file_text_history WHERE workspace=?1 AND branch=?2 AND sequence<=?3
+            AND json_extract(evidence,'$.baseRoot')=?4 AND json_extract(evidence,'$.sourceMode')='native_workspace' ORDER BY sequence",
+            params![head.workspace_id,branch,sequence,head.base_root], |e| {
+            receipt_revisions.insert(e.branch_path.clone(), e.conversion.as_ref().map_or(0,|c|c.choice_revision));
+            receipts.insert(e.branch_path,(e.target_hash,e.after));
+        })?;
         Ok(CheckpointText {
             baseline: self.branch_text_snapshot(branch, head.head_revision, &root)?,
             original: self.branch_text_snapshot(branch, 0, &head.base_root)?,
@@ -1198,43 +944,48 @@ impl Storage {
             ));
         }
         let source = Source::new(grant, &root);
-        let Some(paths) = self.text_formats.current_roots.get(&root_key(&source)) else {
-            return Ok(json!({"conversions":[],"nextCursor":null}));
-        };
         let cursor = params["cursor"].as_str().unwrap_or("");
         let size = params["pageSize"].as_u64().unwrap_or(128).clamp(1, 512) as usize;
-        let mut conversions = Vec::new();
-        let mut next_cursor = None;
-        let mut last_path = None;
-        let mut examined = 0;
         let requested = params["path"]
             .as_str()
             .map(|path| {
                 super::file_resources::normalized_relative_path(path, false).map(|(path, _)| path)
             })
             .transpose()?;
-        let selected: Box<dyn Iterator<Item = (&String, &String)> + '_> = match &requested {
-            Some(path) => Box::new(paths.get_key_value(path).into_iter()),
-            None => Box::new(paths.range((
-                std::ops::Bound::Excluded(cursor.to_owned()),
-                std::ops::Bound::Unbounded,
-            ))),
+        let selector = if requested.is_some() {
+            "path=?5"
+        } else {
+            "path>?5"
         };
-        for (path, operation) in selected {
+        let sql = format!("SELECT path,operation,evidence FROM file_text_current WHERE root=?1 AND workspace=?2
+            AND json_extract(evidence,'$.source.host')=?3 AND json_extract(evidence,'$.source.executionWorkspace')=?4 AND {selector}
+            ORDER BY path LIMIT ?6");
+        let mut stmt = self.conn.prepare_cached(&sql)?;
+        let mut rows = stmt.query(params![
+            source.root,
+            source.workspace,
+            source.host,
+            source.execution_workspace,
+            requested.as_deref().unwrap_or(cursor),
+            size as i64 + 1
+        ])?;
+        let mut conversions = Vec::new();
+        let mut next_cursor = None;
+        let mut last_path = None;
+        let mut examined = 0;
+        while let Some(row) = rows.next()? {
             if examined == size {
                 next_cursor = last_path;
                 break;
             }
             examined += 1;
+            let path: String = row.get(0)?;
             last_path = Some(path.clone());
-            if !path_allowed(grant, path)
-                || super::file_resources::normalized_relative_path(path, false).is_err()
-            {
+            if !path_allowed(grant, &path) {
                 continue;
             }
-            let fact = &self.text_formats.current_facts[operation];
-            let operation = &fact.operation_id;
-            let receipt = &fact.evidence;
+            let operation: String = row.get(1)?;
+            let receipt: Evidence = serde_json::from_str(&row.get::<_, String>(2)?)?;
             let Some(conversion) = &receipt.conversion else {
                 continue;
             };
@@ -1260,59 +1011,35 @@ impl Storage {
         self.text_formats.fixed.borrow_mut().clear();
     }
 
-    pub(super) fn text_format_keys_for_branch(&self, branch: &str) -> Vec<String> {
-        self.text_formats
-            .current_facts
-            .iter()
-            .filter(|(_, fact)| fact.evidence.branch.as_deref() == Some(branch))
-            .map(|(key, _)| key.clone())
-            .collect()
+    pub(super) fn delete_branch_text_facts(&self, branch: &str) -> Result<(), KernelError> {
+        self.conn.execute("DELETE FROM metadata WHERE key IN (SELECT fact_key FROM file_text_current WHERE branch=?1)", [branch])?;
+        Ok(())
     }
-    pub(super) fn text_format_keys_for_directory(
+
+    pub(super) fn delete_directory_text_facts(
         &self,
         workspace: &str,
         directory: &Path,
-    ) -> Vec<String> {
-        self.text_formats
-            .current_facts
-            .iter()
-            .filter(|(_, fact)| {
-                fact.evidence.source.workspace == workspace
-                    && fact.evidence.source.canonical_root.starts_with(directory)
-            })
-            .map(|(key, _)| key.clone())
-            .collect()
-    }
-    /// Called inside the original namespace/view cleanup transaction.
-    pub(super) fn delete_text_format_facts(&self, keys: &[String]) -> Result<(), KernelError> {
+    ) -> Result<(), KernelError> {
+        let mut stmt = self.conn.prepare("SELECT fact_key,json_extract(evidence,'$.source.canonicalRoot') FROM file_text_current WHERE workspace=?1")?;
+        let rows = stmt.query_map([workspace], |r| {
+            Ok((
+                r.get::<_, String>(0)?,
+                PathBuf::from(r.get::<_, String>(1)?),
+            ))
+        })?;
+        let mut keys = Vec::new();
+        for row in rows {
+            let (key, root) = row?;
+            if root.starts_with(directory) {
+                keys.push(key);
+            }
+        }
         for key in keys {
             self.conn
                 .execute("DELETE FROM metadata WHERE key=?1", [key])?;
         }
         Ok(())
-    }
-    /// Publish projection removal only after the original cleanup COMMIT.
-    pub(super) fn forget_text_format_facts(&mut self, keys: &[String]) {
-        for key in keys {
-            if let Some(fact) = self.text_formats.current_facts.remove(key) {
-                if let Some(paths) = self
-                    .text_formats
-                    .current_roots
-                    .get_mut(&root_key(&fact.evidence.source))
-                {
-                    paths.remove(&fact.evidence.path);
-                    if paths.is_empty() {
-                        self.text_formats
-                            .current_roots
-                            .remove(&root_key(&fact.evidence.source));
-                    }
-                }
-                let receipt = format!("{}:{}", fact.evidence.sequence, fact.operation_id);
-                if !self.text_formats.retained_receipts.contains(&receipt) {
-                    self.text_formats.remove_receipt(&receipt);
-                }
-            }
-        }
     }
 
     pub(super) fn freeze_candidate_text_formats(
@@ -1331,7 +1058,7 @@ impl Storage {
             field("baseRoot")?,
             Some(self.text_receipt_sequence()),
             &owner,
-        );
+        )?;
         let branch = self.branch(field("branchId")?)?;
         let previous_root: String = self.conn.query_row(
             "SELECT root_hash FROM revisions WHERE branch_id=?1 AND revision=?2",
@@ -1348,12 +1075,13 @@ impl Storage {
         Ok(())
     }
 
-    pub(super) fn text_receipt_sequence(&self) -> u64 {
+    pub(super) fn text_receipt_sequence(&self) -> i64 {
         self.text_formats.sequence
     }
 
     pub(super) fn admit_text_receipt(&self, intent: &mut Value) -> Result<(), KernelError> {
-        if intent.get("__textFormat").is_none() {
+        let text = super::text_commit::Journal::of(intent);
+        if text.format().is_null() {
             return Ok(());
         }
         let field = |name: &str| {
@@ -1361,10 +1089,17 @@ impl Storage {
                 .as_str()
                 .ok_or_else(|| KernelError::Storage(format!("Text intent omitted {name}")))
         };
-        let grant = self.load_grant(field("__nativeGrantId")?)?;
+        if text.choice() == &false && self.text_formats.sequence == 0 {
+            return Ok(());
+        }
+        let grant = self.load_grant(
+            text.grant()
+                .as_str()
+                .ok_or_else(|| KernelError::Storage("Text intent omitted its grant".into()))?,
+        )?;
         let root = self.admitted_file_root(field("rootId")?, &grant)?;
         if field("workspaceId")? != root.owning_workspace_id
-            || field("__nativeEpoch")? != grant.kernel_epoch
+            || text.epoch().as_str() != Some(&grant.kernel_epoch)
         {
             return Err(KernelError::Authorization(
                 "Text receipt source differs from its original grant".into(),
@@ -1372,19 +1107,19 @@ impl Storage {
         }
         let source = Source::new(&grant, &root);
         // Keep explicit format choices as the bytes evolve; ordinary codec detection is reproducible.
-        if intent["textChoice"] == false
-            && !self.text_formats.current_roots.get(&root_key(&source)).is_some_and(|paths| paths.contains_key(intent["path"].as_str().unwrap_or_default()))
-            && !self.text_formats.source_operations.get(&source).is_some_and(|paths| paths.contains_key(intent["path"].as_str().unwrap_or_default())) {
-            return Ok(());
+        if text.choice() == &false {
+            let previous = self.current_text_fact(&source, field("path")?)?;
+            if !previous
+                .is_some_and(|f| f.evidence.explicit_choice || f.evidence.conversion.is_some())
+            {
+                return Ok(());
+            }
         }
-        let branch = intent["__textBranchId"]
-            .as_str()
-            .map(str::to_owned)
-            .or_else(|| {
-                self.native_file_roots
-                    .get(&root.root_id)
-                    .map(|(branch, _, _)| branch.clone())
-            });
+        let branch = text.branch().as_str().map(str::to_owned).or_else(|| {
+            self.native_file_roots
+                .get(&root.root_id)
+                .map(|(branch, _, _)| branch.clone())
+        });
         let base_root = branch
             .as_deref()
             .map(|branch| {
@@ -1412,79 +1147,35 @@ impl Storage {
                     None => path.to_owned(),
                 }
             });
-        intent["__textAdmission"] = json!({"source":source,"branch":branch,"baseRoot":base_root,"branchPath":branch_path,"policyRoot":intent["__textPolicyRoot"],"sourceMode":intent["__textSourceMode"]});
+        let admission = json!({"source":source,"branch":branch,"baseRoot":base_root,"branchPath":branch_path,"policyRoot":text.policy_root(),"sourceMode":text.source_mode()});
+        if let Some(text) = intent.get_mut("textMutation") {
+            text["admission"] = admission;
+        } else {
+            intent["__textAdmission"] = admission;
+        }
         Ok(())
     }
 
-    pub(super) fn load_text_format_receipts(&mut self) -> Result<(), KernelError> {
-        let mut statement = self.conn.prepare("SELECT o.operation_id,o.result_json FROM operations o JOIN operation_owners w ON w.operation_id=o.operation_id WHERE o.kind='file.apply' AND o.state='committed' AND json_type(o.result_json,'$.__textReceipt')='object' AND json_extract(o.result_json,'$.__textReceipt.source.workspace')=w.workspace_id")?;
-        let mut receipts = Vec::new();
-        for row in statement.query_map([], |row| {
-            Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?))
-        })? {
-            let (id, body) = row?;
-            let value: Value = serde_json::from_str(&body)?;
-            if value["status"] != "applied" {
-                continue;
-            }
-            let evidence: Evidence = serde_json::from_value(value["__textReceipt"].clone())?;
-            let state: Value =
-                serde_json::from_str(value["stateJson"].as_str().ok_or_else(|| {
-                    KernelError::Storage("Text receipt has no original file state".into())
-                })?)?;
-            if state["objectHash"].as_str() != Some(&evidence.target_hash)
-                || value["__nativeGrantId"].as_str() != Some(&evidence.source.grant)
-                || value["__nativeEpoch"].as_str() != Some(&evidence.source.epoch)
-                || value["__textFormat"] != serde_json::to_value(&evidence.after)?
-            {
-                return Err(KernelError::Storage(
-                    "Text receipt differs from its original file outcome".into(),
-                ));
-            }
-            receipts.push((id, evidence, true));
-        }
-        drop(statement);
-        let mut statement = self
-            .conn
-            .prepare("SELECT key,value FROM metadata WHERE key GLOB 'file-text-format-v1:*'")?;
-        for row in statement.query_map([], |row| {
-            Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?))
-        })? {
-            let (key, body) = row?;
-            let fact: CurrentFact = serde_json::from_str(&body)?;
-            if key != current_key(&fact.evidence)? {
-                return Err(KernelError::Storage(
-                    "Current text format identity is corrupt".into(),
-                ));
-            }
-            receipts.push((fact.operation_id.clone(), fact.evidence.clone(), false));
-            self.text_formats
-                .retain_current_fact(&fact.operation_id, fact.evidence);
-        }
-        drop(statement);
-        receipts.sort_by_key(|(_, evidence, _)| evidence.sequence);
-        for (id, evidence, retained) in receipts {
-            self.text_formats.insert(&id, evidence, retained);
-        }
-        // A retained candidate is itself evidence of a commit watermark even
-        // after the corresponding file receipt was explicitly released.
-        let watermark: Option<i64> = self.conn.query_row("SELECT max(json_extract(result_json,'$.__textReceiptSequence')) FROM operations WHERE kind='working.result.prepare' AND state='committed'", [], |row| row.get(0))?;
-        self.text_formats.sequence = self
-            .text_formats
-            .sequence
-            .max(watermark.and_then(|n| u64::try_from(n).ok()).unwrap_or(0));
+    /// Three indexed maxima also cover released operations retained only by a current
+    /// choice or an already frozen publication candidate.
+    pub(super) fn load_text_sequence(&mut self) -> Result<(), KernelError> {
+        self.text_formats.sequence=self.conn.query_row("SELECT max(
+            coalesce((SELECT max(json_extract(result_json,'$.__textReceipt.sequence')) FROM operations INDEXED BY text_receipt_sequence WHERE kind='file.apply' AND state='committed' AND json_type(result_json,'$.__textReceipt')='object'),0),
+            coalesce((SELECT max(json_extract(value,'$.evidence.sequence')) FROM metadata INDEXED BY text_fact_sequence WHERE key GLOB 'file-text-format-v1:*'),0),
+            coalesce((SELECT max(json_extract(result_json,'$.__textReceiptSequence')) FROM operations INDEXED BY text_candidate_sequence WHERE kind='working.result.prepare' AND state='committed'),0))",[],|r|r.get(0))?;
         Ok(())
     }
 
     /// Prepare evidence while the original intent is available. It is committed
-    /// in that operation's receipt, and installed in the index only after COMMIT.
+    /// in that operation's receipt together with the current per-path fact.
     pub(super) fn text_receipt_evidence(
         &self,
         operation: &str,
         intent: &Value,
         result: &Value,
     ) -> Result<Option<Value>, KernelError> {
-        if result["status"] != "applied" || intent.get("__textFormat").is_none() {
+        let text = super::text_commit::Journal::of(intent);
+        if result["status"] != "applied" || text.format().is_null() {
             return Ok(None);
         }
         let field = |name: &str| {
@@ -1494,7 +1185,10 @@ impl Storage {
         };
         // The admission belongs to the original intent. Finishing a dispatched
         // effect does not re-admit a root that may now be closing or revoked.
-        let Some(admission) = intent.get("__textAdmission") else {
+        let Some(admission) = intent["textMutation"]
+            .get("admission")
+            .or_else(|| intent.get("__textAdmission"))
+        else {
             return Ok(None);
         };
         let source: Source = serde_json::from_value(admission["source"].clone())?;
@@ -1511,38 +1205,37 @@ impl Storage {
         let branch = admission["branch"].as_str().map(str::to_owned);
         let base_root = admission["baseRoot"].as_str().map(str::to_owned);
         let branch_path = admission["branchPath"].as_str().unwrap_or(&path).to_owned();
-        let first_branch_source = match (&branch, &base_root) {
-            (Some(branch), Some(base_root)) => !self
-                .text_formats
-                .branches
-                .get(&(source.workspace.clone(), branch.clone(), base_root.clone()))
-                .and_then(|paths| paths.get(&branch_path))
-                .is_some_and(|history| {
-                    history
-                        .operations
-                        .iter()
-                        .filter_map(|id| self.text_formats.receipts.get(id))
-                        .any(|receipt| receipt.source == source)
-                }),
-            _ => false,
+        let first_branch_source = if let (Some(branch), Some(base_root)) = (&branch, &base_root) {
+            let mut statement = self.conn.prepare_cached(
+                "SELECT json_extract(evidence,'$.source') FROM file_text_history
+                 WHERE workspace=?1 AND branch=?2 AND root=?3 AND json_extract(evidence,'$.baseRoot')=?4
+                   AND json_extract(evidence,'$.branchPath')=?5 AND json_extract(evidence,'$.source.grant')=?6")?;
+            let mut rows = statement.query(params![source.workspace,branch,source.root,base_root,branch_path,source.grant])?;
+            let mut first = true;
+            while let Some(row) = rows.next()? {
+                if serde_json::from_str::<Source>(&row.get::<_, String>(0)?)? == source {
+                    first = false;
+                    break;
+                }
+            }
+            first
+        } else {
+            false
         };
-        let checkpoint = intent["__recoveryTurn"]["checkpointId"]
-            .as_str()
-            .map(str::to_owned);
+        let checkpoint = text.turn()["checkpointId"].as_str().map(str::to_owned);
         let first_checkpoint_source = match &checkpoint {
             Some(checkpoint) => self.conn.query_row("SELECT mutation_id=?4 AND after_json IS NULL FROM recovery_changes WHERE workspace_id=?1 AND checkpoint_id=?2 AND path=?3", params![source.workspace, checkpoint, path, operation], |row| row.get::<_, bool>(0)).optional()?.unwrap_or(false),
             None => false,
         };
-        let before: Option<Format> = intent
-            .get("__textSourceFormat")
+        let before: Option<Format> = Some(text.original_format())
             .filter(|value| !value.is_null())
             .map(|value| serde_json::from_value(value.clone()))
             .transpose()?;
-        let after: Format = serde_json::from_value(intent["__textFormat"].clone())?;
+        let after: Format = serde_json::from_value(text.format().clone())?;
         let source_hash = expected["objectHash"].as_str().map(str::to_owned);
         let policy_root = admission["policyRoot"].as_str().map(str::to_owned);
         let source_mode = admission["sourceMode"].as_str().map(str::to_owned);
-        let conversion = if let Some(choice) = intent.get("__textConversion") {
+        let conversion = if let Some(choice) = text.conversion().as_object() {
             if choice["rawHash"].as_str() != Some(target_hash)
                 || choice["targetEncoding"].as_str() != Some(after.encoding.as_str())
                 || choice["sourceEncoding"].as_str()
@@ -1561,11 +1254,8 @@ impl Storage {
         } else {
             // A later edit may retain an explicit choice only through an exact
             // before/after raw-state chain in the same original source scope.
-            self.text_formats
-                .source_operations
-                .get(&source)
-                .and_then(|paths| paths.get(&path))
-                .and_then(|id| self.text_formats.receipts.get(id))
+            self.latest_path_evidence(&source, &path)?
+                .filter(|e| e.source == source)
                 .filter(|prior| {
                     source_hash.as_deref() == Some(prior.target_hash.as_str())
                         && prior.after.encoding == after.encoding
@@ -1574,12 +1264,16 @@ impl Storage {
                 })
                 .and_then(|prior| prior.conversion.clone())
         };
-        let explicit_choice = intent["textChoice"] == true || self.text_formats.current_roots.get(&root_key(&source))
-            .and_then(|paths| paths.get(&path)).and_then(|key| self.text_formats.current_facts.get(key))
-            .is_some_and(|fact| fact.evidence.explicit_choice && source_hash.as_deref() == Some(&fact.evidence.target_hash)
-                && after.encoding == fact.evidence.after.encoding);
+        let explicit_choice = text.choice() == &true
+            || text.tool() == "file_restore"
+            || self.current_text_fact(&source, &path)?.is_some_and(|fact| {
+                fact.evidence.explicit_choice
+                    && source_hash.as_deref() == Some(&fact.evidence.target_hash)
+                    && after.encoding == fact.evidence.after.encoding
+            });
         Ok(Some(serde_json::to_value(Evidence {
-            explicit_choice, source,
+            explicit_choice,
+            source,
             path,
             sequence: self
                 .text_formats
@@ -1617,82 +1311,30 @@ impl Storage {
         }
         Ok(())
     }
-    pub(super) fn index_text_receipt(&mut self, operation: &str, result: &Value) {
-        // Already serialized/validated before the transaction was committed.
-        if let Some(value) = result.get("__textReceipt") {
-            let evidence: Evidence =
-                serde_json::from_value(value.clone()).expect("validated text receipt evidence");
-            self.text_formats
-                .retain_current_fact(operation, evidence.clone());
-            self.text_formats.insert(operation, evidence, true);
-        }
-    }
-
-    /// Select receipt metadata at the original candidate's watermark. Raw hash
-    /// filtering and result serialization remain on the publication worker.
-    pub(super) fn working_text_snapshot(
+    fn working_text_snapshot(
         &self,
         workspace: &str,
         branch: &str,
         base_root: &str,
-        sequence: Option<u64>,
+        sequence: Option<i64>,
         owner: &Grant,
-    ) -> WorkingSnapshot {
+    ) -> Result<WorkingSnapshot, KernelError> {
         let Some(sequence) = sequence else {
-            return WorkingSnapshot::default();
+            return Ok(WorkingSnapshot::default());
         };
-        let Some(paths) =
-            self.text_formats
-                .branches
-                .get(&(workspace.into(), branch.into(), base_root.into()))
-        else {
-            return WorkingSnapshot::default();
-        };
-        let mut selected = BTreeMap::new();
-        for (path, history) in paths {
-            let belongs = |receipt: &&Evidence| {
-                receipt.sequence <= sequence
-                    && (receipt.source_mode.as_deref() == Some("native_workspace")
-                        || (receipt.source.run == owner.run_id
-                            && receipt.source.host == owner.host_id
-                            && owner
-                                .execution_workspace
-                                .as_deref()
-                                .or(owner.owning_workspace.as_deref())
-                                == Some(receipt.source.execution_workspace.as_str())))
-            };
-            let base = history
-                .operations
-                .iter()
-                .filter_map(|id| self.text_formats.receipts.get(id))
-                .filter(belongs)
-                .find(|receipt| receipt.first_branch_source)
-                .and_then(|receipt| Some((receipt.source_hash.clone()?, receipt.before.clone()?)));
-            let receipt = history
-                .operations
-                .iter()
-                .rev()
-                .filter_map(|id| self.text_formats.receipts.get(id))
-                .find(belongs);
-            let child = receipt.map(|receipt| (receipt.target_hash.clone(), receipt.after.clone()));
-            let choice_revision = receipt.and_then(|receipt| {
-                receipt
-                    .conversion
-                    .as_ref()
-                    .map(|choice| choice.choice_revision)
-            });
-            if base.is_some() || child.is_some() {
-                selected.insert(
-                    path.clone(),
-                    WorkingPath {
-                        base,
-                        child,
-                        choice_revision,
-                    },
-                );
-            }
-        }
-        WorkingSnapshot(selected)
+        let mut selected = BTreeMap::<String, WorkingPath>::new();
+        let mut first_sources = BTreeSet::new();
+        self.visit_text_evidence("SELECT evidence FROM file_text_history WHERE workspace=?1 AND branch=?2 AND sequence<=?3
+            AND json_extract(evidence,'$.baseRoot')=?4 ORDER BY sequence",params![workspace,branch,sequence,base_root],|e| {
+            if e.source_mode.as_deref()!=Some("native_workspace") && !(e.source.run==owner.run_id && e.source.host==owner.host_id
+                && owner.execution_workspace.as_ref().or(owner.owning_workspace.as_ref())==Some(&e.source.execution_workspace)) { return; }
+            let first=e.first_branch_source && first_sources.insert(e.branch_path.clone());
+            let path=selected.entry(e.branch_path).or_insert(WorkingPath{base:None,child:None,choice_revision:None});
+            if first { path.base=e.source_hash.zip(e.before); }
+            path.child=Some((e.target_hash,e.after));
+            path.choice_revision=e.conversion.map(|c|c.choice_revision);
+        })?;
+        Ok(WorkingSnapshot(selected))
     }
 
     /// A restore uses exact point metadata for its target and the current
@@ -1710,17 +1352,11 @@ impl Storage {
     ) -> Result<Value, KernelError> {
         let root = self.admitted_file_root(root, grant)?;
         let source = Source::new(grant, &root);
-        let current = self
-            .text_formats
-            .current_roots
-            .get(&root_key(&source))
-            .and_then(|paths| paths.get(path))
-            .and_then(|key| self.text_formats.current_facts.get(key))
-            .map(|fact| &fact.evidence)
-            .filter(|fact| {
-                (fact.source.canonical_root == root.canonical_root || root.native.is_some())
-                    && safety["objectHash"].as_str() == Some(fact.target_hash.as_str())
-            });
+        let fact = self.current_text_fact(&source, path)?;
+        let current = fact.as_ref().map(|f| &f.evidence).filter(|fact| {
+            (fact.source.canonical_root == root.canonical_root || root.native.is_some())
+                && safety["objectHash"].as_str() == Some(fact.target_hash.as_str())
+        });
         let mut metadata = json!({"changed":false});
         if let Some(current) = current {
             metadata["safety"] = serde_json::to_value(&current.after)?;
@@ -1767,11 +1403,10 @@ impl Storage {
         ) else {
             return Ok(());
         };
-        let before = self
-            .text_formats
-            .recoveries
-            .get(&(workspace.into(), checkpoint.into(), path.into()))
-            .and_then(|id| self.text_formats.receipts.get(id))
+        let first=self.one_text_evidence("SELECT evidence FROM file_text_history WHERE checkpoint=?1 AND workspace=?2 AND path=?3
+            AND json_extract(evidence,'$.firstCheckpointSource')=1 ORDER BY sequence LIMIT 1",params![checkpoint,workspace,path])?;
+        let before = first
+            .as_ref()
             .filter(|first| {
                 first
                     .source_hash
@@ -1781,12 +1416,10 @@ impl Storage {
             .and_then(|first| first.before.as_ref())
             .map(serde_json::to_value)
             .transpose()?;
-        let after = self
-            .text_formats
-            .operation_keys
-            .get(operation)
-            .and_then(|history| history.last_key_value().map(|(_, key)| key))
-            .and_then(|key| self.text_formats.receipts.get(key))
+        let last=self.one_text_evidence("SELECT evidence FROM file_text_history WHERE operation=?1 AND checkpoint=?2 AND workspace=?3 AND path=?4
+            ORDER BY sequence DESC LIMIT 1",params![operation,checkpoint,workspace,path])?;
+        let after = last
+            .as_ref()
             .filter(|last| {
                 last.source.workspace == workspace
                     && last.path == path
@@ -2042,7 +1675,7 @@ mod tests {
         let result=write(&mut f,"content-mtime",version,"version B");
         assert_eq!(result["status"],"applied");
         assert!(result.get("attachment").is_none());
-        assert!(f.storage.text_formats.sources.is_empty());
+        assert!(f.storage.text_format_receipts(&f.grant, &f.root).unwrap().is_empty());
         #[cfg(unix)]
         assert_eq!(super::file_resources::file_mode(&fs::metadata(&path).unwrap()),0o750);
         #[cfg(windows)]
@@ -2090,6 +1723,18 @@ mod tests {
         let bytes = encoding_rs::GBK.encode("中文").0.into_owned();
         fs::write(f.directory.join("files/a.txt"), &bytes).unwrap();
         let (first, first_receipt) = f.mutation("first", "text", "gbk", "utf-8", None, true);
+        // A previous kernel kept the writer and codec in flat receipt fields.
+        // Exercise that actual persisted shape alongside the next current receipt.
+        f.storage.conn.execute("UPDATE operations SET result_json=json_remove(json_set(result_json,
+            '$.__nativeRequestHash',json_extract(result_json,'$.textMutation.requestHash'),
+            '$.__nativeGrantId',json_extract(result_json,'$.textMutation.grant'),
+            '$.__nativeEpoch',json_extract(result_json,'$.textMutation.epoch'),
+            '$.__textFormat',json_extract(result_json,'$.textMutation.format'),
+            '$.__textSourceFormat',json_extract(result_json,'$.textMutation.originalFormat'),
+            '$.__textConversion',json_extract(result_json,'$.textMutation.conversion'),
+            '$.__recoveryTurn',json_extract(result_json,'$.textMutation.recovery.turn'),
+            '$.__recoveryTool',json_extract(result_json,'$.textMutation.recovery.tool')),
+            '$.textMutation') WHERE operation_id='first'",[]).unwrap();
         let first_hash = first_receipt["state"]["objectHash"]
             .as_str()
             .unwrap()
@@ -2239,32 +1884,16 @@ mod tests {
             f.storage
                 .operation_release(&json!({"workspaceId":"workspace","operationId":id}))
                 .unwrap();
-            assert_eq!(f.storage.text_formats.current_facts.len(), 1);
-            assert_eq!(
-                f.storage.text_formats.receipts.len(),
-                1,
-                "only the current format remains after releasing successive writes"
-            );
-            assert!(f.storage.text_formats.retained_receipts.is_empty());
+            let entries: i64=f.storage.conn.query_row("SELECT count(*) FROM file_text_history",[],|r|r.get(0)).unwrap();
+            assert_eq!(entries,1,"only the current choice survives release");
             if index == 3 {
                 f.reopen();
             }
         }
         f.reopen();
-        assert_eq!(f.storage.text_formats.receipts.len(), 1);
         let directory = fs::canonicalize(f.directory.join("files")).unwrap();
-        let keys = f
-            .storage
-            .text_format_keys_for_directory("workspace", &directory);
-        f.storage.delete_text_format_facts(&keys).unwrap();
-        f.storage.forget_text_format_facts(&keys);
-        let formats = &f.storage.text_formats;
-        assert!(formats.receipts.is_empty());
-        assert!(formats.operation_keys.is_empty());
-        assert!(formats.root_operations.is_empty());
-        assert!(formats.source_operations.is_empty());
-        assert!(formats.sources.is_empty());
-        assert!(formats.current_roots.is_empty());
+        f.storage.delete_directory_text_facts("workspace",&directory).unwrap();
+        assert!(f.storage.text_format_receipts(&f.grant,&f.root).unwrap().is_empty());
     }
 
     #[test]
@@ -3123,23 +2752,6 @@ mod tests {
             "utf-8",
             Some("unrelated"),
             false,
-        );
-        let branch_formats = f
-            .storage
-            .text_format_receipts_for_branch(&f.grant, "branch");
-        assert_eq!(
-            branch_formats
-                .format("a.txt", blob["hash"].as_str().unwrap())
-                .unwrap()
-                .encoding,
-            "gbk"
-        );
-        let mut other = f.grant.clone();
-        other.run_id = Some("other".into());
-        assert!(
-            f.storage
-                .text_format_receipts_for_branch(&other, "branch")
-                .is_empty()
         );
         assert_eq!(
             f.storage

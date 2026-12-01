@@ -259,7 +259,7 @@ impl ToolExecutor for PlanTools {
     ) -> bool {
         call.name == TOOL
             && call.schema_version == "1"
-            && frozen.tools.contains(&schema())
+            && frozen.selects(&schema())
             && matches!(args(call), Ok(Arguments::Read))
             && contract.name == TOOL
             && contract.schema_version == "1"
@@ -283,7 +283,7 @@ impl ToolExecutor for PlanTools {
         context: &FrozenToolContext,
         _cancel: &CancellationToken,
     ) -> Result<ToolContract, ExecutionError> {
-        if call.schema_version != "1" || !context.tools.contains(&schema()) {
+        if call.schema_version != "1" || !context.selects(&schema()) {
             return Err(error("plan schema is not bound to its invocation"));
         }
         Ok(ToolContract {

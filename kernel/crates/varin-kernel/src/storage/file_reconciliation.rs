@@ -40,11 +40,12 @@ impl Storage {
         } else {
             &receipt
         };
-        let Some(original_grant_id) = identity["__nativeGrantId"].as_str() else {
+        let journal=super::text_commit::Journal::of(identity);
+        let Some(original_grant_id) = journal.grant().as_str() else {
             // Missing provenance is not evidence that dispatch did not happen.
             return Ok(None);
         };
-        let original_epoch = identity["__nativeEpoch"]
+        let original_epoch = journal.epoch()
             .as_str()
             .filter(|epoch| !epoch.is_empty())
             .ok_or_else(|| {
@@ -79,7 +80,7 @@ impl Storage {
             operation_id,
             mutation
         ]))?;
-        if identity["__nativeRequestHash"].as_str() != Some(request_hash.as_str()) {
+        if journal.hash().as_str() != Some(request_hash.as_str()) {
             return Err(KernelError::Authorization(
                 "mutation receipt does not match the admitted tool arguments and source".into(),
             ));
@@ -98,12 +99,8 @@ impl Storage {
         } else if prior["state"] != "committed" {
             return Ok(None);
         }
-        let observed_receipt: FileState =
-            serde_json::from_str(receipt["stateJson"].as_str().ok_or_else(|| {
-                KernelError::Storage("mutation terminal receipt omitted file state".into())
-            })?)?;
         if receipt["status"] == "applied"
-            && !matches!(observed_receipt, FileState::RegularFile { .. })
+            && !matches!(receipt["stateJson"].as_str().map(serde_json::from_str::<FileState>).transpose()?, Some(FileState::RegularFile { .. }))
         {
             return Err(KernelError::Storage(
                 "text mutation applied receipt is not a regular file".into(),

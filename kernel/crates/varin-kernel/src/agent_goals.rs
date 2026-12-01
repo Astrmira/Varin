@@ -121,7 +121,7 @@ impl ToolExecutor for GoalReports {
     ) -> Result<ToolContract, ExecutionError> {
         if call.name != REPORT_TOOL
             || call.schema_version != "1"
-            || !request.tools.iter().any(|s| s == &schema())
+            || !request.selects(&schema())
         {
             return Err(error("Goal report schema is not bound"));
         }

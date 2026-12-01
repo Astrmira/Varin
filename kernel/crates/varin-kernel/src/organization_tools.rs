@@ -419,7 +419,7 @@ impl Tools {
             .capture_tool_invocation(context, &call.call_id)
             .map_err(error)?;
         let invocation = capture.load().map_err(error)?;
-        if invocation.call != *call || !invocation.tools.contains(&schema()) {
+        if invocation.call != *call || !invocation.tools.iter().any(|s| s.same_execution_contract(&schema())) {
             return Err(error(
                 "Organization is not selected in this original invocation",
             ));
@@ -1048,7 +1048,7 @@ impl ToolExecutor for Tools {
         if cancel.is_cancelled()
             || call.name != "organization"
             || call.schema_version != "1"
-            || !request.tools.contains(&schema())
+            || !request.selects(&schema())
         {
             return Err(error("Organization capability is not selected"));
         }

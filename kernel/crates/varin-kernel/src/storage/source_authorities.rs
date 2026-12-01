@@ -1432,7 +1432,7 @@ impl Storage {
                 } else {
                     &prior["result"]
                 };
-                if identity["__nativeGrantId"] != record.result.grant_id {
+                if super::text_commit::Journal::of(identity).grant().as_str() != Some(record.result.grant_id.as_str()) {
                     return Err(denied("Operation belongs to another original authority"));
                 }
                 let mut result = if prior["state"] == "committed" {
@@ -1441,6 +1441,7 @@ impl Storage {
                     json!({"reason":"Original file effect remains unresolved"})
                 };
                 if let Some(object) = result.as_object_mut() {
+                    object.remove("textMutation");
                     object.remove("__nativeGrantId");
                     object.remove("__nativeEpoch");
                     object.remove("__nativeRequestHash");

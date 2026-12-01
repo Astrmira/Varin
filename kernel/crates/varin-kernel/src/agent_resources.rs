@@ -172,7 +172,7 @@ fn request(
 ) -> Result<ResourceRequest, ExecutionError> {
     if call.name != "resource_read"
         || call.schema_version != "4"
-        || !context.tools.contains(&schema())
+        || !context.selects(&schema())
     {
         return Err(failed("resource schema is not bound"));
     }

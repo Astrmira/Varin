@@ -281,7 +281,7 @@ impl Task {
                         Err(error) if error.kind() == io::ErrorKind::NotFound => FileState::Missing,
                         Err(error) => return Err(error.into()),
                     }
-                } else if row.envelope["intent"]["textChoice"].is_boolean() && effect.root.native.is_none() {
+                } else if super::text_commit::Journal::of(&row.envelope["intent"]).is_text_write() && effect.root.native.is_none() {
                     super::capture_resources::observe_text_effect(&effect.root, &resource.path, &effect.grant, &effect.cancellation)?
                 } else {
                     super::capture_resources::observe_effect(
@@ -377,7 +377,7 @@ fn evidence(row: &Row, states: &[FileState]) -> Result<(Option<Value>, &'static 
                 serde_json::from_str(row.envelope["intent"]["targetJson"].as_str().ok_or_else(
                     || KernelError::Storage("Original apply target is missing".into()),
                 )?)?;
-            if row.envelope["intent"]["textChoice"].is_boolean() {
+            if super::text_commit::Journal::of(&row.envelope["intent"]).is_text_write() {
                 let before: FileState = serde_json::from_str(row.envelope["intent"]["expectedJson"].as_str().ok_or_else(||KernelError::Storage("Missing original text state".into()))?)?;
                 (super::text_commit::evidence(&before,&target,observed)?, "text-content-observed")
             } else if Storage::file_state_matches(observed, &target) {

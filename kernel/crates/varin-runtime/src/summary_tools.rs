@@ -84,7 +84,7 @@ impl ToolExecutor for SummaryTools {
         let _: Arguments = serde_json::from_value(call.arguments.clone()).map_err(error)?;
         if call.name != schema().name
             || call.schema_version != schema().version
-            || !request.tools.contains(&schema())
+            || !request.selects(&schema())
         {
             return Err(error("summary query was not selected"));
         }

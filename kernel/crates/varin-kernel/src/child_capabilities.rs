@@ -92,11 +92,7 @@ pub(crate) fn select_frozen(
             let current = available.iter().find(|tool| &tool.name == name).ok_or_else(unsupported)?;
             let original = selected.frozen.allowed_delegation.iter().find(|tool| &tool.name == name);
             let mut legacy;
-            let current = if let Some(reader) = original.filter(|_| current.name == "file_read") {
-                legacy = current.clone();
-                crate::tools::frozen_file_schema(&mut legacy, std::slice::from_ref(reader));
-                &legacy
-            } else if current.version == "5" && matches!(name.as_str(), "file_write" | "file_edit")
+            let current = if current.version == "5" && matches!(name.as_str(), "file_write" | "file_edit")
                 && selected.catalog.native_capabilities.iter().any(|cap| cap.name == *name && cap.version == "2") {
                 legacy = current.clone();
                 crate::tools::legacy_file_schema(&mut legacy);
@@ -124,7 +120,7 @@ pub(crate) fn select_frozen(
                 Some(tool) if crate::work_locations::wraps_native(tool, current) && catalogued() => Some(current),
                 Some(tool) if catalogued() && (current.name == "file_read" || route == ChildFileRoute::Project)
                     && (crate::work_locations::wraps_lazy_native(tool, current)
-                        || *tool == crate::work_locations::child_schema(current.clone())) => Some(current),
+                        || tool.same_execution_contract(&crate::work_locations::child_schema(current.clone()))) => Some(current),
                 // Configured profiles and explicit isolated writes can select a native
                 // capability absent from the parent's directory, never replace a stale one.
                 None if catalogued() => Some(current),

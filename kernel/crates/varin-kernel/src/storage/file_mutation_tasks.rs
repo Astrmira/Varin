@@ -185,7 +185,8 @@ impl Task {
             let prior=self.control(owner,|t,s|{t.authorize(s)?;s.operation_get(&json!({"operationId":t.operation}))})?;
             if !prior.is_null(){
                 let receipt=&prior["result"];
-                let stored=receipt["__nativeRequestHash"].as_str().or_else(||receipt["intent"]["__nativeRequestHash"].as_str());
+                let identity=if prior["state"]=="started" { &receipt["intent"] } else { receipt };
+                let stored=super::text_commit::Journal::of(identity).hash().as_str();
                 if prior["kind"]!="file.apply" || stored!=Some(request_hash.as_str()){
                     return Err(KernelError::Operation("mutation operation identity was reused with different arguments".into()));
                 }
@@ -203,7 +204,7 @@ impl Task {
             if self.mutation.read_version().is_empty() {
                 match fs::symlink_metadata(&resource.absolute) {
                     Ok(_) => return Ok(json!({"path":self.mutation.path(),"status":"conflict",
-                        "reason":if matches!(&*self.mutation,TextMutation::Write(args)if args.mode==Some(FileWriteMode::Create)){"create_target_exists"}else{"read_version_required"}})),
+                        "reason":"create_target_exists"})),
                     Err(error) if error.kind()==io::ErrorKind::NotFound => {},
                     Err(error) => return Err(error.into()),
                 }
@@ -255,7 +256,7 @@ impl Task {
             }
             if !version_matches {
                 return Ok(json!({"path":self.mutation.path(),"status":"conflict","readVersion":current_version,
-                    "reason":if self.mutation.read_version().is_empty(){"read_version_required"}else{"read_version_changed"}}));
+                    "reason":if self.mutation.read_version().is_empty(){"create_target_exists"}else{"read_version_changed"}}));
             }
             let mode=match &expected{
                 FileState::Missing=>None,FileState::RegularFile{mode,..}=>*mode,
@@ -267,7 +268,7 @@ impl Task {
                     return Err(KernelError::Operation("sourceFormat differs from the original read interpretation; read again with the requested encoding".into()));
                 }
             }
-            let text_receipts=self.control(owner,|t,s| Ok(s.text_format_for_path(&t.authorize(s)?,&t.root,t.mutation.path())))?;
+            let text_receipts=self.control(owner,|t,s| s.text_format_for_path(&t.authorize(s)?,&t.root,t.mutation.path()))?;
             let receipt_format=match &expected { FileState::RegularFile { object_hash, .. } => text_receipts.format(self.mutation.path(),object_hash), _ => None };
             let decoded=previous.as_deref().map(|bytes|crate::text::decode(bytes,self.mutation.read_encoding().or_else(||self.mutation.source_format().map(|f|f.encoding.as_str())).or_else(||receipt_format.map(|f|f.encoding.as_str())).or_else(||self.text_policy.as_ref().and_then(|p|p.encoding(self.mutation.path()))),self.text_policy.as_ref().and_then(|p|p.default_for(self.mutation.path())))).transpose().map_err(crate::text::Failure::kernel)?;
             let empty_format=if previous.is_none(){Some(crate::text::decode(&[],self.text_policy.as_ref().and_then(|p|p.encoding(self.mutation.path())),self.text_policy.as_ref().and_then(|p|p.default_for(self.mutation.path()))).map_err(crate::text::Failure::kernel)?.1)}else{None};
@@ -346,7 +347,7 @@ impl Task {
             for id in provisional {
                 let intent = &original["result"]["intent"];
                 if original["state"] == "started"
-                    && (intent["ownerId"] == id || intent["__recoveryBeforeOwner"] == id)
+                    && (intent["ownerId"] == id || super::text_commit::Journal::of(intent).before_owner() == &id)
                 {
                     continue;
                 }

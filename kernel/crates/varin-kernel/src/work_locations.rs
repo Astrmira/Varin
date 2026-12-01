@@ -38,6 +38,10 @@ fn routed_schema(mut original: ToolSchema) -> ToolSchema {
     if original.name == "file_read" {
         return read_schema(original);
     }
+    if original.version == "5" && original.name == "file_edit" {
+        original.version = "8".into();
+        return original;
+    }
     original.version = if original.version == "5" { "6" } else { "3" }.into();
     let property = json!({"type":"string","description":"A work_locations reference. Omit for the request's default location or the original source of a file/read reference."});
     if original.schema.get("properties").is_some() {
@@ -119,7 +123,7 @@ pub(crate) fn wraps_native(routed: &ToolSchema, native: &ToolSchema) -> bool {
     alternate_tool(&native.name)
         && matches!(native.version.as_str(), "2" | "5")
         && routed.name == native.name
-        && *routed == routed_schema(native.clone())
+        && matches_route(routed, native, false)
 }
 pub(crate) fn add_schemas(tools: &mut Vec<ToolSchema>) {
     add_location_schemas(tools, false);
@@ -175,10 +179,20 @@ pub(crate) fn wraps_lazy_native(routed: &ToolSchema, native: &ToolSchema) -> boo
     if matches!(native.name.as_str(), "process_inspect" | "process_read") {
         let mut dormant = native.clone();
         dormant.requirements = None;
-        *routed == dormant
+        routed.same_execution_contract(&dormant)
     } else {
-        binds_location(&native.name) && *routed == route_schema(native.clone(), true)
+        binds_location(&native.name) && matches_route(routed, native, true)
     }
+}
+
+fn matches_route(frozen: &ToolSchema, native: &ToolSchema, lazy: bool) -> bool {
+    let mut current = route_schema(native.clone(), lazy);
+    if current.version == "8" && frozen.version == "6" {
+        // The previous routed editor also accepted an optional location.
+        current.version = "6".into();
+        current.schema["properties"]["location"] = json!({"type":"string"});
+    }
+    frozen.same_execution_contract(&current)
 }
 pub(crate) fn child_schema(mut native: ToolSchema) -> ToolSchema {
     native.version = if native.version == "5" { "7" } else { "4" }.into();
@@ -478,6 +492,7 @@ pub(crate) fn route_declarations(
     default: Option<SourceSelection>,
     lazy: Option<LazyWorkLocation>,
     lazy_native_schemas: Vec<ToolSchema>,
+    admitted: &[ToolSchema],
     retrieval: Arc<crate::agent_runtime::control_commands::ControlCommands>,
     language: crate::language::LanguageBridge,
     catalog: Arc<Mutex<Catalog>>,
@@ -493,10 +508,17 @@ pub(crate) fn route_declarations(
         catalog,
         resources,
     });
+    let schema_for = |native: &ToolSchema, lazy| {
+        admitted
+            .iter()
+            .find(|s| s.name == native.name && matches_route(s, native, lazy))
+            .cloned()
+            .unwrap_or_else(|| route_schema(native.clone(), lazy))
+    };
     let mut routed = Vec::new();
     for declaration in std::mem::take(declarations) {
         if alternate_tool(&declaration.schema.name) {
-            let schema = route_schema(declaration.schema.clone(), false);
+            let schema = schema_for(&declaration.schema, false);
             let router = Router {
                 schema: schema.clone(),
                 native_schema: declaration.schema,
@@ -509,11 +531,20 @@ pub(crate) fn route_declarations(
         }
     }
     for native_schema in lazy_native_schemas {
-        let schema = route_schema(native_schema.clone(), true);
-        let router = Router { schema: schema.clone(), native_schema, native: None, owner: owner.clone() };
+        let schema = schema_for(&native_schema, true);
+        let router = Router {
+            schema: schema.clone(),
+            native_schema,
+            native: None,
+            owner: owner.clone(),
+        };
         routed.push(ToolDeclaration::new(schema, Arc::new(router)));
     }
-    let discovery = if owner.lazy.is_some() { discovery_schema() } else { schema() };
+    let discovery = if owner.lazy.is_some() {
+        discovery_schema()
+    } else {
+        schema()
+    };
     routed.push(ToolDeclaration::new(discovery, owner.clone()));
     routed.push(ToolDeclaration::new(switch_schema(), owner.clone()));
     if routed.iter().any(|tool| tool.schema.name == "file_write") {
@@ -557,7 +588,7 @@ impl ToolExecutor for Owner {
             _ => return Err(denied("Unknown workspace tool")),
         };
         if c.schema_version != expected.version
-            || !f.tools.contains(&expected)
+            || !f.selects(&expected)
             || f.source != self.default
         {
             return Err(denied("Work locations are not selected for this request"));
@@ -719,7 +750,7 @@ impl ToolExecutor for Router {
     ) -> Result<Box<dyn PreparedToolCall>, ExecutionError> {
         if c.name != self.schema.name
             || c.schema_version != self.schema.version
-            || !f.tools.contains(&self.schema)
+            || !f.selects(&self.schema)
             || f.source != self.owner.default
         {
             return Err(denied("Workspace tool differs from its frozen request"));
@@ -730,7 +761,7 @@ impl ToolExecutor for Router {
         // older full Hosts, never receive the coordinator selector or this outer schema version.
         call.schema_version = self.native_schema.version.clone();
         let schemas = Arc::make_mut(&mut frozen.tools);
-        *schemas.iter_mut().find(|s| *s == &self.schema).unwrap() = self.native_schema.clone();
+        *schemas.iter_mut().find(|s| s.name == self.schema.name).unwrap() = self.native_schema.clone();
         let location = call
             .arguments
             .as_object_mut()
@@ -756,7 +787,7 @@ impl ToolExecutor for Router {
             })
             .transpose()?
             .flatten();
-        if location.is_some() && !alternate_tool(&call.name) {
+        if location.is_some() && (self.schema.version=="8" || !alternate_tool(&call.name)) {
             return Err(denied("This tool uses its original location"));
         }
         let process = if crate::process_wait::interacts(&call.name) {
@@ -1337,7 +1368,17 @@ mod tests {
         for kind in [ToolKind::FileWrite, ToolKind::FileEdit] {
             let fresh = KernelToolExecutor::selected_schemas(&[kind].into_iter().collect()).remove(0);
             assert_eq!(fresh.version, "5");
-            assert_eq!(route_schema(fresh.clone(),true).version, "6");
+            let routed = route_schema(fresh.clone(),true);
+            assert_eq!(routed.version, if kind == ToolKind::FileEdit { "8" } else { "6" });
+            assert_eq!(routed.schema["properties"].get("location").is_some(), kind == ToolKind::FileWrite);
+            if kind == ToolKind::FileEdit {
+                let mut previous = routed.clone();
+                previous.version = "6".into();
+                previous.schema["properties"]["location"] = json!({"type":"string","description":"original selector"});
+                assert!(wraps_lazy_native(&previous, &fresh));
+                previous.schema["properties"]["location"]["type"] = json!("integer");
+                assert!(!wraps_lazy_native(&previous, &fresh));
+            }
             assert_eq!(child_schema(fresh.clone()).version, "7");
             assert!(fresh.schema["properties"].get("readVersion").is_none());
             let mut old = fresh.clone();
@@ -1356,6 +1397,15 @@ mod tests {
             KernelToolExecutor::selected_schemas(&[ToolKind::FileRead].into_iter().collect())
                 .remove(0);
         let routed = read_schema(physical.clone());
+        let mut translated = routed.clone();
+        translated.description = "读取文件".into();
+        translated.schema["oneOf"][0]["properties"]["encoding"]["description"] = json!("编码");
+        if let Some(source) = translated.metadata.as_mut().and_then(|m|m.source.as_mut()) {
+            source.line = Some(2);
+        }
+        assert!(wraps_native(&translated,&physical));
+        translated.schema["oneOf"][0]["properties"]["description"] = json!({"type":"string"});
+        assert!(!wraps_native(&translated,&physical),"an input named description is part of the contract");
         assert_eq!(physical.version, "2");
         assert_eq!(routed.version, "3");
         let variants = routed.schema["oneOf"].as_array().unwrap();

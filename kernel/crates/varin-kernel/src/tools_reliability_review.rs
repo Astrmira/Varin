@@ -600,7 +600,9 @@ fn file_write_creates_without_a_read_and_keeps_existing_content_on_an_unversione
     assert!(content.data["state"].get("native").is_none());
     assert_eq!(content.data["state"]["byteLength"], "中文🙂".len());
     assert!(content.data["readVersion"].is_string());
-    assert!(matches!(f.call("file_write",json!({"path":"new.txt","content":"overwritten"})),ToolCompletion::NotDispatched {..}));
+    let ToolCompletion::NotDispatched { error: Some(error), .. } =
+        f.call("file_write",json!({"path":"new.txt","content":"overwritten"})) else { panic!("create must not overwrite") };
+    assert_eq!(error.code, "file_exists");
     assert_eq!(fs::read_to_string(f.root.join("work/new.txt")).unwrap(),"中文🙂");
     let ToolCompletion::NotDispatched { error:Some(error), .. } = f.call("file_write",json!({"path":"new.txt","content":"overwritten","mode":"create"})) else { panic!("create must reject an existing file") };
     assert_eq!(error.code, "file_exists");

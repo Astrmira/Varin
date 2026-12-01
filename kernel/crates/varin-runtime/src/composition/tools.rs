@@ -96,7 +96,7 @@ impl ToolDirectory {
             if self
                 .indexes
                 .get(&schema.name)
-                .is_none_or(|index| &self.schemas[*index] != schema)
+                .is_none_or(|index| !self.schemas[*index].same_execution_contract(schema))
             {
                 return Err(ExecutionError::new(
                     "stale_tool_schema",

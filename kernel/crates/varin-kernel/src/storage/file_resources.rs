@@ -79,7 +79,8 @@ impl Storage {
         if kind != "file.apply" { return Err(KernelError::Authorization("The original operation is not a binary file write".into())); }
         let body: Value = serde_json::from_str(body.as_deref().ok_or_else(|| KernelError::Storage("File receipt has no body".into()))?)?;
         let identity = if state == "started" { &body["intent"] } else { &body };
-        let turn = &identity["__recoveryTurn"];
+        let journal=super::text_commit::Journal::of(identity);
+        let turn=journal.turn();
         let target = &turn["fileTarget"];
         let source = &read.source;
         let expected_root = match source.mode {
@@ -100,10 +101,10 @@ impl Storage {
             || target["threadId"] != read.thread_id || target["runId"] != read.run_id || target["workspaceId"] != source.workspace_id
             || target["executionWorkspaceId"] != source.execution_workspace_id || target["sourceMode"] != serde_json::to_value(source.mode)?
             || target["canonicalRoot"].as_str() != expected_root.to_str() || target["rootId"] != root_id
-            || !matches!(identity["__recoveryTool"].as_str(), Some("file_write" | "file_edit" | "office_write" | "office_export" | "browser_files")) {
+            || !matches!(journal.tool().as_str(), Some("file_write" | "file_edit" | "office_write" | "office_export" | "browser_files")) {
             return Err(KernelError::Authorization("File receipt differs from its original Run, source or tool".into()));
         }
-        Ok(json!({"state":state,"grantId":identity.get("__artifactGrantId").or_else(||identity.get("__nativeGrantId")),"tool":identity["__recoveryTool"],"turn":turn,"receipt":if state=="committed"{body.clone()}else{Value::Null}}))
+        Ok(json!({"state":state,"epoch":journal.epoch(),"grantId":identity.get("__artifactGrantId").unwrap_or(journal.grant()),"tool":journal.tool(),"turn":turn,"receipt":if state=="committed"{body.clone()}else{Value::Null}}))
     }
 }
 
@@ -117,6 +118,7 @@ pub(super) fn file_params_value(params_value: &Value) -> Value {
 
 fn public_file_result(mut result: Value) -> Value {
     if let Some(object) = result.as_object_mut() {
+        object.remove("textMutation");
         object.remove("__recoveryTurn"); object.remove("__recoveryTool"); object.remove("__artifactGrantId");
         object.remove("__textReceipt");
     }
@@ -132,6 +134,7 @@ fn file_operation_identity(params_value: &Value) -> Result<(Value, String), Kern
     // may be observed with a new grant without changing its original arguments.
     let mut arguments = identity.clone();
     if let Some(object) = arguments.as_object_mut() { object.remove("__artifactGrantId"); object.remove("__textAdmission"); }
+    if let Some(text)=arguments.get_mut("textMutation").and_then(Value::as_object_mut) { text.remove("admission"); }
     let hash = hash_json(&arguments)?;
     Ok((identity, hash))
 }
@@ -144,6 +147,7 @@ pub(super) fn parse_file_params<T: DeserializeOwned>(
     // validation rejects it; it remains part of the durable intent identity.
     if let Some(object) = value.as_object_mut() {
         object.remove("__nativeRequestHash");
+        object.remove("textMutation");
         object.remove("textChoice");
         object.remove("__textFormat");
         object.remove("__textConversion");
@@ -779,22 +783,26 @@ impl Storage {
             |row| row.get(0),
         )?;
         let journal_intent = intent.as_ref().map(|value| serde_json::from_str::<Value>(value)).transpose()?.and_then(|value| value.get("intent").cloned());
-        if let Some(intent) = intent {
-            let envelope: Value = serde_json::from_str(&intent)?;
+        if let Some(intent) = &journal_intent {
+            if let Some(text)=intent.get("textMutation") {
+                let mut text=text.clone();
+                if let Some(fields)=text.as_object_mut() { fields.remove("admission"); }
+                durable_result["textMutation"]=text;
+            }
             for field in ["__nativeRequestHash", "__nativeGrantId", "__nativeEpoch", "__artifactGrantId"] {
-                if let Some(identity) = envelope["intent"][field].as_str() {
+                if let Some(identity) = intent[field].as_str() {
                     durable_result[field] = json!(identity);
                 }
             }
             for field in ["__textFormat","__textSourceFormat","__textConversion"] {
-                if let Some(format)=envelope["intent"].get(field){durable_result[field]=format.clone();}
+                if let Some(format)=intent.get(field){durable_result[field]=format.clone();}
             }
             // Keep the native journal identity with this operation's own receipt.
             // A later write to the same checkpoint path can replace the current
             // after-image, but must not erase the original external tool outcome.
-            if envelope["intent"]["__recoveryTurn"].is_object() {
-                durable_result["__recoveryTurn"] = envelope["intent"]["__recoveryTurn"].clone();
-                durable_result["__recoveryTool"] = envelope["intent"]["__recoveryTool"].clone();
+            if intent["__recoveryTurn"].is_object() {
+                durable_result["__recoveryTurn"] = intent["__recoveryTurn"].clone();
+                durable_result["__recoveryTool"] = intent["__recoveryTool"].clone();
             }
         }
         if let Some(intent) = &journal_intent {
@@ -821,7 +829,9 @@ impl Storage {
         match outcome {
             Ok(()) => {
                 self.conn.execute_batch("COMMIT")?;
-                self.index_text_receipt(operation_id, &durable_result);
+                if let Some(sequence) = durable_result["__textReceipt"]["sequence"].as_i64() {
+                    self.text_formats.sequence = sequence;
+                }
                 Ok(())
             }
             Err(error) => {

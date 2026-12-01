@@ -74,7 +74,7 @@ impl ToolExecutor for Questions {
     ) -> bool {
         call.name == QUESTION_STATUS_TOOL
             && call.schema_version == "1"
-            && frozen.tools.contains(&status_schema())
+            && frozen.selects(&status_schema())
             && handle(call).is_ok()
             && contract.name == QUESTION_STATUS_TOOL
             && contract.schema_version == "1"
@@ -100,7 +100,7 @@ impl ToolExecutor for Questions {
         _cancel: &CancellationToken,
     ) -> Result<ToolContract, ExecutionError> {
         if call.name == QUESTION_STATUS_TOOL {
-            if call.schema_version != "1" || !request.tools.contains(&status_schema()) {
+            if call.schema_version != "1" || !request.selects(&status_schema()) {
                 return Err(error("question status schema is not bound"));
             }
             handle(call)?;
@@ -115,7 +115,7 @@ impl ToolExecutor for Questions {
         }
         if call.name != QUESTION_TOOL
             || call.schema_version != "2"
-            || !request.tools.iter().any(|s| s == &schema())
+            || !request.selects(&schema())
         {
             return Err(error("question schema is not bound"));
         }

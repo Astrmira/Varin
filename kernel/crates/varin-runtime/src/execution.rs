@@ -298,6 +298,88 @@ pub struct ToolSchema {
     pub output_schema: Option<Value>,
     pub metadata: Option<ToolMetadata>,
 }
+
+impl ToolSchema {
+    /// A request keeps its original wording. Binding its executor compares the
+    /// accepted data and execution semantics, including the declaring service.
+    pub fn same_execution_contract(&self, other: &Self) -> bool {
+        self.name == other.name
+            && self.version == other.version
+            && self.requirements == other.requirements
+            && match (&self.metadata, &other.metadata) {
+                (Some(a), Some(b)) => {
+                    a.service_id == b.service_id
+                        && a.service_version == b.service_version
+                        && a.always_declared == b.always_declared
+                        && a.completion == b.completion
+                        && a.operation == b.operation
+                        && a.lifetime == b.lifetime
+                }
+                (None, None) => true,
+                _ => false,
+            }
+            && same_schema(&self.schema, &other.schema)
+            && match (&self.output_schema, &other.output_schema) {
+                (Some(a), Some(b)) => same_schema(a, b),
+                (None, None) => true,
+                _ => false,
+            }
+    }
+}
+
+fn same_schema(a: &Value, b: &Value) -> bool {
+    if std::ptr::eq(a, b) {
+        return true;
+    }
+    if let (Some(left), Some(right)) = (a.as_array(), b.as_array()) {
+        return left.len() == right.len()
+            && left
+                .iter()
+                .zip(right)
+                .all(|(left, right)| same_schema(left, right));
+    }
+    let (Some(a), Some(b)) = (a.as_object(), b.as_object()) else {
+        return a == b;
+    };
+    let annotation = |key: &str| matches!(key, "description" | "title" | "examples" | "$comment");
+    a.iter().all(|(key, value)| {
+        if annotation(key) {
+            return true;
+        }
+        let Some(other) = b.get(key) else {
+            return false;
+        };
+        match key.as_str() {
+            "properties" | "patternProperties" | "dependentSchemas" | "dependencies" | "$defs"
+            | "definitions" => match (value.as_object(), other.as_object()) {
+                (Some(l), Some(r)) => {
+                    l.len() == r.len()
+                        && l.iter()
+                            .all(|(name, s)| r.get(name).is_some_and(|t| same_schema(s, t)))
+                }
+                _ => value == other,
+            },
+            "allOf"
+            | "oneOf"
+            | "anyOf"
+            | "prefixItems"
+            | "items"
+            | "additionalItems"
+            | "contentSchema"
+            | "additionalProperties"
+            | "propertyNames"
+            | "contains"
+            | "not"
+            | "if"
+            | "then"
+            | "else"
+            | "unevaluatedProperties"
+            | "unevaluatedItems" => same_schema(value, other),
+            // Literal enum/const values and unknown validation keywords remain exact.
+            _ => value == other,
+        }
+    }) && b.keys().all(|key| annotation(key) || a.contains_key(key))
+}
 #[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(rename_all = "snake_case")]
 pub enum ToolSourceRequirement {
@@ -1095,6 +1177,11 @@ pub struct FrozenToolContext {
     pub tool_schema_generation: u64,
     pub tools: Arc<Vec<ToolSchema>>,
     pub source: Option<crate::catalog::launches::SourceSelection>,
+}
+impl FrozenToolContext {
+    pub fn selects(&self, schema: &ToolSchema) -> bool {
+        self.tools.iter().any(|selected| selected.same_execution_contract(schema))
+    }
 }
 #[path = "policy_actions.rs"]
 pub mod policy_actions;

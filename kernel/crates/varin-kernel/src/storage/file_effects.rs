@@ -176,7 +176,7 @@ impl Task {
                 } else {
                     &["path"][..]
                 } {
-                    let observe = if plan.resuming && self.root.native.is_none() && self.params["textChoice"].is_boolean() {
+                    let observe = if plan.resuming && self.root.native.is_none() && super::text_commit::Journal::of(&self.params).is_text_write() {
                         super::capture_resources::observe_text_effect
                     } else { super::capture_resources::observe_effect };
                     observations.push(observe(
@@ -646,7 +646,9 @@ impl Storage {
     ) -> Result<Plan, KernelError> {
         let grant = self.validate_file_effect(task)?;
         let journalled = if let Some(intent) = &task.text_intent {
-            Some(intent.journal(&task.params)?)
+            let mut record=task.params.clone();
+            record["textMutation"]=serde_json::to_value(intent.as_ref())?;
+            Some(record)
         } else if task.method == "file.apply" {
             self.journal_for_file_reservation(&task.params, &grant)?
         } else {
@@ -686,8 +688,8 @@ impl Storage {
             };
             // A live, non-journalled native text commit already owns its bytes.
             // A restarted worker only inspects the original durable intent.
-            if owner_id.is_none() && (task.text_intent.is_some() || resuming && input["textChoice"].is_boolean())
-                && input.get("__recoveryTurn").is_none() && task.root.native.is_none()
+            if owner_id.is_none() && (task.text_intent.is_some() || resuming && super::text_commit::Journal::of(input).is_text_write())
+                && super::text_commit::Journal::of(input).turn().is_null() && task.root.native.is_none()
                 && !grant.capabilities.contains("recovery.maintenance") {
                 return Ok(plan);
             }
@@ -759,9 +761,13 @@ impl Storage {
                 let params: KernelFileApplyParams = parse_file_params(comparisons)?;
                 let target: FileState = serde_json::from_str(&params.target_json)?;
                 let current = &states[0];
-                if resuming && task.params["textChoice"].is_boolean() {
+                if resuming && super::text_commit::Journal::of(&task.params).is_text_write() {
                     let before: FileState = serde_json::from_str(params.expected_json.as_deref().ok_or_else(||KernelError::Storage("Missing original text state".into()))?)?;
                     Some(super::text_commit::evidence(&before,&target,current)?.ok_or_else(||KernelError::Operation("Interrupted text write: the file now has different contents".into()))?)
+                } else if !resuming && task.text_intent.is_some()
+                    && params.expected_json.as_deref().map(serde_json::from_str::<FileState>).transpose()? == Some(FileState::Missing)
+                    && !matches!(current, FileState::Missing) {
+                    Some(json!({"status":"conflict","reason":"create_target_exists","stateJson":serde_json::to_string(&original_states[0])?}))
                 } else if Self::file_state_matches(current, &target) {
                     Some(
                         json!({"status":"applied","reconciled":resuming,"stateJson":serde_json::to_string(&original_states[0])?}),

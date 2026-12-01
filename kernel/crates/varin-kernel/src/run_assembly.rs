@@ -440,7 +440,7 @@ impl RunAssembly {
                     native_schemas(&kinds)
                 } else { Vec::new() };
                 crate::work_locations::route_declarations(&mut declarations, p.run_id.clone(), launch_source.clone(),
-                    lazy_work_location.clone(), lazy_schemas, retrieval, language_bridge.clone(), runtime.catalog(),
+                    lazy_work_location.clone(), lazy_schemas, admitted, retrieval, language_bridge.clone(), runtime.catalog(),
                     resources.clone().with_journal_catalog(runtime.catalog()));
             }
             if let Some((location, launch)) = lazy_work_location.as_ref().zip(saved_launch.as_ref()).filter(|_| is_child) {

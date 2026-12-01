@@ -9,9 +9,12 @@ fn error(value: impl std::fmt::Display) -> KernelError { KernelError::Operation(
 pub(crate) fn recovered_output(file: &Value, operation_id: &str) -> Result<varin_runtime::output::OutputBody, KernelError> {
     let applied = match file["status"].as_str() { Some("applied") => true, Some("conflict") => false,
         _ => return Err(error("File receipt is not settled")) };
-    let state: Value = serde_json::from_str(file["stateJson"].as_str().ok_or_else(|| error("File state is missing"))?)?;
+    let state: Option<Value> = file["stateJson"].as_str().map(serde_json::from_str).transpose()?;
+    if applied && state.is_none() { return Err(error("File state is missing")); }
+    let state=state.unwrap_or(Value::Null);
     let mut data = json!({"status":if applied{"applied"}else{"conflict"},"path":file["path"],"operationId":operation_id,
         "revision":state["objectHash"],"byteLength":state["byteLength"],"executorStopped":true,"fileJournal":true});
+    if let Some(reason)=file.get("reason") { data["reason"]=reason.clone(); }
     let mut parts = Vec::new();
     if let Some(value) = file.get("attachment") {
         let attachment: varin_runtime::catalog::attachments::Attachment = serde_json::from_value(value.clone())?;

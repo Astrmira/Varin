@@ -2301,13 +2301,9 @@ impl KernelToolExecutor {
             .iter()
             .find(|schema| schema.name == call.name)
             .expect("selected tool");
-        if !request.tools.iter().any(|schema| schema == expected
-            // Same-version built-in wording/disclosure updates and frozen v1 requests
-            // keep their admitted call contract; ResourceOperation::parse validates arguments.
-            || (schema.name == call.name
-                && schema.version == call.schema_version
-                && (call.schema_version == expected.version || call.schema_version == "1"
-                    || call.schema_version == "2" && expected.version == "5"))) {
+        if !request.tools.iter().any(|schema| schema.name == call.name && schema.version == call.schema_version
+            && (schema.same_execution_contract(expected) || call.schema_version == "1"
+                || call.schema_version == "2" && expected.version == "5")) {
             return Err(ExecutionError::new(
                 "stale_tool_schema",
                 "tool does not match the frozen request schema",
@@ -2722,7 +2718,7 @@ impl KernelToolExecutor {
             Ok(result) if mutation && result["status"] == "conflict" => {
                 let (code, message) = match result["reason"].as_str() {
                     Some("create_target_exists") => ("file_exists", "The create target already exists. Choose another path, or read it and explicitly replace/edit it if that is intended."),
-                    Some("replace_target_missing") => ("file_missing", "The replace target does not exist. Use mode: create if a new file is intended."),
+                    Some("replace_target_missing") => ("file_missing", "The target is missing. Create it with file_write({path, content})."),
                     _ if call.schema_version == "1" => ("file_version_conflict", "Read the current path and use the returned readVersion."),
                     _ => ("file_version_conflict", "Read the current path with file_read, review its contents, then use the returned ref to write or edit."),
                 };
@@ -2994,29 +2990,16 @@ fn tool_schema(kind: ToolKind) -> Value {
 /// Reconstruct the inner native declaration of an already selected legacy route.
 pub(crate) fn frozen_file_schema(schema: &mut ToolSchema, selected: &[ToolSchema]) {
     let Some(original) = selected.iter().find(|tool| tool.name == schema.name) else { return };
-    if schema.name == "file_read" {
-        // A wrapper compares the complete frozen declaration, including descriptions.
-        const OLD: &str = "Text encoding override; pass returned content.format as sourceFormat on writes.";
-        let field = "/oneOf/0/properties/encoding/description";
-        if original.schema.pointer(field).and_then(Value::as_str) == Some(OLD) {
-            if let Some(description) = schema.schema.pointer_mut(field) { *description = json!(OLD); }
-        }
-        return;
+    if schema.version == "5" && matches!(original.version.as_str(), "1" | "2" | "3" | "4") {
+        legacy_file_schema(schema);
     }
-    if schema.version != "5" { return; }
-    if !matches!(original.version.as_str(), "1" | "2" | "3" | "4") { return; }
-    legacy_file_schema(schema);
+    if schema.same_execution_contract(original) { schema.clone_from(original); }
 }
 
 pub(crate) fn legacy_file_schema(schema: &mut ToolSchema) {
     let kind = ToolKind::from_name(&schema.name).expect("native file mutation");
     schema.version = "2".into();
     schema.schema = v2_tool_schema(kind);
-    schema.description = match kind {
-        ToolKind::FileWrite => "Create a new file or replace an existing file using its read version.",
-        ToolKind::FileEdit => "Apply exact text edits against a file read version in the admitted writable workspace.",
-        _ => unreachable!(),
-    }.into();
 }
 
 fn v2_tool_schema(kind: ToolKind) -> Value {

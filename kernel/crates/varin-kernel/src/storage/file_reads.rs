@@ -429,7 +429,7 @@ impl Storage {
             params: params.clone(),
             cancellation,
             root: self.admitted_file_root(root_id, grant)?,
-            text_receipts:self.text_format_for_path(grant,&self.admitted_file_root(root_id,grant)?,&path),
+            text_receipts:if retained_lease || params["raw"] == true && params.get("startLine").is_none() { Default::default() } else { self.text_format_for_path(grant,&self.admitted_file_root(root_id,grant)?,&path)? },
             use_text_receipts:params["encoding"].as_str().is_none_or(|e|e=="auto"),
             grant: grant.clone(),
             leases: self.file_leases.values().cloned().collect(),

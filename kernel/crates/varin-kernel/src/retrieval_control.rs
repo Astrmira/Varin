@@ -87,7 +87,7 @@ impl ToolExecutor for RetrievalControl {
         let schema = schema();
         if call.name != NAME
             || call.schema_version != schema.version
-            || !frozen.tools.contains(&schema)
+            || !frozen.selects(&schema)
         {
             return Err(error("Retrieval control is not selected in this request"));
         }

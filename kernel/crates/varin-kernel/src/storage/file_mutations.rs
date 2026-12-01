@@ -184,18 +184,17 @@ impl Storage {
             receipt["state"] = serde_json::to_value(state)?;
             receipt.as_object_mut().unwrap().remove("stateJson");
         }
-        if let Some(object) = receipt.as_object_mut() {
-            object.remove("__nativeRequestHash");
-            object.remove("__nativeGrantId");
-            object.remove("__nativeEpoch");
-            object.remove("__textReceipt");
-            object.remove("__textBranchId");
-            object.remove("__textBranchPath");
+        let journal=super::text_commit::Journal::of(&receipt);
+        let format=journal.format().clone();
+        let conversion=journal.conversion().clone();
+        if !format.is_null() {
+            if let (Some(raw),Some(encoding))=(receipt["readVersion"].as_str(),format["encoding"].as_str()) {
+                receipt["readVersion"]=json!(text_read_version(raw,encoding));
+            }
+            receipt["format"]=format;
         }
-        if let Some(format)=receipt.get("__textFormat").cloned(){if let (Some(raw),Some(encoding))=(receipt["readVersion"].as_str(),format["encoding"].as_str()){receipt["readVersion"]=json!(text_read_version(raw,encoding));}receipt["format"]=format;receipt.as_object_mut().unwrap().remove("__textFormat");}
-        receipt.as_object_mut().unwrap().remove("__textSourceFormat");
-        if let Some(conversion)=receipt.as_object_mut().unwrap().remove("__textConversion"){receipt["textConversion"]=conversion;}
-        receipt.as_object_mut().unwrap().retain(|key,_|!key.starts_with("__"));
+        if !conversion.is_null() { receipt["textConversion"]=conversion; }
+        receipt.as_object_mut().unwrap().retain(|key,_|key!="textMutation" && !key.starts_with("__"));
         receipt["path"] = json!(path);
         Ok(receipt)
     }

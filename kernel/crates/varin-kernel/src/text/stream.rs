@@ -21,17 +21,22 @@ impl Utf8Page {
         let end = start
             .saturating_add(params["length"].as_u64().unwrap_or(size))
             .min(size);
+        let lines = params["startLine"]
+            .as_u64()
+            .map(|n| (n, params["endLine"].as_u64().unwrap_or(u64::MAX)));
         Self {
             bytes: vec![],
             base: start.saturating_sub(3),
             end: end.saturating_add(3), // One partial UTF-8 scalar on either side.
-            lines: params["startLine"]
-                .as_u64()
-                .map(|n| (n, params["endLine"].as_u64().unwrap_or(u64::MAX))),
+            lines,
             line: 1,
             last_selected: None,
             after_cr: false,
-            overflow: false,
+            // An initial BOM is omitted from text. All remaining bytes in
+            // this requested interval must fit even before scalar alignment.
+            overflow: lines.is_none()
+                && end.saturating_sub(start.max(3))
+                    > crate::protocol::MAX_BLOB_RESPONSE_BYTES as u64,
         }
     }
     pub(crate) fn push(&mut self, at: u64, chunk: &[u8]) {
@@ -51,12 +56,12 @@ impl Utf8Page {
                         self.base = at + i as u64;
                     }
                     self.last_selected = Some(self.line);
-                    self.bytes.push(byte);
-                    if self.bytes.len() > crate::protocol::MAX_BLOB_RESPONSE_BYTES + 3 {
+                    if self.bytes.len() == crate::protocol::MAX_BLOB_RESPONSE_BYTES + 3 {
                         self.overflow = true;
-                        self.bytes.clear();
+                        self.bytes = Vec::new();
                         return;
                     }
+                    self.bytes.push(byte);
                 }
                 self.after_cr = byte == b'\r';
                 if byte == b'\n' {
@@ -67,6 +72,13 @@ impl Utf8Page {
             let from = self.base.saturating_sub(at).min(chunk.len() as u64) as usize;
             let to = self.end.saturating_sub(at).min(chunk.len() as u64) as usize;
             if from < to {
+                // The capture includes up to three bytes on each side for scalar
+                // boundaries. finish() checks the exact decoded response length.
+                if self.bytes.len() + (to - from) > crate::protocol::MAX_BLOB_RESPONSE_BYTES + 6 {
+                    self.overflow = true;
+                    self.bytes = Vec::new();
+                    return;
+                }
                 self.bytes.extend_from_slice(&chunk[from..to]);
             }
         }
@@ -135,6 +147,22 @@ impl Utf8Page {
             result["nextLine"] = json!(last.filter(|_| next < size).map(|n| n + 1));
         }
         Ok(result)
+    }
+}
+
+#[cfg(test)]
+#[test]
+fn oversized_utf8_byte_ranges_stop_retaining_chunks() {
+    let limit = crate::protocol::MAX_BLOB_RESPONSE_BYTES;
+    let size = (limit * 4) as u64;
+    let chunk = vec![b'x'; 128 * 1024];
+    for request in [json!({}), json!({"offset":7,"length":u64::MAX})] {
+        let mut page = Utf8Page::new(&request, size);
+        for at in (0..size).step_by(chunk.len()) {
+            page.push(at, &chunk);
+            assert!(page.bytes.len() <= limit + 6);
+        }
+        assert!(page.overflow && page.bytes.is_empty());
     }
 }
 
@@ -379,7 +407,7 @@ pub(crate) fn page<R: Read + Seek + ?Sized>(
         let offset = value["offset"].as_u64().unwrap();
         let end = value["nextOffset"].as_u64().unwrap();
         reader.seek(SeekFrom::Start(offset))?;
-        let mut bytes = vec![0; (end - offset) as usize];
+        let mut bytes = raw_response_buffer(end - offset)?;
         reader.read_exact(&mut bytes)?;
         value.as_object_mut().unwrap().remove("text");
         value.as_object_mut().unwrap().remove("format");
@@ -392,7 +420,7 @@ pub(crate) fn page<R: Read + Seek + ?Sized>(
             return Err(KernelError::Operation("Cannot locate text lines in uninterpretable bytes; use an explicit encoding or an offset/length raw range".into()));
         }
         reader.seek(SeekFrom::Start(start))?;
-        let mut bytes = vec![0; (end - start) as usize];
+        let mut bytes = raw_response_buffer(end - start)?;
         for part in bytes.chunks_mut(128 * 1024) {
             check()?;
             reader.read_exact(part)?;
@@ -495,4 +523,11 @@ pub(crate) fn page<R: Read + Seek + ?Sized>(
         });
     }
     Ok(result)
+}
+
+fn raw_response_buffer(length: u64) -> Result<Vec<u8>, KernelError> {
+    if length > crate::protocol::MAX_BLOB_RESPONSE_BYTES as u64 {
+        return Err(KernelError::Operation("Requested bytes exceed one response frame; request a smaller range".into()));
+    }
+    Ok(vec![0; length as usize])
 }

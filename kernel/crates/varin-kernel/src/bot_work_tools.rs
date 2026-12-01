@@ -59,7 +59,7 @@ impl ToolExecutor for Tools {
             .capture_tool_invocation(context, &call.call_id)
             .map_err(error)?;
         let snapshot = read.load().map_err(error)?;
-        if snapshot.call != *call || !snapshot.tools.contains(&schema()) {
+        if snapshot.call != *call || !snapshot.tools.iter().any(|s| s.same_execution_contract(&schema())) {
             return Err(error("matter invocation changed"));
         }
         self.catalog
@@ -80,7 +80,7 @@ impl ToolExecutor for Tools {
         }
         if call.name != selected.name
             || call.schema_version != selected.version
-            || !request.tools.contains(&selected)
+            || !request.selects(&selected)
         {
             return Err(error("matters was not selected in this request"));
         }

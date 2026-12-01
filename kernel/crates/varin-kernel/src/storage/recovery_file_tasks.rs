@@ -698,7 +698,7 @@ impl Task {
                     let inspectable = self.control(owner, move |_, s| {
                         let row = s.operation_get(&json!({"operationId":id}))?;
                         Ok(row["state"] == "started"
-                            && row["result"]["intent"]["__nativeRequestHash"].is_string())
+                            && super::text_commit::Journal::of(&row["result"]["intent"]).hash().is_string())
                     })?;
                     if !inspectable {
                         return Ok(Value::Null);

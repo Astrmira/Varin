@@ -109,7 +109,7 @@ impl Reader {
 impl ToolExecutor for Reader {
     fn bind_call(self: Arc<Self>, call: &ToolCall, frozen: &FrozenToolContext, cancel: &CancellationToken) -> Result<Box<dyn PreparedToolCall>, ExecutionError> {
         if call.name != self.schema.name || !frozen.tools.iter().any(|schema| {
-            schema == &self.schema && call.schema_version == schema.version
+            schema.same_execution_contract(&self.schema) && call.schema_version == schema.version
                 || call.schema_version == "1" && schema.name == call.name && schema.version == "1"
         }) {
             return Err(error("file reader is not selected in this invocation"));

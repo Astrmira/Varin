@@ -186,6 +186,7 @@ impl Storage {
             Self::validate_catalog_schema(&conn)?;
         }
         conn.execute_batch(CATALOG_QUERY_INDEXES)?;
+        conn.execute_batch(include_str!("text_formats.sql"))?;
         for directory in ["objects", "staging"] {
             fs::create_dir_all(root.join(directory))?;
         }
@@ -242,7 +243,7 @@ impl Storage {
         // A process may have exited after the SQLite commit and before the
         // object unlink. Retry durable cleanup on the next owner start; a
         // failure remains visible through health instead of being swallowed.
-        storage.load_text_format_receipts()?;
+        storage.load_text_sequence()?;
         storage.refresh_process_records()?;
         storage.recover_workspace_adoptions()?;
         storage.recover_native_handoffs()?;

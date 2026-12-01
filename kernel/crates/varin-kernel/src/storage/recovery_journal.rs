@@ -158,9 +158,9 @@ impl Storage {
         operation: &str,
         intent: &Value,
     ) -> Result<(), KernelError> {
-        let Some(turn) = intent.get("__recoveryTurn") else {
-            return Ok(());
-        };
+        let journal=super::text_commit::Journal::of(intent);
+        let turn=journal.turn();
+        if turn.is_null() { return Ok(()); }
         let workspace = turn["workspaceId"]
             .as_str()
             .ok_or_else(|| KernelError::Storage("journal workspace missing".into()))?;
@@ -186,7 +186,7 @@ impl Storage {
         let existing:Option<(String,Option<String>)>=self.conn.query_row("SELECT before_json,after_json FROM recovery_changes WHERE workspace_id=?1 AND checkpoint_id=?2 AND path=?3",params![workspace,checkpoint,path],|r|Ok((r.get(0)?,r.get(1)?))).optional()?;
         if let Some((_, after)) = &existing {
             let continuous = match after {
-                Some(after) if intent["textChoice"].is_boolean() =>
+                Some(after) if journal.is_text_write() =>
                     super::text_commit::same_content(&serde_json::from_str(after)?, &serde_json::from_value(before.clone())?),
                 Some(after) => serde_json::from_str::<Value>(after)? == before,
                 None => false,
@@ -196,7 +196,7 @@ impl Storage {
             }
         } else {
             let now = chrono_like_now();
-            self.conn.execute("INSERT INTO recovery_changes(workspace_id,checkpoint_id,path,execution_id,tool_name,mutation_id,before_json,state,created_at,updated_at,revision) VALUES(?1,?2,?3,?4,?5,?6,?7,'before',?8,?8,1)",params![workspace,checkpoint,path,execution,intent["__recoveryTool"].as_str().unwrap_or("file_write"),operation,serde_json::to_string(&before)?,now])?;
+            self.conn.execute("INSERT INTO recovery_changes(workspace_id,checkpoint_id,path,execution_id,tool_name,mutation_id,before_json,state,created_at,updated_at,revision) VALUES(?1,?2,?3,?4,?5,?6,?7,'before',?8,?8,1)",params![workspace,checkpoint,path,execution,journal.tool().as_str().unwrap_or("file_write"),operation,serde_json::to_string(&before)?,now])?;
             if let Some(hash) = before["objectHash"].as_str() {
                 let readable: bool = self.conn.query_row(
                     "SELECT EXISTS(SELECT 1 FROM blobs WHERE hash=?1)",
@@ -211,7 +211,7 @@ impl Storage {
                 self.conn.execute("INSERT INTO recovery_refs(workspace_id,owner_kind,owner_id,slot,object_hash) VALUES(?1,'change',?2,'before',?3)",params![workspace,format!("change:{checkpoint}:{path}"),hash])?;
             }
         }
-        if let Some(owner) = intent["__recoveryBeforeOwner"].as_str() {
+        if let Some(owner) = journal.before_owner().as_str() {
             self.conn.execute(
                 "DELETE FROM object_owners WHERE owner_id=?1 AND workspace_id=?2",
                 params![owner, workspace],
@@ -226,9 +226,8 @@ impl Storage {
         intent: &Value,
         receipt: &Value,
     ) -> Result<(), KernelError> {
-        let Some(turn) = intent.get("__recoveryTurn") else {
-            return Ok(());
-        };
+        let turn=super::text_commit::Journal::of(intent).turn();
+        if turn.is_null() { return Ok(()); }
         let workspace = turn["workspaceId"]
             .as_str()
             .ok_or_else(|| KernelError::Storage("journal workspace missing".into()))?;
