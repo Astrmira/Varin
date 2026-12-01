@@ -1,4 +1,5 @@
 import { afterEach, describe, expect, test } from 'vitest';
+import { switchRuntimeEndpoint } from '@varin/application-client';
 import { useTerminalStore } from './useTerminalStore';
 
 const setup = () => {
@@ -161,5 +162,39 @@ describe('terminal state reconciliation', () => {
     expect(restored.sessions.get('/repo')?.activeTabId).toBe(local);
     expect(restored.sessions.get('/repo')?.tabs[0]).toMatchObject({ closePolicy: 'destroy', terminalSessionId: null, source: null });
     expect(restored.sessions.has('/attached-only')).toBe(false);
+  });
+
+  test('Host changes retain ordinary tab layout and drop live terminal state', async () => {
+    const previousFetch = globalThis.fetch;
+    globalThis.fetch = async () => new Response(null, { status: 404 });
+    const connect = (host: string) => switchRuntimeEndpoint({
+      apiBaseUrl: `http://${host}.test`,
+      runtimeKey: host,
+    });
+    try {
+      connect('terminal-a');
+      const tab = setup();
+      const original = useTerminalStore.getState();
+      original.setTabLabel('/repo', tab, 'A shell');
+      original.setTabSessionId('/repo', tab, 'a-running');
+      original.replaceBuffer('/repo', tab, 'from A', 1);
+      original.attachExistingSession('/repo', 'attached', 'A job');
+
+      connect('terminal-b');
+      expect(useTerminalStore.getState().getDirectoryState('/repo')).toBeUndefined();
+      original.setTabLabel('/repo', tab, 'late response');
+      setup();
+      expect(useTerminalStore.getState().getActiveTab('/repo')?.label).toBe('Terminal');
+
+      connect('terminal-a');
+      const restored = useTerminalStore.getState();
+      expect(restored.getDirectoryState('/repo')?.tabs).toHaveLength(1);
+      expect(restored.getActiveTab('/repo')).toMatchObject({ label: 'A shell', terminalSessionId: null });
+      expect(restored.getBuffer('/repo', tab)).toBe(restored.getBuffer('/repo', 'missing'));
+    } finally {
+      switchRuntimeEndpoint({ apiBaseUrl: '', runtimeKey: 'url:default' });
+      await new Promise<void>(resolve => setTimeout(resolve, 0));
+      globalThis.fetch = previousFetch;
+    }
   });
 });

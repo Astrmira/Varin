@@ -1,6 +1,5 @@
-import {disposeManagedTerminalSubscriptions,isManagedTerminal,createManagedTerminal,managedTerminalCommand,subscribeManagedTerminal} from './managedTerminalApi';
-import {decodeManagedTerminalRef} from '@varin/application-client';
-import { TERMINAL_PROTOCOL_VERSION } from '@varin/application-client';
+import { isManagedTerminal, createManagedTerminal, managedTerminalCommand, subscribeManagedTerminal } from './managedTerminalApi';
+import { decodeManagedTerminalRef, getActiveHostSession, getHostSessionResource, TERMINAL_PROTOCOL_VERSION } from '@varin/application-client';
 import type { CreateTerminalOptions, TerminalError, TerminalHandlers, TerminalSession, TerminalShellOption, TerminalStreamEvent } from '@varin/application-client';
 import { openRuntimeWebSocket } from './relay/runtime-socket';
 import type { RelayTunnelWebSocket } from './relay/tunnel-client';
@@ -357,18 +356,24 @@ export class TerminalTransport {
   private closeSocket(): void { this.stopKeepalive(); const socket = this.socket; this.socket = null; if (socket) { this.rejectWrites(socket, 'Terminal view disconnected before input confirmation; input was not retried'); if (socket.readyState === SOCKET_CONNECTING || socket.readyState === SOCKET_OPEN) socket.close(); } }
 }
 
-let transport = new TerminalTransport();
+const transportKey = Symbol('Host terminal transport');
+const getTerminalTransport = () => getHostSessionResource(transportKey, signal => {
+  const transport = new TerminalTransport();
+  signal.addEventListener('abort', () => transport.dispose(), { once: true });
+  return transport;
+});
 
 export async function createTerminalSession(options: CreateTerminalOptions): Promise<TerminalSession> {
-  if(options.resourceOwner?.kind==='managed_host')return createManagedTerminal(options);
-  const response = await runtimeFetch('/api/terminal/create', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(options) });
-  if (!response.ok) throw await responseError(response, 'Failed to create terminal session');
-  return response.json() as Promise<TerminalSession>;
+  const signal = getActiveHostSession().controller.signal;
+  if (options.resourceOwner?.kind === 'managed_host') return createManagedTerminal(options, signal);
+  return readSession(await command('/api/terminal/create', 'POST', options, signal, 'Failed to create terminal session'), signal);
 }
 export async function listTerminalShells(): Promise<TerminalShellOption[]> {
-  const response = await runtimeFetch('/api/terminal/shells', { cache: 'no-store' });
+  const signal = getActiveHostSession().controller.signal;
+  const response = await runtimeFetch('/api/terminal/shells', { cache: 'no-store', signal });
   if (!response.ok) throw await responseError(response, 'Failed to list terminal shells');
   const payload = await response.json().catch(() => []);
+  signal.throwIfAborted();
   return Array.isArray(payload)
     ? payload.filter((entry): entry is TerminalShellOption => (
         entry && typeof entry === 'object' && isTerminalShell(entry.id) && typeof entry.name === 'string'
@@ -376,29 +381,85 @@ export async function listTerminalShells(): Promise<TerminalShellOption[]> {
       ))
     : [];
 }
-export function connectTerminalStream(sessionId: string, onEvent: TerminalHandlers['onEvent'], onError?: TerminalHandlers['onError']): () => void { return isManagedTerminal(sessionId)?subscribeManagedTerminal(sessionId,onEvent,onError):transport.subscribe(sessionId, { onEvent, onError }); }
-export async function sendTerminalInput(sessionId: string, data: string): Promise<void> { if(isManagedTerminal(sessionId)){await managedTerminalCommand(sessionId,{action:'write',data,inputId:crypto.randomUUID()});return;} await transport.write(sessionId, data); }
+export function connectTerminalStream(sessionId: string, onEvent: TerminalHandlers['onEvent'], onError?: TerminalHandlers['onError']): () => void {
+  return isManagedTerminal(sessionId)
+    ? subscribeManagedTerminal(sessionId, onEvent, onError)
+    : getTerminalTransport().subscribe(sessionId, { onEvent, onError });
+}
 
-async function command(path: string, method: string, body?: unknown): Promise<Response> {
-  const options: RequestInit = { method };
+export async function sendTerminalInput(sessionId: string, data: string): Promise<void> {
+  if (isManagedTerminal(sessionId)) {
+    await managedTerminalCommand(sessionId, { action: 'write', data, inputId: crypto.randomUUID() });
+    return;
+  }
+  await getTerminalTransport().write(sessionId, data);
+}
+
+async function command(path: string, method: string, body?: unknown, signal = getActiveHostSession().controller.signal, fallback = 'Terminal command failed'): Promise<Response> {
+  signal.throwIfAborted();
+  const options: RequestInit = { method, signal };
   if (body !== undefined) {
     options.headers = { 'Content-Type': 'application/json' };
     options.body = JSON.stringify(body);
   }
   const response = await runtimeFetch(path, options);
-  if (!response.ok) throw await responseError(response, 'Terminal command failed');
+  signal.throwIfAborted();
+  if (!response.ok) throw await responseError(response, fallback);
   return response;
 }
-export async function resizeTerminal(sessionId: string, cols: number, rows: number): Promise<void> { if(isManagedTerminal(sessionId)){await managedTerminalCommand(sessionId,{action:'resize',cols,rows});return;} await command(`/api/terminal/${sessionId}/resize`, 'POST', { cols, rows }); }
-export async function updateTerminalAppearance(sessionId: string, appearance: Pick<CreateTerminalOptions, 'themeMode' | 'terminalBackground' | 'terminalForeground'>): Promise<void> { if(isManagedTerminal(sessionId)){await managedTerminalCommand(sessionId,{action:'appearance',...appearance});return;} await command(`/api/terminal/${sessionId}/appearance`, 'POST', appearance); }
-export async function closeTerminal(sessionId: string): Promise<void> {if(isManagedTerminal(sessionId)){await managedTerminalCommand(sessionId,{action:'close'});return;} await command(`/api/terminal/${sessionId}`, 'DELETE'); transport.forget(sessionId); }
-export async function restartTerminalSession(currentSessionId: string, options: CreateTerminalOptions): Promise<TerminalSession> { const ref=decodeManagedTerminalRef(currentSessionId);if(ref){await managedTerminalCommand(currentSessionId,{action:'close'});return createManagedTerminal({...options,resourceOwner:ref.resourceOwner,sessionId:crypto.randomUUID()});} return (await command(`/api/terminal/${currentSessionId}/restart`, 'POST', options)).json() as Promise<TerminalSession>; }
+async function readSession(response: Response, signal: AbortSignal): Promise<TerminalSession> {
+  const session = await response.json() as TerminalSession;
+  signal.throwIfAborted();
+  return session;
+}
+
+export async function resizeTerminal(sessionId: string, cols: number, rows: number): Promise<void> {
+  if (isManagedTerminal(sessionId)) {
+    await managedTerminalCommand(sessionId, { action: 'resize', cols, rows });
+    return;
+  }
+  await command(`/api/terminal/${sessionId}/resize`, 'POST', { cols, rows });
+}
+
+export async function updateTerminalAppearance(sessionId: string, appearance: Pick<CreateTerminalOptions, 'themeMode' | 'terminalBackground' | 'terminalForeground'>): Promise<void> {
+  if (isManagedTerminal(sessionId)) {
+    await managedTerminalCommand(sessionId, { action: 'appearance', ...appearance });
+    return;
+  }
+  await command(`/api/terminal/${sessionId}/appearance`, 'POST', appearance);
+}
+
+export async function closeTerminal(sessionId: string): Promise<void> {
+  if (isManagedTerminal(sessionId)) {
+    await managedTerminalCommand(sessionId, { action: 'close' });
+    return;
+  }
+  const transport = getTerminalTransport();
+  await command(`/api/terminal/${sessionId}`, 'DELETE');
+  transport.forget(sessionId);
+}
+
+export async function restartTerminalSession(currentSessionId: string, options: CreateTerminalOptions): Promise<TerminalSession> {
+  const signal = getActiveHostSession().controller.signal;
+  const ref = decodeManagedTerminalRef(currentSessionId);
+  if (ref) {
+    await managedTerminalCommand(currentSessionId, { action: 'close' }, signal);
+    return createManagedTerminal({ ...options, resourceOwner: ref.resourceOwner, sessionId: crypto.randomUUID() }, signal);
+  }
+  return readSession(await command(`/api/terminal/${currentSessionId}/restart`, 'POST', options, signal), signal);
+}
+
 export async function forceKillTerminal(options: { sessionId?: string; cwd?: string }): Promise<void> {
-  if(options.sessionId&&isManagedTerminal(options.sessionId)){await managedTerminalCommand(options.sessionId,{action:'close',force:true});return;}
-  const response = await command('/api/terminal/force-kill', 'POST', options);
+  if (options.sessionId && isManagedTerminal(options.sessionId)) {
+    await managedTerminalCommand(options.sessionId, { action: 'close', force: true });
+    return;
+  }
+  const signal = getActiveHostSession().controller.signal;
+  const transport = getTerminalTransport();
+  const response = await command('/api/terminal/force-kill', 'POST', options, signal);
   const result = await response.json().catch(() => null) as { killedSessionIds?: unknown } | null;
+  signal.throwIfAborted();
   if (Array.isArray(result?.killedSessionIds)) {
     for (const sessionId of result.killedSessionIds) if (typeof sessionId === 'string') transport.forget(sessionId);
   } else if (options.sessionId) transport.forget(options.sessionId);
 }
-export function disposeTerminalInputTransport(): void { disposeManagedTerminalSubscriptions(); transport.dispose(); transport = new TerminalTransport(); }

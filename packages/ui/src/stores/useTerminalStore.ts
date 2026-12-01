@@ -1,8 +1,10 @@
-import { create } from 'zustand';
-import { devtools, persist, createJSONStorage } from 'zustand/middleware';
+import { useSyncExternalStore } from 'react';
+import { createStore, useStore } from 'zustand';
+import { persist, createJSONStorage } from 'zustand/middleware';
 import type { PersistStorage } from 'zustand/middleware';
 import type { SourceResourceOwner } from '@varin/protocol';
 import type { ThreadIdentity } from '@varin/application-client';
+import { getHostSessionResource, getRuntimeEndpointGeneration, getRuntimeKey, subscribeRuntimeEndpointChanged } from '@varin/application-client';
 
 import { getSafeSessionStorage } from '@/stores/utils/safeStorage';
 
@@ -127,7 +129,6 @@ const dropBufferKeys = (
   return next;
 };
 const TERMINAL_STORE_NAME = 'terminal-store';
-let hydrationListenerAttached = false;
 let fallbackTabId = 0;
 
 const createTerminalTabId = (): string => {
@@ -205,45 +206,46 @@ const findTabIndex = (state: DirectoryTerminalState, tabId: string): number =>
  * `nextTabId` are persisted, so reuse the previous projection whenever both are
  * referentially unchanged and skip the write for an unchanged projection.
  */
-let lastPartializeInput: { sessions: unknown; nextTabId: number } | null = null;
-let lastPartializeResult: PersistedTerminalStoreState | null = null;
+const createTerminalProjection = () => {
+  let lastPartializeInput: { sessions: unknown; nextTabId: number } | null = null;
+  let lastPartializeResult: PersistedTerminalStoreState | null = null;
+  return (state: TerminalStore): PersistedTerminalStoreState => {
+    if (
+      lastPartializeResult
+      && lastPartializeInput?.sessions === state.sessions
+      && lastPartializeInput.nextTabId === state.nextTabId
+    ) {
+      return lastPartializeResult;
+    }
 
-const partializeTerminalStore = (state: TerminalStore): PersistedTerminalStoreState => {
-  if (
-    lastPartializeResult
-    && lastPartializeInput?.sessions === state.sessions
-    && lastPartializeInput.nextTabId === state.nextTabId
-  ) {
-    return lastPartializeResult;
-  }
+    const result: PersistedTerminalStoreState = {
+      // Attached jobs retain their identity at the Host. Persisting only their
+      // layout would turn them into new local shells after hydration.
+      sessions: Array.from(state.sessions.entries()).flatMap(([directory, dirState]) => {
+        const tabs = dirState.tabs.filter(tab => tab.closePolicy === 'destroy');
+        return tabs.length === 0 ? [] : [[
+          directory,
+          {
+            activeTabId: tabs.some(tab => tab.id === dirState.activeTabId) ? dirState.activeTabId : tabs[0].id,
+            tabs: tabs.map((tab) => ({
+              id: tab.id,
+              label: tab.label,
+              iconKey: tab.iconKey,
+              createdAt: tab.createdAt,
+            })),
+          },
+        ] as [string, PersistedDirectoryTerminalState]];
+      }),
+      nextTabId: state.nextTabId,
+    };
 
-  const result: PersistedTerminalStoreState = {
-    // Attached jobs retain their identity at the Host. Persisting only their
-    // layout would turn them into new local shells after hydration.
-    sessions: Array.from(state.sessions.entries()).flatMap(([directory, dirState]) => {
-      const tabs = dirState.tabs.filter(tab => tab.closePolicy === 'destroy');
-      return tabs.length === 0 ? [] : [[
-        directory,
-        {
-          activeTabId: tabs.some(tab => tab.id === dirState.activeTabId) ? dirState.activeTabId : tabs[0].id,
-          tabs: tabs.map((tab) => ({
-            id: tab.id,
-            label: tab.label,
-            iconKey: tab.iconKey,
-            createdAt: tab.createdAt,
-          })),
-        },
-      ] as [string, PersistedDirectoryTerminalState]];
-    }),
-    nextTabId: state.nextTabId,
+    lastPartializeInput = { sessions: state.sessions, nextTabId: state.nextTabId };
+    lastPartializeResult = result;
+    return result;
   };
-
-  lastPartializeInput = { sessions: state.sessions, nextTabId: state.nextTabId };
-  lastPartializeResult = result;
-  return result;
 };
 
-const createDedupedTerminalStorage = (): PersistStorage<PersistedTerminalStoreState> | undefined => {
+const createDedupedTerminalStorage = (signal: AbortSignal): PersistStorage<PersistedTerminalStoreState> | undefined => {
   const base = createJSONStorage<PersistedTerminalStoreState>(() => getSafeSessionStorage());
   if (!base) return undefined;
 
@@ -251,7 +253,7 @@ const createDedupedTerminalStorage = (): PersistStorage<PersistedTerminalStoreSt
   return {
     getItem: (name) => base.getItem(name),
     setItem: (name, value) => {
-      if (value.state === lastWrittenState) return;
+      if (signal.aborted || value.state === lastWrittenState) return;
       lastWrittenState = value.state;
       return base.setItem(name, value);
     },
@@ -262,10 +264,17 @@ const createDedupedTerminalStorage = (): PersistStorage<PersistedTerminalStoreSt
   };
 };
 
-export const useTerminalStore = create<TerminalStore>()(
-  devtools(
-    persist(
-      (set, get) => ({
+const createTerminalStore = (signal: AbortSignal) => {
+  const runtimeKey = getRuntimeKey();
+  const storageName = runtimeKey === 'local' || runtimeKey === 'url:default'
+    ? TERMINAL_STORE_NAME
+    : `${TERMINAL_STORE_NAME}:${encodeURIComponent(runtimeKey)}`;
+  const store = createStore<TerminalStore>()(persist(
+    (update, get) => {
+      const set = (patch: Partial<TerminalStore> | ((state: TerminalStore) => Partial<TerminalStore>)) => {
+        if (!signal.aborted) update(patch);
+      };
+      return {
         sessions: new Map(),
         buffers: new Map(),
         projectActionRuns: {},
@@ -739,11 +748,12 @@ export const useTerminalStore = create<TerminalStore>()(
         clearAll: () => {
           set({ sessions: new Map(), buffers: new Map(), projectActionRuns: {}, nextChunkId: 1, nextTabId: 1 });
         },
-      }),
+      };
+    },
       {
-        name: TERMINAL_STORE_NAME,
-        storage: createDedupedTerminalStorage(),
-        partialize: partializeTerminalStore,
+        name: storageName,
+        storage: createDedupedTerminalStorage(signal),
+        partialize: createTerminalProjection(),
         merge: (persistedState, currentState) => {
           if (!isRecord(persistedState)) {
             return currentState;
@@ -832,33 +842,44 @@ export const useTerminalStore = create<TerminalStore>()(
           };
         },
       }
-    )
-  )
-);
-
-// Ensure hydration completes even when no persisted state exists.
-if (typeof window !== 'undefined' && !hydrationListenerAttached) {
-  hydrationListenerAttached = true;
-  const persistApi = (
-    useTerminalStore as unknown as {
-      persist?: {
-        hasHydrated?: () => boolean;
-        onFinishHydration?: (cb: () => void) => (() => void) | void;
-      };
-    }
-  ).persist;
+  ));
 
   const markHydrated = () => {
-    if (!useTerminalStore.getState().hasHydrated) {
-      useTerminalStore.setState({ hasHydrated: true });
+    if (!signal.aborted && !store.getState().hasHydrated) {
+      store.setState({ hasHydrated: true });
     }
   };
-
+  const persistApi = store.persist;
   if (persistApi?.hasHydrated?.()) {
     markHydrated();
   } else if (persistApi?.onFinishHydration) {
-    persistApi.onFinishHydration(markHydrated);
+    const stop = persistApi.onFinishHydration(markHydrated);
+    signal.addEventListener('abort', stop, { once: true });
   } else {
     markHydrated();
   }
-}
+  return store;
+};
+
+const terminalStoreKey = Symbol('Host terminal tabs');
+const getTerminalStore = () => getHostSessionResource(terminalStoreKey, createTerminalStore);
+export const useTerminalStore = Object.assign(function useTerminals<T>(selector: (state: TerminalStore) => T): T {
+  useSyncExternalStore(subscribeRuntimeEndpointChanged, getRuntimeEndpointGeneration, getRuntimeEndpointGeneration);
+  return useStore(getTerminalStore(), selector);
+}, {
+  getState: () => getTerminalStore().getState(),
+  setState: (patch: Partial<TerminalStore>) => getTerminalStore().setState(patch),
+  persist: { getOptions: () => getTerminalStore().persist.getOptions() },
+  subscribe(listener: (state: TerminalStore, previous: TerminalStore) => void) {
+    let store = getTerminalStore();
+    let unsubscribe = store.subscribe(listener);
+    const stop = subscribeRuntimeEndpointChanged(() => {
+      const previous = store.getState();
+      unsubscribe();
+      store = getTerminalStore();
+      unsubscribe = store.subscribe(listener);
+      listener(store.getState(), previous);
+    });
+    return () => { unsubscribe(); stop(); };
+  },
+});

@@ -1,6 +1,7 @@
 import { describe, expect, test } from 'vitest';
+import { encodeManagedTerminalRef, switchRuntimeEndpoint } from '@varin/application-client';
 import type { RelayTunnelWebSocket } from './relay/tunnel-client';
-import { TerminalTransport } from './terminalApi';
+import { restartTerminalSession, TerminalTransport } from './terminalApi';
 
 const encoder = new TextEncoder();
 const decoder = new TextDecoder();
@@ -39,6 +40,37 @@ class FakeSocket implements RelayTunnelWebSocket {
 }
 
 const tick = () => new Promise((resolve) => setTimeout(resolve, 0));
+
+test('managed terminal restart keeps both phases on the original connection', async () => {
+  let reached!: () => void;
+  let receive!: (response: Response) => void;
+  const requestArrived = new Promise<void>(resolve => { reached = resolve; });
+  const reply = new Promise<Response>(resolve => { receive = resolve; });
+  const requests: Array<{ url: string; command: unknown }> = [];
+  const previousFetch = globalThis.fetch;
+  globalThis.fetch = async (input, init) => {
+    const url = String(input);
+    if (url.endsWith('/auth/url-token')) return new Response(null, { status: 404 });
+    requests.push({ url, command: JSON.parse(String(init?.body)).command });
+    reached();
+    return reply;
+  };
+  try {
+    switchRuntimeEndpoint({ apiBaseUrl: 'http://coordinator-a.test', runtimeKey: 'first' });
+    const terminal = encodeManagedTerminalRef({ sessionId: 'terminal', resourceOwner: {
+      kind: 'managed_host', hostId: 'target', connectionId: 'pair', endpointIdentity: 'source',
+    } });
+    const restarting = restartTerminalSession(terminal, { cwd: '/repo' });
+    const rejected = expect(restarting).rejects.toMatchObject({ name: 'AbortError' });
+    await requestArrived;
+    switchRuntimeEndpoint({ apiBaseUrl: 'http://coordinator-b.test', runtimeKey: 'second' });
+    receive(Response.json({ id: 'terminal' }));
+    await rejected;
+    expect(requests).toEqual([{ url: 'http://coordinator-a.test/api/terminal/managed', command: { action: 'close' } }]);
+  } finally {
+    globalThis.fetch = previousFetch;
+  }
+});
 
 describe('terminal transport', () => {
   test('hydrates simultaneous subscribers and rejects duplicate sequences', async () => {
