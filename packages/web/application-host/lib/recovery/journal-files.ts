@@ -1,6 +1,7 @@
 import { createHash } from 'node:crypto';
 import fs, { type Dirent } from 'node:fs';
 import path from 'node:path';
+import type { VarinTextFormat } from '@varin/application-client';
 import { RecoveryPrimitiveError } from './errors.js';
 import {
   assertAbsolutePathInWorkspace,
@@ -99,6 +100,7 @@ export const parseNativeFileMetadata=(value:unknown):NativeFileMetadata=>{
 export interface CapturedState {
   path: string;
   state: RecoveryState;
+  textFormat?: VarinTextFormat;
 }
 
 export interface FileHashResult {
@@ -137,8 +139,8 @@ export interface RecoveryFileStore {
     root: string,
     relativePath: string,
     state: RecoveryState,
-    options?: {reservationOperationId?:string},
-  ) => Promise<void>;
+    options?: { operationId?: string; reservationOperationId?: string; expected?: RecoveryState; textFormat?: VarinTextFormat },
+  ) => Promise<RecoveryState | void>;
   captureState: (
     identity: RecoveryIdentity,
     root: string,

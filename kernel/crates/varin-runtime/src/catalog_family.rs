@@ -392,7 +392,7 @@ struct RunsCursor {
 }
 
 pub struct FamilyRead {
-    database: std::path::PathBuf,
+    reader: super::reads::CatalogReadSource,
     content: crate::content::ContentStore,
     _publication: crate::content::ContentPublication,
     epoch: u64,
@@ -580,11 +580,7 @@ impl Catalog {
             }
         };
         Ok(FamilyRead {
-            database: self
-                .db
-                .path()
-                .ok_or_else(|| RuntimeError::Invalid("Catalog has no database".into()))?
-                .into(),
+            reader: self.read_source(),
             content: self.content.clone(),
             _publication: publication,
             epoch: self.epoch,
@@ -633,7 +629,7 @@ impl FamilyRead {
     }
     fn finish(&self, cancel: &dyn Fn() -> bool) -> Result<()> {
         check(cancel)?;
-        let current = super::history_views::current_history_owner(&self.database, self.epoch)?;
+        let current = self.reader.checkout()?;
         if super::principals::thread(&current,&self.caller)?!=self.principal {return Err(RuntimeError::Conflict("Reader principal changed during read".into()));}
         if let Some((target, branch, _)) = &self.target {
             super::threads::require_available(&current, target)?;
@@ -663,12 +659,9 @@ impl FamilyRead {
         }
         check(cancel)
     }
-    fn open(&self, cancel: &dyn Fn() -> bool) -> Result<Connection> {
+    fn open(&self, cancel: &dyn Fn() -> bool) -> Result<super::reads::CatalogReader<'_>> {
         check(cancel)?;
-        let db = Connection::open_with_flags(
-            &self.database,
-            rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY | rusqlite::OpenFlags::SQLITE_OPEN_NO_MUTEX,
-        )?;
+        let db = self.reader.checkout()?;
         db.execute_batch("BEGIN")?;
         let epoch: u64 = db.query_row("SELECT epoch FROM runtime_meta WHERE id=1", [], |row| {
             read_number(row, 0)
@@ -1583,7 +1576,10 @@ impl FamilyRead {
     pub fn item(self, request: ItemRequest, cancel: &dyn Fn() -> bool) -> Result<ItemPage> {
         let (anchor, item) = self.original_item(request.run_id.as_deref(), request.anchor.as_deref(), &request.item_id, cancel)?;
         let (body, _, _) = self.semantic(&item, cancel)?;
-        let attachments = super::attachments::history_attachments_with_report(&self.open(cancel)?, &item, &body)?;
+        let attachments = {
+            let db = self.open(cancel)?;
+            super::attachments::history_attachments_with_report(&db, &item, &body)?
+        };
         check(cancel)?;
         let text = serde_json::to_string(&body)?;
         let offset = request.offset.unwrap_or(0);

@@ -164,7 +164,7 @@ pub(super) type AttentionCache =
     std::sync::Arc<std::sync::Mutex<Option<(AttentionGeneration, AttentionSnapshot)>>>;
 /// Capture only location/owner under the Catalog mutex. SQL and serialization run on a worker.
 pub struct AttentionRead {
-    database: std::path::PathBuf,
+    reader: super::reads::CatalogReadSource,
     epoch: u64,
     generation: Option<AttentionGeneration>,
     cache: AttentionCache,
@@ -181,7 +181,7 @@ impl Catalog {
                 changes: self.db.total_changes(),
             });
         AttentionRead {
-            database: self.database_path.clone(),
+            reader: self.read_source(),
             epoch: self.epoch,
             generation,
             cache: self.attention_cache.clone(),
@@ -251,7 +251,7 @@ impl AttentionRead {
             if generation == *previous && snapshot.epoch == self.epoch {
                 check(cancel)?;
                 // Unchanged data, but this read must still belong to the current owner.
-                history_views::current_history_owner(&self.database, self.epoch)?;
+                self.reader.checkout()?;
                 return Ok(snapshot.clone());
             }
         }
@@ -266,12 +266,9 @@ impl AttentionRead {
         sql_cancel: Option<std::sync::Arc<std::sync::atomic::AtomicBool>>,
     ) -> Result<AttentionSnapshot> {
         check(cancel)?;
-        let mut db = history_views::current_history_owner(&self.database, self.epoch)?;
+        let mut db = self.reader.checkout()?;
         if let Some(signal) = sql_cancel {
-            db.progress_handler(
-                1000,
-                Some(move || signal.load(std::sync::atomic::Ordering::Acquire)),
-            )?;
+            db.cancel_on(signal)?;
         }
         db.execute_batch("BEGIN")?;
         // The first read establishes the same SQLite cut for cursor, rows, entries and counts.
@@ -753,7 +750,7 @@ impl AttentionRead {
             unknown_effects: items.iter().filter(|i| i.kind == "effect_unknown").count(),
         };
         check(cancel)?;
-        history_views::current_history_owner(&self.database, self.epoch)?;
+        self.reader.checkout()?;
         Ok(AttentionSnapshot {
             epoch,
             event_cursor,

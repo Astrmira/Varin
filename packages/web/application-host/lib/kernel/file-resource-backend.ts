@@ -284,6 +284,7 @@ export class KernelFileResourceBackend implements RecoveryFileStore {
     const result: CapturedState & { ownerId?: string } = {
       path: resolved.relative,
       state: captured.state,
+      ...(isDocumentTextFormat(value.textFormat) ? { textFormat: value.textFormat } : {}),
       ...(typeof value.ownerId === "string" ? { ownerId: value.ownerId } : {}),
     };
     lease.observed.set(relative, result.state);
@@ -323,7 +324,7 @@ export class KernelFileResourceBackend implements RecoveryFileStore {
     identity: RecoveryIdentity,
     relativePath: string,
     state: RecoveryState,
-    options: { expected?: RecoveryState; ownerId?: string; recordId?: string; slot?: string; operationId?: string; reservationOperationId?: string; journalBinding?: KernelFileApplyParams['journalBinding'] } = {},
+    options: { expected?: RecoveryState; textFormat?: KernelFileApplyParams['recoveryTextFormat']; ownerId?: string; recordId?: string; slot?: string; operationId?: string; reservationOperationId?: string; journalBinding?: KernelFileApplyParams['journalBinding'] } = {},
   ): Promise<{ status: "applied" | "conflict"; state: RecoveryState }> {
     await this.assertApplyState(identity, relativePath, state);
     const resolved = await this.relativePathFor(identity, relativePath);
@@ -342,6 +343,7 @@ export class KernelFileResourceBackend implements RecoveryFileStore {
       targetJson: JSON.stringify(state),
       ...(options.reservationOperationId ? {reservationOperationId:options.reservationOperationId} : {}),
       ...(options.journalBinding ? { journalBinding: options.journalBinding } : {}),
+      ...(options.textFormat ? { recoveryTextFormat: options.textFormat } : {}),
       ...(expected ? { expectedJson: JSON.stringify(expected) } : {}),
       ...(options.ownerId ? { ownerId: options.ownerId } : {}),
       ...(options.recordId ? { recordId: options.recordId, slot: options.slot } : {}),

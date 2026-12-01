@@ -140,7 +140,11 @@ fn file_operation_identity(params_value: &Value) -> Result<(Value, String), Kern
     // The first writer owns artifact provenance; an already admitted operation
     // may be observed with a new grant without changing its original arguments.
     let mut arguments = identity.clone();
-    if let Some(object) = arguments.as_object_mut() { object.remove("__artifactGrantId"); object.remove("__textAdmission"); }
+    if let Some(object) = arguments.as_object_mut() {
+        object.remove("__artifactGrantId");
+        object.remove("__textAdmission");
+        object.remove("restoredText");
+    }
     if let Some(text)=arguments.get_mut("textMutation").and_then(Value::as_object_mut) { text.remove("admission"); }
     let hash = hash_json(&arguments)?;
     Ok((identity, hash))
@@ -149,12 +153,20 @@ fn file_operation_identity(params_value: &Value) -> Result<(Value, String), Kern
 pub(super) fn parse_file_params<T: DeserializeOwned>(
     params_value: &Value,
 ) -> Result<T, KernelError> {
+    if params_value.get("__pathScopes").is_none() {
+        return Ok(T::deserialize(params_value)?);
+    }
+    Ok(T::deserialize(&file_params_value(params_value))?)
+}
+
+pub(super) fn parse_persisted_file_effect<T: DeserializeOwned>(params_value: &Value) -> Result<T, KernelError> {
     let mut value = file_params_value(params_value);
-    // This field is injected only by the typed native adapter. Public wire DTO
-    // validation rejects it; it remains part of the durable intent identity.
+    // Historical effects put their receipt metadata beside method arguments.
+    // Preserve that durable identity while decoding only the method fields.
     if let Some(object) = value.as_object_mut() {
         object.remove("__nativeRequestHash");
         object.remove("textMutation");
+        object.remove("restoredText");
         object.remove("textChoice");
         object.remove("__textFormat");
         object.remove("__textConversion");

@@ -731,6 +731,10 @@ impl Storage {
     }
 
     pub(super) fn branch_read(&self, params: &Value) -> Result<Value, KernelError> {
+        self.branch_read_scoped(params, None)
+    }
+
+    pub(super) fn branch_read_scoped(&self, params: &Value, scopes: Option<&[String]>) -> Result<Value, KernelError> {
         let branch_id = params
             .get("branchId")
             .and_then(Value::as_str)
@@ -761,22 +765,12 @@ impl Storage {
             (branch.head_revision, branch.head_root.clone(), "current")
         };
         let requested = params.get("paths").and_then(Value::as_array);
-        let scopes = params
-            .get("__pathScopes")
-            .and_then(Value::as_array)
-            .map(|values| {
-                values
-                    .iter()
-                    .filter_map(Value::as_str)
-                    .map(str::to_string)
-                    .collect::<Vec<_>>()
-            });
         let mut next_cursor: Option<u64> = None;
         let mut entries = if let Some(paths) = requested {
             let mut selected = Vec::new();
             for path in paths.iter().filter_map(Value::as_str) {
                 let canonical = if path.is_empty() || path == "." { String::new() } else { Self::validate_path(path)?.join("/") };
-                if let Some(scopes) = scopes.as_ref() {
+                if let Some(scopes) = scopes {
                     if !path_metadata_allowed_scopes(scopes, &canonical) {
                         return Err(KernelError::Authorization(format!(
                             "path is outside grant scope: {canonical}"
@@ -810,7 +804,7 @@ impl Storage {
                         .collect::<Vec<_>>()
                 })
                 .unwrap_or_else(|| vec![String::new()]);
-            let requested = Self::scoped_read_roots(&requested, scopes.as_deref())?;
+            let requested = Self::scoped_read_roots(&requested, scopes)?;
             let scoped = self.root_entries_scoped(&root, &requested)?;
             let cursor = params.get("cursor").and_then(Value::as_u64).unwrap_or(0) as usize;
             let page_size = params
@@ -838,7 +832,7 @@ impl Storage {
         };
         self.project_native_entries(branch_id,revision,if requested_revision.is_none(){branch.write_revision}else{-1},&root,None,&mut entries)?;
         let mut response = json!({"branchId": branch_id, "workspaceId": branch.workspace_id, "root": root, "revision": revision, "view": view, "currentRoot": branch.head_root, "headRevision": branch.head_revision, "writeRevision": branch.write_revision, "draftBasePaths": branch.draft_base_paths, "captureScopes": branch.capture_scopes, "createdAt": branch.created_at, "updatedAt": branch.updated_at, "entries": entries, "nextCursor": next_cursor});
-        if let Some(policy) = self.branch_text_policy(branch_id,revision,&root,scopes.as_deref())? { response["textEncoding"] = policy; }
+        if let Some(policy) = self.branch_text_policy(branch_id,revision,&root,scopes)? { response["textEncoding"] = policy; }
         if let Some(parent_ref) = branch.parent_ref {
             response
                 .as_object_mut()
@@ -1483,6 +1477,10 @@ impl Storage {
     }
 
     pub(super) fn pin_read(&self, params: &Value, grant_id: &str) -> Result<Value, KernelError> {
+        self.pin_read_scoped(params, grant_id, None)
+    }
+
+    pub(super) fn pin_read_scoped(&self, params: &Value, grant_id: &str, scopes: Option<&[String]>) -> Result<Value, KernelError> {
         let pin_id = params
             .get("pinId")
             .and_then(Value::as_str)
@@ -1510,23 +1508,12 @@ impl Storage {
                 ));
             }
         }
-        let scopes = params
-            .get("__pathScopes")
-            .and_then(Value::as_array)
-            .map(|values| {
-                values
-                    .iter()
-                    .filter_map(Value::as_str)
-                    .map(str::to_string)
-                    .collect::<Vec<_>>()
-            });
         let mut next_cursor: Option<u64> = None;
         let mut entries = if let Some(paths) = params.get("paths").and_then(Value::as_array) {
             let mut selected = Vec::new();
             for path in paths.iter().filter_map(Value::as_str) {
                 let canonical = if path.is_empty() || path == "." { String::new() } else { Self::validate_path(path)?.join("/") };
                 if scopes
-                    .as_ref()
                     .is_some_and(|scopes| !path_metadata_allowed_scopes(scopes, &canonical))
                 {
                     return Err(KernelError::Authorization(format!(
@@ -1555,7 +1542,7 @@ impl Storage {
                         .collect::<Vec<_>>()
                 })
                 .unwrap_or_else(|| vec![String::new()]);
-            let requested = Self::scoped_read_roots(&requested, scopes.as_deref())?;
+            let requested = Self::scoped_read_roots(&requested, scopes)?;
             let all_entries = self.root_entries_scoped(&root, &requested)?;
             let cursor = params.get("cursor").and_then(Value::as_u64).unwrap_or(0) as usize;
             let page_size = params
@@ -1701,7 +1688,7 @@ impl Storage {
         }))
     }
 
-    pub(super) fn branch_diff(&self, params: &Value) -> Result<Value, KernelError> {
+    pub(super) fn branch_diff(&self, params: &Value, scopes: &[String]) -> Result<Value, KernelError> {
         let left = params
             .get("leftRoot")
             .and_then(Value::as_str)
@@ -1713,57 +1700,43 @@ impl Storage {
         let mut added = Vec::new();
         let mut removed = Vec::new();
         let mut changed = Vec::new();
-        if let Some(scopes) = params
-            .get("__pathScopes")
-            .and_then(Value::as_array)
-            .map(|values| {
-                values
-                    .iter()
-                    .filter_map(Value::as_str)
-                    .map(str::to_string)
-                    .collect::<Vec<_>>()
-            })
-        {
-            let roots = Self::scoped_read_roots(&[String::new()], Some(&scopes))?;
-            for prefix in roots {
-                let segments = if prefix.is_empty() {
-                    Vec::new()
-                } else {
-                    Self::validate_path(&prefix)?
-                };
-                let left_node = self.find_path_node(left, &segments)?;
-                let right_node = self.find_path_node(right, &segments)?;
-                match (left_node, right_node) {
-                    (Some(left_node), Some(right_node)) => self.diff_nodes(
-                        &left_node,
-                        &right_node,
-                        &prefix,
-                        &mut added,
-                        &mut removed,
-                        &mut changed,
-                    )?,
-                    (None, Some(right_node)) => {
-                        let mut entries = Vec::new();
-                        self.walk_path_entries(&right_node, &prefix, &mut entries)?;
-                        added.extend(entries.into_iter().map(|(path, _)| path));
-                    }
-                    (Some(left_node), None) => {
-                        let mut entries = Vec::new();
-                        self.walk_path_entries(&left_node, &prefix, &mut entries)?;
-                        removed.extend(entries.into_iter().map(|(path, _)| path));
-                    }
-                    (None, None) => {}
+        let roots = Self::scoped_read_roots(&[String::new()], Some(scopes))?;
+        for prefix in roots {
+            let segments = if prefix.is_empty() {
+                Vec::new()
+            } else {
+                Self::validate_path(&prefix)?
+            };
+            let left_node = self.find_path_node(left, &segments)?;
+            let right_node = self.find_path_node(right, &segments)?;
+            match (left_node, right_node) {
+                (Some(left_node), Some(right_node)) => self.diff_nodes(
+                    &left_node,
+                    &right_node,
+                    &prefix,
+                    &mut added,
+                    &mut removed,
+                    &mut changed,
+                )?,
+                (None, Some(right_node)) => {
+                    let mut entries = Vec::new();
+                    self.walk_path_entries(&right_node, &prefix, &mut entries)?;
+                    added.extend(entries.into_iter().map(|(path, _)| path));
                 }
+                (Some(left_node), None) => {
+                    let mut entries = Vec::new();
+                    self.walk_path_entries(&left_node, &prefix, &mut entries)?;
+                    removed.extend(entries.into_iter().map(|(path, _)| path));
+                }
+                (None, None) => {}
             }
-            added.sort();
-            added.dedup();
-            removed.sort();
-            removed.dedup();
-            changed.sort();
-            changed.dedup();
-        } else {
-            self.diff_nodes(left, right, "", &mut added, &mut removed, &mut changed)?;
         }
+        added.sort();
+        added.dedup();
+        removed.sort();
+        removed.dedup();
+        changed.sort();
+        changed.dedup();
         Ok(
             json!({"leftRoot": left, "rightRoot": right, "added": added, "removed": removed, "changed": changed}),
         )

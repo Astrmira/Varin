@@ -341,7 +341,7 @@ pub struct Catalog {
     event_observers: std::sync::Arc<std::sync::Mutex<std::collections::BTreeMap<String, std::sync::mpsc::SyncSender<()>>>>,
     attention_cache: attention::AttentionCache,
     context_inspections: context_inspection::InspectionCache,
-    context_readers: std::sync::Arc<context::ContextReaders>,
+    read_connections: std::sync::Arc<reads::ReadConnections>,
 }
 impl Catalog {
     pub fn open(root: impl AsRef<Path>) -> Result<Self> {
@@ -400,7 +400,7 @@ impl Catalog {
             event_observers: Default::default(),
             attention_cache: Default::default(),
             context_inspections: Default::default(),
-            context_readers: Default::default(),
+            read_connections: Default::default(),
             plan_cursor_key: {
                 let mut key = [0; 32];
                 key[..16].copy_from_slice(Uuid::new_v4().as_bytes());
@@ -2182,7 +2182,7 @@ pub mod policy_switch;
 impl Drop for Catalog {
     fn drop(&mut self) {
         if self._owner.is_some() {
-            self.context_readers.close();
+            self.read_connections.close();
         }
         self.content.cancel_collection();
     }

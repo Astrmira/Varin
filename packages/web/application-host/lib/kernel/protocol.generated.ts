@@ -5287,6 +5287,7 @@ export interface KernelExternalFileJournalBinding {
 export interface KernelFileApplyParams {
   journalBinding?: KernelFileJournalBinding;
   externalJournalBinding?: KernelExternalFileJournalBinding;
+  recoveryTextFormat?: KernelTextFormat;
   operationId: string;
   workspaceId: string;
   reservationOperationId?: string;

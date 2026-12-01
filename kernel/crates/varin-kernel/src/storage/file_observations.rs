@@ -857,9 +857,10 @@ impl Storage {
                 .fixed_root
                 .as_ref()
                 .ok_or_else(|| denied("fixed observation pin missing"))?;
-            let pin = self.pin_read(
-                &json!({"pinId":receipt.pin_id,"paths":[r.path],"__pathScopes":grant.path_scopes}),
+            let pin = self.pin_read_scoped(
+                &json!({"pinId":receipt.pin_id,"paths":[r.path]}),
                 &grant.grant_id,
+                Some(&grant.path_scopes),
             )?;
             if pin["root"] != *root {
                 return Err(denied("fixed observation root changed"));

@@ -38,12 +38,20 @@ export type HostSessionOwner = { hostId: string; principalId: string | null };
 /** A selected connection owns its reads and its authenticated data partition. */
 class HostSession {
   readonly controller = new AbortController();
+  private readonly resources = new Map<symbol, unknown>();
   private readonly networkReads = new Map<string, Promise<Response>>();
   private relayReads = new WeakMap<RelayTunnelFetchClient, Map<string, Promise<Response>>>();
   owner: HostSessionOwner | null = null;
   private discovery: Promise<HostSessionOwner | null> | undefined;
 
   constructor(readonly generation: number, readonly apiBaseUrl?: string, readonly runtimeKey?: string) {}
+
+  resource<T>(key: symbol, create: (signal: AbortSignal) => T): T {
+    if (!this.resources.has(key)) {
+      this.resources.set(key, create(this.controller.signal));
+    }
+    return this.resources.get(key) as T;
+  }
 
   readsFor(relay: RelayTunnelFetchClient | null) {
     if (!relay) return this.networkReads;
@@ -62,6 +70,7 @@ class HostSession {
 
   retire() {
     this.controller.abort(new DOMException('Application Host changed', 'AbortError'));
+    this.resources.clear();
     this.networkReads.clear();
     this.relayReads = new WeakMap();
   }
@@ -145,6 +154,8 @@ const readRawRuntimeGlobal = (
 
 export const getRuntimeEndpointGeneration = (): number => active.generation;
 export const getActiveHostSession = () => active;
+export const getHostSessionResource = <T>(key: symbol, create: (signal: AbortSignal) => T): T =>
+  active.resource(key, create);
 export const getHostSessionOwner = (): HostSessionOwner | null => active.owner;
 export const resolveHostSessionOwner = (load: (signal: AbortSignal) => Promise<HostSessionOwner | null>) => active.resolveOwner(load);
 

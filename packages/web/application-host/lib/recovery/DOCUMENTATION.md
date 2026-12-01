@@ -44,6 +44,8 @@ with the files actually written by the journalled tools.
 
 ## Restore path
 
+The Host and the workspace recovery capability share one recovery coordinator. Its per-workspace queue orders operation progress and cancellation. Each file restore or compensation uses a stable operation ID and the persisted expected state. The original kernel owner reconciles an interrupted effect and returns the observed state used to advance recovery. An explicit text interpretation is recorded with the expected, target, and safety states when available. For example, a UTF-8 to GBK conversion of ASCII text still produces a restorable change. The file owner's durable receipt commits the selected format even when the disk bytes match.
+
 `storage/recovery_points.rs` provides the native file-only path. `recovery_points` and `file_restore`
 are resident tools in eligible physical Sources. Points group input checkpoints by Run and expose
 stable before/after references plus `current:before`. Each path is compared and applied independently,

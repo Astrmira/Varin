@@ -173,7 +173,7 @@ import { createThreadRemember } from './lib/memory/thread-remember.js';
 import { registerThreadRememberRoutes } from './lib/memory/thread-remember-routes.js';
 import { registerThreadRoutes } from './lib/kernel/thread-routes.js';
 import { currentRequestPrincipal, withRequestPrincipal, createThreadPrincipalMiddleware } from './lib/kernel/request-principal.js';
-import { ExternalAgentsService } from './lib/external-agents/service.js';
+import { createHostExternalAgents } from './lib/external-agents/host-external-agents.js';
 import { createExternalSourceOwner } from './lib/external-agents/source.js';
 import { registerExternalAgentRoutes } from './lib/external-agents/routes.js';
 import { createSettingsToolOwner, SETTINGS_CAPABILITY } from './lib/kernel/settings-tool-owner.js';
@@ -206,15 +206,15 @@ import { createDocumentAuthority, type DocumentAuthority, type DocumentMutationO
 import { bindDocumentTextCodec } from './lib/documents/inspect.js';
 
 import { createKernelProcessService } from './lib/kernel/process-service.js';
-import { createKernelProcessIdentityResolver } from './lib/kernel/process-identity.js';
 import { registerBuiltinWorkbenchLayoutService } from './lib/extensions/workbench-layout-service.js';
 
 import { createDocumentsCapabilityHandler } from './lib/documents/capability.js';
-import { createWorkspaceRecoveryEngine, type RecoverySessionNavigation, type WorkspaceRecoveryEngine } from './lib/recovery/engine.js';
+import type { RecoverySessionNavigation } from './lib/recovery/engine.js';
+import { createHostRecovery } from './lib/recovery/host-recovery.js';
 import { createWorkspaceRecoveryCapabilityHandler } from './lib/recovery/capability.js';
 
 import { createHostLanguage } from './lib/lsp/host-language.js';
-import { canonicalizePathIdentity, isPathWithinRoot } from './lib/workspace/path-safety.js';
+import { canonicalizePathIdentity } from './lib/workspace/path-safety.js';
 import { createLanguageCapabilityHandler, createWorkspaceSearchCapabilityHandler } from './lib/lsp/capability.js';
 import { createRunRuntime } from './lib/run/runtime.js';
 import { createWorkspaceDebugCapabilityHandler, createWorkspaceTasksCapabilityHandler, createWorkspaceTestCapabilityHandler } from './lib/run/capability.js';
@@ -276,7 +276,6 @@ import { createVmGuestRegistration } from './lib/computer/vm-guest-register.js';
 import { createKernelWorkspaceWorkingStateAccess } from './lib/kernel/storage-adapter.js';
 import { KernelFileResourceBackend } from './lib/kernel/file-resource-backend.js';
 
-import { createKernelRecoveryDirectFacade } from './lib/kernel/kernel-recovery-store.js';
 import { createWebMaterialStore, type WebMaterialStore } from './lib/harness/web-materials.js';
 import { createMaterialCollections as createMaterialCollectionsService } from './lib/harness/material-collections.js';
 
@@ -1294,7 +1293,6 @@ async function main(options: StartWebUiServerOptions = {}): Promise<WebUiServerC
   });
   kernelClient.nativeWorkspaces=nativeWorkspaces;
   registerNativeWorkspaceRoutes(app,nativeWorkspaces,uiAuthController.requireAuth);
-  const workspaceRecoveryEngines = new Map<string, WorkspaceRecoveryEngine>();
   // eslint-disable-next-line prefer-const -- Deferred port: early recovery callbacks must observe undefined until wiring completes.
   let recoveryFileTargetResolver:((target:import('@varin/extension-contract').RecoveryFileTarget)=>Promise<import('@varin/extension-contract').RecoveryFileTarget>)|undefined;
   let threadRecoveryReady = false;
@@ -1312,49 +1310,24 @@ async function main(options: StartWebUiServerOptions = {}): Promise<WebUiServerC
       }),
     };
   };
-  const recoveryEngineForOwner = (context: {
-    owner?: { extensionId?: string | undefined } | undefined;
-  }): WorkspaceRecoveryEngine => {
-    const storageOwnerId = context?.owner?.extensionId;
-    if (typeof storageOwnerId !== 'string' || !storageOwnerId) {
-      throw new Error('Workspace recovery capability requires an extension owner');
-    }
-    let engine = workspaceRecoveryEngines.get(storageOwnerId);
-    if (!engine) {
-      engine = createWorkspaceRecoveryEngine({
-        authorityId: extensionRuntime.services.hostId,
-        dataDir: VARIN_DATA_DIR,
-        documents: documentsAuthority,
-        durableRecoveryStore: kernelRecoveryStore,
-        sessionNavigation: recoverySessionNavigation,
-        resolveFileTarget:target=>{if(!recoveryFileTargetResolver)throw new Error('Recovery file source is not ready');return recoveryFileTargetResolver(target);},
-        resolveDirectoryApplyContext,
-        fileStore: kernelRecoveryContentStore,
-        coordinatorWorkspaceId: recoveryCoordinatorWorkspace,
-        resolveCoordinatorIdentity: async workspaceId => workspaceId === recoveryCoordinatorWorkspace
-          ? { authorityId: extensionRuntime.services.hostId, workspaceId, canonicalRoot: '', filesystemProfile: 'metadata' } : null,
-        listCoordinatorWorkspaces: async () => [{ workspaceId: recoveryCoordinatorWorkspace }],
-        get managedRecovery() { return managedRecoveryOwner.current; },
-      });
-      engine = createKernelRecoveryDirectFacade(engine, kernelRecoveryStore, {
-        authorityId: extensionRuntime.services.hostId,
-        listWorkspaceRegistrations: () => documentsAuthority.listWorkspaceRegistrations(),
-        resolveDirectoryApplyContext,
-      });
-      workspaceRecoveryEngines.set(storageOwnerId, engine);
-    }
-    return engine;
-  };
-  const foundationalRecoveryEngine = recoveryEngineForOwner({
-    owner: { extensionId: 'varin.builtin.recovery' },
+  const foundationalRecoveryEngine = createHostRecovery({
+    authorityId: extensionRuntime.services.hostId,
+    dataDir: VARIN_DATA_DIR,
+    documents: documentsAuthority,
+    store: kernelRecoveryStore,
+    sessionNavigation: recoverySessionNavigation,
+    resolveFileTarget: target => {
+      if (!recoveryFileTargetResolver) throw new Error('Recovery file source is not ready');
+      return recoveryFileTargetResolver(target);
+    },
+    resolveDirectoryApplyContext,
+    fileStore: kernelRecoveryContentStore,
+    coordinatorWorkspaceId: recoveryCoordinatorWorkspace,
+    resolveCoordinatorIdentity: async workspaceId => workspaceId === recoveryCoordinatorWorkspace
+      ? { authorityId: extensionRuntime.services.hostId, workspaceId, canonicalRoot: '', filesystemProfile: 'metadata' } : null,
+    listCoordinatorWorkspaces: async () => [{ workspaceId: recoveryCoordinatorWorkspace }],
+    get managedRecovery() { return managedRecoveryOwner.current; },
   });
-  documentsAuthority.bindDurableMutationStorage((workspaceId, operation) => (
-    foundationalRecoveryEngine.withWorkspaceStorage(
-      workspaceId,
-      { mode: 'shared', purpose: 'document-workspace-edit', create: true },
-      (context) => operation(context),
-    )
-  ));
   try {
     await foundationalRecoveryEngine.fenceUnfinishedOperations();
     await foundationalRecoveryEngine.resumeWorkspaceOperations();
@@ -1364,34 +1337,23 @@ async function main(options: StartWebUiServerOptions = {}): Promise<WebUiServerC
   extensionRuntime.workbench.setWorkspaceScopeResolver((scopeId: unknown) => documentsAuthority.resolveScopeId(scopeId));
   const { kernelProcesses, kernelCompute } = createHostResourceExecution(kernelClient, documentsAuthority,
     error => console.error('[VarinProcess]', error.message));
-  const externalAgentDirectory = path.join(VARIN_DATA_DIR, 'external-agents');
-  const externalAgentIdentity = createKernelProcessIdentityResolver({ documents: documentsAuthority });
-  const externalAgentProcesses = createKernelProcessService({ client: kernelClient, resolveIdentity: async cwd => {
-    const canonicalRoot = await canonicalizePathIdentity(externalAgentDirectory);
-    const canonicalCwd = await canonicalizePathIdentity(cwd);
-    if (isPathWithinRoot(canonicalCwd, canonicalRoot)) {
-      const workspaceId = `external-agents:${extensionRuntime.services.hostId}`;
-      return { workspaceId, executionWorkspaceId: workspaceId, canonicalRoot };
-    }
-    return externalAgentIdentity(cwd);
-  } });
-  const externalAgents = new ExternalAgentsService({ managed: () => ({ coordinatorHostId: agentRuntime.coordinatorHostId,
-    source: (owner, signal) => agentRuntime.managedSource(owner, signal),
-    withSourceUse: (owner, work, signal) => managedRemoteTargets!.withSourceUse(owner, work, signal) }),
-    ...(providerDefault && { defaultWorkspace: async principal => principal === null || await hostPrincipals().isOwner(principal) ? providerDefault : undefined }),
-    kernel: kernelClient, spawn: externalAgentProcesses.spawn, spawnAdmitted: externalAgentProcesses.spawnAdmitted, directory: externalAgentDirectory,
+  const { service: externalAgents, directory: externalAgentDirectory, disposeProcesses: disposeExternalAgentProcesses } = createHostExternalAgents({
+    dataDir: VARIN_DATA_DIR,
+    hostId: extensionRuntime.services.hostId,
+    documents: documentsAuthority,
+    kernel: kernelClient,
+    managed: () => ({
+      coordinatorHostId: agentRuntime.coordinatorHostId,
+      source: (owner, signal) => agentRuntime.managedSource(owner, signal),
+      withSourceUse: (owner, work, signal) => managedRemoteTargets!.withSourceUse(owner, work, signal),
+    }),
+    ...(providerDefault && { defaultWorkspace: async principal =>
+      principal === null || await hostPrincipals().isOwner(principal) ? providerDefault : undefined }),
     terminal: () => terminalRuntime,
     ...(deployment?.externalAgents && { deployment: deployment.externalAgents }),
     environment: platformEnvironmentRuntime,
-    fetch: (input, init) => egressRuntime.fetch(input, init), removeProgram: externalAgentProcesses.removeProgram, fileContext: externalAgentProcesses.fileContext,
+    fetch: (input, init) => egressRuntime.fetch(input, init),
     onError: operationId => console.error('[ExternalAgents] Execution or resource cleanup needs reconciliation:', operationId),
-    resolveWorkspace: async cwd => {
-      const canonicalRoot = await canonicalizePathIdentity(externalAgentDirectory);
-      const canonicalCwd = await canonicalizePathIdentity(cwd);
-      if (isPathWithinRoot(canonicalCwd, canonicalRoot)) return { workspaceId: `external-agents:${extensionRuntime.services.hostId}`, root: canonicalCwd };
-      const identity = await externalAgentIdentity(cwd);
-      return { workspaceId: identity.workspaceId, root: identity.canonicalRoot };
-    },
   });
   registerExternalAgentRoutes(app, externalAgents, uiAuthController.requireAuth, (req, res) => uiAuthController!.resolveAuthContext(req, res));
   const { tools: languageToolProcesses, servers: managedLanguageServers, supervisor: languageSupervisor } = createHostLanguage({
@@ -3421,7 +3383,10 @@ async function main(options: StartWebUiServerOptions = {}): Promise<WebUiServerC
   );
   const unregisterWorkspaceRecoveryCapability = extensionRuntime.capabilities.register(
     'workspace.recovery-primitives',
-    createWorkspaceRecoveryCapabilityHandler(recoveryEngineForOwner, fileRecoveryService),
+    createWorkspaceRecoveryCapabilityHandler(context => {
+      if (!context.owner?.extensionId) throw new Error('Workspace recovery capability requires an extension owner');
+      return foundationalRecoveryEngine;
+    }, fileRecoveryService),
   );
   const unregisterSearchCapability = extensionRuntime.capabilities.register(
     'workspace.search',
@@ -3938,7 +3903,7 @@ async function main(options: StartWebUiServerOptions = {}): Promise<WebUiServerC
         await shutdown.run('documentProcesses.dispose', () => documentProcesses.dispose());
         await shutdown.run('kernelProcesses.dispose', () => kernelProcesses.dispose());
         await shutdown.run('externalAgents.close', () => externalAgents.close());
-        await shutdown.run('externalAgentProcesses.dispose', () => externalAgentProcesses.dispose());
+        await shutdown.run('externalAgentProcesses.dispose', disposeExternalAgentProcesses);
         await shutdown.run('unsubscribeModelSettings', () => unsubscribeModelSettings());
         await shutdown.run('unsubscribeMessageTime', unsubscribeMessageTime);
         await shutdown.run('unsubscribeModels', () => unsubscribeModels());
@@ -3949,8 +3914,7 @@ async function main(options: StartWebUiServerOptions = {}): Promise<WebUiServerC
         await shutdown.run('modelExtensions.close', () => modelExtensions.close());
         await shutdown.run('documentsAuthority.dispose', () => documentsAuthority.dispose());
         activeDocumentsAuthority = null;
-        for (const engine of workspaceRecoveryEngines.values()) await shutdown.run('recovery.dispose', () => engine.dispose());
-        await shutdown.run('workspaceRecoveryEngines.clear', () => workspaceRecoveryEngines.clear());
+        await shutdown.run('recovery.dispose', () => foundationalRecoveryEngine.dispose());
         await shutdown.run('kernelCompute.dispose', () => kernelCompute.dispose());
         await shutdown.run('kernelStorageAdapter.dispose', () => kernelStorageAdapter.dispose());
         if (parkCatalogCursor !== undefined) {

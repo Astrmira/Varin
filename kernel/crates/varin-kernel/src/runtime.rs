@@ -603,8 +603,20 @@ impl Kernel {
             ));
         }
         use crate::storage::capture_resources::CaptureRequest;
+        let mut effect = None;
+        let mut recovery_conflicts = None;
         let capture = match method {
             "file.capture" | "file.captureBatch" => Some(CaptureRequest::from_wire(method, &params_value)?),
+            "file.apply" | "file.mkdir" | "file.remove" | "file.rename" => {
+                effect = Some(crate::storage::file_effects::Effect::decode(method, &params_value, false)?);
+                None
+            }
+            "recovery.operation.conflicts" => {
+                use serde::Deserialize;
+                recovery_conflicts = Some(crate::protocol_generated::KernelRecoveryOperationConflictsParams::deserialize(&params_value)
+                    .map_err(|error| KernelError::Protocol(format!("invalid {method} params: {error}")))?);
+                None
+            }
             "file.writeText" => None,
             _ => { validate_method_params(method, &params_value)?; None }
         };
@@ -770,8 +782,8 @@ impl Kernel {
             });
             return Ok(None);
         }
-        if method == "recovery.operation.conflicts" {
-            let task = storage.prepare_recovery_conflicts(&authorized_params, &authorized_grant, cancellation.clone())?;
+        if let Some(params) = recovery_conflicts {
+            let task = storage.prepare_recovery_conflicts(params, &authorized_grant, cancellation.clone())?;
             let (port, completed, request) = (Self::workspace_port(completions), completions.clone(), request.clone());
             self.file_workers.retain(|(_, worker)| !worker.is_finished());
             let worker = thread::Builder::new().name("recovery-conflicts".into()).spawn(move || {
@@ -786,8 +798,8 @@ impl Kernel {
             self.spawn_file_lease(request.clone(), task, completions)?;
             return Ok(None);
         }
-        if matches!(method, "file.apply" | "file.mkdir" | "file.remove" | "file.rename") {
-            let task = storage.prepare_file_effect(method, &authorized_params, &authorized_grant, cancellation.clone())?;
+        if let Some((method, effect)) = effect {
+            let task = storage.prepare_decoded_file_effect(method, effect, &params_value, &authorized_grant, cancellation.clone(), None)?;
             let (port, completed, request) = (Self::workspace_port(completions), completions.clone(), request.clone());
             if authorized_params["expectedRevision"].is_string() {
                 // Document mutations already hold a Host-acquired lease.

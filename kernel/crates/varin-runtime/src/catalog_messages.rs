@@ -991,8 +991,7 @@ fn summary(db: &Connection, row: QueuedInputMetadata) -> Result<MessageSummary> 
     })
 }
 pub struct MessageRead {
-    database: std::path::PathBuf,
-    epoch: u64,
+    reader: super::reads::CatalogReadSource,
     summary: MessageSummary,
     intent: Value,
     content: crate::content::ContentStore,
@@ -1001,7 +1000,7 @@ pub struct MessageRead {
 impl MessageRead {
     pub fn load(self) -> Result<MessageView> {
         let original: MessageIntent = serde_json::from_value(self.content.load(&self.intent)?)?;
-        super::history_views::current_history_owner(&self.database, self.epoch)?;
+        self.reader.checkout()?;
         Ok(MessageView {
             summary: self.summary,
             text: original.input.text,
@@ -1011,7 +1010,7 @@ impl MessageRead {
     }
 }
 pub struct MessageListRead {
-    database: std::path::PathBuf,
+    reader: super::reads::CatalogReadSource,
     epoch: u64,
     key: [u8; 32],
     thread: String,
@@ -1059,12 +1058,7 @@ impl Catalog {
             _ => serde_json::from_str(&intent)?,
         };
         Ok(MessageRead {
-            database: self
-                .db
-                .path()
-                .ok_or_else(|| RuntimeError::Invalid("Catalog has no database".into()))?
-                .into(),
-            epoch: self.epoch,
+            reader: self.read_source(),
             summary: summary(&self.db, row)?,
             intent,
             content: self.content.clone(),
@@ -1087,11 +1081,7 @@ impl Catalog {
             ));
         }
         Ok(MessageListRead {
-            database: self
-                .db
-                .path()
-                .ok_or_else(|| RuntimeError::Invalid("Catalog has no database".into()))?
-                .into(),
+            reader: self.read_source(),
             epoch: self.epoch,
             key: self.plan_cursor_key,
             thread,
@@ -1113,7 +1103,7 @@ impl MessageListRead {
             }
         };
         check()?;
-        let db = super::history_views::current_history_owner(&self.database, self.epoch)?;
+        let db = self.reader.checkout()?;
         db.execute_batch("BEGIN")?;
         branch_owner(&db, &self.thread, &self.branch)?;
         let (maximum, after) = if let Some(token) = &self.cursor {
@@ -1226,7 +1216,7 @@ impl MessageListRead {
         } else {
             None
         };
-        super::history_views::current_history_owner(&self.database, self.epoch)?;
+        self.reader.checkout()?;
         check()?;
         Ok(MessagePage {
             messages,

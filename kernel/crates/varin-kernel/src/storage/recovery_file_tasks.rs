@@ -76,9 +76,8 @@ impl ConflictTask {
     }
 }
 impl Storage {
-    pub(crate) fn prepare_recovery_conflicts(&self, params: &Value, grant: &Grant,
+    pub(crate) fn prepare_recovery_conflicts(&self, params: crate::protocol_generated::KernelRecoveryOperationConflictsParams, grant: &Grant,
         cancellation: Arc<AtomicBool>) -> Result<ConflictTask, KernelError> {
-        let params: crate::protocol_generated::KernelRecoveryOperationConflictsParams = parse_file_params(params)?;
         self.recovery_workspace(&json!({"workspaceId":params.workspace_id}), &grant.grant_id)?;
         let root = self.admitted_file_root(&params.root_id, grant)?;
         if root.owning_workspace_id != params.workspace_id {
@@ -422,7 +421,7 @@ impl Task {
                 })?)?;
             let (observed,desired,format,path_key)=(state.clone(),target.clone(),target_format.clone(),path.clone());
             let text_metadata=self.control(owner,move |t,s|s.restore_text_metadata(&t.authorize(s)?,&t.root.root_id,&path_key,&observed,&desired,format.as_ref(),t.mode))?;
-            if state == target && text_metadata["changed"] != true {
+            if state == target && !text_metadata.changed {
                 results.push(json!({"path":path,"status":"unchanged"}));
                 continue;
             }
@@ -451,7 +450,7 @@ impl Task {
             }
             files.push(
                 json!({"path":path,"expectedJson":state.to_string(),"targetJson":target.to_string(),
-                "safetyJson":state.to_string(),"references":references,"textMetadata":text_metadata}),
+                "safetyJson":state.to_string(),"references":references,"textMetadata":text_metadata.legacy_record()}),
             );
         }
         files.sort_by_key(|file| {
@@ -590,7 +589,7 @@ impl Task {
                 let (path_key,observed)=(path.clone(),state.clone());
                 let format=self.control(owner,move |t,s|s.restore_text_metadata(&t.authorize(s)?,&t.root.root_id,&path_key,&observed,&observed,None,t.mode))?;
                 let mut file=json!({"path":path,"targetJson":state.to_string(),"references":refs});
-                if let Some(format)=format.get("safety"){file["textFormat"]=format.clone();}
+                if let Some(format)=format.safety { file["textFormat"]=json!(format); }
                 files.push(file);
             }
             Some(files)

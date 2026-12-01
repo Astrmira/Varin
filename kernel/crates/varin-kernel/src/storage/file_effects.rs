@@ -3,7 +3,7 @@
 //! same Storage owner. Local owner fixtures drive these identical stages.
 use super::file_resource_leases::{canonical_lease_path, FileLeaseRequest, RetainedFileLease};
 use super::file_resources::{
-    file_params_value, parse_file_params, resolve_admitted_resource,
+    file_params_value, parse_file_params, parse_persisted_file_effect, resolve_admitted_resource,
     FileState, ResolvedFileResource,
 };
 use super::*;
@@ -13,9 +13,96 @@ use crate::protocol_generated::{
     KernelFileRemoveParams, KernelFileRenameParams,
 };
 
+/// Execution consumes typed inputs. The original JSON is kept separately as
+/// the durable identity so receipts written by existing versions still replay.
+#[derive(Clone)]
+pub(crate) enum Effect {
+    Apply {
+        target: FileState,
+        expected: Option<FileState>,
+        owner: Option<String>,
+        record: Option<String>,
+        slot: Option<String>,
+        recovery_format: Option<crate::text::Format>,
+    },
+    Mkdir { recursive: bool },
+    Remove { recursive: bool, force: bool },
+    Rename {
+        expected_from: Option<FileState>,
+        expected_to: Option<FileState>,
+        target_must_be_missing: bool,
+    },
+}
+fn decode_params<T: serde::de::DeserializeOwned>(
+    method: &str, value: &Value, persisted: bool,
+) -> Result<T, KernelError> {
+    if persisted {
+        parse_persisted_file_effect(value)
+    } else {
+        T::deserialize(value).map_err(|error| KernelError::Protocol(format!("invalid {method} params: {error}")))
+    }
+}
+
+impl Effect {
+    pub(crate) fn decode(method: &str, value: &Value, persisted: bool) -> Result<(&'static str, Self), KernelError> {
+        let parse_state = |raw: Option<String>| -> Result<Option<FileState>, KernelError> {
+            raw.as_deref().map(serde_json::from_str).transpose().map_err(Into::into)
+        };
+        Ok(match method {
+            "file.apply" => {
+                let params: KernelFileApplyParams = decode_params(method, value, persisted)?;
+                ("file.apply", Effect::Apply {
+                    target: serde_json::from_str(&params.target_json)?,
+                    expected: parse_state(params.expected_json)?,
+                    owner: params.owner_id, record: params.record_id, slot: params.slot,
+                    recovery_format: params.recovery_text_format,
+                })
+            }
+            "file.mkdir" => {
+                let params: KernelFileMkdirParams = decode_params(method, value, persisted)?;
+                ("file.mkdir", Effect::Mkdir { recursive: params.recursive })
+            }
+            "file.remove" => {
+                let params: KernelFileRemoveParams = decode_params(method, value, persisted)?;
+                ("file.remove", Effect::Remove { recursive: params.recursive, force: params.force })
+            }
+            "file.rename" => {
+                let params: KernelFileRenameParams = decode_params(method, value, persisted)?;
+                ("file.rename", Effect::Rename {
+                    expected_from: parse_state(params.expected_from_json)?,
+                    expected_to: parse_state(params.expected_to_json)?,
+                    target_must_be_missing: params.target_must_be_missing.unwrap_or(false),
+                })
+            }
+            _ => return Err(KernelError::Protocol("Unknown file effect".into())),
+        })
+    }
+
+
+    fn map_states(&self, mut map: impl FnMut(&FileState) -> Result<FileState, KernelError>) -> Result<Self, KernelError> {
+        Ok(match self {
+            Self::Apply { target, expected, owner, record, slot, recovery_format } => Self::Apply {
+                target: map(target)?,
+                expected: expected.as_ref().map(&mut map).transpose()?,
+                owner: owner.clone(),
+                record: record.clone(),
+                slot: slot.clone(),
+                recovery_format: recovery_format.clone(),
+            },
+            Self::Rename { expected_from, expected_to, target_must_be_missing } => Self::Rename {
+                expected_from: expected_from.as_ref().map(&mut map).transpose()?,
+                expected_to: expected_to.as_ref().map(&mut map).transpose()?,
+                target_must_be_missing: *target_must_be_missing,
+            },
+            _ => self.clone(),
+        })
+    }
+}
+
 #[derive(Clone)]
 pub(crate) struct Task {
     pub params: Value,
+    effect: Arc<Effect>,
     pub cancellation: Arc<AtomicBool>,
     pub(super) method: &'static str,
     pub(super) access_method: &'static str,
@@ -121,8 +208,12 @@ impl Task {
         let params = json!({"workspaceId":root.owning_workspace_id,"operationId":file.operation,"rootId":root.root_id,
             "path":file.path,"leaseId":file.lease,"expectedJson":serde_json::to_string(before)?,
             "targetJson":serde_json::to_string(&file.target)?,"ownerId":file.owner});
+        let effect = Arc::new(Effect::Apply {
+            target: file.target.clone(), expected: Some(before.clone()), owner: file.owner.clone(),
+            record: None, slot: None, recovery_format: None,
+        });
         Ok(Self {
-            params, cancellation, method:"file.apply", access_method:"file.apply",
+            params, effect, cancellation, method:"file.apply", access_method:"file.apply",
             root:root.clone(), grant:grant.clone(), storage_root:storage_root.to_owned(),
             resources:vec![FileLeaseResource {path:file.path.clone(),subtree:false}], lease_id:file.lease.clone(),
             root_metadata:false, private_lease:false, text_intent:Some(Arc::new(intent)),
@@ -239,13 +330,10 @@ impl Task {
             } else {
                 let before = observations.iter().map(|state| super::file_content::physical_state(&self.storage_root, state, &self.cancellation))
                     .collect::<Result<Vec<_>, _>>()?;
-                let mut comparisons = self.params.clone();
-                for field in ["targetJson", "expectedJson", "expectedFromJson", "expectedToJson"] {
-                    if let Some(raw) = self.params[field].as_str() {
-                        let state = self.target_state(serde_json::from_str(raw)?)?;
-                        comparisons[field] = json!(serde_json::to_string(&super::file_content::physical_state(&self.storage_root, &state, &self.cancellation)?)?);
-                    }
-                }
+                let comparisons = self.effect.map_states(|state| {
+                    let state = self.target_state(state.clone())?;
+                    super::file_content::physical_state(&self.storage_root, &state, &self.cancellation)
+                })?;
                 owner.call(move |s| s.decide_file_effect(&task, &before, &original_states, &comparisons, resuming))?
             };
             if let Some(value) = decision { return Ok(value); }
@@ -355,13 +443,9 @@ impl Task {
         else { Ok(json!({"status":"applied","reconciled":false,"stateJson":"{\"kind\":\"missing\"}"})) }
     }
     fn apply(&self, resuming: bool, before: &[FileState]) -> Result<Value, KernelError> {
-        match self.method {
-            "file.apply" => {
-                let mut target = self.target_state(serde_json::from_str(
-                    self.params["targetJson"]
-                        .as_str()
-                        .expect("validated file target"),
-                )?)?;
+        match self.effect.as_ref() {
+            Effect::Apply { target, expected, .. } => {
+                let mut target = self.target_state(target.clone())?;
                 // A caller replacing text/Office bytes need not reconstruct the
                 // original ACL and xattrs. Unspecified attributes preserve the
                 // actually admitted inode; explicitly selected result attributes
@@ -400,7 +484,7 @@ impl Task {
                     &resource,
                     &target,
                     &self.cancellation,
-                    matches!(before.first(),Some(FileState::Missing)) && self.params["expectedJson"].is_string(),
+                    matches!(before.first(),Some(FileState::Missing)) && expected.is_some(),
                 )? {return Ok(json!({"status":"conflict","reason":"create_target_exists"}));}
                 let mode=match &target{FileState::RegularFile{mode,..}|FileState::Directory{mode,..}|FileState::Symlink{mode,..}=>*mode,_=>None};
                 if let Some(metadata)=target.native(){
@@ -425,8 +509,7 @@ impl Task {
                     json!({"status":"applied","reconciled":false,"stateJson":serde_json::to_string(&observed)?}),
                 )
             }
-            "file.mkdir" => {
-                let params: KernelFileMkdirParams = parse_file_params(&self.params)?;
+            Effect::Mkdir { recursive } => {
                 let resource = self.resolve("path")?;
                 match fs::symlink_metadata(&resource.absolute) {
                     Ok(meta) if meta.is_dir() && !meta.file_type().is_symlink() => {}
@@ -436,7 +519,7 @@ impl Task {
                         ))
                     }
                     Err(error) if error.kind() == io::ErrorKind::NotFound => {
-                        if params.recursive {
+                        if *recursive {
                             fs::create_dir_all(&resource.absolute)?;
                         } else {
                             fs::create_dir(&resource.absolute)?;
@@ -449,8 +532,7 @@ impl Task {
                 }
                 Ok(json!({"status":"created","reconciled":resuming}))
             }
-            "file.remove" => {
-                let params: KernelFileRemoveParams = parse_file_params(&self.params)?;
+            Effect::Remove { recursive, force } => {
                 let resource = self.resolve("path")?;
                 if resuming {
                     if fs::symlink_metadata(&resource.absolute)
@@ -462,14 +544,14 @@ impl Task {
                 }
                 match fs::symlink_metadata(&resource.absolute) {
                     Ok(meta) if meta.is_dir() && !meta.file_type().is_symlink() => {
-                        if params.recursive {
+                        if *recursive {
                             fs::remove_dir_all(&resource.absolute)?;
                         } else {
                             fs::remove_dir(&resource.absolute)?;
                         }
                     }
                     Ok(_) => fs::remove_file(&resource.absolute)?,
-                    Err(error) if error.kind() == io::ErrorKind::NotFound && params.force => {}
+                    Err(error) if error.kind() == io::ErrorKind::NotFound && *force => {}
                     Err(error) => return Err(error.into()),
                 }
                 if let Some(parent) = resource.absolute.parent() {
@@ -477,7 +559,7 @@ impl Task {
                 }
                 Ok(json!({"status":"removed","reconciled":false}))
             }
-            "file.rename" => {
+            Effect::Rename { .. } => {
                 let source = self.resolve("fromPath")?;
                 let target = self.resolve("toPath")?;
                 if let Some(parent) = target.absolute.parent() {
@@ -494,7 +576,6 @@ impl Task {
                 }
                 Ok(json!({"status":"renamed","reconciled":false}))
             }
-            _ => unreachable!("validated file effect"),
         }
     }
 }
@@ -517,34 +598,34 @@ impl Storage {
         cancellation: Arc<AtomicBool>,
         inspection_method: Option<&'static str>,
     ) -> Result<Task, KernelError> {
-        let method = match method {
-            "file.apply" => {
-                let _: KernelFileApplyParams = parse_file_params(value)?;
-                "file.apply"
-            }
-            "file.mkdir" => {
-                let _: KernelFileMkdirParams = parse_file_params(value)?;
-                "file.mkdir"
-            }
-            "file.remove" => {
-                let _: KernelFileRemoveParams = parse_file_params(value)?;
-                "file.remove"
-            }
-            "file.rename" => {
-                let _: KernelFileRenameParams = parse_file_params(value)?;
-                "file.rename"
-            }
-            _ => return Err(KernelError::Protocol("Unknown file effect".into())),
-        };
+        let (method, effect) = Effect::decode(method, value, true)?;
+        self.prepare_decoded_file_effect(method, effect, value, grant, cancellation, inspection_method)
+    }
+
+    pub(crate) fn prepare_decoded_file_effect(
+        &self,
+        method: &'static str,
+        effect: Effect,
+        value: &Value,
+        grant: &Grant,
+        cancellation: Arc<AtomicBool>,
+        inspection_method: Option<&'static str>,
+    ) -> Result<Task, KernelError> {
         let field = |name| {
             value[name]
                 .as_str()
                 .ok_or_else(|| KernelError::Operation(format!("File {name} is missing")))
         };
         field("operationId")?;
+        if let Effect::Apply { target, expected, recovery_format: Some(_), .. } = &effect {
+            if !grant.capabilities.contains("recovery.maintenance")
+                || !matches!(target, FileState::RegularFile { .. }) || expected.is_none()
+            {
+                return Err(KernelError::Authorization("A recovery format requires a conditional file restore by its recovery owner".into()));
+            }
+        }
         if value["expectedRevision"].is_string() {
-            let delete = method == "file.apply"
-                && serde_json::from_str::<FileState>(field("targetJson")?)? == FileState::Missing
+            let delete = matches!(effect, Effect::Apply { target: FileState::Missing, .. })
                 && value.get("expectedJson").is_none()
                 && value.get("journalBinding").is_none()
                 && value.get("externalJournalBinding").is_none();
@@ -563,12 +644,11 @@ impl Storage {
         }
         let mut resources = Vec::new();
         let root_metadata = method == "file.apply" && matches!(value["path"].as_str(), Some("" | "."));
-        if root_metadata {
-            let target: FileState = serde_json::from_str(field("targetJson")?)?;
-            let expected: FileState = serde_json::from_str(field("expectedJson")?)?;
-            if !matches!((&target, &expected), (FileState::Directory {..}, FileState::Directory {..})) {
-                return Err(KernelError::Authorization("workspace root accepts a conditional directory metadata update only".into()));
-            }
+        if root_metadata && !matches!(effect, Effect::Apply {
+            target: FileState::Directory { .. },
+            expected: Some(FileState::Directory { .. }), ..
+        }) {
+            return Err(KernelError::Authorization("workspace root accepts a conditional directory metadata update only".into()));
         }
         for name in if method == "file.rename" {
             &["fromPath", "toPath"][..]
@@ -593,6 +673,7 @@ impl Storage {
         let lease = value["leaseId"].as_str();
         let task = Task {
             params: file_params_value(value),
+            effect: Arc::new(effect),
             text_intent: None,
             cancellation,
             method,
@@ -731,7 +812,7 @@ impl Storage {
         physical: &[PathBuf],
     ) -> Result<Plan, KernelError> {
         let grant = self.validate_file_effect(task)?;
-        let journalled = if let Some(intent) = &task.text_intent {
+        let mut journalled = if let Some(intent) = &task.text_intent {
             let mut record=task.params.clone();
             record["textMutation"]=serde_json::to_value(intent.as_ref())?;
             Some(record)
@@ -740,6 +821,17 @@ impl Storage {
         } else {
             None
         };
+        if let Effect::Apply { target, expected: Some(expected), recovery_format: Some(format), .. } = task.effect.as_ref() {
+            let mode = if task.root.native.is_some() { varin_runtime::SourceMode::NativeWorkspace }
+                else { varin_runtime::SourceMode::LiveRoot };
+            let metadata = self.restore_text_metadata(&grant, &task.root.root_id, task.params["path"].as_str().unwrap(),
+                &serde_json::to_value(expected)?, &serde_json::to_value(target)?,
+                Some(&serde_json::to_value(format)?), mode)?;
+            if let Some(intent) = &metadata.intent {
+                let record = journalled.get_or_insert_with(|| task.params.clone());
+                record["restoredText"] = serde_json::to_value(intent)?;
+            }
+        }
         let input = journalled.as_ref().unwrap_or(&task.params);
         let maintenance = grant.capabilities.contains("recovery.maintenance");
         if maintenance && (task.method == "file.apply" || task.document_revision().is_some()) {
@@ -770,16 +862,8 @@ impl Storage {
                 task.params["reservationOperationId"].as_str(),
             )?);
         }
-        if task.method == "file.apply" {
-            let public;
-            let parsed;
-            let (target,owner_id,record_id,slot) = if let Some(intent) = &task.text_intent {
-                (&intent.file.target,intent.file.owner.as_ref(),None,None)
-            } else {
-                public = parse_file_params::<KernelFileApplyParams>(&task.params)?;
-                parsed = serde_json::from_str::<FileState>(&public.target_json)?;
-                (&parsed,public.owner_id.as_ref(),public.record_id.as_ref(),public.slot.as_ref())
-            };
+        if let Effect::Apply { target, owner, record, slot, .. } = task.effect.as_ref() {
+            let (owner_id, record_id, slot) = (owner.as_ref(), record.as_ref(), slot.as_ref());
             // A live, non-journalled native text commit already owns its bytes.
             // A restarted worker only inspects the original durable intent.
             if owner_id.is_none() && (task.text_intent.is_some() || resuming && super::text_commit::Journal::of(input).is_text_write())
@@ -892,32 +976,26 @@ impl Storage {
         task: &Task,
         states: &[FileState],
         original_states: &[FileState],
-        comparisons: &Value,
+        comparisons: &Effect,
         resuming: bool,
     ) -> Result<Option<Value>, KernelError> {
         self.validate_file_effect(task)?;
-        let result = match task.method {
-            "file.apply" => {
-                let params: KernelFileApplyParams = parse_file_params(comparisons)?;
-                let target: FileState = serde_json::from_str(&params.target_json)?;
+        let result = match comparisons {
+            Effect::Apply { target, expected, recovery_format, .. } => {
                 let current = &states[0];
                 if resuming && super::text_commit::Journal::of(&task.params).is_text_write() {
-                    let before: FileState = serde_json::from_str(params.expected_json.as_deref().ok_or_else(||KernelError::Storage("Missing original text state".into()))?)?;
-                    Some(super::text_commit::evidence(&before,&target,current)?.ok_or_else(||KernelError::Operation("Interrupted text write: the file now has different contents".into()))?)
+                    let before = expected.as_ref().ok_or_else(|| KernelError::Storage("Missing original text state".into()))?;
+                    Some(super::text_commit::evidence(before,target,current)?.ok_or_else(||KernelError::Operation("Interrupted text write: the file now has different contents".into()))?)
                 } else if !resuming && task.text_intent.is_some()
-                    && params.expected_json.as_deref().map(serde_json::from_str::<FileState>).transpose()? == Some(FileState::Missing)
+                    && matches!(expected, Some(FileState::Missing))
                     && !matches!(current, FileState::Missing) {
                     Some(json!({"status":"conflict","reason":"create_target_exists","stateJson":serde_json::to_string(&original_states[0])?}))
-                } else if Self::file_state_matches(current, &target) {
+                } else if Self::file_state_matches(current, target) && (resuming || recovery_format.is_none()
+                    || expected.as_ref().is_some_and(|before| Self::file_state_matches(current, before))) {
                     Some(
                         json!({"status":"applied","reconciled":resuming,"stateJson":serde_json::to_string(&original_states[0])?}),
                     )
-                } else if params
-                    .expected_json
-                    .as_deref()
-                    .map(serde_json::from_str::<FileState>)
-                    .transpose()?
-                    .as_ref()
+                } else if expected.as_ref()
                     .is_some_and(|expected| !Self::file_state_matches(current, expected))
                 {
                     Some(json!({"status":"conflict","stateJson":serde_json::to_string(&original_states[0])?}))
@@ -925,8 +1003,7 @@ impl Storage {
                     None
                 }
             }
-            "file.rename" => {
-                let params: KernelFileRenameParams = parse_file_params(comparisons)?;
+            Effect::Rename { expected_from, expected_to, target_must_be_missing } => {
                 let (source, target) = (&states[0], &states[1]);
                 if resuming {
                     let stored = self.operation_get(&json!({"operationId":task.operation()}))?;
@@ -947,19 +1024,9 @@ impl Storage {
                     } else {
                         return Err(KernelError::Operation("rename needs attention: interrupted operation has no provable target; refusing replay".into()));
                     }
-                } else if params
-                    .expected_from_json
-                    .as_deref()
-                    .map(serde_json::from_str::<FileState>)
-                    .transpose()?
-                    .as_ref()
+                } else if expected_from.as_ref()
                     .is_some_and(|expected| !Self::file_state_matches(source, expected))
-                    || params
-                        .expected_to_json
-                        .as_deref()
-                        .map(serde_json::from_str::<FileState>)
-                        .transpose()?
-                        .as_ref()
+                    || expected_to.as_ref()
                         .is_some_and(|expected| !Self::file_state_matches(target, expected))
                 {
                     Some(
@@ -967,7 +1034,7 @@ impl Storage {
                     )
                 } else if matches!(source, FileState::Missing) {
                     return Err(KernelError::Operation("rename source is missing".into()));
-                } else if params.target_must_be_missing.unwrap_or(false)
+                } else if *target_must_be_missing
                     && !matches!(target, FileState::Missing)
                 {
                     Some(json!({"status":"target-exists"}))

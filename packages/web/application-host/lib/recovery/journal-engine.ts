@@ -53,7 +53,7 @@ import { managedRecoveryPath, type ManagedRecoveryParticipant, type ManagedRecov
   type RecoveryFileParticipantAccess, type RecoveryFileParticipantEngine, type RecoveryFileParticipantPrepare,
   type RecoveryFileParticipantUndo, type RecoveryNavigationSelection } from './managed-recovery-coordinator.js';
 import type { DocumentSurfaceBinding, DocumentSurfaceOperationRequest, DocumentSurfaceOperationResult } from '../documents/authority.js';
-import { createSurfaceRecovery, parseCombinedSafety, parseCombinedTarget, surfaceOwnerKey,
+import { createSurfaceRecovery, parseCombinedSafety, parseCombinedTarget, parseRecoveryStateWithFormat, surfaceOwnerKey, type RecoveryStateWithFormat,
   type CombinedRecoverySafety, type CombinedRecoveryTarget, type RecoverySurfaceOwner, type RecoverySurfaceTarget } from './surface-recovery.js';
 import {
   normalizeResourceId,
@@ -226,7 +226,7 @@ export interface WorkspaceRecoveryEngine extends RecoveryFileParticipantEngine {
   dispose(): Promise<void>;
 }
 
-interface RecoveryTargetStates { sources?: Array<{path:string;target:RecoveryFileTarget}>; expected: RecoveryState; target: CombinedRecoveryTarget; resourcePath?: string; fileTarget?: RecoveryFileTarget }
+interface RecoveryTargetStates { sources?: Array<{path:string;target:RecoveryFileTarget}>; expected: RecoveryStateWithFormat; target: CombinedRecoveryTarget; resourcePath?: string; fileTarget?: RecoveryFileTarget }
 type RecoveryTargets = Record<string, RecoveryTargetStates>;
 type OperationFilePhase = "pending" | "apply-intent" | "target-observed" | "compensate-intent" | "safety-observed" | "needs-attention";
 interface DurableFileRow { path: string; phase: OperationFilePhase; revision: number; safetyJson: string | null }
@@ -295,7 +295,7 @@ const parseStateRecord = (value: unknown, label: string): Record<string, Combine
 const parseTargets = (value: unknown): RecoveryTargets => Object.fromEntries(
   Object.entries(requireRecord(value, "Recovery operation targets")).map(([relativePath, raw]) => {
     const states = requireRecord(raw, `Recovery target ${relativePath}`);
-    return [relativePath, { expected: parseRecoveryState(states.expected), target: parseCombinedTarget(states.target), ...(typeof states.resourcePath === "string" ? { resourcePath: states.resourcePath } : {}), ...(states.fileTarget ? { fileTarget: states.fileTarget as RecoveryFileTarget } : {}), ...(Array.isArray(states.sources) ? {sources:states.sources as Array<{path:string;target:RecoveryFileTarget}>} : {}) }];
+    return [relativePath, { expected: parseRecoveryStateWithFormat(states.expected), target: parseCombinedTarget(states.target), ...(typeof states.resourcePath === "string" ? { resourcePath: states.resourcePath } : {}), ...(states.fileTarget ? { fileTarget: states.fileTarget as RecoveryFileTarget } : {}), ...(Array.isArray(states.sources) ? {sources:states.sources as Array<{path:string;target:RecoveryFileTarget}>} : {}) }];
   }),
 );
 const parseCombined = (operation: Record<string, unknown>): CombinedOperationRecord => {
@@ -374,16 +374,27 @@ const safetyFor = (record: CombinedOperationRecord, relativePath: string): Recov
   if (!value) throw new RecoveryPrimitiveError("storage-malformed", `Recovery safety state is missing: ${relativePath}`, { origin: "storage" });
   return value;
 };
+const formatIdentity = (format?: RecoveryStateWithFormat['textFormat']) =>
+  format && [format.encoding, format.bom, format.lineEnding, format.defaultLineEnding];
+
+const matchesRecoveryState = (observed: RecoveryStateWithFormat, expected: RecoveryStateWithFormat): boolean =>
+  sameState(observed, expected) && (!expected.textFormat
+    || isDeepStrictEqual(formatIdentity(observed.textFormat), formatIdentity(expected.textFormat)));
+
+const withFormat = (state: RecoveryState, format?: RecoveryStateWithFormat['textFormat']): RecoveryStateWithFormat =>
+  state.kind === 'regular-file' && format ? { ...state, textFormat: format } : state;
+
 const mergeInverseTargets = (changes: SequencedRecoveryChange[]) => {
   const byPath = new Map<string, RecoveryTargetStates>();
   const chainConflicts = new Set<string>();
   for (const change of [...changes].sort((left, right) => left.sequence - right.sequence)) {
     const key = change.physicalKey ?? change.path;
     const current = byPath.get(key);
-    if (!current) byPath.set(key, { expected: change.after, target: { ...change.before, ...(change.beforeFormat ? { textFormat: change.beforeFormat } : {}) }, ...(change.fileTarget ? { resourcePath: change.path, fileTarget: change.fileTarget, sources:[{path:change.path,target:change.fileTarget}] } : {}) });
+    const expected = withFormat(change.after, change.afterFormat);
+    if (!current) byPath.set(key, { expected, target: withFormat(change.before, change.beforeFormat), ...(change.fileTarget ? { resourcePath: change.path, fileTarget: change.fileTarget, sources:[{path:change.path,target:change.fileTarget}] } : {}) });
     else {
-      if (!sameState(current.expected, change.before)) chainConflicts.add(key);
-      current.expected = change.after;
+      if (!matchesRecoveryState(current.expected, withFormat(change.before, current.expected.textFormat ? change.beforeFormat : undefined))) chainConflicts.add(key);
+      current.expected = expected;
       if (change.fileTarget) { current.resourcePath=change.path; current.fileTarget=change.fileTarget; (current.sources??=[]).push({path:change.path,target:change.fileTarget}); }
     }
   }
@@ -486,12 +497,20 @@ export const createWorkspaceRecoveryEngine = (options: CreateWorkspaceRecoveryEn
     const target = targets[key]!; const selected = await targetIdentity(identity, target);
     const captured = await fileStore.captureState(selected, selected.canonicalRoot, target.resourcePath ?? key, { store });
     if (store) await adoptState(selected.workspaceId, identity.workspaceId, captured.state);
-    return captured;
+    return { path: captured.path, state: withFormat(captured.state, captured.textFormat) };
   };
-  const applyTarget = async (identity: RecoveryIdentity, targets: RecoveryTargets, key: string, state: RecoveryState) => {
-    const target = targets[key]!; const selected = await targetIdentity(identity, target);
+  const applyTarget = async (record: CombinedOperationRecord, identity: RecoveryIdentity, key: string,
+    phase: 'apply' | 'compensate', state: RecoveryStateWithFormat, expected: RecoveryStateWithFormat) => {
+    const target = targetFor(record, key);
+    const selected = await targetIdentity(identity, target);
     await adoptState(identity.workspaceId,selected.workspaceId,state);
-    return fileStore.applyState(selected, selected.canonicalRoot, target.resourcePath ?? key, parseRecoveryState(state));
+    const installed = await fileStore.applyState(selected, selected.canonicalRoot, target.resourcePath ?? key,
+      parseRecoveryState(state), {
+        operationId: `combined-file:${revisionOf([record.id, key, phase])}`,
+        expected: parseRecoveryState(expected),
+        ...(state.textFormat ? { textFormat: state.textFormat } : {}),
+      });
+    return installed ? withFormat(installed, state.textFormat) : undefined;
   };
   const targetWorkspaces = async (identity: RecoveryIdentity, target: RecoveryTargetStates, key: string): Promise<Array<{workspaceId:string;path:string}>> => {
     const selected=await targetIdentity(identity,target);
@@ -565,9 +584,9 @@ export const createWorkspaceRecoveryEngine = (options: CreateWorkspaceRecoveryEn
             message: "This file has unsaved editor changes",
             path: relativePath,
           });
-        } else if (!sameState(current, states.expected)) {
+        } else if (!matchesRecoveryState(current, states.expected)) {
           conflicts.push({
-            fingerprint: revisionOf({ current: stateIdentity(current), expected: stateIdentity(states.expected), kind: "content-changed", path: key(relativePath) }),
+            fingerprint: revisionOf({ current: stateIdentity(current), format: formatIdentity(current.textFormat), expected: stateIdentity(states.expected), expectedFormat: formatIdentity(states.expected.textFormat), kind: "content-changed", path: key(relativePath) }),
             kind: "content-changed",
             message: "The file changed after this checkpoint",
             path: relativePath,
@@ -771,12 +790,15 @@ export const createWorkspaceRecoveryEngine = (options: CreateWorkspaceRecoveryEn
     const identity = await identityFor(record.workspaceId);
     return { identity, record, root: identity.canonicalRoot };
   };
-  const physicalKey = async (target: RecoveryFileTarget | undefined, resource: string): Promise<string> => {
-    if (target?.kind !== "physical") return resource;
-    target=await currentTarget(target);
-    if(target.kind!=='physical')throw new Error('Recovery source changed');
+  const keyForPhysicalTarget = async (target: Extract<RecoveryFileTarget, { kind: 'physical' }>, resource: string): Promise<string> => {
     const full = path.join(await canonicalizePathIdentity(path.dirname(path.join(target.canonicalRoot, resource)), {allowMissing:true}), path.basename(resource));
     return `files/${revisionOf(process.platform === "win32" ? full.toLowerCase() : full)}`;
+  };
+  const physicalKey = async (target: RecoveryFileTarget | undefined, resource: string): Promise<string> => {
+    if (target?.kind !== "physical") return resource;
+    const current = await currentTarget(target);
+    if (current.kind !== 'physical') throw new Error('Recovery source changed');
+    return keyForPhysicalTarget(current, resource);
   };
 
   const changesFor = async (workspaceId: string, conversation: RecoveryConversation, entryIds: string[], journalTurns?: NavigationPrepared["journalTurns"]) => {
@@ -786,7 +808,9 @@ export const createWorkspaceRecoveryEngine = (options: CreateWorkspaceRecoveryEn
     const partialTurn = selections.some(({turn,value}) => !turn.restore && (value.changes.length > 0 || value.turns.some(item => item.status !== "ready")));
     const selected = { changes: selections.flatMap(({turn,value}, index) => turn.restore ? value.changes.map(change => ({...change, sequence:index})) : []), turns: selections.flatMap(({value}) => value.turns) };
     for (const {turn,value} of selections) if (turn.restore) for (const change of value.changes) { await adoptState(turn.workspaceId,workspaceId,change.before); await adoptState(turn.workspaceId,workspaceId,change.after); }
-    const changes = selected.changes.filter((value) => !sameState(value.before, value.after)).map((value) => ({
+    const changes = selected.changes.filter((value) => !sameState(value.before, value.after)
+      || (value.beforeFormat && value.afterFormat
+        && !isDeepStrictEqual(formatIdentity(value.beforeFormat), formatIdentity(value.afterFormat)))).map((value) => ({
       after: parseRecoveryState(value.after),
       before: parseRecoveryState(value.before),
       ...(value.beforeFormat ? { beforeFormat: value.beforeFormat } : {}),
@@ -866,11 +890,19 @@ export const createWorkspaceRecoveryEngine = (options: CreateWorkspaceRecoveryEn
       if (!target || !participantInput.allowedFileTargets.some(allowed => sameRecoveryFileTarget(allowed, target)))
         throw new RecoveryPrimitiveError('workspace-untrusted', 'Recovery journal targets differ from the original admitted source', { origin: 'storage' });
     }
+    const observedSources = new Map<string, string>();
     for (const change of loaded.changes) if (change.fileTarget?.kind === "physical") {
-      const target = await currentTarget(change.fileTarget);
-      if(target.kind!=='physical')throw new Error('Recovery source changed');
-      await fileStore.captureState({...identity,workspaceId:target.workspaceId,canonicalRoot:target.canonicalRoot,fileTarget:target},target.canonicalRoot,change.path,{store:false});
-      (change as SequencedRecoveryChange).physicalKey = await physicalKey(target, change.path);
+      const sourceKey = revisionOf({ target: change.fileTarget, path: change.path });
+      let key = observedSources.get(sourceKey);
+      if (key === undefined) {
+        const target = await currentTarget(change.fileTarget);
+        if (target.kind !== 'physical') throw new Error('Recovery source changed');
+        await fileStore.captureState({ ...identity, workspaceId: target.workspaceId, canonicalRoot: target.canonicalRoot, fileTarget: target },
+          target.canonicalRoot, change.path, { store: false });
+        key = await keyForPhysicalTarget(target, change.path);
+        observedSources.set(sourceKey, key);
+      }
+      (change as SequencedRecoveryChange).physicalKey = key;
     }
     const merged = mergeInverseTargets(loaded.changes);
     const targets = Object.fromEntries(merged.byPath);
@@ -1040,8 +1072,11 @@ export const createWorkspaceRecoveryEngine = (options: CreateWorkspaceRecoveryEn
       await gateTarget(identity, record.targets, row.path).run([{ resourceId: row.path, scope: "subtree" }], async () => {
         await barrier.settle();
         const current = (await captureTarget(identity, record.targets, row.path, false)).state;
-        const atSafety = sameState(current, safetyFor(record, row.path));
-        if (!atSafety && !sameState(current, targetFor(record, row.path).target)) {
+        const safety = safetyFor(record, row.path);
+        const target = targetFor(record, row.path).target;
+        const atSafety = matchesRecoveryState(current, safety);
+        const interrupted = row.phase === 'compensate-intent' && sameState(current, safety) && !sameState(current, target);
+        if (!atSafety && !interrupted && !matchesRecoveryState(current, target)) {
           await transitionFile(record, row.path, "needs-attention");
           throw new RecoveryPrimitiveError("needs-attention", `Cannot compensate a file changed after recovery: ${row.path}`, { origin: "storage" });
         }
@@ -1050,9 +1085,9 @@ export const createWorkspaceRecoveryEngine = (options: CreateWorkspaceRecoveryEn
           await surfaceRecovery.replace(identity, record.id, barrier.barrierFor(surface.workspaceId), surface,
             'compensate', () => saveSurfaceSafety(record, row.path));
         }
-        if (!atSafety) await applyTarget(identity, record.targets, row.path, safetyFor(record, row.path));
-        const restored = (await captureTarget(identity, record.targets, row.path, false)).state;
-        if (!sameState(restored, safetyFor(record, row.path))) {
+        const installed = atSafety ? undefined : await applyTarget(record, identity, row.path, 'compensate', safety, target);
+        const restored = installed ?? (await captureTarget(identity, record.targets, row.path, false)).state;
+        if (!matchesRecoveryState(restored, safety)) {
           await transitionFile(record, row.path, "needs-attention");
           throw new RecoveryPrimitiveError("needs-attention", `Compensated file did not match safety state: ${row.path}`, { origin: "storage" });
         }
@@ -1082,14 +1117,16 @@ export const createWorkspaceRecoveryEngine = (options: CreateWorkspaceRecoveryEn
         await checkCancellation(record);
         const current = (await captureTarget(identity, record.targets, row.path, false)).state;
         const target = targetFor(record, row.path).target;
-        if (!sameState(current, target)) {
-          if (row.phase === 'target-observed' || !sameState(current, safetyFor(record, row.path))) {
+        if (!matchesRecoveryState(current, target)) {
+          const safety = safetyFor(record, row.path);
+          const interrupted = sameState(current, target) && !sameState(current, safety);
+          if (row.phase === 'target-observed' || (!interrupted && !matchesRecoveryState(current, safety))) {
             await transitionFile(record, row.path, 'needs-attention');
             throw new RecoveryPrimitiveError('stale-plan', `File changed after safety capture: ${row.path}`, { details: { paths: [row.path] }, origin: 'conflict', retryable: true });
           }
-          await applyTarget(identity, record.targets, row.path, target);
-          const verified = (await captureTarget(identity, record.targets, row.path, false)).state;
-          if (!sameState(verified, target)) {
+          const installed = await applyTarget(record, identity, row.path, 'apply', target, safety);
+          const verified = installed ?? (await captureTarget(identity, record.targets, row.path, false)).state;
+          if (!matchesRecoveryState(verified, target)) {
             await transitionFile(record, row.path, 'needs-attention');
             throw new RecoveryPrimitiveError('needs-attention', `Restored file did not match its checkpoint: ${row.path}`, { origin: 'storage' });
           }
@@ -1229,8 +1266,8 @@ export const createWorkspaceRecoveryEngine = (options: CreateWorkspaceRecoveryEn
         return { ownerId: surface.ownerId, generation: surface.generation, registrationId: surface.registrationId,
           workspaceId: surface.workspaceId, binding: surface.appliedBinding, text: surface.text };
       });
-      targets[relativePath] = { ...originalStates, expected: parseRecoveryState(originalStates.target),
-        target: { ...parseRecoveryState(safetyFor(original, relativePath)), ...(surfaceTargets.length ? { surfaceTargets } : {}) } };
+      targets[relativePath] = { ...originalStates, expected: parseRecoveryStateWithFormat(originalStates.target),
+        target: { ...parseRecoveryStateWithFormat(safetyFor(original, relativePath)), ...(surfaceTargets.length ? { surfaceTargets } : {}) } };
     }
     const id = participantInput?.operationId ?? randomUUID();
     const createdAt = new Date().toISOString();

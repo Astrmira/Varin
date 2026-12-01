@@ -54,8 +54,7 @@ pub struct ActivityPage {
 }
 
 pub struct ActivityRead {
-    database: std::path::PathBuf,
-    epoch: u64,
+    reader: super::reads::CatalogReadSource,
     bot_id: String,
     before: Option<u64>,
     limit: usize,
@@ -75,8 +74,7 @@ impl Catalog {
             return Err(RuntimeError::Invalid("activity page requires a positive database page size".into()));
         }
         Ok(ActivityRead {
-            database: self.db.path().ok_or_else(|| RuntimeError::Invalid("Catalog has no database".into()))?.into(),
-            epoch: self.epoch,
+            reader: self.read_source(),
             bot_id: bot_id.to_owned(),
             before,
             limit,
@@ -123,7 +121,7 @@ impl ActivityRead {
     pub fn load(self, cancel: &dyn Fn() -> bool) -> Result<ActivityPage> {
         let check = || if cancel() { Err(RuntimeError::DispatchCancelled) } else { Ok(()) };
         check()?;
-        let db = super::history_views::current_history_owner(&self.database, self.epoch)?;
+        let db = self.reader.checkout()?;
         db.execute_batch("BEGIN")?;
         super::bot_work::entry(&db, &self.bot_id)?;
         let event_cursor = db.query_row("SELECT coalesce(max(cursor),0) FROM events", [], |r| read_number(r, 0))?;
@@ -227,7 +225,7 @@ impl ActivityRead {
                 people.push(participant);
             }
         }
-        super::history_views::current_history_owner(&self.database, self.epoch)?;
+        self.reader.checkout()?;
         check()?;
         Ok(ActivityPage { bot_id: self.bot_id, events, participants: people, before, event_cursor })
     }

@@ -2661,6 +2661,7 @@ pub(crate) struct KernelFileCaptureBatchParams {
 pub(crate) struct KernelFileApplyParams {
     pub(crate) journal_binding: Option<KernelFileJournalBinding>,
     pub(crate) external_journal_binding: Option<KernelExternalFileJournalBinding>,
+    pub(crate) recovery_text_format: Option<crate::text::Format>,
     pub(crate) operation_id: String,
     pub(crate) workspace_id: String,
     pub(crate) reservation_operation_id: Option<String>,

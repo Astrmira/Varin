@@ -1,4 +1,4 @@
-import { prepareQuotedFiles } from '@/lib/agent-runtime/quoteAttachments';
+import { prepareExternalDraft } from '@/lib/agent-runtime/prepareExternalDraft';
 import { freezeDraftContentReferences, insertDraftMarker, acknowledgeDraftMarkers, draftAttachmentImageReferences } from '@/lib/agent-editor/contentReferences';
 import { DraftContentReferences } from './DraftContentReferences';
 import { draftImageReferences } from '@/lib/images/references';
@@ -28,10 +28,10 @@ import { WorkOverviewControl } from './WorkOverviewControl';
 import { DraftPresetChips } from '@/components/chat/DraftPresetChips';
 import { ImageAttachmentStrip } from '@/components/chat/composer/ImageAttachmentStrip';
 import type { ComposerEditorHandle } from '@/components/chat/composer/editor/ComposerEditor';
-import { removeDraftFile, attachmentImageReferences, selectThreadFiles, prepareDraftFiles } from '@/lib/agent-runtime/fileAttachments';
+import { removeDraftFile, selectThreadFiles } from '@/lib/agent-runtime/fileAttachments';
 import { ThreadFileDrafts } from './ThreadAttachments';
 import { removeDraftImage, updateDraftImage } from '@/components/chat/composer/imageAttachments';
-import { prepareDraftMarkerImages, hasDraftInlineImages, convertDraftMarkerImagesToFiles } from '@/lib/agent-runtime/draftImages';
+import { hasDraftInlineImages, convertDraftMarkerImagesToFiles } from '@/lib/agent-runtime/draftImages';
 import { ActiveEditorSuggestion } from '@/components/conversation/ActiveEditorSuggestion';
 import { EditorContextAttachmentChips } from '@/components/workbench/EditorContextAttachmentChips';
 import { getEditorContextAttachmentsRevision, listEditorContextAttachments, subscribeEditorContextAttachments } from '@/lib/agent-editor/attachments';
@@ -262,15 +262,13 @@ export function ThreadDraftConversation({ api, draftKey, handoff }: { api: Threa
             const conversation = ready.conversation;
             if (hasDraftInlineImages(draft) && !ready.capabilities.images) throw new Error(t('external.imagesUnsupported'));
             if (draft.files?.some(file => !externalAttachmentSupported(ready.capabilities, file))) throw new Error(t('external.filesUnsupported'));
-            const attachments = draft.externalInput ? [] : await prepareDraftFiles(draftKey, draft.files ?? [], `external:${conversation.id}`,
-              (file, signal) => externalApi.uploadAttachment(conversation.id, { key: file.uploadKey ?? file.id, filename: file.filename, mimeType: file.mimeType, data: file.data }, signal));
-            if (!current()) return;
-            const quotedFiles = draft.externalInput ? {} : await prepareQuotedFiles({ ...freezeDraftContentReferences(draft), attachments: attachments.map(({ ref }) => ({ ref })), attachmentImageReferences: { ...draftAttachmentImageReferences(draft), ...attachmentImageReferences(draft.files ?? [], attachments).attachmentImageReferences } }, undefined, input => externalApi.uploadAttachment(conversation.id, input), api, draft.markerObjects);
-            if (!current()) return;
-            const request = draft.externalInput ?? { key: crypto.randomUUID(), text: projectEditorContextAttachments(appendInlineComments(draft.text, inlineDrafts), editorContext), ...quotedFiles,
-              images: (await prepareDraftMarkerImages(draft, api)).map(image => ({ data: image.data, mimeType: image.mimeType, reference: image.reference })), ...externalSessionInput(normalizeExternalSessionChoice(externalChoice, ready.capabilities), ready.capabilities) };
-            if (!current()) return;
-            const captured = draft.externalInputSnapshot ?? { editorText: draft.text, markerObjectIds: draft.markerObjects?.map(object => object.id), markerOccurrenceIds: draft.references?.map(reference => reference.id), images: draft.images, fileIds: draft.files?.map(file => file.id) };
+            const prepared = await prepareExternalDraft({
+              draft, draftKey, conversationId: conversation.id, api: externalApi, nativeReader: api, isCurrent: current,
+              text: projectEditorContextAttachments(appendInlineComments(draft.text, inlineDrafts), editorContext),
+              selection: externalSessionInput(normalizeExternalSessionChoice(externalChoice, ready.capabilities), ready.capabilities),
+            });
+            if (!prepared) return;
+            const { request, captured } = prepared;
             patch({ externalInput: request, externalInputSnapshot: captured });
             await externalApi.send(conversation.id, request.key, request);
             if (!current()) return;

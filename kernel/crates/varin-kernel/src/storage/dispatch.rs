@@ -227,7 +227,7 @@ impl Storage {
             "branch.create.abort" => {
                 storage.abort_branch_builder(authorized_params, grant_id.unwrap_or(""))
             }
-            "branch.read" => storage.branch_read(authorized_params),
+            "branch.read" => storage.branch_read_scoped(authorized_params, Some(&authorized_grant.path_scopes)),
             "branch.path.inspect" => storage.branch_path_inspect(authorized_params),
             "branch.path.apply" => idempotent(storage, method, authorized_params, |storage| {
                 storage.branch_path_apply(authorized_params, grant_id.unwrap_or(""))
@@ -259,12 +259,12 @@ impl Storage {
             "branch.unpin" => idempotent(storage, method, authorized_params, |storage| {
                 storage.branch_pin(authorized_params, false, grant_id.unwrap_or(""))
             }),
-            "branch.diff" => storage.branch_diff(authorized_params),
+            "branch.diff" => storage.branch_diff(authorized_params, &authorized_grant.path_scopes),
             "branch.objects" => storage.branch_objects(authorized_params),
             "branch.delete" => idempotent(storage, method, authorized_params, |storage| {
                 storage.branch_delete(authorized_params)
             }),
-            "pin.read" => storage.pin_read(authorized_params, grant_id.unwrap_or("")),
+            "pin.read" => storage.pin_read_scoped(authorized_params, grant_id.unwrap_or(""), Some(&authorized_grant.path_scopes)),
             "storage.gc" => {
                 let selected = authorized_params.get("objectHashes").map(|value| {
                     value.as_array().ok_or_else(|| KernelError::Protocol("objectHashes must be an array".into()))?

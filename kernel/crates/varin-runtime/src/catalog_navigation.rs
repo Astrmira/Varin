@@ -39,15 +39,14 @@ pub struct NavigationRead {
     thread: String,
     head: Option<String>,
     entry: String,
-    database: std::path::PathBuf,
-    epoch: u64,
+    reader: super::reads::CatalogReadSource,
     content: crate::content::ContentStore,
     _publication: crate::content::ContentPublication,
 }
 pub struct NavigationPreparation {
     command: NavigationCommand,
     epoch: u64,
-    database: std::path::PathBuf,
+    reader: super::reads::CatalogReadSource,
     content: crate::content::ContentStore,
     checkpoint: Option<context::CheckpointRead>,
     previous: Option<NavigationReceipt>,
@@ -234,8 +233,7 @@ impl Catalog {
             thread: thread.into(),
             head,
             entry: entry.into(),
-            database: self.database_path.clone(),
-            epoch: self.epoch,
+            reader: self.read_source(),
             content: self.content.clone(),
             _publication: self.content.begin_publication(),
         })
@@ -308,7 +306,7 @@ impl Catalog {
             command,
             previous,
             epoch: self.epoch,
-            database: self.database_path.clone(),
+            reader: self.read_source(),
             content: self.content.clone(),
             _publication: self.content.begin_publication(),
         })
@@ -425,7 +423,7 @@ impl Catalog {
 }
 impl NavigationRead {
     pub fn load(self) -> Result<NavigationSelection> {
-        let db = history_views::current_history_owner(&self.database, self.epoch)?;
+        let db = self.reader.checkout()?;
         let mut removed = removed_entries(&db, &self.thread, self.head.clone(), Some(&self.entry))?;
         let selected: HistoryItem = record(&db, "history", &self.entry)?;
         if selected.thread_id != self.thread {
@@ -446,7 +444,7 @@ impl NavigationRead {
         let editor_entry = before
             .then(|| history_views::HistoryReference::try_from(selected))
             .transpose()?;
-        history_views::current_history_owner(&self.database, self.epoch)?;
+        self.reader.checkout()?;
         Ok(NavigationSelection {
             expected_head_id: self.head,
             target_head_id: target,
@@ -460,7 +458,7 @@ impl NavigationPreparation {
         let Self {
             command,
             epoch,
-            database,
+            reader,
             content,
             checkpoint,
             previous,
@@ -476,7 +474,7 @@ impl NavigationPreparation {
                 _publication,
             });
         }
-        let db = history_views::current_history_owner(&database, epoch)?;
+        let db = reader.checkout()?;
         content.save(&intent(&command)?)?;
         let removed = if let Some(undo) = &command.undo_of {
             let (_, original) = receipt(&db, &command.branch_id, undo)?
@@ -544,7 +542,7 @@ impl NavigationPreparation {
                 Ok((context::CheckpointMetadata::from(&value), reference))
             })
             .transpose()?;
-        history_views::current_history_owner(&database, epoch)?;
+        reader.checkout()?;
         Ok(PreparedNavigation {
             command,
             epoch,

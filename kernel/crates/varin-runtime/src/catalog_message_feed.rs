@@ -66,8 +66,7 @@ pub struct Page {
     pub event_cursor: u64,
 }
 pub struct Read {
-    database: std::path::PathBuf,
-    epoch: u64,
+    reader: super::super::reads::CatalogReadSource,
     thread: String,
     branch: String,
     before: Option<u64>,
@@ -96,12 +95,7 @@ impl Catalog {
             ));
         }
         Ok(Read {
-            database: self
-                .db
-                .path()
-                .ok_or_else(|| RuntimeError::Invalid("Catalog has no database".into()))?
-                .into(),
-            epoch: self.epoch,
+            reader: self.read_source(),
             thread,
             branch,
             before,
@@ -158,7 +152,7 @@ impl Read {
             }
         };
         check()?;
-        let db = super::super::history_views::current_history_owner(&self.database, self.epoch)?;
+        let db = self.reader.checkout()?;
         db.execute_batch("BEGIN")?;
         branch_owner(&db, &self.thread, &self.branch)?;
         let root = super::super::scheduling::thread_family(&db, &self.thread)?;
@@ -305,7 +299,7 @@ impl Read {
                 Ok(Participant { thread_id: thread.clone(), name: r.get(0)?, agent_id: r.get(1)?, avatar: r.get(2)? })
             })?)
         }).collect::<Result<Vec<_>>>()?;
-        super::super::history_views::current_history_owner(&self.database, self.epoch)?;
+        self.reader.checkout()?;
         check()?;
         Ok(Page {
             root_thread_id: root,

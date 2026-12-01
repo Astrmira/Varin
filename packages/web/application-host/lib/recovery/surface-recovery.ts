@@ -36,8 +36,9 @@ export interface RecoverySurfaceSafety extends RecoverySurfaceTarget {
   appliedBinding?: DocumentSurfaceBinding;
 }
 
-export type CombinedRecoverySafety = RecoveryState & { surfaces?: RecoverySurfaceSafety[] };
-export type CombinedRecoveryTarget = RecoveryState & { textFormat?: VarinTextFormat; surfaceTargets?: RecoverySurfaceTarget[] };
+export type RecoveryStateWithFormat = RecoveryState & { textFormat?: VarinTextFormat };
+export type CombinedRecoverySafety = RecoveryStateWithFormat & { surfaces?: RecoverySurfaceSafety[] };
+export type CombinedRecoveryTarget = RecoveryStateWithFormat & { surfaceTargets?: RecoverySurfaceTarget[] };
 
 const regular = (value: unknown): RegularFileState => {
   const state = parseRecoveryState(value);
@@ -70,8 +71,17 @@ const surfaceTarget = (value: RecoverySurfaceTarget): RecoverySurfaceTarget => {
   return { ...value, text: savedText(value.text) };
 };
 
-export const parseCombinedSafety = (value: unknown): CombinedRecoverySafety => {
+export const parseRecoveryStateWithFormat = (value: unknown): RecoveryStateWithFormat => {
   const state = parseRecoveryState(value);
+  const textFormat = (value as RecoveryStateWithFormat).textFormat;
+  if (textFormat !== undefined && (state.kind !== 'regular-file' || !isDocumentTextFormat(textFormat))) {
+    throw new RecoveryPrimitiveError('storage-malformed', 'Recovery text format is malformed', { origin: 'storage' });
+  }
+  return { ...state, ...(textFormat ? { textFormat } : {}) };
+};
+
+export const parseCombinedSafety = (value: unknown): CombinedRecoverySafety => {
+  const state = parseRecoveryStateWithFormat(value);
   const surfaces = (value as CombinedRecoverySafety).surfaces;
   if (surfaces === undefined) return state;
   if (!Array.isArray(surfaces)) throw new RecoveryPrimitiveError('storage-malformed', 'Editor recovery safety is malformed', { origin: 'storage' });
@@ -85,11 +95,8 @@ export const parseCombinedSafety = (value: unknown): CombinedRecoverySafety => {
 };
 
 export const parseCombinedTarget = (value: unknown): CombinedRecoveryTarget => {
-  const state = parseRecoveryState(value);
+  const target = parseRecoveryStateWithFormat(value);
   const surfaceTargets = (value as CombinedRecoveryTarget).surfaceTargets;
-  const textFormat = (value as CombinedRecoveryTarget).textFormat;
-  if (textFormat !== undefined && !isDocumentTextFormat(textFormat)) throw new RecoveryPrimitiveError('storage-malformed', 'Recovery text format is malformed', { origin: 'storage' });
-  const target = { ...state, ...(textFormat ? { textFormat } : {}) };
   if (surfaceTargets === undefined) return target;
   if (!Array.isArray(surfaceTargets)) throw new RecoveryPrimitiveError('storage-malformed', 'Editor recovery targets are malformed', { origin: 'storage' });
   return { ...target, surfaceTargets: surfaceTargets.map(surfaceTarget) };

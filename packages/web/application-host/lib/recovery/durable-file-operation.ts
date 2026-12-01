@@ -482,7 +482,10 @@ class DirectoryMetadataContinuity {
 
 const applyFile = async (context: DurableFileOperationContext, operationId: string, file: string,
   target: RecoveryState, expected: RecoveryState, phase: FileApplyPhase): Promise<void> => {
-  if (!context.fileResources) return context.fileStore.applyState(context.identity, context.root, file, target, {reservationOperationId:operationId});
+  if (!context.fileResources) {
+    await context.fileStore.applyState(context.identity, context.root, file, target, { reservationOperationId: operationId, expected });
+    return;
+  }
   const identity = createHash("sha256").update(JSON.stringify([operationId, file, phase])).digest("hex");
   const applied = await context.fileResources.applyStateDetailed(context.identity, file, target, {
     expected, operationId: `integration-file:${identity}`, reservationOperationId:operationId,

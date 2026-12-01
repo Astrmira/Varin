@@ -103,6 +103,7 @@ impl<'a> Journal<'a> {
     fn field(&self, key: &str, legacy: &str) -> &'a Value {
         self.0
             .get("textMutation")
+            .or_else(|| self.0.get("restoredText"))
             .map_or_else(|| &self.0[legacy], |text| &text[key])
     }
     pub fn grant(&self) -> &'a Value {

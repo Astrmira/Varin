@@ -116,7 +116,7 @@ impl Storage {
             pin_id=Some(reader_pin);root=Some(hash.clone());
             Source::Tree{catalog:self.root.join("catalog.sqlite"),objects:self.root.clone(),root:hash}
         }else if let Some(pin)=&params.pin_id{
-            let observed=self.pin_read(&json!({"pinId":pin,"includeEntries":false,"__pathScopes":scopes}),&grant.grant_id)?;
+            let observed=self.pin_read_scoped(&json!({"pinId":pin,"includeEntries":false}), &grant.grant_id, Some(&scopes))?;
             if observed["workspaceId"].as_str()!=Some(params.workspace_id.as_str()){return Err(KernelError::Authorization("Pin workspace does not match computation".into()));}
             let hash=observed["root"].as_str().ok_or_else(||failure("Pin root identity is unavailable"))?.to_string();
             if let (Some(branch),Some(revision))=(observed["branchId"].as_str(),observed["revision"].as_i64()){text_receipts=self.text_format_receipts_for_fixed(grant,branch,revision,&hash)?;}

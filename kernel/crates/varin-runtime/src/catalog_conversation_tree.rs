@@ -44,8 +44,7 @@ pub struct ConversationTree {
     pub children: Vec<TreeChild>,
 }
 pub struct ConversationTreeRead {
-    database: std::path::PathBuf,
-    epoch: u64,
+    reader: super::reads::CatalogReadSource,
     thread: String,
     branch: String,
     _publication: crate::content::ContentPublication,
@@ -63,8 +62,7 @@ impl Catalog {
         }
         threads::require_public(&self.db, thread)?;
         Ok(ConversationTreeRead {
-            database: self.database_path.clone(),
-            epoch: self.epoch,
+            reader: self.read_source(),
             thread: thread.into(),
             branch: branch.into(),
             _publication: self.content.begin_publication(),
@@ -73,7 +71,7 @@ impl Catalog {
 }
 impl ConversationTreeRead {
     pub fn load(self, cancelled: &dyn Fn() -> bool) -> Result<ConversationTree> {
-        let mut db = history_views::current_history_owner(&self.database, self.epoch)?;
+        let mut db = self.reader.checkout()?;
         let tx = db.transaction()?;
         threads::require_available(&tx, &self.thread)?;
         threads::require_branch_available(&tx, &self.branch)?;

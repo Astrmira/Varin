@@ -283,10 +283,16 @@ impl Storage {
             return Self::require_recovery_state_reference(state, label, references);
         }
         let mut disk = state.clone();
+        if let Some(format) = disk.as_object_mut().and_then(|object| object.remove("textFormat")) {
+            if disk["kind"] != "regular-file" {
+                return Err(KernelError::Operation(format!("{label}.textFormat requires a regular file")));
+            }
+            let _: crate::text::Format = serde_json::from_value(format)?;
+        }
         let attachment_key = match label {
             "safetyJson" => "surfaces",
             "targetJson" => "surfaceTargets",
-            _ => return Self::require_recovery_state_reference(state, label, references),
+            _ => return Self::require_recovery_state_reference(&disk, label, references),
         };
         let attachments = disk.as_object_mut().and_then(|object| object.remove(attachment_key));
         Self::require_recovery_state_reference(&disk, label, references)?;
@@ -1737,7 +1743,7 @@ impl Storage {
         params_value: &Value,
         grant: &Grant,
     ) -> Result<Value, KernelError> {
-        self.prepare_recovery_conflicts(params_value, grant, self.cancellation.clone()
+        self.prepare_recovery_conflicts(super::file_resources::parse_file_params(params_value)?, grant, self.cancellation.clone()
             .unwrap_or_else(|| Arc::new(AtomicBool::new(false))))?.run_local(self)
     }
 

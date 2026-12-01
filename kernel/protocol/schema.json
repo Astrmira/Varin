@@ -2784,6 +2784,7 @@
     "KernelFileApplyParams": {"fields": {
       "journalBinding": {"type":"KernelFileJournalBinding","optional":true},
       "externalJournalBinding": {"type":"KernelExternalFileJournalBinding","optional":true},
+      "recoveryTextFormat": {"type":"KernelTextFormat","optional":true},
       "operationId": {"type": "string"}, "workspaceId": {"type": "string"}, "reservationOperationId": {"type":"string","optional":true}, "rootId": {"type": "string"}, "path": {"type": "string"}, "targetJson": {"type": "string"}, "expectedJson": {"type": "string", "optional": true}, "ownerId": {"type": "string", "optional": true}, "recordId": {"type": "string", "optional": true}, "slot": {"type": "string", "optional": true}, "leaseId": {"type": "string", "optional": true},
       "expectedRevision": {"type": "string", "optional": true}
     }},

@@ -14,8 +14,7 @@ enum Selection {
     Family(super::family::FamilyRead),
 }
 pub struct MediaRead {
-    database: std::path::PathBuf,
-    epoch: u64,
+    reader: super::reads::CatalogReadSource,
     content: crate::content::ContentStore,
     request: MediaReadParams,
     selection: Selection,
@@ -198,12 +197,7 @@ impl Catalog {
             )?),
         };
         Ok(MediaRead {
-            database: self
-                .db
-                .path()
-                .ok_or_else(|| RuntimeError::Invalid("Catalog has no database".into()))?
-                .into(),
-            epoch: self.epoch,
+            reader: self.read_source(),
             content: self.content.clone(),
             request: request.clone(),
             selection,
@@ -218,7 +212,7 @@ impl MediaRead {
         }
         let media = match self.selection {
             Selection::History { mut head, item_id } => {
-                let db = history_views::current_history_owner(&self.database, self.epoch)?;
+                let db = self.reader.checkout()?;
                 db.execute_batch("BEGIN")?;
                 let item = loop {
                     if cancelled() {
@@ -254,7 +248,7 @@ impl MediaRead {
             Selection::Family(read) => return read.media(self.request, cancelled),
         };
         let chunk = read_chunk(&self.content, media, &self.request, cancelled)?;
-        history_views::current_history_owner(&self.database, self.epoch)?;
+        self.reader.checkout()?;
         Ok(chunk)
     }
 }

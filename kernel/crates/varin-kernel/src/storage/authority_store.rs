@@ -693,18 +693,22 @@ impl Storage {
                 }
             }
         }
-        if let Some(object) = authorized.as_object_mut() {
-            object.insert(
-                "__pathScopes".to_string(),
-                Value::Array(
-                    grant
-                        .path_scopes
-                        .iter()
-                        .cloned()
-                        .map(Value::String)
-                        .collect(),
-                ),
-            );
+        // Existing mutation identities include their admitted scopes. Scoped
+        // readers use the grant directly and have no durable request identity.
+        if !matches!(method, "branch.read" | "branch.diff" | "pin.read") {
+            if let Some(object) = authorized.as_object_mut() {
+                object.insert(
+                    "__pathScopes".to_string(),
+                    Value::Array(
+                        grant
+                            .path_scopes
+                            .iter()
+                            .cloned()
+                            .map(Value::String)
+                            .collect(),
+                    ),
+                );
+            }
         }
         if method == "storage.snapshot" && !grant.path_scopes.iter().any(String::is_empty) {
             return Err(KernelError::Authorization(

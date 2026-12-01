@@ -1,5 +1,5 @@
 import { create } from 'zustand';
-import { getRuntimeEndpointGeneration, getRuntimeKey } from '@varin/application-client';
+import { getHostSessionResource, getRuntimeEndpointGeneration, getRuntimeKey } from '@varin/application-client';
 import type {
   GitHubAPI,
   GitHubPullRequestContextResult,
@@ -66,8 +66,18 @@ type PrContextRequest = {
   promise: Promise<GitHubPullRequestContextResult | null>;
 };
 
-const inFlight = new Map<string, PrContextRequest>();
-const checksWatchers = new Map<string, { count: number; timer: number }>();
+const prQueries = Symbol('Repository pull request queries');
+const getQueries = () => getHostSessionResource(prQueries, signal => {
+  const inFlight = new Map<string, PrContextRequest>();
+  const checksWatchers = new Map<string, { count: number; timer: number }>();
+  const clear = () => {
+    for (const { timer } of checksWatchers.values()) window.clearInterval(timer);
+    checksWatchers.clear();
+    inFlight.clear();
+  };
+  signal.addEventListener('abort', clear, { once: true });
+  return { inFlight, checksWatchers, clear, signal };
+});
 
 const boundEntries = (entries: Record<string, PrContextEntry>): Record<string, PrContextEntry> => {
   const all = Object.entries(entries);
@@ -81,6 +91,7 @@ export const usePrContextStore = create<PrContextStoreState>()((set, get) => ({
   entries: {},
 
   ensure: async (github, directory, number, options) => {
+    const { inFlight, signal } = getQueries();
     const sourceRepo = options?.sourceRepo ?? null;
     const key = getPrContextKey(directory, number, sourceRepo);
     const includeCheckDetails = options?.includeCheckDetails ?? false;
@@ -98,12 +109,12 @@ export const usePrContextStore = create<PrContextStoreState>()((set, get) => ({
     if (pending) {
       if (pending.includeCheckDetails || !includeCheckDetails) return pending.promise;
       await pending.promise;
-      if (getPrContextKey(directory, number, sourceRepo) !== key) return null;
+      if (signal.aborted) return null;
       return get().ensure(github, directory, number, options);
     }
 
     const isCurrent = (): boolean =>
-      inFlight.get(key) === request && getPrContextKey(directory, number, sourceRepo) === key;
+      !signal.aborted && inFlight.get(key) === request;
     const load = async (): Promise<GitHubPullRequestContextResult | null> => {
       try {
         if (!isCurrent()) return null;
@@ -153,6 +164,7 @@ export const usePrContextStore = create<PrContextStoreState>()((set, get) => ({
   },
 
   invalidate: (directory, number, sourceRepo) => {
+    const { inFlight } = getQueries();
     const generation = getRuntimeEndpointGeneration();
     const runtimeKey = getRuntimeKey();
     const owner = sourceRepo?.owner.toLowerCase() ?? null;
@@ -168,11 +180,12 @@ export const usePrContextStore = create<PrContextStoreState>()((set, get) => ({
   },
 
   watchChecks: (github, directory, number, sourceRepo) => {
+    const { checksWatchers, signal } = getQueries();
     const key = getPrContextKey(directory, number, sourceRepo);
     let watcher = checksWatchers.get(key);
     if (!watcher) {
       const timer = window.setInterval(() => {
-        if (document.visibilityState === 'hidden' || getPrContextKey(directory, number, sourceRepo) !== key) return;
+        if (document.visibilityState === 'hidden' || signal.aborted) return;
         void get().ensure(github, directory, number, { includeCheckDetails: true, sourceRepo, force: true });
       }, PR_CHECKS_REFRESH_MS);
       watcher = { count: 0, timer };
@@ -189,9 +202,7 @@ export const usePrContextStore = create<PrContextStoreState>()((set, get) => ({
   },
 
   resetForRuntimeSwitch: () => {
-    for (const { timer } of checksWatchers.values()) window.clearInterval(timer);
-    checksWatchers.clear();
-    inFlight.clear();
+    getQueries().clear();
     set({ entries: {} });
   },
 }));

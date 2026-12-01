@@ -32,6 +32,48 @@ impl Source {
     }
 }
 
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+pub(super) struct RestoredText {
+    grant: String,
+    epoch: String,
+    format: Format,
+    original_format: Option<Format>,
+    explicit_encoding: bool,
+    branch: Option<String>,
+    policy_root: Option<String>,
+    source_mode: varin_runtime::SourceMode,
+    conversion: Option<super::text_commit::EncodingChange>,
+}
+
+pub(super) struct RestoreTextMetadata {
+    pub safety: Option<Format>,
+    pub changed: bool,
+    pub intent: Option<RestoredText>,
+}
+
+impl RestoreTextMetadata {
+    /// Retain the original layout for the durable file-restore operation and
+    /// its per-file request hashes. New combined recovery stores RestoredText.
+    pub(super) fn legacy_record(&self) -> Value {
+        let mut result = json!({"changed":self.changed});
+        if let Some(format) = &self.safety {
+            result["safety"] = json!(format);
+        }
+        if let Some(intent) = &self.intent {
+            result["target"] = json!(intent.format);
+            result["intent"] = json!({"__textFormat":intent.format,
+                "__nativeGrantId":intent.grant,"__nativeEpoch":intent.epoch,"__textSourceMode":intent.source_mode});
+            for (key, field) in [("__textSourceFormat", json!(intent.original_format)),
+                ("__textBranchId", json!(intent.branch)), ("__textPolicyRoot", json!(intent.policy_root)),
+                ("__textConversion", json!(intent.conversion))] {
+                if !field.is_null() { result["intent"][key] = field; }
+            }
+        }
+        result
+    }
+}
+
 /// Immutable admission snapshot. Workers compare their actual raw hash before
 /// consulting the format; an explicit per-read codec still takes precedence.
 #[derive(Clone, Default)]
@@ -1152,6 +1194,8 @@ impl Storage {
         let admission = json!({"source":source,"branch":branch,"baseRoot":base_root,"branchPath":branch_path,"policyRoot":text.policy_root(),"sourceMode":text.source_mode()});
         if let Some(text) = intent.get_mut("textMutation") {
             text["admission"] = admission;
+        } else if let Some(text) = intent.get_mut("restoredText") {
+            text["admission"] = admission;
         } else {
             intent["__textAdmission"] = admission;
         }
@@ -1189,6 +1233,7 @@ impl Storage {
         // effect does not re-admit a root that may now be closing or revoked.
         let Some(admission) = intent["textMutation"]
             .get("admission")
+            .or_else(|| intent["restoredText"].get("admission"))
             .or_else(|| intent.get("__textAdmission"))
         else {
             return Ok(None);
@@ -1351,7 +1396,7 @@ impl Storage {
         target: &Value,
         target_format: Option<&Value>,
         mode: varin_runtime::SourceMode,
-    ) -> Result<Value, KernelError> {
+    ) -> Result<RestoreTextMetadata, KernelError> {
         let root = self.admitted_file_root(root, grant)?;
         let source = Source::new(grant, &root);
         let fact = self.current_text_fact(&source, path)?;
@@ -1359,38 +1404,32 @@ impl Storage {
             (fact.source.canonical_root == root.canonical_root || root.native.is_some())
                 && safety["objectHash"].as_str() == Some(fact.target_hash.as_str())
         });
-        let mut metadata = json!({"changed":false});
-        if let Some(current) = current {
-            metadata["safety"] = serde_json::to_value(&current.after)?;
-        }
-        let Some(target_format) = target_format else {
-            return Ok(metadata);
+        let safety = current.map(|current| current.after.clone());
+        let Some((target_format, hash)) = target_format.zip(target["objectHash"].as_str()) else {
+            return Ok(RestoreTextMetadata { safety, changed: false, intent: None });
         };
         let target_format: Format = serde_json::from_value(target_format.clone())?;
-        let Some(hash) = target["objectHash"].as_str() else {
-            return Ok(metadata);
+        let changed = current.is_none_or(|current| {
+            current.after.encoding != target_format.encoding || current.after.bom != target_format.bom
+                || current.after.line_ending != target_format.line_ending
+                || current.after.default_line_ending != target_format.default_line_ending
+        });
+        let conversion = current.filter(|current| current.after.encoding != target_format.encoding).map(|current| {
+            super::text_commit::EncodingChange {
+                source_encoding: current.after.encoding.clone(),
+                target_encoding: target_format.encoding.clone(),
+                raw_hash: hash.to_owned(),
+                choice_revision: current.conversion.as_ref().map(|choice| choice.choice_revision).unwrap_or(0),
+            }
+        });
+        let intent = RestoredText {
+            grant: grant.grant_id.clone(), epoch: grant.kernel_epoch.clone(), format: target_format,
+            original_format: safety.clone(), explicit_encoding: true,
+            branch: current.and_then(|current| current.branch.clone()),
+            policy_root: current.and_then(|current| current.policy_root.clone()),
+            source_mode: mode, conversion,
         };
-        metadata["target"] = serde_json::to_value(&target_format)?;
-        metadata["changed"] = json!(current.is_none_or(|current| current.after.encoding
-            != target_format.encoding
-            || current.after.bom != target_format.bom
-            || current.after.line_ending != target_format.line_ending
-            || current.after.default_line_ending != target_format.default_line_ending));
-        let mut intent = json!({"__textFormat":target_format,"__nativeGrantId":grant.grant_id,"__nativeEpoch":grant.kernel_epoch,"__textSourceMode":mode});
-        if let Some(current) = current {
-            intent["__textSourceFormat"] = serde_json::to_value(&current.after)?;
-            if let Some(branch) = &current.branch {
-                intent["__textBranchId"] = json!(branch);
-            }
-            if let Some(policy_root) = &current.policy_root {
-                intent["__textPolicyRoot"] = json!(policy_root);
-            }
-            if current.after.encoding != target_format.encoding {
-                intent["__textConversion"] = json!({"sourceEncoding":current.after.encoding,"targetEncoding":target_format.encoding,"rawHash":hash,"choiceRevision":current.conversion.as_ref().map(|choice|choice.choice_revision).unwrap_or(0)});
-            }
-        }
-        metadata["intent"] = intent;
-        Ok(metadata)
+        Ok(RestoreTextMetadata { safety, changed, intent: Some(intent) })
     }
 
     pub(super) fn enrich_recovery_text_formats(

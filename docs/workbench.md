@@ -49,10 +49,13 @@ The workbench is a replaceable UI layer over shared client kernels and Host serv
 ## Conversation Continuity & Shared Navigation
 
 - **Projection & drafts**: `ThreadProjection` + `ThreadsAPI` project Catalog truth without a second state store; drafts isolate by `(Host, Thread, branch)`. Uncertain submissions freeze `(requestKey, body, attachments, config)` for idempotent retry.
+- **External drafts** share the same attachment, quote and image preparation before first and subsequent sends. The external conversation owns its delivery mode and acknowledges the captured draft after receiving the result.
 - **Session tree**: Renders branch topology and forks from `runtime.thread.tree` metadata; loads turn previews on demand; supports branch switch, fork ("Continue from here"), and recovery ("Rewind here").
 - **Shared conversation organization**: Mixed nested Projects + Folders stored in Catalog per principal, shared across Workbench, IDE, and Varin (each shell keeps its own layout/collapse prefs). Workbench/IDE show ordinary conversations + all delegated tasks; Bot direct conversations stay in Varin mode. Moving containers never moves files on disk or changes a task's Source/delegation tree.
 
 ## Settings, Projects, Usage & Storage
+
+Git status and repository checks are cached by the selected Host session. Mutations expire the original repository's results, including reads still in flight. Pull request checks stop polling when their session retires. Explicitly routed project operations use the target connection's transport.
 
 - **Settings surface**: Full-canvas overlay under desktop titlebar keeping chat/editors mounted. Organized into Preferences, Models, Agents, Capabilities, Projects, Devices & Network, and Data. Backed by [settings-catalog.ts](../packages/application-client/src/settings-catalog.ts) + [settings-service.ts](../packages/web/application-host/lib/harness/settings-service.ts). Drafted sections use fixed `SettingsActionBar` with navigation/Host-switch guards; CAS conflicts fail explicitly.
 - **Device preferences**: Each client installation owns its layout, fonts, keyboard mode, editor toolbar, diff presentation, and editor auto-save preference. Local saved values take precedence on upgrade. The first successful Host settings load seeds any missing device fields once. Agent settings actions for these fields go through the addressed client Surface. Directory panel history uses the selected Host identity and workspace path. Legacy history without a Host identity is skipped. Terminal shell choices load from the connected Host and reset during Host switches.

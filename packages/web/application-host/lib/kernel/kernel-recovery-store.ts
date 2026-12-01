@@ -189,14 +189,16 @@ export class KernelRecoveryContentStore implements RecoveryFileStore {
       owners.add(captured.ownerId);
       this.owners.set(key, owners);
     }
-    return { path: captured.path, state: captured.state };
+    return { path: captured.path, state: captured.state, ...(captured.textFormat ? { textFormat: captured.textFormat } : {}) };
   }
 
-  async applyState(identity: RecoveryIdentity, _root: string, relativePath: string, state: RecoveryState, options: {reservationOperationId?:string} = {}): Promise<void> {
+  async applyState(identity: RecoveryIdentity, _root: string, relativePath: string, state: RecoveryState,
+    options: Parameters<RecoveryFileStore['applyState']>[4] = {}): Promise<RecoveryState> {
     const result = await (await this.resources(identity)).applyStateDetailed(identity, relativePath, state, options);
     if (result.status === "conflict") {
       throw new Error(`Kernel file apply conflicted after resource admission: ${relativePath}`);
     }
+    return result.state;
   }
 
   async assertApplyState(identity: RecoveryIdentity, relativePath: string, state: RecoveryState): Promise<void> {

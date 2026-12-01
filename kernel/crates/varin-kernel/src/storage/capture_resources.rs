@@ -940,6 +940,16 @@ impl Storage {
         let CapturePublication { mut response, rows } = batch
             .publication
             .ok_or_else(|| KernelError::Storage("capture publication was not prepared".into()))?;
+        if matches!(task.request, CaptureRequest::Single(_)) && grant.capabilities.contains("recovery.maintenance") {
+            if let Some(entry) = batch.entries.first() {
+                if let FileState::RegularFile { object_hash, .. } = &entry.state {
+                    let formats = self.text_format_for_path(grant, &task.root, &entry.path)?;
+                    if let Some(format) = formats.format(&entry.path, object_hash) {
+                        response["textFormat"] = serde_json::to_value(format)?;
+                    }
+                }
+            }
+        }
         // Hits stay installed under exact-hash retention until the new owner commits.
         // Misses install only the verified second source pass.
         let mut installed = false;

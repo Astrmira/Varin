@@ -9,7 +9,7 @@ import type {
   GitIdentitySummary,
 } from '@varin/application-client';
 import { getDeferredSafeStorage } from '@/stores/utils/safeStorage';
-import { getRuntimeKey } from '@varin/application-client';
+import { getHostSessionOwner, getRuntimeKey } from '@varin/application-client';
 
 const LOG_STALE_THRESHOLD = 10000;
 const REPO_CHECK_STALE_THRESHOLD = 60_000;
@@ -188,7 +188,7 @@ const createEmptyDirectoryState = (): DirectoryGitState => ({
 // refresh runs in the background (see ChatInput's draft-branch effect). Only the
 // branch list is cached — never status/log/diff.
 // ---------------------------------------------------------------------------
-const GIT_BRANCH_CACHE_KEY = 'varin.gitBranchCache.v1';
+const GIT_BRANCH_CACHE_KEY = 'varin.gitBranchCache.v2';
 const MAX_BRANCH_CACHE_RUNTIMES = 8;
 const MAX_BRANCH_CACHE_DIRECTORIES = 50;
 type BranchCacheEnvelope = {
@@ -231,9 +231,16 @@ const writeCachedBranches = (runtimeKey: string, directory: string, branches: Gi
   }
 };
 
-const seedDirectoriesFromBranchCache = (runtimeKey: string): Map<string, DirectoryGitState> => {
+const branchCacheScope = (): string | null => {
+  const owner = getHostSessionOwner();
+  return owner ? JSON.stringify([owner.hostId, owner.principalId]) : null;
+};
+
+const seedDirectoriesFromBranchCache = (): Map<string, DirectoryGitState> => {
   const directories = new Map<string, DirectoryGitState>();
-  const cache = readBranchCacheEnvelope().runtimes[runtimeKey]?.directories ?? {};
+  const scope = branchCacheScope();
+  if (!scope) return directories;
+  const cache = readBranchCacheEnvelope().runtimes[scope]?.directories ?? {};
   for (const [directory, entry] of Object.entries(cache)) {
     const branches = entry.branches;
     if (!directory || !branches || !Array.isArray(branches.all)) continue;
@@ -516,7 +523,7 @@ export const useGitStore = create<GitStore>()(
   devtools(
     (set, get) => ({
       runtimeKey: initialGitRuntimeKey,
-      directories: seedDirectoriesFromBranchCache(initialGitRuntimeKey),
+      directories: seedDirectoriesFromBranchCache(),
       activeDirectory: null,
 
       resetForRuntimeSwitch: (runtimeKey) => {
@@ -528,7 +535,7 @@ export const useGitStore = create<GitStore>()(
         inFlightEnsureAllByDirectory.clear();
         inFlightDiffFetchesByDirectory.clear();
         diffFetchGenerationByDirectory.clear();
-        set({ runtimeKey, directories: seedDirectoriesFromBranchCache(runtimeKey), activeDirectory: null });
+        set({ runtimeKey, directories: seedDirectoriesFromBranchCache(), activeDirectory: null });
       },
 
       setActiveDirectory: (directory) => {
@@ -544,7 +551,7 @@ export const useGitStore = create<GitStore>()(
 
         if (directory && !directories.has(directory)) {
           const newDirectories = new Map(directories);
-          newDirectories.set(directory, createEmptyDirectoryState());
+          newDirectories.set(directory, seedDirectoriesFromBranchCache().get(directory) ?? createEmptyDirectoryState());
           set({ activeDirectory: directory, directories: newDirectories });
         } else {
           set({ activeDirectory: directory });
@@ -804,10 +811,12 @@ export const useGitStore = create<GitStore>()(
 
       fetchBranches: async (directory, git) => {
         const token = startRequest(directory, 'branches');
+        const scope = branchCacheScope();
         {
           const newDirectories = new Map(get().directories);
           const d = newDirectories.get(directory) ?? createEmptyDirectoryState();
-          newDirectories.set(directory, { ...d, isLoadingBranches: true });
+          const cached = d.branches ? undefined : seedDirectoriesFromBranchCache().get(directory);
+          newDirectories.set(directory, { ...d, ...(cached?.branches ? { branches: cached.branches } : {}), isLoadingBranches: true });
           set({ directories: newDirectories });
         }
 
@@ -818,7 +827,7 @@ export const useGitStore = create<GitStore>()(
           const dirState = newDirectories.get(directory) ?? createEmptyDirectoryState();
           newDirectories.set(directory, { ...dirState, branches, isLoadingBranches: false, lastBranchesFetch: Date.now() });
           set({ directories: newDirectories });
-          writeCachedBranches(token.runtimeKey, directory, branches);
+          if (scope && scope === branchCacheScope()) writeCachedBranches(scope, directory, branches);
         } catch (error) {
           console.error('Failed to fetch git branches:', error);
           if (!isRequestCurrent(token, directory)) return;

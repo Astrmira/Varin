@@ -15,7 +15,7 @@ pub struct JournalAnchor {
 }
 pub struct JournalAnchorRead {
     invocation: tool_content::ToolInvocationRead,
-    database: std::path::PathBuf,
+    reader: super::reads::CatalogReadSource,
     thread: String,
     epoch: u64,
 }
@@ -27,7 +27,7 @@ fn is_input(source: HistorySource) -> bool {
 }
 impl Catalog {
     pub fn capture_recovery_labels(&self, thread: &str, runs: Vec<String>) -> RecoveryLabelsRead {
-        RecoveryLabelsRead { thread:thread.into(), runs, database:self.database_path.clone(), epoch:self.epoch,
+        RecoveryLabelsRead { thread:thread.into(), runs, reader: self.read_source(),
             content:self.content.clone(), _publication:self.content.begin_publication() }
     }
     pub fn recovery_sources(&self, thread: &str, branch: &str) -> Result<Vec<Value>> {
@@ -81,7 +81,7 @@ impl Catalog {
         let run = self.run(&context.run_id)?;
         Ok(JournalAnchorRead {
             invocation: self.capture_tool_invocation(context, call_id)?,
-            database: self.database_path.clone(),
+            reader: self.read_source(),
             thread: run.thread_id,
             epoch: self.epoch,
         })
@@ -103,7 +103,7 @@ impl Catalog {
             run_id: None,
             entry: entry.into(),
             head: self.head(branch)?,
-            database: self.database_path.clone(),
+            reader: self.read_source(),
             epoch: self.epoch,
             content: self.content.clone(),
             _publication: self.content.begin_publication(),
@@ -118,7 +118,7 @@ impl Catalog {
             run_id: Some(run.id),
             entry: String::new(),
             head: None,
-            database: self.database_path.clone(),
+            reader: self.read_source(),
             epoch: self.epoch,
             content: self.content.clone(),
             _publication: self.content.begin_publication(),
@@ -129,14 +129,13 @@ impl Catalog {
 pub struct RecoveryLabelsRead {
     thread:String,
     runs:Vec<String>,
-    database:std::path::PathBuf,
-    epoch:u64,
+    reader: super::reads::CatalogReadSource,
     content:crate::content::ContentStore,
     _publication:crate::content::ContentPublication,
 }
 impl RecoveryLabelsRead {
     pub fn load(self, cancelled:&dyn Fn()->bool)->Result<Value> {
-        let db=history_views::current_history_owner(&self.database,self.epoch)?;
+        let db=self.reader.checkout()?;
         let mut labels=serde_json::Map::new();
         for id in self.runs.into_iter().collect::<std::collections::BTreeSet<_>>() {
             if cancelled() {return Err(RuntimeError::DispatchCancelled);}
@@ -153,14 +152,14 @@ impl RecoveryLabelsRead {
                 }
             }
         }
-        history_views::current_history_owner(&self.database,self.epoch)?;
+        self.reader.checkout()?;
         Ok(Value::Object(labels))
     }
 }
 impl JournalAnchorRead {
     pub fn load(self) -> Result<JournalAnchor> {
         let snapshot = self.invocation.load()?;
-        let db = history_views::current_history_owner(&self.database, self.epoch)?;
+        let db = self.reader.checkout()?;
         let mut cursor = snapshot.history_range.leaf_id;
         while let Some(key) = cursor {
             let item: HistoryItem = record(&db, "history", &key)?;
@@ -200,7 +199,7 @@ pub struct RecoveryRangeRead {
     run_id: Option<String>,
     entry: String,
     head: Option<String>,
-    database: std::path::PathBuf,
+    reader: super::reads::CatalogReadSource,
     epoch: u64,
     content: crate::content::ContentStore,
     _publication: crate::content::ContentPublication,
@@ -243,7 +242,7 @@ impl RecoveryRangeRead {
         self.load()
     }
     pub fn load(self) -> Result<Vec<RecoveryRangeTurn>> {
-        let db = history_views::current_history_owner(&self.database, self.epoch)?;
+        let db = self.reader.checkout()?;
         let mut entries = Vec::new();
         if let Some(run_id) = &self.run_id {
             let mut query = db.prepare("SELECT body FROM history WHERE run_id=?1 ORDER BY rowid")?;
@@ -426,7 +425,7 @@ impl RecoveryRangeRead {
                 turn.entry_ids.push(item.id.clone());
             }
         }
-        history_views::current_history_owner(&self.database, self.epoch)?;
+        self.reader.checkout()?;
         Ok(result)
     }
 }

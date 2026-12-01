@@ -185,6 +185,40 @@ it.skipIf(!hasReleaseKernel)("runs combined recovery and undo across a Rust-kern
   expect(await fs.readFile(note, "utf8")).toBe("after-twice\n");
   expect(await catalogFiles(dataDir)).toEqual([]);
 
+  const gbk = { encoding: 'gbk', bom: false, lineEnding: 'lf', defaultLineEnding: 'lf', source: 'explicit' } as const;
+  const utf8 = { ...gbk, encoding: 'utf-8' };
+  const assist = <T,>(observe: (context: Awaited<ReturnType<KernelRecoveryStore['workspaceStorageContext']>>) => Promise<T>) =>
+    runtime.engine.withWorkspaceStorage(workspaceId, { mode: 'exclusive', purpose: 'format-recovery' }, observe);
+  const sameBytes = await assist(async ({ fileStore, identity, root: physicalRoot }) => {
+    const before = await fileStore.captureState(identity, physicalRoot, 'note.txt');
+    await fileStore.applyState(identity, physicalRoot, 'note.txt', before.state, { expected: before.state, textFormat: gbk });
+    return before.state;
+  });
+  const observeFormat = () => assist(({ fileStore, identity, root: physicalRoot }) =>
+    fileStore.captureState(identity, physicalRoot, 'note.txt', { store: false }));
+  expect(await observeFormat()).toMatchObject({ state: sameBytes, textFormat: gbk });
+  // Supply the format-only change as an existing journal fact. The plan,
+  // checkpoint safety image, receipts, and undo still go through the real kernel.
+  runtime.store.listChanges = async () => ({ turns: [], changes: [{
+    path: 'note.txt', before: sameBytes, after: sameBytes, beforeFormat: utf8, afterFormat: gbk,
+    checkpointId: 'format-point', executionId: 'format-turn', mutationId: 'format-write', sequence: 0, toolName: 'file_edit',
+  }] });
+  const formatPlan = await runtime.engine.prepareCombinedRecovery({
+    entryId: "user-1", conversation: { kind: "thread", threadId, branchId: "branch-1" }, workspaceId,
+  });
+  expect(formatPlan).toMatchObject({ status: 'ready', plan: { affectedPaths: ['note.txt'], conflicts: [] } });
+  if (formatPlan.status !== 'ready') throw new Error('Format recovery was not prepared');
+  const applyPlan = (plan: typeof formatPlan.plan) => runtime.engine.applyCombinedRecovery({
+    confirmedConflicts: [], conflictPolicy: 'abort', expectedRevision: plan.revision, operationId: plan.id,
+  });
+  expect(await applyPlan(formatPlan.plan)).toMatchObject({ status: 'ready', operation: { state: 'complete' } });
+  expect(await observeFormat()).toMatchObject({ state: sameBytes, textFormat: utf8 });
+  const formatUndo = await runtime.engine.prepareCombinedUndo(formatPlan.plan.id);
+  if (formatUndo.status !== 'ready') throw new Error('Format undo was not prepared');
+  expect(await applyPlan(formatUndo.plan)).toMatchObject({ status: 'ready', operation: { state: 'complete' } });
+  expect(await observeFormat()).toMatchObject({ state: sameBytes, textFormat: gbk });
+  expect(await fs.readFile(note, 'utf8')).toBe('after-twice\n');
+
   await runtime.engine.dispose();
   await runtime.adapter.dispose();
 });
