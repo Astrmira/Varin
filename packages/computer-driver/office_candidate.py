@@ -10,11 +10,32 @@ from pathlib import Path
 import uno
 
 
+EXPORT_FILTERS = {
+    ".docx": "Office Open XML Text",
+    ".docm": "MS Word 2007 XML VBA",
+    ".dotx": "Office Open XML Text Template",
+    ".dotm": "MS Word 2007 XML Template",
+    ".xlsx": "Calc MS Excel 2007 XML",
+    ".xlsm": "Calc MS Excel 2007 VBA XML",
+    ".xltx": "Calc Office Open XML Template",
+    ".xltm": "Calc MS Excel 2007 XML Template",
+}
+
+
 def prop(name, value):
     result = uno.createUnoStruct("com.sun.star.beans.PropertyValue")
     result.Name = name
     result.Value = value
     return result
+
+
+def export_filter(factory, suffix):
+    name = EXPORT_FILTERS.get(suffix)
+    if name and factory.hasByName(name):
+        flags = next((item.Value for item in factory.getByName(name) if item.Name == "Flags"), 0)
+        if flags & 0x2:  # SfxFilterFlags::EXPORT
+            return name
+    raise RuntimeError(f"This LibreOffice installation cannot save {suffix} files")
 
 
 def apply(document, edit):
@@ -78,9 +99,11 @@ def main(command, profile, original, output, plan):
                 if process.poll() is not None or time.monotonic() >= deadline:
                     raise RuntimeError("The private LibreOffice process did not expose UNO")
                 time.sleep(0.1)
+        factory = remote.ServiceManager.createInstanceWithContext("com.sun.star.document.FilterFactory", remote)
+        filter_name = export_filter(factory, Path(output).suffix)
         desktop = remote.ServiceManager.createInstanceWithContext("com.sun.star.frame.Desktop", remote)
         document = desktop.loadComponentFromURL(source, "_blank", 0, (
-            prop("Hidden", True), prop("MacroExecutionMode", 0), prop("UpdateDocMode", 0),
+            prop("Hidden", True), prop("AsTemplate", False), prop("MacroExecutionMode", 0), prop("UpdateDocMode", 0),
         ))
         if document is None:
             raise RuntimeError("LibreOffice could not open the private candidate")
@@ -88,9 +111,7 @@ def main(command, profile, original, output, plan):
             apply(document, edit)
         if hasattr(document, "calculateAll"):
             document.calculateAll()
-        filters = {".docx": "Office Open XML Text", ".xlsx": "Calc MS Excel 2007 XML"}
-        suffix = Path(output).suffix
-        document.storeToURL(target, (prop("FilterName", filters[suffix]), prop("Overwrite", False)))
+        document.storeToURL(target, (prop("FilterName", filter_name), prop("Overwrite", False)))
     finally:
         try:
             if document is not None:

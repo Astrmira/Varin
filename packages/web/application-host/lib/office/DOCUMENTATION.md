@@ -43,6 +43,12 @@ Windows, macOS or Linux. Varin checks the LibreOffice installation first. An ope
 `VARIN_LIBREOFFICE_PYTHON` to the interpreter supplied by that installation. Source
 formats and engine capabilities determine which conversions and edits are available.
 
+Structural edits pass the exact Word or Excel format to the engine. An in-place edit keeps the
+original format. A new file based on a template uses the requested extension. The LibreOffice
+driver checks for an export filter before editing. Before committing the candidate, Varin checks
+the main part's content type and verifies that a retained VBA project is still linked to it.
+Choosing a macro-free file removes VBA and reports it in the write result.
+
 The Windows conversion entry opens a private scratch copy with macro execution disabled. It closes
 its PowerPoint document without quitting the user's application. The live `computer_office` entry
 uses the desktop control lane and keeps app edits distinct from saving the file to disk. The Windows

@@ -1,4 +1,5 @@
 import { OFFICE_FAMILIES, type SourceResourceOwner } from '@varin/protocol';
+import { isOoxmlFileType } from './formats.js';
 import type { ManagedRemoteTargetRegistry } from '../resource-nodes/managed-remote-client.js';
 import type { OfficeRenderer } from './renderer.js';
 
@@ -44,7 +45,7 @@ export function createManagedOfficeRenderer(
       const recalculated = response.headers.get('x-varin-office-recalculated');
       return { bytes: output, format, engine: { name: response.headers.get('x-varin-office-engine') ?? 'LibreOffice',
         version: encodedVersion ? Buffer.from(encodedVersion, 'base64url').toString('utf8') : '' },
-        recalculated: recalculated === null ? OFFICE_FAMILIES[sourceFormat] === 'xlsx' && format === 'xlsx' : recalculated === 'true' };
+        recalculated: recalculated === null ? OFFICE_FAMILIES[sourceFormat] === 'xlsx' && isOoxmlFileType(format) && OFFICE_FAMILIES[format] === 'xlsx' : recalculated === 'true' };
     }, signal),
   };
 }

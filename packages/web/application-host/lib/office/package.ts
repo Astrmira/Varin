@@ -6,7 +6,7 @@ import path from 'node:path';
 import { createRequire } from 'node:module';
 import { OFFICE_FAMILIES, type OfficeEdit, type OfficeFormat, type OfficeObject, type OfficeReadRequest, type OfficeReadResult, type OfficeSection } from '@varin/protocol';
 import { openOfficeArchive, type OfficeArchiveLimits } from './archive-budget.js';
-import { identifyOfficeArchive, isOoxmlFileType, MAIN_PART, OOXML_MAIN_TYPES, type OoxmlFileType } from './formats.js';
+import { identifyOfficeArchive, isOoxmlFileType, isVbaProject, MAIN_PART, OOXML_MAIN_TYPES, supportsVba, type OoxmlFileType } from './formats.js';
 import { wordNumberLabels } from './word-numbering.js';
 import { addressOf, coordinates, translateFormula, worksheetRange } from './worksheet-address.js';
 import { applyWordRevision, hasWordRevisions, markWordComment, resolveWordRevisions, wordAttr, wordElement, wordRevisionDetails, wordRun, wordSelection } from './word-edit.js';
@@ -32,6 +32,7 @@ const leaves = (node: Element): Element[] => all(node, 't').filter(value => {
 });
 const text = (node: Element): string => leaves(node).map(value => value.textContent ?? '').join('');
 const revision = (bytes: Uint8Array) => `sha256-${createHash('sha256').update(bytes).digest('hex')}`;
+const vbaPart = /(?:^|\/)(?:vbaProject|vbaData)[^/]*\.(?:bin|xml)$/i;
 
 export class OfficePackage {
   readonly format: OfficeFormat;
@@ -46,14 +47,26 @@ export class OfficePackage {
   private readonly anchors = new WeakMap<Element, string>();
   private readonly inserted: Element[] = [];
 
-  constructor(bytes: Uint8Array, limits?: Partial<OfficeArchiveLimits>) {
+  constructor(bytes: Uint8Array, limits?: Partial<OfficeArchiveLimits>, expectedFormat?: OoxmlFileType) {
     this.revision = revision(bytes);
     this.archive = openOfficeArchive(bytes, limits);
     this.zip = this.archive.zip;
-    const fileType = identifyOfficeArchive(this.archive);
+    const fileType = identifyOfficeArchive(this.archive, expectedFormat !== undefined);
+    if (expectedFormat !== undefined && fileType !== expectedFormat)
+      throw new Error(`The Office engine was asked to save .${expectedFormat} and returned ${fileType ? '.' + fileType : 'a file without a matching Office content type'}`);
     if (!fileType || !isOoxmlFileType(fileType)) throw new Error('An editable OOXML document is required');
     this.fileType = fileType;
     this.format = OFFICE_FAMILIES[fileType];
+  }
+  vbaProjectState(): 'absent' | 'linked' | 'unlinked' {
+    const links = this.relationships(MAIN_PART[this.format]).filter(rel => rel.type.toLowerCase() === 'vbaproject');
+    if (links.length) {
+      return links.every(link => {
+        const part = !link.external && this.zip.getEntry(link.target);
+        return part && !part.isDirectory && isVbaProject(this.archive.read(part));
+      }) ? 'linked' : 'unlinked';
+    }
+    return this.zip.getEntries().some(entry => !entry.isDirectory && vbaPart.test(entry.entryName)) ? 'unlinked' : 'absent';
   }
   private xml(part: string): Document {
     const saved = this.documents.get(part);
@@ -550,8 +563,8 @@ export class OfficePackage {
   private changeFileType(format: OoxmlFileType): boolean {
     if (OFFICE_FAMILIES[format] !== this.format) throw new Error('Output and source must belong to the same Office format family');
     if (format !== this.fileType) this.contentOverride(MAIN_PART[this.format], OOXML_MAIN_TYPES[format]);
-    if (/m$/.test(format)) return false;
-    const macros = this.zip.getEntries().filter(entry => /(?:vbaProject|vbaData|vbaProjectSignature)[^/]*\.(?:bin|xml)$/i.test(entry.entryName));
+    if (supportsVba(format)) return false;
+    const macros = this.zip.getEntries().filter(entry => vbaPart.test(entry.entryName));
     if (!macros.length) return false;
     const removed = new Set(macros.map(entry => entry.entryName));
     for (const entry of macros) {

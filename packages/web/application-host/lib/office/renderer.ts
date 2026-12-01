@@ -7,10 +7,11 @@ import type { ManagedSpawn } from '../process/types.js';
 import { resolveExecutable, runOwnedCommand, type ProcessDirectoryState } from '../process/run-command.js';
 import { openOfficeArchive } from './archive-budget.js';
 import { computerDriverDir, localDriverSpawnSpec } from '../computer/driver-host.js';
-import { hasLiveOfficeConnections, identifyOfficeArchive, identifyOfficeFile, nativeLegacyOfficeEligible } from './formats.js';
+import { hasLiveOfficeConnections, identifyOfficeArchive, identifyOfficeFile, isOoxmlFileType, nativeLegacyOfficeEligible, supportsVba, type OoxmlFileType } from './formats.js';
 
 const exportFormats = ['docx', 'xlsx', 'pptx', 'pdf', 'csv', 'doc', 'xls', 'ppt', 'odt', 'ods', 'odp', 'rtf', 'xlsb'] as const;
 export type OfficeExportFormat = typeof exportFormats[number];
+export type OfficeConversionFormat = OfficeExportFormat | OoxmlFileType;
 export const isOfficeExportFormat = (format: unknown): format is OfficeExportFormat => exportFormats.includes(format as OfficeExportFormat);
 type WindowsEngine = { id: 'microsoft' | 'wps'; family: OfficeFormat };
 const engineName = { microsoft: 'Microsoft Office', wps: 'WPS Office' } as const;
@@ -152,7 +153,7 @@ export function createOfficeRenderer(options: { spawn: ManagedSpawn; temporaryRo
           : { available: false, reason: 'Install an Office engine on this Host to convert, render and recalculate files.' },
       };
     },
-    async convert(bytes: Buffer, sourceFormat: OfficeFileType, format: OfficeExportFormat, signal?: AbortSignal, edits: readonly OfficeEngineEdit[] = []) {
+    async convert(bytes: Buffer, sourceFormat: OfficeFileType, format: OfficeConversionFormat, signal?: AbortSignal, edits: readonly OfficeEngineEdit[] = []) {
       signal?.throwIfAborted();
       const archive = bytes[0] === 0x50 && bytes[1] === 0x4b ? openOfficeArchive(bytes) : undefined;
       archive?.validateAll();
@@ -164,6 +165,7 @@ export function createOfficeRenderer(options: { spawn: ManagedSpawn; temporaryRo
       const command = await executable();
       const preference = await options.preferredEngine?.() ?? 'auto';
       const family = OFFICE_FAMILIES[sourceFormat];
+      const recalculated = family === 'xlsx' && isOoxmlFileType(format) && OFFICE_FAMILIES[format] === 'xlsx';
       const nativeSafe = process.platform === 'win32' && (archive ? !['odt', 'ods', 'odp'].includes(detected) && !hasLiveOfficeConnections(archive) : nativeLegacyOfficeEligible(bytes, detected));
       const native = nativeSafe && preference !== 'libreoffice'
         ? (await windowsEngines()).filter(engine => engine.family === family && (preference === 'auto' || preference === engine.id)
@@ -189,8 +191,7 @@ export function createOfficeRenderer(options: { spawn: ManagedSpawn; temporaryRo
             const result = await runOwnedCommand(options.spawn, helper, ['office', 'convert', engine.id, family, source, resultPath, ...(edits.length ? [plan] : [])], root, signal, state);
             const value = JSON.parse(result.stdout) as { version: string };
             versions.set(engine.id + ':' + family, value.version);
-            return { bytes: await readFile(resultPath), format, engine: { name:engineName[engine.id], version:value.version },
-              recalculated:family === 'xlsx' && format === 'xlsx' };
+            return { bytes: await readFile(resultPath), format, engine: { name:engineName[engine.id], version:value.version }, recalculated };
           } catch (error) {
             if (signal?.aborted || !state.safeToRemove || (!fallback && index === native.length - 1)) throw error;
             await rm(resultPath, { force: true });
@@ -199,10 +200,14 @@ export function createOfficeRenderer(options: { spawn: ManagedSpawn; temporaryRo
         const libreOffice = fallback!;
         const installedVersion = await libreVersion(libreOffice, signal);
         await mkdir(path.join(profile, 'user'));
+        const preserveVba = isOoxmlFileType(format) && supportsVba(format);
+        const vbaSettings = preserveVba && family !== 'pptx'
+          ? `<item oor:path="/org.openoffice.Office.${family === 'xlsx' ? 'Calc' : 'Writer'}/Filter/Import/VBA"><prop oor:name="Save" oor:op="fuse"><value>true</value></prop><prop oor:name="Executable" oor:op="fuse"><value>false</value></prop></item>` : '';
         await writeFile(path.join(profile, 'user', 'registrymodifications.xcu'), `<?xml version="1.0" encoding="UTF-8"?>
 <oor:items xmlns:oor="http://openoffice.org/2001/registry">
 <item oor:path="/org.openoffice.Office.Common/Security/Scripting"><prop oor:name="MacroSecurityLevel" oor:op="fuse"><value>3</value></prop></item>
 <item oor:path="/org.openoffice.Office.Calc/Content/Update"><prop oor:name="Link" oor:op="fuse"><value>2</value></prop></item>
+${vbaSettings}
 </oor:items>`);
         // A private profile prevents conversion from attaching to or closing the user's live Office session.
         const python = edits.length ? await unoPython(libreOffice, signal) : undefined;
@@ -216,8 +221,7 @@ export function createOfficeRenderer(options: { spawn: ManagedSpawn; temporaryRo
         let result: Buffer;
         try { result = await readFile(resultPath); }
         catch { throw new Error(`LibreOffice produced no ${format} output. ${(conversion.stderr || conversion.stdout).trim()}`); }
-        return { bytes: result, format, engine: { name: 'LibreOffice', version: installedVersion },
-          recalculated: family === 'xlsx' && format === 'xlsx' };
+        return { bytes: result, format, engine: { name: 'LibreOffice', version: installedVersion }, recalculated };
       } catch (error) { throw new OfficeRenderFailure(error, state.safeToRemove); }
       finally { if (state.safeToRemove) await cleanup(); }
     },

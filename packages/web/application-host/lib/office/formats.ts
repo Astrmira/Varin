@@ -28,19 +28,33 @@ const mainTypes = new Map(Object.entries(OOXML_MAIN_TYPES).map(([format, mime]) 
 const families = Object.keys(MAIN_PART) as OfficeFormat[];
 const oleSignature = Buffer.from('d0cf11e0a1b11ae1', 'hex');
 const compound = (bytes: Buffer) => (require('cfb') as typeof import('cfb')).read(bytes, { type: 'buffer' });
-export const isOoxmlFileType = (format: OfficeFileType): format is OoxmlFileType => Object.hasOwn(OOXML_MAIN_TYPES, format);
+export const isOoxmlFileType = (format: unknown): format is OoxmlFileType => typeof format === 'string' && Object.hasOwn(OOXML_MAIN_TYPES, format);
+export const supportsVba = (format: OoxmlFileType): boolean => format.endsWith('m');
 
-export function identifyOfficeArchive(archive: ReturnType<typeof openOfficeArchive>): OoxmlFileType | 'xlsb' | 'odt' | 'ods' | 'odp' | undefined {
+export function isVbaProject(bytes: Buffer): boolean {
+  if (!bytes.subarray(0, 8).equals(oleSignature)) return false;
+  try {
+    const { FileIndex, FullPaths } = compound(bytes);
+    const root = FullPaths[0]!.toLowerCase();
+    const streams = new Set(FullPaths.filter((_, index) => FileIndex[index]?.type === 2 && FileIndex[index]!.size > 0)
+      .map(name => name.toLowerCase()));
+    return streams.has(root + 'project') && streams.has(root + 'vba/dir');
+  } catch {
+    return false;
+  }
+}
+
+export function identifyOfficeArchive(archive: ReturnType<typeof openOfficeArchive>, requireMainContentType = false): OoxmlFileType | 'xlsb' | 'odt' | 'ods' | 'odp' | undefined {
   if (archive.zip.getEntry('xl/workbook.bin')) return 'xlsb';
   const format = families.find(family => archive.zip.getEntry(MAIN_PART[family]));
   if (format) {
     const contentTypes = archive.zip.getEntry('[Content_Types].xml');
-    if (!contentTypes) return format;
+    if (!contentTypes) return requireMainContentType ? undefined : format;
     const types = parseOfficeXml(archive.read(contentTypes).toString('utf8'));
     const main = Array.from(types.getElementsByTagName('*')).find(node =>
       node.localName === 'Override' && node.getAttribute('PartName') === '/' + MAIN_PART[format]);
     const variant = mainTypes.get((main?.getAttribute('ContentType') ?? '').toLowerCase());
-    return variant && OFFICE_FAMILIES[variant] === format ? variant : format;
+    return variant && OFFICE_FAMILIES[variant] === format ? variant : requireMainContentType ? undefined : format;
   }
   const mime = archive.zip.getEntry('mimetype');
   if (!mime) return undefined;

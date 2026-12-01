@@ -13,6 +13,7 @@ import { KernelClientError } from '../kernel/kernel-error.js';
 import { registerDocumentRoutes } from '../documents/routes.js';
 import { assertResourcePathAllowed } from '../workspace/resource-access.js';
 import { isOfficeExportFormat, type OfficeRenderer } from '../office/renderer.js';
+import { isOoxmlFileType } from '../office/formats.js';
 import { OFFICE_FAMILIES, isOfficeEngineEdit, type OfficeEdit, type OfficeEngineEdit, type OfficeFileType } from '@varin/protocol';
 import { OFFICE_TOOL_DECLARATIONS } from '@varin/extension-builtins';
 import { deferToolJsonSchema } from '../models/schema.js';
@@ -174,7 +175,7 @@ export function registerManagedRemoteRoutes(
       const type = request.get('content-type');
       const hasPlan = type === 'application/vnd.varin.office-candidate';
       const planBytes = hasPlan ? Number(request.get('x-varin-office-plan-bytes')) : 0;
-      if (!source || !Object.hasOwn(OFFICE_FAMILIES, source) || !isOfficeExportFormat(format) ||
+      if (!source || !Object.hasOwn(OFFICE_FAMILIES, source) || !(isOfficeExportFormat(format) || hasPlan && isOoxmlFileType(format)) ||
           (hasPlan ? !Number.isSafeInteger(planBytes) || planBytes <= 0 : type !== 'application/octet-stream')) {
         response.status(400).json({ error: 'Office conversion requires original Office bytes and supported formats' });
         return;

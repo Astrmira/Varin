@@ -254,11 +254,17 @@ impl Drop for CreatedApp {
 fn output_type(family: &str, extension: &str) -> Option<i32> {
     Some(match (family, extension) {
         ("docx", "docx") => 12,
+        ("docx", "docm") => 13,
+        ("docx", "dotx") => 14,
+        ("docx", "dotm") => 15,
         ("docx", "doc") => 0,
         ("docx", "pdf") => 17,
         ("docx", "rtf") => 6,
         ("docx", "odt") => 23,
         ("xlsx", "xlsx") => 51,
+        ("xlsx", "xlsm") => 52,
+        ("xlsx", "xltm") => 53,
+        ("xlsx", "xltx") => 54,
         ("xlsx", "xls") => 56,
         ("xlsx", "xlsb") => 50,
         ("xlsx", "csv") => 6,
@@ -321,6 +327,10 @@ fn convert(
         .iter()
         .find(|(kind, kind_family, _)| *kind == engine && *kind_family == family)
         .ok_or("Unsupported Office engine or document family")?;
+    let editable_template = matches!(
+        source.extension().and_then(|extension| extension.to_str()),
+        Some("xltx" | "xltm")
+    );
     let source = source
         .to_str()
         .ok_or("The input path is not valid Unicode")?;
@@ -393,7 +403,7 @@ fn convert(
                         true.into(),
                         missing(),
                         missing(),
-                        false.into(),
+                        editable_template.into(),
                     ],
                 )?
             }
@@ -1049,6 +1059,21 @@ mod tests {
         },
         core::w,
     };
+
+    #[test]
+    fn uses_the_requested_word_and_excel_macro_or_template_format() {
+        for (family, extension, expected) in [
+            ("docx", "docm", 13),
+            ("docx", "dotx", 14),
+            ("docx", "dotm", 15),
+            ("xlsx", "xlsm", 52),
+            ("xlsx", "xltx", 54),
+            ("xlsx", "xltm", 53),
+        ] {
+            assert_eq!(output_type(family, extension), Some(expected));
+        }
+        assert_eq!(output_type("xlsx", "docm"), None);
+    }
 
     #[test]
     #[ignore = "requires an interactive desktop for two test-owned windows"]

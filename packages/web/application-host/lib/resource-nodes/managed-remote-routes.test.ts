@@ -82,13 +82,13 @@ describe('managed MCP draining control lane', () => {
   });
 });
 
-it('carries an Office edit plan larger than the HTTP header budget in the candidate body', async () => {
+it('carries a large Office edit plan in the body and keeps the exact template and output formats', async () => {
   const plan = Array.from({ length: 240 }, (_, index) => ({ action: 'rename_sheet', sheet: `Report ${index}`, name: `Monthly total ${index}` }));
   const original = Buffer.from('original workbook');
   const app = express(); app.use(express.json());
   const office = { convert: async (bytes, source, format, _signal, edits) => {
     expect(bytes).toEqual(original);
-    expect(source).toBe('xlsx'); expect(format).toBe('xlsx'); expect(edits).toEqual(plan);
+    expect(source).toBe('xltm'); expect(format).toBe('xlsm'); expect(edits).toEqual(plan);
     return { bytes: Buffer.from('updated workbook'), format, engine: { name: 'Fixture', version: '1' }, recalculated: true };
   } } satisfies Pick<OfficeRenderer, 'convert'>;
   registerManagedRemoteRoutes(app, {
@@ -104,8 +104,9 @@ it('carries an Office edit plan larger than the HTTP header budget in the candid
     expect(planBytes.byteLength).toBeGreaterThan(16_384);
     const result = await fetch(endpoint, { method: 'POST', body: new Uint8Array(Buffer.concat([planBytes, original])),
       headers: { 'content-type': 'application/vnd.varin.office-candidate', 'x-varin-office-plan-bytes': String(planBytes.byteLength),
-        'x-varin-office-source': 'xlsx', 'x-varin-office-format': 'xlsx' } });
+        'x-varin-office-source': 'xltm', 'x-varin-office-format': 'xlsm' } });
     expect(result.status).toBe(200);
+    expect(result.headers.get('x-varin-office-format')).toBe('xlsm');
     expect(result.headers.get('x-varin-office-edits-applied')).toBe(String(plan.length));
     expect(await result.text()).toBe('updated workbook');
   } finally { server.closeAllConnections(); await new Promise<void>(resolve => server.close(() => resolve())); }
