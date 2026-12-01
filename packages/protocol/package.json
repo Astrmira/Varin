@@ -5,6 +5,9 @@
   "private": true,
   "type": "module",
   "description": "Shared native runtime, application, and resource contracts for Varin.",
+  "dependencies": {
+    "@varin/extension-contract": "workspace:*"
+  },
   "files": [
     "dist"
   ],

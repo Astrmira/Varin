@@ -2,7 +2,7 @@ import { observeMessageTime, parseComputerAutomationProjection, parseComputerAut
 import { threadSourceFailureMessage, type ThreadInboxReceipt, type ThreadInputObservation, type ThreadsAPI } from './threads.js';
 import { runtimeFetch } from './transport/runtime-fetch.js';
 import { parseSseStream } from './transport/sse-stream.js';
-import { getRuntimeEndpointGeneration, resolveHostSessionOwner, subscribeRuntimeEndpointWillChange } from './transport/runtime-switch.js';
+import { getActiveHostSession, getRuntimeEndpointGeneration, resolveHostSessionOwner } from './transport/runtime-switch.js';
 
 export class ThreadRequestError extends Error {
   constructor(readonly status: number, readonly code: string, readonly admission?: 'not_started', readonly detail?: string) {
@@ -34,24 +34,21 @@ export function createThreadsHttpAPI(): ThreadsAPI {
     inboxSettled || failure.admission === 'not_started' ? 'not_started' : undefined, typeof failure.error === 'string' ? failure.error : undefined);
   };
   const awaitInbox = async <T>(inboxId: string, generation: number, signal?: AbortSignal): Promise<T> => {
-    const switched = new AbortController();
-    const listener = subscribeRuntimeEndpointWillChange(() => switched.abort(new Error('Application Host changed during inbox observation')));
-    const observation = signal ? AbortSignal.any([signal, switched.signal]) : switched.signal;
-    try {
-      for (;;) {
-        observation.throwIfAborted();
-        if (generation !== getRuntimeEndpointGeneration()) throw new Error('Application Host changed during inbox observation');
-        const response = await runtimeFetch('/api/threads/inbox/status?inboxId=' + encodeURIComponent(inboxId), { signal: observation });
-        const status = await response.json().catch(error => {
-          if (response.ok) throw error;
-          return undefined;
-        });
-        observation.throwIfAborted();
-        if (response.status === 404) throw new ThreadRequestError(404, 'inbox-input-not-found');
-        decodeResult(response.status, status);
-        if (status.result) return decodeResult<T>(status.result.status, status.result.body, true);
-      }
-    } finally { listener(); }
+    const switched = getActiveHostSession().controller.signal;
+    const observation = signal ? AbortSignal.any([signal, switched]) : switched;
+    for (;;) {
+      observation.throwIfAborted();
+      if (generation !== getRuntimeEndpointGeneration()) throw new Error('Application Host changed during inbox observation');
+      const response = await runtimeFetch('/api/threads/inbox/status?inboxId=' + encodeURIComponent(inboxId), { signal: observation });
+      const status = await response.json().catch(error => {
+        if (response.ok) throw error;
+        return undefined;
+      });
+      observation.throwIfAborted();
+      if (response.status === 404) throw new ThreadRequestError(404, 'inbox-input-not-found');
+      decodeResult(response.status, status);
+      if (status.result) return decodeResult<T>(status.result.status, status.result.body, true);
+    }
   };
   const post = async <T>(method: string, body: unknown, signal?: AbortSignal, observation?: ThreadInputObservation): Promise<T> => {
     signal?.throwIfAborted();
@@ -95,22 +92,19 @@ export function createThreadsHttpAPI(): ThreadsAPI {
       export: async (selection, destination, signal) => {
         signal?.throwIfAborted();
         const generation = getRuntimeEndpointGeneration();
-        const controller = new AbortController();
-        const changed = subscribeRuntimeEndpointWillChange(() => controller.abort(new Error('Application Host changed during export')));
-        const abort = () => controller.abort(signal?.reason);
-        signal?.addEventListener('abort', abort, { once: true });
+        const owner = getActiveHostSession().controller.signal;
+        const operation = signal ? AbortSignal.any([signal, owner]) : owner;
         try {
-          const response = await runtimeFetch('/api/threads/export', { method: 'POST', signal: controller.signal,
+          const response = await runtimeFetch('/api/threads/export', { method: 'POST', signal: operation,
             headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(selection) });
           if (!response.ok) {
             const failure = await response.json().catch(() => ({})) as { error?: string };
             throw new Error(failure.error ?? `Conversation export failed (${response.status})`);
           }
           if (!response.body) throw new Error('The Host did not provide an export stream');
-          await response.body.pipeTo(destination, { signal: controller.signal });
+          await response.body.pipeTo(destination, { signal: operation });
           if (generation !== getRuntimeEndpointGeneration()) throw new Error('Application Host changed during export');
         } catch (error) { await destination.abort(error).catch(() => {}); throw error; }
-        finally { changed(); signal?.removeEventListener('abort', abort); }
       },
     },
     attachments: {
@@ -288,23 +282,20 @@ export function createThreadsHttpAPI(): ThreadsAPI {
     resume: (runId, waitId) => post('run/resume', { runId, waitId }),
     async retryPreparation(runId) { await post('run/retry-preparation', { runId }); }, events: cursor => post('events', { cursor }),
     async observe(cursor, listener, { signal, threadIds, observationId, onReady }) {
-      const controller = new AbortController();
-      const abort = () => controller.abort();
-      signal.addEventListener('abort', abort, { once: true });
-      if (signal.aborted) abort();
-      const remove = subscribeRuntimeEndpointWillChange(abort);
+      const lifetime = new AbortController();
+      const observation = AbortSignal.any([signal, getActiveHostSession().controller.signal, lifetime.signal]);
       let response: Response | undefined;
       try {
-        response = await runtimeFetch('/api/threads/observe', { query: { ...(cursor === null ? {} : { cursor }), ...(threadIds ? { threadIds: JSON.stringify(threadIds) } : {}), ...(observationId ? { observationId } : {}) }, signal: controller.signal,
+        response = await runtimeFetch('/api/threads/observe', { query: { ...(cursor === null ? {} : { cursor }), ...(threadIds ? { threadIds: JSON.stringify(threadIds) } : {}), ...(observationId ? { observationId } : {}) }, signal: observation,
           headers: { Accept: 'text/event-stream' } });
         if (!response.ok || !response.body) throw new Error('Thread event stream unavailable');
+        observation.throwIfAborted();
         onReady?.();
         await parseSseStream(response.body, ({ data }) => {
           if (data) listener(JSON.parse(data));
-        }, { signal: controller.signal });
+        }, { signal: observation });
       } finally {
-        controller.abort();
-        remove(); signal.removeEventListener('abort', abort);
+        lifetime.abort();
         // Rejected responses have no reader. Release their original channel too;
         // flow-controlled observation bodies are not drained in the background.
         await response?.body?.cancel().catch(() => {});

@@ -71,6 +71,7 @@ import { removeDraftImage, updateDraftImage } from '@/components/chat/composer/i
 import { prepareAnnotatedImages } from '@/lib/images/annotations';
 import { prepareDraftMarkerImages, hasDraftInlineImages, convertDraftMarkerImagesToFiles } from '@/lib/agent-runtime/draftImages';
 import { removeDraftFile, attachmentImageReferences, selectThreadFiles, prepareThreadFiles } from '@/lib/agent-runtime/fileAttachments';
+import { submitDraftOnce } from '@/lib/agent-runtime/draftSubmission';
 import { ThreadFileDrafts } from './ThreadAttachments';
 import { useI18n } from '@/lib/i18n';
 import { runFailureMessage } from '@/lib/agent-runtime/runFailure';
@@ -726,7 +727,7 @@ export function ThreadConversation({ api, identity, onBranchCreated, initialWork
       tapHaptic();
       const generation = identityGeneration.current;
       const sourceRect = handoff.captureDraft();
-      void act(async () => {
+      void act(() => submitDraftOnce('thread', draftKey, async () => {
         const fingerprint = submissionFingerprint();
         if (!pendingInput.current) {
           // Navigation is not a source change. Reopened conversations retain their
@@ -797,7 +798,7 @@ export function ThreadConversation({ api, identity, onBranchCreated, initialWork
           handoff.submit(original.input.key, draftKey, sourceRect);
           handoff.accepted(original.input.key, acceptedInputId);
         }
-      });
+      }));
     }}>
       {sourceCannotBeApplied && <p role="status" className="text-sm text-muted-foreground">The prepared workspace needs a new run. Keep the current workspace to queue this message, or wait for this run to finish.</p>}
       {pause && <p role="status" aria-label="Policy pause" className="text-sm text-muted-foreground">Paused: {pause.reason || 'Waiting for your explicit resume.'} Messages can be queued while paused.</p>}

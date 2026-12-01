@@ -11,17 +11,19 @@ import { deliverThreadInput } from './threadInputDelivery';
 import { prepareThreadFiles, attachmentImageReferences } from './fileAttachments';
 import { prepareDraftMarkerImages } from './draftImages';
 import { acknowledgeDirectoryImports, prepareDirectoryImports } from './directoryImports';
+import { submitDraftOnce } from './draftSubmission';
 
-const sending = new Map<string, Promise<string | undefined>>();
 type Preparation = { input: ThreadPrepareSource; release?: () => Promise<void>; unsubscribe?: () => void };
 const preparations = new Map<string, Preparation>();
 
 /** An explicit first send owns creation and preparation, even if its composer is no longer mounted. */
 export function sendThreadDraft(api: ThreadsAPI, draftKey: string, request: ThreadFirstSend): Promise<string | undefined> {
+  return submitDraftOnce('thread-first', draftKey, () => sendOriginalDraft(api, draftKey, request));
+}
+
+async function sendOriginalDraft(api: ThreadsAPI, draftKey: string, request: ThreadFirstSend): Promise<string | undefined> {
   const epoch = getRuntimeEndpointGeneration();
   const deliveryKey = JSON.stringify([epoch, draftKey, request.key]);
-  const existing = sending.get(deliveryKey);
-  if (existing) return existing;
   const assertHost = () => { if (epoch !== getRuntimeEndpointGeneration()) throw new Error('Application Host changed while sending the conversation'); };
   const patch = (update: Parameters<ReturnType<typeof useThreadDraftStore.getState>['patch']>[1]) => useThreadDraftStore.getState().patch(draftKey, update);
   const read = () => useThreadDraftStore.getState().drafts[draftKey];
@@ -68,60 +70,55 @@ export function sendThreadDraft(api: ThreadsAPI, draftKey: string, request: Thre
     return source;
   };
   patch({ firstSend: { ...request, status: 'sending', error: undefined }, sendError: undefined });
-  const task = (async () => {
-    try {
-      const identity = await useThreadStore.getState().materializeDraft(draftKey, {
-        waitForCatalog: false,
-        ...(read().botModelOverride ? { model: request.model } : {}),
-      });
+  try {
+    const identity = await useThreadStore.getState().materializeDraft(draftKey, {
+      waitForCatalog: false,
+      ...(read().botModelOverride ? { model: request.model } : {}),
+    });
+    assertHost();
+    if (!read().pendingInput) {
+      const preparedSource = request.sourceDisabled ? null : read().preparedSource ?? await prepare(identity);
       assertHost();
-      if (!read().pendingInput) {
-        const preparedSource = request.sourceDisabled ? null : read().preparedSource ?? await prepare(identity);
-        assertHost();
-        const selected = composerFileSelections(request.selectedAttachments, request.referenceScope ?? '');
-        const attachments = await prepareThreadFiles(api, identity, draftKey, request.files);
-        const images = await prepareDraftMarkerImages({ images: request.images, markerObjects: request.imageObjects }, api);
-        assertHost();
-        const materials = read().materials.map(({ snapshotId }) => ({ snapshotId }));
-        const quotedFiles = await prepareQuotedFiles({ contentReferences: request.contentReferences, contentReferenceOccurrences: request.contentReferenceOccurrences, attachments: [...attachments.map(({ ref }) => ({ ref })), ...selected], attachmentImageReferences: { ...request.attachmentImageReferences, ...attachmentImageReferences(request.files, attachments).attachmentImageReferences } }, identity, input => api.attachments.upload(identity, input), api, request.imageObjects);
-        assertHost();
-        const directoryInput = await prepareDirectoryImports(api, draftKey, identity, request.directoryImportIds,
-          request.sourceDisabled ? null : preparedSource?.source, request.text, request.references);
-        assertHost();
-        const inputSource = directoryInput.source ?? preparedSource;
-        const input: ThreadPendingInput = { kind: 'submit', status: 'sending', fingerprint: request.key,
-          directoryImportIds: request.directoryImportIds,
-          editorText: request.editorText, editorImages: request.images, markerObjectIds: request.markerObjectIds, markerOccurrenceIds: request.markerOccurrenceIds, fileIds: request.files.map(file => file.id), selectedAttachmentIds: request.selectedAttachments?.map(file => file.id), editorContext: request.editorContext, inlineContext: request.inlineContext,
-          preparedSource, goalObjective: request.goalObjective, goalBudget: request.goalBudget,
-          input: { ...identity, key: request.key, expectedHead: null, text: directoryInput.text, images, ...quotedFiles, materials, skills: request.skills, references: directoryInput.references,
-            model: request.model, ...(request.agent ? { agent: request.agent } : {}), ...(request.sourceDisabled ? { source: null } : inputSource ? { source: inputSource.source } : {}) } };
-        patch({ pendingInput: input });
-      }
-      const original = read().pendingInput!;
+      const selected = composerFileSelections(request.selectedAttachments, request.referenceScope ?? '');
+      const attachments = await prepareThreadFiles(api, identity, draftKey, request.files);
+      const images = await prepareDraftMarkerImages({ images: request.images, markerObjects: request.imageObjects }, api);
       assertHost();
-      const acceptedInputId = await deliverThreadInput(api, original, pendingInput => patch({ pendingInput }));
-      acknowledgeDirectoryImports(draftKey, original.directoryImportIds);
-      acknowledgeEditorContextAttachments(original.editorContext ?? [], draftKey);
-      for (const bucket of original.inlineContext ?? []) useInlineCommentDraftStore.getState().acknowledgeDrafts(bucket.key, bucket.drafts);
-      patch(current => ({ firstSend: undefined, pendingInput: undefined, preparedSource: null,
-        firstMessageReceipt: acceptedInputId ? { key: request.key, text: original.input.text, editorText: request.editorText, selectedAttachments: request.selectedAttachments, attachmentImageReferences: request.attachmentImageReferences, contentReferences: request.contentReferences, contentReferenceOccurrences: request.contentReferenceOccurrences, images: original.input.images ?? [], files: read().files?.filter(file => request.files.some(selected => selected.id === file.id)) ?? request.files, inputId: acceptedInputId } : undefined,
-        ...(original.goalObjective ? { goalArmed: false } : {}),
-        text: current.text === original.editorText ? '' : current.text,
-        ...acknowledgeDraftMarkers(current, original.editorText, original.markerObjectIds, original.markerOccurrenceIds, { images: request.images, fileIds: original.fileIds, selectedAttachmentIds: original.selectedAttachmentIds }),
-        materials: current.materials.filter(material => !original.input.materials?.some(item => item.snapshotId === material.snapshotId)),
-      }));
-      return acceptedInputId;
-    } catch (failure) {
-      const error = failure instanceof Error ? failure.message : String(failure);
-      // Creation uncertainty retains the same key. After known creation, an unsent or
-      // explicitly rejected input can be edited; unknown model admission retains its input.
-      if (read()?.identity && !read().pendingInput) {
-        patch({ firstSend: undefined, sendError: error }); await releasePreparation();
-      } else patch({ firstSend: { ...request, status: 'failed', error } });
-      throw failure;
+      const materials = read().materials.map(({ snapshotId }) => ({ snapshotId }));
+      const quotedFiles = await prepareQuotedFiles({ contentReferences: request.contentReferences, contentReferenceOccurrences: request.contentReferenceOccurrences, attachments: [...attachments.map(({ ref }) => ({ ref })), ...selected], attachmentImageReferences: { ...request.attachmentImageReferences, ...attachmentImageReferences(request.files, attachments).attachmentImageReferences } }, identity, input => api.attachments.upload(identity, input), api, request.imageObjects);
+      assertHost();
+      const directoryInput = await prepareDirectoryImports(api, draftKey, identity, request.directoryImportIds,
+        request.sourceDisabled ? null : preparedSource?.source, request.text, request.references);
+      assertHost();
+      const inputSource = directoryInput.source ?? preparedSource;
+      const input: ThreadPendingInput = { kind: 'submit', status: 'sending', fingerprint: request.key,
+        directoryImportIds: request.directoryImportIds,
+        editorText: request.editorText, editorImages: request.images, markerObjectIds: request.markerObjectIds, markerOccurrenceIds: request.markerOccurrenceIds, fileIds: request.files.map(file => file.id), selectedAttachmentIds: request.selectedAttachments?.map(file => file.id), editorContext: request.editorContext, inlineContext: request.inlineContext,
+        preparedSource, goalObjective: request.goalObjective, goalBudget: request.goalBudget,
+        input: { ...identity, key: request.key, expectedHead: null, text: directoryInput.text, images, ...quotedFiles, materials, skills: request.skills, references: directoryInput.references,
+          model: request.model, ...(request.agent ? { agent: request.agent } : {}), ...(request.sourceDisabled ? { source: null } : inputSource ? { source: inputSource.source } : {}) } };
+      patch({ pendingInput: input });
     }
-  })();
-  sending.set(deliveryKey, task);
-  void task.finally(() => { if (sending.get(deliveryKey) === task) sending.delete(deliveryKey); }).catch(() => {});
-  return task;
+    const original = read().pendingInput!;
+    assertHost();
+    const acceptedInputId = await deliverThreadInput(api, original, pendingInput => patch({ pendingInput }));
+    acknowledgeDirectoryImports(draftKey, original.directoryImportIds);
+    acknowledgeEditorContextAttachments(original.editorContext ?? [], draftKey);
+    for (const bucket of original.inlineContext ?? []) useInlineCommentDraftStore.getState().acknowledgeDrafts(bucket.key, bucket.drafts);
+    patch(current => ({ firstSend: undefined, pendingInput: undefined, preparedSource: null,
+      firstMessageReceipt: acceptedInputId ? { key: request.key, text: original.input.text, editorText: request.editorText, selectedAttachments: request.selectedAttachments, attachmentImageReferences: request.attachmentImageReferences, contentReferences: request.contentReferences, contentReferenceOccurrences: request.contentReferenceOccurrences, images: original.input.images ?? [], files: read().files?.filter(file => request.files.some(selected => selected.id === file.id)) ?? request.files, inputId: acceptedInputId } : undefined,
+      ...(original.goalObjective ? { goalArmed: false } : {}),
+      text: current.text === original.editorText ? '' : current.text,
+      ...acknowledgeDraftMarkers(current, original.editorText, original.markerObjectIds, original.markerOccurrenceIds, { images: request.images, fileIds: original.fileIds, selectedAttachmentIds: original.selectedAttachmentIds }),
+      materials: current.materials.filter(material => !original.input.materials?.some(item => item.snapshotId === material.snapshotId)),
+    }));
+    return acceptedInputId;
+  } catch (failure) {
+    const error = failure instanceof Error ? failure.message : String(failure);
+    // Creation uncertainty retains the same key. After known creation, an unsent or
+    // explicitly rejected input can be edited; unknown model admission retains its input.
+    if (read()?.identity && !read().pendingInput) {
+      patch({ firstSend: undefined, sendError: error }); await releasePreparation();
+    } else patch({ firstSend: { ...request, status: 'failed', error } });
+    throw failure;
+  }
 }

@@ -6,6 +6,7 @@
     "declaration": true,
     "declarationMap": true,
     "sourceMap": true,
+    "paths": {},
     "types": ["node"]
   },
   "include": ["src/**/*.ts"],

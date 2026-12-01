@@ -39,7 +39,7 @@ import { createModelTextService } from './lib/model-text/service.js';
 import { createThreadTitleService } from './lib/model-text/thread-titles.js';
 import { createNextStepService } from './lib/model-text/next-step.js';
 import { createSourceGitInventory } from './lib/kernel/source-git-inventory.js';
-import { createThreadNotificationRuntime } from './lib/notifications/thread-runtime.js';
+import { createThreadNotificationDelivery, createThreadNotificationRuntime } from './lib/notifications/thread-runtime.js';
 import { createContentMaintenance } from './lib/kernel/content-maintenance.js';
 import { createContextCompaction } from './lib/kernel/context-compaction.js';
 import { ThreadRecoverySelection, createThreadRecoveryNavigation, createThreadRecoveryFileResolver } from './lib/recovery/thread-navigation.js';
@@ -620,7 +620,6 @@ const {
   addOrUpdatePushSubscription,
   removePushSubscription,
   sendPushToAllUiSessions,
-  isAnyInteractiveClientVisible,
   isUiVisible,
   ensurePushInitialized,
   setPushInitialized,
@@ -648,49 +647,14 @@ const {
   sendApnsToAllUiSessions,
 } = apnsRuntime;
 
-const uiNotificationClients = new Set<Response>();
-const uiVarinEventClients = new Set<Response>();
 const desktopNotifyEnabled = process.env.VARIN_DESKTOP_NOTIFY === 'true'
   || process.env.VARIN_RUNTIME === 'desktop';
-const notificationEmitterRuntime = createNotificationEmitterRuntime({
-  process,
-  getDesktopNotifyEnabled: () => desktopNotifyEnabled,
-  desktopNotifyPrefix: DESKTOP_NOTIFY_PREFIX,
-  getUiNotificationClients: () => uiNotificationClients,
-  getBroadcastGlobalUiEvent: () => broadcastGlobalUiEvent,
-});
-const {
-  writeSseEvent,
-  emitDesktopNotification,
-  broadcastUiNotification,
-} = notificationEmitterRuntime;
-let isNativeThreadLive: (identity: { threadId: string; branchId: string }) => Promise<boolean> = async () => false;
-const clientSurfaceBridge = createClientSurfaceBridge({
-  writeSseEvent,
-  isThreadLive: identity => isNativeThreadLive(identity),
-});
-const broadcastGlobalUiEvent = createGlobalUiEventBroadcaster({ sseClients: uiNotificationClients, writeSseEvent });
-const broadcastBotChange = createGlobalUiEventBroadcaster({ sseClients: uiVarinEventClients, writeSseEvent });
 
 const projectConfigRuntime = createProjectConfigRuntime({
   fsPromises,
   path,
   projectsDirPath: VARIN_PROJECTS_CONFIG_DIR,
   legacyProjectsDirPath: path.join(os.homedir(), '.config', 'varin', 'projects'),
-});
-let botCalendarScopes: () => Promise<Array<{ id: string; path: string }>> = async () => [];
-const scheduledScopes = async () => [...await readScheduledProjects(readSettingsFromDisk, sanitizeProjects), ...await botCalendarScopes()];
-const scheduledTasksRuntime = createScheduledTasksRuntime({
-  projectConfigRuntime,
-  listProjects: scheduledScopes,
-  logger: console,
-});
-const scheduledTaskService = createScheduledTaskService({
-  additionalProjects: () => botCalendarScopes(),
-  readSettingsFromDisk,
-  sanitizeProjects,
-  projectConfigRuntime,
-  scheduledTasksRuntime,
 });
 
 const platformEnvironmentRuntime = createPlatformEnvironmentRuntime();
@@ -700,19 +664,6 @@ const tunnelProviderRegistry = createTunnelProviderRegistry([
 ]);
 tunnelProviderRegistry.seal();
 const tunnelAuthController = createTunnelAuth();
-const remoteClientAuthRuntime = createRemoteClientAuthRuntime({
-  fsPromises,
-  path,
-  crypto,
-  storePath: REMOTE_CLIENTS_FILE_PATH,
-});
-const clientPairingRuntime = createClientPairingRuntime({
-  fsPromises,
-  path,
-  crypto,
-  storePath: CLIENT_PAIRING_SESSIONS_FILE_PATH,
-  remoteClientAuthRuntime,
-});
 
 type UiAuthController = ReturnType<typeof createUiAuth>;
 type TerminalRuntime = ReturnType<typeof createTerminalRuntime>;
@@ -724,7 +675,6 @@ let terminalRuntime: TerminalRuntime | null = null;
 let activeDocumentsAuthority: DocumentAuthority | null = null;
 let exitOnShutdown = true;
 let isShuttingDown = false;
-let signalsAttached = false;
 let runtimeManagedRemoteTunnelToken = '';
 let runtimeManagedRemoteTunnelHostname = '';
 
@@ -757,24 +707,24 @@ const tunnelWiringRuntime = createTunnelWiringRuntime({
   setRuntimeManagedRemoteTunnelToken: (value) => { runtimeManagedRemoteTunnelToken = value; },
 });
 
-const gracefulShutdownRuntime = createGracefulShutdownRuntime({
+const createListenerShutdown = () => createGracefulShutdownRuntime({
   process,
   shutdownTimeoutMs: SHUTDOWN_TIMEOUT_MS,
   getExitOnShutdown: () => exitOnShutdown,
   getIsShuttingDown: () => isShuttingDown,
   setIsShuttingDown: (value) => { isShuttingDown = value; },
-  scheduledTasksRuntime,
   getTerminalRuntime: () => terminalRuntime,
   setTerminalRuntime: (value) => { terminalRuntime = value; },
   getDocumentsAuthority: () => activeDocumentsAuthority,
   setDocumentsAuthority: (value) => { activeDocumentsAuthority = value; },
-  getServer: () => server,
+  getServer: () => server?.listening ? server : null,
   getUiAuthController: () => uiAuthController,
   setUiAuthController: (value) => { uiAuthController = value; },
   getActiveTunnelController: () => activeTunnelController,
   setActiveTunnelController: (value) => { activeTunnelController = value; },
   tunnelAuthController,
 });
+let gracefulShutdownRuntime = createListenerShutdown();
 let stopHostResources: WebUiServerController['stop'] | undefined;
 const gracefulShutdown: typeof gracefulShutdownRuntime.gracefulShutdown = (options = {}) =>
   stopHostResources
@@ -798,7 +748,17 @@ const bootstrapRuntime = createServerBootstrapRuntime({
 });
 const platformRoutesRuntime = createPlatformRoutesRuntime({ clientReloadDelayMs: CLIENT_RELOAD_DELAY_MS });
 
+let starting = false;
+let drainingHost: Promise<void> | undefined;
 async function main(options: StartWebUiServerOptions = {}): Promise<WebUiServerController> {
+  if (starting || server?.listening) throw new Error('Varin server is already running or starting');
+  if (drainingHost) throw new Error('The previous Varin Host is still stopping');
+  starting = true;
+  try { return await startHost(options); }
+  finally { starting = false; }
+}
+
+async function startHost(options: StartWebUiServerOptions): Promise<WebUiServerController> {
   hostEnvironment.capture();
   const deployment = await readDeploymentPolicy(process.env.VARIN_DEPLOYMENT_POLICY, VARIN_DATA_DIR);
   const denyLocalExecution = deployment?.execution?.mode === 'none'
@@ -839,7 +799,9 @@ async function main(options: StartWebUiServerOptions = {}): Promise<WebUiServerC
     platformEnvironmentRuntime.applyLoginShellEnvSnapshot();
   }
   await assertDataRootMayStart(VARIN_DATA_DIR);
-  if (server?.listening) throw new Error('Varin server is already running');
+  const listenerShutdown = createListenerShutdown();
+  stopHostResources = undefined;
+  gracefulShutdownRuntime = listenerShutdown;
   isShuttingDown = false;
   const port = typeof options.port === 'number' && Number.isFinite(options.port) && options.port >= 0
     ? Math.trunc(options.port)
@@ -860,12 +822,27 @@ async function main(options: StartWebUiServerOptions = {}): Promise<WebUiServerC
     throw new Error(getUnauthenticatedLanErrorMessage(effectiveBindHost));
   }
   if (typeof options.exitOnShutdown === 'boolean') exitOnShutdown = options.exitOnShutdown;
-  if (typeof options.onDesktopNotification === 'function') {
-    notificationEmitterRuntime.setOnDesktopNotification(options.onDesktopNotification);
-  }
-  const getIsWindowFocused = typeof options.getIsWindowFocused === 'function'
-    ? options.getIsWindowFocused
-    : () => false;
+  const uiNotificationClients = new Set<Response>();
+  const uiVarinEventClients = new Set<Response>();
+  const { writeSseEvent, emitDesktopNotification, broadcastUiNotification } = createNotificationEmitterRuntime({
+    process,
+    getDesktopNotifyEnabled: () => desktopNotifyEnabled,
+    desktopNotifyPrefix: DESKTOP_NOTIFY_PREFIX,
+    getUiNotificationClients: () => uiNotificationClients,
+    getBroadcastGlobalUiEvent: () => broadcastGlobalUiEvent,
+    onDesktopNotification: options.onDesktopNotification,
+  });
+  const broadcastGlobalUiEvent = createGlobalUiEventBroadcaster({ sseClients: uiNotificationClients, writeSseEvent });
+  const broadcastBotChange = createGlobalUiEventBroadcaster({ sseClients: uiVarinEventClients, writeSseEvent });
+  let isNativeThreadLive: (identity: { threadId: string; branchId: string }) => Promise<boolean> = async () => false;
+  const clientSurfaceBridge = createClientSurfaceBridge({ writeSseEvent, isThreadLive: identity => isNativeThreadLive(identity) });
+  const remoteClientAuthRuntime = createRemoteClientAuthRuntime({ fsPromises, path, crypto, storePath: REMOTE_CLIENTS_FILE_PATH });
+  const clientPairingRuntime = createClientPairingRuntime({ fsPromises, path, crypto, storePath: CLIENT_PAIRING_SESSIONS_FILE_PATH, remoteClientAuthRuntime });
+  let botCalendarScopes: () => Promise<Array<{ id: string; path: string }>> = async () => [];
+  const scheduledScopes = async () => [...await readScheduledProjects(readSettingsFromDisk, sanitizeProjects), ...await botCalendarScopes()];
+  const scheduledTasksRuntime = createScheduledTasksRuntime({ projectConfigRuntime, listProjects: scheduledScopes, logger: console });
+  const scheduledTaskService = createScheduledTaskService({ additionalProjects: () => botCalendarScopes(),
+    readSettingsFromDisk, sanitizeProjects, projectConfigRuntime, scheduledTasksRuntime });
   const getDesktopRuntimeConfig = typeof options.getDesktopRuntimeConfig === 'function'
     ? options.getDesktopRuntimeConfig
     : null;
@@ -1041,6 +1018,7 @@ async function main(options: StartWebUiServerOptions = {}): Promise<WebUiServerC
   let relayServiceInstance: RelayService | null = null;
   let tunnelRuntimeContext: TunnelRuntimeContext | null = null;
   let kernelClient: KernelClient | null = null;
+  let ready = false;
   let realtimeProxyRuntime: Pick<ReturnType<typeof attachRealtimeProxy>, 'stop' | 'beginDraining'> = { beginDraining: () => {}, stop: () => {} };
   let dictationRuntime: ReturnType<typeof createDictationRuntime> | null = null;
 
@@ -1066,7 +1044,7 @@ async function main(options: StartWebUiServerOptions = {}): Promise<WebUiServerC
     getHealthSnapshot: () => {
       return {
         apiOnly,
-        ready: !isShuttingDown && Boolean(kernelClient?.isReady),
+        ready: ready && !isShuttingDown && Boolean(kernelClient?.isReady),
         lifecycle: isShuttingDown ? 'draining' : 'running',
         ...(process.env.VARIN_RELEASE_ID?.trim()
           ? { releaseId: process.env.VARIN_RELEASE_ID.trim() }
@@ -2298,16 +2276,13 @@ async function main(options: StartWebUiServerOptions = {}): Promise<WebUiServerC
   const threadNotifications = createThreadNotificationRuntime({
     runtime: agentRuntime,
     onError: () => console.error('[Notifications] Native activity projection is unavailable'),
-    send: async payload => {
-      const settings = await readSettingsFromDisk();
-      if (settings.notifyOnCompletion === false && payload.kind !== 'attention') return;
-      const delivered = getIsWindowFocused() && settings.notificationMode !== 'always' ? false : emitDesktopNotification(payload);
-      broadcastUiNotification(payload, { desktopNotificationDelivered: delivered });
-      const pushPayload = { ...payload, data: { type: 'thread', threadId: payload.threadId, branchId: payload.branchId,
-        url: '/?thread=' + encodeURIComponent(payload.threadId) + '&branch=' + encodeURIComponent(payload.branchId) } };
-      await Promise.allSettled([sendPushToAllUiSessions(pushPayload, { requireNoSse: true }),
-        isAnyInteractiveClientVisible() ? Promise.resolve() : sendMobilePushToAllDevices(pushPayload), sendApnsToAllUiSessions(pushPayload)]);
-    },
+    send: createThreadNotificationDelivery({
+      readSettings: readSettingsFromDisk,
+      desktop: (payload, settings) => options.getIsWindowFocused?.() && settings.notificationMode !== 'always'
+        ? false : emitDesktopNotification(payload),
+      broadcast: broadcastUiNotification,
+      webPush: sendPushToAllUiSessions, mobilePush: sendMobilePushToAllDevices, apns: sendApnsToAllUiSessions,
+    }),
   });
   const interactiveUi = createInteractiveUiRuntime({ kernel: kernelClient, runtime: agentRuntime, media: mediaResources, onCollectionNeeded: () => contentMaintenance.request() });
   const threadMaterialLifetime = createThreadMaterialLifetime({ runtime: agentRuntime, storage: materialStorage, materials: webMaterials,
@@ -3652,7 +3627,7 @@ async function main(options: StartWebUiServerOptions = {}): Promise<WebUiServerC
       return authorizeManagedTerminal(await uiAuthController!.resolveAuthContext(req,res),
         async principal=>await agentRuntime.principalCanUseHostResources?.(principal)??false);
     }});
-  const startupResult = await startupPipelineRuntime.run({
+  const listenerOptions: Parameters<typeof startupPipelineRuntime.run>[0] = {
     isDraining: () => isShuttingDown,
     app,
     server,
@@ -3677,8 +3652,6 @@ async function main(options: StartWebUiServerOptions = {}): Promise<WebUiServerC
     tunnelAuthController,
     startTunnelWithNormalizedRequest,
     gracefulShutdown,
-    getSignalsAttached: () => signalsAttached,
-    setSignalsAttached: (value) => { signalsAttached = value; },
     TUNNEL_MODE_QUICK,
     TUNNEL_MODE_MANAGED_LOCAL,
     TUNNEL_MODE_MANAGED_REMOTE,
@@ -3694,22 +3667,13 @@ async function main(options: StartWebUiServerOptions = {}): Promise<WebUiServerC
     ...(deployment?.localInference && { localInference: deployment.localInference }),
     fetchModel: (input, init) => egressRuntime.fetch(input, init),
     documents: documentsAuthority,
-  });
-  terminalRuntime = startupResult.terminalRuntime;
-
-  await botService.reconcile();
-  const stopBotGroupChats = botGroupChats.start();
-  const terminalCommandSubscription = terminalRuntime.subscribeCommands((record) => {
-    void terminalCommandProjector.project(record);
-  });
-  dictationRuntime = startupResult.dictationRuntime;
-  await scheduledTasksRuntime.start().catch((error) => {
-    console.warn('[ScheduledTasks] Failed to start runtime:', error?.message || error);
-  });
-  if (!gatewayOnly) void relayService.reconcile();
-  const relayReconcileTimer = gatewayOnly ? undefined : setInterval(() => void relayService.reconcile(), 60_000);
-  relayReconcileTimer?.unref();
-
+  };
+  let startupResult: Awaited<ReturnType<typeof startupPipelineRuntime.run>> | undefined;
+  let listenersStarting: ReturnType<typeof startupPipelineRuntime.run> | undefined;
+  let stopBotGroupChats: ReturnType<typeof botGroupChats.start> | undefined;
+  let terminalCommandSubscription: ReturnType<TerminalRuntime['subscribeCommands']> | undefined;
+  let calendarStartup: Promise<void> | undefined;
+  let relayReconcileTimer: ReturnType<typeof setInterval> | undefined;
   let stopTask: Promise<void> | undefined;
   let parkCatalogCursor: number | undefined;
   const setExternalIngressEnabled = async (enabled: boolean): Promise<void> => {
@@ -3753,7 +3717,7 @@ async function main(options: StartWebUiServerOptions = {}): Promise<WebUiServerC
       tunnel: { active: Boolean(tunnelService.getPublicUrl() || externalIngress?.enabled || selfHosted.getIngress()?.enabled) },
       scheduledTasks: await scheduledTasksRuntime.getStatus(),
     }),
-    isReady: () => !isShuttingDown && kernelClient.isReady,
+    isReady: () => ready && !isShuttingDown && kernelClient.isReady,
     stop: (shutdownOptions: { exitProcess?: boolean | undefined } = {}) => {
       if (stopTask) return stopTask;
       const deadline = new ShutdownDeadline(SHUTDOWN_TIMEOUT_MS);
@@ -3768,9 +3732,11 @@ async function main(options: StartWebUiServerOptions = {}): Promise<WebUiServerC
       connectionProxy?.beginDraining();
       serviceForward?.beginDraining();
       previewProxyRuntime.beginDraining();
+      clearInterval(relayReconcileTimer);
       stopTask = (async () => {
         const shutdown = createShutdownCollector({ deadline, stopOnFailure: true });
         let validParkCheckpoint = true;
+        await shutdown.run('listener.startup', () => listenersStarting?.catch(() => undefined));
         await shutdown.run('supervisorInbox.close', () => supervisorInbox?.close());
         await shutdown.run('externalIngress.close', async () => {
           unsubscribeExternalIngressRevocation();
@@ -3796,9 +3762,12 @@ async function main(options: StartWebUiServerOptions = {}): Promise<WebUiServerC
         await shutdown.run('runObservers.stop', () => runObservers.stop());
         await shutdown.run('collaboration.stop', () => collaboration.stop());
         await shutdown.run('fileObservations.stop', () => fileObservations.stop());
-        await shutdown.run('scheduledTasksRuntime.stop', () => scheduledTasksRuntime.stop());
+        await shutdown.run('scheduledTasksRuntime.stop', async () => {
+          await scheduledTasksRuntime.stop();
+          await calendarStartup;
+        });
         await shutdown.run('botPresence.dispose', () => botPresence.dispose());
-        await shutdown.run('botGroupChats.stop', stopBotGroupChats);
+        await shutdown.run('botGroupChats.stop', () => stopBotGroupChats?.());
         await shutdown.run('botService.dispose', () => botService.dispose());
         await shutdown.run('pluginEventTransport.close', () => pluginEventTransport.close());
         await shutdown.run('pluginEventSources.close', () => pluginEventSources.close());
@@ -3843,7 +3812,7 @@ async function main(options: StartWebUiServerOptions = {}): Promise<WebUiServerC
         await shutdown.run('unregisterTasksCapability', () => unregisterTasksCapability());
         await shutdown.run('unregisterDebugCapability', () => unregisterDebugCapability());
         await shutdown.run('unregisterTestCapability', () => unregisterTestCapability());
-        await shutdown.run('terminalCommandSubscription.dispose', () => terminalCommandSubscription.dispose());
+        await shutdown.run('terminalCommandSubscription.dispose', () => terminalCommandSubscription?.dispose());
         // Semantic and graph observers still read Documents and use the kernel
         // services. Stop them while those owners are alive; otherwise each late
         // document event can race a disposed mutation authority during shutdown.
@@ -3940,11 +3909,10 @@ async function main(options: StartWebUiServerOptions = {}): Promise<WebUiServerC
         await shutdown.run('connectionProxy.stop', () => connectionProxy?.stop());
         await shutdown.run('desktopMedia.stop', () => desktopMedia.stop());
         await shutdown.run('serviceForward.stop', () => serviceForward?.stop());
-        await shutdown.run('clearInterval', () => clearInterval(relayReconcileTimer));
         await shutdown.run('relayService.stop', () => relayService.stop());
         await shutdown.run('dictationRuntime?.stop?.', () => dictationRuntime?.stop?.());
         await shutdown.run('observations.stop', () => observations.stop());
-        await gracefulShutdownRuntime.gracefulShutdown({ exitProcess: false, deadline, reportOutcome: false });
+        await listenerShutdown.gracefulShutdown({ exitProcess: false, deadline, reportOutcome: false });
         if (!validParkCheckpoint) throw new Error('Catalog advanced during Host parking');
         reportShutdownOutcome(deadline);
         if (shutdownOptions.exitProcess) process.exit(0);
@@ -3952,11 +3920,50 @@ async function main(options: StartWebUiServerOptions = {}): Promise<WebUiServerC
         reportShutdownOutcome(deadline, error);
         if (shutdownOptions.exitProcess) process.exit(1);
         throw error;
+      }).finally(() => {
+        startupResult?.detachProcessHandlers();
+        if (drainingHost === stopTask) drainingHost = undefined;
       });
+      drainingHost = stopTask;
       return stopTask;
     },
   };
   stopHostResources = controller.stop;
+  try {
+    await botService.reconcile();
+    if (isShuttingDown) throw new Error('Application Host stopped during startup');
+    listenersStarting = startupPipelineRuntime.run(listenerOptions).then(started => {
+      startupResult = started;
+      terminalRuntime = started.terminalRuntime;
+      dictationRuntime = started.dictationRuntime;
+      if (isShuttingDown) terminalRuntime.beginDraining();
+      return started;
+    });
+    const started = await listenersStarting;
+    if (isShuttingDown) throw new Error('Application Host stopped during startup');
+    stopBotGroupChats = botGroupChats.start();
+    terminalCommandSubscription = started.terminalRuntime.subscribeCommands(record => {
+      void terminalCommandProjector.project(record);
+    });
+    calendarStartup = scheduledTasksRuntime.start().catch((error) => {
+      console.warn('[ScheduledTasks] Failed to start runtime:', error?.message || error);
+    });
+    if (isShuttingDown) throw new Error('Application Host stopped during startup');
+    if (!gatewayOnly) {
+      void relayService.reconcile();
+      relayReconcileTimer = setInterval(() => void relayService.reconcile(), 60_000);
+      relayReconcileTimer.unref();
+    }
+    ready = true;
+    started.announceReady();
+    // Calendar discovery can walk project files. The HTTP listener is usable
+    // now, while parking is enabled only after calendar discovery settles.
+    await calendarStartup;
+    if (isShuttingDown) throw new Error('Application Host stopped during startup');
+  } catch (error) {
+    await controller.stop({ exitProcess: false }).catch(() => undefined);
+    throw error;
+  }
   if (parkIngress && eventInbox && wakePublisher) {
     controller.park = () => parkHost({
         ingress: parkIngress, wakePublisher, hasPendingEvents: () => eventInbox.hasPendingEvents(),

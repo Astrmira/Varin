@@ -18,7 +18,7 @@ import {
   syncDesktopSettings,
   updateDesktopSettings,
 } from './persistence';
-import { switchRuntimeEndpoint } from '@varin/application-client';
+import { switchRuntimeEndpoint, switchRuntimeEndpointSafely } from '@varin/application-client';
 import { DEVICE_PREFERENCES_STORAGE_KEY } from './devicePreferences';
 
 type TestWindow = {
@@ -390,7 +390,7 @@ describe('updateDesktopSettings', () => {
     );
   });
 
-  test('ignores an older save response after a newer save completes on the same runtime', async () => {
+  test('sends newer settings only after the earlier write settles on the same Host', async () => {
     const firstSave = deferred<SettingsPayload>();
     const firstSaveStarted = deferred<void>();
     let saveCount = 0;
@@ -406,12 +406,33 @@ describe('updateDesktopSettings', () => {
     const firstUpdate = updateDesktopSettings({ terminalShell: 'zsh' });
     await firstSaveStarted.promise;
     const secondUpdate = updateDesktopSettings({ terminalShell: 'fish' });
-    expect(await secondUpdate).toBe(true);
-    expect(useUIStore.getState().terminalShell).toBe('fish');
+    await delay(220);
+    expect(saveCount).toBe(1);
 
     firstSave.resolve({ terminalShell: 'zsh' });
     expect(await firstUpdate).toBe(true);
+    expect(await secondUpdate).toBe(true);
+    expect(saveCount).toBe(2);
     expect(useUIStore.getState().terminalShell).toBe('fish');
+  });
+
+  test('drains queued settings before committing a guarded Host switch', async () => {
+    switchRuntimeEndpoint({ apiBaseUrl: 'https://settings-a.example', runtimeKey: 'settings-a' });
+    const started = deferred<void>();
+    const receipt = deferred<SettingsPayload>();
+    const save = vi.fn(() => { started.resolve(); return receipt.promise; });
+    registerSettingsSave(save);
+    const write = updateDesktopSettings({ terminalShell: 'zsh' });
+    let switched = false;
+    const switchHost = switchRuntimeEndpointSafely({ apiBaseUrl: 'https://settings-b.example' })
+      .then(() => { switched = true; });
+    await started.promise;
+    expect(switched).toBe(false);
+    expect(save).toHaveBeenCalledWith({ terminalShell: 'zsh' });
+    receipt.resolve({ terminalShell: 'zsh' });
+    expect(await write).toBe(true);
+    await switchHost;
+    expect(switched).toBe(true);
   });
 
   test('reports a failed runtime save without sending a second PUT', async () => {

@@ -94,10 +94,11 @@ export async function botGroupRequest<T>(path = '', body?: unknown, signal?: Abo
   return result as T;
 }
 
-export async function uploadBotGroupFile(groupPath: string, id: string, file: File): Promise<GroupChatFile> {
+export async function uploadBotGroupFile(groupPath: string, id: string, file: File, signal?: AbortSignal): Promise<GroupChatFile> {
   const query = new URLSearchParams({ id, filename: file.name, mimeType: file.type, byteLength: String(file.size) });
   const response = await runtimeFetch(`/api/harness/bots/group-chats${groupPath}/files?${query}`, {
     method: 'POST', body: file, headers: { 'Content-Type': 'application/octet-stream' },
+    ...(signal ? { signal } : {}),
   });
   const data = await response.json();
   if (!response.ok) throw new Error(data.error ?? 'Unable to upload this file');

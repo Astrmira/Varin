@@ -4,6 +4,7 @@ import { Icon } from '@/components/icon/Icon';
 import { Btn } from '@/components/sections/shared/kit';
 import { useUIStore } from '@/stores/useUIStore';
 import { isDesktopShell } from '@/lib/desktop';
+import { updateNotificationDelivery } from '@/lib/notificationDelivery';
 import { toast } from '@/components/ui';
 import { getRegisteredRuntimeAPIs } from '@/lib/runtime-api/registry';
 import { Input } from '@/components/ui/input';
@@ -55,9 +56,7 @@ export const NotificationSettings: React.FC = () => {
   }, []);
   const isBrowser = !isDesktop && !isNativeApp;
   const nativeNotificationsEnabled = useUIStore(state => state.nativeNotificationsEnabled);
-  const setNativeNotificationsEnabled = useUIStore(state => state.setNativeNotificationsEnabled);
   const notificationMode = useUIStore(state => state.notificationMode);
-  const setNotificationMode = useUIStore(state => state.setNotificationMode);
   const notifyOnSubtasks = useUIStore(state => state.notifyOnSubtasks);
   const setNotifyOnSubtasks = useUIStore(state => state.setNotifyOnSubtasks);
   const notifyOnCompletion = useUIStore(state => state.notifyOnCompletion);
@@ -119,13 +118,9 @@ export const NotificationSettings: React.FC = () => {
   }, [isBrowser]);
 
   const handleToggleChange = async (checked: boolean) => {
-    if (isDesktop) {
-      setNativeNotificationsEnabled(checked);
-      return;
-    }
-
-    if (!isBrowser) {
-      setNativeNotificationsEnabled(checked);
+    if (isDesktop || !isBrowser) {
+      await updateNotificationDelivery({ nativeNotificationsEnabled: checked })
+        .catch(error => toast.error(error instanceof Error ? error.message : String(error)));
       return;
     }
     if (checked && typeof Notification !== 'undefined' && Notification.permission === 'default') {
@@ -133,7 +128,7 @@ export const NotificationSettings: React.FC = () => {
         const permission = await Notification.requestPermission();
         setNotificationPermission(permission);
         if (permission === 'granted') {
-          setNativeNotificationsEnabled(true);
+          await updateNotificationDelivery({ nativeNotificationsEnabled: true });
         } else {
           toast.error(t('settings.notifications.page.toast.permissionDenied.title'), {
             description: t('settings.notifications.page.toast.permissionDenied.description'),
@@ -144,9 +139,9 @@ export const NotificationSettings: React.FC = () => {
         toast.error(t('settings.notifications.page.toast.requestPermissionFailed'));
       }
     } else if (checked && notificationPermission === 'granted') {
-      setNativeNotificationsEnabled(true);
+      await updateNotificationDelivery({ nativeNotificationsEnabled: true });
     } else {
-      setNativeNotificationsEnabled(false);
+      await updateNotificationDelivery({ nativeNotificationsEnabled: false });
     }
   };
 
@@ -482,7 +477,8 @@ export const NotificationSettings: React.FC = () => {
               <>
                 <SettingsCheckboxRow
                   checked={notificationMode === 'always'}
-                  onChange={(checked) => setNotificationMode(checked ? 'always' : 'hidden-only')}
+                  onChange={(checked) => { void updateNotificationDelivery({ notificationMode: checked ? 'always' : 'hidden-only' })
+                    .catch(error => toast.error(error instanceof Error ? error.message : String(error))); }}
                   label={t('settings.notifications.page.delivery.focusedLabel')}
                   ariaLabel={t('settings.notifications.page.delivery.focusedAria')}
                 />

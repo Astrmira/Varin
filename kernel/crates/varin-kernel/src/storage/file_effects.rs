@@ -105,9 +105,9 @@ pub(crate) struct Task {
     effect: Arc<Effect>,
     pub cancellation: Arc<AtomicBool>,
     pub(super) method: &'static str,
-    pub(super) access_method: &'static str,
     pub(super) root: FileRoot,
     pub(super) grant: Grant,
+    authority: Arc<super::authority_store::FileAuthority>,
     storage_root: PathBuf,
     resources: Vec<FileLeaseResource>,
     pub(super) lease_id: String,
@@ -202,8 +202,9 @@ impl Task {
     }
     /// The mutation has already resolved and leased this exact path. Only the
     /// persisted operation uses the same wire representation as older journals.
-    pub(super) fn for_text(storage_root: &Path, root: &FileRoot, grant: &Grant,
+    pub(super) fn for_text(storage_root: &Path, root: &FileRoot, authority: Arc<super::authority_store::FileAuthority>,
         before: &FileState, intent: super::text_commit::TextIntent, cancellation: Arc<AtomicBool>) -> Result<Self,KernelError> {
+        let grant = authority.grant()?.clone();
         let file = &intent.file;
         let params = json!({"workspaceId":root.owning_workspace_id,"operationId":file.operation,"rootId":root.root_id,
             "path":file.path,"leaseId":file.lease,"expectedJson":serde_json::to_string(before)?,
@@ -213,8 +214,8 @@ impl Task {
             record: None, slot: None, recovery_format: None,
         });
         Ok(Self {
-            params, effect, cancellation, method:"file.apply", access_method:"file.apply",
-            root:root.clone(), grant:grant.clone(), storage_root:storage_root.to_owned(),
+            params, effect, cancellation, method:"file.apply",
+            root:root.clone(), grant, authority, storage_root:storage_root.to_owned(),
             resources:vec![FileLeaseResource {path:file.path.clone(),subtree:false}], lease_id:file.lease.clone(),
             root_metadata:false, private_lease:false, text_intent:Some(Arc::new(intent)),
         })
@@ -671,15 +672,16 @@ impl Storage {
         resources.sort_by(|a, b| a.path.cmp(&b.path).then(a.subtree.cmp(&b.subtree)));
         resources.dedup();
         let lease = value["leaseId"].as_str();
+        require_capability(grant, inspection_method.unwrap_or(method))?;
         let task = Task {
             params: file_params_value(value),
             effect: Arc::new(effect),
             text_intent: None,
             cancellation,
             method,
-            access_method: inspection_method.unwrap_or(method),
             root,
             grant: grant.clone(),
+            authority: self.file_authorities.retain(grant)?,
             storage_root: self.root.clone(),
             resources,
             private_lease: lease.is_none(),
@@ -693,31 +695,14 @@ impl Storage {
     }
     pub(super) fn validate_file_effect(&self, task: &Task) -> Result<Grant, KernelError> {
         task.check()?;
-        let grant = self.load_grant(&task.grant.grant_id)?;
-        if grant.state != crate::model::GrantState::Active
-            || grant.kernel_epoch != task.grant.kernel_epoch
-        {
-            return Err(KernelError::Authorization(
-                "File effect's original grant is no longer active".into(),
-            ));
-        }
-        require_capability(&grant, task.access_method)?;
-        let root = self.admitted_file_root(&task.root.root_id, &grant)?;
+        let grant = task.authority.grant()?;
+        let root = self.admitted_file_root(&task.root.root_id, grant)?;
         if root.canonical_root != task.root.canonical_root
             || root.execution_workspace_id != task.root.execution_workspace_id
             || root.owning_workspace_id != task.root.owning_workspace_id
         {
             return Err(KernelError::Authorization(
                 "File effect root changed after admission".into(),
-            ));
-        }
-        if task
-            .resources
-            .iter()
-            .any(|resource| !path_allowed(&grant, &resource.path))
-        {
-            return Err(KernelError::Authorization(
-                "File effect's original scope changed".into(),
             ));
         }
         if self.file_effects.contains(task.operation()) {
@@ -730,7 +715,7 @@ impl Storage {
                 ));
             }
         }
-        Ok(grant)
+        Ok(grant.clone())
     }
     pub(super) fn retain_file_effect(
         &mut self,

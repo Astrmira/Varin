@@ -18,8 +18,6 @@ it('binds the actual Host listener to a fallback and announces that address once
       process: { send, connected: true, env: {} } as unknown as NodeJS.Process,
       crypto: { randomUUID: () => 'unused' },
       gracefulShutdown: async () => undefined,
-      getSignalsAttached: () => false,
-      setSignalsAttached: () => undefined,
       normalizeTunnelBootstrapTtlMs: () => null,
       readSettingsFromDisk: async () => ({}),
       startTunnelWithNormalizedRequest: async () => ({ mode: 'quick', publicUrl: '' }),
@@ -34,6 +32,8 @@ it('binds the actual Host listener to a fallback and announces that address once
       bindHost: host, port: busy.port, portFallbacks: [busy.port, 0],
     });
     expect(activePort).not.toBe(busy.port);
+    expect(send).not.toHaveBeenCalled();
+    runtime.announceReady(activePort);
     expect(send).toHaveBeenCalledTimes(1);
     expect(send.mock.calls[0]?.[0]).toEqual({ type: 'varin:ready', port: activePort });
     expect(await (await fetch(`http://${host}:${activePort}/`)).text()).toBe('Varin');

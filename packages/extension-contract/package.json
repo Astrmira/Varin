@@ -15,6 +15,10 @@
       "types": "./dist/index.d.ts",
       "import": "./dist/index.js"
     },
+    "./nested-tools": {
+      "types": "./dist/nested-tools.generated.d.ts",
+      "import": "./dist/nested-tools.generated.js"
+    },
     "./schema/manifest": "./schema/varin.extension.schema.json",
     "./schema/discovery": "./schema/varin.discovery-catalog.schema.json",
     "./schema/release": "./schema/varin.release.schema.json"

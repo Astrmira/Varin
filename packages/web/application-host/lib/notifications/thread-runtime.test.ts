@@ -1,6 +1,22 @@
 import { expect, it, vi } from 'vitest';
-import { createThreadNotificationRuntime } from './thread-runtime.js';
+import { createThreadNotificationDelivery, createThreadNotificationRuntime } from './thread-runtime.js';
 const flush = () => new Promise<void>(resolve => setImmediate(resolve));
+it('applies Host event rules while mobile delivery remains independent of desktop presentation', async () => {
+  const desktop = vi.fn(() => false);
+  const broadcast = vi.fn();
+  const mobilePush = vi.fn(async () => {});
+  const send = createThreadNotificationDelivery({
+    readSettings: async () => ({ notifyOnCompletion: false, notifyOnQuestion: false }),
+    desktop, broadcast, mobilePush, webPush: async () => {}, apns: async () => {},
+  });
+  const payload = { threadId: 'thread', branchId: 'branch', runId: 'run', title: 'Varin', body: 'Body', tag: 'tag' };
+  await send({ ...payload, kind: 'completion' }, 'completion');
+  await send({ ...payload, kind: 'attention' }, 'question');
+  await send({ ...payload, kind: 'error' }, 'error');
+  expect(desktop).toHaveBeenCalledOnce();
+  expect(broadcast).toHaveBeenCalledWith(expect.objectContaining({ kind: 'error' }), { desktopNotificationDelivered: false });
+  expect(mobilePush).toHaveBeenCalledWith(expect.objectContaining({ kind: 'error', data: expect.objectContaining({ threadId: 'thread' }) }));
+});
 it('projects only new native durable facts with original Thread and branch identity', async () => {
   let onEvent: (event: { stream: string }) => void = () => {};
   const events: Array<{ cursor: number; kind: string; data?: unknown; subject?: string }> = [];

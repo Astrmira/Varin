@@ -10,11 +10,34 @@ export interface ThreadNotification {
   body: string;
   tag: string;
 }
+type NotificationEvent = 'completion' | 'error' | 'permission' | 'question';
+
+export function createThreadNotificationDelivery(options: {
+  readSettings(): Promise<Record<string, unknown>>;
+  desktop(payload: ThreadNotification, settings: Record<string, unknown>): boolean;
+  broadcast(payload: ThreadNotification, options: { desktopNotificationDelivered: boolean }): void;
+  webPush(payload: unknown, options: { requireNoSse: boolean }): Promise<unknown>;
+  mobilePush(payload: unknown): Promise<unknown>;
+  apns(payload: unknown): Promise<unknown>;
+}) {
+  return async (payload: ThreadNotification, event: NotificationEvent): Promise<void> => {
+    const settings = await options.readSettings();
+    if ((event === 'completion' && settings.notifyOnCompletion === false)
+      || (event === 'error' && settings.notifyOnError === false)
+      || (event === 'question' && settings.notifyOnQuestion === false)) return;
+    const delivered = options.desktop(payload, settings);
+    options.broadcast(payload, { desktopNotificationDelivered: delivered });
+    const query = new URLSearchParams({ thread: payload.threadId, branch: payload.branchId });
+    const push = { ...payload, data: { type: 'thread', threadId: payload.threadId, branchId: payload.branchId, url: '/?' + query } };
+    await Promise.allSettled([options.webPush(push, { requireNoSse: true }), options.mobilePush(push), options.apns(push)]);
+  };
+}
+
 /** Notifications project committed native facts. They never admit, resume or cancel work.
  * Catalog read cursors retain unread state; OS notifications are live presentation only. */
 export function createThreadNotificationRuntime(options: {
   runtime: Pick<AgentRuntimeClient, 'status' | 'events' | 'thread' | 'run' | 'operation' | 'childExecutionForRun' | 'onEvent' | 'onReady' | 'onExit'>;
-  send(notification: ThreadNotification): Promise<void>;
+  send(notification: ThreadNotification, event: NotificationEvent): Promise<void>;
   onError(error: unknown): void;
 }) {
   let stopped = false;
@@ -46,7 +69,8 @@ export function createThreadNotificationRuntime(options: {
     if (event.kind === 'run.changed' && thread.parent_thread_id) return;
     lifetime.signal.throwIfAborted();
     await options.send({ threadId: run.thread_id, branchId: run.branch_id, runId: run.id,
-      kind, title: thread.title || 'Varin', body, tag: `thread:${run.id}:${event.kind}` });
+      kind, title: thread.title || 'Varin', body, tag: `thread:${run.id}:${event.kind}` },
+      kind === 'attention' ? event.kind === 'permission.opened' ? 'permission' : 'question' : kind);
   };
   const pump = (): void => {
     dirty = true;

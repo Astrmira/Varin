@@ -77,9 +77,9 @@ impl Fixture {
         }
     }
     fn finish_capture(&mut self) -> Result<Value, KernelError> {
-        let (request, task, result) = self.receive_capture()?;
+        let (_, task, result) = self.receive_capture()?;
         self.kernel
-            .complete_file_capture(&request, &task, result, &self.revoked)
+            .complete_file_capture(&task, result, &self.revoked)
     }
     fn capture(&mut self, path: &str, store: bool, operation: &str) -> Value {
         self.begin(
@@ -146,22 +146,22 @@ fn capture_reuses_unchanged_bytes_but_detects_changes_with_restored_mtime_and_re
     let before=fs::metadata(&file).unwrap().modified().unwrap();
     let original=f.capture("reuse.txt",true,"reuse-first");
     f.begin("file.capture",f.capture_params("reuse.txt",true,"reuse-second"),"writer");
-    let (request,task,result)=f.receive_capture().unwrap();
+    let (_,task,result)=f.receive_capture().unwrap();
     assert_eq!(task.counts(),[0,0,0,0,0],"unchanged source and immutable object must not be reread");
-    let second=f.kernel.complete_file_capture(&request,&task,result,&f.revoked).unwrap();
+    let second=f.kernel.complete_file_capture(&task,result,&f.revoked).unwrap();
     assert_eq!(second["stateJson"],original["stateJson"]);
     fs::write(&file,b"replaced").unwrap();
     fs::OpenOptions::new().write(true).open(&file).unwrap().set_times(fs::FileTimes::new().set_modified(before)).unwrap();
     f.begin("file.capture",f.capture_params("reuse.txt",true,"reuse-changed"),"writer");
-    let (request,task,result)=f.receive_capture().unwrap();
+    let (_,task,result)=f.receive_capture().unwrap();
     assert!(task.counts()[0]>0,"restoring mtime and keeping length must not reuse stale content");
-    let changed=f.kernel.complete_file_capture(&request,&task,result,&f.revoked).unwrap();
+    let changed=f.kernel.complete_file_capture(&task,result,&f.revoked).unwrap();
     assert_ne!(changed["stateJson"],original["stateJson"]);
     f.gc();
     f.begin("file.capture",f.capture_params("reuse.txt",true,"reuse-after-gc"),"writer");
-    let (request,task,result)=f.receive_capture().unwrap();
+    let (_,task,result)=f.receive_capture().unwrap();
     assert!(task.counts()[0]>0);
-    f.kernel.complete_file_capture(&request,&task,result,&f.revoked).unwrap();
+    f.kernel.complete_file_capture(&task,result,&f.revoked).unwrap();
     for captured in [original,second,changed] { f.release_owner(&captured["ownerId"]); }
 }
 
@@ -337,14 +337,14 @@ fn stored_capture_reuses_verified_bytes_with_two_complete_source_passes_and_no_s
             f.capture_params("body", true, operation),
             "writer",
         );
-        let (request, task, result) = f.receive_capture().unwrap();
+        let (_, task, result) = f.receive_capture().unwrap();
         assert_eq!(
             task.counts(),
             [1, body.len() as u64, 1, body.len() as u64, stages]
         );
         let captured = f
             .kernel
-            .complete_file_capture(&request, &task, result, &f.revoked)
+            .complete_file_capture(&task, result, &f.revoked)
             .unwrap();
         owners.push(captured["ownerId"].clone());
         assert_eq!(fs::read(object_path(&f, &body)).unwrap(), body);
@@ -378,9 +378,9 @@ fn verification_reads_once_against_original_capture_and_rejects_content_drift() 
         f.begin("file.captureBatch", json!({"workspaceId":"workspace","rootId":f.root_id,
             "operationId":format!("verify-{changed}"),"paths":["body"],"store":false,"leaseId":"verify-lease",
             "expectedStatesJson":json!({"body":state}).to_string()}), "writer");
-        let (request, task, result) = f.receive_capture().unwrap();
+        let (_, task, result) = f.receive_capture().unwrap();
         assert_eq!(task.counts(), [1, body.len() as u64, 0, 0, 0]);
-        let result = f.kernel.complete_file_capture(&request, &task, result, &f.revoked);
+        let result = f.kernel.complete_file_capture(&task, result, &f.revoked);
         if changed { assert!(matches!(result, Err(KernelError::SnapshotChanged(_)))); }
         else {
             let result = result.unwrap();
@@ -443,7 +443,7 @@ fn capture_continuation_keeps_original_lease_and_rechecks_cancel_and_missing_obj
                 [1, body.len() as u64, 1, body.len() as u64, 1]
             );
             f.kernel
-                .complete_file_capture(&completed, &task, result, &f.revoked)
+                .complete_file_capture(&task, result, &f.revoked)
                 .unwrap();
             assert_eq!(fs::read(object_path(&f, body)).unwrap(), body);
         }
@@ -485,13 +485,13 @@ fn retained_object_hit_still_rejects_a_changed_second_source_pass() {
     );
     fs::write(f.work().join("body"), b"modified capture body").unwrap();
     hold.release();
-    let (request, task, result) = f.receive_capture().unwrap();
+    let (_, task, result) = f.receive_capture().unwrap();
     assert_eq!(
         task.counts(),
         [1, body.len() as u64, 1, body.len() as u64, 0]
     );
     assert!(
-        matches!(f.kernel.complete_file_capture(&request, &task, result, &f.revoked),
+        matches!(f.kernel.complete_file_capture(&task, result, &f.revoked),
         Err(KernelError::Operation(message)) if message.contains("changed"))
     );
     drop(task);
@@ -542,13 +542,13 @@ fn existing_object_verification_is_off_actor_and_gc_cannot_delete_later_publicat
             f.gc();
             assert!(!object_path(&f, b"object verification body").exists());
         } else {
-            let (request, task, result) = f.receive_capture().unwrap();
+            let (_, task, result) = f.receive_capture().unwrap();
             f.gc();
             assert!(object_path(&f, b"object verification body").exists());
             assert_eq!(task.counts()[4], 0);
             let captured = f
                 .kernel
-                .complete_file_capture(&request, &task, result, &f.revoked)
+                .complete_file_capture(&task, result, &f.revoked)
                 .unwrap();
             drop(task);
             f.gc();
@@ -571,7 +571,7 @@ fn completed_reader_requires_current_grant_and_uncancelled_publication_and_relea
         let mut params = f.capture_params("body", true, "unpublished");
         params["leaseId"] = json!("source-lease");
         let (_, token) = f.begin("file.capture", params, "source");
-        let (request, task, result) = f.receive_capture().unwrap();
+        let (_, task, result) = f.receive_capture().unwrap();
         assert!(result.is_ok());
         assert_eq!(
             f.short(
@@ -596,7 +596,7 @@ fn completed_reader_requires_current_grant_and_uncancelled_publication_and_relea
         }
         let completed = f
             .kernel
-            .complete_file_capture(&request, &task, result, &f.revoked);
+            .complete_file_capture(&task, result, &f.revoked);
         if action == "cancel" {
             assert!(matches!(completed, Err(KernelError::Cancelled)));
             assert_eq!(

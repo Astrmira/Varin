@@ -1,6 +1,6 @@
 import type { ThreadsAPI } from './threads.js';
 import type { RuntimeEvent, AgentRuntimeStreamEvent } from '@varin/protocol';
-import { getRuntimeEndpointGeneration, subscribeRuntimeEndpointWillChange } from './transport/runtime-switch.js';
+import { getHostSessionResource } from './transport/runtime-switch.js';
 
 export interface ThreadObservationResync {
   stream: 'resync'; cursor: number; kernelEpoch?: string; reason: string;
@@ -40,7 +40,6 @@ export class ThreadObservationBus {
   private connecting = false;
   private scheduled = false;
   private interests = '';
-  private removeEndpoint: (() => void) | undefined;
   private retry: ReturnType<typeof setTimeout> | undefined;
   private disposed = false;
   private reconnecting = false;
@@ -50,13 +49,18 @@ export class ThreadObservationBus {
   private sentInterests = '';
   private updatingInterests = false;
   private interestRetry: ReturnType<typeof setTimeout> | undefined;
-  constructor(private readonly api: Pick<ThreadsAPI, 'observe'> & Pick<ThreadsAPI, 'updateObservationInterests'>) {}
+  constructor(
+    private readonly api: Pick<ThreadsAPI, 'observe'> & Pick<ThreadsAPI, 'updateObservationInterests'>,
+    private readonly owner?: AbortSignal,
+  ) {}
+
+  private readonly retire = () => this.close();
 
   subscribe(interest: ThreadObservationInterest, listener: (event: ThreadObservationEvent) => void): () => void {
-    if (this.disposed) throw new Error('The Application Host observation scope has closed');
+    if (this.disposed || this.owner?.aborted) throw new Error('The Application Host observation scope has closed');
+    if (!this.subscriptions.size) this.owner?.addEventListener('abort', this.retire, { once: true });
     const subscription = { interest, listener };
     this.subscriptions.add(subscription);
-    this.removeEndpoint ??= subscribeRuntimeEndpointWillChange(() => this.close());
     this.scheduleConnection();
     return () => {
       this.subscriptions.delete(subscription);
@@ -65,7 +69,7 @@ export class ThreadObservationBus {
         this.controller?.abort();
         clearTimeout(this.retry); this.retry = undefined;
         clearTimeout(this.interestRetry); this.interestRetry = undefined;
-        this.removeEndpoint?.(); this.removeEndpoint = undefined;
+        this.owner?.removeEventListener('abort', this.retire);
       } else this.scheduleConnection();
     };
   }
@@ -181,18 +185,18 @@ export class ThreadObservationBus {
   close() {
     this.disposed = true;
     this.controller?.abort(); clearTimeout(this.retry); clearTimeout(this.interestRetry);
-    this.removeEndpoint?.(); this.removeEndpoint = undefined;
+    this.owner?.removeEventListener('abort', this.retire);
     this.subscriptions.clear(); this.changedThreads.clear();
   }
 }
 
-const buses = new WeakMap<object, { generation: number; bus: ThreadObservationBus }>();
+const buses = Symbol('Thread observation buses');
 export function getThreadObservationBus(api: Pick<ThreadsAPI, 'observe'> & Pick<ThreadsAPI, 'updateObservationInterests'>): ThreadObservationBus {
-  const generation = getRuntimeEndpointGeneration();
-  let cached = buses.get(api);
-  if (!cached || cached.generation !== generation) {
-    cached = { generation, bus: new ThreadObservationBus(api) };
-    buses.set(api, cached);
+  const { entries, signal } = getHostSessionResource(buses, signal => ({ entries: new WeakMap<object, ThreadObservationBus>(), signal }));
+  let bus = entries.get(api);
+  if (!bus) {
+    bus = new ThreadObservationBus(api, signal);
+    entries.set(api, bus);
   }
-  return cached.bus;
+  return bus;
 }

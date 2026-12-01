@@ -1,5 +1,133 @@
 // Generated from kernel/protocol/schema.json. Do not hand-edit.
 import type { ThinkingLevel } from './types.js';
+import type {
+  ModelHttpConfiguration,
+  DriverRecovery,
+  DriverModelInput,
+  DriverModelFailure,
+  DriverModelItem,
+  DriverModelReceipt,
+  DriverToolInput,
+  DriverToolReceipt,
+  DriverCheckpointInput,
+  DriverCheckpoint,
+  DriverDeliveryInput,
+  DriverDeliveryReceipt,
+  DriverReceiptInput,
+  DriverReceipt,
+  DriverRunInput,
+  DriverTerminalOutcome,
+  DriverFinishInput,
+  DriverFinishReceipt,
+  DriverRunOutcome,
+  DriverContextInput,
+  DriverContextReceipt,
+  DriverCancelInput,
+  DriverCancelReceipt,
+  DriverWaitInput,
+  DriverWaitReceipt,
+  ModelOpaqueItem,
+  ModelToolCall,
+  ModelToolCompletion,
+  ModelContent,
+  ModelConversationItem,
+  ModelUsageReceipt,
+  FinishReason,
+  UsagePricing,
+  UsageLongContextPricing,
+  Attachment,
+  OutputBody,
+  OutputPart,
+  ResolvedMedia,
+  StoredMedia,
+  IncomingMedia,
+  ContentRef,
+  OutputSource,
+  ContentProvenance,
+  OutputEvidenceRef,
+  ToolRequirements,
+  AgentResourceReference,
+  ResourceActivation,
+  ToolMetadata,
+  NestedToolSummary,
+  NestedToolInspection,
+  NestedToolInput,
+  NestedToolReceipt,
+  LaunchTool,
+  ToolOrigin,
+  TokenizerBinding,
+  ModelSessionConfiguration,
+  Outcome,
+  Effect,
+  Lifetime,
+  OperationCallCompletion,
+  ExecutionError,
+} from '@varin/extension-contract';
+export type {
+  ModelHttpConfiguration,
+  DriverRecovery,
+  DriverModelInput,
+  DriverModelFailure,
+  DriverModelItem,
+  DriverModelReceipt,
+  DriverToolInput,
+  DriverToolReceipt,
+  DriverCheckpointInput,
+  DriverCheckpoint,
+  DriverDeliveryInput,
+  DriverDeliveryReceipt,
+  DriverReceiptInput,
+  DriverReceipt,
+  DriverRunInput,
+  DriverTerminalOutcome,
+  DriverFinishInput,
+  DriverFinishReceipt,
+  DriverRunOutcome,
+  DriverContextInput,
+  DriverContextReceipt,
+  DriverCancelInput,
+  DriverCancelReceipt,
+  DriverWaitInput,
+  DriverWaitReceipt,
+  ModelOpaqueItem,
+  ModelToolCall,
+  ModelToolCompletion,
+  ModelContent,
+  ModelConversationItem,
+  ModelUsageReceipt,
+  FinishReason,
+  UsagePricing,
+  UsageLongContextPricing,
+  Attachment,
+  OutputBody,
+  OutputPart,
+  ResolvedMedia,
+  StoredMedia,
+  IncomingMedia,
+  ContentRef,
+  OutputSource,
+  ContentProvenance,
+  OutputEvidenceRef,
+  ToolRequirements,
+  AgentResourceReference,
+  ResourceActivation,
+  ToolMetadata,
+  NestedToolSummary,
+  NestedToolInspection,
+  NestedToolInput,
+  NestedToolReceipt,
+  LaunchTool,
+  ToolOrigin,
+  TokenizerBinding,
+  ModelSessionConfiguration,
+  Outcome,
+  Effect,
+  Lifetime,
+  OperationCallCompletion,
+  ExecutionError,
+};
+export { toolOperationId, validToolOrigin } from '@varin/extension-contract/nested-tools';
+
 
 export const AGENT_AVATAR_IDS = ["slope-lilac","dome-ivory","taper-sage","pebble-blue","overlap-coral","notch-ochre","slant-mint","round-lilac","tile-blue","fold-sage","cap-coral","wave-ivory","capsule-sky","pillar-lilac","lozenge-mint","wedge-apricot","arch-butter","oval-rose","squircle-periwinkle","shield-sage","sail-ivory","lean-coral","bridge-aqua","crest-lilac","step-blue","offset-peach","orbit-sage","cushion-ochre","curve-mint","bevel-rose","drift-blue","stack-ivory","tilt-pistachio","fan-coral","mound-lavender","tab-butter","span-jade","ripple-peach","facet-blue","comma-lilac","inset-sage","pocket-rose","rise-ivory","sweep-aqua","bend-ochre","twin-periwinkle","arc-apricot","tuck-jade","plate-lavender","drop-melon","ribbon-blue","cove-sage","terrace-ivory","slide-rose","ramp-mint","echo-ochre","lens-lilac","ledge-aqua","swell-apricot","parcel-periwinkle","scoop-pistachio","beam-coral","chamfer-jade","float-butter"] as const;
 export type AgentAvatarId = typeof AGENT_AVATAR_IDS[number];
@@ -89,75 +217,11 @@ export interface CodeRetrievalCompletion {
   reason: string;
 }
 
-export interface ModelHttpConfiguration { headers?:Record<string,string>; proxy?:{mode:"direct"}|{mode:"proxy";url:string} }
-
-export type DriverRecovery = 'none' | 'checkpoint';
-
 export interface DriverArtifact {providerKey:string;extensionId:string;extensionVersion:string;serviceId:'varin.agent.driver';serviceVersion:1;artifactIntegrity:string;composition:HostServiceComposition;configurationIdentity:string;identity:LaunchPolicy;modelRoles:string[];recovery:DriverRecovery;checkpointSchema:string|null}
 
 export type DriverSelection = {kind:'builtin';name:'varin.default';version:'1'} | {kind:'extension';artifact:DriverArtifact};
 
 export interface DriverBinding {reference:string;artifact:DriverArtifact}
-
-export interface DriverModelInput {id:string;capabilityId:string|null;history:ModelConversationItem[];instructions:string[];tools:string[]}
-
-export interface DriverModelFailure {code:string;message:string;tool_name?:string|null;transport_cause?:string;retry_after_ms:number|null;provider_request_id:string|null}
-
-export interface DriverModelItem {id:string;content:ModelContent;opaque:ModelOpaqueItem|null}
-
-export interface DriverModelReceipt {id:string;requestId:string;outcome:'completed'|'interrupted'|'failed'|'cancelled';items:DriverModelItem[];usage:ModelUsageReceipt;finishReason:FinishReason|null;failure:DriverModelFailure|null}
-
-export interface DriverToolInput {id:string;name:string;arguments:unknown}
-
-export interface DriverToolReceipt {id:string;operationId:string;completion:ModelToolCompletion;executorStopped:boolean}
-
-export interface DriverCheckpointInput {expectedRevision:number;schema:string;state:unknown;operations:string[]}
-
-export interface DriverCheckpoint {revision:number;schema:string;state:unknown;operations:string[]}
-
-export interface DriverDeliveryInput {id:string;text:string}
-
-export interface DriverDeliveryReceipt {id:string;historyId:string}
-
-export interface DriverReceiptInput {id:string;kind:'model'|'tool'|'delivery'}
-
-export type DriverReceipt = {kind:'model';id:string;requestId:string;state:'prepared'|'dispatched'|'completed'|'not_dispatched'|'interrupted'|'failed'|'cancelled';receipt:DriverModelReceipt|null} | {kind:'tool';id:string;operationId:string;phase:'accepted'|'queued'|'preparing'|'running'|'waiting'|'terminal'|null;receipt:DriverToolReceipt|null} | {kind:'delivery';id:string;historyId:string};
-
-export interface DriverRunInput {runId:string;epoch:number;mode:'start'|'resume';history:ModelConversationItem[];tools:LaunchTool[];models:Array<{capabilityId:string;status:'available'|'disabled'|'unconfigured'|'invalid'|'unavailable'}>;checkpoint:DriverCheckpoint|null;receipts:DriverReceipt[]}
-
-export type DriverTerminalOutcome = {kind:'complete'} | {kind:'fail';error:ExecutionError};
-
-export interface DriverFinishInput {outcome:DriverTerminalOutcome}
-
-export type DriverFinishReceipt = {kind:'committed';state:'completed'|'failed'} | {kind:'input_pending'} | {kind:'work_pending'};
-
-export type DriverRunOutcome = {kind:'complete'} | {kind:'pause';reason:string} | {kind:'fail';error:ExecutionError};
-
-export type DriverContextInput = Record<string,never>;
-
-export interface DriverContextReceipt {history:ModelConversationItem[];tools:LaunchTool[];inputIds:string[];activating:boolean}
-
-export interface DriverCancelInput {kind:'model'|'tool';id:string}
-
-export interface DriverCancelReceipt {requested:boolean;receipt:DriverReceipt|null}
-
-export interface DriverWaitInput {after:number|null;work:DriverReceiptInput[]}
-
-export interface DriverWaitReceipt {cursor:number;inputPending:boolean;receipts:DriverReceipt[]}
-
-export interface ModelOpaqueItem { connection_identity:string; family:string; adapter_version:string; value:unknown }
-
-export interface ModelToolCall { call_id:string; name:string; schema_version:string; arguments:unknown }
-
-export type ModelToolCompletion = {kind:'not_dispatched';reason:string;error?:ExecutionError} | {kind:'result';outcome:Outcome;effect:Effect;content:OutputBody<ResolvedMedia>} | {kind:'job_accepted';operation_id:string;phase:string;effect:Effect;lifetime:Lifetime;content?:OutputBody<ResolvedMedia>};
-
-export type ModelContent = {kind:'text'|'reasoning_summary';text:string} | {kind:'media';media:ResolvedMedia} | {kind:'output';output:OutputBody<ResolvedMedia>} | {kind:'tool_call';call:ModelToolCall} | {kind:'tool_result';result:{request_id:string;call_id:string;completion:ModelToolCompletion}} | {kind:'provider_only'};
-
-export interface ModelConversationItem { resource_activation?:ResourceActivation; id:string; provenance:ContentProvenance; content:ModelContent; opaque:ModelOpaqueItem|null }
-
-export interface ModelUsageReceipt { measurement:'missing'|'estimated'|'actual'; input_tokens:number|null; output_tokens:number|null; cached_input_tokens:number|null; cache_write_tokens:number|null; reasoning_tokens:number|null; raw:unknown|null; pricing_version:string|null }
-
-export type FinishReason = 'stop'|'tool_calls'|'length'|'content_filter';
 
 export interface FileObservationAuthority {coordinatorHostId:string;authorityId:string;resourceEpoch:string;}
 
@@ -253,10 +317,6 @@ export interface UsageTokenCount { known: string | null; missing: number; }
 export interface ThreadUsageRow { kind: 'conversation' | 'context' | 'planning' | 'mcp_sampling' | 'auxiliary'; providerId: string | null; providerFamily: string | null; modelId: string; measurement: 'missing' | 'estimated' | 'actual'; requests: number; pendingRequests: number; inputTokens: UsageTokenCount; outputTokens: UsageTokenCount; cachedInputTokens: UsageTokenCount; cacheWriteTokens: UsageTokenCount; reasoningTokens: UsageTokenCount; }
 
 export interface ThreadUsage { threadId: string; branchId: string; throughCursor: number; notDispatchedRequests: number; rows: ThreadUsageRow[]; }
-
-export interface UsagePricing { currency: 'USD'; billing: 'metered' | 'subscription' | 'local'; source: 'directory' | 'custom'; version: string; inputPerMillion?: number; outputPerMillion?: number; cacheReadPerMillion?: number; cacheWritePerMillion?: number; reasoningPerMillion?: number; longContext?: UsageLongContextPricing; contextTiers?: UsageLongContextPricing[]; }
-
-export interface UsageLongContextPricing { aboveInputTokens: number; inputPerMillion?: number; outputPerMillion?: number; cacheReadPerMillion?: number; cacheWritePerMillion?: number; }
 
 export interface UsageDay {
   day: string;
@@ -505,14 +565,6 @@ export type OutputMediaHolder = {kind:'history';itemId:string} | {kind:'input';i
 
 export type OperationResult = {kind:'control';value:unknown} | {kind:'output';output:OutputBody};
 
-export interface Attachment {
-  modelRef?: string;
-  ref: string;
-  filename: string;
-  mimeType: string;
-  byteLength: number;
-}
-
 export type AttachmentSelection = {ref:string;path?:never} | {path:string;ref?:never};
 
 export interface AttachmentDelivery {
@@ -549,31 +601,11 @@ export interface KernelObjectView {
   readOnly: boolean;
 }
 
-export interface OutputBody<M = StoredMedia> { data: unknown; model_data?: unknown; parts: OutputPart<M>[] }
-
-export type OutputPart<M = StoredMedia> = {kind:'text';text:string} | {kind:'media';media:M} | {kind:'attachment';attachment:Attachment};
-
-export interface ResolvedMedia { media_type: string; source: OutputSource; data_base64: string }
-
-export interface StoredMedia { media_type: string; source: OutputSource; content_ref: ContentRef }
-
-export interface IncomingMedia { media_type: string; data_base64: string }
-
-export interface ContentRef { content_object: string }
-
-export type OutputSource = {kind:'conversation';provenance:ContentProvenance} | {kind:'tool';context:{run_id:string;origin:ToolOrigin;operation_id:string}} | {kind:'operation';operation_id:string};
-
-export type ContentProvenance = {kind:'system_instruction';source:string} | {kind:'goal_instruction';goal_id:string;generation:number} | {kind:'user_instruction';input_id:string} | {kind:'sampling';interaction_id:string;role:'system'|'user'|'assistant'} | {kind:'assistant'} | {kind:'policy_output';action_id:string;identity:{name:string;version:string}} | {kind:'tool_data';call_id:string} | {kind:'policy_tool_data';reference:OutputEvidenceRef} | {kind:'external_data';source:string} | {kind:'agent_message';thread_id:string} | {kind:'environment_fact';event_id:string};
-
-export interface OutputEvidenceRef { action_id: string; node_id: string; content_ref: string }
-
 export interface ManagedProcess { purpose: ManagedProcessKind; kernel_epoch: string | null; }
 
 export type ManagedProcessKind = {kind:'process_job'} | {kind:'script_environment';node:NodeBinding};
 
 export interface NodeBinding { executable: string; worker_path: string; worker_identity: string; configuration_identity: string; }
-
-export interface ToolRequirements { source: 'source' | 'physical' | 'live'; process: boolean; }
 
 export type ComputerEventKind = 'takeover' | 'cancel' | 'handback';
 
@@ -1477,14 +1509,6 @@ export interface AgentResourceLocation {
   path: string;
 }
 
-export interface AgentResourceReference {
-  domainId: string;
-  viewId: string;
-  path: string;
-  canonicalId: string;
-  version: string;
-}
-
 export interface AgentResourceCapture {
   reference: AgentResourceReference;
   content: string;
@@ -1576,17 +1600,6 @@ export interface AgentResourceSnapshot {
 export interface ContextResources {
   source: LaunchSource | null;
   snapshot: AgentResourceSnapshot;
-}
-
-export interface ResourceActivation {
-  activationId: string;
-  inputId: string;
-  inputRevision: number;
-  ordinal: number;
-  resourceCheckpointId: string;
-  snapshotId: string;
-  resourceId: string;
-  reference: AgentResourceReference;
 }
 
 export interface PreparedExplicitSkill {
@@ -1907,30 +1920,6 @@ export interface LaunchSource {
   resource_owner: SourceResourceOwner;
 }
 
-export interface ToolMetadata { disclosure?: {summary:string;aliases?:string[];namespace?:string;operations?:{name:string;description:string;paths:string[]}[]}; always_declared?: boolean; service_id: string; service_version: number; completion: 'result' | 'job'; lifetime?: 'thread' | 'environment'; operation: 'read' | 'effect'; examples?: unknown[]; source?: {path: string; line?: number}; }
-
-export interface NestedToolSummary {
-  name: string;
-  version: string;
-  description: string;
-}
-
-export type NestedToolInspection = {
-  origin: 'accepted_run'; permission: 'checked_on_invocation'; runId: string; generation: number;
-} & ({ action: 'list'; tools: NestedToolSummary[] } | { action: 'describe'; tool: LaunchTool | null });
-
-export interface NestedToolInput {
-  callId: string;
-  name: string;
-  arguments: unknown;
-}
-
-export interface NestedToolReceipt {
-  operationId: string;
-  completion: OperationCallCompletion<ResolvedMedia>;
-  error?: ExecutionError;
-}
-
 export interface HostToolCall {
   outputVisibleBytes?: number | null;
   runId: string;
@@ -2003,16 +1992,6 @@ export interface LiveExtensionToolBinding {
 export interface ExtensionPrepareParams {
   runId: string;
   bindings: ExtensionToolBinding[];
-}
-
-export interface LaunchTool {
-  name: string;
-  version: string;
-  description: string;
-  schema: unknown;
-  output_schema: unknown;
-  metadata: ToolMetadata | null;
-  requirements?: ToolRequirements;
 }
 
 export interface LaunchPolicy {
@@ -2281,24 +2260,6 @@ export interface QueuedInput {
   cursor: number;
 }
 
-export type ToolOrigin = {kind:'driver';invocation_id:string} | {kind: 'model_step'; request_id: string} | {kind: 'policy_action'; action_id: string; node_id: string} | {kind: 'nested_call'; parent_operation_id: string};
-/** Canonical invocation identity shared by all public/Host consumers. */
-export function toolOperationId(origin: ToolOrigin, callId: string): string {
-  switch (origin.kind) {
-    case 'driver': return origin.invocation_id;
-    case 'model_step': return `${origin.request_id}:tool:${callId}`;
-    case 'policy_action': return `${origin.action_id}:node:${origin.node_id}`;
-    case 'nested_call': return `nested:${new TextEncoder().encode(origin.parent_operation_id).length}:${origin.parent_operation_id}:${callId}`;
-  }
-}
-export function validToolOrigin(value: unknown): value is ToolOrigin {
-  if (!value || typeof value !== 'object' || Array.isArray(value)) return false;
-  const v = value as Record<string, unknown>;
-  const text = (key: string) => typeof v[key] === 'string' && (v[key] as string).length > 0;
-  const keys = v.kind === 'driver' ? ['kind', 'invocation_id'] : v.kind === 'model_step' ? ['kind', 'request_id'] : v.kind === 'policy_action' ? ['kind', 'action_id', 'node_id'] : v.kind === 'nested_call' ? ['kind', 'parent_operation_id'] : [];
-  return keys.length > 0 && Object.keys(v).length === keys.length && Object.keys(v).every(key => keys.includes(key)) && keys.every(key => key === 'kind' || text(key));
-}
-
 export type ExecutorOwner = {kind: 'kernel'} | {kind: 'external'; identity: string; epoch: string};
 
 export interface ExternalReceipt {
@@ -2377,8 +2338,6 @@ export type ContextCompactionPlan = {kind:'text';sourceCutHash:string;text:strin
 export interface ContextCompactionCandidate {producer:ContextCompactionProducer;plan:ContextCompactionPlan}
 
 export interface ContextCompactionSource {sourceId:string;item:{id:string;provenance:{kind:'external_data';source:string};content:{kind:'text';text:string}|{kind:'media';media:ResolvedMedia};opaque:null};material?:{originalItemId:string;historyItemId:string|null;partIndex:number;heading:string;retention:{retainId:string;estimatedTokens:number;unmeasuredMedia:number;unmeasuredProviderItems:number}|null}}
-
-export type TokenizerBinding = {kind: 'encoding'; name: string} | {kind: 'file'; path: string; sha256: string}
 
 export interface ContextCompactionModelBudget {contextWindowTokens:number|null;maxOutputTokens:number|null;sourceBudgetTokens:number|null}
 
@@ -2463,38 +2422,6 @@ export type RunCancellationReceipt = Omit<Run, 'configuration'>;
 
 export type OperationCancellationReceipt = Omit<Operation, 'intent' | 'result' | 'external_receipt'>;
 
-export interface ModelSessionConfiguration {
-  retry?: unknown;
-  tokenizer?: TokenizerBinding;
-  catalogModelId?: string;
-  providerId?: string;
-  providerFamily: string;
-  model: string;
-  endpoint: string;
-  credentialEnvironment: string | null;
-  allowAnonymous: boolean;
-  acceptsImages?: boolean;
-  toolOutputVisibleBytes?: number;
-  configurationGeneration: number;
-  maxOutputTokens: number | null;
-  azureDeployment?: string | null;
-  azureApiVersion?: string | null;
-  legacyMaxTokens?: boolean;
-  includeStreamUsage?: boolean;
-  reasoningEffort?: string | null;
-  anthropicOauth?: boolean;
-  adapterId?: string;
-  adapterVersion?: string;
-  awsRegion?: string;
-  adapterIdentity?: string;
-  adapterBindingId?: string;
-  connection?: ModelHttpConfiguration;
-  contextWindowTokens?: number;
-  thinkingLevel?: string;
-  modelOptions?: unknown;
-  pricing?: UsagePricing;
-}
-
 export interface RunStartReceipt {
   runId: string;
   epoch: number;
@@ -2503,12 +2430,6 @@ export interface RunStartReceipt {
 export type RunState = "accepted" | "preparing" | "runnable" | "generating" | "executing" | "waiting" | "completed" | "failed" | "cancelled";
 
 export type OperationPhase = "accepted" | "preparing" | "queued" | "running" | "waiting" | "settling" | "terminal";
-
-export type Outcome = "succeeded" | "failed" | "cancelled" | "indeterminate";
-
-export type Effect = "none" | "dispatched" | "partial" | "confirmed" | "unknown";
-
-export type Lifetime = "call" | "run" | "thread" | "environment";
 
 export type HistorySource = "user" | "assistant" | "tool" | "agent" | "environment" | "compaction";
 
@@ -3142,11 +3063,6 @@ export interface Run {
   configuration: unknown;
   cancel_requested: boolean;
 }
-
-export type OperationCallCompletion<M = StoredMedia> =
-  | { kind: 'not_dispatched'; reason: string; error?: ExecutionError }
-  | { kind: 'result'; outcome: Outcome; effect: Effect; content: OutputBody<M> }
-  | { kind: 'job_accepted'; operation_id: string; phase: string; effect: Effect; lifetime: Lifetime; content?: OutputBody<M> };
 
 export interface Operation {
   resource_source?: LaunchSource;
@@ -3923,8 +3839,6 @@ export interface McpChildDerivationReceipt {
 export interface SourceMcpChildBinding { operationId:string;parentRunId:string;executionOwner:ExecutorOwner;executionEpoch:number; }
 
 export interface SourceMcpCreationError { code:string;dispatched:boolean;settlement:'unknown'|'session_expired'|'rpc_response';taskKind?:'protocol'|'transport'|'unsupported'|'owner';rpcCode?:number;protocolError?:Record<string,unknown>;interactionProblem?:string; }
-
-export interface ExecutionError {code:string;message:string;tool_name?:string;details?:unknown;}
 
 export type SourceResourceOwner = {kind: 'local'} | {kind: 'managed_host'; hostId: string; connectionId: string; endpointIdentity: string};
 

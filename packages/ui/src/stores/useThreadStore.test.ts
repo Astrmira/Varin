@@ -171,7 +171,7 @@ it('sends a first input only once, preserves later typing, and retries unknown a
   expect(duplicate).toBe(retry);
   accepted.resolve({ run_id: 'run', input_id: 'input' }); await retry;
   expect(f.api.create).toHaveBeenCalledTimes(1);
-  expect(upload).toHaveBeenCalledExactlyOnceWith(identity, expect.objectContaining({ data: files[0]!.data, key: files[0]!.id }), undefined);
+  expect(upload).toHaveBeenCalledExactlyOnceWith(identity, expect.objectContaining({ data: files[0]!.data, key: files[0]!.id }), expect.any(AbortSignal));
   expect(submit.mock.calls.every(([input]) => JSON.stringify(input.attachments) === JSON.stringify([{ ref: 'attachment:first-file' }]))).toBe(true);
   expect(useThreadDraftStore.getState().drafts[key].files).toEqual([]);
   expect(submit.mock.calls.map(call => call[0])).toEqual([expect.objectContaining({ ...identity, key: 'first-message', text: 'Original question' }),

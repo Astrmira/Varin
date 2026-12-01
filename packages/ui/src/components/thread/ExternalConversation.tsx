@@ -1,5 +1,6 @@
 import { retainParkingObservations } from '@varin/application-client';
 import { prepareExternalDraft } from '@/lib/agent-runtime/prepareExternalDraft';
+import { submitDraftOnce } from '@/lib/agent-runtime/draftSubmission';
 import { ChatUserReferences } from '@/components/conversation/ChatUserReferences';
 import { acknowledgeDraftMarkers, insertDraftMarker } from '@/lib/agent-editor/contentReferences';
 import { DraftContentReferences } from './DraftContentReferences';
@@ -941,7 +942,7 @@ function ExternalConversationSession({ id, host, readOnly, turnId }: { id: strin
                   if (acting.current || pending || unresolvedInput || c.needsReview || capabilities?.images === false && hasDraftInlineImages(draft) || (!draft.text.trim() && !draft.images.length && !draft.files?.length && !draft.markerObjects?.length)) return;
                   const mode = requestedMode === 'boundary' ? 'steer' : requestedMode === 'next_run' ? 'next_turn' : deliveryMode;
                   const delivery: ExternalSendOptions | undefined = mode === 'steer' ? { mode, expectedTurnId: activeTurn } : active || requestedMode ? { mode: 'next_turn' } : undefined;
-                  void act(async () => {
+                  void act(() => submitDraftOnce('external', key, async () => {
                     if (mode === 'steer' && !canSteer) throw new ExternalAgentError('steering_unavailable', t('external.steeringUnavailable'));
                     const ready = await ensureConnected(); if (!ready || !isCurrent()) return;
                     if (!ready.connected || !ready.capabilities || ready.capabilitiesSource === 'cached' || ready.conversation.needsReview) throw new Error(t(ready.conversation.needsReview ? 'external.review' : 'external.prepareHint'));
@@ -956,7 +957,7 @@ function ExternalConversationSession({ id, host, readOnly, turnId }: { id: strin
                     const { request, captured } = prepared;
                     patch({ externalInput: request, externalInputOptions: delivery, externalInputSnapshot: captured });
                     await sendPreparedInput(request, delivery, captured);
-                  });
+                  }));
                 }}
               >
                 {failure instanceof ExternalAgentError && failure.code.startsWith('steering_') && !unresolvedInput && <div className="chat-input-column mb-2">

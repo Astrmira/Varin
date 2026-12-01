@@ -41,6 +41,7 @@ pub(crate) struct Task {
     operation: String,
     mutation: Arc<TextMutation>,
     grant: Grant,
+    authority: Arc<super::authority_store::FileAuthority>,
     journal: Option<JournalAnchor>,
     source_mode: varin_runtime::SourceMode,
     baseline: Option<crate::tools::FixedFileSource>,
@@ -82,26 +83,17 @@ impl Task {
     }
     fn authorize(&self, s: &Storage) -> Result<Grant, KernelError> {
         self.check()?;
-        let grant = s.load_grant(&self.grant.grant_id)?;
-        if grant.state != crate::model::GrantState::Active
-            || grant.kernel_epoch != self.grant.kernel_epoch
-        {
-            return Err(KernelError::Authorization(
-                "Original text mutation grant is no longer active".into(),
-            ));
-        }
-        require_capability(&grant, "file.apply")?;
-        let root = s.admitted_file_root(&self.root.root_id, &grant)?;
+        let grant = self.authority.grant()?;
+        let root = s.admitted_file_root(&self.root.root_id, grant)?;
         if root.canonical_root != self.root.canonical_root
             || root.owning_workspace_id != self.workspace
             || root.execution_workspace_id != self.root.execution_workspace_id
-            || !path_allowed(&grant, self.mutation.path())
         {
             return Err(KernelError::Authorization(
                 "Original text mutation source changed".into(),
             ));
         }
-        Ok(grant)
+        Ok(grant.clone())
     }
     pub(crate) fn run(
         &self,
@@ -378,7 +370,7 @@ impl Task {
                     tool:match &*self.mutation {TextMutation::Write(_)=>"file_write",TextMutation::Edit(_)=>"file_edit"} }),
             };
             self.check()?;
-            let effect=super::file_effects::Task::for_text(&self.storage_root,&self.root,&self.grant,&expected,intent,self.cancellation.clone())?;
+            let effect=super::file_effects::Task::for_text(&self.storage_root,&self.root,self.authority.clone(),&expected,intent,self.cancellation.clone())?;
             *dispatched=true;
             let commit=super::text_commit::TextCommit { before:expected, before_identity, target, bytes:content };
             let receipt=effect.commit_text(owner,commit,&canonical)?;
@@ -435,6 +427,10 @@ impl Storage {
             return Err(KernelError::Authorization("Document workspace differs from admitted root".into()));
         }
         let path = super::file_resources::resource_path(&root, &params.path, grant, false)?;
+        require_capability(grant, "file.apply")?;
+        if !path_allowed(grant, &path) {
+            return Err(KernelError::Authorization("Document path is outside grant scope".into()));
+        }
         let invalid = |_| KernelError::Operation("Invalid document edit bounds".into());
         let edits = params.edits.map(|edits| {
             edits.into_iter().map(|edit| Ok(crate::text::Edit {
@@ -463,6 +459,7 @@ impl Storage {
                 mode: None,
             })),
             grant: grant.clone(),
+            authority: self.file_authorities.retain(grant)?,
             journal: None,
             source_mode,
             baseline: None,
@@ -501,6 +498,9 @@ impl Storage {
             ));
         }
         let normalized = super::file_resources::resource_path(&admitted, mutation.path(), grant, false)?;
+        if !path_allowed(grant, &normalized) {
+            return Err(KernelError::Authorization("Text mutation path is outside grant scope".into()));
+        }
         if mutation.read_version().is_empty()
             && (matches!(mutation, TextMutation::Edit(_))
                 || matches!(mutation,TextMutation::Write(args)if args.mode==Some(FileWriteMode::Replace)))
@@ -512,13 +512,15 @@ impl Storage {
             TextMutation::Write(args) => args.path = normalized,
             TextMutation::Edit(args) => args.path = normalized,
         }
-        let task = Task {
+        require_capability(grant, "file.apply")?;
+        Ok(Task {
             workspace: workspace.into(),
             storage_root: self.root.clone(),
             root: admitted,
             operation: operation.into(),
             mutation: Arc::new(mutation),
             grant: grant.clone(),
+            authority: self.file_authorities.retain(grant)?,
             journal: journal.cloned(),
             source_mode,
             baseline: baseline.cloned(),
@@ -529,8 +531,6 @@ impl Storage {
             text_branch:None,
             live_root: None,
             document: None,
-        };
-        task.authorize(self)?;
-        Ok(task)
+        })
     }
 }

@@ -95,3 +95,47 @@ export const managedSourceRoutes = {
 
 export type ManagedSourceRouteMethod = keyof typeof managedSourceRoutes;
 export const managedSourcePath = (method: ManagedSourceRouteMethod): string => `/sources/${method}`;
+
+/** Stream calls keep their own backpressure and completion handlers. */
+export const managedSourceStreamRoutes = {
+  attachmentContent: { method: 'POST', path: '/sources/attachmentContent' },
+  terminalStream: { method: 'POST', path: '/sources/terminalStream' },
+  workspaceAsset: { method: 'POST', path: '/sources/workspaceAsset' },
+  workspaceUpload: { method: 'POST', path: '/sources/workspaceUpload' },
+  processSubscribe: { method: 'POST', path: '/sources/processSubscribe', accept: 'application/x-ndjson' },
+  attachmentPut: { method: 'PUT', path: '/sources/attachments/objects/:objectHash' },
+} as const;
+
+export type ManagedSourceStreamMethod = keyof typeof managedSourceStreamRoutes;
+
+const job = '/jobs/:coordinatorHostId/:backendJobId';
+const shell = '/shell/:coordinatorHostId/:processId';
+
+export const managedExecutionRoutes = {
+  submitJob: { method: 'POST', path: '/jobs/submit' },
+  inspectJob: { method: 'GET', path: job },
+  readJob: { method: 'GET', path: `${job}/output` },
+  killJob: { method: 'POST', path: `${job}/kill` },
+  releaseJob: { method: 'POST', path: `${job}/release` },
+  collectOutput: { method: 'POST', path: `${job}/outputs` },
+  readOutput: { method: 'GET', path: '/outputs/:outputId' },
+  shellExec: { method: 'POST', path: '/shell/exec' },
+  shellRead: { method: 'GET', path: shell },
+  shellWrite: { method: 'POST', path: `${shell}/write` },
+  shellKill: { method: 'POST', path: `${shell}/kill` },
+  setShellScopeSleeping: { method: 'POST', path: '/shell/scope-state' },
+} as const;
+
+export type ManagedExecutionRoute = keyof typeof managedExecutionRoutes;
+type RouteParams<Path> = Path extends `${string}:${infer Name}/${infer Rest}`
+  ? Name | RouteParams<Rest>
+  : Path extends `${string}:${infer Name}` ? Name : never;
+export type ManagedExecutionParams<Route extends ManagedExecutionRoute> = Record<RouteParams<typeof managedExecutionRoutes[Route]['path']>, string>;
+
+export const managedExecutionEndpoint = <Route extends ManagedExecutionRoute>(route: Route, params: ManagedExecutionParams<Route>) => {
+  const { method, path } = managedExecutionRoutes[route];
+  return {
+    method,
+    path: path.replace(/:([A-Za-z]+)/g, (_segment, key: keyof ManagedExecutionParams<Route>) => encodeURIComponent(params[key])),
+  };
+};

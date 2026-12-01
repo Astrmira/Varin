@@ -125,3 +125,19 @@ it.each(['http://192.168.5.2:57123', null])('copies the Host-reported LAN addres
   await act(async () => button('settings.common.actions.copyAll').click());
   expect(fixture.copy).toHaveBeenLastCalledWith(expect.stringMatching(/^varin:\/\/connect\?/));
 });
+
+it('revokes the selected Host’s desktop client without clearing this desktop’s credentials', async () => {
+  const revokeClient = vi.fn(async () => ({ revoked: true }));
+  fixture.runtimeAPIs.mockReturnValue({
+    clientAuth: {
+      listClients: async () => [{ id: 'remote-desktop', label: 'Their desktop', clientKind: 'desktop-local' }],
+      listPendingPairings: async () => [],
+      revokeClient,
+    },
+  });
+  await act(async () => root.render(<RemoteInstancesPage view="access" />));
+  expect(container.textContent).not.toContain('settings.remoteInstances.clientAuth.state.thisDevice');
+  await act(async () => button('settings.remoteInstances.clientAuth.actions.revoke').click());
+  expect(revokeClient).toHaveBeenCalledWith('remote-desktop');
+  expect(container.textContent).not.toContain('Client IPC must not be used');
+});

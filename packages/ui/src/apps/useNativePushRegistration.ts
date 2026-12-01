@@ -1,4 +1,5 @@
 import React from 'react';
+import { getRuntimeEndpointGeneration } from '@varin/application-client';
 
 import { getRegisteredRuntimeAPIs } from '@/lib/runtime-api/registry';
 import { getClientPlatform } from '@/lib/platform';
@@ -56,7 +57,8 @@ export const useNativePushRegistration = (options: { enabled: boolean }): void =
   const { enabled } = options;
   const hostKey = useThreadStore(state => state.hostKey);
   const nativeNotificationsEnabled = useUIStore((state) => state.nativeNotificationsEnabled);
-  const lastTokenRef = React.useRef<string | null>(null);
+  const registrations = React.useRef(new Map<string, { token: string; settled: Promise<unknown> }>());
+  const generation = getRuntimeEndpointGeneration();
 
   React.useEffect(() => {
     if (!enabled || !nativeNotificationsEnabled || !isNativePushPlatform()) {
@@ -64,6 +66,7 @@ export const useNativePushRegistration = (options: { enabled: boolean }): void =
     }
 
     let disposed = false;
+    const isCurrent = () => !disposed && generation === getRuntimeEndpointGeneration() && hostKey === useThreadStore.getState().hostKey;
     const cleanup: Array<() => void> = [];
 
     void import('@capacitor/push-notifications')
@@ -81,15 +84,18 @@ export const useNativePushRegistration = (options: { enabled: boolean }): void =
         }
 
         const registrationHandle = await PushNotifications.addListener('registration', (token) => {
-          if (disposed || hostKey !== useThreadStore.getState().hostKey) return;
-          lastTokenRef.current = token.value;
-          const apis = getRegisteredRuntimeAPIs();
-          void apis?.push?.registerApnsToken?.({
-            token: token.value,
-            hostKey: threadDeepLinkHostKey(hostKey),
-            platform: getClientPlatform(),
-            environment: getApnsEnvironment(),
-          });
+          if (!isCurrent()) return;
+          const previous = registrations.current.get(hostKey);
+          const settled = Promise.resolve(previous?.settled).then(() => {
+            if (!isCurrent()) return;
+            return getRegisteredRuntimeAPIs()?.push?.registerApnsToken?.({
+              token: token.value,
+              hostKey: threadDeepLinkHostKey(hostKey),
+              platform: getClientPlatform(),
+              environment: getApnsEnvironment(),
+            });
+          }).catch(() => undefined);
+          registrations.current.set(hostKey, { token: token.value, settled });
         });
 
         const registrationErrorHandle = await PushNotifications.addListener('registrationError', (error) => {
@@ -118,17 +124,20 @@ export const useNativePushRegistration = (options: { enabled: boolean }): void =
       disposed = true;
       cleanup.forEach((remove) => remove());
     };
-  }, [enabled, nativeNotificationsEnabled, hostKey]);
+  }, [enabled, nativeNotificationsEnabled, hostKey, generation]);
 
-  // When notifications are turned off, drop the token from the server so it stops
-  // pushing to this device. (Separate from the register effect so a transient
-  // disconnect doesn't unregister.)
+  // Revoke through the authenticated Host that owns the registration. An
+  // outstanding delete is retried when that connection becomes active again.
   React.useEffect(() => {
-    if (nativeNotificationsEnabled) return;
-    const token = lastTokenRef.current;
-    if (!token) return;
-    lastTokenRef.current = null;
-    const apis = getRegisteredRuntimeAPIs();
-    void apis?.push?.unregisterApnsToken?.({ token });
-  }, [nativeNotificationsEnabled]);
+    if (!enabled || nativeNotificationsEnabled) return;
+    const registration = registrations.current.get(hostKey);
+    if (!registration) return;
+    let disposed = false;
+    registration.settled = registration.settled.then(async () => {
+      if (disposed || generation !== getRuntimeEndpointGeneration() || hostKey !== useThreadStore.getState().hostKey) return;
+      const removed = await getRegisteredRuntimeAPIs()?.push?.unregisterApnsToken?.({ token: registration.token });
+      if (removed && registrations.current.get(hostKey) === registration) registrations.current.delete(hostKey);
+    }).catch(() => undefined);
+    return () => { disposed = true; };
+  }, [enabled, nativeNotificationsEnabled, hostKey, generation]);
 };

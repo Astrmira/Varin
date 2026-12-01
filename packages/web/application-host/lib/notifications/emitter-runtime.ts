@@ -4,6 +4,7 @@ export interface NotificationSseResponse {
 
 type NotificationPayload = Record<string, unknown>;
 type NotificationBroadcaster = (payload: NotificationPayload) => void;
+type DesktopDelivery = (payload: NotificationPayload) => boolean | void;
 
 export const createGlobalUiEventBroadcaster = ({
   sseClients,
@@ -28,7 +29,7 @@ export interface NotificationEmitterDependencies {
   getBroadcastGlobalUiEvent(): NotificationBroadcaster | null;
   getDesktopNotifyEnabled(): boolean;
   getUiNotificationClients(): Set<NotificationSseResponse>;
-  onDesktopNotification?: NotificationBroadcaster | undefined;
+  onDesktopNotification?: DesktopDelivery | undefined;
   process: { stdout: { write(value: string): unknown } };
 }
 
@@ -42,19 +43,8 @@ export const createNotificationEmitterRuntime = (dependencies: NotificationEmitt
     // Optional: in-process desktop shells (Electron main) inject a callback so
     // notifications are delivered as a direct function call instead of a stdout
     // stringly-typed IPC.
-    onDesktopNotification: initialOnDesktopNotification,
+    onDesktopNotification,
   } = dependencies;
-
-  // Late-bindable: main() in server/index.js may call setOnDesktopNotification
-  // after runtime construction so the in-process shell can subscribe without
-  // restructuring the module-level wiring.
-  let onDesktopNotification = typeof initialOnDesktopNotification === 'function'
-    ? initialOnDesktopNotification
-    : null;
-
-  const setOnDesktopNotification = (cb: unknown): void => {
-    onDesktopNotification = typeof cb === 'function' ? cb as NotificationBroadcaster : null;
-  };
 
   const writeSseEvent = (res: NotificationSseResponse, payload: NotificationPayload): void => {
     res.write(`data: ${JSON.stringify(payload)}\n\n`);
@@ -72,8 +62,7 @@ export const createNotificationEmitterRuntime = (dependencies: NotificationEmitt
 
     if (onDesktopNotification) {
       try {
-        onDesktopNotification(payload as NotificationPayload);
-        return true;
+        return onDesktopNotification(payload as NotificationPayload) !== false;
       } catch {
         // ignore host-side throw
       }
@@ -141,6 +130,5 @@ export const createNotificationEmitterRuntime = (dependencies: NotificationEmitt
     writeSseEvent,
     emitDesktopNotification,
     broadcastUiNotification,
-    setOnDesktopNotification,
   };
 };

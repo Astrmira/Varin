@@ -605,6 +605,7 @@ impl Kernel {
         use crate::storage::capture_resources::CaptureRequest;
         let mut effect = None;
         let mut recovery_conflicts = None;
+        let mut file_recovery = None;
         let capture = match method {
             "file.capture" | "file.captureBatch" => Some(CaptureRequest::from_wire(method, &params_value)?),
             "file.apply" | "file.mkdir" | "file.remove" | "file.rename" => {
@@ -614,6 +615,12 @@ impl Kernel {
             "recovery.operation.conflicts" => {
                 use serde::Deserialize;
                 recovery_conflicts = Some(crate::protocol_generated::KernelRecoveryOperationConflictsParams::deserialize(&params_value)
+                    .map_err(|error| KernelError::Protocol(format!("invalid {method} params: {error}")))?);
+                None
+            }
+            "recovery.points" | "recovery.files.restore" | "recovery.point.create" => {
+                use serde::Deserialize;
+                file_recovery = Some(crate::protocol_generated::KernelFileRecoveryParams::deserialize(&params_value)
                     .map_err(|error| KernelError::Protocol(format!("invalid {method} params: {error}")))?);
                 None
             }
@@ -748,7 +755,7 @@ impl Kernel {
         }
         if method == "file.writeText" {
             let params: crate::protocol_generated::KernelFileWriteTextParams = serde_json::from_value(params_value)?;
-            let (grant, _) = storage.authorize(grant_id, &self.epoch, host_id,
+            let (grant, _) = storage.authorize_subject(grant_id, &self.epoch, host_id,
                 self.host_generation.as_deref().unwrap_or_default(), method,
                 &json!({"workspaceId":params.workspace_id,"rootId":params.root_id,"path":params.path}))?;
             let task = storage.prepare_document_write(params, &grant, cancellation.clone())?;
@@ -762,14 +769,15 @@ impl Kernel {
             self.file_io_jobs.push((cancellation, worker));
             return Ok(None);
         }
-        let (authorized_grant, authorized_params) = storage.authorize(
-            grant_id,
-            &self.epoch,
-            host_id,
-            self.host_generation.as_deref().unwrap_or_default(),
-            method,
-            &params_value,
-        )?;
+        let host_generation = self.host_generation.as_deref().unwrap_or_default();
+        let (authorized_grant, authorized_params) = if effect.is_some() || capture.is_some()
+            || file_recovery.is_some() || recovery_conflicts.is_some() {
+            let (grant, _) = storage.authorize_subject(grant_id, &self.epoch, host_id, host_generation, method, &params_value)?;
+            (grant, std::borrow::Cow::Borrowed(&params_value))
+        } else {
+            let (grant, params) = storage.authorize(grant_id, &self.epoch, host_id, host_generation, method, &params_value)?;
+            (grant, std::borrow::Cow::Owned(params))
+        };
         if method.starts_with("workspace.") {
             if self.workspace_shutdown { return Err(KernelError::Operation("Workspace shutdown is in progress".into())); }
             let (workspaces, sender, request, method, port) = (self.workspaces.clone(), completions.clone(), request.clone(), method.to_owned(), Self::workspace_port(completions));
@@ -1031,17 +1039,19 @@ impl Kernel {
                 }
             }
         }
-        if matches!(method,"recovery.points"|"recovery.files.restore"|"recovery.point.create") {
-            use crate::storage::recovery_file_tasks::Action;
-            let params:crate::protocol_generated::KernelFileRecoveryParams=crate::storage::recovery_file_tasks::parse_params(&authorized_params)?;
-            let args=serde_json::to_value(&params.arguments)?;
-            let journal=authorized_params.get("journal").map(|value|serde_json::from_value(value.clone())).transpose()?;
-            let mode=serde_json::from_value(json!(params.source_mode.as_deref().unwrap_or("live_root")))?;
-            let action=match method{
-                "recovery.points"=>Action::Points(serde_json::from_value(args)?),
-                "recovery.files.restore"=>Action::Restore{operation:params.operation_id.clone().ok_or_else(||KernelError::Operation("Restore operation is required".into()))?,args:serde_json::from_value(args)?},
-                _=>Action::CreatePoint{params:authorized_params.clone(),args},
+        if let Some(params) = file_recovery {
+            use crate::storage::recovery_file_tasks::{journal_anchor, Action, NamedPoint};
+            let action = match method {
+                "recovery.point.create" => Action::CreatePoint(NamedPoint::from_params(&params)?),
+                "recovery.points" => Action::Points(serde_json::from_value(Value::Object(params.arguments.into_iter().collect()))?),
+                _ => Action::Restore {
+                    operation: params.operation_id.ok_or_else(|| KernelError::Operation("Restore operation is required".into()))?,
+                    args: serde_json::from_value(Value::Object(params.arguments.into_iter().collect()))?,
+                },
             };
+            let journal = params.journal.map(journal_anchor).transpose()?;
+            let mode = params.source_mode.map(|mode| serde_json::from_value(Value::String(mode)))
+                .transpose()?.unwrap_or(varin_runtime::SourceMode::LiveRoot);
             let task=storage.prepare_recovery_file_task(&params.workspace_id,&params.root_id,&params.thread_id,action,journal.as_ref(),mode,&authorized_grant,cancellation.clone())?;
             let (port,completed,request)=(Self::workspace_port(completions),completions.clone(),request.clone());
             let worker=thread::Builder::new().name("file-recovery".into()).spawn(move ||{
@@ -1163,16 +1173,8 @@ impl Kernel {
             .storage
             .as_mut()
             .ok_or_else(|| KernelError::Storage("Kernel stopped".into()))?;
-        let (grant, _) = storage.authorize(
-            request["grantId"].as_str(),
-            &self.epoch,
-            self.host_id.as_deref().unwrap_or_default(),
-            self.host_generation.as_deref().unwrap_or_default(),
-            request["method"].as_str().unwrap_or_default(),
-            &request["params"],
-        )?;
         let pool = Self::file_io_pool(&mut self.file_io_pool)?;
-        let task = storage.finish_capture_resolution(prepared, resolved?, &grant)?;
+        let task = storage.finish_capture_resolution(prepared, resolved?)?;
         let cancellation = task.cancellation();
         #[cfg(test)]
         let task = {
@@ -1226,12 +1228,7 @@ impl Kernel {
         let continued = (|| {
             let storage = self.storage.as_mut()
                 .ok_or_else(|| KernelError::Authorization("kernel stopped".into()))?;
-            let (grant, _) = storage.authorize(
-                request["grantId"].as_str(), &self.epoch,
-                self.host_id.as_deref().unwrap_or(""),
-                self.host_generation.as_deref().unwrap_or(""),
-                request["method"].as_str().unwrap_or(""), &request["params"],
-            )?;
+            let grant = task.admitted_grant()?;
             if revoked_grants.lock().map(|revoked| revoked.contains(&grant.grant_id)).unwrap_or(true) {
                 return Err(KernelError::Authorization("grant is revoked".into()));
             }
@@ -1262,7 +1259,6 @@ impl Kernel {
 
     fn complete_file_capture(
         &mut self,
-        request: &Value,
         task: &crate::storage::capture_resources::CaptureTask,
         result: Result<crate::storage::capture_resources::CapturedBatch, KernelError>,
         revoked_grants: &Arc<Mutex<HashSet<String>>>,
@@ -1272,14 +1268,7 @@ impl Kernel {
                 .storage
                 .as_mut()
                 .ok_or_else(|| KernelError::Authorization("kernel stopped".into()))?;
-            let (grant, _) = storage.authorize(
-                request["grantId"].as_str(),
-                &self.epoch,
-                self.host_id.as_deref().unwrap_or(""),
-                self.host_generation.as_deref().unwrap_or(""),
-                request["method"].as_str().unwrap_or(""),
-                &request["params"],
-            )?;
+            let grant = task.admitted_grant()?;
             if revoked_grants
                 .lock()
                 .map(|revoked| revoked.contains(&grant.grant_id))
@@ -2231,7 +2220,6 @@ pub(crate) fn run(resources_only: bool) -> Result<(), Box<dyn std::error::Error>
                 } => {
                     let id = request["id"].as_str().unwrap_or("");
                     let published = kernel.complete_file_capture(
-                        &request,
                         &task,
                         result,
                         &worker_revoked_grants,

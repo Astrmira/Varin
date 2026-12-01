@@ -58,16 +58,17 @@ pub(super) fn observe_versioned_effect(root: &FileRoot, path: &str, grant: &Gran
 pub(crate) struct CapturePreparation {
     request: CaptureRequest,
     root: FileRoot,
-    grant: Grant,
+    authority: Arc<super::authority_store::FileAuthority>,
     paths: Vec<FileLeaseResource>,
     expected: Option<BTreeMap<String,FileState>>,
     cancellation: Arc<AtomicBool>,
 }
 impl CapturePreparation {
     pub(crate) fn resolve(&self)->Result<Vec<CanonicalFileLeaseResource>,KernelError>{
+        let grant = self.authority.grant()?;
         let resolve=||self.paths.iter().map(|path|{
             check(&self.cancellation)?;
-            let resource=resolve_admitted_resource(&self.root,&path.path,&self.grant,true)?;
+            let resource=resolve_admitted_resource(&self.root,&path.path,grant,true)?;
             Ok(CanonicalFileLeaseResource{absolute:canonical_lease_path(resource.absolute)?,subtree:false})
         }).collect::<Result<Vec<_>,KernelError>>();
         let canonical=resolve()?;
@@ -80,6 +81,7 @@ pub(crate) struct CaptureTask {
     request: CaptureRequest,
     root: FileRoot,
     grant: Grant,
+    authority: Option<Arc<super::authority_store::FileAuthority>>,
     lease: FileLease,
     storage_root: PathBuf,
     cancellation: Arc<AtomicBool>,
@@ -788,20 +790,21 @@ impl Storage {
             .collect::<Result<Vec<_>, KernelError>>()?;
         if root.owning_workspace_id != *workspace_id { return Err(KernelError::Authorization("Capture workspace differs from its root".into())); }
         if let Some(id)=supplied_lease { self.active_file_worker_lease(grant,root_id,id)?; }
-        Ok(CapturePreparation { request, root, grant:grant.clone(), paths, expected, cancellation })
+        Ok(CapturePreparation { request, root, authority:self.file_authorities.retain(grant)?, paths, expected, cancellation })
     }
     /// Legacy non-mounted recovery and direct owner fixtures use the same stages.
     pub(crate) fn prepare_capture(&mut self,method:&str,value:&Value,grant:&Grant,cancellation:Arc<AtomicBool>)->Result<CaptureTask,KernelError>{
         let task=self.prepare_capture_resolution(method,value,grant,cancellation)?;
         let resolved=task.resolve()?;
-        self.finish_capture_resolution(task,resolved,grant)
+        self.finish_capture_resolution(task,resolved)
     }
-    pub(crate) fn finish_capture_resolution(&mut self,prepared:CapturePreparation,canonical_resources:Vec<CanonicalFileLeaseResource>,grant:&Grant)->Result<CaptureTask,KernelError>{
-        let CapturePreparation { request, root, grant:original, paths, expected, cancellation }=prepared;
+    pub(crate) fn finish_capture_resolution(&mut self,prepared:CapturePreparation,canonical_resources:Vec<CanonicalFileLeaseResource>)->Result<CaptureTask,KernelError>{
+        let CapturePreparation { request, root, authority, paths, expected, cancellation }=prepared;
         check(&cancellation)?;
+        let grant = authority.grant()?;
         let admitted=self.admitted_file_root(&root.root_id,grant)?;
         if admitted.canonical_root!=root.canonical_root || admitted.execution_workspace_id!=root.execution_workspace_id
-            || admitted.owning_workspace_id!=root.owning_workspace_id || original.grant_id!=grant.grant_id {
+            || admitted.owning_workspace_id!=root.owning_workspace_id {
             return Err(KernelError::Authorization("Capture authority changed during physical admission".into()));
         }
         if paths.iter().any(|path|!path_allowed(grant,&path.path)) {return Err(KernelError::Authorization("Capture scope changed during admission".into()));}
@@ -844,6 +847,7 @@ impl Storage {
             request,
             root,
             grant: grant.clone(),
+            authority: Some(authority),
             lease,
             storage_root: self.root.clone(),
             cancellation,
@@ -872,6 +876,7 @@ impl Storage {
     }
     fn validate_capture(&self, task: &CaptureTask, grant: &Grant) -> Result<(), KernelError> {
         check(&task.cancellation)?;
+        if let Some(authority) = &task.authority { authority.grant()?; }
         let root = self.admitted_file_root(&task.root.root_id, grant)?;
         if root.canonical_root != task.root.canonical_root {
             return Err(KernelError::Authorization(
@@ -1042,6 +1047,10 @@ impl Storage {
 }
 
 impl CaptureTask {
+    pub(crate) fn admitted_grant(&self) -> Result<Grant, KernelError> {
+        self.authority.as_ref().expect("capture request authority").grant().cloned()
+    }
+
     pub(super) fn observation(
         root: FileRoot,
         grant: Grant,
@@ -1054,6 +1063,7 @@ impl CaptureTask {
             request: CaptureRequest::Observation { path },
             root,
             grant,
+            authority: None,
             lease,
             storage_root,
             cancellation,

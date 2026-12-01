@@ -238,6 +238,7 @@ impl Storage {
             blob_read_roots: Default::default(),
             private_files: HashMap::new(),
             workspace_revocations: HashMap::new(),
+            file_authorities: Default::default(),
             workspace_sessions: HashMap::new(),
             workspace_holders: HashMap::new(),
             private_cleanup: Arc::default(),

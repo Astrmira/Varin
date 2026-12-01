@@ -88,7 +88,7 @@ export interface WorkspaceLocationChangeResult {
 }
 
 export interface SettingsAPI {
-  load(): Promise<SettingsLoadResult>;
+  load(signal?: AbortSignal): Promise<SettingsLoadResult>;
   save(changes: Partial<SettingsPayload>): Promise<SettingsPayload>;
   changeWorkspaceLocation(change: WorkspaceLocationChange, signal?: AbortSignal): Promise<WorkspaceLocationChangeResult>;
 }

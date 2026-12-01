@@ -10,6 +10,9 @@ owns Thread/branch identity, Runs, Operations, input admission, history, queues,
 execution receipts. Consumers retain those original identities and revisions rather than reconstructing
 state from renderer timing or a generic busy flag. The Application Host exposes the authenticated
 product boundary through `ThreadsAPI` in `@varin/application-client`.
+The generated runtime API imports the types it shares with the public extension SDK from
+`@varin/extension-contract`. The Host wire imports the runtime and SDK types under their existing
+names. Tool origin helpers use the SDK's narrow nested-tools export, which has no runtime dependencies.
 
 Change the schema and owning Rust implementation together, then regenerate from the repository root:
 

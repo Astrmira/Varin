@@ -33,7 +33,9 @@ const opens = (socket: Socket) => socket.messages.filter((message): message is E
 beforeEach(() => {
   Socket.instances = [];
   network = [];
-  Object.defineProperty(globalThis, 'window', { configurable: true, value: { location: { origin: 'https://app.test', href: 'https://app.test/' } } });
+  Object.defineProperty(globalThis, 'window', { configurable: true, value: Object.assign(
+    new EventTarget(), { location: { origin: 'https://app.test', href: 'https://app.test/' } },
+  ) });
   globalThis.WebSocket = Socket as unknown as typeof WebSocket;
   globalThis.fetch = async input => { network.push(String(input)); return new Response('ordinary HTTP'); };
   configureRuntimeUrlResolver({ apiBaseUrl: 'https://remote.test/mount' });
@@ -256,20 +258,34 @@ it('keeps relay observations on their existing multiplex transport and short/ext
   assert.equal(Socket.instances.length, 0);
 });
 
-it('shares a physical Host socket across local requests and selected-Host changes', async () => {
+it('keeps local observations attached to their own credentials through a selected-Host change', async () => {
   configureRuntimeUrlResolver({ apiBaseUrl: 'https://app.test' });
   const first = runtimeFetch('/api/threads/observe');
   await flush(); const socket = Socket.instances[0]!; socket.open(); await flush();
   headers(socket, opens(socket)[0]!.id); const firstResponse = await first;
-  // Extension observers keep their actual local owner when another runtime
-  // becomes selected. This must not create a second socket to the same Host.
-  configureRuntimeUrlResolver({ apiBaseUrl: 'https://remote.test/mount' });
+  // The selected session used a bearer and minted token. A direct local
+  // observer instead uses the device origin's local authentication.
   const local = fetchWithoutRuntimeRouting('https://app.test/api/varin/extensions/v1/host-state/wait', { method: 'POST', body: '{}' });
-  await flush(); assert.equal(Socket.instances.length, 1);
-  const open = opens(socket).at(-1)!;
-  assert.equal(open.path, '/api/varin/extensions/v1/host-state/wait');
-  assert.equal(open.headers.authorization, undefined);
-  headers(socket, open.id); await (await local).body!.cancel(); await firstResponse.body!.cancel();
+  await flush();
+  assert.equal(Socket.instances.length, 2);
+  const localSocket = Socket.instances[1]!;
+  assert.equal(localSocket.url, 'wss://app.test/api/varin/observations/ws');
+  localSocket.open(); await flush();
+  const reading = assert.rejects(firstResponse.text(), { name: 'AbortError' });
+  switchRuntimeEndpoint({ apiBaseUrl: 'https://remote.test/mount' });
+  await reading;
+  assert.equal(socket.readyState, 3);
+  assert.equal(localSocket.readyState, 1);
+  const another = fetchWithoutRuntimeRouting('https://app.test/api/varin/extensions/v1/host-state/wait', { method: 'POST', body: '{}' });
+  await flush();
+  assert.equal(Socket.instances.length, 2);
+  for (const channel of opens(localSocket)) {
+    assert.equal(channel.path, '/api/varin/extensions/v1/host-state/wait');
+    assert.equal(channel.headers.authorization, undefined);
+    headers(localSocket, channel.id);
+  }
+  await (await local).body!.cancel();
+  await (await another).body!.cancel();
 });
 
 it('cancels a still-authenticating connection before opening a socket', async () => {

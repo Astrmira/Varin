@@ -21,6 +21,8 @@ const fields = {
   gitChangesViewMode: oneOf('flat', 'tree'),
   inputBarOffset: finite,
   mobileKeyboardMode: oneOf('native', 'resize-content'),
+  nativeNotificationsEnabled: boolean,
+  notificationMode: oneOf('always', 'hidden-only'),
   monoFont: isMonoFontOption,
   padding: finite,
   cornerRadius: finite,
@@ -88,7 +90,7 @@ export const hydrateDevicePreferences = (legacy: unknown): DevicePreferences => 
   if (keyboardMode === 'native' || keyboardMode === 'resize-content') {
     legacyValues.mobileKeyboardMode ??= keyboardMode;
   }
-  if (Object.keys(legacyValues).length === 0 || stored.importedHost) return stored.values;
+  if (keys.every(key => !Object.hasOwn(legacyValues, key) || Object.hasOwn(stored.values, key))) return stored.values;
   const values = { ...legacyValues, ...stored.values };
   writeStored({ ...stored, values });
   return values;

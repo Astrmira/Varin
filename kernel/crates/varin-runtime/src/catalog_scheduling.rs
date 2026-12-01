@@ -139,37 +139,38 @@ impl Catalog {
 
 /// The one lineage authority shared by scheduling and conversation readers.
 pub(super) fn thread_family(db: &Connection, thread_id: &str) -> Result<String> {
-    let exists: bool = db.query_row(
-        "SELECT EXISTS(SELECT 1 FROM threads WHERE id=?1)",
-        [thread_id],
-        |row| row.get(0),
-    )?;
+    let exists: bool = db.prepare_cached("SELECT EXISTS(SELECT 1 FROM threads WHERE id=?1)")?
+        .query_row([thread_id], |row| row.get(0))?;
     if !exists {
         return Err(RuntimeError::NotFound(thread_id.into()));
     }
     let mut thread = thread_id.to_owned();
     let mut visited = BTreeSet::new();
+    // Scheduling needs only lineage. A join verifies the parent Run in the
+    // same SQLite view without decoding either complete JSON document.
+    let mut parent = db.prepare_cached(
+        "SELECT json_extract(child.body,'$.child_thread_id'),
+                json_extract(child.body,'$.parent_thread_id'),
+                json_extract(owner.body,'$.thread_id')
+           FROM child_tasks child
+           LEFT JOIN runs owner ON owner.id=json_extract(child.body,'$.parent_run_id')
+          WHERE child.child_thread_id=?1",
+    )?;
     loop {
         if !visited.insert(thread.clone()) {
             return Err(RuntimeError::Invalid("cyclic task lineage".into()));
         }
-        let raw: Option<String> = db
-            .query_row(
-                "SELECT body FROM child_tasks WHERE child_thread_id=?1",
-                [&thread],
-                |row| row.get(0),
-            )
+        let lineage: Option<(String, String, Option<String>)> = parent
+            .query_row([&thread], |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)))
             .optional()?;
-        let Some(raw) = raw else {
+        let Some((child, parent_thread, run_thread)) = lineage else {
             return Ok(thread);
         };
-        let child: delegated::ChildRelation = serde_json::from_str(&raw)?;
-        let parent: Run = record(db, "runs", &child.parent_run_id)?;
-        if child.child_thread_id != thread || parent.thread_id != child.parent_thread_id {
+        if child != thread || run_thread.as_deref() != Some(parent_thread.as_str()) {
             return Err(RuntimeError::Invalid(
                 "task lineage does not match parent Run".into(),
             ));
         }
-        thread = parent.thread_id;
+        thread = parent_thread;
     }
 }

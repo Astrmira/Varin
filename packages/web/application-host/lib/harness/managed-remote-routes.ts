@@ -14,7 +14,10 @@ import { registerDocumentRoutes } from '../documents/routes.js';
 import { assertResourcePathAllowed } from '../workspace/resource-access.js';
 import type { OfficeRenderer } from '../office/renderer.js';
 import { readManagedBinaryWrite } from './managed-binary-wire.js';
-import { MANAGED_EXECUTION_PATH, managedSourcePath, managedSourceRoutes, type ManagedSourceRoute, type ManagedSourceRouteMethod } from './managed-source-routes-contract.js';
+import {
+  MANAGED_EXECUTION_PATH, managedExecutionRoutes, managedSourcePath, managedSourceRoutes, managedSourceStreamRoutes,
+  type ManagedExecutionRoute, type ManagedSourceRoute, type ManagedSourceRouteMethod, type ManagedSourceStreamMethod,
+} from './managed-source-routes-contract.js';
 
 export interface ManagedRemoteRoutesOptions {
   isDraining?: () => boolean;
@@ -256,7 +259,12 @@ export function registerManagedRemoteRoutes(
     }));
   }
 
-  app.post(`${base}/sources/attachmentContent`, requireAuth, requireSourceAuth, route(async (request, response) => {
+  const stream = (name: ManagedSourceStreamMethod, handler: Parameters<typeof managedRoute>[0]) => {
+    const { method, path } = managedSourceStreamRoutes[name];
+    app[method === 'POST' ? 'post' : 'put'](base + path, requireAuth, requireSourceAuth, route(handler));
+  };
+
+  stream('attachmentContent', async (request, response) => {
     const input = value(request.body);
     authorize(request, input.coordinatorHostId);
     const ref = asString(input.ref, 'Attachment reference');
@@ -287,24 +295,24 @@ export function registerManagedRemoteRoutes(
       };
       await pipeline(Readable.from(content()), response);
     });
-  }));
+  });
 
-  app.post(`${base}/sources/terminalStream`,requireAuth,requireSourceAuth,route(async(request,response)=>{
+  stream('terminalStream', async (request,response) => {
     const input=value(request.body) as unknown as Parameters<ManagedSourceService['terminalStream']>[1];authorize(request,input.coordinatorHostId);
     const controller=new AbortController(),close=()=>controller.abort();response.once('close',close);
     try{await service.sources().terminalStream(principals.get(request)!,input,frame=>writeTerminalFrame(response,frame,controller.signal),controller.signal);if(!response.destroyed)response.end();}finally{response.off('close',close);}
-  }));
+  });
 
-  app.post(`${base}/sources/workspaceAsset`,requireAuth,requireSourceAuth,route(async(request,response)=>{
+  stream('workspaceAsset', async (request,response) => {
     const input=value(request.body) as unknown as Parameters<ManagedSourceService['workspaceAsset']>[1];
     authorize(request,input.coordinatorHostId);
     const controller=new AbortController(),close=()=>{if(!response.writableEnded)controller.abort();};
     response.once('close',close);
     try{await sendResourceAsset(await service.sources().workspaceAsset(principals.get(request)!,input,controller.signal),response);}
     finally{response.off('close',close);}
-  }));
+  });
 
-  app.post(`${base}/sources/workspaceUpload`, requireAuth, requireSourceAuth, route(async (request, response) => {
+  stream('workspaceUpload', async (request, response) => {
     const input = JSON.parse(decodeURIComponent(asString(request.header('x-varin-file-upload'), 'Upload metadata'))) as Parameters<ManagedSourceService['workspaceUpload']>[1];
     authorize(request, input.coordinatorHostId);
     const controller = new AbortController();
@@ -318,9 +326,9 @@ export function registerManagedRemoteRoutes(
       request.off('aborted', close);
       response.off('close', close);
     }
-  }));
+  });
 
-  app.post(`${base}/sources/processSubscribe`, requireAuth, requireSourceAuth, route(async (request, response) => {
+  stream('processSubscribe', async (request, response) => {
     const body = value(request.body);
     authorize(request, body.coordinatorHostId);
     const input = body as unknown as Parameters<ManagedSourceService['processSubscribe']>[1];
@@ -337,7 +345,7 @@ export function registerManagedRemoteRoutes(
         if (opened) send({ kind: 'event', event }); else early.push(event);
       }, controller.signal);
       controller.signal.throwIfAborted();
-      response.setHeader('Content-Type', 'application/x-ndjson');
+      response.setHeader('Content-Type', managedSourceStreamRoutes.processSubscribe.accept);
       response.setHeader('Cache-Control', 'no-store');
       send({ kind: 'ready', subscriptionId: input.subscriptionId, resourceEpoch: input.resourceEpoch });
       opened = true;
@@ -350,9 +358,9 @@ export function registerManagedRemoteRoutes(
       response.off('close', close);
       await subscription?.close().catch(() => undefined);
     }
-  }));
+  });
 
-  app.put(`${base}/sources/attachments/objects/:objectHash`, requireAuth, requireSourceAuth, route(async (request, response) => {
+  stream('attachmentPut', async (request, response) => {
     const coordinatorHostId = asString(request.header('x-varin-coordinator-host'), 'Coordinator identity');
     authorize(request, coordinatorHostId);
     const input = { coordinatorHostId,
@@ -370,7 +378,7 @@ export function registerManagedRemoteRoutes(
       const receipt = await service.sources().attachmentPut(principals.get(request)!, input, requestBodyChunks(request), controller.signal);
       if (!response.destroyed) response.json(receipt);
     } finally { request.off('aborted', abort); }
-  }));
+  });
 
   app.get(`${base}/lifecycle`, requireAuth, requireManagedAuth, route(async (_request, response) => {
     response.setHeader("Cache-Control", "no-store");
@@ -427,36 +435,43 @@ export function registerManagedRemoteRoutes(
     response.json({ released: true });
   }));
 
-  app.post(`${base}/jobs/submit`, requireAuth, requireManagedAuth, route(async (request, response) => {
+  const executionRoute = (name: ManagedExecutionRoute, handler: Parameters<typeof managedRoute>[0]): void => {
+    const { method, path } = managedExecutionRoutes[name];
+    const middleware = [requireAuth, requireManagedAuth, route(handler)];
+    if (method === 'GET') app.get(`${base}${path}`, ...middleware);
+    else app.post(`${base}${path}`, ...middleware);
+  };
+
+  executionRoute('submitJob', async (request, response) => {
     const owner = authorize(request, value(request.body).coordinatorHostId);
     response.json(await service.submitJob(request.body, owner.principalId));
-  }));
+  });
 
-  app.get(`${base}/jobs/:coordinatorHostId/:backendJobId`, requireAuth, requireManagedAuth, route(async (request, response) => {
+  executionRoute('inspectJob', async (request, response) => {
     response.setHeader("Cache-Control", "no-store");
     const owner = authorize(request, request.params.coordinatorHostId);
     response.json(await service.inspectJob(owner.principalId, owner.coordinatorHostId, asString(request.params.backendJobId, "Job identity")));
-  }));
+  });
 
-  app.get(`${base}/jobs/:coordinatorHostId/:backendJobId/output`, requireAuth, requireManagedAuth, route(async (request, response) => {
+  executionRoute('readJob', async (request, response) => {
     response.setHeader("Cache-Control", "no-store");
     const cursor = request.query.cursor === undefined ? 0 : asNonNegativeInteger(request.query.cursor, "Output cursor");
     const owner = authorize(request, request.params.coordinatorHostId);
     response.json(await service.readJob(owner.principalId, owner.coordinatorHostId, asString(request.params.backendJobId, "Job identity"), cursor));
-  }));
+  });
 
-  app.post(`${base}/jobs/:coordinatorHostId/:backendJobId/kill`, requireAuth, requireManagedAuth, route(async (request, response) => {
+  executionRoute('killJob', async (request, response) => {
     const owner = authorize(request, request.params.coordinatorHostId);
     response.json(await service.killJob(owner.principalId, owner.coordinatorHostId, asString(request.params.backendJobId, "Job identity")));
-  }));
+  });
 
-  app.post(`${base}/jobs/:coordinatorHostId/:backendJobId/release`, requireAuth, requireManagedAuth, route(async (request, response) => {
+  executionRoute('releaseJob', async (request, response) => {
     const owner = authorize(request, request.params.coordinatorHostId);
     await service.releaseJob(owner.principalId, owner.coordinatorHostId, asString(request.params.backendJobId, "Job identity"));
     response.json({ released: true });
-  }));
+  });
 
-  app.post(`${base}/jobs/:coordinatorHostId/:backendJobId/outputs`, requireAuth, requireManagedAuth, route(async (request, response) => {
+  executionRoute('collectOutput', async (request, response) => {
     const owner = authorize(request, request.params.coordinatorHostId);
     response.json(await service.collectOutput(
       owner.principalId,
@@ -464,9 +479,9 @@ export function registerManagedRemoteRoutes(
       asString(request.params.backendJobId, "Job identity"),
       asString(value(request.body).path, "Output path"),
     ));
-  }));
+  });
 
-  app.get(`${base}/outputs/:outputId`, requireAuth, requireManagedAuth, route(async (request, response) => {
+  executionRoute('readOutput', async (request, response) => {
     response.setHeader("Cache-Control", "no-store");
     const offset = request.query.offset === undefined ? 0 : asNonNegativeInteger(request.query.offset, "Output offset");
     const length = request.query.length === undefined ? 256 * 1024 : asNonNegativeInteger(request.query.length, "Output length");
@@ -476,9 +491,9 @@ export function registerManagedRemoteRoutes(
     if (!principalId || principalId !== retainedOwner.principalId) throw new SourceAdmissionError('source_authority_denied');
     const page = await service.readOutput(outputId, offset, length);
     response.json(page);
-  }));
+  });
 
-  app.post(`${base}/shell/exec`, requireAuth, requireManagedAuth, route(async (request, response) => {
+  executionRoute('shellExec', async (request, response) => {
     const body = value(request.body);
     const owner = authorize(request, body.coordinatorHostId);
     const result = await whileResponseOpen(response, (signal) => service.shellExec(owner.principalId, {
@@ -490,9 +505,9 @@ export function registerManagedRemoteRoutes(
       waitMs: body.waitMs === undefined ? 10_000 : asNonNegativeInteger(body.waitMs, "waitMs"),
     }, signal));
     if (!response.destroyed) response.json(result);
-  }));
+  });
 
-  app.get(`${base}/shell/:coordinatorHostId/:processId`, requireAuth, requireManagedAuth, route(async (request, response) => {
+  executionRoute('shellRead', async (request, response) => {
     const owner = authorize(request, request.params.coordinatorHostId);
     const result = await whileResponseOpen(response, (signal) => service.shellRead(
       owner.principalId, owner.coordinatorHostId, asString(request.params.processId, "Shell identity"),
@@ -502,23 +517,23 @@ export function registerManagedRemoteRoutes(
       signal,
     ));
     if (!response.destroyed) response.json(result);
-  }));
+  });
 
-  app.post(`${base}/shell/scope-state`, requireAuth, requireManagedAuth, route(async (request, response) => {
+  executionRoute('setShellScopeSleeping', async (request, response) => {
     const body = value(request.body);
     const owner = authorize(request, body.coordinatorHostId);
     if (typeof body.sleeping !== "boolean") throw new InvalidManagedRequest("sleeping must be a boolean");
     response.json(await service.setShellScopeSleeping(owner.principalId, owner.coordinatorHostId,
       asString(body.scopeId, "Work owner scope"), body.sleeping));
-  }));
+  });
 
-  app.post(`${base}/shell/:coordinatorHostId/:processId/write`, requireAuth, requireManagedAuth, route(async (request, response) => {
+  executionRoute('shellWrite', async (request, response) => {
     const owner = authorize(request, request.params.coordinatorHostId);
     response.json(await service.shellWrite(owner.principalId, owner.coordinatorHostId, asString(request.params.processId, "Shell identity"), String(value(request.body).text ?? "")));
-  }));
+  });
 
-  app.post(`${base}/shell/:coordinatorHostId/:processId/kill`, requireAuth, requireManagedAuth, route(async (request, response) => {
+  executionRoute('shellKill', async (request, response) => {
     const owner = authorize(request, request.params.coordinatorHostId);
     response.json(await service.shellKill(owner.principalId, owner.coordinatorHostId, asString(request.params.processId, "Shell identity")));
-  }));
+  });
 }

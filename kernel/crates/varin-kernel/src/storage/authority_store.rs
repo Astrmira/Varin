@@ -1,8 +1,69 @@
 //! Persisted grants and resource-derived authorization.
 use super::*;
 use crate::model::GrantState;
+use std::sync::{Mutex, Weak};
 
 const RUN_GRANTS_QUERY: &str = "SELECT grant_id FROM grants WHERE host_id=?1 AND json_extract(grant_json,'$.run_id')=?2 AND json_extract(grant_json,'$.operation_id') IS NULL ORDER BY grant_id";
+
+type FileAuthorities = Mutex<HashMap<String, Weak<FileAuthority>>>;
+
+/// Retains authority only while admitted file work still uses it. Storage
+/// invalidates the witness after the corresponding durable grant transition.
+#[derive(Default)]
+pub(super) struct FileAuthorityRegistry(Arc<FileAuthorities>);
+
+pub(crate) struct FileAuthority {
+    grant: Grant,
+    active: AtomicBool,
+    registry: Weak<FileAuthorities>,
+}
+
+impl FileAuthority {
+    pub(super) fn grant(&self) -> Result<&Grant, KernelError> {
+        if self.active.load(Ordering::Acquire) {
+            Ok(&self.grant)
+        } else {
+            Err(KernelError::Authorization("Original file grant was revoked, retired or replaced".into()))
+        }
+    }
+}
+
+impl Drop for FileAuthority {
+    fn drop(&mut self) {
+        if let Some(registry) = self.registry.upgrade() {
+            let mut entries = registry.lock().unwrap_or_else(|error| error.into_inner());
+            if entries.get(&self.grant.grant_id).is_some_and(|entry| std::ptr::eq(entry.as_ptr(), self)) {
+                entries.remove(&self.grant.grant_id);
+            }
+        }
+    }
+}
+
+impl FileAuthorityRegistry {
+    pub(super) fn retain(&self, grant: &Grant) -> Result<Arc<FileAuthority>, KernelError> {
+        if grant.state != GrantState::Active {
+            return Err(KernelError::Authorization("Original file grant is no longer active".into()));
+        }
+        let mut entries = self.0.lock().unwrap_or_else(|error| error.into_inner());
+        if let Some(authority) = entries.get(&grant.grant_id).and_then(Weak::upgrade) {
+            return Ok(authority);
+        }
+        let authority = Arc::new(FileAuthority {
+            grant: grant.clone(),
+            active: AtomicBool::new(true),
+            registry: Arc::downgrade(&self.0),
+        });
+        entries.insert(grant.grant_id.clone(), Arc::downgrade(&authority));
+        Ok(authority)
+    }
+
+    pub(super) fn invalidate(&self, id: &str) {
+        let entry = self.0.lock().unwrap_or_else(|error| error.into_inner()).remove(id);
+        if let Some(authority) = entry.and_then(|entry| entry.upgrade()) {
+            authority.active.store(false, Ordering::Release);
+        }
+    }
+}
 
 impl Storage {
     pub(super) fn load_grant(&self, grant_id: &str) -> Result<Grant, KernelError> {
@@ -185,6 +246,7 @@ impl Storage {
                     "UPDATE grants SET state = 'active', updated_at = ?2, grant_json = ?3 WHERE grant_id = ?1",
                     params![grant_id, now_ms(), serde_json::to_string(&stored_grant)?],
                 )?;
+                self.file_authorities.invalidate(grant_id);
             }
             return Ok(serde_json::to_value(stored_grant)?);
         }
@@ -226,6 +288,7 @@ impl Storage {
         match outcome {
             Ok(()) => {
                 self.conn.execute_batch("COMMIT")?;
+                self.file_authorities.invalidate(grant_id);
                 self.processes.revoke_subscriptions(grant_id);
                 self.revoke_private_files(grant_id);
                 self.file_leases.retain(|id, lease| {
@@ -378,6 +441,7 @@ impl Storage {
             return Err(error);
         }
         self.conn.execute_batch("COMMIT")?;
+        self.file_authorities.invalidate(id);
         self.workspace_holders.retain(|_, (_, owner)| owner != id);
         self.computations.revoke(id);
         self.revoke_private_files(id);
@@ -456,6 +520,29 @@ impl Storage {
         method: &str,
         params: &Value,
     ) -> Result<(Grant, Value), KernelError> {
+        let (grant, workspace) = self.authorize_subject(grant_id, epoch, host_id, host_generation, method, params)?;
+        let mut authorized = params.clone();
+        if let Some(object) = authorized.as_object_mut() {
+            if let Some(workspace) = workspace {
+                object.entry("workspaceId").or_insert(Value::String(workspace));
+            }
+            // Legacy mutation identities include the admitted scopes.
+            if !matches!(method, "branch.read" | "branch.diff" | "pin.read") {
+                object.insert("__pathScopes".into(), json!(grant.path_scopes));
+            }
+        }
+        Ok((grant, authorized))
+    }
+
+    pub(crate) fn authorize_subject(
+        &self,
+        grant_id: Option<&str>,
+        epoch: &str,
+        host_id: &str,
+        host_generation: &str,
+        method: &str,
+        params: &Value,
+    ) -> Result<(Grant, Option<String>), KernelError> {
         let grant_id = grant_id
             .ok_or_else(|| KernelError::Authorization("grantId is required".to_string()))?;
         let grant = self.load_grant(grant_id)?;
@@ -503,7 +590,6 @@ impl Storage {
                 return Err(KernelError::Authorization("Fork source belongs to another workspace".into()));
             }
         }
-        let mut authorized = params.clone();
         let workspace = if let Some(workspace) = params.get("workspaceId").and_then(Value::as_str) {
             Some(workspace.to_string())
         } else if let Some(branch_id) = params.get("branchId").and_then(Value::as_str) {
@@ -672,7 +758,6 @@ impl Storage {
             // this check and operation_get. Foreign owned operations were resolved above
             // and still undergo the workspace check below.
         }
-        let workspace = workspace;
         if let Some(owning) = &grant.owning_workspace {
             if workspace
                 .as_deref()
@@ -681,33 +766,6 @@ impl Storage {
                 return Err(KernelError::Authorization(
                     "grant workspace does not match resource".to_string(),
                 ));
-            }
-        }
-        if let Some(workspace) = workspace.as_deref() {
-            if params.get("workspaceId").is_none() {
-                if let Some(object) = authorized.as_object_mut() {
-                    object.insert(
-                        "workspaceId".to_string(),
-                        Value::String(workspace.to_string()),
-                    );
-                }
-            }
-        }
-        // Existing mutation identities include their admitted scopes. Scoped
-        // readers use the grant directly and have no durable request identity.
-        if !matches!(method, "branch.read" | "branch.diff" | "pin.read") {
-            if let Some(object) = authorized.as_object_mut() {
-                object.insert(
-                    "__pathScopes".to_string(),
-                    Value::Array(
-                        grant
-                            .path_scopes
-                            .iter()
-                            .cloned()
-                            .map(Value::String)
-                            .collect(),
-                    ),
-                );
             }
         }
         if method == "storage.snapshot" && !grant.path_scopes.iter().any(String::is_empty) {
@@ -818,7 +876,7 @@ impl Storage {
                 ));
             }
         }
-        Ok((grant, authorized))
+        Ok((grant, workspace))
     }
 }
 

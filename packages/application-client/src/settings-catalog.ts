@@ -1142,7 +1142,7 @@ const CATALOG_ENTRIES: readonly SettingsCatalogEntry[] = [
 
   // ── Notifications ────────────────────────────────────────────────────────
   {
-    id: 'notifications.delivery', category: 'notifications', owner: 'app',
+    id: 'notifications.delivery', category: 'notifications', owner: 'client',
     fields: [
       { path: 'nativeNotificationsEnabled', kind: 'boolean' },
       { path: 'notificationMode', kind: 'enum',

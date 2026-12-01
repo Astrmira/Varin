@@ -16,10 +16,8 @@ export interface RuntimeFetchOptions extends RequestInit {
 }
 
 type FetchDelegate = (input: RequestInfo | URL, init?: RequestInit) => Promise<Response>;
-// Explicit URLs for Host-local APIs preserve their own origin and credentials.
-// They can still share the local observation connection.
-export const fetchWithoutRuntimeRouting: FetchDelegate = async (input, init) => {
-  const observation = tryObservationFetch(input, init);
+const fetchWithObservation = async (input: RequestInfo | URL, init: RequestInit | undefined, selected: boolean) => {
+  const observation = tryObservationFetch(input, init, selected);
   if (observation) return observation;
   const generation = getRuntimeEndpointGeneration();
   const response = await globalThis.fetch(input, init);
@@ -31,6 +29,10 @@ export const fetchWithoutRuntimeRouting: FetchDelegate = async (input, init) => 
   }
   return response;
 };
+
+// Explicit local calls keep their own credentials and socket even while the
+// UI's selected connection changes, including at the same physical address.
+export const fetchWithoutRuntimeRouting: FetchDelegate = (input, init) => fetchWithObservation(input, init, false);
 
 const shouldResolveApiPath = (input: string): boolean => {
   return input.startsWith('/api/') || input === '/api' || input.startsWith('/auth/') || input === '/auth' || input === '/health';
@@ -269,8 +271,8 @@ export const runtimeFetch = async (input: string | URL | Request, init: RuntimeF
     owned = shouldAttachRuntimeAuth(resolvedInput);
     headers = await mergeHeaders(inputHeaders, requestInit.headers, owned);
     doFetch = resolvedInput instanceof Request
-      ? () => fetchWithoutRuntimeRouting(new Request(resolvedInput, { ...requestInit, headers }))
-      : () => fetchWithoutRuntimeRouting(resolvedInput, { ...requestInit, headers });
+      ? () => fetchWithObservation(new Request(resolvedInput, { ...requestInit, headers }), undefined, owned)
+      : () => fetchWithObservation(resolvedInput, { ...requestInit, headers }, owned);
     url =
       resolvedInput instanceof Request ? resolvedInput.url
       : resolvedInput instanceof URL ? resolvedInput.toString()

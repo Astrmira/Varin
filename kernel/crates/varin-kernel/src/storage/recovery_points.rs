@@ -127,7 +127,7 @@ impl Storage {
                 grant,
                 &mut false,
             ),
-            "recovery.point.create" => self.create_named_file_point(&params, &args, grant),
+            "recovery.point.create" => self.create_named_file_point(&params, grant),
             "recovery.point.release" => self.release_file_point(&params, &args, grant),
             _ => Err(KernelError::Protocol("Unknown file recovery method".into())),
         }
@@ -208,41 +208,25 @@ impl Storage {
         Ok(targets)
     }
 
-    fn create_named_file_point(&mut self,params:&KernelFileRecoveryParams,args:&Value,grant:&Grant)->Result<Value,KernelError>{
-        let input=serde_json::to_value(args)?;
+    fn create_named_file_point(&mut self,params:&KernelFileRecoveryParams,grant:&Grant)->Result<Value,KernelError>{
+        use super::recovery_file_tasks::{Action, NamedPoint};
         let task=self.prepare_recovery_file_task(&params.workspace_id,&params.root_id,&params.thread_id,
-            super::recovery_file_tasks::Action::CreatePoint{params:json!({"workspaceId":params.workspace_id,"rootId":params.root_id,"threadId":params.thread_id,
-                "operationId":params.operation_id,"sourceRunId":params.source_run_id,"arguments":input}),args:args.clone()},None,
+            Action::CreatePoint(NamedPoint::from_params(params)?),None,
             varin_runtime::SourceMode::LiveRoot,grant,self.cancellation.clone().unwrap_or_else(||Arc::new(AtomicBool::new(false))))?;
         task.run_local(self,&mut false)
     }
-    pub(super) fn prepare_named_point_metadata(&self,params:&KernelFileRecoveryParams,args:&Value,grant:&Grant)->Result<Option<Vec<String>>,KernelError>{
-        let workspace = &params.workspace_id;
-        let root = &params.root_id;
-        let thread = &params.thread_id;
-        let operation = params
-            .operation_id
-            .as_deref()
-            .ok_or_else(|| KernelError::Operation("Point operation is required".into()))?;
-        let source = params
-            .source_run_id
-            .as_deref()
-            .ok_or_else(|| KernelError::Operation("Point source is required".into()))?;
-        let name = args["name"]
-            .as_str()
-            .filter(|name| !name.trim().is_empty())
-            .ok_or_else(|| KernelError::Operation("Point name is required".into()))?;
+    pub(super) fn prepare_named_point_metadata(&self,workspace:&str,root:&str,thread:&str,point:&super::recovery_file_tasks::NamedPoint,grant:&Grant)->Result<Option<Vec<String>>,KernelError>{
         let changes = self.point_changes(workspace, root, thread, grant)?;
         let existing = self.recovery_operation_get(
-            &json!({"workspaceId":workspace,"operationId":operation}),
+            &json!({"workspaceId":workspace,"operationId":point.operation}),
             &grant.grant_id,
         )?;
         if !existing.is_null()
             && (existing["kind"] != "file-point"
-                || existing["threadId"] != *thread
-                || existing["data"]["rootId"] != *root
-                || existing["data"]["name"] != name
-                || existing["data"]["sourceRunId"] != source)
+                || existing["threadId"] != thread
+                || existing["data"]["rootId"] != root
+                || existing["data"]["name"] != point.name
+                || existing["data"]["sourceRunId"] != point.source_run)
         {
             return Err(KernelError::Operation(
                 "Named point operation changed".into(),
@@ -250,11 +234,8 @@ impl Storage {
         }
         Ok(existing.is_null().then(||changes.iter().map(|change|change.path.clone()).collect::<BTreeSet<_>>().into_iter().collect()))
     }
-    pub(super) fn commit_named_point_metadata(&mut self,params:&KernelFileRecoveryParams,args:&Value,files:Option<Vec<Value>>,grant:&Grant)->Result<Value,KernelError>{
-        let (workspace,root,thread)=(&params.workspace_id,&params.root_id,&params.thread_id);
-        let operation=params.operation_id.as_deref().ok_or_else(||KernelError::Operation("Point operation is required".into()))?;
-        let source=params.source_run_id.as_deref().ok_or_else(||KernelError::Operation("Point source is required".into()))?;
-        let name=args["name"].as_str().ok_or_else(||KernelError::Operation("Point name is required".into()))?;
+    pub(super) fn commit_named_point_metadata(&mut self,workspace:&str,root:&str,thread:&str,point:&super::recovery_file_tasks::NamedPoint,files:Option<Vec<Value>>,grant:&Grant)->Result<Value,KernelError>{
+        let (operation, source, name) = (&point.operation, &point.source_run, &point.name);
         if let Some(files)=files {
             let formats:serde_json::Map<String,Value>=files.iter().filter_map(|file|Some((file["path"].as_str()?.into(),file.get("textFormat")?.clone()))).collect();
             self.recovery_operation_create(&json!({"operationId":operation,"workspaceId":workspace,"threadId":thread,"kind":"file-point","state":"planned",
@@ -1181,7 +1162,7 @@ mod tests {
         let params:KernelFileRecoveryParams=serde_json::from_value(json!({"workspaceId":"workspace","rootId":f.root_id,"threadId":"thread","sourceRunId":"run","operationId":"named","arguments":{"name":"Before the next change"}})).unwrap();
         let point = f
             .storage
-            .create_named_file_point(&params, &json!({"name":"Before the next change"}), &f.grant)
+            .create_named_file_point(&params, &f.grant)
             .unwrap()["points"][0]["id"]
             .as_str()
             .unwrap()

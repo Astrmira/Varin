@@ -250,6 +250,7 @@ pub(crate) struct Storage {
     workspace_holders: HashMap<String, (String, String)>,
     private_cleanup: Arc<workspace_files::StagingCleanup>,
     file_roots: HashMap<String, FileRoot>,
+    file_authorities: authority_store::FileAuthorityRegistry,
     native_file_roots: HashMap<String, (String, String, String)>,
     native_closing_roots: BTreeSet<(String,String)>,
     native_readers: std::sync::Mutex<HashMap<String,Vec<std::sync::Weak<native_sources::NativeReadRetention>>>>,

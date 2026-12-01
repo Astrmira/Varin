@@ -27,6 +27,7 @@ import { useThreadStore, threadHostKey } from '@/stores/useThreadStore';
 import { ClientSettingConflict, clientSettingSnapshot, synchronousClientSetting, type ClientSettingAuthority } from './client-settings-authority';
 import { openSearchCredentialRequest } from '@/stores/useSearchCredentialRequests';
 import { isDevicePreferenceKey, readDevicePreferences } from './devicePreferences';
+import { readNotificationDelivery, updateNotificationDelivery } from './notificationDelivery';
 
 const SURFACE_ID_STORAGE_KEY = 'varin.client-surface.window.v1';
 let cachedSurfaceId: string | null = null;
@@ -139,6 +140,16 @@ for (const entry of SETTINGS_CATALOG) {
 
 const AUTHORITIES: Record<string, ClientSettingAuthority> = {
   ...deviceAuthorities,
+  'notifications.delivery': {
+    read: readNotificationDelivery,
+    apply: async values => {
+      const { nativeNotificationsEnabled, notificationMode } = readDevicePreferences(values);
+      await updateNotificationDelivery({
+        ...(nativeNotificationsEnabled === undefined ? {} : { nativeNotificationsEnabled }),
+        ...(notificationMode === undefined ? {} : { notificationMode }),
+      });
+    },
+  },
   'appearance.language': {
     read: async () => ({ locale: useI18nStore.getState().locale }),
     apply: async (values) => {

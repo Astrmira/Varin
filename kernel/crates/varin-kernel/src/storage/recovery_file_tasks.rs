@@ -2,7 +2,6 @@
 //! the mounted source and returns metadata stages to the same Storage owner.
 use super::file_effects::{Control, Local};
 use super::file_mutations::TextMutation;
-use super::file_resources::parse_file_params;
 use super::recovery_points::{restored_file, FileRestoreArgs, RecoveryPointsArgs};
 use super::*;
 use crate::protocol_generated::KernelFileRecoveryParams;
@@ -14,29 +13,23 @@ use varin_runtime::catalog::journal::JournalAnchor;
 pub(crate) struct ConflictTask {
     root: FileRoot,
     grant: Grant,
+    authority: Arc<super::authority_store::FileAuthority>,
     paths: Vec<String>,
     except: Option<String>,
     cancellation: Arc<AtomicBool>,
     _native_retention: Option<Arc<super::native_sources::NativeReadRetention>>,
 }
 impl ConflictTask {
-    fn authorize(&self, storage: &Storage) -> Result<Grant, KernelError> {
+    fn authorize(&self, storage: &Storage) -> Result<(), KernelError> {
         if self.cancellation.load(Ordering::Acquire) { return Err(KernelError::Cancelled); }
-        let grant = storage.load_grant(&self.grant.grant_id)?;
-        if grant.state != crate::model::GrantState::Active
-            || grant.kernel_epoch != self.grant.kernel_epoch
-            || grant.host_id != self.grant.host_id
-            || grant.host_generation != self.grant.host_generation {
-            return Err(KernelError::Authorization("Original reservation query grant is no longer active".into()));
-        }
-        require_capability(&grant, "recovery.operation.conflicts")?;
-        let root = storage.admitted_file_root(&self.root.root_id, &grant)?;
+        let grant = self.authority.grant()?;
+        let root = storage.admitted_file_root(&self.root.root_id, grant)?;
         if root.canonical_root != self.root.canonical_root
             || root.owning_workspace_id != self.root.owning_workspace_id
             || root.execution_workspace_id != self.root.execution_workspace_id {
             return Err(KernelError::Authorization("Original reservation query root changed".into()));
         }
-        Ok(grant)
+        Ok(())
     }
     fn requested(&self) -> Result<Vec<crate::model::CanonicalFileLeaseResource>, KernelError> {
         self.paths.iter().map(|path| {
@@ -78,6 +71,7 @@ impl ConflictTask {
 impl Storage {
     pub(crate) fn prepare_recovery_conflicts(&self, params: crate::protocol_generated::KernelRecoveryOperationConflictsParams, grant: &Grant,
         cancellation: Arc<AtomicBool>) -> Result<ConflictTask, KernelError> {
+        require_capability(grant, "recovery.operation.conflicts")?;
         self.recovery_workspace(&json!({"workspaceId":params.workspace_id}), &grant.grant_id)?;
         let root = self.admitted_file_root(&params.root_id, grant)?;
         if root.owning_workspace_id != params.workspace_id {
@@ -88,12 +82,44 @@ impl Storage {
             if !path_allowed(grant, &path) { return Err(KernelError::Authorization("Reservation query is outside grant scope".into())); }
         }
         Ok(ConflictTask { _native_retention:self.retain_native_reader(&params.root_id)?, root,
-            grant:grant.clone(), paths:params.paths, except:params.except_operation_id, cancellation })
+            grant:grant.clone(), authority:self.file_authorities.retain(grant)?,
+            paths:params.paths, except:params.except_operation_id, cancellation })
     }
 }
 
-pub(crate) fn parse_params(input: &Value) -> Result<KernelFileRecoveryParams, KernelError> {
-    parse_file_params(input)
+pub(crate) fn journal_anchor(
+    anchor: crate::protocol_generated::RecoveryAnchor,
+) -> Result<JournalAnchor, KernelError> {
+    Ok(JournalAnchor {
+        execution_id: anchor.execution_id,
+        thread_id: anchor.thread_id,
+        branch_id: anchor.branch_id,
+        run_id: anchor.run_id,
+        entry_id: anchor.entry_id,
+        epoch: u64::try_from(anchor.epoch)
+            .map_err(|_| KernelError::Protocol("Recovery journal epoch must be nonnegative".into()))?,
+    })
+}
+
+#[derive(Clone)]
+pub(crate) struct NamedPoint {
+    pub operation: String,
+    pub source_run: String,
+    pub name: String,
+}
+
+impl NamedPoint {
+    pub(crate) fn from_params(params: &KernelFileRecoveryParams) -> Result<Self, KernelError> {
+        Ok(Self {
+            operation: params.operation_id.clone()
+                .ok_or_else(|| KernelError::Operation("Point operation is required".into()))?,
+            source_run: params.source_run_id.clone()
+                .ok_or_else(|| KernelError::Operation("Point source is required".into()))?,
+            name: params.arguments.get("name").and_then(Value::as_str)
+                .filter(|name| !name.trim().is_empty())
+                .ok_or_else(|| KernelError::Operation("Point name is required".into()))?.to_owned(),
+        })
+    }
 }
 
 pub(super) enum RestorePlan {
@@ -120,10 +146,7 @@ pub(crate) enum Action {
         mutation: TextMutation,
         executor: String,
     },
-    CreatePoint {
-        params: Value,
-        args: Value,
-    },
+    CreatePoint(NamedPoint),
 }
 impl Action {
     fn method(&self) -> &'static str {
@@ -131,13 +154,13 @@ impl Action {
             Self::Points(_) | Self::Reconcile { .. } => "recovery.points",
             Self::Restore { .. } => "recovery.files.restore",
             Self::RestoreReceipt { .. } | Self::TextReceipt { .. } => "file.operation.reconcile",
-            Self::CreatePoint { .. } => "recovery.point.create",
+            Self::CreatePoint(_) => "recovery.point.create",
         }
     }
     fn reservation(&self) -> Option<&str> {
         match self {
             Self::Restore { operation, .. } => Some(operation),
-            Self::CreatePoint { params, .. } => params["operationId"].as_str(),
+            Self::CreatePoint(point) => Some(&point.operation),
             _ => None,
         }
     }
@@ -149,6 +172,7 @@ pub(crate) struct Task {
     thread: String,
     action: Arc<Action>,
     grant: Grant,
+    authority: Arc<super::authority_store::FileAuthority>,
     anchor: Option<JournalAnchor>,
     mode: varin_runtime::SourceMode,
     pub cancellation: Arc<AtomicBool>,
@@ -174,16 +198,8 @@ impl Task {
         if self.cancellation.load(Ordering::Acquire) {
             return Err(KernelError::Cancelled);
         }
-        let grant = s.load_grant(&self.grant.grant_id)?;
-        if grant.state != crate::model::GrantState::Active
-            || grant.kernel_epoch != self.grant.kernel_epoch
-        {
-            return Err(KernelError::Authorization(
-                "Original recovery grant is no longer active".into(),
-            ));
-        }
-        require_capability(&grant, self.action.method())?;
-        let root = s.admitted_file_root(&self.root.root_id, &grant)?;
+        let grant = self.authority.grant()?;
+        let root = s.admitted_file_root(&self.root.root_id, grant)?;
         if root.canonical_root != self.root.canonical_root
             || root.owning_workspace_id != self.workspace
             || root.execution_workspace_id != self.root.execution_workspace_id
@@ -193,13 +209,9 @@ impl Task {
             ));
         }
         if let Some(live) = &self.live_root {
-            s.validate_recorded_live_root(live, &grant, &grant.host_id)?;
+            s.validate_recorded_live_root(live, grant, &grant.host_id)?;
         }
-        s.recovery_workspace(
-            &json!({"workspaceId":self.workspace,"threadId":self.thread}),
-            &grant.grant_id,
-        )?;
-        Ok(grant)
+        Ok(grant.clone())
     }
     pub(crate) fn run(
         &self,
@@ -262,7 +274,8 @@ impl Task {
                 "path":path,"leaseId":id,"store":true}), &t.authorize(s)?, t.cancellation.clone()))?;
         let resolved = prepared.resolve()?;
         let task = self.control(owner, move |t, s| {
-            s.finish_capture_resolution(prepared, resolved, &t.authorize(s)?)
+            t.authorize(s)?;
+            s.finish_capture_resolution(prepared, resolved)
         })?;
         let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
             let hashed = task.hash_sources()?;
@@ -551,22 +564,20 @@ impl Task {
     fn create_point(
         &self,
         owner: &mut impl Control,
-        params: &Value,
-        args: &Value,
+        point: &NamedPoint,
         leases: &mut Vec<String>,
         owners: &mut Vec<String>,
     ) -> Result<Value, KernelError> {
-        let parsed: KernelFileRecoveryParams = parse_file_params(params)?;
-        let (p, a) = (params.clone(), args.clone());
+        let request = point.clone();
         let paths = self.control(owner, move |t, s| {
-            s.prepare_named_point_metadata(&parse_file_params(&p)?, &a, &t.authorize(s)?)
+            s.prepare_named_point_metadata(&t.workspace, &t.root.root_id, &t.thread, &request, &t.authorize(s)?)
         })?;
         let files = if let Some(paths) = paths {
             let mut files = Vec::new();
             for path in paths {
                 let id = format!(
                     "point:{}:{}",
-                    parsed.operation_id.as_deref().unwrap(),
+                    point.operation,
                     hex::encode(Sha256::digest(path.as_bytes()))
                 );
                 if !self.lease(owner, &path, &id)? {
@@ -596,9 +607,9 @@ impl Task {
         } else {
             None
         };
-        let a = args.clone();
+        let point = point.clone();
         self.control(owner, move |t, s| {
-            s.commit_named_point_metadata(&parsed, &a, files, &t.authorize(s)?)
+            s.commit_named_point_metadata(&t.workspace, &t.root.root_id, &t.thread, &point, files, &t.authorize(s)?)
         })
     }
     fn run_with(
@@ -644,8 +655,8 @@ impl Task {
                         })
                     }
                 }
-                Action::CreatePoint { params, args } => {
-                    self.create_point(owner, params, args, &mut leases, &mut owners)
+                Action::CreatePoint(point) => {
+                    self.create_point(owner, point, &mut leases, &mut owners)
                 }
                 Action::RestoreReceipt { operation, args } => {
                     let (id, a) = (operation.clone(), args.clone());
@@ -766,6 +777,8 @@ impl Storage {
                 "Recovery journal belongs to a different conversation".into(),
             ));
         }
+        require_capability(grant, action.method())?;
+        self.recovery_workspace(&json!({"workspaceId":workspace,"threadId":thread}), &grant.grant_id)?;
         let admitted=self.admitted_file_root(root, grant)?;
         if let Action::Points(args)=&mut action {
             if let Some(paths)=&mut args.paths {
@@ -790,6 +803,7 @@ impl Storage {
             anchor: anchor.cloned(),
             mode,
             grant: grant.clone(),
+            authority: self.file_authorities.retain(grant)?,
             cancellation,
             live_root: None,
         };

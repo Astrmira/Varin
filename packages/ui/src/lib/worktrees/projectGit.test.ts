@@ -1,10 +1,11 @@
 import { beforeEach, expect, test, vi } from 'vitest';
 import type { ProjectEntry } from '@varin/application-client';
-const f = vi.hoisted(() => ({ execute: vi.fn(), github: vi.fn(), epoch: 1 }));
-vi.mock('@varin/application-client', async original => ({ ...await original<typeof import('@varin/application-client')>(), executeProjectGit: f.execute, executeProjectGitHub: f.github, getRuntimeEndpointGeneration: () => f.epoch }));
+import { switchRuntimeEndpoint } from '@varin/application-client';
+const f = vi.hoisted(() => ({ execute: vi.fn(), github: vi.fn() }));
+vi.mock('@varin/application-client', async original => ({ ...await original<typeof import('@varin/application-client')>(), executeProjectGit: f.execute, executeProjectGitHub: f.github }));
 import { projectGitDirectory, scopedProjectGit, scopedProjectGitHub, projectGitFileLocation } from './projectGit';
 const project = (host: string): ProjectEntry => ({ id: 'project', label: 'Project', path: '/same', source: { workspaceId: 'root', resourceOwner: { kind: 'managed_host', hostId: host, connectionId: host, endpointIdentity: host } } });
-beforeEach(() => { vi.clearAllMocks(); f.epoch++; });
+beforeEach(() => { vi.clearAllMocks(); });
 test('same path on different source owners has distinct status keys and frozen requests', async () => {
   const a = projectGitDirectory(project('a')), b = projectGitDirectory(project('b'));
   expect(a).not.toBe(b);
@@ -18,16 +19,26 @@ test('explicit local source keeps the original local directory', () => {
 });
 test('old Host response cannot publish and old API cannot start another command', async () => {
   const address = projectGitDirectory(project('a')), api = scopedProjectGit(address)!;
-  f.execute.mockImplementationOnce(async () => { f.epoch++; return {}; });
-  await expect(api.getGitStatus(address)).rejects.toThrow('Application Host changed');
-  await expect(api.stageGitFile(address, 'file')).rejects.toThrow('Application Host changed');
-  expect(f.execute).toHaveBeenCalledTimes(1);
+  const fetch = globalThis.fetch;
+  globalThis.fetch = (input, init) => input === '/auth/url-token' && init?.method === 'POST'
+    ? Promise.resolve(new Response(null, { status: 401 }))
+    : fetch(input, init);
+  try {
+    f.execute.mockImplementationOnce(async () => { switchRuntimeEndpoint({ apiBaseUrl: '' }); return {}; });
+    await expect(api.getGitStatus(address)).rejects.toThrow('Application Host changed');
+    await expect(api.stageGitFile(address, 'file')).rejects.toThrow('Application Host changed');
+    expect(f.execute).toHaveBeenCalledTimes(1);
+  } finally {
+    globalThis.fetch = fetch;
+  }
 });
 test('read cancellation reaches transport but does not cancel a Git mutation observation', async () => {
   const controller = new AbortController(), address = projectGitDirectory(project('a'));
   const api = scopedProjectGit(address, () => controller.signal)!;
   await api.getGitFileDiff(address, { path: 'file' });
-  expect(f.execute.mock.calls.at(-1)?.[5]).toBe(controller.signal);
+  const transportSignal = f.execute.mock.calls.at(-1)?.[5] as AbortSignal;
+  controller.abort(new Error('View closed'));
+  expect(transportSignal.reason).toBe(controller.signal.reason);
   await api.stageGitFile(address, 'file');
   expect(f.execute.mock.calls.at(-1)?.[5]).toBeUndefined();
 });

@@ -9,7 +9,7 @@ import kernelIdentity from './kernel-binary-identity.cjs';
 export const repository = path.resolve(import.meta.dirname, '..');
 export const productRoot = path.join(repository, 'artifacts/build');
 const frontendDirectory = path.join(productRoot, 'frontend');
-const runtimePackages = ['settings-store', 'protocol', 'script-runtime', 'extension-contract', 'application-client',
+const runtimePackages = ['settings-store', 'extension-contract', 'protocol', 'script-runtime', 'application-client',
   'extension-surface', 'extension-sdk', 'extension-builtins', 'extension-host', 'extension-loader'];
 const cache = new BuildCache(repository);
 export function resolveBunExecutable() {

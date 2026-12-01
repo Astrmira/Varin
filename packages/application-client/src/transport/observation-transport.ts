@@ -1,11 +1,12 @@
 import { configureBackgroundUrlAuthRefresh, getRuntimeExtraHeadersSync, refreshLocalRuntimeUrlAuthToken, refreshRuntimeUrlAuthToken } from './runtime-auth.js';
-import { getRuntimeEndpointGeneration, subscribeRuntimeEndpointChanged } from './runtime-switch.js';
+import { getHostSessionResource, getRuntimeEndpointGeneration } from './runtime-switch.js';
 import { getRuntimeUrlResolver } from './runtime-url.js';
 import { decodeObservationData, isAllowedObservationRequest, OBSERVATION_WINDOW_BYTES, OBSERVATION_WEBSOCKET_PATH, type ObservationClientMessage, type ObservationServerMessage } from './observation-protocol.js';
 
 interface ObservationTarget {
   key: string;
   path: string;
+  scope: 'session' | 'local';
   websocketUrl(): Promise<string>;
 }
 
@@ -14,7 +15,7 @@ const websocketUrl = (url: URL): string => {
   return url.toString();
 };
 
-const resolveTarget = (input: RequestInfo | URL, method: string, headers: Headers): ObservationTarget | null => {
+const resolveTarget = (input: RequestInfo | URL, method: string, headers: Headers, selected: boolean): ObservationTarget | null => {
   if (typeof window === 'undefined') return null;
   const href = window.location.href || window.location.origin;
   const raw = input instanceof Request ? input.url : String(input);
@@ -28,11 +29,12 @@ const resolveTarget = (input: RequestInfo | URL, method: string, headers: Header
   const activeApi = new URL(resolver.api('/api'), href);
   const mount = activeApi.pathname.slice(0, -'/api'.length);
   const activePath = target.pathname.slice(mount.length) + target.search;
-  if (target.origin === activeApi.origin && target.pathname.startsWith(`${mount}/api/`)
+  if (selected && target.origin === activeApi.origin && target.pathname.startsWith(`${mount}/api/`)
     && isAllowedObservationRequest(method, activePath)) {
     return {
       key: `host:${activeApi.origin}${mount}`,
       path: activePath,
+      scope: 'session',
       async websocketUrl() {
         // The handshake cannot carry a bearer header. Mint with this captured
         // Host's normal auth path, and fence the async result before dispatch.
@@ -57,6 +59,7 @@ const resolveTarget = (input: RequestInfo | URL, method: string, headers: Header
   return {
     key: `host:${target.origin}`,
     path,
+    scope: 'local',
     async websocketUrl() {
       const endpoint = new URL(OBSERVATION_WEBSOCKET_PATH, target.origin);
       const token = target.searchParams.get('varin_url_token')
@@ -80,7 +83,15 @@ interface Observation {
   onAbort(): void;
 }
 
-const connections = new Map<string, ObservationConnection>();
+const localConnections = new Map<string, ObservationConnection>();
+const observationConnections = Symbol('Observation connections');
+const sessionConnections = () => getHostSessionResource(observationConnections, signal => {
+  const connections = new Map<string, ObservationConnection>();
+  signal.addEventListener('abort', () => {
+    for (const connection of connections.values()) connection.close(signal.reason);
+  }, { once: true });
+  return { connections, signal };
+});
 const abortError = (): DOMException => new DOMException('The observation was aborted', 'AbortError');
 
 const activeConnectionKey = () => {
@@ -123,7 +134,7 @@ export function enableParkingObservations(generation: number, wake: () => Promis
   let lastActivity = performance.now();
   let timer: ReturnType<typeof setTimeout> | undefined;
   const retained = () => retainedByView.has(generation);
-  const unsubscribe = subscribeRuntimeEndpointChanged(() => state.dispose());
+  const owner = sessionConnections();
   const state: NonNullable<typeof parkAware> = {
     generation, key: activeConnectionKey(), signal: ended.signal, suspended: false, changes: new EventTarget(),
     retentionChanged() {
@@ -136,7 +147,7 @@ export function enableParkingObservations(generation: number, wake: () => Promis
       page.removeEventListener('visibilitychange', visibility);
       for (const event of activityEvents) page.removeEventListener(event, activity, true);
       ended.abort();
-      unsubscribe();
+      owner.signal.removeEventListener('abort', state.dispose);
       if (parkAware === state) {
         parkAware = undefined;
         configureBackgroundUrlAuthRefresh(() => false);
@@ -149,7 +160,7 @@ export function enableParkingObservations(generation: number, wake: () => Promis
     timer = setTimeout(() => {
       if (ended.signal.aborted || retained()) return;
       state.suspended = true;
-      connections.get(state.key)?.suspend();
+      owner.connections.get(state.key)?.suspend();
     }, Math.max(0, lastActivity + OBSERVATION_IDLE_MS - performance.now()));
   };
   const resume = () => {
@@ -171,6 +182,7 @@ export function enableParkingObservations(generation: number, wake: () => Promis
   };
   const visibility = () => { if (page.visibilityState !== 'hidden') activity(); };
   parkAware = state;
+  owner.signal.addEventListener('abort', state.dispose, { once: true });
   configureBackgroundUrlAuthRefresh(() => !ended.signal.aborted && (state.suspended || Boolean(state.resume) || page.visibilityState === 'hidden' && !retained()));
   page.addEventListener('visibilitychange', visibility);
   for (const event of activityEvents) page.addEventListener(event, activity, { capture: true, passive: true });
@@ -179,7 +191,7 @@ export function enableParkingObservations(generation: number, wake: () => Promis
 
 async function waitForParkingVisibility(target: ObservationTarget, signal?: AbortSignal | null) {
   const state = parkAware;
-  if (!state || state.generation !== getRuntimeEndpointGeneration() || state.key !== target.key) return;
+  if (!state || target.scope !== 'session' || state.generation !== getRuntimeEndpointGeneration() || state.key !== target.key) return;
   const until = signal ? AbortSignal.any([signal, state.signal]) : state.signal;
   for (;;) {
     until.throwIfAborted();
@@ -205,7 +217,7 @@ class ObservationConnection {
   private idleTimer?: ReturnType<typeof setTimeout>;
   private observations = new Map<number, Observation>();
 
-  constructor(private target: ObservationTarget) {
+  constructor(private target: ObservationTarget, private owner: Map<string, ObservationConnection>) {
     this.ready = this.connect();
     // Connection errors are delivered through every pending fetch/body. A
     // cancellation may remove the last observer before the handshake fails.
@@ -273,12 +285,13 @@ class ObservationConnection {
     if (this.closed) return;
     this.closed = true;
     clearTimeout(this.idleTimer);
-    if (connections.get(this.target.key) === this) connections.delete(this.target.key);
+    if (this.owner.get(this.target.key) === this) this.owner.delete(this.target.key);
     for (const observation of this.observations.values()) this.rejectObservation(observation, error);
     this.socket?.close();
   }
 
   suspend(): void { this.fail(new Error('Application Host observation suspended while this page is idle')); }
+  close(reason: unknown): void { this.fail(reason); }
 
   private receive(raw: unknown): void {
     try {
@@ -381,13 +394,16 @@ class ObservationConnection {
  * back to HTTP and is never replayed here; its existing domain consumer owns
  * cursor/revision/reconnect policy.
  */
-export const tryObservationFetch = (input: RequestInfo | URL, init?: RequestInit): Promise<Response> | null => {
+export const tryObservationFetch = (input: RequestInfo | URL, init: RequestInit | undefined, selected: boolean): Promise<Response> | null => {
   const request = input instanceof Request ? input : undefined;
   const method = String(init?.method ?? request?.method ?? 'GET').toUpperCase();
   const headers = new Headers(init?.headers ?? request?.headers);
-  const target = resolveTarget(input, method, headers);
+  const target = resolveTarget(input, method, headers, selected);
   if (!target) return null;
-  const signal = init?.signal ?? request?.signal;
+  const caller = init?.signal ?? request?.signal;
+  const session = target.scope === 'session' ? sessionConnections() : undefined;
+  const connections = session?.connections ?? localConnections;
+  const signal = session ? caller ? AbortSignal.any([caller, session.signal]) : session.signal : caller;
   return (async () => {
     signal?.throwIfAborted();
     await waitForParkingVisibility(target, signal);
@@ -401,7 +417,7 @@ export const tryObservationFetch = (input: RequestInfo | URL, init?: RequestInit
     signal?.throwIfAborted();
     let connection = connections.get(target.key);
     if (!connection) {
-      connection = new ObservationConnection(target);
+      connection = new ObservationConnection(target, connections);
       connections.set(target.key, connection);
     }
     return connection.fetch(target.path, method as 'GET' | 'POST', headers, body, signal);

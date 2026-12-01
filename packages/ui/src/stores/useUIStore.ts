@@ -841,8 +841,6 @@ interface UIStore {
   setPromptNavigatorPanelOpen: (open: boolean) => void;
   togglePromptNavigatorPanel: () => void;
   setImagePreviewOpen: (open: boolean) => void;
-  setNativeNotificationsEnabled: (value: boolean) => void;
-  setNotificationMode: (mode: 'always' | 'hidden-only') => void;
   setShowTerminalQuickKeysOnDesktop: (value: boolean) => void;
   setNotifyOnSubtasks: (value: boolean) => void;
   setDockBadgeEnabled: (value: boolean) => void;
@@ -2188,14 +2186,6 @@ export const useUIStore = create<UIStore>()(
           set({ isImagePreviewOpen: open });
         },
 
-        setNativeNotificationsEnabled: (value) => {
-          set({ nativeNotificationsEnabled: value });
-        },
-
-        setNotificationMode: (mode) => {
-          set({ notificationMode: mode });
-        },
-
         setShowTerminalQuickKeysOnDesktop: (value) => {
           set({ showTerminalQuickKeysOnDesktop: value });
         },
@@ -2396,8 +2386,6 @@ export const useUIStore = create<UIStore>()(
           recentAgents: state.recentAgents,
           recentEfforts: state.recentEfforts,
           diffWrapLines: state.diffWrapLines,
-          nativeNotificationsEnabled: state.nativeNotificationsEnabled,
-          notificationMode: state.notificationMode,
           showTerminalQuickKeysOnDesktop: state.showTerminalQuickKeysOnDesktop,
           notifyOnSubtasks: state.notifyOnSubtasks,
           dockBadgeEnabled: state.dockBadgeEnabled,

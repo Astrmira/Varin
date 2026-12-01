@@ -9,6 +9,7 @@ import { ensureDraftImageMarkers } from '@/components/chat/composer/imageAttachm
 import { insertDraftMarker, removeDraftMarker, imageMarkerLabel, draftMarkerState, saveComposerState } from '@/lib/agent-editor/contentReferences';
 import { findMarkerComposer } from '@/components/chat/composer/editor/markerComposerRegistry';
 import { replaceComposerMarkerObjects, type ComposerMarkerObject } from '@/components/chat/composer/editor/markers';
+import { prepareDraftUpload } from './draftUpload';
 
 /** Picking is not uploading or delivering. Keep the exact original Blob and an idempotent upload key. */
 export function selectThreadFiles(draftKey: string, files: readonly File[]): DraftFileAttachment[] {
@@ -81,7 +82,6 @@ export function attachmentImageReferences(files: readonly DraftFileAttachment[],
   return entries.length ? { attachmentImageReferences: Object.fromEntries(entries) } : {};
 }
 
-const preparing = new Map<string, Promise<{ attachment: Attachment; file: DraftFileAttachment }>>();
 /** Preparation never submits a partial message. Successful files and failed selections remain retryable. */
 export async function prepareThreadFiles(api: ThreadsAPI, identity: ThreadIdentity, draftKey: string,
   files: readonly DraftFileAttachment[], signal?: AbortSignal): Promise<Attachment[]> {
@@ -103,24 +103,19 @@ export async function prepareDraftFiles(draftKey: string, files: readonly DraftF
     if (host !== getRuntimeEndpointGeneration()) throw new Error('Application Host changed while preparing attachments');
     const file = useThreadDraftStore.getState().drafts[draftKey]?.files?.find(file => file.id === selected.id) ?? selected;
     if (file.attachment && file.preparedScope === scope && file.preparationHost === host) { attachments.push(file.attachment); continue; }
-    const key = JSON.stringify([host, scope, file.uploadKey ?? file.id]);
-    let pending = preparing.get(key);
-    if (!pending) {
+    if (file.status !== 'preparing') {
       patch(file.id, { status: 'preparing', error: undefined });
-      pending = Promise.resolve().then(async () => {
-        if (!file.annotation) return { attachment: await upload(file, signal), file };
-        const image = await flattenAnnotations(file.annotation);
-        signal?.throwIfAborted();
-        if (host !== getRuntimeEndpointGeneration()) throw new Error('Application Host changed while preparing attachments');
-        const prepared = { ...file, data: annotatedImageBlob(image), mimeType: image.mimeType,
-          filename: image.mimeType === 'image/png' ? file.filename.replace(/\.[^.]+$/, '') + '.png' : file.filename };
-        return { attachment: await upload(prepared, signal), file: prepared };
-      });
-      preparing.set(key, pending);
-      void pending.finally(() => { if (preparing.get(key) === pending) preparing.delete(key); }).catch(() => {});
     }
     try {
-      const prepared = await pending, { attachment } = prepared;
+      const prepared = await prepareDraftUpload(scope, file.uploadKey ?? file.id, async signal => {
+        if (!file.annotation) return { attachment: await upload(file, signal), file };
+        const image = await flattenAnnotations(file.annotation);
+        signal.throwIfAborted();
+        const edited = { ...file, data: annotatedImageBlob(image), mimeType: image.mimeType,
+          filename: image.mimeType === 'image/png' ? file.filename.replace(/\.[^.]+$/, '') + '.png' : file.filename };
+        return { attachment: await upload(edited, signal), file: edited };
+      }, signal);
+      const { attachment } = prepared;
       if (host !== getRuntimeEndpointGeneration()) throw new Error('Application Host changed while preparing attachments');
       signal?.throwIfAborted();
       if (!isAttachment(attachment)) throw new Error('The original attachment was not retained. Retry preparation.');

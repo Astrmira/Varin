@@ -1,4 +1,5 @@
 import { prepareExternalDraft } from '@/lib/agent-runtime/prepareExternalDraft';
+import { submitDraftOnce } from '@/lib/agent-runtime/draftSubmission';
 import { freezeDraftContentReferences, insertDraftMarker, acknowledgeDraftMarkers, draftAttachmentImageReferences } from '@/lib/agent-editor/contentReferences';
 import { DraftContentReferences } from './DraftContentReferences';
 import { draftImageReferences } from '@/lib/images/references';
@@ -254,7 +255,7 @@ export function ThreadDraftConversation({ api, draftKey, handoff }: { api: Threa
           const owner = generation;
           const current = () => mounted.current && currentDraft.current === draftKey && owner === getRuntimeEndpointGeneration();
           externalSending.current = true; setExternalBusy(true); setError(undefined); setExternalFailure(undefined);
-          void (async () => {
+          void submitDraftOnce('external-first', draftKey, async () => {
             const externalApi = createExternalAgentsHttpAPI(owner);
             const ready = await prepare();
             if (!ready || !current()) return;
@@ -279,7 +280,7 @@ export function ThreadDraftConversation({ api, draftKey, handoff }: { api: Threa
                 ...(current ? acknowledgeDraftMarkers(current, captured.editorText, captured.markerObjectIds, captured.markerOccurrenceIds, captured) : {}) });
               useExternalAgentStore.getState().select(conversation.id); useThreadDraftStore.getState().remove(draftKey);
             }
-          })().catch(error => { if (current()) {
+          }).catch(error => { if (current()) {
             if (error instanceof ExternalAgentError && error.status >= 400 && error.status < 500 && error.code !== 'host_changed' && error.code !== 'input_changed') patch({ externalInput: undefined, externalInputSnapshot: undefined });
             setExternalFailure(error);
           } }).finally(() => { if (current()) { externalSending.current = false; setExternalBusy(false); } });

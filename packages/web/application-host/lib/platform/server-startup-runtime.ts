@@ -13,13 +13,11 @@ export const createServerStartupRuntime = (dependencies: {
   TUNNEL_MODE_MANAGED_REMOTE: string;
   TUNNEL_MODE_QUICK: string;
   crypto: { randomUUID(): string };
-  getSignalsAttached(): boolean;
   gracefulShutdown(): Promise<void>;
   normalizeTunnelBootstrapTtlMs(value: unknown): number | null;
   process: NodeJS.Process;
   readSettingsFromDisk(): Promise<Record<string, unknown>>;
   server: Server;
-  setSignalsAttached(value: boolean): void;
   startTunnelWithNormalizedRequest(input: Record<string, unknown>): Promise<{ mode: string; publicUrl: string }>;
   tunnelAuthController: TunnelAuthController;
 }) => {
@@ -32,8 +30,6 @@ export const createServerStartupRuntime = (dependencies: {
     tunnelAuthController,
     startTunnelWithNormalizedRequest,
     gracefulShutdown,
-    getSignalsAttached,
-    setSignalsAttached,
     TUNNEL_MODE_QUICK,
     TUNNEL_MODE_MANAGED_LOCAL,
     TUNNEL_MODE_MANAGED_REMOTE,
@@ -93,12 +89,6 @@ export const createServerStartupRuntime = (dependencies: {
     const activePort = address.port;
     onBound?.(activePort);
 
-    try {
-      if (process.connected !== false) process.send?.({ type: 'varin:ready', port: activePort }, () => undefined);
-    } catch {
-      // ignore
-    }
-
     const displayHost = (bindHost === '0.0.0.0' || bindHost === '::' || bindHost === '[::]')
       ? 'localhost'
       : (bindHost.includes(':') ? `[${bindHost}]` : bindHost);
@@ -154,36 +144,40 @@ export const createServerStartupRuntime = (dependencies: {
     return { activePort };
   };
 
-  const attachProcessHandlers = ({ attachSignals }: { attachSignals: boolean }): void => {
-    if (attachSignals && !getSignalsAttached()) {
-      const handleSignal = async (): Promise<void> => {
-        await gracefulShutdown();
-      };
-      // Cover every signal a shell or dev harness may use to stop/restart us so
-      // workers and platform services are closed cleanly: SIGINT/SIGQUIT
-      // (Ctrl+C/Ctrl+\), SIGTERM (kill/default), SIGHUP
-      // (terminal close), SIGUSR2 (nodemon restart for `dev:server:watch`).
-      process.on('SIGTERM', handleSignal);
-      process.on('SIGINT', handleSignal);
-      process.on('SIGQUIT', handleSignal);
-      process.on('SIGHUP', handleSignal);
-      process.on('SIGUSR2', handleSignal);
-      setSignalsAttached(true);
+  const announceReady = (port: number): void => {
+    try {
+      if (process.connected !== false) process.send?.({ type: 'varin:ready', port }, () => undefined);
+    } catch {
+      // A standalone Host can continue after its parent disconnects.
     }
+  };
 
-    process.on('unhandledRejection', (reason, promise) => {
+  const attachProcessHandlers = ({ attachSignals }: { attachSignals: boolean }): (() => void) => {
+    if (!attachSignals) return () => {};
+    const handleSignal = () => { void gracefulShutdown().catch(() => {}); };
+    // The standalone process owns its signals, including the dev restart.
+    const signals = ['SIGTERM', 'SIGINT', 'SIGQUIT', 'SIGHUP', 'SIGUSR2'] as const;
+    const onRejection: NodeJS.UnhandledRejectionListener = (reason, promise) => {
       console.error('Unhandled Rejection at:', promise, 'reason:', reason);
-    });
-
-    process.on('uncaughtException', (error) => {
+    };
+    const onException: NodeJS.UncaughtExceptionListener = error => {
       console.error('Uncaught Exception:', error);
-      gracefulShutdown();
-    });
+      handleSignal();
+    };
+    for (const signal of signals) process.on(signal, handleSignal);
+    process.on('unhandledRejection', onRejection);
+    process.on('uncaughtException', onException);
+    return () => {
+      for (const signal of signals) process.off(signal, handleSignal);
+      process.off('unhandledRejection', onRejection);
+      process.off('uncaughtException', onException);
+    };
   };
 
   return {
     resolveBindHost,
     startListeningAndMaybeTunnel,
+    announceReady,
     attachProcessHandlers,
   };
 };

@@ -61,8 +61,6 @@ export const createStartupPipelineRuntime = (dependencies: {
       tunnelAuthController,
       startTunnelWithNormalizedRequest,
       gracefulShutdown,
-      getSignalsAttached,
-      setSignalsAttached,
       TUNNEL_MODE_QUICK,
       TUNNEL_MODE_MANAGED_LOCAL,
       TUNNEL_MODE_MANAGED_REMOTE,
@@ -95,59 +93,79 @@ export const createStartupPipelineRuntime = (dependencies: {
       ...(documents ? { documents } : {}),
     });
 
-    const dictationRuntime = createDictationRuntime({
-      ...(options.isDraining ? { isDraining: options.isDraining } : {}),
-      app,
-      server: options.upgradeServer ?? server,
-      express,
-      ...(uiAuthController ? { uiAuthController } : {}),
-      isRequestOriginAllowed,
-      rejectWebSocketUpgrade,
-      modelsDir: dictationModelsDir,
-      ...(options.fetchModel ? { fetchModel: options.fetchModel } : {}),
-      ...(options.localInference && { localInference: options.localInference }),
-    });
+    let dictationRuntime: ReturnType<typeof createDictationRuntime> | undefined;
+    try {
+      dictationRuntime = createDictationRuntime({
+        ...(options.isDraining ? { isDraining: options.isDraining } : {}),
+        app,
+        server: options.upgradeServer ?? server,
+        express,
+        ...(uiAuthController ? { uiAuthController } : {}),
+        isRequestOriginAllowed,
+        rejectWebSocketUpgrade,
+        modelsDir: dictationModelsDir,
+        ...(options.fetchModel ? { fetchModel: options.fetchModel } : {}),
+        ...(options.localInference && { localInference: options.localInference }),
+      });
 
-    if (apiOnly) {
-      staticRoutesRuntime.registerApiOnlyFallbackRoutes(app);
-    } else {
-      staticRoutesRuntime.registerStaticRoutes(app);
+      if (apiOnly) {
+        staticRoutesRuntime.registerApiOnlyFallbackRoutes(app);
+      } else {
+        staticRoutesRuntime.registerStaticRoutes(app);
+      }
+
+      const serverStartupRuntime = createServerStartupRuntime({
+        process,
+        crypto,
+        server,
+        normalizeTunnelBootstrapTtlMs,
+        readSettingsFromDisk,
+        tunnelAuthController,
+        startTunnelWithNormalizedRequest,
+        gracefulShutdown,
+        TUNNEL_MODE_QUICK,
+        TUNNEL_MODE_MANAGED_LOCAL,
+        TUNNEL_MODE_MANAGED_REMOTE,
+      });
+
+      const bindHost = serverStartupRuntime.resolveBindHost(host);
+      const { activePort } = await serverStartupRuntime.startListeningAndMaybeTunnel({
+        port,
+        portFallbacks,
+        bindHost,
+        onBound: activePort => tunnelRuntimeContext.setActivePort(activePort),
+        ...(startupTunnelRequest ? { startupTunnelRequest } : {}),
+        ...(onTunnelReady ? { onTunnelReady } : {}),
+      });
+      recordStartupPerformance('web.listener.ready', {
+        durationMs: performance.now() - pipelineStartedAt,
+      });
+      const detachProcessHandlers = serverStartupRuntime.attachProcessHandlers({ attachSignals });
+
+      return {
+        terminalRuntime,
+        dictationRuntime,
+        detachProcessHandlers,
+        announceReady: () => serverStartupRuntime.announceReady(activePort),
+      };
+    } catch (error) {
+      terminalRuntime.beginDraining();
+      const closeListener = async () => {
+        if (!server.listening) return;
+        await new Promise<void>((resolve, reject) => {
+          server.close(cause => cause ? reject(cause) : resolve());
+        });
+      };
+      const stopped = await Promise.allSettled([
+        Promise.resolve().then(() => terminalRuntime.shutdown()),
+        Promise.resolve().then(() => dictationRuntime?.stop()),
+        closeListener(),
+      ]);
+      for (const result of stopped) {
+        if (result.status === "rejected") console.error("[Startup] Failed to release a partially started owner");
+      }
+      throw error;
     }
-
-    const serverStartupRuntime = createServerStartupRuntime({
-      process,
-      crypto,
-      server,
-      normalizeTunnelBootstrapTtlMs,
-      readSettingsFromDisk,
-      tunnelAuthController,
-      startTunnelWithNormalizedRequest,
-      gracefulShutdown,
-      getSignalsAttached,
-      setSignalsAttached,
-      TUNNEL_MODE_QUICK,
-      TUNNEL_MODE_MANAGED_LOCAL,
-      TUNNEL_MODE_MANAGED_REMOTE,
-    });
-
-    const bindHost = serverStartupRuntime.resolveBindHost(host);
-    await serverStartupRuntime.startListeningAndMaybeTunnel({
-      port,
-      portFallbacks,
-      bindHost,
-      onBound: activePort => tunnelRuntimeContext.setActivePort(activePort),
-      ...(startupTunnelRequest ? { startupTunnelRequest } : {}),
-      ...(onTunnelReady ? { onTunnelReady } : {}),
-    });
-    recordStartupPerformance('web.listener.ready', {
-      durationMs: performance.now() - pipelineStartedAt,
-    });
-    serverStartupRuntime.attachProcessHandlers({ attachSignals });
-
-    return {
-      terminalRuntime,
-      dictationRuntime,
-    };
   };
 
   return {

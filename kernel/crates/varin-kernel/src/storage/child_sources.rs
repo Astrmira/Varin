@@ -311,11 +311,14 @@ impl Storage {
                 "source claim grant reused".into(),
             ));
         }
-        grant.handoff_operation_id = Some(handoff.operation_id.clone());
-        self.conn.execute(
-            "UPDATE grants SET grant_json=?2 WHERE grant_id=?1",
-            params![id, serde_json::to_string(&grant)?],
-        )?;
+        if grant.handoff_operation_id.is_none() {
+            grant.handoff_operation_id = Some(handoff.operation_id.clone());
+            self.conn.execute(
+                "UPDATE grants SET grant_json=?2 WHERE grant_id=?1",
+                params![id, serde_json::to_string(&grant)?],
+            )?;
+            self.file_authorities.invalidate(id);
+        }
         Ok(serde_json::to_value(grant)?)
     }
     pub(super) fn authorize_child_handoff(

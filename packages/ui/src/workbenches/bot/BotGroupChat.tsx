@@ -30,6 +30,8 @@ import { GroupAvatar, GroupAvatarStack } from './GroupAvatar';
 import { BotGroupComposer } from './BotGroupComposer';
 import { useSegmentKnob } from './segmentKnob';
 import { useGroupChatDraft } from './useGroupChatDraft';
+import { prepareDraftUpload } from '@/lib/agent-runtime/draftUpload';
+import { submitDraftOnce } from '@/lib/agent-runtime/draftSubmission';
 import { groupLabel as L, groupChatError as messageError, groupMemberCount, groupDraftRecipients, placeGroupMention } from './botGroupChatModel';
 import './bot-group-chat.css';
 
@@ -177,7 +179,7 @@ export function BotGroupChat({ group, bots, api, sequence, panelTarget, onOpenPa
     try { await botGroupRequest(id + '/change', input); if (input.kind === 'delete') { compose.clear(); onDelete(); } refresh(); }
     catch (error) { setError(messageError(error)); }
   };
-  const send = async () => {
+  const send = () => submitDraftOnce('group', id, async () => {
     const isCurrentHost = () => generation === getRuntimeEndpointGeneration();
     if (!isCurrentHost()) return;
     const { addressed, replyId, gone, recipients } = groupDraftRecipients(draft, members, quote);
@@ -187,7 +189,9 @@ export function BotGroupChat({ group, bots, api, sequence, panelTarget, onOpenPa
     if (!sendId) return;
     setError('');
     try {
-      const uploads = await Promise.all(draftFiles.map(entry => uploadBotGroupFile(id, entry.id, entry.file)));
+      const uploads = await Promise.all(draftFiles.map(entry => prepareDraftUpload(
+        `group:${id}`, entry.id, signal => uploadBotGroupFile(id, entry.id, entry.file, signal),
+      )));
       if (!isCurrentHost()) { compose.finish(sendId, false); return; }
       await botGroupRequest(id + '/post', { id: sendId, text: draft.text.trim(), addressed, quoteId: quote?.post.id, reply: Boolean(replyId), files: uploads.map(file => file.id), thinking });
       compose.finish(sendId, true);
@@ -198,7 +202,9 @@ export function BotGroupChat({ group, bots, api, sequence, panelTarget, onOpenPa
     } finally {
       if (isCurrentHost()) composer.current?.focus();
     }
-  };
+  }).catch(error => {
+    if (generation === getRuntimeEndpointGeneration()) setError(messageError(error));
+  });
   const cite = (post: BotGroupPost, reply: boolean) => { if (!busy) { compose.edit({ quote: { post, reply } }); composer.current?.focus(); } };
   const jump = (postId: string) => {
     window.clearTimeout(jumpTimer.current);

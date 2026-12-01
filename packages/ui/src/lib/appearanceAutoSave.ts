@@ -6,7 +6,7 @@ import { isApplyingAuthoritativeSettings } from '@/lib/settingsApplication';
 const hostKeys = [
   'showReasoningTraces', 'sessionGoalEnabled', 'sessionGoalDefaultBudgetEnabled',
   'sessionGoalDefaultBudget', 'collapsibleThinkingBlocks', 'showDeletionDialog',
-  'nativeNotificationsEnabled', 'notificationMode', 'notifyOnSubtasks',
+  'notifyOnSubtasks',
   'notifyOnCompletion', 'notifyOnError', 'notifyOnQuestion', 'notificationTemplates',
   'summarizeLastMessage', 'summaryThreshold', 'summaryLength', 'maxLastMessageLength',
   'autoDeleteEnabled', 'autoDeleteAfterDays', 'sessionRetentionAction',

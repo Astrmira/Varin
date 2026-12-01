@@ -70,7 +70,7 @@ Settings tools without an explicit revision rebase requested fields after a conf
 
 Coordinating Hosts retain original Run/Source and target address; targets validate paired principal, exact Source, grant, and domain capability without pretending target paths are local to the coordinator. Consumers cover fixed/live source reads, language/retrieval, processes/PTY, MCP, scripts/packages, research inputs, file observations, recovery, and project schedules:
 
-The managed HTTP boundary maps typed request, authority, conflict and availability errors to status and code. The client preserves native error details and retryability where the target provides them. Unknown accepted effects still require receipt lookup at the original target.
+The managed HTTP boundary maps typed request, authority, conflict and availability errors to status and code. The coordinator and receiver use the same source route descriptors for JSON, terminal, process, and file streams. Each streaming handler keeps its own backpressure and release semantics. Unknown accepted effects still require receipt lookup at the original target.
 
 - **Research inputs**: capture verified target bytes into the Experiment input branch; cleanup records survive restarts independently of temporary reader handles.
 - **Process terminals**: attach to the original Operation/process and raw offsets; views cannot respawn processes or release spools, and stop awaits input/read/callback drainage.

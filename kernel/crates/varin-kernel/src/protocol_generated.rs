@@ -4889,2180 +4889,1604 @@ pub(crate) struct ContextFragment {
 
 pub(crate) fn validate_generated_method_params(method: &str, params: &Value) -> Result<(), String> {
     match method {
-        "runtime.input.inheritedReceipt" => {
-            serde_json::from_value::<InputSubmitParams>(params.clone())
-                .map(|_| ())
-                .map_err(|error| error.to_string())
-        }
-        "runtime.organization.receipt" => {
-            serde_json::from_value::<OrganizationCommandParams>(params.clone())
-                .map(|_| ())
-                .map_err(|error| error.to_string())
-        }
-        "runtime.organization.creationDefaults" => {
-            serde_json::from_value::<ThreadParams>(params.clone())
-                .map(|_| ())
-                .map_err(|error| error.to_string())
-        }
-        "runtime.organization.initialize" => {
-            serde_json::from_value::<OrganizationInitializeParams>(params.clone())
-                .map(|_| ())
-                .map_err(|error| error.to_string())
-        }
-        "runtime.organization.command" => {
-            serde_json::from_value::<OrganizationCommandParams>(params.clone())
-                .map(|_| ())
-                .map_err(|error| error.to_string())
-        }
-        "runtime.organization.invocation" => {
-            serde_json::from_value::<OrganizationInvocationParams>(params.clone())
-                .map(|_| ())
-                .map_err(|error| error.to_string())
-        }
-        "runtime.organization.read" => {
-            serde_json::from_value::<OrganizationReadParams>(params.clone())
-                .map(|_| ())
-                .map_err(|error| error.to_string())
-        }
-        "runtime.organization.entry" => {
-            serde_json::from_value::<OrganizationEntryParams>(params.clone())
-                .map(|_| ())
-                .map_err(|error| error.to_string())
-        }
-        "runtime.model_reference.export" => {
-            serde_json::from_value::<ModelReferenceExportParams>(params.clone())
-                .map(|_| ())
-                .map_err(|error| error.to_string())
-        }
-        "runtime.model_reference.agent_source" => {
-            serde_json::from_value::<ModelAgentSourceParams>(params.clone())
-                .map(|_| ())
-                .map_err(|error| error.to_string())
-        }
-        "runtime.model_reference.file_state" => {
-            serde_json::from_value::<ModelReferenceFileStateParams>(params.clone())
-                .map(|_| ())
-                .map_err(|error| error.to_string())
-        }
-        "runtime.model_reference.register" => {
-            serde_json::from_value::<ModelReferenceRegisterParams>(params.clone())
-                .map(|_| ())
-                .map_err(|error| error.to_string())
-        }
-        "runtime.model_reference.resolve" => {
-            serde_json::from_value::<ModelReferenceResolveParams>(params.clone())
-                .map(|_| ())
-                .map_err(|error| error.to_string())
-        }
-        "runtime.model_reference.target" => {
-            serde_json::from_value::<ModelReferenceTargetParams>(params.clone())
-                .map(|_| ())
-                .map_err(|error| error.to_string())
-        }
-        "text.encodings" => serde_json::from_value::<KernelTextEncodingsParams>(params.clone())
+        "runtime.input.inheritedReceipt" => InputSubmitParams::deserialize(params)
             .map(|_| ())
             .map_err(|error| error.to_string()),
-        "text.decode" => serde_json::from_value::<KernelTextDecodeParams>(params.clone())
+        "runtime.organization.receipt" => OrganizationCommandParams::deserialize(params)
             .map(|_| ())
             .map_err(|error| error.to_string()),
-        "text.serialize" => serde_json::from_value::<KernelTextSerializeParams>(params.clone())
+        "runtime.organization.creationDefaults" => ThreadParams::deserialize(params)
+            .map(|_| ())
+            .map_err(|error| error.to_string()),
+        "runtime.organization.initialize" => OrganizationInitializeParams::deserialize(params)
+            .map(|_| ())
+            .map_err(|error| error.to_string()),
+        "runtime.organization.command" => OrganizationCommandParams::deserialize(params)
+            .map(|_| ())
+            .map_err(|error| error.to_string()),
+        "runtime.organization.invocation" => OrganizationInvocationParams::deserialize(params)
+            .map(|_| ())
+            .map_err(|error| error.to_string()),
+        "runtime.organization.read" => OrganizationReadParams::deserialize(params)
+            .map(|_| ())
+            .map_err(|error| error.to_string()),
+        "runtime.organization.entry" => OrganizationEntryParams::deserialize(params)
+            .map(|_| ())
+            .map_err(|error| error.to_string()),
+        "runtime.model_reference.export" => ModelReferenceExportParams::deserialize(params)
+            .map(|_| ())
+            .map_err(|error| error.to_string()),
+        "runtime.model_reference.agent_source" => ModelAgentSourceParams::deserialize(params)
+            .map(|_| ())
+            .map_err(|error| error.to_string()),
+        "runtime.model_reference.file_state" => ModelReferenceFileStateParams::deserialize(params)
+            .map(|_| ())
+            .map_err(|error| error.to_string()),
+        "runtime.model_reference.register" => ModelReferenceRegisterParams::deserialize(params)
+            .map(|_| ())
+            .map_err(|error| error.to_string()),
+        "runtime.model_reference.resolve" => ModelReferenceResolveParams::deserialize(params)
+            .map(|_| ())
+            .map_err(|error| error.to_string()),
+        "runtime.model_reference.target" => ModelReferenceTargetParams::deserialize(params)
+            .map(|_| ())
+            .map_err(|error| error.to_string()),
+        "text.encodings" => KernelTextEncodingsParams::deserialize(params)
+            .map(|_| ())
+            .map_err(|error| error.to_string()),
+        "text.decode" => KernelTextDecodeParams::deserialize(params)
+            .map(|_| ())
+            .map_err(|error| error.to_string()),
+        "text.serialize" => KernelTextSerializeParams::deserialize(params)
             .map(|_| ())
             .map_err(|error| error.to_string()),
         "runtime.followup.eventAttachment.read" => {
-            serde_json::from_value::<FollowupEventAttachmentReadParams>(params.clone())
+            FollowupEventAttachmentReadParams::deserialize(params)
                 .map(|_| ())
                 .map_err(|error| error.to_string())
         }
-        "runtime.followup.eventTransport.get" => {
-            serde_json::from_value::<EventTransportKey>(params.clone())
-                .map(|_| ())
-                .map_err(|error| error.to_string())
-        }
-        "runtime.followup.sourceRoute.put" => {
-            serde_json::from_value::<FollowupSourceRoute>(params.clone())
-                .map(|_| ())
-                .map_err(|error| error.to_string())
-        }
-        "runtime.followup.sourceRoute.list" => {
-            serde_json::from_value::<FollowupSourceRouteListParams>(params.clone())
-                .map(|_| ())
-                .map_err(|error| error.to_string())
-        }
-        "runtime.followup.sourceRoute.remove" => {
-            serde_json::from_value::<FollowupSourceRouteRemove>(params.clone())
-                .map(|_| ())
-                .map_err(|error| error.to_string())
-        }
-        "runtime.followup.eventTransport.bind" => {
-            serde_json::from_value::<EventTransportBind>(params.clone())
-                .map(|_| ())
-                .map_err(|error| error.to_string())
-        }
-        "runtime.followup.eventTransport.read" => {
-            serde_json::from_value::<EventTransportRead>(params.clone())
-                .map(|_| ())
-                .map_err(|error| error.to_string())
-        }
-        "runtime.followup.eventTransport.ack" => {
-            serde_json::from_value::<EventTransportAck>(params.clone())
-                .map(|_| ())
-                .map_err(|error| error.to_string())
-        }
-        "runtime.followup.eventTransport.release" => {
-            serde_json::from_value::<EventTransportAccess>(params.clone())
-                .map(|_| ())
-                .map_err(|error| error.to_string())
-        }
-        "runtime.followup.eventTransport.sources" => {
-            serde_json::from_value::<KernelEmptyParams>(params.clone())
-                .map(|_| ())
-                .map_err(|error| error.to_string())
-        }
-        "runtime.followup.eventTransport.imports" => {
-            serde_json::from_value::<KernelEmptyParams>(params.clone())
-                .map(|_| ())
-                .map_err(|error| error.to_string())
-        }
+        "runtime.followup.eventTransport.get" => EventTransportKey::deserialize(params)
+            .map(|_| ())
+            .map_err(|error| error.to_string()),
+        "runtime.followup.sourceRoute.put" => FollowupSourceRoute::deserialize(params)
+            .map(|_| ())
+            .map_err(|error| error.to_string()),
+        "runtime.followup.sourceRoute.list" => FollowupSourceRouteListParams::deserialize(params)
+            .map(|_| ())
+            .map_err(|error| error.to_string()),
+        "runtime.followup.sourceRoute.remove" => FollowupSourceRouteRemove::deserialize(params)
+            .map(|_| ())
+            .map_err(|error| error.to_string()),
+        "runtime.followup.eventTransport.bind" => EventTransportBind::deserialize(params)
+            .map(|_| ())
+            .map_err(|error| error.to_string()),
+        "runtime.followup.eventTransport.read" => EventTransportRead::deserialize(params)
+            .map(|_| ())
+            .map_err(|error| error.to_string()),
+        "runtime.followup.eventTransport.ack" => EventTransportAck::deserialize(params)
+            .map(|_| ())
+            .map_err(|error| error.to_string()),
+        "runtime.followup.eventTransport.release" => EventTransportAccess::deserialize(params)
+            .map(|_| ())
+            .map_err(|error| error.to_string()),
+        "runtime.followup.eventTransport.sources" => KernelEmptyParams::deserialize(params)
+            .map(|_| ())
+            .map_err(|error| error.to_string()),
+        "runtime.followup.eventTransport.imports" => KernelEmptyParams::deserialize(params)
+            .map(|_| ())
+            .map_err(|error| error.to_string()),
         "runtime.followup.eventTransport.importReleased" => {
-            serde_json::from_value::<FollowupEventSourceIdentity>(params.clone())
+            FollowupEventSourceIdentity::deserialize(params)
                 .map(|_| ())
                 .map_err(|error| error.to_string())
         }
-        "runtime.followup.arrangements.list" => {
-            serde_json::from_value::<FollowupArrangementListParams>(params.clone())
-                .map(|_| ())
-                .map_err(|error| error.to_string())
-        }
-        "runtime.followup.arrangement.put" => {
-            serde_json::from_value::<FollowupArrangementPutParams>(params.clone())
-                .map(|_| ())
-                .map_err(|error| error.to_string())
-        }
-        "runtime.followup.events.receive" => {
-            serde_json::from_value::<FollowupEventReceiveParams>(params.clone())
-                .map(|_| ())
-                .map_err(|error| error.to_string())
-        }
-        "runtime.followup.events.receiveDurable" => {
-            serde_json::from_value::<FollowupEventReceiveParams>(params.clone())
-                .map(|_| ())
-                .map_err(|error| error.to_string())
-        }
-        "runtime.followup.eventSources.list" => {
-            serde_json::from_value::<KernelEmptyParams>(params.clone())
-                .map(|_| ())
-                .map_err(|error| error.to_string())
-        }
-        "runtime.followup.eventSources.get" => {
-            serde_json::from_value::<FollowupEventSourceIdentity>(params.clone())
-                .map(|_| ())
-                .map_err(|error| error.to_string())
-        }
+        "runtime.followup.arrangements.list" => FollowupArrangementListParams::deserialize(params)
+            .map(|_| ())
+            .map_err(|error| error.to_string()),
+        "runtime.followup.arrangement.put" => FollowupArrangementPutParams::deserialize(params)
+            .map(|_| ())
+            .map_err(|error| error.to_string()),
+        "runtime.followup.events.receive" => FollowupEventReceiveParams::deserialize(params)
+            .map(|_| ())
+            .map_err(|error| error.to_string()),
+        "runtime.followup.events.receiveDurable" => FollowupEventReceiveParams::deserialize(params)
+            .map(|_| ())
+            .map_err(|error| error.to_string()),
+        "runtime.followup.eventSources.list" => KernelEmptyParams::deserialize(params)
+            .map(|_| ())
+            .map_err(|error| error.to_string()),
+        "runtime.followup.eventSources.get" => FollowupEventSourceIdentity::deserialize(params)
+            .map(|_| ())
+            .map_err(|error| error.to_string()),
         "runtime.followup.eventSources.status" => {
-            serde_json::from_value::<FollowupEventSourceStatusParams>(params.clone())
+            FollowupEventSourceStatusParams::deserialize(params)
                 .map(|_| ())
                 .map_err(|error| error.to_string())
         }
-        "runtime.followup.backlog" => {
-            serde_json::from_value::<FollowupBacklogParams>(params.clone())
-                .map(|_| ())
-                .map_err(|error| error.to_string())
-        }
+        "runtime.followup.backlog" => FollowupBacklogParams::deserialize(params)
+            .map(|_| ())
+            .map_err(|error| error.to_string()),
         "runtime.context.observations.importSources" => {
-            serde_json::from_value::<ContextObservationImportSources>(params.clone())
+            ContextObservationImportSources::deserialize(params)
                 .map(|_| ())
                 .map_err(|error| error.to_string())
         }
         "runtime.context.observations.capture" => {
-            serde_json::from_value::<ContextObservationCaptureBatch>(params.clone())
+            ContextObservationCaptureBatch::deserialize(params)
                 .map(|_| ())
                 .map_err(|error| error.to_string())
         }
         "runtime.context.observations.receipt" => {
-            serde_json::from_value::<ContextObservationReceiptLookup>(params.clone())
+            ContextObservationReceiptLookup::deserialize(params)
                 .map(|_| ())
                 .map_err(|error| error.to_string())
         }
-        "runtime.context.observations.snapshot" => {
-            serde_json::from_value::<ContextObservationSnapshot>(params.clone())
-                .map(|_| ())
-                .map_err(|error| error.to_string())
-        }
-        "runtime.context.observations.read" => {
-            serde_json::from_value::<ContextObservationRead>(params.clone())
-                .map(|_| ())
-                .map_err(|error| error.to_string())
-        }
+        "runtime.context.observations.snapshot" => ContextObservationSnapshot::deserialize(params)
+            .map(|_| ())
+            .map_err(|error| error.to_string()),
+        "runtime.context.observations.read" => ContextObservationRead::deserialize(params)
+            .map(|_| ())
+            .map_err(|error| error.to_string()),
         "runtime.context.observations.importPosition" => {
-            serde_json::from_value::<ContextObservationImportPosition>(params.clone())
+            ContextObservationImportPosition::deserialize(params)
                 .map(|_| ())
                 .map_err(|error| error.to_string())
         }
-        "runtime.context.observations.import" => {
-            serde_json::from_value::<ContextObservationImport>(params.clone())
-                .map(|_| ())
-                .map_err(|error| error.to_string())
-        }
-        "runtime.context.observations.sources" => {
-            serde_json::from_value::<ContextObservationSources>(params.clone())
-                .map(|_| ())
-                .map_err(|error| error.to_string())
-        }
-        "runtime.context.observations.admit" => {
-            serde_json::from_value::<ContextObservationAdmit>(params.clone())
-                .map(|_| ())
-                .map_err(|error| error.to_string())
-        }
-        "model.adapters.retain" => {
-            serde_json::from_value::<ModelAdaptersRetainParams>(params.clone())
-                .map(|_| ())
-                .map_err(|error| error.to_string())
-        }
-        "model.adapters.release" => {
-            serde_json::from_value::<ModelAdaptersReleaseParams>(params.clone())
-                .map(|_| ())
-                .map_err(|error| error.to_string())
-        }
-        "model.adapters.publish" => {
-            serde_json::from_value::<ModelAdaptersPublishParams>(params.clone())
-                .map(|_| ())
-                .map_err(|error| error.to_string())
-        }
-        "model.adapters.revoke" => {
-            serde_json::from_value::<ModelAdaptersRevokeParams>(params.clone())
-                .map(|_| ())
-                .map_err(|error| error.to_string())
-        }
-        "runtime.followup.registration.prepare" => {
-            serde_json::from_value::<FollowupFilePrepareParams>(params.clone())
-                .map(|_| ())
-                .map_err(|error| error.to_string())
-        }
-        "source.authority.inspect_read_scope" => {
-            serde_json::from_value::<SourceReadScopeParams>(params.clone())
-                .map(|_| ())
-                .map_err(|error| error.to_string())
-        }
-        "source.authority.close_read_scope" => {
-            serde_json::from_value::<SourceReadScopeParams>(params.clone())
-                .map(|_| ())
-                .map_err(|error| error.to_string())
-        }
-        "source.file_observation" => {
-            serde_json::from_value::<SourceFileObservationParams>(params.clone())
-                .map(|_| ())
-                .map_err(|error| error.to_string())
-        }
-        "runtime.bot.scope.remove" => serde_json::from_value::<BotScopeSuspension>(params.clone())
+        "runtime.context.observations.import" => ContextObservationImport::deserialize(params)
             .map(|_| ())
             .map_err(|error| error.to_string()),
-        "runtime.bot.work.hold" => serde_json::from_value::<BotWorkHoldParams>(params.clone())
+        "runtime.context.observations.sources" => ContextObservationSources::deserialize(params)
             .map(|_| ())
             .map_err(|error| error.to_string()),
-        "runtime.bot.work.pending" => {
-            serde_json::from_value::<BotWorkPendingParams>(params.clone())
-                .map(|_| ())
-                .map_err(|error| error.to_string())
-        }
-        "runtime.bot.work.admit" => serde_json::from_value::<BotWorkAdmitParams>(params.clone())
+        "runtime.context.observations.admit" => ContextObservationAdmit::deserialize(params)
             .map(|_| ())
             .map_err(|error| error.to_string()),
-        "runtime.bot.matters.list" => serde_json::from_value::<BotScopeParams>(params.clone())
+        "model.adapters.retain" => ModelAdaptersRetainParams::deserialize(params)
             .map(|_| ())
             .map_err(|error| error.to_string()),
-        "runtime.bot.matters.update" => serde_json::from_value::<BotMatterUpdate>(params.clone())
+        "model.adapters.release" => ModelAdaptersReleaseParams::deserialize(params)
             .map(|_| ())
             .map_err(|error| error.to_string()),
-        "runtime.bot.scope.inspect" => serde_json::from_value::<BotScopeParams>(params.clone())
+        "model.adapters.publish" => ModelAdaptersPublishParams::deserialize(params)
             .map(|_| ())
             .map_err(|error| error.to_string()),
-        "runtime.bot.history.read" => {
-            serde_json::from_value::<BotHistoryReadParams>(params.clone())
-                .map(|_| ())
-                .map_err(|error| error.to_string())
-        }
-        "runtime.bot.activity.read" => serde_json::from_value::<BotActivityParams>(params.clone())
+        "model.adapters.revoke" => ModelAdaptersRevokeParams::deserialize(params)
             .map(|_| ())
             .map_err(|error| error.to_string()),
-        "runtime.bot.gate.publish" => serde_json::from_value::<BotExecutionGate>(params.clone())
+        "runtime.followup.registration.prepare" => FollowupFilePrepareParams::deserialize(params)
             .map(|_| ())
             .map_err(|error| error.to_string()),
-        "runtime.bot.thread.create" => {
-            serde_json::from_value::<BotThreadCreateParams>(params.clone())
-                .map(|_| ())
-                .map_err(|error| error.to_string())
-        }
-        "runtime.bot.entry.resolve" => {
-            serde_json::from_value::<BotThreadCreateParams>(params.clone())
-                .map(|_| ())
-                .map_err(|error| error.to_string())
-        }
-        "runtime.bot.scope.suspend" => serde_json::from_value::<BotScopeSuspension>(params.clone())
+        "source.authority.inspect_read_scope" => SourceReadScopeParams::deserialize(params)
             .map(|_| ())
             .map_err(|error| error.to_string()),
-        "runtime.bot.scope.status" => serde_json::from_value::<BotScopeSuspension>(params.clone())
+        "source.authority.close_read_scope" => SourceReadScopeParams::deserialize(params)
             .map(|_| ())
             .map_err(|error| error.to_string()),
-        "runtime.bot.scope.resume" => serde_json::from_value::<BotScopeSuspension>(params.clone())
+        "source.file_observation" => SourceFileObservationParams::deserialize(params)
             .map(|_| ())
             .map_err(|error| error.to_string()),
-        "runtime.memory_work.admit" => serde_json::from_value::<MemoryWorkAdmit>(params.clone())
+        "runtime.bot.scope.remove" => BotScopeSuspension::deserialize(params)
             .map(|_| ())
             .map_err(|error| error.to_string()),
-        "runtime.memory_work.read" => {
-            serde_json::from_value::<MemoryWorkReadParams>(params.clone())
-                .map(|_| ())
-                .map_err(|error| error.to_string())
-        }
-        "runtime.memory_work.status" => {
-            serde_json::from_value::<MemoryWorkReadParams>(params.clone())
-                .map(|_| ())
-                .map_err(|error| error.to_string())
-        }
-        "runtime.memory_work.list" => {
-            serde_json::from_value::<MemoryWorkListParams>(params.clone())
-                .map(|_| ())
-                .map_err(|error| error.to_string())
-        }
-        "runtime.memory_work.update" => serde_json::from_value::<MemoryWorkUpdate>(params.clone())
+        "runtime.bot.work.hold" => BotWorkHoldParams::deserialize(params)
             .map(|_| ())
             .map_err(|error| error.to_string()),
-        "runtime.inference.receipt_pending" => {
-            serde_json::from_value::<InferenceReceiptPendingParams>(params.clone())
-                .map(|_| ())
-                .map_err(|error| error.to_string())
-        }
-        "runtime.inference.admit" => serde_json::from_value::<InferenceAdmitParams>(params.clone())
+        "runtime.bot.work.pending" => BotWorkPendingParams::deserialize(params)
             .map(|_| ())
             .map_err(|error| error.to_string()),
-        "runtime.knowledge_inference.admit" => {
-            serde_json::from_value::<KnowledgeInferenceAdmit>(params.clone())
-                .map(|_| ())
-                .map_err(|error| error.to_string())
-        }
-        "runtime.knowledge_inference.read" => {
-            serde_json::from_value::<KnowledgeInferenceReadParams>(params.clone())
-                .map(|_| ())
-                .map_err(|error| error.to_string())
-        }
-        "runtime.knowledge_inference.status" => {
-            serde_json::from_value::<KnowledgeInferenceReadParams>(params.clone())
-                .map(|_| ())
-                .map_err(|error| error.to_string())
-        }
-        "runtime.knowledge_inference.cancel" => {
-            serde_json::from_value::<KnowledgeInferenceReadParams>(params.clone())
-                .map(|_| ())
-                .map_err(|error| error.to_string())
-        }
-        "runtime.knowledge_inference.finish" => {
-            serde_json::from_value::<KnowledgeInferenceFinish>(params.clone())
-                .map(|_| ())
-                .map_err(|error| error.to_string())
-        }
-        "runtime.model_text.admit" => serde_json::from_value::<ModelTextAdmit>(params.clone())
+        "runtime.bot.work.admit" => BotWorkAdmitParams::deserialize(params)
             .map(|_| ())
             .map_err(|error| error.to_string()),
-        "runtime.model_text.read" => serde_json::from_value::<ModelTextReadParams>(params.clone())
+        "runtime.bot.matters.list" => BotScopeParams::deserialize(params)
             .map(|_| ())
             .map_err(|error| error.to_string()),
-        "runtime.model_text.status" => {
-            serde_json::from_value::<ModelTextReadParams>(params.clone())
-                .map(|_| ())
-                .map_err(|error| error.to_string())
-        }
-        "runtime.model_text.cancel" => {
-            serde_json::from_value::<ModelTextReadParams>(params.clone())
-                .map(|_| ())
-                .map_err(|error| error.to_string())
-        }
-        "runtime.inference.generate" => {
-            serde_json::from_value::<InferenceGenerateParams>(params.clone())
-                .map(|_| ())
-                .map_err(|error| error.to_string())
-        }
-        "runtime.inference.session" => {
-            serde_json::from_value::<InferenceSessionParams>(params.clone())
-                .map(|_| ())
-                .map_err(|error| error.to_string())
-        }
-        "runtime.inference.dispatch" => {
-            serde_json::from_value::<InferenceOwnerParams>(params.clone())
-                .map(|_| ())
-                .map_err(|error| error.to_string())
-        }
-        "runtime.inference.status" => {
-            serde_json::from_value::<InferenceOwnerParams>(params.clone())
-                .map(|_| ())
-                .map_err(|error| error.to_string())
-        }
-        "runtime.inference.settle" => {
-            serde_json::from_value::<InferenceSettleParams>(params.clone())
-                .map(|_| ())
-                .map_err(|error| error.to_string())
-        }
-        "runtime.mcp.interaction.inspect" => {
-            serde_json::from_value::<McpInteractionReadParams>(params.clone())
-                .map(|_| ())
-                .map_err(|error| error.to_string())
-        }
-        "runtime.mcp.interaction.context" => {
-            serde_json::from_value::<McpInteractionReadParams>(params.clone())
-                .map(|_| ())
-                .map_err(|error| error.to_string())
-        }
+        "runtime.bot.matters.update" => BotMatterUpdate::deserialize(params)
+            .map(|_| ())
+            .map_err(|error| error.to_string()),
+        "runtime.bot.scope.inspect" => BotScopeParams::deserialize(params)
+            .map(|_| ())
+            .map_err(|error| error.to_string()),
+        "runtime.bot.history.read" => BotHistoryReadParams::deserialize(params)
+            .map(|_| ())
+            .map_err(|error| error.to_string()),
+        "runtime.bot.activity.read" => BotActivityParams::deserialize(params)
+            .map(|_| ())
+            .map_err(|error| error.to_string()),
+        "runtime.bot.gate.publish" => BotExecutionGate::deserialize(params)
+            .map(|_| ())
+            .map_err(|error| error.to_string()),
+        "runtime.bot.thread.create" => BotThreadCreateParams::deserialize(params)
+            .map(|_| ())
+            .map_err(|error| error.to_string()),
+        "runtime.bot.entry.resolve" => BotThreadCreateParams::deserialize(params)
+            .map(|_| ())
+            .map_err(|error| error.to_string()),
+        "runtime.bot.scope.suspend" => BotScopeSuspension::deserialize(params)
+            .map(|_| ())
+            .map_err(|error| error.to_string()),
+        "runtime.bot.scope.status" => BotScopeSuspension::deserialize(params)
+            .map(|_| ())
+            .map_err(|error| error.to_string()),
+        "runtime.bot.scope.resume" => BotScopeSuspension::deserialize(params)
+            .map(|_| ())
+            .map_err(|error| error.to_string()),
+        "runtime.memory_work.admit" => MemoryWorkAdmit::deserialize(params)
+            .map(|_| ())
+            .map_err(|error| error.to_string()),
+        "runtime.memory_work.read" => MemoryWorkReadParams::deserialize(params)
+            .map(|_| ())
+            .map_err(|error| error.to_string()),
+        "runtime.memory_work.status" => MemoryWorkReadParams::deserialize(params)
+            .map(|_| ())
+            .map_err(|error| error.to_string()),
+        "runtime.memory_work.list" => MemoryWorkListParams::deserialize(params)
+            .map(|_| ())
+            .map_err(|error| error.to_string()),
+        "runtime.memory_work.update" => MemoryWorkUpdate::deserialize(params)
+            .map(|_| ())
+            .map_err(|error| error.to_string()),
+        "runtime.inference.receipt_pending" => InferenceReceiptPendingParams::deserialize(params)
+            .map(|_| ())
+            .map_err(|error| error.to_string()),
+        "runtime.inference.admit" => InferenceAdmitParams::deserialize(params)
+            .map(|_| ())
+            .map_err(|error| error.to_string()),
+        "runtime.knowledge_inference.admit" => KnowledgeInferenceAdmit::deserialize(params)
+            .map(|_| ())
+            .map_err(|error| error.to_string()),
+        "runtime.knowledge_inference.read" => KnowledgeInferenceReadParams::deserialize(params)
+            .map(|_| ())
+            .map_err(|error| error.to_string()),
+        "runtime.knowledge_inference.status" => KnowledgeInferenceReadParams::deserialize(params)
+            .map(|_| ())
+            .map_err(|error| error.to_string()),
+        "runtime.knowledge_inference.cancel" => KnowledgeInferenceReadParams::deserialize(params)
+            .map(|_| ())
+            .map_err(|error| error.to_string()),
+        "runtime.knowledge_inference.finish" => KnowledgeInferenceFinish::deserialize(params)
+            .map(|_| ())
+            .map_err(|error| error.to_string()),
+        "runtime.model_text.admit" => ModelTextAdmit::deserialize(params)
+            .map(|_| ())
+            .map_err(|error| error.to_string()),
+        "runtime.model_text.read" => ModelTextReadParams::deserialize(params)
+            .map(|_| ())
+            .map_err(|error| error.to_string()),
+        "runtime.model_text.status" => ModelTextReadParams::deserialize(params)
+            .map(|_| ())
+            .map_err(|error| error.to_string()),
+        "runtime.model_text.cancel" => ModelTextReadParams::deserialize(params)
+            .map(|_| ())
+            .map_err(|error| error.to_string()),
+        "runtime.inference.generate" => InferenceGenerateParams::deserialize(params)
+            .map(|_| ())
+            .map_err(|error| error.to_string()),
+        "runtime.inference.session" => InferenceSessionParams::deserialize(params)
+            .map(|_| ())
+            .map_err(|error| error.to_string()),
+        "runtime.inference.dispatch" => InferenceOwnerParams::deserialize(params)
+            .map(|_| ())
+            .map_err(|error| error.to_string()),
+        "runtime.inference.status" => InferenceOwnerParams::deserialize(params)
+            .map(|_| ())
+            .map_err(|error| error.to_string()),
+        "runtime.inference.settle" => InferenceSettleParams::deserialize(params)
+            .map(|_| ())
+            .map_err(|error| error.to_string()),
+        "runtime.mcp.interaction.inspect" => McpInteractionReadParams::deserialize(params)
+            .map(|_| ())
+            .map_err(|error| error.to_string()),
+        "runtime.mcp.interaction.context" => McpInteractionReadParams::deserialize(params)
+            .map(|_| ())
+            .map_err(|error| error.to_string()),
         "runtime.mcp.interaction.delivery.released" => {
-            serde_json::from_value::<McpInteractionControlParams>(params.clone())
+            McpInteractionControlParams::deserialize(params)
                 .map(|_| ())
                 .map_err(|error| error.to_string())
         }
-        "runtime.mcp.sampling.review_output" => {
-            serde_json::from_value::<McpSamplingOutputReviewParams>(params.clone())
-                .map(|_| ())
-                .map_err(|error| error.to_string())
-        }
+        "runtime.mcp.sampling.review_output" => McpSamplingOutputReviewParams::deserialize(params)
+            .map(|_| ())
+            .map_err(|error| error.to_string()),
         "runtime.mcp.sampling.review_request" => {
-            serde_json::from_value::<McpSamplingRequestReviewParams>(params.clone())
+            McpSamplingRequestReviewParams::deserialize(params)
                 .map(|_| ())
                 .map_err(|error| error.to_string())
         }
-        "runtime.mcp.sampling.generate" => {
-            serde_json::from_value::<McpSamplingGenerateParams>(params.clone())
-                .map(|_| ())
-                .map_err(|error| error.to_string())
-        }
-        "runtime.mcp.interaction.open" => {
-            serde_json::from_value::<McpInteractionOpenParams>(params.clone())
-                .map(|_| ())
-                .map_err(|error| error.to_string())
-        }
-        "runtime.mcp.interaction.error.open" => {
-            serde_json::from_value::<McpInteractionErrorOpenParams>(params.clone())
-                .map(|_| ())
-                .map_err(|error| error.to_string())
-        }
-        "runtime.mcp.interaction.list" => {
-            serde_json::from_value::<McpInteractionListParams>(params.clone())
-                .map(|_| ())
-                .map_err(|error| error.to_string())
-        }
-        "runtime.mcp.interaction.read" => {
-            serde_json::from_value::<McpInteractionReadParams>(params.clone())
-                .map(|_| ())
-                .map_err(|error| error.to_string())
-        }
-        "runtime.mcp.interaction.respond" => {
-            serde_json::from_value::<McpInteractionRespondParams>(params.clone())
-                .map(|_| ())
-                .map_err(|error| error.to_string())
-        }
-        "runtime.mcp.interaction.pending" => {
-            serde_json::from_value::<KernelEmptyParams>(params.clone())
-                .map(|_| ())
-                .map_err(|error| error.to_string())
-        }
+        "runtime.mcp.sampling.generate" => McpSamplingGenerateParams::deserialize(params)
+            .map(|_| ())
+            .map_err(|error| error.to_string()),
+        "runtime.mcp.interaction.open" => McpInteractionOpenParams::deserialize(params)
+            .map(|_| ())
+            .map_err(|error| error.to_string()),
+        "runtime.mcp.interaction.error.open" => McpInteractionErrorOpenParams::deserialize(params)
+            .map(|_| ())
+            .map_err(|error| error.to_string()),
+        "runtime.mcp.interaction.list" => McpInteractionListParams::deserialize(params)
+            .map(|_| ())
+            .map_err(|error| error.to_string()),
+        "runtime.mcp.interaction.read" => McpInteractionReadParams::deserialize(params)
+            .map(|_| ())
+            .map_err(|error| error.to_string()),
+        "runtime.mcp.interaction.respond" => McpInteractionRespondParams::deserialize(params)
+            .map(|_| ())
+            .map_err(|error| error.to_string()),
+        "runtime.mcp.interaction.pending" => KernelEmptyParams::deserialize(params)
+            .map(|_| ())
+            .map_err(|error| error.to_string()),
         "runtime.mcp.interaction.response.begin" => {
-            serde_json::from_value::<McpInteractionControlParams>(params.clone())
+            McpInteractionControlParams::deserialize(params)
                 .map(|_| ())
                 .map_err(|error| error.to_string())
         }
         "runtime.mcp.interaction.response.settle" => {
-            serde_json::from_value::<McpInteractionSettleParams>(params.clone())
+            McpInteractionSettleParams::deserialize(params)
                 .map(|_| ())
                 .map_err(|error| error.to_string())
         }
-        "runtime.mcp.interaction.close" => {
-            serde_json::from_value::<McpInteractionCloseParams>(params.clone())
-                .map(|_| ())
-                .map_err(|error| error.to_string())
-        }
-        "runtime.mcp.interaction.complete" => {
-            serde_json::from_value::<McpInteractionControlParams>(params.clone())
-                .map(|_| ())
-                .map_err(|error| error.to_string())
-        }
-        "runtime.mcp.interaction.release_source" => {
-            serde_json::from_value::<RunParams>(params.clone())
-                .map(|_| ())
-                .map_err(|error| error.to_string())
-        }
-        "runtime.external.command" => {
-            serde_json::from_value::<KernelExternalCommandParams>(params.clone())
-                .map(|_| ())
-                .map_err(|error| error.to_string())
-        }
-        "runtime.managed_process.pending" => {
-            serde_json::from_value::<KernelEmptyParams>(params.clone())
-                .map(|_| ())
-                .map_err(|error| error.to_string())
-        }
-        "runtime.managed_process.terminal" => {
-            serde_json::from_value::<ManagedProcessTerminalParams>(params.clone())
-                .map(|_| ())
-                .map_err(|error| error.to_string())
-        }
-        "runtime.managed_process.cell" => {
-            serde_json::from_value::<ManagedProcessCellParams>(params.clone())
-                .map(|_| ())
-                .map_err(|error| error.to_string())
-        }
-        "runtime.managed_process.accept" => {
-            serde_json::from_value::<ManagedProcessAcceptParams>(params.clone())
-                .map(|_| ())
-                .map_err(|error| error.to_string())
-        }
-        "runtime.managed_process.begin" => {
-            serde_json::from_value::<ManagedProcessBeginParams>(params.clone())
-                .map(|_| ())
-                .map_err(|error| error.to_string())
-        }
-        "runtime.computer.event.accept" => {
-            serde_json::from_value::<ComputerEventCommand>(params.clone())
-                .map(|_| ())
-                .map_err(|error| error.to_string())
-        }
-        "runtime.computer.event.cancel" => {
-            serde_json::from_value::<ComputerEventCancellation>(params.clone())
-                .map(|_| ())
-                .map_err(|error| error.to_string())
-        }
-        "runtime.computer.request.create" => {
-            serde_json::from_value::<ComputerRequestCreateParams>(params.clone())
-                .map(|_| ())
-                .map_err(|error| error.to_string())
-        }
-        "runtime.computer.request.list" => {
-            serde_json::from_value::<ComputerRequestListParams>(params.clone())
-                .map(|_| ())
-                .map_err(|error| error.to_string())
-        }
-        "runtime.computer.decision.begin" => {
-            serde_json::from_value::<ComputerDecisionBeginParams>(params.clone())
-                .map(|_| ())
-                .map_err(|error| error.to_string())
-        }
-        "runtime.computer.decision.settle" => {
-            serde_json::from_value::<ComputerDecisionSettleParams>(params.clone())
-                .map(|_| ())
-                .map_err(|error| error.to_string())
-        }
-        "runtime.computer.request.cancel" => {
-            serde_json::from_value::<ComputerRequestCancelParams>(params.clone())
-                .map(|_| ())
-                .map_err(|error| error.to_string())
-        }
-        "runtime.computer.request.reconcile" => {
-            serde_json::from_value::<ComputerRequestReconcileParams>(params.clone())
-                .map(|_| ())
-                .map_err(|error| error.to_string())
-        }
-        "runtime.computer.request.wait" => {
-            serde_json::from_value::<ComputerRequestWaitParams>(params.clone())
-                .map(|_| ())
-                .map_err(|error| error.to_string())
-        }
-        "runtime.tools.inspect" => {
-            serde_json::from_value::<NestedToolInspectParams>(params.clone())
-                .map(|_| ())
-                .map_err(|error| error.to_string())
-        }
-        "runtime.tools.invoke" => serde_json::from_value::<NestedToolInvokeParams>(params.clone())
+        "runtime.mcp.interaction.close" => McpInteractionCloseParams::deserialize(params)
             .map(|_| ())
             .map_err(|error| error.to_string()),
-        "runtime.computer.scope" => serde_json::from_value::<ComputerScopeParams>(params.clone())
+        "runtime.mcp.interaction.complete" => McpInteractionControlParams::deserialize(params)
             .map(|_| ())
             .map_err(|error| error.to_string()),
-        "runtime.research.scopes" => serde_json::from_value::<ResearchScopeParams>(params.clone())
+        "runtime.mcp.interaction.release_source" => RunParams::deserialize(params)
             .map(|_| ())
             .map_err(|error| error.to_string()),
-        "runtime.host_job.begin" => serde_json::from_value::<HostJobBeginParams>(params.clone())
+        "runtime.external.command" => KernelExternalCommandParams::deserialize(params)
             .map(|_| ())
             .map_err(|error| error.to_string()),
-        "runtime.host_job.code_exchange.queue" => {
-            serde_json::from_value::<CodeExchangeQueueParams>(params.clone())
-                .map(|_| ())
-                .map_err(|error| error.to_string())
-        }
-        "runtime.host_job.code_exchange.control" => {
-            serde_json::from_value::<CodeExchangeControlParams>(params.clone())
-                .map(|_| ())
-                .map_err(|error| error.to_string())
-        }
-        "runtime.host_job.code_exchange.request" => {
-            serde_json::from_value::<OperationParams>(params.clone())
-                .map(|_| ())
-                .map_err(|error| error.to_string())
-        }
-        "runtime.host_job.code_exchange.pending" => {
-            serde_json::from_value::<KernelEmptyParams>(params.clone())
-                .map(|_| ())
-                .map_err(|error| error.to_string())
-        }
-        "runtime.host_job.user" => serde_json::from_value::<HostJobUserParams>(params.clone())
+        "runtime.managed_process.pending" => KernelEmptyParams::deserialize(params)
             .map(|_| ())
             .map_err(|error| error.to_string()),
-        "runtime.host_job.accept" => serde_json::from_value::<HostJobAcceptParams>(params.clone())
+        "runtime.managed_process.terminal" => ManagedProcessTerminalParams::deserialize(params)
             .map(|_| ())
             .map_err(|error| error.to_string()),
-        "runtime.host_job.sources" => serde_json::from_value::<RunParams>(params.clone())
+        "runtime.managed_process.cell" => ManagedProcessCellParams::deserialize(params)
             .map(|_| ())
             .map_err(|error| error.to_string()),
-        "runtime.host_job.pending" => serde_json::from_value::<KernelEmptyParams>(params.clone())
+        "runtime.managed_process.accept" => ManagedProcessAcceptParams::deserialize(params)
             .map(|_| ())
             .map_err(|error| error.to_string()),
-        "runtime.host_job.acceptance" => serde_json::from_value::<OperationParams>(params.clone())
+        "runtime.managed_process.begin" => ManagedProcessBeginParams::deserialize(params)
             .map(|_| ())
             .map_err(|error| error.to_string()),
-        "runtime.host_job.terminal" => {
-            serde_json::from_value::<HostJobTerminalParams>(params.clone())
-                .map(|_| ())
-                .map_err(|error| error.to_string())
-        }
-        "runtime.host_job.observe" => {
-            serde_json::from_value::<HostJobObserveParams>(params.clone())
-                .map(|_| ())
-                .map_err(|error| error.to_string())
-        }
-        "runtime.calendar.projects" => serde_json::from_value::<KernelEmptyParams>(params.clone())
+        "runtime.computer.event.accept" => ComputerEventCommand::deserialize(params)
             .map(|_| ())
             .map_err(|error| error.to_string()),
-        "runtime.calendar.sync" => serde_json::from_value::<CalendarSyncParams>(params.clone())
+        "runtime.computer.event.cancel" => ComputerEventCancellation::deserialize(params)
             .map(|_| ())
             .map_err(|error| error.to_string()),
-        "runtime.calendar.list" => serde_json::from_value::<CalendarProjectParams>(params.clone())
+        "runtime.computer.request.create" => ComputerRequestCreateParams::deserialize(params)
             .map(|_| ())
             .map_err(|error| error.to_string()),
-        "runtime.calendar.occurrences" => {
-            serde_json::from_value::<CalendarDefinitionParams>(params.clone())
-                .map(|_| ())
-                .map_err(|error| error.to_string())
-        }
-        "runtime.calendar.run" => serde_json::from_value::<CalendarRunParams>(params.clone())
+        "runtime.computer.request.list" => ComputerRequestListParams::deserialize(params)
             .map(|_| ())
             .map_err(|error| error.to_string()),
-        "runtime.calendar.prepare" => {
-            serde_json::from_value::<CalendarOccurrenceParams>(params.clone())
-                .map(|_| ())
-                .map_err(|error| error.to_string())
-        }
+        "runtime.computer.decision.begin" => ComputerDecisionBeginParams::deserialize(params)
+            .map(|_| ())
+            .map_err(|error| error.to_string()),
+        "runtime.computer.decision.settle" => ComputerDecisionSettleParams::deserialize(params)
+            .map(|_| ())
+            .map_err(|error| error.to_string()),
+        "runtime.computer.request.cancel" => ComputerRequestCancelParams::deserialize(params)
+            .map(|_| ())
+            .map_err(|error| error.to_string()),
+        "runtime.computer.request.reconcile" => ComputerRequestReconcileParams::deserialize(params)
+            .map(|_| ())
+            .map_err(|error| error.to_string()),
+        "runtime.computer.request.wait" => ComputerRequestWaitParams::deserialize(params)
+            .map(|_| ())
+            .map_err(|error| error.to_string()),
+        "runtime.tools.inspect" => NestedToolInspectParams::deserialize(params)
+            .map(|_| ())
+            .map_err(|error| error.to_string()),
+        "runtime.tools.invoke" => NestedToolInvokeParams::deserialize(params)
+            .map(|_| ())
+            .map_err(|error| error.to_string()),
+        "runtime.computer.scope" => ComputerScopeParams::deserialize(params)
+            .map(|_| ())
+            .map_err(|error| error.to_string()),
+        "runtime.research.scopes" => ResearchScopeParams::deserialize(params)
+            .map(|_| ())
+            .map_err(|error| error.to_string()),
+        "runtime.host_job.begin" => HostJobBeginParams::deserialize(params)
+            .map(|_| ())
+            .map_err(|error| error.to_string()),
+        "runtime.host_job.code_exchange.queue" => CodeExchangeQueueParams::deserialize(params)
+            .map(|_| ())
+            .map_err(|error| error.to_string()),
+        "runtime.host_job.code_exchange.control" => CodeExchangeControlParams::deserialize(params)
+            .map(|_| ())
+            .map_err(|error| error.to_string()),
+        "runtime.host_job.code_exchange.request" => OperationParams::deserialize(params)
+            .map(|_| ())
+            .map_err(|error| error.to_string()),
+        "runtime.host_job.code_exchange.pending" => KernelEmptyParams::deserialize(params)
+            .map(|_| ())
+            .map_err(|error| error.to_string()),
+        "runtime.host_job.user" => HostJobUserParams::deserialize(params)
+            .map(|_| ())
+            .map_err(|error| error.to_string()),
+        "runtime.host_job.accept" => HostJobAcceptParams::deserialize(params)
+            .map(|_| ())
+            .map_err(|error| error.to_string()),
+        "runtime.host_job.sources" => RunParams::deserialize(params)
+            .map(|_| ())
+            .map_err(|error| error.to_string()),
+        "runtime.host_job.pending" => KernelEmptyParams::deserialize(params)
+            .map(|_| ())
+            .map_err(|error| error.to_string()),
+        "runtime.host_job.acceptance" => OperationParams::deserialize(params)
+            .map(|_| ())
+            .map_err(|error| error.to_string()),
+        "runtime.host_job.terminal" => HostJobTerminalParams::deserialize(params)
+            .map(|_| ())
+            .map_err(|error| error.to_string()),
+        "runtime.host_job.observe" => HostJobObserveParams::deserialize(params)
+            .map(|_| ())
+            .map_err(|error| error.to_string()),
+        "runtime.calendar.projects" => KernelEmptyParams::deserialize(params)
+            .map(|_| ())
+            .map_err(|error| error.to_string()),
+        "runtime.calendar.sync" => CalendarSyncParams::deserialize(params)
+            .map(|_| ())
+            .map_err(|error| error.to_string()),
+        "runtime.calendar.list" => CalendarProjectParams::deserialize(params)
+            .map(|_| ())
+            .map_err(|error| error.to_string()),
+        "runtime.calendar.occurrences" => CalendarDefinitionParams::deserialize(params)
+            .map(|_| ())
+            .map_err(|error| error.to_string()),
+        "runtime.calendar.run" => CalendarRunParams::deserialize(params)
+            .map(|_| ())
+            .map_err(|error| error.to_string()),
+        "runtime.calendar.prepare" => CalendarOccurrenceParams::deserialize(params)
+            .map(|_| ())
+            .map_err(|error| error.to_string()),
         "runtime.calendar.occurrence.control" => {
-            serde_json::from_value::<CalendarOccurrenceControlParams>(params.clone())
+            CalendarOccurrenceControlParams::deserialize(params)
                 .map(|_| ())
                 .map_err(|error| error.to_string())
         }
-        "runtime.calendar.calculated" => {
-            serde_json::from_value::<CalendarCalculatedParams>(params.clone())
-                .map(|_| ())
-                .map_err(|error| error.to_string())
-        }
-        "runtime.calendar.admit" => serde_json::from_value::<CalendarAdmitParams>(params.clone())
+        "runtime.calendar.calculated" => CalendarCalculatedParams::deserialize(params)
+            .map(|_| ())
+            .map_err(|error| error.to_string()),
+        "runtime.calendar.admit" => CalendarAdmitParams::deserialize(params)
             .map(|_| ())
             .map_err(|error| error.to_string()),
         "runtime.calendar.preparation.failed" => {
-            serde_json::from_value::<CalendarPreparationFailedParams>(params.clone())
+            CalendarPreparationFailedParams::deserialize(params)
                 .map(|_| ())
                 .map_err(|error| error.to_string())
         }
-        "runtime.calendar.pending" => serde_json::from_value::<KernelEmptyParams>(params.clone())
+        "runtime.calendar.pending" => KernelEmptyParams::deserialize(params)
             .map(|_| ())
             .map_err(|error| error.to_string()),
-        "runtime.calendar.calculation.retry" => {
-            serde_json::from_value::<CalendarCalculationRetryParams>(params.clone())
-                .map(|_| ())
-                .map_err(|error| error.to_string())
-        }
-        "runtime.goal.start" => serde_json::from_value::<GoalStartParams>(params.clone())
+        "runtime.calendar.calculation.retry" => CalendarCalculationRetryParams::deserialize(params)
             .map(|_| ())
             .map_err(|error| error.to_string()),
-        "runtime.goal.update" => serde_json::from_value::<GoalUpdateParams>(params.clone())
+        "runtime.goal.start" => GoalStartParams::deserialize(params)
             .map(|_| ())
             .map_err(|error| error.to_string()),
-        "runtime.goal.control" => serde_json::from_value::<GoalControlParams>(params.clone())
+        "runtime.goal.update" => GoalUpdateParams::deserialize(params)
             .map(|_| ())
             .map_err(|error| error.to_string()),
-        "runtime.goal.list" => serde_json::from_value::<ThreadParams>(params.clone())
+        "runtime.goal.control" => GoalControlParams::deserialize(params)
             .map(|_| ())
             .map_err(|error| error.to_string()),
-        "runtime.resources.refresh" => {
-            serde_json::from_value::<ResourceRefreshParams>(params.clone())
-                .map(|_| ())
-                .map_err(|error| error.to_string())
-        }
-        "runtime.resources.snapshot" => {
-            serde_json::from_value::<ResourceSnapshotParams>(params.clone())
-                .map(|_| ())
-                .map_err(|error| error.to_string())
-        }
-        "runtime.followup.registrations.pending" => {
-            serde_json::from_value::<FollowupPendingParams>(params.clone())
-                .map(|_| ())
-                .map_err(|error| error.to_string())
-        }
+        "runtime.goal.list" => ThreadParams::deserialize(params)
+            .map(|_| ())
+            .map_err(|error| error.to_string()),
+        "runtime.resources.refresh" => ResourceRefreshParams::deserialize(params)
+            .map(|_| ())
+            .map_err(|error| error.to_string()),
+        "runtime.resources.snapshot" => ResourceSnapshotParams::deserialize(params)
+            .map(|_| ())
+            .map_err(|error| error.to_string()),
+        "runtime.followup.registrations.pending" => FollowupPendingParams::deserialize(params)
+            .map(|_| ())
+            .map_err(|error| error.to_string()),
         "runtime.followup.registration.cancel" => {
-            serde_json::from_value::<FollowupRegistrationCancelParams>(params.clone())
+            FollowupRegistrationCancelParams::deserialize(params)
                 .map(|_| ())
                 .map_err(|error| error.to_string())
         }
-        "runtime.followup.register" => {
-            serde_json::from_value::<FollowupRegisterAdmissionParams>(params.clone())
-                .map(|_| ())
-                .map_err(|error| error.to_string())
-        }
-        "runtime.followup.files" => serde_json::from_value::<FollowupFilesParams>(params.clone())
+        "runtime.followup.register" => FollowupRegisterAdmissionParams::deserialize(params)
             .map(|_| ())
             .map_err(|error| error.to_string()),
-        "runtime.followup.metrics" => {
-            serde_json::from_value::<FollowupMetricWorksParams>(params.clone())
-                .map(|_| ())
-                .map_err(|error| error.to_string())
-        }
-        "runtime.followup.metric.observe" => {
-            serde_json::from_value::<FollowupMetricObserveParams>(params.clone())
-                .map(|_| ())
-                .map_err(|error| error.to_string())
-        }
-        "runtime.followup.research" => {
-            serde_json::from_value::<FollowupResearchWorksParams>(params.clone())
-                .map(|_| ())
-                .map_err(|error| error.to_string())
-        }
-        "runtime.followup.research.observe" => {
-            serde_json::from_value::<FollowupResearchObserveParams>(params.clone())
-                .map(|_| ())
-                .map_err(|error| error.to_string())
-        }
-        "runtime.followup.log.observe" => {
-            serde_json::from_value::<FollowupLogObserveParams>(params.clone())
-                .map(|_| ())
-                .map_err(|error| error.to_string())
-        }
-        "runtime.followup.file.observe" => {
-            serde_json::from_value::<FollowupFileObserveParams>(params.clone())
-                .map(|_| ())
-                .map_err(|error| error.to_string())
-        }
-        "runtime.followup.file.release" => {
-            serde_json::from_value::<FollowupFileReleaseParams>(params.clone())
-                .map(|_| ())
-                .map_err(|error| error.to_string())
-        }
-        "runtime.followup.list" => serde_json::from_value::<ThreadParams>(params.clone())
+        "runtime.followup.files" => FollowupFilesParams::deserialize(params)
             .map(|_| ())
             .map_err(|error| error.to_string()),
-        "runtime.followup.get" => serde_json::from_value::<FollowupGetParams>(params.clone())
+        "runtime.followup.metrics" => FollowupMetricWorksParams::deserialize(params)
             .map(|_| ())
             .map_err(|error| error.to_string()),
-        "runtime.followup.occurrences" => {
-            serde_json::from_value::<FollowupOccurrencesParams>(params.clone())
-                .map(|_| ())
-                .map_err(|error| error.to_string())
-        }
-        "runtime.followup.occurrence" => {
-            serde_json::from_value::<FollowupOccurrenceGetParams>(params.clone())
-                .map(|_| ())
-                .map_err(|error| error.to_string())
-        }
-        "runtime.followup.update" => serde_json::from_value::<FollowupUpdateParams>(params.clone())
+        "runtime.followup.metric.observe" => FollowupMetricObserveParams::deserialize(params)
             .map(|_| ())
             .map_err(|error| error.to_string()),
-        "runtime.followup.control" => {
-            serde_json::from_value::<FollowupControlParams>(params.clone())
-                .map(|_| ())
-                .map_err(|error| error.to_string())
-        }
-        "runtime.branch.recovery.range" => {
-            serde_json::from_value::<RecoveryRangeParams>(params.clone())
-                .map(|_| ())
-                .map_err(|error| error.to_string())
-        }
-        "runtime.run.recovery" => serde_json::from_value::<RunParams>(params.clone())
+        "runtime.followup.research" => FollowupResearchWorksParams::deserialize(params)
             .map(|_| ())
             .map_err(|error| error.to_string()),
-        "runtime.recovery.labels" => serde_json::from_value::<RecoveryLabelsParams>(params.clone())
+        "runtime.followup.research.observe" => FollowupResearchObserveParams::deserialize(params)
             .map(|_| ())
             .map_err(|error| error.to_string()),
-        "runtime.branch.navigation.prepare" => {
-            serde_json::from_value::<NavigationSelectParams>(params.clone())
-                .map(|_| ())
-                .map_err(|error| error.to_string())
-        }
-        "runtime.branch.navigate" => serde_json::from_value::<NavigationParams>(params.clone())
+        "runtime.followup.log.observe" => FollowupLogObserveParams::deserialize(params)
             .map(|_| ())
             .map_err(|error| error.to_string()),
-        "runtime.branch.navigation.receipt" => {
-            serde_json::from_value::<NavigationReceiptParams>(params.clone())
-                .map(|_| ())
-                .map_err(|error| error.to_string())
-        }
-        "runtime.branch.recovery.workspaces" => {
-            serde_json::from_value::<NavigationReceiptParams>(params.clone())
-                .map(|_| ())
-                .map_err(|error| error.to_string())
-        }
-        "runtime.branch.recovery.sources" => {
-            serde_json::from_value::<NavigationReceiptParams>(params.clone())
-                .map(|_| ())
-                .map_err(|error| error.to_string())
-        }
-        "runtime.operation.recovery.anchor" => {
-            serde_json::from_value::<OperationInspectParams>(params.clone())
-                .map(|_| ())
-                .map_err(|error| error.to_string())
-        }
-        "runtime.branch.fork" => serde_json::from_value::<BranchForkParams>(params.clone())
+        "runtime.followup.file.observe" => FollowupFileObserveParams::deserialize(params)
             .map(|_| ())
             .map_err(|error| error.to_string()),
-        "runtime.branch.delete" => serde_json::from_value::<BranchDeleteParams>(params.clone())
+        "runtime.followup.file.release" => FollowupFileReleaseParams::deserialize(params)
             .map(|_| ())
             .map_err(|error| error.to_string()),
-        "runtime.plan.view" => serde_json::from_value::<PlanViewParams>(params.clone())
+        "runtime.followup.list" => ThreadParams::deserialize(params)
             .map(|_| ())
             .map_err(|error| error.to_string()),
-        "runtime.plan.contains" => serde_json::from_value::<PlanContainsParams>(params.clone())
+        "runtime.followup.get" => FollowupGetParams::deserialize(params)
             .map(|_| ())
             .map_err(|error| error.to_string()),
-        "runtime.context_job.preview" => {
-            serde_json::from_value::<ContextJobPreviewParams>(params.clone())
-                .map(|_| ())
-                .map_err(|error| error.to_string())
-        }
-        "runtime.context_job.create" => {
-            serde_json::from_value::<ContextJobCreateParams>(params.clone())
-                .map(|_| ())
-                .map_err(|error| error.to_string())
-        }
-        "runtime.context_job.inspect" => serde_json::from_value::<RunParams>(params.clone())
+        "runtime.followup.occurrences" => FollowupOccurrencesParams::deserialize(params)
             .map(|_| ())
             .map_err(|error| error.to_string()),
-        "runtime.context_job.list" => serde_json::from_value::<HistoryParams>(params.clone())
+        "runtime.followup.occurrence" => FollowupOccurrenceGetParams::deserialize(params)
             .map(|_| ())
             .map_err(|error| error.to_string()),
-        "runtime.context_job.publish" => serde_json::from_value::<RunParams>(params.clone())
+        "runtime.followup.update" => FollowupUpdateParams::deserialize(params)
             .map(|_| ())
             .map_err(|error| error.to_string()),
-        "runtime.context_job.resume" => serde_json::from_value::<RunParams>(params.clone())
+        "runtime.followup.control" => FollowupControlParams::deserialize(params)
             .map(|_| ())
             .map_err(|error| error.to_string()),
-        "runtime.context.inspect" => serde_json::from_value::<ContextInspectParams>(params.clone())
+        "runtime.branch.recovery.range" => RecoveryRangeParams::deserialize(params)
             .map(|_| ())
             .map_err(|error| error.to_string()),
-        "runtime.context.refresh" => serde_json::from_value::<ContextRefreshParams>(params.clone())
+        "runtime.run.recovery" => RunParams::deserialize(params)
             .map(|_| ())
             .map_err(|error| error.to_string()),
-        "runtime.memory.reconcile" => serde_json::from_value::<RunParams>(params.clone())
+        "runtime.recovery.labels" => RecoveryLabelsParams::deserialize(params)
             .map(|_| ())
             .map_err(|error| error.to_string()),
-        "runtime.plan.reconcile" => serde_json::from_value::<RunParams>(params.clone())
+        "runtime.branch.navigation.prepare" => NavigationSelectParams::deserialize(params)
             .map(|_| ())
             .map_err(|error| error.to_string()),
-        "runtime.history.page" => serde_json::from_value::<HistoryPageParams>(params.clone())
+        "runtime.branch.navigate" => NavigationParams::deserialize(params)
             .map(|_| ())
             .map_err(|error| error.to_string()),
-        "runtime.thread.tree" => serde_json::from_value::<ConversationTreeParams>(params.clone())
+        "runtime.branch.navigation.receipt" => NavigationReceiptParams::deserialize(params)
             .map(|_| ())
             .map_err(|error| error.to_string()),
-        "runtime.history.body" => serde_json::from_value::<HistoryBodyParams>(params.clone())
+        "runtime.branch.recovery.workspaces" => NavigationReceiptParams::deserialize(params)
             .map(|_| ())
             .map_err(|error| error.to_string()),
-        "runtime.output.media.read" => serde_json::from_value::<MediaReadParams>(params.clone())
+        "runtime.branch.recovery.sources" => NavigationReceiptParams::deserialize(params)
             .map(|_| ())
             .map_err(|error| error.to_string()),
-        "runtime.thread.operations.active" => {
-            serde_json::from_value::<ThreadOperationsParams>(params.clone())
-                .map(|_| ())
-                .map_err(|error| error.to_string())
-        }
-        "runtime.host_tool.reconcile" => {
-            serde_json::from_value::<HostToolReconcileParams>(params.clone())
-                .map(|_| ())
-                .map_err(|error| error.to_string())
-        }
-        "runtime.run.reconcile" => serde_json::from_value::<RunReconcileParams>(params.clone())
+        "runtime.operation.recovery.anchor" => OperationInspectParams::deserialize(params)
             .map(|_| ())
             .map_err(|error| error.to_string()),
-        "runtime.launch.fail" => serde_json::from_value::<LaunchFailedParams>(params.clone())
+        "runtime.branch.fork" => BranchForkParams::deserialize(params)
             .map(|_| ())
             .map_err(|error| error.to_string()),
-        "runtime.thread.inspect" => serde_json::from_value::<ThreadParams>(params.clone())
+        "runtime.branch.delete" => BranchDeleteParams::deserialize(params)
             .map(|_| ())
             .map_err(|error| error.to_string()),
-        "runtime.thread.list" => serde_json::from_value::<KernelEmptyParams>(params.clone())
+        "runtime.plan.view" => PlanViewParams::deserialize(params)
             .map(|_| ())
             .map_err(|error| error.to_string()),
-        "runtime.thread.usage" => serde_json::from_value::<ThreadUsageParams>(params.clone())
+        "runtime.plan.contains" => PlanContainsParams::deserialize(params)
             .map(|_| ())
             .map_err(|error| error.to_string()),
-        "runtime.usage.summary" => serde_json::from_value::<UsageSummaryParams>(params.clone())
+        "runtime.context_job.preview" => ContextJobPreviewParams::deserialize(params)
             .map(|_| ())
             .map_err(|error| error.to_string()),
-        "runtime.model.presentations" => {
-            serde_json::from_value::<ModelPresentationParams>(params.clone())
-                .map(|_| ())
-                .map_err(|error| error.to_string())
-        }
-        "runtime.thread.catalog.list" => {
-            serde_json::from_value::<ThreadCatalogQuery>(params.clone())
-                .map(|_| ())
-                .map_err(|error| error.to_string())
-        }
-        "runtime.bot.session.recent" => {
-            serde_json::from_value::<BotRecentSessionParams>(params.clone())
-                .map(|_| ())
-                .map_err(|error| error.to_string())
-        }
-        "runtime.thread.attention.read" => serde_json::from_value::<PrincipalQuery>(params.clone())
+        "runtime.context_job.create" => ContextJobCreateParams::deserialize(params)
             .map(|_| ())
             .map_err(|error| error.to_string()),
-        "runtime.branch.workspace.set" => {
-            serde_json::from_value::<SetBranchWorkspace>(params.clone())
-                .map(|_| ())
-                .map_err(|error| error.to_string())
-        }
-        "runtime.thread.update" => {
-            serde_json::from_value::<ThreadMetadataUpdateParams>(params.clone())
-                .map(|_| ())
-                .map_err(|error| error.to_string())
-        }
-        "runtime.thread.title.prepare" => {
-            serde_json::from_value::<ThreadTitlePrepareParams>(params.clone())
-                .map(|_| ())
-                .map_err(|error| error.to_string())
-        }
-        "runtime.thread.title.finish" => {
-            serde_json::from_value::<ThreadTitleFinishParams>(params.clone())
-                .map(|_| ())
-                .map_err(|error| error.to_string())
-        }
-        "runtime.thread.delete" => serde_json::from_value::<ThreadDeleteParams>(params.clone())
+        "runtime.context_job.inspect" => RunParams::deserialize(params)
             .map(|_| ())
             .map_err(|error| error.to_string()),
-        "runtime.thread.read" => serde_json::from_value::<ThreadReadPositionParams>(params.clone())
+        "runtime.context_job.list" => HistoryParams::deserialize(params)
             .map(|_| ())
             .map_err(|error| error.to_string()),
-        "runtime.input.enqueue" => serde_json::from_value::<InputEnqueueParams>(params.clone())
+        "runtime.context_job.publish" => RunParams::deserialize(params)
             .map(|_| ())
             .map_err(|error| error.to_string()),
-        "runtime.input.enqueueReceipt" => {
-            serde_json::from_value::<InputEnqueueParams>(params.clone())
-                .map(|_| ())
-                .map_err(|error| error.to_string())
-        }
-        "runtime.input.edit" => serde_json::from_value::<InputEditParams>(params.clone())
+        "runtime.context_job.resume" => RunParams::deserialize(params)
             .map(|_| ())
             .map_err(|error| error.to_string()),
-        "runtime.input.sendNow" => serde_json::from_value::<InputSendNowParams>(params.clone())
+        "runtime.context.inspect" => ContextInspectParams::deserialize(params)
             .map(|_| ())
             .map_err(|error| error.to_string()),
-        "runtime.input.cancel" => serde_json::from_value::<InputCancelParams>(params.clone())
+        "runtime.context.refresh" => ContextRefreshParams::deserialize(params)
             .map(|_| ())
             .map_err(|error| error.to_string()),
-        "runtime.input.inspect" => serde_json::from_value::<InputHandleParams>(params.clone())
+        "runtime.memory.reconcile" => RunParams::deserialize(params)
             .map(|_| ())
             .map_err(|error| error.to_string()),
-        "runtime.input.list" => serde_json::from_value::<HistoryParams>(params.clone())
+        "runtime.plan.reconcile" => RunParams::deserialize(params)
             .map(|_| ())
             .map_err(|error| error.to_string()),
-        "runtime.launch.select" => serde_json::from_value::<LaunchSelectParams>(params.clone())
+        "runtime.history.page" => HistoryPageParams::deserialize(params)
             .map(|_| ())
             .map_err(|error| error.to_string()),
-        "runtime.launch.mcp.prepare" => serde_json::from_value::<McpPrepareParams>(params.clone())
+        "runtime.thread.tree" => ConversationTreeParams::deserialize(params)
             .map(|_| ())
             .map_err(|error| error.to_string()),
-        "runtime.launch.extensions.prepare" => {
-            serde_json::from_value::<ExtensionPrepareParams>(params.clone())
-                .map(|_| ())
-                .map_err(|error| error.to_string())
-        }
-        "runtime.tools.select" => serde_json::from_value::<ToolSelectParams>(params.clone())
+        "runtime.history.body" => HistoryBodyParams::deserialize(params)
             .map(|_| ())
             .map_err(|error| error.to_string()),
-        "runtime.tools.ready" => serde_json::from_value::<ToolReadyParams>(params.clone())
+        "runtime.output.media.read" => MediaReadParams::deserialize(params)
             .map(|_| ())
             .map_err(|error| error.to_string()),
-        "runtime.launch.policy.prepare" => {
-            serde_json::from_value::<PolicyPrepareParams>(params.clone())
-                .map(|_| ())
-                .map_err(|error| error.to_string())
-        }
-        "runtime.policy.select" => serde_json::from_value::<PolicySelectParams>(params.clone())
+        "runtime.thread.operations.active" => ThreadOperationsParams::deserialize(params)
             .map(|_| ())
             .map_err(|error| error.to_string()),
-        "runtime.policy.ready" => serde_json::from_value::<PolicyReadyParams>(params.clone())
+        "runtime.host_tool.reconcile" => HostToolReconcileParams::deserialize(params)
             .map(|_| ())
             .map_err(|error| error.to_string()),
-        "runtime.policy.cancel" => serde_json::from_value::<PolicyCancelParams>(params.clone())
+        "runtime.run.reconcile" => RunReconcileParams::deserialize(params)
             .map(|_| ())
             .map_err(|error| error.to_string()),
-        "runtime.policy.fail" => serde_json::from_value::<PolicyFailParams>(params.clone())
+        "runtime.launch.fail" => LaunchFailedParams::deserialize(params)
             .map(|_| ())
             .map_err(|error| error.to_string()),
-        "runtime.policy.inspect" => serde_json::from_value::<RunParams>(params.clone())
+        "runtime.thread.inspect" => ThreadParams::deserialize(params)
             .map(|_| ())
             .map_err(|error| error.to_string()),
-        "runtime.launch.inspect" => serde_json::from_value::<RunParams>(params.clone())
+        "runtime.thread.list" => KernelEmptyParams::deserialize(params)
             .map(|_| ())
             .map_err(|error| error.to_string()),
-        "runtime.launch.list" => serde_json::from_value::<KernelEmptyParams>(params.clone())
+        "runtime.thread.usage" => ThreadUsageParams::deserialize(params)
             .map(|_| ())
             .map_err(|error| error.to_string()),
-        "runtime.run.start" => serde_json::from_value::<RunStartParams>(params.clone())
+        "runtime.usage.summary" => UsageSummaryParams::deserialize(params)
             .map(|_| ())
             .map_err(|error| error.to_string()),
-        "runtime.launch.driver.prepare" => {
-            serde_json::from_value::<DriverPrepareParams>(params.clone())
-                .map(|_| ())
-                .map_err(|error| error.to_string())
-        }
-        "runtime.driver.model" => serde_json::from_value::<DriverModelParams>(params.clone())
+        "runtime.model.presentations" => ModelPresentationParams::deserialize(params)
             .map(|_| ())
             .map_err(|error| error.to_string()),
-        "runtime.driver.tool" => serde_json::from_value::<DriverToolParams>(params.clone())
+        "runtime.thread.catalog.list" => ThreadCatalogQuery::deserialize(params)
             .map(|_| ())
             .map_err(|error| error.to_string()),
-        "runtime.driver.checkpoint" => {
-            serde_json::from_value::<DriverCheckpointParams>(params.clone())
-                .map(|_| ())
-                .map_err(|error| error.to_string())
-        }
-        "runtime.driver.deliver" => serde_json::from_value::<DriverDeliveryParams>(params.clone())
+        "runtime.bot.session.recent" => BotRecentSessionParams::deserialize(params)
             .map(|_| ())
             .map_err(|error| error.to_string()),
-        "runtime.driver.receipt" => serde_json::from_value::<DriverReceiptParams>(params.clone())
+        "runtime.thread.attention.read" => PrincipalQuery::deserialize(params)
             .map(|_| ())
             .map_err(|error| error.to_string()),
-        "runtime.driver.context" => serde_json::from_value::<DriverContextParams>(params.clone())
+        "runtime.branch.workspace.set" => SetBranchWorkspace::deserialize(params)
             .map(|_| ())
             .map_err(|error| error.to_string()),
-        "runtime.driver.finish" => serde_json::from_value::<DriverFinishParams>(params.clone())
+        "runtime.thread.update" => ThreadMetadataUpdateParams::deserialize(params)
             .map(|_| ())
             .map_err(|error| error.to_string()),
-        "runtime.driver.wait" => serde_json::from_value::<DriverWaitParams>(params.clone())
+        "runtime.thread.title.prepare" => ThreadTitlePrepareParams::deserialize(params)
             .map(|_| ())
             .map_err(|error| error.to_string()),
-        "runtime.driver.cancel" => serde_json::from_value::<DriverCancelParams>(params.clone())
+        "runtime.thread.title.finish" => ThreadTitleFinishParams::deserialize(params)
             .map(|_| ())
             .map_err(|error| error.to_string()),
-        "runtime.model.select" => serde_json::from_value::<ModelSelectParams>(params.clone())
+        "runtime.thread.delete" => ThreadDeleteParams::deserialize(params)
             .map(|_| ())
             .map_err(|error| error.to_string()),
-        "runtime.model.inspect" => serde_json::from_value::<RunParams>(params.clone())
+        "runtime.thread.read" => ThreadReadPositionParams::deserialize(params)
             .map(|_| ())
             .map_err(|error| error.to_string()),
-        "runtime.status" => serde_json::from_value::<RuntimeStatusParams>(params.clone())
+        "runtime.input.enqueue" => InputEnqueueParams::deserialize(params)
             .map(|_| ())
             .map_err(|error| error.to_string()),
-        "runtime.park.reserve" => serde_json::from_value::<KernelEmptyParams>(params.clone())
+        "runtime.input.enqueueReceipt" => InputEnqueueParams::deserialize(params)
             .map(|_| ())
             .map_err(|error| error.to_string()),
-        "runtime.park.release" => serde_json::from_value::<KernelEmptyParams>(params.clone())
+        "runtime.input.edit" => InputEditParams::deserialize(params)
             .map(|_| ())
             .map_err(|error| error.to_string()),
-        "runtime.inbox.reconcile" => serde_json::from_value::<InboxReconcileParams>(params.clone())
+        "runtime.input.sendNow" => InputSendNowParams::deserialize(params)
             .map(|_| ())
             .map_err(|error| error.to_string()),
-        "runtime.inbox.rejections" => {
-            serde_json::from_value::<InboxRejectionsParams>(params.clone())
-                .map(|_| ())
-                .map_err(|error| error.to_string())
-        }
-        "runtime.inbox.dismiss" => serde_json::from_value::<InboxDismissParams>(params.clone())
+        "runtime.input.cancel" => InputCancelParams::deserialize(params)
             .map(|_| ())
             .map_err(|error| error.to_string()),
-        "runtime.material.retention" => {
-            serde_json::from_value::<MaterialRetentionParams>(params.clone())
-                .map(|_| ())
-                .map_err(|error| error.to_string())
-        }
-        "runtime.source.retirement" => {
-            serde_json::from_value::<SourceRetirementParams>(params.clone())
-                .map(|_| ())
-                .map_err(|error| error.to_string())
-        }
-        "runtime.source.preparation" => {
-            serde_json::from_value::<SourcePreparationRetentionParams>(params.clone())
-                .map(|_| ())
-                .map_err(|error| error.to_string())
-        }
-        "runtime.content.collect" => serde_json::from_value::<KernelEmptyParams>(params.clone())
+        "runtime.input.inspect" => InputHandleParams::deserialize(params)
             .map(|_| ())
             .map_err(|error| error.to_string()),
-        "runtime.tokenizers.open" => {
-            serde_json::from_value::<KernelTokenizerOpenParams>(params.clone())
-                .map(|_| ())
-                .map_err(|error| error.to_string())
-        }
-        "runtime.retry.evaluate" => {
-            serde_json::from_value::<ModelRetryEvaluateParams>(params.clone())
-                .map(|_| ())
-                .map_err(|error| error.to_string())
-        }
-        "runtime.tokenizers.count" => {
-            serde_json::from_value::<KernelTokenizerCountParams>(params.clone())
-                .map(|_| ())
-                .map_err(|error| error.to_string())
-        }
-        "runtime.tokenizers.close" => {
-            serde_json::from_value::<KernelTokenizerLeaseParams>(params.clone())
-                .map(|_| ())
-                .map_err(|error| error.to_string())
-        }
-        "runtime.tokenizers.references" => {
-            serde_json::from_value::<KernelEmptyParams>(params.clone())
-                .map(|_| ())
-                .map_err(|error| error.to_string())
-        }
-        "runtime.admission.inspect" => {
-            serde_json::from_value::<AdmissionInspectParams>(params.clone())
-                .map(|_| ())
-                .map_err(|error| error.to_string())
-        }
-        "runtime.thread.create" => serde_json::from_value::<ThreadCreateParams>(params.clone())
+        "runtime.input.list" => HistoryParams::deserialize(params)
             .map(|_| ())
             .map_err(|error| error.to_string()),
-        "runtime.principals.initialize" => {
-            serde_json::from_value::<PrincipalInitializeParams>(params.clone())
-                .map(|_| ())
-                .map_err(|error| error.to_string())
-        }
-        "runtime.context.message_time.configure" => {
-            serde_json::from_value::<MessageTimeConfigParams>(params.clone())
-                .map(|_| ())
-                .map_err(|error| error.to_string())
-        }
-        "runtime.input.submit" => serde_json::from_value::<InputSubmitParams>(params.clone())
+        "runtime.launch.select" => LaunchSelectParams::deserialize(params)
             .map(|_| ())
             .map_err(|error| error.to_string()),
-        "runtime.input.receipt" => serde_json::from_value::<InputSubmitParams>(params.clone())
+        "runtime.launch.mcp.prepare" => McpPrepareParams::deserialize(params)
             .map(|_| ())
             .map_err(|error| error.to_string()),
-        "runtime.run.scope" => serde_json::from_value::<RunParams>(params.clone())
+        "runtime.launch.extensions.prepare" => ExtensionPrepareParams::deserialize(params)
             .map(|_| ())
             .map_err(|error| error.to_string()),
-        "runtime.run.inspect" => serde_json::from_value::<RunParams>(params.clone())
+        "runtime.tools.select" => ToolSelectParams::deserialize(params)
             .map(|_| ())
             .map_err(|error| error.to_string()),
-        "runtime.run.failure" => serde_json::from_value::<RunParams>(params.clone())
+        "runtime.tools.ready" => ToolReadyParams::deserialize(params)
             .map(|_| ())
             .map_err(|error| error.to_string()),
-        "runtime.run.cancel" => serde_json::from_value::<RunParams>(params.clone())
+        "runtime.launch.policy.prepare" => PolicyPrepareParams::deserialize(params)
             .map(|_| ())
             .map_err(|error| error.to_string()),
-        "runtime.run.resume" => serde_json::from_value::<RunResumeParams>(params.clone())
+        "runtime.policy.select" => PolicySelectParams::deserialize(params)
             .map(|_| ())
             .map_err(|error| error.to_string()),
-        "runtime.permission.open" => serde_json::from_value::<PermissionOpenParams>(params.clone())
+        "runtime.policy.ready" => PolicyReadyParams::deserialize(params)
             .map(|_| ())
             .map_err(|error| error.to_string()),
-        "runtime.permission.decide" => {
-            serde_json::from_value::<PermissionDecideParams>(params.clone())
-                .map(|_| ())
-                .map_err(|error| error.to_string())
-        }
-        "runtime.permission.consume" => {
-            serde_json::from_value::<PermissionOpenParams>(params.clone())
-                .map(|_| ())
-                .map_err(|error| error.to_string())
-        }
-        "runtime.question.answer" => serde_json::from_value::<QuestionAnswerParams>(params.clone())
+        "runtime.policy.cancel" => PolicyCancelParams::deserialize(params)
             .map(|_| ())
             .map_err(|error| error.to_string()),
-        "runtime.operation.inspect" => {
-            serde_json::from_value::<OperationInspectParams>(params.clone())
-                .map(|_| ())
-                .map_err(|error| error.to_string())
-        }
-        "runtime.operation.calls" => serde_json::from_value::<OperationParams>(params.clone())
+        "runtime.policy.fail" => PolicyFailParams::deserialize(params)
             .map(|_| ())
             .map_err(|error| error.to_string()),
-        "runtime.operation.status" => serde_json::from_value::<OperationParams>(params.clone())
+        "runtime.policy.inspect" => RunParams::deserialize(params)
             .map(|_| ())
             .map_err(|error| error.to_string()),
-        "runtime.operation.cancel" => serde_json::from_value::<OperationParams>(params.clone())
+        "runtime.launch.inspect" => RunParams::deserialize(params)
             .map(|_| ())
             .map_err(|error| error.to_string()),
-        "runtime.process.access" => {
-            serde_json::from_value::<RuntimeProcessAccessParams>(params.clone())
-                .map(|_| ())
-                .map_err(|error| error.to_string())
-        }
-        "runtime.events.read" => serde_json::from_value::<EventsParams>(params.clone())
+        "runtime.launch.list" => KernelEmptyParams::deserialize(params)
             .map(|_| ())
             .map_err(|error| error.to_string()),
-        "runtime.observer.read" => serde_json::from_value::<ObserverReadParams>(params.clone())
+        "runtime.run.start" => RunStartParams::deserialize(params)
             .map(|_| ())
             .map_err(|error| error.to_string()),
-        "runtime.observer.delivery" => {
-            serde_json::from_value::<ObserverDeliveryParams>(params.clone())
-                .map(|_| ())
-                .map_err(|error| error.to_string())
-        }
-        "process.subscribe" => {
-            serde_json::from_value::<KernelProcessSubscribeParams>(params.clone())
-                .map(|_| ())
-                .map_err(|error| error.to_string())
-        }
-        "process.subscription.ack" => {
-            serde_json::from_value::<KernelProcessSubscriptionAckParams>(params.clone())
-                .map(|_| ())
-                .map_err(|error| error.to_string())
-        }
-        "process.subscription.unsubscribe" => {
-            serde_json::from_value::<KernelProcessSubscriptionParams>(params.clone())
-                .map(|_| ())
-                .map_err(|error| error.to_string())
-        }
-        "process.spawn" => serde_json::from_value::<KernelProcessSpawnParams>(params.clone())
+        "runtime.launch.driver.prepare" => DriverPrepareParams::deserialize(params)
             .map(|_| ())
             .map_err(|error| error.to_string()),
-        "process.read" => serde_json::from_value::<KernelProcessReadParams>(params.clone())
+        "runtime.driver.model" => DriverModelParams::deserialize(params)
             .map(|_| ())
             .map_err(|error| error.to_string()),
-        "process.write" => serde_json::from_value::<KernelProcessWriteParams>(params.clone())
+        "runtime.driver.tool" => DriverToolParams::deserialize(params)
             .map(|_| ())
             .map_err(|error| error.to_string()),
-        "process.resize" => serde_json::from_value::<KernelProcessResizeParams>(params.clone())
+        "runtime.driver.checkpoint" => DriverCheckpointParams::deserialize(params)
             .map(|_| ())
             .map_err(|error| error.to_string()),
-        "process.interaction.inspect" => {
-            serde_json::from_value::<KernelProcessInteractionInspectParams>(params.clone())
-                .map(|_| ())
-                .map_err(|error| error.to_string())
-        }
-        "process.kill" => serde_json::from_value::<KernelProcessKillParams>(params.clone())
+        "runtime.driver.deliver" => DriverDeliveryParams::deserialize(params)
             .map(|_| ())
             .map_err(|error| error.to_string()),
-        "process.inspect" => serde_json::from_value::<KernelProcessHandleParams>(params.clone())
+        "runtime.driver.receipt" => DriverReceiptParams::deserialize(params)
             .map(|_| ())
             .map_err(|error| error.to_string()),
-        "process.list" => serde_json::from_value::<KernelProcessListParams>(params.clone())
+        "runtime.driver.context" => DriverContextParams::deserialize(params)
             .map(|_| ())
             .map_err(|error| error.to_string()),
-        "process.release" => serde_json::from_value::<KernelProcessHandleParams>(params.clone())
+        "runtime.driver.finish" => DriverFinishParams::deserialize(params)
             .map(|_| ())
             .map_err(|error| error.to_string()),
-        "kernel.handshake" => serde_json::from_value::<KernelHandshakeParams>(params.clone())
+        "runtime.driver.wait" => DriverWaitParams::deserialize(params)
             .map(|_| ())
             .map_err(|error| error.to_string()),
-        "kernel.ping" => serde_json::from_value::<KernelEmptyParams>(params.clone())
+        "runtime.driver.cancel" => DriverCancelParams::deserialize(params)
             .map(|_| ())
             .map_err(|error| error.to_string()),
-        "kernel.shutdown" => serde_json::from_value::<KernelEmptyParams>(params.clone())
+        "runtime.model.select" => ModelSelectParams::deserialize(params)
             .map(|_| ())
             .map_err(|error| error.to_string()),
-        "storage.health" => serde_json::from_value::<KernelHealthParams>(params.clone())
+        "runtime.model.inspect" => RunParams::deserialize(params)
             .map(|_| ())
             .map_err(|error| error.to_string()),
-        "source.handoff.claim" => {
-            serde_json::from_value::<KernelSourceHandoffClaimParams>(params.clone())
-                .map(|_| ())
-                .map_err(|error| error.to_string())
-        }
-        "authority.grant.issue" => serde_json::from_value::<KernelGrantIssueParams>(params.clone())
+        "runtime.status" => RuntimeStatusParams::deserialize(params)
             .map(|_| ())
             .map_err(|error| error.to_string()),
-        "authority.grant.revoke" => {
-            serde_json::from_value::<KernelGrantTargetParams>(params.clone())
-                .map(|_| ())
-                .map_err(|error| error.to_string())
-        }
-        "authority.grant.retire" => {
-            serde_json::from_value::<KernelGrantRetireParams>(params.clone())
-                .map(|_| ())
-                .map_err(|error| error.to_string())
-        }
-        "storage.snapshot" => serde_json::from_value::<KernelSnapshotParams>(params.clone())
+        "runtime.park.reserve" => KernelEmptyParams::deserialize(params)
             .map(|_| ())
             .map_err(|error| error.to_string()),
-        "storage.putBlob.begin" => {
-            serde_json::from_value::<KernelPutBlobBeginParams>(params.clone())
-                .map(|_| ())
-                .map_err(|error| error.to_string())
-        }
-        "storage.putBlob.chunk" => {
-            serde_json::from_value::<KernelPutBlobChunkParams>(params.clone())
-                .map(|_| ())
-                .map_err(|error| error.to_string())
-        }
-        "storage.putBlob.finish" => {
-            serde_json::from_value::<KernelPutBlobFinishParams>(params.clone())
-                .map(|_| ())
-                .map_err(|error| error.to_string())
-        }
-        "storage.putBlob.abort" => {
-            serde_json::from_value::<KernelPutBlobAbortParams>(params.clone())
-                .map(|_| ())
-                .map_err(|error| error.to_string())
-        }
-        "storage.blob.release" => serde_json::from_value::<KernelBlobReleaseParams>(params.clone())
+        "runtime.park.release" => KernelEmptyParams::deserialize(params)
             .map(|_| ())
             .map_err(|error| error.to_string()),
-        "storage.blob.releaseBatch" => {
-            serde_json::from_value::<KernelBlobReleaseBatchParams>(params.clone())
-                .map(|_| ())
-                .map_err(|error| error.to_string())
-        }
-        "storage.getBlob" => serde_json::from_value::<KernelGetBlobParams>(params.clone())
+        "runtime.inbox.reconcile" => InboxReconcileParams::deserialize(params)
             .map(|_| ())
             .map_err(|error| error.to_string()),
-        "storage.object.rebindOwner" => {
-            serde_json::from_value::<KernelObjectOwnerRebindParams>(params.clone())
-                .map(|_| ())
-                .map_err(|error| error.to_string())
-        }
-        "file.read.check" => serde_json::from_value::<KernelFileReadCheckParams>(params.clone())
+        "runtime.inbox.rejections" => InboxRejectionsParams::deserialize(params)
             .map(|_| ())
             .map_err(|error| error.to_string()),
-        "file.read" => serde_json::from_value::<KernelFileReadParams>(params.clone())
+        "runtime.inbox.dismiss" => InboxDismissParams::deserialize(params)
             .map(|_| ())
             .map_err(|error| error.to_string()),
-        "file.text.conversions" => {
-            serde_json::from_value::<KernelFileTextConversionsParams>(params.clone())
-                .map(|_| ())
-                .map_err(|error| error.to_string())
-        }
-        "file.root.register" => {
-            serde_json::from_value::<KernelFileRootRegisterParams>(params.clone())
-                .map(|_| ())
-                .map_err(|error| error.to_string())
-        }
-        "file.operation.list" => {
-            serde_json::from_value::<KernelFileOperationListParams>(params.clone())
-                .map(|_| ())
-                .map_err(|error| error.to_string())
-        }
-        "file.operation.reconcile" => {
-            serde_json::from_value::<KernelFileOperationReconcileParams>(params.clone())
-                .map(|_| ())
-                .map_err(|error| error.to_string())
-        }
-        "file.lease.acquire" => {
-            serde_json::from_value::<KernelFileLeaseAcquireParams>(params.clone())
-                .map(|_| ())
-                .map_err(|error| error.to_string())
-        }
-        "file.lease.wait" => serde_json::from_value::<KernelFileLeaseAcquireParams>(params.clone())
+        "runtime.material.retention" => MaterialRetentionParams::deserialize(params)
             .map(|_| ())
             .map_err(|error| error.to_string()),
-        "file.lease.check" => {
-            serde_json::from_value::<KernelFileLeaseAcquireParams>(params.clone())
-                .map(|_| ())
-                .map_err(|error| error.to_string())
-        }
-        "file.lease.release" => {
-            serde_json::from_value::<KernelFileLeaseReleaseParams>(params.clone())
-                .map(|_| ())
-                .map_err(|error| error.to_string())
-        }
-        "file.capture" => serde_json::from_value::<KernelFileCaptureParams>(params.clone())
+        "runtime.source.retirement" => SourceRetirementParams::deserialize(params)
             .map(|_| ())
             .map_err(|error| error.to_string()),
-        "file.captureBatch" => {
-            serde_json::from_value::<KernelFileCaptureBatchParams>(params.clone())
-                .map(|_| ())
-                .map_err(|error| error.to_string())
-        }
-        "file.apply" => serde_json::from_value::<KernelFileApplyParams>(params.clone())
+        "runtime.source.preparation" => SourcePreparationRetentionParams::deserialize(params)
             .map(|_| ())
             .map_err(|error| error.to_string()),
-        "file.writeText" => serde_json::from_value::<KernelFileWriteTextParams>(params.clone())
+        "runtime.content.collect" => KernelEmptyParams::deserialize(params)
             .map(|_| ())
             .map_err(|error| error.to_string()),
-        "file.mkdir" => serde_json::from_value::<KernelFileMkdirParams>(params.clone())
+        "runtime.tokenizers.open" => KernelTokenizerOpenParams::deserialize(params)
             .map(|_| ())
             .map_err(|error| error.to_string()),
-        "file.remove" => serde_json::from_value::<KernelFileRemoveParams>(params.clone())
+        "runtime.retry.evaluate" => ModelRetryEvaluateParams::deserialize(params)
             .map(|_| ())
             .map_err(|error| error.to_string()),
-        "file.rename" => serde_json::from_value::<KernelFileRenameParams>(params.clone())
+        "runtime.tokenizers.count" => KernelTokenizerCountParams::deserialize(params)
             .map(|_| ())
             .map_err(|error| error.to_string()),
-        "file.scan" => serde_json::from_value::<KernelFileScanParams>(params.clone())
+        "runtime.tokenizers.close" => KernelTokenizerLeaseParams::deserialize(params)
             .map(|_| ())
             .map_err(|error| error.to_string()),
-        "file.measure" => serde_json::from_value::<KernelFileMeasureParams>(params.clone())
+        "runtime.tokenizers.references" => KernelEmptyParams::deserialize(params)
             .map(|_| ())
             .map_err(|error| error.to_string()),
-        "file.materialize" => serde_json::from_value::<KernelFileMaterializeParams>(params.clone())
+        "runtime.admission.inspect" => AdmissionInspectParams::deserialize(params)
             .map(|_| ())
             .map_err(|error| error.to_string()),
-        "file.objectView.prepare" => {
-            serde_json::from_value::<KernelObjectViewPrepareParams>(params.clone())
-                .map(|_| ())
-                .map_err(|error| error.to_string())
-        }
-        "file.objectView.release" => {
-            serde_json::from_value::<KernelObjectViewParams>(params.clone())
-                .map(|_| ())
-                .map_err(|error| error.to_string())
-        }
-        "file.materializedView.prepare" => {
-            serde_json::from_value::<KernelMaterializedViewPrepareParams>(params.clone())
-                .map(|_| ())
-                .map_err(|error| error.to_string())
-        }
-        "file.materializedView.check" => {
-            serde_json::from_value::<KernelMaterializedViewParams>(params.clone())
-                .map(|_| ())
-                .map_err(|error| error.to_string())
-        }
-        "file.executionView.inspect" => {
-            serde_json::from_value::<KernelExecutionViewParams>(params.clone())
-                .map(|_| ())
-                .map_err(|error| error.to_string())
-        }
-        "file.childEnvironment.settle" => {
-            serde_json::from_value::<KernelChildEnvironmentSettleParams>(params.clone())
-                .map(|_| ())
-                .map_err(|error| error.to_string())
-        }
-        "file.materializedView.release" => {
-            serde_json::from_value::<KernelMaterializedViewParams>(params.clone())
-                .map(|_| ())
-                .map_err(|error| error.to_string())
-        }
-        "storage.record.put" => serde_json::from_value::<KernelRecordPutParams>(params.clone())
+        "runtime.thread.create" => ThreadCreateParams::deserialize(params)
             .map(|_| ())
             .map_err(|error| error.to_string()),
-        "storage.record.get" => serde_json::from_value::<KernelRecordGetParams>(params.clone())
+        "runtime.principals.initialize" => PrincipalInitializeParams::deserialize(params)
             .map(|_| ())
             .map_err(|error| error.to_string()),
-        "storage.record.list" => serde_json::from_value::<KernelRecordListParams>(params.clone())
+        "runtime.context.message_time.configure" => MessageTimeConfigParams::deserialize(params)
             .map(|_| ())
             .map_err(|error| error.to_string()),
-        "storage.experiment.artifacts" => {
-            serde_json::from_value::<KernelExperimentArtifactsParams>(params.clone())
-                .map(|_| ())
-                .map_err(|error| error.to_string())
-        }
-        "storage.experiment.recovery" => {
-            serde_json::from_value::<KernelExperimentRecoveryParams>(params.clone())
-                .map(|_| ())
-                .map_err(|error| error.to_string())
-        }
-        "storage.experiment.logChunks" => {
-            serde_json::from_value::<KernelExperimentLogChunksParams>(params.clone())
-                .map(|_| ())
-                .map_err(|error| error.to_string())
-        }
-        "storage.record.workspaces" => {
-            serde_json::from_value::<KernelRecordWorkspacesParams>(params.clone())
-                .map(|_| ())
-                .map_err(|error| error.to_string())
-        }
-        "storage.record.release" => {
-            serde_json::from_value::<KernelRecordReleaseParams>(params.clone())
-                .map(|_| ())
-                .map_err(|error| error.to_string())
-        }
-        "storage.ui.cleanup" => serde_json::from_value::<KernelUiCleanupParams>(params.clone())
+        "runtime.input.submit" => InputSubmitParams::deserialize(params)
             .map(|_| ())
             .map_err(|error| error.to_string()),
-        "working.result.prepare" => {
-            serde_json::from_value::<KernelWorkingResultPrepareParams>(params.clone())
-                .map(|_| ())
-                .map_err(|error| error.to_string())
-        }
-        "working.result.publish" => {
-            serde_json::from_value::<KernelWorkingResultPublishParams>(params.clone())
-                .map(|_| ())
-                .map_err(|error| error.to_string())
-        }
+        "runtime.input.receipt" => InputSubmitParams::deserialize(params)
+            .map(|_| ())
+            .map_err(|error| error.to_string()),
+        "runtime.run.scope" => RunParams::deserialize(params)
+            .map(|_| ())
+            .map_err(|error| error.to_string()),
+        "runtime.run.inspect" => RunParams::deserialize(params)
+            .map(|_| ())
+            .map_err(|error| error.to_string()),
+        "runtime.run.failure" => RunParams::deserialize(params)
+            .map(|_| ())
+            .map_err(|error| error.to_string()),
+        "runtime.run.cancel" => RunParams::deserialize(params)
+            .map(|_| ())
+            .map_err(|error| error.to_string()),
+        "runtime.run.resume" => RunResumeParams::deserialize(params)
+            .map(|_| ())
+            .map_err(|error| error.to_string()),
+        "runtime.permission.open" => PermissionOpenParams::deserialize(params)
+            .map(|_| ())
+            .map_err(|error| error.to_string()),
+        "runtime.permission.decide" => PermissionDecideParams::deserialize(params)
+            .map(|_| ())
+            .map_err(|error| error.to_string()),
+        "runtime.permission.consume" => PermissionOpenParams::deserialize(params)
+            .map(|_| ())
+            .map_err(|error| error.to_string()),
+        "runtime.question.answer" => QuestionAnswerParams::deserialize(params)
+            .map(|_| ())
+            .map_err(|error| error.to_string()),
+        "runtime.operation.inspect" => OperationInspectParams::deserialize(params)
+            .map(|_| ())
+            .map_err(|error| error.to_string()),
+        "runtime.operation.calls" => OperationParams::deserialize(params)
+            .map(|_| ())
+            .map_err(|error| error.to_string()),
+        "runtime.operation.status" => OperationParams::deserialize(params)
+            .map(|_| ())
+            .map_err(|error| error.to_string()),
+        "runtime.operation.cancel" => OperationParams::deserialize(params)
+            .map(|_| ())
+            .map_err(|error| error.to_string()),
+        "runtime.process.access" => RuntimeProcessAccessParams::deserialize(params)
+            .map(|_| ())
+            .map_err(|error| error.to_string()),
+        "runtime.events.read" => EventsParams::deserialize(params)
+            .map(|_| ())
+            .map_err(|error| error.to_string()),
+        "runtime.observer.read" => ObserverReadParams::deserialize(params)
+            .map(|_| ())
+            .map_err(|error| error.to_string()),
+        "runtime.observer.delivery" => ObserverDeliveryParams::deserialize(params)
+            .map(|_| ())
+            .map_err(|error| error.to_string()),
+        "process.subscribe" => KernelProcessSubscribeParams::deserialize(params)
+            .map(|_| ())
+            .map_err(|error| error.to_string()),
+        "process.subscription.ack" => KernelProcessSubscriptionAckParams::deserialize(params)
+            .map(|_| ())
+            .map_err(|error| error.to_string()),
+        "process.subscription.unsubscribe" => KernelProcessSubscriptionParams::deserialize(params)
+            .map(|_| ())
+            .map_err(|error| error.to_string()),
+        "process.spawn" => KernelProcessSpawnParams::deserialize(params)
+            .map(|_| ())
+            .map_err(|error| error.to_string()),
+        "process.read" => KernelProcessReadParams::deserialize(params)
+            .map(|_| ())
+            .map_err(|error| error.to_string()),
+        "process.write" => KernelProcessWriteParams::deserialize(params)
+            .map(|_| ())
+            .map_err(|error| error.to_string()),
+        "process.resize" => KernelProcessResizeParams::deserialize(params)
+            .map(|_| ())
+            .map_err(|error| error.to_string()),
+        "process.interaction.inspect" => KernelProcessInteractionInspectParams::deserialize(params)
+            .map(|_| ())
+            .map_err(|error| error.to_string()),
+        "process.kill" => KernelProcessKillParams::deserialize(params)
+            .map(|_| ())
+            .map_err(|error| error.to_string()),
+        "process.inspect" => KernelProcessHandleParams::deserialize(params)
+            .map(|_| ())
+            .map_err(|error| error.to_string()),
+        "process.list" => KernelProcessListParams::deserialize(params)
+            .map(|_| ())
+            .map_err(|error| error.to_string()),
+        "process.release" => KernelProcessHandleParams::deserialize(params)
+            .map(|_| ())
+            .map_err(|error| error.to_string()),
+        "kernel.handshake" => KernelHandshakeParams::deserialize(params)
+            .map(|_| ())
+            .map_err(|error| error.to_string()),
+        "kernel.ping" => KernelEmptyParams::deserialize(params)
+            .map(|_| ())
+            .map_err(|error| error.to_string()),
+        "kernel.shutdown" => KernelEmptyParams::deserialize(params)
+            .map(|_| ())
+            .map_err(|error| error.to_string()),
+        "storage.health" => KernelHealthParams::deserialize(params)
+            .map(|_| ())
+            .map_err(|error| error.to_string()),
+        "source.handoff.claim" => KernelSourceHandoffClaimParams::deserialize(params)
+            .map(|_| ())
+            .map_err(|error| error.to_string()),
+        "authority.grant.issue" => KernelGrantIssueParams::deserialize(params)
+            .map(|_| ())
+            .map_err(|error| error.to_string()),
+        "authority.grant.revoke" => KernelGrantTargetParams::deserialize(params)
+            .map(|_| ())
+            .map_err(|error| error.to_string()),
+        "authority.grant.retire" => KernelGrantRetireParams::deserialize(params)
+            .map(|_| ())
+            .map_err(|error| error.to_string()),
+        "storage.snapshot" => KernelSnapshotParams::deserialize(params)
+            .map(|_| ())
+            .map_err(|error| error.to_string()),
+        "storage.putBlob.begin" => KernelPutBlobBeginParams::deserialize(params)
+            .map(|_| ())
+            .map_err(|error| error.to_string()),
+        "storage.putBlob.chunk" => KernelPutBlobChunkParams::deserialize(params)
+            .map(|_| ())
+            .map_err(|error| error.to_string()),
+        "storage.putBlob.finish" => KernelPutBlobFinishParams::deserialize(params)
+            .map(|_| ())
+            .map_err(|error| error.to_string()),
+        "storage.putBlob.abort" => KernelPutBlobAbortParams::deserialize(params)
+            .map(|_| ())
+            .map_err(|error| error.to_string()),
+        "storage.blob.release" => KernelBlobReleaseParams::deserialize(params)
+            .map(|_| ())
+            .map_err(|error| error.to_string()),
+        "storage.blob.releaseBatch" => KernelBlobReleaseBatchParams::deserialize(params)
+            .map(|_| ())
+            .map_err(|error| error.to_string()),
+        "storage.getBlob" => KernelGetBlobParams::deserialize(params)
+            .map(|_| ())
+            .map_err(|error| error.to_string()),
+        "storage.object.rebindOwner" => KernelObjectOwnerRebindParams::deserialize(params)
+            .map(|_| ())
+            .map_err(|error| error.to_string()),
+        "file.read.check" => KernelFileReadCheckParams::deserialize(params)
+            .map(|_| ())
+            .map_err(|error| error.to_string()),
+        "file.read" => KernelFileReadParams::deserialize(params)
+            .map(|_| ())
+            .map_err(|error| error.to_string()),
+        "file.text.conversions" => KernelFileTextConversionsParams::deserialize(params)
+            .map(|_| ())
+            .map_err(|error| error.to_string()),
+        "file.root.register" => KernelFileRootRegisterParams::deserialize(params)
+            .map(|_| ())
+            .map_err(|error| error.to_string()),
+        "file.operation.list" => KernelFileOperationListParams::deserialize(params)
+            .map(|_| ())
+            .map_err(|error| error.to_string()),
+        "file.operation.reconcile" => KernelFileOperationReconcileParams::deserialize(params)
+            .map(|_| ())
+            .map_err(|error| error.to_string()),
+        "file.lease.acquire" => KernelFileLeaseAcquireParams::deserialize(params)
+            .map(|_| ())
+            .map_err(|error| error.to_string()),
+        "file.lease.wait" => KernelFileLeaseAcquireParams::deserialize(params)
+            .map(|_| ())
+            .map_err(|error| error.to_string()),
+        "file.lease.check" => KernelFileLeaseAcquireParams::deserialize(params)
+            .map(|_| ())
+            .map_err(|error| error.to_string()),
+        "file.lease.release" => KernelFileLeaseReleaseParams::deserialize(params)
+            .map(|_| ())
+            .map_err(|error| error.to_string()),
+        "file.capture" => KernelFileCaptureParams::deserialize(params)
+            .map(|_| ())
+            .map_err(|error| error.to_string()),
+        "file.captureBatch" => KernelFileCaptureBatchParams::deserialize(params)
+            .map(|_| ())
+            .map_err(|error| error.to_string()),
+        "file.apply" => KernelFileApplyParams::deserialize(params)
+            .map(|_| ())
+            .map_err(|error| error.to_string()),
+        "file.writeText" => KernelFileWriteTextParams::deserialize(params)
+            .map(|_| ())
+            .map_err(|error| error.to_string()),
+        "file.mkdir" => KernelFileMkdirParams::deserialize(params)
+            .map(|_| ())
+            .map_err(|error| error.to_string()),
+        "file.remove" => KernelFileRemoveParams::deserialize(params)
+            .map(|_| ())
+            .map_err(|error| error.to_string()),
+        "file.rename" => KernelFileRenameParams::deserialize(params)
+            .map(|_| ())
+            .map_err(|error| error.to_string()),
+        "file.scan" => KernelFileScanParams::deserialize(params)
+            .map(|_| ())
+            .map_err(|error| error.to_string()),
+        "file.measure" => KernelFileMeasureParams::deserialize(params)
+            .map(|_| ())
+            .map_err(|error| error.to_string()),
+        "file.materialize" => KernelFileMaterializeParams::deserialize(params)
+            .map(|_| ())
+            .map_err(|error| error.to_string()),
+        "file.objectView.prepare" => KernelObjectViewPrepareParams::deserialize(params)
+            .map(|_| ())
+            .map_err(|error| error.to_string()),
+        "file.objectView.release" => KernelObjectViewParams::deserialize(params)
+            .map(|_| ())
+            .map_err(|error| error.to_string()),
+        "file.materializedView.prepare" => KernelMaterializedViewPrepareParams::deserialize(params)
+            .map(|_| ())
+            .map_err(|error| error.to_string()),
+        "file.materializedView.check" => KernelMaterializedViewParams::deserialize(params)
+            .map(|_| ())
+            .map_err(|error| error.to_string()),
+        "file.executionView.inspect" => KernelExecutionViewParams::deserialize(params)
+            .map(|_| ())
+            .map_err(|error| error.to_string()),
+        "file.childEnvironment.settle" => KernelChildEnvironmentSettleParams::deserialize(params)
+            .map(|_| ())
+            .map_err(|error| error.to_string()),
+        "file.materializedView.release" => KernelMaterializedViewParams::deserialize(params)
+            .map(|_| ())
+            .map_err(|error| error.to_string()),
+        "storage.record.put" => KernelRecordPutParams::deserialize(params)
+            .map(|_| ())
+            .map_err(|error| error.to_string()),
+        "storage.record.get" => KernelRecordGetParams::deserialize(params)
+            .map(|_| ())
+            .map_err(|error| error.to_string()),
+        "storage.record.list" => KernelRecordListParams::deserialize(params)
+            .map(|_| ())
+            .map_err(|error| error.to_string()),
+        "storage.experiment.artifacts" => KernelExperimentArtifactsParams::deserialize(params)
+            .map(|_| ())
+            .map_err(|error| error.to_string()),
+        "storage.experiment.recovery" => KernelExperimentRecoveryParams::deserialize(params)
+            .map(|_| ())
+            .map_err(|error| error.to_string()),
+        "storage.experiment.logChunks" => KernelExperimentLogChunksParams::deserialize(params)
+            .map(|_| ())
+            .map_err(|error| error.to_string()),
+        "storage.record.workspaces" => KernelRecordWorkspacesParams::deserialize(params)
+            .map(|_| ())
+            .map_err(|error| error.to_string()),
+        "storage.record.release" => KernelRecordReleaseParams::deserialize(params)
+            .map(|_| ())
+            .map_err(|error| error.to_string()),
+        "storage.ui.cleanup" => KernelUiCleanupParams::deserialize(params)
+            .map(|_| ())
+            .map_err(|error| error.to_string()),
+        "working.result.prepare" => KernelWorkingResultPrepareParams::deserialize(params)
+            .map(|_| ())
+            .map_err(|error| error.to_string()),
+        "working.result.publish" => KernelWorkingResultPublishParams::deserialize(params)
+            .map(|_| ())
+            .map_err(|error| error.to_string()),
         "working.result.candidate.release" => {
-            serde_json::from_value::<KernelWorkingResultCandidateReleaseParams>(params.clone())
+            KernelWorkingResultCandidateReleaseParams::deserialize(params)
                 .map(|_| ())
                 .map_err(|error| error.to_string())
         }
-        "working.result.put" => {
-            serde_json::from_value::<KernelWorkingResultPutParams>(params.clone())
-                .map(|_| ())
-                .map_err(|error| error.to_string())
-        }
-        "working.result.get" => {
-            serde_json::from_value::<KernelWorkingResultGetParams>(params.clone())
-                .map(|_| ())
-                .map_err(|error| error.to_string())
-        }
-        "working.result.list" => {
-            serde_json::from_value::<KernelWorkingResultListParams>(params.clone())
-                .map(|_| ())
-                .map_err(|error| error.to_string())
-        }
-        "working.result.release" => {
-            serde_json::from_value::<KernelWorkingResultReleaseParams>(params.clone())
-                .map(|_| ())
-                .map_err(|error| error.to_string())
-        }
-        "working.draft.put" => {
-            serde_json::from_value::<KernelWorkingDraftPutParams>(params.clone())
-                .map(|_| ())
-                .map_err(|error| error.to_string())
-        }
-        "working.draft.get" => {
-            serde_json::from_value::<KernelWorkingDraftGetParams>(params.clone())
-                .map(|_| ())
-                .map_err(|error| error.to_string())
-        }
-        "working.draft.list" => {
-            serde_json::from_value::<KernelWorkingDraftListParams>(params.clone())
-                .map(|_| ())
-                .map_err(|error| error.to_string())
-        }
-        "working.draft.release" => {
-            serde_json::from_value::<KernelWorkingDraftReleaseParams>(params.clone())
-                .map(|_| ())
-                .map_err(|error| error.to_string())
-        }
-        "branch.create.begin" => {
-            serde_json::from_value::<KernelCreateBranchBeginParams>(params.clone())
-                .map(|_| ())
-                .map_err(|error| error.to_string())
-        }
-        "branch.create.append" => {
-            serde_json::from_value::<KernelCreateBranchAppendParams>(params.clone())
-                .map(|_| ())
-                .map_err(|error| error.to_string())
-        }
-        "branch.create.finish" => {
-            serde_json::from_value::<KernelCreateBranchFinishParams>(params.clone())
-                .map(|_| ())
-                .map_err(|error| error.to_string())
-        }
-        "branch.create.abort" => {
-            serde_json::from_value::<KernelCreateBranchAbortParams>(params.clone())
-                .map(|_| ())
-                .map_err(|error| error.to_string())
-        }
-        "branch.read" => serde_json::from_value::<KernelBranchReadParams>(params.clone())
+        "working.result.put" => KernelWorkingResultPutParams::deserialize(params)
             .map(|_| ())
             .map_err(|error| error.to_string()),
-        "branch.path.inspect" => {
-            serde_json::from_value::<KernelBranchPathInspectParams>(params.clone())
-                .map(|_| ())
-                .map_err(|error| error.to_string())
-        }
-        "branch.path.apply" => {
-            serde_json::from_value::<KernelBranchPathApplyParams>(params.clone())
-                .map(|_| ())
-                .map_err(|error| error.to_string())
-        }
-        "branch.rename" => serde_json::from_value::<KernelBranchRenameParams>(params.clone())
+        "working.result.get" => KernelWorkingResultGetParams::deserialize(params)
             .map(|_| ())
             .map_err(|error| error.to_string()),
-        "branch.fork" => serde_json::from_value::<KernelBranchForkParams>(params.clone())
+        "working.result.list" => KernelWorkingResultListParams::deserialize(params)
             .map(|_| ())
             .map_err(|error| error.to_string()),
-        "workspace.adopt" => serde_json::from_value::<KernelWorkspaceAdoptParams>(params.clone())
+        "working.result.release" => KernelWorkingResultReleaseParams::deserialize(params)
             .map(|_| ())
             .map_err(|error| error.to_string()),
-        "workspace.backend.inspect" => serde_json::from_value::<KernelEmptyParams>(params.clone())
+        "working.draft.put" => KernelWorkingDraftPutParams::deserialize(params)
             .map(|_| ())
             .map_err(|error| error.to_string()),
-        "workspace.backend.settings" => serde_json::from_value::<KernelEmptyParams>(params.clone())
+        "working.draft.get" => KernelWorkingDraftGetParams::deserialize(params)
             .map(|_| ())
             .map_err(|error| error.to_string()),
-        "workspace.open" => serde_json::from_value::<KernelWorkspaceOpenParams>(params.clone())
+        "working.draft.list" => KernelWorkingDraftListParams::deserialize(params)
             .map(|_| ())
             .map_err(|error| error.to_string()),
-        "workspace.inspect" => serde_json::from_value::<KernelWorkspaceAddress>(params.clone())
+        "working.draft.release" => KernelWorkingDraftReleaseParams::deserialize(params)
             .map(|_| ())
             .map_err(|error| error.to_string()),
-        "workspace.acquire" => serde_json::from_value::<KernelWorkspaceLeaseParams>(params.clone())
+        "branch.create.begin" => KernelCreateBranchBeginParams::deserialize(params)
             .map(|_| ())
             .map_err(|error| error.to_string()),
-        "workspace.release" => serde_json::from_value::<KernelWorkspaceLeaseParams>(params.clone())
+        "branch.create.append" => KernelCreateBranchAppendParams::deserialize(params)
             .map(|_| ())
             .map_err(|error| error.to_string()),
-        "workspace.mount" => serde_json::from_value::<KernelWorkspaceAddress>(params.clone())
+        "branch.create.finish" => KernelCreateBranchFinishParams::deserialize(params)
             .map(|_| ())
             .map_err(|error| error.to_string()),
-        "workspace.bind" => serde_json::from_value::<KernelWorkspaceBindParams>(params.clone())
+        "branch.create.abort" => KernelCreateBranchAbortParams::deserialize(params)
             .map(|_| ())
             .map_err(|error| error.to_string()),
-        "workspace.fork" => serde_json::from_value::<KernelWorkspaceForkParams>(params.clone())
+        "branch.read" => KernelBranchReadParams::deserialize(params)
             .map(|_| ())
             .map_err(|error| error.to_string()),
-        "workspace.result.prepare" => {
-            serde_json::from_value::<KernelWorkspaceResultPrepareParams>(params.clone())
-                .map(|_| ())
-                .map_err(|error| error.to_string())
-        }
-        "workspace.close" => serde_json::from_value::<KernelWorkspaceAddress>(params.clone())
+        "branch.path.inspect" => KernelBranchPathInspectParams::deserialize(params)
             .map(|_| ())
             .map_err(|error| error.to_string()),
-        "branch.write.begin" => {
-            serde_json::from_value::<KernelBranchWriteBeginParams>(params.clone())
-                .map(|_| ())
-                .map_err(|error| error.to_string())
-        }
-        "branch.write.append" => {
-            serde_json::from_value::<KernelBranchWriteAppendParams>(params.clone())
-                .map(|_| ())
-                .map_err(|error| error.to_string())
-        }
-        "branch.write.finish" => {
-            serde_json::from_value::<KernelBranchWriteFinishParams>(params.clone())
-                .map(|_| ())
-                .map_err(|error| error.to_string())
-        }
-        "branch.write.abort" => {
-            serde_json::from_value::<KernelBranchWriteAbortParams>(params.clone())
-                .map(|_| ())
-                .map_err(|error| error.to_string())
-        }
-        "branch.publish" => serde_json::from_value::<KernelBranchPublishParams>(params.clone())
+        "branch.path.apply" => KernelBranchPathApplyParams::deserialize(params)
             .map(|_| ())
             .map_err(|error| error.to_string()),
-        "branch.pin" => serde_json::from_value::<KernelBranchPinParams>(params.clone())
+        "branch.rename" => KernelBranchRenameParams::deserialize(params)
             .map(|_| ())
             .map_err(|error| error.to_string()),
-        "branch.unpin" => serde_json::from_value::<KernelBranchUnpinParams>(params.clone())
+        "branch.fork" => KernelBranchForkParams::deserialize(params)
             .map(|_| ())
             .map_err(|error| error.to_string()),
-        "branch.diff" => serde_json::from_value::<KernelBranchDiffParams>(params.clone())
+        "workspace.adopt" => KernelWorkspaceAdoptParams::deserialize(params)
             .map(|_| ())
             .map_err(|error| error.to_string()),
-        "branch.objects" => serde_json::from_value::<KernelBranchObjectsParams>(params.clone())
+        "workspace.backend.inspect" => KernelEmptyParams::deserialize(params)
             .map(|_| ())
             .map_err(|error| error.to_string()),
-        "branch.delete" => serde_json::from_value::<KernelBranchDeleteParams>(params.clone())
+        "workspace.backend.settings" => KernelEmptyParams::deserialize(params)
             .map(|_| ())
             .map_err(|error| error.to_string()),
-        "pin.read" => serde_json::from_value::<KernelPinReadParams>(params.clone())
+        "workspace.open" => KernelWorkspaceOpenParams::deserialize(params)
             .map(|_| ())
             .map_err(|error| error.to_string()),
-        "recovery.operation.get" => {
-            serde_json::from_value::<KernelRecoveryOperationGetParams>(params.clone())
-                .map(|_| ())
-                .map_err(|error| error.to_string())
-        }
-        "recovery.turn.start" => {
-            serde_json::from_value::<KernelRecoveryTurnStartParams>(params.clone())
-                .map(|_| ())
-                .map_err(|error| error.to_string())
-        }
-        "recovery.turn.get" => {
-            serde_json::from_value::<KernelRecoveryTurnGetParams>(params.clone())
-                .map(|_| ())
-                .map_err(|error| error.to_string())
-        }
-        "recovery.turn.settle" => {
-            serde_json::from_value::<KernelRecoveryTurnSettleParams>(params.clone())
-                .map(|_| ())
-                .map_err(|error| error.to_string())
-        }
-        "recovery.checkpoint.create" => {
-            serde_json::from_value::<KernelRecoveryCheckpointCreateParams>(params.clone())
-                .map(|_| ())
-                .map_err(|error| error.to_string())
-        }
-        "recovery.checkpoint.list" => {
-            serde_json::from_value::<KernelRecoveryCheckpointListParams>(params.clone())
-                .map(|_| ())
-                .map_err(|error| error.to_string())
-        }
-        "recovery.points" => serde_json::from_value::<KernelFileRecoveryParams>(params.clone())
+        "workspace.inspect" => KernelWorkspaceAddress::deserialize(params)
             .map(|_| ())
             .map_err(|error| error.to_string()),
-        "recovery.statistics" => {
-            serde_json::from_value::<KernelWorkspaceIdentityParams>(params.clone())
-                .map(|_| ())
-                .map_err(|error| error.to_string())
-        }
-        "recovery.files.restore" => {
-            serde_json::from_value::<KernelFileRecoveryParams>(params.clone())
-                .map(|_| ())
-                .map_err(|error| error.to_string())
-        }
-        "recovery.point.create" => {
-            serde_json::from_value::<KernelFileRecoveryParams>(params.clone())
-                .map(|_| ())
-                .map_err(|error| error.to_string())
-        }
-        "recovery.point.release" => {
-            serde_json::from_value::<KernelFileRecoveryParams>(params.clone())
-                .map(|_| ())
-                .map_err(|error| error.to_string())
-        }
-        "recovery.entry.resolve" => {
-            serde_json::from_value::<KernelRecoveryEntryResolveParams>(params.clone())
-                .map(|_| ())
-                .map_err(|error| error.to_string())
-        }
-        "recovery.change.before" => {
-            serde_json::from_value::<KernelRecoveryChangeBeforeParams>(params.clone())
-                .map(|_| ())
-                .map_err(|error| error.to_string())
-        }
-        "recovery.change.get" => {
-            serde_json::from_value::<KernelRecoveryChangeGetParams>(params.clone())
-                .map(|_| ())
-                .map_err(|error| error.to_string())
-        }
-        "recovery.change.list" => {
-            serde_json::from_value::<KernelRecoveryChangeListParams>(params.clone())
-                .map(|_| ())
-                .map_err(|error| error.to_string())
-        }
-        "recovery.change.after" => {
-            serde_json::from_value::<KernelRecoveryChangeAfterParams>(params.clone())
-                .map(|_| ())
-                .map_err(|error| error.to_string())
-        }
-        "recovery.operation.create" => {
-            serde_json::from_value::<KernelRecoveryOperationCreateParams>(params.clone())
-                .map(|_| ())
-                .map_err(|error| error.to_string())
-        }
-        "recovery.operation.file.cas" => {
-            serde_json::from_value::<KernelRecoveryOperationFileCasParams>(params.clone())
-                .map(|_| ())
-                .map_err(|error| error.to_string())
-        }
-        "recovery.operation.complete" => {
-            serde_json::from_value::<KernelRecoveryOperationCompleteParams>(params.clone())
-                .map(|_| ())
-                .map_err(|error| error.to_string())
-        }
+        "workspace.acquire" => KernelWorkspaceLeaseParams::deserialize(params)
+            .map(|_| ())
+            .map_err(|error| error.to_string()),
+        "workspace.release" => KernelWorkspaceLeaseParams::deserialize(params)
+            .map(|_| ())
+            .map_err(|error| error.to_string()),
+        "workspace.mount" => KernelWorkspaceAddress::deserialize(params)
+            .map(|_| ())
+            .map_err(|error| error.to_string()),
+        "workspace.bind" => KernelWorkspaceBindParams::deserialize(params)
+            .map(|_| ())
+            .map_err(|error| error.to_string()),
+        "workspace.fork" => KernelWorkspaceForkParams::deserialize(params)
+            .map(|_| ())
+            .map_err(|error| error.to_string()),
+        "workspace.result.prepare" => KernelWorkspaceResultPrepareParams::deserialize(params)
+            .map(|_| ())
+            .map_err(|error| error.to_string()),
+        "workspace.close" => KernelWorkspaceAddress::deserialize(params)
+            .map(|_| ())
+            .map_err(|error| error.to_string()),
+        "branch.write.begin" => KernelBranchWriteBeginParams::deserialize(params)
+            .map(|_| ())
+            .map_err(|error| error.to_string()),
+        "branch.write.append" => KernelBranchWriteAppendParams::deserialize(params)
+            .map(|_| ())
+            .map_err(|error| error.to_string()),
+        "branch.write.finish" => KernelBranchWriteFinishParams::deserialize(params)
+            .map(|_| ())
+            .map_err(|error| error.to_string()),
+        "branch.write.abort" => KernelBranchWriteAbortParams::deserialize(params)
+            .map(|_| ())
+            .map_err(|error| error.to_string()),
+        "branch.publish" => KernelBranchPublishParams::deserialize(params)
+            .map(|_| ())
+            .map_err(|error| error.to_string()),
+        "branch.pin" => KernelBranchPinParams::deserialize(params)
+            .map(|_| ())
+            .map_err(|error| error.to_string()),
+        "branch.unpin" => KernelBranchUnpinParams::deserialize(params)
+            .map(|_| ())
+            .map_err(|error| error.to_string()),
+        "branch.diff" => KernelBranchDiffParams::deserialize(params)
+            .map(|_| ())
+            .map_err(|error| error.to_string()),
+        "branch.objects" => KernelBranchObjectsParams::deserialize(params)
+            .map(|_| ())
+            .map_err(|error| error.to_string()),
+        "branch.delete" => KernelBranchDeleteParams::deserialize(params)
+            .map(|_| ())
+            .map_err(|error| error.to_string()),
+        "pin.read" => KernelPinReadParams::deserialize(params)
+            .map(|_| ())
+            .map_err(|error| error.to_string()),
+        "recovery.operation.get" => KernelRecoveryOperationGetParams::deserialize(params)
+            .map(|_| ())
+            .map_err(|error| error.to_string()),
+        "recovery.turn.start" => KernelRecoveryTurnStartParams::deserialize(params)
+            .map(|_| ())
+            .map_err(|error| error.to_string()),
+        "recovery.turn.get" => KernelRecoveryTurnGetParams::deserialize(params)
+            .map(|_| ())
+            .map_err(|error| error.to_string()),
+        "recovery.turn.settle" => KernelRecoveryTurnSettleParams::deserialize(params)
+            .map(|_| ())
+            .map_err(|error| error.to_string()),
+        "recovery.checkpoint.create" => KernelRecoveryCheckpointCreateParams::deserialize(params)
+            .map(|_| ())
+            .map_err(|error| error.to_string()),
+        "recovery.checkpoint.list" => KernelRecoveryCheckpointListParams::deserialize(params)
+            .map(|_| ())
+            .map_err(|error| error.to_string()),
+        "recovery.points" => KernelFileRecoveryParams::deserialize(params)
+            .map(|_| ())
+            .map_err(|error| error.to_string()),
+        "recovery.statistics" => KernelWorkspaceIdentityParams::deserialize(params)
+            .map(|_| ())
+            .map_err(|error| error.to_string()),
+        "recovery.files.restore" => KernelFileRecoveryParams::deserialize(params)
+            .map(|_| ())
+            .map_err(|error| error.to_string()),
+        "recovery.point.create" => KernelFileRecoveryParams::deserialize(params)
+            .map(|_| ())
+            .map_err(|error| error.to_string()),
+        "recovery.point.release" => KernelFileRecoveryParams::deserialize(params)
+            .map(|_| ())
+            .map_err(|error| error.to_string()),
+        "recovery.entry.resolve" => KernelRecoveryEntryResolveParams::deserialize(params)
+            .map(|_| ())
+            .map_err(|error| error.to_string()),
+        "recovery.change.before" => KernelRecoveryChangeBeforeParams::deserialize(params)
+            .map(|_| ())
+            .map_err(|error| error.to_string()),
+        "recovery.change.get" => KernelRecoveryChangeGetParams::deserialize(params)
+            .map(|_| ())
+            .map_err(|error| error.to_string()),
+        "recovery.change.list" => KernelRecoveryChangeListParams::deserialize(params)
+            .map(|_| ())
+            .map_err(|error| error.to_string()),
+        "recovery.change.after" => KernelRecoveryChangeAfterParams::deserialize(params)
+            .map(|_| ())
+            .map_err(|error| error.to_string()),
+        "recovery.operation.create" => KernelRecoveryOperationCreateParams::deserialize(params)
+            .map(|_| ())
+            .map_err(|error| error.to_string()),
+        "recovery.operation.file.cas" => KernelRecoveryOperationFileCasParams::deserialize(params)
+            .map(|_| ())
+            .map_err(|error| error.to_string()),
+        "recovery.operation.complete" => KernelRecoveryOperationCompleteParams::deserialize(params)
+            .map(|_| ())
+            .map_err(|error| error.to_string()),
         "recovery.operation.conflicts" => {
-            serde_json::from_value::<KernelRecoveryOperationConflictsParams>(params.clone())
+            KernelRecoveryOperationConflictsParams::deserialize(params)
                 .map(|_| ())
                 .map_err(|error| error.to_string())
         }
-        "recovery.operation.list" => {
-            serde_json::from_value::<KernelRecoveryOperationListParams>(params.clone())
-                .map(|_| ())
-                .map_err(|error| error.to_string())
-        }
-        "recovery.operation.branch" => {
-            serde_json::from_value::<KernelBranchRecoveryParams>(params.clone())
-                .map(|_| ())
-                .map_err(|error| error.to_string())
-        }
-        "recovery.operation.release" => {
-            serde_json::from_value::<KernelRecoveryOperationReleaseParams>(params.clone())
-                .map(|_| ())
-                .map_err(|error| error.to_string())
-        }
-        "operation.get" => serde_json::from_value::<KernelOperationGetParams>(params.clone())
+        "recovery.operation.list" => KernelRecoveryOperationListParams::deserialize(params)
             .map(|_| ())
             .map_err(|error| error.to_string()),
-        "operation.release" => {
-            serde_json::from_value::<KernelOperationReleaseParams>(params.clone())
-                .map(|_| ())
-                .map_err(|error| error.to_string())
-        }
-        "storage.gc" => serde_json::from_value::<KernelGcParams>(params.clone())
+        "recovery.operation.branch" => KernelBranchRecoveryParams::deserialize(params)
             .map(|_| ())
             .map_err(|error| error.to_string()),
-        "compute.start" => serde_json::from_value::<KernelComputeStartParams>(params.clone())
+        "recovery.operation.release" => KernelRecoveryOperationReleaseParams::deserialize(params)
             .map(|_| ())
             .map_err(|error| error.to_string()),
-        "compute.read" => serde_json::from_value::<KernelComputeReadParams>(params.clone())
+        "operation.get" => KernelOperationGetParams::deserialize(params)
             .map(|_| ())
             .map_err(|error| error.to_string()),
-        "compute.cancel" => serde_json::from_value::<KernelComputeHandleParams>(params.clone())
+        "operation.release" => KernelOperationReleaseParams::deserialize(params)
             .map(|_| ())
             .map_err(|error| error.to_string()),
-        "compute.release" => serde_json::from_value::<KernelComputeHandleParams>(params.clone())
+        "storage.gc" => KernelGcParams::deserialize(params)
             .map(|_| ())
             .map_err(|error| error.to_string()),
-        "compute.grammar.register" => {
-            serde_json::from_value::<KernelComputeGrammarParams>(params.clone())
-                .map(|_| ())
-                .map_err(|error| error.to_string())
-        }
-        "runtime.child.dependencies.pending" => {
-            serde_json::from_value::<ChildRecoveryOperationsParams>(params.clone())
-                .map(|_| ())
-                .map_err(|error| error.to_string())
-        }
-        "runtime.child.dependencies.release" => {
-            serde_json::from_value::<OperationParams>(params.clone())
-                .map(|_| ())
-                .map_err(|error| error.to_string())
-        }
-        "runtime.child.user.catalog" => {
-            serde_json::from_value::<UserChildDispatchCatalogParams>(params.clone())
-                .map(|_| ())
-                .map_err(|error| error.to_string())
-        }
-        "runtime.child.user.accept" => {
-            serde_json::from_value::<UserChildDispatchAcceptParams>(params.clone())
-                .map(|_| ())
-                .map_err(|error| error.to_string())
-        }
-        "runtime.child.user.receipt" => {
-            serde_json::from_value::<UserChildDispatchCommand>(params.clone())
-                .map(|_| ())
-                .map_err(|error| error.to_string())
-        }
-        "runtime.child.continuation.accept" => {
-            serde_json::from_value::<ChildContinuationAcceptParams>(params.clone())
-                .map(|_| ())
-                .map_err(|error| error.to_string())
-        }
-        "runtime.child.execution.inspect" => {
-            serde_json::from_value::<ChildExecutionParams>(params.clone())
-                .map(|_| ())
-                .map_err(|error| error.to_string())
-        }
-        "runtime.child.execution.for_run" => serde_json::from_value::<RunParams>(params.clone())
+        "compute.start" => KernelComputeStartParams::deserialize(params)
             .map(|_| ())
             .map_err(|error| error.to_string()),
-        "runtime.child.execution.list" => {
-            serde_json::from_value::<ChildExecutionListParams>(params.clone())
-                .map(|_| ())
-                .map_err(|error| error.to_string())
-        }
-        "runtime.child.handoffs" => {
-            serde_json::from_value::<ChildHandoffFactsParams>(params.clone())
-                .map(|_| ())
-                .map_err(|error| error.to_string())
-        }
+        "compute.read" => KernelComputeReadParams::deserialize(params)
+            .map(|_| ())
+            .map_err(|error| error.to_string()),
+        "compute.cancel" => KernelComputeHandleParams::deserialize(params)
+            .map(|_| ())
+            .map_err(|error| error.to_string()),
+        "compute.release" => KernelComputeHandleParams::deserialize(params)
+            .map(|_| ())
+            .map_err(|error| error.to_string()),
+        "compute.grammar.register" => KernelComputeGrammarParams::deserialize(params)
+            .map(|_| ())
+            .map_err(|error| error.to_string()),
+        "runtime.child.dependencies.pending" => ChildRecoveryOperationsParams::deserialize(params)
+            .map(|_| ())
+            .map_err(|error| error.to_string()),
+        "runtime.child.dependencies.release" => OperationParams::deserialize(params)
+            .map(|_| ())
+            .map_err(|error| error.to_string()),
+        "runtime.child.user.catalog" => UserChildDispatchCatalogParams::deserialize(params)
+            .map(|_| ())
+            .map_err(|error| error.to_string()),
+        "runtime.child.user.accept" => UserChildDispatchAcceptParams::deserialize(params)
+            .map(|_| ())
+            .map_err(|error| error.to_string()),
+        "runtime.child.user.receipt" => UserChildDispatchCommand::deserialize(params)
+            .map(|_| ())
+            .map_err(|error| error.to_string()),
+        "runtime.child.continuation.accept" => ChildContinuationAcceptParams::deserialize(params)
+            .map(|_| ())
+            .map_err(|error| error.to_string()),
+        "runtime.child.execution.inspect" => ChildExecutionParams::deserialize(params)
+            .map(|_| ())
+            .map_err(|error| error.to_string()),
+        "runtime.child.execution.for_run" => RunParams::deserialize(params)
+            .map(|_| ())
+            .map_err(|error| error.to_string()),
+        "runtime.child.execution.list" => ChildExecutionListParams::deserialize(params)
+            .map(|_| ())
+            .map_err(|error| error.to_string()),
+        "runtime.child.handoffs" => ChildHandoffFactsParams::deserialize(params)
+            .map(|_| ())
+            .map_err(|error| error.to_string()),
         "runtime.child.execution.report.read" => {
-            serde_json::from_value::<ChildExecutionReportReadParams>(params.clone())
+            ChildExecutionReportReadParams::deserialize(params)
                 .map(|_| ())
                 .map_err(|error| error.to_string())
         }
-        "runtime.child.list" => serde_json::from_value::<KernelEmptyParams>(params.clone())
+        "runtime.child.list" => KernelEmptyParams::deserialize(params)
             .map(|_| ())
             .map_err(|error| error.to_string()),
-        "runtime.child.inspect" => serde_json::from_value::<OperationParams>(params.clone())
+        "runtime.child.inspect" => OperationParams::deserialize(params)
             .map(|_| ())
             .map_err(|error| error.to_string()),
-        "runtime.child.report.read" => {
-            serde_json::from_value::<ChildReportReadParams>(params.clone())
-                .map(|_| ())
-                .map_err(|error| error.to_string())
-        }
-        "runtime.child.for_thread" => serde_json::from_value::<ThreadParams>(params.clone())
+        "runtime.child.report.read" => ChildReportReadParams::deserialize(params)
             .map(|_| ())
             .map_err(|error| error.to_string()),
-        "runtime.child.source.ready" => {
-            serde_json::from_value::<ChildSourceReadyParams>(params.clone())
-                .map(|_| ())
-                .map_err(|error| error.to_string())
-        }
-        "runtime.child.settle" => serde_json::from_value::<ChildSettleParams>(params.clone())
+        "runtime.child.for_thread" => ThreadParams::deserialize(params)
             .map(|_| ())
             .map_err(|error| error.to_string()),
-        "runtime.child.result.candidate" => {
-            serde_json::from_value::<ChildResultCandidateParams>(params.clone())
-                .map(|_| ())
-                .map_err(|error| error.to_string())
-        }
-        "runtime.child.result.published" => {
-            serde_json::from_value::<ChildResultPublishedParams>(params.clone())
-                .map(|_| ())
-                .map_err(|error| error.to_string())
-        }
-        "runtime.child.prepare" => serde_json::from_value::<ChildPrepareParams>(params.clone())
+        "runtime.child.source.ready" => ChildSourceReadyParams::deserialize(params)
             .map(|_| ())
             .map_err(|error| error.to_string()),
-        "runtime.child.fail" => serde_json::from_value::<ChildFailParams>(params.clone())
+        "runtime.child.settle" => ChildSettleParams::deserialize(params)
             .map(|_| ())
             .map_err(|error| error.to_string()),
-        "runtime.child.progress" => serde_json::from_value::<ChildProgressParams>(params.clone())
+        "runtime.child.result.candidate" => ChildResultCandidateParams::deserialize(params)
             .map(|_| ())
             .map_err(|error| error.to_string()),
-        "runtime.child.model.commit" => {
-            serde_json::from_value::<DelegationModelCommitParams>(params.clone())
-                .map(|_| ())
-                .map_err(|error| error.to_string())
-        }
-        "runtime.child.model.prepare" => {
-            serde_json::from_value::<DelegationModelPrepareParams>(params.clone())
-                .map(|_| ())
-                .map_err(|error| error.to_string())
-        }
-        "runtime.child.model.read" => {
-            serde_json::from_value::<ChildExecutionParams>(params.clone())
-                .map(|_| ())
-                .map_err(|error| error.to_string())
-        }
-        "runtime.child.cancel" => serde_json::from_value::<OperationParams>(params.clone())
+        "runtime.child.result.published" => ChildResultPublishedParams::deserialize(params)
             .map(|_| ())
             .map_err(|error| error.to_string()),
-        "runtime.tree.cancel" => serde_json::from_value::<TreeCancelParams>(params.clone())
+        "runtime.child.prepare" => ChildPrepareParams::deserialize(params)
             .map(|_| ())
             .map_err(|error| error.to_string()),
-        "runtime.child.capabilities" => serde_json::from_value::<KernelEmptyParams>(params.clone())
+        "runtime.child.fail" => ChildFailParams::deserialize(params)
             .map(|_| ())
             .map_err(|error| error.to_string()),
-        "runtime.context_job.definition" => {
-            serde_json::from_value::<KernelEmptyParams>(params.clone())
-                .map(|_| ())
-                .map_err(|error| error.to_string())
-        }
-        "runtime.source.tools" => serde_json::from_value::<SourceToolsParams>(params.clone())
+        "runtime.child.progress" => ChildProgressParams::deserialize(params)
             .map(|_| ())
             .map_err(|error| error.to_string()),
-        "runtime.tools.catalog" => serde_json::from_value::<KernelEmptyParams>(params.clone())
+        "runtime.child.model.commit" => DelegationModelCommitParams::deserialize(params)
             .map(|_| ())
             .map_err(|error| error.to_string()),
-        "runtime.child.release" => serde_json::from_value::<ChildExecutionParams>(params.clone())
+        "runtime.child.model.prepare" => DelegationModelPrepareParams::deserialize(params)
             .map(|_| ())
             .map_err(|error| error.to_string()),
-        "runtime.observations.reconcile" => {
-            serde_json::from_value::<KernelEmptyParams>(params.clone())
-                .map(|_| ())
-                .map_err(|error| error.to_string())
-        }
-        "runtime.source.cleanup" => serde_json::from_value::<KernelEmptyParams>(params.clone())
+        "runtime.child.model.read" => ChildExecutionParams::deserialize(params)
             .map(|_| ())
             .map_err(|error| error.to_string()),
-        "runtime.child.wait.cancel" => serde_json::from_value::<ChildWaitParams>(params.clone())
+        "runtime.child.cancel" => OperationParams::deserialize(params)
             .map(|_| ())
             .map_err(|error| error.to_string()),
-        "runtime.family.list" => serde_json::from_value::<FamilyListParams>(params.clone())
+        "runtime.tree.cancel" => TreeCancelParams::deserialize(params)
             .map(|_| ())
             .map_err(|error| error.to_string()),
-        "runtime.family.runs" => serde_json::from_value::<FamilyRunsParams>(params.clone())
+        "runtime.child.capabilities" => KernelEmptyParams::deserialize(params)
             .map(|_| ())
             .map_err(|error| error.to_string()),
-        "runtime.family.read" => serde_json::from_value::<FamilyReadParams>(params.clone())
+        "runtime.context_job.definition" => KernelEmptyParams::deserialize(params)
             .map(|_| ())
             .map_err(|error| error.to_string()),
-        "runtime.family.item" => serde_json::from_value::<FamilyItemParams>(params.clone())
+        "runtime.source.tools" => SourceToolsParams::deserialize(params)
             .map(|_| ())
             .map_err(|error| error.to_string()),
-        "runtime.messages.send" => serde_json::from_value::<MessageSendParams>(params.clone())
+        "runtime.tools.catalog" => KernelEmptyParams::deserialize(params)
             .map(|_| ())
             .map_err(|error| error.to_string()),
-        "runtime.messages.control" => {
-            serde_json::from_value::<MessageControlParams>(params.clone())
-                .map(|_| ())
-                .map_err(|error| error.to_string())
-        }
-        "runtime.messages.list" => serde_json::from_value::<MessageListParams>(params.clone())
+        "runtime.child.release" => ChildExecutionParams::deserialize(params)
             .map(|_| ())
             .map_err(|error| error.to_string()),
-        "runtime.messages.get" => serde_json::from_value::<MessageGetParams>(params.clone())
+        "runtime.observations.reconcile" => KernelEmptyParams::deserialize(params)
             .map(|_| ())
             .map_err(|error| error.to_string()),
-        "runtime.messages.feed" => serde_json::from_value::<MessageFeedParams>(params.clone())
+        "runtime.source.cleanup" => KernelEmptyParams::deserialize(params)
             .map(|_| ())
             .map_err(|error| error.to_string()),
-        "runtime.host_job.task.update" => {
-            serde_json::from_value::<HostJobTaskUpdateParams>(params.clone())
-                .map(|_| ())
-                .map_err(|error| error.to_string())
-        }
-        "runtime.host_job.access" => serde_json::from_value::<HostJobAccessParams>(params.clone())
+        "runtime.child.wait.cancel" => ChildWaitParams::deserialize(params)
             .map(|_| ())
             .map_err(|error| error.to_string()),
-        "runtime.host_job.task.context" => {
-            serde_json::from_value::<OperationParams>(params.clone())
-                .map(|_| ())
-                .map_err(|error| error.to_string())
-        }
-        "runtime.host_job.task.read" => {
-            serde_json::from_value::<HostJobAccessParams>(params.clone())
-                .map(|_| ())
-                .map_err(|error| error.to_string())
-        }
-        "runtime.host_job.task.finish" => {
-            serde_json::from_value::<HostJobBeginParams>(params.clone())
-                .map(|_| ())
-                .map_err(|error| error.to_string())
-        }
-        "runtime.host_job.task.holder_released" => {
-            serde_json::from_value::<HostJobBeginParams>(params.clone())
-                .map(|_| ())
-                .map_err(|error| error.to_string())
-        }
-        "runtime.mcp.resource.begin" => {
-            serde_json::from_value::<McpResourceBeginParams>(params.clone())
-                .map(|_| ())
-                .map_err(|error| error.to_string())
-        }
+        "runtime.family.list" => FamilyListParams::deserialize(params)
+            .map(|_| ())
+            .map_err(|error| error.to_string()),
+        "runtime.family.runs" => FamilyRunsParams::deserialize(params)
+            .map(|_| ())
+            .map_err(|error| error.to_string()),
+        "runtime.family.read" => FamilyReadParams::deserialize(params)
+            .map(|_| ())
+            .map_err(|error| error.to_string()),
+        "runtime.family.item" => FamilyItemParams::deserialize(params)
+            .map(|_| ())
+            .map_err(|error| error.to_string()),
+        "runtime.messages.send" => MessageSendParams::deserialize(params)
+            .map(|_| ())
+            .map_err(|error| error.to_string()),
+        "runtime.messages.control" => MessageControlParams::deserialize(params)
+            .map(|_| ())
+            .map_err(|error| error.to_string()),
+        "runtime.messages.list" => MessageListParams::deserialize(params)
+            .map(|_| ())
+            .map_err(|error| error.to_string()),
+        "runtime.messages.get" => MessageGetParams::deserialize(params)
+            .map(|_| ())
+            .map_err(|error| error.to_string()),
+        "runtime.messages.feed" => MessageFeedParams::deserialize(params)
+            .map(|_| ())
+            .map_err(|error| error.to_string()),
+        "runtime.host_job.task.update" => HostJobTaskUpdateParams::deserialize(params)
+            .map(|_| ())
+            .map_err(|error| error.to_string()),
+        "runtime.host_job.access" => HostJobAccessParams::deserialize(params)
+            .map(|_| ())
+            .map_err(|error| error.to_string()),
+        "runtime.host_job.task.context" => OperationParams::deserialize(params)
+            .map(|_| ())
+            .map_err(|error| error.to_string()),
+        "runtime.host_job.task.read" => HostJobAccessParams::deserialize(params)
+            .map(|_| ())
+            .map_err(|error| error.to_string()),
+        "runtime.host_job.task.finish" => HostJobBeginParams::deserialize(params)
+            .map(|_| ())
+            .map_err(|error| error.to_string()),
+        "runtime.host_job.task.holder_released" => HostJobBeginParams::deserialize(params)
+            .map(|_| ())
+            .map_err(|error| error.to_string()),
+        "runtime.mcp.resource.begin" => McpResourceBeginParams::deserialize(params)
+            .map(|_| ())
+            .map_err(|error| error.to_string()),
         "runtime.mcp.resource.holder_released" => {
-            serde_json::from_value::<McpResourceHolderReleasedParams>(params.clone())
+            McpResourceHolderReleasedParams::deserialize(params)
                 .map(|_| ())
                 .map_err(|error| error.to_string())
         }
         "runtime.mcp.resource.creation_failed" => {
-            serde_json::from_value::<McpResourceCreationFailedParams>(params.clone())
+            McpResourceCreationFailedParams::deserialize(params)
                 .map(|_| ())
                 .map_err(|error| error.to_string())
         }
-        "runtime.mcp.resource.accept" => {
-            serde_json::from_value::<McpResourceAcceptParams>(params.clone())
-                .map(|_| ())
-                .map_err(|error| error.to_string())
-        }
-        "runtime.mcp.resource.listener" => {
-            serde_json::from_value::<McpResourceListenerParams>(params.clone())
-                .map(|_| ())
-                .map_err(|error| error.to_string())
-        }
-        "runtime.mcp.resource.notify" => {
-            serde_json::from_value::<McpResourceNotifyParams>(params.clone())
-                .map(|_| ())
-                .map_err(|error| error.to_string())
-        }
-        "runtime.mcp.resource.pending" => {
-            serde_json::from_value::<KernelEmptyParams>(params.clone())
-                .map(|_| ())
-                .map_err(|error| error.to_string())
-        }
-        "runtime.mcp.resource.context" => serde_json::from_value::<OperationParams>(params.clone())
+        "runtime.mcp.resource.accept" => McpResourceAcceptParams::deserialize(params)
             .map(|_| ())
             .map_err(|error| error.to_string()),
-        "runtime.mcp.resource.access" => {
-            serde_json::from_value::<McpResourceAccessParams>(params.clone())
-                .map(|_| ())
-                .map_err(|error| error.to_string())
-        }
-        "runtime.mcp.resource.release_source" => {
-            serde_json::from_value::<RunParams>(params.clone())
-                .map(|_| ())
-                .map_err(|error| error.to_string())
-        }
-        "source.capabilities" => serde_json::from_value::<SourceCapabilitiesParams>(params.clone())
+        "runtime.mcp.resource.listener" => McpResourceListenerParams::deserialize(params)
             .map(|_| ())
             .map_err(|error| error.to_string()),
-        "source.authority.open" => {
-            serde_json::from_value::<SourceAuthorityOpenParams>(params.clone())
-                .map(|_| ())
-                .map_err(|error| error.to_string())
-        }
-        "source.authority.seal" => serde_json::from_value::<SourceAuthorityAddress>(params.clone())
+        "runtime.mcp.resource.notify" => McpResourceNotifyParams::deserialize(params)
             .map(|_| ())
             .map_err(|error| error.to_string()),
-        "source.mcp.holder" => serde_json::from_value::<SourceMcpHolderParams>(params.clone())
+        "runtime.mcp.resource.pending" => KernelEmptyParams::deserialize(params)
             .map(|_| ())
             .map_err(|error| error.to_string()),
-        "source.mcp.child" => serde_json::from_value::<SourceMcpChildParams>(params.clone())
+        "runtime.mcp.resource.context" => OperationParams::deserialize(params)
             .map(|_| ())
             .map_err(|error| error.to_string()),
-        "source.mcp.derivation" => {
-            serde_json::from_value::<SourceMcpDerivationParams>(params.clone())
-                .map(|_| ())
-                .map_err(|error| error.to_string())
-        }
-        "source.mcp.creation_receipt" => {
-            serde_json::from_value::<SourceMcpCreationReceiptParams>(params.clone())
-                .map(|_| ())
-                .map_err(|error| error.to_string())
-        }
-        "source.schedule.receipt" => {
-            serde_json::from_value::<SourceScheduleReceiptParams>(params.clone())
-                .map(|_| ())
-                .map_err(|error| error.to_string())
-        }
-        "source.mcp.delivery" => serde_json::from_value::<SourceMcpDeliveryParams>(params.clone())
+        "runtime.mcp.resource.access" => McpResourceAccessParams::deserialize(params)
             .map(|_| ())
             .map_err(|error| error.to_string()),
-        "source.authority.bind" => {
-            serde_json::from_value::<SourceAuthorityBindParams>(params.clone())
-                .map(|_| ())
-                .map_err(|error| error.to_string())
-        }
-        "source.authority.inspect" => {
-            serde_json::from_value::<SourceAuthorityAddress>(params.clone())
-                .map(|_| ())
-                .map_err(|error| error.to_string())
-        }
-        "source.authority.release" => {
-            serde_json::from_value::<SourceAuthorityReleaseParams>(params.clone())
-                .map(|_| ())
-                .map_err(|error| error.to_string())
-        }
-        "source.resource.authorize" => {
-            serde_json::from_value::<SourceResourceCallParams>(params.clone())
-                .map(|_| ())
-                .map_err(|error| error.to_string())
-        }
-        "source.process.access" => {
-            serde_json::from_value::<SourceProcessAccessParams>(params.clone())
-                .map(|_| ())
-                .map_err(|error| error.to_string())
-        }
-        "source.script.control" => {
-            serde_json::from_value::<SourceScriptControlParams>(params.clone())
-                .map(|_| ())
-                .map_err(|error| error.to_string())
-        }
-        "source.external.control" => {
-            serde_json::from_value::<SourceExternalControlParams>(params.clone())
-                .map(|_| ())
-                .map_err(|error| error.to_string())
-        }
-        "source.resource.execute" => {
-            serde_json::from_value::<SourceResourceCallParams>(params.clone())
-                .map(|_| ())
-                .map_err(|error| error.to_string())
-        }
-        "source.resource.observe" => {
-            serde_json::from_value::<SourceResourceControlParams>(params.clone())
-                .map(|_| ())
-                .map_err(|error| error.to_string())
-        }
-        "source.resource.cancel" => {
-            serde_json::from_value::<SourceResourceControlParams>(params.clone())
-                .map(|_| ())
-                .map_err(|error| error.to_string())
-        }
-        "source.service.call" => serde_json::from_value::<SourceServiceCallParams>(params.clone())
+        "runtime.mcp.resource.release_source" => RunParams::deserialize(params)
             .map(|_| ())
             .map_err(|error| error.to_string()),
-        "source.authority.release_scope" => {
-            serde_json::from_value::<SourceAuthorityScopeReleaseParams>(params.clone())
-                .map(|_| ())
-                .map_err(|error| error.to_string())
-        }
-        "source.authority.inspect_scope" => {
-            serde_json::from_value::<SourceAuthorityScopeParams>(params.clone())
-                .map(|_| ())
-                .map_err(|error| error.to_string())
-        }
-        "source.retention" => serde_json::from_value::<KernelEmptyParams>(params.clone())
+        "source.capabilities" => SourceCapabilitiesParams::deserialize(params)
             .map(|_| ())
             .map_err(|error| error.to_string()),
-        "source.authority.handoff" => {
-            serde_json::from_value::<SourceHandoffInspectParams>(params.clone())
-                .map(|_| ())
-                .map_err(|error| error.to_string())
-        }
-        "source.authority.claim_handoff" => {
-            serde_json::from_value::<SourceHandoffClaimParams>(params.clone())
-                .map(|_| ())
-                .map_err(|error| error.to_string())
-        }
-        "source.integration.receipt" => {
-            serde_json::from_value::<SourceEffectReceiptParams>(params.clone())
-                .map(|_| ())
-                .map_err(|error| error.to_string())
-        }
-        "source.file.receipt" => {
-            serde_json::from_value::<SourceEffectReceiptParams>(params.clone())
-                .map(|_| ())
-                .map_err(|error| error.to_string())
-        }
-        "source.resource.release" => {
-            serde_json::from_value::<SourceResourceControlParams>(params.clone())
-                .map(|_| ())
-                .map_err(|error| error.to_string())
-        }
-        "runtime.thread.view" => serde_json::from_value::<ThreadViewParams>(params.clone())
+        "source.authority.open" => SourceAuthorityOpenParams::deserialize(params)
             .map(|_| ())
             .map_err(|error| error.to_string()),
-        "runtime.thread.inspectMany" => {
-            serde_json::from_value::<ThreadInspectManyParams>(params.clone())
-                .map(|_| ())
-                .map_err(|error| error.to_string())
-        }
-        "runtime.ownership.resolve" => {
-            serde_json::from_value::<OwnershipResolveParams>(params.clone())
-                .map(|_| ())
-                .map_err(|error| error.to_string())
-        }
-        "runtime.context.inspection" => {
-            serde_json::from_value::<ContextInspectionParams>(params.clone())
-                .map(|_| ())
-                .map_err(|error| error.to_string())
-        }
+        "source.authority.seal" => SourceAuthorityAddress::deserialize(params)
+            .map(|_| ())
+            .map_err(|error| error.to_string()),
+        "source.mcp.holder" => SourceMcpHolderParams::deserialize(params)
+            .map(|_| ())
+            .map_err(|error| error.to_string()),
+        "source.mcp.child" => SourceMcpChildParams::deserialize(params)
+            .map(|_| ())
+            .map_err(|error| error.to_string()),
+        "source.mcp.derivation" => SourceMcpDerivationParams::deserialize(params)
+            .map(|_| ())
+            .map_err(|error| error.to_string()),
+        "source.mcp.creation_receipt" => SourceMcpCreationReceiptParams::deserialize(params)
+            .map(|_| ())
+            .map_err(|error| error.to_string()),
+        "source.schedule.receipt" => SourceScheduleReceiptParams::deserialize(params)
+            .map(|_| ())
+            .map_err(|error| error.to_string()),
+        "source.mcp.delivery" => SourceMcpDeliveryParams::deserialize(params)
+            .map(|_| ())
+            .map_err(|error| error.to_string()),
+        "source.authority.bind" => SourceAuthorityBindParams::deserialize(params)
+            .map(|_| ())
+            .map_err(|error| error.to_string()),
+        "source.authority.inspect" => SourceAuthorityAddress::deserialize(params)
+            .map(|_| ())
+            .map_err(|error| error.to_string()),
+        "source.authority.release" => SourceAuthorityReleaseParams::deserialize(params)
+            .map(|_| ())
+            .map_err(|error| error.to_string()),
+        "source.resource.authorize" => SourceResourceCallParams::deserialize(params)
+            .map(|_| ())
+            .map_err(|error| error.to_string()),
+        "source.process.access" => SourceProcessAccessParams::deserialize(params)
+            .map(|_| ())
+            .map_err(|error| error.to_string()),
+        "source.script.control" => SourceScriptControlParams::deserialize(params)
+            .map(|_| ())
+            .map_err(|error| error.to_string()),
+        "source.external.control" => SourceExternalControlParams::deserialize(params)
+            .map(|_| ())
+            .map_err(|error| error.to_string()),
+        "source.resource.execute" => SourceResourceCallParams::deserialize(params)
+            .map(|_| ())
+            .map_err(|error| error.to_string()),
+        "source.resource.observe" => SourceResourceControlParams::deserialize(params)
+            .map(|_| ())
+            .map_err(|error| error.to_string()),
+        "source.resource.cancel" => SourceResourceControlParams::deserialize(params)
+            .map(|_| ())
+            .map_err(|error| error.to_string()),
+        "source.service.call" => SourceServiceCallParams::deserialize(params)
+            .map(|_| ())
+            .map_err(|error| error.to_string()),
+        "source.authority.release_scope" => SourceAuthorityScopeReleaseParams::deserialize(params)
+            .map(|_| ())
+            .map_err(|error| error.to_string()),
+        "source.authority.inspect_scope" => SourceAuthorityScopeParams::deserialize(params)
+            .map(|_| ())
+            .map_err(|error| error.to_string()),
+        "source.retention" => KernelEmptyParams::deserialize(params)
+            .map(|_| ())
+            .map_err(|error| error.to_string()),
+        "source.authority.handoff" => SourceHandoffInspectParams::deserialize(params)
+            .map(|_| ())
+            .map_err(|error| error.to_string()),
+        "source.authority.claim_handoff" => SourceHandoffClaimParams::deserialize(params)
+            .map(|_| ())
+            .map_err(|error| error.to_string()),
+        "source.integration.receipt" => SourceEffectReceiptParams::deserialize(params)
+            .map(|_| ())
+            .map_err(|error| error.to_string()),
+        "source.file.receipt" => SourceEffectReceiptParams::deserialize(params)
+            .map(|_| ())
+            .map_err(|error| error.to_string()),
+        "source.resource.release" => SourceResourceControlParams::deserialize(params)
+            .map(|_| ())
+            .map_err(|error| error.to_string()),
+        "runtime.thread.view" => ThreadViewParams::deserialize(params)
+            .map(|_| ())
+            .map_err(|error| error.to_string()),
+        "runtime.thread.inspectMany" => ThreadInspectManyParams::deserialize(params)
+            .map(|_| ())
+            .map_err(|error| error.to_string()),
+        "runtime.ownership.resolve" => OwnershipResolveParams::deserialize(params)
+            .map(|_| ())
+            .map_err(|error| error.to_string()),
+        "runtime.context.inspection" => ContextInspectionParams::deserialize(params)
+            .map(|_| ())
+            .map_err(|error| error.to_string()),
         _ => Ok(()),
     }
 }
@@ -7072,23 +6496,19 @@ pub(crate) fn validate_generated_working_document(
     document: &Value,
 ) -> Result<(), String> {
     match record_type {
-        "working.result" => serde_json::from_value::<KernelWorkingResultDocument>(document.clone())
+        "working.result" => KernelWorkingResultDocument::deserialize(document)
             .map(|_| ())
             .map_err(|error| error.to_string()),
-        "working.draft" => serde_json::from_value::<KernelWorkingDraftDocument>(document.clone())
+        "working.draft" => KernelWorkingDraftDocument::deserialize(document)
             .map(|_| ())
             .map_err(|error| error.to_string()),
-        "working.verification.child" => {
-            serde_json::from_value::<KernelWorkingVerificationDocument>(document.clone())
-                .map(|_| ())
-                .map_err(|error| error.to_string())
-        }
-        "working.verification.parent" => {
-            serde_json::from_value::<KernelWorkingVerificationDocument>(document.clone())
-                .map(|_| ())
-                .map_err(|error| error.to_string())
-        }
-        "working.review" => serde_json::from_value::<KernelWorkingReviewDocument>(document.clone())
+        "working.verification.child" => KernelWorkingVerificationDocument::deserialize(document)
+            .map(|_| ())
+            .map_err(|error| error.to_string()),
+        "working.verification.parent" => KernelWorkingVerificationDocument::deserialize(document)
+            .map(|_| ())
+            .map_err(|error| error.to_string()),
+        "working.review" => KernelWorkingReviewDocument::deserialize(document)
             .map(|_| ())
             .map_err(|error| error.to_string()),
         _ => Ok(()),

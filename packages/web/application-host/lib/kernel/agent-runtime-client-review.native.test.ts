@@ -834,9 +834,9 @@ it('file write and edit preserve conflict receipts and round-trip through the re
   expect(receipts[1]).toMatchObject({ outcome: 'succeeded', effect: 'confirmed', content: { status: 'applied' } });
   expect(receipts[2]).toMatchObject({ outcome: 'succeeded', effect: 'confirmed', content: { status: 'applied' } });
   expect(receipts[3]?.content?.content?.text).toBe('alpha\ngamma\n');
-  expect(receipts[4]).toMatchObject({ kind: 'not_dispatched' });
-  expect(JSON.stringify(receipts[4])).toContain('conflict');
-  const conflict = (await f.runtimeClient.events(0, 256)).find(event => event.kind === 'operation.settled' && JSON.stringify(event.data).includes('File version conflict'));
+  expect(receipts[4]).toMatchObject({ kind: 'not_dispatched', error: { code: 'file_version_conflict',
+    details: { read: { tool: 'file_read', arguments: { path: 'source.txt' } } } } });
+  const conflict = (await f.runtimeClient.events(0, 256)).find(event => event.kind === 'operation.settled' && JSON.stringify(event.data).includes('file_version_conflict'));
   expect(conflict).toBeDefined();
   expect(await f.runtimeClient.operation(conflict!.subject)).toMatchObject({ phase: 'terminal', outcome: 'failed', effect: 'none' });
   expect(receipts[5]?.content?.content?.text).toBe('alpha\ngamma\n');

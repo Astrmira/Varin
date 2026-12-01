@@ -57,19 +57,46 @@ const renderRequestUnion = () => {
 const renderMethodParams = () => `export type KernelMethodParams = {\n${Object.entries(methodParams).map(([method, paramsType]) => `  ${JSON.stringify(method)}: ${paramsType};`).join('\n')}\n};`;
 const dtoEntries = Object.entries(schema.dto ?? {}).filter(([name]) => !(schema.requestUnion && name === 'KernelRequest'));
 const extensionToolNames = ['Attachment', 'ExecutionError', 'Outcome', 'Effect', 'Lifetime', 'OperationCallCompletion', 'NestedToolInput', 'NestedToolReceipt', 'NestedToolSummary', 'NestedToolInspection', 'LaunchTool', 'ToolMetadata', 'ToolRequirements', 'OutputEvidenceRef', 'ContentProvenance', 'OutputSource', 'ContentRef', 'IncomingMedia', 'StoredMedia', 'ResolvedMedia', 'OutputPart', 'OutputBody', 'ToolOrigin'];
+const extensionModelNames = ["HistoryRange", "ModelOpaqueItem", "ModelToolCall", "ModelToolCompletion", "ModelContent", "ModelConversationItem", "RequestBinding", "RequestOrigin", "RequestView", "ModelUsageReceipt", "ProviderEvent", "FinishReason", "ModelProtocolCall", "ModelProtocolResult", "ModelSessionConfiguration", "UsagePricing", "UsageLongContextPricing", "TokenizerBinding", "ModelHttpConfiguration", "ResourceActivation", "AgentResourceReference"];
+const extensionDriverNames = ["DriverTerminalOutcome", "DriverFinishInput", "DriverFinishReceipt", "DriverWaitInput", "DriverWaitReceipt", "DriverContextInput", "DriverContextReceipt", "DriverCancelInput", "DriverCancelReceipt", "DriverRecovery", "DriverModelInput", "DriverModelFailure", "DriverModelItem", "DriverModelReceipt", "DriverToolInput", "DriverToolReceipt", "DriverCheckpointInput", "DriverCheckpoint", "DriverDeliveryInput", "DriverDeliveryReceipt", "DriverReceiptInput", "DriverReceipt", "DriverRunInput", "DriverRunOutcome"];
+const runtimeExports = new Set(schema.runtimeExports ?? []);
+const extensionExports = new Set([...extensionToolNames, ...extensionModelNames, ...extensionDriverNames]);
+const namesIn = (predicate) => dtoEntries.flatMap(([name]) => predicate(name) ? [name] : []);
+const runtimeTypes = namesIn(name => runtimeExports.has(name));
+const extensionTypes = namesIn(name => extensionExports.has(name) && !runtimeExports.has(name));
+const hostTypes = dtoEntries.filter(([name]) => !runtimeExports.has(name) && !extensionExports.has(name));
+const renderTypeImports = (pkg, names) => {
+  const items = names.map(name => `  ${name},`).join('\n');
+  return `import type {\n${items}\n} from '${pkg}';\nexport type {\n${items}\n};`;
+};
+const renderValueReexports = (pkg, names) => {
+  const values = names.flatMap(name => [...(schema.dto[name].raw ?? '').matchAll(/^export (?:const|function) (\w+)/gm)].map(match => match[1]));
+  return values.length ? `export { ${values.join(', ')} } from '${pkg}';` : '';
+};
+const sharedTypes = runtimeTypes.filter(name => extensionExports.has(name));
+const sharedToolTypes = new Set(extensionToolNames);
 const extensionToolsGenerated = '// Generated from kernel/protocol/schema.json. Do not hand-edit.\n\n'
   + extensionToolNames.map(name => renderDto(name, schema.dto[name])).join('\n\n') + '\n';
 const extensionModelsGenerated = '// Generated from kernel/protocol/schema.json. Do not hand-edit.\nimport type { ExecutionError, Outcome, Effect, Lifetime, OutputBody, ResolvedMedia, ContentProvenance, LaunchTool } from \'./nested-tools.generated.js\';\n\n'
-  + ["HistoryRange", "ModelOpaqueItem", "ModelToolCall", "ModelToolCompletion", "ModelContent", "ModelConversationItem", "RequestBinding", "RequestOrigin", "RequestView", "ModelUsageReceipt", "ProviderEvent", "FinishReason", "ModelProtocolCall", "ModelProtocolResult", "ModelSessionConfiguration", "UsagePricing", "UsageLongContextPricing", "TokenizerBinding", "ModelHttpConfiguration", "ResourceActivation", "AgentResourceReference"].map(name => renderDto(name, schema.dto[name])).join('\n\n') + '\n';
+  + extensionModelNames.map(name => renderDto(name, schema.dto[name])).join('\n\n') + '\n';
 const extensionDriversGenerated = '// Generated from kernel/protocol/schema.json. Do not hand-edit.\nimport type { ExecutionError, LaunchTool } from \'./nested-tools.generated.js\';\nimport type { ModelConversationItem, ModelContent, ModelOpaqueItem, ModelToolCompletion, ModelUsageReceipt, FinishReason } from \'./model-protocol.generated.js\';\n\n'
-  + ["DriverTerminalOutcome", "DriverFinishInput", "DriverFinishReceipt", "DriverWaitInput", "DriverWaitReceipt", "DriverContextInput", "DriverContextReceipt", "DriverCancelInput", "DriverCancelReceipt", "DriverRecovery", "DriverModelInput", "DriverModelFailure", "DriverModelItem", "DriverModelReceipt", "DriverToolInput", "DriverToolReceipt", "DriverCheckpointInput", "DriverCheckpoint", "DriverDeliveryInput", "DriverDeliveryReceipt", "DriverReceiptInput", "DriverReceipt", "DriverRunInput", "DriverRunOutcome"].map(name => renderDto(name, schema.dto[name])).join('\n\n') + '\n';
-const protocolGenerated = "// Generated from kernel/protocol/schema.json. Do not hand-edit.\nimport type { ThinkingLevel } from './types.js';\n\n" + avatarTypes + dtoEntries.filter(([name]) => (schema.runtimeExports ?? []).includes(name)).map(([name, spec]) => renderDto(name, spec)).join('\n\n') + '\n';
+  + extensionDriverNames.map(name => renderDto(name, schema.dto[name])).join('\n\n') + '\n';
+const protocolGenerated = "// Generated from kernel/protocol/schema.json. Do not hand-edit.\nimport type { ThinkingLevel } from './types.js';\n"
+  + renderTypeImports('@varin/extension-contract', sharedTypes) + '\n'
+  + renderValueReexports('@varin/extension-contract/nested-tools', sharedTypes.filter(name => sharedToolTypes.has(name))) + '\n'
+  + renderValueReexports('@varin/extension-contract', sharedTypes.filter(name => !sharedToolTypes.has(name))) + '\n\n'
+  + avatarTypes + dtoEntries.filter(([name]) => runtimeExports.has(name) && !extensionExports.has(name)).map(([name, spec]) => renderDto(name, spec)).join('\n\n') + '\n';
 const generated = `/**
  * Generated from \`kernel/protocol/schema.json\`.
  * Do not hand-edit the wire shapes; run \`node scripts/generate-kernel-protocol.mjs\`.
  */
 
 import type { ThinkingLevel } from '@varin/protocol';
+${renderTypeImports('@varin/protocol', ['AgentAvatarId', ...runtimeTypes])}
+${renderTypeImports('@varin/extension-contract', extensionTypes)}
+${renderValueReexports('@varin/protocol', runtimeTypes)}
+${renderValueReexports('@varin/extension-contract', extensionTypes)}
+export { AGENT_AVATAR_IDS } from '@varin/protocol';
 
 export const KERNEL_PROTOCOL_VERSION = ${schema.protocolVersion} as const;
 export const KERNEL_REQUEST_WINDOW = ${schema.requestWindow} as const;
@@ -88,8 +115,7 @@ export const KERNEL_PROTOCOL_SCHEMA = "varin.kernel.v${schema.protocolVersion}" 
 export type KernelMethod =
 ${methods};
 
-${avatarTypes}
-${dtoEntries.map(([name, spec]) => renderDto(name, spec)).join('\n\n')}
+${hostTypes.map(([name, spec]) => renderDto(name, spec)).join('\n\n')}
 
 export type McpBuiltinOperation = ${schema.mcpCapabilities.map(value => JSON.stringify(value.operation)).join(" | ")};
 export const MCP_CAPABILITIES: readonly (LaunchTool & { route: McpRoute; operation: McpBuiltinOperation })[] = ${JSON.stringify(schema.mcpCapabilities, null, 2)};
@@ -164,7 +190,7 @@ const workingDocumentDto = {
   'working.verification.parent': 'KernelWorkingVerificationDocument',
   'working.review': 'KernelWorkingReviewDocument',
 };
-const unformattedRust = `// Generated from kernel/protocol/schema.json. Do not hand-edit.\n#![allow(dead_code)]\n\nuse crate::model::PathState;\nuse serde::Deserialize;\nuse serde_json::Value;\n\npub(crate) const KERNEL_PROTOCOL_VERSION: u64 = ${schema.protocolVersion};\npub(crate) const KERNEL_MAX_FRAME_BYTES: usize = ${schema.maxFrameBytes};\npub(crate) const KERNEL_REQUEST_WINDOW: usize = ${schema.requestWindow};\npub(crate) const KERNEL_STREAM_CREDITS: usize = ${schema.streamCredits};\npub(crate) const KERNEL_INLINE_MAX_BYTES: usize = ${schema.inlineMaxBytes};\npub(crate) const KERNEL_READ_METHODS: &[&str] = &[${schema.readMethods.map(value => JSON.stringify(value)).join(", ")}];\npub(crate) const KERNEL_BODY_METHODS: &[&str] = &[${schema.bodyMethods.map(value => JSON.stringify(value)).join(", ")}];\npub(crate) const KERNEL_CONTROL_METHODS: &[&str] = &[${schema.controlMethods.map(value => JSON.stringify(value)).join(", ")}];\npub(crate) const KERNEL_CONTROL_RESPONSE_METHODS: &[&str] = &[${schema.controlResponseMethods.map(value => JSON.stringify(value)).join(", ")}];\npub(crate) const KERNEL_DEFERRED_RESPONSE_METHODS: &[&str] = &[${schema.deferredResponseMethods.map(value => JSON.stringify(value)).join(", ")}];\npub(crate) const KERNEL_INPUT_ORDER_PARAMS: &[(&str,&str)] = &[${Object.entries(schema.inputOrderParams).map(([method,field]) => `(${JSON.stringify(method)},${JSON.stringify(field)})`).join(", ")}];\npub(crate) const KERNEL_RUNTIME_DATA_METHODS: &[&str] = &[${(schema.runtimeDataMethods ?? []).map(value => JSON.stringify(value)).join(", ")}];\n\n#[derive(Clone, Debug, Deserialize)]\n#[serde(transparent)]\npub(crate) struct RequiredNullable<T>(pub(crate) Option<T>);\n\nfn required_nullable<'de, D, T>(deserializer: D) -> Result<RequiredNullable<T>, D::Error>\nwhere D: serde::Deserializer<'de>, T: serde::Deserialize<'de> {\n    RequiredNullable::<T>::deserialize(deserializer)\n}\n\nfn present_nullable<'de, D, T>(deserializer: D) -> Result<Option<RequiredNullable<T>>, D::Error>\nwhere D: serde::Deserializer<'de>, T: serde::Deserialize<'de> {\n    RequiredNullable::<T>::deserialize(deserializer).map(Some)\n}\n\n${[...rustDtoNames].map(renderRustDto).join('\n\n')}\n\npub(crate) fn validate_generated_method_params(method: &str, params: &Value) -> Result<(), String> {\n    match method {\n${Object.entries(methodParams).map(([method, paramsType]) => `        ${JSON.stringify(method)} => serde_json::from_value::<${paramsType}>(params.clone()).map(|_| ()).map_err(|error| error.to_string()),`).join('\n')}\n        _ => Ok(()),\n    }\n}\n\npub(crate) fn validate_generated_working_document(record_type: &str, document: &Value) -> Result<(), String> {\n    match record_type {\n${Object.entries(workingDocumentDto).map(([recordType, dto]) => `        ${JSON.stringify(recordType)} => serde_json::from_value::<${dto}>(document.clone()).map(|_| ()).map_err(|error| error.to_string()),`).join('\n')}\n        _ => Ok(()),\n    }\n}\n`;
+const unformattedRust = `// Generated from kernel/protocol/schema.json. Do not hand-edit.\n#![allow(dead_code)]\n\nuse crate::model::PathState;\nuse serde::Deserialize;\nuse serde_json::Value;\n\npub(crate) const KERNEL_PROTOCOL_VERSION: u64 = ${schema.protocolVersion};\npub(crate) const KERNEL_MAX_FRAME_BYTES: usize = ${schema.maxFrameBytes};\npub(crate) const KERNEL_REQUEST_WINDOW: usize = ${schema.requestWindow};\npub(crate) const KERNEL_STREAM_CREDITS: usize = ${schema.streamCredits};\npub(crate) const KERNEL_INLINE_MAX_BYTES: usize = ${schema.inlineMaxBytes};\npub(crate) const KERNEL_READ_METHODS: &[&str] = &[${schema.readMethods.map(value => JSON.stringify(value)).join(", ")}];\npub(crate) const KERNEL_BODY_METHODS: &[&str] = &[${schema.bodyMethods.map(value => JSON.stringify(value)).join(", ")}];\npub(crate) const KERNEL_CONTROL_METHODS: &[&str] = &[${schema.controlMethods.map(value => JSON.stringify(value)).join(", ")}];\npub(crate) const KERNEL_CONTROL_RESPONSE_METHODS: &[&str] = &[${schema.controlResponseMethods.map(value => JSON.stringify(value)).join(", ")}];\npub(crate) const KERNEL_DEFERRED_RESPONSE_METHODS: &[&str] = &[${schema.deferredResponseMethods.map(value => JSON.stringify(value)).join(", ")}];\npub(crate) const KERNEL_INPUT_ORDER_PARAMS: &[(&str,&str)] = &[${Object.entries(schema.inputOrderParams).map(([method,field]) => `(${JSON.stringify(method)},${JSON.stringify(field)})`).join(", ")}];\npub(crate) const KERNEL_RUNTIME_DATA_METHODS: &[&str] = &[${(schema.runtimeDataMethods ?? []).map(value => JSON.stringify(value)).join(", ")}];\n\n#[derive(Clone, Debug, Deserialize)]\n#[serde(transparent)]\npub(crate) struct RequiredNullable<T>(pub(crate) Option<T>);\n\nfn required_nullable<'de, D, T>(deserializer: D) -> Result<RequiredNullable<T>, D::Error>\nwhere D: serde::Deserializer<'de>, T: serde::Deserialize<'de> {\n    RequiredNullable::<T>::deserialize(deserializer)\n}\n\nfn present_nullable<'de, D, T>(deserializer: D) -> Result<Option<RequiredNullable<T>>, D::Error>\nwhere D: serde::Deserializer<'de>, T: serde::Deserialize<'de> {\n    RequiredNullable::<T>::deserialize(deserializer).map(Some)\n}\n\n${[...rustDtoNames].map(renderRustDto).join('\n\n')}\n\npub(crate) fn validate_generated_method_params(method: &str, params: &Value) -> Result<(), String> {\n    match method {\n${Object.entries(methodParams).map(([method, paramsType]) => `        ${JSON.stringify(method)} => ${paramsType}::deserialize(params).map(|_| ()).map_err(|error| error.to_string()),`).join('\n')}\n        _ => Ok(()),\n    }\n}\n\npub(crate) fn validate_generated_working_document(record_type: &str, document: &Value) -> Result<(), String> {\n    match record_type {\n${Object.entries(workingDocumentDto).map(([recordType, dto]) => `        ${JSON.stringify(recordType)} => ${dto}::deserialize(document).map(|_| ()).map_err(|error| error.to_string()),`).join('\n')}\n        _ => Ok(()),\n    }\n}\n`;
 const rustfmt = spawnSync(process.platform === 'win32' ? 'rustfmt.exe' : 'rustfmt', ['--emit', 'stdout', '--edition', '2021'], {
   input: unformattedRust,
   encoding: 'utf8',

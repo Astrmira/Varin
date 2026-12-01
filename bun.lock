@@ -191,6 +191,9 @@
     "packages/protocol": {
       "name": "@varin/protocol",
       "version": "0.1.0",
+      "dependencies": {
+        "@varin/extension-contract": "workspace:*",
+      },
     },
     "packages/script-runtime": {
       "name": "@varin/script-runtime",

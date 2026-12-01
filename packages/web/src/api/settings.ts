@@ -9,10 +9,11 @@ const sanitizePayload = (data: unknown): SettingsPayload => {
 };
 
 export const createWebSettingsAPI = (): SettingsAPI => ({
-  async load(): Promise<SettingsLoadResult> {
+  async load(signal): Promise<SettingsLoadResult> {
     const response = await runtimeFetch(SETTINGS_ENDPOINT, {
       method: 'GET',
       headers: { Accept: 'application/json' },
+      ...(signal ? { signal } : {}),
     });
 
     if (!response.ok) {

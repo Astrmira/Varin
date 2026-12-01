@@ -189,6 +189,11 @@ export type DesktopMinimizeToTrayStatus = {
   enabled: boolean;
 };
 
+export type DesktopNotificationDelivery = {
+  nativeNotificationsEnabled: boolean;
+  notificationMode: 'always' | 'hidden-only';
+};
+
 export type DesktopKeepAwakeStatus = {
   supported: boolean;
   enabled: boolean;
@@ -549,6 +554,8 @@ export interface VarinDesktopCommandMap {
   desktop_download_and_install_update: { args: void; result: null };
 
   // --- tray/notification ---
+  desktop_get_notification_delivery: { args: void; result: DesktopNotificationDelivery };
+  desktop_set_notification_delivery: { args: Partial<DesktopNotificationDelivery>; result: DesktopNotificationDelivery };
   desktop_notify: {
     args: {
       title?: string;
@@ -686,6 +693,8 @@ export const VARIN_DESKTOP_COMMAND_CATALOG = {
   desktop_check_for_updates: true,
   desktop_download_and_install_update: true,
   desktop_notify: true,
+  desktop_get_notification_delivery: true,
+  desktop_set_notification_delivery: true,
   desktop_tray_update: true,
   desktop_ssh_instances_get: true,
   desktop_ssh_instances_set: true,

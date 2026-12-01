@@ -36,7 +36,7 @@ export interface StartWebUiServerOptions {
   getDesktopRuntimeConfig?: (() => DesktopRuntimeConfig | null) | undefined;
   getIsWindowFocused?: (() => boolean) | undefined;
   host?: string | undefined;
-  onDesktopNotification?: ((payload: DesktopNotificationPayload) => void) | undefined;
+  onDesktopNotification?: ((payload: DesktopNotificationPayload) => boolean | void) | undefined;
   onConnectionStatus?: ((status: import('@varin/application-client').DesktopSshInstanceStatus) => void) | undefined;
   onComputerGesture?: ((gesture: import('@varin/protocol').ComputerGesture) => void) | undefined;
   onComputerControl?: ((control: import('@varin/protocol').ComputerControlState) => void) | undefined;

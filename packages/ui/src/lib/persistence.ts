@@ -19,10 +19,12 @@ import { sanitizeStarterRefs } from '@/lib/draftStarters';
 import { importHostDevicePreferences, omitDevicePreferences } from '@/lib/devicePreferences';
 import { runtimeFetch } from '@varin/application-client';
 import { isTerminalShell } from '@/lib/terminalShell';
-import { getRuntimeEndpointGeneration, getRuntimeKey, subscribeRuntimeEndpointChanged, subscribeRuntimeEndpointWillChange } from '@varin/application-client';
+import { getHostSessionResource, getRuntimeEndpointGeneration, getRuntimeKey, registerRuntimeEndpointSwitchBlocker, subscribeRuntimeEndpointChanged, subscribeRuntimeEndpointWillChange } from '@varin/application-client';
 import { DEFAULT_DARK_THEME_ID, DEFAULT_LIGHT_THEME_ID } from '@/lib/theme/themes';
 import { DEFAULT_OPEN_IN_APP_ID } from '@/lib/openInApps';
 import { applyAuthoritativeSettings } from '@/lib/settingsApplication';
+import { readNotificationDelivery } from '@/lib/notificationDelivery';
+import { canUseElectronDesktopIPC } from '@/lib/desktop';
 import { sanitizeFileEditorSettingsPatch } from '@/lib/file-editor-settings';
 import { isMotionPreference } from '@/lib/motion/preference';
 import {
@@ -578,14 +580,6 @@ const applyDesktopUiPreferences = (settings: DesktopSettings) => applyAuthoritat
     && settings.serverPermissionAutoAcceptEnabled !== store.serverPermissionAutoAcceptEnabled
   ) {
     store.setServerPermissionAutoAcceptEnabled(settings.serverPermissionAutoAcceptEnabled);
-  }
-  if (typeof settings.nativeNotificationsEnabled === 'boolean' && settings.nativeNotificationsEnabled !== store.nativeNotificationsEnabled) {
-    store.setNativeNotificationsEnabled(settings.nativeNotificationsEnabled);
-  }
-  if (typeof settings.notificationMode === 'string' && (settings.notificationMode === 'always' || settings.notificationMode === 'hidden-only')) {
-    if (settings.notificationMode !== store.notificationMode) {
-      store.setNotificationMode(settings.notificationMode);
-    }
   }
   if (typeof settings.notifyOnSubtasks === 'boolean' && settings.notifyOnSubtasks !== store.notifyOnSubtasks) {
     store.setNotifyOnSubtasks(settings.notifyOnSubtasks);
@@ -1276,19 +1270,29 @@ const sanitizeWebSettings = (payload: unknown): DesktopSettings | null => {
 };
 
 type SettingsRuntimeContext = { runtimeKey: string; generation: number };
-
-// Short-lived cache + in-flight dedup for settings fetches to avoid repeated GET calls during startup
-let _settingsCacheEpoch = 0;
-let _settingsCache: { value: DesktopSettings | null; at: number; context: SettingsRuntimeContext } | null = null;
-let _settingsInflight: { promise: Promise<DesktopSettings | null>; context: SettingsRuntimeContext; epoch: number } | null = null;
-let _pendingSettingsChanges: Partial<DesktopSettings> | null = null;
-let _pendingSettingsContext: SettingsRuntimeContext | null = null;
-let _settingsFlushTimer: ReturnType<typeof setTimeout> | null = null;
-let _settingsFlushWaiters: Array<(persisted: boolean) => void> = [];
-let _settingsMutationRevision = 0;
+type SettingsOwner = {
+  signal: AbortSignal;
+  cacheEpoch: number;
+  cache?: { value: DesktopSettings | null; at: number; context: SettingsRuntimeContext } | undefined;
+  inflight?: { promise: Promise<DesktopSettings | null>; context: SettingsRuntimeContext; epoch: number } | undefined;
+  pending?: { changes: Partial<DesktopSettings>; context: SettingsRuntimeContext; waiters: Array<(persisted: boolean) => void> } | undefined;
+  timer?: ReturnType<typeof setTimeout> | undefined;
+  active?: Promise<void> | undefined;
+  mutationRevision: number;
+};
 let _settingsLifecycleInitialized = false;
 const SETTINGS_CACHE_TTL = 2_000; // 2 seconds — covers the startup burst
 const SETTINGS_DEBOUNCE_MS = 200;
+const settingsOwner = Symbol('Host settings');
+const getSettingsOwner = () => getHostSessionResource<SettingsOwner>(settingsOwner, signal => {
+  const owner: SettingsOwner = { signal, cacheEpoch: 0, mutationRevision: 0 };
+  signal.addEventListener('abort', () => {
+    clearTimeout(owner.timer);
+    owner.pending?.waiters.forEach(resolve => resolve(false));
+    owner.pending = undefined;
+  }, { once: true });
+  return owner;
+});
 
 const captureSettingsRuntimeContext = (): SettingsRuntimeContext => ({
   runtimeKey: getRuntimeKey(),
@@ -1307,12 +1311,14 @@ const ensureSettingsRuntimeLifecycle = (): void => {
   if (_settingsLifecycleInitialized || typeof window === 'undefined') return;
   _settingsLifecycleInitialized = true;
 
+  registerRuntimeEndpointSwitchBlocker(async () => {
+    await flushSettingsUpdate();
+  });
   subscribeRuntimeEndpointWillChange(() => {
-    if (_settingsFlushTimer) clearTimeout(_settingsFlushTimer);
-    if (_pendingSettingsChanges) void _flushSettingsUpdate();
+    const owner = getSettingsOwner();
+    if (owner.pending) void flushSettingsUpdate(owner);
   });
   subscribeRuntimeEndpointChanged((detail) => {
-    invalidateSettingsCache();
     if (detail.runtimeKey !== detail.previousRuntimeKey) {
       applyAuthoritativeSettings(() => useUIStore.setState({ terminalShell: 'auto', terminalLoginShells: [] }));
     }
@@ -1321,16 +1327,18 @@ const ensureSettingsRuntimeLifecycle = (): void => {
 
 export const fetchWebSettings = async (context = captureSettingsRuntimeContext()): Promise<DesktopSettings | null> => {
   ensureSettingsRuntimeLifecycle();
-  const epoch = _settingsCacheEpoch;
-  const isCurrentFetch = () => epoch === _settingsCacheEpoch && isSettingsRuntimeContextCurrent(context);
+  const owner = getSettingsOwner();
+  const epoch = owner.cacheEpoch;
+  const isCurrentFetch = () => !owner.signal.aborted && epoch === owner.cacheEpoch && isSettingsRuntimeContextCurrent(context);
+  if (!isCurrentFetch()) return null;
   // Return cached if fresh
-  if (_settingsCache && isSameSettingsRuntimeContext(_settingsCache.context, context) && Date.now() - _settingsCache.at < SETTINGS_CACHE_TTL) {
-    return _settingsCache.value;
+  if (owner.cache && isSameSettingsRuntimeContext(owner.cache.context, context) && Date.now() - owner.cache.at < SETTINGS_CACHE_TTL) {
+    return owner.cache.value;
   }
 
   // Dedup concurrent calls
-  if (_settingsInflight && _settingsInflight.epoch === epoch
-    && isSameSettingsRuntimeContext(_settingsInflight.context, context)) return _settingsInflight.promise;
+  if (owner.inflight && owner.inflight.epoch === epoch
+    && isSameSettingsRuntimeContext(owner.inflight.context, context)) return owner.inflight.promise;
 
   const inflight = {
     context,
@@ -1339,10 +1347,10 @@ export const fetchWebSettings = async (context = captureSettingsRuntimeContext()
       const runtimeSettings = getRuntimeSettingsAPI();
       if (runtimeSettings) {
         try {
-          const result = await runtimeSettings.load();
+          const result = await runtimeSettings.load(owner.signal);
           if (!isCurrentFetch()) return null;
           const settings = sanitizeWebSettings(result.settings);
-          _settingsCache = { value: settings, at: Date.now(), context };
+          owner.cache = { value: settings, at: Date.now(), context };
           return settings;
         } catch (error) {
           if (!isCurrentFetch()) return null;
@@ -1355,6 +1363,7 @@ export const fetchWebSettings = async (context = captureSettingsRuntimeContext()
         const response = await runtimeFetch('/api/config/settings', {
           method: 'GET',
           headers: { Accept: 'application/json' },
+          signal: owner.signal,
         });
         if (!isCurrentFetch()) return null;
         if (!response.ok) {
@@ -1363,7 +1372,7 @@ export const fetchWebSettings = async (context = captureSettingsRuntimeContext()
         const data = await response.json().catch(() => null);
         if (!isCurrentFetch()) return null;
         const settings = sanitizeWebSettings(data);
-        _settingsCache = { value: settings, at: Date.now(), context };
+        owner.cache = { value: settings, at: Date.now(), context };
         return settings;
       } catch (error) {
         if (!isCurrentFetch()) return null;
@@ -1372,9 +1381,9 @@ export const fetchWebSettings = async (context = captureSettingsRuntimeContext()
       }
     })(),
   };
-  _settingsInflight = inflight;
+  owner.inflight = inflight;
   void inflight.promise.finally(() => {
-    if (_settingsInflight === inflight) _settingsInflight = null;
+    if (owner.inflight === inflight) owner.inflight = undefined;
   });
 
   return inflight.promise;
@@ -1382,9 +1391,10 @@ export const fetchWebSettings = async (context = captureSettingsRuntimeContext()
 
 /** Invalidate cached settings (call after a successful PUT) */
 export const invalidateSettingsCache = (): void => {
-  _settingsCacheEpoch += 1;
-  _settingsCache = null;
-  _settingsInflight = null;
+  const owner = getSettingsOwner();
+  owner.cacheEpoch += 1;
+  owner.cache = undefined;
+  owner.inflight = undefined;
 };
 
 export const syncDesktopSettings = async (): Promise<void> => {
@@ -1440,12 +1450,26 @@ export const syncDesktopSettings = async (): Promise<void> => {
       useUIStore.setState({ globalDraftStarters: null });
     }
     try {
-      commitDevicePreferences(importHostDevicePreferences(settings));
+      const desktopDelivery = canUseElectronDesktopIPC();
+      const deviceSettings = importHostDevicePreferences(desktopDelivery
+        ? { ...settings, nativeNotificationsEnabled: undefined, notificationMode: undefined }
+        : settings);
+      commitDevicePreferences(deviceSettings);
       applyDesktopUiPreferences(authoritativeSettings);
     } catch (error) {
       console.warn('applyDesktopUiPreferences failed:', error);
     }
     dispatchSettingsSynced(authoritativeSettings);
+    if (canUseElectronDesktopIPC()) {
+      try {
+        const delivery = await readNotificationDelivery();
+        if (isSettingsRuntimeContextCurrent(context)) {
+          applyAuthoritativeSettings(() => useUIStore.setState(delivery));
+        }
+      } catch (error) {
+        console.warn('Failed to read this device’s notification settings:', error);
+      }
+    }
   };
 
   try {
@@ -1458,28 +1482,28 @@ export const syncDesktopSettings = async (): Promise<void> => {
   }
 };
 
-// Coalesce rapid updateDesktopSettings calls into a single PUT
-async function _flushSettingsUpdate(): Promise<void> {
-  const changes = _pendingSettingsChanges;
-  const context = _pendingSettingsContext;
-  const waiters = _settingsFlushWaiters;
-  const mutationRevision = _settingsMutationRevision;
-  _pendingSettingsChanges = null;
-  _pendingSettingsContext = null;
-  _settingsFlushTimer = null;
-  _settingsFlushWaiters = [];
+function flushSettingsUpdate(owner = getSettingsOwner()): Promise<void> {
+  clearTimeout(owner.timer);
+  owner.timer = undefined;
+  if (owner.signal.aborted) return Promise.resolve();
+  if (owner.active) return owner.active.then(() => flushSettingsUpdate(owner));
+  if (!owner.pending) return Promise.resolve();
+  const active = submitSettingsUpdate(owner, owner.pending).finally(() => { owner.active = undefined; });
+  owner.active = active;
+  return active.then(() => {
+    if (owner.pending) return flushSettingsUpdate(owner);
+  });
+}
+
+// Capture the patch before awaiting the Host so later edits can form the next request.
+async function submitSettingsUpdate(owner: SettingsOwner, { changes, context, waiters }: NonNullable<SettingsOwner['pending']>): Promise<void> {
+  const mutationRevision = owner.mutationRevision;
+  owner.pending = undefined;
   let persisted = false;
-  const isCurrentMutation = (): boolean => Boolean(
-    context
-      && isSettingsRuntimeContextCurrent(context)
-      && mutationRevision === _settingsMutationRevision
-  );
+  const isCurrentMutation = (): boolean => !owner.signal.aborted && isSettingsRuntimeContextCurrent(context)
+    && mutationRevision === owner.mutationRevision;
   try {
-    if (!changes || !context || Object.keys(changes).length === 0 || !isSettingsRuntimeContextCurrent(context)) {
-      // Nothing will be written — clear any pending "Saving…" indicator.
-      dispatchSettingsSaveState('saved');
-      return;
-    }
+    if (!isCurrentMutation()) return;
 
     const runtimeSettings = getRuntimeSettingsAPI();
     if (runtimeSettings) {
@@ -1491,7 +1515,7 @@ async function _flushSettingsUpdate(): Promise<void> {
           const hostSettings = omitDevicePreferences(updated);
           applyDesktopUiPreferences(hostSettings);
           dispatchSettingsSynced(hostSettings);
-          _settingsCache = null;
+          invalidateSettingsCache();
         }
         dispatchSettingsSaveState(updated ? 'saved' : 'error');
         return;
@@ -1531,7 +1555,7 @@ async function _flushSettingsUpdate(): Promise<void> {
         dispatchSettingsSynced(hostSettings);
         dispatchSettingsSaveState('saved');
         // Invalidate GET cache so next read sees the fresh data
-        _settingsCache = null;
+        invalidateSettingsCache();
       } else {
         dispatchSettingsSaveState('error');
       }
@@ -1555,24 +1579,17 @@ export const updateDesktopSettings = async (changes: Partial<DesktopSettings>): 
   if (Object.keys(hostChanges).length === 0) return true;
   ensureSettingsRuntimeLifecycle();
   const context = captureSettingsRuntimeContext();
-
-  if (_pendingSettingsContext && !isSameSettingsRuntimeContext(_pendingSettingsContext, context)) {
-    if (_settingsFlushTimer) clearTimeout(_settingsFlushTimer);
-    void _flushSettingsUpdate();
-  }
-
-  _settingsMutationRevision += 1;
-  _pendingSettingsChanges = { ...(_pendingSettingsChanges ?? {}), ...hostChanges };
-  _pendingSettingsContext = context;
+  const owner = getSettingsOwner();
+  owner.mutationRevision += 1;
+  const pending = owner.pending ??= { changes: {}, context, waiters: [] };
+  Object.assign(pending.changes, hostChanges);
   dispatchSettingsSaveState('saving');
 
-  if (_settingsFlushTimer) {
-    clearTimeout(_settingsFlushTimer);
-  }
+  clearTimeout(owner.timer);
   const flushed = new Promise<boolean>((resolve) => {
-    _settingsFlushWaiters.push(resolve);
+    pending.waiters.push(resolve);
   });
-  _settingsFlushTimer = setTimeout(() => void _flushSettingsUpdate(), SETTINGS_DEBOUNCE_MS);
+  owner.timer = setTimeout(() => void flushSettingsUpdate(owner), SETTINGS_DEBOUNCE_MS);
   return flushed;
 };
 

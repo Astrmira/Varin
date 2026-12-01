@@ -45,6 +45,7 @@ import type { UpdateCheckResult } from 'electron-updater';
 import {
   isVarinDesktopCommand,
   type DesktopHostsConfig as DesktopHostsContract,
+  type DesktopNotificationDelivery,
   type DesktopUpdateProgressEvent,
   type VarinDesktopCommand,
   type VarinDesktopCommandResult,
@@ -732,6 +733,15 @@ const hostConnections = (): HostSshManager => {
 const readSettingsRoot = (): VarinSettingsDocument => settingsStore.readSync();
 const mutateSettingsRoot = (mutator: Parameters<typeof settingsStore.update>[0]) => settingsStore.update(mutator);
 
+const readNotificationDelivery = (root = readSettingsRoot()): DesktopNotificationDelivery => {
+  const saved = recordOf(root.desktopNotificationDelivery);
+  return {
+    nativeNotificationsEnabled: typeof saved.nativeNotificationsEnabled === 'boolean'
+      ? saved.nativeNotificationsEnabled : root.nativeNotificationsEnabled !== false,
+    notificationMode: (saved.notificationMode ?? root.notificationMode) === 'always' ? 'always' : 'hidden-only',
+  };
+};
+
 const savedDesktopLocale = readSettingsRoot().desktopLocale;
 let desktopLocaleConfigured = typeof savedDesktopLocale === 'string';
 let desktopLocaleChange: Promise<unknown> = Promise.resolve();
@@ -1289,20 +1299,23 @@ const claimNativeNotification = (payload: Record<string, unknown>): boolean => {
   return true;
 };
 
-const maybeShowNativeNotification = (rawInput: unknown, runtimeConfig: Partial<RendererRuntimeConfig> = {}): void => {
+const maybeShowNativeNotification = (
+  rawInput: unknown, runtimeConfig: Partial<RendererRuntimeConfig> = {}, delivery?: DesktopNotificationDelivery,
+): boolean => {
   const payload = normalizeNotificationInput(rawInput);
-  const requireHidden = Boolean(payload.requireHidden ?? payload.require_hidden);
+  if (delivery?.nativeNotificationsEnabled === false) return false;
+  const requireHidden = Boolean(payload.requireHidden ?? payload.require_hidden) || delivery?.notificationMode === 'hidden-only';
 
   if (requireHidden && isAnyWindowFocused()) {
-    return;
+    return false;
   }
 
   if (!Notification.isSupported()) {
-    return;
+    return false;
   }
 
   if (!claimNativeNotification({ ...payload, tag: `${runtimeTargetKey(runtimeConfig)}:${getNativeNotificationClaimKey(payload)}` })) {
-    return;
+    return false;
   }
 
   const title = typeof payload.title === 'string' && payload.title.trim()
@@ -1336,6 +1349,7 @@ const maybeShowNativeNotification = (rawInput: unknown, runtimeConfig: Partial<R
   notification.on('failed', release);
 
   notification.show();
+  return true;
 };
 
 const mapUpdaterProgressEvent = (payload: DesktopUpdateProgressEvent): DesktopUpdateProgressEvent => payload;
@@ -1425,9 +1439,8 @@ const startEmbeddedHost = async () => {
       const errorMessage = await shell.openPath(targetPath);
       if (errorMessage) throw new Error(errorMessage);
     },
-    onDesktopNotification: (payload) => maybeShowNativeNotification(payload, { apiBaseUrl: state.localOrigin || state.sidecarUrl || '', clientToken: readDesktopLocalClientToken(), requestHeaders: {} }),
+    onDesktopNotification: (payload) => maybeShowNativeNotification(payload, { apiBaseUrl: state.localOrigin || state.sidecarUrl || '', clientToken: readDesktopLocalClientToken(), requestHeaders: {} }, readNotificationDelivery()),
     onConnectionStatus: (status) => emitToAllWindows('varin:ssh-instance-status', status),
-    getIsWindowFocused: isAnyWindowFocused,
     getDesktopRuntimeConfig: () => ({
       apiBaseUrl: state.apiBaseUrl || '',
       requestHeaders: sanitizeRuntimeRequestHeaders(state.requestHeaders || {}),
@@ -3096,7 +3109,7 @@ const setupTrayAndListener = (bootOutcome: BootOutcome | null): void => {
     clientToken,
     requestHeaders,
     onNotification: (payload) => {
-      maybeShowNativeNotification(payload, { apiBaseUrl: serverUrl, clientToken, requestHeaders });
+      maybeShowNativeNotification(payload, { apiBaseUrl: serverUrl, clientToken, requestHeaders }, readNotificationDelivery());
     },
   });
   state.notificationListener.start().catch((error) => {
@@ -3580,6 +3593,22 @@ const handleInvoke = async (
         '.py': 'text/x-python',
       })[ext] || 'application/octet-stream';
       return { mime, base64: bytes.toString('base64'), size: bytes.length };
+    }
+
+    case 'desktop_get_notification_delivery':
+      return readNotificationDelivery();
+
+    case 'desktop_set_notification_delivery': {
+      await mutateSettingsRoot(root => {
+        const current = readNotificationDelivery(root);
+        root.desktopNotificationDelivery = {
+          nativeNotificationsEnabled: typeof args.nativeNotificationsEnabled === 'boolean'
+            ? args.nativeNotificationsEnabled : current.nativeNotificationsEnabled,
+          notificationMode: args.notificationMode === 'always' || args.notificationMode === 'hidden-only'
+            ? args.notificationMode : current.notificationMode,
+        } satisfies DesktopNotificationDelivery;
+      });
+      return readNotificationDelivery();
     }
 
     case 'desktop_notify':

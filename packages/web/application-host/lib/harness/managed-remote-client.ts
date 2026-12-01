@@ -34,7 +34,7 @@ import {
 import { decodeManagedProjectManagementResponse, decodeManagedSourceCancellation, decodeManagedSourceReceiptRelease, decodeManagedSourceResponse } from './managed-source-response.js';
 import { consumeManagedProcessStream } from './managed-process-stream.js';
 import { encodeManagedBinaryWrite } from './managed-binary-wire.js';
-import { MANAGED_EXECUTION_PATH, managedSourcePath, managedSourceRoutes, type ManagedSourceRoute, type ManagedSourceRouteMethod } from './managed-source-routes-contract.js';
+import { MANAGED_EXECUTION_PATH, managedExecutionEndpoint, managedSourcePath, managedSourceRoutes, managedSourceStreamRoutes, type ManagedSourceRoute, type ManagedSourceRouteMethod } from './managed-source-routes-contract.js';
 import { createProviderLeaseOwner, isProviderResourceOwner, providerResourceOwner, retainProviderResponse, type ProviderLease, type ProviderResource, type ResourceProvider } from '../deployment/resource-provider.js';
 import type { ComputerProviderHost } from '../computer/computer-service.js';
 
@@ -190,6 +190,13 @@ export class ManagedTargetClient {
       headers: { Accept: "application/json", ...(body === undefined ? {} : { "Content-Type": "application/json" }) },
       ...(body === undefined ? {} : { body: JSON.stringify(body) }),
     });
+  }
+
+  execution<Result>(endpoint: ReturnType<typeof managedExecutionEndpoint>, options: {
+    body?: unknown; query?: URLSearchParams; signal?: AbortSignal | undefined;
+  } = {}): Promise<Result> {
+    const query = options.query?.toString();
+    return this.json(query ? `${endpoint.path}?${query}` : endpoint.path, options.body, endpoint.method, options.signal);
   }
 }
 
@@ -632,12 +639,21 @@ export function createManagedRemoteTargetRegistry(options: ManagedRemoteTargetRe
       providerBindings.get(key)?.();
       providerBindings.delete(key);
     };
+    const sourceResponse = (
+      name: 'attachmentContent' | 'terminalStream' | 'processSubscribe' | 'workspaceAsset',
+      input: { coordinatorHostId: string }, signal?: AbortSignal,
+    ) => {
+      if (input.coordinatorHostId !== options.coordinatorHostId) throw new Error('Managed stream belongs to another coordinator');
+      const route = managedSourceStreamRoutes[name];
+      return client.response(route.path, {
+        method: route.method, body: JSON.stringify(input), ...(signal ? { signal } : {}),
+        headers: { 'Content-Type': 'application/json', ...('accept' in route ? { Accept: route.accept } : {}) },
+      }, name === 'workspaceAsset');
+    };
     return {
       ...(target.identity.capabilities.includes('attachment-stream') ? {
         attachmentContent: async function* (input: Omit<ManagedSourceServiceRequest, 'operation'> & { ref: string; rangeObject?: string }, signal?: AbortSignal) {
-          if (input.coordinatorHostId !== options.coordinatorHostId) throw new Error('Attachment belongs to another coordinator');
-          const response = await client.response('/sources/attachmentContent', { method: 'POST', headers: { 'Content-Type': 'application/json' },
-            body: JSON.stringify(input), ...(signal ? { signal } : {}) });
+          const response = await sourceResponse('attachmentContent', input, signal);
           if (!response.body) throw new Error('Attachment response has no content stream');
           const reader = response.body.getReader();
           try {
@@ -658,8 +674,10 @@ export function createManagedRemoteTargetRegistry(options: ManagedRemoteTargetRe
       },
       attachmentPut: async (input, body, signal) => {
         if (input.coordinatorHostId !== options.coordinatorHostId) throw new Error('Managed attachment belongs to another coordinator');
-        const result = await client.request<import('../kernel/protocol.generated.js').KernelPutBlobResult>(`/sources/attachments/objects/${encodeURIComponent(input.objectHash)}`, {
-          method: 'PUT', body, ...(signal ? { signal } : {}), headers: { 'Content-Type': 'application/octet-stream',
+        const route = managedSourceStreamRoutes.attachmentPut;
+        const path = route.path.replace(':objectHash', encodeURIComponent(input.objectHash));
+        const result = await client.request<import('../kernel/protocol.generated.js').KernelPutBlobResult>(path, {
+          method: route.method, body, ...(signal ? { signal } : {}), headers: { 'Content-Type': 'application/octet-stream',
             'x-varin-coordinator-host': input.coordinatorHostId, 'x-varin-source-authority': input.authorityId,
             'x-varin-source-epoch': input.resourceEpoch, 'x-varin-attachment-operation': input.operationId,
             'x-varin-attachment-ref': input.ref, 'x-varin-attachment-content': input.contentHash, 'x-varin-object-length': String(input.byteLength) },
@@ -690,9 +708,7 @@ export function createManagedRemoteTargetRegistry(options: ManagedRemoteTargetRe
       externalPrepare: (input, signal) => request('externalPrepare', input, signal),
       externalRemovePrivateSource: (input, signal) => request('externalRemovePrivateSource', input, signal),
       terminal:(input,signal)=>request('terminal',input,signal),
-      terminalStream:async(input,emit,signal)=>{if(input.coordinatorHostId!==options.coordinatorHostId)throw new Error('Terminal coordinator changed');
-        const response=await client.response('/sources/terminalStream',{method:'POST',body:JSON.stringify(input),headers:{'Content-Type':'application/json'},signal});
-        return consumeManagedTerminalFrames(response,emit,signal);},
+      terminalStream: async (input, emit, signal) => consumeManagedTerminalFrames(await sourceResponse('terminalStream', input, signal), emit, signal),
       externalBinding: (input, signal) => request('externalBinding', input, signal),
       externalSpawn: (input, signal) => request('externalSpawn', input, signal),
       async externalControl(input, signal) {
@@ -711,9 +727,7 @@ export function createManagedRemoteTargetRegistry(options: ManagedRemoteTargetRe
       processWrite: input => request('processWrite', input),
       processResize: input => request('processResize', input),
       processSubscribe: async (input, observer, signal) => {
-        if (input.coordinatorHostId !== options.coordinatorHostId) throw new Error('Managed process belongs to another coordinator');
-        const response = await client.response('/sources/processSubscribe', { method: 'POST', body: JSON.stringify(input),
-          headers: { 'Content-Type': 'application/json', Accept: 'application/x-ndjson' }, ...(signal ? { signal } : {}) });
+        const response = await sourceResponse('processSubscribe', input, signal);
         return consumeManagedProcessStream(response, input, observer, input => request('processControl', input));
       },
       capabilities: (input, signal) => request('capabilities', input, signal),
@@ -726,10 +740,11 @@ export function createManagedRemoteTargetRegistry(options: ManagedRemoteTargetRe
       workspace: (input, signal) => request('workspace', input, signal),
       documents: (path, method, body, signal) => client.response(`/documents/${path}`, { method, headers: { 'Content-Type': 'application/json' },
         ...(body === undefined ? {} : { body: JSON.stringify(body) }), ...(signal ? { signal } : {}) }),
-      workspaceAsset: (input,signal) => { if(input.coordinatorHostId!==options.coordinatorHostId)throw new Error('File asset belongs to another coordinator'); return client.response('/sources/workspaceAsset',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(input),...(signal?{signal}:{})},true); },
+      workspaceAsset: (input, signal) => sourceResponse('workspaceAsset', input, signal),
       workspaceUpload: async (input, body, signal) => {
         if (input.coordinatorHostId !== options.coordinatorHostId) throw new Error('File upload belongs to another coordinator');
-        return client.request('/sources/workspaceUpload', { method: 'POST', body,
+        const route = managedSourceStreamRoutes.workspaceUpload;
+        return client.request(route.path, { method: route.method, body,
           headers: { 'Content-Type': 'application/octet-stream', 'x-varin-file-upload': encodeURIComponent(JSON.stringify(input)) }, ...(signal ? { signal } : {}) });
       },
       skills: (input, signal) => request('skills', input, signal),
@@ -848,8 +863,8 @@ export function createManagedRemoteTargetRegistry(options: ManagedRemoteTargetRe
     const results = await Promise.allSettled((await scopeTargets(scopeId)).map(async (machineId) => {
       const target = await targetFor(scopeId, machineId);
       if (!target) throw new Error(`Managed target ${machineId} is unavailable`);
-      await new ManagedTargetClient(target, fetchImpl).json("/shell/scope-state", {
-        coordinatorHostId: options.coordinatorHostId, scopeId, sleeping,
+      await new ManagedTargetClient(target, fetchImpl).execution(managedExecutionEndpoint('setShellScopeSleeping', {}), {
+        body: { coordinatorHostId: options.coordinatorHostId, scopeId, sleeping },
       });
     }));
     const failed = results.filter((result): result is PromiseRejectedResult => result.status === "rejected");
@@ -902,10 +917,9 @@ export function createManagedRemoteTargetRegistry(options: ManagedRemoteTargetRe
     if (!target) throw new Error(`Managed target ${machineId} is unavailable`);
     const client = new ManagedTargetClient(target, fetchImpl);
     if (input.ownerScopeId) await scopeTargets(input.ownerScopeId, machineId);
-    const result = await client.json<import("@varin/protocol").ShellExecResult>("/shell/exec", {
-      coordinatorHostId: options.coordinatorHostId,
-      ...input,
-    }, "POST", signal);
+    const result = await client.execution<import("@varin/protocol").ShellExecResult>(managedExecutionEndpoint('shellExec', {}), {
+      body: { coordinatorHostId: options.coordinatorHostId, ...input }, signal,
+    });
     if (result.kind === "spawn-failed") return result;
     const executionId = result.executionId ? routedShellId(machineId, result.executionId) : undefined;
     const id = "id" in result ? routedShellId(machineId, result.id) : undefined;
@@ -927,7 +941,8 @@ export function createManagedRemoteTargetRegistry(options: ManagedRemoteTargetRe
     if (offset !== undefined) query.set("offset", String(offset));
     if (length !== undefined) query.set("length", String(length));
     if (waitMs !== undefined) query.set("waitMs", String(waitMs));
-    const result = await client.request<import("@varin/protocol").ShellReadResult>(`/shell/${encodeURIComponent(options.coordinatorHostId)}/${encodeURIComponent(route.processId)}?${query}`, signal ? { signal } : {});
+    const endpoint = managedExecutionEndpoint('shellRead', { coordinatorHostId: options.coordinatorHostId, processId: route.processId });
+    const result = await client.execution<import("@varin/protocol").ShellReadResult>(endpoint, { query, signal });
     return {
       ...result,
       ...(result.executionId ? { executionId: routedShellId(route.machineId, result.executionId) } : {}),
@@ -941,7 +956,8 @@ export function createManagedRemoteTargetRegistry(options: ManagedRemoteTargetRe
     if (!targets.has(route.machineId)) await refresh(workspaceId);
     const target = targets.get(route.machineId);
     if (!target) throw new Error(`Managed target ${route.machineId} is unavailable`);
-    return new ManagedTargetClient(target, fetchImpl).json<{ accepted: boolean }>(`/shell/${encodeURIComponent(options.coordinatorHostId)}/${encodeURIComponent(route.processId)}/write`, { text: inputText });
+    const endpoint = managedExecutionEndpoint('shellWrite', { coordinatorHostId: options.coordinatorHostId, processId: route.processId });
+    return new ManagedTargetClient(target, fetchImpl).execution<{ accepted: boolean }>(endpoint, { body: { text: inputText } });
   };
 
   const shellKill = async (workspaceId: string, id: string) => {
@@ -950,7 +966,8 @@ export function createManagedRemoteTargetRegistry(options: ManagedRemoteTargetRe
     if (!targets.has(route.machineId)) await refresh(workspaceId);
     const target = targets.get(route.machineId);
     if (!target) throw new Error(`Managed target ${route.machineId} is unavailable`);
-    return new ManagedTargetClient(target, fetchImpl).json<{ killed: boolean }>(`/shell/${encodeURIComponent(options.coordinatorHostId)}/${encodeURIComponent(route.processId)}/kill`);
+    const endpoint = managedExecutionEndpoint('shellKill', { coordinatorHostId: options.coordinatorHostId, processId: route.processId });
+    return new ManagedTargetClient(target, fetchImpl).execution<{ killed: boolean }>(endpoint);
   };
 
   const externalAuthority = async (machineId: string, machine: KernelRecordResult): Promise<ExternalResourceAuthority | null> => {
@@ -1005,12 +1022,13 @@ export function createManagedRemoteTargetRegistry(options: ManagedRemoteTargetRe
     const target = await targetFor(caller.workspaceId, machineId);
     if (!target) return null;
     const client = new ManagedTargetClient(target, fetchImpl);
-    const coordinatorPath = encodeURIComponent(options.coordinatorHostId);
+    const jobEndpoint = (name: 'inspectJob' | 'readJob' | 'killJob' | 'releaseJob' | 'collectOutput', backendJobId: string) =>
+      managedExecutionEndpoint(name, { coordinatorHostId: options.coordinatorHostId, backendJobId });
     const backend: ExperimentBackend = {
       backend: "managed-remote",
       controls: ["cancel", "attach", "collect"],
       async spawn(site, request) {
-        const receipt = await client.json<ManagedRemoteJobReceipt>("/jobs/submit", {
+        const receipt = await client.execution<ManagedRemoteJobReceipt>(managedExecutionEndpoint('submitJob', {}), { body: {
           coordinatorHostId: options.coordinatorHostId,
           sourceWorkspaceId: site.workspaceId,
           attemptId: request.attemptId,
@@ -1022,7 +1040,7 @@ export function createManagedRemoteTargetRegistry(options: ManagedRemoteTargetRe
           env: request.env,
           resources: request.resources,
           ...(request.gpuAllocation ? { gpuAllocation: request.gpuAllocation } : {}),
-        });
+        } });
         return {
           handle: {
             backendJobId: receipt.backendJobId,
@@ -1035,16 +1053,20 @@ export function createManagedRemoteTargetRegistry(options: ManagedRemoteTargetRe
           observation: receipt.observation,
         };
       },
-      inspect: async (_site, backendJobId) => client.request<BackendObservation>(`/jobs/${coordinatorPath}/${encodeURIComponent(backendJobId)}`),
-      read: async (_site, backendJobId, cursor) => client.request<ManagedRemoteReadReceipt>(`/jobs/${coordinatorPath}/${encodeURIComponent(backendJobId)}/output?cursor=${cursor}`),
-      async kill(_site, backendJobId) { await client.json(`/jobs/${coordinatorPath}/${encodeURIComponent(backendJobId)}/kill`); },
-      async release(_site, backendJobId) { await client.json(`/jobs/${coordinatorPath}/${encodeURIComponent(backendJobId)}/release`); },
+      inspect: (_site, backendJobId) => client.execution<BackendObservation>(jobEndpoint('inspectJob', backendJobId)),
+      read: (_site, backendJobId, cursor) => client.execution<ManagedRemoteReadReceipt>(jobEndpoint('readJob', backendJobId), {
+        query: new URLSearchParams({ cursor: String(cursor) }),
+      }),
+      async kill(_site, backendJobId) { await client.execution(jobEndpoint('killJob', backendJobId)); },
+      async release(_site, backendJobId) { await client.execution(jobEndpoint('releaseJob', backendJobId)); },
       async collectFile(_site, relativePath, backendJobId): Promise<BackendRemoteObject> {
-        const receipt = await client.json<ManagedRemoteOutputReceipt>(`/jobs/${coordinatorPath}/${encodeURIComponent(backendJobId)}/outputs`, { path: relativePath });
-        return receipt;
+        return client.execution<ManagedRemoteOutputReceipt>(jobEndpoint('collectOutput', backendJobId), { body: { path: relativePath } });
       },
       async readCollectedObject(_site, outputId, offset, length) {
-        const page = await client.request<{ bytesBase64: string; nextOffset: number; eof: boolean }>(`/outputs/${encodeURIComponent(outputId)}?offset=${offset}&length=${length}`);
+        const page = await client.execution<{ bytesBase64: string; nextOffset: number; eof: boolean }>(
+          managedExecutionEndpoint('readOutput', { outputId }),
+          { query: new URLSearchParams({ offset: String(offset), length: String(length) }) },
+        );
         return { bytes: Buffer.from(page.bytesBase64, "base64"), nextOffset: page.nextOffset, eof: page.eof };
       },
     };
