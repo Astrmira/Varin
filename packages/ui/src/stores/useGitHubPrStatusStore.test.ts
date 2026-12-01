@@ -5,7 +5,6 @@ import { getGitHubPrStatusKey, useGitHubPrStatusStore } from './useGitHubPrStatu
 
 const switchHost = (name: string) => {
   switchRuntimeEndpoint({ apiBaseUrl: `https://${name}.example`, runtimeKey: name })
-  useGitHubPrStatusStore.getState().resetForRuntimeSwitch()
 }
 
 const deferred = <T>() => {
@@ -28,7 +27,6 @@ describe("GitHub PR status cache ownership", () => {
   beforeEach(() => {
     vi.stubGlobal('fetch', vi.fn(async () => new Response(null, { status: 404 })))
     switchHost('runtime-a')
-    useGitHubPrStatusStore.setState({ entries: {}, activeRequestCount: 0, totalRequestCount: 0 })
   })
 
   afterEach(() => vi.unstubAllGlobals())
@@ -76,8 +74,11 @@ describe("GitHub PR status cache ownership", () => {
 
     switchHost('runtime-b')
     const newKey = getGitHubPrStatusKey('/repo', 'main', 'origin')
-    store.setParams(newKey, params(newGitHub))
-    const next = store.refresh(newKey, { force: true })
+    const currentStore = useGitHubPrStatusStore.getState()
+    store.setParams(newKey, params(oldGitHub))
+    expect(currentStore.entries[newKey]).toBeUndefined()
+    currentStore.setParams(newKey, params(newGitHub))
+    const next = currentStore.refresh(newKey, { force: true })
     try {
       await Promise.resolve()
       expect(newRead).toHaveBeenCalledTimes(1)
@@ -88,7 +89,7 @@ describe("GitHub PR status cache ownership", () => {
 
     const current = useGitHubPrStatusStore.getState()
     expect(oldRead).toHaveBeenCalledTimes(2)
-    expect(current.entries[oldKeys[0]]?.status).toBe(null)
+    expect(current.entries[oldKeys[0]]).toBeUndefined()
     expect(current.entries[newKey]?.status?.fetchedAt).toBe(2000)
     expect(current.activeRequestCount).toBe(0)
   })
@@ -110,6 +111,37 @@ describe("GitHub PR status cache ownership", () => {
 
     expect(requestCount).toBe(1)
     expect(useGitHubPrStatusStore.getState().entries[key]?.error).toBe("GitHub rate limited")
+  })
+
+  test("uses the visible Checks tab for live check refreshes and stops on Host retirement", async () => {
+    vi.useFakeTimers()
+    vi.stubGlobal('window', Object.assign(new EventTarget(), { setInterval, clearInterval, setTimeout, clearTimeout }))
+    vi.stubGlobal('document', { visibilityState: 'visible' })
+    const status: GitHubPullRequestStatus = {
+      connected: true,
+      pr: { number: 1, title: 'Example', url: '', state: 'open', draft: false, base: 'main', head: 'topic' },
+      checks: { state: 'pending', total: 1, success: 0, failure: 0, pending: 1 },
+    }
+    const readStatus = vi.fn(async () => status)
+    const readDetails = vi.fn()
+    const github = { prStatus: readStatus } as unknown as RuntimeAPIs['github']
+    const key = getGitHubPrStatusKey('/repo', 'topic', 'origin')
+    const store = useGitHubPrStatusStore.getState()
+    store.setParams(key, params(github, 'topic'))
+    const stop = store.watchChecks(key, readDetails)
+    try {
+      await vi.advanceTimersByTimeAsync(60_000)
+      expect(readStatus).toHaveBeenCalledTimes(1)
+      expect(readDetails).toHaveBeenCalledTimes(1)
+
+      switchHost('runtime-b')
+      await vi.advanceTimersByTimeAsync(120_000)
+      expect(readStatus).toHaveBeenCalledTimes(1)
+      expect(readDetails).toHaveBeenCalledTimes(1)
+    } finally {
+      stop()
+      vi.useRealTimers()
+    }
   })
 
   test("does not throttle replacement params when a queued request becomes stale", async () => {

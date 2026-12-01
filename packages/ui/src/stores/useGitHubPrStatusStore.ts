@@ -1,9 +1,7 @@
-import { create } from 'zustand';
-import { persist } from 'zustand/middleware';
+import { useSyncExternalStore } from 'react';
+import { createStore, useStore } from 'zustand';
 import type { GitHubPullRequestStatus, RuntimeAPIs } from '@varin/application-client';
-import { mapWithConcurrency } from '@/lib/concurrency';
-import { createDeferredSafeJSONStorage } from './utils/safeStorage';
-import { getHostSessionResource, getRuntimeKey } from '@varin/application-client';
+import { getHostSessionResource, getRuntimeEndpointGeneration, getRuntimeKey, subscribeRuntimeEndpointChanged } from '@varin/application-client';
 
 const PR_REVALIDATE_TTL_MS = 90_000;
 const PR_REVALIDATE_INTERVAL_MS = 15_000;
@@ -12,9 +10,7 @@ const PR_BOOTSTRAP_RETRY_DELAYS_MS = [2_000, 5_000] as const;
 const PR_OPEN_BUSY_INTERVAL_MS = 60_000;
 const PR_OPEN_DEFAULT_INTERVAL_MS = 2 * 60_000;
 const PR_OPEN_STABLE_INTERVAL_MS = 5 * 60_000;
-const PR_STATUS_REFRESH_CONCURRENCY = 4;
-const PR_PERSIST_TTL_MS = 12 * 60 * 60_000;
-const PR_STATUS_STORAGE_KEY = 'varin.githubPrStatus.v1';
+const PR_CHECKS_REFRESH_MS = 35_000;
 const PR_MAX_ENTRIES = 200;
 
 const isTerminalPrState = (state: string | null | undefined): boolean => state === 'closed' || state === 'merged';
@@ -41,12 +37,6 @@ type RefreshOptions = {
   onlyExistingPr?: boolean;
   silent?: boolean;
   markInitialResolved?: boolean;
-};
-
-type PrTrackingTarget = {
-  directory: string;
-  branch: string;
-  remoteName?: string | null;
 };
 
 type PrRuntimeParams = {
@@ -81,11 +71,6 @@ type PrStatusEntry = {
   paramsRevision: number;
 };
 
-type PersistedPrStatusEntry = Pick<
-  PrStatusEntry,
-  'status' | 'isInitialStatusResolved' | 'lastRefreshAt' | 'lastDiscoveryPollAt' | 'identity' | 'resolvedRemoteName'
->;
-
 type GitHubPrStatusStore = {
   entries: Record<string, PrStatusEntry>;
   activeRequestCount: number;
@@ -94,43 +79,12 @@ type GitHubPrStatusStore = {
   setParams: (key: string, params: PrRuntimeParams) => void;
   startWatching: (key: string) => () => void;
   refresh: (key: string, options?: RefreshOptions) => Promise<void>;
-  refreshTargets: (targets: PrTrackingTarget[], options?: RefreshOptions) => Promise<void>;
+  watchChecks: (key: string, refresh: () => void) => () => void;
   updateStatus: (key: string, updater: (prev: GitHubPullRequestStatus | null) => GitHubPullRequestStatus | null) => void;
-  resetForRuntimeSwitch: () => void;
 };
 
 // Keep HTTP/1.1 connections available for chat, diffs and other foreground reads.
 const PR_STATUS_NETWORK_CONCURRENCY = 2;
-const prStatusQueries = Symbol('Repository pull request status queries');
-const getStatusQueries = () => getHostSessionResource(prStatusQueries, signal => {
-  const stopTimers = new Map<string, () => void>();
-  const inFlight = new Map<string, symbol>();
-  const lastRefresh = new Map<string, number>();
-  const waiters: Array<(acquired: boolean) => void> = [];
-  let active = 0;
-
-  const acquire = (): Promise<boolean> => {
-    if (signal.aborted) return Promise.resolve(false);
-    if (active >= PR_STATUS_NETWORK_CONCURRENCY) return new Promise(resolve => waiters.push(resolve));
-    active += 1;
-    return Promise.resolve(true);
-  };
-  const release = () => {
-    const next = waiters.shift();
-    if (next) next(true);
-    else active -= 1;
-  };
-  signal.addEventListener('abort', () => {
-    for (const stop of stopTimers.values()) stop();
-    stopTimers.clear();
-    inFlight.clear();
-    lastRefresh.clear();
-    for (const waiter of waiters.splice(0)) waiter(false);
-  }, { once: true });
-
-  return { signal, stopTimers, inFlight, lastRefresh, acquire, release };
-});
-
 const createEntry = (): PrStatusEntry => ({
   status: null,
   isLoading: false,
@@ -339,25 +293,6 @@ const pickFetchParamsForSignature = (
   return candidates[0] ?? null;
 };
 
-const toPersistedEntry = (entry: PrStatusEntry): PersistedPrStatusEntry => ({
-  status: entry.status,
-  isInitialStatusResolved: entry.isInitialStatusResolved,
-  lastRefreshAt: entry.lastRefreshAt,
-  lastDiscoveryPollAt: entry.lastDiscoveryPollAt,
-  identity: getIdentityFromEntry(entry),
-  resolvedRemoteName: entry.resolvedRemoteName ?? entry.status?.resolvedRemoteName ?? null,
-});
-
-const hydrateEntry = (entry: PersistedPrStatusEntry | undefined): PrStatusEntry => ({
-  ...createEntry(),
-  status: entry?.status ?? null,
-  isInitialStatusResolved: entry?.isInitialStatusResolved ?? false,
-  lastRefreshAt: entry?.lastRefreshAt ?? 0,
-  lastDiscoveryPollAt: entry?.lastDiscoveryPollAt ?? 0,
-  identity: entry?.identity ?? null,
-  resolvedRemoteName: entry?.resolvedRemoteName ?? entry?.status?.resolvedRemoteName ?? null,
-});
-
 const boundEntries = (entries: Record<string, PrStatusEntry>): Record<string, PrStatusEntry> => {
   const all = Object.entries(entries);
   if (all.length <= PR_MAX_ENTRIES) return entries;
@@ -372,578 +307,451 @@ const boundEntries = (entries: Record<string, PrStatusEntry>): Record<string, Pr
     .slice(0, PR_MAX_ENTRIES));
 };
 
-export const useGitHubPrStatusStore = create<GitHubPrStatusStore>()(
-  persist(
-    (set, get) => ({
-      entries: {},
-      activeRequestCount: 0,
-      totalRequestCount: 0,
+const createPrStatusStore = (signal: AbortSignal) => {
+  const runtimeKey = getRuntimeKey();
+  const stopTimers = new Map<string, () => void>();
+  const detailWatchers = new Map<string, Set<() => void>>();
+  const inFlight = new Map<string, symbol>();
+  const lastRefresh = new Map<string, number>();
+  const waiters: Array<(acquired: boolean) => void> = [];
+  let active = 0;
 
-      resetForRuntimeSwitch: () => {
-        set((state) => ({
-          activeRequestCount: 0,
-          entries: Object.fromEntries(Object.entries(state.entries).map(([key, entry]) => [key, {
-            ...entry,
-            watchers: 0,
-            isLoading: false,
-            params: null,
-            paramsRevision: entry.paramsRevision + 1,
-          }])),
-        }));
-      },
+  const acquire = (): Promise<boolean> => {
+    if (signal.aborted) return Promise.resolve(false);
+    if (active >= PR_STATUS_NETWORK_CONCURRENCY) return new Promise(resolve => waiters.push(resolve));
+    active += 1;
+    return Promise.resolve(true);
+  };
+  const release = () => {
+    const next = waiters.shift();
+    if (next) next(true);
+    else active -= 1;
+  };
 
-      ensureEntry: (key) => {
-        set((state) => {
-          if (state.entries[key]) {
-            return state;
-          }
-          const sibling = findResolvedSiblingEntry(state.entries, key);
-          const seeded: PrStatusEntry = sibling
-            ? {
-                ...createEntry(),
-                status: sibling.status,
-                isInitialStatusResolved: true,
-                resolvedRemoteName: sibling.resolvedRemoteName ?? sibling.status?.resolvedRemoteName ?? null,
-              }
-            : createEntry();
-          return {
-            entries: boundEntries({
-              ...state.entries,
-              [key]: seeded,
-            }),
-          };
-        });
-      },
+  const store = createStore<GitHubPrStatusStore>()((set, get) => ({
+    entries: {},
+    activeRequestCount: 0,
+    totalRequestCount: 0,
 
-      setParams: (key, params) => {
-        set((state) => {
-          const current = state.entries[key] ?? createEntry();
-          return {
-            entries: {
-              ...state.entries,
-              [key]: mergeParams(current, params),
-            },
-          };
-        });
-      },
-
-      startWatching: (key) => {
-        const { signal, stopTimers } = getStatusQueries();
-        set((state) => {
-          const current = state.entries[key] ?? createEntry();
-          return {
-            entries: {
-              ...state.entries,
-              [key]: {
-                ...current,
-                watchers: current.watchers + 1,
-              },
-            },
-          };
-        });
-
-        const stopWatching = () => {
-          if (signal.aborted) return;
-          set((state) => {
-            const current = state.entries[key];
-            if (!current || current.watchers === 0) return state;
-            return { entries: { ...state.entries, [key]: { ...current, watchers: current.watchers - 1 } } };
-          });
-          if (get().entries[key]?.watchers) return;
-          stopTimers.get(key)?.();
-          stopTimers.delete(key);
+    ensureEntry: (key) => {
+      if (signal.aborted) return;
+      set((state) => {
+        if (state.entries[key]) {
+          return state;
+        }
+        const sibling = findResolvedSiblingEntry(state.entries, key);
+        const seeded: PrStatusEntry = sibling
+          ? {
+              ...createEntry(),
+              status: sibling.status,
+              isInitialStatusResolved: true,
+              resolvedRemoteName: sibling.resolvedRemoteName ?? sibling.status?.resolvedRemoteName ?? null,
+            }
+          : createEntry();
+        return {
+          entries: boundEntries({
+            ...state.entries,
+            [key]: seeded,
+          }),
         };
-        if (signal.aborted || stopTimers.has(key)) return stopWatching;
+      });
+    },
 
-        const bootstrapTimers = PR_BOOTSTRAP_RETRY_DELAYS_MS.map((delayMs) =>
-          window.setTimeout(() => {
-            if (typeof document !== 'undefined' && document.visibilityState !== 'visible') {
-              return;
-            }
-            const entry = get().entries[key];
-            if (!entry || entry.watchers <= 0) {
-              return;
-            }
-            if (entry.status?.pr) {
-              return;
-            }
-            void get().refresh(key, { force: true, silent: true, markInitialResolved: true });
-          }, delayMs));
+    setParams: (key, params) => {
+      if (signal.aborted) return;
+      set((state) => {
+        const current = state.entries[key] ?? createEntry();
+        return {
+          entries: {
+            ...state.entries,
+            [key]: mergeParams(current, params),
+          },
+        };
+      });
+    },
 
-        const timerId = window.setInterval(() => {
+    startWatching: (key) => {
+      if (signal.aborted) return () => {};
+      set((state) => {
+        const current = state.entries[key] ?? createEntry();
+        return {
+          entries: {
+            ...state.entries,
+            [key]: {
+              ...current,
+              watchers: current.watchers + 1,
+            },
+          },
+        };
+      });
+
+      const stopWatching = () => {
+        if (signal.aborted) return;
+        set((state) => {
+          const current = state.entries[key];
+          if (!current || current.watchers === 0) return state;
+          return { entries: { ...state.entries, [key]: { ...current, watchers: current.watchers - 1 } } };
+        });
+        if (get().entries[key]?.watchers) return;
+        stopTimers.get(key)?.();
+        stopTimers.delete(key);
+      };
+      if (stopTimers.has(key)) return stopWatching;
+
+      const bootstrapTimers = PR_BOOTSTRAP_RETRY_DELAYS_MS.map((delayMs) =>
+        window.setTimeout(() => {
           if (typeof document !== 'undefined' && document.visibilityState !== 'visible') {
             return;
           }
-
           const entry = get().entries[key];
           if (!entry || entry.watchers <= 0) {
             return;
           }
+          if (entry.status?.pr) {
+            return;
+          }
+          void get().refresh(key, { force: true, silent: true, markInitialResolved: true });
+        }, delayMs));
 
-          const hasPr = Boolean(entry.status?.pr);
-          if (!hasPr) {
-            const now = Date.now();
-            if (now - entry.lastDiscoveryPollAt < PR_DISCOVERY_INTERVAL_MS) {
-              return;
+      let lastChecksRefreshAt = Date.now();
+      const timerId = window.setInterval(() => {
+        if (typeof document !== 'undefined' && document.visibilityState !== 'visible') {
+          return;
+        }
+
+        const entry = get().entries[key];
+        if (!entry || entry.watchers <= 0) {
+          return;
+        }
+
+        const hasPr = Boolean(entry.status?.pr);
+        if (!hasPr) {
+          const now = Date.now();
+          if (now - entry.lastDiscoveryPollAt < PR_DISCOVERY_INTERVAL_MS) {
+            return;
+          }
+          set((state) => {
+            const current = state.entries[key];
+            if (!current) {
+              return state;
             }
-            set((state) => {
-              const current = state.entries[key];
-              if (!current) {
-                return state;
-              }
-              return {
-                entries: {
-                  ...state.entries,
-                  [key]: {
-                    ...current,
-                    lastDiscoveryPollAt: now,
-                  },
+            return {
+              entries: {
+                ...state.entries,
+                [key]: {
+                  ...current,
+                  lastDiscoveryPollAt: now,
                 },
-              };
-            });
-            void get().refresh(key, { force: true, silent: true, markInitialResolved: true });
+              },
+            };
+          });
+          void get().refresh(key, { force: true, silent: true, markInitialResolved: true });
+          return;
+        }
+
+        if (isTerminalPrState(entry.status?.pr?.state)) {
+          return;
+        }
+
+        const now = Date.now();
+        const details = detailWatchers.get(key);
+        if (details?.size && isPendingChecks(entry.status) && now - lastChecksRefreshAt >= PR_CHECKS_REFRESH_MS) {
+          lastChecksRefreshAt = now;
+          for (const refresh of details) refresh();
+        }
+        const elapsed = now - entry.lastRefreshAt;
+        const nextInterval = details?.size && isPendingChecks(entry.status)
+          ? PR_OPEN_DEFAULT_INTERVAL_MS
+          : getOpenPrRefreshInterval(entry.status);
+        if (elapsed < nextInterval) {
+          return;
+        }
+
+        void get().refresh(key, { force: true, onlyExistingPr: true, silent: true, markInitialResolved: true });
+      }, PR_REVALIDATE_INTERVAL_MS);
+
+      stopTimers.set(key, () => {
+        window.clearInterval(timerId);
+        bootstrapTimers.forEach((id) => window.clearTimeout(id));
+      });
+      void get().refresh(key, { force: true, silent: true, markInitialResolved: true });
+      return stopWatching;
+    },
+
+    watchChecks: (key, refresh) => {
+      if (signal.aborted) return () => {};
+      let watchers = detailWatchers.get(key);
+      if (!watchers) detailWatchers.set(key, watchers = new Set());
+      const listener = () => refresh();
+      watchers.add(listener);
+      const stop = get().startWatching(key);
+      return () => {
+        watchers.delete(listener);
+        if (!watchers.size) detailWatchers.delete(key);
+        stop();
+      };
+    },
+
+    refresh: async (key, options) => {
+      const state = get();
+      const entry = state.entries[key];
+      const signature = getSignatureFromEntry(entry);
+
+      if (!entry || !signature || signal.aborted) {
+        return;
+      }
+      const signatureKeys = getKeysBySignature(state.entries, signature);
+      const revisions = new Map(signatureKeys.map(candidate => [candidate, state.entries[candidate].paramsRevision]));
+      const unchanged = (candidate: string, current: PrStatusEntry | undefined): current is PrStatusEntry =>
+        current !== undefined && revisions.get(candidate) === current.paramsRevision;
+      const hasExistingPr = signatureKeys.some((signatureKey) => Boolean(state.entries[signatureKey]?.status?.pr));
+      if (options?.onlyExistingPr && !hasExistingPr) {
+        return;
+      }
+      const lastRefreshAt = lastRefresh.get(signature) ?? 0;
+      if (!options?.force && Date.now() - lastRefreshAt < PR_REVALIDATE_TTL_MS) {
+        return;
+      }
+      if (inFlight.has(signature)) {
+        return;
+      }
+
+      const params = pickFetchParamsForSignature(state.entries, signature, key);
+      if (!params) {
+        return;
+      }
+
+      const requestToken = Symbol(signature);
+      const paramsRevision = entry.paramsRevision;
+      const isCurrent = () => (
+        !signal.aborted
+        && inFlight.get(signature) === requestToken
+        && get().entries[key]?.paramsRevision === paramsRevision
+      );
+      inFlight.set(signature, requestToken);
+
+      set((prev) => {
+        const nextEntries = { ...prev.entries };
+        signatureKeys.forEach((signatureKey) => {
+          const current = nextEntries[signatureKey];
+          if (!unchanged(signatureKey, current)) {
             return;
           }
-
-          if (isTerminalPrState(entry.status?.pr?.state)) {
-            return;
-          }
-
-          const elapsed = Date.now() - entry.lastRefreshAt;
-          const nextInterval = getOpenPrRefreshInterval(entry.status);
-          if (elapsed < nextInterval) {
-            return;
-          }
-
-          void get().refresh(key, { force: true, onlyExistingPr: true, silent: true, markInitialResolved: true });
-        }, PR_REVALIDATE_INTERVAL_MS);
-
-        stopTimers.set(key, () => {
-          window.clearInterval(timerId);
-          bootstrapTimers.forEach((id) => window.clearTimeout(id));
+          nextEntries[signatureKey] = {
+            ...current,
+            isLoading: options?.silent ? current.isLoading : true,
+            error: null,
+          };
         });
-        void get().refresh(key, { force: true, silent: true, markInitialResolved: true });
-        return stopWatching;
-      },
+        return {
+          entries: nextEntries,
+        };
+      });
 
-      refresh: async (key, options) => {
-        const { signal, inFlight, lastRefresh, acquire, release } = getStatusQueries();
-        const state = get();
-        const entry = state.entries[key];
-        const signature = getSignatureFromEntry(entry);
-
-        if (!entry || !signature || signal.aborted) {
-          return;
-        }
-        const signatureKeys = getKeysBySignature(state.entries, signature);
-        const hasExistingPr = signatureKeys.some((signatureKey) => Boolean(state.entries[signatureKey]?.status?.pr));
-        if (options?.onlyExistingPr && !hasExistingPr) {
-          return;
-        }
-        const lastRefreshAt = lastRefresh.get(signature) ?? 0;
-        if (!options?.force && Date.now() - lastRefreshAt < PR_REVALIDATE_TTL_MS) {
-          return;
-        }
-        if (inFlight.has(signature)) {
-          return;
-        }
-
-        const params = pickFetchParamsForSignature(state.entries, signature, key);
-        if (!params) {
-          return;
-        }
-
-        const requestToken = Symbol(signature);
-        const paramsRevision = entry.paramsRevision;
-        const runtimeKey = entry.params?.runtimeKey ?? entry.identity?.runtimeKey ?? getRuntimeKey();
-        if (runtimeKey !== getRuntimeKey()) return;
-        const isCurrent = () => (
-          !signal.aborted
-          && inFlight.get(signature) === requestToken
-          && get().entries[key]?.paramsRevision === paramsRevision
-        );
-        inFlight.set(signature, requestToken);
-
+      if (params.githubAuthChecked && params.githubConnected === false) {
+        if (!isCurrent()) return;
         set((prev) => {
           const nextEntries = { ...prev.entries };
           signatureKeys.forEach((signatureKey) => {
             const current = nextEntries[signatureKey];
-            if (!current) {
+            if (!unchanged(signatureKey, current)) {
               return;
             }
             nextEntries[signatureKey] = {
               ...current,
-              isLoading: options?.silent ? current.isLoading : true,
+              status: { connected: false },
               error: null,
+              isLoading: options?.silent ? current.isLoading : false,
+              isInitialStatusResolved: options?.markInitialResolved === false ? current.isInitialStatusResolved : true,
             };
           });
           return {
             entries: nextEntries,
           };
         });
+        if (inFlight.get(signature) === requestToken) inFlight.delete(signature);
+        return;
+      }
 
-        if (params.githubAuthChecked && params.githubConnected === false) {
-          if (!isCurrent()) return;
-          set((prev) => {
-            const nextEntries = { ...prev.entries };
-            signatureKeys.forEach((signatureKey) => {
-              const current = nextEntries[signatureKey];
-              if (!current) {
-                return;
-              }
-              nextEntries[signatureKey] = {
-                ...current,
-                status: { connected: false },
-                error: null,
-                isLoading: options?.silent ? current.isLoading : false,
-                isInitialStatusResolved: options?.markInitialResolved === false ? current.isInitialStatusResolved : true,
-              };
-            });
-            return {
-              entries: nextEntries,
+      if (!params.github?.prStatus) {
+        if (!isCurrent()) return;
+        set((prev) => {
+          const nextEntries = { ...prev.entries };
+          signatureKeys.forEach((signatureKey) => {
+            const current = nextEntries[signatureKey];
+            if (!unchanged(signatureKey, current)) {
+              return;
+            }
+            nextEntries[signatureKey] = {
+              ...current,
+              status: null,
+              error: 'GitHub runtime API unavailable',
+              isLoading: options?.silent ? current.isLoading : false,
+              isInitialStatusResolved: options?.markInitialResolved === false ? current.isInitialStatusResolved : true,
             };
           });
-          if (inFlight.get(signature) === requestToken) inFlight.delete(signature);
-          return;
-        }
+          return {
+            entries: nextEntries,
+          };
+        });
+        if (inFlight.get(signature) === requestToken) inFlight.delete(signature);
+        return;
+      }
 
-        if (!params.github?.prStatus) {
-          if (!isCurrent()) return;
-          set((prev) => {
-            const nextEntries = { ...prev.entries };
-            signatureKeys.forEach((signatureKey) => {
-              const current = nextEntries[signatureKey];
-              if (!current) {
-                return;
-              }
-              nextEntries[signatureKey] = {
-                ...current,
-                status: null,
-                error: 'GitHub runtime API unavailable',
-                isLoading: options?.silent ? current.isLoading : false,
-                isInitialStatusResolved: options?.markInitialResolved === false ? current.isInitialStatusResolved : true,
-              };
-            });
-            return {
-              entries: nextEntries,
-            };
-          });
-          if (inFlight.get(signature) === requestToken) inFlight.delete(signature);
-          return;
-        }
-
+      try {
+        set((prev) => ({
+          ...prev,
+          activeRequestCount: prev.activeRequestCount + 1,
+          totalRequestCount: prev.totalRequestCount + 1,
+        }));
+        if (!await acquire()) return;
+        let next: GitHubPullRequestStatus;
         try {
-          set((prev) => ({
-            ...prev,
-            activeRequestCount: prev.activeRequestCount + 1,
-            totalRequestCount: prev.totalRequestCount + 1,
-          }));
-          if (!await acquire()) return;
-          let next: GitHubPullRequestStatus;
-          try {
-            if (!isCurrent()) return;
-            // Failed requests need the same non-forced cooldown as successful
-            // refreshes. Record only work that reaches the network slot so a
-            // stale queued request cannot suppress its replacement.
-            lastRefresh.set(signature, Date.now());
-            next = await params.github.prStatus(params.directory, params.branch, params.remoteName ?? undefined, { force: options?.force });
-          } finally {
-            release();
-          }
           if (!isCurrent()) return;
-          set((prev) => {
-            const nextEntries = { ...prev.entries };
-            signatureKeys.forEach((signatureKey) => {
-              const current = nextEntries[signatureKey];
-              if (!current) {
-                return;
-              }
+          // Failed requests need the same non-forced cooldown as successful
+          // refreshes. Record only work that reaches the network slot so a
+          // stale queued request cannot suppress its replacement.
+          lastRefresh.set(signature, Date.now());
+          next = await params.github.prStatus(params.directory, params.branch, params.remoteName ?? undefined, { force: options?.force });
+        } finally {
+          release();
+        }
+        if (!isCurrent()) return;
+        set((prev) => {
+          const nextEntries = { ...prev.entries };
+          signatureKeys.forEach((signatureKey) => {
+            const current = nextEntries[signatureKey];
+            if (!unchanged(signatureKey, current)) {
+              return;
+            }
 
-              // Freshness guard: the server may serve this response from its
-              // cache. If we already hold newer data (e.g. checks derived
-              // from a fresher pulls/context fetch), keep it and only clear
-              // the loading flag — never regress to an older snapshot.
-              const currentFetchedAt = current.status?.fetchedAt;
-              const nextFetchedAt = next.fetchedAt;
-              if (typeof currentFetchedAt === 'number'
-                && typeof nextFetchedAt === 'number'
-                && nextFetchedAt < currentFetchedAt) {
-                nextEntries[signatureKey] = {
-                  ...current,
-                  error: null,
-                  isLoading: options?.silent ? current.isLoading : false,
-                  isInitialStatusResolved: options?.markInitialResolved === false ? current.isInitialStatusResolved : true,
-                  lastRefreshAt: Date.now(),
-                };
-                return;
-              }
-
-              const prevPr = current.status?.pr;
-              const nextPr = next.pr;
-              const shouldCarryBody = Boolean(
-                nextPr
-                && prevPr
-                && nextPr.number === prevPr.number
-                && (!nextPr.body || !nextPr.body.trim())
-                && typeof prevPr.body === 'string'
-                && prevPr.body.trim().length > 0,
-              );
-
-              const status = shouldCarryBody && nextPr && prevPr?.body
-                ? {
-                  ...next,
-                  pr: {
-                    ...nextPr,
-                    body: prevPr.body,
-                  },
-                }
-                : next;
-
-              const resolvedRemoteName = status.resolvedRemoteName ?? current.resolvedRemoteName ?? params.remoteName ?? null;
-              const identity = getIdentityFromEntry(current) ?? {
-                runtimeKey,
-                directory: params.directory,
-                branch: params.branch,
-                remoteName: params.remoteName ?? null,
-              };
-
+            // Freshness guard: the server may serve this response from its
+            // cache. If we already hold newer data (e.g. checks derived
+            // from a fresher pulls/context fetch), keep it and only clear
+            // the loading flag — never regress to an older snapshot.
+            const currentFetchedAt = current.status?.fetchedAt;
+            const nextFetchedAt = next.fetchedAt;
+            if (typeof currentFetchedAt === 'number'
+              && typeof nextFetchedAt === 'number'
+              && nextFetchedAt < currentFetchedAt) {
               nextEntries[signatureKey] = {
                 ...current,
-                status,
                 error: null,
                 isLoading: options?.silent ? current.isLoading : false,
                 isInitialStatusResolved: options?.markInitialResolved === false ? current.isInitialStatusResolved : true,
                 lastRefreshAt: Date.now(),
-                resolvedRemoteName,
-                identity: {
-                  ...identity,
-                  remoteName: resolvedRemoteName ?? identity.remoteName ?? null,
+              };
+              return;
+            }
+
+            const prevPr = current.status?.pr;
+            const nextPr = next.pr;
+            const shouldCarryBody = Boolean(
+              nextPr
+              && prevPr
+              && nextPr.number === prevPr.number
+              && (!nextPr.body || !nextPr.body.trim())
+              && typeof prevPr.body === 'string'
+              && prevPr.body.trim().length > 0,
+            );
+
+            const status = shouldCarryBody && nextPr && prevPr?.body
+              ? {
+                ...next,
+                pr: {
+                  ...nextPr,
+                  body: prevPr.body,
                 },
-              };
-            });
-
-            return {
-              entries: nextEntries,
-            };
-          });
-        } catch (error) {
-          if (!isCurrent()) return;
-          const message = error instanceof Error ? error.message : String(error);
-          set((prev) => {
-            const nextEntries = { ...prev.entries };
-            signatureKeys.forEach((signatureKey) => {
-              const current = nextEntries[signatureKey];
-              if (!current) {
-                return;
               }
-              nextEntries[signatureKey] = {
-                ...current,
-                error: message || 'Failed to load PR status',
-                isLoading: options?.silent ? current.isLoading : false,
-                isInitialStatusResolved: options?.markInitialResolved === false ? current.isInitialStatusResolved : true,
-              };
-            });
-            return {
-              entries: nextEntries,
+              : next;
+
+            const resolvedRemoteName = status.resolvedRemoteName ?? current.resolvedRemoteName ?? params.remoteName ?? null;
+            const identity = getIdentityFromEntry(current) ?? {
+              runtimeKey,
+              directory: params.directory,
+              branch: params.branch,
+              remoteName: params.remoteName ?? null,
             };
-          });
-        } finally {
-          if (inFlight.get(signature) === requestToken) inFlight.delete(signature);
-          if (!signal.aborted) {
-            set((prev) => ({ ...prev, activeRequestCount: Math.max(0, prev.activeRequestCount - 1) }));
-          }
-        }
-      },
 
-      refreshTargets: async (targets, options) => {
-        const { signal } = getStatusQueries();
-        const keys = Array.from(new Set(
-          targets
-            .map((target) => {
-              const directory = target.directory.trim();
-              const branch = target.branch.trim();
-              if (!directory || !branch) {
-                return null;
-              }
-              return getGitHubPrStatusKey(directory, branch, target.remoteName ?? null);
-            })
-            .filter((key): key is string => Boolean(key)),
-        ));
-
-        await mapWithConcurrency(keys, PR_STATUS_REFRESH_CONCURRENCY, async (key) => {
-          if (!signal.aborted) await get().refresh(key, options);
-        });
-      },
-
-      updateStatus: (key, updater) => {
-        set((state) => {
-          const current = state.entries[key] ?? createEntry();
-          return {
-            entries: {
-              ...state.entries,
-              [key]: {
-                ...current,
-                status: updater(current.status),
+            nextEntries[signatureKey] = {
+              ...current,
+              status,
+              error: null,
+              isLoading: options?.silent ? current.isLoading : false,
+              isInitialStatusResolved: options?.markInitialResolved === false ? current.isInitialStatusResolved : true,
+              lastRefreshAt: Date.now(),
+              resolvedRemoteName,
+              identity: {
+                ...identity,
+                remoteName: resolvedRemoteName ?? identity.remoteName ?? null,
               },
-            },
+            };
+          });
+
+          return {
+            entries: nextEntries,
           };
         });
-      },
-
-    }),
-    {
-      name: PR_STATUS_STORAGE_KEY,
-      storage: createDeferredSafeJSONStorage(),
-      partialize: (state) => ({
-        entries: Object.fromEntries(
-          Object.entries(state.entries)
-            .filter(([, entry]) => {
-              const identity = getIdentityFromEntry(entry);
-              if (!identity?.directory || !identity.branch) {
-                return false;
-              }
-              const freshness = Math.max(entry.lastRefreshAt, entry.lastDiscoveryPollAt);
-              return freshness > 0 && Date.now() - freshness < PR_PERSIST_TTL_MS;
-            })
-            .sort(([, left], [, right]) => Math.max(right.lastRefreshAt, right.lastDiscoveryPollAt)
-              - Math.max(left.lastRefreshAt, left.lastDiscoveryPollAt))
-            .slice(0, PR_MAX_ENTRIES)
-            .map(([key, entry]) => [key, toPersistedEntry(entry)]),
-        ),
-      }),
-      merge: (persistedState, currentState) => {
-        const persistedEntries = (persistedState as { entries?: Record<string, PersistedPrStatusEntry> } | undefined)?.entries ?? {};
-        const current = currentState as GitHubPrStatusStore;
-        return {
-          ...current,
-          entries: Object.fromEntries(
-            Object.entries(persistedEntries)
-              .filter(([, entry]) => Boolean(
-                entry.identity?.runtimeKey
-                && Math.max(entry.lastRefreshAt, entry.lastDiscoveryPollAt) > 0
-                && Date.now() - Math.max(entry.lastRefreshAt, entry.lastDiscoveryPollAt) < PR_PERSIST_TTL_MS,
-              ))
-              .slice(0, PR_MAX_ENTRIES)
-              .map(([key, entry]) => [key, hydrateEntry(entry)]),
-          ),
-        };
-      },
-    },
-  ),
-);
-export type PrVisualSummary = {
-  number: number;
-  visualState: string;
-  prState: string;
-  draft: boolean;
-  title: string | null;
-  url: string | null;
-  base: string | null;
-  head: string | null;
-  checks: { state: string; total: number; success: number; failure: number; pending: number } | null;
-  canMerge: boolean | null;
-  mergeableState: string | null;
-  repo: { owner: string; repo: string } | null;
-};
-
-const derivePrVisualState = (status: GitHubPullRequestStatus | null): string | null => {
-  const pr = status?.pr;
-  if (!pr) return null;
-  if (pr.state === 'merged') return 'merged';
-  if (pr.state === 'closed') return 'closed';
-  if (pr.draft) return 'draft';
-  const checksFailed = status?.checks?.state === 'failure';
-  const ms = typeof pr.mergeableState === 'string' ? pr.mergeableState : '';
-  const notMergeable = pr.mergeable === false || ms === 'blocked' || ms === 'dirty';
-  if (checksFailed || notMergeable) return 'blocked';
-  return 'open';
-};
-
-const deriveSummary = (entry: PrStatusEntry): PrVisualSummary | null => {
-  const vs = derivePrVisualState(entry.status ?? null);
-  const pr = entry.status?.pr;
-  if (!vs || !pr?.number) return null;
-  return {
-    number: pr.number,
-    visualState: vs,
-    prState: pr.state,
-    draft: Boolean(pr.draft),
-    title: typeof pr.title === 'string' && pr.title.trim().length > 0 ? pr.title : null,
-    url: typeof pr.url === 'string' && pr.url.trim().length > 0 ? pr.url : null,
-    base: typeof pr.base === 'string' && pr.base.trim().length > 0 ? pr.base : null,
-    head: typeof pr.head === 'string' && pr.head.trim().length > 0 ? pr.head : null,
-    checks: entry.status?.checks
-      ? { state: entry.status.checks.state, total: entry.status.checks.total, success: entry.status.checks.success, failure: entry.status.checks.failure, pending: entry.status.checks.pending }
-      : null,
-    canMerge: typeof entry.status?.canMerge === 'boolean' ? entry.status.canMerge : null,
-    mergeableState: typeof pr.mergeableState === 'string' ? pr.mergeableState : null,
-    repo: entry.status?.repo ? { owner: entry.status.repo.owner, repo: entry.status.repo.repo } : null,
-  };
-};
-
-const summarySignature = (s: PrVisualSummary): string =>
-  `${s.number}:${s.visualState}:${s.prState}:${s.draft}:${s.title ?? ''}:${s.url ?? ''}:${s.base ?? ''}:${s.head ?? ''}:${s.canMerge ?? ''}:${s.mergeableState ?? ''}:${s.checks?.state ?? ''}:${s.checks?.total ?? ''}:${s.checks?.success ?? ''}:${s.checks?.failure ?? ''}:${s.checks?.pending ?? ''}:${s.repo?.owner ?? ''}:${s.repo?.repo ?? ''}`;
-
-let prKeyedCacheSigs = new Map<string, string>();
-let prKeyedCacheResult: Map<string, PrVisualSummary> = new Map();
-
-// Per-key summary cache so many independent row subscribers (one key each)
-// keep referential stability without fighting over the multi-key cache above.
-// Practically bounded by the number of worktree branches observed in a
-// session; the explicit cap below guards long-running documents that rotate
-// through many branches/runtimes (entries are tiny; insertion-order eviction
-// only costs a one-frame identity change for the evicted key's subscriber).
-const PR_SUMMARY_CACHE_MAX_ENTRIES = 300;
-const prSummaryCacheByKey = new Map<string, { sig: string; summary: PrVisualSummary }>();
-
-export const usePrVisualSummary = (key: string | null): PrVisualSummary | null => {
-  return useGitHubPrStatusStore((state) => {
-    if (!key) return null;
-    const entry = state.entries[key];
-    const summary = entry ? deriveSummary(entry) : null;
-    if (!summary) {
-      prSummaryCacheByKey.delete(key);
-      return null;
-    }
-    const sig = summarySignature(summary);
-    const cached = prSummaryCacheByKey.get(key);
-    if (cached && cached.sig === sig) return cached.summary;
-    if (!cached && prSummaryCacheByKey.size >= PR_SUMMARY_CACHE_MAX_ENTRIES) {
-      const oldestKey = prSummaryCacheByKey.keys().next().value;
-      if (oldestKey !== undefined) prSummaryCacheByKey.delete(oldestKey);
-    }
-    prSummaryCacheByKey.set(key, { sig, summary });
-    return summary;
-  });
-};
-
-export const usePrVisualSummaryByKeys = (keys: string[]) => {
-  return useGitHubPrStatusStore((state) => {
-    // Derive summaries for requested keys only
-    const nextSigs = new Map<string, string>();
-    const nextSummaries = new Map<string, PrVisualSummary>();
-
-    for (const key of keys) {
-      const entry = state.entries[key];
-      if (!entry) continue;
-      const summary = deriveSummary(entry);
-      if (!summary) continue;
-      const sig = summarySignature(summary);
-      nextSigs.set(key, sig);
-      nextSummaries.set(key, summary);
-    }
-
-    // Compare with cached signatures
-    if (nextSigs.size === prKeyedCacheSigs.size) {
-      let same = true;
-      for (const [k, sig] of nextSigs) {
-        if (prKeyedCacheSigs.get(k) !== sig) { same = false; break; }
+      } catch (error) {
+        if (!isCurrent()) return;
+        const message = error instanceof Error ? error.message : String(error);
+        set((prev) => {
+          const nextEntries = { ...prev.entries };
+          signatureKeys.forEach((signatureKey) => {
+            const current = nextEntries[signatureKey];
+            if (!unchanged(signatureKey, current)) {
+              return;
+            }
+            nextEntries[signatureKey] = {
+              ...current,
+              error: message || 'Failed to load PR status',
+              isLoading: options?.silent ? current.isLoading : false,
+              isInitialStatusResolved: options?.markInitialResolved === false ? current.isInitialStatusResolved : true,
+            };
+          });
+          return {
+            entries: nextEntries,
+          };
+        });
+      } finally {
+        if (inFlight.get(signature) === requestToken) inFlight.delete(signature);
+        if (!signal.aborted) {
+          set((prev) => ({ ...prev, activeRequestCount: Math.max(0, prev.activeRequestCount - 1) }));
+        }
       }
-      if (same) return prKeyedCacheResult;
-    }
+    },
 
-    prKeyedCacheSigs = nextSigs;
-    prKeyedCacheResult = nextSummaries;
-    return nextSummaries;
-  });
+    updateStatus: (key, updater) => {
+      if (signal.aborted) return;
+      set((state) => {
+        const current = state.entries[key] ?? createEntry();
+        return {
+          entries: {
+            ...state.entries,
+            [key]: {
+              ...current,
+              status: updater(current.status),
+            },
+          },
+        };
+      });
+    },
+  }));
+  signal.addEventListener('abort', () => {
+    for (const stop of stopTimers.values()) stop();
+    stopTimers.clear();
+    detailWatchers.clear();
+    inFlight.clear();
+    lastRefresh.clear();
+    for (const waiter of waiters.splice(0)) waiter(false);
+    store.setState({ entries: {}, activeRequestCount: 0 });
+  }, { once: true });
+  return store;
 };
+
+const statusOwner = Symbol('Host pull request status');
+const getPrStatusStore = () => getHostSessionResource(statusOwner, createPrStatusStore);
+export const useGitHubPrStatusStore = Object.assign(function usePrStatus<T>(selector: (state: GitHubPrStatusStore) => T): T {
+  useSyncExternalStore(subscribeRuntimeEndpointChanged, getRuntimeEndpointGeneration, getRuntimeEndpointGeneration);
+  return useStore(getPrStatusStore(), selector);
+}, { getState: () => getPrStatusStore().getState() });

@@ -542,7 +542,7 @@ const PullRequestSectionContent: React.FC<PullRequestSectionProps> = ({
   const prContextEntry = usePrContextStore((state) => (prContextKey ? state.entries[prContextKey] : undefined));
   const ensurePrContext = usePrContextStore((state) => state.ensure);
   const invalidatePrContext = usePrContextStore((state) => state.invalidate);
-  const watchPrChecks = usePrContextStore((state) => state.watchChecks);
+  const watchPrChecks = useGitHubPrStatusStore((state) => state.watchChecks);
   const prContext = prContextEntry?.result ?? null;
   const isLoadingPrContext = prContextEntry?.isLoading ?? false;
 
@@ -581,7 +581,8 @@ const PullRequestSectionContent: React.FC<PullRequestSectionProps> = ({
     }
     const derived = summarizeCheckRuns(contextCheckRuns);
     updatePrStatus(prStatusKey, (previous) => {
-      if (!previous?.pr) {
+      if (!previous?.pr || previous.pr.number !== prContext?.pr?.number
+        || (previous.pr.headSha && prContext.pr.headSha && previous.pr.headSha !== prContext.pr.headSha)) {
         return previous;
       }
       // Never let older context data regress a fresher status snapshot.
@@ -611,16 +612,21 @@ const PullRequestSectionContent: React.FC<PullRequestSectionProps> = ({
         ...(typeof contextFetchedAt === 'number' ? { fetchedAt: contextFetchedAt } : {}),
       };
     });
-  }, [contextCheckRuns, contextFetchedAt, prStatusKey, updatePrStatus]);
+  }, [contextCheckRuns, contextFetchedAt, prContext?.pr, prStatusKey, updatePrStatus]);
 
-  // While checks run and the checks segment is visible, keep the detailed
-  // run list fresh; the shared context store dedupes against other callers.
+  // The branch monitor schedules check details for the visible Checks tab.
+  const monitoredPr = pr?.number;
+  const monitoredOwner = status?.repo?.owner;
+  const monitoredRepo = status?.repo?.repo;
   React.useEffect(() => {
-    if (!isActive || activeSegment !== 'checks' || !checksArePending || !pr || !github?.prContext) {
+    if (!isActive || activeSegment !== 'checks' || !checksArePending || monitoredPr == null || !github?.prContext) {
       return;
     }
-    return watchPrChecks(github, directory, pr.number, status?.repo);
-  }, [activeSegment, checksArePending, directory, github, isActive, pr, status?.repo, watchPrChecks]);
+    const sourceRepo = monitoredOwner && monitoredRepo ? { owner: monitoredOwner, repo: monitoredRepo } : null;
+    return watchPrChecks(prStatusKey, () => {
+      void ensurePrContext(github, directory, monitoredPr, { includeCheckDetails: true, sourceRepo, force: true });
+    });
+  }, [activeSegment, checksArePending, directory, ensurePrContext, github, isActive, monitoredOwner, monitoredPr, monitoredRepo, prStatusKey, watchPrChecks]);
 
   // Coarse clock for "running for Nm" labels; only ticks while checks run.
   const [nowTick, setNowTick] = React.useState(() => Date.now());

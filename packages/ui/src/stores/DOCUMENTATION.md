@@ -98,14 +98,14 @@ The active Host session owns the per-directory Git cache and its in-flight reads
 
 ### `useGitHubPrStatusStore.ts`
 
-Centralized PR cache keyed by a collision-safe tuple of runtime, directory, branch, and requested remote.
+Each Host session holds the PR status and numbered PR context for its visible Git views.
 
 - Each entry stores PR status payload, loading/error state, initial-resolution flag, refresh timestamps, watch count, runtime params, and resolved identity.
 - `ensureEntry()` initializes lazily; `setParams()` attaches runtime context and advances entry revision so stale queued/successful/failed requests cannot overwrite a newer authority.
-- `startWatching()` subscribes a live visible PR consumer and returns its cleanup; `refreshTargets()` handles one-shot multi-target bootstrap.
-- The active Host session owns PR timers, queued reads and request deduplication. Endpoint reset drops view subscriptions and API references while keeping cached display values scoped to their original connection.
+- `startWatching()` subscribes a live visible PR consumer and returns its cleanup. The same branch monitor schedules detailed check refreshes for the visible Checks tab. Status continues on the regular interval for changes to the PR itself.
+- The session owns both caches, timers, queued reads, and request deduplication. Retirement releases them together. A new connection reads its own PR status, including on return to the same endpoint.
 - Git and PR panels read repository remotes from the same Host session query. A refresh after removing a remote supersedes any earlier read and updates both panels.
-- Persisted cache is versioned, TTL-filtered, and bounded for page-refresh continuity only (not background syncing).
+- PR context keys include the directory, number, and source repository. A check update is applied to the matching PR and head revision.
 
 ## Ownership Rules
 
@@ -122,7 +122,7 @@ Breaking these rules reintroduces idle CPU churn, stale UI, or rerender fanout:
 
 Use leaf selectors so Zustand's per-`set` selector checks stay referentially stable:
 
-- **Good**: `useGitStatus(directory)`, `useGitBranches(directory)`, `useGitBranchLabel(directory)`, `useGitRepoStatusMap(directories)`, `usePrVisualSummaryByKeys(keys)`
+- **Good**: `useGitStatus(directory)`, `useGitBranches(directory)`, `useGitBranchLabel(directory)`, `useGitRepoStatusMap(directories)`
 - **Bad**: `useGitStore((s) => s.directories)`, `useGitHubPrStatusStore((s) => s.entries)`, render-time scans over all PR entries for one project badge
 
 ## Performance Rules
