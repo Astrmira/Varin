@@ -46,6 +46,14 @@ import {
 export type DocumentListener = (record: DocumentRecord) => void;
 
 const EMPTY_RESOURCE_IDS: ReadonlySet<string> = new Set();
+const DIRTY_PUBLICATION_DELAY_MS = 32;
+
+type DirtyPublication = {
+  generation: number;
+  pending: boolean;
+  timer?: ReturnType<typeof setTimeout>;
+  tail?: Promise<unknown>;
+};
 
 /** Workspace CAS compares JSON DTO values, not object insertion order. Undefined
  * object fields are absent on the wire; array order and every present field matter. */
@@ -392,7 +400,8 @@ export class DocumentRegistry {
   private readonly dirtyIdsByWorkspace = new Map<string, Set<string>>();
   private readonly dirtyListenersByWorkspace = new Map<string, Set<() => void>>();
   private readonly dirtyOwnerId: string;
-  private readonly dirtyPublicationTails = new Map<string, Promise<void>>();
+  private readonly dirtyPublications = new Map<string, DirtyPublication>();
+  private readonly dirtyBufferHashes = new Map<string, { buffer: string; hash: Promise<string> }>();
   private readonly workspaceListeners = new Map<string, Set<() => void>>();
   private readonly workspaceVersions = new Map<string, number>();
   private readonly watches = new Map<string, Subscription>();
@@ -481,7 +490,7 @@ export class DocumentRegistry {
     const record = this.records.get(coordinationId);
     for (const [aliasKey, resolvedAlias] of targets) {
       if (record?.dirty) this.updateDirtyIndexAlias(resolvedAlias, true);
-      if (record?.dirty && newlyAvailable.has(aliasKey)) void this.publishDirtyWorkspace(resolvedAlias.workspaceId);
+      if (record?.dirty && newlyAvailable.has(aliasKey)) this.scheduleDirtyPublication(resolvedAlias.workspaceId);
       const pending = this.listeners.get(aliasKey);
       if (newlyMapped.has(aliasKey) && pending && record) for (const listener of pending) {
         try { listener(record); } catch (error) { this.reportJournalFailure(error); }
@@ -646,38 +655,34 @@ export class DocumentRegistry {
       || left.alias.resourceId.localeCompare(right.alias.resourceId));
     const roots = rootsOf(dirtyRecords);
     if (!this.documents.captureAgentInputSnapshot) return unavailable(dirtyRecords);
-    const resources = await Promise.all(dirtyRecords.map(async ({ record, alias }) => ({
-      baseRevision: record.baseRevision,
-      ...(record.baseFormat ? { sourceFormat: record.baseFormat } : {}),
-      bufferHash: await bufferHash(record.buffer),
-      documentInstanceId: record.documentInstanceId,
-      encoding: record.encoding,
-      bom: record.bom,
-      lineEnding: record.lineEnding,
-      normalizeLineEndings: record.normalizeLineEndings,
-      content: serializeEditorContent(record.buffer, record.lineEnding),
-      edits: documentBaseEdits(record.baseContent, record.buffer, record.baseEdits),
-      localEditRevision: record.localEditRevision,
-      resource: { workspaceId: alias.workspaceId, resourceId: alias.resourceId },
-    })));
-    if (this.disposed || generation !== this.getGeneration()
-      || dirtyRecords.some(({ record }) => this.records.get(this.keyFor(record.identity)) !== record)) {
-      return unavailable(dirtyRecords);
-    }
     try {
-      await Promise.all(roots.map(async ({ workspaceId }) => {
-        this.ensureWatch(workspaceId);
-        await this.enqueueDirtyPublication(workspaceId, generation, resources
-          .filter((entry) => entry.resource.workspaceId === workspaceId)
-          .map(({ content: _content, ...resource }) => resource));
-      }));
-      if (this.disposed || generation !== this.getGeneration()) return unavailable(dirtyRecords);
-      const captured = parseAgentInputContext(await this.documents.captureAgentInputSnapshot({
-        generation,
-        ownerId: this.dirtyOwnerId,
-        resources,
-        consumer,
-      }));
+      const capture = this.documents.captureAgentInputSnapshot.bind(this.documents);
+      const captured = await this.withDirtyPublications(roots.map(root => root.workspaceId), generation, async () => {
+        if (dirtyRecords.some(({ record }) => this.records.get(this.keyFor(record.identity)) !== record)) return null;
+        const entries = await Promise.all(dirtyRecords.map(async ({ record, alias }) => ({
+          record, publication: await this.dirtyBufferResource(record, alias),
+        })));
+        if (dirtyRecords.some(({ record }) => this.records.get(this.keyFor(record.identity)) !== record)) return null;
+        this.assertPublicationGeneration(generation);
+        // Keep background publications behind capture until the Host has pinned
+        // the exact revision whose text we send. Selected roots can include aliases
+        // discovered for this capture that are absent from normal editor watches.
+        const publications = await Promise.allSettled(roots.map(async ({ workspaceId }) => {
+          this.ensureWatch(workspaceId);
+          await this.documents.publishDirtyBuffers({ generation, ownerId: this.dirtyOwnerId, workspaceId,
+            resources: entries.map(entry => entry.publication).filter(entry => entry.resource.workspaceId === workspaceId) });
+        }));
+        for (const publication of publications) {
+          if (publication.status === 'rejected') throw publication.reason;
+        }
+        this.assertPublicationGeneration(generation);
+        const resources = entries.map(({ record, publication }) => ({
+          ...publication,
+          content: serializeEditorContent(record.buffer, record.lineEnding),
+          edits: documentBaseEdits(record.baseContent, record.buffer, record.baseEdits),
+        }));
+        return parseAgentInputContext(await capture({ generation, ownerId: this.dirtyOwnerId, resources, consumer }));
+      });
       if (captured?.source === 'surface' && captured.snapshot.status === 'ready'
         && (this.disposed || generation !== this.getGeneration())) {
         await this.releaseAgentInputContext(consumer, captured);
@@ -1011,7 +1016,8 @@ export class DocumentRegistry {
       const buffers = [...this.records.values()].flatMap(record => this.aliasesFor(record.identity)
         .filter(alias => alias.workspaceId === input.workspaceId && paths.some(path => alias.resourceId === path.resourceId || alias.resourceId.startsWith(`${path.resourceId}/`)))
         .map(alias => this.workspaceBuffer(record, alias)));
-      await this.publishDirtyWorkspace(input.workspaceId);
+      await this.flushDirtyWorkspace(input.workspaceId);
+      this.assertPublicationGeneration(generation);
       const result = await this.documents.prepareWorkspaceEdit({ operationId: groupId, workspaceId: input.workspaceId, origin: input.origin,
         ...this.surfaceOwner(), buffers,
         edit: { documentChanges: input.changes.map(change => {
@@ -1776,6 +1782,7 @@ export class DocumentRegistry {
       return;
     }
     if (existing?.active) return;
+    const generation = this.getGeneration();
     let release: () => void = () => undefined;
     const released = new Promise<void>((resolve) => { release = resolve; });
     const barrier: DirtyBarrierHold = {
@@ -1801,11 +1808,13 @@ export class DocumentRegistry {
         // its draft or letting the debounce write invalidate the held capture.
         return this.enqueueJournal(record.identity, () => this.flushJournal(record.identity, record.connectionGeneration));
       }));
-      await this.publishDirtyWorkspace(event.workspaceId);
+      this.assertPublicationGeneration(generation);
+      await this.flushDirtyWorkspace(event.workspaceId);
       if (!barrier.active) return;
+      this.assertPublicationGeneration(generation);
       const result = await this.documents.ackDirtyStateBarrier?.({
         barrierId: event.barrierId,
-        generation: this.getGeneration(),
+        generation,
         ownerId: this.dirtyOwnerId,
         workspaceId: event.workspaceId,
       });
@@ -1928,7 +1937,7 @@ export class DocumentRegistry {
     if (this.disposePromise) return this.disposePromise;
     const pendingPublications: Promise<unknown>[] = [];
     const dirtyRecords = [...this.records.values()].filter((record) => record.dirty || this.pendingSaves.has(record.documentInstanceId));
-    const dirtyWorkspaces = [...this.dirtyIdsByWorkspace.keys()];
+    const generation = this.getGeneration();
     this.disposed = true;
     for (const timer of this.journalTimers.values()) clearTimeout(timer);
     this.journalTimers.clear();
@@ -1942,6 +1951,7 @@ export class DocumentRegistry {
         .catch((error) => this.reportJournalFailure(error));
     }
     this.records.clear();
+    this.dirtyBufferHashes.clear();
     this.formatUndo.clear();
     this.textHistory.clear();
     this.coordinationByAlias.clear();
@@ -1965,16 +1975,15 @@ export class DocumentRegistry {
     this.dirtyBarriers.clear();
     this.deferredWatchReloads.clear();
     this.deferredResourceMoves.length = 0;
-    for (const workspaceId of dirtyWorkspaces) {
-      const previous = this.dirtyPublicationTails.get(workspaceId) ?? Promise.resolve();
-      const generation = this.getGeneration();
-      pendingPublications.push(previous.catch(() => undefined).then(() => this.documents.clearDirtyBuffers({
-        generation,
-        ownerId: this.dirtyOwnerId,
-        workspaceId,
-      })).catch(() => undefined));
+    for (const [workspaceId, state] of this.dirtyPublications) {
+      clearTimeout(state.timer);
+      if (state.generation !== generation) continue;
+      pendingPublications.push(Promise.resolve(state.tail).catch(() => undefined).then(() => {
+        if (generation !== this.getGeneration()) return;
+        return this.documents.clearDirtyBuffers({ generation, ownerId: this.dirtyOwnerId, workspaceId });
+      }).catch(() => undefined));
     }
-    this.dirtyPublicationTails.clear();
+    this.dirtyPublications.clear();
     // Callers sharing the Host process must observe final journal/dirty-owner
     // delivery before disposing the authority it writes to.
     this.disposePromise = Promise.allSettled([...this.journalOperations.values(), ...pendingPublications]).then(() => {
@@ -1995,13 +2004,14 @@ export class DocumentRegistry {
       this.invalidateWorkspaceEditUndoGroups([record.identity]);
     }
     this.records.set(key, record);
+    if (!record.dirty) this.dirtyBufferHashes.delete(record.documentInstanceId);
     if (previous?.dirty !== record.dirty) {
       this.updateDirtyIndex(record.identity, record.dirty);
     } else if (!previous && record.dirty) {
       this.updateDirtyIndex(record.identity, true);
     } else if (record.dirty && previous?.localEditRevision !== record.localEditRevision) {
       for (const workspaceId of new Set(this.availableAliasesFor(record.identity).map((alias) => alias.workspaceId))) {
-        void this.publishDirtyWorkspace(workspaceId);
+        this.scheduleDirtyPublication(workspaceId);
       }
     }
     for (const alias of this.aliasesFor(record.identity)) {
@@ -2029,6 +2039,7 @@ export class DocumentRegistry {
   private removeRecord(record: DocumentRecord): void {
     this.invalidateWorkspaceEditUndoGroups([record.identity]);
     this.records.delete(this.keyFor(record.identity));
+    this.dirtyBufferHashes.delete(record.documentInstanceId);
     if (record.dirty) this.updateDirtyIndex(record.identity, false);
     for (const workspaceId of new Set(this.aliasesFor(record.identity).map((alias) => alias.workspaceId))) {
       this.notifyWorkspace(workspaceId);
@@ -2048,51 +2059,106 @@ export class DocumentRegistry {
     else next.delete(identity.resourceId);
     if (previous.size === next.size && [...previous].every((resourceId) => next.has(resourceId))) return;
     this.dirtyIdsByWorkspace.set(identity.workspaceId, next);
-    if (available) void this.publishDirtyWorkspace(identity.workspaceId);
+    if (available) this.scheduleDirtyPublication(identity.workspaceId);
     const listeners = this.dirtyListenersByWorkspace.get(identity.workspaceId);
     if (listeners) {
       for (const listener of listeners) listener();
     }
   }
 
-  private async publishDirtyWorkspace(workspaceId: string): Promise<void> {
-    if (this.disposed) return Promise.resolve();
-    const resources = await Promise.all([...this.records.values()]
-      .filter((record) => record.dirty)
-      .flatMap((record) => this.availableAliasesFor(record.identity)
-        .filter((alias) => alias.workspaceId === workspaceId)
-        .map((alias) => ({ record, alias })))
-      .map(async ({ record, alias }) => ({
-        baseRevision: record.baseRevision,
-        ...(record.baseFormat ? { sourceFormat: record.baseFormat } : {}),
-        bufferHash: await bufferHash(record.buffer),
-        documentInstanceId: record.documentInstanceId,
-        encoding: record.encoding,
-        bom: record.bom,
-        lineEnding: record.lineEnding,
-        normalizeLineEndings: record.normalizeLineEndings,
-        localEditRevision: record.localEditRevision,
-        resource: { workspaceId: alias.workspaceId, resourceId: alias.resourceId },
-      })));
-    const generation = this.getGeneration();
-    return this.enqueueDirtyPublication(workspaceId, generation, resources);
+  private dirtyBufferResource(record: DocumentRecord, alias: VarinResourceReference) {
+    let cached = this.dirtyBufferHashes.get(record.documentInstanceId);
+    if (!cached || cached.buffer !== record.buffer) {
+      const hash = bufferHash(record.buffer).catch(error => {
+        if (this.dirtyBufferHashes.get(record.documentInstanceId)?.hash === hash) {
+          this.dirtyBufferHashes.delete(record.documentInstanceId);
+        }
+        throw error;
+      });
+      cached = { buffer: record.buffer, hash };
+      this.dirtyBufferHashes.set(record.documentInstanceId, cached);
+    }
+    return cached.hash.then(hash => ({
+      baseRevision: record.baseRevision,
+      ...(record.baseFormat ? { sourceFormat: record.baseFormat } : {}),
+      bufferHash: hash,
+      documentInstanceId: record.documentInstanceId,
+      encoding: record.encoding,
+      bom: record.bom,
+      lineEnding: record.lineEnding,
+      normalizeLineEndings: record.normalizeLineEndings,
+      localEditRevision: record.localEditRevision,
+      resource: { workspaceId: alias.workspaceId, resourceId: alias.resourceId },
+    } satisfies VarinDirtyBufferResource));
   }
 
-  private enqueueDirtyPublication(
-    workspaceId: string,
+  private publicationState(workspaceId: string, generation: number): DirtyPublication {
+    const existing = this.dirtyPublications.get(workspaceId);
+    if (existing?.generation === generation) return existing;
+    clearTimeout(existing?.timer);
+    const state: DirtyPublication = { generation, pending: false };
+    this.dirtyPublications.set(workspaceId, state);
+    return state;
+  }
+
+  private scheduleDirtyPublication(workspaceId: string): void {
+    if (this.disposed) return;
+    const state = this.publicationState(workspaceId, this.getGeneration());
+    state.pending = true;
+    this.schedulePendingPublication(workspaceId, state);
+  }
+
+  private schedulePendingPublication(workspaceId: string, state: DirtyPublication): void {
+    if (!state.pending || state.timer !== undefined || state.tail || this.disposed || state.generation !== this.getGeneration()) return;
+    state.timer = setTimeout(() => {
+      state.timer = undefined;
+      if (this.disposed || state.generation !== this.getGeneration()) return;
+      void this.flushDirtyWorkspace(workspaceId).catch(error => this.reportJournalFailure(error));
+    }, DIRTY_PUBLICATION_DELAY_MS);
+  }
+
+  private assertPublicationGeneration(generation: number): void {
+    if (this.disposed || generation !== this.getGeneration()) throw new Error('Document publication connection changed');
+  }
+
+  private flushDirtyWorkspace(workspaceId: string): Promise<void> {
+    const generation = this.getGeneration();
+    return this.withDirtyPublications([workspaceId], generation, () => this.publishDirtyWorkspace(workspaceId, generation));
+  }
+
+  private async publishDirtyWorkspace(workspaceId: string, generation: number): Promise<void> {
+    this.publicationState(workspaceId, generation).pending = false;
+    const resources = await Promise.all([...this.dirtyResourceIds(workspaceId)].flatMap(resourceId => {
+      const alias = { workspaceId, resourceId };
+      const record = this.get(alias);
+      return record?.dirty && this.availableAliases.has(documentKey(alias)) ? [this.dirtyBufferResource(record, alias)] : [];
+    }));
+    this.assertPublicationGeneration(generation);
+    await this.documents.publishDirtyBuffers({ generation, ownerId: this.dirtyOwnerId, resources, workspaceId });
+  }
+
+  private withDirtyPublications<T>(
+    workspaceIds: string[],
     generation: number,
-    resources: VarinDirtyBufferResource[],
-  ): Promise<void> {
-    const previous = this.dirtyPublicationTails.get(workspaceId) ?? Promise.resolve();
-    const current = previous.catch(() => undefined).then(async () => {
-      await this.documents.publishDirtyBuffers({ generation, ownerId: this.dirtyOwnerId, resources, workspaceId });
-    });
-    this.dirtyPublicationTails.set(workspaceId, current);
-    void current.catch((error) => this.reportJournalFailure(error)).finally(() => {
-      if (this.dirtyPublicationTails.get(workspaceId) === current) {
-        this.dirtyPublicationTails.delete(workspaceId);
+    work: () => Promise<T>,
+  ): Promise<T> {
+    this.assertPublicationGeneration(generation);
+    const states = workspaceIds.map(workspaceId => ({ workspaceId, state: this.publicationState(workspaceId, generation) }));
+    const current = Promise.allSettled(states.map(({ state }) => state.tail)).then(() => {
+      this.assertPublicationGeneration(generation);
+      return work();
+    }).finally(() => {
+      for (const { workspaceId, state } of states) {
+        if (state.tail !== current) continue;
+        state.tail = undefined;
+        this.schedulePendingPublication(workspaceId, state);
       }
     });
+    for (const { state } of states) {
+      clearTimeout(state.timer);
+      state.timer = undefined;
+      state.tail = current;
+    }
     return current;
   }
 
@@ -2101,6 +2167,7 @@ export class DocumentRegistry {
     const affected = new Map<string, Array<{ record: DocumentRecord; alias: DocumentIdentity }>>();
     for (const record of records) {
       this.records.set(this.keyFor(record.identity), record);
+      if (!record.dirty) this.dirtyBufferHashes.delete(record.documentInstanceId);
       for (const alias of this.aliasesFor(record.identity)) {
         const rows = affected.get(alias.workspaceId) ?? [];
         rows.push({ record, alias });
@@ -2119,7 +2186,7 @@ export class DocumentRegistry {
       }
       this.dirtyIdsByWorkspace.set(id, nextDirty);
       if (available && (!sameResourceSet(previousDirty, nextDirty) || rows.some(({ record }) => record.dirty))) {
-        void this.publishDirtyWorkspace(id);
+        this.scheduleDirtyPublication(id);
       }
       this.workspaceVersions.set(id, (this.workspaceVersions.get(id) ?? 0) + 1);
       if (!sameResourceSet(previousDirty, nextDirty)) {
@@ -2309,7 +2376,7 @@ export class DocumentRegistry {
       });
       this.invalidateWorkspaceEditUndoGroups(restored.map(record => record.identity));
       this.commitAtomic(restored, payload.workspaceId);
-      await Promise.all([...new Set(restored.flatMap(record => this.aliasesFor(record.identity).map(alias => alias.workspaceId)))].map(id => this.publishDirtyWorkspace(id)));
+      await Promise.all([...new Set(restored.flatMap(record => this.aliasesFor(record.identity).map(alias => alias.workspaceId)))].map(id => this.flushDirtyWorkspace(id)));
       return Promise.all(restored.map(async (record, index) => ({ resource: records[index]!.target.resource,
         status: 'restored' as const, documentInstanceId: record.documentInstanceId,
         beforeLocalEditRevision: records[index]!.record.localEditRevision, beforeHash: records[index]!.hash,

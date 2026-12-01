@@ -1405,7 +1405,7 @@ describe('DocumentRegistry', () => {
     registry.dispose();
   });
 
-  test('publishes every dirty revision and fences affected edits during a Host barrier', async () => {
+  test('publishes a fresh revision for a Host barrier and fences affected edits', async () => {
     const { api, barrierAcknowledged, barrierAcknowledgements, dirtyPublications, emit, waitForDirtyPublication } = createMemoryDocuments();
     const identity = resource();
     await api.write({ token: mutationToken(), resource: identity, content: 'base', encoding: 'utf-8', bom: false, expectedRevision: null, operationId: '1' });
@@ -1417,6 +1417,7 @@ describe('DocumentRegistry', () => {
     registry.applyTransaction(identity, 'second edit', { origin: 'editor' });
     await waitForDirtyPublication((publication) => publication.resources[0]?.localEditRevision === 2);
     expect(dirtyPublications.at(-1)?.resources[0]?.localEditRevision).toBe(2);
+    const beforeBarrier = dirtyPublications.length;
 
     emit({
       action: 'acquire',
@@ -1427,6 +1428,7 @@ describe('DocumentRegistry', () => {
       workspaceId: identity.workspaceId,
     });
     await barrierAcknowledged;
+    expect(dirtyPublications.slice(beforeBarrier).map(p => p.resources[0]?.localEditRevision)).toEqual([2]);
     expect(barrierAcknowledgements).toHaveLength(1);
     expect(barrierAcknowledgements[0]).toEqual({
       barrierId: 'barrier-1',
@@ -1448,6 +1450,45 @@ describe('DocumentRegistry', () => {
     });
     expect(registry.applyTransaction(identity, 'allowed', { origin: 'editor' }).buffer).toBe('allowed');
     registry.dispose();
+  });
+
+  test('coalesces edits behind slow hashing and reuses unchanged buffer hashes', async () => {
+    const { api, dirtyPublications, waitForDirtyPublication } = createMemoryDocuments();
+    const edited = resource();
+    const unchanged = resource('other.txt');
+    const hashStarted = deferred();
+    const releaseHash = deferred();
+    const digest = crypto.subtle.digest.bind(crypto.subtle);
+    const hashed: string[] = [];
+    const hash = vi.spyOn(crypto.subtle, 'digest').mockImplementation(async (algorithm, bytes) => {
+      const text = new TextDecoder().decode(bytes);
+      hashed.push(text);
+      if (text === 'slow edit') {
+        hashStarted.resolve();
+        await releaseHash.promise;
+      }
+      return digest(algorithm, bytes);
+    });
+    const registry = new DocumentRegistry({ documents: api, getGeneration: () => 1, recoverySessionId: 'ordered-publication' });
+    try {
+      await registry.open(edited);
+      await registry.open(unchanged);
+      registry.applyTransaction(unchanged, 'other draft', { origin: 'editor' });
+      registry.applyTransaction(edited, 'slow edit', { origin: 'editor' });
+      await hashStarted.promise;
+      for (let i = 0; i < 30; i++) registry.applyTransaction(edited, `edit ${i}`, { origin: 'editor' });
+
+      releaseHash.resolve();
+      const revision = (p: (typeof dirtyPublications)[number]) => p.resources
+        .find(entry => entry.resource.resourceId === edited.resourceId)?.localEditRevision;
+      await waitForDirtyPublication(p => revision(p) === 31);
+      expect(dirtyPublications.map(revision)).toEqual([1, 31]);
+      expect(hashed.sort()).toEqual(['edit 29', 'other draft', 'slow edit']);
+    } finally {
+      releaseHash.resolve();
+      hash.mockRestore();
+      await registry.dispose();
+    }
   });
 
   test.each([

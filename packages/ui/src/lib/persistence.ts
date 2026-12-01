@@ -1583,6 +1583,8 @@ async function _flushSettingsUpdate(): Promise<void> {
       } catch (error) {
         if (!isCurrentMutation()) return;
         console.warn('Failed to update settings via runtime settings API:', error);
+        dispatchSettingsSaveState('error');
+        return;
       }
     }
 

@@ -28,6 +28,8 @@ Measure changes by user-perceived outcomes: streaming smoothness, action respons
 
 - Recovery selects unfinished work, retained ownership and pending receipt repairs through SQLite indexes. It captures their row IDs inside the recovery transaction and reads each body immediately before processing it. A child receipt can settle another selected operation in the same transaction.
 - Prepared context transforms belong to the Run compiler. Each Catalog reader keeps its most recent branch inspection and streams the ancestry metadata needed for a cache miss. Both can reconstruct their views from the durable checkpoint.
+- The active Runtime reuses its frozen model request when recording dispatch and completion. Recovery loads the request from the durable checkpoint when it needs to resume or reconcile an exchange.
+- The Document Registry coalesces unsaved edits per workspace and reuses hashes for unchanged buffers. Recovery barriers require a fresh publication, and Agent input capture publishes the exact buffers it pins.
 - An external Agent connection's idle check reads whether the conversation has turns, unfinished work or an outstanding child report. Fetching conversation history for this timer would allocate item bodies on both sides of the Host/kernel connection.
 - External Agent startup looks up conversations through the open-turn index. Draining the queue reads the first eligible turn and its conversation metadata. Finished turns and transcript bodies do not participate in queue discovery.
 - Kernel transport codecs and Catalog content readers create blocking workers when jobs arrive and retire idle workers. To measure this, sample native thread count before any file work, during a large transfer, and after the worker keep-alive.

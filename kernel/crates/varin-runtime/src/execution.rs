@@ -1802,6 +1802,17 @@ pub trait Persistence: Send + Sync + 'static {
         owner_generation: u64,
         record: &ExecutionRecord,
     ) -> Result<(), ExecutionError>;
+
+    /// The engine still holds the immutable request used for this exchange.
+    fn commit_with_request(
+        &self,
+        run_id: &str,
+        owner_generation: u64,
+        record: &ExecutionRecord,
+        _request: Option<&RequestSnapshot>,
+    ) -> Result<(), ExecutionError> {
+        self.commit(run_id, owner_generation, record)
+    }
 }
 
 /// A committed ingress batch carries activation separately from content provenance.
@@ -2945,11 +2956,13 @@ impl<
                             waiting_on: None,
                         },
                     )?;
-                    match self.commit(
-                        &input,
-                        ExecutionRecord::ModelDispatched {
+                    match self.persistence.commit_with_request(
+                        &input.run_id,
+                        input.owner_generation,
+                        &ExecutionRecord::ModelDispatched {
                             request_id: snapshot.view.request_id.clone(),
                         },
+                        Some(&snapshot),
                     ) {
                         Ok(()) => {
                             // The durable checkpoint and its in-memory continuation are consumed
@@ -3026,9 +3039,10 @@ impl<
                     } else {
                         ModelOutcome::Interrupted
                     };
-                    self.commit(
-                        &input,
-                        ExecutionRecord::ModelFinished {
+                    self.persistence.commit_with_request(
+                        &input.run_id,
+                        input.owner_generation,
+                        &ExecutionRecord::ModelFinished {
                             request_id: snapshot.view.request_id.clone(),
                             outcome,
                             finish_reason: result.as_ref().ok().copied(),
@@ -3041,6 +3055,7 @@ impl<
                             usage,
                             failure: result.as_ref().err().cloned(),
                         },
+                        Some(&snapshot),
                     )?;
                     if stopping {
                         continue 'agent;

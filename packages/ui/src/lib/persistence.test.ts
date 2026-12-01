@@ -412,6 +412,16 @@ describe('updateDesktopSettings', () => {
     expect(useUIStore.getState().terminalShell).toBe('fish');
   });
 
+  test('reports a failed runtime save without sending a second PUT', async () => {
+    const save = vi.fn(async () => { throw new Error('settings service unavailable'); });
+    registerSettingsSave(save);
+
+    expect(await updateDesktopSettings({ terminalShell: 'zsh' })).toBe(false);
+    expect(getSettingsSaveState()).toBe('error');
+    expect(save).toHaveBeenCalledOnce();
+    expect(fixtureFetch.mock.calls.filter(([, init]) => init?.method === 'PUT')).toEqual([]);
+  });
+
   test('does not retry a failed old-runtime save against the new runtime', async () => {
     const previousFetch = globalThis.fetch;
     const fallbackRequests: string[] = [];

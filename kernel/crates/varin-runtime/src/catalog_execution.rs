@@ -758,21 +758,49 @@ impl Persistence for Mutex<Catalog> {
         epoch: u64,
         record: &ExecutionRecord,
     ) -> std::result::Result<(), ExecutionError> {
+        self.commit_with_request(run_id, epoch, record, None)
+    }
+
+    fn commit_with_request(
+        &self,
+        run_id: &str,
+        epoch: u64,
+        record: &ExecutionRecord,
+        live_request: Option<&RequestSnapshot>,
+    ) -> std::result::Result<(), ExecutionError> {
+        if let Some(request) = live_request {
+            let request_id = match record {
+                ExecutionRecord::ModelDispatched { request_id }
+                | ExecutionRecord::ModelFinished { request_id, .. } => Some(request_id.as_str()),
+                _ => None,
+            };
+            if request.view.run_id != run_id || request_id != Some(request.view.request_id.as_str()) {
+                return Err(ExecutionError::new(
+                    "catalog_commit",
+                    "live snapshot belongs to another model exchange",
+                ));
+            }
+        }
         let preparation = self
             .lock()
             .map_err(|_| ExecutionError::new("catalog_poisoned", "catalog owner failed"))?
             .prepare_execution_bodies(record);
         // Hashing, body serialization and durable object I/O belong to the executing worker.
         // The publication lease keeps these objects alive until their metadata commits.
-        let prepared = preparation.and_then(|preparation| preparation.write(record));
+        let prepared = preparation
+            .and_then(|preparation| preparation.write_with_request(record, live_request));
         let result = prepared.and_then(|prepared| {
-            self.lock()
+            self
+                .lock()
                 .map_err(|_| RuntimeError::Invalid("catalog owner failed".into()))?
                 .commit_prepared_execution(run_id, epoch, record, prepared)
         });
         match result {
             Ok(()) => Ok(()),
-            Err(RuntimeError::BotSuspended) => Err(ExecutionError::new("bot_suspended", "Bot execution gate is closed")),
+            Err(RuntimeError::BotSuspended) => Err(ExecutionError::new(
+                "bot_suspended",
+                "Bot execution gate is closed",
+            )),
             Err(RuntimeError::GoalChanged) => Err(ExecutionError::new(
                 "goal_changed",
                 "Goal authorization or constraints changed",
@@ -799,7 +827,8 @@ impl Persistence for Mutex<Catalog> {
                         };
                         let originals = content.save_originals(&provider_originals(items))?;
                         let output = content.save(&json!({"status":"rejected","record":record}))?;
-                        self.lock()
+                        self
+                            .lock()
                             .map_err(|_| RuntimeError::Invalid("catalog owner failed".into()))?
                             .retain_rejected_model_output(run_id, epoch, record, originals, output)
                     })();
@@ -978,6 +1007,14 @@ pub(super) struct PreparedExecutionBodies {
 }
 impl ExecutionBodyPreparation {
     pub(super) fn write(self, record: &ExecutionRecord) -> Result<PreparedExecutionBodies> {
+        self.write_with_request(record, None)
+    }
+
+    fn write_with_request(
+        self,
+        record: &ExecutionRecord,
+        live_request: Option<&RequestSnapshot>,
+    ) -> Result<PreparedExecutionBodies> {
         let projected_record=self.projected_record;
         // Executor evidence belongs to the original output. Model-facing attachment
         // references are a projection and must never change that output's identity.
@@ -1077,14 +1114,13 @@ impl ExecutionBodyPreparation {
             }
             _ => (),
         }
-        let snapshot: Option<RequestSnapshot> = self
-            .frozen_request
-            .as_ref()
-            .map(|reference| self.content.load_snapshot(reference))
-            .transpose()?;
-        let driver_request = snapshot.as_ref().is_some_and(|s| matches!(s.view.origin, RequestOrigin::Driver { .. }));
+        let loaded_request = match (live_request, self.frozen_request.as_ref()) {
+            (None, Some(reference)) => Some(self.content.load_snapshot(reference)?),
+            _ => None,
+        };
+        let snapshot = live_request.or(loaded_request.as_ref());
+        let driver_request = snapshot.is_some_and(|s| matches!(s.view.origin, RequestOrigin::Driver { .. }));
         let frozen_history_range = snapshot
-            .as_ref()
             .map(|snapshot| snapshot.view.binding.history_range.clone());
         let memory_deliveries = match record {
             ExecutionRecord::RequestPrepared { snapshot } => {
@@ -1095,7 +1131,7 @@ impl ExecutionBodyPreparation {
                 outcome: ModelOutcome::Completed,
                 ..
             } => Some(super::memory::PreparedMemoryDeliveries::prepare(
-                snapshot.as_ref().ok_or_else(|| {
+                snapshot.ok_or_else(|| {
                     RuntimeError::Invalid("memory delivery request missing".into())
                 })?,
             )?),
@@ -1213,8 +1249,8 @@ impl ExecutionBodyPreparation {
             policy_continuation,
             calls,
             admitted,
-            frozen_goal: snapshot.as_ref().and_then(|s| s.view.binding.goal.clone()),
-            request_usage: snapshot.as_ref().and_then(|s| super::usage_ledger::frozen_request(&s.view)),
+            frozen_goal: snapshot.and_then(|s| s.view.binding.goal.clone()),
+            request_usage: snapshot.and_then(|s| super::usage_ledger::frozen_request(&s.view)),
             frozen_history_range,
             memory_deliveries,
             history,

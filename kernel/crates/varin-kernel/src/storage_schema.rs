@@ -51,6 +51,9 @@ pub(crate) const CATALOG_USER_VERSION: i64 = 16;
 // Run retirement addresses that Run's grants, excluding the unrelated Host-read
 // ledger from its index and from the shared Storage control path.
 pub(crate) const CATALOG_QUERY_INDEXES: &str = "
+    CREATE INDEX IF NOT EXISTS domain_records_type_state ON domain_records(record_type, state, record_id);
+    CREATE INDEX IF NOT EXISTS source_authority_grant ON domain_records(json_extract(payload_json,'$.result.grantId')) WHERE record_type='source.authority';
+    CREATE INDEX IF NOT EXISTS source_authority_run ON domain_records(json_extract(payload_json,'$.result.scope.runId')) WHERE record_type='source.authority';
     CREATE INDEX IF NOT EXISTS experiment_recovery_attempts ON domain_records(workspace_id,record_id)
     WHERE record_type='experiment.attempt' AND (state IN ('submitted','queued','running','stopping')
       OR (state IN ('completed','failed','cancelled') AND

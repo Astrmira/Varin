@@ -342,19 +342,17 @@ impl Storage {
         }
         let records = {
             let mut q = self.conn.prepare(
-                "SELECT payload_json FROM domain_records WHERE record_type='source.authority'",
+                "SELECT payload_json FROM domain_records WHERE record_type='source.authority'
+                 AND json_extract(payload_json,'$.scopeId')=?1",
             )?;
             let rows = q
-                .query_map([], |r| r.get::<_, String>(0))?
+                .query_map([&id], |r| r.get::<_, String>(0))?
                 .collect::<Result<Vec<_>, _>>()?;
             rows
         };
         let mut authorities = Vec::new();
         for body in records {
             let record: AuthorityRecord = serde_json::from_str(&body)?;
-            if record.scope_id != id {
-                continue;
-            }
             self.require_native_source_owner(&record)?;
             if record.principal_id != p.principal_id
                 || record.coordinator_host_id != p.coordinator_host_id
@@ -828,13 +826,8 @@ impl Storage {
         &self,
         p: SourceAuthorityScopeParams,
     ) -> Result<Value, KernelError> {
-        let mut q = self.conn.prepare(
-            "SELECT payload_json FROM domain_records WHERE record_type='source.authority'",
-        )?;
-        let rows = q.query_map([], |r| r.get::<_, String>(0))?;
         let mut found = Vec::new();
-        for row in rows {
-            let record: AuthorityRecord = serde_json::from_str(&row?)?;
+        for record in self.source_authorities_for_run(&p.run_id)? {
             if record.principal_id == p.principal_id
                 && record.coordinator_host_id == p.coordinator_host_id
                 && record.result.scope.thread_id() == p.thread_id
@@ -885,17 +878,9 @@ impl Storage {
             // an MCP grant that has not opened an owner yet is fenced as well.
             self.close_source_mcp_admission(&scope_id, &mut scope, through_epoch)?;
         }
-        let records = {
-            let mut q = self.conn.prepare(
-                "SELECT payload_json FROM domain_records WHERE record_type='source.authority'",
-            )?;
-            let rows = q.query_map([], |r| r.get::<_, String>(0))?;
-            rows.collect::<Result<Vec<_>, _>>()?
-        };
         let mut released = Vec::new();
         let mut pending = Vec::new();
-        for body in records {
-            let record: AuthorityRecord = serde_json::from_str(&body)?;
+        for record in self.source_authorities_for_run(&p.run_id)? {
             if record.principal_id != p.principal_id
                 || record.coordinator_host_id != p.coordinator_host_id
                 || record.result.scope.thread_id() != p.thread_id
@@ -934,24 +919,30 @@ impl Storage {
 }
 
 impl Storage {
+    fn source_authorities_for_run(&self, run_id: &str) -> Result<Vec<AuthorityRecord>, KernelError> {
+        // A Run can own both its original scope and operation-specific work locations.
+        let mut query = self.conn.prepare_cached(
+            "SELECT payload_json FROM domain_records WHERE record_type='source.authority'
+             AND json_extract(payload_json,'$.result.scope.runId')=?1",
+        )?;
+        let rows = query.query_map([run_id], |row| row.get::<_, String>(0))?;
+        rows.map(|row| Ok(serde_json::from_str(&row?)?)).collect()
+    }
+
     pub(super) fn source_authority_for_grant(
         &self,
         grant_id: &str,
     ) -> Result<Option<AuthorityRecord>, KernelError> {
-        let mut query = self.conn.prepare(
-            "SELECT payload_json, session_id FROM domain_records WHERE record_type='source.authority'",
-        )?;
-        for row in query.query_map([], |row| Ok((row.get::<_, String>(0)?, row.get::<_, Option<String>>(1)?)))? {
-            let (body, session) = row?;
-            let record: AuthorityRecord = serde_json::from_str(&body)?;
-            if record.result.grant_id == grant_id && session.is_some() {
+        let body: Option<(String, Option<String>)> = self.conn.prepare_cached(
+            "SELECT payload_json, session_id FROM domain_records WHERE record_type='source.authority'
+             AND json_extract(payload_json,'$.result.grantId')=?1",
+        )?.query_row([grant_id], |row| Ok((row.get(0)?, row.get(1)?))).optional()?;
+        body.map(|(body, session)| {
+            if session.is_some() {
                 return Err(denied("Legacy session record cannot authorize a native source"));
             }
-            if record.result.grant_id == grant_id {
-                return Ok(Some(record));
-            }
-        }
-        Ok(None)
+            Ok(serde_json::from_str(&body)?)
+        }).transpose()
     }
     pub(crate) fn validate_source_grant_owner(
         &self,
@@ -1018,21 +1009,9 @@ impl Storage {
             [id],
             |row| row.get(0),
         )?;
-        let mut query = self.conn.prepare(
-            "SELECT payload_json FROM domain_records WHERE record_type='source.authority'",
-        )?;
-        let rows = query.query_map([], |row| row.get::<_, String>(0))?;
-        let mut creation = None;
-        for row in rows {
-            let value: AuthorityRecord = serde_json::from_str(&row?)?;
-            if value.result.grant_id == actor {
-                self.require_native_source_owner(&value)?;
-                creation = Some(value);
-                break;
-            }
-        }
-        let creation =
-            creation.ok_or_else(|| denied("Process has no original managed source authority"))?;
+        let creation = self.source_authority_for_grant(&actor)?
+            .ok_or_else(|| denied("Process has no original managed source authority"))?;
+        self.require_native_source_owner(&creation)?;
         if creation.principal_id != current.principal_id
             || creation.coordinator_host_id != current.coordinator_host_id
             || creation.result.scope.thread_id() != current.result.scope.thread_id()
@@ -1237,8 +1216,11 @@ impl Storage {
         }
         p.source.validate().map_err(|e| denied(&e.to_string()))?;
         let authorities = {
-            let mut query = self.conn.prepare("SELECT payload_json FROM domain_records WHERE record_type='source.authority'")?;
-            let rows = query.query_map([], |r| r.get::<_, String>(0))?;
+            let mut query = self.conn.prepare(
+                "SELECT payload_json FROM domain_records WHERE record_type='source.authority'
+                 AND json_extract(payload_json,'$.operationId')=?1",
+            )?;
+            let rows = query.query_map([&p.process_id], |r| r.get::<_, String>(0))?;
             let mut found = Vec::new();
             for row in rows {
                 let a: AuthorityRecord = serde_json::from_str(&row?)?;
@@ -1696,10 +1678,7 @@ impl Storage {
 
 impl Storage {
     pub(crate) fn source_file_receipt(&self, p: SourceEffectReceiptParams) -> Result<Value, KernelError> {
-        let mut query = self.conn.prepare("SELECT payload_json FROM domain_records WHERE record_type='source.authority'")?;
-        let rows = query.query_map([], |row| row.get::<_, String>(0))?;
-        for body in rows {
-            let authority: AuthorityRecord = serde_json::from_str(&body?)?;
+        for authority in self.source_authorities_for_run(&p.run_id)? {
             if authority.principal_id == p.principal_id && authority.coordinator_host_id == p.coordinator_host_id
                 && (authority.purpose == "source" || authority.purpose == "work_location" && authority.operation_id.as_deref() == Some(p.operation_id.as_str()))
                 && authority.result.scope.run_id() == Some(p.run_id.as_str())
@@ -1721,13 +1700,8 @@ impl Storage {
         &self,
         p: SourceEffectReceiptParams,
     ) -> Result<Value, KernelError> {
-        let mut query = self.conn.prepare(
-            "SELECT payload_json FROM domain_records WHERE record_type='source.authority'",
-        )?;
-        let rows = query.query_map([], |row| row.get::<_, String>(0))?;
         let mut found = false;
-        for body in rows {
-            let authority: AuthorityRecord = serde_json::from_str(&body?)?;
+        for authority in self.source_authorities_for_run(&p.run_id)? {
             if authority.principal_id == p.principal_id
                 && authority.coordinator_host_id == p.coordinator_host_id
                 && authority.purpose == "integration"
