@@ -688,8 +688,8 @@ impl Storage {
         if record_id.is_empty() || !params.store || params.operation_id.is_empty() {
             return Err(KernelError::Operation("Retained capture requires an identity and store:true".into()));
         }
-        let Some(record)=self.domain_record_value(&params.workspace_id,record_id)? else {return Ok(None)};
-        self.domain_record_get(&json!({"workspaceId":params.workspace_id,"recordId":record_id}),&grant.grant_id)?;
+        let record = self.read_domain_record(&params.workspace_id, record_id, grant)?;
+        if record.is_null() { return Ok(None); }
         if record["recordType"]!="attachment.capture" {return Err(KernelError::Authorization("Capture record identity belongs to another resource".into()));}
         let payload:Value=serde_json::from_str(record["payloadJson"].as_str().ok_or_else(||KernelError::Storage("Capture receipt missing".into()))?)?;
         let root=self.admitted_file_root(&params.root_id,grant)?;

@@ -2241,7 +2241,7 @@ impl Storage {
         }
         Ok(())
     }
-    pub(super) fn admit_workspace_branch_request(
+    pub(crate) fn admit_workspace_branch_request(
         &self,
         method: &str,
         params: &Value,

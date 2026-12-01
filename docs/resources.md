@@ -38,6 +38,7 @@ Key owners: [Documents](../packages/web/application-host/lib/documents/DOCUMENTA
 ## Immutable WorkingState & Native Workspaces
 
 - **Content-addressed trees** (`varin-kernel` Storage): Immutable trees, revisions, SHA-256 blobs, pins, and conditional path ops (`branch.fork`, `branch.path.inspect/apply`, `branch.rename`).
+- **Durable record queries**: The kernel decodes get, list, and workspace discovery at admission. Storage filters by owner, thread, run, branch and record type before selecting the page. It loads payloads and retained object references for the returned records only. An older session-owned record still requires its original reader.
 - **Range-based dirty files**: Partial edits publish immutable `ranges-sha256-...` descriptors referencing base blob slices + new appended bytes (flat single-level slice refs, no deep ancestor chains), avoiding full-file rewrites on fork/publish.
 - **Native Workspace mounts**:
   - Backends: Windows **WinFsp** (local UNC + single shared user drive letter per kernel), Linux **FUSE** (writeback cache only when `FUSE_HAS_SYNCFS` is truly supported), macOS **FSKit** (preferred) / **macFUSE** (`libfuse3`). Missing backend fails fast at preflight with `workspace_backend_unavailable` — never silently downgrades to `shared`.

@@ -73,6 +73,7 @@ pub(crate) const CATALOG_QUERY_INDEXES: &str = "
     WHERE run_id<>'' AND session_id IS NULL
       AND (settled_at IS NULL OR json_extract(CASE WHEN json_valid(failure_json) THEN failure_json END,'$.message')='Original input work is not settled');
     CREATE INDEX IF NOT EXISTS domain_records_type_state ON domain_records(record_type, state, record_id);
+    CREATE INDEX IF NOT EXISTS domain_records_legacy_session ON domain_records(workspace_id, record_type) WHERE session_id IS NOT NULL;
     CREATE INDEX IF NOT EXISTS source_authority_grant ON domain_records(json_extract(payload_json,'$.result.grantId')) WHERE record_type='source.authority';
     CREATE INDEX IF NOT EXISTS source_authority_run ON domain_records(json_extract(payload_json,'$.result.scope.runId')) WHERE record_type='source.authority';
     CREATE INDEX IF NOT EXISTS experiment_recovery_attempts ON domain_records(workspace_id,record_id)

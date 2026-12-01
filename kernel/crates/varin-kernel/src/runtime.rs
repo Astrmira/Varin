@@ -617,10 +617,12 @@ impl Kernel {
         use crate::storage::file_inventory::InventoryQuery;
         use crate::storage::file_lease_tasks::LeaseAction;
         use crate::storage::objects::BlobUpload;
+        use crate::storage::records::RecordQuery;
         use crate::storage::recovery::{RecoveryQuery, RecoveryTransition};
         let upload = BlobUpload::decode(method, &params_value)?;
         let recovery_query = RecoveryQuery::decode(method, &params_value)?;
         let recovery_transition = RecoveryTransition::decode(method, &params_value)?;
+        let record_query = RecordQuery::decode(method, &params_value)?;
         let inspection = Inspection::decode(method, &params_value)?;
         let inventory = InventoryQuery::decode(method, &params_value)?;
         let file_root = if method == "file.root.register" {
@@ -656,7 +658,7 @@ impl Kernel {
                 None
             }
             "file.writeText" | "file.read" | "file.read.check" => None,
-            _ if upload.is_some() || recovery_query.is_some() || recovery_transition.is_some() || inspection.is_some()
+            _ if upload.is_some() || recovery_query.is_some() || recovery_transition.is_some() || record_query.is_some() || inspection.is_some()
                 || inventory.is_some() || file_root.is_some() || lease.is_some() || release_lease.is_some() => None,
             _ => { validate_method_params(method, &params_value)?; None }
         };
@@ -816,6 +818,12 @@ impl Kernel {
         }
         if let Some(query) = recovery_query {
             let (grant, _) = storage.authorize_subject(grant_id, &self.epoch, host_id, host_generation, method, &params_value)?;
+            storage.sweep_compute_readers()?;
+            return Ok(Some(response_ok(id, query.execute(storage, &grant)?)));
+        }
+        if let Some(query) = record_query {
+            let (grant, _) = storage.authorize_subject(grant_id, &self.epoch, host_id, host_generation, method, &params_value)?;
+            storage.admit_workspace_branch_request(method, &params_value)?;
             storage.sweep_compute_readers()?;
             return Ok(Some(response_ok(id, query.execute(storage, &grant)?)));
         }

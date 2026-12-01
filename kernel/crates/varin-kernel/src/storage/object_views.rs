@@ -208,7 +208,7 @@ impl Storage {
         } else if grant.external_transport_id.is_some() {
             return Err(KernelError::Authorization("External grant cannot create a native Run object view".into()));
         }
-        let source = self.domain_record_get(&json!({"workspaceId":params.workspace_id,"recordId":params.record_id}), &grant.grant_id)?;
+        let source = self.read_domain_record(&params.workspace_id, &params.record_id, grant)?;
         let hash = source["references"].as_array().and_then(|refs| refs.iter().find(|r| r["slot"] == params.slot))
             .and_then(|r| r["objectHash"].as_str()).ok_or_else(|| KernelError::Authorization("Attachment record has no readable selected object".into()))?.to_owned();
         let length: i64 = self.conn.query_row("SELECT byte_length FROM blobs WHERE hash=?1", [&hash], |row|row.get(0))?;

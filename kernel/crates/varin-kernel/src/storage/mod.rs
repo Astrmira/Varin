@@ -79,7 +79,7 @@ mod versioned_workspaces_review;
 pub(crate) mod process_interactions;
 mod process_resources;
 pub(crate) mod process_tasks;
-mod records;
+pub(crate) mod records;
 pub(crate) mod recovery;
 mod recovery_journal;
 pub(crate) mod recovery_points;

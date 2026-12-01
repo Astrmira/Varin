@@ -93,6 +93,7 @@ impl Storage {
             "storage.record.put" => idempotent(storage, method, authorized_params, |storage| {
                 storage.domain_record_put(authorized_params, grant_id.unwrap_or(""))
             }),
+            #[cfg(test)]
             "storage.record.get" => {
                 storage.domain_record_get(authorized_params, grant_id.unwrap_or(""))
             }
@@ -105,9 +106,11 @@ impl Storage {
             "storage.experiment.recovery" => {
                 storage.experiment_recovery(authorized_params, grant_id.unwrap_or(""))
             }
+            #[cfg(test)]
             "storage.record.list" => {
-                storage.domain_record_list(authorized_params, grant_id.unwrap_or(""))
+                storage.domain_record_list(authorized_params, grant_id.unwrap_or(""), None)
             }
+            #[cfg(test)]
             "storage.record.workspaces" => {
                 storage.domain_record_workspaces(authorized_params, grant_id.unwrap_or(""))
             }
