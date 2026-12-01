@@ -1,4 +1,4 @@
-import { getRuntimeKey } from '@varin/application-client';
+import { getHostSessionResource, getRuntimeKey } from '@varin/application-client';
 import { restoreEditorWorkbenchSnapshot, serializeEditorWorkbenchSnapshot } from './snapshot';
 import type { EditorWorkbenchState, SnapshotRestoreResult } from './types';
 
@@ -10,8 +10,18 @@ type PersistBackend = {
 
 const memory = new Map<string, string>();
 let backendOverride: PersistBackend | undefined;
-const persistTimers = new Map<string, ReturnType<typeof setTimeout>>();
-const lastGood = new Map<string, EditorWorkbenchState>();
+const editorPersistence = Symbol('editor persistence');
+const currentPersistence = () => getHostSessionResource(editorPersistence, signal => {
+  const state = {
+    runtimeKey: getRuntimeKey(),
+    timers: new Map<string, ReturnType<typeof setTimeout>>(),
+    lastGood: new Map<string, EditorWorkbenchState>(),
+    dirty: new Set<string>(),
+  };
+  signal.addEventListener('abort', () => flush(state), { once: true });
+  return state;
+});
+type EditorPersistence = ReturnType<typeof currentPersistence>;
 
 const defaultBackend = (): PersistBackend => {
   if (backendOverride) return backendOverride;
@@ -40,11 +50,17 @@ export const editorWorkbenchPersistKey = (workspaceId: string, runtimeKey = getR
 );
 
 export const rememberLastGoodEditorWorkbench = (state: EditorWorkbenchState): void => {
-  lastGood.set(state.workspaceId, state);
+  currentPersistence().lastGood.set(state.workspaceId, state);
+};
+
+export const rememberEditorViewState = (state: EditorWorkbenchState): void => {
+  const current = currentPersistence();
+  current.lastGood.set(state.workspaceId, state);
+  current.dirty.add(state.workspaceId);
 };
 
 export const readPersistedEditorWorkbench = (workspaceId: string): SnapshotRestoreResult => {
-  const key = editorWorkbenchPersistKey(workspaceId);
+  const key = editorWorkbenchPersistKey(workspaceId, currentPersistence().runtimeKey);
   try {
     const raw = defaultBackend().getItem(key);
     return restoreEditorWorkbenchSnapshot(raw, workspaceId);
@@ -56,53 +72,45 @@ export const readPersistedEditorWorkbench = (workspaceId: string): SnapshotResto
   }
 };
 
-export const writePersistedEditorWorkbench = (state: EditorWorkbenchState): void => {
-  rememberLastGoodEditorWorkbench(state);
-  const key = editorWorkbenchPersistKey(state.workspaceId);
+const write = (owner: EditorPersistence, workspaceId: string): void => {
+  const state = owner.lastGood.get(workspaceId);
+  if (!state) return;
+  const key = editorWorkbenchPersistKey(workspaceId, owner.runtimeKey);
   try {
     defaultBackend().setItem(key, JSON.stringify(serializeEditorWorkbenchSnapshot(state)));
+    owner.dirty.delete(workspaceId);
   } catch {
     // Keep last-good in memory; a failed write must not clear it.
   }
 };
 
 export const schedulePersistedEditorWorkbench = (workspaceId: string): void => {
-  const existing = persistTimers.get(workspaceId);
-  if (existing) clearTimeout(existing);
-  persistTimers.set(workspaceId, setTimeout(() => {
-    persistTimers.delete(workspaceId);
-    const state = lastGood.get(workspaceId);
-    if (state) writePersistedEditorWorkbench(state);
-  }, 400));
+  const owner = currentPersistence();
+  owner.dirty.add(workspaceId);
+  clearTimeout(owner.timers.get(workspaceId));
+  owner.timers.set(workspaceId, setTimeout(() => flush(owner, workspaceId), 400));
 };
 
-export const flushPersistedEditorWorkbench = (workspaceId?: string): void => {
-  if (workspaceId) {
-    const timer = persistTimers.get(workspaceId);
-    if (timer) {
-      clearTimeout(timer);
-      persistTimers.delete(workspaceId);
-    }
-    const state = lastGood.get(workspaceId);
-    if (state) writePersistedEditorWorkbench(state);
-    return;
+function flush(owner: EditorPersistence, workspaceId?: string): void {
+  for (const id of workspaceId ? [workspaceId] : owner.dirty) {
+    clearTimeout(owner.timers.get(id));
+    owner.timers.delete(id);
+    write(owner, id);
   }
-  for (const [id, timer] of persistTimers) {
-    clearTimeout(timer);
-    persistTimers.delete(id);
-    const state = lastGood.get(id);
-    if (state) writePersistedEditorWorkbench(state);
-  }
-};
+}
+
+export const flushPersistedEditorWorkbench = (workspaceId?: string): void => flush(currentPersistence(), workspaceId);
 
 export const lastGoodEditorWorkbench = (workspaceId: string): EditorWorkbenchState | undefined => (
-  lastGood.get(workspaceId)
+  currentPersistence().lastGood.get(workspaceId)
 );
 
-export const resetEditorWorkbenchPersistForRuntimeSwitch = (): void => {
-  for (const timer of persistTimers.values()) clearTimeout(timer);
-  persistTimers.clear();
-  lastGood.clear();
+export const resetEditorWorkbenchPersistForTests = (): void => {
+  const owner = currentPersistence();
+  for (const timer of owner.timers.values()) clearTimeout(timer);
+  owner.timers.clear();
+  owner.lastGood.clear();
+  owner.dirty.clear();
   memory.clear();
 };
 

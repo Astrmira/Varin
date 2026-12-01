@@ -2,7 +2,6 @@ import type { RuntimeEndpointChangedDetail } from '@varin/application-client';
 import { syncDesktopSettings } from '@/lib/persistence';
 import { useAutoReviewStore } from '@/stores/useAutoReviewStore';
 import { useFilesExplorerStore } from '@/stores/useFilesExplorerStore';
-import { resetDocumentRegistry } from '@/lib/documents/session';
 import { resetLanguageServices } from '@/lib/language-services/session';
 import { resetRunDebugServices } from '@/lib/run-debug/session';
 import { resetAgentEditorCoordination } from '@/lib/agent-editor/session';
@@ -14,9 +13,8 @@ export const resetAppForRuntimeEndpointChange = (detail: RuntimeEndpointChangedD
   useUIStore.getState().prepareForRuntimeSwitch(detail.previousRuntimeKey);
   useAutoReviewStore.getState().stopAll();
   useFilesExplorerStore.getState().resetForRuntimeSwitch(detail.runtimeKey);
-  resetEditorWorkbenchForRuntimeSwitch(detail.runtimeKey);
+  resetEditorWorkbenchForRuntimeSwitch();
   resetIdeWorkbenchLayoutForRuntimeSwitch();
-  resetDocumentRegistry();
   resetLanguageServices();
   resetRunDebugServices();
   resetAgentEditorCoordination();

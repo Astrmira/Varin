@@ -1,14 +1,24 @@
 import { renameWorkbenchResourcePrefix } from '@/lib/workbench/editors/session';
 import type { DocumentsAPI } from '@varin/application-client';
-import { registerRuntimeEndpointSwitchBlocker } from '@varin/application-client';
+import { getHostSessionResource, registerRuntimeEndpointSwitchBlocker } from '@varin/application-client';
 import { DocumentRegistry } from './registry';
 
-let active: DocumentRegistry | null = null;
-let bound: DocumentsAPI | null = null;
+const documentRegistry = Symbol('local document registry');
+const currentRegistry = () => getHostSessionResource(documentRegistry, signal => {
+  const state = { signal, registry: null as DocumentRegistry | null, api: null as DocumentsAPI | null };
+  signal.addEventListener('abort', () => disposeRegistry(state), { once: true });
+  return state;
+});
+
+function disposeRegistry(state: ReturnType<typeof currentRegistry>): void {
+  void state.registry?.dispose();
+  state.registry = null;
+  state.api = null;
+}
 let lifecycleBound = false;
 
 const flushRecovery = (): void => {
-  void active?.flushRecoveryJournals().catch((error) => {
+  void peekDocumentRegistry()?.flushRecoveryJournals().catch((error) => {
     console.error('[Documents] Failed to flush recovery journals:', error);
   });
 };
@@ -21,35 +31,35 @@ const bindRecoveryLifecycle = (): void => {
     if (document.visibilityState === 'hidden') flushRecovery();
   });
   registerRuntimeEndpointSwitchBlocker(async () => {
-    await active?.flushRecoveryJournals();
+    await peekDocumentRegistry()?.flushRecoveryJournals();
   });
 };
 
 export const bindDocumentRegistry = (documents: DocumentsAPI): DocumentRegistry => {
-  if (active && bound === documents) return active;
-  active?.dispose();
-  active = new DocumentRegistry({ documents });
-  active.subscribeResourceMoves((from, to) => {
+  const state = currentRegistry();
+  if (state.registry && state.api === documents) return state.registry;
+  disposeRegistry(state);
+  const registry = new DocumentRegistry({ documents, hostSignal: state.signal });
+  registry.subscribeResourceMoves((from, to) => {
     if (from.workspaceId === to.workspaceId) renameWorkbenchResourcePrefix(from.workspaceId, from.resourceId, to.resourceId);
   });
-  bound = documents;
+  state.registry = registry;
+  state.api = documents;
   bindRecoveryLifecycle();
-  return active;
+  return registry;
 };
 
 export const getDocumentRegistry = (): DocumentRegistry => {
-  if (!active) throw new Error('Document registry is not bound');
-  return active;
+  const registry = peekDocumentRegistry();
+  if (!registry) throw new Error('Document registry is not bound');
+  return registry;
 };
 export const getDocumentRegistryAPI = (): DocumentsAPI => {
-  if (!bound) throw new Error('Document registry is not bound');
-  return bound;
+  const api = currentRegistry().api;
+  if (!api) throw new Error('Document registry is not bound');
+  return api;
 };
-export const peekDocumentRegistry = () => active;
-export const releaseClosedDocumentWorkspace=(workspaceId:string):void=>active?.releaseClosedWorkspace(workspaceId);
+export const peekDocumentRegistry = () => currentRegistry().registry;
+export const releaseClosedDocumentWorkspace = (workspaceId: string): void => peekDocumentRegistry()?.releaseClosedWorkspace(workspaceId);
 
-export const resetDocumentRegistry = (): void => {
-  active?.dispose();
-  active = null;
-  bound = null;
-};
+export const resetDocumentRegistry = (): void => disposeRegistry(currentRegistry());

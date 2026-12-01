@@ -73,7 +73,11 @@ export function renderMobileApp(apis: RuntimeAPIs) {
   const capacitor = (window as typeof window & { Capacitor?: { isNativePlatform?: () => boolean } }).Capacitor;
   const isNativeShell = capacitor?.isNativePlatform?.() === true || window.location.protocol === 'capacitor:';
   const resolvedApis = isNativeShell
-    ? { ...apis, notifications: { notifyAgentCompletion: async () => false, canNotify: () => false } }
+    ? {
+      ...apis,
+      get documents() { return apis.documents; },
+      notifications: { notifyAgentCompletion: async () => false, canNotify: () => false },
+    }
     : apis;
 
   // Auth gating differs by shell: the native Capacitor app authenticates via

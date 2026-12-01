@@ -1,6 +1,6 @@
 import { getEditorResourceWorkspace } from '@/lib/workbench/editors/resource-workspace';
 import { getDocumentRegistry } from '@/lib/documents/session';
-import { getRuntimeKey, subscribeRuntimeEndpointWillChange } from '@varin/application-client';
+import { getHostSessionResource, getRuntimeKey } from '@varin/application-client';
 import { listEditorGroups } from '@/lib/workbench/editors/groups';
 import {
   listEditorWorkbenches,
@@ -17,12 +17,21 @@ const OFFICIAL_TEXT_PROVIDER_IDS = new Set<string>([
   BUILTIN_EDITOR_PROVIDER_IDS.drawio,
 ]);
 
-let active: FileEditorModelRegistry | null = null;
-let boundDocuments: ReturnType<typeof getDocumentRegistry> | null = null;
-let unsubscribeWorkbench: (() => void) | null = null;
-let ownedViewIds = new Set<string>();
+const fileEditorModels = Symbol('file editor models');
+const currentModels = () => getHostSessionResource(fileEditorModels, signal => {
+  const state = {
+    active: null as FileEditorModelRegistry | null,
+    boundDocuments: null as ReturnType<typeof getDocumentRegistry> | null,
+    unsubscribeWorkbench: null as (() => void) | null,
+    ownedViewIds: new Set<string>(),
+  };
+  signal.addEventListener('abort', () => reset(state), { once: true });
+  return state;
+});
+type ModelSession = ReturnType<typeof currentModels>;
 
-const syncWorkbenchOwners = (): void => {
+const syncWorkbenchOwners = (state: ModelSession): void => {
+  const { active } = state;
   if (!active) return;
   const nextOwners = new Set<string>();
   for (const workbench of listEditorWorkbenches()) {
@@ -36,30 +45,29 @@ const syncWorkbenchOwners = (): void => {
       }
     }
   }
-  for (const ownerId of ownedViewIds) {
+  for (const ownerId of state.ownedViewIds) {
     if (!nextOwners.has(ownerId)) active.release(ownerId);
   }
-  ownedViewIds = nextOwners;
+  state.ownedViewIds = nextOwners;
 };
 
-const reset = (): void => {
-  unsubscribeWorkbench?.();
-  unsubscribeWorkbench = null;
-  active?.dispose();
-  active = null;
-  boundDocuments = null;
-  ownedViewIds = new Set();
+const reset = (state: ModelSession): void => {
+  state.unsubscribeWorkbench?.();
+  state.unsubscribeWorkbench = null;
+  state.active?.dispose();
+  state.active = null;
+  state.boundDocuments = null;
+  state.ownedViewIds.clear();
 };
-
-subscribeRuntimeEndpointWillChange(reset);
 
 export const getFileEditorModelRegistry = (): FileEditorModelRegistry => {
+  const state = currentModels();
   const documents = getDocumentRegistry();
-  if (active && boundDocuments === documents) return active;
-  reset();
-  boundDocuments = documents;
-  active = new FileEditorModelRegistry({ documents, runtimeKey: getRuntimeKey() });
-  unsubscribeWorkbench = subscribeEditorWorkbench(syncWorkbenchOwners);
-  syncWorkbenchOwners();
-  return active;
+  if (state.active && state.boundDocuments === documents) return state.active;
+  reset(state);
+  state.boundDocuments = documents;
+  state.active = new FileEditorModelRegistry({ documents, runtimeKey: getRuntimeKey() });
+  state.unsubscribeWorkbench = subscribeEditorWorkbench(() => syncWorkbenchOwners(state));
+  syncWorkbenchOwners(state);
+  return state.active;
 };

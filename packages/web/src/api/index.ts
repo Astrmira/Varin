@@ -1,4 +1,4 @@
-import { createScheduledTasksHttpAPI, createWorkspaceHttpAPI, getRuntimeGitHttpClient } from '@varin/application-client';
+import { createScheduledTasksHttpAPI, createWorkspaceHttpAPI, getRuntimeDocumentsHttpClient, getRuntimeGitHttpClient } from '@varin/application-client';
 import { createConversationOrganizationHttpAPI, createAgentProfilesHttpAPI, createThreadsHttpAPI, createBotsHttpAPI } from '@varin/application-client';
 import type { RuntimeAPIs } from '@varin/application-client';
 import {
@@ -20,7 +20,6 @@ import { createWebMobileAPI } from './mobile';
 import { createWebSmartSearchAPI } from './smart-search';
 import { createWebClientAuthAPI } from './clientAuth';
 import { createWebExtensionsAPI } from './extensions';
-import { createWebDocumentsAPI } from './documents';
 import { createWebWorkspaceSearchAPI } from './workspace-search';
 import { createWebLanguageServicesAPI } from './language';
 import { createWebLanguageSupportAPI } from './language-support';
@@ -58,7 +57,7 @@ export const createWebAPIs = (options: WebAPIsOptions = {}): RuntimeAPIs => {
     git: getRuntimeGitHttpClient(),
     workspace: createWorkspaceHttpAPI(),
     files: createWebFilesAPI({ urls: activeUrls, getDirectory: () => useDirectoryStore.getState().currentDirectory }),
-    documents: createWebDocumentsAPI(),
+    get documents() { return getRuntimeDocumentsHttpClient(); },
     workspaceSearch: createWebWorkspaceSearchAPI(),
     language: createWebLanguageServicesAPI(),
     languageSupport: createWebLanguageSupportAPI(),

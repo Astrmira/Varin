@@ -1,5 +1,5 @@
 import type { SourceResourceOwner } from '@varin/protocol';
-import { getRuntimeKey, registerRuntimeEndpointSwitchBlocker, subscribeRuntimeEndpointWillChange } from '@varin/application-client';
+import { getActiveHostSession, getHostSessionResource, getRuntimeKey, registerRuntimeEndpointSwitchBlocker } from '@varin/application-client';
 import { DocumentRegistry } from './registry';
 import { createResourceDocumentsAPI } from '@varin/application-client';
 import { FileEditorModelRegistry } from '@/lib/monaco/model-registry';
@@ -11,10 +11,23 @@ import { getEditorResourceWorkspace } from '@/lib/workbench/editors/resource-wor
 import { listEditorGroups } from '@/lib/workbench/editors/groups';
 
 export interface ResourceDocumentScope { documents: DocumentRegistry; models: FileEditorModelRegistry; api: import('@varin/application-client').DocumentsAPI }
-const scopes = new Map<string, ResourceDocumentScope>();
-const tabOwners = new Map<ResourceDocumentScope, Set<string>>();
+const resourceDocumentScopes = Symbol('resource document scopes');
+const currentScopes = () => getHostSessionResource(resourceDocumentScopes, signal => {
+  const scopes = new Map<string, ResourceDocumentScope>();
+  const unsubscribe = bindWorkbenchModels(new Map());
+  signal.addEventListener('abort', () => {
+    unsubscribe();
+    for (const scope of scopes.values()) {
+      scope.models.dispose();
+      void scope.documents.dispose();
+    }
+    scopes.clear();
+  }, { once: true });
+  return { scopes, signal };
+});
 const viewers = new WeakMap<DocumentRegistry, Map<string, number>>();
 export function retainResourceWorkspace(scope: ResourceDocumentScope, workspaceId: string): () => void {
+  const { signal } = getActiveHostSession().controller;
   const counts = viewers.get(scope.documents) ?? new Map<string, number>();
   viewers.set(scope.documents, counts); counts.set(workspaceId, (counts.get(workspaceId) ?? 0) + 1);
   const releaseView = holdEditorWorkspace(scope.api, workspaceId);
@@ -22,26 +35,27 @@ export function retainResourceWorkspace(scope: ResourceDocumentScope, workspaceI
     counts.set(workspaceId, (counts.get(workspaceId) ?? 1) - 1);
     if (counts.get(workspaceId)) { void releaseView().catch(error => console.error('[Resource documents] Could not release file view', error)); return; }
     counts.delete(workspaceId);
+    if (signal.aborted) return;
     const retained = listEditorWorkbenches().some(workbench => {
       const resource = getEditorResourceWorkspace(workbench.workspaceId);
       return (resource ? resource.scope === scope && resource.documentWorkspaceId === workspaceId : workbench.workspaceId === workspaceId) && listEditorGroups(workbench.tree).some(group => group.tabs.length);
     });
     if (retained) { void releaseView().catch(error => console.error('[Resource documents] Could not release file view', error)); return; }
     void scope.documents.flushRecoveryJournals().then(async () => {
-      if (counts.has(workspaceId)) return;
+      if (signal.aborted || counts.has(workspaceId)) return;
       scope.documents.releaseClosedWorkspace(workspaceId);
       await retainEditorWorkspace(scope.api, workspaceId, false);
     }).finally(releaseView).catch(error => console.error('[Resource documents] Could not release file view', error));
   };
 }
 export function getResourceDocumentScope(owner: SourceResourceOwner): ResourceDocumentScope {
-  bindWorkbenchModels();
   if (owner.kind === 'local') return { documents: getDocumentRegistry(), models: getFileEditorModelRegistry(), api: getDocumentRegistryAPI() };
+  const { scopes, signal } = currentScopes();
   const key = JSON.stringify([getRuntimeKey(), owner.kind, owner.hostId, owner.connectionId, owner.endpointIdentity]);
   let scope = scopes.get(key);
   if (!scope) {
     const api = createResourceDocumentsAPI(owner);
-    const documents = new DocumentRegistry({ documents: api });
+    const documents = new DocumentRegistry({ documents: api, hostSignal: signal });
     scope = { api, documents, models: new FileEditorModelRegistry({ documents, runtimeKey: key }) };
     scopes.set(key, scope);
     const original = scope;
@@ -55,13 +69,8 @@ export function getResourceDocumentScope(owner: SourceResourceOwner): ResourceDo
   }
   return scope;
 }
-const flush = () => Promise.all([...scopes.values()].map(scope => scope.documents.flushRecoveryJournals()));
+const flush = () => Promise.all([...currentScopes().scopes.values()].map(scope => scope.documents.flushRecoveryJournals()));
 registerRuntimeEndpointSwitchBlocker(async () => { await flush(); });
-subscribeRuntimeEndpointWillChange(() => {
-  for (const scope of scopes.values()) { scope.models.dispose(); scope.documents.dispose(); }
-  scopes.clear();
-  tabOwners.clear();
-});
 if (typeof window !== 'undefined') {
   const save = () => { void flush().catch(error => console.error('[Resource documents] Recovery persistence failed', error)); };
   window.addEventListener('pagehide', save);
@@ -70,11 +79,8 @@ if (typeof window !== 'undefined') {
 
 // Tabs retain the original resource model independently of which shell or view
 // is currently mounted, just like local editor tabs. They never enter the local registry.
-let modelSubscriptionBound = false;
-function bindWorkbenchModels() {
-  if (modelSubscriptionBound) return;
-  modelSubscriptionBound = true;
-  subscribeEditorWorkbench(() => {
+function bindWorkbenchModels(tabOwners: Map<ResourceDocumentScope, Set<string>>) {
+  return subscribeEditorWorkbench(() => {
     const next = new Map<ResourceDocumentScope, Set<string>>();
     for (const workbench of listEditorWorkbenches()) {
       const resource = getEditorResourceWorkspace(workbench.workspaceId);

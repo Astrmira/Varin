@@ -1,5 +1,5 @@
 import { getEditorResourceWorkspace } from './resource-workspace';
-import { getRuntimeKey } from '@varin/application-client';
+import { getHostSessionResource } from '@varin/application-client';
 import { restoreEditorWorkbenchSnapshot } from './snapshot';
 import {
   activeEditorTab,
@@ -20,11 +20,11 @@ import {
   type EditorIdFactory,
 } from './groups';
 import {
-  flushPersistedEditorWorkbench,
   lastGoodEditorWorkbench,
   readPersistedEditorWorkbench,
+  rememberEditorViewState,
   rememberLastGoodEditorWorkbench,
-  resetEditorWorkbenchPersistForRuntimeSwitch,
+  resetEditorWorkbenchPersistForTests,
   schedulePersistedEditorWorkbench,
 } from './persist';
 import { resetWorkbenchPanelsForRuntimeSwitch } from './panels';
@@ -34,15 +34,12 @@ import { closeEmbeddedBrowserPageId } from '@/lib/browser-page';
 import { getRegisteredRuntimeAPIs } from '@/lib/runtime-api/registry';
 import { retainEditorWorkspace } from '@/lib/documents/workspace-retention';
 
-type EditorWorkbenchSession = {
-  runtimeKey: string;
-  byWorkspace: Map<string, EditorWorkbenchState>;
-};
-
-let session: EditorWorkbenchSession = {
-  runtimeKey: getRuntimeKey(),
-  byWorkspace: new Map(),
-};
+const editorWorkbench = Symbol('editor workbench');
+const editorSession = () => getHostSessionResource(editorWorkbench, signal => ({
+  signal,
+  byWorkspace: new Map<string, EditorWorkbenchState>(),
+  activeWorkspaceId: undefined as string | undefined,
+}));
 
 const listeners = new Set<() => void>();
 const viewStateListeners = new Set<() => void>();
@@ -67,14 +64,15 @@ export const subscribeEditorWorkbench = (listener: () => void): (() => void) => 
 };
 
 export const peekEditorWorkbench = (workspaceId: string | undefined): EditorWorkbenchState | undefined => (
-  workspaceId ? session.byWorkspace.get(workspaceId) : undefined
+  workspaceId ? editorSession().byWorkspace.get(workspaceId) : undefined
 );
 
 export const listEditorWorkbenches = (): readonly EditorWorkbenchState[] => (
-  [...session.byWorkspace.values()]
+  [...editorSession().byWorkspace.values()]
 );
 
 const persistStructural = (state: EditorWorkbenchState): EditorWorkbenchState => {
+  const session = editorSession();
   rememberLastGoodEditorWorkbench(state);
   schedulePersistedEditorWorkbench(state.workspaceId);
   const resource = getEditorResourceWorkspace(state.workspaceId);
@@ -86,7 +84,6 @@ const persistStructural = (state: EditorWorkbenchState): EditorWorkbenchState =>
       const context = getEditorResourceWorkspace(other.workspaceId);
       return context?.scope === resource.scope && context.documentWorkspaceId === documentWorkspaceId;
     }));
-    const runtimeKey=session.runtimeKey;
     // Enqueue the durable state before importing anything. A quick close/open
     // must preserve user order even when the first dynamic import is cold.
     const retention=retainEditorWorkspace(documents,documentWorkspaceId,retained);
@@ -94,7 +91,10 @@ const persistStructural = (state: EditorWorkbenchState): EditorWorkbenchState =>
       if(!retained){
         const documents=await import('@/lib/documents/session');
         const current=session.byWorkspace.get(state.workspaceId);
-        if(session.runtimeKey===runtimeKey&&(!current||listOpenResourceIds(current.tree).length===0)){ if (resource) resource.scope.documents.releaseClosedWorkspace(documentWorkspaceId); else documents.releaseClosedDocumentWorkspace(documentWorkspaceId); }
+        if (!session.signal.aborted && (!current || listOpenResourceIds(current.tree).length === 0)) {
+          if (resource) resource.scope.documents.releaseClosedWorkspace(documentWorkspaceId);
+          else documents.releaseClosedDocumentWorkspace(documentWorkspaceId);
+        }
       }
       await retention;
     })().catch(error=>console.error('[Documents] Saved editor source retention failed:',error));
@@ -104,9 +104,9 @@ const persistStructural = (state: EditorWorkbenchState): EditorWorkbenchState =>
 
 // Recheck after React/model subscribers have observed the structural change.
 // Separate workbenches may expose aliases for the same physical file.
-async function releaseClosedResources(workspaceId: string, removed: string[], runtime: string) {
+async function releaseClosedResources(session: ReturnType<typeof editorSession>, workspaceId: string, removed: string[]) {
   const { peekDocumentRegistry } = await import('@/lib/documents/session');
-  if (runtime !== session.runtimeKey) return;
+  if (session.signal.aborted) return;
   const resource = getEditorResourceWorkspace(workspaceId);
   const registry = resource?.scope.documents ?? peekDocumentRegistry();
   if (!registry) return;
@@ -127,11 +127,12 @@ export const replaceEditorWorkbench = (
   state: EditorWorkbenchState,
   options?: { persist?: boolean; notify?: boolean },
 ): EditorWorkbenchState => {
+  const session = editorSession();
   const previous = session.byWorkspace.get(state.workspaceId);
   if (previous && previous.tree !== state.tree) {
     const open = new Set(listOpenResourceIds(state.tree));
     const closed = listOpenResourceIds(previous.tree).filter(id => !open.has(id));
-    if (closed.length) void releaseClosedResources(state.workspaceId, closed, session.runtimeKey)
+    if (closed.length) void releaseClosedResources(session, state.workspaceId, closed)
       .catch(error => console.error('[Documents] Failed to release closed documents:', error));
     const retainedPages = new Set(listEditorGroups(state.tree).flatMap(group => group.tabs.map(tab => tab.viewState.browserPageId)));
     for (const tab of listEditorGroups(previous.tree).flatMap(group => group.tabs)) {
@@ -150,6 +151,7 @@ export const ensureEditorWorkbench = (
   workspaceId: string,
   hydrate?: { resourceIds: string[]; selectedResourceId?: string },
 ): EditorWorkbenchState => {
+  const session = editorSession();
   const existing = session.byWorkspace.get(workspaceId);
   if (existing) return existing;
 
@@ -204,6 +206,7 @@ export const getEditorWorkbench = (workspaceId: string): EditorWorkbenchState =>
 );
 
 export const restoreEditorWorkbench = (workspaceId: string, raw: unknown): EditorWorkbenchState => {
+  const session = editorSession();
   const restored = restoreEditorWorkbenchSnapshot(raw, workspaceId);
   if (restored.status === 'ready') {
     return replaceEditorWorkbench(restored.state);
@@ -321,6 +324,7 @@ export const patchEditorViewState = (
   viewState: EditorViewState,
   options?: { notify?: boolean },
 ): void => {
+  const session = editorSession();
   const current = session.byWorkspace.get(workspaceId);
   if (!current) return;
   const previousInfo = listEditorGroups(current.tree).flatMap(group => group.tabs)
@@ -333,7 +337,8 @@ export const patchEditorViewState = (
   }
   const next = updateEditorViewState(current, viewId, viewState);
   session.byWorkspace.set(workspaceId, next);
-  rememberLastGoodEditorWorkbench(next);
+  if (next === current) return;
+  rememberEditorViewState(next);
   if (options?.notify) { schedulePersistedEditorWorkbench(workspaceId); emit(); }
   else for (const listener of viewStateListeners) listener();
 };
@@ -347,30 +352,25 @@ export const setEditorPreviewMode = (
 );
 
 export const listWorkbenchOpenResourceIds = (workspaceId: string): string[] => {
-  const state = session.byWorkspace.get(workspaceId);
+  const state = editorSession().byWorkspace.get(workspaceId);
   return state ? listOpenResourceIds(state.tree) : [];
 };
 
-let activeWorkspaceId: string | undefined;
-
 export const setActiveWorkbenchWorkspaceId = (workspaceId: string | undefined): void => {
-  activeWorkspaceId = workspaceId;
+  editorSession().activeWorkspaceId = workspaceId;
 };
 
-export const getActiveWorkbenchWorkspaceId = (): string | undefined => activeWorkspaceId;
+export const getActiveWorkbenchWorkspaceId = (): string | undefined => editorSession().activeWorkspaceId;
 
 export const resetEditorWorkbenchForTests = (): void => {
-  resetEditorWorkbenchPersistForRuntimeSwitch();
+  resetEditorWorkbenchPersistForTests();
   resetWorkbenchPanelsForRuntimeSwitch();
-  session = { runtimeKey: getRuntimeKey(), byWorkspace: new Map() };
-  activeWorkspaceId = undefined;
+  const session = editorSession();
+  session.byWorkspace.clear();
+  session.activeWorkspaceId = undefined;
 };
 
-export const resetEditorWorkbenchForRuntimeSwitch = (runtimeKey: string): void => {
-  if (session.runtimeKey === runtimeKey) return;
-  flushPersistedEditorWorkbench();
-  resetEditorWorkbenchPersistForRuntimeSwitch();
+export const resetEditorWorkbenchForRuntimeSwitch = (): void => {
   resetWorkbenchPanelsForRuntimeSwitch();
-  session = { runtimeKey, byWorkspace: new Map() };
   emit();
 };

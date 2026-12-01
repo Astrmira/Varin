@@ -1,13 +1,24 @@
-import { beforeEach, expect, it, vi } from 'vitest';
+import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 import type { DocumentsAPI } from '@varin/application-client';
-const f = vi.hoisted(() => ({ request: vi.fn(), epoch: 0, reset: [] as Array<() => void>, scope: { documents: {}, api: {}, models: {} } }));
-vi.mock('@varin/application-client', async original => ({ ...await original<typeof import('@varin/application-client')>(), createResourceFilesHttpAPI: () => ({ request: f.request }), getRuntimeEndpointGeneration: () => f.epoch, subscribeRuntimeEndpointWillChange: (callback: () => void) => { f.reset.push(callback); return () => {}; } }));
+const f = vi.hoisted(() => ({ request: vi.fn(), scope: { documents: {}, api: {}, models: {} } }));
+vi.mock('@varin/application-client', async original => ({ ...await original<typeof import('@varin/application-client')>(), createResourceFilesHttpAPI: () => ({ request: f.request }) }));
 vi.mock('@/lib/documents/resource-session', () => ({ retainResourceWorkspace: vi.fn(), getResourceDocumentScope: () => f.scope }));
-import { projectGitAddress } from '@varin/application-client';
+import { projectGitAddress, switchRuntimeEndpoint } from '@varin/application-client';
 import { resolveGitDocumentWorkspace } from './git-document-workspace';
 const location = (hostId: string) => ({ projectId: 'project', path: '/same/root', source: { workspaceId: 'native', resourceOwner: { kind: 'managed_host' as const, hostId, connectionId: `pair-${hostId}`, endpointIdentity: `https://${hostId}.example` } }, selection: { mode: 'native_workspace' as const, workspaceId: 'native', executionWorkspaceId: 'actual-adopted-view', branchId: 'branch', adoptionOperationId: 'original-adoption' } });
 const local = { resolveWorkspace: vi.fn(async () => ({ workspaceId: 'local-documents' })) } as unknown as DocumentsAPI;
-beforeEach(() => { f.reset.forEach(callback => callback()); f.epoch += 1; f.request.mockReset(); vi.mocked(local.resolveWorkspace).mockClear(); });
+const connect = (runtimeKey = 'editor-a') => switchRuntimeEndpoint({ apiBaseUrl: '', runtimeKey });
+beforeEach(() => {
+  const guardedFetch = globalThis.fetch;
+  vi.stubGlobal('fetch', (input: RequestInfo | URL, init?: RequestInit) =>
+    input === '/auth/url-token' && init?.method === 'POST'
+      ? Promise.resolve(new Response(null, { status: 404 }))
+      : guardedFetch(input, init));
+  connect();
+  f.request.mockReset();
+  vi.mocked(local.resolveWorkspace).mockClear();
+});
+afterEach(() => vi.unstubAllGlobals());
 it('opens the frozen native selection and keeps target Documents identity separate from the editor view', async () => {
   f.request.mockResolvedValue({ kind: 'opened', root: '/same/root', workspaceId: 'actual-adopted-view' });
   const a = await resolveGitDocumentWorkspace(projectGitAddress(location('a')), local);
@@ -24,11 +35,17 @@ it('opens the frozen native selection and keeps target Documents identity separa
 it('rejects a late source resolution after a Host switch rather than reusing it', async () => {
   let resolve!: (value: unknown) => void;
   f.request.mockImplementation(() => new Promise(done => { resolve = done; }));
-  const pending = resolveGitDocumentWorkspace(projectGitAddress(location('a')), local);
+  const address = projectGitAddress(location('a'));
+  const pending = resolveGitDocumentWorkspace(address, local);
   const failure = expect(pending).rejects.toThrow();
-  f.reset.forEach(callback => callback()); f.epoch += 1;
+  connect('editor-b');
+  connect('editor-a');
+  f.request.mockResolvedValue({ kind: 'opened', root: '/same/root', workspaceId: 'new' });
+  const current = await resolveGitDocumentWorkspace(address, local);
   resolve({ kind: 'opened', root: '/same/root', workspaceId: 'old' });
   await failure;
+  expect(current.workspaceId).toBe('new');
+  expect(await resolveGitDocumentWorkspace(address, local)).toBe(current);
 });
 it('keeps explicit local Git directories with their original Documents resolver', async () => {
   const workspace = await resolveGitDocumentWorkspace('/original/local', local);

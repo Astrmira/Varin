@@ -185,6 +185,7 @@ const sameResourceSet = (left: ReadonlySet<string>, right: ReadonlySet<string>):
 
 type RegistryOptions = {
   documents: DocumentsAPI;
+  hostSignal?: AbortSignal;
   getGeneration?: () => number;
   recoverySessionId?: string;
   journalDebounceMs?: number;
@@ -382,6 +383,7 @@ export class DocumentRegistry {
   readonly recoverySessionId: string;
   private readonly documents: DocumentsAPI;
   private readonly getGeneration: () => number;
+  private readonly hostSignal?: AbortSignal;
   private readonly journalDebounceMs: number;
   private readonly createDocumentInstanceId: () => string;
   private readonly formatUndo = new Map<string, Array<{ before: EditableFormat; after: EditableFormat; textState: number }>>();
@@ -423,6 +425,7 @@ export class DocumentRegistry {
 
   constructor(options: RegistryOptions) {
     this.documents = options.documents;
+    this.hostSignal = options.hostSignal;
     this.getGeneration = options.getGeneration ?? getRuntimeEndpointGeneration;
     this.recoverySessionId = options.recoverySessionId ?? getDocumentRecoverySessionId();
     this.dirtyOwnerId = `document-surface:${this.recoverySessionId}:${crypto.randomUUID()}`;
@@ -1946,9 +1949,11 @@ export class DocumentRegistry {
     this.listeners.clear();
     this.dirtyListenersByWorkspace.clear();
     this.workspaceListeners.clear();
-    for (const record of dirtyRecords) {
-      void this.enqueueJournal(record.identity, () => this.writeJournalRecord(record, false))
-        .catch((error) => this.reportJournalFailure(error));
+    if (!this.hostSignal?.aborted) {
+      for (const record of dirtyRecords) {
+        void this.enqueueJournal(record.identity, () => this.writeJournalRecord(record, false))
+          .catch((error) => this.reportJournalFailure(error));
+      }
     }
     this.records.clear();
     this.dirtyBufferHashes.clear();
@@ -1979,7 +1984,7 @@ export class DocumentRegistry {
       clearTimeout(state.timer);
       if (state.generation !== generation) continue;
       pendingPublications.push(Promise.resolve(state.tail).catch(() => undefined).then(() => {
-        if (generation !== this.getGeneration()) return;
+        if (this.hostSignal?.aborted || generation !== this.getGeneration()) return;
         return this.documents.clearDirtyBuffers({ generation, ownerId: this.dirtyOwnerId, workspaceId });
       }).catch(() => undefined));
     }
@@ -2510,6 +2515,7 @@ export class DocumentRegistry {
   }
 
   private async writeJournalRecord(record: DocumentRecord, updateRegistry: boolean): Promise<void> {
+    if (this.hostSignal?.aborted) return;
     const pending = this.pendingSaves.get(record.documentInstanceId);
     const pendingSave = pending ? (({ token: _token, ...body }) => body)(pending.request) : undefined;
     const request = {
@@ -2538,6 +2544,7 @@ export class DocumentRegistry {
       expectedRevision: record.recoveryJournalRevision,
     };
     let written = await this.documents.writeRecoveryJournal(request);
+    if (this.hostSignal?.aborted) return;
     if (written.status === 'stale-epoch') {
       throw new Error(`Workspace epoch changed to ${written.currentEpoch}; recovery journal was not written`);
     }

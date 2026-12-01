@@ -2,7 +2,7 @@ import React from 'react';
 
 import { useUIStore } from '@/stores/useUIStore';
 import { useGitStore, useGitStatus, useIsGitRepo, useGitLoadingStatus } from '@/stores/useGitStore';
-import { getRuntimeKey, projectGitDisplayPath } from '@varin/application-client';
+import { getActiveHostSession, getRuntimeKey, projectGitDisplayPath } from '@varin/application-client';
 import { cn } from '@/lib/utils';
 import type { GitStatus } from '@varin/application-client';
 import {
@@ -1498,6 +1498,7 @@ export const DiffView: React.FC<DiffViewProps> = ({
         }
 
         setOpeningEditorFilePath(filePath);
+        const { signal } = getActiveHostSession().controller;
         const runtimeKey = getRuntimeKey();
         try {
             let targetLine: number | null = null;
@@ -1521,9 +1522,11 @@ export const DiffView: React.FC<DiffViewProps> = ({
                 }
             }
 
+            if (signal.aborted) return;
             let diffForNavigation = cachedDiffData;
             if (targetLine === null || !diffForNavigation) {
                 const response = await git.getGitFileDiff(effectiveDirectory, { path: filePath, staged: activeDiffStaged });
+                if (signal.aborted) return;
                 diffForNavigation = {
                     original: response.original ?? '',
                     modified: response.modified ?? '',
@@ -1540,18 +1543,18 @@ export const DiffView: React.FC<DiffViewProps> = ({
 
             const absolutePath = toAbsolutePath(effectiveDirectory, filePath);
             const workspace = await resolveGitDocumentWorkspace(effectiveDirectory, documents);
-            if (runtimeKey !== getRuntimeKey()) return;
+            if (signal.aborted) return;
             const resourceId = resourceIdFromWorkspacePath(workspace.directory, absolutePath);
             if (resourceId === null) throw new Error('The file is outside the original Git workspace');
             const openValidation = await validateContextFileOpen(workspace.scope?.api ?? documents, absolutePath, {
                 directory: workspace.directory, resource: { workspaceId: workspace.workspaceId, resourceId },
             });
+            if (signal.aborted) return;
             if (!openValidation.ok) {
                 toast.error(getContextFileOpenFailureMessage(openValidation.reason));
                 return;
             }
 
-            if (runtimeKey !== getRuntimeKey()) return;
             if (workspace.location) {
                 const opened = openProjectResourceFile(workspace.location, resourceId, { target: 'context', preview: true });
                 requestFileEditorNavigation({ workspaceId: workspace.workspaceId, resourceId }, resolvedTargetLine, 1, activeEditorTab(opened)?.viewId);
@@ -1564,6 +1567,8 @@ export const DiffView: React.FC<DiffViewProps> = ({
                 1,
                 effectiveDirectory,
             );
+        } catch (error) {
+            if (!signal.aborted) throw error;
         } finally {
             setOpeningEditorFilePath((current) => (current === filePath ? null : current));
         }

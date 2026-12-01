@@ -99,6 +99,12 @@ Hosts cannot share tabs, buffers or retention queues. Closing one view does not 
 of the same source; changing shells keeps the original model owner. Restored context tabs carry their
 editor workspace key and never fall back to resolving a remote path on the coordinator.
 
+The active Host session owns the Documents clients, registries, Monaco models, ordered source
+retention and Git workspace resolutions. Safe switching flushes recovery journals and settles
+queued retention updates while their original Host is still reachable. Editor tabs and pending view
+state are written under the retired session's saved key. Reconnecting to that Host can restore
+the layout without reviving the retired client or accepting its outstanding results.
+
 Images, embedded Markdown images, PDF originals, Office previews and HTML subresources use the
 same resource location through authenticated resource asset routes. Original target readers perform
 content access. Research readers additionally match the admitted source owner and native selection;

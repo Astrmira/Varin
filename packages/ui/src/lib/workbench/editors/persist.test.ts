@@ -1,4 +1,6 @@
-import { afterEach, describe, expect, test, vi } from 'vitest';
+import { afterEach, beforeEach, describe, expect, test, vi } from 'vitest';
+import { switchRuntimeEndpoint, type DocumentsAPI } from '@varin/application-client';
+import { holdEditorWorkspace } from '@/lib/documents/workspace-retention';
 import {
   editorWorkbenchPersistKey,
   flushPersistedEditorWorkbench,
@@ -10,7 +12,6 @@ import {
   openWorkbenchEditor,
   patchEditorViewState,
   peekEditorWorkbench,
-  resetEditorWorkbenchForRuntimeSwitch,
   resetEditorWorkbenchForTests,
   subscribeEditorWorkbench,
   subscribeEditorViewState,
@@ -42,9 +43,18 @@ const memoryStore = (): { store: Map<string, string>; writes: string[]; backend:
   };
 };
 
+beforeEach(() => {
+  const guardedFetch = globalThis.fetch;
+  vi.stubGlobal('fetch', (input: RequestInfo | URL, init?: RequestInit) =>
+    input === '/auth/url-token' && init?.method === 'POST'
+      ? Promise.resolve(new Response(null, { status: 404 }))
+      : guardedFetch(input, init));
+});
+
 afterEach(() => {
   resetEditorWorkbenchForTests();
   setEditorWorkbenchPersistBackendForTests(undefined);
+  vi.unstubAllGlobals();
 });
 
 describe('editor workbench persist', () => {
@@ -138,12 +148,39 @@ describe('editor workbench persist', () => {
     expect(writes.some((entry) => entry.startsWith('overwrite:'))).toBe(false);
   });
 
-  test('runtime switch drops in-memory tabs for the previous host', () => {
+  test('saves pending tabs and view state to their original Host during A → B → A', () => {
     const { backend } = memoryStore();
     setEditorWorkbenchPersistBackendForTests(backend);
-    openWorkbenchEditor('ws-switch', 'a.ts');
-    resetEditorWorkbenchForRuntimeSwitch('runtime-b');
-    expect(peekEditorWorkbench('ws-switch')).toBeUndefined();
+    const connect = (runtimeKey: string) => switchRuntimeEndpoint({ apiBaseUrl: '', runtimeKey });
+    const workspace = 'same-workspace';
+    connect('editor-a');
+    const a = activeEditorTab(openWorkbenchEditor(workspace, 'a.ts'))!;
+    flushPersistedEditorWorkbench(workspace);
+    patchEditorViewState(workspace, a.viewId, createLegacyTextEditorViewState({ cursorLine: 12, cursorColumn: 1 }));
+
+    connect('editor-b');
+    openWorkbenchEditor(workspace, 'b.ts');
+    connect('editor-a');
+    expect(peekEditorWorkbench(workspace)).toBeUndefined();
+    const restored = activeEditorTab(ensureEditorWorkbench(workspace))!;
+    expect(restored.resourceId).toBe('a.ts');
+    expect(textEditorSummaryFromViewState(restored.viewState)?.cursor.line).toBe(12);
+
+    connect('editor-b');
+    expect(activeEditorTab(ensureEditorWorkbench(workspace))?.resourceId).toBe('b.ts');
+  });
+
+  test('an old view releasing the same workspace cannot unretain it on the new Host', async () => {
+    const setWorkspaceRetention = vi.fn(async (_request: { retained: boolean }) => ({ retained: true }));
+    const api = { setWorkspaceRetention } as unknown as DocumentsAPI;
+    switchRuntimeEndpoint({ apiBaseUrl: '', runtimeKey: 'editor-a' });
+    const release = holdEditorWorkspace(api, 'same-workspace');
+    await vi.waitFor(() => expect(setWorkspaceRetention).toHaveBeenCalledTimes(1));
+    switchRuntimeEndpoint({ apiBaseUrl: '', runtimeKey: 'editor-b' });
+    holdEditorWorkspace(api, 'same-workspace');
+    await release();
+    await vi.waitFor(() => expect(setWorkspaceRetention).toHaveBeenCalledTimes(2));
+    expect(setWorkspaceRetention.mock.calls.every(([request]) => request.retained)).toBe(true);
   });
 
   test('writes a migrated v1 view-state snapshot back as v2', () => {

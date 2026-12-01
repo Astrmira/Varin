@@ -1,4 +1,4 @@
-import { getRuntimeKey, subscribeRuntimeEndpointWillChange, type ResourceFileLocation } from '@varin/application-client';
+import { getHostSessionResource, getRuntimeKey, type ResourceFileLocation } from '@varin/application-client';
 import { getResourceDocumentScope, type ResourceDocumentScope } from '@/lib/documents/resource-session';
 import { openWorkbenchEditor } from './session';
 import type { EditorViewState } from './types';
@@ -14,13 +14,15 @@ export interface ProjectEditorWorkspace {
   location: ProjectEditorFileLocation;
   scope: ResourceDocumentScope;
 }
-const workspaces = new Map<string, ProjectEditorWorkspace>();
+const resourceEditorWorkspaces = Symbol('resource editor workspaces');
+const currentWorkspaces = () => getHostSessionResource(resourceEditorWorkspaces, () => new Map<string, ProjectEditorWorkspace>());
 /** A navigation identity, never sent to Documents or used as an execution source. */
 export function resolveProjectEditorWorkspace(location: ProjectEditorFileLocation): ProjectEditorWorkspace {
   const owner = location.resourceOwner.kind === 'managed_host' ? { kind: 'managed_host' as const, hostId: location.resourceOwner.hostId, connectionId: location.resourceOwner.connectionId, endpointIdentity: location.resourceOwner.endpointIdentity } : location.resourceOwner;
   const workspaceId = location.resourceOwner.kind === 'local' ? location.workspaceId
     : `resource-editor:${JSON.stringify([getRuntimeKey(), owner, location.workspaceId, location.root, location.selection ?? null, location.task ?? null, location.projectId ?? null])}`;
   if (owner.kind === 'local') return { workspaceId, documentWorkspaceId: location.workspaceId, location: structuredClone(location), scope: getResourceDocumentScope(owner) };
+  const workspaces = currentWorkspaces();
   let workspace = workspaces.get(workspaceId);
   if (!workspace) {
     workspace = { workspaceId, documentWorkspaceId: location.workspaceId, location: structuredClone(location), scope: getResourceDocumentScope(location.resourceOwner) };
@@ -30,7 +32,7 @@ export function resolveProjectEditorWorkspace(location: ProjectEditorFileLocatio
 }
 export function getEditorResourceWorkspace(workspaceId: string | undefined): ProjectEditorWorkspace | undefined {
   if (!workspaceId) return;
-  const existing = workspaces.get(workspaceId);
+  const existing = currentWorkspaces().get(workspaceId);
   if (existing) return existing;
   if (!workspaceId.startsWith('resource-editor:')) return;
   // Saved view identities contain only routing metadata, never credentials. The
@@ -53,4 +55,3 @@ export function openProjectResourceFile(location: ProjectEditorFileLocation, res
   if (typeof window !== 'undefined') window.dispatchEvent(new Event('varin:ide-focus-editor'));
   return opened;
 }
-subscribeRuntimeEndpointWillChange(() => workspaces.clear());

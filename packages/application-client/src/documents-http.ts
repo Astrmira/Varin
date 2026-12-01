@@ -27,6 +27,8 @@ import { createDocumentWatchEventTracker } from './transport/document-watch-even
 import { runtimeFetch } from './transport/runtime-fetch.js';
 import { parseSseStream } from './transport/sse-stream.js';
 import {
+  getActiveHostSession,
+  getHostSessionResource,
   getRuntimeEndpointGeneration,
   subscribeRuntimeEndpointWillChange,
 } from './transport/runtime-switch.js';
@@ -37,16 +39,29 @@ const assertGeneration = (generation: number): void => {
   }
 };
 
+const documentsHttpClient = Symbol('Documents HTTP client');
+const createOwnedDocumentsAPI = (signal: AbortSignal, resourceOwner?: string): DocumentsAPI => {
+  const checkOwner = () => {
+    if (signal.aborted) throw new DocumentsError('Application host endpoint changed', { reason: 'stale-completion' });
+  };
+  return createWebDocumentsAPI(async (url, init) => {
+    checkOwner();
+    if (typeof url !== 'string' || !url.startsWith('/api/documents/')) throw new Error('Invalid document route');
+    const response = resourceOwner
+      ? await runtimeFetch(url.replace('/api/documents/', '/api/resource-documents/'), { ...init, query: { ...init?.query, resourceOwner } })
+      : await runtimeFetch(url, init);
+    checkOwner();
+    return response;
+  });
+};
+
+export const getRuntimeDocumentsHttpClient = (): DocumentsAPI =>
+  getHostSessionResource(documentsHttpClient, signal => createOwnedDocumentsAPI(signal));
+
 /** Reuses the full document protocol, including dirty buffers, recovery journals and watch. */
 export const createResourceDocumentsAPI = (owner: SourceResourceOwner): DocumentsAPI => {
-  if (owner.kind === 'local') return createWebDocumentsAPI();
-  const generation = getRuntimeEndpointGeneration();
-  const resourceOwner = JSON.stringify(owner);
-  return createWebDocumentsAPI((url, init) => {
-    assertGeneration(generation);
-    if (typeof url !== 'string' || !url.startsWith('/api/documents/')) throw new Error('Invalid document route');
-    return runtimeFetch(url.replace('/api/documents/', '/api/resource-documents/'), { ...init, query: { ...init?.query, resourceOwner } });
-  });
+  if (owner.kind === 'local') return getRuntimeDocumentsHttpClient();
+  return createOwnedDocumentsAPI(getActiveHostSession().controller.signal, JSON.stringify(owner));
 };
 
 const postDocumentJson = async (path: string, body: unknown, fetchDocument: typeof runtimeFetch): Promise<unknown> => {
@@ -62,12 +77,15 @@ const postDocumentJson = async (path: string, body: unknown, fetchDocument: type
       error?: string;
       reason?: unknown;
     };
+    assertGeneration(generation);
     throw new DocumentsError(error.error || 'Document request failed', {
       reason: parseDocumentsFailureReason(error.reason),
       status: response.status,
     });
   }
-  return response.json();
+  const result = await response.json();
+  assertGeneration(generation);
+  return result;
 };
 
 const isResource = (value: unknown): value is VarinResourceReference => {

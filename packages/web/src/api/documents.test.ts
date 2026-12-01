@@ -1,5 +1,5 @@
 import { describe, expect, it, vi } from 'vitest';
-import { DocumentsError, isDocumentsError, createResourceDocumentsAPI } from '@varin/application-client';
+import { DocumentsError, isDocumentsError, createResourceDocumentsAPI, getRuntimeDocumentsHttpClient } from '@varin/application-client';
 import { getRuntimeEndpointGeneration, switchRuntimeEndpoint } from '@varin/application-client';
 import { installRuntimeEndpointFetchFixture } from '../../test/runtime-endpoint.fixture.js';
 
@@ -283,4 +283,14 @@ it('rejects a request started by an old resource document scope after a Host swi
   const api = createResourceDocumentsAPI({ kind: 'managed_host', hostId: 'target', connectionId: 'connection', endpointIdentity: 'endpoint' });
   switchRuntimeEndpoint({ apiBaseUrl: `https://resource-documents-${getRuntimeEndpointGeneration()}.example` });
   await expect(api.read({ workspaceId: 'original-workspace', resourceId: 'note.txt' })).rejects.toMatchObject({ reason: 'stale-completion' });
+});
+
+it('retires the old local Documents client even when the same Host is selected again', async () => {
+  const connect = () => switchRuntimeEndpoint({ apiBaseUrl: 'https://documents-local.example', runtimeKey: 'documents-local' });
+  connect();
+  const old = getRuntimeDocumentsHttpClient();
+  expect(getRuntimeDocumentsHttpClient()).toBe(old);
+  connect();
+  await expect(old.resolveWorkspace({ path: '/old' })).rejects.toMatchObject({ reason: 'stale-completion' });
+  expect(getRuntimeDocumentsHttpClient()).not.toBe(old);
 });
