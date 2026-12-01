@@ -1,6 +1,6 @@
 import React from 'react';
 import { RiArrowRightUpLine, RiLoader4Line } from '@remixicon/react';
-import { manageProject, type ProjectEntry } from '@varin/application-client';
+import { getActiveHostSession, manageProject, type ProjectEntry } from '@varin/application-client';
 import { Button } from '@/components/ui/button';
 import { SettingsSection } from '../shared/SettingsSection';
 import { projectWorkspaceRequest, inspectWorkspaceBackend, openWorkspaceBackendSettings, type ProjectWorkspaceStatus, type WorkspaceBackendStatus } from '@/lib/nativeWorkspace';
@@ -65,9 +65,10 @@ export function ProjectWorkspaceSection({ project }: {
         pending.current = controller;
         setBusy(true);
         setError(null);
+        const signal = AbortSignal.any([controller.signal, getActiveHostSession().controller.signal]);
         try {
-            const next = await workspaceRequest(action, controller.signal);
-            if (controller.signal.aborted) return;
+            const next = await workspaceRequest(action, signal);
+            if (signal.aborted) return;
             setStatus(next);
             const store = useProjectsStore.getState();
             const projects = store.projects.map(entry => entry.id === project.id ? { ...entry, versionedWorkspace: next.workspace ?? undefined } : entry);
@@ -76,7 +77,7 @@ export function ProjectWorkspaceSection({ project }: {
                 useDirectoryStore.getState().setDirectory(next.executionPath ?? project.path, { showOverlay: false });
         }
         catch (reason) {
-            if (pending.current === controller) setError(reason instanceof Error ? reason.message : String(reason));
+            if (pending.current === controller && !signal.aborted) setError(reason instanceof Error ? reason.message : String(reason));
         }
         finally {
             if (pending.current === controller) { pending.current = null; setBusy(false); }

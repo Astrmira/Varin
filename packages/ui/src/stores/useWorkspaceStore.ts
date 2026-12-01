@@ -387,9 +387,10 @@ export const useWorkspaceStore = create<WorkspaceStore>()(
 
     openProject: async (path: string) => {
       const target = normalizeWorkspacePath(path);
+      const projectOwner = useProjectsStore.getState();
       return withAction(`open-project:${target}`, async () => {
         const result = await getWorkspaceAPI().openProject(target);
-        useProjectsStore.getState().synchronizeFromSettings(result.settings as SettingsPayload);
+        projectOwner.synchronizeFromSettings(result.settings as SettingsPayload);
         return result.project;
       });
     },

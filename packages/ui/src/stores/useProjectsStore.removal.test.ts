@@ -1,6 +1,7 @@
 import { beforeEach, expect, test, vi } from 'vitest';
-const f = vi.hoisted(() => ({ save: vi.fn(), read: vi.fn(), project: vi.fn(), home: vi.fn(), calls: [] as string[] }));
-vi.mock('@/lib/persistence', () => ({ updateDesktopSettings: f.save }));
+import { switchRuntimeEndpoint } from '@varin/application-client';
+const f = vi.hoisted(() => ({ load: vi.fn(), save: vi.fn(), read: vi.fn(), project: vi.fn(), home: vi.fn(), calls: [] as string[] }));
+vi.mock('@/lib/persistence', () => ({ fetchWebSettings: f.load, updateDesktopSettings: f.save }));
 vi.mock('@/lib/runtime-api/registry', () => ({ getRegisteredRuntimeAPIs: () => ({ conversationOrganization: { read: f.read, project: f.project } }) }));
 vi.mock('./useDirectoryStore', () => ({ useDirectoryStore: { getState: () => ({ homeDirectory: '', goHome: f.home, setDirectory: vi.fn() }) } }));
 import { useProjectsStore } from './useProjectsStore';
@@ -31,4 +32,39 @@ test('partial removal retains the Catalog command for retry without recreating t
   await useProjectsStore.getState().removeProject('project');
   expect(f.project.mock.calls[1]![0].command).toBe(command);
   expect(useProjectsStore.getState().projects).toEqual([]);
+});
+
+test('an old project removal stops before the settings write after a same-address reconnect', async () => {
+  const previousFetch = globalThis.fetch;
+  const mintUrlToken = vi.fn<typeof fetch>(async () => new Response(null, { status: 404 }));
+  globalThis.fetch = mintUrlToken;
+  try {
+    switchRuntimeEndpoint({ apiBaseUrl: 'http://host.test', runtimeKey: 'first' });
+    useProjectsStore.setState({ projects: [{ id: 'project', path: '/first' }] });
+    const original = useProjectsStore.getState();
+    let answer!: (snapshot: { rootRevision: number; containers: [] }) => void;
+    f.read.mockImplementationOnce(() => new Promise(resolve => { answer = resolve; }));
+    const pending = original.removeProject('project');
+    const rejected = expect(pending).rejects.toMatchObject({ name: 'AbortError' });
+
+    switchRuntimeEndpoint({ apiBaseUrl: 'http://host.test', runtimeKey: 'second' });
+    expect(useProjectsStore.getState().projects).toEqual([]);
+    answer({ rootRevision: 0, containers: [] });
+    await rejected;
+    original.synchronizeFromSettings({ projects: [] });
+    expect(f.save).not.toHaveBeenCalled();
+    expect(f.project).not.toHaveBeenCalled();
+    f.load.mockResolvedValueOnce({ projects: [{ id: 'project', path: '/second' }] });
+    const source = { resourceOwner: { kind: 'managed_host' as const, hostId: 'source', connectionId: 'pair', endpointIdentity: 'endpoint' }, workspaceId: 'workspace' };
+    await useProjectsStore.getState().addProject('/new', { id: 'new', source });
+    expect(f.save).toHaveBeenCalledWith(expect.objectContaining({
+      projects: [expect.objectContaining({ id: 'project', path: '/second' }), expect.objectContaining({ id: 'new', path: '/new' })],
+    }));
+    for (const [url, options] of mintUrlToken.mock.calls) {
+      expect(url).toBe('http://host.test/auth/url-token');
+      expect(options?.method).toBe('POST');
+    }
+  } finally {
+    globalThis.fetch = previousFetch;
+  }
 });

@@ -1,17 +1,16 @@
-import { create } from 'zustand';
-import { devtools } from 'zustand/middleware';
+import { useSyncExternalStore } from 'react';
+import { createStore, useStore } from 'zustand';
 import type { ProjectEntry, ConversationOrganizationCommand } from '@varin/application-client';
 import { isWorkFocusId, type WorkFocusId } from '@varin/protocol';
 import type { DesktopSettings } from '@/lib/desktop';
-import { updateDesktopSettings } from '@/lib/persistence';
+import { fetchWebSettings, updateDesktopSettings } from '@/lib/persistence';
 import { projectFolders, projectPathKey, parseProjectSourceBinding, projectResourceOwnerKey, parseVersionedProjectWorkspace } from '@varin/application-client';
-import { NO_ACTIVE_PROJECT_STORAGE_VALUE } from '@/lib/projectSelection';
 import { getDeferredSafeStorage } from './utils/safeStorage';
 import { useDirectoryStore } from './useDirectoryStore';
 import { streamDebugEnabled } from '@/stores/utils/streamDebug';
 import { PROJECT_COLORS } from '@/lib/projectMeta';
 import {projectExecutionPath} from '@/lib/nativeWorkspace';
-import { runtimeFetch } from '@varin/application-client';
+import { getHostSessionResource, runtimeFetch, subscribeRuntimeEndpointChanged } from '@varin/application-client';
 import { getRegisteredRuntimeAPIs } from '@/lib/runtime-api/registry';
 import { getRuntimeEndpointGeneration, getRuntimeApiBaseUrl } from '@varin/application-client';
 
@@ -62,43 +61,15 @@ interface ProjectsStore {
   removeProjectIcon: (id: string) => Promise<{ ok: boolean; error?: string }>;
   discoverProjectIcon: (id: string, options?: { force?: boolean }) => Promise<{ ok: boolean; skipped?: boolean; reason?: string; error?: string }>;
   reorderProjects: (fromIndex: number, toIndex: number) => void;
-  resetForRuntimeSwitch: () => void;
   validateProjectPath: (path: string) => ProjectPathValidationResult;
   synchronizeFromSettings: (settings: DesktopSettings) => void;
   getActiveProject: () => ProjectEntry | null;
 }
 
 const safeStorage = getDeferredSafeStorage();
-const PROJECTS_STORAGE_KEY = 'projects';
-const ACTIVE_PROJECT_STORAGE_KEY = 'activeProjectId';
-
-const getLocalRuntimeOrigin = (): string => {
-  if (typeof window === 'undefined') return '';
-  const value = (window as typeof window & { __VARIN_LOCAL_ORIGIN__?: string }).__VARIN_LOCAL_ORIGIN__;
-  return typeof value === 'string' ? value.trim().replace(/\/+$/, '') : '';
-};
-
-const getProjectsStorageNamespace = (): string => {
+const getProjectOrderKey = (): string => {
   const apiBaseUrl = getRuntimeApiBaseUrl().trim().replace(/\/+$/, '');
-  if (!apiBaseUrl) return '';
-  return apiBaseUrl;
-};
-
-const getProjectsStorageKey = (): string => {
-  const namespace = getProjectsStorageNamespace();
-  return namespace ? `${PROJECTS_STORAGE_KEY}:${encodeURIComponent(namespace)}` : PROJECTS_STORAGE_KEY;
-};
-
-const getActiveProjectStorageKey = (): string => {
-  const namespace = getProjectsStorageNamespace();
-  return namespace ? `${ACTIVE_PROJECT_STORAGE_KEY}:${encodeURIComponent(namespace)}` : ACTIVE_PROJECT_STORAGE_KEY;
-};
-
-const shouldReadLegacyProjectsCache = (): boolean => {
-  const namespace = getProjectsStorageNamespace();
-  if (!namespace) return true;
-  const localOrigin = getLocalRuntimeOrigin();
-  return Boolean(localOrigin && namespace === localOrigin);
+  return apiBaseUrl ? `projects:${encodeURIComponent(apiBaseUrl)}:manualOrder` : 'projects:manualOrder';
 };
 
 const resolveTildePath = (value: string, homeDir?: string | null): string => {
@@ -309,22 +280,9 @@ const sanitizeProjects = (value: unknown): ProjectEntry[] => {
   return result;
 };
 
-const readPersistedProjects = (): ProjectEntry[] => {
+const readPersistedManualOrder = (key: string): string[] => {
   try {
-    const raw = safeStorage.getItem(getProjectsStorageKey())
-      || (shouldReadLegacyProjectsCache() ? safeStorage.getItem(PROJECTS_STORAGE_KEY) : null);
-    if (!raw) {
-      return [];
-    }
-    return sanitizeProjects(JSON.parse(raw));
-  } catch {
-    return [];
-  }
-};
-
-const readPersistedManualOrder = (): string[] => {
-  try {
-    const raw = safeStorage.getItem(getProjectsStorageKey() + ':manualOrder');
+    const raw = safeStorage.getItem(key);
     if (!raw) return [];
     const parsed = JSON.parse(raw);
     return Array.isArray(parsed) ? parsed.filter((id): id is string => typeof id === 'string') : [];
@@ -333,77 +291,37 @@ const readPersistedManualOrder = (): string[] => {
   }
 };
 
-const readPersistedActiveProjectSelection = (): string | null | undefined => {
-  try {
-    const raw = safeStorage.getItem(getActiveProjectStorageKey())
-      || (shouldReadLegacyProjectsCache() ? safeStorage.getItem(ACTIVE_PROJECT_STORAGE_KEY) : null);
-    if (raw === NO_ACTIVE_PROJECT_STORAGE_VALUE) return null;
-    if (typeof raw === 'string' && raw.trim().length > 0) {
-      return raw.trim();
+const createProjectsStore = (signal: AbortSignal) => {
+  const orderKey = getProjectOrderKey();
+  const pendingProjectRemovals = new Map<string, ConversationOrganizationCommand>();
+  let activeProjectSelectionGeneration = 0;
+  let loaded = false;
+  const loadProjects = async () => {
+    const settings = await fetchWebSettings();
+    signal.throwIfAborted();
+    if (loaded) return;
+    if (!settings) throw new Error('Could not load the current Host projects.');
+    store.getState().synchronizeFromSettings(settings);
+  };
+  const persistManualProjectOrder = (order: string[]) => {
+    try {
+      safeStorage.setItem(orderKey, JSON.stringify(order));
+    } catch {
+      // Device preference storage is optional.
     }
-  } catch {
-    return undefined;
-  }
-  return undefined;
-};
-
-const readPersistedActiveProjectId = (): string | null => (
-  readPersistedActiveProjectSelection() ?? null
-);
-
-const cacheProjects = (projects: ProjectEntry[], activeProjectId: string | null) => {
-  try {
-    safeStorage.setItem(getProjectsStorageKey(), JSON.stringify(projects));
-  } catch {
-    // ignored
-  }
-
-  try {
-    const activeProjectStorageKey = getActiveProjectStorageKey();
-    if (activeProjectId) {
-      safeStorage.setItem(activeProjectStorageKey, activeProjectId);
-    } else {
-      safeStorage.setItem(activeProjectStorageKey, NO_ACTIVE_PROJECT_STORAGE_VALUE);
-    }
-  } catch {
-    // ignored
-  }
-};
-
-const persistProjects = async (
-  projects: ProjectEntry[],
-  activeProjectId: string | null,
-  manualOrder?: string[],
-): Promise<boolean> => {
-  cacheProjects(projects, activeProjectId);
-  if (manualOrder) {
-    persistManualProjectOrder(manualOrder);
-  }
-  return updateDesktopSettings({ projects, activeProjectId });
-};
-
-let activeProjectSelectionGeneration = 0;
-const pendingProjectRemovals = new Map<string, ConversationOrganizationCommand>();
-
-const persistManualProjectOrder = (manualOrder: string[]) => {
-  try {
-    safeStorage.setItem(getProjectsStorageKey() + ':manualOrder', JSON.stringify(manualOrder));
-  } catch {
-    // ignored
-  }
-};
-
-const initialProjects = readPersistedProjects();
-const persistedInitialActiveProjectId = readPersistedActiveProjectId();
-const initialActiveProjectId = initialProjects.some((project) => project.id === persistedInitialActiveProjectId)
-  ? persistedInitialActiveProjectId
-  : null;
-
-export const useProjectsStore = create<ProjectsStore>()(
-  devtools((set, get) => ({
-    projects: initialProjects,
-    activeProjectId: initialActiveProjectId,
-    manualProjectOrder: readPersistedManualOrder(),
+  };
+  const persistProjects = async (projects: ProjectEntry[], activeProjectId: string | null, order?: string[]) => {
+    if (signal.aborted) return false;
+    const saved = await updateDesktopSettings({ projects, activeProjectId });
+    if (signal.aborted) return false;
+    if (saved && order) persistManualProjectOrder(order);
+    return saved;
+  };
+  const isCurrentSelection = (generation: number) => !signal.aborted && generation === activeProjectSelectionGeneration;
+  const store = createStore<ProjectsStore>()((set, get) => ({
+    projects: [],
+    activeProjectId: null,
+    manualProjectOrder: readPersistedManualOrder(orderKey),
 
     validateProjectPath: (path: string): ProjectPathValidationResult => {
       if (typeof path !== 'string' || path.trim().length === 0) {
@@ -419,6 +337,8 @@ export const useProjectsStore = create<ProjectsStore>()(
     },
 
     addProject: async (path: string, options?: { label?: string; id?: string; additionalPaths?: string[]; source?: ProjectEntry['source'] }) => {
+      signal.throwIfAborted();
+      if (!loaded) await loadProjects();
       const retained = options?.id ? get().projects.find(project => project.id === options.id) : undefined;
       if (retained) {
         if (!await persistProjects(get().projects, retained.id, get().manualProjectOrder)) throw new Error('Project registration outcome is unknown; retry with the same project.');
@@ -472,7 +392,7 @@ export const useProjectsStore = create<ProjectsStore>()(
     },
 
     updateProjectFolders: async (id, folders, source) => {
-      const host = getRuntimeEndpointGeneration();
+      signal.throwIfAborted();
       const binding = source ?? get().projects.find(project => project.id === id)?.source;
       const normalized = folders.map(binding?.resourceOwner.kind === 'managed_host' ? (value: string) => value.trim() : normalizeProjectPath).filter(Boolean);
       const path = normalized[0];
@@ -484,23 +404,22 @@ export const useProjectsStore = create<ProjectsStore>()(
       const projects = current.projects.map((project) => project.id === id ? updated : project);
       set({ projects });
       if (!await persistProjects(projects, current.activeProjectId, current.manualProjectOrder).catch(() => false)) {
-        if (host !== getRuntimeEndpointGeneration()) throw new Error('Project Host changed');
+        signal.throwIfAborted();
         const rollback = get().projects.map((project) => project === updated ? previous : project);
         set({ projects: rollback });
-        cacheProjects(rollback, get().activeProjectId);
         throw new Error('Failed to save project folders.');
       }
     },
 
     removeProject: async (id: string) => {
+      signal.throwIfAborted();
+      if (!loaded) await loadProjects();
       const api = getRegisteredRuntimeAPIs()?.conversationOrganization;
       if (!api) throw new Error('Conversation organization is unavailable; project was not removed.');
-      const host = getRuntimeEndpointGeneration();
-      const key = `${host}:${id}`;
-      let command = pendingProjectRemovals.get(key);
+      let command = pendingProjectRemovals.get(id);
       if (!command) {
         const snapshot = await api.read();
-        if (host !== getRuntimeEndpointGeneration()) throw new Error('Project Host changed');
+        signal.throwIfAborted();
         const node = snapshot.containers.find(container => container.projectId === id);
         if (node) {
           const parent = snapshot.containers.find(container => container.id === node.parentId);
@@ -509,7 +428,7 @@ export const useProjectsStore = create<ProjectsStore>()(
               { containerId: node.parentId, childrenRevision: parent?.childrenRevision ?? snapshot.rootRevision },
               { containerId: node.id, childrenRevision: node.childrenRevision },
             ] } };
-          pendingProjectRemovals.set(key, command);
+          pendingProjectRemovals.set(id, command);
         }
       }
       const current = get();
@@ -522,25 +441,25 @@ export const useProjectsStore = create<ProjectsStore>()(
 
       const nextManualOrder = get().manualProjectOrder.filter((oid) => oid !== id);
       if (!await persistProjects(nextProjects, nextActiveId, nextManualOrder)) throw new Error('Project removal outcome is unknown; retry to verify it.');
-      if (host !== getRuntimeEndpointGeneration()) throw new Error('Project Host changed');
+      signal.throwIfAborted();
       set({ projects: nextProjects, activeProjectId: nextActiveId, manualProjectOrder: nextManualOrder });
       activeProjectSelectionGeneration += 1;
       if (command) {
         const result = await api.project({ projectId: id, command });
-        if (host !== getRuntimeEndpointGeneration()) throw new Error('Project Host changed');
+        signal.throwIfAborted();
         if (result.navigation !== 'completed') {
-          if (result.failure?.code === 'conflict') pendingProjectRemovals.delete(key);
+          if (result.failure?.code === 'conflict') pendingProjectRemovals.delete(id);
           throw new Error(`Project registration removed; navigation cleanup is pending. ${result.failure?.message ?? 'Retry to complete it.'}`);
         }
-        pendingProjectRemovals.delete(key);
+        pendingProjectRemovals.delete(id);
       }
 
       if (nextActiveId) {
         const nextActive = nextProjects.find((project) => project.id === nextActiveId);
-        if (nextActive) {
+        if (nextActive && nextActive.source?.resourceOwner.kind !== 'managed_host') {
           const generation=activeProjectSelectionGeneration;
           void projectExecutionPath(nextActive).then(directory=>{
-            if(generation===activeProjectSelectionGeneration&&get().activeProjectId===nextActive.id)useDirectoryStore.getState().setDirectory(directory,{showOverlay:false});
+            if(isCurrentSelection(generation)&&get().activeProjectId===nextActive.id)useDirectoryStore.getState().setDirectory(directory,{showOverlay:false});
           }).catch(error=>console.warn('[Projects] Workspace selection failed',error));
         }
       } else {
@@ -549,6 +468,7 @@ export const useProjectsStore = create<ProjectsStore>()(
     },
 
     setActiveProject: async (id: string | null) => {
+      if (signal.aborted) return false;
       const { projects, activeProjectId } = get();
       if (activeProjectId === id) {
         return true;
@@ -556,11 +476,7 @@ export const useProjectsStore = create<ProjectsStore>()(
       const selectionGeneration = ++activeProjectSelectionGeneration;
       if (id === null) {
         const persisted = await persistProjects(projects, null, get().manualProjectOrder).catch(() => false);
-        if (selectionGeneration !== activeProjectSelectionGeneration) return false;
-        if (!persisted) {
-          cacheProjects(projects, activeProjectId);
-          return false;
-        }
+        if (!isCurrentSelection(selectionGeneration) || !persisted) return false;
         set({ activeProjectId: null });
         await useDirectoryStore.getState().goHome();
         return true;
@@ -571,24 +487,23 @@ export const useProjectsStore = create<ProjectsStore>()(
       }
 
       const executionPath=target.source?.resourceOwner.kind === 'managed_host' ? target.path : await projectExecutionPath(target).catch(()=>null);
-      if(!executionPath||selectionGeneration!==activeProjectSelectionGeneration)return false;
+      if (!executionPath || !isCurrentSelection(selectionGeneration)) return false;
+      const currentProjects = get().projects;
+      if (currentProjects.find(project => project.id === id) !== target) return false;
       const now = Date.now();
-      const nextProjects = projects.map((project) =>
+      const nextProjects = currentProjects.map((project) =>
         project.id === id ? { ...project, lastOpenedAt: now } : project
       );
 
       const persisted = await persistProjects(nextProjects, id, get().manualProjectOrder).catch(() => false);
-      if (selectionGeneration !== activeProjectSelectionGeneration) return false;
-      if (!persisted) {
-        cacheProjects(projects, activeProjectId);
-        return false;
-      }
+      if (!isCurrentSelection(selectionGeneration) || !persisted) return false;
       set({ projects: nextProjects, activeProjectId: id });
       if (target.source?.resourceOwner.kind !== 'managed_host') useDirectoryStore.getState().setDirectory(executionPath, { showOverlay: false });
       return true;
     },
 
     setActiveProjectIdOnly: (id: string | null) => {
+      if (signal.aborted) return;
       activeProjectSelectionGeneration += 1;
       const { projects, activeProjectId } = get();
       if (activeProjectId === id) {
@@ -676,11 +591,14 @@ export const useProjectsStore = create<ProjectsStore>()(
       }
 
       try {
+        signal.throwIfAborted();
         const dataUrl = await readFileAsDataUrl(file);
+        signal.throwIfAborted();
         const normalizedDataUrl = dataUrl.replace(/^data:[^;]+;/i, `data:${mime};`);
 
         const response = await runtimeFetch(`/api/projects/${encodeURIComponent(id)}/icon`, {
           method: 'PUT',
+          signal,
           headers: {
             'Content-Type': 'application/json',
             Accept: 'application/json',
@@ -694,6 +612,7 @@ export const useProjectsStore = create<ProjectsStore>()(
         }
 
         const payload = (await response.json().catch(() => null)) as { settings?: DesktopSettings } | null;
+        signal.throwIfAborted();
         if (payload?.settings) {
           get().synchronizeFromSettings(payload.settings);
         }
@@ -706,8 +625,10 @@ export const useProjectsStore = create<ProjectsStore>()(
 
     removeProjectIcon: async (id: string) => {
       try {
+        signal.throwIfAborted();
         const response = await runtimeFetch(`/api/projects/${encodeURIComponent(id)}/icon`, {
           method: 'DELETE',
+          signal,
           headers: {
             Accept: 'application/json',
           },
@@ -719,6 +640,7 @@ export const useProjectsStore = create<ProjectsStore>()(
         }
 
         const payload = (await response.json().catch(() => null)) as { settings?: DesktopSettings } | null;
+        signal.throwIfAborted();
         if (payload?.settings) {
           get().synchronizeFromSettings(payload.settings);
         }
@@ -731,8 +653,10 @@ export const useProjectsStore = create<ProjectsStore>()(
 
     discoverProjectIcon: async (id: string, options?: { force?: boolean }) => {
       try {
+        signal.throwIfAborted();
         const response = await runtimeFetch(`/api/projects/${encodeURIComponent(id)}/icon/discover`, {
           method: 'POST',
+          signal,
           headers: {
             'Content-Type': 'application/json',
             Accept: 'application/json',
@@ -751,6 +675,7 @@ export const useProjectsStore = create<ProjectsStore>()(
           return { ok: false, error: payload?.error || 'Failed to discover project icon' };
         }
 
+        signal.throwIfAborted();
         if (payload?.settings) {
           get().synchronizeFromSettings(payload.settings);
         }
@@ -787,17 +712,9 @@ export const useProjectsStore = create<ProjectsStore>()(
       void persistProjects(nextProjects, activeProjectId, newOrder);
     },
 
-    resetForRuntimeSwitch: () => {
-      activeProjectSelectionGeneration += 1;
-      const projects = readPersistedProjects();
-      const activeProjectId = readPersistedActiveProjectId();
-      const nextActiveProjectId = projects.some((project) => project.id === activeProjectId)
-        ? activeProjectId
-        : null;
-      set({ projects, activeProjectId: nextActiveProjectId, manualProjectOrder: [] });
-    },
-
     synchronizeFromSettings: (settings: DesktopSettings) => {
+      if (signal.aborted) return;
+      loaded = true;
       const incomingProjects = sanitizeProjects(settings.projects ?? []);
       const requestedActive = typeof settings.activeProjectId === 'string' && settings.activeProjectId.trim()
         ? settings.activeProjectId.trim()
@@ -818,7 +735,6 @@ export const useProjectsStore = create<ProjectsStore>()(
       const incomingIds = new Set(incomingProjects.map((p) => p.id));
       const cleanedOrder = get().manualProjectOrder.filter((id) => incomingIds.has(id));
       set({ projects: incomingProjects, activeProjectId: incomingActive, manualProjectOrder: cleanedOrder });
-      cacheProjects(incomingProjects, incomingActive);
       persistManualProjectOrder(cleanedOrder);
 
       if (incomingActive) {
@@ -826,7 +742,7 @@ export const useProjectsStore = create<ProjectsStore>()(
         if (activeProject && activeProject.source?.resourceOwner.kind !== 'managed_host') {
           const selectedGeneration=activeProjectSelectionGeneration;
           void projectExecutionPath(activeProject).then(directory=>{
-            if(selectedGeneration===activeProjectSelectionGeneration&&get().activeProjectId===activeProject.id)useDirectoryStore.getState().setDirectory(directory,{showOverlay:false});
+            if(isCurrentSelection(selectedGeneration)&&get().activeProjectId===activeProject.id)useDirectoryStore.getState().setDirectory(directory,{showOverlay:false});
           }).catch(()=>undefined);
         }
       } else if (activeChanged) {
@@ -842,8 +758,31 @@ export const useProjectsStore = create<ProjectsStore>()(
       return projects.find((project) => project.id === activeProjectId) ?? null;
     },
 
-  }), { name: 'projects-store' })
-);
+  }));
+  signal.addEventListener('abort', () => pendingProjectRemovals.clear(), { once: true });
+  const setState: typeof store.setState = (patch, replace?: boolean) => {
+    const value = typeof patch === 'function' ? patch(store.getState()) : patch;
+    if (value.projects !== undefined) loaded = true;
+    if (replace) store.setState(value as ProjectsStore, true);
+    else store.setState(value);
+  };
+  return { getState: store.getState, getInitialState: store.getInitialState, subscribe: store.subscribe, setState };
+};
+
+const projectsOwner = Symbol('Host project registry');
+const getProjectsStore = () => getHostSessionResource(projectsOwner, createProjectsStore);
+const setProjectState: ReturnType<typeof getProjectsStore>['setState'] = (patch, replace?: boolean) => {
+  const store = getProjectsStore();
+  if (replace) store.setState(patch as ProjectsStore | ((state: ProjectsStore) => ProjectsStore), true);
+  else store.setState(patch);
+};
+export const useProjectsStore = Object.assign(function useProjects<T>(selector: (state: ProjectsStore) => T): T {
+  useSyncExternalStore(subscribeRuntimeEndpointChanged, getRuntimeEndpointGeneration, getRuntimeEndpointGeneration);
+  return useStore(getProjectsStore(), selector);
+}, {
+  getState: () => getProjectsStore().getState(),
+  setState: setProjectState,
+});
 
 if (typeof window !== 'undefined') {
   window.addEventListener('varin:settings-synced', (event: Event) => {

@@ -2,7 +2,6 @@ import { createSettingsHttpClient, normalizeThemeLibrary, runtimeFetch, type Set
 import { DEFAULT_LOCAL_STT_MODEL, isChatContentWidth } from '@varin/application-client';
 import { isWorkFocusId } from '@varin/protocol';
 import type { DesktopSettings } from '@/lib/desktop';
-import { NO_ACTIVE_PROJECT_STORAGE_VALUE } from '@/lib/projectSelection';
 import { commitDevicePreferences, useUIStore } from '@/stores/useUIStore';
 import { isMonoFontOption, isUiFontOption } from '@/lib/fontOptions';
 import {
@@ -65,16 +64,6 @@ const persistToLocalStorage = (settings: DesktopSettings) => {
     applyPersistedHomeDirectoryToWindow(settings.homeDirectory);
   } else {
     localStorage.removeItem('homeDirectory');
-  }
-  if (Array.isArray(settings.projects) && settings.projects.length > 0) {
-    localStorage.setItem('projects', JSON.stringify(settings.projects));
-  } else {
-    localStorage.removeItem('projects');
-  }
-  if (settings.activeProjectId) {
-    localStorage.setItem('activeProjectId', settings.activeProjectId);
-  } else if (settings.activeProjectId === null) {
-    localStorage.setItem('activeProjectId', NO_ACTIVE_PROJECT_STORAGE_VALUE);
   }
   if (Array.isArray(settings.pinnedDirectories) && settings.pinnedDirectories.length > 0) {
     localStorage.setItem('pinnedDirectories', JSON.stringify(settings.pinnedDirectories));
