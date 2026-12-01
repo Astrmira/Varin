@@ -1,46 +1,24 @@
-import { afterEach, describe, expect, test } from 'vitest';
-import {
-  getWorkbenchOutput,
-  getWorkbenchProblems,
-  peekWorkbenchPanelLayout,
-  resetWorkbenchPanelsForRuntimeSwitch,
-  setWorkbenchOutput,
-  setWorkbenchProblems,
-  showWorkbenchPanel,
-} from './panels';
+import { expect, test, vi } from 'vitest';
+import { getWorkbenchPanelSession } from './panels';
 
-afterEach(() => {
-  resetWorkbenchPanelsForRuntimeSwitch();
-});
-
-describe('workbench panels', () => {
-  test('peek does not create a panel session', () => {
-    expect(peekWorkbenchPanelLayout('ws-panels')).toBeUndefined();
-  });
-
-  test('distinguishes empty problems and output from load failure', () => {
-    expect(getWorkbenchProblems('ws-panels').status).toBe('empty');
-    expect(getWorkbenchOutput('ws-panels').status).toBe('empty');
-    setWorkbenchProblems('ws-panels', { status: 'failure', errorMessage: 'diagnostics unavailable' });
-    setWorkbenchOutput('ws-panels', { status: 'failure', errorMessage: 'channel unavailable' });
-    expect(getWorkbenchProblems('ws-panels')).toEqual({
-      status: 'failure',
-      errorMessage: 'diagnostics unavailable',
-    });
-    expect(getWorkbenchOutput('ws-panels')).toEqual({
-      status: 'failure',
-      errorMessage: 'channel unavailable',
-    });
-    setWorkbenchProblems('ws-panels', { status: 'empty' });
-    setWorkbenchOutput('ws-panels', { status: 'empty' });
-    expect(getWorkbenchProblems('ws-panels').status).toBe('empty');
-    expect(getWorkbenchOutput('ws-panels').status).toBe('empty');
-  });
-
-  test('showing a panel does not invent problem or output records', () => {
-    showWorkbenchPanel('ws-panels', 'changes');
-    expect(peekWorkbenchPanelLayout('ws-panels')?.visible).toBe(true);
-    expect(peekWorkbenchPanelLayout('ws-panels')?.activePanelId).toBe('changes');
-    expect(getWorkbenchProblems('ws-panels').status).toBe('empty');
-  });
+test('publishes panel problems and output independently of layout and sibling workspaces', () => {
+  const panels = getWorkbenchPanelSession();
+  const workspaceId = 'panel-updates';
+  const other = vi.fn();
+  const listener = vi.fn();
+  const unsubscribeOther = panels.subscribe('another-workspace', other);
+  const unsubscribe = panels.subscribe(workspaceId, listener);
+  expect(panels.getSnapshot(workspaceId)).toMatchObject({ problems: { status: 'empty' }, output: { status: 'empty' } });
+  panels.setLayout(workspaceId, { visible: true, activePanelId: 'problems' });
+  const { layout } = panels.getSnapshot(workspaceId);
+  panels.setProblems(workspaceId, { status: 'failure', errorMessage: 'diagnostics unavailable' });
+  panels.setOutput(workspaceId, { status: 'failure', errorMessage: 'channel unavailable' });
+  expect(listener).toHaveBeenCalledTimes(3);
+  expect(other).not.toHaveBeenCalled();
+  const snapshot = panels.getSnapshot(workspaceId);
+  expect(snapshot.layout).toBe(layout);
+  expect(snapshot.problems).toEqual({ status: 'failure', errorMessage: 'diagnostics unavailable' });
+  expect(snapshot.output).toEqual({ status: 'failure', errorMessage: 'channel unavailable' });
+  unsubscribe();
+  unsubscribeOther();
 });

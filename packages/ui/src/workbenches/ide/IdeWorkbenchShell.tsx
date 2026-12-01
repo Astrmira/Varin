@@ -64,11 +64,8 @@ import {
 } from '@/lib/extensions/workbench-workspace';
 import {
   DEFAULT_IDE_WORKBENCH_LAYOUT,
-  flushPersistedIdeWorkbenchLayout,
   IDE_LAYOUT_NODE_IDS,
-  patchIdeWorkbenchLayout,
   projectIdeWorkbenchLayout,
-  retryIdeWorkbenchLayout,
   updateIdeLayoutNode,
   type IdeWorkbenchActivityId,
   type IdeWorkbenchLayoutProjection,
@@ -201,7 +198,7 @@ export const IdeWorkbenchShell: React.FC<Record<string, unknown>> = () => {
   const [sessionPickerOpen, setSessionPickerOpen] = React.useState(false);
   const [searchDraftByDirectory, setSearchDraftByDirectory] = React.useState<Record<string, IdeSearchDraft>>({});
   const [searchFocusRequestId, setSearchFocusRequestId] = React.useState(0);
-  const layoutState = useIdeWorkbenchLayout(workspaceId);
+  const { state: layoutState, session: layoutSession } = useIdeWorkbenchLayout(workspaceId);
   const layoutDocument = layoutState?.document ?? DEFAULT_IDE_WORKBENCH_LAYOUT;
   const layout = React.useMemo(() => projectIdeWorkbenchLayout(layoutDocument), [layoutDocument]);
   // CSS leaves free space unused when the remaining grow factors sum to less than one.
@@ -313,7 +310,7 @@ export const IdeWorkbenchShell: React.FC<Record<string, unknown>> = () => {
     'activity' | 'primaryVisible' | 'secondaryVisible'
   >>) => {
     if (!workspaceId) return;
-    patchIdeWorkbenchLayout(workspaceId, (document) => {
+    layoutSession.patch(workspaceId, (document) => {
       let next = document;
       const primary = next.nodes[IDE_LAYOUT_NODE_IDS.primary];
       if (primary?.kind === 'stack' && (patch.activity !== undefined || patch.primaryVisible !== undefined)) {
@@ -329,7 +326,7 @@ export const IdeWorkbenchShell: React.FC<Record<string, unknown>> = () => {
       }
       return next;
     });
-  }, [workspaceId]);
+  }, [layoutSession, workspaceId]);
 
   React.useEffect(() => subscribeIdeSearchRequests(({ mode }) => {
     const root = shellRootRef.current;
@@ -384,7 +381,7 @@ export const IdeWorkbenchShell: React.FC<Record<string, unknown>> = () => {
     const onMove = (moveEvent: MouseEvent) => {
       if (!workspaceId || size <= 0) return;
       const delta = (moveEvent.clientX - startX) / size * visibleWeight;
-      patchIdeWorkbenchLayout(workspaceId, (document) => {
+      layoutSession.patch(workspaceId, (document) => {
         const rootNode = document.nodes[IDE_LAYOUT_NODE_IDS.root];
         if (!rootNode || rootNode.kind !== 'split' || rootNode.weights.length !== 3) return document;
         const [primaryWeight, centerWeight, secondaryWeight] = startWeights;
@@ -405,12 +402,12 @@ export const IdeWorkbenchShell: React.FC<Record<string, unknown>> = () => {
     const onUp = () => {
       cleanup();
       setResizing(false);
-      if (workspaceId) void flushPersistedIdeWorkbenchLayout(workspaceId);
+      if (workspaceId) void layoutSession.flush(workspaceId).catch(() => undefined);
     };
     resizeCleanupRef.current = cleanup;
     window.addEventListener('mousemove', onMove);
     window.addEventListener('mouseup', onUp);
-  }, [layout.mainWeights, visibleWeight, workspaceId]);
+  }, [layout.mainWeights, layoutSession, visibleWeight, workspaceId]);
 
   const workspaceLabel = directory
     ? formatDirectoryName(directory, homeDirectory)
@@ -421,7 +418,7 @@ export const IdeWorkbenchShell: React.FC<Record<string, unknown>> = () => {
     event.preventDefault();
     if (!workspaceId || !contentWidth) return;
     const delta = (event.key === 'ArrowRight' ? 1 : -1) * (event.shiftKey ? 40 : 12) / contentWidth * visibleWeight;
-    patchIdeWorkbenchLayout(workspaceId, document => {
+    layoutSession.patch(workspaceId, document => {
       const root = document.nodes[IDE_LAYOUT_NODE_IDS.root];
       if (!root || root.kind !== 'split') return document;
       const [left, center, right] = root.weights;
@@ -557,9 +554,16 @@ export const IdeWorkbenchShell: React.FC<Record<string, unknown>> = () => {
             <Icon name="error-warning" className="size-3.5" />
             <span className="min-w-0 truncate" title={layoutState.errorMessage}>{layoutState.errorMessage}</span>
             {workspaceId ? (
-              <Button type="button" variant="ghost" size="xs" className="ml-auto" onClick={() => retryIdeWorkbenchLayout(workspaceId)}>
-                {t('startup.initRecovery.retry')}
-              </Button>
+              <div className="ml-auto flex shrink-0 gap-1">
+                {layoutState.dirty ? (
+                  <Button type="button" variant="ghost" size="xs" onClick={() => void layoutSession.discard(workspaceId)}>
+                    {t('filesView.unsaved.discard')}
+                  </Button>
+                ) : null}
+                <Button type="button" variant="ghost" size="xs" onClick={() => layoutSession.retry(workspaceId)}>
+                  {t('startup.initRecovery.retry')}
+                </Button>
+              </div>
             ) : null}
           </div>
         ) : null}

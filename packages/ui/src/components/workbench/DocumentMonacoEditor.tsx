@@ -46,10 +46,8 @@ import { useWorkbenchProfileId } from '@/lib/workbench/profile-context';
 import { useWorkbenchShellActive } from '@/lib/workbench/shell-activity';
 import { languageIdsFromResourceId, languageIdFromResourceId } from '@/lib/language-services/language-id';
 import { registerMonacoExtensionView } from '@/lib/monaco/extension-service';
-import {
-  peekLanguageProviderStatus,
-  subscribeLanguageProviderStatus,
-} from '@/lib/language-services/provider-status-registry';
+import { getLanguageSession } from '@/lib/language-services/session';
+import { subscribeRuntimeEndpointChanged } from '@varin/application-client';
 
 type DocumentMonacoEditorProps = {
   editorWorkspaceId?: string;
@@ -107,9 +105,10 @@ export const DocumentMonacoEditor: React.FC<DocumentMonacoEditorProps> = ({
       ? languageIdsFromResourceId(identity.resourceId, monaco.languages.getLanguages()).hostLanguageId
       : languageIdFromResourceId(identity.resourceId)
   ), [identity.resourceId, monaco]);
+  const languageSession = React.useSyncExternalStore(subscribeRuntimeEndpointChanged, getLanguageSession, getLanguageSession);
   const languageStatus = React.useSyncExternalStore(
-    subscribeLanguageProviderStatus,
-    () => peekLanguageProviderStatus(identity.workspaceId, hostLanguageId),
+    languageSession.providerStatuses.subscribe,
+    () => scope ? undefined : languageSession.providerStatuses.get(identity.workspaceId, hostLanguageId),
     () => undefined,
   );
   const record = useDocumentRecord(identity, scope?.documents);

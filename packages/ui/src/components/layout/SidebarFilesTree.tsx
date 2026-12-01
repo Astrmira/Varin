@@ -49,7 +49,7 @@ import {
   renameWorkbenchResourcePrefix,
 } from '@/lib/workbench/editors/session';
 import { useFileSearch } from '@/lib/file-search';
-import { useFilesExplorerStore } from '@/stores/useFilesExplorerStore';
+import { getFileExplorerLayout } from '@/lib/workbench/editors/file-explorer-layout';
 import { useUIStore } from '@/stores/useUIStore';
 import { useGitStatus, useGitStore } from '@/stores/useGitStore';
 import { useDirectoryShowHidden } from '@/lib/directoryShowHidden';
@@ -545,11 +545,9 @@ const SidebarFilesTreeContent: React.FC<SidebarFilesTreeProps & { fileContext: P
 
   const EMPTY_PATHS: string[] = React.useMemo(() => [], []);
   const EMPTY_CONTEXT_TABS: Array<{ mode: string; targetPath: string | null }> = React.useMemo(() => [], []);
-  const expandedPaths = useFilesExplorerStore((state) => (root ? (state.byRoot[cacheRoot]?.expandedPaths ?? EMPTY_PATHS) : EMPTY_PATHS));
-  const toggleExpandedPath = useFilesExplorerStore((state) => state.toggleExpandedPath);
-  const collapseAllExpandedPaths = useFilesExplorerStore((state) => state.collapseAllExpandedPaths);
-  const removeExpandedPathsByPrefix = useFilesExplorerStore((state) => state.removeExpandedPathsByPrefix);
-  const renameExpandedPathsByPrefix = useFilesExplorerStore((state) => state.renameExpandedPathsByPrefix);
+  const layout = getFileExplorerLayout();
+  const expandedPaths = React.useSyncExternalStore(layout.subscribe, () => layout.expandedPaths(cacheRoot), () => EMPTY_PATHS);
+  const { toggleExpandedPath, collapseAllExpandedPaths, removeExpandedPathsByPrefix, renameExpandedPathsByPrefix } = layout;
   const editorWorkbench = useEditorWorkbench(workspaceId);
   const selectedResourceId = editorWorkbench ? activeEditorTab(editorWorkbench)?.resourceId ?? null : null;
   const selectedPath = root && selectedResourceId ? workspacePathFromResourceId(root, selectedResourceId) : null;
@@ -658,7 +656,7 @@ const SidebarFilesTreeContent: React.FC<SidebarFilesTreeProps & { fileContext: P
   }, [files, mapDirectoryEntries]);
 
   const refreshRoot = React.useCallback(async () => {
-    if (!root) return;
+    if (!root || layout.signal.aborted) return;
 
     // Cancel any previous refresh so stale results for the old root don't
     // land after the user switches projects.
@@ -671,7 +669,7 @@ const SidebarFilesTreeContent: React.FC<SidebarFilesTreeProps & { fileContext: P
       // cached children visible while re-fetching so the tree stays expanded
       // and does not flash/collapse. Read expanded paths from the store at
       // call time so this callback stays stable when directories are toggled.
-      const currentExpanded = useFilesExplorerStore.getState().byRoot[cacheRoot]?.expandedPaths ?? [];
+      const currentExpanded = layout.expandedPaths(cacheRoot);
       const normalizedExpanded = currentExpanded
         .map((p) => normalizePath(p))
         .filter((normalized): normalized is string =>
@@ -714,7 +712,7 @@ const SidebarFilesTreeContent: React.FC<SidebarFilesTreeProps & { fileContext: P
         refreshAbortRef.current = null;
       }
     }
-  }, [loadDirectory, root, cacheRoot]);
+  }, [loadDirectory, root, cacheRoot, layout]);
 
   /**
    * Incrementally refresh a single directory without nuking the rest of the

@@ -27,7 +27,6 @@ import {
   resetEditorWorkbenchPersistForTests,
   schedulePersistedEditorWorkbench,
 } from './persist';
-import { resetWorkbenchPanelsForRuntimeSwitch } from './panels';
 import { resolveEditorProviderId } from './providers';
 import type { EditorViewState, EditorWorkbenchState } from './types';
 import { closeEmbeddedBrowserPageId } from '@/lib/browser-page';
@@ -364,13 +363,11 @@ export const getActiveWorkbenchWorkspaceId = (): string | undefined => editorSes
 
 export const resetEditorWorkbenchForTests = (): void => {
   resetEditorWorkbenchPersistForTests();
-  resetWorkbenchPanelsForRuntimeSwitch();
   const session = editorSession();
   session.byWorkspace.clear();
   session.activeWorkspaceId = undefined;
 };
 
 export const resetEditorWorkbenchForRuntimeSwitch = (): void => {
-  resetWorkbenchPanelsForRuntimeSwitch();
   emit();
 };

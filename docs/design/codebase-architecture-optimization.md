@@ -7,8 +7,8 @@
 | 链路 | 当前实现 | 剩余交付 |
 | --- | --- | --- |
 | Rust、Documents 与恢复 | 编辑器保存、移动和删除由内核校验并签发回执。只有显式选择便携后端的测试或嵌入者可使用进程内写入。恢复轮次、变更、检查点和文件阶段直接走类型化请求。中断时继续尚未开始的文件，已落盘的部分按原回执对账。Storage 25 的编码、授权、恢复和文件检查直接消费类型化记录，历史重放和对外响应保留原摘要及协议形状。活跃模型批次、Driver 调用与策略图向 Catalog 回调和委派工具共享原冻结绑定，策略图复用 WAL 读连接。 | 跨平台挂载、远端恢复、存量数据迁移及正文 I/O 对照测量。 |
-| Host 与桌面 | Host 私有协议复用 runtime 和扩展 SDK 导出的类型。远端 source、job 和 shell 共享双端路由契约。知识库共用懒打开、关停和退役所有者。Computer 装配与 VM 生命周期分别维护，停机排空已准入的 VM 回执。外部入口共用 Host 租约。兼容隧道的会话、凭据及停止队列归本次 Host，诊断和启动使用同一配置解析。UI 登录与 Tunnel bootstrap 共用 Cookie 编解码和实际连接端地址，各自管理会话及限流。声明型内置项已去掉空包，推理台账首次访问时迁移。WorkingState、Git、LSP 和外部 Agent 各有领域入口。Electron 启动、连接、通知、窗口和 renderer IPC 分别维护。Web Push、APNs 和移动配对按 Host 启动装配，应用事件和通知分别广播，同一事件只编码一次。Computer 的观测、截图身份和原生元素回收由同一所有者管理，桌面输入释放由原助手和队列回执结算。 | 剩余 Host 服务装配，以及实际发行、停机与远端混跑验收。 |
-| 客户端 | Web 使用显式 Host 传输及共用 SSE 解析。Host 设置共用读取、字段差量和顺序提交队列。Git 与 PR 查询、文件树、文件名搜索、项目注册、工作区弹层及终端状态归当前连接所有。Git 合并、变基、冲突和 stash 重试共用一个控制器，切 Host 时停止旧视图的后续命令。PR 检查由一个分支监视器调度。三类对话共享在途提交、上传去重与附件栏。SSH 编辑和操作归原连接，时间线的行投影与滚动分别维护。手机待撤销推送登记在原连接可用时清理。编辑器语言服务、IDE 运行／调试／测试和 Computer 观察随连接退役。运行面板和编辑器装饰共用所在工作区的三条事件流。 | 其余工作台状态，以及真机和 relay 整体验收。 |
+| Host 与桌面 | 私有协议由同一生成源服务 Host、runtime 和扩展 SDK。远端 source、job 和 shell 共享双端路由契约。应用 Host 的 Source 领域装配统一持有查询、协作、MCP、恢复和日程回执。Host 和 Resource Node 各有依赖明确的资源释放顺序，共用远端请求与观察流的生命周期。知识库共用懒打开、关停和退役所有者。WorkingState、Git、Computer、LSP 和外部 Agent 各有领域入口。Electron 启动、连接、通知、窗口和 renderer IPC 分别维护。隧道、UI 与 Tunnel 鉴权、移动配对和推送按原所有者装配。声明型内置项已去掉空包，推理台账首次访问时迁移。 | 实际发行包、跨版本节点和生产部署生命周期验收。 |
+| 客户端 | Web 使用显式 Host 传输及共用 SSE 解析。Host 设置共用读取、字段差量和顺序提交队列。Git 与 PR 查询、项目、文件树、工作区弹层和终端归当前连接所有。文件树展开状态按稳定 Host 和资源身份在设备保存。IDE 的布局写入按工作区串行，切换前将待保存布局写回原 Host。问题、输出、语言状态与诊断按连接释放，三个编辑器视图共用同一份诊断。三类对话共享在途提交、上传去重与附件栏；时间线的行投影与滚动分别维护。SSH 编辑、推送登记、IDE 运行／调试／测试和 Computer 观察跟随原连接。 | 真机、relay、浏览器资源与切换期间的整体验收。 |
 
 ## 基线和范围
 
@@ -129,11 +129,13 @@ Storage 的 `load_node` 与只读连接的 `workspace_metadata_read::Reader::nod
 
 ### Host 组装和服务职责
 
-装配根创建配置与身份、内核适配、领域服务、外部连接、HTTP 与观察入口。远端资源、实验、MCP、设置、Web 获取和材料服务已归各自的领域，测试、发行脚本和原生复测入口随实现迁移。Windows 桌面和独立 Host 共用这些模块，Resource Node 组装它所负责的服务。下一步是继续收口域之间的依赖，由装配根注入反向回调，清理只转参的包装。[Host 服务归属](../../packages/web/application-host/lib/HOST-SERVICES.md)
+装配根创建配置与身份、内核适配、领域服务、外部连接、HTTP 与观察入口。远端资源、实验、MCP、设置、Web 获取和材料服务各有领域入口，测试、发行脚本和原生复测入口随实现迁移。Windows 桌面和独立 Host 共用这些模块，Resource Node 选用自己的服务集合。Host 的远端 Source 装配复用本地会话的依赖，同一绝对路径附件捕获供会话和远端请求使用。[Host 服务归属](../../packages/web/application-host/lib/HOST-SERVICES.md)
 
 实验输入的协议校验独立于捕获和落盘。代码交换由装配根绑定远端及外部 Agent 执行者，文件坐标映射由工作区模块复用。MCP 组合直接读取本域错误定义，原生工作区身份由独立函数派生。这些分界消除了 Host 领域模块中扫描到的静态运行时循环导入。
 
 停机先停止接纳新任务及事件生产，再排空已接纳任务、回调和回执写入，最后释放存储和内核。启动中途失败只清理已取得的资源；共享所有者按依赖方完成情况释放。结合现有 shutdown collector 和 deadline；纯资源释放可按逆序，具有跨模块依赖的排空顺序显式表达。桌面嵌入、独立 Host、resource-only 和 parking 选择各自的装配集合，冷启动继续按需加载。[Host 入口](../../packages/web/application-host/index.ts) · [停机实现](../../packages/web/application-host/lib/shutdown-runtime.ts)
+
+两个角色的远端入口在鉴权后登记请求。停机断开终端、进程和 MCP 观察流，已经进入执行的请求由原所有者结算。Recovery 在 Documents 前退出，外部 Agent 在进程和终端所有者前退出，避免尾部回执落到已经释放的服务。[资源释放顺序](../../packages/web/application-host/lib/host-resources.ts)
 
 | 服务 | 拆分后由谁负责 |
 | --- | --- |
@@ -158,6 +160,8 @@ Electron 主进程按嵌入 Host、窗口、启动器、深链、更新和 prelo
 `HostSession` 是一个已认证 Host 连接的生命周期所有者，持有端点、身份、传输、查询缓存、订阅和取消信号。缓存的业务键包含所需的 principal、workspace、仓库或会话身份。连接代际用于丢弃已退休实例的晚到结果；持久草稿绑定稳定的 Host、用户和会话身份，重连时仍能找回。桌面本机能力单独持有 local Host 传输。查询、上传、文件链接和扩展租约显式选择目标。
 
 切换 A → B 时先停止 A 上新的界面提交，把 A 的脏编辑和待保存草稿写到原所有者；屏障失败时保留原编辑器和可重试状态。B 验证连接与身份后一次切换活动指针，释放 A 的视图订阅和客户端读取。A 上已经派发的 Agent 任务继续按 A 的执行记录结算。连续切换时只允许最后一个仍有效的请求发布活动会话，晚到的保存回执只更新原草稿。沿用现有编辑器切换屏障。[编辑器会话](../../packages/ui/src/lib/documents/session.ts) · [远程观察](../../packages/application-client/src/transport/observation-transport.ts)
+
+IDE 布局保存每个工作区只发一个请求。在途请求成功后，下一份布局使用刚确认的版本。保存失败时用户可在原 Host 重试，或主动放弃待保存的改动并重新读取。文件树展开状态在本机以 Host 和资源身份分开保存。旧连接上的改名、删除等回调退休后失效，重连同一 Host 时仍能恢复原布局。Monaco、CodeMirror 和问题面板读取同一连接的语言状态与诊断。[IDE 布局](../../packages/ui/src/lib/workbench/ide-layout-session.ts) · [文件树布局](../../packages/ui/src/lib/workbench/editors/file-explorer-layout.ts)
 
 字段的 UI 分类和持久作用域分别登记。终端 Shell 随 Host 加载，字号、输入偏移和键盘模式随设备保存。通用和外观页面通过同一 Host 设置所有者读取 PWA 安装名称与方向，键盘模式沿用本机设置。[本地切片](../../packages/ui/src/stores/useUIStore.ts) · [外观差量](../../packages/ui/src/lib/appearanceAutoSave.ts) · [设置读写](../../packages/ui/src/lib/persistence.ts)
 
@@ -220,6 +224,8 @@ Storage 预检报告当前、新建、可升级或不支持。打开流程拿到
 | 浏览器资源 | 在撤除全局 fetch 补丁的构建中打开本地及远端 Markdown 图片、附件 iframe、带相对资源的预览和 Monaco 编辑器。切 Host 后旧资源不得改用新身份发请求，公开图片和应用静态资源不得携带 Host 凭据 |
 
 附件执行视图由 Storage 跟踪实际使用进程。进程仍在运行时保留文件。进程退出后，显式释放和后台清理可以共享同一份进行中的工作，等待内容引用和磁盘路径一起结算。
+
+Windows 开发内核已复测真实 HTTP 下的聊天请求、文件保存及联合恢复、远端外部 Agent、Resource Node 重连、监听冲突后的启动重试及有终端观察流时的停机。客户端测试覆盖布局保存失败保留原连接、连续保存使用新版本，以及同一路径在不同连接与重连间的隔离。Chrome 已通过构建后的 Host 加载工作台及 Monaco diff worker，夹具验证了复用与释放编辑模型。便携性能脚本中，200 条历史夹具的 20 条消息窗口由一次 `runtime.thread.view` 返回，三种文件大小的保存校验通过且 Host 正文解码计数为零。完整的持久文件 I/O 对照和发行环境样本继续按上表验收。
 
 ## 评审决议与实施时要取的证据
 

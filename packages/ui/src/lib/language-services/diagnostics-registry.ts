@@ -1,122 +1,75 @@
 import type { VarinLanguageDiagnostic } from '@varin/application-client';
-import { setWorkbenchProblems } from '@/lib/workbench/editors/panels';
+import type { getWorkbenchPanelSession } from '@/lib/workbench/editors/panels';
+import type { WorkbenchProblemsSnapshot } from '@/lib/workbench/editors/types';
 
-const recordKey = (
-  workspaceId: string,
-  resourceId: string,
-  languageId: string,
-  providerId: string,
-  generation: number,
-): string => (
-  `${workspaceId}\0${resourceId}\0${languageId}\0${providerId}\0${generation}`
-);
+export const EMPTY_DIAGNOSTICS: readonly VarinLanguageDiagnostic[] = [];
 
-const listeners = new Set<() => void>();
-const byKey = new Map<string, VarinLanguageDiagnostic[]>();
-const byResource = new Map<string, readonly VarinLanguageDiagnostic[]>();
-const EMPTY_DIAGNOSTICS: readonly VarinLanguageDiagnostic[] = [];
-
-const resourceKey = (workspaceId: string, resourceId: string): string => (
-  `${workspaceId}\0${resourceId}`
-);
-
-const rebuildResourceSnapshot = (workspaceId: string, resourceId: string): void => {
-  const items: VarinLanguageDiagnostic[] = [];
-  const prefix = `${workspaceId}\0${resourceId}\0`;
-  for (const [key, diagnostics] of byKey) {
-    if (key.startsWith(prefix)) items.push(...diagnostics);
-  }
-  const key = resourceKey(workspaceId, resourceId);
-  if (items.length === 0) byResource.delete(key);
-  else byResource.set(key, items);
-};
-
-const emit = (): void => {
-  for (const listener of listeners) listener();
-};
-
-export const subscribeLanguageDiagnostics = (listener: () => void): (() => void) => {
-  listeners.add(listener);
-  return () => {
-    listeners.delete(listener);
+export function createLanguageDiagnostics(panels: ReturnType<typeof getWorkbenchPanelSession>) {
+  type ResourceDiagnostics = {
+    byProvider: Map<string, { generation: number; items: VarinLanguageDiagnostic[] }>;
+    snapshot: readonly VarinLanguageDiagnostic[];
   };
-};
+  const workspaces = new Map<string, Map<string, ResourceDiagnostics>>();
+  const listeners = new Set<() => void>();
+  const emit = (): void => { for (const listener of listeners) listener(); };
 
-export const getLanguageDiagnosticsForResource = (
-  workspaceId: string,
-  resourceId: string,
-): readonly VarinLanguageDiagnostic[] => (
-  byResource.get(resourceKey(workspaceId, resourceId)) ?? EMPTY_DIAGNOSTICS
-);
-
-const publish = (workspaceId: string): void => {
-  const items = [];
-  for (const [key, diagnostics] of byKey) {
-    if (!key.startsWith(`${workspaceId}\0`)) continue;
-    for (const item of diagnostics) {
-      if (item.severity === 'hint') continue;
-      const next: {
-        resourceId: string;
-        message: string;
-        severity: 'error' | 'warning' | 'info';
-        line?: number;
-        column?: number;
-      } = {
-        resourceId: item.resource.resourceId,
-        message: item.message,
-        severity: item.severity === 'error' || item.severity === 'warning' ? item.severity : 'info',
-      };
-      if (Number.isFinite(item.range.start.line)) next.line = item.range.start.line + 1;
-      if (Number.isFinite(item.range.start.character)) next.column = item.range.start.character + 1;
-      items.push(next);
+  const publish = (workspaceId: string, resources: Map<string, ResourceDiagnostics>): void => {
+    const items: Extract<WorkbenchProblemsSnapshot, { status: 'ready' }>['items'] = [];
+    for (const { snapshot } of resources.values()) {
+      for (const diagnostic of snapshot) {
+        const { resource, message, severity, range } = diagnostic;
+        if (severity === 'hint') continue;
+        items.push({
+          resourceId: resource.resourceId,
+          message,
+          severity: severity === 'error' || severity === 'warning' ? severity : 'info',
+          ...(Number.isFinite(range.start.line) && { line: range.start.line + 1 }),
+          ...(Number.isFinite(range.start.character) && { column: range.start.character + 1 }),
+        });
+      }
     }
-  }
-  if (items.length === 0) {
-    setWorkbenchProblems(workspaceId, { status: 'empty' });
+    panels.setProblems(workspaceId, items.length ? { status: 'ready', items } : { status: 'empty' });
     emit();
-    return;
-  }
-  setWorkbenchProblems(workspaceId, { status: 'ready', items });
-  emit();
-};
+  };
 
-export const replaceLanguageDiagnostics = (
-  workspaceId: string,
-  languageId: string,
-  resourceId: string,
-  items: VarinLanguageDiagnostic[],
-  acceptedVersion: (resourceId: string, documentVersion: number) => boolean,
-  owner?: { providerId: string; generation: number },
-): void => {
-  const providerId = owner?.providerId ?? items[0]?.providerId ?? 'legacy';
-  const generation = owner?.generation ?? items[0]?.generation ?? 0;
-  const key = recordKey(workspaceId, resourceId, languageId, providerId, generation);
-  const accepted = items.filter((item) => acceptedVersion(item.resource.resourceId, item.documentVersion));
-  if (items.length > 0 && accepted.length === 0) {
-    return;
-  }
-  if (accepted.length === 0) {
-    byKey.delete(key);
-  } else {
-    byKey.set(key, accepted);
-  }
-  rebuildResourceSnapshot(workspaceId, resourceId);
-  publish(workspaceId);
-};
-
-export const clearLanguageDiagnosticsForWorkspace = (workspaceId: string): void => {
-  for (const [key] of byKey) {
-    if (key.startsWith(`${workspaceId}\0`)) byKey.delete(key);
-  }
-  for (const [key] of byResource) {
-    if (key.startsWith(`${workspaceId}\0`)) byResource.delete(key);
-  }
-  setWorkbenchProblems(workspaceId, { status: 'empty' });
-  emit();
-};
-
-export const resetLanguageDiagnostics = (): void => {
-  byKey.clear();
-  byResource.clear();
-  emit();
-};
+  return {
+    subscribe(listener: () => void): () => void {
+      listeners.add(listener);
+      return () => { listeners.delete(listener); };
+    },
+    get(workspaceId: string, resourceId: string): readonly VarinLanguageDiagnostic[] {
+      return workspaces.get(workspaceId)?.get(resourceId)?.snapshot ?? EMPTY_DIAGNOSTICS;
+    },
+    replace(
+      workspaceId: string,
+      languageId: string,
+      resourceId: string,
+      items: VarinLanguageDiagnostic[],
+      acceptedVersion: (resourceId: string, documentVersion: number) => boolean,
+      owner?: { providerId: string; generation: number },
+    ): void {
+      const accepted = items.filter(item => acceptedVersion(item.resource.resourceId, item.documentVersion));
+      if (items.length > 0 && accepted.length === 0) return;
+      const providerId = owner?.providerId ?? items[0]?.providerId ?? 'legacy';
+      const generation = owner?.generation ?? items[0]?.generation ?? 0;
+      const key = `${languageId}\0${providerId}`;
+      let resources = workspaces.get(workspaceId);
+      let resource = resources?.get(resourceId);
+      const previous = resource?.byProvider.get(key);
+      if (previous && generation < previous.generation) return;
+      if (!resource && !accepted.length) return;
+      if (!resources) workspaces.set(workspaceId, resources = new Map());
+      if (!resource) resources.set(resourceId, resource = { byProvider: new Map(), snapshot: EMPTY_DIAGNOSTICS });
+      resource.byProvider.set(key, { generation, items: accepted });
+      resource.snapshot = [...resource.byProvider.values()].flatMap(value => value.items);
+      if (!resource.snapshot.length) resource.snapshot = EMPTY_DIAGNOSTICS;
+      publish(workspaceId, resources);
+    },
+    reset(): void {
+      const workspacesToClear = [...workspaces.keys()];
+      workspaces.clear();
+      for (const workspaceId of workspacesToClear) panels.setProblems(workspaceId, { status: 'empty' });
+      if (workspacesToClear.length > 0) emit();
+    },
+  };
+}

@@ -12,15 +12,7 @@ import type {
 import { getDocumentRegistry } from '@/lib/documents/session';
 import type { DocumentRegistry } from '@/lib/documents/registry';
 import type { DocumentIdentity, DocumentRecord } from '@/lib/documents/types';
-import {
-  getLanguageDiagnosticsForResource,
-  subscribeLanguageDiagnostics,
-} from '@/lib/language-services/diagnostics-registry';
 import { languageIdsFromResourceId } from '@/lib/language-services/language-id';
-import {
-  getLanguageProviderStatus,
-  subscribeLanguageProviderStatus,
-} from '@/lib/language-services/provider-status-registry';
 import { getLanguageSession } from '@/lib/language-services/session';
 import { applyLanguageWorkspaceEdit } from '@/lib/language-services/workspace-edit-application';
 import { formatMessage, useI18nStore, type I18nKey, type I18nParams } from '@/lib/i18n';
@@ -143,6 +135,7 @@ export class MonacoLanguageBridge {
   private readonly diagnosticsFor: (identity: DocumentIdentity) => readonly VarinLanguageDiagnostic[];
   private readonly flushDocumentSync: (identity: DocumentIdentity) => Promise<void>;
   private readonly getLanguage: () => LanguageServicesAPI | null;
+  private readonly providerStatuses: ReturnType<typeof getLanguageSession>['providerStatuses'];
   private readonly documentRegistry: () => DocumentRegistry;
   private readonly modelRegistry: FileEditorModelRegistry;
   private readonly monaco: MonacoRuntime;
@@ -164,6 +157,7 @@ export class MonacoLanguageBridge {
     this.monaco = options.monaco;
     this.modelRegistry = options.modelRegistry;
     const session = getLanguageSession();
+    this.providerStatuses = session.providerStatuses;
     this.acquireDocument = options.acquireDocument ?? session.acquireLanguageDocument;
     this.releaseDocument = options.releaseDocument ?? session.releaseLanguageDocument;
     this.notifyDocumentChange = options.notifyDocumentChange ?? session.notifyLanguageDocumentChange;
@@ -172,15 +166,15 @@ export class MonacoLanguageBridge {
     this.flushDocumentSync = session.flushLanguageDocumentSync;
     this.documentRegistry = options.getDocumentRegistry ?? getDocumentRegistry;
     this.diagnosticsFor = options.diagnosticsFor ?? ((identity) => (
-      getLanguageDiagnosticsForResource(identity.workspaceId, identity.resourceId)
+      session.diagnostics.get(identity.workspaceId, identity.resourceId)
     ));
     this.subscribeDocument = options.subscribeDocument ?? ((identity, listener) => (
       this.documentRegistry().subscribe(identity, listener)
     ));
-    this.unsubscribeDiagnostics = (options.subscribeDiagnostics ?? subscribeLanguageDiagnostics)(
+    this.unsubscribeDiagnostics = (options.subscribeDiagnostics ?? session.diagnostics.subscribe)(
       () => this.refreshAllMarkers(),
     );
-    this.unsubscribeProviderStatus = (options.subscribeProviderStatus ?? subscribeLanguageProviderStatus)(
+    this.unsubscribeProviderStatus = (options.subscribeProviderStatus ?? this.providerStatuses.subscribe)(
       () => this.refreshProviderConfigurations(),
     );
     const openResource = (resource: VarinResourceReference, selection?: IRange | IPosition): boolean => {
@@ -362,8 +356,8 @@ export class MonacoLanguageBridge {
     const onType: string[] = [];
     for (const entry of this.entriesByModel.values()) {
       if (entry.monacoLanguageId !== monacoLanguageId) continue;
-      const status = getLanguageProviderStatus(entry.identity.workspaceId, entry.languageId);
-      if (status.status !== 'ready' && status.status !== 'degraded') continue;
+      const status = this.providerStatuses.get(entry.identity.workspaceId, entry.languageId);
+      if (status?.status !== 'ready' && status?.status !== 'degraded') continue;
       completion.push(...(status.features?.completionTriggerCharacters ?? []));
       signature.push(...(status.features?.signatureHelpTriggerCharacters ?? []));
       signatureRetrigger.push(...(status.features?.signatureHelpRetriggerCharacters ?? []));

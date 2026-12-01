@@ -1,3 +1,4 @@
+import { getHostSessionResource } from '@varin/application-client';
 import type {
   WorkbenchOutputSnapshot,
   WorkbenchPanelId,
@@ -5,101 +6,68 @@ import type {
   WorkbenchProblemsSnapshot,
 } from './types';
 
-type PanelSession = {
+type PanelSnapshot = {
   layout: WorkbenchPanelLayout;
   problems: WorkbenchProblemsSnapshot;
   output: WorkbenchOutputSnapshot;
 };
 
-const sessions = new Map<string, PanelSession>();
-const listeners = new Set<() => void>();
-
-const emit = (): void => {
-  for (const listener of listeners) listener();
-};
-
-const defaultLayout = (workspaceId: string): WorkbenchPanelLayout => ({
-  workspaceId,
-  visible: false,
-  activePanelId: 'terminal',
-  size: 0.3,
+const defaults = (workspaceId: string): PanelSnapshot => ({
+  layout: { workspaceId, visible: false, activePanelId: 'terminal', size: 0.3 },
+  problems: { status: 'empty' },
+  output: { status: 'empty' },
 });
 
-const EMPTY_PROBLEMS: WorkbenchProblemsSnapshot = { status: 'empty' };
-const EMPTY_OUTPUT: WorkbenchOutputSnapshot = { status: 'empty' };
+export const HIDDEN_WORKBENCH_PANEL = defaults('');
+const panelSessionKey = Symbol('editor workbench panels');
 
-const getSession = (workspaceId: string): PanelSession => {
-  const existing = sessions.get(workspaceId);
-  if (existing) return existing;
-  const created: PanelSession = {
-    layout: defaultLayout(workspaceId),
-    problems: { status: 'empty' },
-    output: { status: 'empty' },
+function createWorkbenchPanelSession(signal: AbortSignal) {
+  type Entry = { snapshot: PanelSnapshot; listeners: Set<() => void> };
+  const entries = new Map<string, Entry>();
+  const getEntry = (workspaceId: string): Entry => {
+    let entry = entries.get(workspaceId);
+    if (!entry) {
+      entry = { snapshot: defaults(workspaceId), listeners: new Set() };
+      if (!signal.aborted) entries.set(workspaceId, entry);
+    }
+    return entry;
   };
-  sessions.set(workspaceId, created);
-  return created;
-};
 
-export const subscribeWorkbenchPanels = (listener: () => void): (() => void) => {
-  listeners.add(listener);
-  return () => {
-    listeners.delete(listener);
+  const update = (entry: Entry, patch: Partial<PanelSnapshot>): void => {
+    if (signal.aborted) return;
+    entry.snapshot = { ...entry.snapshot, ...patch };
+    for (const listener of entry.listeners) listener();
   };
-};
 
-export const peekWorkbenchPanelLayout = (workspaceId: string | undefined): WorkbenchPanelLayout | undefined => (
-  workspaceId ? sessions.get(workspaceId)?.layout : undefined
-);
+  signal.addEventListener('abort', () => entries.clear(), { once: true });
+  return {
+    getSnapshot: (workspaceId: string): PanelSnapshot => entries.get(workspaceId)?.snapshot ?? HIDDEN_WORKBENCH_PANEL,
+    subscribe(workspaceId: string, listener: () => void): () => void {
+      if (signal.aborted) return () => {};
+      const entry = getEntry(workspaceId);
+      entry.listeners.add(listener);
+      return () => { entry.listeners.delete(listener); };
+    },
+    setLayout(workspaceId: string, patch: Partial<Omit<WorkbenchPanelLayout, 'workspaceId'>>): WorkbenchPanelLayout {
+      const entry = getEntry(workspaceId);
+      const current = entry.snapshot.layout;
+      const layout = { ...current, ...patch };
+      if (layout.visible === current.visible && layout.activePanelId === current.activePanelId && layout.size === current.size) {
+        return current;
+      }
+      update(entry, { layout });
+      return layout;
+    },
+    setProblems(workspaceId: string, problems: WorkbenchProblemsSnapshot): void {
+      update(getEntry(workspaceId), { problems });
+    },
+    setOutput(workspaceId: string, output: WorkbenchOutputSnapshot): void {
+      update(getEntry(workspaceId), { output });
+    },
+  };
+}
 
-export const getWorkbenchPanelLayout = (workspaceId: string): WorkbenchPanelLayout => getSession(workspaceId).layout;
+export const getWorkbenchPanelSession = () => getHostSessionResource(panelSessionKey, createWorkbenchPanelSession);
 
-export const setWorkbenchPanelLayout = (
-  workspaceId: string,
-  patch: Partial<Omit<WorkbenchPanelLayout, 'workspaceId'>>,
-): WorkbenchPanelLayout => {
-  const session = getSession(workspaceId);
-  const next = { ...session.layout, ...patch, workspaceId };
-  if (
-    next.visible === session.layout.visible
-    && next.activePanelId === session.layout.activePanelId
-    && next.size === session.layout.size
-  ) {
-    return session.layout;
-  }
-  session.layout = next;
-  emit();
-  return next;
-};
-
-export const showWorkbenchPanel = (workspaceId: string, panelId: WorkbenchPanelId): WorkbenchPanelLayout => (
-  setWorkbenchPanelLayout(workspaceId, { visible: true, activePanelId: panelId })
-);
-
-export const hideWorkbenchPanel = (workspaceId: string): WorkbenchPanelLayout => (
-  setWorkbenchPanelLayout(workspaceId, { visible: false })
-);
-
-export const getWorkbenchProblems = (workspaceId: string): WorkbenchProblemsSnapshot => (
-  sessions.get(workspaceId)?.problems ?? EMPTY_PROBLEMS
-);
-
-export const setWorkbenchProblems = (workspaceId: string, snapshot: WorkbenchProblemsSnapshot): void => {
-  const session = getSession(workspaceId);
-  session.problems = snapshot;
-  emit();
-};
-
-export const getWorkbenchOutput = (workspaceId: string): WorkbenchOutputSnapshot => (
-  sessions.get(workspaceId)?.output ?? EMPTY_OUTPUT
-);
-
-export const setWorkbenchOutput = (workspaceId: string, snapshot: WorkbenchOutputSnapshot): void => {
-  const session = getSession(workspaceId);
-  session.output = snapshot;
-  emit();
-};
-
-export const resetWorkbenchPanelsForRuntimeSwitch = (): void => {
-  sessions.clear();
-  emit();
-};
+export const showWorkbenchPanel = (workspaceId: string, panelId: WorkbenchPanelId): WorkbenchPanelLayout =>
+  getWorkbenchPanelSession().setLayout(workspaceId, { visible: true, activePanelId: panelId });

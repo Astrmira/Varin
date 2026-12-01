@@ -7,17 +7,10 @@ import { LanguageServicesError } from '@varin/application-client';
 import { getDocumentRegistry } from '@/lib/documents/session';
 import type { DocumentIdentity } from '@/lib/documents/types';
 import { getHostSessionResource, subscribeRuntimeEndpointWillChange } from '@varin/application-client';
-import {
-  clearLanguageDiagnosticsForWorkspace,
-  replaceLanguageDiagnostics,
-  resetLanguageDiagnostics,
-} from './diagnostics-registry';
+import { getWorkbenchPanelSession } from '@/lib/workbench/editors/panels';
+import { createLanguageDiagnostics } from './diagnostics-registry';
 import { languageIdFromResourceId } from './language-id';
-import {
-  clearLanguageProviderStatusForWorkspace,
-  replaceLanguageProviderStatus,
-  resetLanguageProviderStatus,
-} from './provider-status-registry';
+import { createLanguageProviderStatuses } from './provider-status-registry';
 
 type OpenEditor = {
   identity: DocumentIdentity;
@@ -30,6 +23,8 @@ type OpenEditor = {
 const languageBinding = Symbol('workbench language session');
 
 function createLanguageSession(signal: AbortSignal) {
+  const diagnostics = createLanguageDiagnostics(getWorkbenchPanelSession());
+  const providerStatuses = createLanguageProviderStatuses();
   let bound: LanguageServicesAPI | null = null;
   const openEditors = new Map<string, OpenEditor>();
   const workspaceSubscriptions = new Map<string, Subscription>();
@@ -56,7 +51,7 @@ function createLanguageSession(signal: AbortSignal) {
   };
 
   const handleProviderStatus = (snapshot: Extract<VarinLanguageServiceEvent, { kind: 'status' }>['snapshot']): void => {
-    replaceLanguageProviderStatus(snapshot);
+    if (!providerStatuses.replace(snapshot)) return;
     if (snapshot.status === 'absent') {
       if (snapshot.generation === undefined) return;
       for (const open of openEditors.values()) {
@@ -88,7 +83,7 @@ function createLanguageSession(signal: AbortSignal) {
       handleProviderStatus(event.snapshot);
       return;
     }
-    replaceLanguageDiagnostics(
+    diagnostics.replace(
       event.workspaceId,
       event.languageId,
       event.resourceId,
@@ -162,16 +157,11 @@ function createLanguageSession(signal: AbortSignal) {
     documentSyncQueues.clear();
     unsubscribeEndpoint?.();
     unsubscribeEndpoint = null;
-    const workspaceIds = collectWorkspaceIds();
     for (const subscription of workspaceSubscriptions.values()) subscription.close();
     workspaceSubscriptions.clear();
     openEditors.clear();
-    for (const workspaceId of workspaceIds) {
-      clearLanguageDiagnosticsForWorkspace(workspaceId);
-      clearLanguageProviderStatusForWorkspace(workspaceId);
-    }
-    resetLanguageDiagnostics();
-    resetLanguageProviderStatus();
+    diagnostics.reset();
+    providerStatuses.reset();
   };
 
   const bindLanguageServices = (language: LanguageServicesAPI): void => {
@@ -250,10 +240,9 @@ function createLanguageSession(signal: AbortSignal) {
 
   const getBoundLanguageServices = (): LanguageServicesAPI | null => bound;
   signal.addEventListener('abort', resetLanguageServices, { once: true });
-  return { bindLanguageServices, acquireLanguageDocument, releaseLanguageDocument, notifyLanguageDocumentChange,
+  return { diagnostics, providerStatuses, bindLanguageServices, acquireLanguageDocument, releaseLanguageDocument, notifyLanguageDocumentChange,
     notifyLanguageDocumentSave, flushLanguageDocumentSync, resetLanguageServices, getBoundLanguageServices };
 }
 
 export const getLanguageSession = () => getHostSessionResource(languageBinding, createLanguageSession);
 export const bindLanguageServices = (api: LanguageServicesAPI): void => getLanguageSession().bindLanguageServices(api);
-export const getBoundLanguageServices = (): LanguageServicesAPI | null => getLanguageSession().getBoundLanguageServices();

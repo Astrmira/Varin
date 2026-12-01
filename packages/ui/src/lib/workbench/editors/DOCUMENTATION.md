@@ -10,14 +10,15 @@ this kernel; they do not own document buffers, disk revisions, or layout schema.
 - `persist.ts` — runtime+workspace local snapshot, 400ms structural debounce, pagehide/freeze flush,
   in-memory last-good. Cursor/scroll patches update last-good without scheduling a write.
 - `session.ts` — Map by workspaceId. `peekEditorWorkbench` never creates. Persist failure/malformed
-  keeps last-good and does not write empty over the failed snapshot. Runtime switch resets the map.
+  keeps last-good. Each Host session owns its editor groups and releases them on retirement.
 - `providers.ts` — enabled provider selection, user association, text fallback, and disable without
   background work. A provider that declares no languages, filenames, or fallback is never selected
   by resolution and is reachable only through an explicit request.
 - `commands.ts` / `context-keys.ts` / `menus.ts` — owner-scoped commands, per-key context subscribe,
   `when` menu projection. The Monaco command service adapts the focused editor into these contracts;
   the user-facing command catalog remains the Varin surface-command registry.
-- `panels.ts` — terminal/problems/output container; empty is distinct from failure
+- `panels.ts` — a workspace snapshot for terminal, problems, and output. Status updates reach
+  the workspace panel independently of layout changes.
 - `view-state-core.ts` — framework-neutral provider ID/schema/JSON state and selection summary
 - `view-state.ts` — mobile/embedded CodeMirror capture and restore; desktop/Web Monaco owns its payload
 
@@ -50,8 +51,9 @@ migrates to `session` while extension-contributed secondary views are preserved.
 
 The Agent Files surface and the official IDE Workbench both mount this kernel. `FilesView` is now
 only a composition of `SidebarFilesTree` and `EditorWorkbenchArea`; it owns no second document or
-tab model. `useFilesExplorerStore` persists expanded directories and performs a one-time migration
-of legacy open paths into Editor Workbench.
+tab model. [File explorer layout](file-explorer-layout.ts) restores expanded directories from the
+device by Host and source identity. Its connection owns pending UI actions. It consumes legacy open
+paths once when moving them into Editor Workbench.
 
 Adjacent material views share the same tab/view state. PDF reading location is provider state;
 Markdown preview scroll, browser URL/available scroll, and diff layout are view state. The browser
@@ -69,6 +71,10 @@ The official IDE layout is a versioned split/stack/editor-area document stored b
 `varin.workbench.layout` v1 Host service in profile/workspace-scoped extension storage. Missing
 and empty documents use the distribution default without writing it; malformed/read failures keep
 the last valid in-memory document and surface a diagnostic instead of replacing Host state.
+Each workspace sends one layout save at a time through its original Host. A resize made during a save
+uses the revision returned by that save. The connection switch waits for pending layout writes and
+leaves the layout on the original connection if saving fails. The user can retry or discard the
+pending edit and reload the saved layout.
 
 The IDE offers region navigation from allocated content width and temporary reading focus. Focus
 changes visible placement only; returning restores the saved visibility and split weights. A resize
@@ -82,8 +88,10 @@ Stale diagnostic versions are dropped. Hidden search views do not start language
 Run, debug, and test live in `lib/run-debug`. The Application Host owns DAP adapters, test
 providers, and task processes; renderers never start a debugger. One set of workspace
 SSE subscriptions serves the visible Run panel and editor decorations in the active Host session.
-The last consumer releases the streams. Host retirement also drops the language document queues
-and Monaco language bridge, so pending events and late editor cleanup stay with the original owner.
+The last consumer releases the streams. Language document queues, provider status, diagnostics, and
+the Monaco language bridge belong to the selected connection. Monaco, CodeMirror, and the Problems
+panel project diagnostics from that owner. Provider generations prevent retired diagnostics from
+overwriting a newer result for the same resource.
 Agent attachments may cite a test failure or stack frame as prompt
 text; they never grant process, debug, or test-runner capability.
 

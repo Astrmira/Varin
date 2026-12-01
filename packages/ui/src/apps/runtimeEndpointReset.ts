@@ -1,17 +1,13 @@
 import type { RuntimeEndpointChangedDetail } from '@varin/application-client';
 import { syncDesktopSettings } from '@/lib/persistence';
 import { useAutoReviewStore } from '@/stores/useAutoReviewStore';
-import { useFilesExplorerStore } from '@/stores/useFilesExplorerStore';
 import { resetEditorWorkbenchForRuntimeSwitch } from '@/lib/workbench/editors/session';
-import { resetIdeWorkbenchLayoutForRuntimeSwitch } from '@/lib/workbench/ide-layout';
 import { useUIStore } from '@/stores/useUIStore';
 
 export const resetAppForRuntimeEndpointChange = (detail: RuntimeEndpointChangedDetail): void => {
   useUIStore.getState().prepareForRuntimeSwitch(detail.previousRuntimeKey);
   useAutoReviewStore.getState().stopAll();
-  useFilesExplorerStore.getState().resetForRuntimeSwitch(detail.runtimeKey);
   resetEditorWorkbenchForRuntimeSwitch();
-  resetIdeWorkbenchLayoutForRuntimeSwitch();
   useUIStore.getState().restoreForRuntimeSwitch(detail.runtimeKey);
   queueMicrotask(() => void syncDesktopSettings());
 };

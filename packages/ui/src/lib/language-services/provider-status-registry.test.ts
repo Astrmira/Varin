@@ -1,21 +1,15 @@
-import { afterEach, describe, expect, test, vi } from 'vitest';
+import { describe, expect, test, vi } from 'vitest';
 
-import {
-  getLanguageProviderStatus,
-  replaceLanguageProviderStatus,
-  resetLanguageProviderStatus,
-  subscribeLanguageProviderStatus,
-} from './provider-status-registry';
+import { createLanguageProviderStatuses } from './provider-status-registry';
 
 const workspaceId = 'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa';
 
-afterEach(() => resetLanguageProviderStatus());
-
 describe('language provider status registry', () => {
   test('keeps the newest provider generation and exposes trigger capabilities', () => {
+    const statuses = createLanguageProviderStatuses();
     const listener = vi.fn();
-    const unsubscribe = subscribeLanguageProviderStatus(listener);
-    replaceLanguageProviderStatus({
+    const unsubscribe = statuses.subscribe(listener);
+    statuses.replace({
       status: 'ready',
       workspaceId,
       languageId: 'typescript',
@@ -23,7 +17,7 @@ describe('language provider status registry', () => {
       generation: 3,
       features: { completionTriggerCharacters: ['.'] },
     });
-    replaceLanguageProviderStatus({
+    statuses.replace({
       status: 'ready',
       workspaceId,
       languageId: 'typescript',
@@ -31,14 +25,14 @@ describe('language provider status registry', () => {
       generation: 3,
       features: { completionTriggerCharacters: ['.', ':'] },
     });
-    replaceLanguageProviderStatus({
+    statuses.replace({
       status: 'absent',
       workspaceId,
       languageId: 'typescript',
       providerId: 'fixture',
       generation: 2,
     });
-    expect(getLanguageProviderStatus(workspaceId, 'typescript')).toMatchObject({
+    expect(statuses.get(workspaceId, 'typescript')).toMatchObject({
       status: 'ready',
       generation: 3,
       features: { completionTriggerCharacters: ['.', ':'] },

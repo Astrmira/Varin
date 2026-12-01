@@ -1,5 +1,6 @@
 import { getEditorResourceWorkspace } from '@/lib/workbench/editors/resource-workspace';
 import React from 'react';
+import { subscribeRuntimeEndpointChanged } from '@varin/application-client';
 import { useWorkbenchShellActive } from '@/lib/workbench/shell-activity';
 import {
   Dialog,
@@ -33,7 +34,7 @@ import {
 import { useEditorWorkbench } from '@/lib/workbench/editors/hooks';
 import { activeEditorTab, listEditorGroups } from '@/lib/workbench/editors/groups';
 import type { EditorTab } from '@/lib/workbench/editors/types';
-import { useFilesExplorerStore } from '@/stores/useFilesExplorerStore';
+import { getFileExplorerLayout } from '@/lib/workbench/editors/file-explorer-layout';
 import { registerWorkbenchCommand } from '@/lib/workbench/editors/commands';
 import { setWorkbenchContextKey } from '@/lib/workbench/editors/context-keys';
 import { registerWorkbenchMenuItem } from '@/lib/workbench/editors/menus';
@@ -45,6 +46,7 @@ export const EditorWorkbenchArea: React.FC<{ showPanel?: boolean }> = ({ showPan
   const shellActive = useWorkbenchShellActive();
   const { isMobile, isTablet } = useDeviceInfo();
   const workspaceId = useWorkbenchWorkspaceId();
+  const explorerLayout = React.useSyncExternalStore(subscribeRuntimeEndpointChanged, getFileExplorerLayout, getFileExplorerLayout);
   const localRoot = useEffectiveDirectory() ?? '';
   const resourceWorkspace = getEditorResourceWorkspace(workspaceId);
   const root = resourceWorkspace?.location.root ?? localRoot;
@@ -75,9 +77,9 @@ export const EditorWorkbenchArea: React.FC<{ showPanel?: boolean }> = ({ showPan
   }, [closingTab, workspaceId]);
 
   React.useEffect(() => {
-    if (!shellActive || !workspaceId || !root) return;
+    if (!shellActive || !workspaceId || !root || explorerLayout.signal.aborted) return;
     if (resourceWorkspace) { ensureEditorWorkbench(workspaceId); return; }
-    const legacy = useFilesExplorerStore.getState().consumeLegacyEditorTabs(root);
+    const legacy = explorerLayout.consumeLegacyEditorTabs(root);
     const resourceIds = legacy.openPaths
       .map((path) => resourceIdFromWorkspacePath(root, path))
       .filter((resourceId): resourceId is string => resourceId !== null && resourceId.length > 0);
@@ -88,7 +90,7 @@ export const EditorWorkbenchArea: React.FC<{ showPanel?: boolean }> = ({ showPan
       resourceIds,
       ...(selectedResourceId ? { selectedResourceId } : {}),
     });
-  }, [root, workspaceId, shellActive, resourceWorkspace]);
+  }, [root, workspaceId, shellActive, resourceWorkspace, explorerLayout]);
 
   React.useEffect(() => {
     if (!shellActive) return;

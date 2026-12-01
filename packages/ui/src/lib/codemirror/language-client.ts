@@ -3,17 +3,12 @@ import { autocompletion, type Completion } from '@codemirror/autocomplete';
 import { linter, type Diagnostic } from '@codemirror/lint';
 import type { Extension } from '@codemirror/state';
 import { hoverTooltip, type EditorView } from '@codemirror/view';
-import type { VarinLanguageDiagnostic } from '@varin/application-client';
-import { getBoundLanguageServices } from '@/lib/language-services/session';
-import {
-  getLanguageDiagnosticsForResource,
-  subscribeLanguageDiagnostics,
-} from '@/lib/language-services/diagnostics-registry';
+import { subscribeRuntimeEndpointChanged } from '@varin/application-client';
+import { getLanguageSession } from '@/lib/language-services/session';
+import { EMPTY_DIAGNOSTICS } from '@/lib/language-services/diagnostics-registry';
 import { languageIdFromResourceId } from '@/lib/language-services/language-id';
 import { useDocumentRecord } from '@/lib/documents/hooks';
 import type { DocumentIdentity } from '@/lib/documents/types';
-
-const EMPTY_DIAGNOSTICS: readonly VarinLanguageDiagnostic[] = [];
 
 // This deliberately implements the mobile/embedded CodeMirror subset of the
 // shared Host language DTO. Desktop/Web file tabs use MonacoLanguageBridge.
@@ -34,11 +29,12 @@ const plainSnippet = (value: string): string => value
 
 export const useDocumentLanguageExtensions = (identity: DocumentIdentity | undefined): Extension[] => {
   const record = useDocumentRecord(identity);
-  const language = getBoundLanguageServices();
+  const session = React.useSyncExternalStore(subscribeRuntimeEndpointChanged, getLanguageSession, getLanguageSession);
+  const language = session.getBoundLanguageServices();
   const diagnostics = React.useSyncExternalStore(
-    subscribeLanguageDiagnostics,
+    session.diagnostics.subscribe,
     () => (identity
-      ? getLanguageDiagnosticsForResource(identity.workspaceId, identity.resourceId)
+      ? session.diagnostics.get(identity.workspaceId, identity.resourceId)
       : EMPTY_DIAGNOSTICS),
     () => EMPTY_DIAGNOSTICS,
   );

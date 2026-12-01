@@ -1,21 +1,12 @@
-import { afterEach, describe, expect, test } from 'vitest';
+import { describe, expect, test } from 'vitest';
 import {
   languageIdFromResourceId,
   languageIdsFromResourceId,
   monacoLanguageIdForHostLanguage,
   monacoLanguageIdFromResourceId,
 } from './language-id';
-import {
-  getLanguageDiagnosticsForResource,
-  replaceLanguageDiagnostics,
-  resetLanguageDiagnostics,
-} from './diagnostics-registry';
-import { resetWorkbenchPanelsForRuntimeSwitch } from '@/lib/workbench/editors/panels';
-
-afterEach(() => {
-  resetLanguageDiagnostics();
-  resetWorkbenchPanelsForRuntimeSwitch();
-});
+import { createLanguageDiagnostics } from './diagnostics-registry';
+import { getWorkbenchPanelSession } from '@/lib/workbench/editors/panels';
 
 test('Monaco tokenization aliases JSX host language identifiers without changing Host IDs', () => {
   expect(monacoLanguageIdForHostLanguage('typescriptreact')).toBe('typescript');
@@ -58,6 +49,7 @@ describe('language id', () => {
 
 describe('language diagnostics registry', () => {
   test('keeps previous diagnostics when a newer version is stale', () => {
+    const { get: getLanguageDiagnosticsForResource, replace: replaceLanguageDiagnostics } = createLanguageDiagnostics(getWorkbenchPanelSession());
     const accepted = (resourceId: string, documentVersion: number) => (
       resourceId === 'a.ts' && documentVersion === 1
     );
@@ -87,6 +79,7 @@ describe('language diagnostics registry', () => {
   });
 
   test('clears a resource when the language server publishes an empty diagnostic set', () => {
+    const { get: getLanguageDiagnosticsForResource, replace: replaceLanguageDiagnostics } = createLanguageDiagnostics(getWorkbenchPanelSession());
     replaceLanguageDiagnostics('ws', 'typescript', 'a.ts', [{
       resource: { workspaceId: 'ws', resourceId: 'a.ts' },
       documentVersion: 1,
@@ -99,6 +92,7 @@ describe('language diagnostics registry', () => {
   });
 
   test('keeps each unchanged resource snapshot referentially stable for React subscribers', () => {
+    const { get: getLanguageDiagnosticsForResource, replace: replaceLanguageDiagnostics } = createLanguageDiagnostics(getWorkbenchPanelSession());
     const firstEmpty = getLanguageDiagnosticsForResource('ws', 'a.ts');
     expect(getLanguageDiagnosticsForResource('ws', 'a.ts')).toBe(firstEmpty);
 

@@ -16,7 +16,7 @@ import {
   peekEditorWorkbench,
   subscribeEditorWorkbench,
 } from '@/lib/workbench/editors/session';
-import { getWorkbenchProblems, showWorkbenchPanel } from '@/lib/workbench/editors/panels';
+import { getWorkbenchPanelSession } from '@/lib/workbench/editors/panels';
 import { useDirectoryStore } from '@/stores/useDirectoryStore';
 import {
   activateEditorContextOwner,
@@ -99,6 +99,7 @@ export const AgentEditorCoordinator: React.FC = () => {
   }, [directory, editorSession, nativeWorkspace, runtimeKey, sessionId, snapshot?.activeRun?.id, snapshot?.launch?.selection.source, toolExecutions, workspaceId]);
 
   React.useEffect(() => {
+    const panels = getWorkbenchPanelSession();
     const notify = (status: 'missing-editor' | 'missing-selection' | 'missing-document' | 'wrong-runtime' | 'no-session') => {
       toast.error(t(ATTACH_ERROR_KEYS[status]));
     };
@@ -125,7 +126,7 @@ export const AgentEditorCoordinator: React.FC = () => {
           notify('no-session');
           return;
         }
-        const problems = getWorkbenchProblems(workspaceId);
+        const { problems } = panels.getSnapshot(workspaceId);
         const item = problems.status === 'ready' ? problems.items[0] : undefined;
         if (!item) {
           notify('missing-document');
@@ -158,7 +159,7 @@ export const AgentEditorCoordinator: React.FC = () => {
         void openThreadFromNavigation(link.thread);
       }),
       registerWorkbenchCommand('varin.editor.showChanges', OWNER, () => {
-        if (!editorSession.signal.aborted && workspaceId) showWorkbenchPanel(workspaceId, 'changes');
+        if (workspaceId) panels.setLayout(workspaceId, { visible: true, activePanelId: 'changes' });
       }),
       registerWorkbenchMenuItem({
         id: 'varin.editor.attachActiveFile',
