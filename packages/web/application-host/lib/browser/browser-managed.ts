@@ -8,14 +8,14 @@ import {
   type BrowserPageUsage, type BrowserReadRequest, type BrowserResource, type BrowserResourceBinding,
   type BrowserResourceCapability, type BrowserUseScope,
 } from '@varin/protocol';
-import { ManagedTargetClient, managedEndpointIdentity, type ManagedRemoteTargetRegistry } from '../harness/managed-remote-client.js';
-import type { ManagedHostSourceOwner } from '../harness/managed-remote-types.js';
+import { ManagedTargetClient, managedEndpointIdentity, type ManagedRemoteTargetRegistry } from '../resource-nodes/managed-remote-client.js';
+import type { ManagedHostSourceOwner } from '../resource-nodes/managed-remote-types.js';
 import { deferToolJsonSchema } from '../models/schema.js';
 import type { BrowserResources } from './browser-resources.js';
 import type { BrowserManagementSnapshot, BrowserSettingsSnapshot } from '@varin/protocol';
 import type { BrowserSettingsOwner } from './browser-settings.js';
 import { probeBrowserConnection } from './browser-settings.js';
-import { EgressError } from '../harness/egress.js';
+import { EgressError } from '../egress/egress.js';
 
 const base = '/api/harness/managed-execution/v1/browser';
 const relative = '/browser';

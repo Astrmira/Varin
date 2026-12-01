@@ -2,11 +2,11 @@
 import { randomUUID } from 'node:crypto';
 import { isDeepStrictEqual } from 'node:util';
 import type { AgentRuntimeClient, McpPreparation } from './agent-runtime-client.js';
-import type { ManagedSourceAddress } from '../harness/managed-remote-types.js';
-import type { ManagedSourceClient } from '../harness/managed-remote-client.js';
+import type { ManagedSourceAddress } from '../resource-nodes/managed-remote-types.js';
+import type { ManagedSourceClient } from '../resource-nodes/managed-remote-client.js';
 import type { McpBinding, McpChildDerivationReceipt, McpChildDerivationOrigin, DelegatedExecution } from './protocol.generated.js';
-import type { ManagedMcpRevocations, ManagedMcpSnapshot } from '../harness/managed-mcp-contract.js';
-import { isManagedMcpRevocations } from '../harness/managed-mcp-contract.js';
+import type { ManagedMcpRevocations, ManagedMcpSnapshot } from '../mcp/managed-mcp-contract.js';
+import { isManagedMcpRevocations } from '../mcp/managed-mcp-contract.js';
 import type { createManagedMcpLease, ManagedMcpLease } from './managed-mcp-lease.js';
 import { selectMcpServers } from './managed-mcp-preparation.js';
 

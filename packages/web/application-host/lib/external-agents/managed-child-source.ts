@@ -1,9 +1,9 @@
 /** Target-side adapter to the existing child handoff and source materializer. */
 import { isDeepStrictEqual } from 'node:util';
-import { nativeExecutionWorkspaceId } from '../kernel/native-workspaces.js';
+import { nativeExecutionWorkspaceId } from '../workspace/native-workspace-id.js';
 import { record } from './transport.js';
 import type { KernelClient } from '../kernel/kernel-client.js';
-import type { ManagedExternalChildSourceRequest, ManagedExternalChildSourceResult, ManagedSourcePrincipal } from '../harness/managed-remote-types.js';
+import type { ManagedExternalChildSourceRequest, ManagedExternalChildSourceResult, ManagedSourcePrincipal } from '../resource-nodes/managed-remote-types.js';
 import type { createExternalSourceOwner } from './source.js';
 export function createManagedExternalChildSourceOwner(deps:{kernel:KernelClient;hostId:string;sources:ReturnType<typeof createExternalSourceOwner>}) {
   return async(principal:ManagedSourcePrincipal,input:ManagedExternalChildSourceRequest,signal?:AbortSignal):Promise<ManagedExternalChildSourceResult>=>{

@@ -2,7 +2,7 @@ import type { Express, Request, Response, RequestHandler } from 'express';
 import { isDeepStrictEqual } from 'node:util';
 import type { ProjectEntry, ProjectManagementCommand, VersionedProjectWorkspace } from '@varin/application-client';
 import { PROJECT_GIT_READ, encodeProjectCommandResult } from '@varin/application-client';
-import type { ManagedSourceClient } from '../harness/managed-remote-client.js';
+import type { ManagedSourceClient } from '../resource-nodes/managed-remote-client.js';
 
 const actions = new Set(['github-command','git-command','resources','trust-read','trust-update','git-branches','git-root-context','github-auth','github-issues','github-prs','github-issue','github-issue-comments','github-pr-context','worktrees','worktree-create','worktree-validate','worktree-remove','worktree-remote-branch-delete','worktree-bootstrap','inspect','enable','disable','backend','backend-settings']);
 export function registerProjectPreferencesRoutes(app: Express, options: {

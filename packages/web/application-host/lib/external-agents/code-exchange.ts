@@ -16,7 +16,8 @@ import {
   type ExchangeScope,
 } from '../kernel/code-exchange.js';
 import { savedSourceLaunch } from '../kernel/source-launch.js';
-import { mapSourcePath, sourcePathMap, type SourcePathMap } from '../kernel/source-path-map.js';
+import { mapSourcePath, sourcePathMap } from '../kernel/source-path-map.js';
+import { scopeSourcePathMap } from '../workspace/working-state/source-paths.js';
 import { integrationCompletion } from '../kernel/integration-tool-owner.js';
 import type { IntegrationPlanInput } from '../workspace/working-state/integration-coordinator.js';
 import type { ToolExecutionReceipt } from '../kernel/tool-bridge.js';
@@ -25,17 +26,6 @@ import { normalizePathIdentity } from '../workspace/path-safety.js';
 import { record, text } from './transport.js';
 import type { WorkingResult } from '../workspace/working-state/types.js';
 
-export function scopedMapping(base: SourcePathMap, prefix: string): SourcePathMap {
-  if (prefix === base.from) return { from: '', to: base.to };
-  if (!base.from || prefix.startsWith(`${base.from}/`))
-    return {
-      from: '',
-      to: [base.to, base.from ? prefix.slice(base.from.length + 1) : prefix].filter(Boolean).join('/'),
-    };
-  if (!prefix || base.from.startsWith(`${prefix}/`))
-    return { from: prefix ? base.from.slice(prefix.length + 1) : base.from, to: base.to };
-  throw new Error('The selected Agent sources are disjoint');
-}
 export function externalCodeIntegration(caller:ToolInvocationAuthority,self:CodeParticipant,child:ExternalChild,
   direction:'receive'|'send',externalSource:LaunchSource,result:WorkingResult,target:ExchangeScope,signal:AbortSignal):IntegrationPlanInput & {operationId:string} {
   if(!result.root)throw new Error('External exchange snapshot has no retained root');
@@ -115,7 +105,7 @@ export async function exchangeExternalCode(
       !isDeepStrictEqual(handoff.source.resource_owner, self.source.resource_owner)
     )
       throw new Error('These sources belong to different resource owners');
-    const toSelf = scopedMapping(
+    const toSelf = scopeSourcePathMap(
       await sourcePathMap(
         owners.runtime,
         { runId: handoff.source_run_id ?? child.parent_run_id, source: handoff.source },

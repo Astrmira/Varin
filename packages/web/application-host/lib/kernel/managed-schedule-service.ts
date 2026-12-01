@@ -2,7 +2,7 @@
  * fences dispatch; this adapter owns neither a calendar nor a second Run ledger. */
 import { isDeepStrictEqual } from 'node:util';
 import { parseVarinToolJson, type JsonValue } from '@varin/extension-contract';
-import type { ManagedSourceCleanupScope, ManagedSourceLocalScope, ManagedSourceServiceHandler } from '../harness/managed-remote-types.js';
+import type { ManagedSourceCleanupScope, ManagedSourceLocalScope, ManagedSourceServiceHandler } from '../resource-nodes/managed-remote-types.js';
 import type { ManagedSourceConsumerOptions } from './managed-source-consumers.js';
 import { resourceThreadSource } from './thread-context.js';
 import { toolOperationId, validToolOrigin, type SourceScheduleToolReceipt } from './protocol.generated.js';

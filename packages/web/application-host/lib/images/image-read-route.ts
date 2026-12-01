@@ -2,7 +2,7 @@ import type { Express, RequestHandler } from 'express';
 import express from 'express';
 import { Readable } from 'node:stream';
 import { pipeline } from 'node:stream/promises';
-import type { EgressFetch } from '../harness/egress.js';
+import type { EgressFetch } from '../egress/egress.js';
 
 /** Explicit image editing reads use the Host's outbound policy, including redirects/proxies.
  * No browser/provider credentials are forwarded to the image source. */

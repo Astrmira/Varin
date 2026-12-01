@@ -125,11 +125,11 @@ Storage 的 `load_node` 与只读连接的 `workspace_metadata_read::Reader::nod
 
 反向调用共用分发、调用 ID、epoch 判定、在途登记及断线通知。模型桥持有编解码绑定、流帧顺序和回调排空，工具桥持有“尚未派发／已派发／执行结果未知”及执行者停止证据。先用简单桥验证公共接口，再让复杂桥接上相同的帧分发。协议重连时旧 epoch 回复只结算原调用。一次取消可以结束等待，释放资源要等其真实所有者确认。[模型桥](../../packages/web/application-host/lib/kernel/model-protocol-bridge.ts) · [工具桥](../../packages/web/application-host/lib/kernel/tool-bridge.ts)
 
-远程资源接口用一张声明表表达方法、路径、请求与返回类型、所需权限、目标设备和流类型。Host 与资源节点复用契约，认证、配对、工作区范围和目标 Host 校验仍在接收端执行。错误由结构化 code、状态和可重试性驱动。`jobs`、`shell`、`sources` 仅在归属、租约和完成语义一致时共用处理器。远端版本按已声明能力选择调用方式，不能确定变更是否已派发时查询原操作。模型重试策略仍由 Rust 同时负责设置预览与实际判断，Host 等待服务端指定的退避时间。把整个规则解释器搬到 JS 会改变用户正则的匹配语义。[远端路由](../../packages/web/application-host/lib/harness/managed-remote-routes.ts) · [重试策略](../../kernel/crates/varin-runtime/src/model_retry.rs)
+远程资源接口用一张声明表表达方法、路径、请求与返回类型、所需权限、目标设备和流类型。Host 与资源节点复用契约，认证、配对、工作区范围和目标 Host 校验仍在接收端执行。错误由结构化 code、状态和可重试性驱动。`jobs`、`shell`、`sources` 仅在归属、租约和完成语义一致时共用处理器。远端版本按已声明能力选择调用方式，不能确定变更是否已派发时查询原操作。模型重试策略仍由 Rust 同时负责设置预览与实际判断，Host 等待服务端指定的退避时间。把整个规则解释器搬到 JS 会改变用户正则的匹配语义。[远端路由](../../packages/web/application-host/lib/resource-nodes/managed-remote-routes.ts) · [重试策略](../../kernel/crates/varin-runtime/src/model_retry.rs)
 
 ### Host 组装和服务职责
 
-装配根创建配置与身份、内核适配、领域服务、外部连接、HTTP 与观察入口。每个模块声明启动依赖及需要排空的工作；域依赖接口，装配根注入实现。将 `lib/harness` 中的远端资源、实验、Web 工具、WorkingState 等归还其领域；`lib/kernel` 提供底层协议和适配，反向域回调由装配根注册。清理只转参的包装，保留真正做身份转换、平台选择和生命周期管理的边界。
+装配根创建配置与身份、内核适配、领域服务、外部连接、HTTP 与观察入口。远端资源、实验、MCP、设置、Web 获取和材料服务已归各自的领域，测试、发行脚本和原生复测入口随实现迁移。Windows 桌面和独立 Host 共用这些模块，Resource Node 组装它所负责的服务。下一步是继续收口域之间的依赖，由装配根注入反向回调，清理只转参的包装。[Host 服务归属](../../packages/web/application-host/lib/HOST-SERVICES.md)
 
 停机先停止接纳新任务及事件生产，再排空已接纳任务、回调和回执写入，最后释放存储和内核。启动中途失败只清理已取得的资源；共享所有者按依赖方完成情况释放。结合现有 shutdown collector 和 deadline；纯资源释放可按逆序，具有跨模块依赖的排空顺序显式表达。桌面嵌入、独立 Host、resource-only 和 parking 选择各自的装配集合，冷启动继续按需加载。[Host 入口](../../packages/web/application-host/index.ts) · [停机实现](../../packages/web/application-host/lib/shutdown-runtime.ts)
 

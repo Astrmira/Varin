@@ -2,7 +2,7 @@
 import { WEB_TOOL_DECLARATIONS, VARIN_BUILTIN_WEB_EXTENSION_ID } from '@varin/extension-builtins';
 import { parseVarinToolJson } from '@varin/extension-contract';
 import type { MaterialsCollectionParams } from '@varin/protocol';
-import { MaterialCollectionMutationError, type createMaterialCollections } from '../harness/material-collections.js';
+import { MaterialCollectionMutationError, type createMaterialCollections } from '../materials/material-collections.js';
 import type { AgentRuntimeClient } from './agent-runtime-client.js';
 import type { KernelClient } from './kernel-client.js';
 import { threadMaterialScope } from './material-storage.js';

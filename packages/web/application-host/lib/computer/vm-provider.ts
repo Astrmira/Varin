@@ -9,7 +9,7 @@ import type {
   ComputerVmState,
   ComputerVmStep,
 } from "@varin/protocol";
-import { HarnessServiceError } from "../harness/service-error.js";
+import { HarnessServiceError } from "../service-error.js";
 
 export interface VmProviderDomain {
   domainUuid: string;

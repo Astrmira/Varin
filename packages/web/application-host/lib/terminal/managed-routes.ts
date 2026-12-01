@@ -3,7 +3,7 @@ import {randomUUID} from 'node:crypto';
 import {managedTerminalSessionId} from './managed-owner.js';
 import type {Express,Request,RequestHandler,Response} from 'express';
 import {decodeManagedTerminalRef,encodeManagedTerminalRef,parseProjectSourceSelection,type ManagedTerminalCommand,type ManagedTerminalRef} from '@varin/application-client';
-import type {ManagedSourceClient} from '../harness/managed-remote-client.js';
+import type {ManagedSourceClient} from '../resource-nodes/managed-remote-client.js';
 import {parseSourceResourceOwner} from '../kernel/thread-sources.js';
 /** Authentication is resolved again at the effect boundary, not inferred from middleware. */
 export async function authorizeManagedTerminal(

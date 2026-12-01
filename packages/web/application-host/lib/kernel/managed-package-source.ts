@@ -3,8 +3,8 @@
 import { createHash, randomUUID } from 'node:crypto';
 import { isDeepStrictEqual } from 'node:util';
 import { parseVarinExtensionPackagePath } from '@varin/extension-contract';
-import type { ManagedSourceClient } from '../harness/managed-remote-client.js';
-import type { ManagedSourceCleanupScope, ManagedSourceLocalScope } from '../harness/managed-remote-types.js';
+import type { ManagedSourceClient } from '../resource-nodes/managed-remote-client.js';
+import type { ManagedSourceCleanupScope, ManagedSourceLocalScope } from '../resource-nodes/managed-remote-types.js';
 import type { KernelClient } from './kernel-client.js';
 import type { KernelRecordResult, LaunchSource } from './protocol.generated.js';
 

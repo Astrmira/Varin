@@ -6,10 +6,11 @@ import type { KernelClient } from './kernel-client.js';
 import type { AgentRuntimeClient } from './agent-runtime-client.js';
 import type { LiveSourceResolver } from './live-source.js';
 import type { LaunchSource, LiveRoot } from './protocol.generated.js';
-import type { ManagedSourceAddress } from '../harness/managed-remote-types.js';
+import type { ManagedSourceAddress } from '../resource-nodes/managed-remote-types.js';
 import { admitRunSourceAuthority, savedSourceLaunch, sourceToolSchemas } from './source-launch.js';
-import type { ExperimentCaller } from '../harness/research-identity.js';
-import { installExperimentInput, prepareExperimentInput, type ExperimentInputSnapshot, type PrepareExperimentInputOptions, ExperimentInputCaptureError } from '../harness/experiment-workspace.js';
+import type { ExperimentCaller } from '../research/research-identity.js';
+import { installExperimentInput, prepareExperimentInput, type PrepareExperimentInputOptions, ExperimentInputCaptureError } from '../research/experiment-workspace.js';
+import type { ExperimentInputSnapshot } from '../research/experiment-input.js';
 import { canonicalizePathIdentity, isPathWithinRoot } from '../workspace/path-safety.js';
 export type ExperimentSourceAdmission = {
   selection: LaunchSource;

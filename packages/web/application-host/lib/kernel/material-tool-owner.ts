@@ -1,6 +1,6 @@
 import type { JsonValue } from "@varin/extension-contract";
 import type { HostCapabilityHandler } from "@varin/extension-host";
-import { WebSnapshotReadError, type WebMaterialStore, type WebSnapshotReadAuthority } from "../harness/web-materials.js";
+import { WebSnapshotReadError, type WebMaterialStore, type WebSnapshotReadAuthority } from "../materials/web-materials.js";
 import { requireToolInvocation, type ToolInvocationAuthority } from "./tool-invocation.js";
 
 export const MATERIAL_SNAPSHOT_CAPABILITY = "materials.snapshot";

@@ -1,5 +1,5 @@
 import type { SourceResourceOwner } from '@varin/protocol';
-import type { ManagedRemoteTargetRegistry } from '../harness/managed-remote-client.js';
+import type { ManagedRemoteTargetRegistry } from '../resource-nodes/managed-remote-client.js';
 import type { OfficeRenderer } from './renderer.js';
 
 /** Conversion has no workspace writes. Its only input is the exact document already read

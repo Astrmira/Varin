@@ -1,7 +1,7 @@
 /** Transient observer of the original ResourceService. Catalog alone evaluates and retains edges. */
 import { isDeepStrictEqual } from 'node:util';
 import { createResearchScan } from './research-scan.js';
-import type { ResourceService, ResourceSample, ResourceMachineObservation } from '../harness/resources.js';
+import type { ResourceService, ResourceSample, ResourceMachineObservation } from '../research/resources.js';
 import type { KernelClient } from './kernel-client.js';
 import type { FollowupMetricWork, FollowupMetricWorksResult, FollowupMetricSnapshot, FollowupMetricState, MetricMachineIdentity } from './protocol.generated.js';
 

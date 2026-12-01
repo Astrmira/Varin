@@ -2,7 +2,7 @@ import { expect, it, vi } from 'vitest';
 import { createMetricObserver, metricSnapshot } from './metric-followups.js';
 import type { FollowupMetricObserveParams, FollowupMetricWork, FollowupMetricState } from './protocol.generated.js';
 import type { KernelClient } from './kernel-client.js';
-import { createResourceService, type ResourceService, type ResourceSample } from '../harness/resources.js';
+import { createResourceService, type ResourceService, type ResourceSample } from '../research/resources.js';
 const deferred = () => { let resolve!: () => void; const promise = new Promise<void>(yes => { resolve = yes; }); return { promise, resolve }; };
 const source = { resource_owner: { kind: 'local' as const }, workspace_id: 'workspace', execution_workspace_id: 'execution', mode: 'fixed_branch' as const, branch_id: 'source', revision: 1, live_root: null };
 const initial = (): FollowupMetricState => ({ identity: null, sample_revision: null, observed_at_ms: null, status: 'missing', failure_code: 'sample_pending', holding: null, value: null, gap: true });

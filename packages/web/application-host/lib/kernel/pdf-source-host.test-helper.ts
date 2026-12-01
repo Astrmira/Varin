@@ -20,13 +20,13 @@ import { createExtensionTools, type ExtensionToolScope } from './extension-tool-
 import { ThreadAdapter } from './thread-adapter.js';
 import { registerThreadRoutes } from './thread-routes.js';
 import type { LaunchSource } from './protocol.generated.js';
-import { createWebFetch } from '../harness/web-fetch.js';
-import { createWebMaterialStore } from '../harness/web-materials.js';
-import { createDocumentReader } from '../harness/document-reading.js';
-import { createExperimentService } from '../harness/experiments.js';
-import { createResourceService } from '../harness/resources.js';
+import { createWebFetch } from '../web-acquisition/web-fetch.js';
+import { createWebMaterialStore } from '../materials/web-materials.js';
+import { createDocumentReader } from '../materials/document-reading.js';
+import { createExperimentService } from '../research/experiments.js';
+import { createResourceService } from '../research/resources.js';
 import { createMaterialReviewFixture, writeMaterialFixtureFrame as write } from './material-review-fixture.test-helper.js';
-import { makePdf } from '../harness/pdf-test-fixture.js';
+import { makePdf } from '../materials/pdf-test-fixture.js';
 import { createDocumentAuthority, type DocumentAuthority } from '../documents/authority.js';
 let documents: DocumentAuthority;
 const fixture = createMaterialReviewFixture(params => {

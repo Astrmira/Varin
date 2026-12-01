@@ -75,16 +75,16 @@ const participantKey = (owner: ManagedRecoveryParticipant['owner'], workspaceId:
 /** The authenticated target resolves every action through its original recovery journal. */
 export function createManagedRecoveryCoordinator(options: {
   coordinatorHostId: string;
-  registry: Pick<import('../harness/managed-remote-client.js').ManagedRemoteTargetRegistry, 'source'>;
+  registry: Pick<import('../resource-nodes/managed-remote-client.js').ManagedRemoteTargetRegistry, 'source'>;
 }): ManagedRecoveryPort {
-  const request = async (participant: ManagedRecoveryParticipant, action: import('../harness/managed-recovery-contract.js').ManagedRecoveryAction) => {
+  const request = async (participant: ManagedRecoveryParticipant, action: import('../resource-nodes/managed-recovery-contract.js').ManagedRecoveryAction) => {
     if (participant.plan.conversation.kind !== 'thread') throw new Error('Managed file recovery requires its original Thread');
     const client = await options.registry.source(participant.owner);
     return client.recovery({ coordinatorHostId: options.coordinatorHostId,
       binding: { operationId: participant.id, workspaceId: participant.workspaceId,
         conversation: participant.plan.conversation, turns: participant.turns }, action });
   };
-  const operation = async (participant: ManagedRecoveryParticipant, action: import('../harness/managed-recovery-contract.js').ManagedRecoveryAction): Promise<WorkspaceCombinedRecoveryOperationResult> => {
+  const operation = async (participant: ManagedRecoveryParticipant, action: import('../resource-nodes/managed-recovery-contract.js').ManagedRecoveryAction): Promise<WorkspaceCombinedRecoveryOperationResult> => {
     return parseWorkspaceCombinedRecoveryOperationResult(await request(participant, action));
   };
   return {

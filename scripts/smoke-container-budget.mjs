@@ -59,7 +59,7 @@ if (mode === '--probe') {
   assert.equal(container.State.Running, true, 'Start the exact candidate before checking its budget');
   const limits = { cpuCores: container.HostConfig.NanoCpus / 1e9, memoryMb: container.HostConfig.Memory / mib, pidsLimit: container.HostConfig.PidsLimit };
   for (const [key, value] of Object.entries(limits)) positive(value, `Docker ${key}`);
-  const source = fileURLToPath(new URL('../packages/web/application-host/lib/harness/resources-system.ts', import.meta.url));
+  const source = fileURLToPath(new URL('../packages/web/application-host/lib/research/resources-system.ts', import.meta.url));
   const sourceDigest = createHash('sha256').update(fs.readFileSync(source)).digest('hex');
   const directory = docker('exec', name, 'node', '-e', "process.stdout.write(require('node:fs').mkdtempSync('/tmp/varin-budget-smoke-'))");
   assert.match(directory, /^\/tmp\/varin-budget-smoke-[a-zA-Z0-9]+$/);

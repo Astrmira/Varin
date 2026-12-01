@@ -6,7 +6,7 @@ import { promisify } from 'node:util';
 import { gzip } from 'node:zlib';
 import type { ModelTokenizer } from '@varin/application-client';
 import type { TokenizerBinding } from '../kernel/protocol.generated.js';
-import type { EgressFetch } from '../harness/egress.js';
+import type { EgressFetch } from '../egress/egress.js';
 import type { LocalInferencePolicy } from '../deployment/policy.js';
 import { validTokenizer, normalizeEncodingName } from './tokenizer-metadata.js';
 

@@ -1,5 +1,5 @@
 import {expect,it,vi,afterEach} from 'vitest';
-import {createManagedRemoteTargetRegistry,managedEndpointIdentity} from '../harness/managed-remote-client.js';
+import {createManagedRemoteTargetRegistry,managedEndpointIdentity} from '../resource-nodes/managed-remote-client.js';
 import {exchangeRemoteExternalCode} from './managed-code-exchange.js';
 import {admitRunSourceAuthority} from '../kernel/source-launch.js';
 import type {CodeExchangeOwners,CodeParticipant} from '../kernel/code-exchange.js';

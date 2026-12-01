@@ -8,7 +8,7 @@ import { expect, it, onTestFinished, vi } from 'vitest';
 import { ApplicationExtensionRuntime, HostBindingRestoreError, HostCompositionRestoreError } from '@varin/extension-host';
 import { COMPUTER_CAPABILITY, COMPUTER_TOOL_DECLARATIONS, SCRIPT_CAPABILITY, SCRIPT_TOOL_DECLARATIONS, VARIN_BUILTIN_COMPUTER_EXTENSION_ID } from '@varin/extension-builtins';
 import { parseVarinExtensionManifest } from '@varin/extension-contract';
-import { createMaterialStoreFixture } from '../harness/web-materials.test-helper.js';
+import { createMaterialStoreFixture } from '../materials/web-materials.test-helper.js';
 import {
   createMaterialToolOwner,
   MATERIAL_SNAPSHOT_CAPABILITY,

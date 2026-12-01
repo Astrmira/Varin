@@ -1,6 +1,18 @@
 import type { WorkingResult } from './types.js';
 
 export interface SourcePathMap { from: string; to: string }
+export function scopeSourcePathMap(base: SourcePathMap, prefix: string): SourcePathMap {
+  if (prefix === base.from) return { from: '', to: base.to };
+  if (!base.from || prefix.startsWith(`${base.from}/`)) {
+    const relative = base.from ? prefix.slice(base.from.length + 1) : prefix;
+    return { from: '', to: [base.to, relative].filter(Boolean).join('/') };
+  }
+  if (!prefix || base.from.startsWith(`${prefix}/`)) {
+    return { from: prefix ? base.from.slice(prefix.length + 1) : base.from, to: base.to };
+  }
+  throw new Error('The selected Agent sources are disjoint');
+}
+
 export function mapSourcePath(file: string, mapping: SourcePathMap): string | null {
   if (file === '.') file = '';
   if (mapping.from && file !== mapping.from && !file.startsWith(`${mapping.from}/`)) return null;

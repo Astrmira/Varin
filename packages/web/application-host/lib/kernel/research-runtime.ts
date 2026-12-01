@@ -11,11 +11,11 @@ import type { ExperimentSubmitParams, ExperimentListParams, ExperimentLogsParams
 import type { KernelClient } from './kernel-client.js';
 import type { AgentRuntimeClient } from './agent-runtime-client.js';
 import type { HostJobBinding, HostJobPending, Operation, ResearchScope, KernelMethod, KernelMethodParams } from './protocol.generated.js';
-import type { ExperimentService } from '../harness/experiments.js';
-import type { SourceService } from '../harness/sources.js';
-import type { ResourceService } from '../harness/resources.js';
-import type { ExperimentCaller, ResearchOwner } from '../harness/research-identity.js';
-import { HarnessServiceError } from '../harness/service-error.js';
+import type { ExperimentService } from '../research/experiments.js';
+import type { SourceService } from '../resource-nodes/sources.js';
+import type { ResourceService } from '../research/resources.js';
+import type { ExperimentCaller, ResearchOwner } from '../research/research-identity.js';
+import { HarnessServiceError } from '../service-error.js';
 import { requireToolInvocation, runToolDomainCall } from './tool-invocation.js';
 import { createResearchAccess, researchCaller as caller } from './research-access.js';
 import type { ToolExecutionReceipt } from './tool-bridge.js';

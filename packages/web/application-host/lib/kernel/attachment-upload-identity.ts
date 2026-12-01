@@ -1,6 +1,6 @@
 import { createHash } from 'node:crypto';
 import { attachmentMimeType, type Attachment } from '@varin/protocol';
-import { HarnessServiceError } from '../harness/service-error.js';
+import { HarnessServiceError } from '../service-error.js';
 
 export interface AttachmentUpload { key: string; filename: string; mimeType: string; byteLength: number }
 

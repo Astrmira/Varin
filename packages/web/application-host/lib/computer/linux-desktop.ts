@@ -3,7 +3,7 @@ import { mkdir, readFile, rm, writeFile } from 'node:fs/promises';
 import { randomUUID } from 'node:crypto';
 import { join } from 'node:path';
 import type { DriverSpawnSpec } from './driver-host.js';
-import { HarnessServiceError } from '../harness/service-error.js';
+import { HarnessServiceError } from '../service-error.js';
 import type { VmExec } from './vm-provider.js';
 
 export interface LinuxDesktopState {

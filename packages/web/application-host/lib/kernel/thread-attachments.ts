@@ -10,7 +10,7 @@ import type { AgentRuntimeClient } from './agent-runtime-client.js';
 import type { KernelClient, KernelScopedClient, KernelBlobReadSource } from './kernel-client.js';
 import type { KernelStorageContext } from './storage-adapter.js';
 import type { WorkspaceWorkingStateRootAccess } from '../workspace/working-state/types.js';
-import type { WebMaterialStore } from '../harness/web-materials.js';
+import type { WebMaterialStore } from '../materials/web-materials.js';
 import type { LiveSourceResolver } from './live-source.js';
 import type { KernelBranchState, LaunchSource, ToolOrigin, MaterialRetention, KernelObjectSlice } from './protocol.generated.js';
 import { admitRunSourceAuthority, savedSourceLaunch, sourceToolSchemas } from './source-launch.js';
@@ -18,9 +18,9 @@ import { copyRangeContent, type FileContentReadOptions } from './file-content-tr
 import { withManagedAttachmentResult } from './managed-attachment-result.js';
 import { prepareManagedAttachmentPath } from './managed-attachment-path.js';
 import { resourceThreadSource } from './thread-context.js';
-import { beginMaterialActivity, createMaterialLifecycle } from '../harness/material-lifecycle.js';
+import { beginMaterialActivity, createMaterialLifecycle } from '../materials/material-lifecycle.js';
 import { threadMaterialScope } from './material-storage.js';
-import { HarnessServiceError } from '../harness/service-error.js';
+import { HarnessServiceError } from '../service-error.js';
 import { attachmentUploadIdentity, validateAttachmentFilename as filename, type AttachmentUpload } from './attachment-upload-identity.js';
 export { validateAttachmentFilename } from './attachment-upload-identity.js';
 
@@ -315,7 +315,7 @@ export function createThreadAttachments(options: {
     const source = frozenSource ?? launch?.selection.source;
     if (!source) { if (path.isAbsolute(selection.path)) return importAbsolute(); throw new HarnessServiceError('unavailable', 'Select an execution source before attaching a server file path'); }
     if (source.resource_owner.kind === 'managed_host') {
-      const consume = async (access: { client: import('../harness/managed-remote-client.js').ManagedSourceClient; binding: import('../harness/managed-remote-types.js').ManagedSourceBinding }, restore: boolean) => {
+      const consume = async (access: { client: import('../resource-nodes/managed-remote-client.js').ManagedSourceClient; binding: import('../resource-nodes/managed-remote-types.js').ManagedSourceBinding }, restore: boolean) => {
         const { client, binding } = access;
         const address = { coordinatorHostId: options.runtime.coordinatorHostId, authorityId: binding.authorityId, resourceEpoch: binding.resourceEpoch };
         const original = await client.service({ ...address, requestId: `${restore ? 'recover' : 'capture'}:${ref}`, operation: {

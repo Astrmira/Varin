@@ -71,7 +71,7 @@ import type {
 } from "@varin/protocol";
 import { KernelClientError, type KernelClient, type KernelScopedClient } from "../kernel/kernel-client.js";
 import type { KernelRecordResult } from "../kernel/protocol.generated.js";
-import { HarnessServiceError } from "../harness/service-error.js";
+import { HarnessServiceError } from "../service-error.js";
 import { retainProviderResponse, type ProviderStatus } from '../deployment/resource-provider.js';
 import {
   computerDriverDir,

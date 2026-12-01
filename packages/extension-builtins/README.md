@@ -18,7 +18,7 @@ distribution does not bypass original call permission, accepted Web settings or 
 The adapter supports URL/fixed-snapshot reads, scoped local/Experiment PDF sources and the original
 material collection/share actions. Collection mutations retain their original Storage receipts; family
 membership alone does not grant private material access. Reader-model prompts remain separate
-integration work. See the [Web/material owner](../web/application-host/lib/harness/DOCUMENTATION.md).
+integration work. See the [Web/material owner](../web/application-host/lib/HOST-SERVICES.md).
 
 `varin.builtin.research-discovery` distributes the ordinary `research_search` metadata tool through
 `RESEARCH_DISCOVERY_TOOL_DECLARATIONS` and the `research.discovery` capability. Search, paper lookup

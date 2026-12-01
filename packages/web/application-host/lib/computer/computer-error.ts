@@ -1,4 +1,4 @@
-import { HarnessServiceError } from '../harness/service-error.js';
+import { HarnessServiceError } from '../service-error.js';
 
 export type ComputerErrorCode = 'computer-work-not-found' | 'computer-execution-stale'
   | 'computer-input-release-unconfirmed' | 'computer-runtime-format-unsupported' | 'computer-runtime-record-invalid'

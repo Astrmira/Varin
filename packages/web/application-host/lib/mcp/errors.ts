@@ -8,7 +8,7 @@ export type McpPreparationDetails = {
   server: string;
   stage: 'connect' | 'tools/list';
   httpStatus?: number;
-  network?: import('../harness/egress.js').EgressErrorKind;
+  network?: import('../egress/egress.js').EgressErrorKind;
 };
 export class McpPreparationError extends McpAuthorityError {
   constructor(readonly details: McpPreparationDetails, needsAuth = details.httpStatus === 401 || details.httpStatus === 403) {

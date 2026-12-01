@@ -9,8 +9,8 @@ import { createDebugSupervisor } from "../run/debug-supervisor.js";
 import { createTestSupervisor } from "../run/test-supervisor.js";
 import { createWorkspaceTaskRunner } from "../run/tasks.js";
 import { VARIN_DAP_FIXTURE_ADAPTER_ARGS, VARIN_TEST_FIXTURE_PROVIDER_ARGS } from "../run/servers.js";
-import { createManagedRemoteExecutionService } from '../harness/managed-remote-service.js';
-import type { ResourceService } from '../harness/resources.js';
+import { createManagedRemoteExecutionService } from '../resource-nodes/managed-remote-service.js';
+import type { ResourceService } from '../research/resources.js';
 
 if (!hasNativeProcessKernel && process.env.VARIN_REQUIRE_RELEASE_KERNEL === "1") throw new Error("Native consumer acceptance requires the release kernel");
 const wait = (ms=10) => new Promise<void>((resolve) => setTimeout(resolve,ms));

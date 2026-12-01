@@ -1,7 +1,7 @@
 import { randomUUID } from 'node:crypto';
 import { externalCodeIntegration } from '../external-agents/code-exchange.js';
 import { isDeepStrictEqual } from 'node:util';
-import type { ManagedSourceServiceHandler } from '../harness/managed-remote-types.js';
+import type { ManagedSourceServiceHandler } from '../resource-nodes/managed-remote-types.js';
 import type { IntegrationOperationReceipt } from '../workspace/working-state/integration-coordinator.js';
 import type { WorkingResult } from '../workspace/working-state/types.js';
 import { admitRunSourceAuthority, savedSourceLaunch, sourceToolSchemas } from './source-launch.js';

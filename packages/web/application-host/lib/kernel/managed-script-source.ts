@@ -1,6 +1,6 @@
 import { isDeepStrictEqual } from 'node:util';
-import type { ManagedSourceClient } from '../harness/managed-remote-client.js';
-import type { ManagedScriptControlReceipt, ManagedScriptControlRequest } from '../harness/managed-remote-types.js';
+import type { ManagedSourceClient } from '../resource-nodes/managed-remote-client.js';
+import type { ManagedScriptControlReceipt, ManagedScriptControlRequest } from '../resource-nodes/managed-remote-types.js';
 
 /** Only the original Catalog operation supplies this address. Recovery stops/observes;
  * it never opens another evaluator or replays a cell from retained process output. */

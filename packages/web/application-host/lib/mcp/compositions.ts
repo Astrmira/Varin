@@ -5,7 +5,8 @@ import { McpPreparationError } from './errors.js';
 import { createMcpToolName } from './configuration.js';
 import { isDeepStrictEqual } from 'node:util';
 import type { McpProvenance, McpRoute } from '@varin/protocol';
-import { McpAuthorityError, type McpAuthority, type McpAuthorityLease, type McpAuthorityOwnedLease, type McpAuthorityScope, type McpAuthorityTool, type McpChange, type McpDefinitionLease } from './authority.js';
+import type { McpAuthority, McpAuthorityLease, McpAuthorityOwnedLease, McpAuthorityScope, McpAuthorityTool, McpChange, McpDefinitionLease } from './authority.js';
+import { McpAuthorityError } from './errors.js';
 
 interface Generation {
   identity: string;

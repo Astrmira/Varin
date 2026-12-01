@@ -6,7 +6,7 @@ For cross-cutting architecture and invariants, see [architecture](../../../../..
 
 ## Resource-only assembly
 
-- Full Host: [`host-resource-owners.ts`](host-resource-owners.ts) wires local Storage, file, recovery, and Documents-admitted process/compute owners. [`managed-resource-target.ts`](../harness/managed-resource-target.ts) exposes inbound capacity, job reconciliation, and paired managed routes using the authenticated kernel handshake identity.
+- Full Host: [`host-resource-owners.ts`](host-resource-owners.ts) wires local Storage, file, recovery, and Documents-admitted process/compute owners. [`managed-resource-target.ts`](../resource-nodes/managed-resource-target.ts) exposes inbound capacity, job reconciliation, and paired managed routes using the authenticated kernel handshake identity.
 - Resource node (`role: "resources"`): negotiated before opening Storage; keeps the exclusive storage-root lock and persistent Host identity without starting an Agent worker or opening a conversation Catalog. [`resource-node.ts`](../../resource-node.ts) runs this standalone listener with pairing, a mandatory shared-directory boundary, and live-source operations only (no UI or conversation service). See [cloud deployment](../../../../../docs/ops/cloud-deployment.md#resource-node-docker-compose-resource-node-yml).
 
 ## Transport and authority

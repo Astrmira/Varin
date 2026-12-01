@@ -5,7 +5,7 @@ import { afterEach, expect, it, vi } from 'vitest';
 import { createThreadsHttpAPI, type ThreadIdentity } from '@varin/application-client';
 import type { AgentRuntimeClient } from './agent-runtime-client.js';
 import type { KernelClient } from './kernel-client.js';
-import { createMaterialStoreFixture } from '../harness/web-materials.test-helper.js';
+import { createMaterialStoreFixture } from '../materials/web-materials.test-helper.js';
 import { createThreadAttachments } from './thread-attachments.js';
 import { registerThreadAttachmentRoutes } from './thread-attachment-routes.js';
 import { threadMaterialScope } from './material-storage.js';

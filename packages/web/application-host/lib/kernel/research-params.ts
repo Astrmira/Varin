@@ -1,6 +1,6 @@
 /** Single untrusted research ingress for both authenticated User requests and selected tools.
 * Domain owners retain semantic validation (paths, resources and existing immutable specs). */
-import { HarnessServiceError } from '../harness/service-error.js';
+import { HarnessServiceError } from '../service-error.js';
 export type ResearchMethod = 'submit' | 'list' | 'get' | 'logs' | 'artifact' | 'cancel' | 'collect' | 'wait' | 'resources' | 'sources' | 'register';
 const fields: Record<ResearchMethod, readonly string[]> = {
   submit: ['requestId', 'retryOfAttemptId', 'title', 'specId', 'command', 'args', 'cwd', 'env', 'inputs', 'resources', 'outputPaths', 'machineId'],
@@ -8,8 +8,8 @@ const fields: Record<ResearchMethod, readonly string[]> = {
   artifact: ['attemptId', 'artifactId', 'offset', 'maxBytes'], cancel: ['attemptId'], collect: ['attemptId'], wait: ['attemptId'],
   resources: [], sources: ['kind'], register: ['kind', 'label', 'uri', 'path', 'objectHash', 'note'],
 };
-import { ATTEMPT_STATES } from '../harness/experiments.js';
-import { SOURCE_KINDS } from '../harness/sources.js';
+import { ATTEMPT_STATES } from '../research/experiments.js';
+import { SOURCE_KINDS } from '../resource-nodes/sources.js';
 const fail = (message: string): never => { throw new HarnessServiceError('invalid-params', message); };
 const object = (value: unknown): value is Record<string, unknown> => !!value && typeof value === 'object' && !Array.isArray(value);
 function shape(value: unknown, keys: readonly string[]): asserts value is Record<string, unknown> {

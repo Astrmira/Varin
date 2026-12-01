@@ -7,6 +7,7 @@ import type { KernelClient, KernelGrantHandle, KernelScopedClient } from './kern
 import type { DocumentAuthority } from '../documents/authority.js';
 import type { KernelWorkspaceInspection, LaunchSource, ChildSourceProvenance, KernelBranchChange } from './protocol.generated.js';
 import { withAncestorDirectories } from '../workspace/working-state/workspace-baseline.js';
+import { nativeExecutionWorkspaceId } from '../workspace/native-workspace-id.js';
 import { canonicalizePathIdentity, normalizePathIdentity } from '../workspace/path-safety.js';
 import { nativeGitRoots } from './native-git-roots.js';
 import { KernelClientError } from './kernel-error.js';
@@ -21,13 +22,6 @@ export class WorkspaceBackendUnavailableError extends KernelClientError {
 export async function requireNativeWorkspaceBackend(actor: Pick<KernelScopedClient, 'inspectWorkspaceBackend'>, signal?: AbortSignal): Promise<void> {
     const backend = await actor.inspectWorkspaceBackend(signal);
     if (!backend.dependenciesReady) throw new WorkspaceBackendUnavailableError(backend);
-}
-export function nativeExecutionWorkspaceId(execution: string): string {
-    const bytes = createHash('sha256').update(`native-execution\0${execution}`).digest();
-    bytes[6] = (bytes[6]! & 15) | 64;
-    bytes[8] = (bytes[8]! & 63) | 128;
-    const hex = bytes.subarray(0, 16).toString('hex');
-    return `${hex.slice(0, 8)}-${hex.slice(8, 12)}-${hex.slice(12, 16)}-${hex.slice(16, 20)}-${hex.slice(20)}`;
 }
 type Source = Pick<LaunchSource, 'workspace_id' | 'execution_workspace_id' | 'branch_id' | 'native_scope'>;
 export interface NativeDocumentWorkspace {

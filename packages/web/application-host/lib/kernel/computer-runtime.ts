@@ -9,7 +9,7 @@ import type { ThreadComputerAPI, ThreadIdentity } from '@varin/application-clien
 import { computerWorkKey, sameComputerWork, sameComputerExecution, parseComputerWorkRef, type ComputerActParams, type ComputerObserveParams, type ComputerQueryParams, type ComputerAwaitParams, type ComputerWorkRef, type ComputerActor, type ComputerAccessRequest, type ComputerExecutionRef, type ComputerWorkScope } from '@varin/protocol';
 import { deferToolJsonSchema } from '../models/schema.js';
 import { ComputerEffectError, type ComputerService, type ComputerExecutionEvidence } from '../computer/computer-service.js';
-import { HarnessServiceError } from '../harness/service-error.js';
+import { HarnessServiceError } from '../service-error.js';
 import type { PendingComputerControlEvent, PendingComputerControlCancellation } from '../computer/computer-records.js';
 import { ComputerError, ComputerReleaseUnconfirmed, ComputerDriverStartupError } from '../computer/computer-error.js';
 import type { ComputerWorkResolution } from '../computer/computer-actor.js';

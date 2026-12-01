@@ -7,8 +7,8 @@ import { parseHarnessImageSettings, type ImageModelInfo, type ImageToolPurpose, 
 import type { ModelsService, InferenceProviderBinding as HostInferenceProviderBinding } from '../models/service.js';
 import { imageMimeType, imageRequest, imageResponse, resolveImageBytes, type ImageBytes } from './image-model.js';
 import { compileToolJsonSchema } from '../models/schema.js';
-import type { EgressRuntime } from '../harness/egress.js';
-import type { MediaResourceStore } from '../harness/media-resources.js';
+import type { EgressRuntime } from '../egress/egress.js';
+import type { MediaResourceStore } from '../materials/media-resources.js';
 import type { InferenceRequests } from '../knowledge/semantic/inference-requests.js';
 import type { DocumentSources } from './document-sources.js';
 import type { AgentRuntimeClient } from './agent-runtime-client.js';

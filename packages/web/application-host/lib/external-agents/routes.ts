@@ -1,7 +1,7 @@
 import { parseSourceResourceOwner } from '../kernel/thread-sources.js';
 import { hasHostConnectionAccess } from '../connections/access.js';
 import { sourceFailureCode } from '../kernel/source-admission-error.js';
-import { ManagedResponseError } from '../harness/managed-remote-client.js';
+import { ManagedResponseError } from '../resource-nodes/managed-remote-client.js';
 import { Readable } from 'node:stream';
 import { pipeline } from 'node:stream/promises';
 import type { Express, Request, Response, RequestHandler } from 'express';

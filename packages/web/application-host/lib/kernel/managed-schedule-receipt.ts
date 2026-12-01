@@ -1,7 +1,7 @@
 /** Recall/retire the original schedule receipt. Never re-admit a Source or dispatch assets. */
 import { isDeepStrictEqual } from 'node:util';
-import type { ManagedSourceClient } from '../harness/managed-remote-client.js';
-import type { ManagedSourceReceipt } from '../harness/managed-remote-types.js';
+import type { ManagedSourceClient } from '../resource-nodes/managed-remote-client.js';
+import type { ManagedSourceReceipt } from '../resource-nodes/managed-remote-types.js';
 import type { LaunchSource } from './protocol.generated.js';
 
 export interface ManagedScheduleReceiptQuery {

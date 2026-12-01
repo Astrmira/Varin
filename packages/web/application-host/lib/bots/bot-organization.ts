@@ -1,7 +1,7 @@
 import { randomUUID } from 'node:crypto';
 import { applyBotOrganizationChange, emptyBotOrganization, parseBotOrganization, type BotOrganization, type BotOrganizationAPI } from '@varin/application-client';
 import type { KernelScopedClient } from '../kernel/kernel-client.js';
-import { HarnessServiceError } from '../harness/service-error.js';
+import { HarnessServiceError } from '../service-error.js';
 
 export class BotOrganizationConflict extends Error {
   constructor() { super('Bot groups changed. Reload before trying again.'); }

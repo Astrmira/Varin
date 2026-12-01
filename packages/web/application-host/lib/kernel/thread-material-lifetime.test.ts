@@ -1,5 +1,5 @@
 import { expect, it, vi } from 'vitest';
-import { createMaterialStoreFixture } from '../harness/web-materials.test-helper.js';
+import { createMaterialStoreFixture } from '../materials/web-materials.test-helper.js';
 import { createThreadMaterialLifetime } from './thread-material-lifetime.js';
 import type { MaterialRetention } from './protocol.generated.js';
 

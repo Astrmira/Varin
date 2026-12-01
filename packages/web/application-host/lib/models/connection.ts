@@ -1,6 +1,6 @@
 /** Validated, credential-free routing options shared by every model operation. */
 import type { ModelConnectionOptions, ModelOperation } from '@varin/application-client';
-import type { EgressOverride } from '../harness/egress.js';
+import type { EgressOverride } from '../egress/egress.js';
 import { ModelConfigurationError, object } from './configuration.js';
 
 const invalid = (message: string): never => { throw new ModelConfigurationError('model-connection-invalid', message); };

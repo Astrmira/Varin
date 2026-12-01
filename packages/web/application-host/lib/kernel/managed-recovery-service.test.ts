@@ -1,7 +1,7 @@
 import { describe, expect, it, vi } from 'vitest';
 import type { RecoveryFileTarget, WorkspaceCombinedRecoveryOperationResult, WorkspaceCombinedRecoveryPrepareResult } from '@varin/extension-contract';
-import type { ManagedRecoveryRequest } from '../harness/managed-recovery-contract.js';
-import type { ManagedSourcePrincipal } from '../harness/managed-remote-types.js';
+import type { ManagedRecoveryRequest } from '../resource-nodes/managed-recovery-contract.js';
+import type { ManagedSourcePrincipal } from '../resource-nodes/managed-remote-types.js';
 import type { RecoveryIdentity } from '../recovery/journal-files.js';
 import type { RecoveryFileParticipantAccess, RecoveryFileParticipantEngine, RecoveryFileParticipantPrepare } from '../recovery/managed-recovery-coordinator.js';
 import { createManagedRecoveryService } from './managed-recovery-service.js';

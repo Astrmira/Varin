@@ -3,7 +3,7 @@ import type { Express, RequestHandler } from 'express';
 import { pipeline } from 'node:stream/promises';
 import { Readable } from 'node:stream';
 import type { ThreadIdentity } from '@varin/application-client';
-import { HarnessServiceError } from '../harness/service-error.js';
+import { HarnessServiceError } from '../service-error.js';
 import type { ThreadAttachmentOwner } from './thread-attachments.js';
 
 /** Raw bytes bypass JSON/base64 bodies and preserve the existing HTTP backpressure. */

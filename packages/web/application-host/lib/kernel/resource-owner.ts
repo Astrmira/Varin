@@ -5,7 +5,7 @@ import type { AttachmentSelection, AgentResourceRequest, ResourceSnapshotParams 
 import { resourceThreadSource } from './thread-context.js';
 import { ResourceScopeError, type ThreadResourceScope } from './thread-resource-scope.js';
 import type { InteractiveUiRuntime } from '../interactive-ui/runtime.js';
-import { HarnessServiceError } from '../harness/service-error.js';
+import { HarnessServiceError } from '../service-error.js';
 import type { ThreadAttachmentOwner } from './thread-attachments.js';
 import { UiContentError } from '../interactive-ui/store.js';
 

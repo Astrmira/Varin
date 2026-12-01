@@ -2,7 +2,7 @@ import { Router, type Express } from 'express';
 import { expect, it, vi } from 'vitest';
 import { BrowserExecutionError, type BrowserOwner, type BrowserPage, type BrowserResource, type BrowserResourceCapability, type BrowserUseScope } from '@varin/protocol';
 import { routerTransport } from '../extensions/direct-router.test-helper.js';
-import { createManagedRemoteTargetRegistry, managedEndpointIdentity } from '../harness/managed-remote-client.js';
+import { createManagedRemoteTargetRegistry, managedEndpointIdentity } from '../resource-nodes/managed-remote-client.js';
 import { BrowserResources } from './browser-resources.js';
 import { ManagedBrowserPeers, managedBrowserResourceId, managedBrowserThread, registerManagedBrowserRoutes } from './browser-managed.js';
 import { createBrowserSettings } from './browser-settings.js';

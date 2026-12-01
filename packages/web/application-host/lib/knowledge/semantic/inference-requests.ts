@@ -2,7 +2,7 @@ import { parseModelRetrySettings, type ModelRetryFailure } from '@varin/protocol
 import { responseRetryFailure, waitForRetry } from '../../models/retry.js';
 /** Actual HTTP inference lifetime and receipt publication. Catalog is the sole durable owner. */
 import { isDeepStrictEqual } from 'node:util';
-import type { EgressRuntime } from '../../harness/egress.js';
+import type { EgressRuntime } from '../../egress/egress.js';
 import type { AgentRuntimeClient } from '../../kernel/agent-runtime-client.js';
 import type { KernelClient } from '../../kernel/kernel-client.js';
 import type { ExecutorOwner, InferenceBinding, InferenceReceipt, InferenceSettleParams, InferenceStatus, Operation, InferenceGenerateParams, InferenceSessionStatus } from '../../kernel/protocol.generated.js';

@@ -5,7 +5,7 @@ import path from 'node:path';
 import { afterEach, it } from 'vitest';
 import { KernelClient, KernelClientError, type KernelGrantHandle } from './kernel-client.js';
 import { KERNEL_PROTOCOL_VERSION } from './protocol.generated.js';
-import { openExperimentInputTransfer } from '../harness/experiment-workspace.js';
+import { openExperimentInputTransfer } from '../research/experiment-workspace.js';
 
 const roots: string[] = [];
 afterEach(async () => { for (const root of roots.splice(0)) await fs.rm(root, { recursive: true, force: true }); });

@@ -15,7 +15,7 @@ import { CredentialService, fileSecretStore, type ResolvedCredential } from './c
 import { AgentSettingsService } from './settings.js';
 import { compileToolJsonSchema } from './schema.js';
 import { appendModelPath, modelEndpoint, modelRequestUrl, modelEgressOverride, validateModelConnection } from './connection.js';
-import type { EgressFetch, EgressOverride } from '../harness/egress.js';
+import type { EgressFetch, EgressOverride } from '../egress/egress.js';
 import { AwsCredentialOwner } from './aws-auth.js';
 import { GoogleCredentialOwner } from './google-auth.js';
 import { AnthropicCredentialOwner, validateAnthropicFederation } from './anthropic-auth.js';

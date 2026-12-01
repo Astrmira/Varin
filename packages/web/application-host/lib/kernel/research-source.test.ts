@@ -7,7 +7,7 @@ import { afterEach, it } from 'vitest';
 import { createResearchSourceAuthority } from './research-source.js';
 import type { KernelClient } from './kernel-client.js';
 import type { AgentRuntimeClient } from './agent-runtime-client.js';
-import type { ExperimentCaller } from '../harness/research-identity.js';
+import type { ExperimentCaller } from '../research/research-identity.js';
 import type { LaunchSource, KernelGrantIssueParams } from './protocol.generated.js';
 const cleanup:Array<()=>Promise<unknown>>=[];
 afterEach(async()=>{for(const fn of cleanup.splice(0).reverse())await fn();});

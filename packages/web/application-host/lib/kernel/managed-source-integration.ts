@@ -1,7 +1,7 @@
 import { randomUUID } from 'node:crypto';
 import { isDeepStrictEqual } from 'node:util';
 import type { IntegrationCoordinator, IntegrationOperationReceipt, IntegrationPlanInput } from '../workspace/working-state/integration-coordinator.js';
-import type { ManagedSourceServiceHandler } from '../harness/managed-remote-types.js';
+import type { ManagedSourceServiceHandler } from '../resource-nodes/managed-remote-types.js';
 import { admitRunSourceAuthority, savedSourceLaunch, sourceToolSchemas } from './source-launch.js';
 import { integrationCompletion, openScopedIntegrationTarget, type IntegrationTargetOwners, type IntegrationToolOwnerOptions } from './integration-tool-owner.js';
 import { toolOperationId, validToolOrigin } from './protocol.generated.js';

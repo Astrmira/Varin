@@ -9,8 +9,8 @@ import type { ManagedSourceAccess } from './managed-source-consumers.js';
 import { createManagedMcpTaskLease } from './managed-mcp-task-lease.js';
 import { createManagedMcpResourceObserver, requestManagedMcpResource } from './managed-mcp-resource-observer.js';
 import type { McpBinding, McpEndpoint, SourceResourceOwner, SourceMcpChildBinding, SourceMcpChildResult, McpChildDerivationOrigin, McpChildDerivationReceipt, SourceMcpDerivationResult } from './protocol.generated.js';
-import type { ManagedMcpAction, ManagedMcpSnapshot, ManagedMcpRevocations } from '../harness/managed-mcp-contract.js';
-import { isManagedMcpRevocations } from '../harness/managed-mcp-contract.js';
+import type { ManagedMcpAction, ManagedMcpSnapshot, ManagedMcpRevocations } from '../mcp/managed-mcp-contract.js';
+import { isManagedMcpRevocations } from '../mcp/managed-mcp-contract.js';
 import { releaseManagedChildReference } from './managed-mcp-child-retention.js';
 
 const record = (value: unknown): value is Record<string, unknown> => !!value && typeof value === 'object' && !Array.isArray(value);

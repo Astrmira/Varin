@@ -73,7 +73,7 @@ export function classifyChanges(files, { full = false, called = false, qualifica
       const portableTest = file.endsWith('.test.ts') && !/\.(?:native|smoke)\.test\.ts$/u.test(file)
         && !file.endsWith('/lib/kernel/kernel-client.test.ts');
       if (!portableTest) enable('native', 'production');
-      if (file === 'packages/web/application-host/lib/harness/resources-system.ts') enable('container');
+      if (file === 'packages/web/application-host/lib/research/resources-system.ts') enable('container');
       if (hostPlatform.test(file) || file.startsWith('packages/web/cli/')) enable('windows', 'macos');
       continue;
     }

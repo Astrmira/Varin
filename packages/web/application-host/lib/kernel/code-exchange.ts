@@ -16,11 +16,9 @@ import type { IntegrationCoordinator, IntegrationPlanInput } from '../workspace/
 import type { RecoveryState, WorkingResult, WorkingStateRootStore } from '../workspace/working-state/types.js';
 import { normalizeResourceId } from '../recovery/journal-files.js';
 import { projectIntegrationOperation, UnconfirmedIntegrationCommitError } from '../recovery/durable-file-operation.js';
-import { exchangeManagedCode } from './managed-code-exchange.js';
 import { mapSourcePath, sourcePathMap, type SourcePathMap } from './source-path-map.js';
 import path from 'node:path';
 import { normalizePathIdentity } from '../workspace/path-safety.js';
-import { exchangeExternalCode } from '../external-agents/code-exchange.js';
 import type { ExternalChild } from './protocol.generated.js';
 import type { CodeExchangeQueueOwner } from './code-exchange-queue.js';
 
@@ -324,7 +322,10 @@ export async function acknowledgedCode(store: WorkingStateRootStore, sourceThrea
   return acknowledged;
 }
 
-export function createCodeExchangeOwner(owners: CodeExchangeOwners): HostCapabilityHandler {
+export function createCodeExchangeOwner(owners: CodeExchangeOwners, transfers: {
+  managed: typeof import('./managed-code-exchange.js').exchangeManagedCode;
+  external: typeof import('../external-agents/code-exchange.js').exchangeExternalCode;
+}): HostCapabilityHandler {
   return async (method, params, context) => {
     const selected = validators.get(method);
     if (!selected || !selected.validator()(params)) throw new Error('Select an Agent and files or exact code fragments');
@@ -336,7 +337,7 @@ export function createCodeExchangeOwner(owners: CodeExchangeOwners): HostCapabil
       let dispatched = false;
       try {
         const {self,peer,external}=await resolveCodeExchangeParticipants(owners,authority,method,input,context.signal);
-        if (external) return exchangeExternalCode(owners, authority, self, external, method === 'submit' ? 'send' : 'receive', input.files, context.signal,
+        if (external) return transfers.external(owners, authority, self, external, method === 'submit' ? 'send' : 'receive', input.files, context.signal,
           input.afterCurrent ? { defer: result => {
             if (!owners.queue) throw new Error('File exchange queue is unavailable');
             return owners.queue.enqueue(authority, self.branchId, { kind: 'external', self, child: external,
@@ -364,7 +365,7 @@ export function createCodeExchangeOwner(owners: CodeExchangeOwners): HostCapabil
           return owners.queue.enqueue(authority, self.branchId, { kind: 'native', source, target, result });
         } : undefined;
         if(source.source.resource_owner.kind==='managed_host') {
-          const exchange = await exchangeManagedCode(owners,authority,self.branchId,source,target,input.files,context.signal,()=>{dispatched=true;}, defer ? { defer } : {});
+          const exchange = await transfers.managed(owners,authority,self.branchId,source,target,input.files,context.signal,()=>{dispatched=true;}, defer ? { defer } : {});
           if (exchange.queued) return exchange.queued;
           result = exchange.result; merged = exchange.merged!;
         } else {

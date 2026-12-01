@@ -1,6 +1,6 @@
 /** Reopen only the original Catalog Task holder. No Run restart, task listing or dispatch. */
 import { isDeepStrictEqual } from 'node:util';
-import type { ManagedMcpTaskCreationReceipt } from '../harness/managed-mcp-contract.js';
+import type { ManagedMcpTaskCreationReceipt } from '../mcp/managed-mcp-contract.js';
 import { McpTaskRequestError } from '../mcp/errors.js';
 import type { McpAuthority, McpTaskLease } from '../mcp/authority.js';
 import { createMcpOriginalOwnerRecovery } from './mcp-original-owner.js';

@@ -1,8 +1,8 @@
 /** Shared projection of Catalog's original research scope and invocation. No local ACL or job ledger. */
 import { isDeepStrictEqual } from 'node:util';
 import type { ThreadIdentity, ThreadResearchSelection } from '@varin/application-client';
-import type { ExperimentCaller, ResearchOwner } from '../harness/research-identity.js';
-import { HarnessServiceError } from '../harness/service-error.js';
+import type { ExperimentCaller, ResearchOwner } from '../research/research-identity.js';
+import { HarnessServiceError } from '../service-error.js';
 import type { AgentRuntimeClient } from './agent-runtime-client.js';
 import type { KernelClient } from './kernel-client.js';
 import type { Operation, ResearchScope } from './protocol.generated.js';

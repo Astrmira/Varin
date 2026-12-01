@@ -5,7 +5,7 @@ import { StdioTransport, StreamableHttpTransport, type McpTransport, type StdioT
 import { KernelManagedProcess } from './process-service.js';
 import type { KernelClient } from './kernel-client.js';
 import { KernelRequestError } from './kernel-error.js';
-import type { ManagedSourceLocalScope } from '../harness/managed-remote-types.js';
+import type { ManagedSourceLocalScope } from '../resource-nodes/managed-remote-types.js';
 import type { ManagedPipedProcessHandle, ManagedProcessOwner } from '../process/types.js';
 import { ManagedProcessLaunchError, terminateManagedProcess } from '../process/types.js';
 import { canonicalizePathIdentity, normalizePathIdentity } from '../workspace/path-safety.js';

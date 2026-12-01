@@ -4,8 +4,8 @@ import { AgentRuntimeClient } from './agent-runtime-client.js';
 import { registerThreadFollowup } from './thread-followups.js';
 import { registerUserFollowup } from './followup-source.js';
 import type { KernelClient } from './kernel-client.js';
-import type { ManagedSourceClient } from '../harness/managed-remote-client.js';
-import type { ManagedSourceBindRequest, ManagedSourceReleaseRequest } from '../harness/managed-remote-types.js';
+import type { ManagedSourceClient } from '../resource-nodes/managed-remote-client.js';
+import type { ManagedSourceBindRequest, ManagedSourceReleaseRequest } from '../resource-nodes/managed-remote-types.js';
 import type { Followup, FollowupFilePreparation, FollowupRegisterAdmissionParams, LaunchSource, ThreadSummary } from './protocol.generated.js';
 
 const owner = { kind: 'managed_host' as const, hostId: 'host-b', connectionId: 'configured-b', endpointIdentity: 'b-endpoint' };

@@ -2,7 +2,7 @@
 import { join } from 'node:path';
 import { createSettingsFileStore } from '@varin/settings-store';
 import type { ChannelModel, ModelDirectoryStatus, ModelMetadataRequest } from '@varin/application-client';
-import type { EgressFetch } from '../harness/egress.js';
+import type { EgressFetch } from '../egress/egress.js';
 import { object, revisionOf } from './configuration.js';
 import { directoryModels } from './directory-models.js';
 import { enrichModel } from './discovery.js';

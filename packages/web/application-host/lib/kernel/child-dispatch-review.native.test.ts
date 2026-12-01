@@ -1,5 +1,5 @@
 import {createManagedSourceConsumers} from './managed-source-consumers.js';
-import type {ManagedRemoteTargetRegistry} from '../harness/managed-remote-client.js';
+import type {ManagedRemoteTargetRegistry} from '../resource-nodes/managed-remote-client.js';
 import {remoteExternalReviewTarget} from './remote-external-review.test-helper.js';
 import { guardProviderReply } from './provider-response.test-helper.js';
 import { responsesMetadataText } from './responses-wire.test-helper.js';
@@ -64,6 +64,8 @@ import { createKernelProcessService } from './process-service.js';
 import { createExtensionTools } from './extension-tool-owner.js';
 import { CODE_EXCHANGE_TOOL_DECLARATIONS } from '@varin/extension-builtins';
 import { createCodeExchangeOwner, CODE_EXCHANGE_CAPABILITY } from './code-exchange.js';
+import { exchangeManagedCode } from './managed-code-exchange.js';
+import { exchangeExternalCode } from '../external-agents/code-exchange.js';
 import { IntegrationCoordinator } from '../workspace/working-state/integration-coordinator.js';
 import { createWorkspaceRecoveryEngine } from '../recovery/journal-engine.js';
 import { KernelFileResourceBackend } from './file-resource-backend.js';
@@ -298,7 +300,8 @@ async function fixture(reply: (request: RecordedRequest, index: number) => void 
     if (knowledge) kernel.setPlanOwner(createPlanOwner(async () => knowledge, runtime));
     const errors: unknown[] = [];
     if (options.external && extensions && recovery && metadata) extensions.capabilities.register(CODE_EXCHANGE_CAPABILITY, createCodeExchangeOwner({ kernel, runtime, storage,
-      recovery, metadataReader: metadata, documents, resolveLiveSource: liveSources.validate, coordinator: new IntegrationCoordinator({ workingStates }), onCleanupError: (_id, error) => errors.push(error) }));
+      recovery, metadataReader: metadata, documents, resolveLiveSource: liveSources.validate, coordinator: new IntegrationCoordinator({ workingStates }), onCleanupError: (_id, error) => errors.push(error) },
+    { managed: exchangeManagedCode, external: exchangeExternalCode }));
     const models = { resolveModel: async (selection: typeof model) => {
       if (selection.providerId !== model.providerId || ![model.modelId, retrievalModel.modelId].includes(selection.modelId)) throw new Error('Unknown fixture model');
       const selected = selection.modelId === retrievalModel.modelId ? retrievalConfiguration : configuration;

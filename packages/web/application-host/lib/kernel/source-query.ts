@@ -11,10 +11,10 @@ import type { KernelClient, KernelGrantHandle, KernelScopedClient } from './kern
 import type { LiveSourceResolver } from './live-source.js';
 import { runKernelCompute, type KernelComputeInput, type KernelComputeOptions, type KernelComputeResult } from './compute-runner.js';
 import type { LaunchSource, LiveRoot, KernelMaterializedView } from './protocol.generated.js';
-import type { SourceServiceOperation, SourceServiceResponse } from '../harness/managed-remote-types.js';
+import type { SourceServiceOperation, SourceServiceResponse } from '../resource-nodes/managed-remote-types.js';
 import type { NativeProcessIdentity } from './process-service.js';
 import { admitMaterializedRoot, originalMaterializationLocation } from './source-launch.js';
-import { ManagedSourceDrainedError } from '../harness/managed-source-drain.js';
+import { ManagedSourceDrainedError } from '../resource-nodes/managed-source-drain.js';
 import { hasTextEncodingRules } from '../projects/text-encoding.js';
 
 export type SourceComputeInput = Omit<KernelComputeInput, 'workspaceId' | 'rootId' | 'branchId' | 'revision' | 'pinId' | 'objects'>;

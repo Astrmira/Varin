@@ -2,7 +2,7 @@ import multer from 'multer';
 import type { Express, RequestHandler, Response } from 'express';
 import type { BotService } from './bot-service.js';
 import { BotAppearanceInUseError } from './bot-appearances.js';
-import { HarnessServiceError } from '../harness/service-error.js';
+import { HarnessServiceError } from '../service-error.js';
 
 export function registerBotAppearanceRoutes(app: Express, bots: BotService, requireAuth: RequestHandler) {
   const fail = (res: Response, error: unknown) => res.status(error instanceof BotAppearanceInUseError ? 409

@@ -5,7 +5,7 @@ import {isDeepStrictEqual} from 'node:util';
 import {parseProjectSourceSelection} from '@varin/application-client';
 import {canonicalizePathIdentity, normalizePathIdentity, normalizeWorkspaceRelativePath} from '../workspace/path-safety.js';
 import type {ManagedTerminalRequest,ManagedTerminalResult} from '@varin/application-client';
-import type {ManagedSourcePrincipal} from '../harness/managed-remote-types.js';
+import type {ManagedSourcePrincipal} from '../resource-nodes/managed-remote-types.js';
 import type {TerminalSessionApi, TerminalSessionInfo, TerminalSpawnSpec, TerminalWorkspaceSource} from './session-api.js';
 import type {DocumentAuthority} from '../documents/authority.js';
 import {assertResourcePathAllowed} from '../workspace/resource-access.js';

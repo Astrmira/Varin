@@ -5,7 +5,7 @@ import { createHash, randomUUID } from "node:crypto";
 import { THINKING_LEVELS } from '@varin/protocol';
 import type { KernelClient, KernelScopedClient } from "../kernel/kernel-client.js";
 import type { BotExecutionGate, KernelRecordResult } from "../kernel/protocol.generated.js";
-import { HarnessServiceError } from "../harness/service-error.js";
+import { HarnessServiceError } from "../service-error.js";
 import { createBotOrganization } from './bot-organization.js';
 import { createBotAppearances } from './bot-appearances.js';
 import { parseBotAppearance } from '@varin/application-client';

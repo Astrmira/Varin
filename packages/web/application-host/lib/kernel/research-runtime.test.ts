@@ -5,9 +5,9 @@ import { decodeResearchParams } from './research-params.js';
 import type { HostJobPending, ResearchScope } from './protocol.generated.js';
 import type { KernelClient } from './kernel-client.js';
 import type { AgentRuntimeClient } from './agent-runtime-client.js';
-import type { ExperimentService } from '../harness/experiments.js';
-import type { SourceService } from '../harness/sources.js';
-import type { ResourceService } from '../harness/resources.js';
+import type { ExperimentService } from '../research/experiments.js';
+import type { SourceService } from '../resource-nodes/sources.js';
+import type { ResourceService } from '../research/resources.js';
 
 it('coalesces durable wakes and ignores streamed progress during a failed startup scan', async () => {
   let notify!: (event: { stream: 'progress' | 'durable' }) => void;
@@ -69,7 +69,7 @@ it('a User admission shields only its own original subject while its Catalog res
  const runtime={run:async()=>({id:'run',thread_id:'thread',branch_id:'branch'}),reconcileObservations:async()=>[]} as unknown as AgentRuntimeClient;
  const experiments={submissionId:()=> 'user',nativeReceipt:async(_ws:string,id:string)=>id==='user'?receipt:null,
   reconcileUnaccepted:async(_caller:unknown,id:string)=>{checked.push(id);return true;},
-  submit:async(caller:import('../harness/research-identity.js').ExperimentCaller)=>{
+  submit:async(caller:import('../research/research-identity.js').ExperimentCaller)=>{
    const accepted={spec:null,attempt:{attemptId:'user',state:'submitted',requestId:'key'},text:'original acceptance'};
    receipt={caller,owner:caller.owner,accepted,attempt:accepted.attempt,executorStopped:false,recordRevision:1} as NonNullable<typeof receipt>;return accepted;
   },

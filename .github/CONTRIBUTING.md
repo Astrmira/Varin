@@ -40,7 +40,7 @@ Read [AGENTS.md](../AGENTS.md) and the README or DOCUMENTATION nearest the code 
 | --- | --- |
 | Conversations, panels, editors, and shared UI | [packages/ui](../packages/ui/DOCUMENTATION.md) |
 | The agent loop, tools, context, permissions, retries, and recovery | [Agent runtime](../kernel/crates/varin-runtime/README.md), [runtime](../docs/runtime.md), [retrieval and context](../docs/retrieval.md) |
-| Web, research, document, Office, browser, and MCP services the agent uses | [Host harness services](../packages/web/application-host/lib/harness/DOCUMENTATION.md) |
+| Web, research, document, Office, browser, and MCP services the agent uses | [Host service owners](../packages/web/application-host/lib/HOST-SERVICES.md) |
 | Model providers, protocols, and accounts | [Models and accounts](../packages/web/application-host/lib/models/DOCUMENTATION.md) |
 | Application services and remote access | [Application Host](../packages/web/README.md) |
 | Agent execution, history, files, and processes | [Rust kernel](../kernel/README.md) |

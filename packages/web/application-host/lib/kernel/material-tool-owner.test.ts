@@ -6,8 +6,8 @@ import { fileURLToPath } from "node:url";
 import { describe, expect, it } from "vitest";
 import { ApplicationExtensionRuntime, type HostCapabilityHandler, type HostInvocationScope } from "@varin/extension-host";
 import { parseVarinExtensionManifest, type JsonValue } from "@varin/extension-contract";
-import { createMaterialStoreFixture } from "../harness/web-materials.test-helper.js";
-import { createMaterialCollections } from "../harness/material-collections.js";
+import { createMaterialStoreFixture } from "../materials/web-materials.test-helper.js";
+import { createMaterialCollections } from "../materials/material-collections.js";
 import { createMaterialToolOwner as createOwner, MATERIAL_SNAPSHOT_CAPABILITY, type MaterialSnapshotReadResult } from "./material-tool-owner.js";
 import { withToolInvocation, type ToolInvocationAuthority } from "./tool-invocation.js";
 

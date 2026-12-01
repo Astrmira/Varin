@@ -1,8 +1,8 @@
 import { isDeepStrictEqual } from 'node:util';
 import type { AgentRuntimeClient } from './agent-runtime-client.js';
 import type { LaunchSource } from './protocol.generated.js';
-import type { ManagedSourceBinding } from '../harness/managed-remote-types.js';
-import type { ManagedSourceClient } from '../harness/managed-remote-client.js';
+import type { ManagedSourceBinding } from '../resource-nodes/managed-remote-types.js';
+import type { ManagedSourceClient } from '../resource-nodes/managed-remote-client.js';
 import { resourceThreadSource } from './thread-context.js';
 
 /** Result authority can read the original immutable records after execution has

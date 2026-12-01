@@ -1,8 +1,8 @@
 import {expect,it,vi} from 'vitest';
 import type {ExternalConversation} from '@varin/application-client';
 import {openManagedExternalTransport,closeManagedExternalTransport,type ExternalTransportReceipt} from './managed-transport.js';
-import type {ManagedSourceClient,} from '../harness/managed-remote-client.js';
-import type {ManagedExternalControlReceipt} from '../harness/managed-remote-types.js';
+import type {ManagedSourceClient,} from '../resource-nodes/managed-remote-client.js';
+import type {ManagedExternalControlReceipt} from '../resource-nodes/managed-remote-types.js';
 const source={resource_owner:{kind:'managed_host' as const,hostId:'target',connectionId:'original',endpointIdentity:'endpoint'},mode:'live_root' as const,
  workspace_id:'workspace',execution_workspace_id:'workspace',branch_id:null,revision:null,live_root:{hostId:'target',rootId:'root',canonicalRoot:'C:\\remote'}};
 const conversation={id:'external:original',configurationId:'target-only',harness:'codex',executionSource:source,cwd:'C:\\remote'} as ExternalConversation;

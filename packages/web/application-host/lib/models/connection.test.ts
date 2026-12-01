@@ -8,7 +8,7 @@ import { ModelsService } from './service.js';
 import { createModelAuthority } from '../kernel/model-authority.js';
 import { requestClassifier } from './classifier.js';
 import type { ClassifierApi } from './classifier-protocol.js';
-import type { EgressFetch } from '../harness/egress.js';
+import type { EgressFetch } from '../egress/egress.js';
 
 const roots: string[] = [];
 afterEach(async () => { await Promise.all(roots.splice(0).map(root => rm(root, { recursive: true, force: true }))); });

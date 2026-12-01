@@ -3,7 +3,7 @@ import { it, vi } from 'vitest';
 import { createResearchArtifactObserver } from './research-artifact-followups.js';
 import type { FollowupResearchWork, FollowupLogObserveParams, FollowupLogState } from './protocol.generated.js';
 import type { KernelClient } from './kernel-client.js';
-import type { ExperimentService } from '../harness/experiments.js';
+import type { ExperimentService } from '../research/experiments.js';
 const deferred = () => { let resolve!: () => void; const promise = new Promise<void>(yes => { resolve = yes; }); return { promise, resolve }; };
 function fixture(bytes: Buffer, literal='aba', maxBytes=65536) {
   const source = {resource_owner: { kind: 'local' as const }, workspace_id:'workspace',execution_workspace_id:'execution',mode:'fixed_branch' as const,branch_id:'fixed',revision:1,live_root:null};

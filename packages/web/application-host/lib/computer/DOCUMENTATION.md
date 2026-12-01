@@ -37,7 +37,7 @@ Thread-scoped UI routes (`/api/threads/computer/state`, `/decide`, `/stop`) are 
   - `computer_control` awaits control reservation before returning state; upgrading a root's observation to control invalidates the old read epoch and requires a fresh scene read by the current controller to clear any handback fence.
   - `computer_put` returns stored managed-home revisions; `computer_install` preserves per-package results; `computer_prepare` and `computer_desktop_lifecycle` acquire control, invalidate old observations/queued input, and wait for actual helper exit (remote stop returns exact reset assignment IDs for the calling peer).
   - Browser screenshot data URLs decode into typed media parts. The evidence journal records work/Run provenance without typed text, expressions, credentialed URLs, or file bytes.
-  - `computer_environment` reports frozen Run placement only; service forwarding belongs to [`environment_forward`](../harness/DOCUMENTATION.md#service-forward-ownership).
+  - `computer_environment` reports frozen Run placement only; service forwarding belongs to [`environment_forward`](../HOST-SERVICES.md#service-forward-ownership).
   - `computer_artifact` registers `computer.artifact` records under local Thread/Bot scope (peer ops never register foreign Threads locally); downloads verify byte length and SHA-256 against the registered revision.
 
 ## Cancellation, human takeover and physical-control barrier

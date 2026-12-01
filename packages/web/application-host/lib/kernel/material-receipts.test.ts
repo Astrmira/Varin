@@ -1,7 +1,7 @@
 import { expect, it, vi } from 'vitest';
 import { WEB_TOOL_DECLARATIONS, VARIN_BUILTIN_WEB_EXTENSION_ID } from '@varin/extension-builtins';
-import { createMaterialCollections, materialMutationOperationId } from '../harness/material-collections.js';
-import { createMaterialStoreFixture } from '../harness/web-materials.test-helper.js';
+import { createMaterialCollections, materialMutationOperationId } from '../materials/material-collections.js';
+import { createMaterialStoreFixture } from '../materials/web-materials.test-helper.js';
 import { createMaterialReceiptReconciler } from './material-receipts.js';
 import { extensionToolSchema } from './extension-tool-owner.js';
 import { threadMaterialScope } from './material-storage.js';

@@ -1,12 +1,12 @@
 import { randomUUID } from 'node:crypto';
 import { isDeepStrictEqual } from 'node:util';
-import type { ManagedSourceClient } from '../harness/managed-remote-client.js';
-import type { ManagedHostSourceOwner, ManagedSourceReceipt, ManagedSourceToolRequest } from '../harness/managed-remote-types.js';
+import type { ManagedSourceClient } from '../resource-nodes/managed-remote-client.js';
+import type { ManagedHostSourceOwner, ManagedSourceReceipt, ManagedSourceToolRequest } from '../resource-nodes/managed-remote-types.js';
 import type { SourceToolBinding, SourceResourceAction, ToolOrigin, LaunchSource } from './protocol.generated.js';
 import { controlManagedScript } from './managed-script-source.js';
 import { releaseManagedPackageSource, type ManagedPackageCleanup } from './managed-package-source.js';
 import { recallManagedScheduleReceipt, type ManagedScheduleReceiptQuery } from './managed-schedule-receipt.js';
-import { ManagedResponseError } from '../harness/managed-remote-client.js';
+import { ManagedResponseError } from '../resource-nodes/managed-remote-client.js';
 import { SourceAdmissionError } from './source-admission-error.js';
 import { KernelClientError } from './kernel-error.js';
 import type { FollowupEventOwner } from './followup-event-owner.js';

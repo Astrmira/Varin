@@ -9,7 +9,7 @@ import { pairComputerNode, revokeComputerNodeClient, startComputerNode } from '.
 import { computerDriverFixture } from '../computer/driver-fixture.test-helper.js';
 import { createComputerService } from '../computer/computer-service.js';
 import { createNodeRoleKernel, nodeRoleDataDirectory } from '../node-role-auth.js';
-import { createManagedRemoteTargetRegistry } from '../harness/managed-remote-client.js';
+import { createManagedRemoteTargetRegistry } from '../resource-nodes/managed-remote-client.js';
 import type { ResourceProvider } from '../deployment/resource-provider.js';
 
 const kernelPath = process.env.VARIN_TEST_KERNEL_PATH ?? fileURLToPath(new URL(

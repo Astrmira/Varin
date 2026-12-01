@@ -13,7 +13,7 @@ import type {
 import { projectIntegrationOperation } from "../recovery/durable-file-operation.js";
 import { inspectDocumentBytes } from "../documents/inspect.js";
 import type { IntegrationTargetOwners } from "./integration-tool-owner.js";
-import type { ManagedSourceCodeExchangeRequest } from "../harness/managed-remote-types.js";
+import type { ManagedSourceCodeExchangeRequest } from "../resource-nodes/managed-remote-types.js";
 
 type JournalOwners = {
   journal: Pick<RecoveryDurableOperationPort, "getOperation">;

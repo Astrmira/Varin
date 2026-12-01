@@ -12,7 +12,7 @@ import {
   type HarnessEmbedParams, type HarnessEmbedResult,
 } from '@varin/protocol';
 import { EmbeddingResponseError, requestOpenAICompatibleEmbeddings, parseOpenAICompatibleEmbeddings, embeddingWireUsage, type EmbeddingUsage } from '@varin/protocol/node/embeddings';
-import { classifyEgressError, type EgressOverride } from '../../harness/egress.js';
+import { classifyEgressError, type EgressOverride } from '../../egress/egress.js';
 import { waitWithSignal } from '../../cancellation.js';
 import { semanticInferenceOperationKey, type SemanticInferenceLedger, type SemanticInferenceLedgerIdentity, type SemanticInferenceOperation, type SemanticInferenceFactFilter } from './inference-ledger-contract.js';
 import { ExistingHostCredentialOwner, type CredentialScope, type ExistingModelAuthRuntime } from '../../kernel/credential-owner.js';

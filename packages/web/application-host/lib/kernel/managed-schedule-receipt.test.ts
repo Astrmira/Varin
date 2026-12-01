@@ -1,7 +1,7 @@
 import { expect, it, vi } from 'vitest';
 import { recallManagedScheduleReceipt, type ManagedScheduleReceiptQuery } from './managed-schedule-receipt.js';
-import type { ManagedSourceClient } from '../harness/managed-remote-client.js';
-import type { ManagedSourceInspection, ManagedSourceReceipt, ManagedSourceControlRequest } from '../harness/managed-remote-types.js';
+import type { ManagedSourceClient } from '../resource-nodes/managed-remote-client.js';
+import type { ManagedSourceInspection, ManagedSourceReceipt, ManagedSourceControlRequest } from '../resource-nodes/managed-remote-types.js';
 const query: ManagedScheduleReceiptQuery = { kind: 'schedule_receipt', phase: 'observe', runId: 'run-A', threadId: 'thread-A', operationId: 'original-call',
   source: { resource_owner: { kind: 'managed_host', hostId: 'B', connectionId: 'paired-B', endpointIdentity: 'endpoint-B' },
     workspace_id: 'workspace-B', execution_workspace_id: 'workspace-B', mode: 'live_root', branch_id: null, revision: null, live_root: { hostId: 'B', rootId: 'root-B', canonicalRoot: '/B/project' } } };

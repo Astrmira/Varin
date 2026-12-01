@@ -15,13 +15,13 @@ import {
   type WebFetchRequest, type WebSearchRequest, type WebSearchResult,
   type MaterialsCollectionParams, type ScholarlyPaper,
 } from '@varin/protocol';
-import type { DocumentReader, DocumentReaderContext } from '../harness/document-reading.js';
-import { readDocumentMaterial, type AlternateDocumentReader, type DocumentMaterialSources } from '../harness/document-material.js';
-import { resolveHarnessWebBinding, type HarnessWebBinding } from '../harness/harness-web-settings.js';
-import { HarnessServiceError } from '../harness/service-error.js';
-import type { createWebFetch } from '../harness/web-fetch.js';
-import type { ThreadMaterialAuthority, WebMaterialStore } from '../harness/web-materials.js';
-import { createWebSearchService, resolveConfiguredSearchProvider } from '../harness/web-search.js';
+import type { DocumentReader, DocumentReaderContext } from '../materials/document-reading.js';
+import { readDocumentMaterial, type AlternateDocumentReader, type DocumentMaterialSources } from '../materials/document-material.js';
+import { resolveHarnessWebBinding, type HarnessWebBinding } from '../web-acquisition/harness-web-settings.js';
+import { HarnessServiceError } from '../service-error.js';
+import type { createWebFetch } from '../web-acquisition/web-fetch.js';
+import type { ThreadMaterialAuthority, WebMaterialStore } from '../materials/web-materials.js';
+import { createWebSearchService, resolveConfiguredSearchProvider } from '../search/web-search.js';
 import type { AgentRuntimeClient } from './agent-runtime-client.js';
 import type { ExtensionToolConfiguration, ExtensionToolRun } from './extension-tool-owner.js';
 import { extendToolConfiguration } from './extension-tool-owner.js';
@@ -32,8 +32,8 @@ import { runToolDomainCall, type ToolInvocationAuthority } from './tool-invocati
 import type { ToolExecutionReceipt } from './tool-bridge.js';
 import type { DocumentSources } from './document-sources.js';
 import { parseWebRetrievalAssistanceConfiguration, WebAssistanceIndeterminateError, type WebRetrievalAssistanceConfiguration, type createWebRetrievalAssistance } from './web-retrieval-assistance.js';
-import { captureSearchSource, captureScholarlySource } from '../harness/web-sources.js';
-import { MaterialCollectionMutationError, type createMaterialCollections } from '../harness/material-collections.js';
+import { captureSearchSource, captureScholarlySource } from '../materials/web-sources.js';
+import { MaterialCollectionMutationError, type createMaterialCollections } from '../materials/material-collections.js';
 
 export { WEB_CAPABILITY };
 const declarations = new Map(WEB_TOOL_DECLARATIONS.map(declaration => [declaration.id.slice('varin.web.'.length),

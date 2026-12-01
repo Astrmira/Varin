@@ -21,7 +21,7 @@ import { parseClientTime } from './thread-message-time.js';
 import type { Express, RequestHandler } from 'express';
 import type { ThreadIdentity, ThreadModel, ThreadSubmit, ThreadThinkingLevel, ThreadResearchAPI, ThreadResearchSelection, ThreadComputerAPI, ThreadMaterialsAPI, ThreadMaterialReadRequest, ThreadMaterialSourceReadRequest, ThreadMaterialArtifactReadRequest } from '@varin/application-client';
 import { ComputerError } from '../computer/computer-error.js';
-import { HarnessServiceError } from '../harness/service-error.js';
+import { HarnessServiceError } from '../service-error.js';
 import { KernelClientError } from './kernel-client.js';
 import { DeploymentPolicyDeniedError } from '../deployment/policy.js';
 import { ThreadAdapter, ThreadPreAdmissionError } from './thread-adapter.js';

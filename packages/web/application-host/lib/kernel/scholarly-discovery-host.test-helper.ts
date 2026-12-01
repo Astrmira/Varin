@@ -12,14 +12,14 @@ import { createMaterialStorageAccess, threadMaterialScope } from './material-sto
 import { createWebRuntime } from './web-runtime.js';
 import { createResearchDiscoveryRuntime } from './research-discovery.js';
 import { createExtensionTools, type ExtensionToolScope } from './extension-tool-owner.js';
-import { createResearchSearchService } from '../harness/research-search.js';
-import { createEgressRuntime } from '../harness/egress.js';
-import { createWebFetch } from '../harness/web-fetch.js';
-import { createWebMaterialStore } from '../harness/web-materials.js';
-import { createDocumentReader } from '../harness/document-reading.js';
-import { createMaterialCollections } from '../harness/material-collections.js';
+import { createResearchSearchService } from '../search/research-search.js';
+import { createEgressRuntime } from '../egress/egress.js';
+import { createWebFetch } from '../web-acquisition/web-fetch.js';
+import { createWebMaterialStore } from '../materials/web-materials.js';
+import { createDocumentReader } from '../materials/document-reading.js';
+import { createMaterialCollections } from '../materials/material-collections.js';
 import { createMaterialReviewFixture, withMaterialReviewClient, writeMaterialFixtureFrame as write } from './material-review-fixture.test-helper.js';
-import { makePdf } from '../harness/pdf-test-fixture.js';
+import { makePdf } from '../materials/pdf-test-fixture.js';
 const unreachable = async (): Promise<never> => { throw new Error('Scholarly fixture attempted a model, credential or file source'); };
 const fixture = createMaterialReviewFixture(params => {
   assert.equal(params.sessionId, undefined); assert.deepEqual(params.pathScopes, []);

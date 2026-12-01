@@ -2,9 +2,9 @@
 import { randomUUID } from 'node:crypto';
 import { McpAuthorityError } from '../mcp/errors.js';
 import type { McpResourceObserver, McpResourceChange, McpResourceRelease } from '../mcp/authority.js';
-import type { ManagedSourceClient } from '../harness/managed-remote-client.js';
-import type { ManagedSourceAddress } from '../harness/managed-remote-types.js';
-import type { ManagedMcpResourceAction, ManagedMcpResourceSnapshot } from '../harness/managed-mcp-contract.js';
+import type { ManagedSourceClient } from '../resource-nodes/managed-remote-client.js';
+import type { ManagedSourceAddress } from '../resource-nodes/managed-remote-types.js';
+import type { ManagedMcpResourceAction, ManagedMcpResourceSnapshot } from '../mcp/managed-mcp-contract.js';
 import type { McpResourceBinding } from './protocol.generated.js';
 
 export async function requestManagedMcpResource<T>(client: ManagedSourceClient, address: ManagedSourceAddress,

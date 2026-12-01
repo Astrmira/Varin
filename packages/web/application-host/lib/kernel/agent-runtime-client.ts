@@ -43,8 +43,8 @@ import {
 } from './source-launch.js';
 import { CredentialOwnerError, sameCredentialScope, type ExistingHostCredentialOwner } from './credential-owner.js';
 import type { KernelClient } from './kernel-client.js';
-import type { ManagedSourceClient, ManagedRemoteTargetRegistry } from '../harness/managed-remote-client.js';
-import type { ManagedHostSourceOwner, ManagedSourceBinding } from '../harness/managed-remote-types.js';
+import type { ManagedSourceClient, ManagedRemoteTargetRegistry } from '../resource-nodes/managed-remote-client.js';
+import type { ManagedHostSourceOwner, ManagedSourceBinding } from '../resource-nodes/managed-remote-types.js';
 import type {
   RunModelSelection,
   RunModelSelections,

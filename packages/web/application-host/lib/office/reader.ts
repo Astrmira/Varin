@@ -1,7 +1,7 @@
 import { OFFICE_FORMAT_MIME_TYPES, type DocumentReadRequest, type FetchResult, type OfficeFormat, type OfficeReadRequest, type OfficeReadResult, type WebSnapshotRef } from '@varin/protocol';
-import type { DocumentIngestInput, DocumentReader, DocumentReaderContext } from '../harness/document-reading.js';
-import type { DocumentMaterialSources } from '../harness/document-material.js';
-import type { WebMaterialStore } from '../harness/web-materials.js';
+import type { DocumentIngestInput, DocumentReader, DocumentReaderContext } from '../materials/document-reading.js';
+import type { DocumentMaterialSources } from '../materials/document-material.js';
+import type { WebMaterialStore } from '../materials/web-materials.js';
 import type { OfficePackage } from './package.js';
 import type { OfficeRenderer } from './renderer.js';
 

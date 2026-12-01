@@ -2,7 +2,7 @@ import type { Express, RequestHandler } from 'express';
 import { hasHostConnectionAccess, type ConnectionAccess } from './access.js';
 import { HostSshManager } from './ssh-manager.js';
 import { DeploymentPolicyDeniedError } from '../deployment/policy.js';
-import { EgressError, type EgressFetch } from '../harness/egress.js';
+import { EgressError, type EgressFetch } from '../egress/egress.js';
 import { readHostConnections, writeHostConnections } from './hosts.js';
 
 export function registerConnectionRoutes(app: Express, ssh: HostSshManager, requireAuth: RequestHandler,

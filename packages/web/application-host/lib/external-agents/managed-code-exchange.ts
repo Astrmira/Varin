@@ -11,7 +11,7 @@ import { admitRunSourceAuthority, savedSourceLaunch, sourceToolSchemas } from '.
 import { integrationCompletion } from '../kernel/integration-tool-owner.js';
 import { sourcePathMap, mapSourcePath } from '../kernel/source-path-map.js';
 import { normalizePathIdentity } from '../workspace/path-safety.js';
-import { scopedMapping } from './code-exchange.js';
+import { scopeSourcePathMap } from '../workspace/working-state/source-paths.js';
 import { record } from './transport.js';
 
 export async function exchangeRemoteExternalCode(owners:CodeExchangeOwners,caller:ToolInvocationAuthority,self:CodeParticipant,
@@ -29,7 +29,7 @@ export async function exchangeRemoteExternalCode(owners:CodeExchangeOwners,calle
     if(!externalSource||externalSource.resource_owner.kind!=='managed_host'||self.source.resource_owner.kind!=='managed_host'
       ||externalSource.workspace_id!==self.source.workspace_id||!isDeepStrictEqual(externalSource.resource_owner,self.source.resource_owner))
       throw new Error('These sources belong to different original resource owners or workspaces');
-    const toSelf=child.handoff?scopedMapping(await sourcePathMap(owners.runtime,
+    const toSelf=child.handoff?scopeSourcePathMap(await sourcePathMap(owners.runtime,
       {runId:child.handoff.source_run_id??child.parent_run_id,source:child.handoff.source},self,signal),child.handoff.source_path??'')
       :await sourcePathMap(owners.runtime,{runId:child.parent_run_id,source:(prepared.origin as LaunchSource|undefined)??externalSource,frozenOrigin:true},self,signal);
     const mapping=direction==='receive'?toSelf:{from:toSelf.to,to:toSelf.from};

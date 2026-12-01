@@ -1,6 +1,6 @@
 import { COMPUTER_TOOL_DECLARATIONS } from '@varin/extension-builtins';
 import { deferToolJsonSchema, describeToolSchemaFailure } from '../models/schema.js';
-import { HarnessServiceError } from '../harness/service-error.js';
+import { HarnessServiceError } from '../service-error.js';
 import type { ComputerAwaitParams, ComputerObserveParams, ComputerQueryParams } from '@varin/protocol';
 
 const validators = new Map(COMPUTER_TOOL_DECLARATIONS.filter(declaration => ['varin.computer.query', 'varin.computer.await', 'varin.computer.observe'].includes(declaration.id))

@@ -1,5 +1,5 @@
 import {createHash} from 'node:crypto';
-import type {ManagedSourceLocalScope} from '../harness/managed-remote-types.js';
+import type {ManagedSourceLocalScope} from '../resource-nodes/managed-remote-types.js';
 import type {KernelClient} from '../kernel/kernel-client.js';
 import {captureOwnedAttachment,restoreCapturedAttachment,releaseCapturedAttachments} from '../kernel/attachment-capture.js';
 export interface ManagedExternalCaptureRequest {coordinatorHostId:string;authorityId:string;resourceEpoch:string;key:string;path:string;

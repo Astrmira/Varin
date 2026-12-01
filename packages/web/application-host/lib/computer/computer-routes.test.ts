@@ -2,7 +2,7 @@ import { describe, expect, it, vi } from "vitest";
 import express from "express";
 import request from "supertest";
 import { registerComputerRoutes } from "./computer-routes.js";
-import { HarnessServiceError } from "../harness/service-error.js";
+import { HarnessServiceError } from "../service-error.js";
 import type { ComputerDesktop, ComputerMachine } from "@varin/protocol";
 import { once } from "node:events";
 import type { AddressInfo } from "node:net";

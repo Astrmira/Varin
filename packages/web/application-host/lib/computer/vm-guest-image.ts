@@ -5,7 +5,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { Readable, Transform } from 'node:stream';
 import { pipeline } from 'node:stream/promises';
-import { HarnessServiceError } from '../harness/service-error.js';
+import { HarnessServiceError } from '../service-error.js';
 
 const origin = 'https://cloud.debian.org/images/cloud/';
 const imageRefPattern = /^trixie\/([0-9]{8}-[0-9]+)\/debian-13-generic-amd64-\1\.qcow2$/u;

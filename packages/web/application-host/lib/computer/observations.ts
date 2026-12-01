@@ -1,5 +1,5 @@
 import type { ComputerActor, ComputerElement, ComputerObservation, ComputerObserveParams } from '@varin/protocol';
-import { HarnessServiceError } from '../harness/service-error.js';
+import { HarnessServiceError } from '../service-error.js';
 
 type Owner = { key: string; actor: ComputerActor };
 type Entry = { observation: ComputerObservation; owner: Owner | undefined };

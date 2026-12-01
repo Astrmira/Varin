@@ -11,13 +11,13 @@ import { createMaterialStorageAccess, threadMaterialScope } from './material-sto
 import { createWebRuntime } from './web-runtime.js';
 import { createExtensionTools, type ExtensionToolScope } from './extension-tool-owner.js';
 import { createMaterialReceiptReconciler } from './material-receipts.js';
-import { createWebFetch } from '../harness/web-fetch.js';
-import { createWebMaterialStore } from '../harness/web-materials.js';
-import { createDocumentReader } from '../harness/document-reading.js';
-import { createMaterialCollections } from '../harness/material-collections.js';
-import { createMaterialLifecycle } from '../harness/material-lifecycle.js';
+import { createWebFetch } from '../web-acquisition/web-fetch.js';
+import { createWebMaterialStore } from '../materials/web-materials.js';
+import { createDocumentReader } from '../materials/document-reading.js';
+import { createMaterialCollections } from '../materials/material-collections.js';
+import { createMaterialLifecycle } from '../materials/material-lifecycle.js';
 import { createMaterialReviewFixture, withMaterialReviewClient, writeMaterialFixtureFrame as write } from './material-review-fixture.test-helper.js';
-import { makePdf } from '../harness/pdf-test-fixture.js';
+import { makePdf } from '../materials/pdf-test-fixture.js';
 const unreachable = async (): Promise<never> => { throw new Error('Collection fixture attempted network/model/file-source work'); };
 const fixture = createMaterialReviewFixture(params => {
   assert.equal(params.sessionId, undefined); assert.equal(params.runId, undefined);

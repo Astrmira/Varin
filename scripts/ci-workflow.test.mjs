@@ -124,7 +124,7 @@ test('owner/dependency/build input decisions include the actual downstream bound
     ...['application-host/lib/memory/thread-remember.test.ts', 'application-host/lib/extensions/invocation-principal.test.ts',
       'application-host/lib/deadline.test.ts', 'cli/cli.test.ts'].map(owner =>
       [`packages/web/${owner}`, ['code', 'windows', 'macos'], ['native', 'rust', 'production', 'container', 'full']]),
-    ['packages/web/application-host/lib/harness/experiments.test.ts', ['code'], ['native', 'production', 'windows', 'macos']],
+    ['packages/web/application-host/lib/research/experiments.test.ts', ['code'], ['native', 'production', 'windows', 'macos']],
     ...['kernel/kernel-process.native.test.ts', 'knowledge/store.smoke.test.ts', 'kernel/kernel-client.test.ts',
       'kernel/process.test-helper.ts', 'kernel/process.fixture.ts'].map(owner =>
       [`packages/web/application-host/lib/${owner}`, ['native', 'production', 'windows', 'macos'], ['rust', 'container']]),
@@ -142,7 +142,7 @@ test('owner/dependency/build input decisions include the actual downstream bound
     ['scripts/build-container-images.mjs', ['container', 'toolbelt'], ['windows', 'rust']],
     ...['smoke-container-budget.mjs', 'smoke-container-stop.mjs'].map(helper =>
       [`scripts/${helper}`, ['container', 'toolbelt'], ['frontend', 'native', 'rust', 'production', 'windows', 'macos', 'android', 'full']]),
-    ['packages/web/application-host/lib/harness/resources-system.ts', ['native', 'production', 'container'], ['frontend', 'rust', 'windows', 'macos', 'toolbelt', 'android', 'full']],
+    ['packages/web/application-host/lib/research/resources-system.ts', ['native', 'production', 'container'], ['frontend', 'rust', 'windows', 'macos', 'toolbelt', 'android', 'full']],
     ['packages/web/package.json', surfaces, []],
     ['bun.lock', surfaces, []],
     ['scripts/build-products.mjs', surfaces, []],

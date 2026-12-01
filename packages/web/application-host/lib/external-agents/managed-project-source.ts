@@ -3,8 +3,8 @@ import { createHash, randomUUID } from 'node:crypto';
 import type { KernelClient } from '../kernel/kernel-client.js';
 import { KernelWorkingStateRootStore, type KernelStorageAdapter } from '../kernel/storage-adapter.js';
 import { record } from './transport.js';
-import { nativeExecutionWorkspaceId } from '../kernel/native-workspaces.js';
-import type { ManagedExternalProjectSourceRequest, ManagedExternalProjectSourceResult, ManagedSourcePrincipal } from '../harness/managed-remote-types.js';
+import { nativeExecutionWorkspaceId } from '../workspace/native-workspace-id.js';
+import type { ManagedExternalProjectSourceRequest, ManagedExternalProjectSourceResult, ManagedSourcePrincipal } from '../resource-nodes/managed-remote-types.js';
 
 export function createManagedExternalProjectSourceOwner(deps: { kernel:KernelClient; storage:KernelStorageAdapter; hostId:string }) {
   return async (principal:ManagedSourcePrincipal, input:ManagedExternalProjectSourceRequest, signal?:AbortSignal):Promise<ManagedExternalProjectSourceResult> => {

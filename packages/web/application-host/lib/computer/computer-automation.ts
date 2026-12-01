@@ -2,7 +2,7 @@ import { ComputerError, ComputerReleaseUnconfirmed } from './computer-error.js';
 import { AsyncLocalStorage } from 'node:async_hooks';
 import { randomUUID } from 'node:crypto';
 import { computerExecutionKey, sameComputerWork, sameComputerExecution, type ComputerAccess, type ComputerAccessRequest, type ComputerActor, type ComputerAutomationState, type ComputerLease, type ComputerWorkRef, type ComputerExecutionRef, type ComputerWorkScope, type ComputerCleanup } from '@varin/protocol';
-import { HarnessServiceError } from '../harness/service-error.js';
+import { HarnessServiceError } from '../service-error.js';
 export interface ComputerAdmission {
     sequence: number;
     actor: ComputerActor;

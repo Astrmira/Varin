@@ -1,5 +1,5 @@
 import type {} from '../client-auth/request-context.js';
-import type { ThreadSelection } from '../harness/client-surfaces.js';
+import type { ThreadSelection } from '../interactive-ui/client-surfaces.js';
 import type { Express, Request, RequestHandler, Response } from 'express';
 import { createHash } from 'node:crypto';
 import { createScheduledTaskService, ScheduledTaskError } from './service.js';

@@ -15,12 +15,12 @@ import { createWebRuntime } from './web-runtime.js';
 import { createExtensionTools, type ExtensionToolScope } from './extension-tool-owner.js';
 import { ThreadAdapter } from './thread-adapter.js';
 import { registerThreadRoutes } from './thread-routes.js';
-import { createEgressRuntime } from '../harness/egress.js';
-import { createWebFetch } from '../harness/web-fetch.js';
-import { createWebMaterialStore } from '../harness/web-materials.js';
-import { createDocumentReader } from '../harness/document-reading.js';
+import { createEgressRuntime } from '../egress/egress.js';
+import { createWebFetch } from '../web-acquisition/web-fetch.js';
+import { createWebMaterialStore } from '../materials/web-materials.js';
+import { createDocumentReader } from '../materials/document-reading.js';
 import { createMaterialReviewFixture, writeMaterialFixtureFrame as write } from './material-review-fixture.test-helper.js';
-import { makePdf } from '../harness/pdf-test-fixture.js';
+import { makePdf } from '../materials/pdf-test-fixture.js';
 
 const fixture = createMaterialReviewFixture(params => {
   assert.deepEqual(params.capabilities, params.capabilities && (params.capabilities as string[]).filter(value => value === 'storage.read' || value === 'storage.write' || value === 'storage.maintenance'));

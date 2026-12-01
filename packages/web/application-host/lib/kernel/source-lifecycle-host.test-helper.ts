@@ -28,7 +28,7 @@ import { createMemoryOwner } from './memory-owner.js';
 import { readContextPolicy } from './context-settings.js';
 import { originalMaterializationLocation } from './source-launch.js';
 import { createResearchSourceAuthority } from './research-source.js';
-import type { ExperimentCaller } from '../harness/research-identity.js';
+import type { ExperimentCaller } from '../research/research-identity.js';
 import type { HostJobPending, KernelHandshakeResult } from './protocol.generated.js';
 const write = (frame: unknown) => process.stdout.write(`${JSON.stringify(frame)}\n`);
 const pending = new Map<string, { resolve(value: unknown): void; reject(error: Error): void }>();

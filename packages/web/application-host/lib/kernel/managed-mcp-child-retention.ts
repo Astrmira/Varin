@@ -3,8 +3,8 @@ import { randomUUID } from 'node:crypto';
 import { isDeepStrictEqual } from 'node:util';
 import type { AgentRuntimeClient } from './agent-runtime-client.js';
 import type { McpBinding, SourceMcpChildBinding, McpServerOwner } from './protocol.generated.js';
-import type { ManagedSourceClient } from '../harness/managed-remote-client.js';
-import type { ManagedSourceAddress } from '../harness/managed-remote-types.js';
+import type { ManagedSourceClient } from '../resource-nodes/managed-remote-client.js';
+import type { ManagedSourceAddress } from '../resource-nodes/managed-remote-types.js';
 
 export async function releaseManagedChildReference(client: ManagedSourceClient, address: ManagedSourceAddress,
   binding: SourceMcpChildBinding, signal?: AbortSignal): Promise<void> {

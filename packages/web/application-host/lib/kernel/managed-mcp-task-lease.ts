@@ -3,9 +3,9 @@ import { randomUUID } from 'node:crypto';
 import { isDeepStrictEqual } from 'node:util';
 import { McpTaskRequestError } from '../mcp/errors.js';
 import type { McpTaskLease, McpTaskResponse } from '../mcp/authority.js';
-import type { ManagedSourceClient } from '../harness/managed-remote-client.js';
-import type { ManagedSourceAddress } from '../harness/managed-remote-types.js';
-import type { ManagedMcpTaskAction } from '../harness/managed-mcp-contract.js';
+import type { ManagedSourceClient } from '../resource-nodes/managed-remote-client.js';
+import type { ManagedSourceAddress } from '../resource-nodes/managed-remote-types.js';
+import type { ManagedMcpTaskAction } from '../mcp/managed-mcp-contract.js';
 import type { SourceMcpHolderBinding } from './protocol.generated.js';
 export async function requestManagedMcpTask<T>(client: ManagedSourceClient, address: ManagedSourceAddress, action: ManagedMcpTaskAction, signal?: AbortSignal): Promise<T> {
   if (signal?.aborted) throw new McpTaskRequestError('mcp_task_request_cancelled', false, 'owner');

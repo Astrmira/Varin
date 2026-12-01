@@ -11,7 +11,7 @@ import { FULL_CONTROL_CAPABILITIES } from '../client-auth/remote-clients.js';
 import type { VarinAuthenticatedClient, VarinRequestAuthContext } from '../client-auth/request-context.js';
 import { HostSshManager } from './ssh-manager.js';
 import { writeHostConnections } from './hosts.js';
-import { createEgressRuntime } from '../harness/egress.js';
+import { createEgressRuntime } from '../egress/egress.js';
 import { registerConnectionRoutes } from './connection-routes.js';
 import { attachConnectionProxy } from './host-proxy.js';
 

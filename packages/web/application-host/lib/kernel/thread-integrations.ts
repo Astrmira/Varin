@@ -4,7 +4,7 @@ import { isDeepStrictEqual } from 'node:util';
 import type { ThreadIntegrationCommand, ThreadIntegrationState, ThreadIdentity } from '@varin/application-client';
 import type { IntegrationCoordinator, IntegrationOperationReceipt, IntegrationPlanInput } from '../workspace/working-state/integration-coordinator.js';
 import type { IntegrationOperationBinding } from '../recovery/durable-file-operation.js';
-import type { ManagedSourceServiceHandler } from '../harness/managed-remote-types.js';
+import type { ManagedSourceServiceHandler } from '../resource-nodes/managed-remote-types.js';
 import type { HostJobPending } from './protocol.generated.js';
 import { admitRunSourceAuthority, savedSourceLaunch, sourceToolSchemas } from './source-launch.js';
 import { openScopedIntegrationTarget, type IntegrationTargetScope, type IntegrationTargetOwners } from './integration-tool-owner.js';

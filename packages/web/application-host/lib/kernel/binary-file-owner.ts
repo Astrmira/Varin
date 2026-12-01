@@ -11,7 +11,7 @@ import { toolOperationId } from './protocol.generated.js';
 import { admitRunSourceAuthority, savedSourceLaunch, sourceToolSchemas } from './source-launch.js';
 import { resourceThreadSource } from './thread-context.js';
 import type { ToolInvocationAuthority } from './tool-invocation.js';
-import type { ManagedSourceLocalScope } from '../harness/managed-remote-types.js';
+import type { ManagedSourceLocalScope } from '../resource-nodes/managed-remote-types.js';
 import { sourceFailureCode } from './source-admission-error.js';
 
 export interface BinaryFileWrite {
@@ -152,7 +152,7 @@ export function createBinaryFileOwner(options: { kernel: KernelClient; runtime: 
 }
 
 export async function writeManagedBinary(kernel: KernelClient, scope: ManagedSourceLocalScope,
-  request: Extract<import('../harness/managed-remote-types.js').SourceServiceOperation, { kind: 'binary_write' }>, signal?: AbortSignal): Promise<BinaryFileWriteResult> {
+  request: Extract<import('../resource-nodes/managed-remote-types.js').SourceServiceOperation, { kind: 'binary_write' }>, signal?: AbortSignal): Promise<BinaryFileWriteResult> {
   const { invocation, journal } = request;
   const resolvedArguments = invocation.resolvedArguments ?? invocation.arguments;
   if (scope.scope.kind !== 'run' || scope.scope.runId !== invocation.runId || scope.scope.threadId !== invocation.threadId

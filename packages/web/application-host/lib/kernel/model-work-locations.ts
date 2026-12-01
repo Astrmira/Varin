@@ -66,7 +66,7 @@ function device(target: ThreadSourceTarget) {
 export function createModelWorkLocations(options: {
   runtime: Runtime; kernel: Pick<KernelClient, 'isReady' | 'kernelEpoch' | 'issueGrant' | 'scoped' | 'retireGrant' | 'textEncodingPolicy'>;
   directory: Pick<SourceDirectory, 'list' | 'describe' | 'resolve'>;
-  withSourceUse?: import('../harness/managed-remote-client.js').ManagedRemoteTargetRegistry['withSourceUse'];
+  withSourceUse?: import('../resource-nodes/managed-remote-client.js').ManagedRemoteTargetRegistry['withSourceUse'];
   prepare(input: ThreadPrepareSource, signal?: AbortSignal): Promise<ThreadPreparedSource>;
   captureLocationContext?(run: Run, source: ThreadPreparedSource['source'], signal: AbortSignal, instructionDirectories: string[]): Promise<PreparedAgentResources>;
   executionEnvironment?(): Promise<NonNullable<SourceToolBinding['executionEnvironment']>>;

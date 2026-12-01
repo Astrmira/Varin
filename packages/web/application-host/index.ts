@@ -58,7 +58,7 @@ import { createMemoryInference } from './lib/memory/memory-inference.js';
 import { createExtensionPackageOwner, VARIN_EXTENSION_PACKAGES_CAPABILITY } from "./lib/kernel/extension-package-owner.js";
 
 import { createImageRuntime, IMAGES_CAPABILITY } from './lib/kernel/image-runtime.js';
-import { createMediaResourceStore } from './lib/harness/media-resources.js';
+import { createMediaResourceStore } from './lib/materials/media-resources.js';
 import { createResearchDiscoveryRuntime, RESEARCH_DISCOVERY_CAPABILITY } from './lib/kernel/research-discovery.js';
 import { ModelsExtensionOwner } from './lib/models/extensions.js';
 import { ModelsService } from './lib/models/service.js';
@@ -99,7 +99,8 @@ import { createDelegationModelSelection } from './lib/kernel/delegation-model-se
 import { createChildProfilePreparer } from './lib/kernel/child-profiles.js';
 import { createCodeExchangeOwner, CODE_EXCHANGE_CAPABILITY } from './lib/kernel/code-exchange.js';
 import { createCodeExchangeQueue } from './lib/kernel/code-exchange-queue.js';
-import { createManagedCodeExchangeService } from './lib/kernel/managed-code-exchange.js';
+import { createManagedCodeExchangeService, exchangeManagedCode } from './lib/kernel/managed-code-exchange.js';
+import { exchangeExternalCode } from './lib/external-agents/code-exchange.js';
 import { createPlanOwner } from './lib/kernel/plan-owner.js';
 import { PlanService } from './lib/kernel/plan-service.js';
 import { createPersonalizationContextResolver } from './lib/memory/personalization-context.js';
@@ -124,7 +125,7 @@ import { registeredModelSettingsScope } from './lib/models/project-settings-scop
 import { createThreadSourcePreparer, createThreadSourceAdmission, createThreadSourceDirectory, parseSourceResourceOwner } from './lib/kernel/thread-sources.js';
 import { createManagedSourceConsumers } from './lib/kernel/managed-source-consumers.js';
 import { createSourceQueryService } from './lib/kernel/source-query-service.js';
-import { createManagedMcpTarget } from './lib/harness/managed-mcp-target.js';
+import { createManagedMcpTarget } from './lib/mcp/managed-mcp-target.js';
 import { createManagedMcpLease } from './lib/kernel/managed-mcp-lease.js';
 import { createManagedMcpInteractions } from './lib/kernel/managed-mcp-interactions.js';
 import { createManagedMcpPreparer, selectMcpServers } from './lib/kernel/managed-mcp-preparation.js';
@@ -177,7 +178,7 @@ import { createHostExternalAgents } from './lib/external-agents/host-external-ag
 import { createExternalSourceOwner } from './lib/external-agents/source.js';
 import { registerExternalAgentRoutes } from './lib/external-agents/routes.js';
 import { createSettingsToolOwner, SETTINGS_CAPABILITY } from './lib/kernel/settings-tool-owner.js';
-import { createEnvironmentForwardRuntime } from './lib/harness/environment-forwards.js';
+import { createEnvironmentForwardRuntime } from './lib/workspace-forwards/environment-forwards.js';
 import { createAgentProfilesAPI } from './lib/kernel/agent-profiles.js';
 import { createContextAgent } from './lib/kernel/context-agent.js';
 import { registerAgentProfileRoutes } from './lib/kernel/agent-profile-routes.js';
@@ -185,10 +186,10 @@ import { registerRuntimeMaintenanceRoutes } from './lib/kernel/runtime-maintenan
 import { createModelAuthority } from './lib/kernel/model-authority.js';
 import { createBotDataCleanup } from './lib/bots/bot-data-cleanup.js';
 import { createHostResourceStorage, createHostResourceExecution } from './lib/kernel/host-resource-owners.js';
-import { createExperimentService } from './lib/harness/experiments.js';
-import { createManagedResourceTarget } from './lib/harness/managed-resource-target.js';
-import { createSourceService } from './lib/harness/sources.js';
-import { createManagedRemoteTargetRegistry, configuredHosts, type ManagedRemoteTargetRegistry } from './lib/harness/managed-remote-client.js';
+import { createExperimentService } from './lib/research/experiments.js';
+import { createManagedResourceTarget } from './lib/resource-nodes/managed-resource-target.js';
+import { createSourceService } from './lib/resource-nodes/sources.js';
+import { createManagedRemoteTargetRegistry, configuredHosts, type ManagedRemoteTargetRegistry } from './lib/resource-nodes/managed-remote-client.js';
 import compression from 'compression';
 import crypto from 'crypto';
 import express, { type Request, type Response } from 'express';
@@ -268,14 +269,14 @@ import { attachConnectionProxy } from './lib/connections/host-proxy.js';
 import { configuredVmProviders } from './lib/computer/vm-provider.js';
 import { registerComputerRoutes } from './lib/computer/computer-routes.js';
 import { attachDesktopMedia } from './lib/computer/desktop-media.js';
-import { attachServiceForward } from './lib/harness/environment-forward-server.js';
+import { attachServiceForward } from './lib/workspace-forwards/environment-forward-server.js';
 import { createVmGuestRegistration } from './lib/computer/vm-guest-register.js';
 
 import { createKernelWorkspaceWorkingStateAccess } from './lib/kernel/storage-adapter.js';
 import { KernelFileResourceBackend } from './lib/kernel/file-resource-backend.js';
 
-import { createWebMaterialStore, type WebMaterialStore } from './lib/harness/web-materials.js';
-import { createMaterialCollections as createMaterialCollectionsService } from './lib/harness/material-collections.js';
+import { createWebMaterialStore, type WebMaterialStore } from './lib/materials/web-materials.js';
+import { createMaterialCollections as createMaterialCollectionsService } from './lib/materials/material-collections.js';
 
 import { IntegrationCoordinator } from './lib/workspace/working-state/integration-coordinator.js';
 import { createThreadFileTargetResolver } from './lib/kernel/thread-file-target.js';
@@ -283,12 +284,12 @@ import { createResourceFilesOwner } from './lib/workspace/resource-files.js';
 import { createResourceFileTransfer, registerResourceFileRoutes } from './lib/workspace/resource-file-routes.js';
 
 import { THINKING_LEVELS, resolveHarnessModelSlot } from '@varin/protocol';
-import { createSettingsService, settingsDocumentRevision } from './lib/harness/settings-service.js';
+import { createSettingsService, settingsDocumentRevision } from './lib/settings/settings-service.js';
 
-import { createClientSurfaceBridge } from './lib/harness/client-surfaces.js';
-import { createSettingsActionRegistry } from './lib/harness/settings-actions.js';
-import { createSettingsPermissionSubjects } from './lib/harness/settings-authority.js';
-import { createKernelSettingsActionOperationStore } from './lib/harness/settings-operation-store.js';
+import { createClientSurfaceBridge } from './lib/interactive-ui/client-surfaces.js';
+import { createSettingsActionRegistry } from './lib/settings/settings-actions.js';
+import { createSettingsPermissionSubjects } from './lib/settings/settings-authority.js';
+import { createKernelSettingsActionOperationStore } from './lib/settings/settings-operation-store.js';
 import * as gitIdentityStorage from './lib/git/identity-storage.js';
 import { getGitHubAuth, getGitHubAuthAccounts, isGhCliActive, isGhCliDisabled } from './lib/github/auth.js';
 import { getGhCliToken } from './lib/github/gh-cli-credential.js';
@@ -305,17 +306,17 @@ import { EMPTY_GRAMMAR_PACK_MANIFEST, loadCommittedGrammarPackManifest } from '.
 import { createGrammarStore } from './lib/structure/grammar-store.js';
 import { resolveStructureRuntimeFile } from './lib/structure/runtime-path.js';
 import { createLanguageSupportRuntime } from './lib/language-support/runtime.js';
-import { createWebFetch } from './lib/harness/web-fetch.js';
-import { createDocumentReader } from './lib/harness/document-reading.js';
-import { createPdfEngine } from './lib/harness/pdf-engine.js';
+import { createWebFetch } from './lib/web-acquisition/web-fetch.js';
+import { createDocumentReader } from './lib/materials/document-reading.js';
+import { createPdfEngine } from './lib/materials/pdf-engine.js';
 
-import { createResearchSearchService } from './lib/harness/research-search.js';
-import { registerWebSearchCredentialRoutes } from './lib/harness/web-search-routes.js';
-import { createSearchConnectionSettings } from './lib/harness/search-connection-settings.js';
+import { createResearchSearchService } from './lib/search/research-search.js';
+import { registerWebSearchCredentialRoutes } from './lib/search/web-search-routes.js';
+import { createSearchConnectionSettings } from './lib/search/search-connection-settings.js';
 
-import { createEgressRuntime } from './lib/harness/egress.js';
-import { bindEgressHostConfiguration, projectEgressSettings } from './lib/harness/egress-settings.js';
-import { registerEgressRoutes } from './lib/harness/egress-routes.js';
+import { createEgressRuntime } from './lib/egress/egress.js';
+import { bindEgressHostConfiguration, projectEgressSettings } from './lib/egress/egress-settings.js';
+import { registerEgressRoutes } from './lib/egress/egress-routes.js';
 import { createServiceCredentialStore } from './lib/service-credentials/store.js';
 
 import { createUiAuth } from './lib/ui-auth/ui-auth.js';
@@ -3284,7 +3285,9 @@ async function startHost(options: StartWebUiServerOptions, resources: HostResour
   resources.own("codeExchangeQueue.dispose", () => codeExchangeQueue.dispose());
   threads.bindCodeExchangeQueue(codeExchangeQueue);
   const unregisterCodeExchangeCapability = extensionRuntime.capabilities.register(CODE_EXCHANGE_CAPABILITY,
-    createCodeExchangeOwner({ ...codeExchangeOwners, queue: codeExchangeQueue.owner }));
+    createCodeExchangeOwner({ ...codeExchangeOwners, queue: codeExchangeQueue.owner }, {
+      managed: exchangeManagedCode, external: exchangeExternalCode,
+    }));
   resources.own("unregisterCodeExchangeCapability", unregisterCodeExchangeCapability);
   codeExchangeQueue.start();
   const unregisterDocumentsCapability = extensionRuntime.capabilities.register(

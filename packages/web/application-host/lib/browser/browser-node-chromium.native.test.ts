@@ -9,7 +9,7 @@ import { setTimeout as delay } from 'node:timers/promises';
 import { expect, it } from 'vitest';
 import type { BrowserResourceBinding } from '@varin/protocol';
 import { startBrowserNode } from '../../browser-node.js';
-import { createManagedRemoteTargetRegistry } from '../harness/managed-remote-client.js';
+import { createManagedRemoteTargetRegistry } from '../resource-nodes/managed-remote-client.js';
 import { pairNodeRoleClient } from '../node-role-auth.js';
 import { ManagedBrowserPeers } from './browser-managed.js';
 import { BrowserResources } from './browser-resources.js';

@@ -1,5 +1,5 @@
 import { parseWorkspaceLocations, parseDefaultWorkspaceLocationId, normalizeThemeLibrary, isChatContentWidth } from '@varin/application-client';
-import { normalizeOutboundNetwork } from '../harness/egress-settings.js';
+import { normalizeOutboundNetwork } from '../egress/egress-settings.js';
 
 export type SettingsRecord = Record<string, unknown>;
 

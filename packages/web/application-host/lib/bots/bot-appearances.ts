@@ -4,7 +4,7 @@ import { basename, extname } from 'node:path';
 import AdmZip from 'adm-zip';
 import { BOT_APPEARANCE_STATES, parseBotAppearanceAsset, type BotAppearanceAsset, type BotAppearanceMedia, type BotAppearanceState, type BotSummary } from '@varin/application-client';
 import type { KernelScopedClient } from '../kernel/kernel-client.js';
-import { HarnessServiceError } from '../harness/service-error.js';
+import { HarnessServiceError } from '../service-error.js';
 
 const digest = (bytes: Uint8Array | string) => createHash('sha256').update(bytes).digest('hex');
 const invalid = (message: string): never => { throw new HarnessServiceError('invalid-params', message); };

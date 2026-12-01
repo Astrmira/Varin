@@ -8,7 +8,7 @@ import { KernelClient, KernelClientError } from './kernel-client.js';
 import { KERNEL_PROTOCOL_VERSION, type LaunchSource } from './protocol.generated.js';
 import { createDocumentSources, readSourceDocument } from './document-sources.js';
 import type { ToolInvocationAuthority } from './tool-invocation.js';
-import type { ExperimentCaller } from '../harness/research-identity.js';
+import type { ExperimentCaller } from '../research/research-identity.js';
 
 const deferred = <T>() => { let resolve!: (value: T) => void; const promise = new Promise<T>(done => { resolve = done; }); return { promise, resolve }; };
 const tick = () => new Promise<void>(resolve => setImmediate(resolve));

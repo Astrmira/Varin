@@ -10,7 +10,7 @@ import { createVectorCache } from "../semantic/vector-cache.js";
 import { remoteEmbeddingSpaceId } from "../semantic/identity.js";
 import { openWorkspaceKnowledge, type KnowledgeStore } from "../store.js";
 import { createKnowledgeContextRuntime } from "../context-runtime.js";
-import { executeRecall } from "../../harness/recall-tool.js";
+import { executeRecall } from "../../memory/recall-tool.js";
 import { createKnowledgeVectorRuntime } from "./runtime.js";
 import { recallSources } from "./recall.js";
 import { knowledgeEmbedText } from "./identity.js";

@@ -4,7 +4,7 @@
  * identity is keyed on the Host's durable domain UUID. A lost response is
  * reconciled with that identity; names never authorize adoption of user assets.
  */
-import { HarnessServiceError } from "../harness/service-error.js";
+import { HarnessServiceError } from "../service-error.js";
 import { randomUUID } from "node:crypto";
 import { open, stat } from "node:fs/promises";
 import type {

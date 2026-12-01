@@ -6,7 +6,7 @@ import path from 'node:path';
 import type { ThreadPrepareSource, ThreadSource } from '@varin/application-client';
 import { createWorkspaceRegistry, type NativeWorkspaceReference } from '../documents/workspace-registry.js';
 import { createThreadSourcePreparer, normalizeThreadSourcePreparation } from './thread-sources.js';
-import { nativeExecutionWorkspaceId } from './native-workspaces.js';
+import { nativeExecutionWorkspaceId } from '../workspace/native-workspace-id.js';
 import { resourceSource } from './thread-context.js';
 
 const roots: string[] = [];

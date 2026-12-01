@@ -55,7 +55,7 @@ it('runs an adopted project action in its frozen native view and never writes it
   const target = await remoteExternalReviewTarget(root);
   const documents = createDocumentAuthority({ hostId: 'child-review-host', dataDir: path.join(root, 'coordinator-documents'), isAllowedRoot: async () => true, isTrusted: async () => true });
   const coordinator = await createAuthorityTestRuntime({ documents, hostId: 'child-review-host', dataDir: path.join(root, 'coordinator-data') });
-  let client: import('../harness/managed-remote-client.js').ManagedSourceClient | undefined;
+  let client: import('../resource-nodes/managed-remote-client.js').ManagedSourceClient | undefined;
   const base = { coordinatorHostId: 'child-review-host', sessionId: 'adopted-project-action' };
   try {
     const { createManagedProjectManagementOwner } = await import('../projects/managed-project-management.js');

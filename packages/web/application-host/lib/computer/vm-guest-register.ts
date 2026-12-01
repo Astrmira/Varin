@@ -1,4 +1,4 @@
-import { HarnessServiceError } from '../harness/service-error.js';
+import { HarnessServiceError } from '../service-error.js';
 
 interface GuestConnection {
   id: string;

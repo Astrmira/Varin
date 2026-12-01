@@ -39,7 +39,7 @@ Key entrypoints: [tools_retrieval.rs](../kernel/crates/varin-kernel/src/tools_re
 - **PDF & Office**: Uploads and fetched binary docs route through `ThreadMaterials` / `document_read` preserving raw bytes (PDF text/structure/rendered page images are separate views; no silent OCR). Office ZIP inflation enforces Host budgets (defaults: 32 MiB/entry, 128 MiB/package, 10,000 entries via `VARIN_OFFICE_MAX_*`).
 - **Citations & Retention**: Observations store immutable snapshots in Rust Storage referenced by `varin-material://` (`source.citation` / `passageCitations`) and typed `attachmentRef`s. Material collections hold explicit cross-task share grants. Plain URLs/hashes never grant access; deletion preserves snapshots referenced by surviving recipients/branches.
 - **Optional assistance** (off by default): Smart channel selection and long-page question-reading helper use configured LLM or typed-decision models with programmatic span validation and deterministic fallback on definite errors.
-- Entrypoints: `packages/web/application-host/lib/harness/` (`web-search.ts`, `web-fetch.ts`, `web-sources.ts`, `web-materials.ts`, `research-search.ts`, `document-reading.ts`, `material-read-service.ts`, `material-collections.ts`) and `lib/kernel/` (`web-runtime.ts`, `web-retrieval-assistance.ts`, `document-sources.ts`).
+- The Host assembles [search](../packages/web/application-host/lib/search/), [page acquisition](../packages/web/application-host/lib/web-acquisition/) and [documents and materials](../packages/web/application-host/lib/materials/). The [kernel adapters](../packages/web/application-host/lib/kernel/DOCUMENTATION.md) bind those services to the original Run, source and operation.
 
 ## Notes, Bot Memory & KnowledgeStore
 

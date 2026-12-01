@@ -1,6 +1,6 @@
 import { isDeepStrictEqual } from 'node:util';
 import type { NativeResourceManagementCommand, ProjectEntry, ResourceManagementTarget } from '@varin/application-client';
-import type { ManagedSourceClient } from '../harness/managed-remote-client.js';
+import type { ManagedSourceClient } from '../resource-nodes/managed-remote-client.js';
 import { ResourceManagementFailure, type ResourceManagement } from './management.js';
 
 export async function invokeResourceManagement(owner: ResourceManagement, target: ResourceManagementTarget, command: NativeResourceManagementCommand, signal?: AbortSignal): Promise<unknown> {

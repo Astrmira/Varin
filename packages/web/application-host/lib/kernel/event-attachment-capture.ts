@@ -3,7 +3,7 @@
 import { isDeepStrictEqual } from 'node:util';
 import type { AgentRuntimeClient } from './agent-runtime-client.js';
 import type { EventAttachmentCapture } from './thread-attachments.js';
-import { HarnessServiceError } from '../harness/service-error.js';
+import { HarnessServiceError } from '../service-error.js';
 
 const PAGE = 256 * 1024;
 export function createEventAttachmentCapture(runtime: Pick<AgentRuntimeClient, 'readEventAttachment'>) {

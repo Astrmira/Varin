@@ -10,7 +10,7 @@ import request from 'supertest';
 import type { ModelChannel } from '@varin/application-client';
 import { ModelsService } from './service.js';
 import { registerModelRoutes } from './routes.js';
-import { createEgressRuntime, EgressError, type EgressFetch } from '../harness/egress.js';
+import { createEgressRuntime, EgressError, type EgressFetch } from '../egress/egress.js';
 
 const cleanup: Array<() => void | Promise<void>> = [];
 afterEach(async () => { for (const close of cleanup.splice(0).reverse()) await close(); });

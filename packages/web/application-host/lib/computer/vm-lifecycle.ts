@@ -4,7 +4,7 @@ import { join } from "node:path";
 import type { ComputerDesktop, ComputerMachine, ComputerPlatform, ComputerVmBinding, ComputerVmCreateParams,
   ComputerVmDescriptor, ComputerVmProviderConfig, ComputerVmState } from "@varin/protocol";
 import type { ComputerService, ComputerServiceOptions } from "./computer-service.js";
-import { HarnessServiceError } from "../harness/service-error.js";
+import { HarnessServiceError } from "../service-error.js";
 import { computerDriverDir } from "./driver-host.js";
 import { createLibvirtProvider } from "./libvirt-provider.js";
 import { prepareVmGuestSeed } from "./vm-guest-seed.js";

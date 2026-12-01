@@ -1,6 +1,6 @@
 import { randomUUID } from 'node:crypto';
-import type { ManagedSourceClient } from '../harness/managed-remote-client.js';
-import type { ManagedSourceProcessAddress } from '../harness/managed-remote-types.js';
+import type { ManagedSourceClient } from '../resource-nodes/managed-remote-client.js';
+import type { ManagedSourceProcessAddress } from '../resource-nodes/managed-remote-types.js';
 import type { ProcessProjectionClient } from './process-service.js';
 
 /** The coordinator has a view, never a local process or a replacement execution grant. */

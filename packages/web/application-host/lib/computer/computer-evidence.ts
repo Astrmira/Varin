@@ -2,7 +2,7 @@ import { randomUUID } from 'node:crypto';
 import type { ComputerEvidenceEntry, ComputerEvidenceParams, ComputerEvidenceResult } from '@varin/protocol';
 import { parseComputerExecutionRef, sameComputerExecution } from '@varin/protocol';
 import type { KernelScopedClient } from '../kernel/kernel-client.js';
-import { HarnessServiceError } from '../harness/service-error.js';
+import { HarnessServiceError } from '../service-error.js';
 
 /** Kernel-owned immutable steps; a reserved but unwritten seq is an honest gap. */
 export function createComputerEvidence(options: {

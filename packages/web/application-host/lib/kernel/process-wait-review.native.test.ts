@@ -26,9 +26,9 @@ import { ExistingHostCredentialOwner } from './credential-owner.js';
 import { ThreadAdapter } from './thread-adapter.js';
 import { registerThreadRoutes } from './thread-routes.js';
 import { registerCommonRequestMiddleware } from '../platform/core-routes.js';
-import { createResourceService, type LocalMachineProbe } from '../harness/resources.js';
-import { createSourceService } from '../harness/sources.js';
-import { createExperimentService } from '../harness/experiments.js';
+import { createResourceService, type LocalMachineProbe } from '../research/resources.js';
+import { createSourceService } from '../resource-nodes/sources.js';
+import { createExperimentService } from '../research/experiments.js';
 import { createResearchRuntime, createResearchSourceAuthority } from './research-runtime.js';
 
 const repository = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '../../../../..');

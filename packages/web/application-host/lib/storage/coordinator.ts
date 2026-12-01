@@ -1,7 +1,7 @@
 import { randomUUID } from 'node:crypto';
 import type { StorageCleanupPreview, StorageCleanupReceipt, StorageDevice, StorageScope, StorageTarget } from '@varin/application-client';
-import { ManagedResponseError, type ManagedRemoteTargetRegistry } from '../harness/managed-remote-client.js';
-import type { ManagedHostSourceOwner } from '../harness/managed-remote-types.js';
+import { ManagedResponseError, type ManagedRemoteTargetRegistry } from '../resource-nodes/managed-remote-client.js';
+import type { ManagedHostSourceOwner } from '../resource-nodes/managed-remote-types.js';
 import { createStorageService, StorageServiceError } from './service.js';
 
 type LocalStorage = ReturnType<typeof createStorageService>;

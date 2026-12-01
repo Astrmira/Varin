@@ -12,10 +12,10 @@ import { toolOperationId, type AgentResourceSnapshot, type NodeBinding } from '.
 import { resourceSource } from './thread-context.js';
 import { encodeScriptFrame, SCRIPT_PROTOCOL_VERSION } from '@varin/script-runtime';
 import type { ThreadPreparedSource } from '@varin/application-client';
-import type { ManagedRemoteIdentity, ManagedSourceBinding, ManagedSourceReceipt, ManagedSourceResolveReceipt } from '../harness/managed-remote-types.js';
+import type { ManagedRemoteIdentity, ManagedSourceBinding, ManagedSourceReceipt, ManagedSourceResolveReceipt } from '../resource-nodes/managed-remote-types.js';
 import { createSocketResourceProvider } from '../deployment/resource-provider.js';
-import { createManagedRemoteTargetRegistry } from '../harness/managed-remote-client.js';
-import type { ManagedMcpAction, ManagedMcpReply } from '../harness/managed-mcp-contract.js';
+import { createManagedRemoteTargetRegistry } from '../resource-nodes/managed-remote-client.js';
+import type { ManagedMcpAction, ManagedMcpReply } from '../mcp/managed-mcp-contract.js';
 import type { McpAuthorityTool } from '../mcp/authority.js';
 
 const kernelPath = process.env.VARIN_TEST_KERNEL_PATH ?? fileURLToPath(new URL(

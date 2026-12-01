@@ -40,7 +40,7 @@ bun run dev
 | --- | --- |
 | 对话、面板、编辑器和共享界面 | [packages/ui](../../packages/ui/DOCUMENTATION.md) |
 | Agent 循环、工具、上下文、权限、重试与恢复 | [Agent 运行时](../../kernel/crates/varin-runtime/README.md)、[运行时](../../docs/runtime.md)、[检索与上下文](../../docs/retrieval.md) |
-| Agent 使用的网页、科研、文档、Office、浏览器与 MCP 服务 | [Host harness 服务](../../packages/web/application-host/lib/harness/DOCUMENTATION.md) |
+| Agent 使用的网页、科研、文档、Office、浏览器与 MCP 服务 | [Host harness 服务](../../packages/web/application-host/lib/HOST-SERVICES.md) |
 | 模型服务商、协议与账号 | [模型与账号](../../packages/web/application-host/lib/models/DOCUMENTATION.md) |
 | 应用服务与远程访问 | [Application Host](../../packages/web/README.md) |
 | Agent 执行、历史、文件和进程 | [Rust 内核](../../kernel/README.md) |

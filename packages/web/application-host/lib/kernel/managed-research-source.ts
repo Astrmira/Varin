@@ -2,19 +2,13 @@
 import path from 'node:path';
 import { createHash, randomUUID } from 'node:crypto';
 import { isDeepStrictEqual } from 'node:util';
-import type { ManagedSourceCleanupScope, ManagedSourceLocalScope, SourceServiceOperation } from '../harness/managed-remote-types.js';
-import { ManagedSourceDrainedError } from '../harness/managed-source-drain.js';
-import { ExperimentInputCaptureError, prepareExperimentInput, reconcileExperimentCapture, type ExperimentInputCapture, type ExperimentInputSnapshot } from '../harness/experiment-workspace.js';
+import type { ManagedSourceCleanupScope, ManagedSourceLocalScope, SourceServiceOperation } from '../resource-nodes/managed-remote-types.js';
+import { ManagedSourceDrainedError } from '../resource-nodes/managed-source-drain.js';
+import { ExperimentInputCaptureError, prepareExperimentInput, reconcileExperimentCapture } from '../research/experiment-workspace.js';
 import { canonicalizePathIdentity, isPathWithinRoot } from '../workspace/path-safety.js';
+import type { ExperimentInputCapture, ExperimentInputSnapshot, ManagedExperimentInput } from '../research/experiment-input.js';
 import type { KernelClient, KernelScopedClient } from './kernel-client.js';
 import type { KernelBranchState, KernelRecordResult } from './protocol.generated.js';
-export interface ManagedExperimentInput {
-  snapshot: ExperimentInputSnapshot;
-  entries: Array<{
-    path: string;
-    state: KernelBranchState;
-  }>;
-}
 type Request = Extract<SourceServiceOperation, {
   kind: 'experiment_admit' | 'experiment_capture' | 'experiment_read';
 }>;

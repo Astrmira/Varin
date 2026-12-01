@@ -6,7 +6,7 @@ import { ConnectedBrowserOwner, connectorResourceId, type ConnectorExchange } fr
 import type { BrowserResources } from './browser-resources.js';
 import type { BrowserSettingsSnapshot, BrowserSettingsDevice } from '@varin/protocol';
 import { BrowserSettingsError, type BrowserSettingsOwner } from './browser-settings.js';
-import { EgressError } from '../harness/egress.js';
+import { EgressError } from '../egress/egress.js';
 import type { ManagedBrowserPeers } from './browser-managed.js';
 import { readdir } from 'node:fs/promises';
 import { join } from 'node:path';

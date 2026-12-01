@@ -3,7 +3,7 @@ import type { Express, Request, RequestHandler, Response as ExpressResponse } fr
 import { afterEach, expect, it, vi } from 'vitest';
 import { createThreadsHttpAPI, type ThreadResearchAPI, type ThreadResearchSelection } from '@varin/application-client';
 import type { ExperimentAttemptView } from '@varin/protocol';
-import { HarnessServiceError } from '../harness/service-error.js';
+import { HarnessServiceError } from '../service-error.js';
 import type { ThreadAdapter } from './thread-adapter.js';
 import { registerThreadRoutes } from './thread-routes.js';
 

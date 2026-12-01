@@ -5,7 +5,7 @@ import { McpClient, type McpRequestOptions, type Tool, type Resource, type Resou
 import { StdioTransport, StreamableHttpTransport, McpSessionExpiredError, type McpTransport } from './transport.js';
 import { mcpEnvironmentBindings, mcpEnvironmentCurrent, type McpServerEntry } from './configuration.js';
 import { McpPreparationError, type McpPreparationDetails } from './errors.js';
-import { EgressError } from '../harness/egress.js';
+import { EgressError } from '../egress/egress.js';
 import { randomUUID } from 'node:crypto';
 import { resolve } from 'node:path';
 import { McpOAuthCredentialStore, mcpAuthProvider, mcpOAuthFetch, type McpOAuthSettings } from './auth.js';

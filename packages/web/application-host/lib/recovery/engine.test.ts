@@ -983,10 +983,10 @@ describe('managed file participants in the original recovery journal', () => {
     const originalApply = bFiles.applyState;
     bFiles.captureState = async (...args) => { if (args[0].fileTarget) expect(await service.resolveFileResources(args[0])).not.toBeNull(); return originalCapture(...args); };
     bFiles.applyState = async (...args) => { expect(await service.resolveFileResources(args[0])).not.toBeNull(); return originalApply(...args); };
-    const client = { recovery: (input: import('../harness/managed-recovery-contract.js').ManagedRecoveryRequest) =>
+    const client = { recovery: (input: import('../resource-nodes/managed-recovery-contract.js').ManagedRecoveryRequest) =>
       service.handle({ principalId: 'principal-A', capabilities: ['filesystem:read', 'filesystem:write'] }, input) };
     const remote = createManagedRecoveryCoordinator({ coordinatorHostId: 'host-A',
-      registry: { source: async () => client as import('../harness/managed-remote-client.js').ManagedSourceClient } });
+      registry: { source: async () => client as import('../resource-nodes/managed-remote-client.js').ManagedSourceClient } });
     vi.spyOn(remote, 'apply'); vi.spyOn(remote, 'read'); vi.spyOn(remote, 'complete'); vi.spyOn(remote, 'cancel');
     const navigation = createTestNavigation();
     navigation.prepare = vi.fn(async () => ({ expectedLeafId: 'leaf-current', targetLeafId: 'leaf-before',

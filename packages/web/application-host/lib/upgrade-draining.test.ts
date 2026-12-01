@@ -4,7 +4,7 @@ import express from 'express';
 import { WebSocket } from 'ws';
 import { expect, it, vi } from 'vitest';
 import { attachDesktopMedia } from './computer/desktop-media.js';
-import { attachServiceForward } from './harness/environment-forward-server.js';
+import { attachServiceForward } from './workspace-forwards/environment-forward-server.js';
 import { attachConnectionProxy } from './connections/host-proxy.js';
 import { attachRealtimeProxy } from './realtime-proxy.js';
 import { createDictationRuntime } from './dictation/runtime.js';

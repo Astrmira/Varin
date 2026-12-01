@@ -8,8 +8,8 @@ import { captureContinuationStage, prepareChildSourceStore, prepareContinuationS
 import type { StableSourcePreparationOwners } from '../workspace/working-state/source-preparation.js';
 import { createChildPhysicalCapture } from './child-source-capture.js';
 import { requireNativeWorkspaceBackend } from './native-workspaces.js';
-import type { ManagedSourceClient } from '../harness/managed-remote-client.js';
-import type { ManagedSourceAddress, ManagedSourceLocalScope, ManagedSourceServiceHandler } from '../harness/managed-remote-types.js';
+import type { ManagedSourceClient } from '../resource-nodes/managed-remote-client.js';
+import type { ManagedSourceAddress, ManagedSourceLocalScope, ManagedSourceServiceHandler } from '../resource-nodes/managed-remote-types.js';
 
 type ChildSourcePinCleanup = UnacceptedChildSourcePin & { operation_id:string;parent_run_id:string;parent_thread_id:string };
 

@@ -5,7 +5,7 @@ import { registerImageReadRoute } from './image-read-route.js';
 import { createServer } from 'node:http';
 import { once } from 'node:events';
 import type { AddressInfo } from 'node:net';
-import { createEgressRuntime } from '../harness/egress.js';
+import { createEgressRuntime } from '../egress/egress.js';
 
 it('reads a local image through authenticated Host egress without forwarding browser credentials',async()=>{
   const app=express(), bytes=Buffer.from([137,80,78,71,13,10,26,10]);

@@ -1,5 +1,5 @@
 import { expect, it, vi } from 'vitest';
-import type { ManagedSourceLocalScope } from '../harness/managed-remote-types.js';
+import type { ManagedSourceLocalScope } from '../resource-nodes/managed-remote-types.js';
 import type { KernelClient } from './kernel-client.js';
 import { KernelClientError, KernelRequestError } from './kernel-error.js';
 import { createManagedMcpProcesses } from './managed-mcp-processes.js';

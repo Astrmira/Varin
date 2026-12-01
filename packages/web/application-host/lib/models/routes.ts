@@ -2,7 +2,7 @@ import { registeredModelSettingsScope } from './project-settings-scope.js';
 import type { Express, RequestHandler } from 'express';
 import type { ModelsService } from './service.js';
 import { object, ModelConfigurationError } from './configuration.js';
-import { EgressError, type EgressErrorKind, type EgressFetch } from '../harness/egress.js';
+import { EgressError, type EgressErrorKind, type EgressFetch } from '../egress/egress.js';
 import type { ModelConnectionDraft } from '@varin/application-client';
 import type { KernelClient } from '../kernel/kernel-client.js';
 import { evaluateRetry } from './retry.js';

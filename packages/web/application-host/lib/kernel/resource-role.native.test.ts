@@ -9,7 +9,7 @@ import { createPrincipalStore } from '../ui-auth/principals.js';
 import { createRemoteClientAuthRuntime } from '../client-auth/remote-clients.js';
 import { createDocumentRootGuard } from '../documents/allowed-roots.js';
 import { createDocumentAuthority } from '../documents/authority.js';
-import { createManagedResourceTarget } from '../harness/managed-resource-target.js';
+import { createManagedResourceTarget } from '../resource-nodes/managed-resource-target.js';
 import { createKernelClient } from './kernel-client.js';
 import { createHostResourceStorage, createHostResourceExecution } from './host-resource-owners.js';
 

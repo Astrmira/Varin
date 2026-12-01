@@ -3,7 +3,7 @@ import type { BotSummary } from '@varin/application-client';
 import { currentRequestPrincipal } from '../kernel/request-principal.js';
 import { parseConversationOrganizationPlacement } from '@varin/application-client';
 import type { Express, Request, RequestHandler, Response } from "express";
-import { HarnessServiceError } from "../harness/service-error.js";
+import { HarnessServiceError } from "../service-error.js";
 import { BotProfileConflictError, BotProfileMutationError, parseBotModelSelection, type BotModelSelection, type BotService } from "./bot-service.js";
 import type { ComputerService } from "../computer/computer-service.js";
 import { botScopeId } from "../knowledge/owner-scope.js";

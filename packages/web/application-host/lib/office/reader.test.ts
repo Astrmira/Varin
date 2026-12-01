@@ -1,12 +1,12 @@
 import { expect, it } from 'vitest';
 import { createHash } from 'node:crypto';
 import type { WebSnapshotRef } from '@varin/protocol';
-import type { WebMaterialStore, WebSnapshotDraft } from '../harness/web-materials.js';
-import type { DocumentReader } from '../harness/document-reading.js';
+import type { WebMaterialStore, WebSnapshotDraft } from '../materials/web-materials.js';
+import type { DocumentReader } from '../materials/document-reading.js';
 import type { OfficeRenderer } from './renderer.js';
 import { createOfficeFile } from './create.js';
 import { createOfficeReader } from './reader.js';
-import { readDocumentMaterial } from '../harness/document-material.js';
+import { readDocumentMaterial } from '../materials/document-material.js';
 
 it('reads Office body by path and snapshot, continues exact object pages, and keeps explicit overview and view conflicts clear', async () => {
   const bytes = await createOfficeFile({ format: 'docx', blocks: [

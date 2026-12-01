@@ -395,7 +395,7 @@ fn two_managed_hosts(work_location_only: bool) {
     let bridge = crate::host_query::OwnerChannel::new("source-resource", private_send);
     bridge.initialize(a.epoch);
     let mut host = Host::with_script(
-        "packages/web/application-host/lib/harness/managed-source-host.test-helper.ts",
+        "packages/web/application-host/lib/resource-nodes/managed-source-host.test-helper.ts",
     );
     host.send(json!({"kind":"fixture-init","root":root,"storageRootA":a.root,"storageRootB":b.root,"epochA":a.epoch,"epochB":b.epoch,"runId":submitted.run_id,"workLocationOnly":work_location_only}));
     let release_attempts: Arc<Mutex<HashMap<String, usize>>> = Default::default();
@@ -934,7 +934,7 @@ fn managed_extension_package_uses_original_capture_and_releases_after_reader_dra
         .unwrap();
     let catalog = Arc::new(Mutex::new(db));
     let mut host = Host::with_script(
-        "packages/web/application-host/lib/harness/managed-source-host.test-helper.ts",
+        "packages/web/application-host/lib/resource-nodes/managed-source-host.test-helper.ts",
     );
     host.send(json!({"kind":"fixture-init","scenario":"extension-package","root":root,"storageRootA":a.root,
         "storageRootB":b.root,"epochA":a.epoch,"epochB":b.epoch,"runId":submitted.run_id}));
@@ -1910,7 +1910,7 @@ fn managed_file_followup_original_catalog_storage_documents_and_lost_accept() {
     a.resources = a.resources.clone().with_file_observations(a_files);
     b.resources = b.resources.clone().with_file_observations(b_files);
     let mut host = Host::with_script(
-        "packages/web/application-host/lib/harness/managed-source-host.test-helper.ts",
+        "packages/web/application-host/lib/resource-nodes/managed-source-host.test-helper.ts",
     );
     host.send(json!({"kind":"fixture-init","scenario":"file-followup","root":root,"storageRootA":a.root,"storageRootB":b.root,"epochA":a.epoch,"epochB":b.epoch,"runId":run}));
     let reject_release = Arc::new(std::sync::atomic::AtomicBool::new(false));
@@ -3517,7 +3517,7 @@ fn managed_attachment_import_preserves_original_bytes_and_process_lifetime() {
     let root = std::env::temp_dir().join(format!("varin-managed-attachment-{}", uuid::Uuid::new_v4()));
     std::fs::create_dir_all(&root).unwrap();
     let owner = Owner::new(root.join("storage"), "target", "target-generation", "target-epoch");
-    let mut host = Host::with_script("packages/web/application-host/lib/harness/managed-attachment-host.test-helper.ts");
+    let mut host = Host::with_script("packages/web/application-host/lib/resource-nodes/managed-attachment-host.test-helper.ts");
     host.send(json!({"kind":"fixture-init","root":root,"storageRoot":owner.root,"epoch":owner.epoch}));
     let (send, completed) = mpsc::channel();
     let deadline = Instant::now() + Duration::from_secs(90);

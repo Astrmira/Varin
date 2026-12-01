@@ -11,7 +11,7 @@ import { SourceAdmissionError } from './source-admission-error.js';
 import type { AgentRuntimeClient } from './agent-runtime-client.js';
 import type { LiveSourceOwner } from './live-source.js';
 import { createHash } from 'node:crypto';
-import { nativeExecutionWorkspaceId } from './native-workspaces.js';
+import { nativeExecutionWorkspaceId } from '../workspace/native-workspace-id.js';
 import { isDeepStrictEqual } from 'node:util';
 import type { ThreadIdentity, ThreadSource, ThreadPrepareSource, ThreadPreparedSource, ThreadSourcesAPI } from '@varin/application-client';
 import type { WorkspaceWorkingStateRootAccess } from '../workspace/working-state/types.js';

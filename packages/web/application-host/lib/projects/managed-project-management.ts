@@ -2,10 +2,11 @@ import { dispatchProjectGit, dispatchProjectGitHub } from '../git/project-owner.
 import { createHash } from 'node:crypto';
 import { isDeepStrictEqual } from 'node:util';
 import type { ProjectEntry, ProjectManagementCommand, VersionedProjectWorkspace } from '@varin/application-client';
-import type { ManagedSourcePrincipal } from '../harness/managed-remote-types.js';
+import type { ManagedSourcePrincipal } from '../resource-nodes/managed-remote-types.js';
 import type { DocumentAuthority } from '../documents/authority.js';
 import type { KernelClient } from '../kernel/kernel-client.js';
-import { nativeExecutionWorkspaceId, type NativeProjectLifecycle } from '../kernel/native-workspaces.js';
+import type { NativeProjectLifecycle } from '../kernel/native-workspaces.js';
+import { nativeExecutionWorkspaceId } from '../workspace/native-workspace-id.js';
 import { assertResourcePathAllowed } from '../workspace/resource-access.js';
 import { canonicalizePathIdentity, normalizePathIdentity } from '../workspace/path-safety.js';
 import { runDirectoryMutation } from '../git/routes.js';

@@ -1,7 +1,7 @@
 import {afterEach,expect,it,vi} from 'vitest';
 import type {ExchangeScope} from './code-exchange.js';
 import type {WorkingResult} from '../workspace/working-state/types.js';
-import type {ManagedSourceLocalScope} from '../harness/managed-remote-types.js';
+import type {ManagedSourceLocalScope} from '../resource-nodes/managed-remote-types.js';
 import type {ToolInvocationAuthority} from './tool-invocation.js';
 import {toolOperationId} from './protocol.generated.js';
 const mocks=vi.hoisted(()=>({open:vi.fn()}));

@@ -1,9 +1,9 @@
 /** A transient page consumer. Catalog owns the cursor and every accepted edge. */
 import { isDeepStrictEqual } from 'node:util';
-import { compileLogLiteral, matchLogPage, type LogLiteralMatcher } from '../harness/experiment-log-matcher.js';
-import { HarnessServiceError } from '../harness/service-error.js';
-import type { ExperimentService } from '../harness/experiments.js';
-import type { ExperimentCaller } from '../harness/research-identity.js';
+import { compileLogLiteral, matchLogPage, type LogLiteralMatcher } from '../research/experiment-log-matcher.js';
+import { HarnessServiceError } from '../service-error.js';
+import type { ExperimentService } from '../research/experiments.js';
+import type { ExperimentCaller } from '../research/research-identity.js';
 import type { KernelClient } from './kernel-client.js';
 import type { FollowupLogEvidence, FollowupLogState, FollowupResearchWork, FollowupView } from './protocol.generated.js';
 

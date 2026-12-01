@@ -1,6 +1,6 @@
 import { expect, it, vi } from 'vitest';
-import type { ManagedSourceClient } from '../harness/managed-remote-client.js';
-import type { ManagedScriptControlReceipt, ManagedScriptControlRequest } from '../harness/managed-remote-types.js';
+import type { ManagedSourceClient } from '../resource-nodes/managed-remote-client.js';
+import type { ManagedScriptControlReceipt, ManagedScriptControlRequest } from '../resource-nodes/managed-remote-types.js';
 import type { KernelProcessSnapshot } from './protocol.generated.js';
 import { controlManagedScript, stopManagedScript } from './managed-script-source.js';
 import { ManagedSourceBridge, type PrivateManagedSourceFrame } from './managed-source-bridge.js';

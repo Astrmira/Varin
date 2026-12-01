@@ -1,10 +1,10 @@
 import { expect, it, vi } from 'vitest';
-import { createManagedMcpService } from '../harness/managed-mcp-service.js';
+import { createManagedMcpService } from '../mcp/managed-mcp-service.js';
 import { releaseManagedChildDependencies, releaseManagedChildReference } from './managed-mcp-child-retention.js';
 import type { AgentRuntimeClient } from './agent-runtime-client.js';
 import type { KernelClient } from './kernel-client.js';
 import type { McpBinding, SourceMcpChildBinding, SourceResourceOwner } from './protocol.generated.js';
-import type { ManagedSourceClient } from '../harness/managed-remote-client.js';
+import type { ManagedSourceClient } from '../resource-nodes/managed-remote-client.js';
 
 const binding: SourceMcpChildBinding = { operationId: 'original-dispatch', parentRunId: 'original-run',
   executionOwner: { kind: 'kernel' }, executionEpoch: 7 };

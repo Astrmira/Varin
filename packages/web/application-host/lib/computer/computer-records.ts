@@ -1,6 +1,6 @@
 /** Internal Computer runtime records. Desktop settings and user files are separate assets. */
 import { parseComputerActor, parseComputerExecutionRef, parseComputerWorkRef, type ComputerActor, type ComputerDesktop, type ComputerWorkAssociation } from '@varin/protocol';
-import { HarnessServiceError } from '../harness/service-error.js';
+import { HarnessServiceError } from '../service-error.js';
 import { ComputerError } from './computer-error.js';
 
 export interface ComputerPhysicalControl {

@@ -1,7 +1,7 @@
 import { describe, expect, it, vi } from 'vitest';
 import { createSettingsToolOwner } from './settings-tool-owner.js';
 import { withToolInvocation, type ToolInvocationAuthority } from './tool-invocation.js';
-import { createSettingsService, settingsDocumentRevision, type SettingsService, type SettingsServiceDeps } from '../harness/settings-service.js';
+import { createSettingsService, settingsDocumentRevision, type SettingsService, type SettingsServiceDeps } from '../settings/settings-service.js';
 import type { VarinSettingsDocument } from '@varin/settings-store';
 import type { AgentRuntimeClient } from './agent-runtime-client.js';
 import type { ToolExecutionReceipt } from './tool-bridge.js';
@@ -19,7 +19,7 @@ describe('native settings invocation owner', () => {
     const gate = new Promise<void>(resolve => { finish = resolve; });
     let entered!: () => void;
     const started = new Promise<void>(resolve => { entered = resolve; });
-    const update = vi.fn(async (caller: import('../harness/settings-service.js').SettingsServiceCaller, _input: unknown) => {
+    const update = vi.fn(async (caller: import('../settings/settings-service.js').SettingsServiceCaller, _input: unknown) => {
       caller.onMutationState?.('started');entered();await gate;caller.onMutationState?.('applied');return { status:'applied' };
     });
     const handler = createSettingsToolOwner({ service: { update } as unknown as SettingsService,

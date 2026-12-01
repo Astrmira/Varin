@@ -2,7 +2,7 @@ import { expect, it, vi } from 'vitest';
 import { RESEARCH_DISCOVERY_TOOL_DECLARATIONS, WEB_TOOL_DECLARATIONS } from '@varin/extension-builtins';
 import type { JsonValue } from '@varin/extension-contract';
 import type { AgentSettingsSnapshot } from '@varin/application-client';
-import { createResearchSearchService } from '../harness/research-search.js';
+import { createResearchSearchService } from '../search/research-search.js';
 import { createResearchDiscoveryRuntime, type ResearchDiscoveryRuntimeOptions } from './research-discovery.js';
 import { withToolInvocation } from './tool-invocation.js';
 import type { ToolExecutionReceipt } from './tool-bridge.js';

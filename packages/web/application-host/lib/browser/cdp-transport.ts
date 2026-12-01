@@ -1,6 +1,6 @@
 import { createHash, randomUUID } from 'node:crypto';
 import WebSocket from 'ws';
-import { classifyEgressError, EgressError, type EgressRuntime } from '../harness/egress.js';
+import { classifyEgressError, EgressError, type EgressRuntime } from '../egress/egress.js';
 import type { Dispatcher } from 'undici';
 
 export type CdpEgress = Pick<EgressRuntime, 'fetch' | 'resolve'>;

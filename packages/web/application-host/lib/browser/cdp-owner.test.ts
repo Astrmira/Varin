@@ -12,7 +12,7 @@ import WebSocket, { WebSocketServer } from 'ws';
 import { BrowserExecutionError, type BrowserEvent } from '@varin/protocol';
 import type { CdpResult } from './cdp-transport.js';
 import { createCdpBrowserOwner, type CdpBrowserOwner } from './cdp-owner.js';
-import { createEgressRuntime } from '../harness/egress.js';
+import { createEgressRuntime } from '../egress/egress.js';
 
 type Command = { id: number; method: string; params: CdpResult; sessionId?: string };
 const png = 'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAusB9Wl6c98AAAAASUVORK5CYII=';

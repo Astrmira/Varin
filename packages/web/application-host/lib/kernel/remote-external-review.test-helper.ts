@@ -15,9 +15,9 @@ import {createThreadResourceScope,type ThreadResourceScopeOwners} from './thread
 import {createSourceQueryService} from './source-query-service.js';
 import {createManagedCodeExchangeService} from './managed-code-exchange.js';
 import {IntegrationCoordinator} from '../workspace/working-state/integration-coordinator.js';
-import {createManagedSourceService} from '../harness/managed-source-service.js';
-import {createManagedRemoteTargetRegistry} from '../harness/managed-remote-client.js';
-import {registerManagedRemoteRoutes} from '../harness/managed-remote-routes.js';
+import {createManagedSourceService} from '../resource-nodes/managed-source-service.js';
+import {createManagedRemoteTargetRegistry} from '../resource-nodes/managed-remote-client.js';
+import {registerManagedRemoteRoutes} from '../resource-nodes/managed-remote-routes.js';
 import {createManagedExternalChildSourceOwner} from '../external-agents/managed-child-source.js';
 import {createManagedExternalProjectSourceOwner} from '../external-agents/managed-project-source.js';
 import {createExternalSourceOwner} from '../external-agents/source.js';

@@ -5,10 +5,10 @@ import { createResearchArtifactObserver } from './research-artifact-followups.js
 import type { FollowupResearchWork, FollowupResearchObserveParams, HostJobBinding, HostJobPending } from './protocol.generated.js';
 import type { KernelClient } from './kernel-client.js';
 import type { AgentRuntimeClient } from './agent-runtime-client.js';
-import type { ExperimentService } from '../harness/experiments.js';
-import type { ExperimentCaller } from '../harness/research-identity.js';
-import type { SourceService } from '../harness/sources.js';
-import type { ResourceService } from '../harness/resources.js';
+import type { ExperimentService } from '../research/experiments.js';
+import type { ExperimentCaller } from '../research/research-identity.js';
+import type { SourceService } from '../resource-nodes/sources.js';
+import type { ResourceService } from '../research/resources.js';
 const deferred = () => { let resolve!: () => void; const promise = new Promise<void>(yes => { resolve = yes; }); return { promise, resolve }; };
 const source = { resource_owner: { kind: 'local' as const }, workspace_id: 'observer-workspace', execution_workspace_id: 'observer-execution', mode: 'fixed_branch' as const, branch_id: 'fixed', revision: 3, live_root: null };
 const binding = { operationId: 'original-job', executionOwner: { kind: 'external', identity: 'research.experiment', epoch: 'original' }, domain: 'research.experiment', domainVersion: 1, subject: { kind: 'workspace', workspaceId: 'target-workspace', subjectId: 'attempt' } } satisfies HostJobBinding;

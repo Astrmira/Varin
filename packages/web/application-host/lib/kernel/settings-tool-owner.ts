@@ -3,7 +3,7 @@ import { parseVarinToolJson, type JsonValue } from '@varin/extension-contract';
 import type { HostCapabilityHandler } from '@varin/extension-host';
 import { SETTINGS_CAPABILITY } from '@varin/extension-builtins';
 import type { SettingsSearchParams, SettingsReadParams, SettingsUpdateParams, SettingsActionParams } from '@varin/protocol';
-import type { SettingsService, SettingsServiceCaller } from '../harness/settings-service.js';
+import type { SettingsService, SettingsServiceCaller } from '../settings/settings-service.js';
 import type { AgentRuntimeClient } from './agent-runtime-client.js';
 import { runToolDomainCall, type ToolInvocationAuthority } from './tool-invocation.js';
 

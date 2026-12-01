@@ -1,6 +1,6 @@
 import path from 'node:path';
 import { beforeEach, expect, it, vi } from 'vitest';
-import type { ManagedSourcePrincipal } from '../harness/managed-remote-types.js';
+import type { ManagedSourcePrincipal } from '../resource-nodes/managed-remote-types.js';
 
 const f = vi.hoisted(() => ({
   platform: 'win32',

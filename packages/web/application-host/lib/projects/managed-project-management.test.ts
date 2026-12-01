@@ -6,7 +6,7 @@ import type { VersionedProjectWorkspace } from '@varin/application-client';
 import { expect, it, vi, beforeEach } from 'vitest';
 import { createManagedProjectManagementOwner } from './managed-project-management.js';
 import type { ManagedProjectManagementRequest } from './managed-project-management.js';
-import type { ManagedSourcePrincipal } from '../harness/managed-remote-types.js';
+import type { ManagedSourcePrincipal } from '../resource-nodes/managed-remote-types.js';
 const mocks = vi.hoisted(() => ({ allowed: vi.fn(async () => undefined), worktrees: vi.fn(async () => [{ path: '/target/repo', name: 'repo', head: 'head', branch: 'main' }]),
   create: vi.fn(async () => ({ path: '/target/new', name: 'new', branch: 'new', head: 'head' })), primary: vi.fn(async () => ({ root: '/target/repo' })) }));
 vi.mock('../workspace/resource-access.js', () => ({ assertResourcePathAllowed: mocks.allowed }));

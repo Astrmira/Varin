@@ -956,7 +956,7 @@ export class ExternalAgentsService {
       const client = await owner.source(resourceOwner, signal);
       const address = { coordinatorHostId: owner.coordinatorHostId,
         sessionId: managedTerminalSessionId(conversation.principalId ?? null, sessionId) };
-      const terminal = (result: import('../harness/managed-remote-types.js').ManagedExternalTerminalResult) => {
+      const terminal = (result: import('../resource-nodes/managed-remote-types.js').ManagedExternalTerminalResult) => {
         if (result.state === 'not-started') throw new ExternalAgentError('terminal_not_started', result.message, 409);
         if (result.state === 'unavailable') return undefined;
         if (result.state !== 'opened' || result.terminal.sessionId !== address.sessionId) throw new Error('The original target terminal identity changed');

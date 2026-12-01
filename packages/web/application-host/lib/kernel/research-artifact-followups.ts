@@ -1,8 +1,8 @@
 /** Transient consumer of original Catalog leaves and ExperimentService facts. No domain state or scheduler. */
 import { createResearchLogReader } from './research-log-followups.js';
 import { createResearchScan } from './research-scan.js';
-import type { ExperimentService } from '../harness/experiments.js';
-import type { ExperimentCaller } from '../harness/research-identity.js';
+import type { ExperimentService } from '../research/experiments.js';
+import type { ExperimentCaller } from '../research/research-identity.js';
 import type { KernelClient } from './kernel-client.js';
 import type { FollowupResearchEvidence, FollowupResearchWorksResult, FollowupResearchWork } from './protocol.generated.js';
 

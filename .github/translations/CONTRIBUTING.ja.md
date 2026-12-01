@@ -40,7 +40,7 @@ bun run dev
 | --- | --- |
 | 会話、パネル、エディター、共通 UI | [packages/ui](../../packages/ui/DOCUMENTATION.md) |
 | エージェントループ、ツール、コンテキスト、権限、リトライ、復旧 | [エージェントランタイム](../../kernel/crates/varin-runtime/README.md)、[ランタイム](../../docs/runtime.md)、[検索とコンテキスト](../../docs/retrieval.md) |
-| エージェントが使う Web、研究、文書、Office、ブラウザー、MCP のサービス | [Host の harness サービス](../../packages/web/application-host/lib/harness/DOCUMENTATION.md) |
+| エージェントが使う Web、研究、文書、Office、ブラウザー、MCP のサービス | [Host の harness サービス](../../packages/web/application-host/lib/HOST-SERVICES.md) |
 | モデルプロバイダー、プロトコル、アカウント | [モデルとアカウント](../../packages/web/application-host/lib/models/DOCUMENTATION.md) |
 | アプリのサービスとリモートアクセス | [Application Host](../../packages/web/README.md) |
 | エージェントの実行、履歴、ファイル、プロセス | [Rust カーネル](../../kernel/README.md) |

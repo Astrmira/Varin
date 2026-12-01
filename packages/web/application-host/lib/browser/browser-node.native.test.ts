@@ -8,7 +8,7 @@ import { WebSocketServer } from 'ws';
 import type { BrowserResource } from '@varin/protocol';
 import { startBrowserNode } from '../../browser-node.js';
 import { pairNodeRoleClient, revokeNodeRoleClient } from '../node-role-auth.js';
-import { createManagedRemoteTargetRegistry } from '../harness/managed-remote-client.js';
+import { createManagedRemoteTargetRegistry } from '../resource-nodes/managed-remote-client.js';
 import { ManagedBrowserPeers } from './browser-managed.js';
 import { BrowserResources } from './browser-resources.js';
 import type { ResourceProvider } from '../deployment/resource-provider.js';

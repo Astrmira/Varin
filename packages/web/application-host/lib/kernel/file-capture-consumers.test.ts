@@ -9,7 +9,7 @@ import { KERNEL_PROTOCOL_VERSION, KERNEL_REQUEST_WINDOW } from './protocol.gener
 import { KernelFileResourceBackend } from './file-resource-backend.js';
 import type { KernelFileAuthorityContext, KernelStorageAdapter } from './storage-adapter.js';
 import type { RecoveryIdentity } from '../recovery/journal-files.js';
-import { createLocalExperimentBackend } from '../harness/experiment-backend.js';
+import { createLocalExperimentBackend } from '../research/experiment-backend.js';
 
 const roots: string[] = [];
 afterEach(async () => { for (const root of roots.splice(0)) await fs.rm(root, { recursive: true, force: true }); });

@@ -5,8 +5,8 @@ import type { AgentRuntimeClient, McpPreparation } from './agent-runtime-client.
 import type { ManagedSourceAccess } from './managed-source-consumers.js';
 import type { McpBinding, SourceResourceOwner } from './protocol.generated.js';
 import type { createManagedMcpLease, ManagedMcpLease } from './managed-mcp-lease.js';
-import type { ManagedMcpSnapshot, ManagedMcpRevocations } from '../harness/managed-mcp-contract.js';
-import { isManagedMcpRevocations } from '../harness/managed-mcp-contract.js';
+import type { ManagedMcpSnapshot, ManagedMcpRevocations } from '../mcp/managed-mcp-contract.js';
+import { isManagedMcpRevocations } from '../mcp/managed-mcp-contract.js';
 
 /** A dependency cut, not a new configuration owner. Gateways remain constrained by this server set. */
 export function selectMcpServers(binding: McpBinding, predicate: (owner: SourceResourceOwner) => boolean): McpBinding {

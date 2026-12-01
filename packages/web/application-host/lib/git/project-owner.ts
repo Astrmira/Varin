@@ -1,7 +1,7 @@
 import path from 'node:path';
 import { createGitHttpClient, parseProjectSourceSelection, projectGitLocation, PROJECT_GIT_CONFIGURATION_READ, PROJECT_GIT_CONFIGURATION_WRITE,
   PROJECT_GIT_DIRECTORYLESS, PROJECT_GIT_READ, PROJECT_GIT_INTEGRATION, type ProjectGitCommand } from '@varin/application-client';
-import type { ManagedSourcePrincipal } from '../harness/managed-remote-types.js';
+import type { ManagedSourcePrincipal } from '../resource-nodes/managed-remote-types.js';
 import type { NativeWorkspaceOwner } from '../kernel/native-workspaces.js';
 import { assertResourcePathAllowed } from '../workspace/resource-access.js';
 import { canonicalizePathIdentity, isPathWithinRoot, normalizePathIdentity } from '../workspace/path-safety.js';

@@ -2,7 +2,7 @@ import path from 'node:path';
 import { mkdtemp, mkdir, rm, symlink } from 'node:fs/promises';
 import os from 'node:os';
 import { beforeEach, expect, test, vi } from 'vitest';
-import type { ManagedSourcePrincipal } from '../harness/managed-remote-types.js';
+import type { ManagedSourcePrincipal } from '../resource-nodes/managed-remote-types.js';
 const f = vi.hoisted(() => ({ allowed: vi.fn(), primary: vi.fn() }));
 vi.mock('../workspace/resource-access.js', () => ({ assertResourcePathAllowed: f.allowed }));
 vi.mock('./index.js', () => ({ resolvePrimaryWorktreeRoot: f.primary }));

@@ -5,7 +5,7 @@ import type { HostCapabilityHandler } from '@varin/extension-host';
 import type { AgentSettingsSnapshot } from '@varin/application-client';
 import type { OfficeCreateContent, OfficeEdit, OfficeReadRequest } from '@varin/protocol';
 import { deferToolJsonSchema, describeToolSchemaFailure } from '../models/schema.js';
-import type { DocumentReaderContext } from '../harness/document-reading.js';
+import type { DocumentReaderContext } from '../materials/document-reading.js';
 import type { OfficeReader } from '../office/reader.js';
 import { OfficeRenderFailure, type OfficeRenderer, type OfficeExportFormat } from '../office/renderer.js';
 import type { AgentRuntimeClient } from './agent-runtime-client.js';

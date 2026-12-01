@@ -1,7 +1,7 @@
 import { computerReadRequest } from './computer-request.js';
 import { BINARY_EVENT_CONTENT_TYPE, encodeBinaryEvent } from '@varin/application-client';
 import type { Express, Request, RequestHandler, Response } from "express";
-import { HarnessServiceError } from "../harness/service-error.js";
+import { HarnessServiceError } from "../service-error.js";
 import { ComputerBeforeDispatchError, ComputerEffectError, type ComputerService } from "./computer-service.js";
 import { parseComputerActor, type ComputerAccess, type ComputerControlState, type ComputerDesktopChangeResult } from '@varin/protocol';
 import { ComputerError } from './computer-error.js';

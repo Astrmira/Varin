@@ -2,7 +2,7 @@ import crypto from 'node:crypto';
 import fs from 'node:fs/promises';
 import path from 'node:path';
 import type { Express, Request, RequestHandler } from 'express';
-import { MANAGED_REMOTE_PROTOCOL_VERSION, type ManagedRemoteIdentity } from './harness/managed-remote-types.js';
+import { MANAGED_REMOTE_PROTOCOL_VERSION, type ManagedRemoteIdentity } from './resource-nodes/managed-remote-types.js';
 import { ExtensionCatalogStore } from '@varin/extension-host';
 import { createRemoteClientAuthRuntime } from './client-auth/remote-clients.js';
 import { assertDataRootMayStart } from './data-restore-guard.js';

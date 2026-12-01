@@ -12,10 +12,10 @@ import { createRemoteClientAuthRuntime } from '../client-auth/remote-clients.js'
 import { createPrincipalStore } from '../ui-auth/principals.js';
 import { registerAuthAndAccessRoutes, registerServerStatusRoutes } from '../platform/core-routes.js';
 import { createPublicIngress } from '../platform/public-ingress.js';
-import { createManagedRemoteTargetRegistry } from '../harness/managed-remote-client.js';
-import { createManagedRemoteExecutionService } from '../harness/managed-remote-service.js';
-import { registerManagedRemoteRoutes } from '../harness/managed-remote-routes.js';
-import { createManagedSourceService } from '../harness/managed-source-service.js';
+import { createManagedRemoteTargetRegistry } from '../resource-nodes/managed-remote-client.js';
+import { createManagedRemoteExecutionService } from '../resource-nodes/managed-remote-service.js';
+import { registerManagedRemoteRoutes } from '../resource-nodes/managed-remote-routes.js';
+import { createManagedSourceService } from '../resource-nodes/managed-source-service.js';
 
 const origin = 'https://work.example.test:8443';
 const hostId = 'original-work-host';

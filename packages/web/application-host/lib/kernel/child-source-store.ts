@@ -1,4 +1,4 @@
-import {nativeExecutionWorkspaceId} from './native-workspaces.js';
+import { nativeExecutionWorkspaceId } from '../workspace/native-workspace-id.js';
 /** Storage-side child preparation. The caller has already admitted the original source
  * owner; these functions neither create a Catalog Run nor mint a resource grant. */
 import type { DelegatedExecution, ChildSourceProvenance, ChildSourcePin, LaunchSource, ChildPreparationProgress, KernelTextPolicy } from './protocol.generated.js';

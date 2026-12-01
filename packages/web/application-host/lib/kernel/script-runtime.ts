@@ -55,7 +55,7 @@ interface Environment {
 
 export function createScriptRuntime(options: {
   kernel: KernelClient; runtime: AgentRuntimeClient; resolveLiveSource: LiveSourceResolver;
-  withSourceUse?: import('../harness/managed-remote-client.js').ManagedRemoteTargetRegistry['withSourceUse'];
+  withSourceUse?: import('../resource-nodes/managed-remote-client.js').ManagedRemoteTargetRegistry['withSourceUse'];
   onError(error: unknown): void;
   prepareDormantDefault?(authority: ToolInvocationAuthority, contextRevision: string | undefined, signal: AbortSignal): Promise<
     {kind:'source';source:LaunchSource} | {kind:'work_location_context_required';revision:string;instructions:string}>;
@@ -443,7 +443,7 @@ export function createScriptRuntime(options: {
   const unsubscribeEvents = runtime.onEvent(() => { void reconcile().catch(options.onError); });
   let recovering: Promise<void> | undefined;
   const recoveryTasks = new Map<string, Promise<ToolExecutionReceipt>>();
-  const recover = (sourceOwner?: import('../harness/managed-remote-types.js').ManagedHostSourceOwner): Promise<void> => {
+  const recover = (sourceOwner?: import('../resource-nodes/managed-remote-types.js').ManagedHostSourceOwner): Promise<void> => {
     if (recovering) return recovering.then(() => recover(sourceOwner));
     recovering = (async () => {
       const pending = await rpc<Operation[], 'runtime.managed_process.pending'>('runtime.managed_process.pending', {});
@@ -469,7 +469,7 @@ export function createScriptRuntime(options: {
 
   return {
     capability,
-    recoverSource: (owner: import('../harness/managed-remote-types.js').ManagedHostSourceOwner) => recover(owner),
+    recoverSource: (owner: import('../resource-nodes/managed-remote-types.js').ManagedHostSourceOwner) => recover(owner),
     async prepareConfiguration(fallback: NonNullable<ExtensionToolOwnerOptions['configurationIdentity']>, source: import('./protocol.generated.js').LaunchSource | null,
       required: readonly ExtensionToolBinding[] = [], lazy?: LazyWorkLocation | null): Promise<NonNullable<ExtensionToolOwnerOptions['configurationIdentity']>> {
       // Required bindings come from Catalog. Preparation for an absent or

@@ -40,7 +40,7 @@ Lisez [AGENTS.md](../../AGENTS.md) et le README ou DOCUMENTATION le plus proche 
 | --- | --- |
 | Conversations, panneaux, éditeurs et interface partagée | [packages/ui](../../packages/ui/DOCUMENTATION.md) |
 | Boucle de l'agent, outils, contexte, permissions, nouvelles tentatives et reprise | [Runtime des agents](../../kernel/crates/varin-runtime/README.md), [runtime](../../docs/runtime.md), [recherche d'informations et contexte](../../docs/retrieval.md) |
-| Services web, de recherche, de documents, Office, de navigateur et MCP utilisés par l'agent | [Services harness du Host](../../packages/web/application-host/lib/harness/DOCUMENTATION.md) |
+| Services web, de recherche, de documents, Office, de navigateur et MCP utilisés par l'agent | [Services harness du Host](../../packages/web/application-host/lib/HOST-SERVICES.md) |
 | Fournisseurs de modèles, protocoles et comptes | [Modèles et comptes](../../packages/web/application-host/lib/models/DOCUMENTATION.md) |
 | Services applicatifs et accès distant | [Application Host](../../packages/web/README.md) |
 | Exécution des agents, historique, fichiers et processus | [Noyau Rust](../../kernel/README.md) |

@@ -4,7 +4,7 @@ import { join } from 'node:path';
 import { afterEach, expect, it } from 'vitest';
 import { evaluatePermissionSubjects } from '@varin/protocol';
 import { AgentSettingsService } from '../models/settings.js';
-import { createSettingsPermissionSubjects } from '../harness/settings-authority.js';
+import { createSettingsPermissionSubjects } from '../settings/settings-authority.js';
 import { createPermissionPersistence } from './permission-persistence.js';
 
 const roots: string[] = [];

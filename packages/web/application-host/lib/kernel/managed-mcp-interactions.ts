@@ -3,10 +3,10 @@ import { createHash, randomUUID } from 'node:crypto';
 import { isDeepStrictEqual } from 'node:util';
 import { McpAuthorityError, McpSamplingRejectedError } from '../mcp/errors.js';
 import type { McpInteractionOrigin, McpInteractionRequest, McpErrorInteractionItem } from '../mcp/authority.js';
-import type { ManagedSourceClient } from '../harness/managed-remote-client.js';
-import type { ManagedSourceAddress } from '../harness/managed-remote-types.js';
+import type { ManagedSourceClient } from '../resource-nodes/managed-remote-client.js';
+import type { ManagedSourceAddress } from '../resource-nodes/managed-remote-types.js';
 import type { ManagedMcpInteractionAction, ManagedMcpInteractionBody, ManagedMcpInteractionInspection,
-  ManagedMcpInteractionResponse, ManagedMcpInteractionSnapshot } from '../harness/managed-mcp-contract.js';
+  ManagedMcpInteractionResponse, ManagedMcpInteractionSnapshot } from '../mcp/managed-mcp-contract.js';
 import type { AgentRuntimeClient } from './agent-runtime-client.js';
 import type { KernelClient } from './kernel-client.js';
 import type { McpInteractionRuntime } from './mcp-interaction-runtime.js';

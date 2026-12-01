@@ -1,11 +1,11 @@
 import { expect, it } from 'vitest';
 import { WEB_TOOL_DECLARATIONS, COMPUTER_TOOL_DECLARATIONS } from '@varin/extension-builtins';
 import type { AgentSettingsSnapshot } from '@varin/application-client';
-import { createDocumentReader } from '../harness/document-reading.js';
-import { createWebFetch } from '../harness/web-fetch.js';
-import { createMaterialStoreFixture } from '../harness/web-materials.test-helper.js';
+import { createDocumentReader } from '../materials/document-reading.js';
+import { createWebFetch } from '../web-acquisition/web-fetch.js';
+import { createMaterialStoreFixture } from '../materials/web-materials.test-helper.js';
 import { createWebRuntime, type WebRuntimeOptions } from './web-runtime.js';
-import { createMaterialCollections } from '../harness/material-collections.js';
+import { createMaterialCollections } from '../materials/material-collections.js';
 import { threadMaterialScope } from './material-storage.js';
 
 it('freezes Web configuration failures at its own declarations and preserves the accepted configuration', async () => {
@@ -72,7 +72,7 @@ it('reads and shares retained text through the real material ACL, retaining the 
 });
 
 it('keeps an unconfirmed Storage mutation unknown and unstopped rather than converting a rejected Host promise to no effect', async () => {
-  const { MaterialCollectionMutationError, createMaterialCollections } = await import('../harness/material-collections.js');
+  const { MaterialCollectionMutationError, createMaterialCollections } = await import('../materials/material-collections.js');
   const { withToolInvocation } = await import('./tool-invocation.js');
   const opened = createMaterialStoreFixture();
   const unused = async (): Promise<never> => { throw new Error('This mutation never reads a document or network'); };

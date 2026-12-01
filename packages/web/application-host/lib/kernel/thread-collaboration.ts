@@ -21,7 +21,7 @@ import type { DocumentAuthority } from '../documents/authority.js';
 import type { ContextPreparer } from './thread-context.js';
 import type { AgentRuntimeClient } from './agent-runtime-client.js';
 import type { ChildPreparationProgress, DelegatedExecution, InputResourcePreparation, KernelWorkingResultCandidate, RuntimeEvent, SourceResourceOwner, UnacceptedChildDependencies } from './protocol.generated.js';
-import type { ManagedHostSourceOwner } from '../harness/managed-remote-types.js';
+import type { ManagedHostSourceOwner } from '../resource-nodes/managed-remote-types.js';
 
 export interface ThreadCollaborationOwners {
   prepareProjectSource?: import('./child-project-source.js').ChildProjectSourcePreparer;

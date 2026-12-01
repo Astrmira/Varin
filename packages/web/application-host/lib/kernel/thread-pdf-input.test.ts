@@ -4,10 +4,10 @@ import type { Express, Request, RequestHandler, Response as ExpressResponse } fr
 import { afterEach, expect, it, vi } from 'vitest';
 import { createThreadsHttpAPI, type ThreadIdentity } from '@varin/application-client';
 import { WEB_TOOL_DECLARATIONS } from '@varin/extension-builtins';
-import { createDocumentReader } from '../harness/document-reading.js';
-import { createWebFetch } from '../harness/web-fetch.js';
-import { createMaterialStoreFixture } from '../harness/web-materials.test-helper.js';
-import { makePdf } from '../harness/pdf-test-fixture.js';
+import { createDocumentReader } from '../materials/document-reading.js';
+import { createWebFetch } from '../web-acquisition/web-fetch.js';
+import { createMaterialStoreFixture } from '../materials/web-materials.test-helper.js';
+import { makePdf } from '../materials/pdf-test-fixture.js';
 import type { AgentRuntimeClient } from './agent-runtime-client.js';
 import type { ExistingHostCredentialOwner } from './credential-owner.js';
 import type { Run } from './protocol.generated.js';

@@ -33,7 +33,7 @@
         "缓存不绕过安全复核且不会把私密正文广播到 UI 事件"
       ],
       "suggestedChecks": [
-        "bunx vitest run packages/web/application-host/lib/harness/web-fetch.test.ts",
+        "bunx vitest run packages/web/application-host/lib/web-acquisition/web-fetch.test.ts",
         "bun run --cwd packages/web type-check:application-host:tests"
       ]
     },

@@ -6,7 +6,7 @@ import type { JsonObject, VarinEventSourceDescriptor, VarinEventSourceIdentity }
 import type { AgentRuntimeClient } from '../kernel/agent-runtime-client.js';
 import type { EventTransportAccess, EventTransportConsumer, EventTransportImport, EventTransportKey,
   EventTransportPage, FollowupEventSourceIdentity } from '../kernel/protocol.generated.js';
-import { ManagedTargetClient, type ManagedRemoteTargetRegistry } from '../harness/managed-remote-client.js';
+import { ManagedTargetClient, type ManagedRemoteTargetRegistry } from '../resource-nodes/managed-remote-client.js';
 import { hasHostConnectionAccess } from '../connections/access.js';
 import type { PluginEventSources } from './event-sources.js';
 

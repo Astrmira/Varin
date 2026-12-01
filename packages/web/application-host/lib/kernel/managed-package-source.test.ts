@@ -2,8 +2,8 @@ import { expect, it, vi } from 'vitest';
 import { createManagedPackageSource, releaseManagedPackageSource, type ManagedPackageCleanup } from './managed-package-source.js';
 import type { KernelClient } from './kernel-client.js';
 import type { KernelRecordResult } from './protocol.generated.js';
-import type { ManagedSourceCleanupScope, ManagedSourceLocalScope } from '../harness/managed-remote-types.js';
-import type { ManagedSourceClient } from '../harness/managed-remote-client.js';
+import type { ManagedSourceCleanupScope, ManagedSourceLocalScope } from '../resource-nodes/managed-remote-types.js';
+import type { ManagedSourceClient } from '../resource-nodes/managed-remote-client.js';
 
 const source = { resource_owner: { kind: 'managed_host' as const, hostId: 'b', connectionId: 'connection-b', endpointIdentity: 'b-identity' },
   mode: 'fixed_branch' as const, workspace_id: 'workspace', execution_workspace_id: 'workspace',
