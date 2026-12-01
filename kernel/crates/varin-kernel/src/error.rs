@@ -37,7 +37,7 @@ impl std::fmt::Display for FileObservationSourceCode {
     }
 }
 
-#[derive(Debug, Error)]
+#[derive(Debug, Clone, Error)]
 pub(crate) enum KernelError {
     #[error("{0}")]
     Execution(varin_runtime::execution::ExecutionError),

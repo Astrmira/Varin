@@ -281,7 +281,7 @@ impl Storage {
             immutable_nodes: Default::default(),
             verified_objects: super::file_content::VerifiedObjects::default(),
             text_formats: Default::default(),
-            object_view_tasks: BTreeSet::new(),
+            object_view_tasks: BTreeMap::new(),
             source_capture_cache: HashMap::new(),
             blob_read_roots: Default::default(),
             private_files: HashMap::new(),

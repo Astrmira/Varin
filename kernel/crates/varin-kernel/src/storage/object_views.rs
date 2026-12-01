@@ -4,6 +4,7 @@ use super::file_effects::Control;
 use super::materialization::{directory_identity, DirectoryIdentity};
 use super::*;
 use serde::{Deserialize, Serialize};
+use std::sync::{Condvar, Mutex};
 
 const RECORD_TYPE: &str = "file.object-view";
 #[derive(Clone, Debug, Deserialize, Serialize)]
@@ -23,6 +24,29 @@ struct Prepare {
 #[derive(Clone, Debug, Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 struct Release { workspace_id: String, view_id: String }
+
+pub(super) struct Flight {
+    release: bool,
+    outcome: Mutex<Option<Result<Value, KernelError>>>,
+    finished: Condvar,
+}
+
+impl Flight {
+    fn new(release: bool) -> Arc<Self> {
+        Arc::new(Self { release, outcome: Mutex::new(None), finished: Condvar::new() })
+    }
+
+    fn complete(&self, result: Result<Value, KernelError>) {
+        *self.outcome.lock().unwrap() = Some(result);
+        self.finished.notify_all();
+    }
+
+    fn wait(&self) -> Result<Value, KernelError> {
+        let result = self.finished.wait_while(self.outcome.lock().unwrap(), |result| result.is_none()).unwrap();
+        result.as_ref().expect("completed object view").clone()
+    }
+}
+
 #[derive(Clone)]
 pub(crate) struct Task {
     key: String,
@@ -31,7 +55,8 @@ pub(crate) struct Task {
     storage_root: PathBuf,
     cancelled: Arc<AtomicBool>,
     _retention: blob_reads::BlobReadRetention,
-    release: bool,
+    flight: Arc<Flight>,
+    joined: bool,
 }
 fn field<'a>(value: &'a Value, name: &str) -> Result<&'a str, KernelError> {
     value[name].as_str().ok_or_else(|| KernelError::Storage(format!("Object view omitted {name}")))
@@ -67,19 +92,22 @@ impl Task {
         if self.cancelled.load(Ordering::Acquire) { Err(KernelError::Cancelled) } else { Ok(()) }
     }
     fn run_with(&self, port: &mut impl Control) -> Result<Value, KernelError> {
+        if self.joined {
+            return self.flight.wait();
+        }
         let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(||self.io(port)))
             .unwrap_or_else(|_|Err(KernelError::Storage("Attachment path worker panicked".into())));
         // The actual worker, including cancellation, relinquishes its reservation.
         let completed = result.is_ok();
-        self.control(port, move |task, storage| {
-            storage.object_view_tasks.remove(&task.key);
-            if completed && task.release {
+        let settled = self.control(port, move |task, storage| {
+            if storage.detach_object_view(task) && completed && task.flight.release {
                 storage.conn.execute("DELETE FROM domain_records WHERE workspace_id=?1 AND record_id=?2 AND record_type=?3",
                     params![task.record["workspaceId"].as_str(), task.key, RECORD_TYPE])?;
             }
             Ok(())
-        })?;
-        result
+        }).and(result);
+        self.flight.complete(settled.clone());
+        settled
     }
     fn io(&self, port: &mut impl Control) -> Result<Value, KernelError> {
         self.check()?;
@@ -89,7 +117,7 @@ impl Task {
         // A perfectly valid attachment may itself be named `.attachment.partial`.
         let staging = directory.with_extension("partial");
         let expected: Option<DirectoryIdentity> = self.record.get("directoryIdentity").cloned().map(serde_json::from_value).transpose()?;
-        if self.release {
+        if self.flight.release {
             if let Some(actual) = directory_identity(&directory)? {
                 if expected.as_ref() != Some(&actual) { return Err(fail("Object view directory was replaced; unrelated files were preserved")); }
                 // No deletion until all original process consumers have confirmed exit.
@@ -183,7 +211,19 @@ impl Task {
     }
 }
 impl Storage {
-    pub(crate) fn abandon_object_view(&mut self, task:&Task) {self.object_view_tasks.remove(&task.key);}
+    fn detach_object_view(&mut self, task: &Task) -> bool {
+        if !task.joined && self.object_view_tasks.get(&task.key).is_some_and(|owner| Arc::ptr_eq(owner, &task.flight)) {
+            self.object_view_tasks.remove(&task.key);
+            return true;
+        }
+        false
+    }
+
+    pub(crate) fn abandon_object_view(&mut self, task: &Task) {
+        if self.detach_object_view(task) {
+            task.flight.complete(Err(fail("Object view worker did not complete")));
+        }
+    }
     fn save_object_view(&self, key: &str, record: &Value) -> Result<(), KernelError> {
         let transaction=self.conn.unchecked_transaction()?;
         transaction.execute("INSERT INTO domain_records(workspace_id,record_id,record_type,state,thread_id,run_id,record_revision,payload_json,created_at,updated_at) VALUES(?1,?2,?3,?4,?5,?6,1,?7,?8,?8) ON CONFLICT(workspace_id,record_id) DO UPDATE SET state=excluded.state,payload_json=excluded.payload_json,record_revision=domain_records.record_revision+1,updated_at=excluded.updated_at",
@@ -214,7 +254,7 @@ impl Storage {
         let length: i64 = self.conn.query_row("SELECT byte_length FROM blobs WHERE hash=?1", [&hash], |row|row.get(0))?;
         let key_hash = hex::encode(Sha256::digest(serde_json::to_vec(&json!([params.workspace_id, params.view_id, grant.kernel_epoch]))?));
         let key = format!("object-view:{key_hash}");
-        if self.object_view_tasks.contains(&key) { return Err(fail("Object view preparation is already active; observe the original request")); }
+        if self.object_view_tasks.contains_key(&key) { return Err(fail("Object view preparation is already active; observe the original request")); }
         let mut record = json!({"workspaceId":params.workspace_id,"viewId":params.view_id,"sourceRecordId":params.record_id,"slot":params.slot,
             "executionWorkspaceId":params.execution_workspace_id,"filename":params.filename,"runId":params.run_id,"externalConversationId":params.external_conversation_id,
             "externalTransportId":grant.external_transport_id,
@@ -242,9 +282,10 @@ impl Storage {
             record = prior;
         }
         self.save_object_view(&key, &record)?;
-        self.object_view_tasks.insert(key.clone());
+        let flight = Flight::new(false);
+        self.object_view_tasks.insert(key.clone(), Arc::clone(&flight));
         Ok(Task { key, record, grant: grant.clone(), storage_root:self.root.clone(), cancelled,
-            _retention:self.blob_read_roots.retain(&hash), release:false })
+            _retention:self.blob_read_roots.retain(&hash), flight, joined: false })
     }
     fn require_object_view_idle(&mut self, record: &Value) -> Result<(), KernelError> {
         self.refresh_process_records()?;
@@ -263,13 +304,13 @@ impl Storage {
     }
     pub(crate) fn prepare_object_view_release(&mut self, value: &Value, grant: &Grant) -> Result<Vec<Task>, KernelError> {
         let all_generations = grant.capabilities.contains("storage.maintenance") || grant.capabilities.contains("storage.admin");
-        self.prepare_object_view_release_generations(value, grant, all_generations)
+        self.prepare_object_view_release_generations(value, grant, all_generations, true)
     }
     pub(crate) fn prepare_obsolete_object_view_release(&mut self, value: &Value, grant: &Grant) -> Result<Vec<Task>, KernelError> {
         // Background collection only owns the obsolete generation it observed.
-        self.prepare_object_view_release_generations(value, grant, false)
+        self.prepare_object_view_release_generations(value, grant, false, false)
     }
-    fn prepare_object_view_release_generations(&mut self, value: &Value, grant: &Grant, all_generations: bool) -> Result<Vec<Task>, KernelError> {
+    fn prepare_object_view_release_generations(&mut self, value: &Value, grant: &Grant, all_generations: bool, join_release: bool) -> Result<Vec<Task>, KernelError> {
         let params: Release = super::file_resources::parse_file_params(value)?;
         if grant.owning_workspace.as_deref() != Some(&params.workspace_id) && !grant.capabilities.contains("storage.admin") {
             return Err(KernelError::Authorization("Object view release belongs to another workspace".into()));
@@ -278,19 +319,29 @@ impl Storage {
             .query_map(params![params.workspace_id,RECORD_TYPE,params.view_id,grant.kernel_epoch,all_generations], |r|Ok((r.get::<_,String>(0)?,r.get::<_,String>(1)?)))?.collect::<Result<Vec<_>,_>>()?;
         let mut tasks = Vec::new();
         for (key,raw) in rows {
-            if self.object_view_tasks.contains(&key) { return Err(fail("Object view is still preparing or releasing")); }
             let mut record:Value=serde_json::from_str(&raw)?;
             if record["ownerGrantId"] != grant.grant_id && record["kernelEpoch"] == grant.kernel_epoch && !grant.capabilities.contains("storage.maintenance") && !grant.capabilities.contains("storage.admin") {
                 return Err(KernelError::Authorization("Object view release belongs to its original consumer".into()));
             }
-            record["releaseRequested"]=json!(true);self.save_object_view(&key,&record)?;
-            self.require_object_view_idle(&record)?;
+            let (flight, joined) = if let Some(owner) = self.object_view_tasks.get(&key) {
+                if !join_release { continue; }
+                if !owner.release { return Err(fail("Object view is still preparing")); }
+                (Arc::clone(owner), true)
+            } else {
+                record["releaseRequested"] = json!(true);
+                self.save_object_view(&key, &record)?;
+                self.require_object_view_idle(&record)?;
+                (Flight::new(true), false)
+            };
             let hash=field(&record,"objectHash")?.to_owned();
-            tasks.push(Task {key,record,grant:grant.clone(),storage_root:self.root.clone(),cancelled:Arc::new(AtomicBool::new(false)),_retention:self.blob_read_roots.retain(&hash),release:true});
+            tasks.push(Task { key, record, grant:grant.clone(), storage_root:self.root.clone(),
+                cancelled:Arc::new(AtomicBool::new(false)), _retention:self.blob_read_roots.retain(&hash), flight, joined });
         }
         // Admission is atomic across generations: a later live consumer must
         // not leave earlier generations with reservations nobody can finish.
-        for task in &tasks { self.object_view_tasks.insert(task.key.clone()); }
+        for task in tasks.iter().filter(|task| !task.joined) {
+            self.object_view_tasks.insert(task.key.clone(), Arc::clone(&task.flight));
+        }
         Ok(tasks)
     }
     pub(crate) fn obsolete_object_views(&self, epoch:&str) -> Result<Vec<(Value,Grant)>,KernelError> {
@@ -449,6 +500,24 @@ mod tests {
         assert!(!old_path.exists()); assert!(!fresh_path.exists());
         assert!(storage.object_view_tasks.is_empty());
         drop(storage); let _ = fs::remove_dir_all(root);
+    }
+    #[test]
+    fn explicit_release_joins_original_background_cleanup() {
+        let (mut storage, grant, root, params, _) = fixture();
+        let prepare = storage.prepare_object_view(&params, &grant, Arc::new(AtomicBool::new(false))).unwrap();
+        let view = prepare.run_with(&mut Local(&mut storage)).unwrap();
+        let path = PathBuf::from(view["path"].as_str().unwrap());
+        let release = json!({"workspaceId":"materials","viewId":"consumer"});
+        let cleanup = storage.prepare_obsolete_object_view_release(&release, &grant).unwrap().pop().unwrap();
+        let joined = storage.prepare_object_view_release(&release, &grant).unwrap().pop().unwrap();
+        assert!(path.exists());
+        assert!(storage.prepare_obsolete_object_view_release(&release, &grant).unwrap().is_empty());
+        let receipt = cleanup.run_with(&mut Local(&mut storage)).unwrap();
+        assert_eq!(joined.run_with(&mut Local(&mut storage)).unwrap(), receipt);
+        assert!(!path.exists());
+        assert!(storage.object_view_tasks.is_empty());
+        drop(storage);
+        let _ = fs::remove_dir_all(root);
     }
     #[test]
     fn object_path_rejects_identity_reuse_and_cancellation_keeps_original_record() {

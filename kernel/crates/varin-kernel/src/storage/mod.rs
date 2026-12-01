@@ -243,7 +243,7 @@ pub(crate) struct Storage {
     immutable_nodes: state_tree::ImmutableNodes,
     verified_objects: file_content::VerifiedObjects,
     text_formats: text_formats::Projection,
-    object_view_tasks: BTreeSet<String>,
+    object_view_tasks: BTreeMap<String, Arc<object_views::Flight>>,
     source_capture_cache: HashMap<(String, String), capture_resources::CaptureReuse>,
     blob_read_roots: blob_reads::BlobReadRoots,
     private_files: HashMap<String, Vec<std::sync::Weak<workspace_files::PrivateFile>>>,
