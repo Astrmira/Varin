@@ -1837,8 +1837,7 @@ pub(crate) fn run(resources_only: bool) -> Result<(), Box<dyn std::error::Error>
         // fall between checking the grant and publishing this queue-lifetime cancellation token.
         let revoked = admission_revoked.lock().map_err(|_| failed())?;
         if revoked.contains(&binding.grant_id) {
-            cancel.cancel();
-            return Ok(AdmissionControlGuard::new(|| {}));
+            return Err(ExecutionError::new("unauthorized", "The execution grant was revoked"));
         }
         let key = format!("admission:{}", Uuid::new_v4());
         admission_cancellations

@@ -282,6 +282,7 @@ function originalProcessWaitFacts(history: Awaited<ReturnType<AgentRuntimeClient
 }
 
 it.each(['none', 'original', 'current'] as const)('durable wait resumes with exact Run/source authority; revoked grant: %s', async revoked => {
+  const revokedMessage = revoked === 'original' ? 'original process authority was revoked' : 'The execution grant was revoked';
   let serial = 0; let processId = ''; let processRef = ''; let readResult = ''; let foreign = false; let foreignResult = '';
   const f = await fixture(async (body, response) => {
     const outputs = (body.input as Array<Record<string, unknown>>).filter(item => item.type === 'function_call_output');
@@ -347,10 +348,8 @@ it.each(['none', 'original', 'current'] as const)('durable wait resumes with exa
         error: { code: 'process_exited', message: expect.stringContaining('The process has exited') },
         content: { completion: { kind: 'not_dispatched', reason: expect.stringContaining('The process has exited') } } });
       else expect(JSON.parse(responsesMetadataText(output?.output))).toEqual({ kind: 'not_dispatched',
-        error: { code: revoked === 'original' ? 'unauthorized' : 'process', message: expect.any(String) },
-        reason: revoked === 'original'
-          ? expect.stringContaining('original process authority was revoked')
-          : expect.stringContaining('process observation cancelled') });
+        error: { code: 'unauthorized', message: expect.stringContaining(revokedMessage) },
+        reason: expect.stringContaining(revokedMessage) });
       done(response);
     }
   });
@@ -392,10 +391,8 @@ it.each(['none', 'original', 'current'] as const)('durable wait resumes with exa
       expect((await f.runtime.operation(processId)).outcome).toBe('succeeded');
     } else {
       expect(JSON.parse(readResult)).toEqual({ kind: 'not_dispatched',
-        ...(revoked === 'original' ? { error: { code: 'unauthorized', message: expect.stringContaining('original process authority was revoked') } } : {}),
-        reason: revoked === 'original'
-          ? expect.stringContaining('original process authority was revoked')
-          : 'cancelled' });
+        error: { code: 'unauthorized', message: expect.stringContaining(revokedMessage) },
+        reason: expect.stringContaining(revokedMessage) });
       expect(readResult).not.toContain(Buffer.from('process-wait-real-output').toString('base64'));
     }
   } finally {
