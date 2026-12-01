@@ -1179,6 +1179,27 @@ pub struct FrozenToolContext {
     pub source: Option<crate::catalog::launches::SourceSelection>,
 }
 impl FrozenToolContext {
+    pub(crate) fn for_model(
+        snapshot: &RequestSnapshot,
+        origin: ToolOrigin,
+        source: Option<crate::catalog::launches::SourceSelection>,
+    ) -> Self {
+        let binding = &snapshot.view.binding;
+        Self {
+            tool_output_visible_bytes: binding.tool_output_visible_bytes,
+            execution_environment: binding.execution_environment.clone(),
+            direct_tools: binding.direct_tools.clone(),
+            child_dispatch: binding.child_dispatch.clone(),
+            resource_activations: binding.resource_activations.clone(),
+            resource_checkpoint_id: binding.resource_checkpoint_id.clone(),
+            run_id: snapshot.view.run_id.clone(),
+            origin,
+            tools: Arc::new(binding.tools.clone()),
+            tool_schema_generation: binding.tool_schema_generation,
+            source,
+        }
+    }
+
     pub fn selects(&self, schema: &ToolSchema) -> bool {
         self.tools.iter().any(|selected| selected.same_execution_contract(schema))
     }
@@ -1796,6 +1817,14 @@ pub trait Persistence: Send + Sync + 'static {
         &self,
         _run: &str,
     ) -> Result<Option<crate::catalog::launches::SourceSelection>, ExecutionError> {
+        Ok(None)
+    }
+
+    /// Retain the admitted request's immutable binding while this batch can
+    /// call back into Catalog. Other Persistence implementations may load it.
+    fn retain_model_tool_batch(
+        &self, _epoch: u64, _snapshot: &RequestSnapshot, _frozen: Arc<FrozenToolContext>,
+    ) -> Result<Option<crate::catalog::tool_content::ModelToolBatchGuard>, ExecutionError> {
         Ok(None)
     }
 
@@ -3284,20 +3313,14 @@ impl<
         cached: &BTreeMap<String, ToolResult>,
         tools: Option<Arc<dyn ToolExecutor>>,
     ) -> Result<Vec<ToolResult>, ExecutionError> {
-        let frozen = FrozenToolContext { tool_output_visible_bytes: snapshot.view.binding.tool_output_visible_bytes,
-            execution_environment: snapshot.view.binding.execution_environment.clone(),
-            direct_tools: snapshot.view.binding.direct_tools.clone(),
-            child_dispatch: snapshot.view.binding.child_dispatch.clone(),
-            resource_activations: snapshot.view.binding.resource_activations.clone(),
-            resource_checkpoint_id: snapshot.view.binding.resource_checkpoint_id.clone(),
-            run_id: input.run_id.clone(),
-            origin: ToolOrigin::ModelStep {
-                request_id: snapshot.view.request_id.clone(),
-            },
-            tools: Arc::new(snapshot.view.binding.tools.clone()),
-            tool_schema_generation: snapshot.view.binding.tool_schema_generation,
-            source: self.persistence.tool_source(&input.run_id)?,
-        };
+        let frozen = Arc::new(FrozenToolContext::for_model(
+            snapshot,
+            ToolOrigin::ModelStep { request_id: snapshot.view.request_id.clone() },
+            self.persistence.tool_source(&input.run_id)?,
+        ));
+        let _model_tool_batch = self.persistence.retain_model_tool_batch(
+            input.owner_generation, snapshot, frozen.clone(),
+        )?;
         let mut results: Vec<Option<ToolResult>> = calls
             .iter()
             .map(|call| cached.get(&call.call_id).cloned())

@@ -450,7 +450,8 @@ fn published_gateway_reports_acknowledge_only_successful_outer_history_and_not_s
         let origin=ToolOrigin::ModelStep{request_id:request.into()};
         let outer=ToolExecutionContext{run_id:child.parent_run_id.clone(),operation_id:origin.operation_id(&call.call_id),origin};
         let contract=|call:&ToolCall| ToolContract{name:call.name.clone(),schema_version:call.schema_version.clone(),read_only:true,completion:CompletionKind::Result,lifetime:Lifetime::Run,resources:vec![]};
-        for record in [ExecutionRecord::RequestPrepared{snapshot:snapshot.into()},ExecutionRecord::ModelDispatched{request_id:request.into()},
+        let snapshot = std::sync::Arc::new(snapshot);
+        for record in [ExecutionRecord::RequestPrepared{snapshot:snapshot.clone()},ExecutionRecord::ModelDispatched{request_id:request.into()},
             ExecutionRecord::ModelFinished{request_id:request.into(),outcome:ModelOutcome::Completed,finish_reason:Some(FinishReason::ToolCalls),items:vec![ProviderItem{id:"gateway-call".into(),content:Content::ToolCall{call:call.clone()},opaque:None}],interrupted_deltas:vec![],usage:UsageReceipt::default(),failure:None},
             ExecutionRecord::ToolAdmitted{context:outer.clone(),tool:AdmittedTool{contract:contract(&call),call:call.clone()}},
             ExecutionRecord::ToolDispatched{context:outer.clone(),executor_owner:ExecutorOwner::Kernel}] {
@@ -458,7 +459,17 @@ fn published_gateway_reports_acknowledge_only_successful_outer_history_and_not_s
         }
         // Use the real live nested-call scope. Fabricating a NestedCall context
         // bypasses the invocation registry and is rightly rejected by admission.
-        let frozen=f.db.capture_tool_invocation(&outer,&call.call_id).unwrap().load().unwrap().frozen;
+        let source = f.db.launch_metadata(&outer.run_id).unwrap().and_then(|launch| launch.selection.source);
+        let active = std::sync::Arc::new(FrozenToolContext::for_model(&snapshot, outer.origin.clone(), source));
+        let batch = f.db.retain_model_tool_batch(f.db.epoch(), &snapshot, active.clone()).unwrap().unwrap();
+        let live = f.db.capture_tool_invocation(&outer,&call.call_id).unwrap().load().unwrap();
+        f.db.validate_tool_invocation(&live, true).unwrap();
+        assert!(std::sync::Arc::ptr_eq(&active.tools, &live.tools));
+        drop(batch);
+        let persisted = f.db.capture_tool_invocation(&outer,&call.call_id).unwrap().load().unwrap();
+        assert!(!std::sync::Arc::ptr_eq(&active.tools, &persisted.tools));
+        assert_eq!(live.frozen, persisted.frozen);
+        let frozen = live.frozen;
         let registry=f.db.nested_tools();
         let fixture=std::sync::Arc::new(std::sync::Mutex::new(f));
         let callback_fixture=fixture.clone();

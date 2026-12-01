@@ -1,9 +1,12 @@
 //! Frozen tool arguments are immutable content; control transitions use their identities.
 use super::*;
 use crate::execution::{
-    AdmittedTool, ToolCall, ToolContract, ToolExecutionContext, ToolInvocation, ToolOrigin,
+    AdmittedTool, FrozenToolContext, HistoryRange, RequestSnapshot, ToolCall, ToolContract,
+    ToolExecutionContext, ToolInvocation, ToolOrigin,
 };
 use serde::Deserialize;
+use std::collections::HashMap;
+use std::sync::{Arc, Mutex};
 
 /// Read-only call outline. Arguments and output remain with their original Operation.
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -632,11 +635,39 @@ pub(super) fn require_job_invocation(
 }
 
 /// A captured invocation's immutable caller binding. Loading never holds Catalog.
+struct LiveModelToolBinding {
+    request_ref: Value,
+    history_range: HistoryRange,
+    frozen: Arc<FrozenToolContext>,
+}
+
+#[derive(Default)]
+pub(super) struct LiveModelTools {
+    active: Mutex<HashMap<String, Arc<LiveModelToolBinding>>>,
+}
+
+/// The executing batch owns the fast path. Receipts outside that lifetime read
+/// the original persisted request, including after restart or owner replacement.
+pub struct ModelToolBatchGuard {
+    owner: Arc<LiveModelTools>,
+    binding: Arc<LiveModelToolBinding>,
+    request_id: String,
+}
+impl Drop for ModelToolBatchGuard {
+    fn drop(&mut self) {
+        let mut active = self.owner.active.lock().unwrap_or_else(|error| error.into_inner());
+        if active.get(&self.request_id).is_some_and(|binding| Arc::ptr_eq(binding, &self.binding)) {
+            active.remove(&self.request_id);
+        }
+    }
+}
+
 #[derive(Clone)]
 enum InvocationOwner {
     Driver { metadata: super::driver::DriverCallMetadata },
     Model {
         step: ModelStep,
+        binding: Option<Arc<LiveModelToolBinding>>,
     },
     Policy {
         operation: Operation,
@@ -685,7 +716,7 @@ impl ToolInvocationRead {
         Ok((snapshot, binding))
     }
     pub fn load(&self) -> Result<ToolInvocationSnapshot> {
-        use crate::execution::{RequestOrigin, RequestSnapshot};
+        use crate::execution::RequestOrigin;
         let call = match &self.call {
             InvocationCall::Stored(call) => call.clone().load(&self.content)?,
             InvocationCall::Live(call) => call.as_ref().clone(),
@@ -700,7 +731,15 @@ impl ToolInvocationRead {
                 frozen.origin = self.context.origin.clone();
                 (metadata.history_range.clone(), frozen, metadata.epoch)
             }
-            InvocationOwner::Model { step } => {
+            InvocationOwner::Model { step, binding: Some(binding) } => {
+                if binding.history_range.branch_id != self.branch_id {
+                    return Err(RuntimeError::Conflict("invocation is not its admitted conversation snapshot".into()));
+                }
+                let mut frozen = binding.frozen.as_ref().clone();
+                frozen.origin = self.context.origin.clone();
+                (binding.history_range.clone(), frozen, step.epoch)
+            }
+            InvocationOwner::Model { step, binding: None } => {
                 let snapshot: RequestSnapshot = self.content.load_snapshot(&step.request)?;
                 if snapshot.view.run_id != self.context.run_id
                     || snapshot.view.request_id != step.id
@@ -718,19 +757,9 @@ impl ToolInvocationRead {
                         "invocation resource bindings differ from original history".into(),
                     ));
                 }
-                let binding = snapshot.view.binding;
                 (
-                    binding.history_range,
-                    crate::execution::FrozenToolContext { tool_output_visible_bytes: binding.tool_output_visible_bytes, execution_environment: binding.execution_environment, direct_tools: binding.direct_tools,
-                        run_id: self.context.run_id.clone(),
-                        origin: self.context.origin.clone(),
-                        tools: std::sync::Arc::new(binding.tools),
-                        tool_schema_generation: binding.tool_schema_generation,
-                        resource_activations: binding.resource_activations,
-                        resource_checkpoint_id: binding.resource_checkpoint_id,
-                        child_dispatch: binding.child_dispatch,
-                        source: self.source.clone(),
-                    },
+                    snapshot.view.binding.history_range.clone(),
+                    FrozenToolContext::for_model(&snapshot, self.context.origin.clone(), self.source.clone()),
                     step.epoch,
                 )
             }
@@ -779,6 +808,27 @@ impl ToolInvocationRead {
     }
 }
 impl Catalog {
+    pub(super) fn retain_model_tool_batch(
+        &self, epoch: u64, snapshot: &RequestSnapshot, frozen: Arc<FrozenToolContext>,
+    ) -> Result<Option<ModelToolBatchGuard>> {
+        let request_id = &snapshot.view.request_id;
+        let step = self.model_step_metadata(request_id)?;
+        let history_range = &snapshot.view.binding.history_range;
+        if step.epoch != epoch || step.state != ModelStepState::Completed
+            || step.run_id != snapshot.view.run_id || step.history_range.as_ref() != Some(history_range)
+        {
+            return Ok(None);
+        }
+        let binding = Arc::new(LiveModelToolBinding {
+            request_ref: step.request,
+            history_range: history_range.clone(),
+            frozen,
+        });
+        let owner = self.live_model_tools.clone();
+        owner.active.lock().unwrap_or_else(|error| error.into_inner()).insert(request_id.clone(), binding.clone());
+        Ok(Some(ModelToolBatchGuard { owner, binding, request_id: request_id.clone() }))
+    }
+
     /// Capture the actual model call or graph node without decoding its arguments or binding body.
     pub fn capture_tool_invocation(
         &self,
@@ -819,8 +869,10 @@ impl Catalog {
                     params![request_id, root_call_id],
                     |row| row.get(0),
                 )?;
+                let binding = self.live_model_tools.active.lock().unwrap_or_else(|error| error.into_inner())
+                    .get(request_id).filter(|binding| binding.request_ref == step.request).cloned();
                 (
-                    InvocationOwner::Model { step },
+                    InvocationOwner::Model { step, binding },
                     serde_json::from_str::<ToolCallMetadata>(&raw)?,
                 )
             }
@@ -899,7 +951,7 @@ impl Catalog {
                 super::driver::require_driver(&self.db, &run.id, &metadata.driver_id)?;
                 if &current != metadata || (live && current.epoch != run.epoch) { return Err(RuntimeError::Conflict("original driver invocation changed".into())); }
             }
-            InvocationOwner::Model { step } => {
+            InvocationOwner::Model { step, .. } => {
                 let current = self.model_step_metadata(&step.id)?;
                 if current.run_id != run.id
                     || current.request != step.request
