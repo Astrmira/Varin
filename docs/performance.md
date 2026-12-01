@@ -104,6 +104,26 @@ based on observed reload cost and estimated process RSS growth. Reacquisition ke
 and tokenizer. For deployment measurements separate the Host-wide RSS estimate from model weights
 and sample the first inference again after worker exit.
 
+### Durable document operations on Windows
+
+The Windows x64 Documents fixture used the native Storage writer on physical directories. The
+baseline (`0060d1b1f`) and current implementation (`92f77bbda`) used the same unoptimized Windows
+build configuration with workspace mounting disabled. For each operation and file size, five warm
+samples verified the bytes and receipt. The request counts include lease acquisition and release.
+
+| Operation | Host file-body reads per operation | Kernel requests per operation | Median at 15,111 bytes | Median at 966,663 bytes |
+| --- | --- | --- | --- | --- |
+| Save | 0 → 0 | 5 → 4 | 53 → 55 ms | 195 → 203 ms |
+| Move | 2 → 0 | 12 → 4 | 75 → 51 ms | 203 → 73 ms |
+| Delete | 1 → 0 | 8 → 4 | 58 → 43 ms | 166 → 67 ms |
+
+The current path registers the file root once per lease. Move and delete send the expected revision
+to Storage and consume its receipt, removing the Host's body reads and extra capture requests.
+The save path already used the native writer at the baseline. These measurements cover the Host
+operation and its kernel calls. Storage-internal hashes, filesystem I/O counters, and HTTP rendering
+are outside this measurement. The [native audit](../packages/web/application-host/lib/kernel/file-resource-audit.native.test.ts)
+checks the registration count, raw revisions and original receipts against the actual writer.
+
 ### Windows resource-lifecycle spot checks
 
 These samples used a development kernel and isolated data on one Windows x64 machine.
