@@ -1,6 +1,7 @@
 //! Journal inspection is observation, never replay. Physical evidence is read
 //! beside the mount; only the original Storage owner can commit its receipt.
 use super::file_effects::{Control, Local};
+use super::file_operation_record::FileRecord;
 use super::authority_store::FileAuthority;
 use super::file_resources::FileState;
 use super::*;
@@ -48,13 +49,13 @@ pub(super) struct Row {
     pub id: String,
     kind: String,
     state: String,
-    envelope: Value,
+    record: FileRecord,
     created: i64,
     updated: i64,
 }
 impl Row {
     fn paths(&self) -> Result<Vec<String>, KernelError> {
-        let intent = &self.envelope["intent"];
+        let intent = self.record.body();
         let fields = if self.kind == "file.rename" {
             &["fromPath", "toPath"][..]
         } else {
@@ -84,8 +85,8 @@ impl Row {
     fn pending(&self, root: &str, reason: &str, disposition: &str) -> Result<Value, KernelError> {
         Ok(json!({"status":"pending","operation":self.descriptor(root,reason,disposition)?}))
     }
-    fn committed(&self) -> Value {
-        json!({"status":"reconciled","operationId":self.id,"kind":self.kind,"result":self.envelope})
+    fn committed(self) -> Result<Value, KernelError> {
+        Ok(json!({"status":"reconciled","operationId":self.id,"kind":self.kind,"result":self.record.into_wire()?}))
     }
 }
 #[derive(Clone)]
@@ -187,7 +188,7 @@ impl Task {
         settle: bool,
     ) -> Result<Value, KernelError> {
         if row.state == "committed" {
-            return Ok(row.committed());
+            return row.committed();
         }
         let id = row.id.clone();
         if self.control(owner, move |t, s| {
@@ -227,7 +228,7 @@ impl Task {
         let original = row.clone();
         let effect = self.control(owner, move |t, s| {
             let grant = t.authorize(s)?;
-            let mut intent = original.envelope["intent"].clone();
+            let mut intent = original.record.into_body();
             intent
                 .as_object_mut()
                 .ok_or_else(|| KernelError::Storage("Pending file operation has no intent".into()))?
@@ -265,9 +266,9 @@ impl Task {
                 return Ok(json!({"status":"missing","operationId":row.id}));
             };
             if current.state == "committed" {
-                return Ok(current.committed());
+                return current.committed();
             }
-            if current.kind != row.kind || current.envelope != row.envelope {
+            if current.kind != row.kind || current.record != row.record {
                 return Err(KernelError::Operation(
                     "Original file journal changed while being inspected".into(),
                 ));
@@ -288,8 +289,8 @@ impl Task {
                         Err(error) if error.kind() == io::ErrorKind::NotFound => FileState::Missing,
                         Err(error) => return Err(error.into()),
                     }
-                } else if row.envelope["intent"]["expectedRevision"].is_string()
-                    || (super::text_commit::Journal::of(&row.envelope["intent"]).is_text_write() && effect.root.native.is_none()) {
+                } else if row.record.body()["expectedRevision"].is_string()
+                    || (row.record.journal().is_text_write() && effect.root.native.is_none()) {
                     super::capture_resources::observe_text_effect(&effect.root, &resource.path, &effect.grant, &effect.cancellation)?
                 } else {
                     super::capture_resources::observe_effect(
@@ -319,9 +320,9 @@ impl Task {
                         )
                     })?;
                 if current.state == "committed" {
-                    return Ok(current.committed());
+                    return current.committed();
                 }
-                if current.envelope != original.envelope || current.kind != original.kind {
+                if current.record != original.record || current.kind != original.kind {
                     return Err(KernelError::Operation(
                         "Original file journal changed during inspection".into(),
                     ));
@@ -331,17 +332,17 @@ impl Task {
                         s.finish_file_operation_owned(
                             &original.id,
                             &receipt,
-                            original.envelope["intent"]["ownerId"].as_str(),
+                            original.record.body()["ownerId"].as_str(),
                             Some(&t.root.owning_workspace_id),
                         )?;
-                        return Ok(s
+                        return s
                             .file_inspection_row(&t.root, &original.id)?
                             .ok_or_else(|| {
                                 KernelError::Storage(
                                     "Original inspected receipt disappeared".into(),
                                 )
                             })?
-                            .committed());
+                            .committed();
                     }
                 }
                 // grant remains the original admitted observer; it never revives
@@ -382,11 +383,11 @@ fn evidence(row: &Row, states: &[FileState]) -> Result<(Option<Value>, &'static 
     Ok(match row.kind.as_str() {
         "file.apply" => {
             let target: FileState =
-                serde_json::from_str(row.envelope["intent"]["targetJson"].as_str().ok_or_else(
+                serde_json::from_str(row.record.body()["targetJson"].as_str().ok_or_else(
                     || KernelError::Storage("Original apply target is missing".into()),
                 )?)?;
-            if super::text_commit::Journal::of(&row.envelope["intent"]).is_text_write() {
-                let before: FileState = serde_json::from_str(row.envelope["intent"]["expectedJson"].as_str().ok_or_else(||KernelError::Storage("Missing original text state".into()))?)?;
+            if row.record.journal().is_text_write() {
+                let before: FileState = serde_json::from_str(row.record.body()["expectedJson"].as_str().ok_or_else(||KernelError::Storage("Missing original text state".into()))?)?;
                 (super::text_commit::evidence(&before,&target,observed)?, "text-content-observed")
             } else if Storage::file_state_matches(observed, &target) {
                 (
@@ -395,8 +396,8 @@ fn evidence(row: &Row, states: &[FileState]) -> Result<(Option<Value>, &'static 
                     ),
                     "target-observed",
                 )
-            } else if row.envelope["intent"]["__recoveryTool"] == "file_restore"
-                && row.envelope["intent"]["expectedJson"].as_str()
+            } else if row.record.journal().tool() == Some("file_restore")
+                && row.record.body()["expectedJson"].as_str()
                     .map(serde_json::from_str::<FileState>).transpose()?
                     .is_some_and(|before| Storage::file_state_matches(observed, &before)) {
                 // The original worker has drained and the selected file is
@@ -431,7 +432,7 @@ fn evidence(row: &Row, states: &[FileState]) -> Result<(Option<Value>, &'static 
         }
         "file.rename" => {
             let before = row
-                .envelope
+                .record.body()
                 .get("renameSourceState")
                 .cloned()
                 .map(serde_json::from_value::<FileState>)
@@ -443,7 +444,7 @@ fn evidence(row: &Row, states: &[FileState]) -> Result<(Option<Value>, &'static 
                         FileState::RegularFile { .. } | FileState::Symlink { .. }
                     ) && Storage::file_state_matches(&states[1], before)
                 }) {
-                let receipt = if row.envelope["intent"]["expectedRevision"].is_string() {
+                let receipt = if row.record.body()["expectedRevision"].is_string() {
                     super::file_effects::Task::document_move_receipt(before, true)?
                 } else {
                     json!({"status":"renamed","reconciled":true})
@@ -471,8 +472,8 @@ fn interrupted_file_restore_settles_only_at_its_target_or_before_image() {
     let target = FileState::Directory { native: None, mode: None };
     let row = Row {
         id: "restore:file:0".into(), kind: "file.apply".into(), state: "started".into(),
-        envelope: json!({"intent":{"__recoveryTool":"file_restore","targetJson":serde_json::to_string(&target).unwrap(),
-            "expectedJson":serde_json::to_string(&before).unwrap()}}), created: 0, updated: 0,
+        record: FileRecord::read(&json!({"intent":{"__recoveryTool":"file_restore","targetJson":serde_json::to_string(&target).unwrap(),
+            "expectedJson":serde_json::to_string(&before).unwrap()}}).to_string(), true).unwrap(), created: 0, updated: 0,
     };
     assert_eq!(evidence(&row, &[before]).unwrap().0.unwrap()["status"], "conflict");
     assert_eq!(evidence(&row, &[target]).unwrap().0.unwrap()["status"], "applied");
@@ -515,11 +516,11 @@ impl Storage {
                 "operation is not a file-resource operation".into(),
             ));
         }
-        let envelope = raw
-            .map(|raw| super::file_operation_record::decode(&raw, state == "started"))
+        let record = raw
+            .map(|raw| FileRecord::read(&raw, state == "started"))
             .transpose()?
             .ok_or_else(|| KernelError::Storage("Original file operation has no body".into()))?;
-        if state == "started" && envelope["intent"]["rootId"] != root.root_id {
+        if state == "started" && record.body()["rootId"] != root.root_id {
             return Err(KernelError::Authorization(
                 "file operation belongs to another root".into(),
             ));
@@ -528,7 +529,7 @@ impl Storage {
             id: id.into(),
             kind,
             state,
-            envelope,
+            record,
             created,
             updated,
         }))
@@ -563,7 +564,7 @@ impl Storage {
             let raw: String = row.get(2)?;
             rows.push(Row {
                 id: row.get(0)?, kind: row.get(1)?, state: "started".into(),
-                envelope: super::file_operation_record::decode(&raw, true)?, created: row.get(3)?, updated: row.get(4)?,
+                record: FileRecord::read(&raw, true)?, created: row.get(3)?, updated: row.get(4)?,
             });
         }
         let total = total.unwrap_or(rows.len() as i64);

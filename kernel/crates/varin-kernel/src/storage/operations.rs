@@ -1,6 +1,24 @@
 //! Idempotent operation log and transaction identity.
 use super::*;
 
+pub(super) struct StoredOperation {
+    pub(super) kind: String,
+    pub(super) state: String,
+    pub(super) result: Option<String>,
+    params_hash: String,
+    created_at: i64,
+    updated_at: i64,
+}
+
+impl StoredOperation {
+    pub(super) fn file(&self) -> Result<Option<super::file_operation_record::FileRecord>, KernelError> {
+        if !self.kind.starts_with("file.") { return Ok(None) }
+        self.result.as_deref().map(|raw| {
+            super::file_operation_record::FileRecord::read(raw, self.state == "started")
+        }).transpose()
+    }
+}
+
 impl Storage {
     pub(super) fn operation_existing(
         &self,
@@ -104,29 +122,32 @@ impl Storage {
             .get("operationId")
             .and_then(Value::as_str)
             .ok_or_else(|| KernelError::Operation("operationId is required".to_string()))?;
-        let row: Option<(String, String, String, Option<String>, i64, i64)> = self.conn.query_row(
-            "SELECT kind, params_hash, state, result_json, created_at, updated_at FROM operations WHERE operation_id = ?1",
-            params![id],
-            |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?, row.get(3)?, row.get(4)?, row.get(5)?)),
-        ).optional()?;
-        let Some((kind, params_hash, state, result, created_at, updated_at)) = row else {
-            return Ok(Value::Null);
+        let Some(row) = self.stored_operation(id)? else { return Ok(Value::Null) };
+        let result = if let Some(file) = row.file()? {
+            Some(file.into_wire()?)
+        } else {
+            row.result.as_deref().map(serde_json::from_str::<Value>).transpose()?
         };
         Ok(json!({
             "operationId": id,
-            "kind": kind,
-            "paramsHash": params_hash,
-            "state": state,
-            "result": result.map(|text| {
-                if kind.starts_with("file.") {
-                    super::file_operation_record::decode(&text, state == "started")
-                } else {
-                    Ok(serde_json::from_str::<Value>(&text)?)
-                }
-            }).transpose()?,
-            "createdAt": created_at,
-            "updatedAt": updated_at,
+            "kind": row.kind,
+            "paramsHash": row.params_hash,
+            "state": row.state,
+            "result": result,
+            "createdAt": row.created_at,
+            "updatedAt": row.updated_at,
         }))
+    }
+
+    pub(super) fn stored_operation(&self, id: &str) -> Result<Option<StoredOperation>, KernelError> {
+        Ok(self.conn.query_row(
+            "SELECT kind, params_hash, state, result_json, created_at, updated_at FROM operations WHERE operation_id = ?1",
+            params![id],
+            |row| Ok(StoredOperation {
+                kind: row.get(0)?, params_hash: row.get(1)?, state: row.get(2)?,
+                result: row.get(3)?, created_at: row.get(4)?, updated_at: row.get(5)?,
+            }),
+        ).optional()?)
     }
 
     pub(super) fn operation_release(&mut self, params_value: &Value) -> Result<Value, KernelError> {

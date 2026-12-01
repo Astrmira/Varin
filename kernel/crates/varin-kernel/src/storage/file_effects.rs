@@ -746,7 +746,7 @@ impl Storage {
         require_capability(grant, inspection_method.unwrap_or(method))?;
         let task = Task {
             receipt_input: Arc::new(file_params_value(value)),
-            historical_text: super::text_commit::Journal::of(value).is_text_write(),
+            historical_text: super::file_operation_record::Journal::original(value).is_text_write(),
             address: Arc::new(address),
             effect: Arc::new(effect),
             text_intent: None,
@@ -920,7 +920,7 @@ impl Storage {
             // A live, non-journalled native text commit already owns its bytes.
             // A restarted worker only inspects the original durable intent.
             if owner_id.is_none() && (task.text_intent.is_some() || resuming && task.historical_text)
-                && super::text_commit::Journal::of(input).turn().is_null() && task.root.native.is_none()
+                && super::file_operation_record::Journal::original(input).turn().is_none() && task.root.native.is_none()
             {
                 return Ok(plan);
             }

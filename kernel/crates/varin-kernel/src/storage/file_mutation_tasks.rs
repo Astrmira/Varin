@@ -202,29 +202,26 @@ impl Task {
             }
             let request_hash=if self.document.is_some(){ self.operation.clone() }
                 else { hash_json(&json!(["text-mutation-v1",self.grant.grant_id,self.workspace,self.root.root_id,self.operation,&*self.mutation]))? };
-            let prior=self.control(owner,|t,s|{t.authorize(s)?;s.operation_get(&json!({"operationId":t.operation}))})?;
-            if !prior.is_null(){
+            let prior = self.control(owner, |t,s| { t.authorize(s)?; s.stored_operation(&t.operation) })?;
+            if let Some(prior) = prior {
                 if self.document.is_some() {
                     // The Documents receipt reader can reconcile this original
                     // operation under a new Host grant, including legacy writes.
                     return Ok(json!({"status":"existing"}));
                 }
-                let receipt=&prior["result"];
-                let identity=if prior["state"]=="started" { &receipt["intent"] } else { receipt };
-                let stored=super::text_commit::Journal::of(identity).hash().as_str();
-                if prior["kind"]!="file.apply" || stored!=Some(request_hash.as_str()){
-                    return Err(KernelError::Operation("mutation operation identity was reused with different arguments".into()));
+                let record = prior.file()?.filter(|record| prior.kind == "file.apply" && record.journal().hash() == Some(request_hash.as_str()))
+                    .ok_or_else(|| KernelError::Operation("mutation operation identity was reused with different arguments".into()))?;
+                if prior.state == "committed" {
+                    return Storage::mutation_receipt(record, &self.root.root_id, self.mutation.path());
                 }
-                if prior["state"]=="committed"{
-                    let receipt=receipt.clone();
-                    return self.control(owner,move |t,s|{let committed=s.operation_get(&json!({"operationId":t.operation}))?;s.mutation_receipt(if committed["state"]=="committed"{committed["result"].clone()}else{receipt},&t.root.root_id,t.mutation.path())});
-                }
-                if prior["state"]!="started"{return Err(KernelError::Operation("mutation journal state cannot be replayed".into()));}
-                let mut intent=receipt["intent"].clone();intent["leaseId"]=json!(self.lease);
+                if prior.state != "started" {return Err(KernelError::Operation("mutation journal state cannot be replayed".into()));}
+                // Preserve the original digest spelling during execution replay.
+                let mut intent = record.into_wire()?["intent"].take();
+                intent["leaseId"] = json!(self.lease);
                 *dispatched=true;
                 let effect=self.control(owner,move |t,s|s.prepare_file_effect("file.apply",&intent,&t.authorize(s)?,t.cancellation.clone()))?;
                 let receipt=effect.run_borrowed(owner)?;
-                return self.control(owner,move |t,s|{let committed=s.operation_get(&json!({"operationId":t.operation}))?;s.mutation_receipt(if committed["state"]=="committed"{committed["result"].clone()}else{receipt},&t.root.root_id,t.mutation.path())});
+                return self.control(owner, move |t,s| s.finished_mutation_receipt(&t.operation, receipt, &t.root.root_id, t.mutation.path()));
             }
             if self.document.is_none() && self.mutation.read_version().is_empty() {
                 match fs::symlink_metadata(&resource.absolute) {
@@ -385,7 +382,7 @@ impl Task {
                     .ok_or_else(|| KernelError::Storage("Document save returned no file state".into()))?)?;
                 return Ok(json!({"status":"applied","state":state,"format":format}));
             }
-            self.control(owner,move |t,s|{let committed=s.operation_get(&json!({"operationId":t.operation}))?;s.mutation_receipt(if committed["state"]=="committed"{committed["result"].clone()}else{receipt},&t.root.root_id,t.mutation.path())})
+            self.control(owner, move |t,s| s.finished_mutation_receipt(&t.operation, receipt, &t.root.root_id, t.mutation.path()))
         })).unwrap_or_else(|_|Err(KernelError::Storage("Text mutation worker panicked; inspect its original operation receipt".into())));
         let cleanup = self.control(owner, move |t, s| {
             if retained {
@@ -396,12 +393,10 @@ impl Task {
             }
             // An accepted intent owns its target and before-image; otherwise
             // the worker releases the objects it staged.
-            let original = s.operation_get(&json!({"operationId":t.operation}))?;
+            let intent = s.stored_operation(&t.operation)?.filter(|op| op.state == "started")
+                .map(|op| op.file()).transpose()?.flatten();
             for id in provisional {
-                let intent = &original["result"]["intent"];
-                if original["state"] == "started"
-                    && (intent["ownerId"] == id || super::text_commit::Journal::of(intent).before_owner() == &id)
-                {
+                if intent.as_ref().is_some_and(|record| record.body()["ownerId"] == id || record.journal().before_owner() == Some(id.as_str())) {
                     continue;
                 }
                 let _ = s.release_object_owner(

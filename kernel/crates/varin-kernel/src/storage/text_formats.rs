@@ -32,7 +32,7 @@ impl Source {
     }
 }
 
-#[derive(Serialize, Deserialize)]
+#[derive(Clone, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub(super) struct TextAdmission {
     source: Source,
@@ -43,20 +43,20 @@ pub(super) struct TextAdmission {
     source_mode: Option<String>,
 }
 
-#[derive(Serialize, Deserialize)]
+#[derive(Clone, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub(super) struct RestoredText {
-    grant: String,
-    epoch: String,
-    format: Format,
-    original_format: Option<Format>,
-    explicit_encoding: bool,
+    pub(super) grant: String,
+    pub(super) epoch: String,
+    pub(super) format: Format,
+    pub(super) original_format: Option<Format>,
+    pub(super) explicit_encoding: bool,
     branch: Option<String>,
     policy_root: Option<String>,
     source_mode: varin_runtime::SourceMode,
-    conversion: Option<super::text_commit::EncodingChange>,
+    pub(super) conversion: Option<super::text_commit::EncodingChange>,
     #[serde(skip_serializing_if = "Option::is_none")]
-    admission: Option<TextAdmission>,
+    pub(super) admission: Option<TextAdmission>,
 }
 
 pub(super) struct RestoreTextMetadata {
@@ -563,7 +563,7 @@ fn branch_text_key(branch: &str, revision: i64) -> String {
     format!("{}{revision}", branch_text_prefix(branch))
 }
 
-#[derive(Clone, Serialize, Deserialize)]
+#[derive(Clone, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub(super) struct Evidence {
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
@@ -586,7 +586,7 @@ pub(super) struct Evidence {
     source_mode: Option<String>,
     conversion: Option<Conversion>,
 }
-#[derive(Clone, Serialize, Deserialize)]
+#[derive(Clone, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 struct Conversion {
     operation_id: String,
@@ -1152,8 +1152,8 @@ impl Storage {
     }
 
     pub(super) fn admit_text_receipt(&self, intent: &mut Value) -> Result<(), KernelError> {
-        let text = super::text_commit::Journal::of(intent);
-        if text.format().is_null() {
+        let text = super::file_operation_record::Journal::original(intent);
+        if !text.has_format() {
             return Ok(());
         }
         let field = |name: &str| {
@@ -1161,17 +1161,16 @@ impl Storage {
                 .as_str()
                 .ok_or_else(|| KernelError::Storage(format!("Text intent omitted {name}")))
         };
-        if text.choice() == &false && self.text_formats.sequence == 0 {
+        if text.explicit_encoding() == Some(false) && self.text_formats.sequence == 0 {
             return Ok(());
         }
         let grant = self.load_grant(
             text.grant()
-                .as_str()
                 .ok_or_else(|| KernelError::Storage("Text intent omitted its grant".into()))?,
         )?;
         let root = self.admitted_file_root(field("rootId")?, &grant)?;
         if field("workspaceId")? != root.owning_workspace_id
-            || text.epoch().as_str() != Some(&grant.kernel_epoch)
+            || text.epoch() != Some(&grant.kernel_epoch)
         {
             return Err(KernelError::Authorization(
                 "Text receipt source differs from its original grant".into(),
@@ -1179,7 +1178,7 @@ impl Storage {
         }
         let source = Source::new(&grant, &root);
         // Keep explicit format choices as the bytes evolve; ordinary codec detection is reproducible.
-        if text.choice() == &false {
+        if text.explicit_encoding() == Some(false) {
             let previous = self.current_text_fact(&source, field("path")?)?;
             if !previous
                 .is_some_and(|f| f.evidence.explicit_choice || f.evidence.conversion.is_some())
@@ -1187,7 +1186,7 @@ impl Storage {
                 return Ok(());
             }
         }
-        let branch = text.branch().as_str().map(str::to_owned).or_else(|| {
+        let branch = text.branch().map(str::to_owned).or_else(|| {
             self.native_file_roots
                 .get(&root.root_id)
                 .map(|(branch, _, _)| branch.clone())
@@ -1224,8 +1223,8 @@ impl Storage {
             branch,
             base_root,
             branch_path: Some(branch_path),
-            policy_root: text.policy_root().as_str().map(str::to_owned),
-            source_mode: text.source_mode().as_str().map(str::to_owned),
+            policy_root: text.policy_root().map(str::to_owned),
+            source_mode: text.source_mode().map(str::to_owned),
         })?;
         if let Some(text) = intent.get_mut("textMutation") {
             text["admission"] = admission;
@@ -1254,13 +1253,15 @@ impl Storage {
     pub(super) fn text_receipt_evidence(
         &self,
         operation: &str,
-        intent: &Value,
+        record: &super::file_operation_record::FileRecord,
         result: &Value,
     ) -> Result<Option<Evidence>, KernelError> {
-        let text = super::text_commit::Journal::of(intent);
-        if result["status"] != "applied" || text.format().is_null() {
+        if result["status"] != "applied" {
             return Ok(None);
         }
+        let intent = record.body();
+        let text = record.journal();
+        let Some(after) = text.format()? else { return Ok(None) };
         let field = |name: &str| {
             intent[name]
                 .as_str()
@@ -1268,15 +1269,11 @@ impl Storage {
         };
         // The admission belongs to the original intent. Finishing a dispatched
         // effect does not re-admit a root that may now be closing or revoked.
-        let Some(admission) = intent["textMutation"]
-            .get("admission")
-            .or_else(|| intent["restoredText"].get("admission"))
-            .or_else(|| intent.get("__textAdmission"))
-        else {
+        let Some(admission) = text.admission()? else {
             return Ok(None);
         };
         let TextAdmission { source, branch, base_root, branch_path, policy_root, source_mode } =
-            TextAdmission::deserialize(admission)?;
+            admission.into_owned();
         let path = field("path")?.to_owned();
         let expected: Value = serde_json::from_str(field("expectedJson")?)?;
         let state: Value = serde_json::from_str(
@@ -1305,22 +1302,18 @@ impl Storage {
         } else {
             false
         };
-        let checkpoint = text.turn()["checkpointId"].as_str().map(str::to_owned);
+        let checkpoint = text.turn().and_then(|turn| turn["checkpointId"].as_str()).map(str::to_owned);
         let first_checkpoint_source = match &checkpoint {
             Some(checkpoint) => self.conn.query_row("SELECT mutation_id=?4 AND after_json IS NULL FROM recovery_changes WHERE workspace_id=?1 AND checkpoint_id=?2 AND path=?3", params![source.workspace, checkpoint, path, operation], |row| row.get::<_, bool>(0)).optional()?.unwrap_or(false),
             None => false,
         };
-        let before: Option<Format> = Some(text.original_format())
-            .filter(|value| !value.is_null())
-            .map(|value| serde_json::from_value(value.clone()))
-            .transpose()?;
-        let after: Format = serde_json::from_value(text.format().clone())?;
+        let before = text.original_format()?.map(std::borrow::Cow::into_owned);
+        let after = after.into_owned();
         let source_hash = expected["objectHash"].as_str().map(str::to_owned);
-        let conversion = if let Some(choice) = text.conversion().as_object() {
-            if choice["rawHash"].as_str() != Some(target_hash)
-                || choice["targetEncoding"].as_str() != Some(after.encoding.as_str())
-                || choice["sourceEncoding"].as_str()
-                    != before.as_ref().map(|format| format.encoding.as_str())
+        let conversion = if let Some(choice) = text.conversion()? {
+            if choice.raw_hash != target_hash
+                || choice.target_encoding != after.encoding
+                || Some(choice.source_encoding.as_str()) != before.as_ref().map(|format| format.encoding.as_str())
             {
                 return Err(KernelError::Storage(
                     "Text conversion choice differs from the committed bytes or codec".into(),
@@ -1328,9 +1321,9 @@ impl Storage {
             }
             Some(Conversion {
                 operation_id: operation.into(),
-                source_encoding: choice["sourceEncoding"].as_str().unwrap().into(),
+                source_encoding: choice.source_encoding.clone(),
                 target_encoding: after.encoding.clone(),
-                choice_revision: choice["choiceRevision"].as_u64().unwrap_or(0),
+                choice_revision: choice.choice_revision,
             })
         } else {
             // A later edit may retain an explicit choice only through an exact
@@ -1345,8 +1338,8 @@ impl Storage {
                 })
                 .and_then(|prior| prior.conversion.clone())
         };
-        let explicit_choice = text.choice() == &true
-            || text.tool() == "file_restore"
+        let explicit_choice = text.explicit_encoding() == Some(true)
+            || text.tool() == Some("file_restore")
             || self.current_text_fact(&source, &path)?.is_some_and(|fact| {
                 fact.evidence.explicit_choice
                     && source_hash.as_deref() == Some(&fact.evidence.target_hash)

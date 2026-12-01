@@ -1393,43 +1393,38 @@ impl Storage {
                 status["writerActive"] == false && status["treeConfirmed"] == true,
                 status,
             )
-        } else {
-            let prior = self.operation_get(&json!({"operationId":id}))?;
-            if prior.is_null() {
-                (false, false, Value::Null)
-            } else {
-                if prior["kind"] == "source.read" {
-                    if prior["result"]["authorityId"] != record.result.authority_id
-                        || prior["result"]["grantId"] != record.result.grant_id
-                    {
-                        return Err(denied("Read belongs to another original source authority"));
-                    }
-                    let receipt:varin_runtime::execution::ToolExecutionReceipt=varin_runtime::execution::ToolExecutionReceipt{executor_stopped:false,completion:varin_runtime::execution::ToolCompletion::Result{outcome:varin_runtime::Outcome::Indeterminate,effect:varin_runtime::Effect::None,content:json!({"reason":"Original source read has not returned a durable completion"}).into()}};
-                    return Ok(
-                        json!({"operationId":id,"resourceEpoch":record.result.resource_epoch,"executionOwner":record.result.execution_owner,"accepted":true,"executorStopped":false,"result":receipt,"process":null}),
-                    );
+        } else if let Some(prior) = self.stored_operation(id)? {
+            if prior.kind == "source.read" {
+                let read: Value = prior.result.as_deref().map(serde_json::from_str).transpose()?.unwrap_or_default();
+                if read["authorityId"] != record.result.authority_id
+                    || read["grantId"] != record.result.grant_id
+                {
+                    return Err(denied("Read belongs to another original source authority"));
                 }
-                let identity = if prior["state"] == "started" {
-                    &prior["result"]["intent"]
-                } else {
-                    &prior["result"]
-                };
-                if super::text_commit::Journal::of(identity).grant().as_str() != Some(record.result.grant_id.as_str()) {
-                    return Err(denied("Operation belongs to another original authority"));
-                }
-                let mut result = if prior["state"] == "committed" {
-                    prior["result"].clone()
-                } else {
-                    json!({"reason":"Original file effect remains unresolved"})
-                };
-                if let Some(object) = result.as_object_mut() {
-                    object.remove("textMutation");
-                    object.remove("__nativeGrantId");
-                    object.remove("__nativeEpoch");
-                    object.remove("__nativeRequestHash");
-                }
-                (true, prior["state"] == "committed", result)
+                let receipt:varin_runtime::execution::ToolExecutionReceipt=varin_runtime::execution::ToolExecutionReceipt{executor_stopped:false,completion:varin_runtime::execution::ToolCompletion::Result{outcome:varin_runtime::Outcome::Indeterminate,effect:varin_runtime::Effect::None,content:json!({"reason":"Original source read has not returned a durable completion"}).into()}};
+                return Ok(
+                    json!({"operationId":id,"resourceEpoch":record.result.resource_epoch,"executionOwner":record.result.execution_owner,"accepted":true,"executorStopped":false,"result":receipt,"process":null}),
+                );
             }
+            let file = prior.file()?.ok_or_else(|| denied("Operation belongs to another original authority"))?;
+            if file.journal().grant() != Some(record.result.grant_id.as_str()) {
+                return Err(denied("Operation belongs to another original authority"));
+            }
+            let committed = prior.state == "committed";
+            let mut result = if committed {
+                file.into_wire()?
+            } else {
+                json!({"reason":"Original file effect remains unresolved"})
+            };
+            if let Some(object) = result.as_object_mut() {
+                object.remove("textMutation");
+                object.remove("__nativeGrantId");
+                object.remove("__nativeEpoch");
+                object.remove("__nativeRequestHash");
+            }
+            (true, committed, result)
+        } else {
+            (false, false, Value::Null)
         };
         use varin_runtime::execution::{ToolCompletion, ToolExecutionReceipt};
         use varin_runtime::{Effect, Lifetime, Outcome};

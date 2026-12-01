@@ -49,7 +49,7 @@ pub(super) struct TextIntent {
     pub provenance: TextProvenance,
 }
 
-#[derive(serde::Serialize, serde::Deserialize)]
+#[derive(Clone, PartialEq, serde::Serialize, serde::Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub(super) struct TextProvenance {
     pub request_hash: String,
@@ -79,82 +79,21 @@ pub(super) struct TextFile {
     pub owner: Option<String>,
 }
 
-#[derive(serde::Serialize, serde::Deserialize)]
+#[derive(Clone, PartialEq, serde::Serialize, serde::Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub(super) struct EncodingChange {
     pub source_encoding: String,
     pub target_encoding: String,
     pub raw_hash: String,
+    #[serde(default)]
     pub choice_revision: u64,
 }
-#[derive(serde::Serialize, serde::Deserialize)]
+#[derive(Clone, PartialEq, serde::Serialize, serde::Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub(super) struct RecoveryIntent {
     pub turn: Value,
     pub before_owner: Option<String>,
     pub tool: String,
-}
-
-/// View the original journal without rewriting a retry's persisted identity.
-/// Binary writers and historical text receipts use the flat journal fields.
-pub(super) struct Journal<'a>(&'a Value);
-impl<'a> Journal<'a> {
-    pub fn of(record: &'a Value) -> Self {
-        Self(record)
-    }
-    pub fn is_text_write(&self) -> bool {
-        self.0.get("textMutation").is_some() || self.0["textChoice"].is_boolean()
-    }
-    fn field(&self, key: &str, legacy: &str) -> &'a Value {
-        self.0
-            .get("textMutation")
-            .or_else(|| self.0.get("restoredText"))
-            .map_or_else(|| &self.0[legacy], |text| &text[key])
-    }
-    pub fn grant(&self) -> &'a Value {
-        self.field("grant", "__nativeGrantId")
-    }
-    pub fn epoch(&self) -> &'a Value {
-        self.field("epoch", "__nativeEpoch")
-    }
-    pub fn hash(&self) -> &'a Value {
-        self.field("requestHash", "__nativeRequestHash")
-    }
-    pub fn format(&self) -> &'a Value {
-        self.field("format", "__textFormat")
-    }
-    pub fn original_format(&self) -> &'a Value {
-        self.field("originalFormat", "__textSourceFormat")
-    }
-    pub fn conversion(&self) -> &'a Value {
-        self.field("conversion", "__textConversion")
-    }
-    pub fn choice(&self) -> &'a Value {
-        self.field("explicitEncoding", "textChoice")
-    }
-    pub fn branch(&self) -> &'a Value {
-        self.field("branch", "__textBranchId")
-    }
-    pub fn policy_root(&self) -> &'a Value {
-        self.field("policyRoot", "__textPolicyRoot")
-    }
-    pub fn source_mode(&self) -> &'a Value {
-        self.field("sourceMode", "__textSourceMode")
-    }
-    fn recovery(&self, key: &str, legacy: &str) -> &'a Value {
-        self.0
-            .get("textMutation")
-            .map_or_else(|| &self.0[legacy], |text| &text["recovery"][key])
-    }
-    pub fn turn(&self) -> &'a Value {
-        self.recovery("turn", "__recoveryTurn")
-    }
-    pub fn tool(&self) -> &'a Value {
-        self.recovery("tool", "__recoveryTool")
-    }
-    pub fn before_owner(&self) -> &'a Value {
-        self.recovery("beforeOwner", "__recoveryBeforeOwner")
-    }
 }
 
 pub(super) struct TextCommit {

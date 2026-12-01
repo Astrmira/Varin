@@ -173,29 +173,37 @@ impl Storage {
         task.run_local(self, dispatched)
     }
     pub(super) fn mutation_receipt(
-        &self,
-        mut receipt: Value,
+        record: super::file_operation_record::FileRecord,
         root_id: &str,
         path: &str,
     ) -> Result<Value, KernelError> {
+        let journal = record.journal();
+        let format = journal.format()?.map(std::borrow::Cow::into_owned);
+        let conversion = journal.conversion()?.map(std::borrow::Cow::into_owned);
+        let mut receipt = record.into_body();
         if let Some(state) = receipt["stateJson"].as_str() {
             let state: FileState = serde_json::from_str(state)?;
             receipt["readVersion"] = json!(read_version(root_id, path, &state)?);
             receipt["state"] = serde_json::to_value(state)?;
             receipt.as_object_mut().unwrap().remove("stateJson");
         }
-        let journal=super::text_commit::Journal::of(&receipt);
-        let format=journal.format().clone();
-        let conversion=journal.conversion().clone();
-        if !format.is_null() {
-            if let (Some(raw),Some(encoding))=(receipt["readVersion"].as_str(),format["encoding"].as_str()) {
-                receipt["readVersion"]=json!(text_read_version(raw,encoding));
+        if let Some(format) = format {
+            if let Some(raw) = receipt["readVersion"].as_str() {
+                receipt["readVersion"] = json!(text_read_version(raw, &format.encoding));
             }
-            receipt["format"]=format;
+            receipt["format"] = serde_json::to_value(format)?;
         }
-        if !conversion.is_null() { receipt["textConversion"]=conversion; }
+        if let Some(conversion) = conversion { receipt["textConversion"] = serde_json::to_value(conversion)?; }
         receipt.as_object_mut().unwrap().retain(|key,_|key!="textMutation" && !key.starts_with("__"));
         receipt["path"] = json!(path);
         Ok(receipt)
+    }
+
+    pub(super) fn finished_mutation_receipt(&self, operation: &str, fallback: Value, root_id: &str, path: &str) -> Result<Value, KernelError> {
+        let record = match self.stored_operation(operation)? {
+            Some(operation) if operation.state == "committed" => operation.file()?,
+            _ => None,
+        };
+        Self::mutation_receipt(record.unwrap_or_else(|| super::file_operation_record::FileRecord::receipt(fallback)), root_id, path)
     }
 }

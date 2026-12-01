@@ -25,28 +25,19 @@ impl Storage {
         if !owned {
             return Ok(None);
         }
-        let prior = self.operation_get(&json!({"operationId":operation_id}))?;
-        if prior.is_null() {
-            return Ok(None);
-        }
-        if prior["kind"] != "file.apply" {
+        let Some(prior) = self.stored_operation(operation_id)? else { return Ok(None) };
+        if prior.kind != "file.apply" {
             return Err(KernelError::Authorization(
                 "mutation receipt identifies another resource operation".into(),
             ));
         }
-        let receipt = prior["result"].clone();
-        let identity = if prior["state"] == "started" {
-            &receipt["intent"]
-        } else {
-            &receipt
-        };
-        let journal=super::text_commit::Journal::of(identity);
-        let Some(original_grant_id) = journal.grant().as_str() else {
+        let Some(record) = prior.file()? else { return Ok(None) };
+        let journal = record.journal();
+        let Some(original_grant_id) = journal.grant() else {
             // Missing provenance is not evidence that dispatch did not happen.
             return Ok(None);
         };
         let original_epoch = journal.epoch()
-            .as_str()
             .filter(|epoch| !epoch.is_empty())
             .ok_or_else(|| {
                 KernelError::Storage("mutation receipt omitted original execution epoch".into())
@@ -80,13 +71,14 @@ impl Storage {
             operation_id,
             mutation
         ]))?;
-        if journal.hash().as_str() != Some(request_hash.as_str()) {
+        if journal.hash() != Some(request_hash.as_str()) {
             return Err(KernelError::Authorization(
                 "mutation receipt does not match the admitted tool arguments and source".into(),
             ));
         }
-        if prior["state"] == "started" {
-            let intent = receipt["intent"].clone();
+        let receipt = record.body();
+        if prior.state == "started" {
+            let intent = receipt;
             if intent["rootId"] != root_id
                 || intent["path"] != path
                 || intent["workspaceId"] != workspace_id
@@ -96,7 +88,7 @@ impl Storage {
                 ));
             }
             return Ok(None);
-        } else if prior["state"] != "committed" {
+        } else if prior.state != "committed" {
             return Ok(None);
         }
         if receipt["status"] == "applied"
@@ -120,7 +112,7 @@ impl Storage {
         };
         // Receipt content must be identical across repeated reconciliation and
         // fresh grants. It is a historical effect fact, not a new read snapshot.
-        let receipt = self.mutation_receipt(receipt,root_id,&path)?;
+        let receipt = Self::mutation_receipt(record,root_id,&path)?;
         Ok(Some(varin_runtime::ExternalReceipt {
             executor: executor.into(),
             identity: operation_id.into(),

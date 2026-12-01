@@ -818,9 +818,8 @@ impl Task {
                     }
                     let id = operation.clone();
                     let inspectable = self.control(owner, move |_, s| {
-                        let row = s.operation_get(&json!({"operationId":id}))?;
-                        Ok(row["state"] == "started"
-                            && super::text_commit::Journal::of(&row["result"]["intent"]).hash().is_string())
+                        let Some(row) = s.stored_operation(&id)?.filter(|row| row.state == "started") else { return Ok(false) };
+                        Ok(row.file()?.is_some_and(|file| file.journal().hash().is_some()))
                     })?;
                     if !inspectable {
                         return Ok(Value::Null);
