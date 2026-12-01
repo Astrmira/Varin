@@ -265,6 +265,7 @@ export async function stageResourceNode({ source, output, update = false, role =
   }
   if (role !== 'extensions') copy(path.join(source, 'packages/web/kernel'), 'packages/web/kernel');
   if (role === 'computer') copy(path.join(source, 'packages/web/server/computer-driver'), 'packages/web/server/computer-driver');
+  if (role === 'resources') copy(path.join(source, 'packages/web/server/computer-driver/office_candidate.py'), 'packages/web/server/computer-driver/office_candidate.py');
   copy(original('scripts/verify-resource-node-install.mjs'), 'verify-resource-node-install.mjs');
   writeJson(path.join(output, 'resource-node.json'), {
     schemaVersion: 1, role, entrypoint,

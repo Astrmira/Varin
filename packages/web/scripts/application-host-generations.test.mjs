@@ -48,6 +48,7 @@ test('real dev/build launchers use the correct owner while reclaiming an exited 
     write('packages/computer-driver/windows/build-helper.mjs', 'export const buildWindowsComputerHelper = () => {};');
     write('packages/computer-driver/macos/build-helper.mjs', 'export const buildMacComputerHelper = () => {};');
     write('packages/computer-driver/linux/driver', 'stub');
+    write('packages/computer-driver/office_candidate.py', '# shared Office driver fixture');
     write('packages/browser-connector/extension/manifest.json', '{}');
     write('node_modules/typescript/package.json', '{"type":"module"}');
     write('node_modules/typescript/lib/tsc.js', `
@@ -84,6 +85,7 @@ test('real dev/build launchers use the correct owner while reclaiming an exited 
     await wait(() => existsSync(path.join(watchGeneration, 'index.js')));
     assert.ok(existsSync(path.join(web, 'out-one', 'index.js')));
     assert.ok(existsSync(path.join(web, 'out-two', 'index.js')));
+    assert.ok(existsSync(path.join(web, 'out-one', 'computer-driver', 'office_candidate.py')));
     const clean = run('build-application-host.mjs', ['--clean']);
     assert.equal((await clean.finished)[0], 0, clean.log());
     assert.ok(existsSync(watchGeneration), 'cleanup must not touch a running Watch Host');

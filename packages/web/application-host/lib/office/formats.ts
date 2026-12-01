@@ -27,6 +27,7 @@ export type OoxmlFileType = keyof typeof OOXML_MAIN_TYPES;
 const mainTypes = new Map(Object.entries(OOXML_MAIN_TYPES).map(([format, mime]) => [mime.toLowerCase(), format as OoxmlFileType]));
 const families = Object.keys(MAIN_PART) as OfficeFormat[];
 const oleSignature = Buffer.from('d0cf11e0a1b11ae1', 'hex');
+const compound = (bytes: Buffer) => (require('cfb') as typeof import('cfb')).read(bytes, { type: 'buffer' });
 export const isOoxmlFileType = (format: OfficeFileType): format is OoxmlFileType => Object.hasOwn(OOXML_MAIN_TYPES, format);
 
 export function identifyOfficeArchive(archive: ReturnType<typeof openOfficeArchive>): OoxmlFileType | 'xlsb' | 'odt' | 'ods' | 'odp' | undefined {
@@ -50,8 +51,7 @@ export function identifyOfficeArchive(archive: ReturnType<typeof openOfficeArchi
 export function identifyOfficeFile(bytes: Buffer): OfficeFileType | 'encrypted-office' | undefined {
   if (bytes.subarray(0, 5).toString('ascii') === '{\\rtf') return 'rtf';
   if (bytes.subarray(0, 8).equals(oleSignature)) {
-    const { read: readCompound } = require('cfb') as typeof import('cfb');
-    const names = new Set(readCompound(bytes, { type: 'buffer' }).FileIndex.filter(entry => entry.type === 2).map(entry => entry.name));
+    const names = new Set(compound(bytes).FileIndex.filter(entry => entry.type === 2).map(entry => entry.name));
     if (names.has('EncryptionInfo') && names.has('EncryptedPackage')) return 'encrypted-office';
     if (names.has('WordDocument')) return 'doc';
     if (names.has('Workbook') || names.has('Book')) return 'xls';
@@ -79,7 +79,71 @@ export function hasLiveOfficeConnections(archive: ReturnType<typeof openOfficeAr
     const decoder = new TextDecoder(bytes[0] === 0xff && bytes[1] === 0xfe ? 'utf-16le'
       : bytes[0] === 0xfe && bytes[1] === 0xff ? 'utf-16be' : 'utf-8', { fatal:true });
     const xml = parseOfficeXml(decoder.decode(bytes));
-    return Array.from(xml.getElementsByTagName('*')).some(node => node.localName === 'Relationship'
-      && node.getAttribute('TargetMode') === 'External' && !node.getAttribute('Type')?.endsWith('/hyperlink'));
+    return Array.from(xml.getElementsByTagName('*')).some(node => {
+      if (node.localName !== 'Relationship') return false;
+      const type = node.getAttribute('Type') ?? '';
+      return /\/(?:xl(?:Intl)?Macrosheet|control|activeXControl)$/i.test(type)
+        || node.getAttribute('TargetMode') === 'External' && !type.endsWith('/hyperlink');
+    });
   });
+}
+
+/** Office AutomationSecurity excludes Excel 4 macro sheets. Inspect legacy inputs
+ * before admitting them to a live desktop; cases with active links go to the isolated engine. */
+export function nativeLegacyOfficeEligible(bytes: Buffer, format: OfficeFileType): boolean {
+  if (format === 'rtf') return !/\\(?:fldinst|template|object)\b/i.test(bytes.toString('latin1'));
+  if (format !== 'xls' && format !== 'ppt' && format !== 'doc') return false;
+  const file = compound(bytes);
+  const stream = (name: string) => {
+    const path = file.FullPaths.findIndex(full => full === file.FullPaths[0] + name);
+    const content = file.FileIndex[path]?.content;
+    return content ? Buffer.from(content) : undefined;
+  };
+  if (format === 'xls') {
+    const data = stream('Workbook') ?? stream('Book');
+    if (!data || data.length < 8 || data.readUInt16LE(0) !== 0x0809 || data.readUInt16LE(4) !== 0x0600) return false;
+    let offset = 0;
+    while (offset + 4 <= data.length) {
+      const kind = data.readUInt16LE(offset), size = data.readUInt16LE(offset + 2), body = offset + 4;
+      offset = body + size;
+      if (offset > data.length || kind === 0x002f || kind === 0x01ad || kind === 0x0803) return false;
+      if (kind === 0x085 && (size < 6 || data[body + 5] === 1)) return false;
+      if (kind === 0x0809 && (size < 4 || data.readUInt16LE(body + 2) === 0x0040)) return false;
+      if (kind === 0x01ae && (size < 4 || data.readUInt16LE(body + 2) !== 0x0401)) return false;
+      if (kind === 0 && size === 0) return data.subarray(body).every(byte => byte === 0);
+    }
+    return offset === data.length;
+  }
+  if (format === 'ppt') {
+    const data = stream('PowerPoint Document');
+    if (!data || !stream('Current User') || stream('EncryptedSummary')) return false;
+    const containers: number[] = [data.length];
+    const linked = new Set([0x0fce, 0x0fd1, 0x1005, 0x1006, 0x1007, 0x100d, 0x100e, 0x1010, 0x2f14]);
+    let offset = 0;
+    while (containers.length) {
+      const limit = containers.at(-1)!;
+      if (offset === limit) { containers.pop(); continue; }
+      if (offset + 8 > limit) return false;
+      const body = offset + 8, end = body + data.readUInt32LE(offset + 4);
+      if (end > limit || linked.has(data.readUInt16LE(offset + 2))) return false;
+      if ((data[offset]! & 0x0f) === 0x0f) { containers.push(end); offset = body; } else offset = end;
+    }
+    return true;
+  }
+  const document = stream('WordDocument');
+  if (!document || document.length < 34 || document.readUInt16LE(0) !== 0xa5ec) return false;
+  const flags = document.readUInt16LE(10);
+  if (flags & 0x8100) return false; // Encryption or obfuscation.
+  const table = stream(flags & 0x0200 ? '1Table' : '0Table');
+  if (!table) return false;
+  const fibLongs = 34 + 2 * document.readUInt16LE(32);
+  if (fibLongs + 2 > document.length) return false;
+  const fibOffsets = fibLongs + 2 + 4 * document.readUInt16LE(fibLongs);
+  const associatedStrings = fibOffsets + 2 + 32 * 8;
+  if (associatedStrings + 8 > document.length || document.readUInt16LE(fibOffsets) <= 32) return false;
+  const start = document.readUInt32LE(associatedStrings), size = document.readUInt32LE(associatedStrings + 4);
+  if (size < 10 || start + size > table.length || table.readUInt16LE(start) !== 0xffff || table.readUInt16LE(start + 4) !== 0) return false;
+  const chars = table.readUInt16LE(start + 6), template = start + 8 + (chars === 0xffff ? 0 : chars * 2);
+  if (template + 2 > start + size) return false;
+  return [0, 0xffff].includes(table.readUInt16LE(template)); // Default local template only.
 }

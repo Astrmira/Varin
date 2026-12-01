@@ -159,6 +159,15 @@ export function registerManagedRemoteRoutes(
       if (isDraining()) { response.status(503).json({ error: 'The target is shutting down' }); return; }
       response.json(await office.environment());
     }));
+    app.get(`${base}/office/conversion-version`, requireAuth, requireConversion, route(async (request, response) => {
+      if (isDraining()) { response.status(503).json({ error: 'The target is shutting down' }); return; }
+      const { source } = request.query;
+      if (typeof source !== 'string' || !Object.hasOwn(OFFICE_FAMILIES, source)) {
+        response.status(400).json({ error: 'Choose an Office source format' }); return;
+      }
+      const version = await whileResponseOpen(response, signal => office.conversionVersion(source as OfficeFileType, signal));
+      response.json({ version });
+    }));
     app.post(`${base}/office/convert`, requireAuth, requireConversion, route(async (request, response) => {
       if (isDraining()) { response.status(503).json({ error: 'The target is shutting down' }); return; }
       const source = request.get('x-varin-office-source'), format = request.get('x-varin-office-format');

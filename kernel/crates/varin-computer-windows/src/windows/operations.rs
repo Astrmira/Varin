@@ -130,7 +130,14 @@ impl Runtime {
             "office" => {
                 self.owner.mechanism("office_automation");
                 let mut result = super::office::live(request, || self.owner.semantic().map_err(|error| error.to_string().into()))
-                    .map_err(|error| Failure::new("driver-error", error.to_string()))?;
+                    .map_err(|error| {
+                        let code = if error.is::<super::office::OfficeDialog>() {
+                            "office-dialog-open"
+                        } else {
+                            "driver-error"
+                        };
+                        Failure::new(code, error.to_string())
+                    })?;
                 result["receipt"] = self.owner.receipt(None);
                 Ok(result)
             }

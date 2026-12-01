@@ -1,7 +1,7 @@
 import { OFFICE_FORMAT_MIME_TYPES, type DocumentReadRequest, type FetchResult, type OfficeFormat, type OfficeReadRequest, type OfficeReadResult, type WebSnapshotRef } from '@varin/protocol';
 import type { DocumentIngestInput, DocumentReader, DocumentReaderContext } from '../materials/document-reading.js';
 import type { DocumentMaterialSources } from '../materials/document-material.js';
-import type { WebMaterialStore } from '../materials/web-materials.js';
+import { officeConversionSnapshotId, type WebMaterialStore } from '../materials/web-materials.js';
 import type { OfficePackage } from './package.js';
 import type { OfficeRenderer } from './renderer.js';
 import { identifyOfficeFile, isOoxmlFileType } from './formats.js';
@@ -17,11 +17,6 @@ const bodyText = (result: OfficeReadResult): string => (result.objects ?? []).ma
   : object.kind === 'table' && object.rows ? object.rows.map(row => row.cells.map(cell => cell.text).join('\t')).join('\n') : object.text ?? '').filter(Boolean).join('\n');
 
 export function createOfficeReader(options: { materials: Pick<WebMaterialStore, 'put' | 'read'>; pdf: DocumentReader; renderer: OfficeRenderer }) {
-  let recentCopy: { source: string; engine: string; snapshotId: string } | undefined;
-  const engines = async () => {
-    const environment = await options.renderer.environment();
-    return JSON.stringify([environment.preference, environment.engines, environment.rendering]);
-  };
   const load = async (input: Pick<OfficeReadRequest, 'path' | 'snapshotId' | 'ref'>, context: DocumentReaderContext,
     sources: DocumentMaterialSources, captured?: DocumentIngestInput, identified?: OfficeFileType): Promise<{
       package: OfficePackage; bytes: Buffer; snapshot: WebSnapshotRef; fileObservation?: DocumentIngestInput['fileObservation'];
@@ -51,19 +46,22 @@ export function createOfficeReader(options: { materials: Pick<WebMaterialStore, 
     if (format === 'encrypted-office') throw new Error('This Office document is encrypted and requires a password');
     if (!format) throw new Error('The file is not a recognized Office document');
     const originalType = isOoxmlFileType(format);
-    const originalIdentity = originalType ? undefined : JSON.stringify([source.sourceUrl, createHash('sha256').update(source.source).digest('hex'), format]);
-    const previous = recentCopy;
-    if (originalIdentity && previous?.source === originalIdentity && previous.engine === await engines()) {
-      const cached = await options.materials.read(context.workspaceId, previous.snapshotId, context.authority,
+    const engineVersion = originalType ? undefined : await options.renderer.conversionVersion?.(format, context.signal);
+    context.signal?.throwIfAborted();
+    const cache = engineVersion ? { sourceUrl: source.finalUrl ?? source.sourceUrl,
+      sourceHash: createHash('sha256').update(source.source).digest('hex'), engineVersion } : undefined;
+    const openFile = source.fileObservation ? await observeOfficeOpenFile(source.sourceUrl) : undefined;
+    if (cache) {
+      const cached = await options.materials.read(context.workspaceId, officeConversionSnapshotId(context.authority, cache), context.authority,
         { includeSource: true, ...(context.signal ? { signal:context.signal } : {}) });
       if (cached?.source && cached.ref.document?.officeConversion) return {
         package:new OfficePackage(cached.source.bytes), bytes:cached.source.bytes, snapshot:cached.ref, conversion:cached.ref.document.officeConversion,
+        ...(openFile ? { openFile } : {}),
       };
     }
     const converted = originalType ? undefined : await options.renderer.convert(source.source, format, OFFICE_FAMILIES[format], context.signal);
     const bytes = converted?.bytes ?? source.source;
     const document = new OfficePackage(bytes);
-    const openFile = source.fileObservation ? await observeOfficeOpenFile(source.sourceUrl) : undefined;
     const conversion = converted ? { format, engine: converted.engine.name, version: converted.engine.version } : undefined;
     const body = document.sections().map(section => `${section.name}\t${section.id}`).join('\n');
     const snapshot = await options.materials.put(context.workspaceId, { sourceUrl: source.sourceUrl, finalUrl: source.finalUrl ?? source.sourceUrl,
@@ -71,9 +69,14 @@ export function createOfficeReader(options: { materials: Pick<WebMaterialStore, 
       contentType: OFFICE_FILE_TYPES[document.fileType], representation: 'ooxml-index',
       document: { kind: document.format, parser: 'ooxml', ...(conversion ? { officeConversion:conversion } : {}),
         ...(document.format === 'pptx' ? { pageCount: document.sections().length } : {}) } },
-      Buffer.from(body), context.authority, { source: { bytes, contentType: OFFICE_FILE_TYPES[document.fileType] } });
+      Buffer.from(body), context.authority, { source: { bytes, contentType: OFFICE_FILE_TYPES[document.fileType] }, ...(cache ? { officeConversion: cache } : {}) });
     context.signal?.throwIfAborted();
-    if (originalIdentity && converted) recentCopy = { source:originalIdentity, engine:await engines(), snapshotId:snapshot.snapshotId };
+    if (cache && snapshot.document?.source?.contentHash !== document.revision) {
+      // Concurrent conversions may assign different bytes to generated metadata. All readers
+      // of this observation must use the candidate that the material owner retained first.
+      const settled = await load({ snapshotId: snapshot.snapshotId }, context, {});
+      return { ...settled, ...(openFile ? { openFile } : {}) };
+    }
     return { package: document, bytes, snapshot, ...(conversion ? { conversion } : {}), ...(openFile ? { openFile } : {}),
       ...(!conversion && source.fileObservation ? {fileObservation:source.fileObservation}:{}) };
   };

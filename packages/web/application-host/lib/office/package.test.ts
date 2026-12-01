@@ -62,6 +62,47 @@ it('copies a slide with independent chart and workbook data while retaining spea
   const updated = new OfficePackage(duplicate.edit([{ action:'update_chart',objectId:charts[1]!.anchor!,series:[{name:'收入',categories:['A','B'],values:[30,40]}] }], { revisionVerified:false }).bytes);
   const series = updated.sections().map(section => updated.read({section:section.id}).objects!.find(object => object.kind === 'chart')?.chart?.series[0]?.values);
   expect(series).toEqual([[10,20],[30,40]]);
+  const changed = updated.edit([{ action:'update_chart', objectId:charts[1]!.anchor!, series:[
+    {name:'收入',categories:['A','B','C'],values:[30,40,50]}, {name:'预算',categories:['A','B','C'],values:[32,41,48]},
+  ] }], { revisionVerified:false });
+  const reopened = new OfficePackage(changed.bytes);
+  const copiedChart = reopened.read({ objectId: charts[1]!.anchor! }).objects![0]!.chart!;
+  expect(copiedChart.series.map(item => [item.name,item.categories,item.values])).toEqual([
+    ['收入',['A','B','C'],[30,40,50]], ['预算',['A','B','C'],[32,41,48]],
+  ]);
+  const slidePart = charts[1]!.references![0]!.target;
+  const zip = new AdmZip(changed.bytes);
+  const relative = zip.readAsText(slidePart.replace(/(\/[^/]+)$/, '/_rels$1.rels')).match(/Target="\.\.\/embeddings\/([^"]+)"/)?.[1];
+  const embedded = new OfficePackage(zip.getEntry(`ppt/embeddings/${relative}`)!.getData());
+  const dataSheet = embedded.sections().find(section => section.name.startsWith('Varin Chart'))!;
+  const formula = copiedChart.series[1]!.formulas.at(-1)!;
+  expect(formula).toBe(`'${dataSheet.name}'!$D$2:$D$4`);
+  expect(embedded.read({ section:dataSheet.id, range:'D1:D4' }).objects?.map(item=>item.value)).toEqual(['预算',32,41,48]);
+  const shorter = new OfficePackage(reopened.edit([{ action:'update_chart', objectId:charts[1]!.anchor!, series:[
+    {name:'收入',categories:['A'],values:[60]},
+  ] }]).bytes);
+  expect(shorter.read({ objectId: charts[1]!.anchor! }).objects![0]!.chart!.series.map(item => item.values)).toEqual([[60]]);
+});
+
+it('resolves formatting, paragraph marks and both ends of a tracked move by Word author or object', async () => {
+  const bytes = await createOfficeFile({ format:'docx', blocks:[{kind:'paragraph', text:'Base'}] }, noImage);
+  const zip = new AdmZip(bytes), part = 'word/document.xml';
+  const content = `<w:p><w:pPr><w:pStyle w:val="Heading1"/><w:pPrChange w:id="1" w:author="A"><w:pPr><w:pStyle w:val="Normal"/></w:pPr></w:pPrChange></w:pPr>
+    <w:r><w:rPr><w:b/><w:rPrChange w:id="2" w:author="A"><w:rPr><w:i/></w:rPr></w:rPrChange></w:rPr><w:t>Styled</w:t></w:r></w:p>
+    <w:p><w:pPr><w:rPr><w:del w:id="3" w:author="B"/></w:rPr></w:pPr><w:r><w:t>Left </w:t></w:r></w:p>
+    <w:p><w:r><w:t>right</w:t></w:r></w:p>
+    <w:p><w:moveFromRangeStart w:id="4" w:name="relocation"/><w:moveFrom w:id="5" w:author="A"><w:r><w:delText>Move</w:delText></w:r></w:moveFrom><w:moveFromRangeEnd w:id="4"/></w:p>
+    <w:p><w:moveToRangeStart w:id="6" w:name="relocation"/><w:moveTo w:id="7" w:author="A"><w:r><w:t>Move</w:t></w:r></w:moveTo><w:moveToRangeEnd w:id="6"/></w:p>`;
+  zip.updateFile(part, Buffer.from(zip.readAsText(part).replace(/<w:p>.*?<\/w:p>/s, content)));
+  const rejected = new OfficePackage(zip.toBuffer()).edit([{ action:'resolve_revisions', author:'A', decision:'reject' }]);
+  const reverted = new AdmZip(rejected.bytes).readAsText(part);
+  expect(reverted).toContain('<w:pStyle w:val="Normal"/>');
+  expect(reverted).toContain('<w:rPr><w:i/></w:rPr>');
+  expect(reverted.match(/<w:t(?: [^>]+)?>Move<\/w:t>/g)).toHaveLength(1);
+  expect(reverted).not.toMatch(/<w:move(?:From|To)/);
+  expect(reverted).toContain('w:author="B"');
+  const accepted = new OfficePackage(rejected.bytes).edit([{ action:'resolve_revisions', objectId:'document:p:2', decision:'accept' }]);
+  expect(new OfficePackage(accepted.bytes).read({ objectId:'document:p:2' }).objects?.[0]?.text).toBe('Left right');
 });
 
 it('edits Word text across styled runs and preserves unrelated package parts and table structure', async () => {

@@ -50,6 +50,9 @@ export class WebSnapshotReadError extends Error {
 const hashBytes = (bytes: Buffer): string => `sha256-${createHash("sha256").update(bytes).digest("hex")}`;
 
 const recordIdFor = (snapshotId: string): string => `web.snapshot:${snapshotId}`;
+export const officeConversionSnapshotId = (authority: WebSnapshotReadAuthority, input: { sourceHash: string; sourceUrl: string; engineVersion: string }) =>
+  `snap-${createHash('sha256').update(JSON.stringify(['office-conversion-v1', authority.owningWorkspaceId, authority.threadId,
+    input.sourceHash, input.sourceUrl, input.engineVersion])).digest('hex')}`;
 
 const parseSnapshotPayload = (payloadJson: string): WebSnapshotRef | null => {
   try {
@@ -88,6 +91,7 @@ export const createWebMaterialStore = (
       forceNew?: boolean;
       /** Stable original operation identity for direct indexed capture, not a reader grant. */
       observationId?: string;
+      officeConversion?: Parameters<typeof officeConversionSnapshotId>[1];
       source?: { bytes: Buffer; contentType: string };
     } = {},
   ): Promise<WebSnapshotRef> => serializer.runSerialized(workspaceId, () => kernelContext(
@@ -120,14 +124,16 @@ export const createWebMaterialStore = (
       // reused by the new record.
       // New tool observations already have an operation identity. Address their
       // exact record directly instead of enumerating this Thread's source history.
-      const fixedSnapshotId = !options.forceNew && options.observationId
-        ? `snap-${createHash("sha256").update(JSON.stringify([workspaceId, authority.threadId, options.observationId, draft, contentHash, sourceDescriptor])).digest("hex")}` : undefined;
+      const conversionId = options.officeConversion && officeConversionSnapshotId(authority, options.officeConversion);
+      const fixedSnapshotId = conversionId ?? (!options.forceNew && options.observationId
+        ? `snap-${createHash("sha256").update(JSON.stringify([workspaceId, authority.threadId, options.observationId, draft, contentHash, sourceDescriptor])).digest("hex")}` : undefined);
       if (fixedSnapshotId) {
         const record = await context.records.get(recordIdFor(fixedSnapshotId));
         if (record) {
           const previous = parseSnapshotPayload(record.payloadJson);
           if (record.state === "released" || record.threadId !== authority.threadId || record.recordType !== WEB_SNAPSHOT_RECORD_TYPE || !previous
-            || previous.contentHash !== contentHash) throw new Error("The original source observation is no longer available");
+            || (conversionId ? !previous.document?.officeConversion : previous.contentHash !== contentHash))
+            throw new Error("The original source observation is no longer available");
           return previous;
         }
       } else if (!options.forceNew) {

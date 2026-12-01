@@ -9,7 +9,8 @@ import { openOfficeArchive, type OfficeArchiveLimits } from './archive-budget.js
 import { identifyOfficeArchive, isOoxmlFileType, MAIN_PART, OOXML_MAIN_TYPES, type OoxmlFileType } from './formats.js';
 import { wordNumberLabels } from './word-numbering.js';
 import { addressOf, coordinates, translateFormula, worksheetRange } from './worksheet-address.js';
-import { applyWordRevision, markWordComment, resolveWordRevisions, wordAttr, wordElement, wordRun, wordSelection } from './word-edit.js';
+import { applyWordRevision, hasWordRevisions, markWordComment, resolveWordRevisions, wordAttr, wordElement, wordRevisionDetails, wordRun, wordSelection } from './word-edit.js';
+import { chartDataSheets, replaceChartData } from './chart-edit.js';
 
 const W = 'http://schemas.openxmlformats.org/wordprocessingml/2006/main';
 const W14 = 'http://schemas.microsoft.com/office/word/2010/wordml';
@@ -18,16 +19,15 @@ const R = 'http://schemas.openxmlformats.org/officeDocument/2006/relationships';
 const REL = 'http://schemas.openxmlformats.org/package/2006/relationships';
 const CT = 'http://schemas.openxmlformats.org/package/2006/content-types';
 const P = 'http://schemas.openxmlformats.org/presentationml/2006/main';
-const C = 'http://schemas.openxmlformats.org/drawingml/2006/chart';
 const builtinNumberFormats = createRequire(import.meta.url)('exceljs/lib/xlsx/defaultnumformats.js') as Record<string, { f?: string } & Record<string, string>>;
-const { format: formatNumber } = createRequire(import.meta.url)('ssf') as typeof import('ssf');
+const { format: formatNumber, is_date: isDateFormat } = createRequire(import.meta.url)('ssf') as typeof import('ssf');
 const all = (node: Document | Element, name: string): Element[] => Array.from(node.getElementsByTagName('*')).filter(value => value.localName === name);
 const children = (node: Node, name: string): Element[] => Array.from(node.childNodes).filter((value): value is Element => value.nodeType === 1 && (value as Element).localName === name);
 const first = (node: Document | Element, name: string): Element | undefined => all(node, name)[0];
 const attr = (node: Element | undefined, name: string): string => node?.getAttribute(name) || node?.getAttribute(`w:${name}`) || '';
 const value = (node: Document | Element, name: string): string => attr(first(node, name), 'val');
 const leaves = (node: Element): Element[] => all(node, 't').filter(value => {
-  for (let parent = value.parentNode; parent && parent !== node; parent = parent.parentNode) if ((parent as Element).localName === 'del') return false;
+  for (let parent = value.parentNode; parent && parent !== node; parent = parent.parentNode) if (parent.localName === 'del' || parent.localName === 'moveFrom') return false;
   return true;
 });
 const text = (node: Element): string => leaves(node).map(value => value.textContent ?? '').join('');
@@ -114,7 +114,7 @@ export class OfficePackage {
     ] as const) if (names.some(name => pattern.test(name))) features.add(label);
     const main = this.xml(MAIN_PART[this.format]);
     if (this.format === 'docx') {
-      if (first(main, 'ins') || first(main, 'del')) features.add('tracked changes');
+      if (hasWordRevisions(main)) features.add('tracked changes');
       if (this.zip.getEntry('word/settings.xml') && first(this.xml('word/settings.xml'), 'documentProtection')) features.add('protection');
     }
     if (this.format === 'xlsx') {
@@ -168,10 +168,7 @@ export class OfficePackage {
       anchor: this.anchors.get(element)!, kind: 'paragraph', text: text(element),
       style: { style: value(element, 'pStyle'), numbering: value(element, 'numId'), level: value(element, 'ilvl'),
         numberLabel: numbering(element),
-        revisions: ['ins', 'del'].flatMap(kind => all(element, kind).map(revision => ({
-          kind, author: attr(revision, 'author'),
-          text: all(revision, kind === 'del' ? 'delText' : 't').map(node => node.textContent ?? '').join(''),
-        }))),
+        revisions: wordRevisionDetails(element),
         comments: all(element, 'commentReference').map(comment => attr(comment, 'id')),
         runs: all(element, 'r').map(run => ({ text: text(run), bold: !!first(run, 'b') && !['0', 'false', 'off'].includes(value(run, 'b')),
           italic: !!first(run, 'i') && !['0', 'false', 'off'].includes(value(run, 'i')), font: attr(first(run, 'rFonts'), 'ascii'),
@@ -293,7 +290,8 @@ export class OfficePackage {
         ...(formula ? { formula: { text: formula.textContent ?? '', ...(formula.getAttribute('t') ? { kind: formula.getAttribute('t')! } : {}),
           ...(formula.getAttribute('si') ? { sharedIndex: formula.getAttribute('si')! } : {}), ...(formula.getAttribute('ref') ? { range: formula.getAttribute('ref')! } : {}) },
           cachedValue: stored, calculation: raw === '' ? 'needs-recalculation' as const : 'stored-unverified' as const } : { value: stored }),
-        style: { numberFormatId, ...(numberFormat ? { numberFormat } : {}), index: Number(element.getAttribute('s') || 0), type: type || 'n' },
+        style: { numberFormatId, ...(numberFormat ? { numberFormat, ...(isDateFormat(numberFormat) ? { dateFormat: true } : {}) } : {}),
+          index: Number(element.getAttribute('s') || 0), type: type || 'n' },
       };
     });
   }
@@ -866,51 +864,36 @@ export class OfficePackage {
     const relation = first(target.element, 'chart')?.getAttributeNS(R, 'id');
     const part = this.relationships(target.part).find(rel => rel.id === relation && !rel.external && rel.type === 'chart')?.target;
     if (!part) throw new Error('Select a PowerPoint chart');
-    const doc = this.xml(part), existing = all(doc, 'ser');
-    if (existing.length !== series.length) throw new Error('Provide values for each existing chart series');
-    const workbook = this.relationships(part).find(rel => rel.type === 'package' && !rel.external)?.target;
-    const sheetEdits: OfficeEdit[] = [];
-    const update = (parent: Element | undefined, values: string[] | number[]) => {
-      if (!parent) throw new Error('The chart does not have the expected series data');
-      const cache = first(parent, 'numCache') ?? first(parent, 'strCache') ?? first(parent, 'multiLvlStrCache') ?? first(parent, 'strLit') ?? first(parent, 'numLit');
-      const single = first(parent, 'v');
-      if (!cache) {
-        if (single && values.length === 1) { single.textContent = String(values[0]); return; }
-        throw new Error('The chart uses a data layout that needs an Office application');
-      }
-      const levels = children(cache, 'lvl');
-      if (levels.length > 1) throw new Error('Multiple chart category levels require an Office application');
-      const container = levels[0] ?? cache;
-      for (const point of children(container, 'pt')) container.removeChild(point);
-      const count = first(cache, 'ptCount');
-      if (count) count.setAttribute('val', String(values.length));
-      for (const [index, value] of values.entries()) {
-        const point = doc.createElementNS(C, 'c:pt'), node = doc.createElementNS(C, 'c:v');
-        point.setAttribute('idx', String(index)); node.textContent = String(value); point.appendChild(node);
-        container.insertBefore(point, children(container, 'extLst')[0] ?? null);
-      }
-      const reference = first(parent, 'f');
-      if (!reference?.textContent) return;
-      if (!workbook) throw new Error('The chart uses an external workbook');
-      const match = /^('(?:[^']|'')*'|[^!\[\]:]+)!([\$A-Z\d]+)(?::([\$A-Z\d]+))?$/i.exec(reference.textContent);
-      if (!match) throw new Error('The chart data range requires an Office application');
-      const start = coordinates(match[2]!);
-      const end = match[3] ? coordinates(match[3]) : start;
-      if (start.column !== end.column || values.length !== end.row - start.row + 1)
-        throw new Error('Provide one value per existing chart data cell');
-      sheetEdits.push({ action: 'set_cells', sheet: match[1]!.replace(/^'(.*)'$/, '$1').replace(/''/g, "'"),
-        start: match[2]!, values: values.map(value => [value]) });
-    };
-    for (const [index, next] of series.entries()) {
-      if (next.categories.length !== next.values.length) throw new Error('Each category needs a value');
-      const old = existing[index]!;
-      update(first(old, 'tx'), [next.name]);
-      update(first(old, 'cat') ?? first(old, 'xVal'), next.categories);
-      update(first(old, 'val') ?? first(old, 'yVal'), next.values);
-    }
-    if (workbook && sheetEdits.length) {
+    const doc = this.xml(part);
+    const external = first(doc, 'externalData');
+    const relationId = external?.getAttributeNS(R, 'id');
+    const workbook = this.relationships(part).find(rel => rel.type === 'package' && (!relationId || relationId === rel.id) && !rel.external)?.target;
+    if (external && !workbook) throw new Error('The chart data belongs to an external workbook');
+    if (!workbook) replaceChartData(doc, series);
+    else {
       const embedded = new OfficePackage(this.archive.read(this.zip.getEntry(workbook)!));
-      this.zip.updateFile(workbook, embedded.edit(sheetEdits).bytes);
+      const sections = embedded.sections();
+      const prefix = `Varin Chart ${createHash('sha256').update(part).digest('hex').slice(0, 8)}`;
+      const sources = new Set(chartDataSheets(doc));
+      let sheet = sections.find(item => item.name.startsWith(prefix) && sources.has(item.name))?.name;
+      const plan: OfficeEdit[] = [];
+      if (sheet) {
+        const section = sections.find(item => item.name === sheet)!;
+        const range = embedded.sectionDetails(section).usedRange;
+        if (typeof range === 'string' && range) plan.push({ action: 'clear_cells', sheet, range });
+      } else {
+        sheet = prefix;
+        for (let i = 2; sections.some(item => item.name.toLowerCase() === sheet!.toLowerCase()); i++) sheet = `${prefix} ${i}`;
+        plan.push({ action: 'add_sheet', name: sheet });
+      }
+      plan.push(...replaceChartData(doc, series, sheet));
+      const view = first(embedded.xml(MAIN_PART.xlsx), 'workbookView');
+      if (view) {
+        const index = sections.findIndex(item => item.name === sheet);
+        view.setAttribute('activeTab', String(index < 0 ? sections.length : index));
+        embedded.changed.add(MAIN_PART.xlsx);
+      }
+      this.zip.updateFile(workbook, embedded.edit(plan).bytes);
     }
     this.changed.add(part);
   }
@@ -993,7 +976,7 @@ export class OfficePackage {
     const sheet = workbook.createElementNS(S, 'sheet'); sheet.setAttribute('name', name); sheet.setAttribute('sheetId', String(id)); sheet.setAttributeNS(R, 'r:id', relId); sheets.appendChild(sheet);
     const relationship = rels.createElementNS(REL, 'Relationship'); relationship.setAttribute('Id', relId); relationship.setAttribute('Type', `${R}/worksheet`); relationship.setAttribute('Target', `worksheets/sheet${id}.xml`); rels.documentElement.appendChild(relationship);
     const types = this.xml('[Content_Types].xml'), override = types.createElementNS(CT, 'Override'); override.setAttribute('PartName', `/${part}`); override.setAttribute('ContentType', 'application/vnd.openxmlformats-officedocument.spreadsheetml.worksheet+xml'); types.documentElement.appendChild(override);
-    this.zip.addFile(part, Buffer.from(`<?xml version="1.0" encoding="UTF-8"?><worksheet xmlns="${S}"><sheetData/></worksheet>`));
+    this.zip.addFile(part, Buffer.from(`<?xml version="1.0" encoding="UTF-8"?><worksheet xmlns="${S}"><dimension ref="A1"/><sheetData/></worksheet>`));
     for (const changed of ['xl/workbook.xml', relPart, '[Content_Types].xml']) this.changed.add(changed);
   }
   private invalidateFormulaCaches(): number {

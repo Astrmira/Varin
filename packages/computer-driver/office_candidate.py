@@ -20,9 +20,12 @@ def prop(name, value):
 def apply(document, edit):
     action = edit["action"]
     if action == "update_fields":
+        fields = document.getTextFields()
+        fields.refresh()
         indexes = document.getDocumentIndexes()
         for index in range(indexes.getCount()):
             indexes.getByIndex(index).update()
+        fields.refresh()
         return
     sheet = document.Sheets.getByName(edit["sheet"])
     if action == "rename_sheet":

@@ -16,6 +16,7 @@ export interface XmlElement extends XmlNode {
   readonly ownerDocument: XmlDocument;
   readonly firstChild: XmlNode | null;
   getElementsByTagName(name: string): ArrayLike<XmlElement>;
+  getElementsByTagNameNS(namespace: string, name: string): ArrayLike<XmlElement>;
   getAttribute(name: string): string | null;
   getAttributeNS(namespace: string, name: string): string | null;
   hasAttribute(name: string): boolean;
@@ -30,6 +31,7 @@ export interface XmlElement extends XmlNode {
 export interface XmlDocument extends XmlNode {
   readonly documentElement: XmlElement;
   getElementsByTagName(name: string): ArrayLike<XmlElement>;
+  getElementsByTagNameNS(namespace: string, name: string): ArrayLike<XmlElement>;
   createElementNS(namespace: string, name: string): XmlElement;
 }
 type XmlCodec = {

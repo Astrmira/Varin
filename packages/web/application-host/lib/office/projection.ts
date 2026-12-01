@@ -8,6 +8,27 @@ const columns = (address: string) => address.replace(/\d+$/, '');
 const sectionKey = (id: string) => id.split('/').at(-1)!.replace(/\.xml$/, '');
 const pageBytes = 16 * 1024;
 
+function worksheetOverview(sample: OfficeObject[]) {
+  const byColumn = new Map<string, Set<string>>();
+  for (const object of sample) {
+    if (!object.address || coordinates(object.address).row === 1 || (!object.formula && (object.value === null || object.value === undefined))) continue;
+    const column = columns(object.address);
+    const types = byColumn.get(column) ?? new Set<string>();
+    const type = object.style?.dateFormat || object.style?.type === 'd' ? 'date/time' : object.formula ? 'formula'
+      : typeof object.value === 'string' ? 'text' : typeof object.value;
+    types.add(type);
+    byColumn.set(column, types);
+  }
+  return [...grid(sample), ...(byColumn.size ? ['Sampled column types · ' + [...byColumn].map(([column, types]) => `${column} ${[...types].join('/')}`).join(' · ')] : [])];
+}
+
+function slideReadingOrder(objects: OfficeObject[]) {
+  const priority = (object: OfficeObject) => object.kind === 'notes' ? 2
+    : ['title', 'ctrTitle'].includes(String(object.style?.placeholder ?? '')) ? 0 : 1;
+  const coordinate = (object: OfficeObject, axis: 'x' | 'y') => object.geometry?.space === 'slide' ? object.geometry[axis] : Infinity;
+  return [...objects].sort((a, b) => priority(a) - priority(b) || coordinate(a, 'y') - coordinate(b, 'y') || coordinate(a, 'x') - coordinate(b, 'x'));
+}
+
 function grid(objects: OfficeObject[]): string[] {
   const rows = new Map<number, string[]>();
   const formulas = new Map<string, { first: string; last: string; expression: string }>();
@@ -47,7 +68,7 @@ function readable(object: OfficeObject, comments: ReadonlyMap<string, string>): 
   const heading = /^Heading\s*([1-9])/i.exec(String(style.style))?.[1];
   const name = object.kind === 'picture' ? [style.name, style.alt].filter(Boolean).join(' — ') : '';
   const revisions = Array.isArray(style.revisions) ? style.revisions.map(change =>
-    ` [${change.kind === 'ins' ? '+' : '-'} ${oneLine(change.text)} · ${oneLine(change.author)}]`).join('') : '';
+    ` [${change.kind === 'ins' ? '+' : change.kind === 'del' ? '-' : oneLine(change.kind)} ${oneLine(change.text)} · ${oneLine(change.author)}]`).join('') : '';
   const notes = Array.isArray(style.comments) ? style.comments.map(id => comments.get(id)).filter(Boolean).map(text => ' [Comment: ' + oneLine(text) + ']').join('') : '';
   return tag + (heading ? '#'.repeat(Number(heading)) + ' ' : '') + (style.numberLabel ? style.numberLabel + ' ' : '')
     + (object.kind === 'notes' ? 'Notes: ' : '') + oneLine(object.text || name) + revisions + notes;
@@ -111,7 +132,7 @@ export function projectOffice(document: OfficePackage, request: DocumentReadRequ
     output.push(`## ${section.name} · ${sectionKey(section.id)}${count ? ' — ' + count : ''}`);
     if (view === 'overview' && section.kind === 'worksheet') {
       const sample = document.read({ section: section.id, range: 'A1:AZ3', limit: Number.MAX_SAFE_INTEGER }).objects ?? [];
-      output.push(...grid(sample));
+      output.push(...worksheetOverview(sample));
       continue;
     }
     if (view === 'overview') continue;
@@ -119,7 +140,7 @@ export function projectOffice(document: OfficePackage, request: DocumentReadRequ
     else if (view === 'structure') {
       output.push(JSON.stringify(facts));
       output.push(...objects.map(({ id: _id, ...object }) => JSON.stringify(object)));
-    } else output.push(...objects.map(object => readable(object, comments)));
+    } else output.push(...(section.kind === 'slide' ? slideReadingOrder(objects) : objects).map(object => readable(object, comments)));
     if (view === 'text' && section.kind === 'worksheet') {
       for (const [label, value] of Object.entries(facts)) if (value && (!Array.isArray(value) || value.length) && !['usedRange', 'rows'].includes(label))
         output.push(label + ': ' + JSON.stringify(value));

@@ -1,4 +1,5 @@
 import type { FileRecoveryPreview } from '@varin/extension-contract';
+import type { OfficeFileType } from '@varin/protocol';
 import { createHash } from 'node:crypto';
 import { createPdfEngine } from '../materials/pdf-engine.js';
 import { identifyOfficeFile } from './formats.js';
@@ -16,21 +17,22 @@ export function createOfficePageComparison(renderer: OfficeRenderer) {
     ? pdf().probe({ source, ...(signal ? { signal } : {}) }).then(value => value.pageCount) : Promise.resolve(0);
   return async (current: Buffer | undefined, target: Buffer | undefined, page: number,
     signal?: AbortSignal): Promise<NonNullable<FileRecoveryPreview['pages']>> => {
-    const configuration = await renderer.environment();
-    const identity = JSON.stringify([configuration.rendering, configuration.engines, configuration.preference]);
-    const key = JSON.stringify([hash(current), hash(target), identity]);
-    let pair = previous?.key === key ? previous.pair : undefined;
+    const format = (bytes?: Buffer): OfficeFileType | undefined => {
+      if (!bytes) return undefined;
+      const detected = identifyOfficeFile(bytes);
+      if (!detected || detected === 'encrypted-office') throw new Error('The original Office bytes cannot be rendered');
+      return detected;
+    };
+    const leftFormat = format(current), rightFormat = format(target);
+    const versions = await Promise.all([...new Set([leftFormat, rightFormat])].filter((value): value is OfficeFileType => !!value)
+      .map(value => renderer.conversionVersion(value, signal)));
+    const key = versions.every(Boolean) ? JSON.stringify([hash(current), hash(target), versions]) : undefined;
+    let pair = key !== undefined && previous?.key === key ? previous.pair : undefined;
     if (!pair) {
-      const convert = async (bytes?: Buffer) => {
-        if (!bytes) return undefined;
-        const format = identifyOfficeFile(bytes);
-        if (!format || format === 'encrypted-office') throw new Error('The original Office bytes cannot be rendered');
-        return (await renderer.convert(bytes, format, 'pdf', signal)).bytes;
-      };
-      const left = await convert(current), right = await convert(target);
+      const left = current && leftFormat ? (await renderer.convert(current, leftFormat, 'pdf', signal)).bytes : undefined;
+      const right = target && rightFormat ? (await renderer.convert(target, rightFormat, 'pdf', signal)).bytes : undefined;
       pair = { ...(left ? { current:left } : {}), ...(right ? { target:right } : {}) };
-      const installed = await renderer.environment();
-      previous = { key:JSON.stringify([hash(current), hash(target), JSON.stringify([installed.rendering, installed.engines, installed.preference])]), pair };
+      if (key !== undefined) previous = { key, pair };
     }
     const [leftCount, rightCount] = await Promise.all([probe(pair.current, signal), probe(pair.target, signal)]);
     async function images(page: number) {

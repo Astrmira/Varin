@@ -1,13 +1,14 @@
 //! Headless conversion of a private candidate in a logged-in Windows session.
 use crate::protocol::Request;
 use serde_json::{Value, json};
-use std::{ffi::OsString, path::Path};
+use std::{ffi::OsString, path::Path, sync::mpsc, thread, time::Duration};
 use windows::{
     Win32::{
-        Foundation::{DISP_E_PARAMNOTFOUND, HANDLE},
+        Foundation::{DISP_E_PARAMNOTFOUND, HANDLE, HWND},
         System::{
             Com::{
-                CLSCTX_LOCAL_SERVER, CLSIDFromProgID, COINIT_APARTMENTTHREADED, CoCreateInstance,
+                CLSCTX_LOCAL_SERVER, CLSIDFromProgID, COINIT_APARTMENTTHREADED, CoCancelCall,
+                CoCreateInstance, CoDisableCallCancellation, CoEnableCallCancellation,
                 CoInitializeEx, CoUninitialize, DISPATCH_FLAGS, DISPATCH_METHOD,
                 DISPATCH_PROPERTYGET, DISPATCH_PROPERTYPUT, DISPPARAMS, IDispatch,
             },
@@ -15,13 +16,118 @@ use windows::{
             StationsAndDesktops::{
                 GetProcessWindowStation, GetUserObjectInformationW, UOI_FLAGS, USEROBJECTFLAGS,
             },
+            Threading::GetCurrentThreadId,
             Variant::{VARIANT, VT_BOOL, VT_BSTR, VT_EMPTY, VT_ERROR, VT_NULL, VT_R8},
+        },
+        UI::{
+            Input::KeyboardAndMouse::IsWindowEnabled,
+            WindowsAndMessaging::{GW_ENABLEDPOPUP, GetWindow, GetWindowTextW, IsWindowVisible},
         },
     },
     core::{BSTR, GUID, IUnknown, Interface, PCWSTR},
 };
 
 type Result<T> = std::result::Result<T, Box<dyn std::error::Error>>;
+
+#[derive(Debug)]
+pub struct OfficeDialog(String);
+impl std::fmt::Display for OfficeDialog {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(
+            formatter,
+            "Office is waiting for its dialog '{}'. Resolve it in Office before continuing.",
+            self.0
+        )
+    }
+}
+impl std::error::Error for OfficeDialog {}
+
+fn modal_window(owner: HWND) -> Option<OfficeDialog> {
+    let popup = unsafe { GetWindow(owner, GW_ENABLEDPOPUP) }.ok()?;
+    if popup == owner
+        || !unsafe { IsWindowVisible(popup).as_bool() }
+        || unsafe { IsWindowEnabled(owner).as_bool() }
+    {
+        return None;
+    }
+    let mut title = [0u16; 1024];
+    let len = unsafe { GetWindowTextW(popup, &mut title) }.max(0) as usize;
+    Some(OfficeDialog(if len == 0 {
+        "dialog".into()
+    } else {
+        String::from_utf16_lossy(&title[..len])
+    }))
+}
+
+fn with_modal_feedback<T>(app: &IDispatch, operation: impl FnOnce() -> Result<T>) -> Result<T> {
+    let owner = get(app, "Hwnd")
+        .ok()
+        .and_then(|value| i64::try_from(&value).ok())
+        .filter(|value| *value != 0);
+    let Some(owner) = owner else {
+        return operation();
+    };
+    if let Some(dialog) = modal_window(HWND(owner as isize as *mut _)) {
+        return Err(Box::new(dialog));
+    }
+    if unsafe { CoEnableCallCancellation(None) }.is_err() {
+        return operation();
+    }
+    struct CancelGuard;
+    impl Drop for CancelGuard {
+        fn drop(&mut self) {
+            let _ = unsafe { CoDisableCallCancellation(None) };
+        }
+    }
+    let _cancellation = CancelGuard;
+    let caller = unsafe { GetCurrentThreadId() };
+    thread::scope(|scope| {
+        let (done, finished) = mpsc::channel::<()>();
+        let watch = scope.spawn(move || {
+            let _apartment = ComApartment::new().ok()?;
+            let mut dialog = None;
+            while let Err(mpsc::RecvTimeoutError::Timeout) =
+                finished.recv_timeout(Duration::from_millis(200))
+            {
+                if let Some(blocked) = modal_window(HWND(owner as isize as *mut _)) {
+                    dialog = Some(blocked);
+                    // Cancellation only interrupts the client wait. The original dispatch
+                    // receipt still owns any possible document or disk change.
+                    if unsafe { CoCancelCall(caller, 0) }.is_ok() {
+                        break;
+                    }
+                }
+            }
+            dialog
+        });
+        let result = operation();
+        drop(done);
+        let dialog = watch.join().ok().flatten();
+        result.map_err(|error| dialog.map_or(error, |dialog| Box::new(dialog)))
+    })
+}
+
+fn modal_for_application(request: &Request, family: Option<&str>) -> Option<OfficeDialog> {
+    super::window::inventory(request)
+        .ok()?
+        .iter()
+        .find_map(|app| {
+            let name = app.name.to_ascii_lowercase();
+            let kind = match name.trim_end_matches(".exe") {
+                "winword" | "wps" => "docx",
+                "excel" | "et" => "xlsx",
+                "powerpnt" | "wpp" => "pptx",
+                _ => return None,
+            };
+            if family.is_some_and(|family| family != kind) {
+                return None;
+            }
+            app.windows
+                .iter()
+                .filter(|window| window.visible && !window.cloaked)
+                .find_map(|window| modal_window(HWND(window.handle as *mut _)))
+        })
+}
 const APPS: [(&str, &str, &str); 6] = [
     ("microsoft", "docx", "Word.Application"),
     ("microsoft", "xlsx", "Excel.Application"),
@@ -166,6 +272,40 @@ fn output_type(family: &str, extension: &str) -> Option<i32> {
     })
 }
 
+fn app_version(app: &IDispatch) -> Result<String> {
+    let release = string_property(app, "Version")?;
+    let build = get(app, "Build").ok().and_then(|value| {
+        BSTR::try_from(&value)
+            .ok()
+            .map(|value| value.to_string())
+            .or_else(|| i32::try_from(&value).ok().map(|value| value.to_string()))
+    });
+    Ok(build
+        .filter(|build| !build.is_empty())
+        .map_or(release.clone(), |build| format!("{release} ({build})")))
+}
+
+fn version(engine: &str, family: &str) -> Result<()> {
+    let (_, _, class) = registered_apps()
+        .find(|(kind, format, _)| *kind == engine && *format == family)
+        .ok_or("Unsupported Office engine or document family")?;
+    let active = active_apps()
+        .into_iter()
+        .find(|(kind, format, _)| kind == engine && *format == family);
+    let version = match active {
+        Some((_, _, dispatch)) => app_version(&dispatch)?,
+        None => {
+            let app = CreatedApp {
+                dispatch: unsafe { CoCreateInstance(&class, None, CLSCTX_LOCAL_SERVER)? },
+                quit: family != "pptx",
+            };
+            app_version(&app.dispatch)?
+        }
+    };
+    println!("{}", json!({ "version": version }));
+    Ok(())
+}
+
 fn convert(
     engine: &str,
     family: &str,
@@ -199,7 +339,7 @@ fn convert(
         quit: !powerpoint,
     };
     let app_dispatch = &app.dispatch;
-    let version = BSTR::try_from(&get(app_dispatch, "Version")?)?.to_string();
+    let version = app_version(app_dispatch)?;
     let previous_security = get(app_dispatch, "AutomationSecurity")?;
     set(app_dispatch, "AutomationSecurity", 3.into())?;
     let opened = (|| {
@@ -311,6 +451,13 @@ fn convert(
 
 pub fn run(args: &[OsString]) -> Result<()> {
     match args {
+        [mode, engine, family] if mode == "version" && interactive_desktop() => {
+            let _com = ComApartment::new()?;
+            version(
+                engine.to_str().ok_or("The Office engine is invalid")?,
+                family.to_str().ok_or("The Office family is invalid")?,
+            )
+        }
         [probe] if probe == "probe" => {
             let mut engines = Vec::new();
             if interactive_desktop() {
@@ -747,6 +894,29 @@ fn act_live(
 }
 
 pub fn live(request: &Request, before_effect: impl Fn() -> Result<()>) -> Result<Value> {
+    let family = match request.text("op") {
+        "open" => office_family(Path::new(request.text("path"))),
+        "act" => act_family(request),
+        _ => None,
+    };
+    if let Some(dialog) = modal_for_application(request, family) {
+        return Err(Box::new(dialog));
+    }
+    live_request(request, before_effect).map_err(|error| {
+        modal_for_application(request, family).map_or(error, |dialog| Box::new(dialog))
+    })
+}
+
+fn office_family(path: &Path) -> Option<&'static str> {
+    match path.extension()?.to_str()?.to_ascii_lowercase().as_str() {
+        "docx" | "docm" | "dotx" | "dotm" | "doc" | "rtf" | "odt" => Some("docx"),
+        "xlsx" | "xlsm" | "xltx" | "xltm" | "xls" | "xlsb" | "ods" => Some("xlsx"),
+        "pptx" | "pptm" | "potx" | "potm" | "ppsx" | "ppt" | "odp" => Some("pptx"),
+        _ => None,
+    }
+}
+
+fn live_request(request: &Request, before_effect: impl Fn() -> Result<()>) -> Result<Value> {
     let mut apps = active_apps();
     let op = request.text("op");
     if op == "launch" {
@@ -775,22 +945,8 @@ pub fn live(request: &Request, before_effect: impl Fn() -> Result<()>) -> Result
         if !path_obj.is_absolute() || path.starts_with("\\\\") {
             return Err("Select an absolute local Office path".into());
         }
-        let family = match path_obj
-            .extension()
-            .and_then(|ext| ext.to_str())
-            .unwrap_or("")
-            .to_ascii_lowercase()
-            .as_str()
-        {
-            "docx" | "docm" | "doc" | "rtf" | "odt" => "docx",
-            "xlsx" | "xlsm" | "xls" | "xlsb" | "ods" => "xlsx",
-            "pptx" | "pptm" | "ppt" | "odp" => "pptx",
-            _ => {
-                return Err(
-                    "The file extension does not select an installed Office application".into(),
-                );
-            }
-        };
+        let family = office_family(path_obj)
+            .ok_or("The file extension does not select an installed Office application")?;
         let (engine, dispatch) = match apps.iter().find(|(_, current, _)| *current == family) {
             Some((engine, _, active)) => (engine.clone(), active.clone()),
             None => {
@@ -811,7 +967,7 @@ pub fn live(request: &Request, before_effect: impl Fn() -> Result<()>) -> Result
             "pptx" => vec![path.into(), 0.into(), 0.into(), (-1).into()],
             _ => vec![path.into()],
         };
-        let opened = call(&collection, "Open", arguments);
+        let opened = with_modal_feedback(&dispatch, || call(&collection, "Open", arguments));
         let restored = set(&dispatch, "AutomationSecurity", security);
         let document = IDispatch::try_from(&opened?)?;
         restored?;
@@ -829,6 +985,9 @@ pub fn live(request: &Request, before_effect: impl Fn() -> Result<()>) -> Result
     let mut projections = Vec::new();
     let mut documents = Vec::new();
     for (engine, family, app) in apps.drain(..) {
+        if act_family(request).is_some_and(|selected| selected != family) {
+            continue;
+        }
         let collection = object(&app, docs_member(family))?;
         for ordinal in 1..=collection_count(&collection)? {
             let doc = item(&collection, "Item", vec![ordinal.into()])?;
@@ -860,5 +1019,90 @@ pub fn live(request: &Request, before_effect: impl Fn() -> Result<()>) -> Result
         return Err("Select a unique Office document ID from docs".into());
     }
     let (family, app, document) = &documents[index];
-    act_live(app, family, document, request, before_effect)
+    with_modal_feedback(app, || {
+        act_live(app, family, document, request, before_effect)
+    })
+}
+
+fn act_family(request: &Request) -> Option<&'static str> {
+    if request.text("op") != "act" {
+        return None;
+    }
+    match request.value("act")["doc"].as_str()?.split(':').nth(1)? {
+        "docx" => Some("docx"),
+        "xlsx" => Some("xlsx"),
+        "pptx" => Some("pptx"),
+        _ => None,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use windows::{
+        Win32::UI::{
+            Input::KeyboardAndMouse::EnableWindow,
+            WindowsAndMessaging::{
+                CreateWindowExW, DestroyWindow, SW_SHOWNOACTIVATE, ShowWindow, WINDOW_EX_STYLE,
+                WS_POPUP,
+            },
+        },
+        core::w,
+    };
+
+    #[test]
+    #[ignore = "requires an interactive desktop for two test-owned windows"]
+    fn identifies_an_enabled_owned_popup_only_while_the_owner_is_disabled() {
+        struct TestWindow(HWND);
+        impl Drop for TestWindow {
+            fn drop(&mut self) {
+                let _ = unsafe { DestroyWindow(self.0) };
+            }
+        }
+        let owner = TestWindow(unsafe {
+            CreateWindowExW(
+                WINDOW_EX_STYLE(0),
+                w!("Static"),
+                w!("Office fixture"),
+                WS_POPUP,
+                -30000,
+                -30000,
+                64,
+                64,
+                None,
+                None,
+                None,
+                None,
+            )
+            .unwrap()
+        });
+        let popup = TestWindow(unsafe {
+            CreateWindowExW(
+                WINDOW_EX_STYLE(0),
+                w!("Static"),
+                w!("Save document"),
+                WS_POPUP,
+                -30000,
+                -30000,
+                64,
+                64,
+                Some(owner.0),
+                None,
+                None,
+                None,
+            )
+            .unwrap()
+        });
+        unsafe {
+            let _ = ShowWindow(owner.0, SW_SHOWNOACTIVATE);
+            let _ = ShowWindow(popup.0, SW_SHOWNOACTIVATE);
+        }
+        assert!(modal_window(owner.0).is_none());
+        unsafe {
+            let _ = EnableWindow(owner.0, false);
+        }
+        assert_eq!(modal_window(owner.0).unwrap().0, "Save document");
+        drop(popup);
+        assert!(modal_window(owner.0).is_none());
+    }
 }

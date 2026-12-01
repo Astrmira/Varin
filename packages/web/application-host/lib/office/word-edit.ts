@@ -104,24 +104,109 @@ export function applyWordRevision(paragraph: XmlElement, selection: string | und
   }
 }
 
+const propertyRevision = new Set(['rPrChange', 'pPrChange', 'tblPrChange', 'tblPrExChange', 'tblGridChange', 'trPrChange', 'tcPrChange', 'sectPrChange']);
+const moveRevision = new Set(['moveFrom', 'moveTo']);
+const cellRevision = new Set(['cellIns', 'cellDel', 'cellMerge']);
+const revisionKind = (name: string) => name === 'ins' || name === 'del' || moveRevision.has(name) || cellRevision.has(name) || propertyRevision.has(name);
+const wordAttribute = (node: XmlElement, name: string) => node.getAttributeNS(WORD_NS, name);
+export const hasWordRevisions = (document: XmlDocument) => Array.from(document.getElementsByTagNameNS(WORD_NS, '*')).some(node => revisionKind(node.localName));
+export const wordRevisionDetails = (element: XmlElement) => Array.from(element.getElementsByTagNameNS(WORD_NS, '*')).filter(node => revisionKind(node.localName)).map(revision => ({
+  kind: revision.localName, author: wordAttribute(revision, 'author') ?? '',
+  text: nodes(revision, revision.localName === 'del' || revision.localName === 'moveFrom' ? 'delText' : 't').map(node => node.textContent ?? '').join(''),
+}));
+
+function mergeParagraphMark(paragraph: XmlElement) {
+  let sibling = paragraph.nextSibling;
+  while (sibling && sibling.nodeType !== 1) sibling = sibling.nextSibling;
+  if (sibling?.localName !== 'p') return;
+  const next = sibling as XmlElement;
+  const props = Array.from(next.childNodes).find(child => child.localName === 'pPr');
+  const before = props?.nextSibling ?? (props ? null : next.firstChild);
+  for (const child of Array.from(paragraph.childNodes)) if (child.localName !== 'pPr') next.insertBefore(child, before);
+  paragraph.parentNode!.removeChild(paragraph);
+}
+
 export function resolveWordRevisions(target: XmlElement, decision: 'accept' | 'reject', author?: string) {
-  const revisions = [...nodes(target, 'ins'), ...nodes(target, 'del')].reverse().filter(node =>
-    author === undefined || node.getAttributeNS(WORD_NS, 'author') === author);
-  for (const revision of revisions) {
+  const document = target.ownerDocument;
+  const selected = Array.from(target.getElementsByTagNameNS(WORD_NS, '*'));
+  const documentOrder = Array.from(document.getElementsByTagNameNS(WORD_NS, '*'));
+  const revisions = new Set(selected.filter(node => revisionKind(node.localName) && (author === undefined || wordAttribute(node, 'author') === author)));
+  const moves = new Map<string, XmlElement[]>();
+  const ranges = new Map<string, { name: string; elements: XmlElement[] }>();
+  for (const node of documentOrder) {
+    const boundary = /^(moveFrom|moveTo)Range(Start|End)$/.exec(node.localName);
+    if (boundary) {
+      const key = `${boundary[1]}:${wordAttribute(node, 'id')}`;
+      if (boundary[2] === 'Start') {
+        const name = wordAttribute(node, 'name');
+        if (!name) continue;
+        const elements = [node];
+        ranges.set(key, { name, elements });
+      } else {
+        const range = ranges.get(key);
+        if (!range) continue;
+        moves.set(range.name, [...(moves.get(range.name) ?? []), ...range.elements, node]);
+        ranges.delete(key);
+      }
+    } else if (moveRevision.has(node.localName)) {
+      for (const [key, range] of ranges) if (key.startsWith(`${node.localName}:`)) range.elements.push(node);
+    }
+  }
+  const selectedMoveMarkers = new Set<XmlElement>();
+  for (const pair of moves.values()) if (pair.some(node => revisions.has(node))) {
+    for (const node of pair) (moveRevision.has(node.localName) ? revisions : selectedMoveMarkers).add(node);
+  }
+  // Resolve nested tracked runs before their enclosing structures or move ranges.
+  for (const revision of documentOrder.reverse()) {
+    if (!revisions.has(revision)) continue;
     const parent = revision.parentNode;
     if (!parent) continue;
-    const deletion = revision.localName === 'del';
-    if (decision === (deletion ? 'reject' : 'accept')) {
-      if (deletion) for (const old of nodes(revision, 'delText')) {
-        const text = wordElement(revision.ownerDocument!, 't');
-        text.setAttribute('xml:space', 'preserve'); text.textContent = old.textContent;
-        old.parentNode!.replaceChild(text, old);
+    const name = revision.localName;
+    if (propertyRevision.has(name)) {
+      if (decision === 'reject') {
+        const old = Array.from(revision.childNodes).find(node => node.localName === parent.localName);
+        if (!old) throw new Error(`The tracked ${parent.localName} properties are missing their original value`);
+        parent.parentNode!.replaceChild(old, parent);
+      } else parent.removeChild(revision);
+      continue;
+    }
+    if (name === 'cellMerge') {
+      const previous = wordAttribute(revision, decision === 'reject' ? 'vMergeOrig' : 'vMerge');
+      const current = nodes(parent, 'vMerge')[0];
+      if (current) parent.removeChild(current);
+      if (previous === 'cont' || previous === 'rest') {
+        const merge = wordElement(document, 'vMerge');
+        wordAttr(merge, 'val', previous === 'cont' ? 'continue' : 'restart');
+        parent.insertBefore(merge, revision);
+      }
+      parent.removeChild(revision);
+      continue;
+    }
+    const deletion = name === 'del' || name === 'moveFrom' || name === 'cellDel';
+    const keep = decision === (deletion ? 'reject' : 'accept');
+    if (parent.localName === 'trPr' || cellRevision.has(name)) {
+      const container = parent.parentNode;
+      if (!keep && container?.parentNode) container.parentNode.removeChild(container);
+      else parent.removeChild(revision);
+      continue;
+    }
+    if (parent.localName === 'rPr' && parent.parentNode?.localName === 'pPr' && parent.parentNode.parentNode?.localName === 'p') {
+      parent.removeChild(revision);
+      if (!keep) mergeParagraphMark(parent.parentNode.parentNode);
+      continue;
+    }
+    if (keep) {
+      if (deletion) for (const leaf of [...nodes(revision, 'delText'), ...nodes(revision, 'delInstrText')]) {
+        const text = wordElement(document, leaf.localName === 'delText' ? 't' : 'instrText');
+        text.setAttribute('xml:space', 'preserve'); text.textContent = leaf.textContent;
+        leaf.parentNode!.replaceChild(text, leaf);
       }
       while (revision.firstChild) parent.insertBefore(revision.firstChild, revision);
     }
     parent.removeChild(revision);
   }
-  return revisions.length;
+  for (const marker of selectedMoveMarkers) marker.parentNode?.removeChild(marker);
+  return revisions.size;
 }
 
 export function markWordComment(paragraph: XmlElement, id: string, selection?: string) {

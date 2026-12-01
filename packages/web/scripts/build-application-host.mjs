@@ -180,6 +180,7 @@ try {
   };
   if (fs.existsSync(driverSource)) {
     fs.mkdirSync(driverDest, { recursive: true });
+    fs.copyFileSync(path.join(driverSource, 'office_candidate.py'), path.join(driverDest, 'office_candidate.py'));
     const platform = process.env.VARIN_TARGET_PLATFORM || process.platform;
     if (platform === 'win32') {
       buildWindowsComputerHelper({ destination: path.join(driverDest, 'windows') });

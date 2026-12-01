@@ -1,4 +1,4 @@
-import { expect, it } from 'vitest';
+import { expect, it, vi } from 'vitest';
 import { createHash } from 'node:crypto';
 import type { WebSnapshotRef } from '@varin/protocol';
 import type { WebMaterialStore, WebSnapshotDraft } from '../materials/web-materials.js';
@@ -7,6 +7,7 @@ import type { OfficeRenderer } from './renderer.js';
 import { createOfficeFile } from './create.js';
 import { createOfficeReader } from './reader.js';
 import { readDocumentMaterial } from '../materials/document-material.js';
+import { createMaterialStoreFixture } from '../materials/web-materials.test-helper.js';
 
 it('reads Office body by path and snapshot, continues exact object pages, and keeps explicit overview and view conflicts clear', async () => {
   const bytes = await createOfficeFile({ format: 'docx', blocks: [
@@ -45,4 +46,29 @@ it('reads Office body by path and snapshot, continues exact object pages, and ke
   expect((await read(page.nextRead))).toMatchObject({ status: 'ok', markdown: 'Second paragraph' });
   expect(await read({ snapshotId: first.snapshot!.snapshotId, view: 'overview', office: { view: 'content' } })).toMatchObject({ status: 'failed', reason: expect.stringContaining('Conflicting') });
   expect(await read({ snapshotId: first.snapshot!.snapshotId, view: 'page-image', office: { objectId: 'selected-object' } })).toMatchObject({ status: 'failed', reason: expect.stringContaining('content selectors') });
+});
+
+it('retains distinct legacy conversions across readers and invalidates a previous engine version', async () => {
+  const store = createMaterialStoreFixture();
+  const bytes = await createOfficeFile({ format:'docx', blocks:[{ kind:'paragraph', text:'Converted body' }] }, async () => Buffer.alloc(0));
+  let version = 'first';
+  const convert = vi.fn(async () => ({ bytes, engine: { name:'Fixture', version } }));
+  const renderer = { conversionVersion: async () => version, convert } as unknown as OfficeRenderer;
+  const reader = () => createOfficeReader({ materials:store.reopen(), renderer, pdf:{} as DocumentReader });
+  const context = { workspaceId:'ws', authority: { kind:'thread' as const, owningWorkspaceId:'ws', threadId:'thread' } };
+  const source = (name: string, text = name) => ({ sourceUrl:`file:///${name}.rtf`, source:Buffer.from(`{\\rtf1 ${text}}`) });
+  const first = await reader().load({}, context, {}, source('first'));
+  const second = await reader().load({}, context, {}, source('second'));
+  expect(first.snapshot.snapshotId).not.toBe(second.snapshot.snapshotId);
+  expect((await reader().load({}, context, {}, source('first'))).snapshot.snapshotId).toBe(first.snapshot.snapshotId);
+  expect(convert).toHaveBeenCalledTimes(2);
+  const changed = await reader().load({}, context, {}, source('first','New bytes'));
+  expect(changed.snapshot.snapshotId).not.toBe(first.snapshot.snapshotId);
+  version = 'next';
+  const upgraded = await reader().load({}, context, {}, source('first'));
+  expect(upgraded.snapshot.snapshotId).not.toBe(first.snapshot.snapshotId);
+  expect(upgraded.conversion).toMatchObject({ version:'next' });
+  const other = await reader().load({}, {...context, authority:{...context.authority, threadId:'other'}}, {}, source('first'));
+  expect(other.snapshot.snapshotId).not.toBe(upgraded.snapshot.snapshotId);
+  expect(convert).toHaveBeenCalledTimes(5);
 });

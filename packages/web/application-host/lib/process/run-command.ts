@@ -1,11 +1,11 @@
 import { stat } from "node:fs/promises";
-import { delimiter, isAbsolute, join, sep } from "node:path";
+import { delimiter, isAbsolute, join, resolve, sep } from "node:path";
 import { launchOwnedProcess, managedExitConfirmed, terminateOwnedProcess, waitForManagedExit,
   type ManagedProcessOwner, type ManagedSpawn } from "./types.js";
 const aborted = (signal?: AbortSignal): unknown => signal?.reason ?? new DOMException("Process cancelled", "AbortError");
 const throwIfAborted = (signal?: AbortSignal): void => { if (signal?.aborted) throw aborted(signal); };
 
-export const executableExists = async (command: string): Promise<boolean> => {
+export const resolveExecutable = async (command: string): Promise<string | undefined> => {
   const extensions = process.platform === "win32" ? (process.env.PATHEXT ?? ".COM;.EXE;.BAT;.CMD").split(";") : [""];
   const names = process.platform === "win32" && !extensions.some((extension) => command.toLowerCase().endsWith(extension.toLowerCase()))
     ? [command, ...extensions.map((extension) => command + extension)] : [command];
@@ -13,13 +13,15 @@ export const executableExists = async (command: string): Promise<boolean> => {
   for (const directory of directories) {
     for (const name of names) {
       try {
-        const file = await stat(directory ? join(directory, name) : name);
-        if (file.isFile() && (process.platform === "win32" || (file.mode & 0o111) !== 0)) return true;
+        const candidate = directory ? join(directory, name) : name;
+        const file = await stat(candidate);
+        if (file.isFile() && (process.platform === "win32" || (file.mode & 0o111) !== 0)) return resolve(candidate);
       } catch { /* continue along PATH */ }
     }
   }
-  return false;
+  return undefined;
 };
+export const executableExists = async (command: string): Promise<boolean> => !!await resolveExecutable(command);
 
 export interface ProcessDirectoryState { safeToRemove: boolean; onLateExitConfirmed?(): Promise<void> }
 

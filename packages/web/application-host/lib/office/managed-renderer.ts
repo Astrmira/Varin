@@ -14,6 +14,14 @@ export function createManagedOfficeRenderer(
   });
   return {
     environment,
+    conversionVersion: (format, signal) => targets.withSourceUse(owner, async () => {
+      const target = await targets.forwardTarget(owner, signal);
+      const client = targets.clientFor(target);
+      try {
+        const result: { version?: string } = await client.request(`/office/conversion-version?source=${encodeURIComponent(format)}`, { method: 'GET', ...(signal ? {signal} : {}) });
+        return result.version;
+      } catch { signal?.throwIfAborted(); return undefined; }
+    }, signal),
     recalculationAvailable: async () => (await environment()).formats.xlsx.recalculate,
     convert: (bytes, sourceFormat, format, signal, edits) => targets.withSourceUse(owner, async () => {
       const target = await targets.forwardTarget(owner, signal);
