@@ -2,6 +2,7 @@ import React from 'react';
 import { create } from 'zustand';
 import { devtools } from 'zustand/middleware';
 import type {
+  GitAPI as RuntimeGitAPI,
   GitStatus,
   GitBranch,
   GitLogResponse,
@@ -81,21 +82,7 @@ interface GitStore {
   resetForRuntimeSwitch: (runtimeKey: string) => void;
 }
 
-interface GitFileDiffResponse {
-  original: string;
-  modified: string;
-  path: string;
-  isBinary?: boolean;
-}
-
-interface GitAPI {
-  checkIsGitRepository: (directory: string) => Promise<boolean>;
-  getGitStatus: (directory: string, options?: { mode?: 'light' }) => Promise<GitStatus>;
-  getGitBranches: (directory: string) => Promise<GitBranch>;
-  getGitLog: (directory: string, options?: { maxCount?: number }) => Promise<GitLogResponse>;
-  getCurrentGitIdentity: (directory: string) => Promise<GitIdentitySummary | null>;
-  getGitFileDiff: (directory: string, options: { path: string }) => Promise<GitFileDiffResponse>;
-}
+type GitAPI = Pick<RuntimeGitAPI, 'checkIsGitRepository' | 'getGitStatus' | 'getGitBranches' | 'getGitLog' | 'getCurrentGitIdentity' | 'getGitFileDiff'>;
 
 const inFlightDiffFetchesByDirectory = new Map<string, Set<string>>();
 const diffFetchGenerationByDirectory = new Map<string, number>();

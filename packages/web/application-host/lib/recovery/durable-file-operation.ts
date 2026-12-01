@@ -140,12 +140,25 @@ export type FileWriteReceipt =
   | { status: 'applied'; state: Extract<RecoveryState, { kind: 'regular-file' }>; format?: VarinTextFormat }
   | { status: 'conflict' };
 
+export type DocumentPathChange =
+  | { kind: 'move'; to: string }
+  | { kind: 'delete' };
+
+export type DocumentPathReceipt =
+  | { status: 'moved'; state: Extract<RecoveryState, { kind: 'regular-file' }>; replayed: boolean }
+  | { status: 'deleted'; replayed: boolean }
+  | { status: 'missing' | 'conflict' | 'target-exists' };
+
 export interface HostFileResourceBackend {
   /** Observe/reconcile the original durable write, never dispatch a new write. */
   readWriteReceipt?(identity: RecoveryIdentity, operationId: string): Promise<FileWriteReceipt | null>;
   writeText(identity: RecoveryIdentity, relativePath: string, options: DocumentTextWriteOptions): Promise<
     FileWriteReceipt | { status: 'existing' }
   >;
+  changeDocumentPath(
+    identity: RecoveryIdentity, relativePath: string, change: DocumentPathChange,
+    options: { expectedRevision: string; operationId: string },
+  ): Promise<DocumentPathReceipt>;
   gateFor(identity: RecoveryIdentity): HostResourceOperationGate;
   captureDetailed(
     identity: RecoveryIdentity,

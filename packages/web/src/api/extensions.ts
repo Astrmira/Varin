@@ -1,3 +1,4 @@
+import { parseSseStream } from '@varin/application-client';
 import {
   parseVarinRuntimeContractResult,
   parseVarinSurfaceServiceLeaseEvent,
@@ -160,38 +161,14 @@ export const createWebExtensionsAPI = (): ExtensionsAPI => ({
       await response.body?.cancel().catch(() => undefined);
       throw new Error('Varin Surface service lease response is not an event stream');
     }
-    const reader = response.body.getReader();
-    const abortReader = (): void => { void reader.cancel(signal?.reason).catch(() => undefined); };
-    signal?.addEventListener('abort', abortReader, { once: true });
-    const decoder = new TextDecoder();
-    let buffer = '';
-    let data: string[] = [];
-    const acceptLine = (line: string): void => {
-      if (!line) {
-        if (data.length) onEvent(parseVarinSurfaceServiceLeaseEvent(JSON.parse(data.join('\n'))));
-        data = [];
-      } else if (line.startsWith('data:')) data.push(line.slice(5).replace(/^ /, ''));
-    };
     try {
-      for (;;) {
-        signal?.throwIfAborted();
-        const { value, done } = await reader.read();
-        signal?.throwIfAborted();
-        buffer += decoder.decode(value, { stream: !done });
-        let end: number;
-        while ((end = buffer.indexOf('\n')) !== -1) {
-          acceptLine(buffer.slice(0, end).replace(/\r$/, ''));
-          buffer = buffer.slice(end + 1);
-        }
-        if (done) {
-          if (buffer || data.length) throw new Error('Varin Surface service lease stream ended with an incomplete event');
-          return;
-        }
-      }
+      signal?.throwIfAborted();
+      await parseSseStream(response.body, ({ data }) => {
+        onEvent(parseVarinSurfaceServiceLeaseEvent(JSON.parse(data)));
+      }, { signal, requireCompleteEvent: true });
+      signal?.throwIfAborted();
     } finally {
-      signal?.removeEventListener('abort', abortReader);
-      await reader.cancel().catch(() => undefined);
-      reader.releaseLock();
+      await response.body.cancel().catch(() => undefined);
     }
   },
   prepareCandidate: async (extensionId, candidateIntegrity, signal) => {

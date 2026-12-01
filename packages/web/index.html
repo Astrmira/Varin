@@ -68,10 +68,11 @@
       const applyStoredMobileKeyboardMode = () => {
         let mode = 'resize-content';
         try {
-          mode = normalizeMobileKeyboardMode(localStorage.getItem(mobileKeyboardModeStorageKey), 'resize-content');
-          if (mode === 'resize-content') {
-            localStorage.removeItem(mobileKeyboardModeStorageKey);
-          }
+          const preferences = JSON.parse(localStorage.getItem('varin.device-preferences.v1') || 'null');
+          mode = normalizeMobileKeyboardMode(
+            preferences?.values?.mobileKeyboardMode ?? (preferences?.importedHost ? null : localStorage.getItem(mobileKeyboardModeStorageKey)),
+            'resize-content',
+          );
         } catch {
           mode = 'resize-content';
         }

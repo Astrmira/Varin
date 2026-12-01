@@ -21,10 +21,11 @@ import React from 'react';
 import { useI18n } from '@/lib/i18n';
 import type { PairingConnectionPayload, PairingEndpointCandidate } from '@/lib/connectionPayload';
 import { isCapacitorApp } from '@/lib/platform';
-import { adoptRelayTunnel, isRelayModeActive } from '@/lib/relay/runtime-tunnel';
+import { adoptRelayTunnel, getActiveRelayTunnel, isRelayModeActive } from '@/lib/relay/runtime-tunnel';
 import { createRelayTunnelClient } from '@/lib/relay/tunnel-client';
 import { runtimeFetch } from '@varin/application-client';
 import { getRuntimeApiBaseUrl, getRuntimeKey, getRuntimeEndpointGeneration, switchRuntimeEndpointSafely } from '@varin/application-client';
+import { parseThreadDeepLinkHostKey } from './threadDeepLinkNavigation';
 
 const MOBILE_CONNECTIONS_STORAGE_KEY = 'varin.mobile.connections.v1';
 const MOBILE_SECURE_STORAGE_PREFIX = 'varin.mobile.';
@@ -501,6 +502,9 @@ const switchToRelayRuntime = (
       // completed. The commit then reuses this already-authenticated tunnel.
       if (liveTunnel) adoptRelayTunnel(descriptor, liveTunnel);
     },
+  }).catch(error => {
+    if (liveTunnel && liveTunnel !== getActiveRelayTunnel()) liveTunnel.close();
+    throw error;
   });
 };
 
@@ -1699,10 +1703,9 @@ export const useMobileConnection = (onConnected: () => void): UseMobileConnectio
 
 /** Restore a notification/widget's registered Host using only saved connection metadata. */
 export const connectMobileDeepLinkHost = async (hostKey: string): Promise<boolean> => {
-  let requested: unknown;
-  try { requested = JSON.parse(hostKey); } catch { return false; }
-  if (!Array.isArray(requested) || requested.length !== 2 || requested.some(part => typeof part !== 'string')) return false;
-  const runtimeKey = requested[1] as string;
+  const requested = parseThreadDeepLinkHostKey(hostKey);
+  if (!requested) return false;
+  const { runtimeKey } = requested;
   const candidate = readConnections().find(connection => secureTokenKeyOf(connection) === runtimeKey);
   if (!candidate) return false;
   if (getRuntimeKey() === runtimeKey) return true;

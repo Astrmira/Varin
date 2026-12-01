@@ -1219,6 +1219,7 @@ pub trait PreparedToolCall: Send {
         cancel: &CancellationToken,
     ) -> Result<Option<crate::execution_capacity::AdmissionControlGuard>, ExecutionError>;
     fn supports_policy_read(&self, contract: &ToolContract) -> bool;
+    /// Check current authority after resource admission, immediately before dispatch.
     fn authorize(
         &self,
         context: &ToolExecutionContext,
@@ -1601,6 +1602,27 @@ pub trait Persistence: Send + Sync + 'static {
 
     fn goal_tool_allowed(&self, _c: &ToolExecutionContext) -> Result<bool, ExecutionError> {
         Ok(true)
+    }
+    /// Commit dispatch only if the invocation can still run. The production Catalog
+    /// checks Goal and Bot state in its dispatch transaction.
+    fn dispatch_tool(
+        &self,
+        run_id: &str,
+        context: &ToolExecutionContext,
+        epoch: u64,
+        executor_owner: ExecutorOwner,
+    ) -> Result<(), ExecutionError> {
+        if !self.goal_tool_allowed(context)? {
+            return Err(ExecutionError::new("dispatch_cancelled", "Tool dispatch was cancelled"));
+        }
+        self.commit(
+            run_id,
+            epoch,
+            &ExecutionRecord::ToolDispatched {
+                context: context.clone(),
+                executor_owner,
+            },
+        )
     }
     fn goal_context(
         &self,

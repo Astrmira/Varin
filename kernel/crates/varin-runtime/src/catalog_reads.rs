@@ -26,6 +26,7 @@ impl Catalog {
             event_observers: self.event_observers.clone(),
             attention_cache: Default::default(),
             context_inspections: Default::default(),
+            context_readers: self.context_readers.clone(),
         })
     }
 

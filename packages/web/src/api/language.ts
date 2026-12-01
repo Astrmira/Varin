@@ -28,7 +28,7 @@ import type {
 } from '@varin/application-client';
 import type { JsonValue } from '@varin/extension-contract';
 import { LanguageServicesError, parseLanguageServicesFailureReason } from '@varin/application-client';
-import { runtimeFetch } from '@varin/application-client';
+import { parseSseStream, runtimeFetch } from '@varin/application-client';
 import {
   getRuntimeEndpointGeneration,
   subscribeRuntimeEndpointWillChange,
@@ -66,29 +66,13 @@ const readSseEvents = async (
   listener: (event: VarinLanguageServiceEvent) => void,
   signal: AbortSignal,
 ): Promise<void> => {
-  const reader = response.body?.getReader();
-  if (!reader) throw new LanguageServicesError('Language event stream is unavailable', { reason: 'failed' });
-  const decoder = new TextDecoder();
-  let buffer = '';
-  try {
-    while (!signal.aborted) {
-      const { done, value } = await reader.read();
-      if (done) break;
-      buffer += decoder.decode(value, { stream: true });
-      const chunks = buffer.split('\n\n');
-      buffer = chunks.pop() ?? '';
-      for (const chunk of chunks) {
-        const line = chunk.split('\n').find((entry) => entry.startsWith('data: '));
-        if (!line) continue;
-        const event = JSON.parse(line.slice(6)) as VarinLanguageServiceEvent;
-        if (event && typeof event === 'object' && 'content' in event) continue;
-        listener(event);
-      }
-    }
-  } finally {
-    await reader.cancel().catch(() => {});
-    reader.releaseLock();
-  }
+  if (!response.body) throw new LanguageServicesError('Language event stream is unavailable', { reason: 'failed' });
+  await parseSseStream(response.body, ({ data }) => {
+    if (!data) return;
+    const event = JSON.parse(data) as VarinLanguageServiceEvent;
+    if (event && typeof event === 'object' && 'content' in event) return;
+    listener(event);
+  }, { signal });
 };
 
 const feature = <T>(method: string, request: VarinLanguageFeatureRequest) => (

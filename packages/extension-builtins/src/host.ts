@@ -2,19 +2,8 @@ import { existsSync } from "node:fs";
 import { fileURLToPath } from "node:url";
 export { bundledLanguageProviders, bundledTypescriptProvider } from './language-providers.js';
 import {
-  VARIN_BUILTIN_CODE_EXCHANGE_EXTENSION_ID,
   VARIN_BUILTIN_LANGUAGE_SERVERS_EXTENSION_ID,
-  VARIN_BUILTIN_CONTEXT_FRAGMENTS_EXTENSION_ID,
-  VARIN_BUILTIN_COMPUTER_EXTENSION_ID,
-  VARIN_BUILTIN_ENVIRONMENT_FORWARD_EXTENSION_ID,
-  VARIN_BUILTIN_WEB_EXTENSION_ID,
-  VARIN_BUILTIN_OFFICE_EXTENSION_ID,
-  VARIN_BUILTIN_BROWSER_EXTENSION_ID,
-  VARIN_BUILTIN_RESEARCH_DISCOVERY_EXTENSION_ID,
-  VARIN_BUILTIN_IMAGES_EXTENSION_ID,
-  VARIN_BUILTIN_INTERACTIVE_UI_EXTENSION_ID,
-  VARIN_BUILTIN_SCRIPT_EXTENSION_ID,
-  VARIN_BUILTIN_RUNTIME_CONTRACTS_EXTENSION_ID,
+  VARIN_BUILTIN_EXTENSION_DEFINITIONS,
   VARIN_BUILTIN_TYPESCRIPT_LANGUAGE_EXTENSION_ID,
   VARIN_BUILTIN_WORKSPACE_RECOVERY_EXTENSION_ID,
 } from "./index.js";
@@ -22,6 +11,7 @@ import {
 const ASAR_DIRECTORY_SEGMENT = /(^|[\\/])([^\\/]+\.asar)([\\/])/i;
 
 export const VARIN_BUILTIN_ARTIFACT_FINGERPRINT_FILE = "varin-builtin-fingerprint.txt";
+export const VARIN_BUILTIN_HOST_DECLARATION_FILE = 'varin-host-binding.json';
 
 /**
  * Electron keeps the logical module URL inside app.asar even when electron-builder
@@ -44,18 +34,9 @@ export const resolveVarinBuiltinPackageRoot = (
 };
 
 export const VARIN_BUILTIN_EXTENSION_PACKAGE_ROOTS: ReadonlyMap<string, string> = new Map([
-  [VARIN_BUILTIN_OFFICE_EXTENSION_ID, resolveVarinBuiltinPackageRoot(fileURLToPath(new URL('./builtin-packages/office/', import.meta.url)))],
-  [VARIN_BUILTIN_BROWSER_EXTENSION_ID, resolveVarinBuiltinPackageRoot(fileURLToPath(new URL('./builtin-packages/browser/', import.meta.url)))],
-  [VARIN_BUILTIN_CODE_EXCHANGE_EXTENSION_ID, resolveVarinBuiltinPackageRoot(fileURLToPath(new URL('./builtin-packages/code-exchange/', import.meta.url)))],
-  [VARIN_BUILTIN_IMAGES_EXTENSION_ID, resolveVarinBuiltinPackageRoot(fileURLToPath(new URL('./builtin-packages/images/', import.meta.url)))],
-  [VARIN_BUILTIN_INTERACTIVE_UI_EXTENSION_ID, resolveVarinBuiltinPackageRoot(fileURLToPath(new URL('./builtin-packages/interactive-ui/', import.meta.url)))],
-  [VARIN_BUILTIN_ENVIRONMENT_FORWARD_EXTENSION_ID, resolveVarinBuiltinPackageRoot(fileURLToPath(new URL("./builtin-packages/environment-forward/", import.meta.url)))],
-  [VARIN_BUILTIN_RESEARCH_DISCOVERY_EXTENSION_ID, resolveVarinBuiltinPackageRoot(fileURLToPath(new URL("./builtin-packages/research-discovery/", import.meta.url)))],
-  [VARIN_BUILTIN_WEB_EXTENSION_ID, resolveVarinBuiltinPackageRoot(fileURLToPath(new URL("./builtin-packages/web/", import.meta.url)))],
-  [VARIN_BUILTIN_RUNTIME_CONTRACTS_EXTENSION_ID, resolveVarinBuiltinPackageRoot(fileURLToPath(new URL("./builtin-packages/runtime-contracts/", import.meta.url)))],
-  [VARIN_BUILTIN_SCRIPT_EXTENSION_ID, resolveVarinBuiltinPackageRoot(fileURLToPath(new URL("./builtin-packages/scripts/", import.meta.url)))],
-  [VARIN_BUILTIN_COMPUTER_EXTENSION_ID, resolveVarinBuiltinPackageRoot(fileURLToPath(new URL("./builtin-packages/computer/", import.meta.url)))],
-  [VARIN_BUILTIN_CONTEXT_FRAGMENTS_EXTENSION_ID, resolveVarinBuiltinPackageRoot(fileURLToPath(new URL("./builtin-packages/context-fragments/", import.meta.url)))],
+  ...VARIN_BUILTIN_EXTENSION_DEFINITIONS.flatMap(({ manifest, hostDeclarationDirectory }) => hostDeclarationDirectory
+    ? [[manifest.id, resolveVarinBuiltinPackageRoot(fileURLToPath(new URL(`./builtin-packages/${hostDeclarationDirectory}/`, import.meta.url)))] as const]
+    : []),
   [
     VARIN_BUILTIN_LANGUAGE_SERVERS_EXTENSION_ID,
     resolveVarinBuiltinPackageRoot(

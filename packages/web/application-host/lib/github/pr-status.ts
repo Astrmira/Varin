@@ -1,15 +1,14 @@
 import { stat } from 'node:fs/promises';
 import { getRemotes, getStatus } from '../git/index.js';
 import { resolveGitHubRepoFromDirectory } from './repo/index.js';
+import { getRepoMetadata } from './repo/fork-detection.js';
 import { noteIfGitHubRateLimit } from './rate-limit.js';
 import type { Octokit } from '@octokit/rest';
 import type { GitHubRepoRef } from './types.js';
 
 type PullListItem = Awaited<ReturnType<Octokit['rest']['pulls']['list']>>['data'][number];
 type PullRequest = PullListItem | Awaited<ReturnType<Octokit['rest']['pulls']['get']>>['data'];
-type RepoMetadata = Awaited<ReturnType<Octokit['rest']['repos']['get']>>['data'];
 type PullState = 'open' | 'closed';
-interface TimedValue<Value> { data: Value; fetchedAt: number }
 interface RemoteCandidate { remoteName: string; repo: GitHubRepoRef }
 interface RankedCandidate extends RemoteCandidate { priority: number }
 interface PullsCacheEntry {
@@ -34,9 +33,20 @@ const directoryExists = async (dir: string): Promise<boolean> => {
   }
 };
 
-const REPO_DEFAULT_BRANCH_TTL_MS = 5 * 60_000;
-const defaultBranchCache = new Map<string, { defaultBranch: string | null; fetchedAt: number }>();
-const repoMetadataCache = new Map<string, TimedValue<RepoMetadata | null>>();
+const newPrScope = () => ({
+  repoPullsCache: new Map<string, PullsCacheEntry>(),
+  disabledSearches: new Map<string, number>(),
+  searchMisses: new Map<string, number>(),
+});
+const prScopes = new WeakMap<Octokit, ReturnType<typeof newPrScope>>();
+const getPrScope = (octokit: Octokit) => {
+  let scope = prScopes.get(octokit);
+  if (!scope) {
+    scope = newPrScope();
+    prScopes.set(octokit, scope);
+  }
+  return scope;
+};
 
 const normalizeText = (value: unknown): string => typeof value === 'string' ? value.trim() : '';
 const normalizeLower = (value: unknown): string => normalizeText(value).toLowerCase();
@@ -187,76 +197,11 @@ const buildSourceMatcher = (sourceCandidates: RankedCandidate[]) => {
 };
 
 const getRepoDefaultBranch = async (octokit: Octokit, repo: GitHubRepoRef): Promise<string | null> => {
-  const repoKey = normalizeRepoKey(repo?.owner, repo?.repo);
-  if (!repoKey) {
-    return null;
-  }
-
-  const cached = defaultBranchCache.get(repoKey);
-  if (cached && Date.now() - cached.fetchedAt < REPO_DEFAULT_BRANCH_TTL_MS) {
-    return cached.defaultBranch;
-  }
-
-  // Reuse the full repo metadata if it was already fetched (expandRepoNetwork
-  // calls getRepoMetadata for every candidate before the default-branch loop).
-  // This avoids a redundant repos.get per repo — fewer serial GitHub calls means
-  // less exposure to secondary-rate-limiting that makes PR status slow.
-  const metaCached = repoMetadataCache.get(repoKey);
-  if (metaCached && Date.now() - metaCached.fetchedAt < REPO_DEFAULT_BRANCH_TTL_MS) {
-    const defaultBranch = normalizeText(metaCached.data?.default_branch) || null;
-    defaultBranchCache.set(repoKey, { defaultBranch, fetchedAt: Date.now() });
-    return defaultBranch;
-  }
-
   try {
-    const response = await octokit.rest.repos.get({
-      owner: repo.owner,
-      repo: repo.repo,
-    });
-    const defaultBranch = normalizeText(response?.data?.default_branch) || null;
-    defaultBranchCache.set(repoKey, {
-      defaultBranch,
-      fetchedAt: Date.now(),
-    });
-    return defaultBranch;
-  } catch (error) {
-    noteIfGitHubRateLimit(error);
+    const metadata = await getRepoMetadata(octokit, repo);
+    return normalizeText(metadata?.default_branch) || null;
+  } catch {
     return null;
-  }
-};
-
-const getRepoMetadata = async (octokit: Octokit, repo: GitHubRepoRef): Promise<RepoMetadata | null> => {
-  const repoKey = normalizeRepoKey(repo?.owner, repo?.repo);
-  if (!repoKey) {
-    return null;
-  }
-
-  const cached = repoMetadataCache.get(repoKey);
-  if (cached && Date.now() - cached.fetchedAt < REPO_DEFAULT_BRANCH_TTL_MS) {
-    return cached.data;
-  }
-
-  try {
-    const response = await octokit.rest.repos.get({
-      owner: repo.owner,
-      repo: repo.repo,
-    });
-    const data = response?.data ?? null;
-    repoMetadataCache.set(repoKey, {
-      data,
-      fetchedAt: Date.now(),
-    });
-    return data;
-  } catch (error) {
-    noteIfGitHubRateLimit(error);
-    if (errorStatus(error) === 403 || errorStatus(error) === 404) {
-      repoMetadataCache.set(repoKey, {
-        data: null,
-        fetchedAt: Date.now(),
-      });
-      return null;
-    }
-    throw error;
   }
 };
 
@@ -358,9 +303,10 @@ const safeListPulls = async (
 // per-branch query fans. In-flight requests coalesce so concurrent branch
 // resolutions share a single GitHub call.
 const REPO_PULLS_CACHE_TTL_MS = 45_000;
-const repoPullsCache = new Map<string, PullsCacheEntry>();
-
-export const invalidateRepoPullsCache = (owner: unknown, repo: unknown): void => {
+export const invalidateRepoPullsCache = (octokit: Octokit, owner: unknown, repo: unknown): void => {
+  const scope = prScopes.get(octokit);
+  if (!scope) return;
+  const { repoPullsCache, searchMisses } = scope;
   const prefix = `${normalizeText(owner)}/${normalizeText(repo)}::`;
   for (const key of repoPullsCache.keys()) {
     if (key.startsWith(prefix)) {
@@ -369,10 +315,10 @@ export const invalidateRepoPullsCache = (owner: unknown, repo: unknown): void =>
   }
   // A just-created PR must also clear remembered search misses for this repo.
   const repoNameLower = normalizeText(repo).toLowerCase();
-  for (const key of _searchMissCache.keys()) {
+  for (const key of searchMisses.keys()) {
     const [repoPart] = key.split('::');
     if (repoPart && repoPart.split(',').includes(repoNameLower)) {
-      _searchMissCache.delete(key);
+      searchMisses.delete(key);
     }
   }
 };
@@ -383,6 +329,7 @@ const getRepoPulls = (
   state: PullState,
   { force = false }: { force?: boolean } = {},
 ): Promise<{ complete: boolean; fetchedAt: number; prs: PullRequest[] }> => {
+  const { repoPullsCache } = getPrScope(octokit);
   const key = `${normalizeText(repo.owner)}/${normalizeText(repo.repo)}::${state}`;
   const cached = repoPullsCache.get(key);
   if (cached?.promise) {
@@ -401,10 +348,10 @@ const getRepoPulls = (
     // `complete` means the first page held everything, so a miss is
     // authoritative: this repo has no PR in this state for any branch.
     const entry = { fetchedAt: Date.now(), prs, complete: prs.length < 100 };
-    repoPullsCache.set(key, entry);
+    if (repoPullsCache.get(key)?.promise === promise) repoPullsCache.set(key, entry);
     return entry;
   }).catch((error) => {
-    repoPullsCache.delete(key);
+    if (repoPullsCache.get(key)?.promise === promise) repoPullsCache.delete(key);
     throw error;
   });
   repoPullsCache.set(key, { promise });
@@ -434,7 +381,6 @@ const parseRepoFromApiUrl = (value: unknown): { owner: string; repo: string } | 
 };
 
 // Track repos where the GitHub Search API returned 403 (token lacks scope for that org)
-const _searchApiDisabledRepos = new Map<string, number>();
 const SEARCH_API_RETRY_MS = 5 * 60 * 1000; // retry after 5 minutes
 
 // The Search API has its own tiny quota (30/min). A branch that has no PR
@@ -442,15 +388,13 @@ const SEARCH_API_RETRY_MS = 5 * 60 * 1000; // retry after 5 minutes
 // change within minutes, so remember it per repo+branch and back off.
 const SEARCH_MISS_RETRY_MS = 10 * 60 * 1000;
 const SEARCH_MISS_CACHE_MAX_ENTRIES = 500;
-const _searchMissCache = new Map<string, number>();
-
-const rememberSearchMiss = (key: string): void => {
-  _searchMissCache.delete(key);
-  _searchMissCache.set(key, Date.now());
-  if (_searchMissCache.size > SEARCH_MISS_CACHE_MAX_ENTRIES) {
-    const oldest = _searchMissCache.keys().next().value;
+const rememberSearchMiss = (searchMisses: Map<string, number>, key: string): void => {
+  searchMisses.delete(key);
+  searchMisses.set(key, Date.now());
+  if (searchMisses.size > SEARCH_MISS_CACHE_MAX_ENTRIES) {
+    const oldest = searchMisses.keys().next().value;
     if (oldest !== undefined) {
-      _searchMissCache.delete(oldest);
+      searchMisses.delete(oldest);
     }
   }
 };
@@ -460,17 +404,18 @@ const searchFallbackPr = async ({ octokit, branch, repoNames }: {
   octokit: Octokit;
   repoNames: string[];
 }): Promise<{ pr: PullRequest; repo: GitHubRepoRef } | null> => {
+  const { disabledSearches, searchMisses } = getPrScope(octokit);
   // Build a repo key to check/store 403 status per-repo
   const repoKey = [...repoNames].sort().join(',').toLowerCase();
 
   // Skip if this repo set returned 403 recently
-  const disabledAt = _searchApiDisabledRepos.get(repoKey);
+  const disabledAt = disabledSearches.get(repoKey);
   if (disabledAt && Date.now() - disabledAt < SEARCH_API_RETRY_MS) {
     return null;
   }
 
   const missKey = `${repoKey}::${normalizeText(branch)}`;
-  const missedAt = _searchMissCache.get(missKey);
+  const missedAt = searchMisses.get(missKey);
   if (missedAt && Date.now() - missedAt < SEARCH_MISS_RETRY_MS) {
     return null;
   }
@@ -485,11 +430,11 @@ const searchFallbackPr = async ({ octokit, branch, repoNames }: {
         per_page: 20,
       });
       // If we get here, search API works for this repo — clear the disabled flag
-      _searchApiDisabledRepos.delete(repoKey);
+      disabledSearches.delete(repoKey);
     } catch (error) {
       noteIfGitHubRateLimit(error);
       if (errorStatus(error) === 403) {
-        _searchApiDisabledRepos.set(repoKey, Date.now());
+        disabledSearches.set(repoKey, Date.now());
         return null;
       }
       if (errorStatus(error) === 404) {
@@ -534,7 +479,7 @@ const searchFallbackPr = async ({ octokit, branch, repoNames }: {
     }
   }
 
-  rememberSearchMiss(missKey);
+  rememberSearchMiss(searchMisses, missKey);
   return null;
 };
 

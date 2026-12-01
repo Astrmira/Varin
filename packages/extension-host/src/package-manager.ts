@@ -31,7 +31,7 @@ import {
   VARIN_BUILTIN_ARTIFACT_FINGERPRINT_FILE,
   VARIN_BUILTIN_EXTENSION_PACKAGE_ROOTS,
 } from "@varin/extension-builtins/host";
-import type { VarinBuiltinExtensionDefinition } from "@varin/extension-builtins";
+import { varinBuiltinDefinition, type VarinBuiltinExtensionDefinition } from "@varin/extension-builtins";
 import { ExtensionArtifactStore } from "./artifact-store.js";
 import type { BrokeredHostEntrypointArtifact } from "./artifact-store.js";
 import { ExtensionCatalogRevisionConflictError } from "./errors.js";
@@ -76,10 +76,18 @@ export class ExtensionPackageManager {
     const distributionFingerprint = await this.artifacts.builtinDistributionFingerprint(extensionId, fingerprintFile);
     if (!distributionFingerprint) return false;
     const record = await this.#artifact(extensionId, "selected", integrity);
+    if (record.source.kind !== 'builtin' || record.source.specifier !== extensionId) return false;
     if (!await this.artifacts.builtinArtifactMatchesDistribution({ manifest: record.manifest,
       artifactRoot: record.resolvedPath, artifactIntegrity: integrity, fingerprintFile, distributionFingerprint })) return false;
     this.#distributionArtifacts.set(extensionId, integrity);
     return true;
+  }
+
+  /** Restart handoffs verify a declaration's package identity even though it has no module. */
+  async verifyHostArtifact(extensionId: string, slot: 'candidate' | 'selected', integrity: string): Promise<void> {
+    if (slot === 'selected' && varinBuiltinDefinition(extensionId)?.hostDeclarationDirectory
+      && await this.isDistributionArtifact(extensionId, integrity)) return;
+    await this.resolveBrokeredHostEntrypoint(extensionId, slot, integrity);
   }
 
   constructor(options: ExtensionPackageManagerOptions) {
@@ -159,13 +167,16 @@ export class ExtensionPackageManager {
   ): Promise<VarinExtensionCatalogSnapshot> {
     let current = snapshot;
     for (const definition of definitions) {
-      if (!definition.manifest.entrypoints?.host) continue;
+      if (!definition.manifest.entrypoints?.host && !definition.hostDeclarationDirectory) continue;
       const catalogState = await this.catalog.store.read();
       const existing = catalogState.document.extensions[definition.manifest.id];
       const distributionFingerprint = await this.artifacts.builtinDistributionFingerprint(
         definition.manifest.id,
         VARIN_BUILTIN_ARTIFACT_FINGERPRINT_FILE,
       );
+      if (definition.hostDeclarationDirectory && !distributionFingerprint) {
+        throw new Error(`Missing fingerprint for application-owned Host declaration: ${definition.manifest.id}`);
+      }
       const verificationKey = existing?.integrity && distributionFingerprint
         ? `${definition.manifest.id}\0${existing.integrity}\0${distributionFingerprint}`
         : null;
@@ -314,7 +325,7 @@ export class ExtensionPackageManager {
     slot: "candidate" | "selected",
     integrity: string,
     allowPromotedCandidate = false,
-  ): Promise<{ manifest: VarinExtensionManifest; resolvedPath: string }> {
+  ): Promise<{ manifest: VarinExtensionManifest; resolvedPath: string; source: VarinExtensionPackageSource }> {
     const read = await this.catalog.store.read();
     if (!read.authoritative) throw new ArtifactSelectionError('catalog_stale', 'Varin extension catalog is stale');
     const record = Object.hasOwn(read.document.extensions, extensionId) ? read.document.extensions[extensionId] : undefined;
@@ -328,6 +339,6 @@ export class ExtensionPackageManager {
     if (artifact.integrity !== integrity) throw new ArtifactSelectionError('artifact_changed', `Varin extension ${slot} artifact is no longer current: ${extensionId}`);
     if (!artifact.resolvedPath) throw new ArtifactSelectionError('artifact_unmaterialized', `Varin extension has no immutable artifact: ${extensionId}`);
     this.admission?.artifact({ source: artifact.source, manifest: artifact.manifest, integrity });
-    return { manifest: artifact.manifest, resolvedPath: artifact.resolvedPath };
+    return { manifest: artifact.manifest, resolvedPath: artifact.resolvedPath, source: artifact.source };
   }
 }

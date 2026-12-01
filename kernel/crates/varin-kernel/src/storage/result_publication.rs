@@ -399,7 +399,12 @@ impl ResultPublicationTask {
         let mut difference = super::tree_diff::compare(&self.database, &self.branch.base_root,
             &self.branch.head_root, &self.cancellation)?;
         let connection = Connection::open_with_flags(&self.database,OpenFlags::SQLITE_OPEN_READ_ONLY|OpenFlags::SQLITE_OPEN_NO_MUTEX)?;
-        let reader=super::workspace_metadata::Reader{connection:&connection,cancel:&self.cancellation};
+        let nodes = super::state_tree::ImmutableNodes::default();
+        let reader = super::workspace_metadata::Reader {
+            connection: &connection,
+            cancel: &self.cancellation,
+            nodes: &nodes,
+        };
         let filesystem=self.candidate.get("filesystem").map(|value|serde_json::from_value::<super::workspace_results::FilesystemRevision>(value.clone())).transpose()?;
         if let Some(fs)=&filesystem{
             let attrs=super::tree_diff::compare_metadata(&self.database,&fs.base_root,&fs.root,&self.cancellation)?;

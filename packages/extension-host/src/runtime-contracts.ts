@@ -1,4 +1,5 @@
 import { isDeepStrictEqual } from 'node:util';
+import { varinHostActivation } from '@varin/extension-builtins';
 import type { HostServiceOwnerIdentity } from './service-registry.js';
 import { createHostCompositionPlan } from './service-composition.js';
 import {
@@ -34,7 +35,7 @@ export function resolveDeclaredServiceRouting(
   serviceId: string, version: number, context?: VarinExtensionServiceRoutingContext, defaultProviderKey?: string,
   composition?: "ordered", registered: readonly VarinExtensionServiceProviderSnapshot[] = [],
 ) {
-  const candidates = catalog.extensions.filter(entry => entry.desired.enabled && entry.manifest.entrypoints?.host
+  const candidates = catalog.extensions.filter(entry => entry.desired.enabled && varinHostActivation(entry)
     && entry.manifest.provides?.services?.some(service => service.id === serviceId && service.version === version))
     .map(entry => ({ providerKey: `${entry.manifest.id}:host:${serviceId}@${version}`, providerId: entry.manifest.id,
       ...(entry.manifest.provides!.services!.find(service => service.id === serviceId && service.version === version)!.contract?.composition
@@ -73,7 +74,7 @@ function serviceSummary(state: VarinExtensionHostStateSnapshot, serviceId: strin
     if (registered.some(value => value.providerId === provider.providerId)) return true;
     const entry = state.catalog.extensions.find(entry => entry.manifest.id === provider.extensionId);
     const descriptor = entry?.manifest.provides?.services?.find(service => service.id === serviceId && service.version === version);
-    return !!entry?.manifest.entrypoints?.host && entry.manifest.version === provider.extensionVersion
+    return !!entry && !!varinHostActivation(entry) && entry.manifest.version === provider.extensionVersion
       && isDeepStrictEqual(descriptor, provider.descriptor)
       // Same-semver source updates can publish before registry replacement. Only the original
       // supervisor's exact generation identity can associate an instance with this declaration.
@@ -85,7 +86,7 @@ function serviceSummary(state: VarinExtensionHostStateSnapshot, serviceId: strin
   const implementations = state.catalog.extensions.flatMap(entry => {
     const descriptor = entry.manifest.provides?.services?.find(service => service.id === serviceId && service.version === version);
     const native = registered.find(provider => provider.extensionId === entry.manifest.id);
-    if (!descriptor || (!entry.manifest.entrypoints?.host && !native)) return [];
+    if (!descriptor || (!varinHostActivation(entry) && !native)) return [];
     return [{ extensionId: entry.manifest.id, extensionVersion: entry.manifest.version,
       artifacts: {
         selected: entry.integrity ? { extensionId: entry.manifest.id, slot: 'selected' as const, artifactIntegrity: entry.integrity } : null,
@@ -172,7 +173,7 @@ export function queryRuntimeContracts(state: VarinExtensionHostStateSnapshot,
   }
   if (request.action === 'list') {
     const services = new Map<string, { id: string; version: number }>();
-    for (const extension of state.catalog.extensions) if (extension.manifest.entrypoints?.host) {
+    for (const extension of state.catalog.extensions) if (varinHostActivation(extension)) {
       for (const service of extension.manifest.provides?.services ?? []) services.set(`${service.id}@${service.version}`, service);
     }
     for (const provider of state.services.providers) services.set(`${provider.descriptor.id}@${provider.descriptor.version}`, provider.descriptor);

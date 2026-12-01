@@ -108,6 +108,13 @@ impl Storage {
     }
 }
 
+pub(super) fn matches_document_revision(state: &FileState, revision: &str) -> bool {
+    let FileState::RegularFile { object_hash, .. } = state else { return false };
+    object_hash.strip_prefix("sha256-")
+        .and_then(|hash| hex::decode(hash).ok())
+        .is_some_and(|hash| revision == format!("d1_{}", base64::engine::general_purpose::URL_SAFE_NO_PAD.encode(hash)))
+}
+
 pub(super) fn file_params_value(params_value: &Value) -> Value {
     let mut params = params_value.clone();
     if let Some(object) = params.as_object_mut() {

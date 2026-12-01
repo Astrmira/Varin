@@ -1,17 +1,14 @@
 /** Sole durable owner of semantic inference admission and receipt facts.
  * Loaded only inside the existing private semantic storage process. */
-import { mkdirSync } from "node:fs";
 import { createHash, randomUUID } from "node:crypto";
 import { join } from "node:path";
 import { remoteEmbeddingSpaceParts, type HarnessEmbedResult } from "@varin/protocol";
-import { createStorePersistence, trackStoreMutations } from "../persistence.js";
 import { semanticInferenceOperationKey, type SemanticInferenceAdmission, type SemanticInferenceAdmissionResult,
   type SemanticInferenceFact, type SemanticInferenceFactFilter, type SemanticInferenceLedgerIdentity,
   type SemanticInferenceLedgerOpenOptions, type SemanticInferenceOperation, type SemanticInferenceSettlement } from "./inference-ledger-contract.js";
 import type { SemanticInferenceReceipt } from "./runtime-inference.js";
 
-import { openKnowledgeDatabase } from '../database.js';
-type Entry = SemanticInferenceFact & { type: "semantic-inference" | "semantic-inference-attempt"; token: string; result?: HarnessEmbedResult };
+import { openInferenceLedgerStore, type LedgerEntry as Entry } from './inference-ledger-store.js';
 const invalid = (): never => { throw new Error("Invalid semantic inference ledger record"); };
 const text = (value: unknown): string => typeof value === "string" && value.length > 0 ? value : invalid();
 const integer = (value: unknown, minimum = 0): number => Number.isSafeInteger(value) && (value as number) >= minimum ? value as number : invalid();
@@ -108,10 +105,6 @@ export function createSemanticInferenceLedgerEngine(options: SemanticInferenceLe
     || typeof options.hostId !== "string" || !/^[a-zA-Z0-9_-]+$/.test(options.hostId)) return invalid();
   // Deliberately a sibling of semantic/, not inside the removable derived cache.
   const directory = join(options.dataDir, "knowledge", options.hostId, "semantic-inference");
-  mkdirSync(directory, { recursive: true });
-  const native = openKnowledgeDatabase(join(directory, "ledger.tdb"), {
-    dim: 1, syncMode: "full", loadTextIndex: false, autoBuildQuiver: false, payloadCacheMb: 0,
-  });
   let tail: Promise<unknown> = Promise.resolve();
   let closing: Promise<void> | null = null;
   let closed = false;
@@ -120,17 +113,8 @@ export function createSemanticInferenceLedgerEngine(options: SemanticInferenceLe
   const active = new Map<string, Entry>();
   const enqueue = <T>(operation: () => T): Promise<T> => {
     if (closed || closing) return Promise.reject(new Error("Semantic inference ledger is closed"));
-    const work = () => { persistence.recover(); return operation(); };
-    const result = tail.then(work, work); tail = result.then(() => undefined, () => undefined); return result;
+    const result = tail.then(operation); tail = result.then(() => undefined, () => undefined); return result;
   };
-  const persistence = createStorePersistence({ walCommits: true, flush: () => native.flush(), close: () => native.close(),
-    enqueue, onError: () => { /* Failed checkpoints remain retryable before the next operation. */ } });
-  const db = trackStoreMutations(native, persistence);
-  try { for (const name of ["type", "key", "token", "state"]) db.createIndex(name); }
-  catch (error) {
-    try { persistence.close(); } catch (closeError) { throw new AggregateError([error, closeError], "Inference ledger initialization and close failed"); }
-    throw error;
-  }
   const decode = (payload: unknown): Entry => {
     const value = payload as Entry | null;
     if (!value || !["semantic-inference", "semantic-inference-attempt"].includes(value.type)
@@ -150,43 +134,13 @@ export function createSemanticInferenceLedgerEngine(options: SemanticInferenceLe
     } else if (receipt.state === "succeeded") return invalid();
     return entry;
   };
-  const lookup = (query: { key: string } | { token: string }, type: Entry["type"] = "semantic-inference"): { id: number; entry: Entry } | null => {
-    const ids = db.indexedLookup({ type, ...query }, Math.max(1, db.nodeCount()));
-    if (ids.length > 1) throw new Error("Conflicting durable semantic inference operations");
-    if (ids.length === 0) return null;
-    const entry = decode(db.getPayload(ids[0]!));
-    return { id: ids[0]!, entry };
-  };
-  const entries = () => ["semantic-inference", "semantic-inference-attempt"].flatMap(type =>
-    db.indexedLookup({ type }, Math.max(1, db.nodeCount())));
-  const remove = (ids: number[]): number => {
-    if (ids.length) {
-      db.commitTransaction(ids.map(id => ({ type: "delete" as const, id })));
-      native.compact();
-      persistence.commit();
-    }
-    return ids.length;
-  };
   // Retirement belongs to the original admission, so re-enrolling a workspace
   // cannot cancel cleanup of an older request which has not stopped yet.
-  const retirements = new Map<string, number>();
-  for (const id of db.indexedLookup({ type: "semantic-inference-retirement" }, Math.max(1, db.nodeCount()))) {
-    const record = db.getPayload(id) as { token?: unknown };
-    retirements.set(text(record?.token), id);
-  }
-  const collectRetired = () => {
-    const ids: number[] = [];
-    for (const [token, marker] of retirements) {
-      if (active.has(token)) continue;
-      const current = lookup({ token }) ?? lookup({ token }, "semantic-inference-attempt");
-      ids.push(marker, ...(current ? [current.id] : []));
-    }
-    remove(ids);
-    for (const [token] of retirements) if (!active.has(token)) retirements.delete(token);
-  };
+  const db = openInferenceLedgerStore(directory, decode, payload => text((payload as { token?: unknown } | null)?.token));
+  const collectRetired = () => db.remove(db.retirements().filter(token => !active.has(token)));
   try { collectRetired(); }
   catch (error) {
-    try { persistence.close(); }
+    try { db.close(); }
     catch (closeError) { throw new AggregateError([error, closeError], "Inference retirement and close failed"); }
     throw error;
   }
@@ -197,27 +151,19 @@ export function createSemanticInferenceLedgerEngine(options: SemanticInferenceLe
      * needs another lifetime. Live work and unpublished results stay recoverable. */
     collectPublished(workspaceId: string, spaceId: string, contains: (inputHash: string) => boolean): number {
       if (closed || closing) return 0;
-      persistence.recover();
-      const removed: number[] = [];
-      for (const id of entries()) {
-        const entry = decode(db.getPayload(id));
-        if (entry.identity.operation.workspaceId !== workspaceId || active.has(entry.token)) continue;
+      const removed: string[] = [];
+      for (const row of db.entries({ scopeId: workspaceId })) {
+        const entry = db.decodeRow(row);
+        if (active.has(entry.token)) continue;
         if (!entry.identity.inputHashes.every(contains)) continue;
         if (entry.result && entry.result.space.spaceId !== spaceId) continue;
-        removed.push(id);
+        removed.push(entry.token);
       }
-      return remove(removed);
+      return db.remove(removed);
     },
     retireScope(workspaceId: string): Promise<void> {
       return enqueue(() => {
-        text(workspaceId);
-        for (const id of entries()) {
-          const entry = decode(db.getPayload(id));
-          if (entry.identity.operation.workspaceId !== workspaceId || retirements.has(entry.token)) continue;
-          const marker = db.insert([0], { type: "semantic-inference-retirement", token: entry.token });
-          retirements.set(entry.token, marker);
-        }
-        persistence.commit();
+        db.markRetired(text(workspaceId));
         collectRetired();
       });
     },
@@ -229,18 +175,18 @@ export function createSemanticInferenceLedgerEngine(options: SemanticInferenceLe
         const key = hash(input.key);
         if (key !== semanticInferenceOperationKey(identity, receipt.purpose)
           || receipt.state !== "indeterminate" || receipt.attempts !== 0 || receipt.attemptsKnown) return invalid();
-        const previous = lookup({ key });
+        const previous = db.byKey(key);
         if (previous) {
           // Completed vectors remain tied to their original credential scope.
           // Failed or interrupted computations can start a new recorded attempt.
-          if (intentKey(previous.entry.identity) !== intentKey(identity)
-            || previous.entry.receipt.inputBytes !== receipt.inputBytes) {
+          if (intentKey(previous.identity) !== intentKey(identity)
+            || previous.receipt.inputBytes !== receipt.inputBytes) {
             throw new Error("Semantic inference operation intent changed");
           }
-          if (previous.entry.result && previous.entry.identity.credentialScopeHash !== identity.credentialScopeHash) {
+          if (previous.result && previous.identity.credentialScopeHash !== identity.credentialScopeHash) {
             throw new Error("Semantic inference completed credential scope changed");
           }
-          if (previous.entry.result || active.has(previous.entry.token)) return outcome(previous.entry);
+          if (previous.result || active.has(previous.token)) return outcome(previous);
         }
         if (identity.operation.kind === "index-build") {
           const hashes = new Set(identity.inputHashes);
@@ -258,26 +204,19 @@ export function createSemanticInferenceLedgerEngine(options: SemanticInferenceLe
         const token = randomUUID();
         const now = new Date().toISOString();
         const entry: Entry = { type: "semantic-inference", key, token, identity, receipt,
-          state: "unknown", hasResult: false, admissionNumber: (previous?.entry.admissionNumber ?? 0) + 1,
+          state: "unknown", hasResult: false, admissionNumber: (previous?.admissionNumber ?? 0) + 1,
           noDispatchFinalized: false, createdAt: now, updatedAt: now };
-        // Full-sync Trivium commits fsync their WAL before returning. The
-        // shared persistence owner acknowledges only that durable transaction.
-        db.commitTransaction([
-          ...(previous ? [{ type: "delete" as const, id: previous.id },
-            { type: "insert" as const, vector: [0], payload: { ...previous.entry, type: "semantic-inference-attempt" } }] : []),
-          { type: "insert", vector: [0], payload: entry },
-        ]);
-        persistence.commit();
+        db.admit(entry, previous);
         active.set(token, entry);
         return { status: "admitted", token };
       });
     },
     settle(token: string, settlement: SemanticInferenceSettlement): Promise<void> {
       return enqueue(() => {
-        const current = lookup({ token: text(token) }) ?? lookup({ token }, "semantic-inference-attempt");
+        const current = db.byToken(text(token));
         if (!current) throw new Error("Semantic inference admission token is unavailable");
-        const receipt = receiptOf(settlement?.receipt, current.entry.identity);
-        if (receipt.batchId !== current.entry.receipt.batchId || receipt.inputBytes !== current.entry.receipt.inputBytes
+        const receipt = receiptOf(settlement?.receipt, current.identity);
+        if (receipt.batchId !== current.receipt.batchId || receipt.inputBytes !== current.receipt.inputBytes
           || (receipt.state === "succeeded" && (!receipt.attemptsKnown || !settlement.result))
           || (receipt.attemptsKnown && receipt.attempts === 0
             && (receipt.httpStatus !== undefined || receipt.usage.status !== "unknown"))
@@ -285,49 +224,38 @@ export function createSemanticInferenceLedgerEngine(options: SemanticInferenceLe
           || (settlement.transportStopped !== undefined && settlement.transportStopped !== true)
           || (settlement.noDispatchFinalized && (receipt.state !== "not-started" || !receipt.attemptsKnown || receipt.attempts !== 0))
           || (settlement.result && receipt.state !== "succeeded")) return invalid();
-        const result = settlement.result ? resultOf(settlement.result, current.entry) : undefined;
-        if (current.entry.state === "terminal") {
-          if (JSON.stringify(current.entry.receipt) !== JSON.stringify(receipt)
-            || JSON.stringify(current.entry.result) !== JSON.stringify(result)
-            || current.entry.noDispatchFinalized !== Boolean(settlement.noDispatchFinalized)) {
+        const result = settlement.result ? resultOf(settlement.result, current) : undefined;
+        if (current.state === "terminal") {
+          if (JSON.stringify(current.receipt) !== JSON.stringify(receipt)
+            || JSON.stringify(current.result) !== JSON.stringify(result)
+            || current.noDispatchFinalized !== Boolean(settlement.noDispatchFinalized)) {
             throw new Error("Semantic inference settlement is already terminal");
           }
           active.delete(token);
           collectRetired();
           return;
         }
-        const entry: Entry = { ...current.entry, receipt, state: receipt.state === "indeterminate" ? "unknown" : "terminal", hasResult: Boolean(result),
+        const entry: Entry = { ...current, receipt, state: receipt.state === "indeterminate" ? "unknown" : "terminal", hasResult: Boolean(result),
           noDispatchFinalized: Boolean(settlement.noDispatchFinalized),
           updatedAt: new Date().toISOString(), ...(result ? { result } : {}) };
+        db.settle(entry);
         if (entry.state === "terminal" || settlement.transportStopped) active.delete(token);
         else if (active.has(token)) active.set(token, entry);
-        db.commitTransaction([{ type: "delete", id: current.id }, { type: "insert", vector: [0], payload: entry }]);
-        persistence.commit();
         collectRetired();
       });
     },
-    read(key: string) { return enqueue(() => { const current = lookup({ key: hash(key) }); return current ? outcome(current.entry) : null; }); },
+    read(key: string) { return enqueue(() => { const current = db.byKey(hash(key)); return current ? outcome(current) : null; }); },
     list(filter: SemanticInferenceFactFilter = {}): Promise<SemanticInferenceFact[]> {
       return enqueue(() => {
         if ((filter.scopeId !== undefined && !text(filter.scopeId))
           || (filter.state !== undefined && filter.state !== "unknown" && filter.state !== "terminal")) return invalid();
-        const entries: SemanticInferenceFact[] = [];
-        const ids = ["semantic-inference", "semantic-inference-attempt"].flatMap(type => db.indexedLookup({ type }, Math.max(1, db.nodeCount())));
-        for (const id of ids) {
-          const entry = decode(db.getPayload(id));
-          const operation = entry.identity.operation;
-          if (filter.scopeId !== undefined && operation.workspaceId !== filter.scopeId) continue;
-          if (filter.state !== undefined && entry.state !== filter.state) continue;
-          entries.push(fact(entry));
-        }
-        return entries.sort((left, right) => left.createdAt.localeCompare(right.createdAt)
-          || left.key.localeCompare(right.key) || left.admissionNumber - right.admissionNumber);
+        return Array.from(db.entries(filter), row => fact(db.decodeRow(row)));
       });
     },
     close(): Promise<void> {
       if (closed) return Promise.resolve();
       if (closing) return closing;
-      closing = tail.then(() => { persistence.close(); closed = true; })
+      closing = tail.then(() => { db.close(); closed = true; })
         .catch(error => { closing = null; throw error; });
       return closing;
     },

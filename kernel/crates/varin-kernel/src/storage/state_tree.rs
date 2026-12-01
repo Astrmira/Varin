@@ -1,5 +1,73 @@
 //! Immutable path trees and their persistent AVL child indexes.
 use super::*;
+use std::cell::RefCell;
+use std::collections::VecDeque;
+
+/// A small decoded working set for one catalog owner or read worker.
+/// Charge encoded size as well as per-entry storage so legacy metadata leaves
+/// with large strings cannot dominate the working set.
+const NODE_CACHE_BYTES: usize = 2 * 1024 * 1024;
+
+#[derive(Default)]
+pub(crate) struct ImmutableNodes(RefCell<NodeCache>);
+
+#[derive(Default)]
+struct NodeCache {
+    bytes: usize,
+    order: VecDeque<String>,
+    nodes: HashMap<String, (TrieNode, usize)>,
+}
+
+impl ImmutableNodes {
+    pub(crate) fn load(&self, conn: &Connection, hash: &str) -> Result<TrieNode, KernelError> {
+        if !conn.is_autocommit() {
+            // The shared cache reflects committed rows. Writes may roll back,
+            // and explicit read transactions own a specific SQLite snapshot.
+            return read_verified_node(conn, hash);
+        }
+        if let Some((node, _)) = self.0.borrow().nodes.get(hash) {
+            return Ok(node.clone());
+        }
+        let (node, encoded_bytes) = decode_node(conn, hash)?;
+        let size = encoded_bytes.saturating_add(
+            2 * hash.len() + size_of::<TrieNode>() + size_of::<(String, usize)>(),
+        );
+        let mut cache = self.0.borrow_mut();
+        if size <= NODE_CACHE_BYTES {
+            while cache.bytes + size > NODE_CACHE_BYTES {
+                let oldest = cache.order.pop_front().expect("occupied immutable node cache");
+                let (_, removed_size) = cache.nodes.remove(&oldest).expect("cached immutable node");
+                cache.bytes -= removed_size;
+            }
+            cache.nodes.insert(hash.into(), (node.clone(), size));
+            cache.order.push_back(hash.into());
+            cache.bytes += size;
+        }
+        Ok(node)
+    }
+
+    pub(super) fn invalidate(&self) {
+        self.0.replace(NodeCache::default());
+    }
+}
+
+fn decode_node(conn: &Connection, hash: &str) -> Result<(TrieNode, usize), KernelError> {
+    let encoded: Option<String> = conn
+        .prepare_cached("SELECT children_json FROM trie_nodes WHERE hash = ?1")?
+        .query_row([hash], |row| row.get(0))
+        .optional()?;
+    let encoded = encoded.ok_or_else(|| KernelError::Storage(format!("missing trie node {hash}")))?;
+    let node = serde_json::from_str::<TrieNode>(&encoded)?;
+    if node_hash(&node) != hash {
+        return Err(KernelError::Storage(format!("corrupt trie node {hash}")));
+    }
+    Ok((node, encoded.len()))
+}
+
+/// Integrity and collection always verify rows in the caller's SQLite view.
+pub(crate) fn read_verified_node(conn: &Connection, hash: &str) -> Result<TrieNode, KernelError> {
+    decode_node(conn, hash).map(|(node, _)| node)
+}
 
 impl Storage {
     /// Select a directory without copying its bodies or sibling tree nodes. The
@@ -16,18 +84,7 @@ impl Storage {
         Ok(scoped)
     }
     pub(super) fn load_node(&self, hash: &str) -> Result<TrieNode, KernelError> {
-        let encoded: Option<String> = self
-            .conn
-            .prepare_cached("SELECT children_json, state_json FROM trie_nodes WHERE hash = ?1")?
-            .query_row(params![hash], |row| row.get(0))
-            .optional()?;
-        let encoded =
-            encoded.ok_or_else(|| KernelError::Storage(format!("missing trie node {hash}")))?;
-        let node: TrieNode = serde_json::from_str(&encoded)?;
-        if node_hash(&node) != hash {
-            return Err(KernelError::Storage(format!("corrupt trie node {hash}")));
-        }
-        Ok(node)
+        self.immutable_nodes.load(&self.conn, hash)
     }
 
     pub(super) fn store_node(&mut self, node: &TrieNode) -> Result<String, KernelError> {
@@ -83,7 +140,11 @@ impl Storage {
         hash: &str,
         segments: &[String],
     ) -> Result<Option<String>, KernelError> {
-        let TrieNode::Path { children, .. } = self.load_node(hash)? else {
+        let node = self.load_node(hash)?;
+        if segments.is_empty() && matches!(node, TrieNode::WorkspaceMetadata { .. }) {
+            return Ok(Some(hash.to_owned()));
+        }
+        let TrieNode::Path { children, .. } = node else {
             return Err(KernelError::Storage(
                 "path root points to an index node".to_string(),
             ));
@@ -949,17 +1010,10 @@ pub(super) fn read_immutable_tree_entries(database: &Path, root: &str, cancellat
         )?;
         let mut pending = vec![(root.to_string(), String::new(), true)];
         let mut entries = Vec::new();
+        let nodes = ImmutableNodes::default();
         while let Some((hash, prefix, path_node)) = pending.pop() {
             if cancellation.load(Ordering::Acquire) { return Err(KernelError::Cancelled); }
-            let encoded: String = conn.query_row(
-                "SELECT children_json FROM trie_nodes WHERE hash=?1",
-                [&hash],
-                |row| row.get(0),
-            )?;
-            let node: TrieNode = serde_json::from_str(&encoded)?;
-            if node_hash(&node) != hash {
-                return Err(KernelError::Storage(format!("corrupt trie node {hash}")));
-            }
+            let node = nodes.load(&conn, &hash)?;
             match node {
                 TrieNode::Path { state, children } if path_node => {
                     if let Some(state) = state {

@@ -26,7 +26,9 @@ import { COMPUTER_CAPABILITY, COMPUTER_TOOL_DECLARATIONS, VARIN_BUILTIN_COMPUTER
 export { COMPUTER_CAPABILITY, COMPUTER_TOOL_DECLARATIONS, VARIN_BUILTIN_COMPUTER_EXTENSION_ID } from './computer-tools.js';
 import type {
   VarinApplicationSurface,
+  VarinExtensionActivationEvent,
   VarinExtensionManifest,
+  VarinExtensionPackageSource,
   VarinExtensionStaticContribution,
 } from "@varin/extension-contract";
 import {
@@ -59,6 +61,8 @@ import {
 export interface VarinBuiltinExtensionDefinition {
   enabledByDefault: boolean;
   manifest: VarinExtensionManifest;
+  /** Services implemented by the application distribution, packaged as metadata. */
+  hostDeclarationDirectory?: string;
 }
 
 export const VARIN_BUILTIN_EXTENSION_VERSION = "0.1.0";
@@ -476,87 +480,87 @@ export const VARIN_BUILTIN_LANGUAGE_SERVERS_EXTENSION: VarinBuiltinExtensionDefi
 
 export const VARIN_BUILTIN_RUNTIME_CONTRACTS_EXTENSION: VarinBuiltinExtensionDefinition = {
   enabledByDefault: true,
+  hostDeclarationDirectory: 'runtime-contracts',
   manifest: { id: VARIN_BUILTIN_RUNTIME_CONTRACTS_EXTENSION_ID, displayName: 'Runtime contracts', version: '1.0.0', schemaVersion: 1, engines: { varin: '*' },
-    entrypoints: { host: { activation: ['service-request'], file: 'host.cjs', mode: 'brokered' } },
     capabilities: { host: [VARIN_RUNTIME_CONTRACTS_CAPABILITY, VARIN_EXTENSION_PACKAGES_CAPABILITY, SETTINGS_CAPABILITY, BOT_GROUP_CAPABILITY] }, provides: { services: [...RUNTIME_CONTRACT_TOOL_DECLARATIONS, EXTENSION_PACKAGE_TOOL_DECLARATION, ...SETTINGS_TOOL_DECLARATIONS, ...BOT_GROUP_TOOLS] } },
 };
 
 export const VARIN_BUILTIN_SCRIPT_EXTENSION: VarinBuiltinExtensionDefinition = {
   enabledByDefault: true,
+  hostDeclarationDirectory: 'scripts',
   manifest: { id: VARIN_BUILTIN_SCRIPT_EXTENSION_ID, displayName: 'Managed JavaScript', version: '1.0.0', schemaVersion: 1, engines: { varin: '*' },
-    entrypoints: { host: { activation: ['service-request'], file: 'host.cjs', mode: 'brokered' } },
     capabilities: { host: [SCRIPT_CAPABILITY] }, provides: { services: [...SCRIPT_TOOL_DECLARATIONS] } },
 };
 
 export const VARIN_BUILTIN_IMAGES_EXTENSION: VarinBuiltinExtensionDefinition = {
   enabledByDefault: true,
+  hostDeclarationDirectory: 'images',
   manifest: { id: VARIN_BUILTIN_IMAGES_EXTENSION_ID, displayName: 'Image generation and editing', version: '1.0.0', schemaVersion: 1, engines: { varin: '*' },
-    entrypoints: { host: { activation: ['service-request'], file: 'host.cjs', mode: 'brokered' } },
     capabilities: { host: [IMAGES_CAPABILITY] }, provides: { services: [...IMAGE_TOOL_DECLARATIONS] } },
 };
 
 export const VARIN_BUILTIN_RESEARCH_DISCOVERY_EXTENSION: VarinBuiltinExtensionDefinition = {
   enabledByDefault: true,
+  hostDeclarationDirectory: 'research-discovery',
   manifest: { id: VARIN_BUILTIN_RESEARCH_DISCOVERY_EXTENSION_ID, displayName: 'Scholarly discovery', version: '1.0.0', schemaVersion: 1, engines: { varin: '*' },
-    entrypoints: { host: { activation: ['service-request'], file: 'host.cjs', mode: 'brokered' } },
     capabilities: { host: [RESEARCH_DISCOVERY_CAPABILITY] }, provides: { services: [...RESEARCH_DISCOVERY_TOOL_DECLARATIONS] } },
 };
 
 export const VARIN_BUILTIN_CODE_EXCHANGE_EXTENSION: VarinBuiltinExtensionDefinition = {
   enabledByDefault: true,
+  hostDeclarationDirectory: 'code-exchange',
   manifest: { id: VARIN_BUILTIN_CODE_EXCHANGE_EXTENSION_ID, displayName: 'Agent code exchange', version: '1.0.0', schemaVersion: 1, engines: { varin: '*' },
-    entrypoints: { host: { activation: ['service-request'], file: 'host.cjs', mode: 'brokered' } },
     capabilities: { host: [CODE_EXCHANGE_CAPABILITY] }, provides: { services: [...CODE_EXCHANGE_TOOL_DECLARATIONS] } },
 };
 
 export const VARIN_BUILTIN_INTERACTIVE_UI_EXTENSION: VarinBuiltinExtensionDefinition = {
   enabledByDefault: true,
+  hostDeclarationDirectory: 'interactive-ui',
   manifest: { id: VARIN_BUILTIN_INTERACTIVE_UI_EXTENSION_ID, displayName: 'Interactive content', version: '1.0.0', schemaVersion: 1, engines: { varin: '*' },
-    entrypoints: { host: { activation: ['service-request'], file: 'host.cjs', mode: 'brokered' } },
     capabilities: { host: [INTERACTIVE_UI_CAPABILITY] }, provides: { services: [...INTERACTIVE_UI_TOOL_DECLARATIONS] } },
 };
 
 export const VARIN_BUILTIN_WEB_EXTENSION: VarinBuiltinExtensionDefinition = {
   enabledByDefault: true,
+  hostDeclarationDirectory: 'web',
   manifest: { id: VARIN_BUILTIN_WEB_EXTENSION_ID, displayName: 'Web and materials', version: '1.0.0', schemaVersion: 1, engines: { varin: '*' },
-    entrypoints: { host: { activation: ['service-request'], file: 'host.cjs', mode: 'brokered' } },
     capabilities: { host: [WEB_CAPABILITY] }, provides: { services: [...WEB_TOOL_DECLARATIONS] } },
 };
 
 export const VARIN_BUILTIN_OFFICE_EXTENSION: VarinBuiltinExtensionDefinition = {
   enabledByDefault: true,
+  hostDeclarationDirectory: 'office',
   manifest: { id: VARIN_BUILTIN_OFFICE_EXTENSION_ID, displayName: 'Office files', version: '1.0.0', schemaVersion: 1, engines: { varin: '*' },
-    entrypoints: { host: { activation: ['service-request'], file: 'host.cjs', mode: 'brokered' } },
     capabilities: { host: [OFFICE_CAPABILITY] }, provides: { services: [...OFFICE_TOOL_DECLARATIONS] } },
 };
 
 export const VARIN_BUILTIN_BROWSER_EXTENSION: VarinBuiltinExtensionDefinition = {
   enabledByDefault: true,
+  hostDeclarationDirectory: 'browser',
   manifest: { id: VARIN_BUILTIN_BROWSER_EXTENSION_ID, displayName: 'Browser', version: '1.0.0', schemaVersion: 1, engines: { varin: '*' },
-    entrypoints: { host: { activation: ['service-request'], file: 'host.cjs', mode: 'brokered' } },
     capabilities: { host: [BROWSER_CAPABILITY] }, provides: { services: [...BROWSER_TOOL_DECLARATIONS] } },
 };
 
 export const VARIN_BUILTIN_ENVIRONMENT_FORWARD_EXTENSION: VarinBuiltinExtensionDefinition = {
   enabledByDefault: true,
+  hostDeclarationDirectory: 'environment-forward',
   manifest: { id: VARIN_BUILTIN_ENVIRONMENT_FORWARD_EXTENSION_ID, displayName: 'Environment service forwards', version: '1.0.0', schemaVersion: 1, engines: { varin: '*' },
-    entrypoints: { host: { activation: ['service-request'], file: 'host.cjs', mode: 'brokered' } },
     capabilities: { host: [ENVIRONMENT_FORWARD_CAPABILITY] }, provides: { services: [...ENVIRONMENT_FORWARD_TOOL_DECLARATIONS] } },
 };
 
 export const VARIN_BUILTIN_COMPUTER_EXTENSION: VarinBuiltinExtensionDefinition = {
   enabledByDefault: true,
+  hostDeclarationDirectory: 'computer',
   manifest: { id: VARIN_BUILTIN_COMPUTER_EXTENSION_ID, displayName: 'Computer Use', version: '1.1.0', schemaVersion: 1, engines: { varin: '*' },
-    entrypoints: { host: { activation: ['service-request'], file: 'host.cjs', mode: 'brokered' } },
     capabilities: { host: [COMPUTER_CAPABILITY] }, provides: { services: [...COMPUTER_TOOL_DECLARATIONS] } },
 };
 
 export const VARIN_BUILTIN_CONTEXT_FRAGMENTS_EXTENSION: VarinBuiltinExtensionDefinition = {
   enabledByDefault: true,
+  hostDeclarationDirectory: 'context-fragments',
   manifest: {
     id: VARIN_BUILTIN_CONTEXT_FRAGMENTS_EXTENSION_ID, displayName: "Varin Context Guidance",
     version: "1.0.0", schemaVersion: 1, engines: { varin: "*" },
-    entrypoints: { host: { activation: ["service-request"], file: "host.cjs", mode: "brokered" } },
     provides: { services: [parseVarinExtensionServiceProvision(VARIN_CONTEXT_FRAGMENTS_SERVICE)] },
   },
 };
@@ -615,3 +619,15 @@ export const VARIN_BUILTIN_EXTENSION_DEFINITIONS: readonly VarinBuiltinExtension
 export const varinBuiltinDefinition = (extensionId: string): VarinBuiltinExtensionDefinition | undefined => (
   VARIN_BUILTIN_EXTENSION_DEFINITIONS.find((definition) => definition.manifest.id === extensionId)
 );
+
+export const VARIN_BUILTIN_DECLARED_HOST_EVENTS = ['service-request'] as const;
+/** Discover a Host owner from the selected source. Distributed declarations have no runnable package entrypoint. */
+export function varinHostActivation(selection: {
+  manifest: VarinExtensionManifest;
+  source: Pick<VarinExtensionPackageSource, 'kind'>;
+}): readonly VarinExtensionActivationEvent[] | undefined {
+  const { manifest, source } = selection;
+  if (manifest.entrypoints?.host) return manifest.entrypoints.host.activation ?? [];
+  const definition = source?.kind === 'builtin' ? varinBuiltinDefinition(manifest.id) : undefined;
+  if (definition?.hostDeclarationDirectory) return VARIN_BUILTIN_DECLARED_HOST_EVENTS;
+}

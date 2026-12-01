@@ -51,7 +51,7 @@ describe('usePrContextStore', () => {
     const { ensure } = usePrContextStore.getState();
 
     const [a, b] = await Promise.all([
-      ensure(github, '/repo-c', 3, { includeCheckDetails: true }),
+      ensure(github, '/repo-c', 3, { includeCheckDetails: true, force: true }),
       ensure(github, '/repo-c', 3, { includeCheckDetails: true }),
     ]);
     expect(a).toEqual(RESULT);
@@ -80,6 +80,28 @@ describe('usePrContextStore', () => {
 
     expect(usePrContextStore.getState().entries[getPrContextKey('/repo', 1)] ?? null).toBe(null);
     expect(usePrContextStore.getState().entries[getPrContextKey('/repo-beta', 1)]?.result).toEqual(RESULT);
+  });
+
+  test('distinguishes the same number in two repositories and drops an invalidated response', async () => {
+    let resolveFirst!: (result: GitHubPullRequestContextResult) => void;
+    const first = new Promise<GitHubPullRequestContextResult>((resolve) => { resolveFirst = resolve; });
+    const original = { owner: 'a', repo: 'project' };
+    const fork = { owner: 'b', repo: 'project' };
+    const forkResult = { ...RESULT, fetchedAt: 42 };
+    const github = {
+      prContext: async (_directory, _number, options) => options?.sourceRepo?.owner === original.owner ? first : forkResult,
+    } satisfies Pick<GitHubAPI, 'prContext'> as GitHubAPI;
+    const { ensure, invalidate } = usePrContextStore.getState();
+
+    const pending = ensure(github, '/repo-fork', 6, { sourceRepo: original });
+    await Promise.resolve();
+    expect(await ensure(github, '/repo-fork', 6, { sourceRepo: fork })).toEqual(forkResult);
+    invalidate('/repo-fork', 6, original);
+    resolveFirst(RESULT);
+    expect(await pending).toBeNull();
+    const { entries } = usePrContextStore.getState();
+    expect(entries[getPrContextKey('/repo-fork', 6, original)]).toBeUndefined();
+    expect(entries[getPrContextKey('/repo-fork', 6, fork)]?.result).toEqual(forkResult);
   });
 
   test('failed fetch records the error and returns null', async () => {

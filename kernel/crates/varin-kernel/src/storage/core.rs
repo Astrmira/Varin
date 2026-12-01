@@ -1,24 +1,37 @@
 //! Storage lifecycle, catalog validation, process ownership, and cancellation state.
 use super::*;
 
+const LEGACY_STORAGE_FORMAT: &str = "22";
+
 impl Storage {
     pub(crate) fn root(&self) -> &Path {
         &self.root
     }
 
     pub(super) fn catalog_schema_fingerprint() -> String {
-        format!(
-            "sha256-{}",
-            hex::encode(Sha256::digest(CATALOG_SCHEMA.as_bytes()))
-        )
+        Self::schema_fingerprint(false)
+    }
+
+    fn schema_fingerprint(legacy: bool) -> String {
+        let mut digest = Sha256::new();
+        digest.update(CATALOG_SCHEMA.as_bytes());
+        if !legacy {
+            digest.update(b"\n");
+            digest.update(WORKSPACE_METADATA_SCHEMA.as_bytes());
+        }
+        format!("sha256-{}", hex::encode(digest.finalize()))
     }
 
     pub(super) fn validate_catalog_schema(conn: &Connection) -> Result<(), KernelError> {
+        Self::validate_schema_version(conn, false)
+    }
+
+    fn validate_schema_version(conn: &Connection, legacy: bool) -> Result<(), KernelError> {
         let user_version: i64 = conn.pragma_query_value(None, "user_version", |row| row.get(0))?;
-        if user_version != CATALOG_USER_VERSION {
+        let expected_version = if legacy { LEGACY_CATALOG_USER_VERSION } else { CATALOG_USER_VERSION };
+        if user_version != expected_version {
             return Err(KernelError::Storage(format!(
-                "catalog user_version does not match format {}: {user_version}",
-                STORAGE_FORMAT_VERSION
+                "catalog user_version is {user_version}, expected {expected_version}"
             )));
         }
         let fingerprint: Option<String> = conn
@@ -28,7 +41,7 @@ impl Storage {
                 |row| row.get(0),
             )
             .optional()?;
-        let expected_fingerprint = Self::catalog_schema_fingerprint();
+        let expected_fingerprint = Self::schema_fingerprint(legacy);
         if fingerprint.as_deref() != Some(expected_fingerprint.as_str()) {
             return Err(KernelError::Storage(
                 "catalog schema fingerprint does not match this kernel".to_string(),
@@ -40,6 +53,7 @@ impl Storage {
             .collect::<Result<Vec<_>, _>>()?;
         let expected_tables = REQUIRED_TABLES
             .iter()
+            .filter(|&&name| !legacy || name != "workspace_file_metadata")
             .map(|value| value.to_string())
             .collect::<Vec<_>>();
         if tables != expected_tables {
@@ -65,6 +79,9 @@ impl Storage {
             )));
         }
         for (table, expected) in REQUIRED_COLUMNS {
+            if legacy && *table == "workspace_file_metadata" {
+                continue;
+            }
             let pragma = format!("PRAGMA table_info({table})");
             let columns = conn
                 .prepare(&pragma)?
@@ -110,6 +127,10 @@ impl Storage {
                 Self::validate_catalog_schema(&db)?;
                 "current"
             }
+            Some(LEGACY_STORAGE_FORMAT) => {
+                Self::validate_schema_version(&db, true)?;
+                "upgrade"
+            }
             None if empty => "new",
             _ => "unsupported",
         };
@@ -146,9 +167,10 @@ impl Storage {
             (None, true)
         };
         let initialize_catalog = !catalog_existed || (format.is_none() && catalog_empty);
+        let upgrade_catalog = format.as_deref() == Some(LEGACY_STORAGE_FORMAT);
         if !initialize_catalog {
             match format.as_deref() {
-                Some(value) if value == STORAGE_FORMAT_VERSION => {}
+                Some(STORAGE_FORMAT_VERSION | LEGACY_STORAGE_FORMAT) => {}
                 Some(value) => {
                     return Err(KernelError::Storage(format!(
                         "unsupported catalog format version: {value}"
@@ -161,27 +183,25 @@ impl Storage {
                 }
             }
         }
-        let conn = Connection::open(catalog_path)?;
+        let mut conn = Connection::open(catalog_path)?;
         conn.pragma_update(None, "journal_mode", "WAL")?;
         conn.pragma_update(None, "synchronous", "NORMAL")?;
         conn.pragma_update(None, "foreign_keys", "ON")?;
-        if initialize_catalog {
-            conn.execute_batch("BEGIN IMMEDIATE")?;
-            if let Err(error) = conn.execute_batch(CATALOG_SCHEMA).and_then(|_| {
-                conn.execute(
-                    "INSERT INTO metadata(key, value) VALUES ('format_version', ?1)",
-                    params![STORAGE_FORMAT_VERSION],
-                )?;
-                conn.execute(
-                    "INSERT INTO metadata(key, value) VALUES ('schema_fingerprint', ?1)",
-                    params![Self::catalog_schema_fingerprint()],
-                )?;
-                conn.pragma_update(None, "user_version", CATALOG_USER_VERSION)
-            }) {
-                let _ = conn.execute_batch("ROLLBACK");
-                return Err(error.into());
+        if initialize_catalog || upgrade_catalog {
+            let tx = conn.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
+            if initialize_catalog {
+                tx.execute_batch(CATALOG_SCHEMA)?;
+            } else {
+                Self::validate_schema_version(&tx, true)?;
             }
-            conn.execute_batch("COMMIT")?;
+            tx.execute_batch(WORKSPACE_METADATA_SCHEMA)?;
+            tx.execute(
+                "INSERT INTO metadata(key, value) VALUES ('format_version', ?1), ('schema_fingerprint', ?2)
+                 ON CONFLICT(key) DO UPDATE SET value = excluded.value",
+                params![STORAGE_FORMAT_VERSION, Self::catalog_schema_fingerprint()],
+            )?;
+            tx.pragma_update(None, "user_version", CATALOG_USER_VERSION)?;
+            tx.commit()?;
         } else {
             Self::validate_catalog_schema(&conn)?;
         }
@@ -210,6 +230,7 @@ impl Storage {
             streams: HashMap::new(),
             branch_builders: HashMap::new(),
             branch_write_builders: HashMap::new(),
+            immutable_nodes: Default::default(),
             verified_objects: super::file_content::VerifiedObjects::default(),
             text_formats: Default::default(),
             object_view_tasks: BTreeSet::new(),

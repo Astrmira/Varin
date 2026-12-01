@@ -68,3 +68,28 @@ it('does not exempt unrelated unscoped resource requests from grant admission', 
     code: 'kernel-grant-required', method: 'file.read', settlement: 'not_dispatched' });
   expect(f.send).not.toHaveBeenCalled();
 });
+
+it('routes private request and release frames to the bound codec without intercepting runtime events', async () => {
+  const f = fixture();
+  f.port.epoch = 'authenticated-epoch';
+  const protocol = vi.fn(async () => ({ kind: 'body' as const, body: { observed: true } }));
+  const release = vi.fn();
+  f.client.setModelProtocolOwner({ protocol, release });
+  const onRuntimeEvent = vi.fn();
+  f.client.onAgentRuntimeEvent(onRuntimeEvent);
+  const query = { bindingId: 'binding', call: { kind: 'parse', request_id: 'request', run_id: 'run',
+    connection_identity: 'connection', frame: 'event', state: null } };
+  const frame = { v: 1, kind: 'model-protocol-request', id: 'reverse', query };
+  f.port.consumeFrame({ ...frame, kernelEpoch: 'retired-epoch' });
+  expect(protocol).not.toHaveBeenCalled();
+  f.port.consumeFrame({ ...frame, kernelEpoch: f.port.epoch });
+  await vi.waitFor(() => expect(f.send).toHaveBeenCalledOnce());
+  expect(protocol).toHaveBeenCalledWith('binding', query.call, expect.any(AbortSignal));
+  expect(f.send.mock.calls[0]![0]).toEqual({ v: 1, kind: 'model-protocol-response', id: 'reverse', kernelEpoch: f.port.epoch,
+    result: { ok: true, value: { kind: 'body', body: { observed: true } } } });
+  f.port.consumeFrame({ v: 1, kind: 'model-protocol-release', bindingId: 'binding', kernelEpoch: f.port.epoch });
+  expect(release).toHaveBeenCalledWith('binding');
+  const event = { v: KERNEL_PROTOCOL_VERSION, kind: 'runtime-event', stream: 'durable', cursor: 1, kernelEpoch: f.port.epoch };
+  f.port.consumeFrame(event);
+  expect(onRuntimeEvent).toHaveBeenCalledWith(event);
+});

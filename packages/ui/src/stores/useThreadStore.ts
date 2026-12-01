@@ -3,15 +3,23 @@ import type { ThreadSummary } from '@varin/protocol';
 import { create } from 'zustand';
 import { useThreadDraftStore, type ThreadDraft } from './useThreadDraftStore';
 import { getRegisteredRuntimeAPIs } from '@/lib/runtime-api/registry';
+import { flushDeferredSafeStorage } from './utils/safeStorage';
 import {
-  getRuntimeApiBaseUrl, getRuntimeKey, getThreadObservationBus,
-  subscribeRuntimeEndpointWillChange, subscribeRuntimeEndpointChanged,
+  getHostSessionOwner, getRuntimeApiBaseUrl, getRuntimeKey, getThreadObservationBus,
+  getRuntimeEndpointGeneration, registerRuntimeEndpointSwitchBlocker, subscribeRuntimeEndpointWillChange, subscribeRuntimeEndpointChanged,
   type ThreadIdentity, type ThreadModel, type ThreadsAPI,
 } from '@varin/application-client';
 
-/** Endpoint and user-selected Host identity are both needed: labels may be reused. */
-export const threadHostKey = (): string => JSON.stringify([getRuntimeApiBaseUrl(), getRuntimeKey()]);
+export const threadHostKey = (): string => {
+  const owner = getHostSessionOwner();
+  return owner ? JSON.stringify(['owner', owner.hostId, owner.principalId])
+    : JSON.stringify([getRuntimeApiBaseUrl(), getRuntimeKey()]);
+};
 export const threadIdentityKey = (host: string, identity: ThreadIdentity): string => JSON.stringify([host, identity.threadId, identity.branchId]);
+export const externalComposerKey = (generation: number, id: string): string =>
+  generation === getRuntimeEndpointGeneration() && getHostSessionOwner()
+    ? JSON.stringify([threadHostKey(), `external:${id}`, 'composer'])
+    : `external-draft:${generation}:${id}`;
 const composerKeys = new Map<string, string>();
 /** A local composer keeps its attachment and animation identity when its first send creates a Thread. */
 export const threadComposerKey = (host: string, identity: ThreadIdentity): string => composerKeys.get(threadIdentityKey(host, identity)) ?? threadIdentityKey(host, identity);
@@ -98,6 +106,12 @@ export const useThreadStore = create<ThreadNavigationState>((set, get) => ({
     set({ catalogLoading: true });
     const pending = (async () => {
       try {
+        if (api.sessionOwner) {
+          await api.sessionOwner();
+          if (owner !== binding || request !== catalogRequest) return;
+          const hostKey = threadHostKey();
+          if (get().hostKey !== hostKey) set({ hostKey, selectedIdentity: null, selectedDraftKey: draftSelections.get(hostKey) ?? null });
+        }
         do {
           catalogAgain = false;
           const selectedNavigation = navigation;
@@ -364,9 +378,10 @@ export function bindThreadStore(api: ThreadsAPI): () => void {
   };
   const willChange = subscribeRuntimeEndpointWillChange(reset);
   const changed = subscribeRuntimeEndpointChanged(start);
+  const flushDrafts = registerRuntimeEndpointSwitchBlocker(flushDeferredSafeStorage);
   start();
   return () => {
-    stopped = true; willChange(); changed(); stopObservation?.(); if (retry) clearTimeout(retry);
+    stopped = true; willChange(); changed(); flushDrafts(); stopObservation?.(); if (retry) clearTimeout(retry);
     binding += 1; boundAPI = undefined; catalogPending = undefined; catalogAgain = false; inspectPending = undefined; dirtyThreads.clear();
   };
 }

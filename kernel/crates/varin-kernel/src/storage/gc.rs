@@ -422,6 +422,9 @@ impl Storage {
             if selected.is_none() && !nodes.contains(&hash) {
                 self.conn
                     .execute("DELETE FROM trie_nodes WHERE hash = ?1", params![hash])?;
+                if deleted_nodes == 0 {
+                    self.immutable_nodes.invalidate();
+                }
                 deleted_nodes += 1;
             }
         }
@@ -460,8 +463,11 @@ impl Storage {
         if !nodes.insert(hash.to_string()) {
             return Ok(());
         }
-        let node = self.load_node(hash)?;
+        let node = super::state_tree::read_verified_node(&self.conn, hash)?;
         match node {
+            TrieNode::WorkspaceMetadata { value_hash } => {
+                super::workspace_metadata::read_metadata_payload(&self.conn, hash, &value_hash)?;
+            }
             TrieNode::Path { state, children } => {
                 if let Some(state) = state {
                     if let Some(blob) = state.object_hash() {

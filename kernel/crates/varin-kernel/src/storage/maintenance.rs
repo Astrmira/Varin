@@ -15,8 +15,12 @@ impl Storage {
             errors.push(format!("trie cycle detected at {hash}"));
             return Ok((0, None, None));
         }
-        let node = self.load_node(hash)?;
+        let node = super::state_tree::read_verified_node(&self.conn, hash)?;
         let result = match node {
+            TrieNode::WorkspaceMetadata { value_hash } => {
+                super::workspace_metadata::read_metadata_payload(&self.conn, hash, &value_hash)?;
+                (0, None, None)
+            }
             TrieNode::Path { state, children } => {
                 if state.as_ref().is_some_and(|state| !state.is_directory()) && children.is_some() {
                     errors.push(format!("non-directory path node has children: {hash}"));
@@ -82,7 +86,7 @@ impl Storage {
         let mut errors = Vec::new();
         let mut cached = HashMap::new();
         let mut validate_root = |root: &str, errors: &mut Vec<String>| -> Result<(), KernelError> {
-            let node = match self.load_node(root) {
+            let node = match super::state_tree::read_verified_node(&self.conn, root) {
                 Ok(node) => node,
                 Err(error) => {
                     errors.push(format!("{root}: {error}"));

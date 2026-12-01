@@ -2,6 +2,7 @@
  * the durable choice; this bridge owns only the actual original Host callback. */
 import { createHash } from 'node:crypto';
 import { isDeepStrictEqual } from 'node:util';
+import { varinHostActivation } from '@varin/extension-builtins';
 import {
   canonicalServiceComposition, parseVarinAgentDriverDescription,
   parseVarinAgentDriverRunInput, parseVarinAgentDriverRunOutcome, resolveVarinAgentDriverRouting,
@@ -99,7 +100,7 @@ export function createAgentDriver(runtime: ApplicationExtensionRuntime): AgentDr
     const readSelection = async () => {
       const [catalog, routing] = await Promise.all([runtime.catalog.snapshot(), runtime.routing.read()]);
       if (!catalog.authoritative || !routing.authoritative) throw new Error('Cannot select a Run driver from stale extension state');
-      const candidates = catalog.extensions.flatMap(entry => entry.desired.enabled && entry.manifest.entrypoints?.host
+      const candidates = catalog.extensions.flatMap(entry => entry.desired.enabled && varinHostActivation(entry)
         && entry.manifest.provides?.services?.some(service => service.id === VARIN_AGENT_DRIVER_SERVICE_ID && service.version === VARIN_AGENT_DRIVER_VERSION)
         ? [{ providerId: entry.manifest.id, providerKey: `${entry.manifest.id}:host:${VARIN_AGENT_DRIVER_SERVICE_ID}@${VARIN_AGENT_DRIVER_VERSION}` }] : []);
       return { routingRevision: routing.document.revision, selection: resolveVarinAgentDriverRouting({
@@ -152,6 +153,7 @@ interface DriverCall { abort: AbortController; instanceId: string }
 interface DriverOwner { runId: string; epoch: string; lease: AgentDriverLease; active: Map<string, DriverCall>; retired: boolean; unwatch(): void }
 
 export class AgentDriverBridge {
+  readonly frameKinds = ['agent-driver-run', 'agent-driver-cancel', 'agent-driver-release'] as const;
   readonly #owners = new Map<string, DriverOwner>();
   // A new kernel epoch does not make an old trusted Host callback disappear.
   readonly #draining = new Map<string, Set<DriverOwner>>();
@@ -202,7 +204,7 @@ export class AgentDriverBridge {
   close(): void { for (const owner of this.#owners.values()) this.retire(owner); }
 
   consume(value: unknown): boolean {
-    if (!record(value) || !['agent-driver-run', 'agent-driver-cancel', 'agent-driver-release'].includes(String(value.kind))) return false;
+    if (!record(value) || !this.frameKinds.some(kind => value.kind === kind)) return false;
     if (value.v !== 1 || value.kernelEpoch !== this.currentEpoch() || typeof value.runId !== 'string') return true;
     const owner = this.#owners.get(value.runId);
     if (value.kind === 'agent-driver-release') { this.release(value.runId); return true; }

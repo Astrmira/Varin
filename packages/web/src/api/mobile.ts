@@ -1,3 +1,4 @@
+import { runtimeFetch } from '@varin/application-client';
 import type {
   MobileAPI,
   MobileDevice,
@@ -5,9 +6,9 @@ import type {
   MobileTestPushResult,
 } from '@varin/application-client';
 
-const fetchJson = async <T>(input: RequestInfo | URL, init?: RequestInit): Promise<T | null> => {
+const fetchJson = async <T>(input: string, init?: RequestInit): Promise<T | null> => {
   try {
-    const res = await fetch(input, {
+    const res = await runtimeFetch(input, {
       ...init,
       credentials: 'include',
       headers: {

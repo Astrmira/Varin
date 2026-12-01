@@ -1,10 +1,22 @@
-use std::{io, sync::Arc, thread};
+use std::{io, sync::{Arc, mpsc}, thread};
 use tokio::runtime::{Builder, Runtime};
 
 /// File/codec work runs independently of the protocol actor. Tokio creates blocking
 /// workers on demand and releases their stacks after its idle keep-alive.
 pub(crate) struct BlockingPool {
     owner: Arc<Owner>,
+}
+
+pub(crate) struct BlockingTask(mpsc::Receiver<()>);
+
+impl BlockingTask {
+    pub(crate) fn is_finished(&self) -> bool {
+        !matches!(self.0.try_recv(), Err(mpsc::TryRecvError::Empty))
+    }
+
+    pub(crate) fn wait(self) {
+        let _ = self.0.recv();
+    }
 }
 
 struct Owner {
@@ -33,6 +45,16 @@ impl BlockingPool {
             let _owner = owner;
             work();
         });
+    }
+
+    pub(crate) fn submit_tracked(&self, work: impl FnOnce() + Send + 'static) -> BlockingTask {
+        let (done, receipt) = mpsc::channel();
+        self.submit(move || {
+            // Disconnection also marks a panicked worker as drained.
+            let _done = done;
+            work();
+        });
+        BlockingTask(receipt)
     }
 }
 

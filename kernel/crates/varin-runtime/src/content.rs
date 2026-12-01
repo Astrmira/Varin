@@ -9,7 +9,7 @@ use sha2::{Digest, Sha256};
 #[cfg(unix)]
 use std::fs::File;
 use std::{
-    collections::{HashMap, VecDeque},
+    collections::{HashMap, HashSet, VecDeque},
     fs::{self, OpenOptions},
     io::Write,
     path::{Path, PathBuf},
@@ -152,11 +152,52 @@ struct ContentCoordination {
     // for a single checked unlink, not scans, hashing, or directory sync.
     state: Mutex<PublicationState>,
     io: RwLock<()>,
+    verified_objects: Mutex<VerifiedObjects>,
     legacy_history_views: Mutex<LegacyHistoryViews>,
     #[cfg(test)]
     write_hook: Mutex<Option<Arc<dyn Fn(&Path) + Send + Sync>>>,
     #[cfg(test)]
     history_read_hook: Mutex<Option<Arc<dyn Fn(&str) + Send + Sync>>>,
+}
+
+/// Keep a bounded working set of successful publications and verified objects.
+/// Rotation keeps the write path constant-time without retaining a second copy of object bodies.
+#[derive(Default)]
+struct VerifiedObjects {
+    active: HashSet<String>,
+    previous: HashSet<String>,
+}
+
+impl VerifiedObjects {
+    const GENERATION_CAPACITY: usize = 4096;
+
+    fn touch(&mut self, hash: &str) -> bool {
+        if self.active.contains(hash) {
+            return true;
+        }
+        if let Some(hash) = self.previous.take(hash) {
+            self.insert(hash);
+            return true;
+        }
+        false
+    }
+
+    fn insert(&mut self, hash: String) {
+        if self.active.contains(&hash) {
+            return;
+        }
+        self.previous.remove(&hash);
+        if self.active.len() == Self::GENERATION_CAPACITY {
+            self.previous.clear();
+            std::mem::swap(&mut self.active, &mut self.previous);
+        }
+        self.active.insert(hash);
+    }
+
+    fn remove(&mut self, hash: &str) {
+        self.active.remove(hash);
+        self.previous.remove(hash);
+    }
 }
 /// Registered under Catalog ownership, retained across worker I/O and reference commit.
 /// Registration never waits for sweep; its sequence invalidates any older mark.
@@ -315,10 +356,16 @@ impl ContentStore {
     fn put_bytes(&self, bytes: &[u8]) -> Result<String> {
         let hash = identity(bytes);
         let target = object_path(&self.root, &hash)?;
-        if target.exists() {
-            self.read_bytes(&hash)?;
+        if target.try_exists()? {
+            let verified = self.verified_objects().touch(&hash);
+            if !verified {
+                self.read_bytes(&hash)?;
+                self.verified_objects().insert(hash.clone());
+            }
             return Ok(hash);
         }
+        // A removed object is not reusable even if its former identity was cached.
+        self.verified_objects().remove(&hash);
         let shard = target.parent().expect("object shard");
         fs::create_dir_all(shard)?;
         sync_directory(&self.root.join("objects"))?;
@@ -359,11 +406,25 @@ impl ContentStore {
             let _ = fs::remove_file(&staging);
         }
         result?;
+        self.verified_objects().insert(hash.clone());
         Ok(hash)
     }
+    fn verified_objects(&self) -> std::sync::MutexGuard<'_, VerifiedObjects> {
+        self.coordination
+            .verified_objects
+            .lock()
+            .unwrap_or_else(|error| error.into_inner())
+    }
     fn read_bytes(&self, hash: &str) -> Result<Vec<u8>> {
-        let bytes = fs::read(object_path(&self.root, hash)?)?;
+        let bytes = match fs::read(object_path(&self.root, hash)?) {
+            Ok(bytes) => bytes,
+            Err(error) => {
+                self.verified_objects().remove(hash);
+                return Err(error.into());
+            }
+        };
         if identity(&bytes) != hash {
+            self.verified_objects().remove(hash);
             return Err(RuntimeError::Invalid(format!(
                 "corrupt content object {hash}"
             )));

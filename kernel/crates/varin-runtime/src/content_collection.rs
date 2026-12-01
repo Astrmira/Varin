@@ -403,6 +403,8 @@ impl ContentCollection {
                     }
                     let bytes = entry.metadata()?.len();
                     self.unlink(&entry.path())?;
+                    // The exclusive I/O gate still excludes publishers that could reuse this hash.
+                    self.content.verified_objects().remove(&hash);
                     changed = true;
                     result.removed_objects += 1;
                     result.removed_bytes += bytes;

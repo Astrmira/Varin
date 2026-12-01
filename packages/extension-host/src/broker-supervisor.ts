@@ -1,6 +1,6 @@
 import { join } from 'node:path';
 import { VARIN_BUILTIN_EXTENSION_PACKAGE_ROOTS } from '@varin/extension-builtins/host';
-import { varinBuiltinDefinition, VARIN_BUILTIN_TYPESCRIPT_LANGUAGE_EXTENSION_ID, VARIN_BUILTIN_LANGUAGE_SERVERS_EXTENSION_ID, VARIN_BUILTIN_WORKSPACE_RECOVERY_EXTENSION_ID } from '@varin/extension-builtins';
+import { varinBuiltinDefinition, varinHostActivation, VARIN_BUILTIN_TYPESCRIPT_LANGUAGE_EXTENSION_ID, VARIN_BUILTIN_LANGUAGE_SERVERS_EXTENSION_ID, VARIN_BUILTIN_WORKSPACE_RECOVERY_EXTENSION_ID } from '@varin/extension-builtins';
 import { builtinServiceProvisions, declarationLifecycle } from './builtin-services.js';
 import { randomUUID } from "node:crypto";
 import { isDeepStrictEqual } from "node:util";
@@ -547,7 +547,7 @@ export class BrokeredHostSupervisor {
     if (!entry?.integrity || !entry.candidate?.capabilitiesReviewed || entry.candidate.integrity !== request.candidateIntegrity) throw new Error('Restart candidate is unavailable or unreviewed');
     // Resolve and verify immutable artifacts without evaluating either generation.
     const plan = await this.#plan(request.extensionId, {}, { extensionId: request.extensionId, integrity: request.candidateIntegrity }, true);
-    for (const node of plan.composition.nodes) await this.#packages.resolveBrokeredHostEntrypoint(node.extensionId,
+    for (const node of plan.composition.nodes) await this.#packages.verifyHostArtifact(node.extensionId,
       node.extensionId === request.extensionId ? 'candidate' : 'selected', node.artifactIntegrity);
     const now = new Date().toISOString();
     await this.#catalog.store.requestRestartHandoff(request.extensionId, {
@@ -1058,8 +1058,8 @@ export class BrokeredHostSupervisor {
         try { await this.selectCandidate(entry.manifest.id, entry.candidate.integrity, (await this.#catalog.snapshot()).revision); }
         catch (error) { await this.#reportOwner(entry.manifest.id, 'requested_candidate_activation_failed', error); }
       }
-      if (!entry.manifest.entrypoints?.host) return;
-      const activation = entry.manifest.entrypoints.host.activation ?? [];
+      const activation = varinHostActivation(entry);
+      if (!activation) return;
       if (activation.length && !activation.includes('application-startup') && !activation.includes('background') && !this.#anchors.has(entry.manifest.id)) return;
       try { await this.activateExtension(entry.manifest.id); }
       catch (error) { await this.#reportOwner(entry.manifest.id, 'host_activation_failed', error); }
@@ -1197,7 +1197,7 @@ export class BrokeredHostSupervisor {
         const group = this.#staged.get(extensionId);
         if (!group) {
           const selected = await this.#packages.selectCandidate({ extensionId, candidateIntegrity: integrity, expectedRevision }, () => signal?.throwIfAborted());
-          if (!selected.extensions.find(entry => entry.manifest.id === extensionId)?.manifest.entrypoints?.host)
+          if (!selected.extensions.some(entry => entry.manifest.id === extensionId && varinHostActivation(entry)))
             this.#retireHostSelection(extensionId);
           return selected;
         }

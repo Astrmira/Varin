@@ -63,6 +63,7 @@ import {
   VARIN_BUILTIN_EXTENSION_DEFINITIONS,
   VARIN_BUILTIN_EXTENSION_PREFIX,
   VARIN_BUNDLED_LANGUAGE_SERVERS,
+  varinHostActivation,
 } from "@varin/extension-builtins";
 import { queryRuntimeContracts, resolveDeclaredServiceRouting, registeredWorkbenchDeclarations } from "./runtime-contracts.js";
 import { ApplicationExtensionCatalog } from "./application-catalog.js";
@@ -489,7 +490,7 @@ export class ApplicationExtensionRuntime {
       const snapshot = await this.catalog.snapshot();
       if (!snapshot.authoritative) throw new Error("Cannot activate extensions from a stale catalog");
       await Promise.all(snapshot.extensions.map(async (entry) => {
-        if (!entry.desired.enabled || !entry.manifest.entrypoints?.host?.activation?.includes(event)) return;
+        if (!entry.desired.enabled || !varinHostActivation(entry)?.includes(event)) return;
         // Built-in language ownership is known before activation. A TypeScript
         // request must not first materialize the unrelated Python/tooling pack.
         // Third-party workspace activations keep their declared event behavior.
@@ -669,7 +670,7 @@ export class ApplicationExtensionRuntime {
       return root;
     };
     try {
-      if (manifest.entrypoints?.host && surface) await acquire(entry.manifest.id);
+      if (varinHostActivation({ manifest, source: source.source }) && surface) await acquire(entry.manifest.id);
       const grouped = new Map<string, typeof request.services>();
       for (const service of request.services) {
         const key = `${service.serviceId}@${service.version}`;
@@ -681,7 +682,7 @@ export class ApplicationExtensionRuntime {
         const own = manifest.provides?.services?.some(value => value.id === service.serviceId && value.version === service.version);
         if (!requirement && !own) throw new Error('Surface service is not declared by its canonical consumer');
         if (requirement?.binding !== 'all' && choices.length !== 1) throw new Error('Surface service declaration requires one exact implementation');
-        const candidates = selectedCatalog.extensions.flatMap(value => value.desired.enabled && value.manifest.entrypoints?.host
+        const candidates = selectedCatalog.extensions.flatMap(value => value.desired.enabled && varinHostActivation(value)
           && value.manifest.provides?.services?.some(item => item.id === service.serviceId && item.version === service.version)
           ? [{ providerId: value.manifest.id, providerKey: `${value.manifest.id}:host:${service.serviceId}@${service.version}` }] : []);
         const native = registeredWorkbenchDeclarations(selectedCatalog, this.services.getSnapshot().providers, service.serviceId, service.version);
@@ -1066,7 +1067,7 @@ export class ApplicationExtensionRuntime {
     const pending = this.#builtinPreparations.get(extensionId);
     if (pending) return pending;
     const definition = VARIN_BUILTIN_EXTENSION_DEFINITIONS.find((candidate) => (
-      candidate.manifest.id === extensionId && candidate.manifest.entrypoints?.host
+      candidate.manifest.id === extensionId && (candidate.manifest.entrypoints?.host || candidate.hostDeclarationDirectory)
     ));
     if (!definition) return;
     const preparation = (async () => {

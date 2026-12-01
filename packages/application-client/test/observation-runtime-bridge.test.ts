@@ -1,11 +1,11 @@
 import "./network-fixture.js";
 import assert from 'node:assert/strict';
 import { it } from 'node:test';
-import { installRuntimeFetchBridge, runtimeFetch } from '../src/transport/runtime-fetch.js';
+import { runtimeFetch } from '../src/transport/runtime-fetch.js';
 import { configureRuntimeUrlResolver } from '../src/transport/runtime-url.js';
 import { clearRuntimeAuthCredentialProvider, setRuntimeBearerToken, setRuntimeExtraHeaders, setRuntimeUrlAuthToken } from '../src/transport/runtime-auth.js';
 
-it('mints realtime-proxy local auth at the actual local Host through the installed remote-routing bridge', async () => {
+it('mints realtime-proxy local auth at the actual local Host while explicitly observing the selected remote Host', async () => {
   const original = { window: globalThis.window, WebSocket: globalThis.WebSocket, fetch: globalThis.fetch };
   const requests: Array<{ url: string; authorization: string | null }> = [];
   let release!: () => void;
@@ -42,8 +42,7 @@ it('mints realtime-proxy local auth at the actual local Host through the install
     setRuntimeBearerToken('remote-bearer');
     setRuntimeExtraHeaders({ 'X-Remote-Gateway': 'remote-secret' });
     setRuntimeUrlAuthToken('remote-url-token', Date.now() + 120_000);
-    installRuntimeFetchBridge();
-    globalThis.fetch = window.fetch;
+    globalThis.fetch = nativeFetch;
     const pending = runtimeFetch('/api/threads/observe');
     await new Promise(resolve => setImmediate(resolve));
     assert.deepEqual(requests, [{ url: 'https://local.test/auth/url-token?observation=1', authorization: null }]);

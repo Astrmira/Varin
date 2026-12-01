@@ -19,6 +19,7 @@ type PipelineOptions = Omit<TerminalOptions, 'TERMINAL_INPUT_WS_HEARTBEAT_INTERV
     host?: string;
     onTunnelReady?: StartupTunnelOptions['onTunnelReady'];
     port: number;
+    portFallbacks?: StartupTunnelOptions['portFallbacks'];
     startupTunnelRequest?: StartupTunnelOptions['startupTunnelRequest'];
     staticRoutesRuntime: StaticRoutesRuntime;
     terminalHeartbeatIntervalMs: number;
@@ -67,6 +68,7 @@ export const createStartupPipelineRuntime = (dependencies: {
       TUNNEL_MODE_MANAGED_REMOTE,
       host,
       port,
+      portFallbacks,
       startupTunnelRequest,
       onTunnelReady,
       tunnelRuntimeContext,
@@ -129,17 +131,17 @@ export const createStartupPipelineRuntime = (dependencies: {
     });
 
     const bindHost = serverStartupRuntime.resolveBindHost(host);
-    const startupResult = await serverStartupRuntime.startListeningAndMaybeTunnel({
+    await serverStartupRuntime.startListeningAndMaybeTunnel({
       port,
+      portFallbacks,
       bindHost,
+      onBound: activePort => tunnelRuntimeContext.setActivePort(activePort),
       ...(startupTunnelRequest ? { startupTunnelRequest } : {}),
       ...(onTunnelReady ? { onTunnelReady } : {}),
     });
     recordStartupPerformance('web.listener.ready', {
       durationMs: performance.now() - pipelineStartedAt,
     });
-    tunnelRuntimeContext.setActivePort(startupResult.activePort);
-
     serverStartupRuntime.attachProcessHandlers({ attachSignals });
 
     return {

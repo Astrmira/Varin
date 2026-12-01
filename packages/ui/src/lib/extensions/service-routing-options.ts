@@ -1,6 +1,7 @@
 import type { VarinExtensionHostStateSnapshot, VarinExtensionServiceProvision } from '@varin/extension-contract';
 import type { SurfaceLocalExternalServiceFactory } from '@varin/extension-loader';
 import type { SurfaceService } from '@varin/extension-surface';
+import { varinHostActivation } from '@varin/extension-builtins';
 
 export interface ServiceRoutingOption {
   descriptor: VarinExtensionServiceProvision;
@@ -21,7 +22,7 @@ export function serviceRoutingOptions(snapshot: VarinExtensionHostStateSnapshot,
   const options = new Map<string, ServiceRoutingOption>();
   if (snapshot.catalog.authoritative) {
     for (const entry of snapshot.catalog.extensions) {
-      if (!entry.desired.enabled || !entry.manifest.entrypoints?.host) continue;
+      if (!entry.desired.enabled || !varinHostActivation(entry)) continue;
       for (const descriptor of entry.manifest.provides?.services ?? []) {
         const providerKey = `${entry.manifest.id}:host:${descriptor.id}@${descriptor.version}`;
         options.set(providerKey, { descriptor, extensionId: entry.manifest.id, providerKey, status: 'declared' });

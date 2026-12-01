@@ -3,7 +3,7 @@ import { DEFAULT_LOCAL_STT_MODEL, isChatContentWidth } from '@varin/application-
 import { isWorkFocusId } from '@varin/protocol';
 import type { DesktopSettings } from '@/lib/desktop';
 import { NO_ACTIVE_PROJECT_STORAGE_VALUE } from '@/lib/projectSelection';
-import { useUIStore } from '@/stores/useUIStore';
+import { commitDevicePreferences, useUIStore } from '@/stores/useUIStore';
 import { isMonoFontOption, isUiFontOption } from '@/lib/fontOptions';
 import {
   DEFAULT_FOLLOW_UP_BEHAVIOR,
@@ -16,10 +16,10 @@ import { setFilesViewShowGitignored } from '@/lib/filesViewShowGitignored';
 import { loadAppearancePreferences, applyAppearancePreferences } from '@/lib/appearancePersistence';
 import { getRegisteredRuntimeAPIs } from '@/lib/runtime-api/registry';
 import { sanitizeStarterRefs } from '@/lib/draftStarters';
-import { normalizeMobileKeyboardMode, setStoredMobileKeyboardMode } from '@/lib/mobileKeyboardMode';
+import { importHostDevicePreferences, omitDevicePreferences } from '@/lib/devicePreferences';
 import { runtimeFetch } from '@varin/application-client';
 import { isTerminalShell } from '@/lib/terminalShell';
-import { getRuntimeKey, subscribeRuntimeEndpointChanged, subscribeRuntimeEndpointWillChange } from '@varin/application-client';
+import { getRuntimeEndpointGeneration, getRuntimeKey, subscribeRuntimeEndpointChanged, subscribeRuntimeEndpointWillChange } from '@varin/application-client';
 import { DEFAULT_DARK_THEME_ID, DEFAULT_LIGHT_THEME_ID } from '@/lib/theme/themes';
 import { DEFAULT_OPEN_IN_APP_ID } from '@/lib/openInApps';
 import { applyAuthoritativeSettings } from '@/lib/settingsApplication';
@@ -107,7 +107,6 @@ const persistToLocalStorage = (settings: DesktopSettings) => {
   } else {
     localStorage.removeItem('varin.pwaName');
   }
-  setStoredMobileKeyboardMode(settings.mobileKeyboardMode);
   if (typeof settings.dictationEnabled === 'boolean') {
     localStorage.setItem('dictationEnabled', String(settings.dictationEnabled));
   } else {
@@ -471,7 +470,6 @@ const materializeAuthoritativeUiSettings = (settings: DesktopSettings): DesktopS
     sessionGoalDefaultBudget: defaults.sessionGoalDefaultBudget,
     collapsibleThinkingBlocks: defaults.collapsibleThinkingBlocks,
     autoDeleteEnabled: defaults.autoDeleteEnabled,
-    autoSaveEnabled: defaults.autoSaveEnabled,
     autoDeleteAfterDays: defaults.autoDeleteAfterDays,
     sessionRetentionAction: defaults.sessionRetentionAction,
     recoveryPreference: defaults.recoveryPreference,
@@ -498,8 +496,6 @@ const materializeAuthoritativeUiSettings = (settings: DesktopSettings): DesktopS
     showExpandedEditTools: defaults.showExpandedEditTools,
     timeFormatPreference: defaults.timeFormatPreference,
     weekStartPreference: defaults.weekStartPreference,
-    desktopWindowControlsPosition: defaults.desktopWindowControlsPosition,
-    desktopWindowControlsStyle: defaults.desktopWindowControlsStyle,
     chatRenderMode: defaults.chatRenderMode,
     motionPreference: defaults.motionPreference,
     activityRenderMode: defaults.activityRenderMode,
@@ -509,30 +505,17 @@ const materializeAuthoritativeUiSettings = (settings: DesktopSettings): DesktopS
     messageStreamTransport: 'auto',
     stickyUserHeader: defaults.stickyUserHeader,
     promptNavigatorEnabled: defaults.promptNavigatorEnabled,
-    expandedEditorToolbar: defaults.expandedEditorToolbar,
-    chatContentWidth: defaults.chatContentWidth,
     draftStartersVisible: defaults.draftStartersVisible,
-    fontSize: defaults.fontSize,
-    terminalFontSize: defaults.terminalFontSize,
     terminalShell: defaults.terminalShell,
     terminalLoginShells: defaults.terminalLoginShells,
-    editorFontSize: defaults.editorFontSize,
     fileEditorSettings: defaults.fileEditorSettings,
-    uiFont: defaults.uiFont,
-    monoFont: defaults.monoFont,
-    padding: defaults.padding,
-    cornerRadius: defaults.cornerRadius,
-    inputBarOffset: defaults.inputBarOffset,
     shortcutOverrides: defaults.shortcutOverrides,
-    mobileKeyboardMode: 'resize-content',
     favoriteModels: defaults.favoriteModels,
     hiddenModels: defaults.hiddenModels,
     collapsedModelProviders: defaults.collapsedModelProviders,
     recentModels: defaults.recentModels,
     recentAgents: defaults.recentAgents,
     recentEfforts: defaults.recentEfforts,
-    diffLayoutPreference: defaults.diffLayoutPreference,
-    gitChangesViewMode: defaults.gitChangesViewMode,
     directoryShowHidden: true,
     filesViewShowGitignored: false,
     dictationEnabled: true,
@@ -567,9 +550,6 @@ const applyDesktopUiPreferences = (settings: DesktopSettings) => applyAuthoritat
   }
   if (typeof settings.autoDeleteEnabled === 'boolean' && settings.autoDeleteEnabled !== store.autoDeleteEnabled) {
     store.setAutoDeleteEnabled(settings.autoDeleteEnabled);
-  }
-  if (typeof settings.autoSaveEnabled === 'boolean' && settings.autoSaveEnabled !== store.autoSaveEnabled) {
-    store.setAutoSaveEnabled(settings.autoSaveEnabled);
   }
   if (typeof settings.autoDeleteAfterDays === 'number' && Number.isFinite(settings.autoDeleteAfterDays)) {
     const normalized = Math.max(1, Math.min(365, settings.autoDeleteAfterDays));
@@ -667,22 +647,6 @@ const applyDesktopUiPreferences = (settings: DesktopSettings) => applyAuthoritat
       store.setWeekStartPreference(settings.weekStartPreference);
     }
   }
-  if (
-    (settings.desktopWindowControlsPosition === 'left' || settings.desktopWindowControlsPosition === 'right')
-    && settings.desktopWindowControlsPosition !== store.desktopWindowControlsPosition
-  ) {
-    store.setDesktopWindowControlsPosition(settings.desktopWindowControlsPosition);
-  }
-  if (typeof settings.desktopWindowControlsStyle === 'string') {
-    const nextStyle = settings.desktopWindowControlsStyle === 'traffic-lights'
-      ? 'traffic-lights'
-      : settings.desktopWindowControlsStyle === 'classic'
-        ? 'classic'
-        : null;
-    if (nextStyle && nextStyle !== store.desktopWindowControlsStyle) {
-      store.setDesktopWindowControlsStyle(nextStyle);
-    }
-  }
   if (typeof settings.chatRenderMode === 'string'
     && (settings.chatRenderMode === 'sorted' || settings.chatRenderMode === 'live' || settings.chatRenderMode === 'dialogue')) {
     if (settings.chatRenderMode !== store.chatRenderMode) {
@@ -728,15 +692,6 @@ const applyDesktopUiPreferences = (settings: DesktopSettings) => applyAuthoritat
   if (typeof settings.promptNavigatorEnabled === 'boolean' && settings.promptNavigatorEnabled !== store.promptNavigatorEnabled) {
     store.setPromptNavigatorEnabled(settings.promptNavigatorEnabled);
   }
-  if (typeof settings.expandedEditorToolbar === 'boolean' && settings.expandedEditorToolbar !== store.expandedEditorToolbar) {
-    store.setExpandedEditorToolbar(settings.expandedEditorToolbar);
-  }
-  if (isChatContentWidth(settings.chatContentWidth) && settings.chatContentWidth !== store.chatContentWidth) {
-    store.setChatContentWidth(settings.chatContentWidth);
-  }
-  if (typeof settings.fontSize === 'number' && Number.isFinite(settings.fontSize) && settings.fontSize !== store.fontSize) {
-    store.setFontSize(settings.fontSize);
-  }
   if (Array.isArray(settings.draftStarters)) {
     const nextStarters = sanitizeStarterRefs(settings.draftStarters);
     if (JSON.stringify(store.globalDraftStarters) !== JSON.stringify(nextStarters)) {
@@ -745,9 +700,6 @@ const applyDesktopUiPreferences = (settings: DesktopSettings) => applyAuthoritat
   }
   if (typeof settings.draftStartersVisible === 'boolean' && settings.draftStartersVisible !== store.draftStartersVisible) {
     store.setDraftStartersVisible(settings.draftStartersVisible);
-  }
-  if (typeof settings.terminalFontSize === 'number' && Number.isFinite(settings.terminalFontSize) && settings.terminalFontSize !== store.terminalFontSize) {
-    store.setTerminalFontSize(settings.terminalFontSize);
   }
   if (isTerminalShell(settings.terminalShell) && settings.terminalShell !== store.terminalShell) {
     store.setTerminalShell(settings.terminalShell);
@@ -761,38 +713,14 @@ const applyDesktopUiPreferences = (settings: DesktopSettings) => applyAuthoritat
   ) {
     store.setTerminalLoginShells(settings.terminalLoginShells);
   }
-  if (typeof settings.editorFontSize === 'number' && Number.isFinite(settings.editorFontSize) && settings.editorFontSize !== store.editorFontSize) {
-    store.setEditorFontSize(settings.editorFontSize);
-  }
   if (settings.fileEditorSettings) {
     const next = { ...store.fileEditorSettings, ...settings.fileEditorSettings };
     if (JSON.stringify(next) !== JSON.stringify(store.fileEditorSettings)) {
       store.updateFileEditorSettings(settings.fileEditorSettings);
     }
   }
-  if (isUiFontOption(settings.uiFont) && settings.uiFont !== store.uiFont) {
-    store.setUiFont(settings.uiFont);
-  }
-  if (isMonoFontOption(settings.monoFont) && settings.monoFont !== store.monoFont) {
-    store.setMonoFont(settings.monoFont);
-  }
-  if (typeof settings.padding === 'number' && Number.isFinite(settings.padding) && settings.padding !== store.padding) {
-    store.setPadding(settings.padding);
-  }
-  if (typeof settings.cornerRadius === 'number' && Number.isFinite(settings.cornerRadius) && settings.cornerRadius !== store.cornerRadius) {
-    store.setCornerRadius(settings.cornerRadius);
-  }
-  if (typeof settings.inputBarOffset === 'number' && Number.isFinite(settings.inputBarOffset) && settings.inputBarOffset !== store.inputBarOffset) {
-    store.setInputBarOffset(settings.inputBarOffset);
-  }
   if (settings.shortcutOverrides && !areStringRecordsEqual(settings.shortcutOverrides, store.shortcutOverrides)) {
     useUIStore.setState({ shortcutOverrides: settings.shortcutOverrides });
-  }
-  if (typeof settings.mobileKeyboardMode === 'string') {
-    const mode = normalizeMobileKeyboardMode(settings.mobileKeyboardMode, store.mobileKeyboardMode);
-    if (mode !== store.mobileKeyboardMode) {
-      store.setMobileKeyboardMode(mode);
-    }
   }
   {
     const nextPreferences: Partial<PreferencesState> = {};
@@ -888,18 +816,6 @@ const applyDesktopUiPreferences = (settings: DesktopSettings) => applyAuthoritat
     const next = settings.recentEfforts;
     if (!areRecentEffortsEqual(current, next)) {
       useUIStore.setState({ recentEfforts: next });
-    }
-  }
-  if (typeof settings.diffLayoutPreference === 'string'
-    && (settings.diffLayoutPreference === 'dynamic' || settings.diffLayoutPreference === 'inline' || settings.diffLayoutPreference === 'side-by-side')) {
-    if (settings.diffLayoutPreference !== store.diffLayoutPreference) {
-      store.setDiffLayoutPreference(settings.diffLayoutPreference);
-    }
-  }
-  if (typeof settings.gitChangesViewMode === 'string'
-    && (settings.gitChangesViewMode === 'flat' || settings.gitChangesViewMode === 'tree')) {
-    if (settings.gitChangesViewMode !== store.gitChangesViewMode) {
-      store.setGitChangesViewMode(settings.gitChangesViewMode);
     }
   }
   if (typeof settings.directoryShowHidden === 'boolean') {
@@ -1362,7 +1278,6 @@ const sanitizeWebSettings = (payload: unknown): DesktopSettings | null => {
 type SettingsRuntimeContext = { runtimeKey: string; generation: number };
 
 // Short-lived cache + in-flight dedup for settings fetches to avoid repeated GET calls during startup
-let _settingsRuntimeGeneration = 0;
 let _settingsCacheEpoch = 0;
 let _settingsCache: { value: DesktopSettings | null; at: number; context: SettingsRuntimeContext } | null = null;
 let _settingsInflight: { promise: Promise<DesktopSettings | null>; context: SettingsRuntimeContext; epoch: number } | null = null;
@@ -1377,7 +1292,7 @@ const SETTINGS_DEBOUNCE_MS = 200;
 
 const captureSettingsRuntimeContext = (): SettingsRuntimeContext => ({
   runtimeKey: getRuntimeKey(),
-  generation: _settingsRuntimeGeneration,
+  generation: getRuntimeEndpointGeneration(),
 });
 
 const isSameSettingsRuntimeContext = (left: SettingsRuntimeContext, right: SettingsRuntimeContext): boolean => (
@@ -1385,24 +1300,22 @@ const isSameSettingsRuntimeContext = (left: SettingsRuntimeContext, right: Setti
 );
 
 const isSettingsRuntimeContextCurrent = (context: SettingsRuntimeContext): boolean => (
-  context.generation === _settingsRuntimeGeneration && context.runtimeKey === getRuntimeKey()
+  context.generation === getRuntimeEndpointGeneration() && context.runtimeKey === getRuntimeKey()
 );
 
 const ensureSettingsRuntimeLifecycle = (): void => {
   if (_settingsLifecycleInitialized || typeof window === 'undefined') return;
   _settingsLifecycleInitialized = true;
 
-  subscribeRuntimeEndpointWillChange((detail) => {
-    if (detail.runtimeKey === detail.previousRuntimeKey) return;
+  subscribeRuntimeEndpointWillChange(() => {
     if (_settingsFlushTimer) clearTimeout(_settingsFlushTimer);
     if (_pendingSettingsChanges) void _flushSettingsUpdate();
   });
   subscribeRuntimeEndpointChanged((detail) => {
-    if (detail.runtimeKey === detail.previousRuntimeKey) return;
-    _settingsRuntimeGeneration += 1;
-    _settingsCacheEpoch += 1;
-    _settingsCache = null;
-    _settingsInflight = null;
+    invalidateSettingsCache();
+    if (detail.runtimeKey !== detail.previousRuntimeKey) {
+      applyAuthoritativeSettings(() => useUIStore.setState({ terminalShell: 'auto', terminalLoginShells: [] }));
+    }
   });
 };
 
@@ -1515,7 +1428,7 @@ export const syncDesktopSettings = async (): Promise<void> => {
   // prevent server settings from reaching the Zustand store.
   const applySettings = async (settings: DesktopSettings) => {
     if (!isSettingsRuntimeContextCurrent(context)) return;
-    const authoritativeSettings = materializeAuthoritativeUiSettings(settings);
+    const authoritativeSettings = materializeAuthoritativeUiSettings(omitDevicePreferences(settings));
     try {
       persistToLocalStorage(settings);
     } catch (error) {
@@ -1527,6 +1440,7 @@ export const syncDesktopSettings = async (): Promise<void> => {
       useUIStore.setState({ globalDraftStarters: null });
     }
     try {
+      commitDevicePreferences(importHostDevicePreferences(settings));
       applyDesktopUiPreferences(authoritativeSettings);
     } catch (error) {
       console.warn('applyDesktopUiPreferences failed:', error);
@@ -1574,8 +1488,9 @@ async function _flushSettingsUpdate(): Promise<void> {
         persisted = Boolean(updated);
         if (!isCurrentMutation()) return;
         if (updated) {
-          applyDesktopUiPreferences(updated);
-          dispatchSettingsSynced(updated);
+          const hostSettings = omitDevicePreferences(updated);
+          applyDesktopUiPreferences(hostSettings);
+          dispatchSettingsSynced(hostSettings);
           _settingsCache = null;
         }
         dispatchSettingsSaveState(updated ? 'saved' : 'error');
@@ -1611,8 +1526,9 @@ async function _flushSettingsUpdate(): Promise<void> {
       persisted = Boolean(updated);
       if (!isCurrentMutation()) return;
       if (updated) {
-        applyDesktopUiPreferences(updated);
-        dispatchSettingsSynced(updated);
+        const hostSettings = omitDevicePreferences(updated);
+        applyDesktopUiPreferences(hostSettings);
+        dispatchSettingsSynced(hostSettings);
         dispatchSettingsSaveState('saved');
         // Invalidate GET cache so next read sees the fresh data
         _settingsCache = null;
@@ -1634,6 +1550,9 @@ export const updateDesktopSettings = async (changes: Partial<DesktopSettings>): 
   if (typeof window === 'undefined') {
     return false;
   }
+  commitDevicePreferences(changes);
+  const hostChanges = omitDevicePreferences(changes);
+  if (Object.keys(hostChanges).length === 0) return true;
   ensureSettingsRuntimeLifecycle();
   const context = captureSettingsRuntimeContext();
 
@@ -1643,7 +1562,7 @@ export const updateDesktopSettings = async (changes: Partial<DesktopSettings>): 
   }
 
   _settingsMutationRevision += 1;
-  _pendingSettingsChanges = { ...(_pendingSettingsChanges ?? {}), ...changes };
+  _pendingSettingsChanges = { ...(_pendingSettingsChanges ?? {}), ...hostChanges };
   _pendingSettingsContext = context;
   dispatchSettingsSaveState('saving');
 

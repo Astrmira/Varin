@@ -31,7 +31,7 @@ import { cn } from '@/lib/utils';
 import { useFeatureFlagsStore } from '@/stores/useFeatureFlagsStore';
 import { useGitHubAuthStore } from '@/stores/useGitHubAuthStore';
 import { useThreadStore, bindThreadStore } from '@/stores/useThreadStore';
-import { useUIStore } from '@/stores/useUIStore';
+import { restoreContextPanelHistory, useUIStore } from '@/stores/useUIStore';
 
 import { useKeyboardShortcuts } from '@/hooks/useKeyboardShortcuts';
 import { usePwaManifestSync } from '@/hooks/usePwaManifestSync';
@@ -1119,6 +1119,7 @@ bindMobileWorkspaceShell(props => <MobileAgentWorkspace instances={close =>
   <MobileInstancesSurface onConnect={close} onActiveConnectionDeleted={props.onActiveConnectionDeleted} />} />);
 
 export function MobileApp({ apis }: MobileAppProps) {
+  React.useLayoutEffect(() => restoreContextPanelHistory(), []);
   React.useEffect(() => apis.threads ? bindThreadStore(apis.threads) : undefined, [apis.threads]);
   useKeyboardShortcuts();
   usePwaManifestSync();

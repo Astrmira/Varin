@@ -11,6 +11,7 @@ import { resetEditorWorkbenchForRuntimeSwitch } from '@/lib/workbench/editors/se
 import { resetIdeWorkbenchLayoutForRuntimeSwitch } from '@/lib/workbench/ide-layout';
 import { useFileSearchStore } from '@/stores/useFileSearchStore';
 import { useGitHubPrStatusStore } from '@/stores/useGitHubPrStatusStore';
+import { usePrContextStore } from '@/stores/usePrContextStore';
 import { useGitStore } from '@/stores/useGitStore';
 import { useProjectsStore } from '@/stores/useProjectsStore';
 import { useTerminalStore } from '@/stores/useTerminalStore';
@@ -25,6 +26,7 @@ export const resetAppForRuntimeEndpointChange = (detail: RuntimeEndpointChangedD
   useFileSearchStore.getState().resetForRuntimeSwitch();
   useGitStore.getState().resetForRuntimeSwitch(detail.runtimeKey);
   useGitHubPrStatusStore.getState().resetForRuntimeSwitch();
+  usePrContextStore.getState().resetForRuntimeSwitch();
   useFilesExplorerStore.getState().resetForRuntimeSwitch(detail.runtimeKey);
   resetEditorWorkbenchForRuntimeSwitch(detail.runtimeKey);
   resetIdeWorkbenchLayoutForRuntimeSwitch();

@@ -12,28 +12,9 @@ import {
 } from "@/lib/gitApi";
 import { reportSettingsSaveState, updateDesktopSettings } from "@/lib/persistence";
 import { getRegisteredRuntimeAPIs } from "@/lib/runtime-api/registry";
-import { runtimeFetch } from "@varin/application-client";
+import { runtimeFetch, type GitIdentityProfile, type DiscoveredGitCredential } from "@varin/application-client";
 
-export type GitIdentityAuthType = 'ssh' | 'token';
-
-export interface GitIdentityProfile {
-  id: string;
-  name: string;
-  userName: string;
-  userEmail: string;
-  authType?: GitIdentityAuthType;
-  sshKey?: string | null;
-  signCommits?: boolean;
-  signingKey?: string | null;
-  host?: string | null;
-  color?: string | null;
-  icon?: string | null;
-}
-
-export interface DiscoveredGitCredential {
-  host: string;
-  username: string;
-}
+export type { GitIdentityAuthType, GitIdentityProfile, DiscoveredGitCredential } from "@varin/application-client";
 
 interface GitIdentitiesStore {
 

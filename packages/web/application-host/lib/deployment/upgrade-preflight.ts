@@ -6,6 +6,7 @@ import { prepareKernelCommand } from '../kernel/kernel-launch.js';
 import { knowledgeDatabaseExistsSync } from '../knowledge/database-files.js';
 import { probeKnowledgeFormat } from '../knowledge/database.js';
 import { readSemanticCheckpoint } from '../knowledge/semantic/checkpoint.js';
+import { probeSemanticInferenceLedger } from '../knowledge/semantic/inference-ledger-store.js';
 
 interface StoreFormat {
   status: 'new' | 'current' | 'upgrade' | 'unsupported' | 'blocked';
@@ -28,7 +29,6 @@ async function *knowledgeDatabases(root: string) {
     if (item.isDirectory() && item.name.endsWith('.store')) stores.add(item.name.slice(0, -6) + '.tdb');
   }
   for (const name of stores) yield path.join(root, name);
-  yield path.join(root, 'semantic-inference', 'ledger.tdb');
   const semantic = path.join(root, 'semantic');
   for (const scopeKind of (await entries(semantic)).filter(item => item.isDirectory())) {
     const scopeRoot = path.join(semantic, scopeKind.name);
@@ -68,10 +68,16 @@ export async function runUpgradePreflight(dataDir: string, buildIdentity: string
   if (![native.storage, native.catalog].every(store => store && ['new', 'current', 'upgrade', 'unsupported', 'blocked'].includes(store.status))) {
     throw new Error('Invalid format report from the shipped Varin kernel');
   }
-  const knowledge: (ReturnType<typeof probeKnowledgeFormat> & { path: string })[] = [];
+  const knowledge: (StoreFormat & { path: string })[] = [];
   if (hostId) {
-    for await (const file of knowledgeDatabases(path.join(dataDir, 'knowledge', hostId))) {
+    const knowledgeRoot = path.join(dataDir, 'knowledge', hostId);
+    for await (const file of knowledgeDatabases(knowledgeRoot)) {
       if (knowledgeDatabaseExistsSync(file)) knowledge.push({ path: path.relative(dataDir, file), ...probeKnowledgeFormat(file) });
+    }
+    const ledger = probeSemanticInferenceLedger(path.join(knowledgeRoot, 'semantic-inference'));
+    if (ledger) {
+      const { file, ...status } = ledger;
+      knowledge.push({ path: path.relative(dataDir, file), ...status });
     }
   }
   const formats: StoreFormat[] = [native.storage, native.catalog, ...knowledge];

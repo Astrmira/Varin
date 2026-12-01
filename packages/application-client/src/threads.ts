@@ -632,6 +632,7 @@ export interface ThreadAttachmentsAPI {
   read(identity: ThreadIdentity, request: { ref: string }, signal?: AbortSignal): Promise<Blob>;
 }
 export interface ThreadsAPI {
+  sessionOwner?(): Promise<import('./transport/runtime-switch.js').HostSessionOwner | null>;
   workflows?: import('./thread-workflows.js').ThreadWorkflowsAPI;
   attachments: ThreadAttachmentsAPI;
   nextStep?(identity: ThreadIdentity, cut: { runId: string; headId: string }, signal?: AbortSignal): Promise<ThreadNextStep>;

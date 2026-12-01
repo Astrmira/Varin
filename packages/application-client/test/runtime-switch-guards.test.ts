@@ -1,6 +1,8 @@
 import "./network-fixture.js";
 import assert from 'node:assert/strict';
 import { afterEach, beforeEach, it } from 'node:test';
+import { clearRuntimeUrlAuthToken, refreshRuntimeUrlAuthToken } from '../src/transport/runtime-auth.js';
+import { runtimeFetch } from '../src/transport/runtime-fetch.js';
 import {
   getRuntimeApiBaseUrl, getRuntimeEndpointGeneration, getRuntimeKey, registerRuntimeEndpointSwitchBlocker,
   switchRuntimeEndpoint, switchRuntimeEndpointSafely, subscribeRuntimeEndpointChanged, subscribeRuntimeEndpointWillChange,
@@ -47,6 +49,25 @@ it('a rejected guard performs zero cleanup and leaves the endpoint and generatio
   assert.equal(getRuntimeEndpointGeneration(), generation);
 });
 
+it('commits only the latest requested Host while the original connection is saving', async () => {
+  let allowFirst!: () => void;
+  let guards = 0;
+  const cleanups: string[] = [];
+  releases.push(registerRuntimeEndpointSwitchBlocker(async () => {
+    if (++guards === 1) await new Promise<void>(resolve => { allowFirst = resolve; });
+  }, { phase: 'guard' }));
+  releases.push(registerRuntimeEndpointSwitchBlocker(detail => { cleanups.push(detail.runtimeKey); }));
+  const generation = getRuntimeEndpointGeneration();
+  const superseded = assert.rejects(switchHost(), { name: 'AbortError' });
+  await tick();
+  const latest = switchRuntimeEndpointSafely({ apiBaseUrl: 'https://last.example', runtimeKey: 'last' });
+  allowFirst();
+  await Promise.all([superseded, latest]);
+  assert.deepEqual(cleanups, ['last']);
+  assert.equal(getRuntimeKey(), 'last');
+  assert.equal(getRuntimeEndpointGeneration(), generation + 1);
+});
+
 it('cleans up resources current after the guard and never commits after a cleanup failure', async () => {
   const calls: string[] = [];
   const oldCleanup = registerRuntimeEndpointSwitchBlocker(() => { calls.push('obsolete'); });
@@ -79,6 +100,37 @@ it('notifies old and new identities at the commit boundary even with read-only E
   } finally {
     // Unsubscribe against the same window that owned the listeners.
     releases.splice(0).forEach(release => release());
+    if (previousWindow) Object.defineProperty(globalThis, 'window', previousWindow);
+    else Reflect.deleteProperty(globalThis, 'window');
+  }
+});
+
+it('clears read-only preload credentials and mints URL tokens only at the selected Host', async t => {
+  const previousWindow = Object.getOwnPropertyDescriptor(globalThis, 'window');
+  const runtimeWindow = new EventTarget();
+  Object.defineProperties(runtimeWindow, {
+    location: { value: new URL('https://old.example/') },
+    __VARIN_API_BASE_URL__: { value: 'https://old.example' },
+    __VARIN_CLIENT_TOKEN__: { value: 'old-bearer' },
+    __VARIN_RUNTIME_HEADERS__: { value: { 'X-Proxy-Secret': 'old-proxy' } },
+  });
+  Object.defineProperty(globalThis, 'window', { configurable: true, value: runtimeWindow });
+  const requests: Array<{ url: string; headers: Headers }> = [];
+  t.mock.method(globalThis, 'fetch', async (input: RequestInfo | URL, init?: RequestInit) => {
+    requests.push({ url: String(input), headers: new Headers(init?.headers) });
+    return Response.json({ token: 'selected-url-token', expiresAt: Date.now() + 60_000 });
+  });
+  try {
+    await switchHost();
+    await refreshRuntimeUrlAuthToken();
+    clearRuntimeUrlAuthToken();
+    await refreshRuntimeUrlAuthToken();
+    await runtimeFetch('/api/config/settings');
+    assert.deepEqual(requests.map(value => value.url), [
+      'https://new.example/auth/url-token', 'https://new.example/auth/url-token', 'https://new.example/api/config/settings',
+    ]);
+    assert.ok(requests.every(({ headers }) => !headers.has('Authorization') && !headers.has('X-Proxy-Secret')));
+  } finally {
     if (previousWindow) Object.defineProperty(globalThis, 'window', previousWindow);
     else Reflect.deleteProperty(globalThis, 'window');
   }

@@ -40,7 +40,7 @@ import { appendInlineComments } from '@/lib/messages/inlineComments';
 import { sendThreadDraft } from '@/lib/agent-runtime/sendThreadDraft';
 import { subscribeVarinEvents } from '@/lib/varinEvents';
 import { setThreadComposerModel } from '@/lib/agent-runtime/threadComposerModel';
-import { threadHostKey } from '@/stores/useThreadStore';
+import { externalComposerKey, threadHostKey } from '@/stores/useThreadStore';
 import { EMPTY_THREAD_DRAFT, useThreadDraftStore, type DraftSourceSelection, type ThreadFirstSend } from '@/stores/useThreadDraftStore';
 import { useInlineCommentDraftStore } from '@/stores/useInlineCommentDraftStore';
 import { useUIStore } from '@/stores/useUIStore';
@@ -277,7 +277,7 @@ export function ThreadDraftConversation({ api, draftKey, handoff }: { api: Threa
             await useExternalAgentStore.getState().refresh();
             if (current()) {
               const current = useThreadDraftStore.getState().drafts[draftKey];
-              useThreadDraftStore.getState().patch(`external-draft:${owner}:${conversation.id}`, { externalModels: { ...current?.externalModels, [draft.harnessId!]: externalChoice.model ?? '' }, externalOptions: { ...current?.externalOptions, [draft.harnessId!]: { thinking: externalChoice.thinking, mode: externalChoice.mode, config: externalChoice.config } },
+              useThreadDraftStore.getState().patch(externalComposerKey(owner, conversation.id), { externalModels: { ...current?.externalModels, [draft.harnessId!]: externalChoice.model ?? '' }, externalOptions: { ...current?.externalOptions, [draft.harnessId!]: { thinking: externalChoice.thinking, mode: externalChoice.mode, config: externalChoice.config } },
                 ...(current ? acknowledgeDraftMarkers(current, captured.editorText, captured.markerObjectIds, captured.markerOccurrenceIds, captured) : {}) });
               useExternalAgentStore.getState().select(conversation.id); useThreadDraftStore.getState().remove(draftKey);
             }

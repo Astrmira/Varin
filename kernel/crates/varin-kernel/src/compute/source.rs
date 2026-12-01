@@ -1,7 +1,7 @@
 //! Incremental immutable-tree and admitted-directory readers. The cursor lives
 //! in the worker: requesting another output page never rescans the whole tree.
 use super::{ObjectSource, Result, Shared, Source, Task};
-use crate::{model::{PathState, TrieNode}, protocol::{node_hash, object_path}};
+use crate::{model::{PathState, TrieNode}, protocol::object_path};
 use base64::{engine::general_purpose::URL_SAFE_NO_PAD, Engine};
 use rusqlite::{Connection, OpenFlags};
 use sha2::{Digest,Sha256};
@@ -103,13 +103,18 @@ fn search_capture(mut file:File,shared:&Shared,encoding:Option<&str>)->Result<Op
     file.seek(SeekFrom::Start(0)).map_err(|e|e.to_string())?;
     read_capture(file,None,shared).map(Some)
 }
-struct TreeReader {conn:Connection}
+struct TreeReader {
+    conn: Connection,
+    nodes: crate::storage::state_tree::ImmutableNodes,
+}
 impl TreeReader {
-    fn open(path:&Path)->Result<Self>{Ok(Self{conn:Connection::open_with_flags(path,OpenFlags::SQLITE_OPEN_READ_ONLY|OpenFlags::SQLITE_OPEN_NO_MUTEX).map_err(|e|e.to_string())?})}
+    fn open(path: &Path) -> Result<Self> {
+        let conn = Connection::open_with_flags(path, OpenFlags::SQLITE_OPEN_READ_ONLY | OpenFlags::SQLITE_OPEN_NO_MUTEX)
+            .map_err(|error| error.to_string())?;
+        Ok(Self { conn, nodes: Default::default() })
+    }
     fn node(&self,hash:&str)->Result<TrieNode>{
-        let encoded:String=self.conn.query_row("SELECT children_json FROM trie_nodes WHERE hash=?1",[hash],|row|row.get(0)).map_err(|e|e.to_string())?;
-        let node:TrieNode=serde_json::from_str(&encoded).map_err(|e|e.to_string())?;
-        if node_hash(&node)!=hash{return Err("Immutable tree node hash mismatch".into());}Ok(node)
+        self.nodes.load(&self.conn, hash).map_err(|error| error.to_string())
     }
     fn child(&self,mut hash:String,key:&str)->Result<Option<String>>{
         loop {let TrieNode::Index{key:current,child,left,right,..}=self.node(&hash)? else{return Err("Invalid tree index".into());};

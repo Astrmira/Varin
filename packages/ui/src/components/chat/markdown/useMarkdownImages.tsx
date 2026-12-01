@@ -1,7 +1,7 @@
 import { MarkdownResourceContext } from './resource-context';
 import { resourceIdFromWorkspacePath, workspacePathFromResourceId } from '@/lib/documents/path';
 import React from 'react';
-import { createResourceAssetUrl, getRuntimeEndpointGeneration, runtimeFetch, subscribeRuntimeEndpointChanged } from '@varin/application-client';
+import { createResourceAssetUrl, getRuntimeEndpointGeneration, readResourceAsset, runtimeFetch, subscribeRuntimeEndpointChanged } from '@varin/application-client';
 import { ConversationPreviewContext, useOptionalConversationPresentation } from '@/components/conversation/ConversationContext';
 import { useEffectiveDirectory } from '@/hooks/useEffectiveDirectory';
 import { getOutsideFileGrant, ensureOutsideFileGrantForDesktop } from '@/lib/outsideFileGrants';
@@ -35,7 +35,12 @@ export function useMarkdownImages(containerRef: React.RefObject<HTMLDivElement |
     if (resource) {
       const resourceId = resourceIdFromWorkspacePath(resource.location.root, source.path);
       if (!resourceId) throw new Error('Image is outside the original project source');
-      return { src: createResourceAssetUrl(resource.location, resourceId, { kind: 'raw' }) };
+      const src = createResourceAssetUrl(resource.location, resourceId, { kind: 'raw' });
+      return { src, readBlob: async (signal) => {
+        signal.throwIfAborted();
+        if (generation !== getRuntimeEndpointGeneration()) throw new DOMException('Host changed', 'AbortError');
+        return readResourceAsset(resource.location, resourceId, { kind: 'raw' }, signal);
+      } };
     }
     let grant = getOutsideFileGrant(source.path);
     // Automatic previews never prompt for a new native file grant.

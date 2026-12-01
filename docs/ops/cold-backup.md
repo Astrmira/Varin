@@ -55,6 +55,11 @@ Mount restored scopes at their expected paths and boot the matching Varin releas
 
 On first writable use the Host converts older knowledge stores with the bundled TriviumDB migrator. Allow space on the data volume for the temporary copy and verified output. The original checkpointed file group is retained. The active copy is `<name>.store/current/database.tdb` inside the same knowledge directory. Include the entire directory in backups. To roll back Varin, restore its pre-upgrade backup. If conversion is interrupted, reopen the same store with the same Host to resume it.
 
+The semantic inference ledger migrates independently when first used. It reads the legacy
+`ledger.tdb` and its committed WAL records, then commits the import to `ledger.sqlite` in the
+same directory. Include the SQLite file and its sidecars in the backup. After the switch,
+restore a matching pre-upgrade backup to run a release that writes the TriviumDB ledger.
+
 ## Legacy TriviumDB 0.8 Knowledge Stores
 
 If Varin reports that a particular store contains only a TriviumDB 0.8 WAL, use **Varin 0.9.53** to create its first checkpoint.

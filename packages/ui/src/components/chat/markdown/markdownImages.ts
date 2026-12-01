@@ -5,6 +5,7 @@ export interface MarkdownImageLabels {
 }
 export interface MarkdownImageAsset {
   src: string; width?: number; height?: number; release?(): void;
+  readBlob?(signal: AbortSignal): Promise<Blob>;
 }
 export interface MarkdownImageItem { source: string; originalSource?: string; label: string; asset?: MarkdownImageAsset }
 type ImageEntry = { item: MarkdownImageItem; signature: string; image: HTMLImageElement | null; dispose?(): void };

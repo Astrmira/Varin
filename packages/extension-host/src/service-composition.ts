@@ -1,4 +1,5 @@
 import { createHash } from 'node:crypto';
+import { varinHostActivation } from '@varin/extension-builtins';
 import {
   canonicalServiceComposition, parseVarinHostServiceComposition, resolveVarinExtensionServiceRouting,
   type VarinExtensionCatalogEntry, type VarinExtensionCatalogSnapshot, type VarinExtensionServiceRequirement,
@@ -32,7 +33,7 @@ export interface HostCompositionPlan {
 }
 
 export function serviceDeclarations(catalog: VarinExtensionCatalogSnapshot, id: string, version: number): VarinExtensionCatalogEntry[] {
-  return catalog.extensions.filter(entry => entry.desired.enabled && entry.manifest.entrypoints?.host
+  return catalog.extensions.filter(entry => entry.desired.enabled && varinHostActivation(entry)
     && entry.manifest.provides?.services?.some(service => service.id === id && service.version === version))
     .sort((left, right) => left.manifest.id.localeCompare(right.manifest.id));
 }
@@ -76,7 +77,7 @@ export function createHostCompositionPlan(catalog: VarinExtensionCatalogSnapshot
     const candidate = id === candidateSelection?.extensionId ? entry.candidate : undefined;
     if (id === candidateSelection?.extensionId && candidate?.integrity !== candidateSelection.integrity) throw new Error(`Host candidate is stale: ${id}`);
     const manifest = candidate?.manifest ?? entry.manifest;
-    if (!manifest.entrypoints?.host) throw new HostServiceBindingError('selected_unavailable', `Host extension is unavailable: ${id}`);
+    if (!varinHostActivation(candidate ?? entry)) throw new HostServiceBindingError('selected_unavailable', `Host extension is unavailable: ${id}`);
     const integrity = candidate?.integrity ?? entry.integrity;
     if (!integrity) throw new HostCompositionPreparationRequiredError(id);
     stack.push(id);
@@ -122,7 +123,7 @@ export function restoreHostCompositionPlan(value: unknown, catalog: VarinExtensi
     const candidate = node.extensionId === candidateSelection?.extensionId ? entry?.candidate : undefined;
     const selection = candidate ?? entry;
     if (candidateSelection?.extensionId === node.extensionId && candidate?.integrity !== candidateSelection.integrity) refuse('candidate_changed', 'Frozen Host candidate changed');
-    if (!selection.manifest.entrypoints?.host) refuse('entrypoint_missing', `The original Host entrypoint is unavailable: ${node.extensionId}`);
+    if (!varinHostActivation(selection)) refuse('entrypoint_missing', `The original Host entrypoint is unavailable: ${node.extensionId}`);
     if (selection.integrity !== node.artifactIntegrity
       || (candidate?.resolvedVersion ?? entry.selectedVersion) !== node.extensionVersion) refuse('artifact_changed', `Frozen Host artifact is unavailable: ${node.extensionId}@${node.extensionVersion}`);
     const current = selection.capabilityGrants.filter(grant => grant.realm === 'host' && grant.manifestVersion === node.extensionVersion)

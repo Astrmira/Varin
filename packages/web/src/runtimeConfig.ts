@@ -1,5 +1,4 @@
 import { getRuntimeExtraHeadersSync, refreshLocalRuntimeUrlAuthToken, refreshRuntimeUrlAuthToken, setLocalRuntimeAuthCredentialProvider, setRuntimeBearerToken, setRuntimeExtraHeaders } from '@varin/application-client';
-import { installRuntimeFetchBridge } from '@varin/application-client';
 import { getRuntimeKey, getRuntimeEndpointGeneration, runtimeFetch, initializeRuntimeEndpoint, switchRuntimeEndpoint } from '@varin/application-client';
 import { setVerifiedRelayBootHost } from '@varin/ui/lib/desktopBoot';
 import { restoreDesktopRelayRuntime } from '@varin/ui/lib/desktopRelayRestore';
@@ -81,7 +80,6 @@ export const createConfiguredWebAPIs = (bootstrap?: EmbeddedSessionRuntimeBootst
   if (localOrigin && !sameOrigin(apiBaseUrl, localOrigin) && Object.keys(getRuntimeExtraHeadersSync()).length > 0) {
     void refreshLocalRuntimeUrlAuthToken(localOrigin).catch(() => {});
   }
-  installRuntimeFetchBridge();
   // The shell chose this window's profile. Looking up the default here would
   // redirect other windows (or an explicit direct URL) to an unrelated relay.
   setVerifiedRelayBootHost(null);

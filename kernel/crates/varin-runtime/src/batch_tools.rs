@@ -41,23 +41,15 @@ impl<
         input: &ExecutionInput,
         snapshot: &RequestSnapshot,
         calls: &[ToolCall],
-        planned: Vec<PlannedCall>,
+        mut planned: Vec<PlannedCall>,
         operation_tokens: &[CancellationToken],
         results: &mut [Option<ToolResult>],
         frozen: &FrozenToolContext,
         tools: Option<Arc<dyn ToolExecutor>>,
         cancel: &CancellationToken,
     ) -> Result<(), ExecutionError> {
-        // Use a separate worker budget with the hardware-derived foreground default, independent of
-        // compute occupancy. This is a per-batch worker budget, never a tool-count rejection or
-        // a permit held by an executing coordinator/nested call. Resolve and Ready have separate
-        // lanes so a stalled owner lookup cannot occupy Ready's preparation workers.
-        let budget = crate::execution_capacity::default_compute_capacity().get();
-        let mut preparation = [VecDeque::new(), VecDeque::new()];
-        let mut remaining = planned.len();
-        for call in planned {
-            let lane = usize::from(matches!(call.preparation, ToolPreparation::Resolve { .. }));
-            preparation[lane].push_back(call);
+        if planned.is_empty() {
+            return Ok(());
         }
         let runner = InvocationRunner {
             persistence: self.persistence.clone(),
@@ -69,6 +61,51 @@ impl<
             directory: crate::nested_tools::directory(tools, self.tools.clone()),
             run_cancel: cancel.clone(),
         };
+        // The Run worker can carry a single invocation through preparation, waiting
+        // and settlement without waking a separate preparation and executor thread.
+        if planned.len() == 1 {
+            let call = planned.pop().expect("one planned call");
+            let index = call.index;
+            let result = guarded("tool_worker_panicked", || {
+                if call.cancel.is_cancelled() {
+                    return Ok(self.unprepared_result(
+                        input,
+                        snapshot,
+                        &calls[index],
+                        ToolCompletion::cancelled(),
+                    ));
+                }
+                match self.prepare_batch_call(input, snapshot, &calls[index], call, &runner)? {
+                    StageResult::Completed(result) => Ok(result),
+                    StageResult::Prepared(mut call) => {
+                        call.admission.acquire(&call.cancel)?;
+                        self.finish_batch_call(input, snapshot, call, &runner, &nested)
+                    }
+                }
+            });
+            return match result {
+                Ok(result) => {
+                    results[index] = Some(result);
+                    Ok(())
+                }
+                Err(error) => {
+                    for token in operation_tokens {
+                        token.cancel();
+                    }
+                    Err(error)
+                }
+            };
+        }
+        // Ready and Resolve have separate worker lanes. A stalled owner lookup
+        // cannot occupy Ready's preparation slots, and neither lane holds an
+        // execution permit needed by a nested call.
+        let budget = crate::execution_capacity::default_compute_capacity().get();
+        let mut preparation = [VecDeque::new(), VecDeque::new()];
+        let mut remaining = planned.len();
+        for call in planned {
+            let lane = usize::from(matches!(call.preparation, ToolPreparation::Resolve { .. }));
+            preparation[lane].push_back(call);
+        }
         let mut failure = None;
         let mut waiting: Vec<PreparedCall> = Vec::new();
         let mut settlement = VecDeque::new();
@@ -191,6 +228,7 @@ impl<
                                         self.finish_batch_call(
                                             input, snapshot, call, runner, nested,
                                         )
+                                        .map(StageResult::Completed)
                                     });
                                     let _ = tx.send((3, index, result));
                                     let _ = wake.try_send(());
@@ -213,6 +251,7 @@ impl<
                     let worker = scope.spawn(move || {
                         let result = guarded("tool_worker_panicked", || {
                             self.finish_batch_call(input, snapshot, call, runner, nested)
+                                .map(StageResult::Completed)
                         });
                         let _ = tx.send((2, index, result));
                         let _ = wake.try_send(());
@@ -322,7 +361,7 @@ impl<
         call: PreparedCall,
         runner: &InvocationRunner<P>,
         nested: &crate::nested_tools::NestedExecutionScope,
-    ) -> Result<StageResult, ExecutionError> {
+    ) -> Result<ToolResult, ExecutionError> {
         let receipt = runner.execute_admitted(
             &call.context,
             &call.tool,
@@ -332,11 +371,11 @@ impl<
             call.durable,
             Some(nested.clone()),
         )?;
-        Ok(StageResult::Completed(self.unprepared_result(
+        Ok(self.unprepared_result(
             input,
             snapshot,
             &call.tool.call,
             receipt.completion,
-        )))
+        ))
     }
 }

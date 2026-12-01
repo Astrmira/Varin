@@ -602,7 +602,7 @@ async function runWithHosts(frame: Record<string, unknown>, a: KernelClient, b: 
   await assert.rejects(other.cancel({ ...address, operationId: spawn.operationId }), /another authenticated owner/);
   permissions.splice(0);
   const cleanup = await targets.source(owner);
-  await assert.rejects(cleanup.resolve({ coordinatorHostId: HOST_A, path: bRoot }), /capability is unavailable/);
+  await assert.rejects(cleanup.resolve({ coordinatorHostId: HOST_A, path: bRoot }), { code: 'source_authority_denied' });
   const stopping = await cleanup.cancel({ ...address, operationId: spawn.operationId });
   receipt = stopping;
   const stopEnd = Date.now() + 15_000;

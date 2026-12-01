@@ -1,14 +1,15 @@
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
-import type { ThreadIdentity, ThreadsAPI } from '@varin/application-client';
+import type { HostSessionOwner, ThreadIdentity, ThreadsAPI } from '@varin/application-client';
 import type { ThreadSummary } from '@varin/protocol';
-const endpoint = vi.hoisted(() => ({ url: 'https://host-a', key: 'local', generation: 1, before: new Set<() => void>(), after: new Set<() => void>() }));
+const endpoint = vi.hoisted(() => ({ url: 'https://host-a', key: 'local', generation: 1, owner: null as HostSessionOwner | null, before: new Set<() => void>(), after: new Set<() => void>() }));
 vi.mock('@varin/application-client', async original => ({ ...await original<typeof import('@varin/application-client')>(),
   getRuntimeApiBaseUrl: () => endpoint.url, getRuntimeKey: () => endpoint.key,
   getRuntimeEndpointGeneration: () => endpoint.generation,
+  getHostSessionOwner: () => endpoint.owner,
   subscribeRuntimeEndpointWillChange: (listener: () => void) => { endpoint.before.add(listener); return () => endpoint.before.delete(listener); },
   subscribeRuntimeEndpointChanged: (listener: () => void) => { endpoint.after.add(listener); return () => endpoint.after.delete(listener); },
 }));
-import { bindThreadStore, threadHostKey, threadIdentityKey, threadComposerKey, useThreadStore } from './useThreadStore';
+import { bindThreadStore, externalComposerKey, threadHostKey, threadIdentityKey, threadComposerKey, useThreadStore } from './useThreadStore';
 import { EMPTY_THREAD_DRAFT, useThreadDraftStore } from './useThreadDraftStore';
 import { selectThreadFiles } from '@/lib/agent-runtime/fileAttachments';
 import { sendThreadDraft } from '@/lib/agent-runtime/sendThreadDraft';
@@ -32,7 +33,7 @@ function apiFixture() {
   } as unknown as ThreadsAPI;
   return { api, list, inspectMany, listeners };
 }
-beforeEach(() => { endpoint.url = 'https://host-a'; endpoint.generation += 1; useThreadDraftStore.setState({ drafts: {} }); });
+beforeEach(() => { endpoint.url = 'https://host-a'; endpoint.owner = null; endpoint.generation += 1; useThreadDraftStore.setState({ drafts: {} }); });
 afterEach(() => { cleanup?.(); cleanup = undefined; });
 it('opens the canonical branch from native catalog and keeps pin/archive/read writes with their authoritative revision', async () => {
   const f = apiFixture(); cleanup = bindThreadStore(f.api); await settle();
@@ -60,6 +61,38 @@ it('fences old Host reads even when Host labels and thread IDs collide', async (
   await settle(); pending.resolve([summary({ title: 'stale A' })]); await settle();
   expect(useThreadStore.getState().hostKey).toBe(threadHostKey());
   expect(useThreadStore.getState().threads[0].title).toBe('B');
+});
+it('restores native and external drafts after reconnecting as the same owner, and isolates a different account on the same Host', async () => {
+  const f = apiFixture();
+  let principalId = 'alice';
+  f.api.sessionOwner = async () => (endpoint.owner = { hostId: 'authenticated-host', principalId });
+  cleanup = bindThreadStore(f.api);
+  await settle();
+  const key = threadIdentityKey(threadHostKey(), identity);
+  const external = externalComposerKey(endpoint.generation, 'codex-one');
+  const draftStore = useThreadDraftStore.getState();
+  draftStore.patch(key, { text: 'native unsent text' });
+  draftStore.patch(external, { text: 'external unsent text' });
+  useThreadDraftStore.setState({ drafts: {} });
+  const reconnect = async (url: string, account: string) => {
+    for (const listener of endpoint.before) listener();
+    endpoint.owner = null; endpoint.url = url; endpoint.generation += 1; principalId = account;
+    for (const listener of endpoint.after) listener();
+    await settle();
+  };
+  await reconnect('https://relay-host', 'bob');
+  const bobKey = threadIdentityKey(threadHostKey(), identity);
+  const bobExternal = externalComposerKey(endpoint.generation, 'codex-one');
+  draftStore.patch(bobKey, {}); draftStore.patch(bobExternal, {});
+  expect(useThreadDraftStore.getState().drafts[bobKey].text).toBe('');
+  expect(useThreadDraftStore.getState().drafts[bobExternal].text).toBe('');
+  await reconnect('https://relay-host', 'alice');
+  expect(threadIdentityKey(threadHostKey(), identity)).toBe(key);
+  expect(externalComposerKey(endpoint.generation, 'codex-one')).toBe(external);
+  draftStore.patch(key, {}); draftStore.patch(external, {});
+  expect(useThreadDraftStore.getState().drafts[key].text).toBe('native unsent text');
+  expect(useThreadDraftStore.getState().drafts[external].text).toBe('external unsent text');
+  draftStore.remove(key); draftStore.remove(external);
 });
 it('does not select a late first-send creation over a newer local draft', async () => {
   const f = apiFixture(); cleanup = bindThreadStore(f.api); await settle();

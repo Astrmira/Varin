@@ -1,12 +1,12 @@
 import "./network-fixture.js";
 import assert from 'node:assert/strict';
 import { it } from 'node:test';
-import { installRuntimeFetchBridge } from '../src/transport/runtime-fetch.js';
+import { runtimeFetch } from '../src/transport/runtime-fetch.js';
 import { clearRuntimeAuthCredentialProvider, setRuntimeAuthCredentialProvider } from '../src/transport/runtime-auth.js';
 import { switchRuntimeEndpoint } from '../src/transport/runtime-switch.js';
 import { registerRelayTunnelProvider } from '../src/transport/relay-provider.js';
 
-it('fences installed browser fetch and relay dispatch while the selected Host changes during authentication', async () => {
+it('fences explicit Host and relay dispatch while the selected Host changes during authentication', async () => {
   const original = { window: globalThis.window, fetch: globalThis.fetch };
   const dispatches: string[] = [];
   const nativeFetch: typeof fetch = async (input) => {
@@ -19,9 +19,8 @@ it('fences installed browser fetch and relay dispatch while the selected Host ch
   });
   Object.defineProperty(globalThis, 'window', { configurable: true, value: runtimeWindow });
   globalThis.fetch = nativeFetch;
-  installRuntimeFetchBridge();
-  globalThis.fetch = window.fetch;
   try {
+    assert.equal(window.fetch, nativeFetch);
     for (const kind of ['relative', 'absolute', 'url', 'request', 'relay'] as const) {
       switchRuntimeEndpoint({ apiBaseUrl: 'https://first.test/team', clientToken: 'first-fixture' });
       await new Promise(resolve => setImmediate(resolve));
@@ -36,7 +35,7 @@ it('fences installed browser fetch and relay dispatch while the selected Host ch
       const absolute = 'https://first.test/team/api/models/credentials/store';
       const input = kind === 'absolute' ? absolute : kind === 'url' ? new URL(absolute)
         : kind === 'request' ? new Request(absolute, { method: 'POST', body: '{}' }) : '/api/models/credentials/store';
-      const pending = window.fetch(input, { method: 'POST', body: '{}' });
+      const pending = runtimeFetch(input, { method: 'POST', body: '{}' });
       const rejected = assert.rejects(pending, /Host changed/);
       await started;
       switchRuntimeEndpoint({ apiBaseUrl: 'https://second.test/team', clientToken: 'second-fixture' });

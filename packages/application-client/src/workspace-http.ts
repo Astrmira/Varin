@@ -1,6 +1,5 @@
+import type { CreateGitCommitOptions, GitLogOptions } from './contracts/git.js';
 import type {
-  CreateGitCommitOptions,
-  GitLogOptions,
   WorkspaceAPI,
   WorkspaceArchiveExtractRequest,
   WorkspaceArchiveExtractResult,
@@ -16,7 +15,12 @@ import type {
   WorkspaceRootInfo,
   WorkspaceUploadFile,
   WorkspaceUploadResult,
-} from '@varin/application-client';
+} from './contracts/workspace.js';
+import { getActiveRelayTunnel } from './transport/relay-provider.js';
+import { getRuntimeBearerTokenSync, getRuntimeExtraHeadersSync, refreshRuntimeUrlAuthToken } from './transport/runtime-auth.js';
+import { getRuntimeEndpointGeneration } from './transport/runtime-switch.js';
+import { getRuntimeUrlResolver } from './transport/runtime-url.js';
+import { runtimeFetch } from './transport/runtime-fetch.js';
 
 const API_BASE = '/api/workspace';
 
@@ -47,25 +51,29 @@ const ensureOk = async (response: Response, fallback: string): Promise<void> => 
   }
 };
 
+const assertWorkspaceRequestHost = (generation: number): void => {
+  if (generation !== getRuntimeEndpointGeneration()) throw new DOMException('Host changed', 'AbortError');
+};
+
 const jsonRequest = async <TResult>(
   url: string,
   options: RequestInit,
   fallback: string,
 ): Promise<TResult> => {
-  const response = await fetch(url, options);
+  const generation = getRuntimeEndpointGeneration();
+  const response = await runtimeFetch(url, options);
   await ensureOk(response, fallback);
-  return response.json() as Promise<TResult>;
+  const value: TResult = await response.json();
+  assertWorkspaceRequestHost(generation);
+  return value;
 };
 
 const isBrowserFile = (value: WorkspaceUploadFile): value is File => (
   typeof File !== 'undefined' && value instanceof File
 );
 
-const getJson = async <TResult>(path: string, params?: Record<string, string | number | boolean | undefined>): Promise<TResult> => {
-  const response = await fetch(buildUrl(path, params), { headers: { Accept: 'application/json' } });
-  await ensureOk(response, 'Workspace request failed');
-  return response.json() as Promise<TResult>;
-};
+const getJson = <TResult>(path: string, params?: Record<string, string | number | boolean | undefined>): Promise<TResult> =>
+  jsonRequest<TResult>(buildUrl(path, params), { headers: { Accept: 'application/json' } }, 'Workspace request failed');
 
 type WorkspaceDownloadInfo = {
   type: 'file' | 'archive';
@@ -181,10 +189,29 @@ export const createWorkspaceHttpAPI = (): WorkspaceAPI => ({
   },
 
   async download(path: string): Promise<void> {
+    const generation = getRuntimeEndpointGeneration();
     const normalizedPath = normalizeWorkspacePath(path);
     const info = await getJson<WorkspaceDownloadInfo>('/download/check', { path: normalizedPath });
-    const fallbackName = normalizedPath.split('/').pop() || 'download';
-    startBrowserDownload(buildUrl('/download', { path: normalizedPath }), info.fileName || fallbackName);
+    assertWorkspaceRequestHost(generation);
+    const filename = info.fileName || normalizedPath.split('/').pop() || 'download';
+    if (!getActiveRelayTunnel()) {
+      if (getRuntimeBearerTokenSync() || Object.keys(getRuntimeExtraHeadersSync()).length > 0) {
+        await refreshRuntimeUrlAuthToken();
+        assertWorkspaceRequestHost(generation);
+      }
+      startBrowserDownload(getRuntimeUrlResolver().authenticatedAsset(`${API_BASE}/download`, { path: normalizedPath }), filename);
+      return;
+    }
+    const response = await runtimeFetch(buildUrl('/download', { path: normalizedPath }));
+    await ensureOk(response, 'Failed to download workspace entry');
+    const blob = await response.blob();
+    assertWorkspaceRequestHost(generation);
+    const url = URL.createObjectURL(blob);
+    try {
+      startBrowserDownload(url, filename);
+    } finally {
+      setTimeout(() => URL.revokeObjectURL(url), 100);
+    }
   },
 
   previewArchive(path: string): Promise<WorkspaceArchivePreview> {

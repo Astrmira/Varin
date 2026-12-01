@@ -66,7 +66,7 @@ export function groupMemberCount(count: number) {
 export const groupChatError = (value: unknown) => value instanceof Error ? value.message : String(value);
 
 export type GroupDraft = { text: string; references: readonly ComposerReference[] };
-export type GroupQuote = { post: BotGroupPost; reply: boolean };
+export type GroupQuote = { post: Pick<BotGroupPost, 'id' | 'author' | 'text'>; reply: boolean };
 export type GroupDraftFile = { id: string; file: File };
 export const emptyGroupDraft: GroupDraft = { text: '', references: [] };
 

@@ -2,7 +2,7 @@ import type { PersistStorage, StateStorage, StorageValue } from 'zustand/middlew
 
 let safeStorageInstance: Storage | null = null;
 let safeSessionStorageInstance: Storage | null = null;
-let deferredSafeStorageInstance: Storage | null = null;
+let deferredSafeStorageInstance: (Storage & { flush(): void }) | null = null;
 
 const deferredFlushers = new Set<() => void>();
 let deferredFlushListenersRegistered = false;
@@ -130,12 +130,13 @@ export const createDeferredSafeJSONStorage = <S>(options?: JsonStorageOptions) =
     createDeferredJSONStorage<S>(() => getSafeStorage(), options)
 );
 
-const createDeferredStorage = (storage: Storage): Storage => {
+const createDeferredStorage = (storage: Storage): Storage & { flush(): void } => {
     const pendingWrites = new Map<string, string>();
     const pendingDeletes = new Set<string>();
     let flushTimer: ReturnType<typeof setTimeout> | undefined;
 
     const flush = () => {
+        if (flushTimer !== undefined) clearTimeout(flushTimer);
         flushTimer = undefined;
         if (pendingWrites.size === 0 && pendingDeletes.size === 0) return;
 
@@ -170,6 +171,7 @@ const createDeferredStorage = (storage: Storage): Storage => {
     registerDeferredFlusher(flush);
 
     return {
+        flush,
         getItem: (key) => {
             if (pendingWrites.has(key)) return pendingWrites.get(key) ?? null;
             if (pendingDeletes.has(key)) return null;
@@ -198,7 +200,7 @@ const createDeferredStorage = (storage: Storage): Storage => {
         get length() {
             return storage.length;
         },
-    } as Storage;
+    };
 };
 
 const getWindowStorage = (key: 'localStorage' | 'sessionStorage'): Storage | null => {
@@ -343,6 +345,8 @@ export const getDeferredSafeStorage = (): Storage => {
     }
     return deferredSafeStorageInstance;
 };
+
+export const flushDeferredSafeStorage = (): void => deferredSafeStorageInstance?.flush();
 
 const createSafeSessionStorage = (): Storage => {
     const baseStorage = getWindowStorage('sessionStorage');

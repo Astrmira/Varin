@@ -15,6 +15,12 @@ Authoring guide & examples: [ops/varin-extension-authoring.md](ops/varin-extensi
 | [extension-sdk](../packages/extension-sdk/README.md) | Author contexts, capability clients, provider helpers & conformance harnesses |
 | [extension-react](../packages/extension-react/README.md) | Optional React 19 mount adapter |
 | [extension-builtins](../packages/extension-builtins/README.md) | Built-in manifests & immutable Host assets |
+
+Application-owned Host service declarations ship a manifest and a binding fingerprint. The
+selected immutable artifact must match the current distribution before the Host registers
+its implementation. Tools retain the same capability grants and selected provider identity.
+TypeScript, bundled language servers and workspace recovery ship executable Host modules.
+Installed packages continue to use their declared Host entrypoints and isolation.
 | [extension-cli](../packages/extension-cli/README.md) | `init`, `check`, `build`, and `test` authoring CLI |
 
 Application Host owns extension installation and execution (embedded in Electron, shared by remote Web/mobile clients, runnable headless). Switching Hosts or shells never migrates installed extensions, grants, or storage.

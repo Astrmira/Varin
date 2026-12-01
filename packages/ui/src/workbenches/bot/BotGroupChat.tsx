@@ -178,6 +178,8 @@ export function BotGroupChat({ group, bots, api, sequence, panelTarget, onOpenPa
     catch (error) { setError(messageError(error)); }
   };
   const send = async () => {
+    const isCurrentHost = () => generation === getRuntimeEndpointGeneration();
+    if (!isCurrentHost()) return;
     const { addressed, replyId, gone, recipients } = groupDraftRecipients(draft, members, quote);
     const thinking = recipients.length === 1 && members.some(member => member.botId === recipients[0] && member.membership === compose.thinking?.membership) ? compose.thinking : undefined;
     if ((!draft.text.trim() && !draftFiles.length) || gone.length || busy) return;
@@ -186,10 +188,16 @@ export function BotGroupChat({ group, bots, api, sequence, panelTarget, onOpenPa
     setError('');
     try {
       const uploads = await Promise.all(draftFiles.map(entry => uploadBotGroupFile(id, entry.id, entry.file)));
+      if (!isCurrentHost()) { compose.finish(sendId, false); return; }
       await botGroupRequest(id + '/post', { id: sendId, text: draft.text.trim(), addressed, quoteId: quote?.post.id, reply: Boolean(replyId), files: uploads.map(file => file.id), thinking });
-      compose.finish(sendId, true); atEnd.current = true; refresh();
-    } catch (error) { compose.finish(sendId, false); setError(messageError(error)); }
-    finally { composer.current?.focus(); }
+      compose.finish(sendId, true);
+      if (isCurrentHost()) { atEnd.current = true; refresh(); }
+    } catch (error) {
+      compose.finish(sendId, false);
+      if (isCurrentHost()) setError(messageError(error));
+    } finally {
+      if (isCurrentHost()) composer.current?.focus();
+    }
   };
   const cite = (post: BotGroupPost, reply: boolean) => { if (!busy) { compose.edit({ quote: { post, reply } }); composer.current?.focus(); } };
   const jump = (postId: string) => {

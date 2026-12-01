@@ -8,12 +8,13 @@ import type { VarinAuthenticatedClient } from "../client-auth/request-context.js
 import type { ManagedRemoteExecutionService } from "./managed-remote-service.js";
 import { requestBodyChunks } from "./managed-remote-service.js";
 import type { ManagedSourcePrincipal, ManagedSourceService } from './managed-remote-types.js';
-import { sourceFailureCode } from '../kernel/source-admission-error.js';
+import { SourceAdmissionError, sourceFailureCode } from '../kernel/source-admission-error.js';
 import { KernelClientError } from '../kernel/kernel-error.js';
 import { registerDocumentRoutes } from '../documents/routes.js';
 import { assertResourcePathAllowed } from '../workspace/resource-access.js';
 import type { OfficeRenderer } from '../office/renderer.js';
 import { readManagedBinaryWrite } from './managed-binary-wire.js';
+import { MANAGED_EXECUTION_PATH, managedSourcePath, managedSourceRoutes, type ManagedSourceRoute, type ManagedSourceRouteMethod } from './managed-source-routes-contract.js';
 
 export interface ManagedRemoteRoutesOptions {
   isDraining?: () => boolean;
@@ -35,31 +36,45 @@ export interface ManagedRemoteRoutesOptions {
 
 const noAuth: RequestHandler = (_request, _response, next) => next();
 const value = (input: unknown): Record<string, unknown> => input && typeof input === "object" && !Array.isArray(input) ? input as Record<string, unknown> : {};
-export function isManagedMcpObservation(input: unknown): boolean {
-  const operation = value(input);
-  return operation.kind === 'mcp' && ['changed', 'resource_watch', 'interaction_watch'].includes(String(value(operation.action).kind));
-}
-const isManagedMcpCleanup = (operation: Record<string, unknown>): boolean => operation.kind === 'mcp'
-  && ['release', 'derivation_inspect', 'derivation_release', 'child_inspect', 'child_release', 'task_inspect', 'task_cancel', 'task_release', 'resource_inspect', 'resource_release', 'interaction_inspect', 'interaction_ack', 'interaction_release', 'interaction_close'].includes(String(value(operation.action).kind));
+class InvalidManagedRequest extends Error {}
+
 const asString = (input: unknown, label: string): string => {
-  if (typeof input !== "string" || !input.trim()) throw new Error(`${label} is required`);
+  if (typeof input !== "string" || !input.trim()) throw new InvalidManagedRequest(`${label} is required`);
   return input.trim();
 };
 const asNonNegativeInteger = (input: unknown, label: string): number => {
   const parsed = typeof input === "string" && /^\d+$/.test(input) ? Number(input) : input;
-  if (!Number.isSafeInteger(parsed) || Number(parsed) < 0) throw new Error(`${label} must be a non-negative integer`);
+  if (!Number.isSafeInteger(parsed) || Number(parsed) < 0) throw new InvalidManagedRequest(`${label} must be a non-negative integer`);
   return Number(parsed);
 };
 
+function kernelFailureStatus(code: string): number {
+  switch (code) {
+    case 'not-found': return 404;
+    case 'activation-held':
+    case 'record-revision-conflict':
+    case 'context-observation-stale-epoch': return 409;
+    case 'kernel-disconnected':
+    case 'host-draining': return 503;
+    default: return 400;
+  }
+}
+
 const sendError = (response: Response, error: unknown): void => {
   const message = error instanceof Error ? error.message : String(error);
-  const code = sourceFailureCode(error);
-  if (!code && error instanceof KernelClientError) {
-    response.status(400).json({ error: message, code: error.code, ...(error.details === undefined ? {} : { details: error.details }) });
+  if (error instanceof InvalidManagedRequest) {
+    response.status(400).json({ error: message, code: 'invalid-managed-request' });
     return;
   }
+  const code = sourceFailureCode(error);
   if (code) {
-    response.status(code === 'source_authority_denied' ? 403 : code === 'source_changed' ? 409 : 503).json({ error: message, code });
+    response.status(code === 'source_authority_denied' ? 403 : code === 'source_changed' ? 409 : 503).json({ error: message, code,
+      ...(error instanceof KernelClientError ? { retryable: error.retryable } : {}) });
+    return;
+  }
+  if (error instanceof KernelClientError) {
+    response.status(kernelFailureStatus(error.code)).json({ error: message, code: error.code, retryable: error.retryable,
+      ...(error.details === undefined ? {} : { details: error.details }) });
     return;
   }
   const status = /required|invalid|must |cannot contain|repeats path|outside|conflict|bound to another/i.test(message) ? 400
@@ -96,20 +111,20 @@ export function registerManagedRemoteRoutes(
     trackRequest?.(work);
     return work;
   });
-  const base = "/api/harness/managed-execution/v1";
+  const base = MANAGED_EXECUTION_PATH;
   const principals = new WeakMap<Request, ManagedSourcePrincipal>();
   const requiredCapabilities = ["filesystem:read", "filesystem:write", "logs:read", "terminal:use", "process:control"];
   const clientAuth = (required: readonly string[]): RequestHandler => async (request, response, next) => {
     try {
       const auth = await resolveAuthContext?.(request, response, { allowClientAuth: true, allowUrlToken: false });
       if (auth?.type !== "client" || !auth.clientId || !auth.client) {
-        response.status(403).json({ error: "Managed execution requires a stable authenticated client" });
+        response.status(403).json({ error: "Managed execution requires a stable authenticated client", code: 'managed-client-required' });
         return;
       }
       const capabilities = new Set(Array.isArray(auth.client.capabilities) ? auth.client.capabilities : []);
       const missing = required.filter((capability) => !capabilities.has(capability));
       if (missing.length > 0) {
-        response.status(403).json({ error: `Managed execution capability is unavailable: ${missing.join(", ")}` });
+        response.status(403).json({ error: `Managed execution capability is unavailable: ${missing.join(", ")}`, code: 'source_authority_denied' });
         return;
       }
       principals.set(request, { principalId: auth.clientId, capabilities: [...capabilities],
@@ -169,7 +184,7 @@ export function registerManagedRemoteRoutes(
   const authorize = (request: Request, coordinatorHostId: unknown): { coordinatorHostId: string; principalId: string } => {
     const coordinator = asString(coordinatorHostId, "Coordinator identity");
     const principal = principals.get(request);
-    if (!principal) throw new Error("Managed execution has no authenticated principal");
+    if (!principal) throw new SourceAdmissionError('source_authority_denied');
     return { coordinatorHostId: coordinator, principalId: principal.principalId };
   };
   app.get(`${base}/identity`, requireAuth, requireReceiptAuth, route(async (_request, response) => {
@@ -206,25 +221,21 @@ export function registerManagedRemoteRoutes(
     registerDocumentRoutes(app, { documents, base: `${base}/documents` });
   }
 
-  const sourceMethods = ['terminal', 'projectManagement', 'externalChildSource', 'externalProjectSource', 'externalCapture','externalDetect','externalInspect','externalSettings','externalNativeSessions','externalTerminal','externalFile','externalConfigure','externalInstallations','externalInstallationLog','externalPrepare', 'externalBinding', 'externalSpawn', 'externalControl', 'externalRemovePrivateSource', 'workspace', 'attachmentBegin', 'attachmentPath', 'recovery', 'scriptBinding', 'scriptSpawn', 'scriptControl', 'processAccess', 'processControl', 'processWrite', 'processResize', 'capabilities', 'handoff', 'integrationReceipt', 'fileReceipt', 'codeExchange', 'resolve', 'skills', 'files', 'prepare', 'bind', 'authorize', 'execute', 'service', 'cancelService', 'observe', 'releaseReceipt', 'cancel', 'release', 'inspectScope', 'releaseScope','inspectReadScope','closeReadScope','fileObservation'] as const;
-  const receiptMethods: ReadonlySet<string> = new Set(['externalControl', 'scriptControl', 'processControl', 'handoff', 'integrationReceipt', 'fileReceipt', 'cancelService', 'observe', 'releaseReceipt', 'cancel', 'release', 'inspectScope', 'releaseScope','inspectReadScope','closeReadScope','fileObservation']);
-  for (const method of sourceMethods) {
+  for (const [method, contract] of Object.entries(managedSourceRoutes) as [ManagedSourceRouteMethod, ManagedSourceRoute][]) {
     const methodAuth: RequestHandler = (request, response, next) => {
-      const operation = value(value(request.body).operation);
-      const cleanup = method === 'service' && isManagedMcpCleanup(operation);
-      if (method === 'service' && isDraining() && !cleanup) {
+      const cleanup = contract.allowDuringDrain?.(value(request.body));
+      if (contract.allowDuringDrain && isDraining() && !cleanup) {
         response.status(503).json({ code: 'host-draining', error: 'Host is draining; new source work is not accepted', admission: 'not_started' });
         return;
       }
-      return (receiptMethods.has(method) || cleanup ? requireReceiptAuth : requireSourceAuth)(request, response, next);
+      return (contract.access === 'receipt' || cleanup ? requireReceiptAuth : requireSourceAuth)(request, response, next);
     };
-    app.post(`${base}/sources/${method}`, requireAuth, methodAuth, route(async (request, response) => {
-      const body = value(method === 'service' && request.is('application/octet-stream')
+    app.post(`${base}${managedSourcePath(method)}`, requireAuth, methodAuth, route(async (request, response) => {
+      const body = value(contract.supportsBinaryWrite && request.is('application/octet-stream')
         ? await whileResponseOpen(response, signal => readManagedBinaryWrite(request, signal))
         : request.body);
-      if (method === 'service' && isDraining()) {
-        const operation = value(body.operation);
-        if (!isManagedMcpCleanup(operation)) { response.status(503).json({ code: 'host-draining', admission: 'not_started' }); return; }
+      if (contract.allowDuringDrain && isDraining() && !contract.allowDuringDrain(body)) {
+        response.status(503).json({ code: 'host-draining', admission: 'not_started' }); return;
       }
       authorize(request, body.coordinatorHostId);
       const principal = principals.get(request)!;
@@ -236,12 +247,8 @@ export function registerManagedRemoteRoutes(
       ) => Promise<unknown>)(principal, body as unknown as Parameters<ManagedSourceService[typeof method]>[1], signal);
       // A disconnected observer is not a cancelled or drained accepted effect.
       // Cancellation and retirement have their own original-owner receipts.
-      const sourceOperation = value(body.operation);
-      const mcpObserver = method === 'service' && isManagedMcpObservation(sourceOperation);
-      const externalEffect = method === 'externalFile' && value(body.input).action === 'write' || method === 'externalTerminal' && body.action === 'open'
-        || method === 'externalNativeSessions' && ['fork', 'rename'].includes(String(value(body.query).action));
-      const result = !mcpObserver && (externalEffect || method === 'workspace' && !['open', 'locations', 'list', 'bytes', 'readlink', 'filename-search', 'content-search'].includes(String(value(body.command).kind)) || method === 'recovery' || method === 'terminal' || method === 'externalCapture' || method === 'externalChildSource' || method === 'externalProjectSource' || method === 'projectManagement' || method === 'externalControl' || method === 'externalRemovePrivateSource' || method === 'externalSpawn' || method === 'scriptSpawn' || method === 'scriptControl' || method === 'processWrite' || method === 'processResize' || method === 'processControl' || method === 'execute' || method === 'service' || method === 'cancelService' || method === 'cancel' || method === 'releaseReceipt' || method === 'release' || method === 'releaseScope')
-        ? await invoke() : await whileResponseOpen(response, invoke);
+      const settle = typeof contract.settle === 'function' ? contract.settle(body) : contract.settle;
+      const result = settle ? await invoke() : await whileResponseOpen(response, invoke);
       if (!response.destroyed) {
         response.setHeader('Cache-Control', 'no-store');
         response.json(result === undefined ? null : result);
@@ -466,7 +473,7 @@ export function registerManagedRemoteRoutes(
     const outputId = asString(request.params.outputId, "Output identity");
     const retainedOwner = await service.ownerForOutput(outputId);
     const principalId = principals.get(request)?.principalId;
-    if (!principalId || principalId !== retainedOwner.principalId) throw new Error("Managed remote output belongs to another authenticated connection");
+    if (!principalId || principalId !== retainedOwner.principalId) throw new SourceAdmissionError('source_authority_denied');
     const page = await service.readOutput(outputId, offset, length);
     response.json(page);
   }));
@@ -500,7 +507,7 @@ export function registerManagedRemoteRoutes(
   app.post(`${base}/shell/scope-state`, requireAuth, requireManagedAuth, route(async (request, response) => {
     const body = value(request.body);
     const owner = authorize(request, body.coordinatorHostId);
-    if (typeof body.sleeping !== "boolean") throw new Error("sleeping must be a boolean");
+    if (typeof body.sleeping !== "boolean") throw new InvalidManagedRequest("sleeping must be a boolean");
     response.json(await service.setShellScopeSleeping(owner.principalId, owner.coordinatorHostId,
       asString(body.scopeId, "Work owner scope"), body.sleeping));
   }));

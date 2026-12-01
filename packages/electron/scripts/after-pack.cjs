@@ -133,7 +133,7 @@ module.exports = (context) => {
   const requiredApplicationHostFiles = [
     path.join('node_modules', '@varin', 'script-runtime', 'dist', 'index.js'),
     path.join('node_modules', '@varin', 'script-runtime', 'dist', 'worker.js'),
-    path.join('node_modules', '@varin', 'extension-builtins', 'dist', 'builtin-packages', 'scripts', 'host.cjs'),
+    path.join('node_modules', '@varin', 'extension-builtins', 'dist', 'builtin-packages', 'scripts', 'varin-host-binding.json'),
     path.join('node_modules', '@varin', 'extension-host', 'dist', 'index.js'),
     path.join('node_modules', '@varin', 'extension-host', 'broker', 'broker-child.mjs'),
     path.join('node_modules', '@varin', 'extension-builtins', 'dist', 'builtin-packages', 'recovery', 'varin-builtin-fingerprint.txt'),

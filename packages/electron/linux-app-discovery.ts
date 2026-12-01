@@ -583,5 +583,5 @@ export const fetchLinuxAppIcons = async (apps: unknown[] = [], options: LinuxDis
   const infos = await buildLinuxInstalledApps(apps, options);
   return infos
     .filter((entry) => typeof entry.iconDataUrl === 'string' && entry.iconDataUrl)
-    .map((entry) => ({ app: entry.name, data_url: entry.iconDataUrl }));
+    .map((entry) => ({ app: entry.name, dataUrl: entry.iconDataUrl }));
 };

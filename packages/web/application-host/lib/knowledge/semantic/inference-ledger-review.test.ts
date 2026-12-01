@@ -143,7 +143,7 @@ it('a malformed vector response remains a failed attempt and a later index check
   expect(await f.ledger().list()).toMatchObject([{ state: 'terminal', hasResult: false, receipt: { state: 'failed' } }, { state: 'terminal', hasResult: true, receipt: { state: 'succeeded' } }]); lease.release();
 }, 30_000);
 
-it('an isolated child exiting after admission preserves unknown receipts and allows a new index attempt', async () => {
+it.each(['sqlite', 'legacy'])('an isolated child exiting after %s admission preserves unknown receipts and allows a new index attempt', async format => {
   const root = await fs.mkdtemp(path.join(os.tmpdir(), 'varin-ledger-exit-review-')); cleanups.push(() => fs.rm(root, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 }));
   const digest = (value: string) => createHash('sha256').update(value).digest('hex');
   const identity = { providerId: 'exit-provider', modelId: 'fixture', protocol: 'openai-compatible' as const,
@@ -153,10 +153,21 @@ it('an isolated child exiting after admission preserves unknown receipts and all
     purpose: 'index-document-embedding' as const, inputItems: 1, inputBytes: 32, attempts: 0, attemptsKnown: false, state: 'indeterminate' as const, usage: { status: 'unknown' as const } };
   const admission = { key: semanticInferenceOperationKey(identity, receipt.purpose), identity, receipt };
   const engineUrl = pathToFileURL(path.join(repository, 'packages/web/application-host/lib/knowledge/semantic/inference-ledger-engine.ts')).href;
-  const source = `import { createSemanticInferenceLedgerEngine } from ${JSON.stringify(engineUrl)}; const ledger = createSemanticInferenceLedgerEngine(${JSON.stringify({ dataDir: root, hostId: 'ledger-review' })}); const result = await ledger.admit(${JSON.stringify(admission)}); console.log(JSON.stringify(result)); process.exit(0);`;
+  const directory = path.join(root, 'knowledge', 'ledger-review', 'semantic-inference');
+  const databaseUrl = pathToFileURL(path.join(repository, 'packages/web/application-host/lib/knowledge/database.ts')).href;
+  const source = format === 'sqlite'
+    ? `import { createSemanticInferenceLedgerEngine } from ${JSON.stringify(engineUrl)}; const ledger = createSemanticInferenceLedgerEngine(${JSON.stringify({ dataDir: root, hostId: 'ledger-review' })}); console.log(JSON.stringify(await ledger.admit(${JSON.stringify(admission)}))); process.exit(0);`
+    : `import { mkdirSync } from 'node:fs'; import { openKnowledgeDatabase } from ${JSON.stringify(databaseUrl)};
+      mkdirSync(${JSON.stringify(directory)}, { recursive: true });
+      const db = openKnowledgeDatabase(${JSON.stringify(path.join(directory, 'ledger.tdb'))}, { dim: 1, syncMode: 'full', loadTextIndex: false, autoBuildQuiver: false });
+      for (const name of ['type', 'key', 'token', 'state']) db.createIndex(name);
+      const now = new Date().toISOString(); const entry = ${JSON.stringify(admission)};
+      db.commitTransaction([{ type: 'insert', vector: [0], payload: { ...entry, token: 'fixture-admission', type: 'semantic-inference',
+        state: 'unknown', hasResult: false, admissionNumber: 1, noDispatchFinalized: false, createdAt: now, updatedAt: now } }]);
+      console.log(JSON.stringify({ status: 'admitted' })); process.exit(0);`;
   const child = spawnSync(process.execPath, ['--import', 'tsx', '--input-type=module', '-e', source], { cwd: repository, encoding: 'utf8', timeout: 15_000 });
   expect(child.status, child.stderr).toBe(0); expect(JSON.parse(child.stdout.trim())).toMatchObject({ status: 'admitted' });
-  const directory = path.join(root, 'knowledge', 'ledger-review', 'semantic-inference'); const wal = path.join(directory, 'ledger.tdb.wal');
+  const wal = path.join(directory, format === 'sqlite' ? 'ledger.sqlite-wal' : 'ledger.tdb.wal');
   expect((await fs.stat(wal)).size).toBeGreaterThan(6);
   if (process.env.VARIN_REVIEW_EVIDENCE_DIR) {
     await fs.mkdir(process.env.VARIN_REVIEW_EVIDENCE_DIR, { recursive: true });

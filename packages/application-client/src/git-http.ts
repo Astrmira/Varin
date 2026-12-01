@@ -1,5 +1,6 @@
 import type { IntegratePlan, IntegrateInProgress, IntegrateConflictDetails, IntegrateResult } from './git-integration.js';
 import type {
+  GitAPI,
   GitStatus,
   GitDiffResponse,
   GetGitDiffOptions,
@@ -35,10 +36,10 @@ import type {
   CherryPickResponse,
   RevertCommitResponse,
   ResetToCommitResponse,
-} from './types.js';
+} from './contracts/git.js';
 import { runtimeFetch as defaultFetch } from './transport/runtime-fetch.js';
 import { getRuntimeUrlResolver as defaultResolver } from './transport/runtime-url.js';
-import { getRuntimeKey as defaultKey } from './transport/runtime-switch.js';
+import { getRuntimeEndpointGeneration, getRuntimeKey as defaultKey } from './transport/runtime-switch.js';
 
 /** One Git HTTP codec for local UI and target-owned project dispatch. Each client
  * owns its caches; neither credentials nor a global transport override is shared. */
@@ -60,20 +61,36 @@ const gitRepoCache = new Map<string, { value: boolean; expiresAt: number }>();
 const gitRepoInFlight = new Map<string, Promise<boolean>>();
 
 const normalizeDirectoryKey = (directory: string): string => directory.trim();
-const getDirectoryCacheKey = (runtimeKey: string, directory: string): string =>
-  JSON.stringify([runtimeKey, normalizeDirectoryKey(directory)]);
-const getStatusCacheKey = (runtimeKey: string, directory: string, mode?: 'light'): string =>
-  JSON.stringify([runtimeKey, normalizeDirectoryKey(directory), mode ?? 'full']);
+const getStatusCacheKey = (directory: string, mode?: 'light'): string =>
+  JSON.stringify([normalizeDirectoryKey(directory), mode ?? 'full']);
 
-const getStatusCacheVersion = (runtimeKey: string, directory: string): number =>
-  gitStatusCacheVersions.get(getDirectoryCacheKey(runtimeKey, directory)) ?? 0;
+const getStatusCacheVersion = (directory: string): number =>
+  gitStatusCacheVersions.get(normalizeDirectoryKey(directory)) ?? 0;
+
+let queryScope: string | undefined;
+const getQueryScope = (): string => {
+  const nextScope = JSON.stringify([getRuntimeEndpointGeneration(), getRuntimeKey()]);
+  if (nextScope !== queryScope) {
+    gitStatusCache.clear();
+    gitStatusInFlight.clear();
+    gitStatusCacheVersions.clear();
+    gitRepoCache.clear();
+    gitRepoInFlight.clear();
+    queryScope = nextScope;
+  }
+  return queryScope;
+};
+
+const assertQueryScope = (scope: string): void => {
+  if (scope !== getQueryScope()) throw new DOMException('Host changed', 'AbortError');
+};
 
 const invalidateGitStatusCache = (directory: string): void => {
-  const runtimeKey = getRuntimeKey();
-  const key = getDirectoryCacheKey(runtimeKey, directory);
-  gitStatusCacheVersions.set(key, getStatusCacheVersion(runtimeKey, directory) + 1);
+  getQueryScope();
+  const key = normalizeDirectoryKey(directory);
+  gitStatusCacheVersions.set(key, getStatusCacheVersion(directory) + 1);
   for (const mode of [undefined, 'light'] as const) {
-    const statusKey = getStatusCacheKey(runtimeKey, directory, mode);
+    const statusKey = getStatusCacheKey(directory, mode);
     gitStatusCache.delete(statusKey);
     gitStatusInFlight.delete(statusKey);
   }
@@ -121,7 +138,8 @@ async function cloneRepository(input: GitCloneRepositoryInput): Promise<GitClone
 }
 
 async function checkIsGitRepository(directory: string): Promise<boolean> {
-  const key = getDirectoryCacheKey(getRuntimeKey(), directory);
+  const scope = getQueryScope();
+  const key = normalizeDirectoryKey(directory);
   const now = Date.now();
   const cached = gitRepoCache.get(key);
   if (cached && cached.expiresAt > now) {
@@ -139,6 +157,7 @@ async function checkIsGitRepository(directory: string): Promise<boolean> {
       throw new Error(`Failed to check git repository: ${response.statusText}`);
     }
     const data = await response.json();
+    assertQueryScope(scope);
     const isGitRepository = Boolean(data.isGitRepository);
     gitRepoCache.set(key, {
       value: isGitRepository,
@@ -159,8 +178,8 @@ async function checkIsGitRepository(directory: string): Promise<boolean> {
 
 async function getGitStatus(directory: string, options?: { mode?: 'light' }): Promise<GitStatus> {
   const mode = options?.mode;
-  const runtimeKey = getRuntimeKey();
-  const key = getStatusCacheKey(runtimeKey, directory, mode);
+  const scope = getQueryScope();
+  const key = getStatusCacheKey(directory, mode);
   const now = Date.now();
   const cached = gitStatusCache.get(key);
   if (cached && cached.expiresAt > now) {
@@ -173,13 +192,14 @@ async function getGitStatus(directory: string, options?: { mode?: 'light' }): Pr
   }
 
   const task = (async () => {
-    const cacheVersion = getStatusCacheVersion(runtimeKey, directory);
+    const cacheVersion = getStatusCacheVersion(directory);
     const response = await runtimeFetch(buildUrl(`${API_BASE}/status`, directory, mode ? { mode } : undefined));
     if (!response.ok) {
       throw new Error(`Failed to get git status: ${response.statusText}`);
     }
     const payload = await response.json() as GitStatus;
-    if (getStatusCacheVersion(runtimeKey, directory) === cacheVersion) {
+    assertQueryScope(scope);
+    if (getStatusCacheVersion(directory) === cacheVersion) {
       gitStatusCache.set(key, {
         value: payload,
         expiresAt: Date.now() + GIT_STATUS_CACHE_TTL_MS,
@@ -1281,6 +1301,28 @@ async function getDefaultGitIdentity(): Promise<string | null> {
   return typeof result.id === 'string' && result.id.trim() ? result.id : null;
 }
 
-return { computeIntegratePlan, getIntegrateConflictDetails, isCherryPickInProgress, integrateWorktreeCommits, abortIntegrate, continueIntegrate, getDefaultGitIdentity, cloneRepository, checkIsGitRepository, getGitStatus, resolveGitPrimaryRoot, resolveGitTopLevel, getGitCommitSummaries, getGitDiff, getGitFileDiff, revertGitFile, stageGitFile, stageGitFiles, unstageGitFile, unstageGitFiles, stageGitHunk, unstageGitHunk, revertGitHunk, isLinkedWorktree, getGitBranches, deleteGitBranch, deleteRemoteBranch, removeRemote, generateCommitMessage, generatePullRequestDescription, listGitWorktrees, validateGitWorktree, getGitWorktreeBootstrapStatus, previewGitWorktree, createGitWorktree, deleteGitWorktree, createGitCommit, gitPush, gitPull, gitFetch, listGitStashes, countGitStashFiles, stashGitChanges, applyGitStash, popGitStash, dropGitStash, checkoutBranch, createBranch, renameBranch, getGitLog, getCommitFiles, getCommitFileDiff, getGitIdentities, createGitIdentity, updateGitIdentity, deleteGitIdentity, getCurrentGitIdentity, hasLocalIdentity, getGlobalGitIdentity, setGitIdentity, discoverGitCredentials, getRemoteUrl, getRemotes, rebase, abortRebase, merge, checkoutCommit, cherryPick, revertCommit, resetToCommit, abortMerge, continueRebase, continueMerge, stash, stashPop, getConflictDetails, validateWorktreeDirectory, canonicalizeWorktreeState };
+return { computeIntegratePlan, getIntegrateConflictDetails, isCherryPickInProgress, integrateWorktreeCommits, abortIntegrate, continueIntegrate, getDefaultGitIdentity, cloneRepository, checkIsGitRepository, getGitStatus, resolveGitPrimaryRoot, resolveGitTopLevel, getGitCommitSummaries, getGitDiff, getGitFileDiff, revertGitFile, stageGitFile, stageGitFiles, unstageGitFile, unstageGitFiles, stageGitHunk, unstageGitHunk, revertGitHunk, isLinkedWorktree, getGitBranches, deleteGitBranch, deleteRemoteBranch, removeRemote, generateCommitMessage, generatePullRequestDescription, listGitWorktrees, validateGitWorktree, getGitWorktreeBootstrapStatus, previewGitWorktree, createGitWorktree, deleteGitWorktree, createGitCommit, gitPush, gitPull, gitFetch, listGitStashes, countGitStashFiles, stashGitChanges, applyGitStash, popGitStash, dropGitStash, checkoutBranch, createBranch, renameBranch, getGitLog, getCommitFiles, getCommitFileDiff, getGitIdentities, createGitIdentity, updateGitIdentity, deleteGitIdentity, getCurrentGitIdentity, hasLocalIdentity, getGlobalGitIdentity, setGitIdentity, discoverGitCredentials, getRemoteUrl, getRemotes, rebase, abortRebase, merge, checkoutCommit, cherryPick, revertCommit, resetToCommit, abortMerge, continueRebase, continueMerge, stash, stashPop, getConflictDetails, validateWorktreeDirectory, canonicalizeWorktreeState,
+};
 }
 export type GitHttpClient = ReturnType<typeof createGitHttpClient>;
+
+function createRuntimeGitHttpClient() {
+  const client = createGitHttpClient();
+  return {
+    ...client,
+    worktree: {
+      list: client.listGitWorktrees,
+      validate: client.validateGitWorktree,
+      bootstrapStatus: client.getGitWorktreeBootstrapStatus,
+      preview: client.previewGitWorktree,
+      create: client.createGitWorktree,
+      remove: client.deleteGitWorktree,
+    },
+  } satisfies GitAPI;
+}
+
+let runtimeGitHttpClient: ReturnType<typeof createRuntimeGitHttpClient> | undefined;
+
+export function getRuntimeGitHttpClient(): ReturnType<typeof createRuntimeGitHttpClient> {
+  return runtimeGitHttpClient ??= createRuntimeGitHttpClient();
+}

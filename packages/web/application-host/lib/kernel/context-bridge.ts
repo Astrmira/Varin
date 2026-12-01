@@ -4,6 +4,7 @@ import type { ContextPolicySnapshot } from './context-settings.js';
 import type { ContextSummaryRecipe } from './protocol.generated.js';
 import type { ContextRequestObservation, ContextTiming } from './context-timing.js';
 import { parseVarinContextBudgetInput, type VarinContextBudgetInput, type VarinContextBudgetDecision } from '@varin/extension-contract';
+import { ReverseCallChannel, reverseCallRecord as record, reverseCallText as text, type ReverseCallResponse } from './reverse-call-channel.js';
 
 export type ContextQuery = {action:'prepare';runId:string;requestId:string;expectedRevision:number;observation?:ContextRequestObservation}
   | {action:'execution_environment';runId:string}
@@ -15,9 +16,7 @@ export interface ContextOwner {
   query(query:ContextQuery,signal:AbortSignal):Promise<ContextResult>;
   close():void;
 }
-export interface PrivateContextResponse {v:1;kind:'context-response';id:string;kernelEpoch:string;result:ContextResult}
-const record = (value:unknown):value is Record<string,unknown> => value !== null && typeof value==='object' && !Array.isArray(value);
-const text = (value:unknown):value is string=>typeof value==='string' && value.length>0;
+export type PrivateContextResponse = ReverseCallResponse<'context', ContextResult>;
 const valid = (value:unknown):value is ContextQuery => {
   if (!record(value) || !text(value.runId)) return false;
   if (value.action === 'execution_environment') return true;
@@ -31,26 +30,26 @@ const valid = (value:unknown):value is ContextQuery => {
 /** Independent private owner calls; cancellation ends observation of an already accepted job. */
 export class ContextBridge {
   private owner?: ContextOwner;
-  private readonly active = new Map<string,{epoch:string;controller:AbortController}>();
-  constructor(private readonly currentEpoch:()=>string|null,private readonly send:(response:PrivateContextResponse)=>Promise<void>,private readonly transportFailed:()=>void) {}
+  private readonly channel: ReverseCallChannel<'context', ContextQuery, ContextResult>;
+  constructor(currentEpoch: () => string | null, send: (response: PrivateContextResponse) => Promise<void>, transportFailed: () => void) {
+    this.channel = new ReverseCallChannel('context', currentEpoch, send, transportFailed, valid);
+  }
+  get frameKinds(): readonly string[] { return this.channel.frameKinds; }
   setOwner(owner:ContextOwner):void {if(this.owner && this.owner!==owner) throw new Error('Context owner is already connected');this.owner=owner;}
-  close():void {for(const entry of this.active.values()) entry.controller.abort();this.active.clear();this.owner?.close();}
-  consume(value:unknown):boolean {
-    if(!record(value) || !['context-request','context-cancel'].includes(String(value.kind))) return false;
-    if(value.v!==1 || !text(value.id) || !text(value.kernelEpoch) || value.kernelEpoch!==this.currentEpoch()) return true;
-    const id=value.id;const epoch=value.kernelEpoch;
-    if(value.kind==='context-cancel') {const entry=this.active.get(id);if(entry?.epoch===epoch) entry.controller.abort();return true;}
-    if(this.active.has(id)) return true;
-    const controller=new AbortController();const entry={epoch,controller};this.active.set(id,entry);
-    const query=value.query;const owner=this.owner;
-    void(async()=>{
-      let result:ContextResult;
-      try {result=valid(query) && owner ? await waitWithSignal(owner.query(query,controller.signal),controller.signal) : {status:'failed',code:'context_owner_unavailable'};}
-      catch {result={status:'failed',code:controller.signal.aborted?'context_observation_cancelled':'context_preparation_failed'};}
-      if(this.active.get(id)!==entry) return;this.active.delete(id);
-      if(epoch!==this.currentEpoch()) return;
-      await this.send({v:1,kind:'context-response',id,kernelEpoch:epoch,result});
-    })().catch(()=>this.transportFailed());
-    return true;
+  close(): void {
+    void this.channel.close();
+    this.owner?.close();
+  }
+  consume(value: unknown): boolean {
+    return this.channel.consume(value, async ({ query, signal, reply }) => {
+      let result: ContextResult;
+      try {
+        result = query && this.owner ? await waitWithSignal(this.owner.query(query, signal), signal)
+          : { status: 'failed', code: 'context_owner_unavailable' };
+      } catch {
+        result = { status: 'failed', code: signal.aborted ? 'context_observation_cancelled' : 'context_preparation_failed' };
+      }
+      await reply(result);
+    });
   }
 }

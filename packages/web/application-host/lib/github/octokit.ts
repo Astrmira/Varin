@@ -79,12 +79,16 @@ export function createOctokit(token: string): Octokit {
   return new Octokit({ auth: token, request: { fetch: createConditionalFetch(token) } });
 }
 
+let activeClient: { token: string; octokit: Octokit } | undefined;
+
 export function getOctokitOrNull(): Octokit | null {
   const auth = getGitHubAuth();
   const ghToken = !isGhCliDisabled() ? getGhCliToken() : null;
   const token = isGhCliActive() ? ghToken || auth?.accessToken : auth?.accessToken || ghToken;
   if (!token) {
+    activeClient = undefined;
     return null;
   }
-  return createOctokit(token);
+  if (activeClient?.token !== token) activeClient = { token, octokit: createOctokit(token) };
+  return activeClient.octokit;
 }

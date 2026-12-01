@@ -18,8 +18,10 @@ describe('startup pipeline runtime', () => {
       createDictationRuntime: () => ({ stop: async () => {}, activity: () => ({ state: 'cold', pendingRequests: 0, sessions: 0, warm: false }) }),
       createServerStartupRuntime: () => ({
         resolveBindHost: () => '127.0.0.1',
-        startListeningAndMaybeTunnel: async () => {
+        startListeningAndMaybeTunnel: async ({ onBound }) => {
           order.push('listen');
+          onBound?.(3901);
+          order.push('tunnel');
           return { activePort: 3901 };
         },
         attachProcessHandlers: () => { order.push('handlers'); },
@@ -40,6 +42,6 @@ describe('startup pipeline runtime', () => {
     } as unknown as Parameters<typeof runtime.run>[0];
     await runtime.run(options);
 
-    expect(order).toEqual(['listen', 'port:3901', 'handlers']);
+    expect(order).toEqual(['listen', 'port:3901', 'tunnel', 'handlers']);
   });
 });

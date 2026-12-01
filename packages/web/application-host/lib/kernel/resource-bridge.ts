@@ -1,9 +1,8 @@
 import { validToolOrigin } from './protocol.generated.js';
 import { resourceQueryFailure, type ResourceQuery, type ResourceOwner, type ResourceToolResult } from './resource-owner.js';
+import { ReverseCallChannel, reverseCallRecord as record, reverseCallText as text, type ReverseCallResponse } from './reverse-call-channel.js';
 
-export interface PrivateResourceResponse { v: 1; kind: 'resource-response'; id: string; kernelEpoch: string; result: ResourceToolResult }
-const record = (value: unknown): value is Record<string, unknown> => value !== null && typeof value === 'object' && !Array.isArray(value);
-const text = (value: unknown): value is string => typeof value === 'string' && value.length > 0;
+export type PrivateResourceResponse = ReverseCallResponse<'resource', ResourceToolResult>;
 const keys = (value: Record<string, unknown>, allowed: string[]) => Object.keys(value).every(key => allowed.includes(key));
 const validRequest = (value: unknown): value is ResourceQuery['request'] => record(value) && (
   value.kind === 'organization' && text(value.operationId) && ['executors', 'external_sessions', 'create_bot_conversation', 'external_metadata', 'labels', 'create_conversation', 'ensure_initialized'].includes(String(value.action)) && record(value.input) && keys(value, ['kind', 'operationId', 'action', 'input'])
@@ -30,49 +29,33 @@ const validQuery = (value: unknown): value is ResourceQuery => record(value) && 
 /** The private kernel channel owns call/epoch identity. A model never selects source or snapshot. */
 export class ResourceBridge {
   private owner?: ResourceOwner;
-  private readonly active = new Map<string, { epoch: string; controller: AbortController }>();
-  constructor(private readonly currentEpoch: () => string | null,
-    private readonly send: (response: PrivateResourceResponse) => Promise<void>, private readonly transportFailed: () => void) {}
+  private readonly channel: ReverseCallChannel<'resource', ResourceQuery, ResourceToolResult>;
+  constructor(currentEpoch: () => string | null, send: (response: PrivateResourceResponse) => Promise<void>, transportFailed: () => void) {
+    this.channel = new ReverseCallChannel('resource', currentEpoch, send, transportFailed, validQuery);
+  }
+  get frameKinds(): readonly string[] { return this.channel.frameKinds; }
   setOwner(owner: ResourceOwner): void {
     if (this.owner && this.owner !== owner) throw new Error('Resource owner is already connected');
     this.owner = owner;
   }
   close(): void {
-    for (const entry of this.active.values()) entry.controller.abort(new DOMException('Resource channel closed', 'AbortError'));
-    this.active.clear();
+    void this.channel.close(new DOMException('Resource channel closed', 'AbortError'));
   }
   consume(value: unknown): boolean {
-    if (!record(value) || !['resource-request', 'resource-cancel'].includes(String(value.kind))) return false;
-    if (value.v !== 1 || !text(value.id) || !text(value.kernelEpoch) || value.kernelEpoch !== this.currentEpoch()) return true;
-    const id = value.id; const epoch = value.kernelEpoch;
-    if (value.kind === 'resource-cancel') {
-      const entry = this.active.get(id);
-      if (entry?.epoch === epoch) entry.controller.abort(new DOMException('Resource query cancelled', 'AbortError'));
-      return true;
-    }
-    if (this.active.has(id)) return true;
-    const controller = new AbortController();
-    const entry = { epoch, controller };
-    this.active.set(id, entry);
-    const query = value.query; const owner = this.owner;
-    void (async () => {
+    return this.channel.consume(value, async ({ query, signal, reply }) => {
       let result: ResourceToolResult;
       try {
-        result = !validQuery(query) ? resourceQueryFailure('invalid', 'Invalid resource query')
-          : !owner ? resourceQueryFailure('unavailable', 'Resource owner is unavailable', query)
+        result = !query ? resourceQueryFailure('invalid', 'Invalid resource query')
+          : !this.owner ? resourceQueryFailure('unavailable', 'Resource owner is unavailable', query)
             // The reply is also the native caller's drain receipt. Cancellation
             // must wait for the original reader/transfer, not just stop observing it.
-            : await owner(query, controller.signal);
+            : await this.owner(query, signal);
       } catch {
-        result = resourceQueryFailure(controller.signal.aborted ? 'cancelled' : 'unavailable',
-          controller.signal.aborted ? 'Resource query was cancelled' : 'Resource owner could not read the bound view');
+        result = resourceQueryFailure(signal.aborted ? 'cancelled' : 'unavailable',
+          signal.aborted ? 'Resource query was cancelled' : 'Resource owner could not read the bound view');
       }
-      if (controller.signal.aborted) result = resourceQueryFailure('cancelled', 'Resource query was cancelled');
-      if (this.active.get(id) !== entry) return;
-      this.active.delete(id);
-      if (epoch !== this.currentEpoch()) return;
-      await this.send({ v: 1, kind: 'resource-response', id, kernelEpoch: epoch, result });
-    })().catch(() => this.transportFailed());
-    return true;
+      if (signal.aborted) result = resourceQueryFailure('cancelled', 'Resource query was cancelled');
+      await reply(result);
+    }, () => new DOMException('Resource query cancelled', 'AbortError'));
   }
 }

@@ -39,6 +39,13 @@ expected revision and format intent to `file.writeText`. Under the existing work
 and checks the baseline, encodes the new bytes, replaces the file and records the receipt. Host
 coordinates open editors and remembered project encoding. Embedders without native Storage recheck
 the physical file before replacing it.
+
+For a native editor move or delete, Host forwards the expected raw revision under the admitted
+workspace lease. Storage checks the source and records the effect under its operation ID. A move
+publishes into an absent destination and returns the original file state, so Host can relay the
+revision and byte length without reading the destination. A completed retry returns that receipt
+even if a pathname has since been reused. Conflict responses can fetch a fresh editor snapshot.
+
 Writes retain the original interpretation,
 BOM and line boundaries unless the caller explicitly changes them. Unrepresentable text remains a
 Unicode draft; only serialization to disk fails. Crash journals stay UTF-8 JSON and retain target-format

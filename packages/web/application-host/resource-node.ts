@@ -18,7 +18,7 @@ import { createDocumentAuthority } from './lib/documents/authority.js';
 import { bindDocumentTextCodec } from './lib/documents/inspect.js';
 import { createManagedResourceTarget } from './lib/harness/managed-resource-target.js';
 import { createManagedMcpTarget } from './lib/harness/managed-mcp-target.js';
-import { isManagedMcpObservation } from './lib/harness/managed-remote-routes.js';
+import { isManagedMcpObservation } from './lib/harness/managed-source-routes-contract.js';
 import { McpAuthority, McpCompositions } from './lib/mcp/authority.js';
 import { createResourceFilesOwner } from './lib/workspace/resource-files.js';
 import { createHostResourceStorage, createHostResourceExecution } from './lib/kernel/host-resource-owners.js';

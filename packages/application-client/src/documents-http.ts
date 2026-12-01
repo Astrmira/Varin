@@ -25,6 +25,7 @@ import type { SourceResourceOwner } from '@varin/protocol';
 import { DocumentsError, parseDocumentsFailureReason } from './documents-errors.js';
 import { createDocumentWatchEventTracker } from './transport/document-watch-events.js';
 import { runtimeFetch } from './transport/runtime-fetch.js';
+import { parseSseStream } from './transport/sse-stream.js';
 import {
   getRuntimeEndpointGeneration,
   subscribeRuntimeEndpointWillChange,
@@ -170,37 +171,21 @@ const readSseEvents = async (
   listener: (event: VarinDocumentWatchEvent) => void,
   signal: AbortSignal,
 ): Promise<void> => {
-  const reader = response.body?.getReader();
-  if (!reader) throw new DocumentsError('Document watch stream is unavailable', { reason: 'failed' });
+  if (!response.body) throw new DocumentsError('Document watch stream is unavailable', { reason: 'failed' });
   // The Host registers a dirty surface for the lifetime of this stream. Its
   // holds end with that registration even if the last release was lost in transit.
   const held = new Map<string, VarinDirtyStateBarrierEvent>();
-  const abortReader = () => { void reader.cancel(signal.reason).catch(() => undefined); };
-  signal.addEventListener('abort', abortReader, { once: true });
   try {
-    const decoder = new TextDecoder();
-    let buffer = '';
-    while (!signal.aborted) {
-      const { done, value } = await reader.read();
-      if (done || signal.aborted) break;
-      buffer += decoder.decode(value, { stream: true });
-      const chunks = buffer.split('\n\n');
-      buffer = chunks.pop() ?? '';
-      for (const chunk of chunks) {
-        const line = chunk.split('\n').find((entry) => entry.startsWith('data: '));
-        if (!line) continue;
-        const event = parseDocumentWatchEvent(JSON.parse(line.slice(6)));
-        if (event.kind === 'dirty-state-barrier') {
-          if (event.action === 'acquire') held.set(event.barrierId, event);
-          else held.delete(event.barrierId);
-        }
-        listener(event);
+    await parseSseStream(response.body, ({ data }) => {
+      if (!data) return;
+      const event = parseDocumentWatchEvent(JSON.parse(data));
+      if (event.kind === 'dirty-state-barrier') {
+        if (event.action === 'acquire') held.set(event.barrierId, event);
+        else held.delete(event.barrierId);
       }
-    }
+      listener(event);
+    }, { signal });
   } finally {
-    signal.removeEventListener('abort', abortReader);
-    await reader.cancel().catch(() => undefined);
-    reader.releaseLock();
     for (const barrier of held.values()) listener({ ...barrier, action: 'release' });
   }
 };

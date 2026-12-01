@@ -134,3 +134,70 @@ it.each(['pending', 'terminal', 'unconfirmed'] as const)('routes the private scr
     expect(failed).not.toHaveBeenCalled();
   } finally { bridge.close(); }
 });
+
+it('drops a disconnected remote request while its original owner is being resolved', async () => {
+  let epoch = 'original-epoch';
+  let releaseOwner!: () => void;
+  const pendingOwner = new Promise<void>(resolve => { releaseOwner = resolve; });
+  const execute = vi.fn();
+  const cancel = vi.fn();
+  const send = vi.fn(async () => {});
+  const failed = vi.fn();
+  const bridge = new ManagedSourceBridge(() => epoch, send, failed);
+  bridge.setOwner(async () => {
+    await pendingOwner;
+    return { execute, cancel } as unknown as ManagedSourceClient;
+  }, () => original.coordinatorHostId);
+  bridge.consume({ v: 1, kind: 'source-resource-request', id: 'pending-owner', kernelEpoch: epoch,
+    query: { kind: 'tool', phase: 'execute',
+      binding: { runId: original.runId, resourceOwner: original.source.resource_owner,
+        remoteAuthority: { authorityId: 'authority', resourceEpoch: 'resource-epoch', executionOwner: { kind: 'kernel' } } },
+      context: { run_id: original.runId, operation_id: 'original-operation', origin: { kind: 'model_step', request_id: 'request' } },
+      call: { call_id: 'call', name: 'file_write', schema_version: '1', arguments: {} } },
+  });
+  bridge.close();
+  epoch = 'new-epoch';
+  releaseOwner();
+  await new Promise(resolve => setImmediate(resolve));
+  expect(execute).not.toHaveBeenCalled();
+  expect(cancel).not.toHaveBeenCalled();
+  expect(send).not.toHaveBeenCalled();
+  expect(failed).not.toHaveBeenCalled();
+});
+
+it.each(['cancel', 'disconnect'] as const)('keeps an accepted remote executor attached to its original outcome on %s', async event => {
+  const executionOwner = { kind: 'external', identity: 'managed-original', epoch: 'resource-epoch' };
+  const address = { coordinatorHostId: original.coordinatorHostId, authorityId: 'authority', resourceEpoch: 'resource-epoch', operationId: 'operation' };
+  const receipt = { ...address, executionOwner, accepted: true, executorStopped: true, result: null };
+  let entered!: () => void;
+  let release!: () => void;
+  const dispatched = new Promise<void>(resolve => { entered = resolve; });
+  const settle = new Promise<void>(resolve => { release = resolve; });
+  const execute = vi.fn(async () => { entered(); await settle; return receipt; });
+  const cancel = vi.fn(async () => receipt);
+  const send = vi.fn(async (_frame: PrivateManagedSourceFrame) => {});
+  const bridge = new ManagedSourceBridge(() => 'epoch', send, vi.fn());
+  bridge.setOwner(async () => ({ execute, cancel }) as unknown as ManagedSourceClient, () => original.coordinatorHostId);
+  const frame = { v: 1, id: 'pending-receipt', kernelEpoch: 'epoch' };
+  bridge.consume({ ...frame, kind: 'source-resource-request', query: { kind: 'tool', phase: 'execute',
+    binding: { runId: original.runId, resourceOwner: original.source.resource_owner,
+      remoteAuthority: { authorityId: address.authorityId, resourceEpoch: address.resourceEpoch, executionOwner } },
+    context: { run_id: original.runId, operation_id: address.operationId, origin: { kind: 'model_step', request_id: 'request' } },
+    call: { call_id: 'call', name: 'file_write', schema_version: '1', arguments: {} },
+  } });
+  await dispatched;
+  if (event === 'cancel') bridge.consume({ ...frame, kind: 'source-resource-cancel' });
+  else bridge.close();
+  expect(send).not.toHaveBeenCalled();
+  release();
+  await new Promise(resolve => setImmediate(resolve));
+  expect(execute).toHaveBeenCalledOnce();
+  if (event === 'cancel') {
+    expect(cancel).toHaveBeenCalledExactlyOnceWith(address);
+    expect(send).toHaveBeenCalledExactlyOnceWith({ ...frame, kind: 'source-resource-response', result: { ok: true, value: receipt } });
+  } else {
+    expect(cancel).not.toHaveBeenCalled();
+    expect(send).not.toHaveBeenCalled();
+  }
+  bridge.close();
+});

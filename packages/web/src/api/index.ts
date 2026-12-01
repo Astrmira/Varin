@@ -1,4 +1,4 @@
-import { createScheduledTasksHttpAPI } from '@varin/application-client';
+import { createScheduledTasksHttpAPI, createWorkspaceHttpAPI, getRuntimeGitHttpClient } from '@varin/application-client';
 import { createConversationOrganizationHttpAPI, createAgentProfilesHttpAPI, createThreadsHttpAPI, createBotsHttpAPI } from '@varin/application-client';
 import type { RuntimeAPIs } from '@varin/application-client';
 import {
@@ -9,7 +9,6 @@ import {
 } from '@varin/application-client';
 import { useDirectoryStore } from '@varin/ui/stores/useDirectoryStore';
 import { createWebTerminalAPI } from './terminal';
-import { createWebGitAPI } from './git';
 import { createWebFilesAPI } from './files';
 import { createWebSettingsAPI } from './settings';
 import { createWebPermissionsAPI } from './permissions';
@@ -17,7 +16,6 @@ import { createWebNotificationsAPI } from './notifications';
 import { createWebToolsAPI } from './tools';
 import { createWebPushAPI } from './push';
 import { createWebGitHubAPI } from './github';
-import { createWebWorkspaceAPI } from './workspace';
 import { createWebMobileAPI } from './mobile';
 import { createWebSmartSearchAPI } from './smart-search';
 import { createWebClientAuthAPI } from './clientAuth';
@@ -57,8 +55,8 @@ export const createWebAPIs = (options: WebAPIsOptions = {}): RuntimeAPIs => {
     agentProfiles: createAgentProfilesHttpAPI(),
     schedules: createScheduledTasksHttpAPI(),
     terminal: createWebTerminalAPI(),
-    git: createWebGitAPI(),
-    workspace: createWebWorkspaceAPI(),
+    git: getRuntimeGitHttpClient(),
+    workspace: createWorkspaceHttpAPI(),
     files: createWebFilesAPI({ urls: activeUrls, getDirectory: () => useDirectoryStore.getState().currentDirectory }),
     documents: createWebDocumentsAPI(),
     workspaceSearch: createWebWorkspaceSearchAPI(),

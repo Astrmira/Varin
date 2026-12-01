@@ -34,10 +34,10 @@ import {
 import { decodeManagedProjectManagementResponse, decodeManagedSourceCancellation, decodeManagedSourceReceiptRelease, decodeManagedSourceResponse } from './managed-source-response.js';
 import { consumeManagedProcessStream } from './managed-process-stream.js';
 import { encodeManagedBinaryWrite } from './managed-binary-wire.js';
+import { MANAGED_EXECUTION_PATH, managedSourcePath, managedSourceRoutes, type ManagedSourceRoute, type ManagedSourceRouteMethod } from './managed-source-routes-contract.js';
 import { createProviderLeaseOwner, isProviderResourceOwner, providerResourceOwner, retainProviderResponse, type ProviderLease, type ProviderResource, type ResourceProvider } from '../deployment/resource-provider.js';
 import type { ComputerProviderHost } from '../computer/computer-service.js';
 
-const BASE_PATH = "/api/harness/managed-execution/v1";
 const TARGET_REFRESH_WORKSPACE = "__varin_managed_remote__";
 const digest = (...values: string[]): string => createHash("sha256").update(values.join("\0")).digest("hex");
 const managedEndpointUrl = (connection: Pick<ConfiguredHost, "apiUrl">, relativePath = ''): URL => {
@@ -50,7 +50,7 @@ const managedEndpointUrl = (connection: Pick<ConfiguredHost, "apiUrl">, relative
   base.search = '';
   base.hash = '';
   base.pathname = `${base.pathname.replace(/\/+$/u, '')}/`;
-  return new URL(`${BASE_PATH.slice(1)}${relativePath}`, base);
+  return new URL(`${MANAGED_EXECUTION_PATH.slice(1)}${relativePath}`, base);
 };
 /** Identity of the actual managed endpoint, including its configured mount.
  * Credentials stay in the configured Host owner.
@@ -122,7 +122,7 @@ export interface ManagedRemoteTargetRegistryOptions {
 }
 
 export class ManagedResponseError extends Error {
-  constructor(message: string, readonly code: unknown, readonly status?: number, readonly details?: unknown) { super(message); }
+  constructor(message: string, readonly code: unknown, readonly status?: number, readonly details?: unknown, readonly retryable?: boolean) { super(message); }
 }
 
 export class ManagedTargetClient {
@@ -170,10 +170,11 @@ export class ManagedTargetClient {
       throw new Error(`Managed target identity changed for ${this.target.machineId}`);
     }
     if (!response.ok && !preserveErrorResponse) {
-      const responseBody = await response.json().catch(() => null) as { error?: unknown; code?: unknown; reason?: unknown; details?: unknown } | null;
+      const responseBody = await response.json().catch(() => null) as { error?: unknown; code?: unknown; reason?: unknown; details?: unknown; retryable?: unknown } | null;
       const message = responseBody && typeof responseBody === "object" && "error" in responseBody && typeof responseBody.error === "string"
         ? responseBody.error : `Managed target request failed (${response.status})`;
-      throw new ManagedResponseError(message, responseBody?.code ?? responseBody?.reason, response.status, responseBody?.details);
+      throw new ManagedResponseError(message, responseBody?.code ?? responseBody?.reason, response.status, responseBody?.details,
+        typeof responseBody?.retryable === 'boolean' ? responseBody.retryable : undefined);
     }
     return response;
   }
@@ -588,10 +589,11 @@ export function createManagedRemoteTargetRegistry(options: ManagedRemoteTargetRe
         throw error;
       }
     });
-    const request = async <Method extends keyof ManagedSourceService>(method: Method, input: Parameters<ManagedSourceService[Method]>[1], signal?: AbortSignal): Promise<Awaited<ReturnType<ManagedSourceService[Method]>>> => {
+    const request = async <Method extends ManagedSourceRouteMethod>(method: Method, input: Parameters<ManagedSourceService[Method]>[1], signal?: AbortSignal): Promise<Awaited<ReturnType<ManagedSourceService[Method]>>> => {
       if (input.coordinatorHostId !== options.coordinatorHostId) throw new Error('Managed source request belongs to another coordinator');
       type Result = Awaited<ReturnType<ManagedSourceService[Method]>>;
-      const route = `/sources/${method}`;
+      const route = managedSourcePath(method);
+      const contract: ManagedSourceRoute = managedSourceRoutes[method];
       const serviceRequest = method === 'service' ? input as ManagedSourceServiceRequest : undefined;
       const operation = serviceRequest?.operation;
       let response: Promise<Result>;
@@ -610,8 +612,7 @@ export function createManagedRemoteTargetRegistry(options: ManagedRemoteTargetRe
         }
         throw error;
       });
-      if (method !== 'externalInstallationLog' && method !== 'projectManagement' && method !== 'service' && method !== 'handoff' && method !== 'integrationReceipt' && method !== 'fileReceipt' && method !== 'authorize' && method !== 'release' && method !== 'inspectScope'
-        && (!result || typeof result !== 'object' || Array.isArray(result))) throw new Error('Managed source response is unconfirmed');
+      if (contract.response !== 'any' && (!result || typeof result !== 'object' || Array.isArray(result))) throw new Error('Managed source response is unconfirmed');
       if (method === 'projectManagement') result = decodeManagedProjectManagementResponse((input as Parameters<ManagedSourceService['projectManagement']>[1]).command.action, result, (input as Parameters<ManagedSourceService['projectManagement']>[1]).command.input) as typeof result;
       if (method === 'cancelService') decodeManagedSourceCancellation(input as Parameters<ManagedSourceService['cancelService']>[1], result);
       if (method === 'releaseReceipt') decodeManagedSourceReceiptRelease(input as Parameters<ManagedSourceService['releaseReceipt']>[1], result);

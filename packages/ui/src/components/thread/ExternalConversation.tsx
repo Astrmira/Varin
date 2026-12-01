@@ -43,7 +43,7 @@ import { ChatThinkingBlock } from '@/components/conversation/ChatThinkingBlock';
 import { CompletedWorkButton } from '@/components/conversation/CompletedWorkButton';
 import { completedWorkSteps, type WorkPartRole } from '@/components/conversation/completedWork';
 import { completedWorkDisclosure } from '@/components/conversation/completedWorkDisclosure';
-import { threadHostKey } from '@/stores/useThreadStore';
+import { externalComposerKey, threadHostKey, useThreadStore } from '@/stores/useThreadStore';
 import { ToolDisclosure, ToolDisclosureScope, ToolStatus } from '@/components/conversation/ToolDisclosure';
 import { ImageAttachmentStrip } from '@/components/chat/composer/ImageAttachmentStrip';
 import { prepareDraftMarkerImages, hasDraftInlineImages } from '@/lib/agent-runtime/draftImages';
@@ -572,8 +572,11 @@ function ExternalConversationSession({ id, host, readOnly, turnId }: { id: strin
     viewport.current = element;
     setScrollElement(element);
   }, []);
-  const key = `external-draft:${host}:${id}`;
+  const key = useThreadStore(() => externalComposerKey(host, id));
   const draft = useThreadDraftStore((state) => state.drafts[key] ?? EMPTY_THREAD_DRAFT);
+  React.useLayoutEffect(() => {
+    if (!readOnly) useThreadDraftStore.getState().patch(key, {});
+  }, [key, readOnly]);
   const patch = (value: Parameters<ReturnType<typeof useThreadDraftStore.getState>['patch']>[1]) =>
     useThreadDraftStore.getState().patch(key, value);
   React.useEffect(() => {

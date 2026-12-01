@@ -1,4 +1,5 @@
 import { resolveGitHubRepoFromDirectory } from './index.js';
+import { noteIfGitHubRateLimit } from '../rate-limit.js';
 import type { Octokit } from '@octokit/rest';
 import type { GitHubRepoRef } from '../types.js';
 
@@ -8,9 +9,9 @@ export interface RepoNetworkEntry extends GitHubRepoRef { source: 'origin' | 'up
 
 const REPO_METADATA_TTL_MS = 5 * 60_000;
 const REPO_METADATA_CACHE_MAX_ENTRIES = 200;
-const repoMetadataCache = new Map<string, RepoMetadataCacheEntry>();
+const metadataCaches = new WeakMap<Octokit, Map<string, RepoMetadataCacheEntry>>();
 
-const setRepoMetadataCache = (repoKey: string, data: RepoMetadata | null): void => {
+const setRepoMetadataCache = (repoMetadataCache: Map<string, RepoMetadataCacheEntry>, repoKey: string, data: RepoMetadata | null): void => {
   if (repoMetadataCache.size >= REPO_METADATA_CACHE_MAX_ENTRIES && !repoMetadataCache.has(repoKey)) {
     const oldest = repoMetadataCache.entries().next().value;
     if (oldest) {
@@ -27,10 +28,15 @@ const normalizeRepoKey = (owner: unknown, repo: unknown): string => {
   return `${o}/${r}`;
 };
 
-const getRepoMetadata = async (octokit: Octokit, repo: GitHubRepoRef): Promise<RepoMetadata | null> => {
+export const getRepoMetadata = async (octokit: Octokit, repo: GitHubRepoRef): Promise<RepoMetadata | null> => {
   const repoKey = normalizeRepoKey(repo?.owner, repo?.repo);
   if (!repoKey) return null;
 
+  let repoMetadataCache = metadataCaches.get(octokit);
+  if (!repoMetadataCache) {
+    repoMetadataCache = new Map();
+    metadataCaches.set(octokit, repoMetadataCache);
+  }
   const cached = repoMetadataCache.get(repoKey);
   if (cached && Date.now() - cached.fetchedAt < REPO_METADATA_TTL_MS) {
     return cached.data;
@@ -42,12 +48,13 @@ const getRepoMetadata = async (octokit: Octokit, repo: GitHubRepoRef): Promise<R
       repo: repo.repo,
     });
     const data = response?.data ?? null;
-    setRepoMetadataCache(repoKey, data);
+    setRepoMetadataCache(repoMetadataCache, repoKey, data);
     return data;
   } catch (error) {
+    noteIfGitHubRateLimit(error);
     const status = error && typeof error === 'object' && 'status' in error ? error.status : undefined;
     if (status === 403 || status === 404) {
-      setRepoMetadataCache(repoKey, null);
+      setRepoMetadataCache(repoMetadataCache, repoKey, null);
       return null;
     }
     throw error;

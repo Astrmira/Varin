@@ -128,6 +128,7 @@
       "name": "@varin/extension-loader",
       "version": "0.1.0",
       "dependencies": {
+        "@varin/extension-builtins": "workspace:*",
         "@varin/extension-contract": "workspace:*",
         "@varin/extension-sdk": "workspace:*",
         "@varin/extension-surface": "workspace:*",

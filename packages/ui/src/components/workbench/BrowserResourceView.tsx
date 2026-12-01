@@ -14,8 +14,8 @@ import { registerBrowserMaterialCapture } from '@/lib/agent-editor/material-navi
 import { useThreadStore } from '@/stores/useThreadStore';
 import { addThreadDraftImage } from '@/lib/agent-runtime/draftAttachments';
 import { appendThreadDraftText } from '@/lib/agent-runtime/threadNavigation';
-import { runtimeFetch, getRuntimeUrlResolver, getRuntimeApiBaseUrl, refreshRuntimeUrlAuthToken } from '@varin/application-client';
-import { isPreviewElementMetadata, formatPreviewAnnotationMarkdown, renderPreviewScreenshot, getCachedProxyTarget, getBrowserProxyTargetKey, previewProxyTargetCache, type PreviewElementMetadata } from '@/lib/preview/screenshot-capture';
+import { getRuntimeUrlResolver, getRuntimeApiBaseUrl, refreshRuntimeUrlAuthToken, getRuntimeEndpointGeneration, subscribeRuntimeEndpointChanged } from '@varin/application-client';
+import { isPreviewElementMetadata, formatPreviewAnnotationMarkdown, renderPreviewScreenshot, getCachedProxyTarget, registerPreviewProxyTarget, type PreviewElementMetadata } from '@/lib/preview/screenshot-capture';
 import { DESKTOP_BROWSER_INSPECT_SCRIPT, DESKTOP_BROWSER_CANCEL_INSPECT_SCRIPT, normalizeBrowserUrl, runIframeScript, stripPreviewQueryParams, type PreviewBridgeMessage, type PreviewProxyState } from '@/lib/preview/browser-view';
 
 type DesktopBrowserPaneProps = {
@@ -59,6 +59,7 @@ const IframeBrowserPane: React.FC<DesktopBrowserPaneProps> = ({ initialUrl, dire
   const [isInspecting, setIsInspecting] = React.useState(false);
   const [hoverTarget, setHoverTarget] = React.useState<PreviewElementMetadata | null>(null);
   const [proxyState, setProxyState] = React.useState<PreviewProxyState>({ status: 'idle' });
+  const hostGeneration = React.useSyncExternalStore(subscribeRuntimeEndpointChanged, getRuntimeEndpointGeneration, getRuntimeEndpointGeneration);
   const [urlAuthReadyKey, setUrlAuthReadyKey] = React.useState('');
   const currentSessionId = useThreadStore(state => state.selectedIdentity);
 
@@ -131,69 +132,35 @@ const IframeBrowserPane: React.FC<DesktopBrowserPaneProps> = ({ initialUrl, dire
       return;
     }
 
-    const proxyTargetKey = getBrowserProxyTargetKey(loadedUrl);
-    const cached = getCachedProxyTarget(proxyTargetKey);
-    if (cached?.previewToken) {
-      setProxyState({ status: 'ready', proxyBasePath: cached.proxyBasePath, previewToken: cached.previewToken, expiresAt: cached.expiresAt });
-      return;
-    }
+    const cached = getCachedProxyTarget(loadedUrl);
     if (cached) {
-      previewProxyTargetCache.delete(proxyTargetKey);
+      setProxyState({ status: 'ready', generation: hostGeneration, ...cached });
+      return;
     }
 
     let cancelled = false;
     setProxyState({ status: 'loading' });
     setIsLoading(true);
 
-    void (async () => {
-      try {
-        const response = await runtimeFetch('/api/preview/targets', {
-          method: 'POST',
-          headers: { 'Content-Type': 'application/json' },
-          credentials: 'include',
-          body: JSON.stringify({ url: loadedUrl, allowExternal: true }),
-        });
-
-        if (!response.ok) {
-          const errorBody = await response.json().catch(() => ({}));
-          const message = typeof errorBody?.error === 'string'
-            ? errorBody.error
-            : `HTTP ${response.status}`;
-          if (!cancelled) {
-            setProxyState({ status: 'error', message });
-          }
-          return;
-        }
-
-        const body = await response.json() as { proxyBasePath?: unknown; previewToken?: unknown; expiresAt?: unknown };
-        const proxyBasePath = typeof body.proxyBasePath === 'string' ? body.proxyBasePath : '';
-        const previewToken = typeof body.previewToken === 'string' ? body.previewToken : '';
-        const expiresAt = typeof body.expiresAt === 'number' ? body.expiresAt : 0;
-        if (!proxyBasePath || !previewToken) {
-          if (!cancelled) {
-            setProxyState({ status: 'error', message: t('contextPanel.preview.proxyError') });
-          }
-          return;
-        }
-
-        previewProxyTargetCache.set(proxyTargetKey, { proxyBasePath, previewToken, expiresAt });
-        if (!cancelled) {
-          setProxyState({ status: 'ready', proxyBasePath, previewToken, expiresAt });
-        }
-      } catch (error) {
-        if (!cancelled) {
-          const message = error instanceof Error ? error.message : String(error);
-          setProxyState({ status: 'error', message });
-        }
-      }
-    })();
+    void registerPreviewProxyTarget(loadedUrl).then(
+      (target) => {
+        if (cancelled || hostGeneration !== getRuntimeEndpointGeneration()) return;
+        setProxyState(target
+          ? { status: 'ready', generation: hostGeneration, ...target }
+          : { status: 'error', message: t('contextPanel.preview.proxyError') });
+      },
+      (error: unknown) => {
+        if (cancelled || hostGeneration !== getRuntimeEndpointGeneration()) return;
+        setProxyState({ status: 'error', message: error instanceof Error ? error.message : String(error) });
+      },
+    );
 
     return () => {
       cancelled = true;
     };
-  }, [loadedUrl, t]);
+  }, [hostGeneration, loadedUrl, t]);
 
-  const proxyUrlAuthKey = loadedUrl && proxyState.status === 'ready'
+  const proxyUrlAuthKey = loadedUrl && proxyState.status === 'ready' && proxyState.generation === hostGeneration
     ? `${proxyState.proxyBasePath}|${proxyState.previewToken || ''}|${reloadNonce}`
     : '';
 
@@ -217,7 +184,7 @@ const IframeBrowserPane: React.FC<DesktopBrowserPaneProps> = ({ initialUrl, dire
   }, [proxyUrlAuthKey]);
 
   const proxySrc = React.useMemo(() => {
-    if (urlAuthReadyKey !== proxyUrlAuthKey) return '';
+    if (!proxyUrlAuthKey || urlAuthReadyKey !== proxyUrlAuthKey) return '';
     if (!loadedUrl || proxyState.status !== 'ready') return '';
     try {
       const parsed = new URL(loadedUrl);

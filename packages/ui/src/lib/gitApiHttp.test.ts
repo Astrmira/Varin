@@ -1,4 +1,5 @@
 import { describe, expect, test } from 'vitest';
+import { createGitHttpClient } from '@varin/application-client';
 import {
   cloneRepository,
   getGitBranches,
@@ -157,6 +158,23 @@ describe('gitApiHttp index mutations', () => {
 });
 
 describe('gitApiHttp status cache', () => {
+  test('discards a pending response when the selected Host changes', async () => {
+    let resolveFirst!: (response: Response) => void;
+    const first = new Promise<Response>((resolve) => { resolveFirst = resolve; });
+    let runtimeKey = 'host-a';
+    const git = createGitHttpClient({
+      runtimeKey: () => runtimeKey,
+      fetch: async () => runtimeKey === 'host-a' ? first : Response.json({ behind: 3 }),
+    });
+
+    const oldStatus = git.getGitStatus('/repo');
+    runtimeKey = 'host-b';
+    expect((await git.getGitStatus('/repo')).behind).toBe(3);
+    resolveFirst(Response.json({ behind: 1 }));
+    await expect(oldStatus).rejects.toMatchObject({ name: 'AbortError' });
+    expect((await git.getGitStatus('/repo')).behind).toBe(3);
+  });
+
   test('invalidates cached status after fetch', async () => {
     installWindowMock();
     const calls: FetchCall[] = [];

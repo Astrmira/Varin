@@ -1,3 +1,4 @@
+import { varinHostActivation } from '@varin/extension-builtins';
 import {
   parseVarinExtensionAssetPayload,
   parseVarinExtensionCatalogAvailability,
@@ -1578,8 +1579,10 @@ export class SurfaceExtensionLoader {
   #hostDeclarations(selection: ArtifactSelection, state: VarinExtensionHostStateSnapshot): SurfaceDependency[] {
     const candidates: SurfaceDependency[] = [];
     for (const entry of state.catalog.extensions) {
-      const manifest = entry.manifest.id === selection.manifest.id ? selection.manifest : entry.manifest;
-      if (!entry.desired.enabled || !manifest.entrypoints?.host) continue;
+      const selected = entry.manifest.id === selection.manifest.id;
+      const manifest = selected ? selection.manifest : entry.manifest;
+      const source = selected && selection.slot === 'candidate' ? entry.candidate?.source ?? entry.source : entry.source;
+      if (!entry.desired.enabled || !varinHostActivation({ manifest, source })) continue;
       for (const descriptor of manifest.provides?.services ?? []) {
         const providerKey = `${manifest.id}:host:${descriptor.id}@${descriptor.version}`;
         candidates.push({ descriptor, kind: "host", providerKey, providerId: providerKey });
@@ -1713,8 +1716,10 @@ export class SurfaceExtensionLoader {
       if (hostGraph.has(extensionId)) return;
       const entry = state.catalog.extensions.find(value => value.manifest.id === extensionId);
       if (!entry) throw new Error(`Host service artifact is unavailable: ${extensionId}`);
-      const manifest = extensionId === selection.manifest.id ? selection.manifest : entry.manifest;
-      if (!manifest.entrypoints?.host) {
+      const selected = extensionId === selection.manifest.id;
+      const manifest = selected ? selection.manifest : entry.manifest;
+      const source = selected && selection.slot === 'candidate' ? entry.candidate?.source ?? entry.source : entry.source;
+      if (!varinHostActivation({ manifest, source })) {
         const native = this.#hostDeclarations(selection, state).filter(value => value.kind === "native" && value.providerKey.startsWith(`${extensionId}:`));
         if (!native.length) throw new Error(`Native Host service owner is unavailable: ${extensionId}`);
         hostGraph.set(extensionId, native.map(value => [value.providerKey, value.providerId]));
@@ -1727,7 +1732,9 @@ export class SurfaceExtensionLoader {
       for (const dependency of dependencies) visit(dependency.providerKey.split(":")[0]!);
     };
     for (const dependency of resolved.filter(value => value.kind === "host" || value.kind === "native")) visit(dependency.providerKey.split(":")[0]!);
-    if (selection.manifest.entrypoints?.host) visit(selection.manifest.id);
+    const entry = state.catalog.extensions.find(value => value.manifest.id === selection.manifest.id);
+    const source = selection.slot === 'candidate' ? entry?.candidate?.source ?? entry?.source : entry?.source;
+    if (source && varinHostActivation({ manifest: selection.manifest, source })) visit(selection.manifest.id);
     return canonicalServiceComposition({ scope, dependencies: resolved.map(value => [value.kind, value.providerId]), hostGraph: [...hostGraph] });
   }
 

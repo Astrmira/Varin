@@ -136,23 +136,13 @@ const bundleNodeServer = async (entryPoint, outfile) => {
 };
 
 const {
-  VARIN_BUILTIN_CODE_EXCHANGE_EXTENSION,
+  VARIN_BUILTIN_EXTENSION_DEFINITIONS,
+  VARIN_BUILTIN_DECLARED_HOST_EVENTS,
   VARIN_BUILTIN_LANGUAGE_SERVERS_EXTENSION,
   VARIN_BUILTIN_TYPESCRIPT_LANGUAGE_EXTENSION,
   VARIN_BUILTIN_WORKSPACE_RECOVERY_EXTENSION,
-  VARIN_BUILTIN_CONTEXT_FRAGMENTS_EXTENSION,
-  VARIN_BUILTIN_COMPUTER_EXTENSION,
-  VARIN_BUILTIN_ENVIRONMENT_FORWARD_EXTENSION,
-  VARIN_BUILTIN_WEB_EXTENSION,
-  VARIN_BUILTIN_OFFICE_EXTENSION,
-  VARIN_BUILTIN_BROWSER_EXTENSION,
-  VARIN_BUILTIN_RESEARCH_DISCOVERY_EXTENSION,
-  VARIN_BUILTIN_IMAGES_EXTENSION,
-  VARIN_BUILTIN_INTERACTIVE_UI_EXTENSION,
-  VARIN_BUILTIN_SCRIPT_EXTENSION,
-  VARIN_BUILTIN_RUNTIME_CONTRACTS_EXTENSION,
 } = await import('../dist/index.js');
-const { VARIN_BUILTIN_ARTIFACT_FINGERPRINT_FILE } = await import('../dist/host.js');
+const { VARIN_BUILTIN_ARTIFACT_FINGERPRINT_FILE, VARIN_BUILTIN_HOST_DECLARATION_FILE } = await import('../dist/host.js');
 
 const typescriptLanguageServerRoot = packageRoot('typescript-language-server');
 const typescriptRoot = packageRoot('typescript');
@@ -316,32 +306,18 @@ await writeFile(
 );
 await writePackageFingerprint(recoveryOutputRoot, VARIN_BUILTIN_ARTIFACT_FINGERPRINT_FILE);
 
-const contextOutputRoot = join(builtinOutputRoot, 'context-fragments');
-await rm(contextOutputRoot, { force: true, recursive: true });
-await mkdir(contextOutputRoot, { recursive: true });
-await bundleNodeServer(join(packageDirectory, 'src', 'host', 'context-fragments-extension.ts'), join(contextOutputRoot, 'host.cjs'));
-await writePackageJson(contextOutputRoot, { name: 'varin-builtin-context-fragments', private: true, type: 'module', version: VARIN_BUILTIN_CONTEXT_FRAGMENTS_EXTENSION.manifest.version });
-await writeFile(join(contextOutputRoot, 'varin.extension.json'), `${JSON.stringify(VARIN_BUILTIN_CONTEXT_FRAGMENTS_EXTENSION.manifest, null, 2)}\n`, 'utf8');
-await writePackageFingerprint(contextOutputRoot, VARIN_BUILTIN_ARTIFACT_FINGERPRINT_FILE);
-
-for (const [name, definition] of [
-  ['computer', VARIN_BUILTIN_COMPUTER_EXTENSION],
-  ['environment-forward', VARIN_BUILTIN_ENVIRONMENT_FORWARD_EXTENSION],
-  ['web', VARIN_BUILTIN_WEB_EXTENSION],
-  ['office', VARIN_BUILTIN_OFFICE_EXTENSION],
-  ['browser', VARIN_BUILTIN_BROWSER_EXTENSION],
-  ['research-discovery', VARIN_BUILTIN_RESEARCH_DISCOVERY_EXTENSION],
-  ['code-exchange', VARIN_BUILTIN_CODE_EXCHANGE_EXTENSION],
-  ['images', VARIN_BUILTIN_IMAGES_EXTENSION],
-  ['interactive-ui', VARIN_BUILTIN_INTERACTIVE_UI_EXTENSION],
-  ['scripts', VARIN_BUILTIN_SCRIPT_EXTENSION],
-  ['runtime-contracts', VARIN_BUILTIN_RUNTIME_CONTRACTS_EXTENSION],
-]) {
-  const outputRoot = join(builtinOutputRoot, name);
+const applicationVersion = (await readPackage(resolve(packageDirectory, '../..'))).version;
+const bindingsSource = await readFile(resolve(packageDirectory, '../extension-host/src/builtin-services.ts'), 'utf8');
+const implementation = `sha256-${createHash('sha256').update(bindingsSource.replaceAll('\r\n', '\n')).digest('hex')}`;
+for (const { manifest, hostDeclarationDirectory } of VARIN_BUILTIN_EXTENSION_DEFINITIONS) {
+  if (!hostDeclarationDirectory) continue;
+  const outputRoot = join(builtinOutputRoot, hostDeclarationDirectory);
   await rm(outputRoot, { force: true, recursive: true });
   await mkdir(outputRoot, { recursive: true });
-  await bundleNodeServer(join(packageDirectory, 'src', 'host', `${name}-extension.ts`), join(outputRoot, 'host.cjs'));
-  await writePackageJson(outputRoot, { name: `varin-builtin-${name}`, private: true, type: 'module', version: definition.manifest.version });
-  await writeFile(join(outputRoot, 'varin.extension.json'), `${JSON.stringify(definition.manifest, null, 2)}\n`, 'utf8');
+  await writePackageJson(outputRoot, { name: `varin-builtin-${hostDeclarationDirectory}`, private: true, type: 'module', version: manifest.version });
+  await writeFile(join(outputRoot, 'varin.extension.json'), `${JSON.stringify(manifest, null, 2)}\n`, 'utf8');
+  await writeFile(join(outputRoot, VARIN_BUILTIN_HOST_DECLARATION_FILE), `${JSON.stringify({
+    version: 1, extensionId: manifest.id, activation: VARIN_BUILTIN_DECLARED_HOST_EVENTS, applicationVersion, implementation,
+  }, null, 2)}\n`, 'utf8');
   await writePackageFingerprint(outputRoot, VARIN_BUILTIN_ARTIFACT_FINGERPRINT_FILE);
 }

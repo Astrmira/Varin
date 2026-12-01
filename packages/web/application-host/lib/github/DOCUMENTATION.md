@@ -58,6 +58,7 @@
 - That hits `GET /api/github/pr/status` in this module’s `routes.ts`.
 - The route calls `resolveGitHubPrStatus(...)` in `packages/web/application-host/lib/github/pr-status.ts`.
 - The resolver finds the most likely repo and PR for a local branch.
+- PR status, context, repository metadata, and in-flight pull-list reads are scoped to the active GitHub client. Account changes retire the previous client and its query state. PR routes publish successful snapshots explicitly and reject an old account's late results.
 - The route then enriches that result with checks, mergeability, and permission-related fields.
 - The shared client store caches the result for its current visible consumers.
 

@@ -1,4 +1,5 @@
 import { randomUUID } from 'node:crypto';
+import { varinHostActivation } from '@varin/extension-builtins';
 import type { ApplicationExtensionRuntime, HostServiceBinding } from '@varin/extension-host';
 import {
   parseVarinRunActivityAcknowledgement, parseVarinRunActivityDelivery,
@@ -205,7 +206,7 @@ export class RunObservers {
   }
 
   private selectedProviderKey(selection: Selection, routing: { threadId: string; projectId?: string }): string | undefined {
-    const candidates = selection.catalog.extensions.filter(entry => entry.desired.enabled && entry.manifest.entrypoints?.host
+    const candidates = selection.catalog.extensions.filter(entry => entry.desired.enabled && varinHostActivation(entry)
       && entry.manifest.provides?.services?.some(service => service.id === VARIN_RUN_ACTIVITY_SERVICE_ID && service.version === VARIN_RUN_ACTIVITY_VERSION))
       .map(entry => ({ providerId: entry.manifest.id, providerKey: `${entry.manifest.id}:host:${VARIN_RUN_ACTIVITY_SERVICE_ID}@${VARIN_RUN_ACTIVITY_VERSION}` }));
     const resolved = resolveVarinExtensionServiceRouting({ candidates, document: selection.routing, context: { userId: 'default', ...routing },

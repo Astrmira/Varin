@@ -228,6 +228,11 @@ function waitForOwner<T>(
   });
 }
 export class ToolBridge {
+  readonly frameKinds = [
+    'host-tool-child-retain', 'host-tool-child-release', 'host-tool-request', 'host-tool-cancel',
+    'host-tool-owner-release', 'host-tool-binding-retain', 'host-tool-binding-release',
+    'host-tool-binding-activate', 'host-tool-binding-deactivate', 'host-tool-receipt-ack',
+  ] as const;
   readonly #owners = new Map<string, Map<string, OwnerEntry>>();
   readonly #selected = new Map<string, Map<string, string>>();
   // Pending delivery only: effect facts live in the domain's durable operation,
@@ -669,22 +674,7 @@ export class ToolBridge {
     return holder.retained;
   }
   consume(v: unknown): boolean {
-    if (
-      !record(v) ||
-      ![
-        'host-tool-child-retain',
-        'host-tool-child-release',
-        'host-tool-request',
-        'host-tool-cancel',
-        'host-tool-owner-release',
-        'host-tool-binding-retain',
-        'host-tool-binding-release',
-        'host-tool-binding-activate',
-        'host-tool-binding-deactivate',
-        'host-tool-receipt-ack',
-      ].includes(String(v.kind))
-    )
-      return false;
+    if (!record(v) || !this.frameKinds.some(kind => v.kind === kind)) return false;
     if (v.v !== 1 || v.kernelEpoch !== this.currentEpoch()) return true;
     if (v.kind === 'host-tool-child-release') {
       if (

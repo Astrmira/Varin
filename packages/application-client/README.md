@@ -27,7 +27,8 @@ Framework-neutral Varin application client boundary. Depends only on `@varin/pro
 ## Transport, Host Switching & URL-Auth
 
 - **Authenticated HTTP vs browser URLs**:
-  - Ordinary APIs pass route paths to `runtimeFetch` (`src/transport/runtime-fetch.ts`).
+  - Ordinary APIs pass route paths to `runtimeFetch` (`src/transport/runtime-fetch.ts`). Callers targeting
+    the local Host explicitly supply its endpoint and credentials to `fetchWithoutRuntimeRouting`.
   - Browser-owned URLs (iframes, downloads, assets, WebSockets) use the runtime URL/auth resolver
     (`src/transport/runtime-url.ts`). Never pass a browser URL back into `runtimeFetch` or place
     long-lived bearer credentials in a URL.
@@ -41,6 +42,8 @@ Framework-neutral Varin application client boundary. Depends only on `@varin/pro
   - Desktop streams negotiate length-prefixed JSON metadata and image bytes via
     `src/transport/binary-events.ts`; `RuntimeEventSource` (`src/transport/runtime-event-source.ts`)
     retains reconnect and cancellation semantics for both binary streams and SSE.
+  - `src/transport/sse-stream.ts` decodes SSE bytes for document, thread, external Agent, Run,
+    language, and Surface lease readers. Consumers own event validation, cursor handling, and reconnects.
   - Cancellation closes only that observation; socket failure fails unfinished channels without
     replay. The Host validates WebSocket identity/Origin and reuses route authorization. Local
     extension observations stay on the local Host when a remote runtime is selected.

@@ -2709,6 +2709,9 @@ fn context_prefix_reuse_rebuilds_an_older_captured_head_and_keeps_live_memory() 
         old.history, first.history,
         "captured memory and history stay fixed to their original read"
     );
+    let retired = capture(&db.lock().unwrap(), &tail.id);
+    drop(db);
+    assert!(matches!(retired.load(), Err(crate::catalog::RuntimeError::Conflict(_))));
 }
 
 // A real binding preparation can return its cancellation error after Sleep/Stop

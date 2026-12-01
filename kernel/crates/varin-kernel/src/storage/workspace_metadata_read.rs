@@ -69,27 +69,18 @@ pub(super) fn read_at(
 pub(in crate::storage) struct Reader<'a> {
     pub connection: &'a Connection,
     pub cancel: &'a AtomicBool,
+    pub nodes: &'a super::super::state_tree::ImmutableNodes,
 }
 impl Reader<'_> {
     fn node(&self, hash: &str) -> Result<TrieNode, KernelError> {
         if self.cancel.load(Ordering::Acquire) {
             return Err(KernelError::Cancelled);
         }
-        let encoded: String = self.connection.query_row(
-            "SELECT children_json FROM trie_nodes WHERE hash=?1",
-            [hash],
-            |row| row.get(0),
-        )?;
-        let node: TrieNode = serde_json::from_str(&encoded)?;
-        if node_hash(&node) != hash {
-            return Err(KernelError::Storage(
-                "Corrupt immutable filesystem node".into(),
-            ));
-        }
-        Ok(node)
+        self.nodes.load(self.connection, hash)
     }
-    fn path_node(&self, root: &str, path: &[String]) -> Result<Option<TrieNode>, KernelError> {
-        let mut node = self.node(root)?;
+    fn path_node(&self, root: &str, path: &[String]) -> Result<Option<(String, TrieNode)>, KernelError> {
+        let mut current = root.to_owned();
+        let mut node = self.node(&current)?;
         for name in path {
             let TrieNode::Path { children, .. } = node else {
                 return Err(KernelError::Storage(
@@ -124,8 +115,9 @@ impl Reader<'_> {
                 return Ok(None);
             };
             node = self.node(&hash)?;
+            current = hash;
         }
-        Ok(Some(node))
+        Ok(Some((current, node)))
     }
     pub fn state(&self, root: &str, path: &str) -> Result<PathState, KernelError> {
         let parts = if path.is_empty() || path == "." {
@@ -135,7 +127,7 @@ impl Reader<'_> {
         };
         match self.path_node(root, &parts)? {
             None => Ok(PathState::Missing),
-            Some(TrieNode::Path { state, .. }) => {
+            Some((_, TrieNode::Path { state, .. })) => {
                 Ok(state.unwrap_or_else(|| PathState::Directory { mode: None }))
             }
             _ => Err(KernelError::Storage(
@@ -148,35 +140,10 @@ impl Reader<'_> {
         root: &str,
         path: &[String],
     ) -> Result<Option<T>, KernelError> {
-        let Some(node) = self.path_node(root, path)? else {
+        let Some((hash, node)) = self.path_node(root, path)? else {
             return Ok(None);
         };
-        let TrieNode::Path {
-            state: Some(PathState::Directory { .. }),
-            children: Some(index),
-        } = node
-        else {
-            return Err(KernelError::Storage(
-                "Invalid filesystem metadata leaf".into(),
-            ));
-        };
-        let TrieNode::Index {
-            key,
-            left: None,
-            right: None,
-            ..
-        } = self.node(&index)?
-        else {
-            return Err(KernelError::Storage(
-                "Filesystem metadata leaf has ambiguous payload".into(),
-            ));
-        };
-        let bytes = URL_SAFE_NO_PAD
-            .decode(key.strip_prefix("v1-").ok_or_else(|| {
-                KernelError::Storage("Unsupported filesystem metadata encoding".into())
-            })?)
-            .map_err(|_| KernelError::Storage("Invalid filesystem metadata payload".into()))?;
-        Ok(Some(serde_json::from_slice(&bytes)?))
+        decode_metadata_value(self.connection, path, &hash, node, |hash| self.node(hash)).map(Some)
     }
     pub fn metadata(
         &self,

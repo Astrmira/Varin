@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict';
-import { access, cp, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
+import { access, cp, mkdtemp, readFile, readdir, rm, writeFile } from 'node:fs/promises';
 import { createRequire } from 'node:module';
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
@@ -10,6 +10,27 @@ import test from 'node:test';
 const packageDirectory = resolve(fileURLToPath(new URL('..', import.meta.url)));
 const languageServersRoot = join(packageDirectory, 'dist', 'builtin-packages', 'language-servers');
 const require = createRequire(import.meta.url);
+
+test('ships application-owned services as declarations and keeps real Host modules', async () => {
+  const { VARIN_BUILTIN_EXTENSION_DEFINITIONS } = await import('../dist/index.js');
+  const { VARIN_BUILTIN_EXTENSION_PACKAGE_ROOTS, VARIN_BUILTIN_HOST_DECLARATION_FILE } = await import('../dist/host.js');
+  for (const definition of VARIN_BUILTIN_EXTENSION_DEFINITIONS) {
+    const { manifest, hostDeclarationDirectory } = definition;
+    const root = VARIN_BUILTIN_EXTENSION_PACKAGE_ROOTS.get(manifest.id);
+    if (!root) continue;
+    assert.deepEqual(JSON.parse(await readFile(join(root, 'varin.extension.json'), 'utf8')), manifest);
+    if (!hostDeclarationDirectory) {
+      await access(join(root, manifest.entrypoints.host.file));
+      continue;
+    }
+    const binding = JSON.parse(await readFile(join(root, VARIN_BUILTIN_HOST_DECLARATION_FILE), 'utf8'));
+    assert.equal(binding.extensionId, manifest.id);
+    assert.match(binding.implementation, /^sha256-[0-9a-f]{64}$/);
+    assert.deepEqual((await readdir(root)).sort(), [
+      'package.json', 'varin-builtin-fingerprint.txt', VARIN_BUILTIN_HOST_DECLARATION_FILE, 'varin.extension.json',
+    ].sort());
+  }
+});
 
 const wait = (milliseconds) => new Promise((resolvePromise) => setTimeout(resolvePromise, milliseconds));
 

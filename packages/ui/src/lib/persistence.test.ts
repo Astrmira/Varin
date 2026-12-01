@@ -6,6 +6,7 @@ import { registerRuntimeAPIs } from '@/lib/runtime-api/registry';
 import { startModelPrefsAutoSave } from '@/lib/modelPrefsAutoSave';
 import { startAppearanceAutoSave } from '@/lib/appearanceAutoSave';
 import { useUIStore } from '@/stores/useUIStore';
+import { getSafeStorage } from '@/stores/utils/safeStorage';
 import { useMessageQueueStore } from '@/stores/messageQueueStore';
 import { useDirectoryStore } from '@/stores/useDirectoryStore';
 import { useProjectsStore } from '@/stores/useProjectsStore';
@@ -18,6 +19,7 @@ import {
   updateDesktopSettings,
 } from './persistence';
 import { switchRuntimeEndpoint } from '@varin/application-client';
+import { DEVICE_PREFERENCES_STORAGE_KEY } from './devicePreferences';
 
 type TestWindow = {
   __VARIN_HOME__?: string;
@@ -241,7 +243,7 @@ describe('updateDesktopSettings', () => {
 
     await delay(50);
 
-    const second = updateDesktopSettings({ fontSize: 14 });
+    const second = updateDesktopSettings({ showReasoningTraces: false });
     second.then(() => {
       secondResolved = true;
     }).catch(() => {
@@ -250,7 +252,7 @@ describe('updateDesktopSettings', () => {
 
     await Promise.all([first, second]);
 
-    expect(saveCalls).toEqual([{ themeVariant: 'dark', fontSize: 14 }]);
+    expect(saveCalls).toEqual([{ themeVariant: 'dark', showReasoningTraces: false }]);
     expect(firstResolved).toBe(true);
     expect(secondResolved).toBe(true);
   });
@@ -668,18 +670,44 @@ describe('updateDesktopSettings', () => {
     expect(saveCalls.some((changes) => changes.terminalLoginShells?.includes('zsh'))).toBe(true);
   });
 
-  test('applies persisted autoSaveEnabled from server settings', async () => {
+  test('imports device settings once and keeps later edits local across Host changes', async () => {
     getWindow();
+    getSafeStorage().removeItem(DEVICE_PREFERENCES_STORAGE_KEY);
     invalidateSettingsCache();
-    useUIStore.getState().setAutoSaveEnabled(true);
-    registerSettingsApi(async () => ({}), async () => ({
-      settings: { autoSaveEnabled: false },
+    switchRuntimeEndpoint({ apiBaseUrl: 'https://settings-a.example', runtimeKey: 'settings-a' });
+    await updateDesktopSettings({ mobileKeyboardMode: 'native' });
+    const save = vi.fn(async (changes: Partial<SettingsPayload>) => ({
+      ...changes, mobileKeyboardMode: 'resize-content' as const, autoSaveEnabled: true, fontSize: 200,
+    }));
+    registerSettingsApi(save, async () => ({
+      settings: { autoSaveEnabled: false, mobileKeyboardMode: 'resize-content', terminalShell: 'zsh', fontSize: 110 },
       source: 'web',
     }));
 
     await syncDesktopSettings();
 
-    expect(useUIStore.getState().autoSaveEnabled).toBe(false);
+    expect(useUIStore.getState()).toMatchObject({
+      autoSaveEnabled: false, mobileKeyboardMode: 'native', fontSize: 110, terminalShell: 'zsh',
+    });
+    expect(save).not.toHaveBeenCalled();
+
+    useUIStore.getState().setAutoSaveEnabled(true);
+    expect(await updateDesktopSettings({ fontSize: 125, terminalShell: 'fish' })).toBe(true);
+    expect(save).toHaveBeenCalledWith({ terminalShell: 'fish' });
+    expect(useUIStore.getState()).toMatchObject({ fontSize: 125, mobileKeyboardMode: 'native' });
+
+    switchRuntimeEndpoint({ apiBaseUrl: 'https://settings-b.example', runtimeKey: 'settings-b' });
+    expect(useUIStore.getState().terminalShell).toBe('auto');
+    registerSettingsApi(save, async () => ({
+      settings: { autoSaveEnabled: false, fontSize: 90, terminalShell: 'pwsh' },
+      source: 'web',
+    }));
+    await syncDesktopSettings();
+    expect(useUIStore.getState()).toMatchObject({ autoSaveEnabled: true, fontSize: 125, terminalShell: 'pwsh' });
+    expect(JSON.parse(getSafeStorage().getItem(DEVICE_PREFERENCES_STORAGE_KEY) ?? '{}')).toMatchObject({
+      importedHost: true,
+      values: { autoSaveEnabled: true, mobileKeyboardMode: 'native', fontSize: 125 },
+    });
   });
 
   test('merges valid file editor settings while retaining the last valid value for malformed fields', async () => {
@@ -700,7 +728,7 @@ describe('updateDesktopSettings', () => {
     expect(useUIStore.getState().fileEditorSettings.minimap).toBe('on');
   });
 
-  test('autosaves autoSaveEnabled changes to shared settings', async () => {
+  test('keeps autoSaveEnabled changes off the shared settings API', async () => {
     getWindow();
     useUIStore.getState().setAutoSaveEnabled(true);
     const saveCalls: Array<Partial<SettingsPayload>> = [];
@@ -713,10 +741,10 @@ describe('updateDesktopSettings', () => {
     useUIStore.getState().setAutoSaveEnabled(false);
     await delay(500);
 
-    expect(saveCalls.some((changes) => changes.autoSaveEnabled === false)).toBe(true);
+    expect(saveCalls.every((changes) => !Object.hasOwn(changes, 'autoSaveEnabled'))).toBe(true);
   });
 
-  test('materializes the current autoSaveEnabled default without a migration write', async () => {
+  test('keeps the device autoSaveEnabled value when settings omit the field', async () => {
     getWindow();
     invalidateSettingsCache();
     useUIStore.getState().setAutoSaveEnabled(false);
@@ -732,7 +760,33 @@ describe('updateDesktopSettings', () => {
     await syncDesktopSettings();
     await delay(500);
 
-    expect(useUIStore.getState().autoSaveEnabled).toBe(true);
+    expect(useUIStore.getState().autoSaveEnabled).toBe(false);
     expect(saveCalls).toEqual([]);
+  });
+
+  test('routes Agent device-setting writes through the addressed Surface and reports its actual value', async () => {
+    const { getClientSurfaceId, handleClientSettingsRequest } = await import('./client-settings-bridge');
+    const currentFetch = globalThis.fetch;
+    if (!window.location) Object.defineProperty(window, 'location', { configurable: true, value: new URL('https://fixture.invalid') });
+    const results: unknown[] = [];
+    globalThis.fetch = vi.fn<typeof fetch>(async (url, init) => {
+      expect(new URL(url instanceof Request ? url.url : String(url), window.location.href).pathname).toBe('/api/varin/client-settings/ack');
+      results.push(JSON.parse(String(init?.body)).results);
+      return new Response(null, { status: 204 });
+    });
+    try {
+      await handleClientSettingsRequest({
+        requestId: 'device-pref', connectionId: 'surface-connection', surfaceId: getClientSurfaceId(), op: 'apply',
+        entries: [{ id: 'appearance.spacing-density', values: { padding: 130, cornerRadius: 13 } }],
+      });
+      expect(results).toMatchObject([[{
+        id: 'appearance.spacing-density', status: 'applied', values: { padding: 130, cornerRadius: 13 },
+      }]]);
+      expect(useUIStore.getState()).toMatchObject({ padding: 130, cornerRadius: 13 });
+      expect(JSON.parse(getSafeStorage().getItem(DEVICE_PREFERENCES_STORAGE_KEY) ?? '{}').values)
+        .toMatchObject({ padding: 130, cornerRadius: 13 });
+    } finally {
+      globalThis.fetch = currentFetch;
+    }
   });
 });

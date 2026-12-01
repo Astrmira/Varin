@@ -1,6 +1,5 @@
 import { describe, expect, test } from 'vitest';
-
-import { createWorkspaceHttpAPI } from './workspaceApiHttp';
+import { configureRuntimeUrlResolver, createWorkspaceHttpAPI, registerRelayTunnelProvider, setRuntimeUrlAuthToken } from '@varin/application-client';
 
 const originalFetch = globalThis.fetch;
 const originalDocument = globalThis.document;
@@ -125,5 +124,55 @@ describe('workspaceApiHttp download', () => {
         expect(environment.clickCount).toBe(0);
       },
     );
+  });
+
+  test('keeps authenticated browser downloads under the selected Host mount', async () => {
+    configureRuntimeUrlResolver({ apiBaseUrl: 'https://workspace.test/team' });
+    setRuntimeUrlAuthToken('asset-fixture', Date.now() + 120_000);
+    try {
+      await withDownloadEnvironment(
+        () => Response.json({ type: 'file', fileName: '文档.txt' }),
+        async ({ fetchCalls, link }) => {
+          await createWorkspaceHttpAPI().download('team/文档.txt');
+          expect(fetchCalls.map(call => String(call.input))).toEqual([
+            'https://workspace.test/team/api/workspace/download/check?path=team%2F%E6%96%87%E6%A1%A3.txt',
+          ]);
+          const href = new URL(link.href);
+          expect(href.pathname).toBe('/team/api/workspace/download');
+          expect(href.searchParams.get('path')).toBe('team/文档.txt');
+          expect(href.searchParams.get('varin_url_token')).toBe('asset-fixture');
+        },
+      );
+    } finally {
+      configureRuntimeUrlResolver({});
+      setRuntimeUrlAuthToken(null, null);
+    }
+  });
+
+  test('reads relay download bytes through the same Host as the preflight', async () => {
+    const routes: string[] = [];
+    registerRelayTunnelProvider(() => ({
+      async fetch(path) {
+        routes.push(String(path));
+        return routes.length === 1
+          ? Response.json({ type: 'file', fileName: 'entry.txt' })
+          : new Response('original file bytes');
+      },
+    }));
+    try {
+      await withDownloadEnvironment(
+        () => { throw new Error('The relay download must not use network fetch'); },
+        async (environment) => {
+          await createWorkspaceHttpAPI().download('entry.txt');
+          expect(routes).toEqual(['/api/workspace/download/check?path=entry.txt', '/api/workspace/download?path=entry.txt']);
+          expect(environment.fetchCalls).toEqual([]);
+          expect(environment.clickCount).toBe(1);
+          expect(environment.link.download).toBe('entry.txt');
+          expect(environment.link.href).toMatch(/^blob:/);
+        },
+      );
+    } finally {
+      registerRelayTunnelProvider(() => null);
+    }
   });
 });

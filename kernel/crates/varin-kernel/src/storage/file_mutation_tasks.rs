@@ -11,7 +11,6 @@ use super::file_resources::{
     parse_file_params, resolve_admitted_resource, FileState,
 };
 use super::*;
-use base64::engine::general_purpose::URL_SAFE_NO_PAD;
 use crate::model::CanonicalFileLeaseResource;
 use std::borrow::Cow;
 use varin_runtime::catalog::journal::JournalAnchor;
@@ -28,9 +27,7 @@ impl DocumentWrite {
     fn matches(&self, state: &FileState) -> bool {
         match (&self.expected_revision, state) {
             (None, FileState::Missing) => true,
-            (Some(revision), FileState::RegularFile { object_hash, .. }) => object_hash
-                .strip_prefix("sha256-").and_then(|hash| hex::decode(hash).ok())
-                .is_some_and(|hash| *revision == format!("d1_{}", URL_SAFE_NO_PAD.encode(hash))),
+            (Some(revision), _) => super::file_resources::matches_document_revision(state, revision),
             _ => false,
         }
     }

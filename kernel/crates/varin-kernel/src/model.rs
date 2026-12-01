@@ -45,6 +45,9 @@ pub(crate) enum TrieNode {
         state: Option<PathState>,
         children: Option<String>,
     },
+    WorkspaceMetadata {
+        value_hash: String,
+    },
     Index {
         key: String,
         child: String,

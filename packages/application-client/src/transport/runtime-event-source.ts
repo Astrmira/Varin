@@ -2,6 +2,7 @@ import { buildRuntimeFetchUrl, runtimeFetch } from './runtime-fetch.js';
 import { getRuntimeEndpointGeneration } from './runtime-switch.js';
 import { BINARY_EVENT_CONTENT_TYPE, decodeBinaryEvents } from './binary-events.js';
 import type { RuntimeUrlQuery } from './runtime-url.js';
+import { parseSseStream } from './sse-stream.js';
 
 export interface RuntimeEventSourceOptions {
   decodeBinaryEvent?(event: unknown, body: Uint8Array): string;
@@ -69,6 +70,7 @@ export class RuntimeEventSource extends EventTarget {
     const controller = this.controller = new AbortController();
     let retry = this.options.reconnect !== false;
     let reader: ReadableStreamDefaultReader<Uint8Array> | undefined;
+    let body: ReadableStream<Uint8Array> | null = null;
     try {
       // Never replay a desktop/view subscription on a different Host that
       // happens to have the same domain ID. The UI owns Host-switch remounts.
@@ -85,73 +87,42 @@ export class RuntimeEventSource extends EventTarget {
         credentials: this.withCredentials ? 'include' : 'same-origin',
         cache: 'no-store',
       });
+      body = response.body;
+      if (this.generation !== getRuntimeEndpointGeneration()) {
+        retry = false;
+        throw new Error('Application Host changed during event observation');
+      }
       const binary = Boolean(this.options.decodeBinaryEvent && response.headers.get('content-type')?.startsWith(BINARY_EVENT_CONTENT_TYPE));
       if (response.status !== 200 || (!binary && !response.headers.get('content-type')?.toLowerCase().startsWith('text/event-stream'))) {
         retry = false;
-        await response.body?.cancel();
         throw new Error(`Event observation was rejected (${response.status})`);
       }
-      if (!response.body) throw new Error('Event observation has no response body');
+      if (!body) throw new Error('Event observation has no response body');
+      if (binary) reader = this.reader = body.getReader();
       controller.signal.throwIfAborted();
       this.readyState = RuntimeEventSource.OPEN;
       this.emit(new Event('open'));
-      reader = this.reader = response.body.getReader();
-      if (binary) {
+      controller.signal.throwIfAborted();
+      if (reader) {
         for await (const { event, body } of decodeBinaryEvents(reader)) {
           controller.signal.throwIfAborted();
           this.emit(new MessageEvent('message', { data: this.options.decodeBinaryEvent!(event, body) }));
         }
         throw new Error('Event observation ended');
       }
-      const decoder = new TextDecoder();
-      let line = '';
-      let ignoreLf = false;
-      let data = '';
-      let eventType = '';
-      let eventId = this.lastEventId;
       let origin = '';
       try {
         origin = new URL(response.url || buildRuntimeFetchUrl(this.url), typeof window === 'undefined' ? undefined : window.location.href).origin;
       } catch { /* Relay paths need not have a network origin. */ }
-      const consumeLine = () => {
-        if (!line) {
-          this.lastEventId = eventId;
-          if (data) {
-            const event = new MessageEvent<string>(eventType || 'message', {
-              data: data.slice(0, -1), lastEventId: this.lastEventId, origin,
-            });
-            this.emit(event);
-          }
-          data = '';
-          eventType = '';
-          return;
-        }
-        const colon = line.indexOf(':');
-        const field = colon === -1 ? line : line.slice(0, colon);
-        let value = colon === -1 ? '' : line.slice(colon + 1);
-        if (value.startsWith(' ')) value = value.slice(1);
-        if (field === 'data') data += `${value}\n`;
-        else if (field === 'event') eventType = value;
-        else if (field === 'id' && !value.includes('\0')) eventId = value;
-        else if (field === 'retry' && /^\d+$/u.test(value)) {
-          const delay = Number(value);
-          if (Number.isSafeInteger(delay)) this.retryMs = delay;
-        }
-      };
-      while (!controller.signal.aborted) {
-        const chunk = await reader.read();
-        if (chunk.done) throw new Error('Event observation ended');
-        for (const character of decoder.decode(chunk.value, { stream: true })) {
-          if (ignoreLf && character === '\n') { ignoreLf = false; continue; }
-          ignoreLf = false;
-          if (character === '\r' || character === '\n') {
-            consumeLine();
-            line = '';
-            ignoreLf = character === '\r';
-            if (controller.signal.aborted) break;
-          } else line += character;
-        }
-      }
+      await parseSseStream(body, ({ data, type, lastEventId }) => {
+        this.emit(new MessageEvent(type, { data, lastEventId, origin }));
+      }, {
+        signal: controller.signal,
+        lastEventId: this.lastEventId,
+        onLastEventId: id => { this.lastEventId = id; },
+        onRetry: delay => { this.retryMs = delay; },
+      });
+      throw new Error('Event observation ended');
     } catch {
       if (controller.signal.aborted || this.controller !== controller) return;
       if (this.generation !== getRuntimeEndpointGeneration()) retry = false;
@@ -162,8 +133,10 @@ export class RuntimeEventSource extends EventTarget {
         this.reconnectTimer = setTimeout(() => { void this.connect(); }, Math.min(this.retryMs, 2_147_483_647));
       }
     } finally {
-      await reader?.cancel().catch(() => {});
-      reader?.releaseLock();
+      if (reader) {
+        await reader.cancel().catch(() => {});
+        reader.releaseLock();
+      } else await body?.cancel().catch(() => {});
       if (this.reader === reader) this.reader = null;
       controller.abort();
       if (this.controller === controller) this.controller = null;

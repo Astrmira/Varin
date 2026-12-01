@@ -7,38 +7,34 @@ export type { SemanticInferenceLedger, SemanticInferenceLedgerIdentity, Semantic
 export { semanticInferenceOperationKey } from "./inference-ledger-contract.js";
 
 export function createSemanticInferenceLedger(options: SemanticInferenceLedgerOpenOptions): SemanticInferenceLedger {
-  let owner: ReturnType<typeof knowledgeStoreProcess> | null = null;
-  let storeId = 0;
-  let opening: Promise<void> | null = null;
-  let initializationFailed = false;
+  type Binding = { owner: ReturnType<typeof knowledgeStoreProcess>; storeId: number };
+  let binding: Binding | undefined;
+  let opening: Promise<Binding> | undefined;
   let closed = false;
   let closing: Promise<void> | null = null;
   const pending = new Set<Promise<unknown>>();
-  const open = (): Promise<void> => {
-    if (owner?.failed) {
-      const previous = owner;
-      owner = null;
-      opening = previous.exited.then(async () => {
-        opening = null;
-        initializationFailed = false;
-        await open();
-      });
-      return opening;
-    }
-    if (opening) return opening;
-    owner = knowledgeStoreProcess("semantic");
-    storeId = owner.register({ revision: () => {}, notify: () => {} });
-    const active = owner;
-    opening = active.request(storeId, "semantic", ["inference-open", options]).then(() => undefined).catch(async error => {
-      initializationFailed = true;
-      await active.release(storeId);
-      throw error;
-    });
-    return opening;
+  const open = (): Promise<Binding> => {
+    if (binding && !binding.owner.failed) return Promise.resolve(binding);
+    return opening ??= (async () => {
+      if (binding) {
+        await binding.owner.release(binding.storeId);
+        await binding.owner.exited;
+        binding = undefined;
+      }
+      const owner = knowledgeStoreProcess('semantic');
+      const storeId = owner.register({ revision: () => {}, notify: () => {} });
+      try {
+        await owner.request(storeId, 'semantic', ['inference-open', options]);
+        return binding = { owner, storeId };
+      } catch (error) {
+        await owner.release(storeId);
+        throw error;
+      }
+    })().finally(() => { opening = undefined; });
   };
   const call = async <T>(method: string, args: unknown[]): Promise<T> => {
-    await open();
-    return await owner!.request(storeId, "semantic", [`inference-${method}`, ...args]) as T;
+    const { owner, storeId } = await open();
+    return await owner.request(storeId, 'semantic', [`inference-${method}`, ...args]) as T;
   };
   const track = <T>(operation: () => Promise<T>): Promise<T> => {
     if (closed || closing) return Promise.reject(new Error("Semantic inference ledger is closed"));
@@ -60,19 +56,21 @@ export function createSemanticInferenceLedger(options: SemanticInferenceLedgerOp
       if (closing) return closing;
       closing = (async () => {
         await Promise.allSettled([...pending]);
-        if (opening && !initializationFailed) {
-          if (owner?.failed) {
+        if (binding) {
+          const { owner, storeId } = binding;
+          try {
+            if (!owner.failed) await owner.request(storeId, 'semantic', ['inference-close']);
+          } finally {
+            if (owner.failed) {
+              binding = undefined;
+              await owner.release(storeId);
+              await owner.exited;
+            }
+          }
+          if (binding) {
+            binding = undefined;
             await owner.release(storeId);
-            await owner.exited;
-            closed = true;
-            return;
           }
-          try { await call("close", []); }
-          catch (error) {
-            if (owner?.failed) { closed = true; await owner.release(storeId); }
-            throw error;
-          }
-          await owner!.release(storeId);
         }
         closed = true;
       })().catch(error => { closing = null; throw error; });

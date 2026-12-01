@@ -245,9 +245,11 @@ export const ChatContextMenu: React.FC<Pick<ChatTimelineProps,
       original = value.readImageOriginal ? await value.readImageOriginal(controller.signal) : undefined;
       const src = original?.src ?? value.href;
       if (!src) throw new Error(t('chat.context.sourceUnavailable'));
-      const response = await fetch(src);
-      if (!response.ok) throw new Error(t('chat.context.failed'));
-      const blob = await response.blob();
+      const blob = original?.readBlob ? await original.readBlob(controller.signal) : await fetch(src, { signal: controller.signal })
+        .then(response => {
+          if (!response.ok) throw new Error(t('chat.context.failed'));
+          return response.blob();
+        });
       if (value.runtimeKey !== getRuntimeKey()) return;
       if (action === 'quote') {
         const image = await fileToImageAttachment(new File([blob], 'reference', { type: blob.type }));

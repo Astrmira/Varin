@@ -276,10 +276,25 @@ describe("settings read", () => {
     assert.ok(result.revision);
   });
 
-  it("reports the real fresh-install auto-save default", async () => {
-    const { service } = fixture();
+  it("reads auto-save from the connected device despite a legacy Host value", async () => {
+    const surface = { id: "surf-1", kind: "desktop" as const };
+    const { service } = fixture({
+      app: { autoSaveEnabled: false },
+      clientSurfaces: {
+        listForThread: () => [surface],
+        request: async (op) => ({
+          surface,
+          results: op.entries.map(entry => ({
+            id: entry.id,
+            status: "applied" as const,
+            values: { autoSaveEnabled: true },
+          })),
+        }),
+      },
+    });
     const result = await service.read(caller, { id: "appearance.auto-save-enabled" });
-    assert.deepEqual(result.effective, { value: true, source: "default" });
+    assert.equal(result.state, "ok");
+    assert.equal(result.fields?.[0]?.effective?.value, true);
   });
 
   it("masks secret fields to set/unset status", async () => {
@@ -390,14 +405,14 @@ describe("settings update", () => {
   });
 
   it("removes overrides on reset and preserves sibling fields", async () => {
-    const { service, getApp } = fixture({ app: { fontSize: 15, uiFont: "Inter" } });
+    const { service, getApp } = fixture({ app: { themeVariant: "dark", darkThemeId: "custom-dark" } });
     const result = await service.update(caller, {
-      id: "appearance.interface-font-size",
-      reset: ["fontSize"],
+      id: "appearance.dark-theme",
+      reset: ["themeVariant"],
     });
     assert.equal(result.status, "applied");
-    assert.equal(getApp().fontSize, undefined);
-    assert.equal(getApp().uiFont, "Inter");
+    assert.equal(getApp().themeVariant, undefined);
+    assert.equal(getApp().darkThemeId, "custom-dark");
   });
 
   it("rejects native scopes for app-owned entries and rejects secret resets", async () => {

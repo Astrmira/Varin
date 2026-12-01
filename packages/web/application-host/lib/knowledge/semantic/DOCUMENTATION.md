@@ -38,6 +38,15 @@ Current-format corruption remains an error and cannot be converted to empty data
 The database worker remains the storage writer. Host facades do not reopen its database as
 a concurrent fallback. Process disconnect, mutation outcome and confirmed close are distinct.
 
+The semantic inference ledger uses a separate SQLite database at
+`knowledge/<hostId>/semantic-inference/ledger.sqlite`. The first ledger lookup, admission,
+settlement, listing or retirement opens it. When `ledger.tdb` exists, the worker reads its
+committed records through TriviumDB, including uncheckpointed WAL entries, and imports them
+in the same transaction that marks the SQLite format ready. Attempt history, original
+results, and retirements keep their original identities. Admission stays blocked until
+the transaction completes. The original TriviumDB files are retained for backup, and a
+rollback to a release that writes TriviumDB requires a matching pre-upgrade backup.
+
 ## Embedding request settings
 
 [`../vectors/request-settings.ts`](../vectors/request-settings.ts) owns Host-wide concurrency and background request spacing for

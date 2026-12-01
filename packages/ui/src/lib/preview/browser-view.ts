@@ -175,7 +175,7 @@ export const runIframeScript = async <T,>(iframe: HTMLIFrameElement, script: str
 export type PreviewProxyState =
   | { status: 'idle' }
   | { status: 'loading' }
-  | { status: 'ready'; proxyBasePath: string; previewToken?: string; expiresAt: number }
+  | { status: 'ready'; generation: number; proxyBasePath: string; previewToken?: string; expiresAt: number }
   | { status: 'error'; message: string };
 
 export const stripPreviewQueryParams = (value: string): string => {

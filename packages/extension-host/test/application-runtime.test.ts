@@ -800,7 +800,7 @@ module.exports = {
   });
 }
 
-test("packaged and authored ContextFragments use the full SDK descriptor through real broker preparation", { timeout: 30_000 }, async () => {
+test("distributed and brokered ContextFragments compose with the same service descriptor", { timeout: 30_000 }, async () => {
   const root = await temporaryDirectory("varin-context-author-");
   const runtime = await ApplicationExtensionRuntime.create({ dataDir: join(root, "data"), varinVersion,
     brokerScript: fileURLToPath(new URL("../broker/broker-child.mjs", import.meta.url)) });
@@ -821,6 +821,11 @@ test("packaged and authored ContextFragments use the full SDK descriptor through
     const prepared = await runtime.prepareServiceCollection({ serviceId: "varin.context.fragments", version: 1,
       method: "describe", args: [], routing: { projectId: "evidence-project" } });
     assert.deepEqual(prepared.bindings.map(binding => binding.providerKey), providerKeys);
+    const builtin = (await runtime.catalog.snapshot()).extensions.find(entry => entry.manifest.id === "varin.builtin.context-fragments");
+    assert.ok(builtin?.integrity);
+    assert.equal(builtin.manifest.entrypoints?.host, undefined);
+    await runtime.packages.verifyHostArtifact(builtin.manifest.id, 'selected', builtin.integrity);
+    await assert.rejects(runtime.packages.resolveBrokeredHostEntrypoint(builtin.manifest.id, 'selected', builtin.integrity), /Host entrypoint is not present/);
     const sections = [];
     for (const binding of prepared.bindings) {
       assert.deepEqual(binding.descriptor, parseVarinExtensionServiceProvision(VARIN_CONTEXT_FRAGMENTS_SERVICE));

@@ -343,9 +343,21 @@ export const useMenuActions = (options: { enabled?: boolean } = {}) => {
     if (!enabled || typeof window === 'undefined') return;
     const desktop = (window as unknown as { __VARIN_DESKTOP__?: DesktopBridgeGlobal }).__VARIN_DESKTOP__;
     if (typeof desktop?.listen === 'function') {
-      // Electron emits both IPC and an injected DOM event for the same native
-      // action. The IPC effect below owns desktop actions so they run once.
-      return;
+      let active = true;
+      const subscriptions = [
+        desktop.listen('varin:menu-action', event => {
+          if (active && typeof event.payload === 'string') handleAction(event.payload as MenuAction);
+        }).catch(() => undefined),
+        desktop.listen('varin:check-for-updates', () => {
+          if (active) handleCheckForUpdates();
+        }).catch(() => undefined),
+      ];
+      return () => {
+        active = false;
+        for (const subscription of subscriptions) {
+          void subscription.then(unsubscribe => unsubscribe?.()).catch(() => {});
+        }
+      };
     }
 
     const handleMenuAction = (event: Event) => {
@@ -363,56 +375,6 @@ export const useMenuActions = (options: { enabled?: boolean } = {}) => {
     return () => {
       window.removeEventListener(MENU_ACTION_EVENT, handleMenuAction);
       window.removeEventListener(CHECK_FOR_UPDATES_EVENT, handleCheckForUpdatesEvent);
-    };
-  }, [enabled, handleAction, handleCheckForUpdates]);
-
-  React.useEffect(() => {
-    if (!enabled || typeof window === 'undefined') return;
-    const desktop = (window as unknown as { __VARIN_DESKTOP__?: DesktopBridgeGlobal }).__VARIN_DESKTOP__;
-    const listen = desktop?.listen;
-    if (typeof listen !== 'function') return;
-
-    let unlistenMenu: null | (() => void | Promise<void>) = null;
-    let unlistenUpdate: null | (() => void | Promise<void>) = null;
-
-    listen('varin:menu-action', (evt) => {
-      const action = evt?.payload;
-      if (typeof action !== 'string') return;
-      handleAction(action as MenuAction);
-    })
-      .then((fn) => {
-        unlistenMenu = fn;
-      })
-      .catch(() => {
-        // ignore
-      });
-
-    listen('varin:check-for-updates', () => {
-      handleCheckForUpdates();
-    })
-      .then((fn) => {
-        unlistenUpdate = fn;
-      })
-      .catch(() => {
-        // ignore
-      });
-
-    return () => {
-      const cleanup = async () => {
-        try {
-          const a = unlistenMenu?.();
-          if (a instanceof Promise) await a;
-        } catch {
-          // ignore
-        }
-        try {
-          const b = unlistenUpdate?.();
-          if (b instanceof Promise) await b;
-        } catch {
-          // ignore
-        }
-      };
-      void cleanup();
     };
   }, [enabled, handleAction, handleCheckForUpdates]);
 };

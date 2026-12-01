@@ -1,5 +1,5 @@
 import { create } from 'zustand';
-import { getRuntimeKey } from '@varin/application-client';
+import { getRuntimeEndpointGeneration, getRuntimeKey } from '@varin/application-client';
 import type {
   GitHubAPI,
   GitHubPullRequestContextResult,
@@ -8,28 +8,17 @@ import type {
 
 const PR_CONTEXT_TTL_MS = 30_000;
 const PR_CONTEXT_MAX_ENTRIES = 20;
+const PR_CHECKS_REFRESH_MS = 35_000;
 
-// JSON tuple key: runtime-scoped (a runtime switch must never serve another
-// backend's data) and parseable, so invalidation can compare the directory
-// exactly instead of by string prefix.
-export const getPrContextKey = (directory: string, number: number): string =>
-  JSON.stringify([getRuntimeKey(), directory, number]);
-
-const parsePrContextKey = (key: string): { runtimeKey: string; directory: string; number: number } | null => {
-  try {
-    const parsed: unknown = JSON.parse(key);
-    if (!Array.isArray(parsed) || parsed.length !== 3) {
-      return null;
-    }
-    const [runtimeKey, directory, number] = parsed;
-    if (typeof runtimeKey !== 'string' || typeof directory !== 'string' || typeof number !== 'number') {
-      return null;
-    }
-    return { runtimeKey, directory, number };
-  } catch {
-    return null;
-  }
-};
+export const getPrContextKey = (directory: string, number: number, sourceRepo?: GitHubRepoSelector | null): string =>
+  JSON.stringify([
+    getRuntimeEndpointGeneration(),
+    getRuntimeKey(),
+    directory,
+    number,
+    sourceRepo?.owner.toLowerCase(),
+    sourceRepo?.repo.toLowerCase(),
+  ]);
 
 type PrContextEntry = {
   result: GitHubPullRequestContextResult | null;
@@ -59,7 +48,9 @@ interface PrContextStoreState {
     number: number,
     options?: EnsureOptions,
   ) => Promise<GitHubPullRequestContextResult | null>;
-  invalidate: (directory: string, number?: number) => void;
+  invalidate: (directory: string, number?: number, sourceRepo?: GitHubRepoSelector | null) => void;
+  watchChecks: (github: GitHubAPI, directory: string, number: number, sourceRepo?: GitHubRepoSelector | null) => () => void;
+  resetForRuntimeSwitch: () => void;
 }
 
 const createEntry = (): PrContextEntry => ({
@@ -70,7 +61,13 @@ const createEntry = (): PrContextEntry => ({
   error: null,
 });
 
-const inFlight = new Map<string, Promise<GitHubPullRequestContextResult | null>>();
+type PrContextRequest = {
+  includeCheckDetails: boolean;
+  promise: Promise<GitHubPullRequestContextResult | null>;
+};
+
+const inFlight = new Map<string, PrContextRequest>();
+const checksWatchers = new Map<string, { count: number; timer: number }>();
 
 const boundEntries = (entries: Record<string, PrContextEntry>): Record<string, PrContextEntry> => {
   const all = Object.entries(entries);
@@ -84,7 +81,8 @@ export const usePrContextStore = create<PrContextStoreState>()((set, get) => ({
   entries: {},
 
   ensure: async (github, directory, number, options) => {
-    const key = getPrContextKey(directory, number);
+    const sourceRepo = options?.sourceRepo ?? null;
+    const key = getPrContextKey(directory, number, sourceRepo);
     const includeCheckDetails = options?.includeCheckDetails ?? false;
 
     const existing = get().entries[key];
@@ -96,28 +94,31 @@ export const usePrContextStore = create<PrContextStoreState>()((set, get) => ({
       return existing.result;
     }
 
-    // A detail-inclusive request in flight satisfies everyone; a detail-free
-    // one only satisfies detail-free callers.
-    const inFlightKey = `${key}::${includeCheckDetails ? 'details' : 'plain'}`;
-    const detailedInFlight = inFlight.get(`${key}::details`);
-    const pending = detailedInFlight ?? (includeCheckDetails ? null : inFlight.get(inFlightKey));
-    if (pending && !options?.force) {
-      return pending;
+    const pending = inFlight.get(key);
+    if (pending) {
+      if (pending.includeCheckDetails || !includeCheckDetails) return pending.promise;
+      await pending.promise;
+      if (getPrContextKey(directory, number, sourceRepo) !== key) return null;
+      return get().ensure(github, directory, number, options);
     }
 
-    const request = (async (): Promise<GitHubPullRequestContextResult | null> => {
-      set((state) => ({
-        entries: {
-          ...state.entries,
-          [key]: { ...(state.entries[key] ?? createEntry()), isLoading: true, error: null },
-        },
-      }));
+    const isCurrent = (): boolean =>
+      inFlight.get(key) === request && getPrContextKey(directory, number, sourceRepo) === key;
+    const load = async (): Promise<GitHubPullRequestContextResult | null> => {
       try {
+        if (!isCurrent()) return null;
+        set((state) => ({
+          entries: {
+            ...state.entries,
+            [key]: { ...(state.entries[key] ?? createEntry()), isLoading: true, error: null },
+          },
+        }));
         const result = await github.prContext(directory, number, {
           includeDiff: false,
           includeCheckDetails,
-          sourceRepo: options?.sourceRepo ?? null,
+          sourceRepo,
         });
+        if (!isCurrent()) return null;
         set((state) => ({
           entries: boundEntries({
             ...state.entries,
@@ -132,6 +133,7 @@ export const usePrContextStore = create<PrContextStoreState>()((set, get) => ({
         }));
         return result;
       } catch (error) {
+        if (!isCurrent()) return null;
         const message = error instanceof Error ? error.message : 'Failed to load pull request context';
         set((state) => ({
           entries: {
@@ -141,29 +143,55 @@ export const usePrContextStore = create<PrContextStoreState>()((set, get) => ({
         }));
         return null;
       } finally {
-        inFlight.delete(inFlightKey);
+        if (inFlight.get(key) === request) inFlight.delete(key);
       }
-    })();
+    };
 
-    inFlight.set(inFlightKey, request);
-    return request;
+    const request: PrContextRequest = { includeCheckDetails, promise: Promise.resolve().then(load) };
+    inFlight.set(key, request);
+    return request.promise;
   },
 
-  invalidate: (directory, number) => {
-    set((state) => {
-      const next: Record<string, PrContextEntry> = {};
-      for (const [key, entry] of Object.entries(state.entries)) {
-        const parsed = parsePrContextKey(key);
-        const matches = Boolean(
-          parsed
-          && parsed.directory === directory
-          && (number == null || parsed.number === number),
-        );
-        if (!matches) {
-          next[key] = entry;
-        }
-      }
-      return { entries: next };
-    });
+  invalidate: (directory, number, sourceRepo) => {
+    const generation = getRuntimeEndpointGeneration();
+    const runtimeKey = getRuntimeKey();
+    const owner = sourceRepo?.owner.toLowerCase() ?? null;
+    const repo = sourceRepo?.repo.toLowerCase() ?? null;
+    const matches = (key: string): boolean => {
+      const [cachedGeneration, cachedRuntime, cachedDirectory, cachedNumber, cachedOwner, cachedRepo] = JSON.parse(key);
+      return cachedGeneration === generation && cachedRuntime === runtimeKey
+        && cachedDirectory === directory && (number == null || cachedNumber === number)
+        && (sourceRepo === undefined || (owner === cachedOwner && repo === cachedRepo));
+    };
+    for (const key of inFlight.keys()) if (matches(key)) inFlight.delete(key);
+    set((state) => ({ entries: Object.fromEntries(Object.entries(state.entries).filter(([key]) => !matches(key))) }));
+  },
+
+  watchChecks: (github, directory, number, sourceRepo) => {
+    const key = getPrContextKey(directory, number, sourceRepo);
+    let watcher = checksWatchers.get(key);
+    if (!watcher) {
+      const timer = window.setInterval(() => {
+        if (document.visibilityState === 'hidden' || getPrContextKey(directory, number, sourceRepo) !== key) return;
+        void get().ensure(github, directory, number, { includeCheckDetails: true, sourceRepo, force: true });
+      }, PR_CHECKS_REFRESH_MS);
+      watcher = { count: 0, timer };
+      checksWatchers.set(key, watcher);
+    }
+    watcher.count++;
+    return () => {
+      if (checksWatchers.get(key) !== watcher) return;
+      watcher.count--;
+      if (watcher.count > 0) return;
+      window.clearInterval(watcher.timer);
+      checksWatchers.delete(key);
+    };
+  },
+
+  resetForRuntimeSwitch: () => {
+    for (const { timer } of checksWatchers.values()) window.clearInterval(timer);
+    checksWatchers.clear();
+    inFlight.clear();
+    set({ entries: {} });
   },
 }));

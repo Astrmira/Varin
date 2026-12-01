@@ -4,6 +4,7 @@ import { routerTransport } from '../extensions/direct-router.test-helper.js';
 import { createManagedRemoteTargetRegistry, managedEndpointIdentity } from './managed-remote-client.js';
 import { registerManagedRemoteRoutes } from './managed-remote-routes.js';
 import { createManagedRemoteExecutionService } from './managed-remote-service.js';
+import { KernelClientError } from '../kernel/kernel-error.js';
 import type { ManagedHostSourceOwner, ManagedSourceService, ManagedSourceReceipt } from './managed-remote-types.js';
 
 const coordinatorHostId = 'coordinator';
@@ -124,11 +125,35 @@ describe('managed Source authenticated transport without listeners', () => {
       method: 'POST', headers: { Authorization: 'Bearer trusted' }, body: JSON.stringify({ coordinatorHostId, command: 'do not run', toolCallId: 'call' }),
     });
     expect(shell.status).toBe(403);
+    expect(await shell.json()).toMatchObject({ code: 'source_authority_denied' });
     const forged = await f.transport(new URL('https://original.invalid/api/harness/managed-execution/v1/sources/observe'), {
       method: 'POST', headers: { Authorization: 'Bearer trusted' }, body: JSON.stringify({ ...request, principalId: 'forged', capabilities: ['process:control'] }),
     });
     expect(forged.status).toBe(200);
     expect(vi.mocked(f.sources.observe).mock.calls[0]![0]).toEqual({ principalId: 'verified-principal', capabilities: ['filesystem:read'] });
+  });
+
+  it('preserves typed native conflict and retryability through the managed HTTP client', async () => {
+    const f = fixture();
+    const client = await f.registry.source(f.owner);
+    vi.mocked(f.sources.resolve).mockRejectedValueOnce(new KernelClientError({
+      code: 'record-revision-conflict', message: '记录已经更新', retryable: true, details: { revision: 18 },
+    }));
+    await expect(client.resolve({ coordinatorHostId, path: '/target/project' })).rejects.toMatchObject({
+      code: 'record-revision-conflict', status: 409, retryable: true, details: { revision: 18 }, message: '记录已经更新',
+    });
+    vi.mocked(f.sources.resolve).mockRejectedValueOnce(new KernelClientError({
+      code: 'source_authority_denied', message: '当前来源已撤销',
+    }));
+    await expect(client.resolve({ coordinatorHostId, path: '/target/project' })).rejects.toMatchObject({
+      code: 'source_authority_denied', cause: { status: 403, retryable: false },
+    });
+    const missing = await f.transport(new URL('https://original.invalid/api/harness/managed-execution/v1/sources/resolve'), {
+      method: 'POST', headers: { Authorization: 'Bearer trusted' }, body: JSON.stringify({ path: '/target/project' }),
+    });
+    expect(missing.status).toBe(400);
+    expect(await missing.json()).toMatchObject({ code: 'invalid-managed-request' });
+    expect(f.sources.resolve).toHaveBeenCalledTimes(2);
   });
 
   it('pins the original configured endpoint and rejects reacquisition after its configuration changes', async () => {
@@ -209,9 +234,10 @@ describe('managed Source authenticated transport without listeners', () => {
     expect(await client.cancel(request)).toEqual(receipt);
     expect(await client.cancelService({ ...request, requestId: 'original' })).toMatchObject({ status: 'drained' });
     expect(f.sources.cancel).toHaveBeenCalledWith({ principalId: 'verified-principal', capabilities: [] }, request, undefined);
-    await expect(client.resolve({ coordinatorHostId, path: '/target/project' })).rejects.toThrow('capability is unavailable');
-    await expect(client.service({ ...request, requestId: 'new-read', operation: { kind: 'read', path: 'file.txt' } })).rejects.toThrow('capability is unavailable');
-    await expect(client.execute({ ...request, call: {} as never })).rejects.toThrow('capability is unavailable');
+    const denied = { code: 'source_authority_denied', cause: { status: 403 } };
+    await expect(client.resolve({ coordinatorHostId, path: '/target/project' })).rejects.toMatchObject(denied);
+    await expect(client.service({ ...request, requestId: 'new-read', operation: { kind: 'read', path: 'file.txt' } })).rejects.toMatchObject(denied);
+    await expect(client.execute({ ...request, call: {} as never })).rejects.toMatchObject(denied);
     expect(f.sources.resolve).not.toHaveBeenCalled(); expect(f.sources.service).not.toHaveBeenCalled();
     expect(f.sources.execute).not.toHaveBeenCalled();
   });

@@ -29,7 +29,10 @@ vi.mock('@/lib/i18n', async original => { const actual = await original<typeof i
   ((externalAgentEn as Record<string, string>)[key] ?? key).replace(/\{(\w+)\}/g, (_match, name) => String(values[name])); return { ...actual, useI18n: () => ({ t }) }; });
 vi.mock('@/stores/useExternalAgentStore', () => ({ useExternalAgents: () => f.settings,
   useExternalAgentStore: Object.assign(() => null, { getState: () => ({ refresh: f.refresh, select: f.select, setSnapshot: () => {}, clearSnapshot: () => {} }) }) }));
-vi.mock('@/stores/useThreadStore', () => ({ threadHostKey: () => `host:${f.host}` }));
+vi.mock('@/stores/useThreadStore', async original => ({
+  ...await original<typeof import('@/stores/useThreadStore')>(),
+  threadHostKey: () => `host:${f.host}`,
+}));
 vi.mock('@/stores/useUIStore', () => ({ useUIStore: Object.assign((select: (state: object) => unknown) => select({ chatRenderMode: 'live', collapseCompletedWork: true, showReasoningTraces: true }), { getState: () => ({}) }) }));
 vi.mock('@/stores/useInlineCommentDraftStore', () => ({ useInlineCommentDraftStore: (select: (state: object) => unknown) => select({ drafts: {} }) }));
 vi.mock('@/lib/varinEvents', () => ({ subscribeVarinEvents: () => () => {} }));

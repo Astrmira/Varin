@@ -57,7 +57,7 @@ impl InvocationAdmission {
         }
         Poll::Ready(Ok(()))
     }
-    fn acquire(&mut self, cancel: &CancellationToken) -> Result<(), ExecutionError> {
+    pub(super) fn acquire(&mut self, cancel: &CancellationToken) -> Result<(), ExecutionError> {
         if self.completion.is_some() {
             return Ok(());
         }
@@ -118,18 +118,21 @@ impl<P: Persistence + ?Sized + 'static> InvocationRunner<P> {
         reservation: ResourceReservation,
     ) -> Result<InvocationAdmission, ExecutionError> {
         let mut control = None;
-        let completion = if cancel.is_cancelled() || !self.persistence.goal_tool_allowed(context)? {
+        let completion = if cancel.is_cancelled() {
             Some(ToolCompletion::NotDispatched {
                 reason: "cancelled".into(),
                 error: None,
             })
+        } else if context.run_id != self.run_id
+            || context.operation_id != context.origin.operation_id(&tool.call.call_id)
+        {
+            Some(ToolCompletion::not_dispatched(ExecutionError::new(
+                "tool_invocation_identity",
+                "Tool invocation does not match its admitted operation",
+            )))
         } else if let Err(error) = guarded("tool_admission_watch_panicked", || {
             control = bound.watch_admission(context, &tool.contract, cancel)?;
             Ok(())
-        }) {
-            Some(ToolCompletion::not_dispatched(error))
-        } else if let Err(error) = guarded("tool_authorize_panicked", || {
-            bound.authorize(context, &tool.contract, cancel)
         }) {
             Some(ToolCompletion::not_dispatched(error))
         } else {
@@ -178,20 +181,20 @@ impl<P: Persistence + ?Sized + 'static> InvocationRunner<P> {
             })
         {
             ToolCompletion::not_dispatched(error)
-        } else if cancel.is_cancelled() || !self.persistence.goal_tool_allowed(context)? {
+        } else if cancel.is_cancelled()
+            || (!durable && !self.persistence.goal_tool_allowed(context)?)
+        {
             ToolCompletion::NotDispatched {
                 reason: "cancelled".into(),
                 error: None,
             }
         } else {
             let dispatch_cancelled = if durable {
-                match self.persistence.commit(
+                match self.persistence.dispatch_tool(
                     &self.run_id,
+                    context,
                     self.epoch,
-                    &ExecutionRecord::ToolDispatched {
-                        context: context.clone(),
-                        executor_owner: bound.executor_owner(),
-                    },
+                    bound.executor_owner(),
                 ) {
                     Ok(()) => {
                         if let Some(lease) = lease.as_mut() {

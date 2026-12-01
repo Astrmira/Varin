@@ -55,8 +55,6 @@ import { useI18n } from '@/lib/i18n';
 type MergeMethod = 'merge' | 'squash' | 'rebase';
 type PrSegment = 'overview' | 'checks' | 'comments';
 
-const PR_CHECKS_AUTO_REFRESH_MS = 35_000;
-
 const formatElapsedDuration = (startISO?: string, endISO?: string, now?: number): string | null => {
   if (!startISO) return null;
   const start = Date.parse(startISO);
@@ -525,9 +523,11 @@ export const PullRequestSection: React.FC<{
 
   const pr = status?.pr ?? null;
 
-  const prContextKey = pr ? getPrContextKey(directory, pr.number) : null;
+  const prContextKey = pr ? getPrContextKey(directory, pr.number, status?.repo) : null;
   const prContextEntry = usePrContextStore((state) => (prContextKey ? state.entries[prContextKey] : undefined));
   const ensurePrContext = usePrContextStore((state) => state.ensure);
+  const invalidatePrContext = usePrContextStore((state) => state.invalidate);
+  const watchPrChecks = usePrContextStore((state) => state.watchChecks);
   const prContext = prContextEntry?.result ?? null;
   const isLoadingPrContext = prContextEntry?.isLoading ?? false;
 
@@ -604,15 +604,8 @@ export const PullRequestSection: React.FC<{
     if (!isActive || activeSegment !== 'checks' || !checksArePending || !pr || !github?.prContext) {
       return;
     }
-    const intervalId = window.setInterval(() => {
-      void ensurePrContext(github, directory, pr.number, {
-        includeCheckDetails: true,
-        sourceRepo: status?.repo ?? null,
-        force: true,
-      });
-    }, PR_CHECKS_AUTO_REFRESH_MS);
-    return () => window.clearInterval(intervalId);
-  }, [activeSegment, checksArePending, directory, ensurePrContext, github, isActive, pr, status?.repo]);
+    return watchPrChecks(github, directory, pr.number, status?.repo);
+  }, [activeSegment, checksArePending, directory, github, isActive, pr, status?.repo, watchPrChecks]);
 
   // Coarse clock for "running for Nm" labels; only ticks while checks run.
   const [nowTick, setNowTick] = React.useState(() => Date.now());
@@ -1059,13 +1052,20 @@ export const PullRequestSection: React.FC<{
 
   const scheduleActionRefresh = React.useCallback(() => {
     if (!activeRef.current) return;
+    if (pr) {
+      const sourceRepo = status?.repo ?? null;
+      invalidatePrContext(directory, pr.number, sourceRepo);
+      if (github?.prContext && activeSegment !== 'overview') {
+        void ensurePrContext(github, directory, pr.number, { includeCheckDetails: activeSegment === 'checks', sourceRepo });
+      }
+    }
     pendingActionRefreshTimersRef.current.forEach((timerId) => {
       window.clearTimeout(timerId);
     });
     pendingActionRefreshTimersRef.current = PR_ACTION_REFRESH_DELAYS_MS.map((delayMs) => window.setTimeout(() => {
       void refresh({ force: true, silent: true, markInitialResolved: true });
     }, delayMs));
-  }, [refresh]);
+  }, [activeSegment, directory, ensurePrContext, github, invalidatePrContext, pr, refresh, status?.repo]);
 
   React.useEffect(() => {
     if (!github?.prStatus || !canShow || remotes.length <= 1) {

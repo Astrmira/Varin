@@ -20,6 +20,7 @@ const scopeValid = (value: unknown): value is CredentialScope => record(value)
   && Number.isSafeInteger(value.generation) && Number(value.generation) >= 0;
 const ownerKey = (runId: string, bindingId?: string | null) => JSON.stringify([runId, bindingId ?? null]);
 export class CredentialBridge {
+  readonly frameKinds = ['credential-request'] as const;
   readonly #owners = new Map<string, OwnerEntry>();
   constructor(private readonly currentEpoch: () => string | null,
     private readonly send: (response: PrivateCredentialResponse) => Promise<void>,
@@ -164,7 +165,7 @@ export class CredentialBridge {
   close(): void { for (const entry of this.#owners.values()) { entry.abort.abort(); entry.release(); } this.#owners.clear(); }
   /** True for this private kind, even if invalid: never pass it to public protocol consumers. */
   consume(value: unknown): boolean {
-    if (!record(value) || value.kind !== 'credential-request') return false;
+    if (!record(value) || value.kind !== this.frameKinds[0]) return false;
     if (value.v !== 1 || typeof value.id !== 'string' || !value.id
       || typeof value.kernelEpoch !== 'string' || value.kernelEpoch !== this.currentEpoch()
       || typeof value.runId !== 'string' || !value.runId || !scopeValid(value.scope)

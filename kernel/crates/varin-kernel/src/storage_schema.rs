@@ -44,7 +44,14 @@ pub(crate) const CATALOG_SCHEMA: &str = "CREATE TABLE IF NOT EXISTS metadata (ke
      CREATE INDEX IF NOT EXISTS domain_records_thread ON domain_records(workspace_id, thread_id, record_type);
      CREATE INDEX IF NOT EXISTS domain_record_refs_hash ON domain_record_refs(object_hash);";
 
-pub(crate) const CATALOG_USER_VERSION: i64 = 16;
+pub(crate) const LEGACY_CATALOG_USER_VERSION: i64 = 16;
+pub(crate) const CATALOG_USER_VERSION: i64 = 17;
+pub(crate) const WORKSPACE_METADATA_SCHEMA: &str =
+    "CREATE TABLE workspace_file_metadata (
+        node_hash TEXT PRIMARY KEY REFERENCES trie_nodes(hash) ON DELETE CASCADE,
+        kind TEXT NOT NULL CHECK (kind IN ('binding', 'inode', 'directory', 'links')),
+        payload BLOB NOT NULL
+    )";
 
 // Rebuildable query accelerators do not change stored records or their format.
 // Root admission must visit pending file work, not every historical pipe write.
@@ -96,6 +103,7 @@ pub(crate) const REQUIRED_TABLES: &[&str] = &[
     "root_blobs",
     "root_parents",
     "trie_nodes",
+    "workspace_file_metadata",
 ];
 
 pub(crate) const REQUIRED_INDEXES: &[&str] = &[
@@ -120,6 +128,7 @@ pub(crate) const REQUIRED_INDEXES: &[&str] = &[
 ];
 
 pub(crate) const REQUIRED_COLUMNS: &[(&str, &[&str])] = &[
+    ("workspace_file_metadata", &["node_hash", "kind", "payload"]),
     (
         "process_records",
         &[

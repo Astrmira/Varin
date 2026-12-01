@@ -19,7 +19,7 @@ The first two rows exercised the real broker and preparation code with isolated 
 
 ## First-party tools and context
 
-The Host already owns web, Office, browser, Computer Use, scripts, images, interactive UI, code exchange, research discovery, environment forwarding and runtime management. Today a built-in such as Web registers an extension callback that sends the arguments back to the same Host service. Directory preparation can activate that callback before the model has even selected a tool. [Web forwarding entrypoint](../../packages/extension-builtins/src/host/web-extension.ts) · [Tool preparation and execution](../../packages/web/application-host/lib/kernel/extension-tool-owner.ts)
+The Host owns web, Office, browser, Computer Use, scripts, images, interactive UI, code exchange, research discovery, environment forwarding and runtime management. These services previously ran forwarding callbacks in separate extension workers. The distribution now ships their declarations and binds the selected immutable artifact to the Host implementation when a consumer prepares the service. [Host service bindings](../../packages/extension-host/src/builtin-services.ts) · [Tool preparation and execution](../../packages/web/application-host/lib/kernel/extension-tool-owner.ts)
 
 ### From declaration to execution
 

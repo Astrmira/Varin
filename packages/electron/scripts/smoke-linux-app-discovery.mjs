@@ -135,7 +135,7 @@ try {
     execFileSyncImpl: () => 'thunar.desktop',
   });
   assert(fetchedIcons.length === 2, 'fetchLinuxAppIcons should return resolved icons');
-  assert(fetchedIcons.every((entry) => entry.data_url?.startsWith('data:image/png;base64,')), 'fetched icons should be PNG data URLs');
+  assert(fetchedIcons.every((entry) => entry.dataUrl?.startsWith('data:image/png;base64,')), 'fetched icons should be PNG data URLs');
 
   const specs = buildLinuxOpenSpecs({ targetPath: '/tmp/My Project', appId: 'vscode', appName: 'Visual Studio Code', targetKind: 'project', entries, env });
   assert(specs.length === 1, 'desktop entry should provide an opener when CLI is absent');

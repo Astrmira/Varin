@@ -475,6 +475,7 @@ impl Catalog {
                     .path()
                     .ok_or_else(|| RuntimeError::Invalid("Catalog has no database".into()))?
                     .into(),
+                readers: self.context_readers.clone(),
                 _publication: self.content.begin_publication(),
             })
         };
@@ -636,7 +637,79 @@ pub struct ContextRead {
     kind: ContextReadKind,
     reuse_allowed: bool,
     database: std::path::PathBuf,
+    readers: std::sync::Arc<ContextReaders>,
     _publication: crate::content::ContentPublication,
+}
+
+/// Retain one idle WAL reader for the usual sequential model turns. Concurrent
+/// compilers can create their own read handles without blocking on this slot.
+#[derive(Default)]
+pub(super) struct ContextReaders(std::sync::Mutex<ContextReaderSlot>);
+
+#[derive(Default)]
+struct ContextReaderSlot {
+    idle: Option<Connection>,
+    closed: bool,
+}
+
+impl ContextReaders {
+    fn checkout(&self, database: &std::path::Path, epoch: u64) -> Result<ContextReader<'_>> {
+        let idle = {
+            let mut slot = self.0.lock().unwrap_or_else(|error| error.into_inner());
+            if slot.closed {
+                return Err(RuntimeError::Conflict("Context reader's Catalog owner closed".into()));
+            }
+            slot.idle.take()
+        };
+        let db = match idle {
+            Some(db) => db,
+            None => Connection::open_with_flags(
+                database,
+                rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY | rusqlite::OpenFlags::SQLITE_OPEN_NO_MUTEX,
+            )?,
+        };
+        let current = db
+            .prepare_cached("SELECT epoch FROM runtime_meta WHERE id=1")?
+            .query_row([], |row| read_number(row, 0))?;
+        if current != epoch {
+            return Err(RuntimeError::Conflict("Context reader belongs to a previous owner epoch".into()));
+        }
+        Ok(ContextReader { db: Some(db), readers: self })
+    }
+
+    pub(super) fn close(&self) {
+        let retired = {
+            let mut slot = self.0.lock().unwrap_or_else(|error| error.into_inner());
+            slot.closed = true;
+            slot.idle.take()
+        };
+        drop(retired);
+    }
+}
+
+struct ContextReader<'a> {
+    db: Option<Connection>,
+    readers: &'a ContextReaders,
+}
+
+impl std::ops::Deref for ContextReader<'_> {
+    type Target = Connection;
+
+    fn deref(&self) -> &Connection {
+        self.db.as_ref().expect("checked-out context reader")
+    }
+}
+
+impl Drop for ContextReader<'_> {
+    fn drop(&mut self) {
+        if !self.is_autocommit() || std::thread::panicking() {
+            return;
+        }
+        let mut slot = self.readers.0.lock().unwrap_or_else(|error| error.into_inner());
+        if !slot.closed && slot.idle.is_none() {
+            slot.idle = self.db.take();
+        }
+    }
 }
 
 enum ContextReadKind {
@@ -695,6 +768,7 @@ impl ContextRead {
         let Self {
             kind,
             database,
+            readers,
             _publication,
             reuse_allowed,
         } = self;
@@ -735,10 +809,7 @@ impl ContextRead {
             .as_mut()
             .and_then(|reuse| reuse.prefix.take())
             .filter(|prefix| prefix.identity == identity);
-        let database = Connection::open_with_flags(
-            database,
-            rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY | rusqlite::OpenFlags::SQLITE_OPEN_NO_MUTEX,
-        )?;
+        let database = readers.checkout(&database, owner_generation)?;
         let trusted_receipts =
             super::memory::trusted_memory_receipts(&database, &content, &thread_id)?;
         let memory = memory
@@ -847,6 +918,7 @@ impl ContextRead {
                 }
             }
         };
+        drop(database);
         for metadata in suffix.history {
             let item = content.hydrate_history(metadata)?;
             prefix

@@ -1308,80 +1308,44 @@ export const createDocumentAuthority = (options: DocumentAuthorityOptions) => {
       assertTokenWorkspace(request.token, request.from.workspaceId);
       writer = await mutations.registerWriter(request.token, { purpose: 'document-move' });
       if (!source || !target) throw new DocumentAuthorityError('Document move resources are unavailable');
-      const current = {
+      const currentSnapshot = async () => ({
         ...(await snapshotFile(request.from, source.resolved.absolutePath, undefined, false)),
         epoch: request.token.epoch,
-      } as WithoutContentResult;
-      if (current.status === 'missing') return { status: 'missing', resource: request.from };
-      if (current.status !== 'ready' && current.status !== 'binary' && current.status !== 'unsupported-encoding') {
-        return { status: 'conflict', current };
-      }
-      if (current.revision !== request.expectedRevision) {
-        return { status: 'conflict', current };
-      }
-      const targetCurrent = await snapshotFile(request.to, target.resolved.absolutePath, undefined, false);
-      if (targetCurrent.status !== 'missing') return { status: 'target-exists', resource: request.to };
-      let moveStatus: 'moved' | 'target-exists' | 'conflict' = 'moved';
-      if (durableMutationStorage) {
-        moveStatus = await durableMutationStorage(request.from.workspaceId, async (context) => {
-          if (!context.fileResources) {
-            await fsPromises.mkdir(pathModule.dirname(target.resolved.absolutePath), { recursive: true });
-            await fsPromises.rename(source.resolved.absolutePath, target.resolved.absolutePath);
-            return 'moved';
-          }
-          const sourceState = await context.fileStore.captureState(
-            context.identity,
-            context.root,
-            request.from.resourceId,
-            { store: false },
-          );
-          const targetState = await context.fileStore.captureState(
-            context.identity,
-            context.root,
-            request.to.resourceId,
-            { store: false },
-          );
-          const sourceRevision = sourceState.state.kind === 'regular-file'
-            ? revisionFromObjectHash(sourceState.state.objectHash)
-            : null;
-          if (sourceState.state.kind !== 'regular-file' || sourceRevision !== current.revision) return 'conflict';
-          if (targetState.state.kind !== 'missing') return 'target-exists';
-          const renamed = await context.fileResources.rename(
-            context.identity,
-            request.from.resourceId,
-            request.to.resourceId,
-            {
-              targetMustBeMissing: true,
-              expectedFrom: sourceState.state,
-              expectedTo: targetState.state,
-              ...(request.operationId
-                ? { operationId: `document-move:${request.from.workspaceId}:${request.from.resourceId}:${request.to.resourceId}:${request.operationId}` }
-                : {}),
-            },
-          );
-          return renamed === 'renamed' ? 'moved' : renamed;
-        });
+      });
+      const result: Extract<DocumentMoveResult, { status: 'moved' }> = {
+        status: 'moved', resource: request.to, revision: '', byteLength: 0,
+      };
+      const operationId = request.operationId
+        ? `document-move:${request.from.workspaceId}:${request.from.resourceId}:${request.to.resourceId}:${request.operationId}`
+        : `document-move:${randomUUID()}`;
+      const receipt = await durableMutationStorage?.(request.from.workspaceId, async ({ fileResources, identity }) =>
+        fileResources?.changeDocumentPath(identity, request.from.resourceId, { kind: 'move', to: request.to.resourceId },
+          { expectedRevision: request.expectedRevision, operationId }));
+      if (receipt) {
+        if (receipt.status === 'missing') return { status: 'missing', resource: request.from };
+        if (receipt.status === 'target-exists') return { status: 'target-exists', resource: request.to };
+        if (receipt.status === 'conflict') return { status: 'conflict', current: await currentSnapshot() };
+        if (receipt.status !== 'moved') throw new Error('Unexpected document move receipt');
+        const revision = revisionFromObjectHash(receipt.state.objectHash);
+        if (!revision) throw new Error('Kernel returned an invalid document revision');
+        result.revision = revision;
+        result.byteLength = receipt.state.byteLength;
+        const modified = receipt.state.native?.modified;
+        if (modified) result.modifiedAt = toIso(modified.seconds * 1000 + modified.nanos / 1e6);
+        if (receipt.replayed) return result;
       } else {
+        const current = await currentSnapshot();
+        if (current.status === 'missing') return { status: 'missing', resource: request.from };
+        if (current.revision !== request.expectedRevision) return { status: 'conflict', current };
+        const targetCurrent = await snapshotFile(request.to, target.resolved.absolutePath, undefined, false);
+        if (targetCurrent.status !== 'missing') return { status: 'target-exists', resource: request.to };
         await fsPromises.mkdir(pathModule.dirname(target.resolved.absolutePath), { recursive: true });
         await fsPromises.rename(source.resolved.absolutePath, target.resolved.absolutePath);
-      }
-      if (moveStatus === 'target-exists') return { status: 'target-exists', resource: request.to };
-      if (moveStatus === 'conflict') {
-        const latest = {
-          ...(await snapshotFile(request.from, source.resolved.absolutePath, undefined, false)),
-          epoch: request.token.epoch,
-        } as WithoutContentResult;
-        return { status: 'conflict', current: latest };
+        result.revision = current.revision;
+        result.byteLength = current.byteLength ?? 0;
+        if (current.modifiedAt) result.modifiedAt = current.modifiedAt;
       }
       await writer.markMutated();
-      const next = await snapshotFile(request.to, target.resolved.absolutePath, undefined, false);
-      const result: { status: 'moved'; resource: DocumentResource; revision: string; byteLength: number; modifiedAt?: string } = {
-        status: 'moved',
-        resource: request.to,
-        revision: next.status === 'missing' ? '' : next.revision,
-        byteLength: next.status === 'missing' ? 0 : next.byteLength ?? 0,
-      };
-      if (next.status !== 'missing' && next.modifiedAt) result.modifiedAt = next.modifiedAt;
       publishMutation({
         workspaceId: request.from.workspaceId,
         resourceId: request.from.resourceId,
@@ -1415,53 +1379,26 @@ export const createDocumentAuthority = (options: DocumentAuthorityOptions) => {
       assertTokenWorkspace(request.token, request.resource.workspaceId);
       writer = await mutations.registerWriter(request.token, { purpose: 'document-delete' });
       const { resolved } = target!;
-      const current = {
+      const currentSnapshot = async () => ({
         ...(await snapshotFile(request.resource, resolved.absolutePath, undefined, false)),
         epoch: request.token.epoch,
-      } as WithoutContentResult;
-      if (current.status === 'missing') return { status: 'missing', resource: request.resource };
-      if ((current.status === 'ready' || current.status === 'binary' || current.status === 'unsupported-encoding') && current.revision !== request.expectedRevision) {
-        return { status: 'conflict', current };
-      }
-      let deleteConflict = false;
-      if (durableMutationStorage) {
-        deleteConflict = await durableMutationStorage(request.resource.workspaceId, async (context) => {
-          if (!context.fileResources) {
-            await fsPromises.unlink(resolved.absolutePath);
-            return false;
-          }
-          const captured = await context.fileStore.captureState(
-            context.identity,
-            context.root,
-            request.resource.resourceId,
-            { store: false },
-          );
-          const capturedRevision = captured.state.kind === 'regular-file'
-            ? revisionFromObjectHash(captured.state.objectHash)
-            : null;
-          if (captured.state.kind !== 'regular-file' || capturedRevision !== current.revision) return true;
-          const applied = await context.fileResources.applyStateDetailed(
-            context.identity,
-            request.resource.resourceId,
-            { kind: 'missing' },
-            {
-              expected: captured.state,
-              ...(request.operationId
-                ? { operationId: `document-delete:${request.resource.workspaceId}:${request.resource.resourceId}:${request.operationId}` }
-                : {}),
-            },
-          );
-          return applied.status === 'conflict';
-        });
+      });
+      const operationId = request.operationId
+        ? `document-delete:${request.resource.workspaceId}:${request.resource.resourceId}:${request.operationId}`
+        : `document-delete:${randomUUID()}`;
+      const receipt = await durableMutationStorage?.(request.resource.workspaceId, async ({ fileResources, identity }) =>
+        fileResources?.changeDocumentPath(identity, request.resource.resourceId, { kind: 'delete' },
+          { expectedRevision: request.expectedRevision, operationId }));
+      if (receipt) {
+        if (receipt.status === 'missing') return { status: 'missing', resource: request.resource };
+        if (receipt.status === 'conflict') return { status: 'conflict', current: await currentSnapshot() };
+        if (receipt.status !== 'deleted') throw new Error('Unexpected document delete receipt');
+        if (receipt.replayed) return { status: 'deleted', resource: request.resource };
       } else {
+        const current = await currentSnapshot();
+        if (current.status === 'missing') return { status: 'missing', resource: request.resource };
+        if (current.revision !== request.expectedRevision) return { status: 'conflict', current };
         await fsPromises.unlink(resolved.absolutePath);
-      }
-      if (deleteConflict) {
-        const latest = {
-          ...(await snapshotFile(request.resource, resolved.absolutePath, undefined, false)),
-          epoch: request.token.epoch,
-        } as WithoutContentResult;
-        return { status: 'conflict', current: latest };
       }
       await writer.markMutated();
       publishMutation({

@@ -167,6 +167,7 @@ export type PrivatePolicyResponse = {
 interface Owner { runId: string; binding: AgentPolicyBinding; lease: AgentPolicyLease; epoch: string; active: Map<string, { abort: AbortController; revoke(): void }>; unwatch(): void }
 const ownerKey = (runId: string, generation: number) => JSON.stringify([runId, generation]);
 export class AgentPolicyBridge {
+  readonly frameKinds = ['agent-policy-request', 'agent-policy-transition-request', 'agent-policy-cancel', 'agent-policy-release'] as const;
   readonly #owners = new Map<string, Owner>();
   constructor(private readonly currentEpoch: () => string | null,
     private readonly send: (response: PrivatePolicyResponse) => Promise<void>, private readonly transportFailed: () => void) {}
@@ -202,7 +203,7 @@ export class AgentPolicyBridge {
   }
   close(): void { for (const owner of this.#owners.values()) this.unregister(owner.runId, owner.binding.generation); }
   consume(value: unknown): boolean {
-    if (!record(value) || !['agent-policy-request', 'agent-policy-transition-request', 'agent-policy-cancel', 'agent-policy-release'].includes(String(value.kind))) return false;
+    if (!record(value) || !this.frameKinds.some(kind => value.kind === kind)) return false;
     if (value.v !== 1 || value.kernelEpoch !== this.currentEpoch() || typeof value.runId !== 'string' || !generationValid(value.generation)) return true;
     if (value.kind === 'agent-policy-release') { this.unregister(value.runId, value.generation); return true; }
     if (typeof value.id !== 'string' || !value.id) return true;

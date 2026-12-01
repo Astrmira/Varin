@@ -9,6 +9,7 @@ pub(super) struct Difference {
 }
 struct Reader<'a> {
     db: Connection,
+    nodes: super::state_tree::ImmutableNodes,
     cancel: &'a AtomicBool,
     #[cfg(test)]
     nodes_read: usize,
@@ -27,26 +28,17 @@ impl Reader<'_> {
         {
             self.nodes_read += 1;
         }
-        let encoded: String = self.db.query_row(
-            "SELECT children_json FROM trie_nodes WHERE hash=?1",
-            [hash],
-            |row| row.get(0),
-        )?;
-        let node = serde_json::from_str(&encoded)?;
-        if node_hash(&node) != hash {
-            return Err(KernelError::Storage(format!(
-                "Corrupt immutable tree node {hash}"
-            )));
-        }
-        Ok(node)
+        self.nodes.load(&self.db, hash)
     }
     fn path(
         &mut self,
         hash: Option<&str>,
-    ) -> Result<(Option<PathState>, Option<String>), KernelError> {
+        structural: bool,
+    ) -> Result<(Option<PathState>, Option<String>, bool), KernelError> {
         match hash.map(|hash| self.node(hash)).transpose()? {
-            None => Ok((None, None)),
-            Some(TrieNode::Path { state, children }) => Ok((state, children)),
+            None => Ok((None, None, false)),
+            Some(TrieNode::Path { state, children }) => Ok((state, children, false)),
+            Some(TrieNode::WorkspaceMetadata { .. }) if structural => Ok((None, None, true)),
             _ => Err(KernelError::Storage(
                 "Immutable path points to an index".into(),
             )),
@@ -141,6 +133,7 @@ fn compare_trees(database:&Path,base:&str,current:&str,cancel:&AtomicBool,struct
             database,
             OpenFlags::SQLITE_OPEN_READ_ONLY | OpenFlags::SQLITE_OPEN_NO_MUTEX,
         )?,
+        nodes: Default::default(),
         cancel,
         #[cfg(test)]
         nodes_read: 0,
@@ -156,9 +149,11 @@ fn compare_trees(database:&Path,base:&str,current:&str,cancel:&AtomicBool,struct
         if before == after {
             continue;
         }
-        let (old_state, old_children) = reader.path(before.as_deref())?;
-        let (new_state, new_children) = reader.path(after.as_deref())?;
-        if old_state != new_state || structural && before.is_none()!=after.is_none() {
+        let (old_state, old_children, old_metadata) = reader.path(before.as_deref(), structural)?;
+        let (new_state, new_children, new_metadata) = reader.path(after.as_deref(), structural)?;
+        if old_state != new_state
+            || structural && (old_metadata || new_metadata || before.is_none() != after.is_none())
+        {
             paths.insert(path.clone(), (old_state, new_state));
         }
         let (mut left, mut right) = (Cursor::new(old_children), Cursor::new(new_children));

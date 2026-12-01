@@ -27,4 +27,31 @@ describe('model protocol callback ownership', () => {
     settle({ kind: 'body', body: {} }); await bridge.drain();
     expect(frames).toEqual([]); expect(releases).toEqual(['new-pin']);
   });
+  it('allows the same call ID on a new transport while an old reply is still writing', async () => {
+    let epoch = 'old';
+    let rejectOld!: (reason: Error) => void;
+    let oldSent!: () => void;
+    const oldReplyStarted = new Promise<void>(resolve => { oldSent = resolve; });
+    const frames: string[] = [];
+    const failures: string[] = [];
+    const bridge = new ModelProtocolBridge(() => epoch, async frame => {
+      frames.push(frame.kernelEpoch);
+      if (frame.kernelEpoch === 'old') {
+        await new Promise<void>((_resolve, reject) => { rejectOld = reject; oldSent(); });
+      }
+    }, () => { failures.push(epoch); });
+    bridge.setOwner({ protocol: async () => ({ kind: 'body', body: {} }), release() {} });
+    const send = (kernelEpoch: string) => bridge.consume({
+      v: 1, kind: 'model-protocol-request', id: 'reused-id', kernelEpoch, query: { bindingId: 'pin', call },
+    });
+    send('old');
+    await oldReplyStarted;
+    bridge.close();
+    epoch = 'new';
+    send('new');
+    rejectOld(new Error('original transport closed'));
+    await bridge.drain();
+    expect(frames).toEqual(['old', 'new']);
+    expect(failures).toEqual([]);
+  });
 });

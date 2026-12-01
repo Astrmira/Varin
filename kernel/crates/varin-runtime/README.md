@@ -145,6 +145,18 @@ worker retains only its latest compiled prefix under exact epoch/Run/branch/chec
 new steps hydrate the new suffix, while current memory/Goal/policy evidence is freshly projected.
 Navigation, changed checkpoints and worker exit discard the derived cache.
 
+Context compilation reuses a read-only SQLite connection owned by the current Catalog. The
+first compile opens it on demand, and a returned reader holds no transaction. The shared pool
+retains one idle connection and releases it when the Catalog writer closes.
+
+A single planned tool follows the same preparation, lease, dispatch and settlement path on the
+Run worker. Batches with several tools schedule independent work in parallel. Durable dispatch
+checks Goal and Bot state inside the Catalog transaction. Lightweight reads check it before calling
+the executor. Settlement returns the prepared output when its metadata matches the accepted receipt.
+
+ContentStore deduplication skips rereading verified immutable objects from a bounded in-process
+cache. Collection invalidates entries for removed objects and verifies live bytes directly.
+
 Collaboration messages and original reports append through the existing input/history owner. The engine
 never enumerates teammates at each model step. Report delivery is acknowledged by the actual receiving
 history transaction, not by parsing prompt text or observing a directory. Ordinary idle Agents are not

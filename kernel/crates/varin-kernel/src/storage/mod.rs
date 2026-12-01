@@ -26,7 +26,8 @@ use crate::model::{
 };
 use crate::protocol::*;
 use crate::storage_schema::{
-    CATALOG_QUERY_INDEXES, CATALOG_SCHEMA, CATALOG_USER_VERSION, REQUIRED_COLUMNS, REQUIRED_INDEXES, REQUIRED_TABLES,
+    CATALOG_QUERY_INDEXES, CATALOG_SCHEMA, CATALOG_USER_VERSION, LEGACY_CATALOG_USER_VERSION,
+    REQUIRED_COLUMNS, REQUIRED_INDEXES, REQUIRED_TABLES, WORKSPACE_METADATA_SCHEMA,
 };
 
 mod authority_store;
@@ -83,7 +84,7 @@ mod recovery_journal;
 pub(crate) mod recovery_points;
 pub(crate) mod recovery_file_tasks;
 pub(crate) mod result_publication;
-mod state_tree;
+pub(crate) mod state_tree;
 mod tree_diff;
 mod source_authorities;
 mod source_mcp_deliveries;
@@ -237,6 +238,7 @@ pub(crate) struct Storage {
     streams: HashMap<String, BlobStream>,
     branch_builders: HashMap<String, BranchBuilder>,
     branch_write_builders: HashMap<String, BranchWriteBuilder>,
+    immutable_nodes: state_tree::ImmutableNodes,
     verified_objects: file_content::VerifiedObjects,
     text_formats: text_formats::Projection,
     object_view_tasks: BTreeSet<String>,

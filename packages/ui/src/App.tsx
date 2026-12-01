@@ -37,9 +37,10 @@ import { RunDebugCoordinator } from '@/components/workbench/RunDebugCoordinator'
 import { RuntimeAPIProvider } from '@/contexts/RuntimeAPIProvider';
 import { registerRuntimeAPIs } from '@/lib/runtime-api/registry';
 import { subscribeDefaultDirectoryToRuntimeChanges } from '@/lib/directoryPersistence';
-import { useUIStore } from '@/stores/useUIStore';
+import { restoreContextPanelHistory, useUIStore } from '@/stores/useUIStore';
 import { useGitHubAuthStore } from '@/stores/useGitHubAuthStore';
 import type { RuntimeAPIs } from '@varin/application-client';
+import type { VarinDesktopBridge, VarinDesktopEventMap } from '@varin/application-client/desktop';
 import { TooltipProvider } from '@/components/ui/tooltip';
 import { useI18n } from '@/lib/i18n';
 import { applyMobileKeyboardMode } from '@/lib/mobileKeyboardMode';
@@ -63,6 +64,29 @@ import {
   WorkbenchProfileBridge,
 } from '@/lib/extensions/workbench-registry';
 import { WorkbenchShellHost } from '@/lib/extensions/workbench-shell-host';
+
+function listenDesktopNavigation<E extends 'varin:open-thread' | 'varin:open-draft-thread'>(
+  event: E, handler: (payload: VarinDesktopEventMap[E]) => void,
+): () => void {
+  const bridge = (window as Window & { __VARIN_DESKTOP__?: Partial<VarinDesktopBridge> }).__VARIN_DESKTOP__;
+  if (!bridge?.listen) {
+    const handleDomEvent = (value: Event) => handler((value as CustomEvent<VarinDesktopEventMap[E]>).detail);
+    window.addEventListener(event, handleDomEvent);
+    return () => window.removeEventListener(event, handleDomEvent);
+  }
+  let active = true;
+  let unsubscribe: (() => void) | undefined;
+  void bridge.listen(event, ({ payload }) => {
+    if (active) handler(payload);
+  }).then(cleanup => {
+    if (active) unsubscribe = cleanup;
+    else cleanup();
+  }).catch(error => console.warn('[Varin] Could not subscribe to desktop navigation', error));
+  return () => {
+    active = false;
+    unsubscribe?.();
+  };
+}
 
 const AboutDialogWrapper: React.FC = () => {
   const isAboutDialogOpen = useUIStore((s) => s.isAboutDialogOpen);
@@ -188,6 +212,8 @@ const EmbeddedSessionChatContent: React.FC<{
 
 function App({ apis, bootView }: AppProps) {
   const { t } = useI18n();
+
+  React.useLayoutEffect(() => restoreContextPanelHistory(), []);
 
   React.useEffect(() => {
     markStartupTrace('App:mounted');
@@ -371,10 +397,9 @@ function App({ apis, bootView }: AppProps) {
   }, [embeddedSessionChat]);
 
   React.useEffect(() => {
-    if (embeddedSessionChat || typeof window === 'undefined') return;
+    if (embeddedSessionChat || !runtimeReady || typeof window === 'undefined') return;
 
-    const handler = (event: Event) => {
-      const detail = (event as CustomEvent<{ threadId?: string; branchId?: string; directory?: string; apiBaseUrl?: string; relayHostId?: string }>).detail;
+    return listenDesktopNavigation('varin:open-thread', detail => {
       const threadId = typeof detail?.threadId === 'string' ? detail.threadId.trim() : '';
       if (!threadId || !detail.branchId || !isDesktopThreadNavigationTarget(detail)) return;
       const directory = typeof detail?.directory === 'string' && detail.directory.trim().length > 0
@@ -385,18 +410,14 @@ function App({ apis, bootView }: AppProps) {
           description: openError instanceof Error ? openError.message : String(openError),
         });
       });
-    };
-
-    window.addEventListener('varin:open-thread', handler as EventListener);
-    return () => window.removeEventListener('varin:open-thread', handler as EventListener);
-  }, [embeddedSessionChat]);
+    });
+  }, [embeddedSessionChat, runtimeReady]);
 
   // Tray/menu requests open a local draft; its first send creates the Thread.
   React.useEffect(() => {
-    if (embeddedSessionChat || typeof window === 'undefined') return;
+    if (embeddedSessionChat || !runtimeReady || typeof window === 'undefined') return;
 
-    const handler = (event: Event) => {
-      const detail = (event as CustomEvent<{ directory?: string; projectId?: string }>).detail;
+    return listenDesktopNavigation('varin:open-draft-thread', detail => {
       const directory = typeof detail?.directory === 'string' && detail.directory.trim().length > 0
         ? detail.directory.trim()
         : null;
@@ -405,11 +426,8 @@ function App({ apis, bootView }: AppProps) {
           description: createError instanceof Error ? createError.message : String(createError),
         });
       });
-    };
-
-    window.addEventListener('varin:open-draft-thread', handler as EventListener);
-    return () => window.removeEventListener('varin:open-draft-thread', handler as EventListener);
-  }, [embeddedSessionChat]);
+    });
+  }, [embeddedSessionChat, runtimeReady]);
 
   React.useEffect(() => {
     if (typeof window === 'undefined') return;

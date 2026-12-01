@@ -5,6 +5,7 @@ import {
   deactivateRelayTunnel,
   getActiveRelayTunnel,
   type RelayRuntimeDescriptor,
+  type RelayTunnelFetchClient,
 } from './relay-provider.js';
 
 export { getActiveRelayTunnel };
@@ -32,11 +33,44 @@ export type RuntimeEndpointSwitchBlocker = (
 const RUNTIME_ENDPOINT_CHANGED_EVENT = 'varin:runtime-endpoint-changed';
 const RUNTIME_ENDPOINT_WILL_CHANGE_EVENT = 'varin:runtime-endpoint-will-change';
 
-let activeApiBaseUrl = '';
-let activeRuntimeKey = '';
-let runtimeEndpointGeneration = 1;
+export type HostSessionOwner = { hostId: string; principalId: string | null };
+
+/** A selected connection owns its reads and its authenticated data partition. */
+class HostSession {
+  readonly controller = new AbortController();
+  private readonly networkReads = new Map<string, Promise<Response>>();
+  private relayReads = new WeakMap<RelayTunnelFetchClient, Map<string, Promise<Response>>>();
+  owner: HostSessionOwner | null = null;
+  private discovery: Promise<HostSessionOwner | null> | undefined;
+
+  constructor(readonly generation: number, readonly apiBaseUrl?: string, readonly runtimeKey?: string) {}
+
+  readsFor(relay: RelayTunnelFetchClient | null) {
+    if (!relay) return this.networkReads;
+    let reads = this.relayReads.get(relay);
+    if (!reads) this.relayReads.set(relay, reads = new Map());
+    return reads;
+  }
+
+  resolveOwner(load: (signal: AbortSignal) => Promise<HostSessionOwner | null>) {
+    return this.discovery ??= load(this.controller.signal).then(owner => {
+      this.controller.signal.throwIfAborted();
+      this.owner = owner;
+      return owner;
+    }, error => { this.discovery = undefined; throw error; });
+  }
+
+  retire() {
+    this.controller.abort(new DOMException('Application Host changed', 'AbortError'));
+    this.networkReads.clear();
+    this.relayReads = new WeakMap();
+  }
+}
+
+let active = new HostSession(1);
 const runtimeEndpointSwitchBlockers = new Map<RuntimeEndpointSwitchBlocker, 'guard' | 'cleanup'>();
 let safeSwitchQueue: Promise<void> = Promise.resolve();
+let switchRequest = 0;
 
 const setWindowRuntimeValue = <K extends '__VARIN_API_BASE_URL__' | '__VARIN_CLIENT_TOKEN__' | '__VARIN_RUNTIME_HEADERS__'>(
   runtimeWindow: typeof window & {
@@ -91,7 +125,7 @@ const sameOrigin = (left: string, right: string): boolean => {
   }
 };
 
-export const getRuntimeApiBaseUrl = (): string => activeApiBaseUrl || readInjectedApiBaseUrl();
+export const getRuntimeApiBaseUrl = (): string => active.apiBaseUrl ?? readInjectedApiBaseUrl();
 
 let cachedRuntimeKey = '';
 let cachedActiveApiBaseUrl: string | null = null;
@@ -109,15 +143,18 @@ const readRawRuntimeGlobal = (
   return typeof value === 'string' ? value : undefined;
 };
 
-export const getRuntimeEndpointGeneration = (): number => runtimeEndpointGeneration;
+export const getRuntimeEndpointGeneration = (): number => active.generation;
+export const getActiveHostSession = () => active;
+export const getHostSessionOwner = (): HostSessionOwner | null => active.owner;
+export const resolveHostSessionOwner = (load: (signal: AbortSignal) => Promise<HostSessionOwner | null>) => active.resolveOwner(load);
 
 export const getRuntimeKey = (): string => {
-  if (activeRuntimeKey) return activeRuntimeKey;
+  if (active.runtimeKey) return active.runtimeKey;
 
   const rawApiBaseUrl = readRawRuntimeGlobal('__VARIN_API_BASE_URL__');
   const rawLocalOrigin = readRawRuntimeGlobal('__VARIN_LOCAL_ORIGIN__');
   if (
-    cachedActiveApiBaseUrl === activeApiBaseUrl
+    cachedRuntimeKey && cachedActiveApiBaseUrl === (active.apiBaseUrl ?? null)
     && cachedRawApiBaseUrl === rawApiBaseUrl
     && cachedRawLocalOrigin === rawLocalOrigin
   ) {
@@ -128,14 +165,14 @@ export const getRuntimeKey = (): string => {
   cachedRuntimeKey = sameOrigin(apiBaseUrl, readInjectedLocalOrigin())
     ? 'local'
     : normalizeRuntimeUrlKey(apiBaseUrl);
-  cachedActiveApiBaseUrl = activeApiBaseUrl;
+  cachedActiveApiBaseUrl = active.apiBaseUrl ?? null;
   cachedRawApiBaseUrl = rawApiBaseUrl;
   cachedRawLocalOrigin = rawLocalOrigin;
   return cachedRuntimeKey;
 };
 
 export const initializeRuntimeEndpoint = (options: { apiBaseUrl?: string | null; runtimeKey?: string | null } = {}): void => {
-  if (activeApiBaseUrl || activeRuntimeKey) {
+  if (active.apiBaseUrl !== undefined || active.runtimeKey) {
     return;
   }
 
@@ -144,11 +181,12 @@ export const initializeRuntimeEndpoint = (options: { apiBaseUrl?: string | null;
     return;
   }
 
-  activeApiBaseUrl = apiBaseUrl;
-  activeRuntimeKey = options.runtimeKey?.trim() || (sameOrigin(apiBaseUrl, readInjectedLocalOrigin()) ? 'local' : normalizeRuntimeUrlKey(apiBaseUrl));
+  active.retire();
+  active = new HostSession(active.generation, apiBaseUrl,
+    options.runtimeKey?.trim() || (sameOrigin(apiBaseUrl, readInjectedLocalOrigin()) ? 'local' : normalizeRuntimeUrlKey(apiBaseUrl)));
 };
 
-export const switchRuntimeEndpoint = (options: RuntimeEndpointSwitchOptions): void => {
+const commitRuntimeEndpoint = (options: RuntimeEndpointSwitchOptions): void => {
   const apiBaseUrl = options.apiBaseUrl.trim();
   const previousApiBaseUrl = getRuntimeApiBaseUrl();
   const previousRuntimeKey = getRuntimeKey();
@@ -157,9 +195,8 @@ export const switchRuntimeEndpoint = (options: RuntimeEndpointSwitchOptions): vo
   if (typeof window !== 'undefined') {
     window.dispatchEvent(new CustomEvent<RuntimeEndpointChangedDetail>(RUNTIME_ENDPOINT_WILL_CHANGE_EVENT, { detail }));
   }
-  runtimeEndpointGeneration += 1;
-  activeApiBaseUrl = apiBaseUrl;
-  activeRuntimeKey = runtimeKey;
+  active.retire();
+  active = new HostSession(active.generation + 1, apiBaseUrl, runtimeKey);
   if (typeof window !== 'undefined') {
     const runtimeWindow = window as typeof window & {
       __VARIN_API_BASE_URL__?: string;
@@ -189,6 +226,11 @@ export const switchRuntimeEndpoint = (options: RuntimeEndpointSwitchOptions): vo
   }
 };
 
+export const switchRuntimeEndpoint = (options: RuntimeEndpointSwitchOptions): void => {
+  switchRequest += 1;
+  commitRuntimeEndpoint(options);
+};
+
 export const registerRuntimeEndpointSwitchBlocker = (
   blocker: RuntimeEndpointSwitchBlocker,
   options: { phase?: 'guard' | 'cleanup' } = {},
@@ -206,7 +248,12 @@ export const switchRuntimeEndpointSafely = (
     ...(options.requestHeaders ? { requestHeaders: { ...options.requestHeaders } } : {}),
     ...(options.relay ? { relay: structuredClone(options.relay) } : {}),
   };
+  const requestId = ++switchRequest;
+  const assertCurrent = () => {
+    if (requestId !== switchRequest) throw new DOMException('A newer Host selection superseded this switch', 'AbortError');
+  };
   const run = async () => {
+    assertCurrent();
     const apiBaseUrl = requested.apiBaseUrl.trim();
     const detail: RuntimeEndpointChangedDetail = {
       apiBaseUrl,
@@ -220,11 +267,15 @@ export const switchRuntimeEndpointSafely = (
     for (const [blocker, phase] of runtimeEndpointSwitchBlockers) {
       if (phase === 'guard') await blocker(detail);
     }
+    assertCurrent();
     await Promise.all([...runtimeEndpointSwitchBlockers]
       .filter(([, phase]) => phase === 'cleanup')
       .map(([blocker]) => blocker(detail)));
-    await lifecycle?.beforeCommit?.();
-    switchRuntimeEndpoint(requested);
+    assertCurrent();
+    const prepared = lifecycle?.beforeCommit?.();
+    if (prepared) await prepared;
+    assertCurrent();
+    commitRuntimeEndpoint(requested);
   };
   const result = safeSwitchQueue.catch(() => undefined).then(run);
   safeSwitchQueue = result;

@@ -5,7 +5,7 @@ use crate::model::PathState;
 use serde::Deserialize;
 use serde_json::Value;
 
-pub(crate) const KERNEL_PROTOCOL_VERSION: u64 = 98;
+pub(crate) const KERNEL_PROTOCOL_VERSION: u64 = 99;
 pub(crate) const KERNEL_MAX_FRAME_BYTES: usize = 16777216;
 pub(crate) const KERNEL_REQUEST_WINDOW: usize = 256;
 pub(crate) const KERNEL_STREAM_CREDITS: usize = 4;
@@ -2672,6 +2672,7 @@ pub(crate) struct KernelFileApplyParams {
     pub(crate) record_id: Option<String>,
     pub(crate) slot: Option<String>,
     pub(crate) lease_id: Option<String>,
+    pub(crate) expected_revision: Option<String>,
 }
 
 #[derive(Clone, Debug, Deserialize)]
@@ -2728,6 +2729,7 @@ pub(crate) struct KernelFileRenameParams {
     pub(crate) expected_from_json: Option<String>,
     pub(crate) expected_to_json: Option<String>,
     pub(crate) lease_id: Option<String>,
+    pub(crate) expected_revision: Option<String>,
 }
 
 #[derive(Clone, Debug, Deserialize)]

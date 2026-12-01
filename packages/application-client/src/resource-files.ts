@@ -119,12 +119,29 @@ export function createResourceFilesHttpAPI() {
 export interface ResourceAssetOptions { kind: 'raw' | 'serve' | 'office-preview'; expectedRevision?: string }
 export type ResourceOfficeReadInput = Omit<import('@varin/protocol').OfficeReadRequest, 'path' | 'snapshotId'> & { expectedRevision?: string };
 export type ResourceAssetRequest = ResourceFileLocation & { path: string; asset: ResourceAssetOptions | {kind:'office-read';input:ResourceOfficeReadInput} };
-/** Ephemeral URL credentials are derived here, never stored with a file location. */
-export function createResourceAssetUrl(location:ResourceFileLocation,resourceId:string,options:ResourceAssetOptions):string {
-  const token=getRuntimeUrlAuthTokenSync() || '-';
+function resourceAssetPath(location: ResourceFileLocation, resourceId: string, kind: ResourceAssetOptions['kind'], token = '-'): string {
   const encoded=encodeURIComponent(JSON.stringify(location));
   const resource=resourceId.replaceAll('\\','/').split('/').map(encodeURIComponent).join('/');
-  return getRuntimeUrlResolver().api(`/api/resource-assets/${encodeURIComponent(token)}/${encoded}/${options.kind}/${resource}`, options.expectedRevision === undefined ? undefined : {expectedRevision:options.expectedRevision});
+  return `/api/resource-assets/${encodeURIComponent(token)}/${encoded}/${kind}/${resource}`;
+}
+
+/** Ephemeral URL credentials are derived here, never stored with a file location. */
+export function createResourceAssetUrl(location: ResourceFileLocation, resourceId: string, { kind, expectedRevision }: ResourceAssetOptions): string {
+  return getRuntimeUrlResolver().api(resourceAssetPath(location, resourceId, kind, getRuntimeUrlAuthTokenSync() || '-'), { expectedRevision });
+}
+
+/** Explicit reads carry the original location over the selected Host transport. */
+export async function readResourceAsset(location: ResourceFileLocation, resourceId: string, { kind, expectedRevision }: ResourceAssetOptions, signal?: AbortSignal): Promise<Blob> {
+  const generation = getRuntimeEndpointGeneration();
+  const response = await runtimeFetch(resourceAssetPath(location, resourceId, kind), { query: { expectedRevision }, ...(signal ? { signal } : {}) });
+  if (!response.ok) {
+    await response.body?.cancel().catch(() => {});
+    throw new Error(`Resource asset request failed (${response.status})`);
+  }
+  const blob = await response.blob();
+  signal?.throwIfAborted();
+  if (generation !== getRuntimeEndpointGeneration()) throw new DOMException('Host changed', 'AbortError');
+  return blob;
 }
 export async function readResourceOffice(location:ResourceFileLocation,resourceId:string,input:ResourceOfficeReadInput,signal?:AbortSignal):Promise<import('@varin/protocol').OfficeReadResult & {title:string}> {
   const generation=getRuntimeEndpointGeneration();

@@ -2445,6 +2445,10 @@ async function main(options: StartWebUiServerOptions = {}): Promise<WebUiServerC
   documentSources.bindAttachments(threadAttachments);
   app.use(['/api/threads', '/api/interactive-ui'], uiAuthController.requireAuth, createThreadPrincipalMiddleware(agentRuntime,
     req => uiAuthController!.resolveRequestAuth(req), id => hostPrincipals().isOwner(id)));
+  app.get('/api/threads/session-owner', (_request, response) => {
+    response.setHeader('Cache-Control', 'no-store');
+    response.json({ hostId, principalId: currentRequestPrincipal() ?? null });
+  });
   registerThreadAttachmentRoutes(app, threadAttachments, uiAuthController.requireAuth);
   const organizationInitialization = new Map<string | null, Promise<void>>();
   const ensureOrganization = (principalId: string | null): Promise<void> => {
@@ -3715,6 +3719,7 @@ async function main(options: StartWebUiServerOptions = {}): Promise<WebUiServerC
     TUNNEL_MODE_MANAGED_REMOTE,
     ...(host ? { host } : {}),
     port,
+    portFallbacks: options.portFallbacks,
     startupTunnelRequest,
     ...(onTunnelReady ? { onTunnelReady } : {}),
     tunnelRuntimeContext,

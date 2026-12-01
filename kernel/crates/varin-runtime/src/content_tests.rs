@@ -121,6 +121,8 @@ fn garbage_collection_keeps_all_live_chunks_and_removes_only_orphans() {
     let orphan = store
         .save(&json!({"orphan":"uncommitted content"}))
         .unwrap();
+    let orphan_hash = orphan["content_object"].as_str().unwrap();
+    assert!(store.verified_objects().touch(orphan_hash));
     let db = collection_db(&fixture);
     db.execute(
         "INSERT INTO model_steps(id,run_id,state,body) SELECT 'live',id,'prepared',?1 FROM runs LIMIT 1",
@@ -128,6 +130,7 @@ fn garbage_collection_keeps_all_live_chunks_and_removes_only_orphans() {
     )
     .unwrap();
     assert!(collect(&store, &db).unwrap() > 0);
+    assert!(!store.verified_objects().touch(orphan_hash));
     assert_eq!(store.load(&live).unwrap(), large_request());
     assert!(store.load(&orphan).is_err());
     assert_eq!(collect(&store, &db).unwrap(), 0);

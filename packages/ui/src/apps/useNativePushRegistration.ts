@@ -4,6 +4,7 @@ import { getRegisteredRuntimeAPIs } from '@/lib/runtime-api/registry';
 import { getClientPlatform } from '@/lib/platform';
 import { useThreadStore } from '@/stores/useThreadStore';
 import { useUIStore } from '@/stores/useUIStore';
+import { threadDeepLinkHostKey } from './threadDeepLinkNavigation';
 
 /**
  * Registers the native push token with the connected server so the app can
@@ -85,7 +86,7 @@ export const useNativePushRegistration = (options: { enabled: boolean }): void =
           const apis = getRegisteredRuntimeAPIs();
           void apis?.push?.registerApnsToken?.({
             token: token.value,
-            hostKey,
+            hostKey: threadDeepLinkHostKey(hostKey),
             platform: getClientPlatform(),
             environment: getApnsEnvironment(),
           });

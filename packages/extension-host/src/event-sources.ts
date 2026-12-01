@@ -1,4 +1,5 @@
 import { VARIN_EVENTS_CAPABILITY, VARIN_CREDENTIALS_CAPABILITY, type VarinExtensionCatalogSnapshot, type VarinDurableEventSource, type VarinServiceEventContract } from '@varin/extension-contract';
+import { varinHostActivation } from '@varin/extension-builtins';
 export interface DeclaredEventSource {
   extensionId: string;
   serviceId: string;
@@ -12,7 +13,7 @@ export interface DeclaredEventSource {
 /** Current selected declarations only. A short-lived UI notification is not an inbound source. */
 export function declaredEventSources(catalog: VarinExtensionCatalogSnapshot): DeclaredEventSource[] {
   if (!catalog.authoritative) throw new Error('Event source catalog unavailable');
-  return catalog.extensions.flatMap(entry => !entry.manifest.entrypoints?.host ? [] :
+  return catalog.extensions.flatMap(entry => !varinHostActivation(entry) ? [] :
     (entry.manifest.provides?.services ?? []).flatMap(service => Object.entries(service.contract?.events ?? {})
       .flatMap(([event, contract]) => contract.durable ? [{ extensionId: entry.manifest.id,
         serviceId: service.id, version: service.version, event, declaration: contract.durable, contract,

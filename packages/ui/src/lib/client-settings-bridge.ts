@@ -9,9 +9,9 @@
  * wrote — never an assumed success.
  */
 
-import { runtimeFetch, getRuntimeEndpointGeneration, type ThreadIdentity } from '@varin/application-client';
+import { runtimeFetch, getRuntimeEndpointGeneration, SETTINGS_CATALOG, type ThreadIdentity } from '@varin/application-client';
 import { useI18nStore } from '@/lib/i18n';
-import { useUIStore, type FileEditorKeymap } from '@/stores/useUIStore';
+import { commitDevicePreferences, useUIStore, type FileEditorKeymap } from '@/stores/useUIStore';
 import { usePreferencesStore } from '@/stores/usePreferencesStore';
 import { isCapacitorApp } from '@/lib/platform';
 import {
@@ -26,6 +26,7 @@ import { desktopHostsGet, desktopHostsSet } from '@/lib/desktopHosts';
 import { useThreadStore, threadHostKey } from '@/stores/useThreadStore';
 import { ClientSettingConflict, clientSettingSnapshot, synchronousClientSetting, type ClientSettingAuthority } from './client-settings-authority';
 import { openSearchCredentialRequest } from '@/stores/useSearchCredentialRequests';
+import { isDevicePreferenceKey, readDevicePreferences } from './devicePreferences';
 
 const SURFACE_ID_STORAGE_KEY = 'varin.client-surface.window.v1';
 let cachedSurfaceId: string | null = null;
@@ -116,7 +117,28 @@ const uiStoreField = (
   values => { write(boolField(values, 'enabled')); },
 );
 
+const deviceAuthorities: Record<string, ClientSettingAuthority> = {};
+const deviceDefaults: Record<string, Record<string, unknown>> = {};
+for (const entry of SETTINGS_CATALOG) {
+  if (entry.owner !== 'client') continue;
+  const fields = entry.fields ?? (entry.field ? [entry.field] : []);
+  const paths = fields.map(field => field.path);
+  if (!paths.length || !paths.every(isDevicePreferenceKey)) continue;
+  deviceDefaults[entry.id] = Object.fromEntries(paths.map(path => [path, useUIStore.getInitialState()[path]]));
+  deviceAuthorities[entry.id] = synchronousClientSetting(
+    () => Object.fromEntries(paths.map(path => [path, useUIStore.getState()[path]])),
+    values => {
+      const patch = readDevicePreferences(values);
+      if (Object.keys(values).some(path => !paths.includes(path as typeof paths[number]) || !Object.hasOwn(patch, path))) {
+        throw new Error('Invalid device preference for this setting');
+      }
+      commitDevicePreferences(patch);
+    },
+  );
+}
+
 const AUTHORITIES: Record<string, ClientSettingAuthority> = {
+  ...deviceAuthorities,
   'appearance.language': {
     read: async () => ({ locale: useI18nStore.getState().locale }),
     apply: async (values) => {
@@ -241,6 +263,7 @@ const AUTHORITIES: Record<string, ClientSettingAuthority> = {
 };
 
 const CLIENT_DEFAULTS: Record<string, Record<string, unknown>> = {
+  ...deviceDefaults,
   'appearance.window-transparency': { enabled: false },
   'appearance.dock-badge': { enabled: true },
   'appearance.file-editor-keymap': { keymap: 'default' },

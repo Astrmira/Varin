@@ -28,6 +28,18 @@ test('Host changes while loading a catalog suppress the stale notification', asy
   await followThreadDeepLink(intent, runtime);
   expect(runtime.openThread).not.toHaveBeenCalled();
 });
+test('a link issued for another account on the same Host never opens its Thread', async () => {
+  const runtime = fixture();
+  const ownerKey = JSON.stringify(['owner', 'a', 'alice']);
+  const link = { ...intent, hostKey: JSON.stringify(['https://a.test', 'host:a', ownerKey]) };
+  runtime.currentHostKey = () => JSON.stringify(['owner', 'a', 'bob']);
+  await followThreadDeepLink(link, runtime);
+  expect(runtime.loadCatalog).toHaveBeenCalledOnce();
+  expect(runtime.openThread).not.toHaveBeenCalled();
+  runtime.currentHostKey = () => ownerKey;
+  await followThreadDeepLink(link, runtime);
+  expect(runtime.openThread).toHaveBeenCalledOnce();
+});
 test('a newer navigation suppresses an older notification after Host connection', async () => {
   const runtime = fixture(); runtime.isCurrent = () => false;
   await followThreadDeepLink(intent, runtime);

@@ -1,5 +1,5 @@
 import { RunServicesError, parseRunServicesFailureReason } from '@varin/application-client';
-import { runtimeFetch } from '@varin/application-client';
+import { parseSseStream, runtimeFetch } from '@varin/application-client';
 import {
   getRuntimeEndpointGeneration,
   subscribeRuntimeEndpointWillChange,
@@ -38,32 +38,13 @@ const readSseEvents = async <T>(
   listener: (event: T) => void,
   signal: AbortSignal,
 ): Promise<void> => {
-  const reader = response.body?.getReader();
-  if (!reader) throw new RunServicesError('Run event stream is unavailable', { reason: 'failed' });
-  const abortReader = () => { void reader.cancel(signal.reason).catch(() => undefined); };
-  signal.addEventListener('abort', abortReader, { once: true });
-  try {
-    const decoder = new TextDecoder();
-    let buffer = '';
-    while (!signal.aborted) {
-      const { done, value } = await reader.read();
-      if (done || signal.aborted) break;
-      buffer += decoder.decode(value, { stream: true });
-      const chunks = buffer.split('\n\n');
-      buffer = chunks.pop() ?? '';
-      for (const chunk of chunks) {
-        const line = chunk.split('\n').find((entry) => entry.startsWith('data: '));
-        if (!line) continue;
-        const event = JSON.parse(line.slice(6)) as T;
-        if (event && typeof event === 'object' && 'content' in event) continue;
-        listener(event);
-      }
-    }
-  } finally {
-    signal.removeEventListener('abort', abortReader);
-    await reader.cancel().catch(() => undefined);
-    reader.releaseLock();
-  }
+  if (!response.body) throw new RunServicesError('Run event stream is unavailable', { reason: 'failed' });
+  await parseSseStream(response.body, ({ data }) => {
+    if (!data) return;
+    const event = JSON.parse(data) as T;
+    if (event && typeof event === 'object' && 'content' in event) return;
+    listener(event);
+  }, { signal });
 };
 
 export const subscribeRunSse = <T>(
@@ -74,11 +55,10 @@ export const subscribeRunSse = <T>(
 ): Subscription => {
   const generation = getRuntimeEndpointGeneration();
   const controller = new AbortController();
-  if (options?.signal) {
-    if (options.signal.aborted) controller.abort();
-    else options.signal.addEventListener('abort', () => controller.abort(), { once: true });
-  }
-  const unsubscribe = subscribeRuntimeEndpointWillChange(() => controller.abort());
+  const abort = () => controller.abort();
+  if (options?.signal?.aborted) abort();
+  else options?.signal?.addEventListener('abort', abort, { once: true });
+  const unsubscribe = subscribeRuntimeEndpointWillChange(abort);
   void (async () => {
     try {
       assertRunGeneration(generation);
@@ -104,6 +84,7 @@ export const subscribeRunSse = <T>(
     } finally {
       controller.abort();
       unsubscribe();
+      options?.signal?.removeEventListener('abort', abort);
     }
   })();
   return {

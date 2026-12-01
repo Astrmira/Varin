@@ -277,6 +277,8 @@ struct Kernel {
     handshaken: bool,
     initial_message_time: Option<varin_runtime::message_time::MessageTime>,
     file_workers: Vec<(Arc<AtomicBool>, thread::JoinHandle<()>)>,
+    file_io_pool: Option<crate::blocking_pool::BlockingPool>,
+    file_io_jobs: Vec<(Arc<AtomicBool>, crate::blocking_pool::BlockingTask)>,
     #[cfg(test)]
     inventory_traversal_hold: Option<Box<dyn FnOnce() + Send>>,
     #[cfg(test)]
@@ -314,6 +316,12 @@ impl Drop for Kernel {
         for (_, worker) in self.file_workers.drain(..) {
             let _ = worker.join();
         }
+        for (cancel, _) in &self.file_io_jobs {
+            cancel.store(true, Ordering::Release);
+        }
+        for (_, job) in self.file_io_jobs.drain(..) {
+            job.wait();
+        }
     }
 }
 
@@ -336,6 +344,7 @@ impl Kernel {
         for cancelled in self.workspace_tasks.values() { cancelled.store(true, Ordering::Release); }
         for cancelled in self.source_tasks.values() { cancelled.cancel(); }
         for (cancelled, _) in &self.file_workers { cancelled.store(true, Ordering::Release); }
+        for (cancelled, _) in &self.file_io_jobs { cancelled.store(true, Ordering::Release); }
         self.advance_shutdown(completions);
     }
     fn advance_shutdown(&mut self, completions: &mpsc::Sender<WorkerRequest>) {
@@ -344,11 +353,14 @@ impl Kernel {
             || self.storage.as_ref().is_some_and(Storage::file_observation_reads_active) { return; }
         if self.file_workers_draining { return; }
         self.file_workers.retain(|(_,worker)|!worker.is_finished());
-        if !self.file_workers.is_empty() {
+        self.file_io_jobs.retain(|(_,job)|!job.is_finished());
+        if !self.file_workers.is_empty() || !self.file_io_jobs.is_empty() {
             self.file_workers_draining=true;
             let (workers,sender)=(std::mem::take(&mut self.file_workers),completions.clone());
+            let jobs = std::mem::take(&mut self.file_io_jobs);
             thread::spawn(move ||{
                 for (_,worker) in workers {let _=worker.join();}
+                for (_, job) in jobs { job.wait(); }
                 let _=sender.send(WorkerRequest::FileWorkersDrained);
             });
             return;
@@ -380,6 +392,8 @@ impl Kernel {
             handshaken: false,
             initial_message_time: None,
             file_workers: Vec::new(),
+            file_io_pool: None,
+            file_io_jobs: Vec::new(),
             #[cfg(test)]
             inventory_traversal_hold: None,
             #[cfg(test)]
@@ -402,6 +416,13 @@ impl Kernel {
             workspace_idle_pending:false,
             agent_control: crate::agent_runtime::AgentControl::default(),
         }
+    }
+
+    fn file_io_pool(pool: &mut Option<crate::blocking_pool::BlockingPool>) -> Result<&crate::blocking_pool::BlockingPool, KernelError> {
+        if pool.is_none() {
+            *pool = Some(crate::blocking_pool::BlockingPool::new("file-io")?);
+        }
+        Ok(pool.as_ref().expect("file I/O pool is open"))
     }
 
     #[cfg(test)]
@@ -581,9 +602,12 @@ impl Kernel {
                 "handshake is required before requests".to_string(),
             ));
         }
-        if method != "file.writeText" {
-            validate_method_params(method, &params_value)?;
-        }
+        use crate::storage::capture_resources::CaptureRequest;
+        let capture = match method {
+            "file.capture" | "file.captureBatch" => Some(CaptureRequest::from_wire(method, &params_value)?),
+            "file.writeText" => None,
+            _ => { validate_method_params(method, &params_value)?; None }
+        };
         let request_epoch = request
             .get("epoch")
             .and_then(Value::as_str)
@@ -614,7 +638,8 @@ impl Kernel {
         if matches!(method, "text.encodings" | "text.decode" | "text.serialize") {
             if request.get("grantId").is_some() { return Err(KernelError::Authorization("Text codec requires authenticated Host ownership".into())); }
             let (method, request, completed, cancel) = (method.to_owned(), request.clone(), completions.clone(), cancellation.clone());
-            let worker=thread::Builder::new().name("text-codec".into()).spawn(move || {
+            let pool = Self::file_io_pool(&mut self.file_io_pool)?;
+            let worker = pool.submit_tracked(move || {
                 let mut bytes = None;
                 let result=if cancel.load(Ordering::Acquire){Err(KernelError::Cancelled)}else{crate::text::request_with_bytes(&method,params_value,binary.as_ref().map(AsRef::as_ref), &mut bytes)};
                 let result=if cancel.load(Ordering::Acquire){Err(KernelError::Cancelled)}else{result};
@@ -623,9 +648,9 @@ impl Kernel {
                     (result, _) => WorkerRequest::ResourceRequestDone { request, result },
                 };
                 let _=completed.send(done);
-            })?;
-            self.file_workers.retain(|(_, worker)| !worker.is_finished());
-            self.file_workers.push((cancellation,worker));
+            });
+            self.file_io_jobs.retain(|(_, job)| !job.is_finished());
+            self.file_io_jobs.push((cancellation, worker));
             return Ok(None);
         }
         if matches!(method, "model.adapters.publish" | "model.adapters.revoke" | "model.adapters.retain" | "model.adapters.release") {
@@ -716,12 +741,13 @@ impl Kernel {
                 &json!({"workspaceId":params.workspace_id,"rootId":params.root_id,"path":params.path}))?;
             let task = storage.prepare_document_write(params, &grant, cancellation.clone())?;
             let (port, completed, request) = (Self::workspace_port(completions), completions.clone(), request.clone());
-            self.file_workers.retain(|(_, worker)| !worker.is_finished());
-            let worker = thread::Builder::new().name("document-write".into()).spawn(move || {
+            let pool = Self::file_io_pool(&mut self.file_io_pool)?;
+            let worker = pool.submit_tracked(move || {
                 let result = task.run(port).map_err(|failure| failure.error);
                 let _ = completed.send(WorkerRequest::ResourceRequestDone { request, result });
-            })?;
-            self.file_workers.push((cancellation, worker));
+            });
+            self.file_io_jobs.retain(|(_, job)| !job.is_finished());
+            self.file_io_jobs.push((cancellation, worker));
             return Ok(None);
         }
         let (authorized_grant, authorized_params) = storage.authorize(
@@ -763,6 +789,17 @@ impl Kernel {
         if matches!(method, "file.apply" | "file.mkdir" | "file.remove" | "file.rename") {
             let task = storage.prepare_file_effect(method, &authorized_params, &authorized_grant, cancellation.clone())?;
             let (port, completed, request) = (Self::workspace_port(completions), completions.clone(), request.clone());
+            if authorized_params["expectedRevision"].is_string() {
+                // Document mutations already hold a Host-acquired lease.
+                let pool = Self::file_io_pool(&mut self.file_io_pool)?;
+                let job = pool.submit_tracked(move || {
+                    let result = task.run(port);
+                    let _ = completed.send(WorkerRequest::ResourceRequestDone { request, result });
+                });
+                self.file_io_jobs.retain(|(_, job)| !job.is_finished());
+                self.file_io_jobs.push((cancellation, job));
+                return Ok(None);
+            }
             self.file_workers.retain(|(_, worker)| !worker.is_finished());
             let worker = thread::Builder::new().name("file-effect".into()).spawn(move || {
                 let result = task.run(port);
@@ -903,18 +940,20 @@ impl Kernel {
             }
             return Ok(None);
         }
-        if matches!(method, "file.capture" | "file.captureBatch") {
-            if method=="file.capture" {
-                if let Some(receipt)=storage.retained_capture(&authorized_params,&authorized_grant)? {return Ok(Some(response_ok(id,receipt)));}
+        if let Some(capture) = capture {
+            if let CaptureRequest::Single(params) = &capture {
+                if let Some(receipt) = storage.retained_capture(params, &authorized_grant)? { return Ok(Some(response_ok(id, receipt))); }
             }
-            let prepared=storage.prepare_capture_resolution(method,&authorized_params,&authorized_grant,cancellation.clone())?;
+            let prepared = storage.prepare_capture_request(capture, &authorized_grant, cancellation.clone())?;
             let (request,completed)=(request.clone(),completions.clone());
-            let worker=thread::Builder::new().name("capture-admission".into()).spawn(move ||{
+            let pool = Self::file_io_pool(&mut self.file_io_pool)?;
+            let worker = pool.submit_tracked(move ||{
                 let result=std::panic::catch_unwind(std::panic::AssertUnwindSafe(||prepared.resolve()))
                     .unwrap_or_else(|_|Err(KernelError::Storage("Capture admission worker panicked".into())));
                 let _=completed.send(WorkerRequest::CaptureResolved{request,prepared,result});
-            })?;
-            self.file_workers.push((cancellation,worker));
+            });
+            self.file_io_jobs.retain(|(_, job)| !job.is_finished());
+            self.file_io_jobs.push((cancellation,worker));
             return Ok(None);
         }
         if method == "file.materializedView.prepare" {
@@ -1120,6 +1159,7 @@ impl Kernel {
             request["method"].as_str().unwrap_or_default(),
             &request["params"],
         )?;
+        let pool = Self::file_io_pool(&mut self.file_io_pool)?;
         let task = storage.finish_capture_resolution(prepared, resolved?, &grant)?;
         let cancellation = task.cancellation();
         #[cfg(test)]
@@ -1130,13 +1170,8 @@ impl Kernel {
             }
             task
         };
-        let lease_id = task.lease_id().to_string();
         let completed = completions.clone();
-        self.file_workers
-            .retain(|(_, worker)| !worker.is_finished());
-        let spawned = thread::Builder::new()
-            .name("file-capture".into())
-            .spawn(move || {
+        let job = pool.submit_tracked(move || {
                 if task.store() {
                     let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
                         task.hash_sources()
@@ -1161,14 +1196,9 @@ impl Kernel {
                         result,
                     });
                 }
-            });
-        match spawned {
-            Ok(worker) => self.file_workers.push((cancellation, worker)),
-            Err(error) => {
-                storage.finish_retained_file_lease(&lease_id);
-                return Err(error.into());
-            }
-        }
+        });
+        self.file_io_jobs.retain(|(_, job)| !job.is_finished());
+        self.file_io_jobs.push((cancellation, job));
         Ok(())
     }
 
@@ -1194,19 +1224,20 @@ impl Kernel {
                 return Err(KernelError::Authorization("grant is revoked".into()));
             }
             let hashed = result?;
+            let pool = Self::file_io_pool(&mut self.file_io_pool)?;
             storage.retain_capture_objects(&mut task, &hashed, &grant)?;
             let cancellation = task.cancellation();
             // Queued completion may be consumed before this worker tail returns.
             let retention = task.retain_worker_objects();
             let completed = completions.clone();
-            self.file_workers.retain(|(_, worker)| !worker.is_finished());
-            let worker = thread::Builder::new().name("file-capture".into()).spawn(move || {
+            let worker = pool.submit_tracked(move || {
                 let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| task.finish_sources(hashed)))
                     .unwrap_or_else(|_| Err(KernelError::Storage("capture worker panicked".into())));
                 let _ = completed.send(WorkerRequest::CaptureDone { request, task, result });
                 drop(retention);
-            })?;
-            self.file_workers.push((cancellation, worker));
+            });
+            self.file_io_jobs.retain(|(_, job)| !job.is_finished());
+            self.file_io_jobs.push((cancellation, worker));
             Ok(())
         })();
         if continued.is_err() {

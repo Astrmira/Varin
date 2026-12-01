@@ -9,7 +9,6 @@ vi.mock('@varin/application-client', () => ({
   getRuntimeEndpointGeneration: vi.fn(() => 1),
   runtimeFetch: vi.fn(),
   initializeRuntimeEndpoint: vi.fn(),
-  installRuntimeFetchBridge: vi.fn(),
   refreshLocalRuntimeUrlAuthToken: vi.fn(() => Promise.resolve()),
   refreshRuntimeUrlAuthToken: vi.fn(() => Promise.resolve()),
   registerRelayTunnelLifecycle: vi.fn(),

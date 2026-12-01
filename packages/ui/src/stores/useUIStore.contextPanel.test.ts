@@ -1,9 +1,17 @@
 import { beforeEach, describe, expect, test, vi } from 'vitest';
 import * as browserPages from '@/lib/browser-page';
 import { getContextRailMode, sortContextSurfaces } from '../lib/surfaces/registry';
-import { useUIStore } from './useUIStore';
+import { restoreContextPanelHistory, useUIStore } from './useUIStore';
+import { getDeferredSafeStorage } from './utils/safeStorage';
+
+const restoreSavedPanelHistory = (panels: unknown) => {
+  getDeferredSafeStorage().setItem('varin.context-panels.v1:layout-restore', JSON.stringify(panels));
+  restoreContextPanelHistory('layout-restore');
+  return useUIStore.getState().contextPanelByDirectory;
+};
 
 beforeEach(() => {
+  restoreContextPanelHistory('layout-test');
   useUIStore.setState({ contextPanelByDirectory: {}, contextRailOrder: [] });
 });
 
@@ -25,17 +33,36 @@ describe('useUIStore context panel tabs', () => {
     useUIStore.getState().openContextBrowser(directory, 'http://localhost:3000');
     const current = useUIStore.getState();
     const browser = current.contextPanelByDirectory[directory]!.tabs[0]!;
-    const restored = useUIStore.persist.getOptions().merge!({
-      contextRailOrder: ['preview', 'activity', 'browser'],
-      contextPanelByDirectory: {
-        [directory]: { isOpen: true, activeTabId: 'activity', tabs: [browser, { mode: 'preview', targetPath: 'http://localhost:5173' }, { mode: 'activity' }] },
-        '/empty': { isOpen: true, activeTabId: 'activity', tabs: [{ mode: 'activity' }] },
-      },
+    const restored = restoreSavedPanelHistory({
+      [directory]: { isOpen: true, activeTabId: 'activity', tabs: [browser, { mode: 'preview', targetPath: 'http://localhost:5173' }, { mode: 'activity' }] },
+      '/empty': { isOpen: true, activeTabId: 'activity', tabs: [{ mode: 'activity' }] },
+    });
+    expect(restored[directory]?.tabs).toEqual([browser]);
+    expect(restored[directory]?.activeTabId).toBe(browser.id);
+    expect(restored['/empty']).toMatchObject({ isOpen: false, activeTabId: null, tabs: [] });
+    const settings = useUIStore.persist.getOptions().merge!({ contextRailOrder: ['preview', 'activity', 'browser'] }, current);
+    expect(settings.contextRailOrder).toEqual(['browser']);
+  });
+
+  test('separates identical directory paths on different Hosts and ignores unscoped legacy history', () => {
+    const directory = '/repo';
+    const store = useUIStore.getState();
+    store.openContextPanelTab(directory, { mode: 'git' });
+    store.setContextPanelWidth(directory, 'git', 500);
+    restoreContextPanelHistory('layout-other');
+    expect(useUIStore.getState().contextPanelByDirectory[directory]).toBeUndefined();
+    useUIStore.getState().openContextPanelTab(directory, { mode: 'tree' });
+    restoreContextPanelHistory('layout-test');
+    expect(useUIStore.getState().contextPanelByDirectory[directory]).toMatchObject({ activeTabId: 'git', widthByMode: { git: 500 } });
+
+    const current = useUIStore.getState();
+    const merged = useUIStore.persist.getOptions().merge!({
+      contextPanelByDirectory: { '/legacy': current.contextPanelByDirectory[directory] },
     }, current);
-    expect(restored.contextPanelByDirectory[directory]?.tabs).toEqual([browser]);
-    expect(restored.contextPanelByDirectory[directory]?.activeTabId).toBe(browser.id);
-    expect(restored.contextPanelByDirectory['/empty']).toMatchObject({ isOpen: false, activeTabId: null, tabs: [] });
-    expect(restored.contextRailOrder).toEqual(['browser']);
+    expect(merged.contextPanelByDirectory).toBe(current.contextPanelByDirectory);
+    expect(merged.contextPanelByDirectory['/legacy']).toBeUndefined();
+    restoreContextPanelHistory('layout-other');
+    expect(useUIStore.getState().contextPanelByDirectory[directory]?.activeTabId).toBe('tree');
   });
 
   test('updates readOnly when an existing chat tab is reopened', () => {
@@ -70,11 +97,9 @@ describe('useUIStore context panel tabs', () => {
     const current = useUIStore.getState();
     const panel = current.contextPanelByDirectory[directory]!;
     const legacy = { ...panel.tabs[0]!, id: 'threads:old-thread', dedupeKey: 'old-thread' };
-    const restored = useUIStore.persist.getOptions().merge!({
-      contextPanelByDirectory: {
-        [directory]: { ...panel, activeTabId: legacy.id, tabs: [legacy, ...panel.tabs] },
-      },
-    }, current).contextPanelByDirectory[directory]!;
+    const restored = restoreSavedPanelHistory({
+      [directory]: { ...panel, activeTabId: legacy.id, tabs: [legacy, ...panel.tabs] },
+    })[directory]!;
     expect(restored.activeTabId).toBe('threads');
     const rooms = restored.tabs.filter(tab => tab.mode === 'threads');
     expect(rooms).toHaveLength(1);
@@ -324,8 +349,8 @@ test('retains an exact connected-browser binding across layout restore and clear
   store.openContextPanelTab('/workspace', { mode: 'browser', browserBinding, dedupeKey: 'resource:original', targetPath: 'https://original.test' });
   const current = useUIStore.getState();
   const panel = current.contextPanelByDirectory['/workspace']!;
-  const restored = useUIStore.persist.getOptions().merge!({ contextPanelByDirectory: { '/workspace': panel } }, current);
-  expect(restored.contextPanelByDirectory['/workspace']!.tabs[0]!.browserBinding).toEqual(browserBinding);
+  const restored = restoreSavedPanelHistory({ '/workspace': panel });
+  expect(restored['/workspace']!.tabs[0]!.browserBinding).toEqual(browserBinding);
   store.setContextBrowserBinding('/workspace', panel.activeTabId!, undefined);
   expect(useUIStore.getState().contextPanelByDirectory['/workspace']!.tabs[0]!.browserBinding).toBeUndefined();
 });

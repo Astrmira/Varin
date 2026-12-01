@@ -1,6 +1,7 @@
 import type { ContentReferenceInput } from './content-reference.js';
 import type { Attachment, AttachmentSelection, TodoItem } from '@varin/protocol';
 import { runtimeFetch } from './transport/runtime-fetch.js';
+import { parseSseStream } from './transport/sse-stream.js';
 import {
   getRuntimeEndpointGeneration,
   subscribeRuntimeEndpointWillChange,
@@ -641,30 +642,10 @@ export function createExternalAgentsHttpAPI(generation = getRuntimeEndpointGener
               headers: { Accept: 'text/event-stream' },
             });
             if (!response.ok || !response.body) throw new Error('External Agent observation is unavailable');
-            const reader = response.body.getReader(),
-              decoder = new TextDecoder();
-            let buffer = '';
-            try {
-              for (;;) {
-                const part = await reader.read();
-                if (part.done) throw new Error('External Agent observation disconnected');
-                buffer += decoder.decode(part.value, { stream: true });
-                let boundary;
-                while ((boundary = buffer.indexOf('\n\n')) >= 0) {
-                  const frame = buffer.slice(0, boundary);
-                  buffer = buffer.slice(boundary + 2);
-                  const data = frame
-                    .split('\n')
-                    .filter((line) => line.startsWith('data: '))
-                    .map((line) => line.slice(6))
-                    .join('\n');
-                  if (data) listener(JSON.parse(data) as ExternalObservation);
-                }
-              }
-            } finally {
-              await reader.cancel().catch(() => {});
-              reader.releaseLock();
-            }
+            await parseSseStream(response.body, ({ data }) => {
+              if (data) listener(JSON.parse(data) as ExternalObservation);
+            }, { signal: controller.signal });
+            if (!controller.signal.aborted) throw new Error('External Agent observation disconnected');
           } catch (error) {
             if (!controller.signal.aborted)
               listener({

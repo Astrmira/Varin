@@ -1,8 +1,8 @@
 import { enableParkingObservations, tryObservationFetch } from './observation-transport.js';
-import { getActiveRelayTunnel, type RelayTunnelFetchClient } from './relay-provider.js';
+import { getActiveRelayTunnel } from './relay-provider.js';
 import { buildRuntimeAuthHeaders } from './runtime-auth.js';
 import { getRuntimeUrlResolver, type RuntimeUrlQuery } from './runtime-url.js';
-import { getRuntimeEndpointGeneration } from './runtime-switch.js';
+import { getActiveHostSession, getRuntimeEndpointGeneration } from './runtime-switch.js';
 
 /**
  * Base URL used for parsing tunnel paths. The relay tunnel client
@@ -16,16 +16,13 @@ export interface RuntimeFetchOptions extends RequestInit {
 }
 
 type FetchDelegate = (input: RequestInfo | URL, init?: RequestInit) => Promise<Response>;
-let nativeFetchDelegate: FetchDelegate | null = null;
-
-// Host-local APIs must not follow the selected remote Host resolver. The
-// runtime bridge retains the browser's original fetch here before patching
-// window.fetch, giving those APIs one explicit, testable transport boundary.
+// Explicit URLs for Host-local APIs preserve their own origin and credentials.
+// They can still share the local observation connection.
 export const fetchWithoutRuntimeRouting: FetchDelegate = async (input, init) => {
   const observation = tryObservationFetch(input, init);
   if (observation) return observation;
   const generation = getRuntimeEndpointGeneration();
-  const response = await (nativeFetchDelegate ?? globalThis.fetch.bind(globalThis))(input, init);
+  const response = await globalThis.fetch(input, init);
   if (typeof window !== 'undefined' && response.headers.get('x-varin-host-parking') === 'enabled') {
     try {
       const endpoint = new URL(input instanceof Request ? input.url : input.toString(), window.location.href);
@@ -79,17 +76,6 @@ const isActiveRuntimeServiceUrl = (url: URL): boolean => {
     const mountPath = base.pathname.slice(0, -'/api'.length);
     if (mountPath && !url.pathname.startsWith(`${mountPath}/`)) return false;
     return shouldResolveApiPath(url.pathname.slice(mountPath.length));
-  } catch {
-    return false;
-  }
-};
-
-const shouldResolveFetchInput = (input: string): boolean => {
-  if (shouldResolveApiPath(input)) return true;
-  if (!/^[a-z][a-z\d+.-]*:\/\//i.test(input)) return false;
-  try {
-    const url = new URL(input);
-    return isCurrentWindowUrl(url) && shouldResolveApiPath(url.pathname);
   } catch {
     return false;
   }
@@ -215,28 +201,6 @@ const extractRelayPath = (input: string | URL | Request, query?: RuntimeUrlQuery
   }
 };
 
-const tryRelayFetch = async (
-  input: string | URL | Request,
-  requestInit: RequestInit,
-  query?: RuntimeUrlQuery,
-): Promise<Response | null> => {
-  const generation = getRuntimeEndpointGeneration();
-  const relay = getActiveRelayTunnel();
-  if (!relay) return null;
-  const path = extractRelayPath(input, query);
-  if (path === null) return null;
-  const inputHeaders = input instanceof Request ? input.headers : undefined;
-  const headers = await mergeHeaders(inputHeaders, requestInit.headers, true);
-  if (generation !== getRuntimeEndpointGeneration()) throw new Error('Application Host changed before request dispatch');
-  if (input instanceof Request) {
-    // Forward the Request itself — the tunnel reads its method/body/signal
-    // natively (incl. stream bodies). Re-wrapping as `new Request(path, input)`
-    // throws on a stream body without duplex:'half'.
-    return relay.fetch(input, { ...requestInit, headers });
-  }
-  return relay.fetch(path, { ...requestInit, headers });
-};
-
 const resolveRuntimeFetchInput = (input: string | URL | Request, query?: RuntimeUrlQuery): string | URL | Request => {
   if (typeof input === 'string') {
     return buildRuntimeFetchUrl(input, query);
@@ -264,22 +228,20 @@ const resolveRuntimeFetchInput = (input: string | URL | Request, query?: Runtime
 // requests — it never serves a stale/cached response.
 // ---------------------------------------------------------------------------
 const COALESCE_READ_PATH = /\/api\/(config|path|app\/agents|agent|project|command)(\b|\/|\?|$)/;
-const READ_COALESCE = new Map<string, Promise<Response>>();
-const RELAY_READ_COALESCE = new WeakMap<RelayTunnelFetchClient, Map<string, Promise<Response>>>();
-
-const coalesceReadKey = (method: string, url: string, hasSignal: boolean, generation: number, headers: Headers, init: RequestInit): string | null => {
+const coalesceReadKey = (method: string, url: string, hasSignal: boolean, headers: Headers, init: RequestInit): string | null => {
   if (hasSignal) return null;
   if (method !== 'GET') return null;
   if (init.body != null) return null;
   if (url.includes('/event')) return null;
   if (!COALESCE_READ_PATH.test(url)) return null;
-  return JSON.stringify([generation, method, url, [...headers], init.cache, init.credentials,
+  return JSON.stringify([method, url, [...headers], init.cache, init.credentials,
     init.integrity, init.keepalive, init.mode, init.priority, init.redirect, init.referrer, init.referrerPolicy]);
 };
 
 export const runtimeFetch = async (input: string | URL | Request, init: RuntimeFetchOptions = {}): Promise<Response> => {
-  const generation = getRuntimeEndpointGeneration();
-  const { query, ...requestInit } = init;
+  const session = getActiveHostSession();
+  const { query, ...originalInit } = init;
+  let requestInit = originalInit;
 
   // Resolve the transport once — relay tunnel or network — then apply the SAME
   // read-coalescing to both. On a relay the tunnel is bandwidth/latency-bound, so
@@ -291,12 +253,11 @@ export const runtimeFetch = async (input: string | URL | Request, init: RuntimeF
   let url: string;
   let method: string;
   let headers: Headers;
-  let reads = READ_COALESCE;
+  let owned: boolean;
   if (relay && relayPath !== null) {
+    owned = true;
     const inputHeaders = input instanceof Request ? input.headers : undefined;
     headers = await mergeHeaders(inputHeaders, requestInit.headers, true);
-    reads = RELAY_READ_COALESCE.get(relay) ?? new Map<string, Promise<Response>>();
-    RELAY_READ_COALESCE.set(relay, reads);
     doFetch = input instanceof Request
       ? () => relay.fetch(input, { ...requestInit, headers })
       : () => relay.fetch(relayPath, { ...requestInit, headers });
@@ -305,7 +266,8 @@ export const runtimeFetch = async (input: string | URL | Request, init: RuntimeF
   } else {
     const resolvedInput = resolveRuntimeFetchInput(input, query);
     const inputHeaders = resolvedInput instanceof Request ? resolvedInput.headers : undefined;
-    headers = await mergeHeaders(inputHeaders, requestInit.headers, shouldAttachRuntimeAuth(resolvedInput));
+    owned = shouldAttachRuntimeAuth(resolvedInput);
+    headers = await mergeHeaders(inputHeaders, requestInit.headers, owned);
     doFetch = resolvedInput instanceof Request
       ? () => fetchWithoutRuntimeRouting(new Request(resolvedInput, { ...requestInit, headers }))
       : () => fetchWithoutRuntimeRouting(resolvedInput, { ...requestInit, headers });
@@ -319,15 +281,20 @@ export const runtimeFetch = async (input: string | URL | Request, init: RuntimeF
   }
 
   // Authentication may await a platform provider. Do not dispatch old work with another Host's auth.
-  if (generation !== getRuntimeEndpointGeneration()) throw new Error('Application Host changed before request dispatch');
+  if (owned && session !== getActiveHostSession()) throw new Error('Application Host changed before request dispatch');
 
   // A Request always carries a (possibly default) signal; treat any Request, or
   // an explicit init.signal, as "has signal" and skip coalescing for safety.
   const hasSignal = requestInit.signal != null || input instanceof Request;
 
-  const key = coalesceReadKey(method, url, hasSignal, generation, headers, requestInit);
+  const key = owned ? coalesceReadKey(method, url, hasSignal, headers, requestInit) : null;
+  if (owned && (method === 'GET' || method === 'HEAD')) {
+    const signal = requestInit.signal ?? (input instanceof Request ? input.signal : undefined);
+    requestInit = { ...requestInit, signal: signal ? AbortSignal.any([signal, session.controller.signal]) : session.controller.signal };
+  }
   if (!key) return doFetch();
 
+  const reads = session.readsFor(relayPath !== null ? relay : null);
   const existing = reads.get(key);
   if (existing) return existing.then((res) => res.clone());
 
@@ -338,37 +305,4 @@ export const runtimeFetch = async (input: string | URL | Request, init: RuntimeF
     () => reads.delete(key),
   );
   return pending.then((res) => res.clone());
-};
-
-let runtimeFetchBridgeInstalled = false;
-
-export const installRuntimeFetchBridge = (): void => {
-  if (runtimeFetchBridgeInstalled || typeof window === 'undefined') return;
-  runtimeFetchBridgeInstalled = true;
-
-  const nativeFetch = window.fetch.bind(window);
-  nativeFetchDelegate = nativeFetch;
-  window.fetch = async (input: RequestInfo | URL, init?: RequestInit): Promise<Response> => {
-    const generation = getRuntimeEndpointGeneration();
-    const raw = input instanceof Request ? input.url : String(input);
-    const resolve = shouldResolveFetchInput(raw);
-    let active = false;
-    if (!resolve) {
-      try { active = isActiveRuntimeServiceUrl(new URL(raw)); } catch { /* Not an absolute runtime URL. */ }
-    }
-    const relayResponse = await tryRelayFetch(input, init ?? {});
-    if (relayResponse) return relayResponse;
-    if (!resolve && !active) return fetchWithoutRuntimeRouting(input, init);
-
-    const headers = await mergeHeaders(input instanceof Request ? input.headers : undefined, init?.headers);
-    // The global bridge has the same dispatch boundary as runtimeFetch. Do not
-    // resolve the old caller's mutation with a newer Host or its credentials.
-    if (generation !== getRuntimeEndpointGeneration()) throw new Error('Application Host changed before request dispatch');
-    const target = resolve ? buildRuntimeFetchUrl(raw) : raw;
-    if (input instanceof Request) {
-      const request = target === input.url ? input : new Request(target, input);
-      return fetchWithoutRuntimeRouting(new Request(request, { ...init, headers }));
-    }
-    return fetchWithoutRuntimeRouting(resolve ? target : input, { ...init, headers });
-  };
 };

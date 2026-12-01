@@ -22,7 +22,7 @@ Web / Electron / Mobile renderer
       private Knowledge owner + separate derived-semantic owner
 ```
 
-- **`application-client`** defines framework-neutral APIs, DTOs, and typed failures; **`protocol`** holds shared domain/surface types. The private Rust wire is generated from [kernel/protocol/schema.json](../kernel/protocol/schema.json) and is never exposed as a generic renderer RPC passthrough.
+- **`application-client`** defines framework-neutral APIs, DTOs, and typed failures. Its active connection owns in-flight reads and the identity reported by the authenticated Host. Reads coalesce only within the same connection and transport. **`protocol`** holds shared domain and surface types. The private Rust wire is generated from [kernel/protocol/schema.json](../kernel/protocol/schema.json).
 - **`ui`** owns React presentation, Thread projections, the client Document Registry, and editor groups — never direct file writes, credentials, or durable execution.
 - **`web`** is the Application Host. Electron embeds the same Host and adds native shell, preload, browser views (`WebContentsView`), notifications, and updates; mobile connects to a Host over HTTP/WS or relay.
 - **Browser Use & Office**: Embedded Browser Use is owned by Electron's trusted `BrowserOwner` (remote Hosts without it never borrow local browser login state). Office conversion (DOCX/XLSX/PPTX) runs in Host and commits output via native file transactions.
@@ -44,11 +44,18 @@ Each state domain has a single authoritative writer:
 | Environment captures, frozen model representations, input cursors | Rust Catalog / ContentStore |
 | Plans, Bot knowledge, symbol graph | Private KnowledgeStore writer |
 | Semantic vectors & indexes | Separate derived-semantic process |
+| Semantic inference receipts | SQLite inference ledger in the semantic storage worker |
+| Unsent conversation text | Client composer storage, scoped to the authenticated Host, principal, and conversation |
 | Shell selection, layout & transient UI state | UI kernel & active shell extension |
 
-Catalog ([catalog.rs](../kernel/crates/varin-runtime/src/catalog.rs)) and Storage ([storage/core.rs](../kernel/crates/varin-kernel/src/storage/core.rs)) are separate storage domains with independent schemas and format checks; Storage has no older-format upgrade chain.
+Catalog and kernel Storage have independent schemas and format checks. Storage upgrades format 22 to 23 in one SQLite transaction. New workspace metadata leaves reference typed payloads in the same database. The reader resolves existing immutable roots using their original identifiers, including roots retained only by pins. Collection follows the immutable tree and removes a typed payload with its last leaf. [Catalog](../kernel/crates/varin-runtime/src/catalog.rs) · [Storage](../kernel/crates/varin-kernel/src/storage/core.rs)
 
 Project registrations live in Application Host Settings (shared across clients of that Host); Catalog conversation organization references only `projectId` per authenticated principal. `ProjectEntry.source` binds a `SourceResourceOwner` + target workspace ID (defaulting to local); identical names or paths on different Hosts are never merged.
+
+The authenticated Thread identity endpoint lets the client recognize the same Host through a
+different address or relay. A connection switch runs the current editor's save barrier, flushes
+unsent composer text, retires the old connection's reads, and restores data for the selected
+owner. Dispatched work continues on its original Host. Older Hosts use their connection scope.
 
 ## Admission, Execution & Observation
 

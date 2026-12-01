@@ -3,7 +3,7 @@ import { DEFAULT_CHAT_CONTENT_WIDTH, isChatContentWidth } from '@varin/applicati
 import { create } from 'zustand';
 import { devtools, persist } from 'zustand/middleware';
 import type { SidebarSection } from '@/constants/sidebar';
-import { createDeferredSafeJSONStorage } from './utils/safeStorage';
+import { createDeferredSafeJSONStorage, getDeferredSafeStorage } from './utils/safeStorage';
 import { clearUnsentComposers } from './utils/unsentComposerStorage';
 import type { RecentPointer } from '@/lib/motion/pointer';
 import { CONTEXT_SURFACES, getContextRailMode } from '@/lib/surfaces/registry';
@@ -11,7 +11,9 @@ import { SEMANTIC_TYPOGRAPHY, getTypographyVariable, type SemanticTypographyKey 
 import type { ShortcutCombo } from '@/lib/shortcuts';
 import type { DraftStarterRef } from '@/lib/draftStarters';
 import { DEFAULT_MONO_FONT, DEFAULT_UI_FONT, type MonoFontOption, type UiFontOption } from '@/lib/fontOptions';
-import { getStoredMobileKeyboardMode, type MobileKeyboardMode } from '@/lib/mobileKeyboardMode';
+import type { MobileKeyboardMode } from '@/lib/mobileKeyboardMode';
+import { hydrateDevicePreferences, omitDevicePreferences, saveChangedDevicePreferences, saveDevicePreferences } from '@/lib/devicePreferences';
+import { applyAuthoritativeSettings, isApplyingAuthoritativeSettings } from '@/lib/settingsApplication';
 import { getRuntimeKey } from '@varin/application-client';
 import { closeEmbeddedBrowserPage } from '@/lib/browser-page';
 import type { TerminalShell } from '@varin/application-client';
@@ -106,6 +108,7 @@ type ContextPanelDirectoryState = {
   widthByMode: Partial<Record<ContextPanelMode, number>>;
   touchedAt: number;
 };
+type ContextPanelHistory = Record<string, ContextPanelDirectoryState>;
 
 type PendingFileNavigation = {
   path: string;
@@ -142,6 +145,9 @@ const runtimeMemoryKey = (value?: string | null): string => {
   const key = (value ?? getRuntimeKey()).trim();
   return key || 'default';
 };
+
+let contextPanelRuntimeKey: string | undefined;
+const contextPanelStorageKey = (runtimeKey: string) => `varin.context-panels.v1:${runtimeKey}`;
 
 // Shared with rail/panel consumers so contextPanelByDirectory lookups agree on keys.
 export const normalizeContextPanelDirectoryKey = (value: string): string => normalizeDirectoryPath(value);
@@ -376,6 +382,29 @@ const resolveActiveContextPanelTabID = (tabs: ContextPanelTab[], activeTabId: st
   return tabs[tabs.length - 1].id;
 };
 
+const readContextPanelHistory = (runtimeKey: string): ContextPanelHistory => {
+  const stored = getDeferredSafeStorage().getItem(contextPanelStorageKey(runtimeKey));
+  if (!stored) return {};
+  let panels: ContextPanelHistory;
+  try {
+    panels = JSON.parse(stored) as ContextPanelHistory;
+    if (!panels || typeof panels !== 'object' || Array.isArray(panels)) return {};
+  } catch {
+    return {};
+  }
+  return Object.fromEntries(Object.entries(panels).map(([directory, panel]) => {
+    const tabs = sanitizeContextPanelTabs(panel?.tabs, true);
+    const savedTabId = panel?.activeTabId ?? null;
+    const activeTabId = typeof savedTabId === 'string' && savedTabId.startsWith('threads:') ? 'threads' : savedTabId;
+    return [directory, {
+      ...panel,
+      tabs,
+      activeTabId: resolveActiveContextPanelTabID(tabs, activeTabId),
+      isOpen: Boolean(panel?.isOpen && tabs.length),
+    }];
+  }));
+};
+
 const touchContextPanelState = (prev?: ContextPanelDirectoryState): ContextPanelDirectoryState => {
   if (prev) {
     const tabs = sanitizeContextPanelTabs(prev.tabs);
@@ -532,7 +561,7 @@ interface UIStore {
   isSidebarOpen: boolean;
   sidebarWidth: number;
   hasManuallyResizedLeftSidebar: boolean;
-  contextPanelByDirectory: Record<string, ContextPanelDirectoryState>;
+  contextPanelByDirectory: ContextPanelHistory;
   contextRailOrder: string[];
   isContextRailOpen: boolean;
   agentWorkbenchProfileByHost: Record<string, string>;
@@ -948,7 +977,7 @@ export const useUIStore = create<UIStore>()(
         padding: 100,
         cornerRadius: 18,
         inputBarOffset: 0,
-        mobileKeyboardMode: getStoredMobileKeyboardMode(),
+        mobileKeyboardMode: 'resize-content',
         favoriteModels: [],
         hiddenModels: [],
         providerOrder: [],
@@ -1503,6 +1532,7 @@ export const useUIStore = create<UIStore>()(
         restoreForRuntimeSwitch: (runtimeKey?: string | null) => {
           const restored = activeMainTabByRuntime.get(runtimeMemoryKey(runtimeKey)) ?? 'chat';
           set({ activeMainTab: restored });
+          restoreContextPanelHistory(runtimeKey);
         },
 
         setPendingDiffFile: (filePath, staged = false, scope = null) => {
@@ -2303,23 +2333,14 @@ export const useUIStore = create<UIStore>()(
             : {};
           return {
             ...current,
-            ...saved,
-            contextPanelByDirectory: Object.fromEntries(
-              Object.entries(saved.contextPanelByDirectory ?? current.contextPanelByDirectory).map(([directory, panel]) => {
-                const tabs = sanitizeContextPanelTabs(panel?.tabs, true);
-                const savedTabId = panel?.activeTabId ?? null;
-                const activeTabId = typeof savedTabId === 'string' && savedTabId.startsWith('threads:') ? 'threads' : savedTabId;
-                return [directory, {
-                  ...panel,
-                  tabs,
-                  activeTabId: resolveActiveContextPanelTabID(tabs, activeTabId),
-                  isOpen: Boolean(panel?.isOpen && tabs.length),
-                }];
-              }),
-            ),
+            ...omitDevicePreferences(saved),
+            ...hydrateDevicePreferences(saved),
+            terminalShell: current.terminalShell,
+            terminalLoginShells: current.terminalLoginShells,
+            // Legacy history only recorded paths, so its Host cannot be inferred.
+            contextPanelByDirectory: current.contextPanelByDirectory,
             contextRailOrder: (saved.contextRailOrder ?? current.contextRailOrder)
               .filter(id => CONTEXT_SURFACES.some(surface => surface.id === id)),
-            chatContentWidth: isChatContentWidth(saved.chatContentWidth) ? saved.chatContentWidth : DEFAULT_CHAT_CONTENT_WIDTH,
             motionPreference: isMotionPreference(saved.motionPreference) ? saved.motionPreference : current.motionPreference,
             fileEditorSettings: normalizeFileEditorSettings(
               saved.fileEditorSettings,
@@ -2331,7 +2352,6 @@ export const useUIStore = create<UIStore>()(
           theme: state.theme,
           isSidebarOpen: state.isSidebarOpen,
           sidebarWidth: state.sidebarWidth,
-          contextPanelByDirectory: state.contextPanelByDirectory,
           contextRailOrder: state.contextRailOrder,
           isContextRailOpen: state.isContextRailOpen,
           agentWorkbenchProfileByHost: state.agentWorkbenchProfileByHost,
@@ -2361,23 +2381,13 @@ export const useUIStore = create<UIStore>()(
           showDeletionDialog: state.showDeletionDialog,
           serverPermissionAutoAcceptEnabled: state.serverPermissionAutoAcceptEnabled,
           autoDeleteEnabled: state.autoDeleteEnabled,
-          autoSaveEnabled: state.autoSaveEnabled,
           autoDeleteAfterDays: state.autoDeleteAfterDays,
           sessionRetentionAction: state.sessionRetentionAction,
           recoveryPreference: state.recoveryPreference,
           autoDeleteLastRunAt: state.autoDeleteLastRunAt,
           messageLimit: state.messageLimit,
-          fontSize: state.fontSize,
           globalDraftStarters: state.globalDraftStarters,
-          terminalFontSize: state.terminalFontSize,
-          terminalShell: state.terminalShell,
-          terminalLoginShells: state.terminalLoginShells,
-          editorFontSize: state.editorFontSize,
           fileEditorSettings: state.fileEditorSettings,
-          uiFont: state.uiFont,
-          monoFont: state.monoFont,
-          padding: state.padding,
-          cornerRadius: state.cornerRadius,
           favoriteModels: state.favoriteModels,
           hiddenModels: state.hiddenModels,
           providerOrder: state.providerOrder,
@@ -2385,9 +2395,7 @@ export const useUIStore = create<UIStore>()(
           recentModels: state.recentModels,
           recentAgents: state.recentAgents,
           recentEfforts: state.recentEfforts,
-          diffLayoutPreference: state.diffLayoutPreference,
           diffWrapLines: state.diffWrapLines,
-          gitChangesViewMode: state.gitChangesViewMode,
           nativeNotificationsEnabled: state.nativeNotificationsEnabled,
           notificationMode: state.notificationMode,
           showTerminalQuickKeysOnDesktop: state.showTerminalQuickKeysOnDesktop,
@@ -2403,7 +2411,6 @@ export const useUIStore = create<UIStore>()(
           maxLastMessageLength: state.maxLastMessageLength,
           persistChatDraft: state.persistChatDraft,
           inputSpellcheckEnabled: state.inputSpellcheckEnabled,
-          chatContentWidth: state.chatContentWidth,
           codeBlockLineWrap: state.codeBlockLineWrap,
           showToolFileIcons: state.showToolFileIcons,
           showTurnChangedFiles: state.showTurnChangedFiles,
@@ -2411,14 +2418,11 @@ export const useUIStore = create<UIStore>()(
           showExpandedEditTools: state.showExpandedEditTools,
           timeFormatPreference: state.timeFormatPreference,
           weekStartPreference: state.weekStartPreference,
-          desktopWindowControlsPosition: state.desktopWindowControlsPosition,
-          desktopWindowControlsStyle: state.desktopWindowControlsStyle,
           mermaidRenderingMode: state.mermaidRenderingMode,
           userMessageRenderingMode: state.userMessageRenderingMode,
           collapsibleUserMessages: state.collapsibleUserMessages,
           stickyUserHeader: state.stickyUserHeader,
           promptNavigatorEnabled: state.promptNavigatorEnabled,
-          expandedEditorToolbar: state.expandedEditorToolbar,
           draftStartersVisible: state.draftStartersVisible,
           mobileSessionFilterProjectId: state.mobileSessionFilterProjectId,
           shortcutOverrides: state.shortcutOverrides,
@@ -2431,3 +2435,32 @@ export const useUIStore = create<UIStore>()(
     }
   )
 );
+
+useUIStore.subscribe((state, previous) => {
+  if (!useUIStore.persist.hasHydrated() || isApplyingAuthoritativeSettings()) return;
+  saveChangedDevicePreferences(state, previous);
+  if (contextPanelRuntimeKey && state.contextPanelByDirectory !== previous.contextPanelByDirectory) {
+    getDeferredSafeStorage().setItem(
+      contextPanelStorageKey(contextPanelRuntimeKey),
+      JSON.stringify(state.contextPanelByDirectory),
+    );
+  }
+});
+
+export const restoreContextPanelHistory = (runtimeKey?: string | null): void => {
+  const scope = runtimeMemoryKey(runtimeKey);
+  if (scope === contextPanelRuntimeKey) return;
+  contextPanelRuntimeKey = scope;
+  const contextPanelByDirectory = readContextPanelHistory(scope);
+  applyAuthoritativeSettings(() => useUIStore.setState({ contextPanelByDirectory }));
+};
+
+export const commitDevicePreferences = (patch: unknown): void => {
+  const values = saveDevicePreferences(patch);
+  if (Object.keys(values).length === 0) return;
+  applyAuthoritativeSettings(() => useUIStore.setState(values));
+  if (typeof document !== 'undefined') {
+    if (values.fontSize !== undefined) useUIStore.getState().applyTypography();
+    if (values.padding !== undefined) useUIStore.getState().applyPadding();
+  }
+};

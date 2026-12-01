@@ -3,6 +3,7 @@ import { useCodeTrustedProfileSelection, useExtensionCodeTrust } from './Extensi
 import { captureExtensionCodeReview } from '@/lib/extensions/code-trust';
 import React from 'react';
 import type { PluginInstallIntent } from '@varin/application-client';
+import { varinHostActivation } from '@varin/extension-builtins';
 import { directPluginInstallInput } from './plugin-center-selection';
 import { useSettingsPageRegistrations } from '@/lib/settings/surface-registry';
 import { useUIStore } from '@/stores/useUIStore';
@@ -1081,13 +1082,13 @@ export const ExtensionCard: React.FC<{
                 <div className="mt-1 flex flex-wrap gap-1.5">
                   {entry.manifest.entrypoints?.host ? (
                     <code className="rounded bg-interactive-hover px-1.5 py-1 typography-micro">host · {entry.manifest.entrypoints.host.mode} · {entry.manifest.entrypoints.host.file}</code>
-                  ) : null}
+                  ) : varinHostActivation(entry) ? <code className="rounded bg-interactive-hover px-1.5 py-1 typography-micro">host</code> : null}
                   {(entry.manifest.entrypoints?.surfaces ?? []).map((surface) => (
                     <code key={surface.id} className="rounded bg-interactive-hover px-1.5 py-1 typography-micro">
                       {surface.id} · {surface.mode}{surface.file ? ` · ${surface.file}` : ''}
                     </code>
                   ))}
-                  {!entry.manifest.entrypoints?.host && (entry.manifest.entrypoints?.surfaces ?? []).length === 0 ? '—' : null}
+                  {!varinHostActivation(entry) && (entry.manifest.entrypoints?.surfaces ?? []).length === 0 ? '—' : null}
                 </div>
               </div>
               <div>

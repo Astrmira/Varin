@@ -22,7 +22,8 @@ UI and Application Host live in `packages/web`, and shared React UI lives in `pa
   [knowledge storage](../web/application-host/lib/knowledge/DOCUMENTATION.md).
 - **LAN access & UI password**: Independent preferences. Enabling LAN binds all interfaces even with
   an empty password, passing `allowUnauthenticatedLan` for that startup without mutating
-  `VARIN_ALLOW_UNAUTHENTICATED_LAN`.
+  `VARIN_ALLOW_UNAUTHENTICATED_LAN`. The embedded listener tries the saved port, the default
+  port, and then a port assigned by the system. Electron persists the port the listener actually bound.
 - **Iframe & preload security**:
   - Same-origin Thread iframes perform an authenticated parent-frame handshake receiving in-memory
     endpoint/credentials (and public relay descriptor without pairing grant when relay is active),
@@ -33,6 +34,8 @@ UI and Application Host live in `packages/web`, and shared React UI lives in `pa
     `VARIN_REMOTE_SAFE_DESKTOP_COMMANDS`, and `PreloadBootstrapPayload` (credentials for local pages
     only). `main.ts` validates command names against the catalog and gates non-local renderers with
     `renderer-security-policy.ts` (`renderer-security-policy.test.ts`).
+  - Native menu and updater events use the preload IPC channel. Preload retains navigation intents
+    until the renderer subscribes, with a DOM readiness path for older renderers.
 - **Native language & splash**: `native-i18n.ts` covers all 10 locales for native menus, tray,
   dialogs, and computer-control overlays (locale normalization in `application-client/locale`).
   Renderers sync via `desktop_set_locale` -> persisted `desktopLocale` -> `varin:locale-changed`;
@@ -58,6 +61,7 @@ UI and Application Host live in `packages/web`, and shared React UI lives in `pa
 | --- | --- |
 | `main.ts` | Electron main process, lifecycle, windows, menus, deep links, IPC handlers, updates, Host startup |
 | `preload.ts` / `renderer-security-policy.ts` | Safe `window.__VARIN_DESKTOP__` bridge, trusted-origin policy, and remote-safe command gate |
+| `desktop-environment.ts` / `desktop-app-launcher.ts` | Asynchronous shell environment and Windows executable discovery, native application launch, and app icons |
 | `startup-url-selection.ts` / `quit-lifecycle.ts` | Bundled/HMR startup URL probe policy and `will-quit` drain lifecycle |
 | `embedded-host.ts` / `native-i18n.ts` | In-process `@varin/web` Host loader and 10-language native shell catalog |
 | `scripts/electron-dev.mjs` | Dev launcher with Vite HMR + API readiness checks |

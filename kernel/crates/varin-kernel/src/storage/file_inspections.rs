@@ -213,7 +213,7 @@ impl Task {
             );
         }
         let original = row.clone();
-        let mut effect = self.control(owner, move |t, s| {
+        let effect = self.control(owner, move |t, s| {
             let grant = t.authorize(s)?;
             let mut intent = original.envelope["intent"].clone();
             intent
@@ -225,9 +225,8 @@ impl Task {
                     "Pending file intent identity changed".into(),
                 ));
             }
-            s.prepare_file_effect(&original.kind, &intent, &grant, t.cancellation.clone())
+            s.prepare_file_effect_with_access(&original.kind, &intent, &grant, t.cancellation.clone(), Some(t.method))
         })?;
-        effect.access_method = self.method;
         let effect = Arc::new(effect);
         let mut retained = false;
         let outcome = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
@@ -281,7 +280,8 @@ impl Task {
                         Err(error) if error.kind() == io::ErrorKind::NotFound => FileState::Missing,
                         Err(error) => return Err(error.into()),
                     }
-                } else if super::text_commit::Journal::of(&row.envelope["intent"]).is_text_write() && effect.root.native.is_none() {
+                } else if row.envelope["intent"]["expectedRevision"].is_string()
+                    || (super::text_commit::Journal::of(&row.envelope["intent"]).is_text_write() && effect.root.native.is_none()) {
                     super::capture_resources::observe_text_effect(&effect.root, &resource.path, &effect.grant, &effect.cancellation)?
                 } else {
                     super::capture_resources::observe_effect(
@@ -428,16 +428,20 @@ fn evidence(row: &Row, states: &[FileState]) -> Result<(Option<Value>, &'static 
                 .cloned()
                 .map(serde_json::from_value::<FileState>)
                 .transpose()?;
-            if matches!(observed, FileState::Missing)
-                && before.as_ref().is_some_and(|before| {
+            if let Some(before) = before.as_ref().filter(|before| {
+                matches!(observed, FileState::Missing) &&
                     matches!(
                         before,
                         FileState::RegularFile { .. } | FileState::Symlink { .. }
                     ) && Storage::file_state_matches(&states[1], before)
-                })
-            {
+                }) {
+                let receipt = if row.envelope["intent"]["expectedRevision"].is_string() {
+                    super::file_effects::Task::document_move_receipt(before, true)?
+                } else {
+                    json!({"status":"renamed","reconciled":true})
+                };
                 (
-                    Some(json!({"status":"renamed","reconciled":true})),
+                    Some(receipt),
                     "saved-source-state-observed-at-target",
                 )
             } else if before.is_some_and(|before| matches!(before, FileState::Directory { .. })) {

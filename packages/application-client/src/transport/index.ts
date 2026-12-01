@@ -7,3 +7,4 @@ export * from './observation-protocol.js';
 export { retainParkingObservations } from './observation-transport.js';
 export * from './binary-events.js';
 export * from './runtime-event-source.js';
+export { parseSseStream, type SseEvent } from './sse-stream.js';

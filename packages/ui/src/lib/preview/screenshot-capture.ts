@@ -1,5 +1,5 @@
 import { invokeDesktop } from '@/lib/desktop';
-import { runtimeFetch } from '@varin/application-client';
+import { getRuntimeEndpointGeneration, getRuntimeUrlResolver, runtimeFetch } from '@varin/application-client';
 
 export type PreviewElementMetadata = {
   frame: 'top';
@@ -192,35 +192,72 @@ export const desktopAnnotationToFile = async (
 const TRANSPARENT_IMAGE_PLACEHOLDER = 'data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+/p9sAAAAASUVORK5CYII=';
 
 // Module-scoped, in-memory cache of registered proxy targets keyed by the
-// fully-qualified upstream URL. Survives PreviewPane unmount/remount and tab
-// switches, but intentionally does NOT survive a full page reload: the server
-// holds the target map in memory and the auth cookie is HttpOnly + scoped to
-// the proxy id, so a stale persisted entry would 404 after a server restart.
-// Entries are evicted on registration error or when the preview proxy marks a
-// target as missing, expired, or unauthorized. Upstream 4xx responses are not
-// cache failures.
-export type CachedProxyTarget = { proxyBasePath: string; previewToken?: string; expiresAt: number };
-export const previewProxyTargetCache = new Map<string, CachedProxyTarget>();
+// active Host and upstream origin. The server keeps its registrations in memory.
+type CachedProxyTarget = { proxyBasePath: string; previewToken: string; expiresAt: number };
+const previewProxyTargetCache = new Map<string, CachedProxyTarget>();
 const previewProxyTargetRequests = new Map<string, Promise<CachedProxyTarget | null>>();
 const PREVIEW_PROXY_CACHE_SAFETY_MS = 30_000;
+const PREVIEW_PROXY_ROOT = '/api/preview/proxy/';
+let previewProxyHostGeneration = 0;
 
 export const getCachedProxyTarget = (url: string): CachedProxyTarget | null => {
-  const entry = previewProxyTargetCache.get(url);
+  const key = getBrowserProxyTargetKey(url);
+  const entry = previewProxyTargetCache.get(key);
   if (!entry) return null;
   if (entry.expiresAt - Date.now() <= PREVIEW_PROXY_CACHE_SAFETY_MS) {
-    previewProxyTargetCache.delete(url);
+    previewProxyTargetCache.delete(key);
     return null;
   }
   return entry;
 };
 
-export const getBrowserProxyTargetKey = (url: string): string => {
+const getBrowserProxyTargetKey = (url: string): string => {
+  const generation = getRuntimeEndpointGeneration();
+  if (previewProxyHostGeneration !== generation) {
+    previewProxyTargetCache.clear();
+    previewProxyHostGeneration = generation;
+  }
   try {
-    return new URL(url).origin;
+    return JSON.stringify([generation, new URL(url).origin]);
   } catch {
-    return url;
+    return JSON.stringify([generation, url]);
   }
 };
+
+export async function registerPreviewProxyTarget(url: string): Promise<CachedProxyTarget | null> {
+  const cached = getCachedProxyTarget(url);
+  if (cached) return cached;
+  const generation = getRuntimeEndpointGeneration();
+  const key = getBrowserProxyTargetKey(url);
+  const pending = previewProxyTargetRequests.get(key);
+  if (pending) return pending;
+  const request = (async () => {
+    try {
+      const response = await runtimeFetch('/api/preview/targets', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        credentials: 'include',
+        body: JSON.stringify({ url, allowExternal: true }),
+      });
+      if (!response.ok) {
+        const error = await response.json().catch(() => null) as { error?: unknown } | null;
+        throw new Error(typeof error?.error === 'string' ? error.error : `HTTP ${response.status}`);
+      }
+      const body = await response.json() as { proxyBasePath?: unknown; previewToken?: unknown; expiresAt?: unknown };
+      if (generation !== getRuntimeEndpointGeneration()) throw new DOMException('Host changed', 'AbortError');
+      const { proxyBasePath, previewToken, expiresAt } = body;
+      if (typeof proxyBasePath !== 'string' || !proxyBasePath.startsWith(PREVIEW_PROXY_ROOT)
+        || typeof previewToken !== 'string' || !previewToken || typeof expiresAt !== 'number') return null;
+      const target = { proxyBasePath, previewToken, expiresAt };
+      previewProxyTargetCache.set(key, target);
+      return target;
+    } finally {
+      previewProxyTargetRequests.delete(key);
+    }
+  })();
+  previewProxyTargetRequests.set(key, request);
+  return request;
+}
 
 function getCaptureBackgroundColor(document: Document): string {
   const fallback = '#ffffff';
@@ -452,9 +489,9 @@ const snapdomNestedScrollPlugin = {
   },
 };
 
-const fetchUrlAsDataUrl = async (url: string, credentials: RequestCredentials): Promise<string | null> => {
+const fetchUrlAsDataUrl = async (url: string, credentials: RequestCredentials, request: typeof fetch = fetch): Promise<string | null> => {
   try {
-    const response = await fetch(url, { credentials });
+    const response = await request(url, { credentials });
     if (!response.ok) return null;
     return await blobToDataUrl(await response.blob());
   } catch {
@@ -462,68 +499,48 @@ const fetchUrlAsDataUrl = async (url: string, credentials: RequestCredentials): 
   }
 };
 
+const previewProxyQuery = (search: string): URLSearchParams => {
+  const query = new URLSearchParams(search);
+  query.delete('varin_url_token');
+  query.delete('varin_client_token');
+  return query;
+};
+
+const previewProxyRoute = (url: URL): string | undefined => {
+  const root = new URL(getRuntimeUrlResolver().api(PREVIEW_PROXY_ROOT), window.location.href);
+  if (url.origin !== root.origin || !url.pathname.startsWith(root.pathname)) return undefined;
+  const search = previewProxyQuery(url.search).toString();
+  return `${PREVIEW_PROXY_ROOT}${url.pathname.slice(root.pathname.length)}${search ? `?${search}` : ''}`;
+};
+
 const getExternalResourceProxyUrl = async (url: URL): Promise<string> => {
   if (url.protocol !== 'http:' && url.protocol !== 'https:') return '';
-
-  const targetKey = url.origin;
-  const cached = getCachedProxyTarget(targetKey);
-  if (cached) {
-    return `${cached.proxyBasePath}${url.pathname}${url.search}${url.hash}`;
-  }
-
-  const existingRequest = previewProxyTargetRequests.get(targetKey);
-  const request = existingRequest ?? (async () => {
-    try {
-      const response = await runtimeFetch('/api/preview/targets', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        credentials: 'include',
-        body: JSON.stringify({ url: url.toString(), allowExternal: true }),
-      });
-
-      if (!response.ok) {
-        previewProxyTargetCache.delete(targetKey);
-        return null;
-      }
-
-      const body = await response.json() as { proxyBasePath?: unknown; expiresAt?: unknown };
-      const proxyBasePath = typeof body.proxyBasePath === 'string' ? body.proxyBasePath : '';
-      const expiresAt = typeof body.expiresAt === 'number' ? body.expiresAt : 0;
-      if (!proxyBasePath) {
-        previewProxyTargetCache.delete(targetKey);
-        return null;
-      }
-
-      const target = { proxyBasePath, expiresAt };
-      previewProxyTargetCache.set(targetKey, target);
-      return target;
-    } catch {
-      previewProxyTargetCache.delete(targetKey);
-      return null;
-    } finally {
-      previewProxyTargetRequests.delete(targetKey);
-    }
-  })();
-
-  if (!existingRequest) {
-    previewProxyTargetRequests.set(targetKey, request);
-  }
-
-  const target = await request;
-  return target ? `${target.proxyBasePath}${url.pathname}${url.search}${url.hash}` : '';
+  const target = await registerPreviewProxyTarget(url.toString()).catch(() => null);
+  if (!target) return '';
+  const query = previewProxyQuery(url.search);
+  query.set('varin_preview_token', target.previewToken);
+  return `${target.proxyBasePath}${url.pathname}?${query}`;
 };
 
 const fetchFrameResourceAsDataUrl = async (rawUrl: string, document: Document): Promise<string> => {
   if (!rawUrl || rawUrl.startsWith('data:')) return rawUrl;
 
   try {
+    const generation = getRuntimeEndpointGeneration();
     const url = new URL(rawUrl, document.baseURI);
+    const hostRoute = previewProxyRoute(url);
+    if (hostRoute) {
+      const proxied = await fetchUrlAsDataUrl(hostRoute, 'include', runtimeFetch);
+      return generation === getRuntimeEndpointGeneration() ? proxied ?? TRANSPARENT_IMAGE_PLACEHOLDER : TRANSPARENT_IMAGE_PLACEHOLDER;
+    }
     if (url.origin === window.location.origin || (url.protocol !== 'http:' && url.protocol !== 'https:')) {
       return await fetchUrlAsDataUrl(url.toString(), 'include') ?? TRANSPARENT_IMAGE_PLACEHOLDER;
     }
 
     const proxyUrl = await getExternalResourceProxyUrl(url);
-    const proxied = proxyUrl ? await fetchUrlAsDataUrl(proxyUrl, 'include') : null;
+    if (generation !== getRuntimeEndpointGeneration()) return TRANSPARENT_IMAGE_PLACEHOLDER;
+    const proxied = proxyUrl ? await fetchUrlAsDataUrl(proxyUrl, 'include', runtimeFetch) : null;
+    if (generation !== getRuntimeEndpointGeneration()) return TRANSPARENT_IMAGE_PLACEHOLDER;
     if (proxied) return proxied;
 
     return await fetchUrlAsDataUrl(url.toString(), 'omit') ?? TRANSPARENT_IMAGE_PLACEHOLDER;

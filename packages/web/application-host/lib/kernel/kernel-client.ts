@@ -706,6 +706,7 @@ export class KernelClient {
   private readonly resourceBridge: ResourceBridge;
   private readonly fileObservationBridge: FileObservationBridge;
   private readonly planBridge: PlanBridge;
+  private readonly reverseCallConsumers = new Map<string, { consume(value: unknown): boolean }>();
   private readonly issuedGrants = new Map<string, KernelGrantHandle>();
   private readonly policyBridge: AgentPolicyBridge;
   private readonly driverBridge: AgentDriverBridge;
@@ -773,6 +774,13 @@ export class KernelClient {
     this.credentialBridge = new CredentialBridge(() => this.epoch,
       response => this.write(response),
       () => this.failAll(new KernelClientError({ code: "credential-channel-failed", message: "Private credential channel failed", retryable: false }), true));
+    for (const bridge of [
+      this.modelProtocolBridge, this.managedSourceBridge, this.credentialBridge, this.fileObservationBridge,
+      this.resourceBridge, this.contextBridge, this.memoryBridge, this.planBridge, this.languageBridge,
+      this.toolBridge, this.policyBridge, this.driverBridge,
+    ]) {
+      for (const kind of bridge.frameKinds) this.reverseCallConsumers.set(kind, bridge);
+    }
   }
 
   get isReady(): boolean { return this.started && !this.closed; }
@@ -1194,7 +1202,7 @@ export class KernelClient {
         pending?.release();
         return;
       }
-      if (this.modelProtocolBridge.consume(response) || this.managedSourceBridge.consume(response) || this.credentialBridge.consume(response) || this.fileObservationBridge.consume(response) || this.resourceBridge.consume(response) || this.contextBridge.consume(response) || this.memoryBridge.consume(response) || this.planBridge.consume(response) || this.languageBridge.consume(response) || this.toolBridge.consume(response) || this.policyBridge.consume(response) || this.driverBridge.consume(response)) return;
+      if (this.reverseCallConsumers.get(response.kind)?.consume(response)) return;
       if (response.kind === "runtime-event") {
         const eventEpoch = this.epoch ?? (this.starting && response.stream === 'durable' ? this.transport?.kernelEpoch : null);
         if (response.v !== KERNEL_PROTOCOL_VERSION || response.kernelEpoch !== eventEpoch

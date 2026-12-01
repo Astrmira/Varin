@@ -41,6 +41,7 @@ struct Store {
     admission: Arc<ResourceAdmission>,
     records: Mutex<Vec<ExecutionRecord>>,
     fail_settlement: bool,
+    paused_run: Mutex<Option<String>>,
 }
 impl Persistence for Store {
     fn policy_action(&self, _: &str, _: u64) -> Result<Option<PolicyActionState>, ExecutionError> {
@@ -48,6 +49,9 @@ impl Persistence for Store {
     }
     fn resource_admission(&self) -> Arc<ResourceAdmission> {
         self.admission.clone()
+    }
+    fn goal_tool_allowed(&self, context: &ToolExecutionContext) -> Result<bool, ExecutionError> {
+        Ok(self.paused_run.lock().unwrap().as_ref() != Some(&context.run_id))
     }
     fn compile_context(
         &self,
@@ -521,6 +525,44 @@ fn invalid_declared_intent_or_class_cannot_dispatch() {
             })
         }));
         assert_eq!(store.admission.summary().queued, 0);
+    }
+}
+
+#[test]
+fn goal_pause_while_waiting_for_a_lease_prevents_read_and_write_dispatch() {
+    for access in [Access::Read, Access::Write] {
+        let store = Arc::new(Store::default());
+        let (tx, rx) = mpsc::channel();
+        let release = Arc::new(Gate::default());
+        let mut holding = Spec::ready("file:a", Access::Write);
+        holding.execute_gate = Some(release.clone());
+        let (_, holder) = start(
+            store.clone(),
+            "holder",
+            vec![("held", holding)],
+            tx.clone(),
+            CancellationToken::default(),
+        );
+        until(&rx, "execute:held");
+        let (_, waiting) = start(
+            store.clone(),
+            "paused",
+            vec![("waiting", Spec::ready("file:a", access))],
+            tx,
+            CancellationToken::default(),
+        );
+        until(&rx, "authorize:waiting:1");
+        *store.paused_run.lock().unwrap() = Some("paused".into());
+        release.open();
+        holder.join().unwrap().unwrap();
+        let report = waiting.join().unwrap().unwrap();
+        assert!(!rx.try_iter().any(|event| event == "execute:waiting"));
+        assert!(report.history.iter().any(|item| matches!(
+            &item.content,
+            Content::ToolResult { result }
+                if result.call_id == "waiting"
+                    && matches!(&result.completion, ToolCompletion::NotDispatched { .. })
+        )));
     }
 }
 

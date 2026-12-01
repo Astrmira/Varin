@@ -4,6 +4,7 @@ import type { OutputPart, IncomingMedia } from './protocol.generated.js';
 /** Ordinary installed services, selected and prepared by the existing routing/supervisor owner. */
 import { createHash, randomUUID } from 'node:crypto';
 import { isDeepStrictEqual } from 'node:util';
+import { varinHostActivation } from '@varin/extension-builtins';
 import {
   HostCompositionPreparationRequiredError,
   HostBindingRestoreError,
@@ -583,7 +584,7 @@ export function createExtensionTools(
         }
       >();
       for (const extension of state.catalog.extensions)
-        if (extension.desired.enabled && extension.manifest.entrypoints?.host)
+        if (extension.desired.enabled && varinHostActivation(extension))
           for (const descriptor of extension.manifest.provides?.services ?? [])
             if (descriptor.tool) {
               const slot = `${descriptor.id}@${descriptor.version}`,

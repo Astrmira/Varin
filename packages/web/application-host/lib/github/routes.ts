@@ -28,6 +28,7 @@ interface GitHubRouteDependencies {
 
 interface TimedCacheEntry { data: Record<string, unknown>; fetchedAt: number }
 interface ContextCacheEntry extends TimedCacheEntry { includeCheckDetails: boolean }
+type JsonReply = { json(data: Record<string, unknown>): unknown };
 
 const errorRecord = (error: unknown): Record<string, unknown> => (
   error && typeof error === 'object' ? error as Record<string, unknown> : {}
@@ -51,20 +52,13 @@ const PR_STATUS_CACHE_MAX_ENTRIES = 200;
 // the response (and a client socket) open — the client keeps its last-known
 // status on error, and a later poll fills it in.
 const PR_STATUS_RESOLVE_TIMEOUT_MS = 12_000;
-const prStatusCache = new Map<string, TimedCacheEntry>();
-let resolvedAuthLoginPromise: Promise<string | null> | null = null;
 const PR_CONTEXT_CACHE_TTL_MS = 30_000;
 const PR_CONTEXT_CACHE_MAX_ENTRIES = 50;
-const prContextCache = new Map<string, ContextCacheEntry>();
 
-function invalidatePrContextCache(directory: string, number?: number | null): void {
+function invalidatePrContextCache(prContextCache: Map<string, ContextCacheEntry>, directory: string, number: number): void {
   for (const key of prContextCache.keys()) {
-    try {
-      const [cachedDirectory, cachedNumber] = JSON.parse(key);
-      if (cachedDirectory === directory && (number == null || cachedNumber === number)) {
-        prContextCache.delete(key);
-      }
-    } catch {
+    const [cachedDirectory, cachedNumber] = JSON.parse(key);
+    if (cachedDirectory === directory && cachedNumber === number) {
       prContextCache.delete(key);
     }
   }
@@ -188,7 +182,9 @@ async function resolveRepoForRequest(
   return allowed ? requestedRepo : null;
 }
 
-function setPrStatusCache(key: string, data: Record<string, unknown>, fetchedAt: number): void {
+function sendPrStatus(res: JsonReply, prStatusCache: Map<string, TimedCacheEntry>, key: string, status: Record<string, unknown>) {
+  const fetchedAt = Date.now();
+  const data = { ...status, fetchedAt };
   // Evict oldest entry when cache exceeds max size
   if (prStatusCache.size >= PR_STATUS_CACHE_MAX_ENTRIES && !prStatusCache.has(key)) {
     const oldest = prStatusCache.entries().next().value;
@@ -197,6 +193,19 @@ function setPrStatusCache(key: string, data: Record<string, unknown>, fetchedAt:
     }
   }
   prStatusCache.set(key, { data, fetchedAt });
+  return res.json(data);
+}
+
+function sendPrContext(res: JsonReply, prContextCache: Map<string, ContextCacheEntry>, key: string, includeCheckDetails: boolean, context: Record<string, unknown>) {
+  const fetchedAt = Date.now();
+  const data = { ...context, fetchedAt };
+  prContextCache.delete(key);
+  prContextCache.set(key, { data, includeCheckDetails, fetchedAt });
+  if (prContextCache.size > PR_CONTEXT_CACHE_MAX_ENTRIES) {
+    const oldest = prContextCache.keys().next().value;
+    if (oldest !== undefined) prContextCache.delete(oldest);
+  }
+  return res.json(data);
 }
 
 export function registerGitHubRoutes(app: Express, dependencies: GitHubRouteDependencies = {}): GitHubProjectReader {
@@ -214,6 +223,20 @@ export function registerGitHubRoutes(app: Express, dependencies: GitHubRouteDepe
   );
   const installTerminalGitHubAuth = dependencies.installTerminalGitHubAuth || defaultInstallTerminalGitHubAuth;
   const configureGitHubGitAuthor = dependencies.configureGitHubGitAuthor || defaultConfigureGitHubGitAuthor;
+  const createPrCache = () => ({
+    status: new Map<string, TimedCacheEntry>(),
+    context: new Map<string, ContextCacheEntry>(),
+    login: null as Promise<string | null> | null,
+  });
+  const prCaches = new WeakMap<Octokit, ReturnType<typeof createPrCache>>();
+  const prCache = (octokit: Octokit) => {
+    let cache = prCaches.get(octokit);
+    if (!cache) {
+      cache = createPrCache();
+      prCaches.set(octokit, cache);
+    }
+    return cache;
+  };
 
   const getGitHubUserSummary = async (octokit: Octokit): Promise<GitHubUser> => {
     const me = await octokit.rest.users.getAuthenticated();
@@ -603,18 +626,27 @@ export function registerGitHubRoutes(app: Express, dependencies: GitHubRouteDepe
   // ================= GitHub PR APIs =================
 
   projectRoutes.get('/api/github/pr/status', async (req, res) => {
+    const directory = typeof req.query?.directory === 'string' ? req.query.directory.trim() : '';
+    const branch = typeof req.query?.branch === 'string' ? req.query.branch.trim() : '';
+    const remote = typeof req.query?.remote === 'string' ? req.query.remote.trim() : 'origin';
+    const force = req.query?.force === 'true' || req.query?.force === '1';
+    const cacheKey = `${directory}::${branch}::${remote}`;
+    let prQueries: ReturnType<typeof createPrCache> | undefined;
+    let isCurrent = () => true;
     try {
-      const directory = typeof req.query?.directory === 'string' ? req.query.directory.trim() : '';
-      const branch = typeof req.query?.branch === 'string' ? req.query.branch.trim() : '';
-      const remote = typeof req.query?.remote === 'string' ? req.query.remote.trim() : 'origin';
-      const force = req.query?.force === 'true' || req.query?.force === '1';
       if (!directory || !branch) {
         return res.status(400).json({ error: 'directory and branch are required' });
       }
 
-      // Check cache (skip when force=true to allow manual refresh bypass)
-      const cacheKey = `${directory}::${branch}::${remote}`;
-      const cached = prStatusCache.get(cacheKey);
+      const { getOctokitOrNull, getGitHubAuth } = await getGitHubLibraries();
+      const octokit = getOctokitOrNull();
+      if (!octokit) return res.json({ connected: false });
+      isCurrent = () => getOctokitOrNull() === octokit;
+      const queries = prQueries = prCache(octokit);
+      const send = (data: Record<string, unknown>) => isCurrent()
+        ? sendPrStatus(res, queries.status, cacheKey, data)
+        : res.status(409).json({ error: 'GitHub account changed during the request' });
+      const cached = queries.status.get(cacheKey);
       if (!force && cached && Date.now() - cached.fetchedAt < PR_STATUS_CACHE_TTL_MS) {
         return res.json(cached.data);
       }
@@ -628,27 +660,6 @@ export function registerGitHubRoutes(app: Express, dependencies: GitHubRouteDepe
           return res.json(cached.data);
         }
         return res.status(503).json({ error: 'GitHub rate limited' });
-      }
-
-      // Intercept res.json to cache successful responses before sending
-      // Only caches responses with connected:true — error/edge-case responses are not cached
-      const originalJson = res.json.bind(res);
-      res.json = (data: Record<string, unknown>) => {
-        if (data && data.connected === true) {
-          // Freshness stamp travels with the payload (and survives cache
-          // serves) so clients can refuse to overwrite newer data with a
-          // stale cached response.
-          const fetchedAt = typeof data.fetchedAt === 'number' ? data.fetchedAt : Date.now();
-          data.fetchedAt = fetchedAt;
-          setPrStatusCache(cacheKey, data, fetchedAt);
-        }
-        return originalJson(data);
-      };
-
-      const { getOctokitOrNull, getGitHubAuth } = await getGitHubLibraries();
-      const octokit = getOctokitOrNull();
-      if (!octokit) {
-        return res.json({ connected: false });
       }
 
       const { resolveGitHubPrStatus } = await import('./pr-status.js');
@@ -666,17 +677,17 @@ export function registerGitHubRoutes(app: Express, dependencies: GitHubRouteDepe
       const searchRepo = resolvedStatus.repo;
       const first = resolvedStatus.pr;
       if (!searchRepo) {
-        return res.json({ connected: true, repo: null, branch, pr: null, checks: null, canMerge: false, defaultBranch: null, resolvedRemoteName: null });
+        return send({ connected: true, repo: null, branch, pr: null, checks: null, canMerge: false, defaultBranch: null, resolvedRemoteName: null });
       }
       if (!first) {
-        return res.json({ connected: true, repo: searchRepo, branch, pr: null, checks: null, canMerge: false, defaultBranch: resolvedStatus.defaultBranch ?? null, resolvedRemoteName: resolvedStatus.resolvedRemoteName ?? null });
+        return send({ connected: true, repo: searchRepo, branch, pr: null, checks: null, canMerge: false, defaultBranch: resolvedStatus.defaultBranch ?? null, resolvedRemoteName: resolvedStatus.resolvedRemoteName ?? null });
       }
 
       // Enrich with mergeability fields
       const prFull = await octokit.rest.pulls.get({ owner: searchRepo.owner, repo: searchRepo.repo, pull_number: first.number });
       const prData = prFull?.data;
       if (!prData) {
-        return res.json({ connected: true, repo: searchRepo, branch, pr: null, checks: null, canMerge: false });
+        return send({ connected: true, repo: searchRepo, branch, pr: null, checks: null, canMerge: false });
       }
 
       // Checks summary: prefer check-runs (Actions), fallback to classic statuses.
@@ -721,15 +732,15 @@ export function registerGitHubRoutes(app: Express, dependencies: GitHubRouteDepe
         // the API once (memoized) so permissions still resolve for them.
         let username = auth?.user?.login;
         if (!username) {
-          if (!resolvedAuthLoginPromise) {
-            resolvedAuthLoginPromise = octokit.rest.users.getAuthenticated()
+          if (!queries.login) {
+            queries.login = octokit.rest.users.getAuthenticated()
               .then((resp) => resp?.data?.login || null)
               .catch(() => {
-                resolvedAuthLoginPromise = null;
+                queries.login = null;
                 return null;
               });
           }
-          username = await resolvedAuthLoginPromise;
+          username = await queries.login;
         }
         if (username) {
           const perm = await octokit.rest.repos.getCollaboratorPermissionLevel({
@@ -747,7 +758,7 @@ export function registerGitHubRoutes(app: Express, dependencies: GitHubRouteDepe
        const isMerged = Boolean(prData.merged || prData.merged_at);
        const mergedState = isMerged ? 'merged' : (prData.state === 'closed' ? 'closed' : 'open');
 
-      return res.json({
+      return send({
         connected: true,
         repo: searchRepo,
         branch,
@@ -770,6 +781,7 @@ export function registerGitHubRoutes(app: Express, dependencies: GitHubRouteDepe
         resolvedRemoteName: resolvedStatus.resolvedRemoteName ?? null,
       });
     } catch (error) {
+      if (!isCurrent()) return res.status(409).json({ error: 'GitHub account changed during the request' });
       if (errorStatus(error) === 401) {
         const { clearGitHubAuth } = await getGitHubLibraries();
         clearGitHubAuth();
@@ -784,26 +796,24 @@ export function registerGitHubRoutes(app: Express, dependencies: GitHubRouteDepe
       const wasRateLimited = noteIfGitHubRateLimit(error);
       const wasTimeout = errorRecord(error).code === 'ETIMEDOUT';
       if (wasRateLimited || wasTimeout) {
-        const dir = typeof req.query?.directory === 'string' ? req.query.directory.trim() : '';
-        const br = typeof req.query?.branch === 'string' ? req.query.branch.trim() : '';
-        const rem = typeof req.query?.remote === 'string' ? req.query.remote.trim() : 'origin';
-        const cached = prStatusCache.get(`${dir}::${br}::${rem}`);
+        const cached = prQueries?.status.get(cacheKey);
         if (cached) {
           return res.json(cached.data);
         }
         return res.status(503).json({ error: wasRateLimited ? 'GitHub rate limited' : 'GitHub request timed out' });
       }
       if (isGitHubResourceUnavailable(error)) {
-        return res.json({
+        const data = {
           connected: true,
           repo: null,
-          branch: typeof req.query?.branch === 'string' ? req.query.branch.trim() : '',
+          branch,
           pr: null,
           checks: null,
           canMerge: false,
           defaultBranch: null,
           resolvedRemoteName: null,
-        });
+        };
+        return prQueries ? sendPrStatus(res, prQueries.status, cacheKey, data) : res.json(data);
       }
       console.error('Failed to load GitHub PR status:', error);
       return res.status(500).json({ error: errorMessage(error, 'Failed to load GitHub PR status') });
@@ -976,10 +986,10 @@ export function registerGitHubRoutes(app: Express, dependencies: GitHubRouteDepe
       // Invalidate PR status cache so subsequent prStatus calls fetch fresh data
       const headBranch = head.includes(':') ? head.split(':')[1] || head : head;
       const createCacheKey = `${directory}::${headBranch}::${remote}`;
-      prStatusCache.delete(createCacheKey);
+      prCache(octokit).status.delete(createCacheKey);
       if (repo?.owner && repo?.repo) {
         const { invalidateRepoPullsCache } = await import('./pr-status.js');
-        invalidateRepoPullsCache(repo.owner, repo.repo);
+        invalidateRepoPullsCache(octokit, repo.owner, repo.repo);
       }
 
       return res.json({
@@ -1074,7 +1084,7 @@ export function registerGitHubRoutes(app: Express, dependencies: GitHubRouteDepe
         return res.status(500).json({ error: 'Failed to update PR' });
       }
 
-      invalidatePrContextCache(directory, number);
+      invalidatePrContextCache(prCache(octokit).context, directory, number);
       return res.json({
         number: pr.number,
         title: pr.title,
@@ -1122,9 +1132,9 @@ export function registerGitHubRoutes(app: Express, dependencies: GitHubRouteDepe
           pull_number: number,
           merge_method: method,
         });
-        invalidatePrContextCache(directory, number);
+        invalidatePrContextCache(prCache(octokit).context, directory, number);
         const { invalidateRepoPullsCache } = await import('./pr-status.js');
-        invalidateRepoPullsCache(repo.owner, repo.repo);
+        invalidateRepoPullsCache(octokit, repo.owner, repo.repo);
         return res.json({ merged: Boolean(result?.data?.merged), message: result?.data?.message });
       } catch (error) {
         if (errorStatus(error) === 403) {
@@ -1183,10 +1193,10 @@ export function registerGitHubRoutes(app: Express, dependencies: GitHubRouteDepe
         throw error;
       }
 
-      invalidatePrContextCache(directory, number);
+      invalidatePrContextCache(prCache(octokit).context, directory, number);
       {
         const { invalidateRepoPullsCache } = await import('./pr-status.js');
-        invalidateRepoPullsCache(repo.owner, repo.repo);
+        invalidateRepoPullsCache(octokit, repo.owner, repo.repo);
       }
       return res.json({ ready: true });
     } catch (error) {
@@ -1658,6 +1668,7 @@ export function registerGitHubRoutes(app: Express, dependencies: GitHubRouteDepe
   });
 
   projectReads.register('/api/github/pulls/context', async (req, res) => {
+    let isCurrent = () => true;
     try {
       const directory = typeof req.query?.directory === 'string' ? req.query.directory.trim() : '';
       const number = typeof req.query?.number === 'string' ? Number(req.query.number) : null;
@@ -1672,6 +1683,7 @@ export function registerGitHubRoutes(app: Express, dependencies: GitHubRouteDepe
       if (!octokit) {
         return res.json({ connected: false });
       }
+      isCurrent = () => getOctokitOrNull() === octokit;
 
       const requestedRepo = getRequestedRepo(req);
 
@@ -1684,29 +1696,13 @@ export function registerGitHubRoutes(app: Express, dependencies: GitHubRouteDepe
         includeDiff,
         requestedRepo ? `${requestedRepo.owner}/${requestedRepo.repo}` : null,
       ]);
-      const cachedContext = prContextCache.get(contextCacheKey);
+      const cache = prCache(octokit).context;
+      const cachedContext = cache.get(contextCacheKey);
       if (cachedContext
         && Date.now() - cachedContext.fetchedAt < PR_CONTEXT_CACHE_TTL_MS
         && (cachedContext.includeCheckDetails || !includeCheckDetails)) {
         return res.json(cachedContext.data);
       }
-
-      const originalJson = res.json.bind(res);
-      res.json = (data: Record<string, unknown>) => {
-        if (data && data.pr) {
-          const fetchedAt = typeof data.fetchedAt === 'number' ? data.fetchedAt : Date.now();
-          data.fetchedAt = fetchedAt;
-          prContextCache.delete(contextCacheKey);
-          prContextCache.set(contextCacheKey, { data, includeCheckDetails, fetchedAt });
-          if (prContextCache.size > PR_CONTEXT_CACHE_MAX_ENTRIES) {
-            const oldest = prContextCache.keys().next().value;
-            if (oldest !== undefined) {
-              prContextCache.delete(oldest);
-            }
-          }
-        }
-        return originalJson(data);
-      };
 
       const repo = await resolveRepoForRequest(octokit, directory, requestedRepo);
       if (!repo) {
@@ -1981,7 +1977,8 @@ export function registerGitHubRoutes(app: Express, dependencies: GitHubRouteDepe
         diff = typeof diffResp?.data === 'string' ? diffResp.data : undefined;
       }
 
-      return res.json({
+      if (!isCurrent()) return res.status(409).json({ error: 'GitHub account changed during the request' });
+      return sendPrContext(res, cache, contextCacheKey, includeCheckDetails, {
         connected: true,
         repo,
         pr,
@@ -1993,6 +1990,7 @@ export function registerGitHubRoutes(app: Express, dependencies: GitHubRouteDepe
         ...(Array.isArray(checkRunsOut) ? { checkRuns: checkRunsOut } : {}),
       });
     } catch (error) {
+      if (!isCurrent()) return res.status(409).json({ error: 'GitHub account changed during the request' });
       if (errorStatus(error) === 401) {
         const { clearGitHubAuth } = await getGitHubLibraries();
         clearGitHubAuth();

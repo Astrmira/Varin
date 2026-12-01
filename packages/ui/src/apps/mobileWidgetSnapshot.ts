@@ -1,5 +1,6 @@
 import { useThreadStore } from '@/stores/useThreadStore';
 import { buildDeepLink } from './deepLinks';
+import { threadDeepLinkHostKey } from './threadDeepLinkNavigation';
 
 export interface MobileWidgetThread {
   threadId: string;
@@ -20,7 +21,7 @@ export const buildMobileWidgetSnapshot = (): MobileWidgetSnapshot => {
     .sort((a, b) => Number(b.pinned) - Number(a.pinned) || b.updated_at_ms - a.updated_at_ms);
   return { hostKey, attentionCount: visible.filter(thread => thread.unread).length, recentThreads: visible.slice(0, 6).map(thread => ({
     threadId: thread.thread_id, branchId: thread.main_branch_id, title: thread.title, unread: thread.unread,
-    url: buildDeepLink({ type: 'thread', threadId: thread.thread_id, branchId: thread.main_branch_id, hostKey }),
+    url: buildDeepLink({ type: 'thread', threadId: thread.thread_id, branchId: thread.main_branch_id, hostKey: threadDeepLinkHostKey(hostKey) }),
   })) };
 };
 export const installMobileWidgetSnapshotBridge = (): void => {

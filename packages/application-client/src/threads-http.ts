@@ -1,7 +1,8 @@
 import { observeMessageTime, parseComputerAutomationProjection, parseComputerAutomationState } from '@varin/protocol';
 import { threadSourceFailureMessage, type ThreadInboxReceipt, type ThreadInputObservation, type ThreadsAPI } from './threads.js';
 import { runtimeFetch } from './transport/runtime-fetch.js';
-import { getRuntimeEndpointGeneration, subscribeRuntimeEndpointWillChange } from './transport/runtime-switch.js';
+import { parseSseStream } from './transport/sse-stream.js';
+import { getRuntimeEndpointGeneration, resolveHostSessionOwner, subscribeRuntimeEndpointWillChange } from './transport/runtime-switch.js';
 
 export class ThreadRequestError extends Error {
   constructor(readonly status: number, readonly code: string, readonly admission?: 'not_started', readonly detail?: string) {
@@ -213,6 +214,17 @@ export function createThreadsHttpAPI(): ThreadsAPI {
       control: input => post('goal/control', input),
       list: identity => post('goal/list', identity),
     },
+    sessionOwner: () => resolveHostSessionOwner(async signal => {
+      const response = await runtimeFetch('/api/threads/session-owner', { signal, cache: 'no-store' });
+      if (response.status === 404) return null;
+      if (!response.ok) return decodeResult(response.status, await response.json().catch(() => null));
+      const owner = await response.json() as { hostId?: unknown; principalId?: unknown } | null;
+      if (!owner || typeof owner.hostId !== 'string' || !owner.hostId
+        || (owner.principalId !== null && (typeof owner.principalId !== 'string' || !owner.principalId))) {
+        throw new Error('Application Host returned an invalid conversation owner');
+      }
+      return { hostId: owner.hostId, principalId: owner.principalId };
+    }),
     list: (options = {}, signal) => post('list', options, signal),
     inspectMany: (threadIds, signal) => post('inspectMany', { threadIds }, signal),
     updateObservationInterests: (input, signal) => post('observe/interests', input, signal),
@@ -287,22 +299,9 @@ export function createThreadsHttpAPI(): ThreadsAPI {
           headers: { Accept: 'text/event-stream' } });
         if (!response.ok || !response.body) throw new Error('Thread event stream unavailable');
         onReady?.();
-        const reader = response.body.getReader();
-        const decoder = new TextDecoder();
-        let buffer = '';
-        try {
-          while (!controller.signal.aborted) {
-            const part = await reader.read();
-            if (part.done) return;
-            buffer += decoder.decode(part.value, { stream: true });
-            let end;
-            while ((end = buffer.indexOf('\n\n')) >= 0) {
-              const frame = buffer.slice(0, end); buffer = buffer.slice(end + 2);
-              const data = frame.split('\n').filter(line => line.startsWith('data: ')).map(line => line.slice(6)).join('\n');
-              if (data) listener(JSON.parse(data));
-            }
-          }
-        } finally { await reader.cancel().catch(() => {}); reader.releaseLock(); }
+        await parseSseStream(response.body, ({ data }) => {
+          if (data) listener(JSON.parse(data));
+        }, { signal: controller.signal });
       } finally {
         controller.abort();
         remove(); signal.removeEventListener('abort', abort);

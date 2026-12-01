@@ -45,7 +45,7 @@ import {
   type HostProbeResult,
 } from '@/lib/desktopHosts';
 import { scheduleDesktopHostCandidateRefresh } from '@/lib/desktopRelayRestore';
-import { adoptRelayTunnel } from '@/lib/relay/runtime-tunnel';
+import { adoptRelayTunnel, getActiveRelayTunnel } from '@/lib/relay/runtime-tunnel';
 import { createRelayTunnelClient } from '@/lib/relay/tunnel-client';
 import { getRuntimeApiBaseUrl, subscribeRuntimeEndpointChanged, switchRuntimeEndpointSafely } from '@varin/application-client';
 import {
@@ -273,6 +273,7 @@ export function DesktopHostSwitcherDialog({
   const [isProbing, setIsProbing] = React.useState(false);
   const [isSaving, setIsSaving] = React.useState(false);
   const [switchingHostId, setSwitchingHostId] = React.useState<string | null>(null);
+  const hostSwitchRequest = React.useRef(0);
   const [sshHostIds, setSshHostIds] = React.useState<Record<string, true>>({});
   const [sshStatusesById, setSshStatusesById] = React.useState<Record<string, DesktopSshInstanceStatus>>({});
   const [sshSwitchModal, setSshSwitchModal] = React.useState<{
@@ -461,13 +462,22 @@ export function DesktopHostSwitcherDialog({
   }, [open]);
 
   const handleSwitch = React.useCallback(async (host: DesktopHost) => {
+    const request = ++hostSwitchRequest.current;
+    const current = () => request === hostSwitchRequest.current;
+    const switchEndpoint = (options: Parameters<typeof switchRuntimeEndpointSafely>[0], adopt?: () => void) =>
+      switchRuntimeEndpointSafely(options, { beforeCommit: () => {
+        if (!current()) throw new DOMException('A newer Host selection superseded this switch', 'AbortError');
+        adopt?.();
+      } });
     const commitSwitch = async (switching: Promise<void>): Promise<boolean> => {
       try {
         await switching;
-        return true;
+        return current();
       } catch (error) {
-        toast.error(error instanceof Error ? error.message : String(error));
-        setSwitchingHostId(null);
+        if (current()) {
+          if (!(error instanceof DOMException && error.name === 'AbortError')) toast.error(error instanceof Error ? error.message : String(error));
+          setSwitchingHostId(null);
+        }
         return false;
       }
     };
@@ -475,21 +485,20 @@ export function DesktopHostSwitcherDialog({
     // switchRuntimeEndpoint({ relay }); the runtime fetch/socket layers route
     // through the tunnel from the singleton registry.
     const activateRelay = (relay: NonNullable<DesktopHost['relay']>, liveTunnel?: ReturnType<typeof createRelayTunnelClient>) => (
-      switchRuntimeEndpointSafely({
+      switchEndpoint({
         apiBaseUrl: typeof window !== 'undefined' ? window.location.origin : '',
         clientToken: host.clientToken || null,
         runtimeKey: runtimeKeyForHost(host),
         relay,
-      }, {
-        beforeCommit: () => {
-          if (liveTunnel) {
-            adoptRelayTunnel({ relayUrl: relay.relayUrl, serverId: relay.serverId, hostEncPubJwk: relay.hostEncPubJwk }, liveTunnel);
-          }
-        },
+      }, () => {
+        if (liveTunnel) adoptRelayTunnel(relay, liveTunnel);
       }).then(() => {
         // On the relay: learn the server's current LAN address in the background
         // and hot-switch back to direct if the stored one merely went stale.
         scheduleDesktopHostCandidateRefresh(host.id);
+      }).catch(error => {
+        if (liveTunnel && liveTunnel !== getActiveRelayTunnel()) liveTunnel.close();
+        throw error;
       })
     );
 
@@ -502,6 +511,7 @@ export function DesktopHostSwitcherDialog({
       if (!apiOrigin && !host.relay) return;
       setSwitchingHostId(host.id);
       const clientToken = host.id === LOCAL_HOST_ID ? await getLocalClientToken() : (host.clientToken || '');
+      if (!current()) return;
 
       // The dropdown already probed every host when it opened — act on that
       // result instead of re-probing (re-probes doubled the switch latency and
@@ -511,7 +521,7 @@ export function DesktopHostSwitcherDialog({
         if (cached.via === 'relay' && host.relay) {
           if (!await commitSwitch(activateRelay(host.relay))) return;
         } else if (apiOrigin) {
-          if (!await commitSwitch(switchRuntimeEndpointSafely({ apiBaseUrl: apiOrigin, clientToken: clientToken || null, requestHeaders: host.requestHeaders || null, runtimeKey: runtimeKeyForHost(host) }))) return;
+          if (!await commitSwitch(switchEndpoint({ apiBaseUrl: apiOrigin, clientToken: clientToken || null, requestHeaders: host.requestHeaders || null, runtimeKey: runtimeKeyForHost(host) }))) return;
         } else if (host.relay) {
           if (!await commitSwitch(activateRelay(host.relay))) return;
         }
@@ -527,6 +537,7 @@ export function DesktopHostSwitcherDialog({
       let transport: 'direct' | 'relay' | null = null;
       if (apiOrigin) {
         const probe = await desktopHostProbe(apiOrigin, { clientToken: clientToken || null, requestHeaders: host.requestHeaders || null }).catch((): HostProbeResult => ({ status: 'unreachable', latencyMs: 0 }));
+        if (!current()) return;
         finalStatus = { status: probe.status, latencyMs: probe.latencyMs };
         if (!isBlockedHostStatus(probe.status)) transport = 'direct';
       }
@@ -540,6 +551,7 @@ export function DesktopHostSwitcherDialog({
           relayProbeTunnel = 'tunnel' in probe ? probe.tunnel : undefined;
         }
       }
+      if (!current()) { relayProbeTunnel?.close(); return; }
       setStatusById((prev) => ({ ...prev, [host.id]: finalStatus }));
 
       if (!transport) {
@@ -550,7 +562,7 @@ export function DesktopHostSwitcherDialog({
       if (transport === 'relay' && host.relay) {
         if (!await commitSwitch(activateRelay(host.relay, relayProbeTunnel))) return;
       } else {
-        if (!await commitSwitch(switchRuntimeEndpointSafely({ apiBaseUrl: apiOrigin, clientToken: clientToken || null, requestHeaders: host.requestHeaders || null, runtimeKey: runtimeKeyForHost(host) }))) return;
+        if (!await commitSwitch(switchEndpoint({ apiBaseUrl: apiOrigin, clientToken: clientToken || null, requestHeaders: host.requestHeaders || null, runtimeKey: runtimeKeyForHost(host) }))) return;
       }
       onHostSwitched?.();
       setSwitchingHostId(null);

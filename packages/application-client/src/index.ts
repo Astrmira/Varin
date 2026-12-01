@@ -81,6 +81,7 @@ export * from './managed-terminal.js';
 export type { NativeResourceManagementCommand, ProjectTrustSnapshot } from './resource-management.js';
 
 export * from './git-http.js';
+export * from './workspace-http.js';
 export * from './project-git.js';
 
 export * from './git-integration.js';

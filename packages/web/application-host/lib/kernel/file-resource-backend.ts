@@ -11,7 +11,7 @@ import type {
   ResolvedPath,
 } from "../recovery/journal-files.js";
 import { createRecoveryFileReader, normalizeResourceId, parseRecoveryState } from "../recovery/journal-files.js";
-import type { DocumentTextWriteOptions, FileWriteReceipt, HostResourceOperation, HostResourceOperationGate } from "../recovery/durable-file-operation.js";
+import type { DocumentPathChange, DocumentPathReceipt, DocumentTextWriteOptions, FileWriteReceipt, HostResourceOperation, HostResourceOperationGate } from "../recovery/durable-file-operation.js";
 import { isDocumentTextFormat } from '../documents/inspect.js';
 import type { RecoveryOperationConflict } from "../recovery/journal-engine.js";
 import { canonicalizePathIdentity } from "../workspace/path-safety.js";
@@ -383,6 +383,41 @@ export class KernelFileResourceBackend implements RecoveryFileStore {
     const receipt = this.parseTextWriteReceipt(value.status, value.state, value.format);
     if (receipt.status === 'applied') lease.observed.set(pathId, receipt.state);
     return receipt;
+  }
+
+  async changeDocumentPath(
+    identity: RecoveryIdentity, relativePath: string, change: DocumentPathChange,
+    options: { expectedRevision: string; operationId: string },
+  ): Promise<DocumentPathReceipt> {
+    const context = await this.bind(identity);
+    const lease = this.leaseFor(context);
+    if (!lease) throw new Error('An admitted document mutation lease is required');
+    const fromPath = this.translated(context, relativePath);
+    const toPath = change.kind === 'move' ? this.translated(context, change.to) : undefined;
+    const request = { ...options, workspaceId: context.owningWorkspaceId, rootId: context.rootId, leaseId: lease.leaseId };
+    const value = toPath === undefined
+      ? await context.client.fileApply({ ...request, path: fromPath, targetJson: JSON.stringify({ kind: 'missing' }) }, lease.signal)
+      : await context.client.fileRename({ ...request, fromPath, toPath, targetMustBeMissing: true }, lease.signal);
+    if (value.status === 'missing' || value.status === 'conflict' || value.status === 'target-exists') {
+      return { status: value.status };
+    }
+    const replayed = value.replayed === true;
+    const missing = { kind: 'missing' } as const;
+    if (toPath === undefined && value.status === 'applied') {
+      if (!replayed) lease.observed.set(fromPath, missing);
+      return { status: 'deleted', replayed };
+    }
+    if (toPath !== undefined && value.status === 'renamed' && typeof value.stateJson === 'string') {
+      const state = parseRecoveryState(JSON.parse(value.stateJson));
+      if (state.kind === 'regular-file') {
+        if (!replayed) {
+          lease.observed.set(fromPath, missing);
+          lease.observed.set(toPath, state);
+        }
+        return { status: 'moved', state, replayed };
+      }
+    }
+    throw new Error('Kernel returned an invalid document path receipt');
   }
 
   private parseTextWriteReceipt(status: unknown, rawState: unknown, format: unknown): FileWriteReceipt {

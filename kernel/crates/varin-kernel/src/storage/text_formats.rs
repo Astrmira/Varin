@@ -228,9 +228,11 @@ impl CheckpointText {
             storage.join("catalog.sqlite"),
             OpenFlags::SQLITE_OPEN_READ_ONLY | OpenFlags::SQLITE_OPEN_NO_MUTEX,
         )?;
+        let nodes = super::state_tree::ImmutableNodes::default();
         let reader = super::workspace_metadata::Reader {
             connection: &connection,
             cancel,
+            nodes: &nodes,
         };
         let mut overrides = BTreeMap::new();
         for (paths, mode, file) in installed {

@@ -42,6 +42,12 @@ const fixture = async () => {
     sameState('mode' in actual && !('mode' in expected) ? { ...expected, mode: actual.mode } : expected, actual);
   const gate = { run: async <T>(_resources: unknown, callback: () => Promise<T>) => callback() };
   const files: HostFileResourceBackend = {
+    writeText: async () => {
+      throw new Error('Unexpected single-document write in workspace edit test');
+    },
+    changeDocumentPath: async () => {
+      throw new Error('Unexpected single-document move or delete in workspace edit test');
+    },
     writeBytes: async (_identity, name, bytes, options) => {
       const stored = await fileStore.storeContent!(identity, Buffer.from(bytes));
       return files.applyStateDetailed(

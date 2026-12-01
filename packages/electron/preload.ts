@@ -12,7 +12,39 @@ import {
 
 type NativeEventHandler = (payload: unknown) => void;
 const eventListeners = new Map<VarinDesktopEvent, Set<NativeEventHandler>>();
-let pendingPluginInstallLink: VarinDesktopEventMap['varin:plugin-install-link'] | undefined;
+const navigationEvents = new Set<VarinDesktopEvent>([
+  'varin:open-thread',
+  'varin:open-draft-thread',
+  'varin:plugin-install-link',
+]);
+const pendingNavigation = new Map<VarinDesktopEvent, unknown[]>();
+const subscribedNavigation = new Set<VarinDesktopEvent>();
+let domNavigationReady = false;
+
+const isLegacyDomNavigation = (event: VarinDesktopEvent): boolean =>
+  domNavigationReady && event !== 'varin:plugin-install-link' && !subscribedNavigation.has(event);
+
+const dispatchDomEvent = (event: VarinDesktopEvent, detail: unknown): void => {
+  const domEvent = detail === undefined ? new Event(event) : new CustomEvent(event, { detail });
+  window.dispatchEvent(domEvent);
+};
+
+window.addEventListener('varin:app-ready', () => {
+  domNavigationReady = true;
+  for (const [event, pending] of pendingNavigation) {
+    if (!isLegacyDomNavigation(event)) continue;
+    pendingNavigation.delete(event);
+    pending.forEach(detail => dispatchDomEvent(event, detail));
+  }
+}, { once: true });
+
+const notifyListener = (event: VarinDesktopEvent, handler: NativeEventHandler, detail: unknown): void => {
+  try {
+    handler(detail);
+  } catch (error) {
+    console.error(`[electron:preload] listener failed for ${event}:`, error);
+  }
+};
 
 const bootstrap = (() => {
   try {
@@ -116,12 +148,10 @@ const addListener = <E extends VarinDesktopEvent>(
   listeners.add(wrapped);
   eventListeners.set(event, listeners);
 
-  // A cold-launch link can arrive before React mounts. Keep only the latest navigation intent.
-  if (event === 'varin:plugin-install-link' && pendingPluginInstallLink) {
-    const pending = pendingPluginInstallLink;
-    pendingPluginInstallLink = undefined;
-    wrapped(pending);
-  }
+  if (navigationEvents.has(event)) subscribedNavigation.add(event);
+  const pending = pendingNavigation.get(event);
+  pendingNavigation.delete(event);
+  pending?.forEach(detail => notifyListener(event, wrapped, detail));
 
   return () => {
     const current = eventListeners.get(event);
@@ -137,25 +167,29 @@ const addListener = <E extends VarinDesktopEvent>(
 
 const dispatchNativeEvent = (event: VarinDesktopEvent, detail: unknown): void => {
   const listeners = eventListeners.get(event);
-  if (event === 'varin:plugin-install-link' && !listeners?.size) {
-    const value = recordOf(detail);
-    if (typeof value.url === 'string') pendingPluginInstallLink = { url: value.url };
-  }
-  if (listeners) {
-    for (const listener of listeners) {
-      try {
-        listener(detail);
-      } catch (error) {
-        console.error(`[electron:preload] listener failed for ${event}:`, error);
+  if (navigationEvents.has(event)) {
+    if (!listeners?.size && !isLegacyDomNavigation(event)) {
+      if (event === 'varin:plugin-install-link') {
+        const value = recordOf(detail);
+        if (typeof value.url === 'string') pendingNavigation.set(event, [{ url: value.url }]);
+        return;
       }
+      const pending = pendingNavigation.get(event) ?? [];
+      pending.push(detail);
+      pendingNavigation.set(event, pending);
+      return;
     }
+    if (listeners?.size) {
+      for (const listener of listeners) notifyListener(event, listener, detail);
+      return;
+    }
+  }
+  for (const listener of listeners ?? []) {
+    notifyListener(event, listener, detail);
   }
 
   try {
-    const domEvent = detail === undefined
-      ? new Event(event)
-      : new CustomEvent(event, { detail });
-    window.dispatchEvent(domEvent);
+    dispatchDomEvent(event, detail);
   } catch (error) {
     console.error(`[electron:preload] failed to dispatch DOM event ${event}:`, error);
   }
