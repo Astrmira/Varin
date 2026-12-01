@@ -4,6 +4,7 @@ import { getRuntimeApiBaseUrl, getRuntimeEndpointGeneration, subscribeRuntimeEnd
 import { Input } from '@/components/ui/input';
 import { Btn, Note, OptionCards, Row, Section } from '../shared/kit';
 import { useI18n } from '@/lib/i18n';
+import { invalidateSettingsCache, loadHostSettings, saveHostSettings } from '@/lib/persistence';
 
 type NetworkSetting = { mode: 'auto' | 'direct' | 'proxy'; proxyUrl: string; noProxy: string; credentialRef?: string };
 const DEFAULT: NetworkSetting = { mode: 'auto', proxyUrl: '', noProxy: '' };
@@ -46,12 +47,13 @@ function OutboundNetworkContent({ generation }: { generation: number }) {
   })();
 
   const readHostState = React.useCallback(async () => {
-    const { response, value: document } = await request<{ outboundNetwork?: Partial<NetworkSetting> }>('/api/config/settings', { cache: 'no-store' });
-    if (!response.ok) throw new Error(t('settings.page.harness.network.loadFailed'));
+    if (!isCurrent()) throw new Error('Application Host changed. Reload settings.');
+    const document = await loadHostSettings();
+    if (!document) throw new Error(t('settings.page.harness.network.loadFailed'));
     const { response: credentialResponse, value: credential } = await request<{ configured?: boolean }>('/api/harness/egress/credentials', { cache: 'no-store' });
     if (!credentialResponse.ok) throw new Error(t('settings.page.harness.network.loadFailed'));
-    return { setting: { ...DEFAULT, ...document.outboundNetwork }, configured: credential.configured === true };
-  }, [t, request]);
+    return { setting: { ...DEFAULT, ...(document.outboundNetwork as Partial<NetworkSetting> | undefined) }, configured: credential.configured === true };
+  }, [isCurrent, t, request]);
 
   React.useEffect(() => {
     let active = true;
@@ -83,12 +85,9 @@ function OutboundNetworkContent({ generation }: { generation: number }) {
           throw new Error(t('settings.page.harness.network.invalidProxy'));
         }
       }
-      const changes: Record<string, unknown> = { outboundNetwork: { ...draft, proxyUrl: url } };
-      const { response, value } = await request<{ outboundNetwork?: NetworkSetting }>('/api/config/settings', {
-        method: 'PUT', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(changes),
-      });
-      if (!response.ok) throw new Error(t('settings.page.harness.network.saveFailed'));
-      const persisted = value.outboundNetwork ?? { ...draft, proxyUrl: url };
+      const value = await saveHostSettings({ outboundNetwork: { ...draft, proxyUrl: url } });
+      if (!value || !isCurrent()) throw new Error(t('settings.page.harness.network.saveFailed'));
+      const persisted = (value.outboundNetwork as NetworkSetting | undefined) ?? { ...draft, proxyUrl: url };
       setSaved(persisted);
       setDraft(persisted);
       const { response: statusResponse, value: status } = await request<{ configured?: boolean }>('/api/harness/egress/credentials', { cache: 'no-store' });
@@ -120,6 +119,7 @@ function OutboundNetworkContent({ generation }: { generation: number }) {
         body: JSON.stringify({ credentialRef: saved.credentialRef }),
       });
       if (response.status === 409) {
+        invalidateSettingsCache();
         const current = await readHostState();
         setSaved(current.setting); setDraft(current.setting); setHasAuth(current.configured);
         setUsername(''); setPassword(''); setResult(null);

@@ -1,5 +1,6 @@
 import * as React from 'react';
-import { getRuntimeApiBaseUrl, runtimeFetch } from '@varin/application-client';
+import { getRuntimeApiBaseUrl, getRuntimeEndpointGeneration, subscribeRuntimeEndpointChanged } from '@varin/application-client';
+import { loadHostSettings, saveHostSettings } from '@/lib/persistence';
 import {
   getDesktopLanAddress,
   getDesktopKeepAwake,
@@ -19,6 +20,7 @@ export type DesktopNetworkSection = 'general' | 'access' | 'all';
 /** Desktop startup, LAN access and interface password, owned by the local desktop Host and shell. */
 export function useDesktopNetwork(section: DesktopNetworkSection = 'all') {
   const { t } = useI18n();
+  const generation = React.useSyncExternalStore(subscribeRuntimeEndpointChanged, getRuntimeEndpointGeneration, getRuntimeEndpointGeneration);
   const isLocalDesktop = isDesktopShell() && isDesktopLocalOriginActive();
   const isMacDesktop = isLocalDesktop
     && typeof window !== 'undefined'
@@ -46,28 +48,22 @@ export function useDesktopNetwork(section: DesktopNetworkSection = 'all') {
   const [lanAddress, setLanAddress] = React.useState<string | null>(null);
 
   React.useEffect(() => {
+    setIsSaving(false);
     if (!isLocalDesktop) {
+      setSavedPassword('');
+      setDraftPassword('');
       setIsLoading(false);
       return;
     }
 
+    setIsLoading(true);
     let cancelled = false;
     void (async () => {
       try {
-        const response = await runtimeFetch('/api/config/settings', {
-          method: 'GET',
-          headers: { Accept: 'application/json' },
-        });
-        if (!response.ok) {
+        const data = await loadHostSettings();
+        if (!data) {
           throw new Error(t('settings.varin.desktopNetwork.error.loadFailed'));
         }
-
-        const data = (await response.json().catch(() => null)) as null | {
-          desktopLanAccessEnabled?: unknown;
-          desktopUiPassword?: unknown;
-          desktopLanAccessActive?: unknown;
-          desktopMacMenuBarEnabled?: unknown;
-        };
         if (cancelled) {
           return;
         }
@@ -97,7 +93,7 @@ export function useDesktopNetwork(section: DesktopNetworkSection = 'all') {
     return () => {
       cancelled = true;
     };
-  }, [isLocalDesktop, t]);
+  }, [generation, isLocalDesktop, t]);
 
   React.useEffect(() => {
     if (!isLocalDesktop) {
@@ -279,25 +275,19 @@ export function useDesktopNetwork(section: DesktopNetworkSection = 'all') {
   }, [isSavingKeepAwake, keepAwakeEnabled, keepAwakeSupported, t]);
 
   const handleSaveAndRestart = React.useCallback(async () => {
+    if (isLoading || generation !== getRuntimeEndpointGeneration() || !isDesktopLocalOriginActive()) return false;
     if (!isDirty) return true;
 
     setIsSaving(true);
     setError(null);
 
     try {
-      const response = await runtimeFetch('/api/config/settings', {
-        method: 'PUT',
-        headers: {
-          'Content-Type': 'application/json',
-          Accept: 'application/json',
-        },
-        body: JSON.stringify({
-          ...(section !== 'general' ? { desktopLanAccessEnabled: draftValue, desktopUiPassword: draftPassword } : {}),
-          ...(section !== 'access' ? { desktopMacMenuBarEnabled: draftMacMenuBarEnabled } : {}),
-        }),
+      const saved = await saveHostSettings({
+        ...(section !== 'general' ? { desktopLanAccessEnabled: draftValue, desktopUiPassword: draftPassword } : {}),
+        ...(section !== 'access' ? { desktopMacMenuBarEnabled: draftMacMenuBarEnabled } : {}),
       });
-
-      if (!response.ok) {
+      if (generation !== getRuntimeEndpointGeneration()) return false;
+      if (!saved) {
         throw new Error(t('settings.varin.desktopNetwork.error.saveFailed'));
       }
 
@@ -315,7 +305,7 @@ export function useDesktopNetwork(section: DesktopNetworkSection = 'all') {
       setIsSaving(false);
       return false;
     }
-  }, [draftMacMenuBarEnabled, draftPassword, draftValue, isDirty, section, t]);
+  }, [draftMacMenuBarEnabled, draftPassword, draftValue, generation, isDirty, isLoading, section, t]);
 
   return {
     isLocalDesktop, isMacDesktop, isLoading, isSaving, error, setError, isDirty, saveDisabled, lanUrl, passwordlessLanAccess,

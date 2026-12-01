@@ -7,6 +7,8 @@ Rust kernel. Renderers never spawn language servers.
 ## Entrypoints
 
 - `supervisor.ts`: `createLanguageSupervisor({ documents, spawn, spawnAdmitted, releaseAdmittedContext, pathModule, env, isTrusted, hostViewIdleMs, hostViewDocumentLimit, now })`
+- `providers.ts`: provider ownership and workspace selection, independent of server process lifetime
+- `wire.ts`: initialization capabilities, feature negotiation and JSON-RPC parameter projection
 - `language-view.ts`: `createLanguageViewBinder({ documents, supervisor })` — binds one document in the
   Host-owned view to its admitted native source identity or explicit saved-disk revision
 - `jsonrpc.ts`: Content-Length framed JSON-RPC client/server

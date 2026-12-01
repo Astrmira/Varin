@@ -1,5 +1,6 @@
 import { ThreadRequestError, getRuntimeEndpointGeneration, RuntimeEventSource, runtimeFetch } from '@varin/application-client';
 import { sha256 } from '@noble/hashes/sha2.js';
+import { loadHostSettings, saveHostSettings } from './persistence';
 import type {
   ComputerControlState,
   ComputerGesture,
@@ -217,23 +218,9 @@ export const deleteVirtualMachine = async (machineId: string, deleteDisks = fals
 
 // --- VM provider configuration (Host settings `computerVmProviders`) ---------
 
-const readSettings = async (): Promise<Record<string, unknown>> => {
-  const response = await runtimeFetch('/api/config/settings', { cache: 'no-store' });
-  if (!response.ok) throw new Error('Unable to load settings');
-  return response.json() as Promise<Record<string, unknown>>;
-};
-
-const writeSettings = async (changes: Record<string, unknown>): Promise<void> => {
-  const response = await runtimeFetch('/api/config/settings', {
-    method: 'PUT',
-    headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify(changes),
-  });
-  if (!response.ok) throw new Error('Unable to save settings');
-};
-
 export const listVmProviderConfigs = async (): Promise<ComputerVmProviderConfig[]> => {
-  const settings = await readSettings();
+  const settings = await loadHostSettings();
+  if (!settings) throw new Error('Unable to load settings');
   const raw = Array.isArray(settings.computerVmProviders) ? settings.computerVmProviders : [];
   return raw.filter((entry): entry is ComputerVmProviderConfig =>
     typeof entry === 'object' && entry !== null
@@ -243,5 +230,5 @@ export const listVmProviderConfigs = async (): Promise<ComputerVmProviderConfig[
 };
 
 export const saveVmProviderConfigs = async (providers: ComputerVmProviderConfig[]): Promise<void> => {
-  await writeSettings({ computerVmProviders: providers });
+  if (!await saveHostSettings({ computerVmProviders: providers })) throw new Error('Unable to save settings');
 };

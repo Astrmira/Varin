@@ -40,9 +40,22 @@ type DesktopSshState = {
   clearError: () => void;
 };
 
-const byUpdatedAt = (a: DesktopSshInstanceStatus, b: DesktopSshInstanceStatus) => {
-  return b.updatedAtMs - a.updatedAtMs;
-};
+function mergeStatusSnapshot(
+  startedWith: DesktopSshState['statusesById'],
+  current: DesktopSshState['statusesById'],
+  observed: DesktopSshInstanceStatus[],
+): DesktopSshState['statusesById'] {
+  const merged: DesktopSshState['statusesById'] = {};
+  for (const status of observed) {
+    const latest = current[status.id];
+    const chosen = latest && latest !== startedWith[status.id] && latest.updatedAtMs >= status.updatedAtMs ? latest : status;
+    if (!merged[status.id] || merged[status.id].updatedAtMs < chosen.updatedAtMs) merged[status.id] = chosen;
+  }
+  for (const [id, status] of Object.entries(current)) {
+    if (!merged[id] && status !== startedWith[id]) merged[id] = status;
+  }
+  return merged;
+}
 export interface SshConnectionsTransport {
   get: () => Promise<DesktopSshInstancesConfig>;
   set: (config: DesktopSshInstancesConfig) => Promise<void>;
@@ -60,6 +73,28 @@ const desktopTransport: SshConnectionsTransport = {
 export function createSshConnectionsStore(transport: SshConnectionsTransport = desktopTransport) {
   let ownerGeneration = 0;
   let stopStatusListener: (() => Promise<void>) | undefined;
+  let statusRead: Promise<void> | undefined;
+  const refreshStatus = (afterChange = false): Promise<void> => {
+    const generation = ownerGeneration;
+    if (statusRead) {
+      return afterChange ? statusRead.then(() => {
+        if (generation === ownerGeneration) return refreshStatus();
+      }) : statusRead;
+    }
+    const startedWith = store.getState().statusesById;
+    const read = Promise.resolve().then(async () => {
+      if (generation !== ownerGeneration) return;
+      const statuses = await transport.status();
+      if (generation !== ownerGeneration) return;
+      store.setState(state => ({ statusesById: mergeStatusSnapshot(startedWith, state.statusesById, statuses) }));
+    }).catch(error => {
+      if (generation === ownerGeneration) store.setState({ error: error instanceof Error ? error.message : String(error) });
+    }).finally(() => {
+      if (statusRead === read) statusRead = undefined;
+    });
+    statusRead = read;
+    return read;
+  };
   const assertCollectionWritable = (): void => {
     const state = store.getState();
     if (!state.initialized || state.isLoading) {
@@ -81,23 +116,16 @@ export function createSshConnectionsStore(transport: SshConnectionsTransport = d
     load: async () => {
       if (get().isLoading || get().isSaving) return;
       const generation = ownerGeneration;
+      const startedWith = get().statusesById;
       set({ isLoading: true, initialized: false, error: null });
       try {
         const [config, statuses] = await Promise.all([transport.get(), transport.status()]);
         if (generation !== ownerGeneration) return;
-        const statusMap: Record<string, DesktopSshInstanceStatus> = {};
-        for (const status of statuses.sort(byUpdatedAt)) {
-          statusMap[status.id] = status;
-        }
-
         if (!get().listenerReady) {
           const stop = await transport.listen((status) => {
             if (generation !== ownerGeneration) return;
-            set((state) => ({
-              statusesById: {
-                ...state.statusesById,
-                [status.id]: status,
-              },
+            set(state => ({
+              statusesById: { ...state.statusesById, [status.id]: status },
             }));
           });
           if (generation !== ownerGeneration) { await stop(); return; }
@@ -106,7 +134,7 @@ export function createSshConnectionsStore(transport: SshConnectionsTransport = d
 
         set({
           instances: config.instances,
-          statusesById: statusMap,
+          statusesById: mergeStatusSnapshot(startedWith, get().statusesById, statuses),
           isLoading: false,
           initialized: true,
           listenerReady: true,
@@ -137,21 +165,7 @@ export function createSshConnectionsStore(transport: SshConnectionsTransport = d
       }
     },
 
-    refreshStatuses: async () => {
-      const generation = ownerGeneration;
-      try {
-        const statuses = await transport.status();
-        if (generation !== ownerGeneration) return;
-        const statusMap: Record<string, DesktopSshInstanceStatus> = {};
-        for (const status of statuses.sort(byUpdatedAt)) {
-          statusMap[status.id] = status;
-        }
-        set({ statusesById: statusMap });
-      } catch (error) {
-        if (generation !== ownerGeneration) return;
-        set({ error: error instanceof Error ? error.message : String(error) });
-      }
-    },
+    refreshStatuses: () => refreshStatus(),
 
     setInstances: async (instances) => {
       assertCollectionWritable();
@@ -161,7 +175,7 @@ export function createSshConnectionsStore(transport: SshConnectionsTransport = d
         await transport.set({ instances });
         if (generation !== ownerGeneration) return;
         set({ instances, isSaving: false });
-        await get().refreshStatuses();
+        await refreshStatus(true);
       } catch (error) {
         if (generation !== ownerGeneration) throw error;
         set({
@@ -212,7 +226,7 @@ export function createSshConnectionsStore(transport: SshConnectionsTransport = d
       try {
         await transport.connect(id);
         if (generation !== ownerGeneration) return;
-        await get().refreshStatuses();
+        await refreshStatus(true);
       } catch (error) {
         if (generation !== ownerGeneration) throw error;
         set({ error: error instanceof Error ? error.message : String(error) });
@@ -226,7 +240,7 @@ export function createSshConnectionsStore(transport: SshConnectionsTransport = d
       try {
         await transport.disconnect(id);
         if (generation !== ownerGeneration) return;
-        await get().refreshStatuses();
+        await refreshStatus(true);
       } catch (error) {
         if (generation !== ownerGeneration) throw error;
         set({ error: error instanceof Error ? error.message : String(error) });
@@ -247,6 +261,7 @@ export function createSshConnectionsStore(transport: SshConnectionsTransport = d
 
   const release = () => {
     ownerGeneration += 1;
+    statusRead = undefined;
     void stopStatusListener?.();
     stopStatusListener = undefined;
     store.setState({ instances: [], statusesById: {}, importCandidates: [], initialized: false,

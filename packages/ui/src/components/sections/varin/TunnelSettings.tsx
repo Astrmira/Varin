@@ -10,7 +10,7 @@ import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@
 import { Tooltip, TooltipContent, TooltipTrigger } from '@/components/ui/tooltip';
 import { Icon } from "@/components/icon/Icon";
 import { requestFileAccess } from '@/lib/desktop';
-import { updateDesktopSettings } from '@/lib/persistence';
+import { loadHostSettings, updateDesktopSettings } from '@/lib/persistence';
 import { useI18n } from '@/lib/i18n';
 import { cn } from '@/lib/utils';
 import { openExternalUrl } from '@/lib/url';
@@ -560,18 +560,19 @@ const LegacyTunnelSettings: React.FC = () => {
   }, [applyDependencyCheck]);
 
   const checkAvailabilityAndStatus = React.useCallback(async (signal: AbortSignal) => {
+    const generation = getRuntimeEndpointGeneration();
     try {
-      const [checkRes, statusRes, settingsRes, providersRes] = await Promise.all([
+      const [checkRes, statusRes, settingsData, providersRes] = await Promise.all([
         runtimeFetch('/api/varin/tunnel/check', { signal }),
         runtimeFetch('/api/varin/tunnel/status', { signal }),
-        runtimeFetch('/api/config/settings', { signal, headers: { Accept: 'application/json' } }),
+        loadHostSettings(),
         runtimeFetch('/api/varin/tunnel/providers', { signal }),
       ]);
 
       const checkData = (await checkRes.json()) as TunnelCheckResponse;
       const statusData = (await statusRes.json()) as TunnelStatusResponse;
-      const settingsData = settingsRes.ok ? await settingsRes.json() : {};
       const providersData = providersRes.ok ? await providersRes.json() : {};
+      if (signal.aborted || generation !== getRuntimeEndpointGeneration()) return;
 
       const loadedBootstrapTtl = statusData.ttlConfig?.bootstrapTtlMs
         ?? (settingsData?.tunnelBootstrapTtlMs === null
@@ -585,7 +586,8 @@ const LegacyTunnelSettings: React.FC = () => {
           ? settingsData.tunnelSessionTtlMs
           : 8 * 60 * 60 * 1000;
 
-      const loadedMode: TunnelMode = toUiTunnelMode(statusData.mode ?? settingsData?.tunnelMode);
+      const savedMode = typeof settingsData?.tunnelMode === 'string' ? settingsData.tunnelMode : undefined;
+      const loadedMode: TunnelMode = toUiTunnelMode(statusData.mode ?? savedMode);
       const loadedProvider = typeof settingsData?.tunnelProvider === 'string' && settingsData.tunnelProvider.trim().length > 0
         ? settingsData.tunnelProvider.trim().toLowerCase()
         : 'cloudflare';

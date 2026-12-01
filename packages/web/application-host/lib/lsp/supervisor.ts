@@ -12,6 +12,8 @@ import type {
 import { launchOwnedProcess, terminateOwnedProcess, type ManagedProcessOwner, type ManagedPipedProcessHandle, type ManagedProcessAdmission, type ManagedProcessIdentity } from "../process/types.js";
 import { pathToFileURL } from 'node:url';
 import { createJsonRpcClient } from './jsonrpc.js';
+import { exactOwnerKey, LanguageProviders, type LanguageOwner, type LanguageProvider, type LanguageProviderDescriptor } from './providers.js';
+import { asCapabilities, asRecord, featureParams, initializeParams, supportsMethod, type LanguageRequest, type ServerCapabilities } from './wire.js';
 import {
   LanguageMappingError,
   mapCallHierarchyItem,
@@ -38,51 +40,10 @@ import {
   strictLocationRejection,
   validLanguageRange,
 } from './mapping.js';
-import type { LanguageResource } from './mapping.js';
 import type { DocumentAuthority, DocumentMutationObservation } from '../documents/authority.js';
 
 type JsonRpcClient = ReturnType<typeof createJsonRpcClient>;
 
-interface CapabilityObject extends Record<string, unknown> {
-  commands?: unknown;
-  firstTriggerCharacter?: unknown;
-  full?: unknown;
-  legend?: { tokenModifiers?: unknown; tokenTypes?: unknown };
-  moreTriggerCharacter?: unknown;
-  range?: unknown;
-  resolveProvider?: boolean;
-  retriggerCharacters?: unknown;
-  triggerCharacters?: unknown;
-}
-
-interface ServerCapabilities extends Record<string, unknown> {
-  codeActionProvider?: CapabilityObject;
-  completionProvider?: CapabilityObject;
-  documentOnTypeFormattingProvider?: CapabilityObject;
-  inlayHintProvider?: CapabilityObject;
-  documentLinkProvider?: CapabilityObject;
-  semanticTokensProvider?: CapabilityObject | true;
-  signatureHelpProvider?: CapabilityObject;
-}
-
-interface LanguageOwner {
-  entrypointId: string;
-  extensionId: string;
-  generation: number;
-}
-
-interface LanguageProvider {
-  args: string[];
-  command: string;
-  env?: NodeJS.ProcessEnv;
-  initializationOptions?: Record<string, unknown>;
-  languageIds: string[];
-  ownerKey: string;
-  ownerScopeKey: string;
-  providerId: string;
-  source: 'builtin' | 'extension' | 'host' | 'workspace';
-  workspaceId?: string;
-}
 
 interface OpenLanguageDocument {
   content: string;
@@ -150,52 +111,9 @@ interface LanguageStatusSnapshot extends Record<string, unknown> {
   workspaceId: string;
 }
 
-interface LanguageRequest extends Record<string, unknown> {
-  arguments?: unknown[];
-  changes?: Array<{ from: number; insert: string; to: number }>;
-  code?: unknown;
-  color?: unknown;
-  command?: string;
-  content?: string;
-  contentRevision?: string;
-  diagnostics?: Array<Record<string, unknown>>;
-  documentVersion?: number;
-  expectedRevision?: string;
-  expectedViewRevision?: number;
-  formatting?: unknown;
-  /** Token for a CallHierarchyItem held by the session (callHierarchy requests). */
-  itemToken?: string;
-  languageId?: string;
-  newName?: string;
-  position?: unknown;
-  positions?: unknown[];
-  providerId?: string;
-  query?: string;
-  range?: unknown;
-  reason?: string;
-  resolveToken?: string;
-  resource?: LanguageResource;
-  source?: string;
-  fixed?: boolean;
-  documentLanguageId?: string;
-  warmOnly?: boolean;
-  triggerCharacter?: string;
-  triggerKind?: string;
-  view?: LanguageViewId;
-}
 
 type FeatureMapper = (raw: unknown, record: LanguageSessionRecord) => unknown;
 
-interface LanguageProviderDescriptor extends Record<string, unknown> {
-  args?: unknown;
-  command?: unknown;
-  env?: unknown;
-  initializationOptions?: unknown;
-  languageIds?: unknown;
-  providerId?: unknown;
-  source?: unknown;
-  workspaceId?: unknown;
-}
 
 /** One reference to an already admitted source. Configuration still routes by workspaceId.
  * The supervisor owns sharing, watcher, startup, generations and physical process lifetime. */
@@ -254,14 +172,6 @@ interface LanguageSupervisorOptions {
   now?: () => number;
 }
 
-const asRecord = (value: unknown): Record<string, unknown> | null => (
-  value && typeof value === 'object' && !Array.isArray(value) ? value as Record<string, unknown> : null
-);
-
-const asCapabilities = (value: unknown): ServerCapabilities => {
-  const record = asRecord(value);
-  return record ? record as ServerCapabilities : {};
-};
 
 /**
  * One language server session cannot be both the editor's live buffer and an
@@ -278,84 +188,6 @@ const asView = (value: unknown): LanguageViewId => (value === AGENT_LANGUAGE_VIE
 /** Host-owned views assign their own document versions and own their lifecycle. */
 const isHostOwnedView = (view: LanguageViewId): boolean => view !== SURFACE_LANGUAGE_VIEW;
 
-const SEMANTIC_TOKEN_TYPES = [
-  'namespace', 'type', 'class', 'enum', 'interface', 'struct', 'typeParameter', 'parameter',
-  'variable', 'property', 'enumMember', 'event', 'function', 'method', 'macro', 'label',
-  'comment', 'string', 'keyword', 'number', 'regexp', 'operator', 'decorator',
-];
-const SEMANTIC_TOKEN_MODIFIERS = [
-  'declaration', 'definition', 'readonly', 'static', 'deprecated', 'abstract', 'async',
-  'modification', 'documentation', 'defaultLibrary',
-];
-const CODE_ACTION_KINDS = [
-  '', 'quickfix', 'refactor', 'refactor.extract', 'refactor.inline', 'refactor.move',
-  'refactor.rewrite', 'source', 'source.organizeImports', 'source.fixAll',
-];
-
-const capabilityValue = (record: LanguageSessionRecord, key: string) => record.serverCapabilities[key];
-
-const supportsMethod = (record: LanguageSessionRecord, method: string, request: Record<string, unknown>): boolean => {
-  const capability = record.serverCapabilities ?? {};
-  if (method === 'workspace/executeCommand') {
-    const commands = asRecord(capability.executeCommandProvider)?.commands;
-    return typeof request.command === 'string' && Array.isArray(commands) && commands.includes(request.command);
-  }
-  if (method === 'completionItem/resolve') {
-    return capability.completionProvider?.resolveProvider === true;
-  }
-  if (method === 'codeAction/resolve') {
-    return capability.codeActionProvider?.resolveProvider === true;
-  }
-  if (method === 'inlayHint/resolve') {
-    return capability.inlayHintProvider?.resolveProvider === true;
-  }
-  if (method === 'documentLink/resolve') {
-    return capability.documentLinkProvider?.resolveProvider === true;
-  }
-  if (method === 'textDocument/semanticTokens/full') {
-    const provider = capability.semanticTokensProvider;
-    return provider === true || provider?.full === true || typeof provider?.full === 'object';
-  }
-  if (method === 'textDocument/semanticTokens/range') {
-    const provider = capability.semanticTokensProvider;
-    return provider === true || provider?.range === true || typeof provider?.range === 'object';
-  }
-  const key = ({
-    'textDocument/completion': 'completionProvider',
-    'textDocument/hover': 'hoverProvider',
-    'textDocument/signatureHelp': 'signatureHelpProvider',
-    'textDocument/definition': 'definitionProvider',
-    'textDocument/references': 'referencesProvider',
-    'textDocument/documentSymbol': 'documentSymbolProvider',
-    'workspace/symbol': 'workspaceSymbolProvider',
-    'textDocument/rename': 'renameProvider',
-    'textDocument/codeAction': 'codeActionProvider',
-    'textDocument/formatting': 'documentFormattingProvider',
-    'textDocument/rangeFormatting': 'documentRangeFormattingProvider',
-    'textDocument/onTypeFormatting': 'documentOnTypeFormattingProvider',
-    'textDocument/inlayHint': 'inlayHintProvider',
-    'textDocument/documentHighlight': 'documentHighlightProvider',
-    'textDocument/diagnostic': 'diagnosticProvider',
-    'textDocument/foldingRange': 'foldingRangeProvider',
-    'textDocument/selectionRange': 'selectionRangeProvider',
-    'textDocument/documentLink': 'documentLinkProvider',
-    'textDocument/documentColor': 'colorProvider',
-    'textDocument/colorPresentation': 'colorProvider',
-    'textDocument/prepareCallHierarchy': 'callHierarchyProvider',
-    'callHierarchy/incomingCalls': 'callHierarchyProvider',
-    'callHierarchy/outgoingCalls': 'callHierarchyProvider',
-  } as Record<string, string>)[method];
-  if (!key) return true;
-  const value = capabilityValue(record, key);
-  return value === true || typeof value === 'object';
-};
-
-const ownerScopeKey = (owner?: LanguageOwner | null): string => owner
-  ? `${owner.extensionId}\0${owner.entrypointId}`
-  : 'varin.host';
-const exactOwnerKey = (owner?: LanguageOwner | null): string => owner
-  ? `${ownerScopeKey(owner)}\0${owner.generation}`
-  : 'varin.host\0host';
 
 const toFileUri = (absolutePath: string): string => pathToFileURL(absolutePath).href;
 
@@ -394,7 +226,7 @@ export const createLanguageSupervisor = ({
   requestTimeoutMs = 30_000,
   now = () => Date.now(),
 }: LanguageSupervisorOptions) => {
-  const providers: LanguageProvider[] = [];
+  const providers = new LanguageProviders();
   const sessions = new Map<string, LanguageSessionRecord>();
   const desiredDocuments = new Map<string, Map<string, OpenLanguageDocument>>();
   const generations = new Map<string, number>();
@@ -417,13 +249,7 @@ export const createLanguageSupervisor = ({
     } else for (const listener of listeners) listener(event);
   };
 
-  const findProvider = (workspaceId: string, languageId: string): LanguageProvider | null => (
-    providers.filter((provider) => (
-      provider.languageIds.includes(languageId)
-      && (!provider.workspaceId || provider.workspaceId === workspaceId)
-    )).sort((left, right) => Number(Boolean(right.workspaceId)) - Number(Boolean(left.workspaceId))
-      || Number(left.source === 'builtin') - Number(right.source === 'builtin'))[0] ?? null
-  );
+  const findProvider = (workspaceId: string, languageId: string) => providers.find(workspaceId, languageId);
 
   // A provider may serve several languages (for example TS, TSX and JS).
   // Those languages share one project process within the same code view.
@@ -593,7 +419,7 @@ export const createLanguageSupervisor = ({
   }): LanguageSessionRecord => ({
     workspaceId: input.workspaceId,
     languageId: input.languageId,
-    languageIds: [...(providers.find(provider => provider.providerId === input.providerId)?.languageIds ?? [input.languageId])],
+    languageIds: [...(providers.get(input.providerId)?.languageIds ?? [input.languageId])],
     view: input.view,
     providerId: input.providerId,
     providerOwnerKey: input.providerOwnerKey,
@@ -752,7 +578,7 @@ export const createLanguageSupervisor = ({
 
     const trusted = provider.source !== 'workspace' || Boolean(sourceView(workspaceId, view)) || await isTrusted(workspace.root);
     controller.signal.throwIfAborted();
-    if (!providers.includes(provider)) throw new Error('Language provider changed during source admission');
+    if (!providers.has(provider)) throw new Error('Language provider changed during source admission');
     if (!trusted) {
       const failed = createRecord({
         workspaceId,
@@ -943,85 +769,11 @@ export const createLanguageSupervisor = ({
         }));
       }
       const initializeSignal = AbortSignal.any([controller.signal, AbortSignal.timeout(initializeTimeoutMs)]);
-      const initialized = asRecord(await rpc.request('initialize', {
-        processId: null,
-        rootUri: toFileUri(workspace.root),
-        capabilities: {
-          window: { workDoneProgress: true },
-          textDocument: {
-            synchronization: { dynamicRegistration: false },
-            completion: {
-              completionItem: {
-                snippetSupport: true,
-                commitCharactersSupport: true,
-                deprecatedSupport: true,
-                preselectSupport: true,
-                documentationFormat: ['markdown', 'plaintext'],
-                insertReplaceSupport: true,
-                resolveSupport: {
-                  properties: ['documentation', 'detail', 'additionalTextEdits', 'command'],
-                },
-                tagSupport: { valueSet: [1] },
-              },
-              contextSupport: true,
-            },
-            hover: { contentFormat: ['markdown', 'plaintext'] },
-            signatureHelp: {
-              signatureInformation: {
-                documentationFormat: ['markdown', 'plaintext'],
-                parameterInformation: { labelOffsetSupport: true },
-                activeParameterSupport: true,
-              },
-              contextSupport: true,
-            },
-            definition: {},
-            references: {},
-            callHierarchy: { dynamicRegistration: false },
-            rename: {},
-            codeAction: {
-              codeActionLiteralSupport: {
-                codeActionKind: { valueSet: CODE_ACTION_KINDS },
-              },
-              dataSupport: true,
-              disabledSupport: true,
-              isPreferredSupport: true,
-              resolveSupport: { properties: ['edit', 'command'] },
-            },
-            documentSymbol: { hierarchicalDocumentSymbolSupport: true, tagSupport: { valueSet: [1] } },
-            formatting: {},
-            rangeFormatting: {},
-            onTypeFormatting: {},
-            semanticTokens: {
-              requests: { range: true, full: true },
-              tokenTypes: SEMANTIC_TOKEN_TYPES,
-              tokenModifiers: SEMANTIC_TOKEN_MODIFIERS,
-              formats: ['relative'],
-              overlappingTokenSupport: false,
-              multilineTokenSupport: true,
-            },
-            inlayHint: { dynamicRegistration: false, resolveSupport: { properties: ['tooltip', 'textEdits', 'label.tooltip', 'label.location', 'label.command'] } },
-            documentHighlight: {},
-            foldingRange: { lineFoldingOnly: false },
-            selectionRange: {},
-            documentLink: { tooltipSupport: true },
-            colorProvider: {},
-            publishDiagnostics: { versionSupport: true, relatedInformation: true, tagSupport: { valueSet: [1, 2] } },
-            diagnostic: { dynamicRegistration: false, relatedDocumentSupport: false },
-          },
-          workspace: {
-            configuration: true,
-            workspaceFolders: true,
-            symbol: { resolveSupport: { properties: ['location.range'] }, tagSupport: { valueSet: [1] } },
-            workspaceEdit: { documentChanges: true, resourceOperations: ['create', 'rename', 'delete'], failureHandling: 'undo', changeAnnotationSupport: { groupsOnLabel: true } },
-            executeCommand: { dynamicRegistration: false },
-          },
-        },
-        workspaceFolders: [{ uri: toFileUri(workspace.root), name: pathModule.basename(workspace.root) }],
-        ...(initializationOptions ? { initializationOptions } : {}),
-      }, initializeSignal));
+      const initialized = asRecord(await rpc.request('initialize',
+        initializeParams(toFileUri(workspace.root), pathModule.basename(workspace.root), initializationOptions), initializeSignal));
       record.serverCapabilities = asCapabilities(initialized?.capabilities);
       rpc.notify('initialized', {});
-      if (sessions.get(key) !== record || !providers.includes(provider)) {
+      if (sessions.get(key) !== record || !providers.has(provider)) {
         disposeRecord(record, 'Language provider changed during startup');
         if (sessions.get(key) === record) sessions.delete(key);
         return record;
@@ -1270,89 +1022,6 @@ export const createLanguageSupervisor = ({
     };
   };
 
-  const completionTriggerKind = (value: unknown): number => {
-    if (value === 'triggerCharacter') return 2;
-    if (value === 'incomplete') return 3;
-    return 1;
-  };
-
-  const featureParams = (method: string, request: LanguageRequest, uri?: string) => {
-    if (method === 'workspace/symbol') return { query: request.query ?? '' };
-    if (method === 'textDocument/completion') {
-      return {
-        textDocument: { uri },
-        position: request.position,
-        context: {
-          triggerKind: completionTriggerKind(request.triggerKind),
-          ...(typeof request.triggerCharacter === 'string' ? { triggerCharacter: request.triggerCharacter } : {}),
-        },
-      };
-    }
-    if (method === 'textDocument/signatureHelp') {
-      return {
-        textDocument: { uri },
-        position: request.position,
-        context: {
-          triggerKind: completionTriggerKind(request.triggerKind),
-          isRetrigger: request.triggerKind === 'incomplete',
-          ...(typeof request.triggerCharacter === 'string' ? { triggerCharacter: request.triggerCharacter } : {}),
-        },
-      };
-    }
-    if (method === 'textDocument/references') {
-      return { textDocument: { uri }, position: request.position, context: { includeDeclaration: true } };
-    }
-    if (method === 'textDocument/prepareCallHierarchy') {
-      return { textDocument: { uri }, position: request.position };
-    }
-    if (method === 'textDocument/codeAction') {
-      return {
-        textDocument: { uri },
-        range: request.range,
-        context: {
-          diagnostics: Array.isArray(request.diagnostics) ? request.diagnostics.map((diagnostic) => ({
-            range: diagnostic.range,
-            message: diagnostic.message,
-            ...(diagnostic.code !== undefined ? { code: diagnostic.code } : {}),
-            ...(diagnostic.source ? { source: diagnostic.source } : {}),
-          })) : [],
-        },
-      };
-    }
-    if (method === 'textDocument/formatting') {
-      return { textDocument: { uri }, options: request.formatting ?? { tabSize: 2, insertSpaces: true } };
-    }
-    if (method === 'textDocument/rangeFormatting') {
-      return { textDocument: { uri }, range: request.range, options: request.formatting ?? { tabSize: 2, insertSpaces: true } };
-    }
-    if (method === 'textDocument/onTypeFormatting') {
-      return {
-        textDocument: { uri },
-        position: request.position,
-        ch: request.triggerCharacter ?? '',
-        options: request.formatting ?? { tabSize: 2, insertSpaces: true },
-      };
-    }
-    if (method === 'textDocument/semanticTokens/full') return { textDocument: { uri } };
-    if (method === 'textDocument/semanticTokens/range') return { textDocument: { uri }, range: request.range };
-    if (method === 'textDocument/inlayHint') return { textDocument: { uri }, range: request.range };
-    if (method === 'textDocument/selectionRange') return { textDocument: { uri }, positions: request.positions ?? [] };
-    if (method === 'textDocument/colorPresentation') {
-      return { textDocument: { uri }, color: request.color, range: request.range };
-    }
-    if (method === 'workspace/executeCommand') {
-      return {
-        command: request.command,
-        ...(Array.isArray(request.arguments) ? { arguments: request.arguments } : {}),
-      };
-    }
-    return {
-      ...(uri ? { textDocument: { uri } } : {}),
-      ...(request.position ? { position: request.position } : {}),
-      ...(request.range ? { range: request.range } : {}),
-      ...(request.newName ? { newName: request.newName } : {}),
-    };
-  };
 
   const featureFailure = (record: LanguageSessionRecord | null | undefined, message: string, reason = 'request-failed') => ({
     status: 'failed' as const,
@@ -1403,7 +1072,7 @@ export const createLanguageSupervisor = ({
     ) {
       return staleResult('generation');
     }
-    if (!supportsMethod(record, method, request)) {
+    if (!supportsMethod(record.serverCapabilities, method, request)) {
       return featureFailure(record, `Language provider does not support ${method}`, 'unsupported');
     }
     // A Host-owned view asserts the text identity it resolved; the editor view
@@ -1768,39 +1437,7 @@ export const createLanguageSupervisor = ({
         starting: inflight.size + activations.size, stopping: pendingExits.size };
     },
     registerProvider(descriptor: LanguageProviderDescriptor, owner?: LanguageOwner) {
-      const languageIds = Array.isArray(descriptor?.languageIds)
-        ? descriptor.languageIds.filter((id) => typeof id === 'string' && id)
-        : [];
-      if (!descriptor?.providerId || !descriptor.command || languageIds.length === 0) {
-        throw new Error('Language provider requires providerId, command, and languageIds');
-      }
-      const next: LanguageProvider = {
-        providerId: descriptor.providerId as string,
-        command: descriptor.command as string,
-        args: Array.isArray(descriptor.args) ? descriptor.args.filter((value): value is string => typeof value === 'string') : [],
-        languageIds,
-        source: owner
-          ? 'extension'
-          : (descriptor.source === 'workspace' || descriptor.source === 'extension' || descriptor.source === 'builtin'
-            ? descriptor.source
-            : 'host'),
-        ownerScopeKey: ownerScopeKey(owner),
-        ownerKey: exactOwnerKey(owner),
-      };
-      if (typeof descriptor.workspaceId === 'string' && descriptor.workspaceId) {
-        next.workspaceId = descriptor.workspaceId;
-      }
-      if (descriptor.env && typeof descriptor.env === 'object') next.env = descriptor.env as NodeJS.ProcessEnv;
-      if (descriptor.initializationOptions && typeof descriptor.initializationOptions === 'object' && !Array.isArray(descriptor.initializationOptions)) {
-        next.initializationOptions = structuredClone(descriptor.initializationOptions) as Record<string, unknown>;
-      }
-      const existingIndex = providers.findIndex((provider) => provider.providerId === next.providerId);
-      const existing = existingIndex >= 0 ? providers[existingIndex] : null;
-      if (existing && existing.ownerScopeKey !== next.ownerScopeKey) {
-        throw new Error(`Language provider ID is already owned: ${next.providerId}`);
-      }
-      if (existingIndex >= 0) providers.splice(existingIndex, 1, next);
-      else providers.push(next);
+      const { next, existing } = providers.register(descriptor, owner);
       if (existing) {
         // Keep the shared startup entry until its actual launch/stop settles. A replacement
         // cannot race a provider that is still awaiting source admission or initialization.
@@ -1813,23 +1450,16 @@ export const createLanguageSupervisor = ({
       return next;
     },
     async unregisterProvider(providerId: unknown, owner?: LanguageOwner) {
-      const index = providers.findIndex((provider) => (
-        provider.providerId === providerId
-        && provider.ownerKey === exactOwnerKey(owner)
-      ));
-      if (index < 0) return { status: 'not-owned', providerId };
-      const [removed] = providers.splice(index, 1);
+      const removed = providers.unregister(providerId, owner);
       if (!removed) return { status: 'not-owned', providerId };
+      const retiring = [...sessions].filter(([, record]) => record.providerId === removed.providerId);
       const starts = [...inflight].filter(([key]) => key.split('\0')[1] === removed.providerId).map(([, start]) => start);
       for (const start of starts) start.controller.abort();
-      await Promise.allSettled(starts.map(start => start.promise));
-      for (const [key, record] of sessions) {
-        if (record.providerId !== removed.providerId) continue;
+      const exits = retiring.map(async ([key, record]) => {
         await disposeRecord(record, 'Language provider disabled');
-        sessions.delete(key);
-        inflight.delete(key);
-      }
-      await Promise.all([...pendingExits]);
+        if (sessions.get(key) === record) sessions.delete(key);
+      });
+      await Promise.all([Promise.allSettled(starts.map(start => start.promise)), ...exits]);
       return { status: 'unregistered', providerId };
     },
     getStatus,
@@ -2242,7 +1872,7 @@ export const createLanguageSupervisor = ({
       desiredDocuments.clear();
       inflight.clear();
       workspaceListeners.clear();
-      providers.length = 0;
+      providers.clear();
       if (idleTimer) {
         clearInterval(idleTimer);
         idleTimer = null;

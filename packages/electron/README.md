@@ -62,7 +62,8 @@ UI and Application Host live in `packages/web`, and shared React UI lives in `pa
 | `main.ts` | Electron main process, lifecycle, windows, menus, deep links, IPC handlers, updates, Host startup |
 | `preload.ts` / `renderer-security-policy.ts` | Safe `window.__VARIN_DESKTOP__` bridge, trusted-origin policy, and remote-safe command gate |
 | `desktop-environment.ts` / `desktop-app-launcher.ts` | Asynchronous shell environment and Windows executable discovery, native application launch, and app icons |
-| `startup-url-selection.ts` / `quit-lifecycle.ts` | Bundled/HMR startup URL probe policy and `will-quit` drain lifecycle |
+| `startup-url-selection.ts` / `host-probe.ts` / `quit-lifecycle.ts` | Bundled/HMR startup URL selection, endpoint health and compatibility probes, and `will-quit` drain lifecycle |
+| `native-notifications.ts` / `notification-listener.ts` | Device delivery policy, Host-scoped deduplication and click routing, and remote background observation |
 | `embedded-host.ts` / `native-i18n.ts` | In-process `@varin/web` Host loader and 10-language native shell catalog |
 | `scripts/electron-dev.mjs` | Dev launcher with Vite HMR + API readiness checks |
 | `scripts/build-desktop.mjs` / `scripts/package.mjs` | Desktop product preparation, staging, and `electron-builder` driver |

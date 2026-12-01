@@ -36,6 +36,24 @@ it('ignores an in-flight load after the resource view is released', async () => 
   expect(f.transport.listen).not.toHaveBeenCalled();
 });
 
+it('shares a status refresh and lets a newer connection event win over its old snapshot', async () => {
+  const f = fixture('agent');
+  const store = createSshConnectionsStore(f.transport);
+  await store.getState().load();
+  const ready = store.getState().statusesById.agent;
+  let finish!: (statuses: DesktopSshInstanceStatus[]) => void;
+  f.transport.status = vi.fn(() => new Promise<DesktopSshInstanceStatus[]>(resolve => { finish = resolve; }));
+  const first = store.getState().refreshStatuses();
+  const second = store.getState().refreshStatuses();
+  await Promise.resolve();
+  f.receive({ ...ready, phase: 'degraded', updatedAtMs: 2 });
+  finish([ready]);
+  await Promise.all([first, second]);
+  expect(f.transport.status).toHaveBeenCalledOnce();
+  expect(store.getState().statusesById.agent).toMatchObject({ phase: 'degraded', updatedAtMs: 2 });
+  store.release();
+});
+
 it('refuses collection writes and disconnects before a successful owner load', async () => {
   const f = fixture('agent');
   const store = createSshConnectionsStore(f.transport);

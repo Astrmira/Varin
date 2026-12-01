@@ -1,5 +1,5 @@
-import type { SettingsAPI, SettingsLoadResult, SettingsPayload } from '@varin/application-client';
-import { runtimeFetch } from '@varin/application-client';
+import type { SettingsAPI, SettingsLoadResult, SettingsPayload } from './contracts/settings.js';
+import { runtimeFetch } from './transport/runtime-fetch.js';
 
 const SETTINGS_ENDPOINT = '/api/config/settings';
 
@@ -8,9 +8,9 @@ const sanitizePayload = (data: unknown): SettingsPayload => {
   return data as SettingsPayload;
 };
 
-export const createWebSettingsAPI = (): SettingsAPI => ({
+export const createSettingsHttpClient = (fetchSettings: typeof runtimeFetch = runtimeFetch): SettingsAPI => ({
   async load(signal): Promise<SettingsLoadResult> {
-    const response = await runtimeFetch(SETTINGS_ENDPOINT, {
+    const response = await fetchSettings(SETTINGS_ENDPOINT, {
       method: 'GET',
       headers: { Accept: 'application/json' },
       ...(signal ? { signal } : {}),
@@ -28,7 +28,7 @@ export const createWebSettingsAPI = (): SettingsAPI => ({
   },
 
   async save(changes: Partial<SettingsPayload>): Promise<SettingsPayload> {
-    const response = await runtimeFetch(SETTINGS_ENDPOINT, {
+    const response = await fetchSettings(SETTINGS_ENDPOINT, {
       method: 'PUT',
       headers: {
         'Content-Type': 'application/json',
@@ -47,7 +47,7 @@ export const createWebSettingsAPI = (): SettingsAPI => ({
   },
 
   async changeWorkspaceLocation(change, signal) {
-    const response = await runtimeFetch(`${SETTINGS_ENDPOINT}/workspace-location`, {
+    const response = await fetchSettings(`${SETTINGS_ENDPOINT}/workspace-location`, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json', Accept: 'application/json' },
       body: JSON.stringify(change),

@@ -48,6 +48,7 @@ import { parseDesktopSshStatus } from '@/lib/desktopSsh';
 import { getRuntimeApiBaseUrl, getRuntimeBearerTokenSync, getRuntimeExtraHeadersSync, subscribeRuntimeEndpointChanged, switchRuntimeEndpointSafely } from '@varin/application-client';
 import { StaticHostDirectory } from './StaticHostDirectory';
 import { SshConnectionLogs } from './SshConnectionLogs';
+import { useSshConnectionEditor } from './useSshConnectionEditor';
 
 const randomPort = (): number => {
   return Math.floor(20000 + Math.random() * 30000);
@@ -192,52 +193,6 @@ const navigateToUrl = (rawUrl: string): void => {
   }
 };
 
-const normalizeForSave = (instance: DesktopSshInstance): DesktopSshInstance => {
-  const trimmedCommand = instance.sshCommand.trim();
-  const nickname = instance.nickname?.trim();
-  const forwards = instance.portForwards.map((forward) => ({
-    ...forward,
-    localHost: forward.localHost?.trim() || '127.0.0.1',
-    localPort: typeof forward.localPort === 'number' ? Math.max(1, Math.min(65535, Math.round(forward.localPort))) : undefined,
-    remoteHost: forward.remoteHost?.trim(),
-    remotePort:
-      typeof forward.remotePort === 'number'
-        ? Math.max(1, Math.min(65535, Math.round(forward.remotePort)))
-        : undefined,
-  }));
-
-  return {
-    ...instance,
-    sshCommand: trimmedCommand,
-    auth: {
-      ...instance.auth,
-      ...(instance.auth.sshPassword ? { sshPassword: { ...instance.auth.sshPassword } } : {}),
-      ...(instance.auth.varinPassword ? { varinPassword: { ...instance.auth.varinPassword } } : {}),
-    },
-    ...(nickname ? { nickname } : { nickname: undefined }),
-    connectionTimeoutSec: Math.max(5, Math.min(240, Math.round(instance.connectionTimeoutSec || 60))),
-    localForward: {
-      ...instance.localForward,
-      bindHost:
-        instance.localForward.bindHost === 'localhost' ||
-        instance.localForward.bindHost === '0.0.0.0'
-          ? instance.localForward.bindHost
-          : '127.0.0.1',
-      preferredLocalPort:
-        typeof instance.localForward.preferredLocalPort === 'number'
-          ? Math.max(1, Math.min(65535, Math.round(instance.localForward.preferredLocalPort)))
-          : undefined,
-    },
-    remoteVarin: {
-      ...instance.remoteVarin,
-      preferredPort:
-        typeof instance.remoteVarin.preferredPort === 'number'
-          ? Math.max(1, Math.min(65535, Math.round(instance.remoteVarin.preferredPort)))
-          : undefined,
-    },
-    portForwards: forwards,
-  };
-};
 
 interface RemoteInstancesPageProps { view?: 'hosts' | 'access' | 'resources'; intro?: React.ReactNode }
 export const RemoteInstancesPage: React.FC<RemoteInstancesPageProps> = ({ view = 'hosts', intro }) => {
@@ -297,9 +252,8 @@ const RemoteInstancesContent: React.FC<{ view: 'hosts' | 'resources'; intro?: Re
     return instances.find((instance) => instance.id === selectedId) || null;
   }, [instances, selectedId]);
 
-  const [draft, setDraft] = React.useState<DesktopSshInstance | null>(null);
+  const { draft, hasChanges, updateDraft, handleSave, discard } = useSshConnectionEditor(selectedInstance, upsertInstance, ownerGeneration);
   const [editorFooter, setEditorFooter] = React.useState<HTMLDivElement | null>(null);
-  const baseline = React.useRef<DesktopSshInstance | null>(null);
   const [patternHost, setPatternHost] = React.useState<string | null>(null);
   const [patternDestination, setPatternDestination] = React.useState('');
   const [patternCreating, setPatternCreating] = React.useState(false);
@@ -340,18 +294,6 @@ const RemoteInstancesContent: React.FC<{ view: 'hosts' | 'resources'; intro?: Re
     }
   }, [createFromCommand, setSelectedId, sshCommandDraft, sshNameDraft, t]);
 
-  React.useEffect(() => {
-    // Reachability refreshes must not replace an editor draft. Adopt a new
-    // snapshot only when opening another resource, or when the editor is clean.
-    setDraft(current => {
-      const clean = JSON.stringify(current) === JSON.stringify(baseline.current);
-      if (current?.id !== selectedInstance?.id || clean) {
-        baseline.current = selectedInstance;
-        return selectedInstance;
-      }
-      return current;
-    });
-  }, [selectedInstance]);
 
   React.useEffect(() => {
     if (!selectedId) {
@@ -384,70 +326,6 @@ const RemoteInstancesContent: React.FC<{ view: 'hosts' | 'resources'; intro?: Re
     return () => window.clearTimeout(timer);
   }, [reconnectDeadline]);
 
-  const hasChanges = React.useMemo(() => {
-    if (!draft || !selectedInstance) return false;
-    return JSON.stringify(draft) !== JSON.stringify(baseline.current);
-  }, [draft, selectedInstance]);
-
-  const updateDraft = React.useCallback((updater: (current: DesktopSshInstance) => DesktopSshInstance) => {
-    setDraft((current) => (current ? updater(current) : current));
-  }, []);
-
-  const handleSave = React.useCallback(async () => {
-    if (!draft) return false;
-    const normalized = normalizeForSave(draft);
-
-    if (!normalized.sshCommand.trim()) {
-      toast.error(t('settings.remoteInstances.page.toast.sshCommandRequired'));
-      return;
-    }
-
-    if (normalized.localForward.bindHost === '0.0.0.0') {
-      const allow = window.confirm(
-        t('settings.remoteInstances.page.confirm.bindAllInterfaces'),
-      );
-      if (!allow) {
-        return;
-      }
-    }
-
-    if (
-      normalized.auth.sshPassword?.enabled &&
-      normalized.auth.sshPassword.value?.trim() &&
-      normalized.auth.sshPassword.store !== 'settings'
-    ) {
-      const store = window.confirm(t('settings.remoteInstances.page.confirm.storeSshPasswordPlaintext'));
-      normalized.auth.sshPassword.store = store ? 'settings' : 'never';
-      if (!store) {
-        normalized.auth.sshPassword.value = undefined;
-      }
-    }
-
-    if (
-      normalized.auth.varinPassword?.enabled &&
-      normalized.auth.varinPassword.value?.trim() &&
-      normalized.auth.varinPassword.store !== 'settings'
-    ) {
-      const store = window.confirm(t('settings.remoteInstances.page.confirm.storeUiPasswordPlaintext'));
-      normalized.auth.varinPassword.store = store ? 'settings' : 'never';
-      if (!store) {
-        normalized.auth.varinPassword.value = undefined;
-      }
-    }
-
-    try {
-      await upsertInstance(normalized);
-      baseline.current = normalized;
-      setDraft(current => current === draft ? normalized : current);
-      toast.success(t('settings.remoteInstances.page.toast.instanceSaved'));
-      return true;
-    } catch (error) {
-      toast.error(t('settings.remoteInstances.page.toast.saveFailed'), {
-        description: error instanceof Error ? error.message : String(error),
-      });
-      return false;
-    }
-  }, [draft, t, upsertInstance]);
 
   const createImportedInstance = React.useCallback(
     async (host: string, destination: string): Promise<boolean> => {
@@ -1488,7 +1366,7 @@ const RemoteInstancesContent: React.FC<{ view: 'hosts' | 'resources'; intro?: Re
 
       </div>
       <SettingsActionBar dirty={hasChanges} saving={isSaving} onSave={handleSave}
-        onCancel={() => { baseline.current = selectedInstance; setDraft(selectedInstance); }} error={error}>
+        onCancel={discard} error={error}>
           {status?.localUrl ? (
             <>
               <Button

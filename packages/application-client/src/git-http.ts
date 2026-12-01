@@ -39,7 +39,7 @@ import type {
 } from './contracts/git.js';
 import { runtimeFetch as defaultFetch } from './transport/runtime-fetch.js';
 import { getRuntimeUrlResolver as defaultResolver } from './transport/runtime-url.js';
-import { getHostSessionResource } from './transport/runtime-switch.js';
+import { getActiveHostSession, getHostSessionResource } from './transport/runtime-switch.js';
 
 const GIT_STATUS_CACHE_TTL_MS = 1200;
 const GIT_REPO_CHECK_CACHE_TTL_MS = 5000;
@@ -89,15 +89,26 @@ export function createGitHttpClient(options: {
   fetch?: typeof defaultFetch;
   runtimeKey?: () => string;
   url?: (path: string, query: Record<string, string | number | boolean | undefined>) => string;
+  bindToHost?: boolean;
 } = {}) {
-  const runtimeFetch = options.fetch ?? defaultFetch;
+  const session = options.bindToHost ? getActiveHostSession() : undefined;
+  const signal = session?.controller.signal;
+  const fetch = options.fetch ?? defaultFetch;
+  const runtimeFetch: typeof defaultFetch = (input, init) => {
+    signal?.throwIfAborted();
+    const method = init?.method ?? (input instanceof Request ? input.method : 'GET');
+    if (!signal || method !== 'GET') return fetch(input, init);
+    const readSignal = init?.signal ? AbortSignal.any([init.signal, signal]) : signal;
+    return fetch(input, { ...init, signal: readSignal });
+  };
   const getRuntimeUrlResolver = () => ({ api: options.url ?? ((path: string, query: Record<string, string | number | boolean | undefined>) => defaultResolver().api(path, query)) });
 const API_BASE = '/api/git';
 const dedicated = options.fetch !== undefined || options.runtimeKey !== undefined || options.url !== undefined;
 let targetQueries: ReturnType<typeof repositoryQueries> | undefined;
 let targetKey: string | undefined;
 const queries = () => {
-  if (!dedicated) return getHostSessionResource(browserGitQueries, repositoryQueries);
+  signal?.throwIfAborted();
+  if (!dedicated) return session ? session.resource(browserGitQueries, repositoryQueries) : getHostSessionResource(browserGitQueries, repositoryQueries);
   const key = options.runtimeKey?.();
   if (!targetQueries || targetKey !== key) {
     targetQueries = repositoryQueries();
@@ -1274,8 +1285,8 @@ return { computeIntegratePlan, getIntegrateConflictDetails, isCherryPickInProgre
 }
 export type GitHttpClient = ReturnType<typeof createGitHttpClient>;
 
-function createRuntimeGitHttpClient() {
-  const client = createGitHttpClient();
+function createRuntimeGitHttpClient(bindToHost = false) {
+  const client = createGitHttpClient({ bindToHost });
   return {
     ...client,
     worktree: {
@@ -1293,4 +1304,9 @@ let runtimeGitHttpClient: ReturnType<typeof createRuntimeGitHttpClient> | undefi
 
 export function getRuntimeGitHttpClient(): ReturnType<typeof createRuntimeGitHttpClient> {
   return runtimeGitHttpClient ??= createRuntimeGitHttpClient();
+}
+
+const hostGitClient = Symbol('Host Git client');
+export function getHostGitHttpClient(): ReturnType<typeof createRuntimeGitHttpClient> {
+  return getHostSessionResource(hostGitClient, () => createRuntimeGitHttpClient(true));
 }

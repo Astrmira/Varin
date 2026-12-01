@@ -26,7 +26,8 @@ beforeEach(() => {
   vi.clearAllMocks(); fixture.generation += 1;
   fixture.fetch.mockImplementation(async (url: string) => Response.json(url.endsWith('/settings') ? settings() : { configured: false }));
   const { window, document } = parseHTML('<!doctype html><html><body></body></html>');
-  vi.stubGlobal('window', window); vi.stubGlobal('document', document); vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true);
+  vi.stubGlobal('window', window); vi.stubGlobal('document', document); vi.stubGlobal('CustomEvent', window.CustomEvent);
+  vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true);
   container = document.createElement('div'); document.body.append(container); root = createRoot(container);
 });
 afterEach(() => { act(() => root.unmount()); container.remove(); vi.unstubAllGlobals(); });

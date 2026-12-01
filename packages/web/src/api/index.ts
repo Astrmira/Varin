@@ -10,7 +10,7 @@ import {
 import { useDirectoryStore } from '@varin/ui/stores/useDirectoryStore';
 import { createWebTerminalAPI } from './terminal';
 import { createWebFilesAPI } from './files';
-import { createWebSettingsAPI } from './settings';
+import { createSettingsHttpClient } from '@varin/application-client';
 import { createWebPermissionsAPI } from './permissions';
 import { createWebNotificationsAPI } from './notifications';
 import { createWebToolsAPI } from './tools';
@@ -65,7 +65,7 @@ export const createWebAPIs = (options: WebAPIsOptions = {}): RuntimeAPIs => {
     tasks: createWebWorkspaceTasksAPI(),
     debug: createWebWorkspaceDebugAPI(),
     tests: createWebWorkspaceTestAPI(),
-    settings: createWebSettingsAPI(),
+    settings: createSettingsHttpClient(),
     permissions: createWebPermissionsAPI(),
     notifications: createWebNotificationsAPI(),
     github: createWebGitHubAPI({ urls: activeUrls }),

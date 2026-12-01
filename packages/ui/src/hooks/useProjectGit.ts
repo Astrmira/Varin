@@ -3,7 +3,7 @@ import { useProjectsStore } from '@/stores/useProjectsStore';
 import { useRuntimeAPIs } from './useRuntimeAPIs';
 import { useEffectiveDirectory } from './useEffectiveDirectory';
 import { projectGitDirectory, scopedProjectGit } from '@/lib/worktrees/projectGit';
-import { getRuntimeEndpointGeneration, projectGitDisplayPath, subscribeRuntimeEndpointChanged, type GitIdentityProfile, type GitIdentitySummary } from '@varin/application-client';
+import { getHostGitHttpClient, getRuntimeEndpointGeneration, getRuntimeGitHttpClient, projectGitDisplayPath, subscribeRuntimeEndpointChanged, type GitIdentityProfile, type GitIdentitySummary } from '@varin/application-client';
 import { useGitIdentitiesStore } from '@/stores/useGitIdentitiesStore';
 
 export function useProjectGit(directoryOverride?: string | null) {
@@ -20,7 +20,8 @@ export function useProjectGit(directoryOverride?: string | null) {
   }, [directory, generation]);
   React.useEffect(() => () => lease.cancel(), [lease]);
   const remote = React.useMemo(() => scopedProjectGit(directory, lease.signal), [directory, lease]);
-  return { git: remote ?? local, directory, remote: Boolean(remote), displayDirectory: directory ? projectGitDisplayPath(directory) : undefined };
+  const git = remote ?? (local === getRuntimeGitHttpClient() ? getHostGitHttpClient() : local);
+  return { git, directory, generation, remote: Boolean(remote), displayDirectory: directory ? projectGitDisplayPath(directory) : undefined };
 }
 
 /** Remote profiles never occupy the coordinator's global identity store. */
@@ -29,13 +30,24 @@ export function useProjectGitIdentities(directory: string | null | undefined) {
   const generation = React.useSyncExternalStore(subscribeRuntimeEndpointChanged, getRuntimeEndpointGeneration, getRuntimeEndpointGeneration);
   const api = React.useMemo(() => scopedProjectGit(directory), [directory, generation]);
   const [snapshot, setSnapshot] = React.useState<{ api: typeof api; profiles: GitIdentityProfile[]; identity: GitIdentitySummary | null; defaultId: string | null; error?: string }>();
-  const load = React.useCallback(async () => {
-    if (!api) return true;
-    try { const [profiles, identity, defaultId] = await Promise.all([api.getGitIdentities(), api.getGlobalGitIdentity!(), api.getDefaultGitIdentity()]);
-    setSnapshot({ api, profiles, identity, defaultId }); return true; } catch (error) {
-      setSnapshot({ api, profiles: [], identity: null, defaultId: null, error: error instanceof Error ? error.message : String(error) }); return false;
-    }
-  }, [api]);
+  const load = React.useMemo(() => {
+    let active: Promise<boolean> | undefined;
+    return () => {
+      if (!api) return Promise.resolve(true);
+      if (active) return active;
+      active = Promise.all([api.getGitIdentities(), api.getGlobalGitIdentity!(), api.getDefaultGitIdentity()])
+        .then(([profiles, identity, defaultId]) => {
+          if (generation !== getRuntimeEndpointGeneration()) return false;
+          setSnapshot({ api, profiles, identity, defaultId });
+          return true;
+        }, error => {
+          if (generation === getRuntimeEndpointGeneration())
+            setSnapshot({ api, profiles: [], identity: null, defaultId: null, error: error instanceof Error ? error.message : String(error) });
+          return false;
+        }).finally(() => { active = undefined; });
+      return active;
+    };
+  }, [api, generation]);
   if (!api) return { ...local, error: undefined as string | undefined };
   const current = snapshot?.api === api ? snapshot : undefined;
   const globalIdentity: GitIdentityProfile | null = current?.identity ? { ...current.identity, id: 'global', name: 'Source Host identity', userName: current.identity.userName ?? '', userEmail: current.identity.userEmail ?? '' } : null;

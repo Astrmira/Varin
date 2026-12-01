@@ -4,7 +4,8 @@ import React from 'react';
 import { usePreferencesStore } from '@/stores/usePreferencesStore';
 import { useThreadStore, selectedComposerKey } from '@/stores/useThreadStore';
 import { useFireworksCelebration } from '@/contexts/FireworksContext';
-import type { GitIdentityProfile, CommitFileEntry, GitStatus } from '@varin/application-client';
+import type { GitIdentityProfile, GitStatus } from '@varin/application-client';
+import { getActiveHostSession } from '@varin/application-client';
 import { useShallow } from 'zustand/react/shallow';
 import { useGitmojiList } from '@/hooks/useGitmojiList';
 import { copyTextToClipboard } from '@/lib/clipboard';
@@ -54,7 +55,7 @@ import { StashesDialog } from './git/StashesDialog';
 import { ChangesPanel, type ChangesGroupConfig } from './git/ChangesPanel';
 import { CommitSection } from './git/CommitSection';
 import { GitEmptyState } from './git/GitEmptyState';
-import { HistorySection } from './git/HistorySection';
+import { GitHistoryDialog, type GitLogDialogMode } from './git/GitHistoryDialog';
 import { ConflictDialog } from './git/ConflictDialog';
 import { StashDialog } from './git/StashDialog';
 import { InProgressOperationBanner } from './git/InProgressOperationBanner';
@@ -72,12 +73,6 @@ import { useI18n } from '@/lib/i18n';
 type SyncAction = 'fetch' | 'pull' | 'push' | 'sync' | null;
 type CommitAction = 'commit' | 'commitAndPush' | null;
 type BranchOperation = 'merge' | 'rebase' | null;
-type GitLogDialogMode = 'history' | 'graph';
-type HistoryBranchDivider = {
-  insertBeforeIndex: number;
-  branchName: string;
-  direction: 'up' | 'down';
-} | null;
 
 type GitViewProps = {
   isActive?: boolean;
@@ -94,7 +89,6 @@ type GitViewProps = {
 
 const GIT_RECONCILE_DELAY_MS = 15000;
 type GitViewSnapshot = {
-  directory?: string;
   commitMessage: string;
   generatedHighlights: string[];
 };
@@ -178,6 +172,11 @@ const GIT_VIEW_SNAPSHOTS_CAP = 20;
 
 const gitViewSnapshots = new Map<string, GitViewSnapshot>();
 
+const repositoryDraftKey = (session: ReturnType<typeof getActiveHostSession>, directory: string): string => {
+  const owner = session.owner;
+  return JSON.stringify(owner ? [owner.hostId, owner.principalId, directory] : [session.generation, directory]);
+};
+
 const rememberSnapshot = (key: string, snapshot: GitViewSnapshot) => {
   // Touch-on-write LRU: deleting before re-inserting promotes the key to
   // the Map's insertion order, so the oldest key falls off the end.
@@ -205,9 +204,19 @@ const isUnstagedStatusFile = (file: GitStatus['files'][number]): boolean => {
   return Boolean(workingStatus || indexStatus === '?');
 };
 
-export const GitView: React.FC<GitViewProps> = ({
+export const GitView: React.FC<GitViewProps> = (props) => {
+  const repository = useProjectGit(props.directoryOverride);
+  return <GitRepositoryView key={JSON.stringify([repository.generation, repository.directory])}
+    {...props} repository={repository} session={getActiveHostSession()} />;
+};
+
+const GitRepositoryView: React.FC<GitViewProps & {
+  repository: ReturnType<typeof useProjectGit>;
+  session: ReturnType<typeof getActiveHostSession>;
+}> = ({
   isActive = true,
-  directoryOverride,
+  repository,
+  session,
   showDirectorySelector = false,
   sessionDirectory,
   isFollowingSessionDirectory = false,
@@ -218,7 +227,7 @@ export const GitView: React.FC<GitViewProps> = ({
   onViewPullRequest,
 }) => {
   const { t } = useI18n();
-  const { git, directory: currentDirectory } = useProjectGit(directoryOverride);
+  const { git, directory: currentDirectory } = repository;
   const effectiveDirectory = currentDirectory;
   const [worktreeBootstrapStatus, setWorktreeBootstrapStatus] = React.useState<'pending' | 'ready' | 'failed' | null>(null);
   const [isWaitingForGitRefreshAfterBootstrap, setIsWaitingForGitRefreshAfterBootstrap] = React.useState(false);
@@ -450,8 +459,8 @@ export const GitView: React.FC<GitViewProps> = ({
 
   const initialSnapshot = React.useMemo(() => {
     if (!currentDirectory) return null;
-    return gitViewSnapshots.get(currentDirectory) ?? null;
-  }, [currentDirectory]);
+    return gitViewSnapshots.get(repositoryDraftKey(session, currentDirectory)) ?? null;
+  }, [currentDirectory, session]);
 
   const settingsGitmojiEnabled = usePreferencesStore((state) => state.settingsGitmojiEnabled);
   const [rootBranchHint, setRootBranchHint] = React.useState<string | null>(null);
@@ -522,13 +531,6 @@ export const GitView: React.FC<GitViewProps> = ({
   );
   const hasPendingIndexMutation = movingChangePaths.size > 0 || gitIndexMutationQueue.size() > 0 || gitIndexMutationQueue.isRunning();
 
-  React.useEffect(() => {
-    const snapshot = currentDirectory ? gitViewSnapshots.get(currentDirectory) ?? null : null;
-    setCommitMessage(snapshot?.commitMessage ?? '');
-    setGeneratedHighlights(snapshot?.generatedHighlights ?? []);
-    setVisibleChangePaths([]);
-  }, [currentDirectory]);
-
   const scrollActionPanelToBottom = React.useCallback(() => {
     const scrollTarget = actionPanelScrollRef.current;
     if (!scrollTarget) return;
@@ -579,12 +581,6 @@ export const GitView: React.FC<GitViewProps> = ({
   const clearGeneratedHighlights = React.useCallback(() => {
     setGeneratedHighlights([]);
   }, []);
-  const [expandedCommitHashes, setExpandedCommitHashes] = React.useState<Set<string>>(new Set());
-  const [commitFilesMap, setCommitFilesMap] = React.useState<Map<string, CommitFileEntry[]>>(new Map());
-  const [loadingCommitHashes, setLoadingCommitHashes] = React.useState<Set<string>>(new Set());
-  const commitFilesMapRef = React.useRef(commitFilesMap);
-  const loadingCommitHashesRef = React.useRef(loadingCommitHashes);
-  const [historyBranchDivider, setHistoryBranchDivider] = React.useState<HistoryBranchDivider>(null);
   const { remotes, remoteUrl, refreshRemotes } = useRepositoryRemotes(currentDirectory, git, isActive);
   const [gitmojiSearch, setGitmojiSearch] = React.useState('');
   const [gitLogDialogMode, setGitLogDialogMode] = React.useState<GitLogDialogMode | null>(null);
@@ -597,16 +593,12 @@ export const GitView: React.FC<GitViewProps> = ({
   const [conflictDialogOpen, setConflictDialogOpen] = React.useState(false);
   const [conflictFiles, setConflictFiles] = React.useState<string[]>([]);
   const [conflictOperation, setConflictOperation] = React.useState<'merge' | 'rebase'>('merge');
-  const [graphLog, setGraphLog] = React.useState<import('@varin/application-client').GitLogResponse | null>(null);
-  const [graphLogLoading, setGraphLogLoading] = React.useState(false);
-  const [graphLogMaxCount, setGraphLogMaxCount] = React.useState(100);
-  const [graphLogRefreshToken, setGraphLogRefreshToken] = React.useState(0);
 
   // Conflict state persistence key
   const conflictStorageKey = React.useMemo(() => {
-    if (!currentSessionId) return null;
-    return `varin.conflict:${currentSessionId}`;
-  }, [currentSessionId]);
+    if (!currentSessionId || !currentDirectory || !session.owner) return null;
+    return `varin.conflict:${JSON.stringify([session.owner.hostId, session.owner.principalId, currentSessionId, currentDirectory])}`;
+  }, [currentSessionId, currentDirectory, session.owner]);
 
   // Save conflict state to localStorage
   const persistConflictState = React.useCallback((
@@ -667,104 +659,14 @@ export const GitView: React.FC<GitViewProps> = ({
     });
   }, [t]);
 
-  const handleToggleCommit = React.useCallback((hash: string) => {
-    setExpandedCommitHashes((prev) => {
-      const next = new Set(prev);
-      if (next.has(hash)) {
-        next.delete(hash);
-      } else {
-        next.add(hash);
-      }
-      return next;
-    });
-  }, []);
-
-  React.useEffect(() => {
-    commitFilesMapRef.current = commitFilesMap;
-  }, [commitFilesMap]);
-
-  React.useEffect(() => {
-    loadingCommitHashesRef.current = loadingCommitHashes;
-  }, [loadingCommitHashes]);
-
-  React.useEffect(() => {
-    if (!currentDirectory || !git) return;
-
-    // Find hashes that are expanded but not yet loaded or loading
-    const hashesToLoad = Array.from(expandedCommitHashes).filter(
-      (hash) => !commitFilesMapRef.current.has(hash) && !loadingCommitHashesRef.current.has(hash)
-    );
-
-    if (hashesToLoad.length === 0) return;
-
-    let cancelled = false;
-
-    setLoadingCommitHashes((prev) => {
-      const next = new Set(prev);
-      for (const hash of hashesToLoad) {
-        next.add(hash);
-      }
-      loadingCommitHashesRef.current = next;
-      return next;
-    });
-
-    void Promise.all(
-      hashesToLoad.map((hash) =>
-        git
-          .getCommitFiles(currentDirectory, hash)
-          .then((response) => ({ hash, files: response.files }))
-          .catch((error) => {
-            console.error('Failed to fetch commit files:', error);
-            return { hash, files: [] as CommitFileEntry[] };
-          })
-      )
-    ).then((results) => {
-      if (cancelled) return;
-      setCommitFilesMap((prev) => {
-        const next = new Map(prev);
-        for (const { hash, files } of results) {
-          next.set(hash, files);
-        }
-        commitFilesMapRef.current = next;
-        return next;
-      });
-      setLoadingCommitHashes((prev) => {
-        const next = new Set(prev);
-        for (const { hash } of results) {
-          next.delete(hash);
-        }
-        loadingCommitHashesRef.current = next;
-        return next;
-      });
-    });
-
-    return () => {
-      cancelled = true;
-      setLoadingCommitHashes((prev) => {
-        let changed = false;
-        const next = new Set(prev);
-        for (const hash of hashesToLoad) {
-          if (next.delete(hash)) {
-            changed = true;
-          }
-        }
-        if (!changed) {
-          return prev;
-        }
-        loadingCommitHashesRef.current = next;
-        return next;
-      });
-    };
-  }, [expandedCommitHashes, currentDirectory, git]);
 
   React.useEffect(() => {
     if (!currentDirectory) return;
-    rememberSnapshot(currentDirectory, {
-      directory: currentDirectory,
+    rememberSnapshot(repositoryDraftKey(session, currentDirectory), {
       commitMessage,
       generatedHighlights,
     });
-  }, [commitMessage, currentDirectory, generatedHighlights]);
+  }, [commitMessage, currentDirectory, generatedHighlights, session]);
 
   React.useEffect(() => {
     if (!isActive) return;
@@ -1429,95 +1331,6 @@ export const GitView: React.FC<GitViewProps> = ({
         }
       : null;
 
-  React.useEffect(() => {
-    if (!currentDirectory || !git || !log?.all?.length || !currentBranch || !baseBranch || currentBranch === baseBranch) {
-      setHistoryBranchDivider(null);
-      return;
-    }
-
-    let cancelled = false;
-
-    const resolveBranchDivider = async () => {
-      try {
-        const branchOnlyLog = await git.getGitLog(currentDirectory, {
-          from: baseBranch,
-          to: 'HEAD',
-          maxCount: logMaxCountLocal,
-        });
-
-        if (cancelled) {
-          return;
-        }
-
-        const branchHashes = new Set(
-          (branchOnlyLog?.all ?? [])
-            .map((entry) => entry.hash)
-            .filter((hash) => typeof hash === 'string' && hash.length > 0)
-        );
-
-        if (branchHashes.size === 0) {
-          setHistoryBranchDivider(null);
-          return;
-        }
-
-        const insertBeforeIndex = log.all.findIndex((entry) => !branchHashes.has(entry.hash));
-        if (insertBeforeIndex === 0) {
-          setHistoryBranchDivider(null);
-          return;
-        }
-
-        if (insertBeforeIndex === -1) {
-          setHistoryBranchDivider({
-            insertBeforeIndex: log.all.length,
-            branchName: currentBranch,
-            direction: 'up',
-          });
-          return;
-        }
-
-        setHistoryBranchDivider({
-          insertBeforeIndex,
-          branchName: currentBranch,
-          direction: 'up',
-        });
-      } catch {
-        if (!cancelled) {
-          setHistoryBranchDivider(null);
-        }
-      }
-    };
-
-    void resolveBranchDivider();
-
-    return () => {
-      cancelled = true;
-    };
-  }, [baseBranch, currentBranch, currentDirectory, git, log, logMaxCountLocal]);
-
-  // Clear graph log when directory changes
-  React.useEffect(() => {
-    setGraphLog(null);
-  }, [currentDirectory]);
-
-  React.useEffect(() => {
-    if (gitLogDialogMode !== 'graph' || !currentDirectory) {
-      if (gitLogDialogMode !== 'graph') setGraphLog(null);
-      return;
-    }
-    let cancelled = false;
-    setGraphLogLoading(true);
-    git.getGitLog(currentDirectory, { maxCount: graphLogMaxCount, all: true })
-      .then((result) => {
-        if (!cancelled) setGraphLog(result);
-      })
-      .catch((err) => {
-        console.error('Failed to fetch graph log:', err);
-      })
-      .finally(() => {
-        if (!cancelled) setGraphLogLoading(false);
-      });
-    return () => { cancelled = true; };
-  }, [gitLogDialogMode, currentDirectory, graphLogMaxCount, graphLogRefreshToken, git]);
 
   // Keep these sections stable in layout; individual cards render placeholders when unavailable.
 
@@ -2147,9 +1960,6 @@ export const GitView: React.FC<GitViewProps> = ({
     [currentDirectory, fetchLog, git, setLogMaxCount]
   );
 
-  const handleGraphLogMaxCountChange = React.useCallback((count: number) => {
-    setGraphLogMaxCount(count);
-  }, []);
 
   const handleGraphActionSuccess = React.useCallback(() => {
     setGitLogDialogMode(null);
@@ -2414,66 +2224,22 @@ export const GitView: React.FC<GitViewProps> = ({
         </DialogContent>
       </Dialog>
 
-      <Dialog open={gitLogDialogMode !== null} onOpenChange={(open) => { if (!open) setGitLogDialogMode(null); }}>
-        <DialogContent className="max-w-5xl h-[90vh] max-h-[90vh] flex flex-col overflow-hidden">
-          <DialogHeader>
-            <div className="flex items-center justify-between gap-2">
-              <DialogTitle>
-                {gitLogDialogMode === 'graph' ? t('gitView.graph.title') : t('gitView.history.title')}
-              </DialogTitle>
-              <Button
-                type="button"
-                variant="ghost"
-                size="sm"
-                className="mr-6 h-7 shrink-0 gap-1.5 px-2"
-                onClick={() => {
-                  if (gitLogDialogMode === 'graph') {
-                    setGraphLogRefreshToken((token) => token + 1);
-                    return;
-                  }
-                  if (!currentDirectory) return;
-                  void fetchLog(currentDirectory, git, logMaxCountLocal);
-                }}
-                disabled={gitLogDialogMode === 'graph' ? graphLogLoading : isLogLoading}
-                title={t('gitView.history.refresh')}
-                aria-label={t('gitView.history.refresh')}
-              >
-                <Icon
-                  name="refresh"
-                  className={cn(
-                    'size-4',
-                    (gitLogDialogMode === 'graph' ? graphLogLoading : isLogLoading) && 'animate-spin'
-                  )}
-                />
-                {t('gitView.history.refresh')}
-              </Button>
-            </div>
-            <DialogDescription>
-              {t('gitView.history.dialogDescription')}
-            </DialogDescription>
-          </DialogHeader>
-          <div className="flex-1 min-h-0">
-            <HistorySection
-              mode={gitLogDialogMode === 'graph' ? 'graph' : 'history'}
-              log={gitLogDialogMode === 'graph' ? graphLog ?? log : log}
-              isLogLoading={gitLogDialogMode === 'graph' ? graphLogLoading || isLogLoading : isLogLoading}
-              logMaxCount={gitLogDialogMode === 'graph' ? graphLogMaxCount : logMaxCountLocal}
-              onLogMaxCountChange={gitLogDialogMode === 'graph' ? handleGraphLogMaxCountChange : handleLogMaxCountChange}
-              expandedCommitHashes={expandedCommitHashes}
-              onToggleCommit={handleToggleCommit}
-              commitFilesMap={commitFilesMap}
-              loadingCommitHashes={loadingCommitHashes}
-              onCopyHash={handleCopyCommitHash}
-              directory={currentDirectory ?? undefined}
-              showHeader={false}
-              contentMaxHeightClassName="h-full max-h-none"
-              branchDivider={gitLogDialogMode === 'graph' ? null : historyBranchDivider}
-              onConflict={gitLogDialogMode === 'graph' ? handleGraphConflict : undefined}
-              onActionSuccess={gitLogDialogMode === 'graph' ? handleGraphActionSuccess : undefined}
-            />
-          </div>
-        </DialogContent>
-      </Dialog>
+      <GitHistoryDialog
+        mode={gitLogDialogMode}
+        onClose={() => setGitLogDialogMode(null)}
+        directory={currentDirectory}
+        git={git}
+        log={log}
+        loading={isLogLoading}
+        limit={logMaxCountLocal}
+        baseBranch={baseBranch}
+        currentBranch={currentBranch}
+        onLimit={handleLogMaxCountChange}
+        onRefresh={refreshLog}
+        onCopyHash={handleCopyCommitHash}
+        onConflict={handleGraphConflict}
+        onActionSuccess={handleGraphActionSuccess}
+      />
 
       <StashesDialog
         open={isStashesDialogOpen}

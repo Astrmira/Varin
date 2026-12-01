@@ -231,6 +231,23 @@ it('explicit disconnect joins an idle connection without deleting its retained b
   expect(f.commands.some((command) => command.action === 'update' || command.action === 'cleaned')).toBe(false);
 });
 
+it('drains an accepted disconnect before closing the external Agent owner', async () => {
+  const f = await fixture({ connect: false });
+  let finishRead!: (value: ExternalConversationSnapshot) => void;
+  const read = vi.spyOn(f.service, 'read').mockImplementationOnce(() => new Promise(resolve => { finishRead = resolve; }));
+  const disconnect = f.service.disconnect('external:test');
+  await vi.waitFor(() => expect(read).toHaveBeenCalledOnce());
+
+  let stopped = false;
+  const shutdown = f.service.close().then(() => { stopped = true; });
+  await new Promise<void>(resolve => setImmediate(resolve));
+  expect(stopped).toBe(false);
+  finishRead(f.snapshot);
+  await disconnect;
+  await shutdown;
+  expect((await f.service.read('external:test')).connection).toMatchObject({ status: 'disconnected' });
+});
+
 
 it('retries failed metadata discovery on the same live session without dispatching input', async () => {
   const f = await fixture();

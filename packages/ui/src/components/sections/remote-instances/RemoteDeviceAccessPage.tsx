@@ -1,6 +1,7 @@
 import React from 'react';
 import QRCode from 'qrcode';
-import { getRuntimeApiBaseUrl, getRuntimeEndpointGeneration, getRuntimeKey, runtimeFetch, switchRuntimeEndpointSafely, type PendingPairingRecord, type RemoteClientRecord } from '@varin/application-client';
+import { getRuntimeApiBaseUrl, getRuntimeEndpointGeneration, getRuntimeKey, switchRuntimeEndpointSafely, type PendingPairingRecord, type RemoteClientRecord } from '@varin/application-client';
+import { loadHostSettings } from '@/lib/persistence';
 import { SettingsPageLayout } from '@/components/sections/shared/SettingsPageLayout';
 import { Btn, Chip, Dot, Info, LeadIcon, Loading, Note, ObjectRow, Pad, Section } from '@/components/sections/shared/kit';
 import { Icon } from '@/components/icon/Icon';
@@ -102,20 +103,7 @@ const resolvePairingServerUrl = async (): Promise<string> => {
     return fallback;
   }
 
-  let response: Response;
-  try {
-    response = await runtimeFetch('/api/config/settings', {
-      method: 'GET',
-      headers: { Accept: 'application/json' },
-    });
-  } catch {
-    return fallback;
-  }
-  if (!response.ok) return fallback;
-
-  const settings = (await response.json().catch(() => null)) as null | {
-    desktopLanAccessActive?: unknown;
-  };
+  const settings = await loadHostSettings();
   if (settings?.desktopLanAccessActive !== true) {
     return fallback;
   }

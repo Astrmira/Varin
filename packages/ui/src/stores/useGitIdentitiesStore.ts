@@ -10,9 +10,8 @@ import {
   discoverGitCredentials,
   getGlobalGitIdentity
 } from "@/lib/gitApi";
-import { reportSettingsSaveState, updateDesktopSettings } from "@/lib/persistence";
-import { getRegisteredRuntimeAPIs } from "@/lib/runtime-api/registry";
-import { runtimeFetch, type GitIdentityProfile, type DiscoveredGitCredential } from "@varin/application-client";
+import { loadHostSettings, reportSettingsSaveState, saveHostSettings } from "@/lib/persistence";
+import { type GitIdentityProfile, type DiscoveredGitCredential } from "@varin/application-client";
 
 export type { GitIdentityAuthType, GitIdentityProfile, DiscoveredGitCredential } from "@varin/application-client";
 
@@ -117,64 +116,20 @@ export const useGitIdentitiesStore = create<GitIdentitiesStore>()(
         },
 
         loadDefaultGitIdentityId: async () => {
-          const normalize = (value: unknown): string | null => {
-            if (typeof value !== 'string') {
-              return null;
-            }
-            const trimmed = value.trim();
-            return trimmed.length > 0 ? trimmed : null;
-          };
-
-          try {
-            let defaultId: string | null = null;
-
-            if (defaultId === null) {
-              const runtimeSettings = getRegisteredRuntimeAPIs()?.settings;
-              if (runtimeSettings) {
-                try {
-                  const result = await runtimeSettings.load();
-                  const settings = (result?.settings || {}) as Record<string, unknown>;
-                  defaultId = normalize(settings.defaultGitIdentityId);
-                } catch {
-                  // fall through
-                }
-              }
-            }
-
-            if (defaultId === null) {
-              try {
-                const response = await runtimeFetch('/api/config/settings', {
-                  method: 'GET',
-                  headers: { Accept: 'application/json' },
-                });
-                if (response.ok) {
-                  const data = (await response.json().catch(() => null)) as Record<string, unknown> | null;
-                  defaultId = normalize(data?.defaultGitIdentityId);
-                }
-              } catch {
-                // ignore
-              }
-            }
-
-            set({ defaultGitIdentityId: defaultId });
-            return true;
-          } catch (error) {
-            console.error('Failed to load default git identity setting:', error);
-            return false;
-          }
+          const settings = await loadHostSettings();
+          if (!settings) return false;
+          const id = settings.defaultGitIdentityId;
+          set({ defaultGitIdentityId: typeof id === 'string' ? id.trim() || null : null });
+          return true;
         },
 
         setDefaultGitIdentityId: async (id) => {
-          try {
-            const trimmed = typeof id === 'string' ? id.trim() : '';
-            const value = trimmed.length > 0 ? trimmed : '';
-            await updateDesktopSettings({ defaultGitIdentityId: value });
-            set({ defaultGitIdentityId: value.length > 0 ? value : null });
-            return true;
-          } catch (error) {
-            console.error('Failed to save default git identity setting:', error);
-            return false;
-          }
+          const value = id?.trim() ?? '';
+          const saved = await saveHostSettings({ defaultGitIdentityId: value });
+          if (!saved) return false;
+          const accepted = saved.defaultGitIdentityId;
+          set({ defaultGitIdentityId: typeof accepted === 'string' ? accepted.trim() || null : value || null });
+          return true;
         },
 
         createProfile: async (profileData) => {

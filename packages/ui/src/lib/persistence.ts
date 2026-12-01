@@ -1,4 +1,4 @@
-import { normalizeThemeLibrary } from '@varin/application-client';
+import { createSettingsHttpClient, normalizeThemeLibrary, runtimeFetch, type SettingsPayload } from '@varin/application-client';
 import { DEFAULT_LOCAL_STT_MODEL, isChatContentWidth } from '@varin/application-client';
 import { isWorkFocusId } from '@varin/protocol';
 import type { DesktopSettings } from '@/lib/desktop';
@@ -17,7 +17,6 @@ import { loadAppearancePreferences, applyAppearancePreferences } from '@/lib/app
 import { getRegisteredRuntimeAPIs } from '@/lib/runtime-api/registry';
 import { sanitizeStarterRefs } from '@/lib/draftStarters';
 import { importHostDevicePreferences, omitDevicePreferences } from '@/lib/devicePreferences';
-import { runtimeFetch } from '@varin/application-client';
 import { isTerminalShell } from '@/lib/terminalShell';
 import { getHostSessionResource, getRuntimeEndpointGeneration, getRuntimeKey, registerRuntimeEndpointSwitchBlocker, subscribeRuntimeEndpointChanged, subscribeRuntimeEndpointWillChange } from '@varin/application-client';
 import { DEFAULT_DARK_THEME_ID, DEFAULT_LIGHT_THEME_ID } from '@/lib/theme/themes';
@@ -456,7 +455,8 @@ const getPersistApi = (): PersistApi | undefined => {
   return undefined;
 };
 
-const getRuntimeSettingsAPI = () => getRegisteredRuntimeAPIs()?.settings ?? null;
+const settingsHttp = createSettingsHttpClient(runtimeFetch);
+const getRuntimeSettingsAPI = () => getRegisteredRuntimeAPIs()?.settings ?? settingsHttp;
 
 const materializeAuthoritativeUiSettings = (settings: DesktopSettings): DesktopSettings => {
   const defaults = useUIStore.getInitialState();
@@ -1276,9 +1276,9 @@ type SettingsRuntimeContext = { runtimeKey: string; generation: number };
 type SettingsOwner = {
   signal: AbortSignal;
   cacheEpoch: number;
-  cache?: { value: DesktopSettings | null; at: number; context: SettingsRuntimeContext } | undefined;
-  inflight?: { promise: Promise<DesktopSettings | null>; context: SettingsRuntimeContext; epoch: number } | undefined;
-  pending?: { changes: Partial<DesktopSettings>; context: SettingsRuntimeContext; waiters: Array<(persisted: boolean) => void> } | undefined;
+  cache?: { value: SettingsPayload; at: number; generation: number } | undefined;
+  inflight?: { promise: Promise<SettingsPayload | null>; epoch: number; generation: number } | undefined;
+  pending?: { changes: Partial<SettingsPayload>; context: SettingsRuntimeContext; waiters: Array<(settings: SettingsPayload | null) => void> } | undefined;
   timer?: ReturnType<typeof setTimeout> | undefined;
   active?: Promise<void> | undefined;
   mutationRevision: number;
@@ -1291,8 +1291,9 @@ const getSettingsOwner = () => getHostSessionResource<SettingsOwner>(settingsOwn
   const owner: SettingsOwner = { signal, cacheEpoch: 0, mutationRevision: 0 };
   signal.addEventListener('abort', () => {
     clearTimeout(owner.timer);
-    owner.pending?.waiters.forEach(resolve => resolve(false));
+    owner.pending?.waiters.forEach(resolve => resolve(null));
     owner.pending = undefined;
+    owner.cache = undefined;
   }, { once: true });
   return owner;
 });
@@ -1301,10 +1302,6 @@ const captureSettingsRuntimeContext = (): SettingsRuntimeContext => ({
   runtimeKey: getRuntimeKey(),
   generation: getRuntimeEndpointGeneration(),
 });
-
-const isSameSettingsRuntimeContext = (left: SettingsRuntimeContext, right: SettingsRuntimeContext): boolean => (
-  left.runtimeKey === right.runtimeKey && left.generation === right.generation
-);
 
 const isSettingsRuntimeContextCurrent = (context: SettingsRuntimeContext): boolean => (
   context.generation === getRuntimeEndpointGeneration() && context.runtimeKey === getRuntimeKey()
@@ -1328,54 +1325,28 @@ const ensureSettingsRuntimeLifecycle = (): void => {
   });
 };
 
-export const fetchWebSettings = async (context = captureSettingsRuntimeContext()): Promise<DesktopSettings | null> => {
+export const loadHostSettings = async (context = captureSettingsRuntimeContext()): Promise<SettingsPayload | null> => {
   ensureSettingsRuntimeLifecycle();
   const owner = getSettingsOwner();
   const epoch = owner.cacheEpoch;
   const isCurrentFetch = () => !owner.signal.aborted && epoch === owner.cacheEpoch && isSettingsRuntimeContextCurrent(context);
   if (!isCurrentFetch()) return null;
   // Return cached if fresh
-  if (owner.cache && isSameSettingsRuntimeContext(owner.cache.context, context) && Date.now() - owner.cache.at < SETTINGS_CACHE_TTL) {
+  if (owner.cache?.generation === context.generation && Date.now() - owner.cache.at < SETTINGS_CACHE_TTL) {
     return owner.cache.value;
   }
 
   // Dedup concurrent calls
-  if (owner.inflight && owner.inflight.epoch === epoch
-    && isSameSettingsRuntimeContext(owner.inflight.context, context)) return owner.inflight.promise;
+  if (owner.inflight?.epoch === epoch && owner.inflight.generation === context.generation) return owner.inflight.promise;
 
   const inflight = {
-    context,
     epoch,
-    promise: (async (): Promise<DesktopSettings | null> => {
-      const runtimeSettings = getRuntimeSettingsAPI();
-      if (runtimeSettings) {
-        try {
-          const result = await runtimeSettings.load(owner.signal);
-          if (!isCurrentFetch()) return null;
-          const settings = sanitizeWebSettings(result.settings);
-          owner.cache = { value: settings, at: Date.now(), context };
-          return settings;
-        } catch (error) {
-          if (isCurrentFetch()) console.warn('Failed to load shared settings from runtime settings API:', error);
-          return null;
-        }
-      }
-
-      if (!isCurrentFetch()) return null;
+    generation: context.generation,
+    promise: (async (): Promise<SettingsPayload | null> => {
       try {
-        const response = await runtimeFetch('/api/config/settings', {
-          method: 'GET',
-          headers: { Accept: 'application/json' },
-          signal: owner.signal,
-        });
+        const { settings } = await getRuntimeSettingsAPI().load(owner.signal);
         if (!isCurrentFetch()) return null;
-        if (!response.ok) {
-          return null;
-        }
-        const data = await response.json().catch(() => null);
-        if (!isCurrentFetch()) return null;
-        const settings = sanitizeWebSettings(data);
-        owner.cache = { value: settings, at: Date.now(), context };
+        owner.cache = { value: settings, at: Date.now(), generation: context.generation };
         return settings;
       } catch (error) {
         if (!isCurrentFetch()) return null;
@@ -1391,6 +1362,9 @@ export const fetchWebSettings = async (context = captureSettingsRuntimeContext()
 
   return inflight.promise;
 };
+
+export const fetchWebSettings = async (context = captureSettingsRuntimeContext()): Promise<DesktopSettings | null> =>
+  sanitizeWebSettings(await loadHostSettings(context));
 
 /** Invalidate cached settings (call after a successful PUT) */
 export const invalidateSettingsCache = (): void => {
@@ -1502,98 +1476,61 @@ function flushSettingsUpdate(owner = getSettingsOwner()): Promise<void> {
 async function submitSettingsUpdate(owner: SettingsOwner, { changes, context, waiters }: NonNullable<SettingsOwner['pending']>): Promise<void> {
   const mutationRevision = owner.mutationRevision;
   owner.pending = undefined;
-  let persisted = false;
-  const isCurrentMutation = (): boolean => !owner.signal.aborted && isSettingsRuntimeContextCurrent(context)
-    && mutationRevision === owner.mutationRevision;
+  let committed: SettingsPayload | null = null;
+  const isCurrentOwner = () => !owner.signal.aborted && isSettingsRuntimeContextCurrent(context);
+  const isCurrentMutation = () => isCurrentOwner() && mutationRevision === owner.mutationRevision;
   try {
     if (!isCurrentMutation()) return;
-
-    const runtimeSettings = getRuntimeSettingsAPI();
-    if (runtimeSettings) {
-      try {
-        const updated = await runtimeSettings.save(changes);
-        persisted = Boolean(updated);
-        if (!isCurrentMutation()) return;
-        if (updated) {
-          const hostSettings = omitDevicePreferences(updated);
-          applyDesktopUiPreferences(hostSettings);
-          dispatchSettingsSynced(hostSettings);
-          invalidateSettingsCache();
-        }
-        dispatchSettingsSaveState(updated ? 'saved' : 'error');
-        return;
-      } catch (error) {
-        if (!isCurrentMutation()) return;
-        console.warn('Failed to update settings via runtime settings API:', error);
-        dispatchSettingsSaveState('error');
-        return;
-      }
+    const updated = await getRuntimeSettingsAPI().save(changes);
+    if (!isCurrentOwner()) return;
+    if (updated) {
+      committed = updated;
+      invalidateSettingsCache();
     }
-
     if (!isCurrentMutation()) return;
-    try {
-      const response = await runtimeFetch('/api/config/settings', {
-        method: 'PUT',
-        headers: {
-          'Content-Type': 'application/json',
-          Accept: 'application/json',
-        },
-        body: JSON.stringify(changes),
-      });
-
-      if (!response.ok) {
-        if (isCurrentMutation()) {
-          console.warn('Failed to update shared settings via API:', response.status, response.statusText);
-          dispatchSettingsSaveState('error');
-        }
-        return;
-      }
-
-      const updated = (await response.json().catch(() => null)) as DesktopSettings | null;
-      persisted = Boolean(updated);
-      if (!isCurrentMutation()) return;
-      if (updated) {
-        const hostSettings = omitDevicePreferences(updated);
-        applyDesktopUiPreferences(hostSettings);
-        dispatchSettingsSynced(hostSettings);
-        dispatchSettingsSaveState('saved');
-        // Invalidate GET cache so next read sees the fresh data
-        invalidateSettingsCache();
-      } else {
-        dispatchSettingsSaveState('error');
-      }
-    } catch (error) {
-      if (isCurrentMutation()) {
-        console.warn('Failed to update shared settings via API:', error);
-        dispatchSettingsSaveState('error');
-      }
+    if (updated) {
+      const hostSettings = omitDevicePreferences(sanitizeWebSettings(updated) ?? {});
+      applyDesktopUiPreferences(hostSettings);
+      dispatchSettingsSynced(hostSettings);
+    }
+    dispatchSettingsSaveState(updated ? 'saved' : 'error');
+  } catch (error) {
+    if (isCurrentMutation()) {
+      console.warn('Failed to update shared settings:', error);
+      dispatchSettingsSaveState('error');
     }
   } finally {
-    waiters.forEach((resolve) => resolve(persisted));
+    waiters.forEach((resolve) => resolve(committed));
   }
 }
 
-export const updateDesktopSettings = async (changes: Partial<DesktopSettings>): Promise<boolean> => {
-  if (typeof window === 'undefined') {
-    return false;
-  }
-  commitDevicePreferences(changes);
-  const hostChanges = omitDevicePreferences(changes);
-  if (Object.keys(hostChanges).length === 0) return true;
+function queueHostSettings(changes: Partial<SettingsPayload>, flush: boolean): Promise<SettingsPayload | null> {
   ensureSettingsRuntimeLifecycle();
   const context = captureSettingsRuntimeContext();
   const owner = getSettingsOwner();
   owner.mutationRevision += 1;
   const pending = owner.pending ??= { changes: {}, context, waiters: [] };
-  Object.assign(pending.changes, hostChanges);
+  Object.assign(pending.changes, changes);
   dispatchSettingsSaveState('saving');
 
   clearTimeout(owner.timer);
-  const flushed = new Promise<boolean>((resolve) => {
+  const flushed = new Promise<SettingsPayload | null>((resolve) => {
     pending.waiters.push(resolve);
   });
-  owner.timer = setTimeout(() => void flushSettingsUpdate(owner), SETTINGS_DEBOUNCE_MS);
+  if (flush) void flushSettingsUpdate(owner);
+  else owner.timer = setTimeout(() => void flushSettingsUpdate(owner), SETTINGS_DEBOUNCE_MS);
   return flushed;
+}
+
+export const saveHostSettings = (changes: Partial<SettingsPayload>): Promise<SettingsPayload | null> =>
+  queueHostSettings(omitDevicePreferences(changes), true);
+
+export const updateDesktopSettings = async (changes: Partial<DesktopSettings>): Promise<boolean> => {
+  if (typeof window === 'undefined') return false;
+  commitDevicePreferences(changes);
+  const hostChanges = omitDevicePreferences(changes);
+  if (Object.keys(hostChanges).length === 0) return true;
+  return Boolean(await queueHostSettings(hostChanges, false));
 };
 
 export const initializeAppearancePreferences = async (): Promise<void> => {

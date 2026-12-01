@@ -28,6 +28,7 @@ vi.mock('@/components/sections/shared/SettingsSection', () => ({
   SETTINGS_OPTION_STACK_CLASS: '', SETTINGS_ICON_BUTTON_CLASS: '',
 }));
 import { DesktopNetworkSettings } from './DesktopNetworkSettings';
+import { invalidateSettingsCache } from '@/lib/persistence';
 
 let root: Root, container: HTMLDivElement;
 const previous = new Map<string, PropertyDescriptor | undefined>();
@@ -38,11 +39,13 @@ const writes = () => fixture.fetch.mock.calls.filter(([, init]) => init?.method 
 
 beforeEach(() => {
   vi.clearAllMocks();
+  invalidateSettingsCache();
   fixture.settings = { desktopLanAccessEnabled: false, desktopUiPassword: '', desktopLanAccessActive: false };
   fixture.fetch.mockImplementation(async () => Response.json(fixture.settings));
   fixture.restart.mockResolvedValue(true);
   const { window } = parseHTML('<html><body><div id="app"></div></body></html>');
-  for (const [key, value] of Object.entries({ window, document: window.document, HTMLElement: window.HTMLElement, IS_REACT_ACT_ENVIRONMENT: true })) {
+  for (const [key, value] of Object.entries({ window, document: window.document, HTMLElement: window.HTMLElement,
+    CustomEvent: window.CustomEvent, IS_REACT_ACT_ENVIRONMENT: true })) {
     previous.set(key, Object.getOwnPropertyDescriptor(globalThis, key));
     Object.defineProperty(globalThis, key, { configurable: true, writable: true, value });
   }

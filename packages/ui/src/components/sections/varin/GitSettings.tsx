@@ -2,10 +2,8 @@ import React from 'react';
 import { updateDesktopSettings } from '@/lib/persistence';
 import { usePreferencesStore } from '@/stores/usePreferencesStore';
 import { useUIStore } from '@/stores/useUIStore';
-import { getRegisteredRuntimeAPIs } from '@/lib/runtime-api/registry';
 import { setFilesViewShowGitignored, useFilesViewShowGitignored } from '@/lib/filesViewShowGitignored';
 import { useI18n } from '@/lib/i18n';
-import { runtimeFetch } from '@varin/application-client';
 import {
   SettingsSection,
   SettingsControlGroup,
@@ -23,7 +21,6 @@ export const GitSettings: React.FC = () => {
   const gitChangesViewMode = useUIStore((state) => state.gitChangesViewMode);
   const setGitChangesViewMode = useUIStore((state) => state.setGitChangesViewMode);
 
-  const [isLoading, setIsLoading] = React.useState(true);
   const viewOptions = React.useMemo(
     () => [
       { id: 'flat' as const, label: t('settings.varin.git.option.flatList') },
@@ -31,71 +28,6 @@ export const GitSettings: React.FC = () => {
     ],
     [t]
   );
-
-  type GitSettingsPayload = {
-    gitmojiEnabled?: boolean;
-    gitChangesViewMode?: 'flat' | 'tree';
-  };
-
-  // Load current settings
-  React.useEffect(() => {
-    const loadSettings = async () => {
-      try {
-        let data: GitSettingsPayload | null = null;
-
-        // 1. Runtime settings API
-        if (!data) {
-          const runtimeSettings = getRegisteredRuntimeAPIs()?.settings;
-          if (runtimeSettings) {
-            try {
-              const result = await runtimeSettings.load();
-              const settings = result?.settings;
-              if (settings) {
-                data = {
-                  gitmojiEnabled: typeof (settings as Record<string, unknown>).gitmojiEnabled === 'boolean'
-                    ? ((settings as Record<string, unknown>).gitmojiEnabled as boolean)
-                    : undefined,
-                  gitChangesViewMode:
-                    (settings as Record<string, unknown>).gitChangesViewMode === 'flat'
-                    || (settings as Record<string, unknown>).gitChangesViewMode === 'tree'
-                      ? ((settings as Record<string, unknown>).gitChangesViewMode as 'flat' | 'tree')
-                      : undefined,
-                };
-              }
-            } catch {
-              // fall through
-            }
-          }
-        }
-
-        // 2. Fetch API (Web/server)
-        if (!data) {
-          const response = await runtimeFetch('/api/config/settings', {
-            method: 'GET',
-            headers: { Accept: 'application/json' },
-          });
-          if (response.ok) {
-            data = await response.json();
-          }
-        }
-
-        if (data) {
-          if (typeof data.gitmojiEnabled === 'boolean') {
-            setSettingsGitmojiEnabled(data.gitmojiEnabled);
-          }
-          if (data.gitChangesViewMode === 'flat' || data.gitChangesViewMode === 'tree') {
-            setGitChangesViewMode(data.gitChangesViewMode);
-          }
-        }
-
-      } catch (error) {
-        console.warn('Failed to load git settings:', error);
-      } finally {
-        setIsLoading(false);
-      }
-    };
-    loadSettings();
-  }, [setGitChangesViewMode, setSettingsGitmojiEnabled]);
 
   const handleGitmojiChange = React.useCallback(async (enabled: boolean) => {
     setSettingsGitmojiEnabled(enabled);
@@ -116,10 +48,6 @@ export const GitSettings: React.FC = () => {
     setGitChangesViewMode(mode);
     void updateDesktopSettings({ gitChangesViewMode: mode });
   }, [gitChangesViewMode, setGitChangesViewMode]);
-
-  if (isLoading) {
-    return null;
-  }
 
   return (
     <SettingsSection title={t('settings.varin.git.title')}>

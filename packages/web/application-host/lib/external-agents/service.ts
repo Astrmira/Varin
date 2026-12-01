@@ -53,6 +53,7 @@ import { parseExternalAttachmentSelections, prepareHarnessInput, type AcceptedEx
 import type { createExternalSourceOwner } from './source.js';
 import type { ExternalAgentDeploymentPolicy } from '../deployment/policy.js';
 import type { SourceResourceOwner } from '@varin/protocol';
+import { ExternalConversationLifecycle } from './conversation-lifecycle.js';
 
 type Spawn = ReturnType<typeof createKernelProcessService>['spawn'];
 interface Live {
@@ -97,12 +98,14 @@ export class ExternalAgentsService {
   private readonly historyReferenceKey = randomBytes(32);
   private readonly installer: ExternalAgentInstaller;
   private readonly programs: ReturnType<typeof createExternalPrograms>;
+  private readonly lifecycle = new ExternalConversationLifecycle();
   activity() {
+    const { opening, stopping, running } = this.lifecycle.counts();
     return {
       sessions: this.connections.size,
-      opening: this.connecting.size + this.authenticating.size + this.historyRefreshes.size,
-      running: this.running.size + this.childTasks.size,
-      stopping: this.disconnecting.size + this.reclaiming.size,
+      opening: this.connecting.size + opening + this.historyRefreshes.size,
+      running: running + this.childTasks.size,
+      stopping,
       installations: this.installer.activeOperations(),
     };
   }
@@ -111,13 +114,9 @@ export class ExternalAgentsService {
   }
   private readonly connections = new Map<string, Live>();
   private readonly connecting = new Map<string, Promise<Live>>();
-  private readonly authenticating = new Set<string>();
-  private readonly disconnecting = new Map<string, Promise<void>>();
   private readonly terminalObservers = new Map<string, AbortController>();
   private readonly historyRefreshes = new Map<string, { controller: AbortController; work: Promise<void> }>();
   private readonly connectionControllers = new Map<string, AbortController>();
-  private readonly running = new Map<string, Promise<void>>();
-  private readonly liveUses = new Map<string, number>();
   private readonly observers = new Map<string, Set<(event: ExternalObservation) => boolean>>();
   private readonly observationEpoch = randomUUID();
   private readonly structuralRevisions = new Map<string, number>();
@@ -127,7 +126,6 @@ export class ExternalAgentsService {
   private readonly detections = new Map<string, { configuration: string; result: import('@varin/application-client').ExternalAgentDetection }>();
   private stopping = false;
   private readonly connectionStates = new Map<string, NonNullable<ExternalConversationSnapshot['connection']>>();
-  private readonly reclaiming = new Map<string, Promise<void>>();
   private readonly cacheWrites = new Set<Promise<void>>();
   private readonly idleTimer: ReturnType<typeof setInterval>;
   private sweeping: Promise<void> | undefined;
@@ -140,7 +138,6 @@ export class ExternalAgentsService {
   private discoveringChildren = false;
   private childrenDirty = false;
   private childrenVersion = '';
-  private readonly retiring = new Set<string>();
   private attachments?: ExternalAttachmentOwner;
   private readonly inputAdmissions = new Map<string, Set<{ controller: AbortController; work: Promise<unknown> }>>();
   private readonly attachmentPreparations = new Map<string, { turnId: string; controller: AbortController }>();
@@ -148,7 +145,7 @@ export class ExternalAgentsService {
     this.attachments = owner;
     owner.bindExternalPathCapture?.(async (identity, key, selectedPath, signal) => {
       const { conversation } = await this.read(identity.id, undefined, signal);
-      if (this.retiring.has(identity.id)) throw new ExternalAgentError('conversation_busy', 'The original conversation is being deleted');
+      if (this.lifecycle.current(identity.id)) throw new ExternalAgentError('conversation_busy', 'The original conversation is busy');
       if (conversation.executionSource?.resource_owner.kind === 'managed_host') {
         return this.withLiveUse(conversation.id, async () => {
           const live = await this.connection(conversation.id);
@@ -563,14 +560,10 @@ export class ExternalAgentsService {
   /** A native operation may begin after its connection has finished preparing. */
   private async withLiveUse<T>(id: string, work: () => Promise<T>): Promise<T> {
     if (this.stopping) throw new ExternalAgentError('conversation_busy', 'Application Host is stopping');
-    this.liveUses.set(id, (this.liveUses.get(id) ?? 0) + 1);
     this.touchActivity(id);
     try {
-      return await work();
+      return await this.lifecycle.use(id, work);
     } finally {
-      const remaining = this.liveUses.get(id)! - 1;
-      if (remaining) this.liveUses.set(id, remaining);
-      else this.liveUses.delete(id);
       this.touchActivity(id);
     }
   }
@@ -578,8 +571,8 @@ export class ExternalAgentsService {
     // A retained binding cannot be replaced with a new native session. Keep a non-resumable
     // connection alive: automatic reclamation would otherwise destroy the only continuation.
     return Boolean(!live.connection.capabilities.resume || this.stopping || live.closing || live.failure || live.peer.disconnected || live.connection.failure ||
-      this.observers.get(id)?.size || this.liveUses.has(id) || this.connecting.has(id) || this.running.has(id) || this.retiring.has(id) ||
-      this.authenticating.has(id) || this.inputAdmissions.get(id)?.size || this.attachmentPreparations.has(id) ||
+      this.observers.get(id)?.size || this.lifecycle.inUse(id) || this.connecting.has(id) || this.lifecycle.activeTurns(id) || this.lifecycle.current(id) ||
+      this.inputAdmissions.get(id)?.size || this.attachmentPreparations.has(id) ||
       live.interactions.size || live.connection.backgroundTasks ||
       [...this.childTasks.values()].some(task => task.conversationId === id));
   }
@@ -603,10 +596,9 @@ export class ExternalAgentsService {
         // reads defeats this candidate. The reservation below seals new Host admissions.
         if (this.connections.get(id) !== live || this.idleBlocked(id, live) || live.idleSince !== idleSince ||
           Date.now() - idleSince < timeout) continue;
-        this.retiring.add(id);
-        const reclaim = Promise.resolve().then(async () => {
+        await this.lifecycle.transition(id, 'reclaim', async () => {
           // An observer can arrive between reservation and this microtask. Do not close then.
-          if (this.observers.get(id)?.size || this.liveUses.has(id) || live.connection.backgroundTasks || live.idleSince !== idleSince) return;
+          if (this.stopping || this.observers.get(id)?.size || this.lifecycle.inUse(id) || live.connection.backgroundTasks || live.idleSince !== idleSince) return;
           live.closing = true;
           await live.connection.close();
           for (const dispose of live.dispose) dispose();
@@ -618,13 +610,9 @@ export class ExternalAgentsService {
           this.notify(id);
           throw error;
         }).finally(() => {
-          this.retiring.delete(id);
-          if (this.reclaiming.get(id) === reclaim) this.reclaiming.delete(id);
           // Native delegations accepted while close was joining remain durable and may now advance.
           if (!this.stopping) this.advance(id);
         });
-        this.reclaiming.set(id, reclaim);
-        await reclaim;
       }
     })().finally(() => { if (this.sweeping === work) this.sweeping = undefined; });
     this.sweeping = work;
@@ -1281,13 +1269,12 @@ export class ExternalAgentsService {
     });
   }
   disconnect(id: string): Promise<void> {
-    const pending = this.disconnecting.get(id);
-    if (pending) return pending;
-    if (this.retiring.has(id)) return Promise.reject(new ExternalAgentError('conversation_busy', 'This conversation is being deleted'));
-    this.retiring.add(id);
-    const work = Promise.resolve().then(async () => {
+    const pending = this.lifecycle.current(id);
+    if (pending?.kind === 'disconnect') return pending.done.then(() => undefined);
+    if (pending || this.stopping) return Promise.reject(new ExternalAgentError('conversation_busy', 'This conversation is closing or authenticating'));
+    return this.lifecycle.transition(id, 'disconnect', async () => {
       const snapshot = await this.read(id);
-      if (this.liveUses.has(id)) throw new ExternalAgentError('conversation_busy', 'Wait for the active external connection operation before disconnecting');
+      if (this.lifecycle.inUse(id)) throw new ExternalAgentError('conversation_busy', 'Wait for the active external connection operation before disconnecting');
       if (snapshot.conversation.activeTurn || snapshot.turns.some((turn) => !ended(turn)) || this.inputAdmissions.get(id)?.size)
         throw new ExternalAgentError('turn_active', 'Stop active or queued turns before disconnecting');
       this.connectionControllers.get(id)?.abort(new ExternalAgentError('connection_cancelled', 'External connection preparation cancelled'));
@@ -1305,12 +1292,7 @@ export class ExternalAgentsService {
       if(this.deps.managed)await closeManagedExternalTransport(this.deps.managed(),snapshot.conversation,input=>this.command(input));
       this.connectionStates.set(id, { status: 'disconnected' });
       this.notify(id);
-    }).finally(() => {
-      this.retiring.delete(id);
-      if (this.disconnecting.get(id) === work) this.disconnecting.delete(id);
     });
-    this.disconnecting.set(id, work);
-    return work;
   }
   async continueConversation(id: string) {
     await this.withLiveUse(id, async () => {
@@ -1321,10 +1303,9 @@ export class ExternalAgentsService {
     });
   }
   async authenticate(id: string, methodId: string) {
-    if (this.authenticating.has(id) || this.retiring.has(id) || this.running.has(id))
+    if (this.lifecycle.current(id) || this.lifecycle.inUse(id) || this.lifecycle.activeTurns(id) || this.stopping)
       throw new ExternalAgentError('conversation_busy', 'Wait for active conversation work before authenticating');
-    this.authenticating.add(id);
-    try {
+    return this.lifecycle.transition(id, 'authenticate', async () => {
       const snapshot = await this.read(id);
       if (snapshot.conversation.activeTurn || snapshot.turns.some((turn) => turn.status === 'queued'))
         throw new ExternalAgentError('turn_active', 'Stop active or queued turns before authenticating');
@@ -1333,19 +1314,17 @@ export class ExternalAgentsService {
       const live = await this.connection(id, undefined, methodId);
       this.notify(id, true);
       return live.connection.capabilities;
-    } finally {
-      this.authenticating.delete(id);
-      this.advance(id);
-    }
+    }).finally(() => this.advance(id));
   }
   private async connection(
     id: string,
     launch?: (Pick<ExternalAgentConfiguration, 'command' | 'args'> & {configurationIdentity?:string}),
     authMethodId?: string,
   ): Promise<Live> {
-    const reclaim = this.reclaiming.get(id);
-    if (reclaim) await reclaim;
-    if (this.retiring.has(id) || (this.authenticating.has(id) && authMethodId === undefined))
+    const pendingTransition = this.lifecycle.current(id);
+    if (pendingTransition?.kind === 'reclaim') await pendingTransition.done;
+    const transition = this.lifecycle.current(id);
+    if (this.stopping || (transition && (transition.kind !== 'authenticate' || authMethodId === undefined)))
       throw new ExternalAgentError('conversation_busy', 'This conversation is authenticating, disconnecting or being deleted');
     const pending = this.connecting.get(id);
     if (pending) {
@@ -1670,9 +1649,9 @@ export class ExternalAgentsService {
         (options.mode !== 'steer' && options.expectedTurnId !== undefined))
       throw new ExternalAgentError('invalid_delivery', 'Select next turn, or supplement with the exact active turn identity');
     const delivery = options.mode === 'steer' ? { mode: 'steer', expectedTurnId: options.expectedTurnId } : undefined;
-    const reclaim = this.reclaiming.get(id);
-    if (reclaim) await reclaim;
-    if (this.retiring.has(id) || this.authenticating.has(id)) throw new ExternalAgentError('conversation_busy', 'This conversation is authenticating, disconnecting or being deleted');
+    const transition = this.lifecycle.current(id);
+    if (transition?.kind === 'reclaim') await transition.done;
+    if (this.lifecycle.current(id) || this.stopping) throw new ExternalAgentError('conversation_busy', 'This conversation is authenticating, disconnecting or being deleted');
     if (!input || typeof input !== 'object' || Array.isArray(input))
       throw new ExternalAgentError('invalid_input', 'Invalid external Agent input');
     if (
@@ -1738,7 +1717,6 @@ export class ExternalAgentsService {
         'backend_changed',
         'This conversation uses another harness; start a new conversation for the new backend',
       );
-    if (this.retiring.has(id) || this.authenticating.has(id)) throw new ExternalAgentError('conversation_busy', 'This conversation is authenticating, disconnecting or being deleted');
     return this.withInputAdmission(id, async signal => {
       if (snapshot.conversation.deleted) throw new ExternalAgentError('conversation_deleted', 'This conversation no longer accepts input');
       const prepared = selections?.length ? await this.requireAttachments().prepareExternal(snapshot.conversation, key, selections, signal) : undefined;
@@ -1879,7 +1857,7 @@ export class ExternalAgentsService {
     }
   }
   private withInputAdmission<T>(id: string, action: (signal: AbortSignal) => Promise<T>, signal?: AbortSignal): Promise<T> {
-    if (this.retiring.has(id) || this.stopping) return Promise.reject(new ExternalAgentError('conversation_busy', 'This conversation is closing'));
+    if (this.lifecycle.current(id) || this.stopping) return Promise.reject(new ExternalAgentError('conversation_busy', 'This conversation is closing or authenticating'));
     const pending = this.inputAdmissions.get(id) ?? new Set();
     this.inputAdmissions.set(id, pending);
     const controller = new AbortController();
@@ -1920,19 +1898,13 @@ export class ExternalAgentsService {
     return this.command<ExternalTurn>({ action: 'inspect_turn', id, turnId });
   }
   private advance(id: string) {
-    if (this.running.has(id) || this.stopping || this.retiring.has(id) || this.authenticating.has(id)) return;
-    const work = this.drain(id).finally(async () => {
-      if (this.running.get(id) !== work) return;
-      this.running.delete(id);
-      if (!this.stopping && await this.nextQueuedTurn(id)) this.advance(id);
-    });
-    this.running.set(id, work);
-    void work.catch(() => this.notify(id));
+    if (this.stopping || this.lifecycle.current(id)) return;
+    this.lifecycle.wakeTurns(id, () => this.drain(id), () => this.notify(id));
   }
   private async drain(id: string) {
     while (!this.stopping) {
       const next = await this.nextQueuedTurn(id);
-      if (!next || this.authenticating.has(id) || this.retiring.has(id)) return;
+      if (!next || this.stopping || this.lifecycle.current(id)) return;
       const { conversation, turn } = next;
       await this.command({ action: 'begin', id, turnId: turn.id });
       this.notify(id);
@@ -2212,7 +2184,7 @@ export class ExternalAgentsService {
       // Explicit termination joins the Rust-owned process tree. It does not claim that
       // already-performed effects were rolled back or that the interrupted input may replay.
       await live.connection.close();
-      await this.running.get(id);
+      await this.lifecycle.activeTurns(id);
     } else await live.connection.stop();
     this.notify(id);
   }
@@ -2313,9 +2285,8 @@ export class ExternalAgentsService {
     await this.retireConversation(id, () => this.command<ExternalConversation>({ action: 'discard_draft', id }), true);
   }
   private async retireConversation(id: string, commit: () => Promise<ExternalConversation>, draftOnly: boolean) {
-    if (this.retiring.has(id) || this.authenticating.has(id)) throw new ExternalAgentError('conversation_busy', 'This conversation is authenticating, disconnecting or being deleted');
-    this.retiring.add(id);
-    try {
+    if (this.lifecycle.current(id) || this.stopping) throw new ExternalAgentError('conversation_busy', 'This conversation is authenticating, disconnecting or being deleted');
+    return this.lifecycle.transition(id, 'retire', async () => {
       if (draftOnly) {
         if (this.inputAdmissions.get(id)?.size) throw new ExternalAgentError('conversation_busy', 'Wait for the first input to be accepted before discarding this draft', 409);
         await this.connecting.get(id)?.catch(() => {});
@@ -2337,9 +2308,7 @@ export class ExternalAgentsService {
       await this.cleanupDeleted();
       this.maintenance?.();
       return value;
-    } finally {
-      this.retiring.delete(id);
-    }
+    });
   }
   private cleanupDeleted(): Promise<void> {
     this.cleanupDirty = true;
@@ -2401,12 +2370,11 @@ export class ExternalAgentsService {
       [...this.connections.values()].map((live) => live.connection.close()),
     );
     await Promise.allSettled([...this.connecting.values()]);
-    await Promise.allSettled([...this.reclaiming.values()]);
+    await this.lifecycle.drain();
     if (this.sweeping) await this.sweeping;
     await Promise.allSettled([...this.cacheWrites]);
     const results = await closing;
     await Promise.allSettled([...this.childTasks.values()].map((task) => task.work));
-    await Promise.allSettled([...this.running.values()]);
     if (this.cleanupWork) await this.cleanupWork;
     for (const live of this.connections.values()) for (const dispose of live.dispose) dispose();
     this.connections.clear();

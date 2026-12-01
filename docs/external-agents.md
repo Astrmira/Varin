@@ -2,6 +2,11 @@
 
 Varin connects to external CLI/SDK agents running on an execution Host — **Codex**, **Claude Code**, **Pi** (native adapters), and **ACP-compatible** programs (20 product profiles total; full catalog in [profiles.ts](../packages/web/application-host/lib/external-agents/profiles.ts)). External agents keep their own models, accounts, tools, and project configs; Varin provides the conversation UI, workspace binding, attachment delivery, and cross-agent delegation.
 
+Each conversation has one Host-side owner for connection transitions. Authentication, disconnect, retirement
+and idle reclamation reserve that conversation until the transition settles. The Catalog still owns durable
+input and turn ordering. Host shutdown starts native termination, then joins accepted connection transitions
+and live operations before releasing the Catalog.
+
 ## Discovery, Installation & Device Scope
 
 - **Settings & Picker**: Settings lists detected/configured agents per connected Host (local or remote managed Host via Work Connections); "Add Agent" shows the full catalog plus custom ACP entries. The composer picker lists Varin, enabled configs, and auto-detected executables on the active execution Host without triggering model calls.
