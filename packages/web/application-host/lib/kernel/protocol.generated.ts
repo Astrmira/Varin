@@ -1758,6 +1758,7 @@ export type KernelMethod =
   | "recovery.operation.get"
   | "recovery.turn.start"
   | "recovery.turn.get"
+  | "recovery.turn.pending"
   | "recovery.turn.settle"
   | "recovery.checkpoint.create"
   | "recovery.checkpoint.list"
@@ -5491,6 +5492,7 @@ export type KernelMethodParams = {
   "recovery.operation.get": KernelRecoveryOperationGetParams;
   "recovery.turn.start": KernelRecoveryTurnStartParams;
   "recovery.turn.get": KernelRecoveryTurnGetParams;
+  "recovery.turn.pending": KernelWorkspaceIdentityParams;
   "recovery.turn.settle": KernelRecoveryTurnSettleParams;
   "recovery.checkpoint.create": KernelRecoveryCheckpointCreateParams;
   "recovery.checkpoint.list": KernelRecoveryCheckpointListParams;
@@ -9211,6 +9213,15 @@ export type KernelRequest =
       id: string;
       method: "recovery.turn.get";
       params: KernelRecoveryTurnGetParams;
+      epoch?: string;
+      grantId?: string;
+    }
+  | {
+      v: typeof KERNEL_PROTOCOL_VERSION;
+      kind: "request";
+      id: string;
+      method: "recovery.turn.pending";
+      params: KernelWorkspaceIdentityParams;
       epoch?: string;
       grantId?: string;
     }

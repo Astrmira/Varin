@@ -3,22 +3,40 @@
 //! drainage and does all filesystem work, ordering, hashing and page construction.
 //! Ordinary reads do not require a file lease. An existing capture caller may
 //! retain its original lease until its inventory worker has actually stopped.
+use super::authority_store::FileAuthority;
 use super::file_resource_leases::{canonical_lease_path, covers, RetainedFileLease};
-use super::file_resources::{
-    normalized_relative_path, parse_file_params, resolve_admitted_resource, ResolvedFileResource,
-};
+use super::file_resources::{normalized_relative_path, resolve_admitted_resource, ResolvedFileResource};
 use super::*;
 use crate::protocol_generated::{KernelFileMeasureParams, KernelFileScanParams};
 
-enum Query {
+pub(crate) enum InventoryQuery {
     Scan(KernelFileScanParams),
     Measure(KernelFileMeasureParams),
 }
 
+impl InventoryQuery {
+    pub(crate) fn decode(method: &str, params: &Value) -> Result<Option<Self>, KernelError> {
+        use serde::Deserialize;
+        let query = match method {
+            "file.scan" => KernelFileScanParams::deserialize(params).map(Self::Scan),
+            "file.measure" => KernelFileMeasureParams::deserialize(params).map(Self::Measure),
+            _ => return Ok(None),
+        };
+        query.map(Some).map_err(|error| KernelError::Protocol(format!("invalid {method} params: {error}")))
+    }
+
+    fn subject(&self) -> (&'static str, &str, &str, &str) {
+        match self {
+            Self::Scan(params) => ("file.scan", &params.workspace_id, &params.root_id, &params.path),
+            Self::Measure(params) => ("file.measure", &params.workspace_id, &params.root_id, &params.path),
+        }
+    }
+}
+
 pub(crate) struct InventoryTask {
-    query: Query,
+    query: InventoryQuery,
     root: FileRoot,
-    grant: Grant,
+    authority: Arc<FileAuthority>,
     lease: Option<FileLease>,
     cancellation: Arc<AtomicBool>,
     #[cfg(test)]
@@ -34,15 +52,16 @@ impl InventoryTask {
         if self.cancellation.load(Ordering::Acquire) {
             Err(KernelError::Cancelled)
         } else {
-            Ok(())
+            self.admitted_grant().map(|_| ())
         }
     }
 
     fn path(&self) -> &str {
-        match &self.query {
-            Query::Scan(params) => &params.path,
-            Query::Measure(params) => &params.path,
-        }
+        self.query.subject().3
+    }
+
+    pub(crate) fn admitted_grant(&self) -> Result<&Grant, KernelError> {
+        self.authority.grant()
     }
 
     pub(crate) fn lease_id(&self) -> Option<&str> {
@@ -75,15 +94,16 @@ impl InventoryTask {
 
     pub(crate) fn run(&self) -> Result<InventoryResult, KernelError> {
         self.check_cancelled()?;
-        let base = resolve_admitted_resource(&self.root, self.path(), &self.grant, true)?;
+        let grant = self.admitted_grant()?;
+        let base = resolve_admitted_resource(&self.root, self.path(), grant, true)?;
         let value = match &self.query {
-            Query::Scan(params) => self.scan(params, &base)?,
-            Query::Measure(_) => self.measure(&base)?,
+            InventoryQuery::Scan(params) => self.scan(params, &base)?,
+            InventoryQuery::Measure(_) => self.measure(&base)?,
         };
         self.check_cancelled()?;
         // Recheck the original admitted pathname after observation. This is still
         // a live metadata read, not an atomic snapshot or exclusion of OS writers.
-        let after = resolve_admitted_resource(&self.root, self.path(), &self.grant, true)?;
+        let after = resolve_admitted_resource(&self.root, self.path(), grant, true)?;
         if after.absolute != base.absolute {
             return Err(KernelError::Authorization(
                 "inventory source changed during observation".into(),
@@ -159,7 +179,7 @@ impl InventoryTask {
             let name = entry.file_name().into_string().map_err(|_| {
                 KernelError::Operation("filesystem inventory contains a non-UTF-8 path".to_string())
             })?;
-            let include_internal = matches!(&self.query, Query::Scan(params) if params.include_internal_entries == Some(true));
+            let include_internal = matches!(&self.query, InventoryQuery::Scan(params) if params.include_internal_entries == Some(true));
             if !include_internal && (name == ".git" || name == ".varin") {
                 continue;
             }
@@ -173,14 +193,15 @@ impl InventoryTask {
             } else {
                 format!("{base_path}/{relative}")
             };
-            let allowed = path_allowed(&self.grant, &full);
-            let may_contain_allowed = self.grant.path_scopes.iter().any(|scope| {
+            let grant = self.admitted_grant()?;
+            let allowed = path_allowed(grant, &full);
+            let may_contain_allowed = grant.path_scopes.iter().any(|scope| {
                 scope.is_empty() || scope == &full || scope.starts_with(&(full.clone() + "/"))
             });
             if !allowed && !may_contain_allowed {
                 continue;
             }
-            let resource = resolve_admitted_resource(&self.root, &full, &self.grant, false)?;
+            let resource = resolve_admitted_resource(&self.root, &full, grant, false)?;
             self.check_lease_resource(&resource, false)?;
             let metadata = match fs::symlink_metadata(&resource.absolute) {
                 Ok(metadata) => metadata,
@@ -220,12 +241,13 @@ impl InventoryTask {
             } else {
                 format!("{}/{}", base.path, scope)
             };
-            if !path_allowed(&self.grant, &full) {
+            let grant = self.admitted_grant()?;
+            if !path_allowed(grant, &full) {
                 return Err(KernelError::Authorization(format!(
                     "scan scope is outside grant scope: {full}"
                 )));
             }
-            let resource = resolve_admitted_resource(&self.root, &full, &self.grant, false)?;
+            let resource = resolve_admitted_resource(&self.root, &full, grant, false)?;
             self.check_lease_resource(&resource, false)?;
             let metadata = match fs::symlink_metadata(&resource.absolute) {
                 Ok(metadata) => metadata,
@@ -362,33 +384,24 @@ impl InventoryTask {
 impl Storage {
     pub(crate) fn prepare_file_inventory(
         &mut self,
-        method: &str,
-        params: &Value,
+        query: InventoryQuery,
         grant: &Grant,
         cancellation: Arc<AtomicBool>,
     ) -> Result<InventoryTask, KernelError> {
-        let query = match method {
-            "file.scan" => Query::Scan(parse_file_params(params)?),
-            "file.measure" => Query::Measure(parse_file_params(params)?),
-            _ => return Err(KernelError::Protocol("unknown inventory method".into())),
-        };
-        let root_id = match &query {
-            Query::Scan(params) => &params.root_id,
-            Query::Measure(params) => &params.root_id,
-        };
+        let (_, _, root_id, _) = query.subject();
         let lease = match &query {
-            Query::Scan(params) => params
+            InventoryQuery::Scan(params) => params
                 .lease_id
                 .as_deref()
                 .map(|id| self.active_file_worker_lease(grant, root_id, id).cloned())
                 .transpose()?,
-            Query::Measure(_) => None,
+            InventoryQuery::Measure(_) => None,
         };
         let task = InventoryTask {
             root: self.admitted_file_root(root_id, grant)?,
             lease,
             query,
-            grant: grant.clone(),
+            authority: self.file_authorities.retain(grant)?,
             cancellation,
             #[cfg(test)]
             traversal_hold: std::sync::Mutex::new(None),
@@ -418,11 +431,14 @@ impl Storage {
         if root.canonical_root != task.root.canonical_root
             || root.owning_workspace_id != task.root.owning_workspace_id
             || root.execution_workspace_id != task.root.execution_workspace_id
-            || grant.grant_id != task.grant.grant_id
         {
             return Err(KernelError::Authorization(
                 "inventory authority changed before completion".into(),
             ));
+        }
+        if grant.handoff_operation_id.is_some() {
+            let (method, workspace, root, path) = task.query.subject();
+            self.authorize_child_handoff(grant, method, &json!({"workspaceId":workspace,"rootId":root,"path":path}))?;
         }
         Ok(result.value)
     }

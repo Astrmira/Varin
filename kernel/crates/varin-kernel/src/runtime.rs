@@ -88,7 +88,7 @@ enum WorkerRequest {
         result: Result<crate::storage::result_publication::PreparedWorkingResult, KernelError>,
     },
     InventoryDone {
-        request: Value,
+        request_id: String,
         task: crate::storage::file_inventory::InventoryTask,
         result: Result<crate::storage::file_inventory::InventoryResult, KernelError>,
     },
@@ -614,6 +614,7 @@ impl Kernel {
         use crate::storage::capture_resources::CaptureRequest;
         use crate::storage::file_reads::FileReadQuery;
         use crate::storage::file_inspections::Inspection;
+        use crate::storage::file_inventory::InventoryQuery;
         use crate::storage::file_lease_tasks::LeaseAction;
         use crate::storage::objects::BlobUpload;
         use crate::storage::recovery::{RecoveryQuery, RecoveryTransition};
@@ -621,6 +622,7 @@ impl Kernel {
         let recovery_query = RecoveryQuery::decode(method, &params_value)?;
         let recovery_transition = RecoveryTransition::decode(method, &params_value)?;
         let inspection = Inspection::decode(method, &params_value)?;
+        let inventory = InventoryQuery::decode(method, &params_value)?;
         let file_root = if method == "file.root.register" {
             use serde::Deserialize;
             Some(crate::protocol_generated::KernelFileRootRegisterParams::deserialize(&params_value)
@@ -655,7 +657,7 @@ impl Kernel {
             }
             "file.writeText" | "file.read" | "file.read.check" => None,
             _ if upload.is_some() || recovery_query.is_some() || recovery_transition.is_some() || inspection.is_some()
-                || file_root.is_some() || lease.is_some() || release_lease.is_some() => None,
+                || inventory.is_some() || file_root.is_some() || lease.is_some() || release_lease.is_some() => None,
             _ => { validate_method_params(method, &params_value)?; None }
         };
         let request_epoch = request
@@ -841,7 +843,7 @@ impl Kernel {
             return Ok(None);
         }
         let (authorized_grant, authorized_params) = if effect.is_some() || capture.is_some()
-            || inspection.is_some() || file_root.is_some() || file_recovery.is_some() || recovery_conflicts.is_some() {
+            || inventory.is_some() || inspection.is_some() || file_root.is_some() || file_recovery.is_some() || recovery_conflicts.is_some() {
             let (grant, _) = storage.authorize_subject(grant_id, &self.epoch, host_id, host_generation, method, &params_value)?;
             (grant, std::borrow::Cow::Borrowed(&params_value))
         } else {
@@ -974,10 +976,9 @@ impl Kernel {
                 }
             }
         }
-        if matches!(method, "file.scan" | "file.measure") {
+        if let Some(query) = inventory {
             let task = storage.prepare_file_inventory(
-                method,
-                &authorized_params,
+                query,
                 &authorized_grant,
                 cancellation.clone(),
             )?;
@@ -990,7 +991,7 @@ impl Kernel {
                 task
             };
             let lease_id = task.lease_id().map(str::to_owned);
-            let request = request.clone();
+            let request_id = id.to_owned();
             let completed = completions.clone();
             self.file_workers
                 .retain(|(_, worker)| !worker.is_finished());
@@ -1003,7 +1004,7 @@ impl Kernel {
                                 Err(KernelError::Storage("inventory worker panicked".into()))
                             });
                     let _ = completed.send(WorkerRequest::InventoryDone {
-                        request,
+                        request_id,
                         task,
                         result,
                     });
@@ -1347,7 +1348,6 @@ impl Kernel {
 
     fn complete_file_inventory(
         &mut self,
-        request: &Value,
         task: &crate::storage::file_inventory::InventoryTask,
         result: Result<crate::storage::file_inventory::InventoryResult, KernelError>,
         revoked_grants: &Mutex<HashSet<String>>,
@@ -1357,22 +1357,15 @@ impl Kernel {
                 .storage
                 .as_ref()
                 .ok_or_else(|| KernelError::Authorization("kernel stopped".into()))?;
-            let (grant, _) = storage.authorize(
-                request["grantId"].as_str(),
-                &self.epoch,
-                self.host_id.as_deref().unwrap_or(""),
-                self.host_generation.as_deref().unwrap_or(""),
-                request["method"].as_str().unwrap_or(""),
-                &request["params"],
-            )?;
-            if revoked_grants
-                .lock()
-                .map(|revoked| revoked.contains(&grant.grant_id))
-                .unwrap_or(true)
+            let grant = task.admitted_grant()?;
+            if grant.kernel_epoch != self.epoch
+                || Some(grant.host_id.as_str()) != self.host_id.as_deref()
+                || Some(grant.host_generation.as_str()) != self.host_generation.as_deref()
+                || revoked_grants.lock().map(|revoked| revoked.contains(&grant.grant_id)).unwrap_or(true)
             {
                 return Err(KernelError::Authorization("grant is revoked".into()));
             }
-            storage.finish_file_inventory(task, result?, &grant)
+            storage.finish_file_inventory(task, result?, grant)
         })();
         if let (Some(storage), Some(id)) = (self.storage.as_mut(), task.lease_id()) {
             storage.finish_retained_file_lease(id);
@@ -2231,13 +2224,12 @@ pub(crate) fn run(resources_only: bool) -> Result<(), Box<dyn std::error::Error>
                     continue;
                 }
                 WorkerRequest::InventoryDone {
-                    request,
+                    request_id,
                     task,
                     result,
                 } => {
-                    let id = request["id"].as_str().unwrap_or("");
+                    let id = request_id.as_str();
                     let completed = kernel.complete_file_inventory(
-                        &request,
                         &task,
                         result,
                         &worker_revoked_grants,

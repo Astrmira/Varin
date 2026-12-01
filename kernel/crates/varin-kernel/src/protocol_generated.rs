@@ -3298,6 +3298,12 @@ pub(crate) struct KernelRecoveryTurnGetParams {
 
 #[derive(Clone, Debug, Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub(crate) struct KernelWorkspaceIdentityParams {
+    pub(crate) workspace_id: String,
+}
+
+#[derive(Clone, Debug, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub(crate) struct KernelRecoveryTurnSettleParams {
     pub(crate) operation_id: String,
     pub(crate) workspace_id: String,
@@ -3340,12 +3346,6 @@ pub(crate) struct KernelFileRecoveryParams {
     pub(crate) journal: Option<RecoveryAnchor>,
     pub(crate) source_mode: Option<String>,
     pub(crate) arguments: std::collections::BTreeMap<String, Value>,
-}
-
-#[derive(Clone, Debug, Deserialize)]
-#[serde(rename_all = "camelCase", deny_unknown_fields)]
-pub(crate) struct KernelWorkspaceIdentityParams {
-    pub(crate) workspace_id: String,
 }
 
 #[derive(Clone, Debug, Deserialize)]
@@ -6117,6 +6117,9 @@ pub(crate) fn validate_generated_method_params(method: &str, params: &Value) -> 
             .map(|_| ())
             .map_err(|error| error.to_string()),
         "recovery.turn.get" => KernelRecoveryTurnGetParams::deserialize(params)
+            .map(|_| ())
+            .map_err(|error| error.to_string()),
+        "recovery.turn.pending" => KernelWorkspaceIdentityParams::deserialize(params)
             .map(|_| ())
             .map_err(|error| error.to_string()),
         "recovery.turn.settle" => KernelRecoveryTurnSettleParams::deserialize(params)

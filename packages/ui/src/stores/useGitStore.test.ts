@@ -1,7 +1,7 @@
-import { beforeEach, describe, expect, test } from 'vitest';
+import { afterEach, beforeEach, describe, expect, test, vi } from 'vitest';
 import type { GitStatus } from '@varin/application-client';
-import { useGitStore } from './useGitStore';
-import { getRuntimeKey } from '@varin/application-client';
+import { getGitStore, useGitStore } from './useGitStore';
+import { switchRuntimeEndpoint } from '@varin/application-client';
 
 type Deferred<T> = {
   promise: Promise<T>;
@@ -54,7 +54,7 @@ const createDirectoryState = (status: GitStatus): DirectoryGitState => ({
 });
 
 const setDirectoryStatus = (status: GitStatus) => {
-  useGitStore.setState({
+  getGitStore().setState({
     directories: new Map([['/repo', createDirectoryState(status)]]),
     activeDirectory: '/repo',
   });
@@ -71,8 +71,16 @@ const createGitApi = (getGitStatus: GitAPI['getGitStatus']): GitAPI => ({
 
 describe('useGitStore', () => {
   beforeEach(() => {
-    useGitStore.getState().resetForRuntimeSwitch(getRuntimeKey());
+    const guardedFetch = globalThis.fetch;
+    vi.stubGlobal('fetch', (input: RequestInfo | URL, init?: RequestInit) => {
+      if (String(input) === 'https://git-store.invalid/auth/url-token' && init?.method === 'POST') {
+        return Promise.resolve(new Response(null, { status: 404 }));
+      }
+      return guardedFetch(input, init);
+    });
+    switchRuntimeEndpoint({ apiBaseUrl: 'https://git-store.invalid', runtimeKey: 'runtime-current' });
   });
+  afterEach(() => vi.unstubAllGlobals());
 
   test('does not reuse an in-flight light status request for full status', async () => {
     setDirectoryStatus(createStatus());
@@ -146,14 +154,19 @@ describe('useGitStore', () => {
     setDirectoryStatus(createStatus());
     const request = createDeferred<GitStatus>();
     const git = createGitApi(() => request.promise);
-    const loading = useGitStore.getState().fetchStatus('/repo', git, { silent: true });
+    const original = useGitStore.getState();
+    const loading = original.fetchStatus('/repo', git, { silent: true });
 
-    useGitStore.getState().resetForRuntimeSwitch('runtime-b');
+    switchRuntimeEndpoint({ apiBaseUrl: 'https://git-store.invalid', runtimeKey: 'runtime-b' });
     request.resolve(createStatus(undefined, [{ path: 'stale.ts', index: 'M', working_dir: ' ' }]));
     await loading;
 
     expect(useGitStore.getState().runtimeKey).toBe('runtime-b');
     expect(useGitStore.getState().getDirectoryState('/repo')?.status ?? null).toBe(null);
+
+    switchRuntimeEndpoint({ apiBaseUrl: 'https://git-store.invalid', runtimeKey: 'runtime-current' });
+    original.setDiff('/repo', 'stale.ts', { original: 'a', modified: 'b' }, 'runtime-current');
+    expect(useGitStore.getState().getDiff('/repo', 'stale.ts')).toBe(null);
   });
 
   test('rejects direct diff commits captured for another runtime', () => {
@@ -274,7 +287,7 @@ describe('useGitStore', () => {
   });
 
   test('does nothing without status for optimistic moves', () => {
-    useGitStore.setState({
+    getGitStore().setState({
       directories: new Map([['/repo', { ...createDirectoryState(createStatus()), status: null }]]),
       activeDirectory: '/repo',
     });

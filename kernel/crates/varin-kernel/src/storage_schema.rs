@@ -68,6 +68,10 @@ pub(crate) const WORKSPACE_METADATA_ROOTS_SCHEMA: &str =
 // Run retirement addresses that Run's grants, excluding the unrelated Host-read
 // ledger from its index and from the shared Storage control path.
 pub(crate) const CATALOG_QUERY_INDEXES: &str = "
+    CREATE INDEX IF NOT EXISTS recovery_turns_conversation ON recovery_turns(workspace_id, conversation_json);
+    CREATE INDEX IF NOT EXISTS recovery_turns_pending ON recovery_turns(workspace_id, run_id, checkpoint_id)
+    WHERE run_id<>'' AND session_id IS NULL
+      AND (settled_at IS NULL OR json_extract(CASE WHEN json_valid(failure_json) THEN failure_json END,'$.message')='Original input work is not settled');
     CREATE INDEX IF NOT EXISTS domain_records_type_state ON domain_records(record_type, state, record_id);
     CREATE INDEX IF NOT EXISTS source_authority_grant ON domain_records(json_extract(payload_json,'$.result.grantId')) WHERE record_type='source.authority';
     CREATE INDEX IF NOT EXISTS source_authority_run ON domain_records(json_extract(payload_json,'$.result.scope.runId')) WHERE record_type='source.authority';

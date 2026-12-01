@@ -182,7 +182,7 @@ impl Fixture {
     fn receive(
         &self,
     ) -> (
-        Value,
+        String,
         crate::storage::file_inventory::InventoryTask,
         Result<crate::storage::file_inventory::InventoryResult, KernelError>,
     ) {
@@ -192,17 +192,17 @@ impl Fixture {
             .expect("inventory worker did not drain")
         {
             WorkerRequest::InventoryDone {
-                request,
+                request_id,
                 task,
                 result,
-            } => (request, task, result),
+            } => (request_id, task, result),
             _ => panic!("unexpected worker completion"),
         }
     }
     fn finish(&mut self) -> Result<Value, KernelError> {
-        let (request, task, result) = self.receive();
+        let (_, task, result) = self.receive();
         self.kernel
-            .complete_file_inventory(&request, &task, result, &self.revoked)
+            .complete_file_inventory(&task, result, &self.revoked)
     }
     fn inventory(
         &mut self,
@@ -376,13 +376,14 @@ fn file_inventory_revocation_and_retirement_reject_late_results() {
     }
     // Authority must also be rechecked when the filesystem read finished before revocation.
     let mut f = Fixture::new();
-    f.begin("file.scan", f.params(""), "reader");
-    let (request, task, result) = f.receive();
+    let (request, _) = f.begin("file.scan", f.params(""), "reader");
+    let (request_id, task, result) = f.receive();
+    assert_eq!(request["id"], request_id);
     assert!(result.is_ok());
     f.short("authority.grant.revoke", json!({"grantId":"reader"}), None);
     assert!(matches!(
         f.kernel
-            .complete_file_inventory(&request, &task, result, &f.revoked),
+            .complete_file_inventory(&task, result, &f.revoked),
         Err(KernelError::Authorization(_))
     ));
 }

@@ -485,6 +485,10 @@ export class KernelScopedClient {
     return this.owner.recoveryTurnGet(params, this.grant, signal);
   }
 
+  recoveryPendingTurnRuns(params: KernelMethodParams["recovery.turn.pending"], signal?: AbortSignal): Promise<{ runIds: string[] }> {
+    return this.owner.recoveryPendingTurnRuns(params, this.grant, signal);
+  }
+
   recoveryTurnSettle(params: KernelMethodParams["recovery.turn.settle"], signal?: AbortSignal): Promise<Record<string, unknown>> {
     return this.owner.recoveryTurnSettle(params, this.grant, signal);
   }
@@ -1911,6 +1915,10 @@ export class KernelClient {
 
   async recoveryTurnGet(params: KernelMethodParams["recovery.turn.get"], grant: KernelGrantHandle, signal?: AbortSignal): Promise<Record<string, unknown> | null> {
     return this.requestRaw<Record<string, unknown> | null>("recovery.turn.get", params, { signal, grant });
+  }
+
+  async recoveryPendingTurnRuns(params: KernelMethodParams["recovery.turn.pending"], grant: KernelGrantHandle, signal?: AbortSignal): Promise<{ runIds: string[] }> {
+    return this.requestRaw<{ runIds: string[] }>("recovery.turn.pending", params, { signal, grant });
   }
 
   async recoveryTurnSettle(params: KernelMethodParams["recovery.turn.settle"], grant: KernelGrantHandle, signal?: AbortSignal): Promise<Record<string, unknown>> {

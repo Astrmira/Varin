@@ -81,13 +81,13 @@ Invariants:
 
 ### `useGitStore.ts`
 
-Centralized active-runtime, per-directory Git cache.
+The active Host session owns the per-directory Git cache and its in-flight reads.
 
 - Source of truth: `directories: Map<string, DirectoryGitState>` holding repo detection, status, branches, log, identity, diff cache, per-directory loading flags, and freshness timestamps.
 - Prefer `ensureStatus()` and `ensureAll()` (both dedupe in-flight requests); loading state is per-directory, never global.
-- Runtime reset replaces live entries with that runtime's persisted branch seeds and invalidates old completions.
-- Status, branches, log, identity, repository probes, and prefetch diffs commit through runtime + per-channel generations; status mutations advance a revision so older refreshes cannot undo optimistic or confirmed index changes.
-- Branch persistence is versioned, bounded, runtime-scoped, and claims the legacy cache once.
+- Retiring a Host releases repository state and stops queued diff prefetch. Completed prefetches release their timers immediately.
+- Per-channel ordering handles concurrent reads within one session. Status mutations advance a revision so older refreshes cannot undo optimistic or confirmed index changes.
+- Persisted branch seeds are bounded and keyed by the authenticated Host and principal.
 - Diff cache enforces per-directory and aggregate count/UTF-8-byte limits and rejects oversized single entries.
 
 ### `useGitRepositorySelectionStore.ts`

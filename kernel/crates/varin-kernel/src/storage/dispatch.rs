@@ -249,7 +249,9 @@ impl Storage {
                 storage.recovery_operation_conflicts(authorized_params, authorized_grant)
             }
             #[cfg(test)]
-            "recovery.operation.get" | "recovery.operation.branch" | "recovery.operation.list" => {
+            "recovery.operation.get" | "recovery.operation.branch" | "recovery.operation.list"
+            | "recovery.change.list" | "recovery.change.get" | "recovery.checkpoint.list"
+            | "recovery.turn.get" | "recovery.turn.pending" | "recovery.entry.resolve" => {
                 let mut wire = authorized_params.clone();
                 wire.as_object_mut().expect("fixture Recovery args").remove("__pathScopes");
                 let query = super::recovery::RecoveryQuery::decode(method, &wire)?.expect("Recovery query");
@@ -258,30 +260,15 @@ impl Storage {
             "recovery.turn.start" => {
                 storage.recovery_turn_start(authorized_params, grant_id.unwrap_or(""))
             }
-            "recovery.turn.get" => {
-                storage.recovery_turn_get(authorized_params, grant_id.unwrap_or(""))
-            }
             "recovery.turn.settle" => {
                 storage.recovery_turn_settle(authorized_params, grant_id.unwrap_or(""))
             }
             "recovery.checkpoint.create" => {
                 storage.recovery_checkpoint_create(authorized_params, grant_id.unwrap_or(""))
             }
-            "recovery.checkpoint.list" => {
-                storage.recovery_checkpoint_list(authorized_params, grant_id.unwrap_or(""))
-            }
-            "recovery.entry.resolve" => {
-                storage.recovery_entry_resolve(authorized_params, grant_id.unwrap_or(""))
-            }
             "recovery.change.before" => idempotent(storage, method, authorized_params, |storage| {
                 storage.recovery_change_before(authorized_params, grant_id.unwrap_or(""))
             }),
-            "recovery.change.get" => {
-                storage.recovery_change_get(authorized_params, grant_id.unwrap_or(""))
-            }
-            "recovery.change.list" => {
-                storage.recovery_change_list(authorized_params, grant_id.unwrap_or(""))
-            }
             "recovery.change.after" => idempotent(storage, method, authorized_params, |storage| {
                 storage.recovery_change_after(authorized_params, grant_id.unwrap_or(""))
             }),

@@ -67,3 +67,19 @@ it('commits new incomplete coverage using the original revision CAS and keeps it
   expect(await h.store.recordTurnSettled(changed)).toEqual(result);
   expect(h.settle).toHaveBeenCalledTimes(2);
 });
+
+it('requests only the recovery checkpoint page and retains the kernel cursor', async () => {
+  const checkpoint = (sequence: number) => ({ id: `point-${sequence}`, workspaceId: 'workspace', sequence,
+    source: 'manual', state: 'ready', createdAt: '2026-10-14T00:00:00.000Z', changedPathCount: 0, byteLength: 0 });
+  const list = vi.fn().mockResolvedValueOnce({ checkpoints: [checkpoint(9)], nextCursor: 9 })
+    .mockResolvedValueOnce({ checkpoints: [checkpoint(6)], nextCursor: null });
+  const adapter = { recoveryMetadataClient: async () => ({ recoveryCheckpointList: list }) } as unknown as KernelStorageAdapter;
+  const store = new KernelRecoveryStore(adapter, {} as never);
+
+  await expect(store.readCheckpointPage({ workspaceId: 'workspace', limit: 1 }))
+    .resolves.toEqual({ checkpoints: [checkpoint(9)], nextCursor: 9 });
+  expect(list.mock.calls).toEqual([[{ workspaceId: 'workspace', pageSize: 1 }]]);
+  await expect(store.readCheckpointPage({ workspaceId: 'workspace', limit: 1, cursor: 9 }))
+    .resolves.toEqual({ checkpoints: [checkpoint(6)], nextCursor: null });
+  expect(list.mock.calls[1]).toEqual([{ workspaceId: 'workspace', pageSize: 1, cursor: 9 }]);
+});

@@ -29,6 +29,7 @@ import {
   type WorkspaceCombinedRecoveryPrepareResult,
   type WorkspaceRecoveryCheckpointInput,
   type WorkspaceRecoveryCheckpointListResult,
+  type WorkspaceRecoveryCheckpointPage,
   type WorkspaceRecoveryCheckpointQuery,
   type WorkspaceRecoveryCheckpointResult,
   type WorkspaceRecoveryCheckpointSummary,
@@ -159,6 +160,7 @@ export interface RecoveryDurableOperationPort {
 export interface RecoveryDurableMetadataPort extends RecoveryDurableOperationPort {
   createNamedCheckpoint(workspaceId: string, name: string): Promise<WorkspaceRecoveryCheckpointSummary>;
   listCheckpoints(workspaceId: string): Promise<WorkspaceRecoveryCheckpointSummary[]>;
+  readCheckpointPage(input: WorkspaceRecoveryCheckpointQuery): Promise<WorkspaceRecoveryCheckpointPage>;
   recordMutationAfter(input: WorkspaceRecoveryMutationAfterInput): Promise<boolean>;
   recordMutationBefore(input: WorkspaceRecoveryMutationBeforeInput): Promise<boolean>;
   recordTurnSettled(input: WorkspaceRecoveryTurnSettledInput): Promise<WorkspaceRecoveryTurnBinding>;
@@ -1429,17 +1431,20 @@ export const createWorkspaceRecoveryEngine = (options: CreateWorkspaceRecoveryEn
       ...(workspaceId ? { workspaceId } : {}),
     };
   };
-  const retention = async (workspaceId: string) => ({
-    eligibleCheckpointCount: 0,
-    lastRunAt: null,
-    oldestProtectedOperationAt: null,
-    policy: { maxAgeDays: null, maxByteLength: null, maxCheckpointCount: null, maxOperationCount: null },
-    protectedCheckpointCount: (await durable.listCheckpoints(workspaceId)).length,
-    protectedOperationCount: (await durable.listOperations(workspaceId)).length,
-    retainedByteLength: 0,
-    terminalOperationCount: (await durable.listOperations(workspaceId)).filter((value) => ["complete", "aborted", "compensated", "undone"].includes(String(value.state))).length,
-    workspaceId,
-  });
+  const retention = async (workspaceId: string) => {
+    const [checkpoints, operations] = await Promise.all([durable.listCheckpoints(workspaceId), durable.listOperations(workspaceId)]);
+    return {
+      eligibleCheckpointCount: 0,
+      lastRunAt: null,
+      oldestProtectedOperationAt: null,
+      policy: { maxAgeDays: null, maxByteLength: null, maxCheckpointCount: null, maxOperationCount: null },
+      protectedCheckpointCount: checkpoints.length,
+      protectedOperationCount: operations.length,
+      retainedByteLength: 0,
+      terminalOperationCount: operations.filter((value) => ["complete", "aborted", "compensated", "undone"].includes(String(value.state))).length,
+      workspaceId,
+    };
+  };
   const locateParticipant = async (access: RecoveryFileParticipantAccess): Promise<LocatedOperation> => {
     const located = await locate(access.operationId);
     if (!located.record.fileParticipant || !isDeepStrictEqual(located.record.fileParticipant.binding, access.binding))
@@ -1544,19 +1549,7 @@ export const createWorkspaceRecoveryEngine = (options: CreateWorkspaceRecoveryEn
     fenceUnfinishedOperations: async () => { const pending: WorkspaceCombinedRecoveryOperation[] = []; for (const workspace of await operationWorkspaces()) for (const summary of await durable.listOperations(workspace.workspaceId, "combined")) { if (summary.state === "planned" || TERMINAL_STATES.has(String(summary.state))) continue; const full = await durable.getOperation(workspace.workspaceId, String(summary.operationId)); if (full) pending.push(publicOperation(parseCombined(full))); } return pending; },
     getCombinedOperation: (operationId) => safe(async () => ({ operation: publicOperation(await findCombined(operationId)), status: "ready" })),
     getStorageMove: async () => unavailable("Rust recovery storage does not create standalone move operations"),
-    listCheckpoints: (input) => safe(async () => {
-      const checkpoints = await durable.listCheckpoints(input.workspaceId);
-      const found = input.cursor === undefined ? 0 : checkpoints.findIndex((value) => value.sequence < input.cursor!);
-      const start = found < 0 ? checkpoints.length : found;
-      const page = checkpoints.slice(start, input.limit === undefined ? undefined : start + input.limit);
-      return {
-        page: {
-          checkpoints: page,
-          nextCursor: input.limit !== undefined && start + page.length < checkpoints.length ? page.at(-1)?.sequence ?? null : null,
-        },
-        status: "ready",
-      };
-    }),
+    listCheckpoints: (input) => safe(async () => ({ page: await durable.readCheckpointPage(input), status: "ready" })),
     listCombinedOperations: (workspaceId, signal) => safe(async () => {
       signal?.throwIfAborted();
       const summaries = await durable.listOperations(workspaceId, "combined", signal);

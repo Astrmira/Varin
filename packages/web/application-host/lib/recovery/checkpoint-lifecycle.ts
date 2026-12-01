@@ -7,7 +7,7 @@ import type { RecoveryRangeTurn } from '../kernel/protocol.generated.js';
  * or scanning workspace files. No checkpoint is created for an unchanged Run. */
 export function createCheckpointLifecycle(options: {
   runtime: Pick<AgentRuntimeClient, 'run' | 'recoveryRun'>;
-  store: Pick<KernelRecoveryStore, 'getTurn' | 'listCheckpoints' | 'recordTurnSettled'>;
+  store: Pick<KernelRecoveryStore, 'getTurn' | 'pendingCheckpointRuns' | 'recordTurnSettled'>;
   workspaces(): Promise<Array<{ workspaceId: string }>>;
   settleManaged?(turns: RecoveryRangeTurn[], signal?: AbortSignal): Promise<void>;
   changed?(workspaceId: string): void;
@@ -48,14 +48,8 @@ export function createCheckpointLifecycle(options: {
     const previous = workspaces.get(workspaceId);
     if (previous) return previous;
     const work = (async () => {
-      const checkpoints = await options.store.listCheckpoints(workspaceId, false);
-      const ids = new Set<string>();
-      for (const checkpoint of checkpoints) {
-        if (checkpoint.source !== 'turn' || checkpoint.state === 'ready' || !checkpoint.executionId) continue;
-        const turn = await options.store.getTurn(workspaceId, checkpoint.executionId);
-        if (turn?.runId && (!turn.settledAt || turn.failure?.message === 'Original input work is not settled')) ids.add(turn.runId);
-      }
-      await Promise.all([...ids].map(runId => settle(runId).catch(error => options.onError(runId, error))));
+      const runIds = await options.store.pendingCheckpointRuns(workspaceId);
+      await Promise.all(runIds.map(runId => settle(runId).catch(error => options.onError(runId, error))));
     })().finally(() => { if (workspaces.get(workspaceId) === work) workspaces.delete(workspaceId); });
     workspaces.set(workspaceId, work);
     return work;

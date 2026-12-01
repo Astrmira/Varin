@@ -26,8 +26,9 @@ original draft; it does not replay a batch to recover a lost HTTP response.
    before-image and commits `file.apply` intent and receipt under that same owner.
 3. Repeated writes preserve the first before-image and last after-image.
 4. `checkpoint-lifecycle.ts` follows existing terminal `run.changed` events and startup discovery.
-   Original Run history is readable after branch navigation; visible metadata reads also repair
-   unsettled records. Read-only inputs create no empty checkpoint.
+   Original Run history is readable after branch navigation. For startup and visible refresh,
+   Storage returns the distinct original Run IDs whose checkpoints still need settlement. The UI's
+   checkpoint page follows Storage's sequence cursor. Read-only inputs create no empty checkpoint.
 5. Settlement uses original tool effects to identify uncovered external writes. It does not scan
    workspace files or add a polling loop.
 

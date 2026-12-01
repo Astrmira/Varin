@@ -97,6 +97,7 @@ pub(crate) fn required_capability(method: &str) -> &'static str {
         | "recovery.operation.get"
         | "recovery.turn.start"
         | "recovery.turn.get"
+        | "recovery.turn.pending"
         | "recovery.turn.settle"
         | "recovery.checkpoint.create"
         | "recovery.checkpoint.list"

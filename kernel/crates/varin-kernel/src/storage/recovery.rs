@@ -2,14 +2,25 @@
 use super::*;
 use crate::protocol_generated::{
     KernelBranchRecoveryParams, KernelRecoveryOperationGetParams, KernelRecoveryOperationListParams,
+    KernelRecoveryChangeGetParams, KernelRecoveryChangeListParams, KernelRecoveryCheckpointListParams,
+    KernelRecoveryEntryResolveParams, KernelRecoveryTurnGetParams, KernelWorkspaceIdentityParams,
     KernelRecoveryOperationCompleteParams, KernelRecoveryOperationCreateParams,
     KernelRecoveryOperationFile, KernelRecoveryOperationFileCasParams, KernelRecoveryOperationReleaseParams,
 };
+
+const CHECKPOINT_COLUMNS: &str = "id, workspace_id, sequence, source, state, created_at, label,
+    conversation_json, entry_id, execution_id, changed_path_count, byte_length, revision";
 
 pub(crate) enum RecoveryQuery {
     Operation(KernelRecoveryOperationGetParams),
     Operations(KernelRecoveryOperationListParams),
     Branch(KernelBranchRecoveryParams),
+    Changes(KernelRecoveryChangeListParams),
+    Change(KernelRecoveryChangeGetParams),
+    Checkpoints(KernelRecoveryCheckpointListParams),
+    Turn(KernelRecoveryTurnGetParams),
+    PendingTurns(KernelWorkspaceIdentityParams),
+    Entry(KernelRecoveryEntryResolveParams),
 }
 
 impl RecoveryQuery {
@@ -19,6 +30,12 @@ impl RecoveryQuery {
             "recovery.operation.get" => KernelRecoveryOperationGetParams::deserialize(request).map(Self::Operation),
             "recovery.operation.list" => KernelRecoveryOperationListParams::deserialize(request).map(Self::Operations),
             "recovery.operation.branch" => KernelBranchRecoveryParams::deserialize(request).map(Self::Branch),
+            "recovery.change.list" => KernelRecoveryChangeListParams::deserialize(request).map(Self::Changes),
+            "recovery.change.get" => KernelRecoveryChangeGetParams::deserialize(request).map(Self::Change),
+            "recovery.checkpoint.list" => KernelRecoveryCheckpointListParams::deserialize(request).map(Self::Checkpoints),
+            "recovery.turn.get" => KernelRecoveryTurnGetParams::deserialize(request).map(Self::Turn),
+            "recovery.turn.pending" => KernelWorkspaceIdentityParams::deserialize(request).map(Self::PendingTurns),
+            "recovery.entry.resolve" => KernelRecoveryEntryResolveParams::deserialize(request).map(Self::Entry),
             _ => return Ok(None),
         };
         decoded.map(Some).map_err(|error| KernelError::Protocol(format!("invalid {method} params: {error}")))
@@ -29,6 +46,12 @@ impl RecoveryQuery {
             Self::Operation(params) => storage.recovery_operation_get(&params.workspace_id, &params.operation_id, grant),
             Self::Operations(params) => storage.recovery_operation_list(&params, grant),
             Self::Branch(params) => storage.recovery_branch_operations(&params, grant),
+            Self::Changes(params) => storage.recovery_changes_for(&params, grant),
+            Self::Change(params) => storage.recovery_change_get(&params, grant),
+            Self::Checkpoints(params) => storage.recovery_checkpoint_list(&params, grant),
+            Self::Turn(params) => storage.recovery_turn_get(&params, grant),
+            Self::PendingTurns(params) => storage.recovery_pending_turns(&params.workspace_id, grant),
+            Self::Entry(params) => storage.recovery_entry_resolve(&params, grant),
         }
     }
 }
@@ -245,21 +268,26 @@ impl Storage {
             }
         }
         if let Some(checkpoint) = params_value.get("checkpointId").and_then(Value::as_str) {
-            let owner: Option<(Option<String>, Option<String>)> = self.conn.query_row(
-                "SELECT session_id, conversation_json FROM recovery_checkpoints WHERE workspace_id=?1 AND id=?2",
-                params![workspace_id, checkpoint], |row| Ok((row.get(0)?, row.get(1)?)),
-            ).optional()?;
-            if let Some((session, conversation)) = owner {
-                if session.is_some() {
-                    return Err(KernelError::Authorization("legacy session checkpoint cannot authorize native recovery".into()));
-                }
-                if let Some(conversation) = conversation {
-                    let conversation = Self::recovery_conversation(&json!({"conversation":serde_json::from_str::<Value>(&conversation)?}))?;
-                    self.require_recovery_conversation_owner(grant_id, &conversation, None)?;
-                }
-            }
+            self.require_recovery_checkpoint_owner(workspace_id, checkpoint, &grant)?;
         }
         Ok(workspace_id.to_string())
+    }
+
+    fn require_recovery_checkpoint_owner(&self, workspace_id: &str, checkpoint: &str, grant: &Grant) -> Result<(), KernelError> {
+        let owner: Option<(Option<String>, Option<String>)> = self.conn.query_row(
+            "SELECT session_id, conversation_json FROM recovery_checkpoints WHERE workspace_id=?1 AND id=?2",
+            params![workspace_id, checkpoint], |row| Ok((row.get(0)?, row.get(1)?)),
+        ).optional()?;
+        if let Some((session, conversation)) = owner {
+            if session.is_some() {
+                return Err(KernelError::Authorization("legacy session checkpoint cannot authorize native recovery".into()));
+            }
+            if let Some(conversation) = conversation {
+                let conversation = Self::recovery_conversation(&json!({"conversation":serde_json::from_str::<Value>(&conversation)?}))?;
+                Self::require_recovery_conversation_grant(grant, &conversation, None)?;
+            }
+        }
+        Ok(())
     }
 
     fn require_recovery_workspace(grant: &Grant, workspace: &str) -> Result<(), KernelError> {
@@ -277,10 +305,14 @@ impl Storage {
     pub(super) fn require_recovery_conversation_owner(
         &self, grant_id: &str, conversation: &Value, run_id: Option<&str>,
     ) -> Result<(), KernelError> {
-        if conversation["kind"] != "external" {
-            return self.require_recovery_owner(grant_id, None, conversation["threadId"].as_str(), run_id);
-        }
         let grant = self.load_grant(grant_id)?;
+        Self::require_recovery_conversation_grant(&grant, conversation, run_id)
+    }
+
+    fn require_recovery_conversation_grant(grant: &Grant, conversation: &Value, run_id: Option<&str>) -> Result<(), KernelError> {
+        if conversation["kind"] != "external" {
+            return Self::require_recovery_grant_owner(grant, None, conversation["threadId"].as_str(), run_id);
+        }
         if run_id.is_some() || !(grant.capabilities.contains("recovery.maintenance")
             || grant.capabilities.contains("storage.admin")
             || grant.external_transport_id.is_some() && grant.thread_id.as_deref() == conversation["conversationId"].as_str()) {
@@ -650,18 +682,24 @@ impl Storage {
         workspace_id: &str,
         id: &str,
     ) -> Result<Option<Value>, KernelError> {
-        let row: Option<(String, String, i64, String, String, String, Option<String>, Option<String>, Option<String>, Option<String>, i64, i64, i64)> = self.conn.query_row(
-            "SELECT id, workspace_id, sequence, source, state, created_at, label, conversation_json, entry_id, execution_id, changed_path_count, byte_length, revision FROM recovery_checkpoints WHERE workspace_id = ?1 AND id = ?2",
-            params![workspace_id, id],
-            |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?, row.get(3)?, row.get(4)?, row.get(5)?, row.get(6)?, row.get(7)?, row.get(8)?, row.get(9)?, row.get(10)?, row.get(11)?, row.get(12)?)),
-        ).optional()?;
-        row.map(|(id, workspace_id, sequence, source, state, created_at, label, conversation_json, entry_id, execution_id, changed_path_count, byte_length, revision)| {
-            let conversation = conversation_json.map(|value| Self::recovery_conversation(&json!({"conversation": serde_json::from_str::<Value>(&value)?}))).transpose()?;
-            Ok(json!({
-            "id": id, "workspaceId": workspace_id, "sequence": sequence, "source": source, "state": state, "createdAt": created_at,
-            "label": label, "conversation": conversation, "entryId": entry_id, "executionId": execution_id,
-            "changedPathCount": changed_path_count, "byteLength": byte_length, "revision": revision,
-        })) }).transpose()
+        let mut statement = self.conn.prepare_cached(&format!(
+            "SELECT {CHECKPOINT_COLUMNS} FROM recovery_checkpoints WHERE workspace_id=?1 AND id=?2",
+        ))?;
+        let mut rows = statement.query(params![workspace_id, id])?;
+        rows.next()?.map(Self::recovery_checkpoint_row).transpose()
+    }
+
+    fn recovery_checkpoint_row(row: &rusqlite::Row<'_>) -> Result<Value, KernelError> {
+        let conversation = row.get::<_, Option<String>>(7)?
+            .map(|value| Self::recovery_conversation(&json!({"conversation":serde_json::from_str::<Value>(&value)?})))
+            .transpose()?;
+        Ok(json!({
+            "id": row.get::<_, String>(0)?, "workspaceId": row.get::<_, String>(1)?,
+            "sequence": row.get::<_, i64>(2)?, "source": row.get::<_, String>(3)?, "state": row.get::<_, String>(4)?,
+            "createdAt": row.get::<_, String>(5)?, "label": row.get::<_, Option<String>>(6)?, "conversation": conversation,
+            "entryId": row.get::<_, Option<String>>(8)?, "executionId": row.get::<_, Option<String>>(9)?,
+            "changedPathCount": row.get::<_, i64>(10)?, "byteLength": row.get::<_, i64>(11)?, "revision": row.get::<_, i64>(12)?,
+        }))
     }
 
     pub(super) fn recovery_turn_value(
@@ -669,43 +707,38 @@ impl Storage {
         workspace_id: &str,
         execution_id: &str,
     ) -> Result<Option<Value>, KernelError> {
-        let row: Option<(String, String, String, i64, String, String, String, Option<String>, String, String, String, String, String, String, Option<String>, String, Option<String>, i64)> = self.conn.query_row(
-            "SELECT execution_id, workspace_id, runtime_key, runtime_generation, worker_id, conversation_json, user_entry_id, assistant_entry_id, checkpoint_id, active_writer_scopes_json, provenance, status, observed_resource_ids_json, unrecorded_resource_ids_json, failure_json, started_at, settled_at, revision FROM recovery_turns WHERE workspace_id = ?1 AND execution_id = ?2",
-            params![workspace_id, execution_id],
-            |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?, row.get(3)?, row.get(4)?, row.get(5)?, row.get(6)?, row.get(7)?, row.get(8)?, row.get(9)?, row.get(10)?, row.get(11)?, row.get(12)?, row.get(13)?, row.get(14)?, row.get(15)?, row.get(16)?, row.get(17)?)),
-        ).optional()?;
-        let Some((
-            execution_id,
-            workspace_id,
-            runtime_key,
-            runtime_generation,
-            worker_id,
-            session_id,
-            user_entry_id,
-            assistant_entry_id,
-            checkpoint_id,
-            active_writer_scopes_json,
-            provenance,
-            status,
-            observed_resource_ids_json,
-            unrecorded_resource_ids_json,
-            failure_json,
-            started_at,
-            settled_at,
-            revision,
-        )) = row
-        else {
-            return Ok(None);
-        };
-        let (run_id,file_target):(Option<String>,Option<String>)=self.conn.query_row("SELECT run_id,file_target_json FROM recovery_turns WHERE workspace_id=?1 AND execution_id=?2",params![workspace_id,execution_id],|row|Ok((row.get(0)?,row.get(1)?)))?;
+        self.read_recovery_turn(workspace_id, execution_id, None)
+    }
+
+    fn read_recovery_turn(&self, workspace_id: &str, execution_id: &str, grant: Option<&Grant>) -> Result<Option<Value>, KernelError> {
+        let mut statement = self.conn.prepare_cached(
+            "SELECT runtime_key, runtime_generation, worker_id, conversation_json, user_entry_id, assistant_entry_id,
+                checkpoint_id, active_writer_scopes_json, provenance, status, observed_resource_ids_json,
+                unrecorded_resource_ids_json, failure_json, started_at, settled_at, revision, run_id, file_target_json, session_id
+             FROM recovery_turns WHERE workspace_id=?1 AND execution_id=?2",
+        )?;
+        let mut rows = statement.query(params![workspace_id, execution_id])?;
+        let Some(row) = rows.next()? else { return Ok(None); };
+        let conversation = Self::recovery_conversation(&json!({"conversation":serde_json::from_str::<Value>(&row.get::<_, String>(3)?)?}))?;
+        let run_id = row.get::<_, Option<String>>(16)?;
+        if let Some(grant) = grant {
+            if row.get::<_, Option<String>>(18)?.is_some() {
+                return Err(KernelError::Authorization("legacy session cannot authorize Recovery".into()));
+            }
+            Self::require_recovery_conversation_grant(grant, &conversation, run_id.as_deref())?;
+        }
+        let file_target = row.get::<_, Option<String>>(17)?.as_deref().map(serde_json::from_str::<Value>).transpose()?;
         Ok(Some(json!({
-            "runId":run_id,"fileTarget":file_target.map(|value|serde_json::from_str::<Value>(&value)).transpose()?,
-            "executionId": execution_id, "workspaceId": workspace_id, "runtimeKey": runtime_key, "runtimeGeneration": runtime_generation,
-            "workerId": worker_id, "conversation": Self::recovery_conversation(&json!({"conversation": serde_json::from_str::<Value>(&session_id)?}))?,
-            "userEntryId": user_entry_id, "assistantEntryId": assistant_entry_id,
-            "checkpointId": checkpoint_id, "activeWriterScopes": serde_json::from_str::<Value>(&active_writer_scopes_json)?, "provenance": provenance,
-            "status": status, "observedResourceIds": serde_json::from_str::<Value>(&observed_resource_ids_json)?, "unrecordedResourceIds": serde_json::from_str::<Value>(&unrecorded_resource_ids_json)?,
-            "failure": failure_json.and_then(|value| serde_json::from_str::<Value>(&value).ok()), "startedAt": started_at, "settledAt": settled_at, "revision": revision,
+            "runId": run_id, "fileTarget": file_target, "executionId": execution_id, "workspaceId": workspace_id,
+            "runtimeKey": row.get::<_, String>(0)?, "runtimeGeneration": row.get::<_, i64>(1)?,
+            "workerId": row.get::<_, String>(2)?, "conversation": conversation,
+            "userEntryId": row.get::<_, String>(4)?, "assistantEntryId": row.get::<_, Option<String>>(5)?, "checkpointId": row.get::<_, String>(6)?,
+            "activeWriterScopes": serde_json::from_str::<Value>(&row.get::<_, String>(7)?)?,
+            "provenance": row.get::<_, String>(8)?, "status": row.get::<_, String>(9)?,
+            "observedResourceIds": serde_json::from_str::<Value>(&row.get::<_, String>(10)?)?,
+            "unrecordedResourceIds": serde_json::from_str::<Value>(&row.get::<_, String>(11)?)?,
+            "failure": row.get::<_, Option<String>>(12)?.and_then(|value| serde_json::from_str::<Value>(&value).ok()),
+            "startedAt": row.get::<_, String>(13)?, "settledAt": row.get::<_, Option<String>>(14)?, "revision": row.get::<_, i64>(15)?,
         })))
     }
 
@@ -795,32 +828,43 @@ impl Storage {
         }
     }
 
-    pub(super) fn recovery_turn_get(
+    fn recovery_turn_get(
         &self,
-        params_value: &Value,
-        grant_id: &str,
+        input: &KernelRecoveryTurnGetParams,
+        grant: &Grant,
     ) -> Result<Value, KernelError> {
-        let workspace_id = self.recovery_workspace(params_value, grant_id)?;
-        let execution_id = params_value
-            .get("executionId")
-            .and_then(Value::as_str)
-            .ok_or_else(|| KernelError::Operation("executionId is required".to_string()))?;
+        Self::require_recovery_workspace(grant, &input.workspace_id)?;
+        let requested = input.conversation.as_ref().map(|conversation| {
+            Self::recovery_conversation(&json!({"conversation":conversation}))
+        }).transpose()?;
+        if let Some(conversation) = requested.as_ref() {
+            Self::require_recovery_conversation_grant(grant, conversation, None)?;
+        }
         let turn = self
-            .recovery_turn_value(&workspace_id, execution_id)?
+            .read_recovery_turn(&input.workspace_id, &input.execution_id, Some(grant))?
             .unwrap_or(Value::Null);
-        if !turn.is_null() {
-            let conversation = Self::recovery_conversation(&turn)?;
-            self.require_recovery_conversation_owner(grant_id, &conversation, turn["runId"].as_str())?;
-            if params_value
-                .get("conversation")
-                .is_some_and(|requested| requested != &conversation)
-            {
-                return Err(KernelError::Authorization(
-                    "recovery conversation differs from stored turn".into(),
-                ));
-            }
+        if !turn.is_null() && requested.as_ref().is_some_and(|conversation| conversation != &turn["conversation"]) {
+            return Err(KernelError::Authorization("recovery conversation differs from stored turn".into()));
         }
         Ok(turn)
+    }
+
+    fn recovery_pending_turns(&self, workspace_id: &str, grant: &Grant) -> Result<Value, KernelError> {
+        Self::require_recovery_workspace(grant, workspace_id)?;
+        Self::require_recovery_grant_owner(grant, None, None, None)?;
+        // Persisted turns with this older marker were acknowledged before the
+        // original run settled. They remain eligible for a later completion.
+        let mut statement = self.conn.prepare_cached(
+            "SELECT DISTINCT t.run_id FROM recovery_turns t
+             JOIN recovery_checkpoints c ON c.workspace_id=t.workspace_id AND c.id=t.checkpoint_id
+             WHERE t.workspace_id=?1 AND t.run_id<>'' AND t.session_id IS NULL
+               AND c.source='turn' AND c.state<>'ready' AND json_extract(t.conversation_json,'$.kind')='thread'
+               AND (t.settled_at IS NULL OR json_extract(CASE WHEN json_valid(t.failure_json) THEN t.failure_json END,'$.message')='Original input work is not settled')
+             ORDER BY t.run_id",
+        )?;
+        let run_ids = statement.query_map([workspace_id], |row| row.get::<_, String>(0))?
+            .collect::<Result<Vec<_>, _>>()?;
+        Ok(json!({"runIds":run_ids}))
     }
 
     pub(super) fn recovery_turn_settle(
@@ -991,38 +1035,32 @@ impl Storage {
         }
     }
 
-    pub(super) fn recovery_checkpoint_list(
+    fn recovery_checkpoint_list(
         &self,
-        params_value: &Value,
-        grant_id: &str,
+        input: &KernelRecoveryCheckpointListParams,
+        grant: &Grant,
     ) -> Result<Value, KernelError> {
-        let workspace_id = self.recovery_workspace(params_value, grant_id)?;
-        let cursor = params_value
-            .get("cursor")
-            .and_then(Value::as_i64)
-            .unwrap_or(0);
-        let page_size = params_value
-            .get("pageSize")
-            .and_then(Value::as_i64)
-            .unwrap_or(128);
+        Self::require_recovery_workspace(grant, &input.workspace_id)?;
+        let cursor = input.cursor.filter(|cursor| *cursor > 0).unwrap_or(i64::MAX);
+        let page_size = input.page_size.unwrap_or(128);
         if page_size <= 0 {
             return Err(KernelError::Operation(
                 "pageSize must be positive".to_string(),
             ));
         }
-        let rows: Vec<String> = self.conn.prepare("SELECT id FROM recovery_checkpoints WHERE workspace_id = ?1 AND sequence < ?2
-            AND coalesce(json_extract(conversation_json,'$.kind'),'')<>'external' ORDER BY sequence DESC LIMIT ?3")?
-            .query_map(params![workspace_id, if cursor > 0 { cursor } else { i64::MAX }, page_size + 1], |row| row.get(0))?.collect::<Result<_, _>>()?;
-        let has_more = rows.len() as i64 > page_size;
-        let ids = rows
-            .into_iter()
-            .take(page_size as usize)
-            .collect::<Vec<_>>();
+        let mut statement = self.conn.prepare_cached(&format!(
+            "SELECT {CHECKPOINT_COLUMNS} FROM recovery_checkpoints WHERE workspace_id=?1 AND sequence < ?2
+             AND coalesce(json_extract(conversation_json,'$.kind'),'') <> 'external' ORDER BY sequence DESC LIMIT ?3",
+        ))?;
+        let mut rows = statement.query(params![input.workspace_id, cursor, page_size.saturating_add(1)])?;
         let mut checkpoints = Vec::new();
-        for id in ids {
-            if let Some(value) = self.recovery_checkpoint_value(&workspace_id, &id)? {
-                checkpoints.push(value);
+        let mut has_more = false;
+        while let Some(row) = rows.next()? {
+            if checkpoints.len() as i64 == page_size {
+                has_more = true;
+                break;
             }
+            checkpoints.push(Self::recovery_checkpoint_row(row)?);
         }
         let next_cursor = checkpoints
             .last()
@@ -1031,25 +1069,23 @@ impl Storage {
         Ok(json!({"checkpoints": checkpoints, "nextCursor": next_cursor}))
     }
 
-    pub(super) fn recovery_entry_resolve(
+    fn recovery_entry_resolve(
         &self,
-        params_value: &Value,
-        grant_id: &str,
+        input: &KernelRecoveryEntryResolveParams,
+        grant: &Grant,
     ) -> Result<Value, KernelError> {
-        let workspace_id = self.recovery_workspace(params_value, grant_id)?;
-        let conversation = Self::recovery_conversation(params_value)?;
-        self.require_recovery_conversation_owner(grant_id, &conversation, None)?;
+        let workspace_id = &input.workspace_id;
+        Self::require_recovery_workspace(grant, workspace_id)?;
+        let conversation = Self::recovery_conversation(&json!({"conversation":input.conversation}))?;
+        Self::require_recovery_conversation_grant(grant, &conversation, None)?;
         let conversation_json = serde_json::to_string(&conversation)?;
-        let entry_id = params_value
-            .get("entryId")
-            .and_then(Value::as_str)
-            .ok_or_else(|| KernelError::Operation("entryId is required".to_string()))?;
+        let entry_id = &input.entry_id;
         let row: Option<(String, String, String)> = self.conn.query_row("SELECT execution_id, checkpoint_id, status FROM recovery_turns WHERE workspace_id = ?1 AND conversation_json = ?2 AND (user_entry_id = ?3 OR assistant_entry_id = ?3) ORDER BY started_at DESC LIMIT 1", params![workspace_id, conversation_json, entry_id], |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?))).optional()?;
         let Some((execution_id, checkpoint_id, status)) = row else {
             return Ok(json!({"status": "unbound", "reason": "entry-unbound"}));
         };
         let checkpoint = self
-            .recovery_checkpoint_value(&workspace_id, &checkpoint_id)?
+            .recovery_checkpoint_value(workspace_id, &checkpoint_id)?
             .unwrap_or(Value::Null);
         if status != "ready" || checkpoint.get("state").and_then(Value::as_str) != Some("ready") {
             return Ok(
@@ -1132,141 +1168,92 @@ impl Storage {
         )
     }
 
-    pub(super) fn recovery_change_get(
+    fn recovery_change_get(
         &self,
-        params_value: &Value,
-        grant_id: &str,
+        input: &KernelRecoveryChangeGetParams,
+        grant: &Grant,
     ) -> Result<Value, KernelError> {
-        let workspace_id = self.recovery_workspace(params_value, grant_id)?;
-        let checkpoint_id = params_value
-            .get("checkpointId")
-            .and_then(Value::as_str)
-            .ok_or_else(|| KernelError::Operation("checkpointId is required".to_string()))?;
-        let raw_path = params_value
-            .get("path")
-            .and_then(Value::as_str)
-            .ok_or_else(|| {
-                KernelError::Operation("recovery change path is required".to_string())
-            })?;
-        let path = Self::recovery_path(raw_path)?;
-        let row: Option<(String, String, String, String, Option<String>, String, i64)> = self.conn.query_row("SELECT path, before_json, state, execution_id, after_json, updated_at, revision FROM recovery_changes WHERE workspace_id = ?1 AND checkpoint_id = ?2 AND path = ?3", params![workspace_id, checkpoint_id, path], |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?, row.get(3)?, row.get(4)?, row.get(5)?, row.get(6)?))).optional()?;
-        let Some((path, before_json, state, execution_id, after_json, updated_at, revision)) = row
-        else {
-            return Ok(Value::Null);
-        };
-        let session_id: Option<String> = self.conn.query_row(
-            "SELECT conversation_json FROM recovery_turns WHERE workspace_id = ?1 AND execution_id = ?2 AND checkpoint_id = ?3",
-            params![workspace_id, execution_id, checkpoint_id],
-            |row| row.get(0),
-        ).optional()?;
-        let conversation = session_id
+        let (workspace_id, checkpoint_id) = (&input.workspace_id, &input.checkpoint_id);
+        Self::require_recovery_workspace(grant, workspace_id)?;
+        self.require_recovery_checkpoint_owner(workspace_id, checkpoint_id, grant)?;
+        let path = Self::recovery_path(&input.path)?;
+        let mut statement = self.conn.prepare_cached(
+            "SELECT c.path, c.before_json, c.state, c.execution_id, c.after_json, c.updated_at, c.revision, t.conversation_json
+             FROM recovery_changes c LEFT JOIN recovery_turns t
+                ON t.workspace_id=c.workspace_id AND t.execution_id=c.execution_id AND t.checkpoint_id=c.checkpoint_id
+             WHERE c.workspace_id=?1 AND c.checkpoint_id=?2 AND c.path=?3",
+        )?;
+        let mut rows = statement.query(params![workspace_id, checkpoint_id, path])?;
+        let Some(row) = rows.next()? else { return Ok(Value::Null); };
+        let conversation = row.get::<_, Option<String>>(7)?
             .as_deref()
             .map(|value| Self::recovery_conversation(&json!({"conversation": serde_json::from_str::<Value>(value)?})))
             .transpose()?;
-        self.require_recovery_conversation_owner(grant_id, &conversation.unwrap_or(Value::Null), None)?;
-        Ok(
-            json!({"workspaceId": workspace_id, "checkpointId": checkpoint_id, "path": path, "executionId": execution_id, "before": serde_json::from_str::<Value>(&before_json)?, "after": after_json.and_then(|value| serde_json::from_str::<Value>(&value).ok()), "state": state, "updatedAt": updated_at, "revision": revision}),
-        )
+        Self::require_recovery_conversation_grant(grant, conversation.as_ref().unwrap_or(&Value::Null), None)?;
+        Ok(json!({
+            "workspaceId": workspace_id, "checkpointId": checkpoint_id, "path": row.get::<_, String>(0)?,
+            "executionId": row.get::<_, String>(3)?, "before": serde_json::from_str::<Value>(&row.get::<_, String>(1)?)?,
+            "after": row.get::<_, Option<String>>(4)?.as_deref().and_then(|value| serde_json::from_str::<Value>(value).ok()),
+            "state": row.get::<_, String>(2)?, "updatedAt": row.get::<_, String>(5)?, "revision": row.get::<_, i64>(6)?,
+        }))
     }
 
-    pub(super) fn recovery_change_list(
-        &self,
-        params_value: &Value,
-        grant_id: &str,
-    ) -> Result<Value, KernelError> {
-        let workspace_id = self.recovery_workspace(params_value, grant_id)?;
-        let requested_execution = params_value.get("executionId").and_then(Value::as_str);
-        let requested_entries = params_value
-            .get("entryIds")
-            .and_then(Value::as_array)
-            .map(|values| {
-                values
-                    .iter()
-                    .filter_map(Value::as_str)
-                    .collect::<BTreeSet<_>>()
-            })
-            .unwrap_or_default();
-        let conversation = params_value
-            .get("conversation")
-            .map(|_| Self::recovery_conversation(params_value))
-            .transpose()?;
-        self.require_recovery_conversation_owner(grant_id, conversation.as_ref().unwrap_or(&Value::Null), None)?;
+    #[cfg(test)]
+    pub(super) fn recovery_change_list(&self, params: &Value, grant_id: &str) -> Result<Value, KernelError> {
+        let grant = self.load_grant(grant_id)?;
+        let query = RecoveryQuery::decode("recovery.change.list", params)?.expect("Recovery change query");
+        query.execute(self, &grant)
+    }
+
+    fn recovery_changes_for(&self, input: &KernelRecoveryChangeListParams, grant: &Grant) -> Result<Value, KernelError> {
+        let workspace_id = &input.workspace_id;
+        Self::require_recovery_workspace(grant, workspace_id)?;
+        let conversation = input.conversation.as_ref().map(|conversation| {
+            Self::recovery_conversation(&json!({"conversation":conversation}))
+        }).transpose()?;
+        Self::require_recovery_conversation_grant(grant, conversation.as_ref().unwrap_or(&Value::Null), None)?;
         let conversation_json = conversation
             .map(|value| serde_json::to_string(&value))
             .transpose()?;
-
-        let mut statement = self.conn.prepare(
-            "SELECT t.execution_id, t.checkpoint_id, c.sequence, t.status, t.conversation_json, t.user_entry_id, t.assistant_entry_id, t.active_writer_scopes_json, t.unrecorded_resource_ids_json, t.failure_json
+        let requested_entries = input.entry_ids.as_ref().filter(|entries| !entries.is_empty())
+            .map(serde_json::to_string).transpose()?;
+        let by_conversation = if conversation_json.is_some() { "t.conversation_json = ?2" }
+            else { "?2 IS NULL AND json_extract(t.conversation_json,'$.kind') <> 'external'" };
+        let by_execution = if input.execution_id.is_some() { "t.execution_id = ?3" } else { "?3 IS NULL" };
+        let mut statement = self.conn.prepare_cached(&format!(
+            "SELECT t.execution_id, t.checkpoint_id, c.sequence, t.status, t.conversation_json, t.user_entry_id, t.assistant_entry_id,
+                    t.active_writer_scopes_json, t.unrecorded_resource_ids_json, t.failure_json, t.file_target_json
              FROM recovery_turns t JOIN recovery_checkpoints c ON c.workspace_id = t.workspace_id AND c.id = t.checkpoint_id
-             WHERE t.workspace_id = ?1 AND (?2 OR json_extract(t.conversation_json,'$.kind')<>'external') ORDER BY c.sequence ASC",
-        )?;
-        let rows = statement
-            .query_map(params![workspace_id, conversation_json.is_some()], |row| {
-                Ok((
-                    row.get::<_, String>(0)?,
-                    row.get::<_, String>(1)?,
-                    row.get::<_, i64>(2)?,
-                    row.get::<_, String>(3)?,
-                    row.get::<_, String>(4)?,
-                    row.get::<_, String>(5)?,
-                    row.get::<_, Option<String>>(6)?,
-                    row.get::<_, String>(7)?,
-                    row.get::<_, String>(8)?,
-                    row.get::<_, Option<String>>(9)?,
-                ))
-            })?
-            .collect::<Result<Vec<_>, _>>()?;
-        let selected = rows
-            .into_iter()
-            .filter(|row| {
-                conversation_json
-                    .as_ref()
-                    .is_none_or(|conversation| &row.4 == conversation)
-                    && requested_execution.is_none_or(|execution| row.0 == execution)
-                    && (requested_entries.is_empty()
-                        || requested_entries.contains(row.5.as_str())
-                        || row
-                            .6
-                            .as_deref()
-                            .is_some_and(|entry| requested_entries.contains(entry)))
-            })
-            .collect::<Vec<_>>();
+             WHERE t.workspace_id=?1 AND {by_conversation} AND {by_execution}
+               AND (?4 IS NULL OR t.user_entry_id IN (SELECT value FROM json_each(?4))
+                                OR t.assistant_entry_id IN (SELECT value FROM json_each(?4)))
+             ORDER BY c.sequence ASC",
+        ))?;
+        let mut rows = statement.query(params![workspace_id, conversation_json, input.execution_id, requested_entries])?;
 
+        let mut change_statement = self.conn.prepare_cached(
+            "SELECT path, tool_name, mutation_id, before_json, after_json, state, revision FROM recovery_changes WHERE workspace_id = ?1 AND checkpoint_id = ?2 AND after_json IS NOT NULL ORDER BY path",
+        )?;
         let mut turns = Vec::new();
         let mut changes = Vec::new();
-        for (
-            execution_id,
-            checkpoint_id,
-            sequence,
-            status,
-            session_id,
-            user_entry_id,
-            assistant_entry_id,
-            active_json,
-            unrecorded_json,
-            failure_json,
-        ) in selected
-        {
-            let file_target: Option<String> = self.conn.query_row("SELECT file_target_json FROM recovery_turns WHERE workspace_id=?1 AND execution_id=?2", params![workspace_id, execution_id], |row| row.get(0))?;
-            let file_target = file_target
-                .map(|value| serde_json::from_str::<Value>(&value))
-                .transpose()?;
+        while let Some(row) = rows.next()? {
+            let execution_id: String = row.get(0)?;
+            let checkpoint_id: String = row.get(1)?;
+            let sequence: i64 = row.get(2)?;
+            let file_target = row.get::<_, Option<String>>(10)?.as_deref().map(serde_json::from_str::<Value>).transpose()?;
             turns.push(json!({
                 "fileTarget": file_target,
                 "executionId": execution_id,
                 "checkpointId": checkpoint_id,
                 "sequence": sequence,
-                "status": status,
-                "conversation": Self::recovery_conversation(&json!({"conversation": serde_json::from_str::<Value>(&session_id)?}))?,
-                "userEntryId": user_entry_id,
-                "assistantEntryId": assistant_entry_id,
-                "activeWriterScopes": serde_json::from_str::<Value>(&active_json)?,
-                "unrecordedResourceIds": serde_json::from_str::<Value>(&unrecorded_json)?,
-                "failure": failure_json.and_then(|value| serde_json::from_str::<Value>(&value).ok()),
+                "status": row.get::<_, String>(3)?,
+                "conversation": Self::recovery_conversation(&json!({"conversation": serde_json::from_str::<Value>(&row.get::<_, String>(4)?)?}))?,
+                "userEntryId": row.get::<_, String>(5)?,
+                "assistantEntryId": row.get::<_, Option<String>>(6)?,
+                "activeWriterScopes": serde_json::from_str::<Value>(&row.get::<_, String>(7)?)?,
+                "unrecordedResourceIds": serde_json::from_str::<Value>(&row.get::<_, String>(8)?)?,
+                "failure": row.get::<_, Option<String>>(9)?.and_then(|value| serde_json::from_str::<Value>(&value).ok()),
             }));
-            let mut change_statement = self.conn.prepare(
-                "SELECT path, tool_name, mutation_id, before_json, after_json, state, revision FROM recovery_changes WHERE workspace_id = ?1 AND checkpoint_id = ?2 AND after_json IS NOT NULL ORDER BY path",
-            )?;
             let change_rows = change_statement
                 .query_map(params![workspace_id, checkpoint_id], |row| {
                     Ok((

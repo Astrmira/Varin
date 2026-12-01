@@ -374,6 +374,20 @@ mod tests {
             ..anchor.clone()
         };
         write(&mut storage, "write-3", "E", &second);
+        let pending_runs = || super::super::recovery::RecoveryQuery::decode("recovery.turn.pending", &json!({"workspaceId":"workspace"}))
+            .unwrap().unwrap();
+        assert!(matches!(pending_runs().execute(&storage, &grant), Err(KernelError::Authorization(_))));
+        storage.issue_grant(&json!({"grantId":"maintenance","hostGeneration":"generation","owningWorkspace":"workspace",
+            "executionWorkspace":"workspace","pathScopes":[],"capabilities":["storage.read","recovery","recovery.maintenance"]}),
+            "host","generation",&storage_identity,"epoch").unwrap();
+        let maintenance = storage.load_grant("maintenance").unwrap();
+        assert_eq!(pending_runs().execute(&storage, &maintenance).unwrap()["runIds"], json!(["run"]));
+
+        let selected = storage.recovery_change_list(&json!({"workspaceId":"workspace","conversation":{"kind":"thread","threadId":"thread","branchId":"main"},
+            "entryIds":[second.entry_id]}), "actor").unwrap();
+        assert_eq!(selected["turns"].as_array().unwrap().len(), 1);
+        assert_eq!(selected["turns"][0]["executionId"], second.execution_id);
+        assert_eq!(selected["changes"].as_array().unwrap().len(), 1);
         let changes=storage.recovery_change_list(&json!({"workspaceId":"workspace","conversation":{"kind":"thread","threadId":"thread","branchId":"main"}}),"actor").unwrap();
         assert_eq!(changes["turns"].as_array().unwrap().len(), 2);
         assert_eq!(changes["turns"][0]["status"], "incomplete");

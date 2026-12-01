@@ -17,11 +17,11 @@ it('settles existing input checkpoints once after the original Run ends, includi
   const runtime = { run: vi.fn(async () => run), recoveryRun: vi.fn(async () => turns) };
   const lifecycle = createCheckpointLifecycle({ runtime, workspaces: async () => [], onError: vi.fn(),
     store: { getTurn: async (_workspace: string, executionId: string) => executionId.endsWith('read-only-input') ? null : { executionId },
-      recordTurnSettled, listCheckpoints: async () => [] } as unknown as KernelRecoveryStore });
+      recordTurnSettled, pendingCheckpointRuns: async () => [run.id] } as unknown as KernelRecoveryStore });
   await lifecycle.settle(run.id);
   expect(runtime.recoveryRun).not.toHaveBeenCalled();
   run.state = 'completed';
-  await Promise.all([lifecycle.settle(run.id), lifecycle.settle(run.id)]);
+  await Promise.all([lifecycle.refresh('workspace'), lifecycle.refresh('workspace')]);
   expect(runtime.recoveryRun).toHaveBeenCalledOnce();
   expect(recordTurnSettled).toHaveBeenCalledTimes(2);
   expect(recordTurnSettled.mock.calls.map(call => call[0])).toEqual([

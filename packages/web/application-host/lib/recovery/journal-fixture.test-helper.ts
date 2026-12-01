@@ -127,6 +127,11 @@ export const createRecoveryJournalFixture = (
     },
     listChanges: async () => ({ changes: [], turns: [] }),
     listCheckpoints: async () => [],
+    async readCheckpointPage({ workspaceId, cursor, limit }) {
+      const all = (await this.listCheckpoints(workspaceId)).filter(checkpoint => cursor === undefined || checkpoint.sequence < cursor);
+      const checkpoints = all.slice(0, limit);
+      return { checkpoints, nextCursor: all.length > checkpoints.length ? checkpoints.at(-1)?.sequence ?? null : null };
+    },
     createNamedCheckpoint: unexpected,
     recordMutationBefore: unexpected,
     recordMutationAfter: unexpected,
