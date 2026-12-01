@@ -3,7 +3,7 @@ import { persist } from 'zustand/middleware';
 import type { GitHubPullRequestStatus, RuntimeAPIs } from '@varin/application-client';
 import { mapWithConcurrency } from '@/lib/concurrency';
 import { createDeferredSafeJSONStorage } from './utils/safeStorage';
-import { getRuntimeKey } from '@varin/application-client';
+import { getHostSessionResource, getRuntimeKey } from '@varin/application-client';
 
 const PR_REVALIDATE_TTL_MS = 90_000;
 const PR_REVALIDATE_INTERVAL_MS = 15_000;
@@ -92,55 +92,44 @@ type GitHubPrStatusStore = {
   totalRequestCount: number;
   ensureEntry: (key: string) => void;
   setParams: (key: string, params: PrRuntimeParams) => void;
-  startWatching: (key: string) => void;
-  stopWatching: (key: string) => void;
+  startWatching: (key: string) => () => void;
   refresh: (key: string, options?: RefreshOptions) => Promise<void>;
   refreshTargets: (targets: PrTrackingTarget[], options?: RefreshOptions) => Promise<void>;
   updateStatus: (key: string, updater: (prev: GitHubPullRequestStatus | null) => GitHubPullRequestStatus | null) => void;
   resetForRuntimeSwitch: () => void;
 };
 
-const timers = new Map<string, number>();
-const bootstrapTimers = new Map<string, number[]>();
-const inFlightBySignature = new Map<string, symbol>();
-const lastRefreshBySignature = new Map<string, number>();
-let prRuntimeGeneration = 0;
-
-// Global concurrency gate for PR-status network requests.
-//
-// PR status is non-critical chrome, but each request can be slow (the server
-// makes many serial GitHub API calls and GitHub secondary-rate-limits bursts,
-// so a single request can take 20s+). The browser allows only ~6 concurrent
-// HTTP/1.1 connections per origin. Without this cap, watching N worktrees fires
-// N PR-status requests at once (each startWatching() calls refresh() directly,
-// bypassing refreshTargets' batch limiter), which saturates the connection pool
-// and starves the critical path (bootstrap session.status, diffs, sending
-// messages) for the full duration — the whole UI appears frozen on startup.
-//
-// Capping concurrency low guarantees free sockets remain for critical traffic.
+// Keep HTTP/1.1 connections available for chat, diffs and other foreground reads.
 const PR_STATUS_NETWORK_CONCURRENCY = 2;
-let prStatusNetworkActive = 0;
-const prStatusNetworkWaiters: Array<() => void> = [];
+const prStatusQueries = Symbol('Repository pull request status queries');
+const getStatusQueries = () => getHostSessionResource(prStatusQueries, signal => {
+  const stopTimers = new Map<string, () => void>();
+  const inFlight = new Map<string, symbol>();
+  const lastRefresh = new Map<string, number>();
+  const waiters: Array<(acquired: boolean) => void> = [];
+  let active = 0;
 
-const acquirePrStatusNetworkSlot = (): Promise<void> => {
-  if (prStatusNetworkActive < PR_STATUS_NETWORK_CONCURRENCY) {
-    prStatusNetworkActive += 1;
-    return Promise.resolve();
-  }
-  return new Promise<void>((resolve) => {
-    prStatusNetworkWaiters.push(resolve);
-  });
-};
+  const acquire = (): Promise<boolean> => {
+    if (signal.aborted) return Promise.resolve(false);
+    if (active >= PR_STATUS_NETWORK_CONCURRENCY) return new Promise(resolve => waiters.push(resolve));
+    active += 1;
+    return Promise.resolve(true);
+  };
+  const release = () => {
+    const next = waiters.shift();
+    if (next) next(true);
+    else active -= 1;
+  };
+  signal.addEventListener('abort', () => {
+    for (const stop of stopTimers.values()) stop();
+    stopTimers.clear();
+    inFlight.clear();
+    lastRefresh.clear();
+    for (const waiter of waiters.splice(0)) waiter(false);
+  }, { once: true });
 
-const releasePrStatusNetworkSlot = (): void => {
-  const next = prStatusNetworkWaiters.shift();
-  if (next) {
-    // Hand the slot directly to the next waiter — keep the active count steady.
-    next();
-    return;
-  }
-  prStatusNetworkActive = Math.max(0, prStatusNetworkActive - 1);
-};
+  return { signal, stopTimers, inFlight, lastRefresh, acquire, release };
+});
 
 const createEntry = (): PrStatusEntry => ({
   status: null,
@@ -391,13 +380,6 @@ export const useGitHubPrStatusStore = create<GitHubPrStatusStore>()(
       totalRequestCount: 0,
 
       resetForRuntimeSwitch: () => {
-        prRuntimeGeneration += 1;
-        for (const timerId of timers.values()) window.clearInterval(timerId);
-        for (const timerIds of bootstrapTimers.values()) timerIds.forEach((timerId) => window.clearTimeout(timerId));
-        timers.clear();
-        bootstrapTimers.clear();
-        inFlightBySignature.clear();
-        lastRefreshBySignature.clear();
         set((state) => ({
           activeRequestCount: 0,
           entries: Object.fromEntries(Object.entries(state.entries).map(([key, entry]) => [key, {
@@ -446,6 +428,7 @@ export const useGitHubPrStatusStore = create<GitHubPrStatusStore>()(
       },
 
       startWatching: (key) => {
+        const { signal, stopTimers } = getStatusQueries();
         set((state) => {
           const current = state.entries[key] ?? createEntry();
           return {
@@ -459,12 +442,21 @@ export const useGitHubPrStatusStore = create<GitHubPrStatusStore>()(
           };
         });
 
-        if (timers.has(key)) {
-          return;
-        }
+        const stopWatching = () => {
+          if (signal.aborted) return;
+          set((state) => {
+            const current = state.entries[key];
+            if (!current || current.watchers === 0) return state;
+            return { entries: { ...state.entries, [key]: { ...current, watchers: current.watchers - 1 } } };
+          });
+          if (get().entries[key]?.watchers) return;
+          stopTimers.get(key)?.();
+          stopTimers.delete(key);
+        };
+        if (signal.aborted || stopTimers.has(key)) return stopWatching;
 
-        const runBootstrapRefresh = (delayMs: number) => {
-          const timerId = window.setTimeout(() => {
+        const bootstrapTimers = PR_BOOTSTRAP_RETRY_DELAYS_MS.map((delayMs) =>
+          window.setTimeout(() => {
             if (typeof document !== 'undefined' && document.visibilityState !== 'visible') {
               return;
             }
@@ -476,14 +468,7 @@ export const useGitHubPrStatusStore = create<GitHubPrStatusStore>()(
               return;
             }
             void get().refresh(key, { force: true, silent: true, markInitialResolved: true });
-          }, delayMs);
-          const existing = bootstrapTimers.get(key) ?? [];
-          existing.push(timerId);
-          bootstrapTimers.set(key, existing);
-        };
-
-        void get().refresh(key, { force: true, silent: true, markInitialResolved: true });
-        PR_BOOTSTRAP_RETRY_DELAYS_MS.forEach((delay) => runBootstrapRefresh(delay));
+          }, delayMs));
 
         const timerId = window.setInterval(() => {
           if (typeof document !== 'undefined' && document.visibilityState !== 'visible') {
@@ -533,54 +518,21 @@ export const useGitHubPrStatusStore = create<GitHubPrStatusStore>()(
           void get().refresh(key, { force: true, onlyExistingPr: true, silent: true, markInitialResolved: true });
         }, PR_REVALIDATE_INTERVAL_MS);
 
-        timers.set(key, timerId);
-      },
-
-      stopWatching: (key) => {
-        set((state) => {
-          const current = state.entries[key];
-          if (!current) {
-            return state;
-          }
-
-          const watchers = Math.max(0, current.watchers - 1);
-          return {
-            entries: {
-              ...state.entries,
-              [key]: {
-                ...current,
-                watchers,
-              },
-            },
-          };
-        });
-
-        const entry = get().entries[key];
-        if (entry && entry.watchers > 0) {
-          return;
-        }
-
-        const timerId = timers.get(key);
-        if (typeof timerId === 'number') {
+        stopTimers.set(key, () => {
           window.clearInterval(timerId);
-        }
-        timers.delete(key);
-
-        const pendingBootstrapTimers = bootstrapTimers.get(key);
-        if (pendingBootstrapTimers && pendingBootstrapTimers.length > 0) {
-          pendingBootstrapTimers.forEach((id) => {
-            window.clearTimeout(id);
-          });
-        }
-        bootstrapTimers.delete(key);
+          bootstrapTimers.forEach((id) => window.clearTimeout(id));
+        });
+        void get().refresh(key, { force: true, silent: true, markInitialResolved: true });
+        return stopWatching;
       },
 
       refresh: async (key, options) => {
+        const { signal, inFlight, lastRefresh, acquire, release } = getStatusQueries();
         const state = get();
         const entry = state.entries[key];
         const signature = getSignatureFromEntry(entry);
 
-        if (!entry || !signature) {
+        if (!entry || !signature || signal.aborted) {
           return;
         }
         const signatureKeys = getKeysBySignature(state.entries, signature);
@@ -588,11 +540,11 @@ export const useGitHubPrStatusStore = create<GitHubPrStatusStore>()(
         if (options?.onlyExistingPr && !hasExistingPr) {
           return;
         }
-        const lastRefreshAt = lastRefreshBySignature.get(signature) ?? 0;
+        const lastRefreshAt = lastRefresh.get(signature) ?? 0;
         if (!options?.force && Date.now() - lastRefreshAt < PR_REVALIDATE_TTL_MS) {
           return;
         }
-        if (inFlightBySignature.has(signature)) {
+        if (inFlight.has(signature)) {
           return;
         }
 
@@ -602,16 +554,15 @@ export const useGitHubPrStatusStore = create<GitHubPrStatusStore>()(
         }
 
         const requestToken = Symbol(signature);
-        const runtimeGeneration = prRuntimeGeneration;
         const paramsRevision = entry.paramsRevision;
         const runtimeKey = entry.params?.runtimeKey ?? entry.identity?.runtimeKey ?? getRuntimeKey();
+        if (runtimeKey !== getRuntimeKey()) return;
         const isCurrent = () => (
-          runtimeGeneration === prRuntimeGeneration
-          && runtimeKey === getRuntimeKey()
-          && inFlightBySignature.get(signature) === requestToken
+          !signal.aborted
+          && inFlight.get(signature) === requestToken
           && get().entries[key]?.paramsRevision === paramsRevision
         );
-        inFlightBySignature.set(signature, requestToken);
+        inFlight.set(signature, requestToken);
 
         set((prev) => {
           const nextEntries = { ...prev.entries };
@@ -652,7 +603,7 @@ export const useGitHubPrStatusStore = create<GitHubPrStatusStore>()(
               entries: nextEntries,
             };
           });
-          if (inFlightBySignature.get(signature) === requestToken) inFlightBySignature.delete(signature);
+          if (inFlight.get(signature) === requestToken) inFlight.delete(signature);
           return;
         }
 
@@ -677,7 +628,7 @@ export const useGitHubPrStatusStore = create<GitHubPrStatusStore>()(
               entries: nextEntries,
             };
           });
-          if (inFlightBySignature.get(signature) === requestToken) inFlightBySignature.delete(signature);
+          if (inFlight.get(signature) === requestToken) inFlight.delete(signature);
           return;
         }
 
@@ -687,17 +638,17 @@ export const useGitHubPrStatusStore = create<GitHubPrStatusStore>()(
             activeRequestCount: prev.activeRequestCount + 1,
             totalRequestCount: prev.totalRequestCount + 1,
           }));
-          await acquirePrStatusNetworkSlot();
+          if (!await acquire()) return;
           let next: GitHubPullRequestStatus;
           try {
             if (!isCurrent()) return;
             // Failed requests need the same non-forced cooldown as successful
             // refreshes. Record only work that reaches the network slot so a
             // stale queued request cannot suppress its replacement.
-            lastRefreshBySignature.set(signature, Date.now());
+            lastRefresh.set(signature, Date.now());
             next = await params.github.prStatus(params.directory, params.branch, params.remoteName ?? undefined, { force: options?.force });
           } finally {
-            releasePrStatusNetworkSlot();
+            release();
           }
           if (!isCurrent()) return;
           set((prev) => {
@@ -797,14 +748,15 @@ export const useGitHubPrStatusStore = create<GitHubPrStatusStore>()(
             };
           });
         } finally {
-          if (inFlightBySignature.get(signature) === requestToken) inFlightBySignature.delete(signature);
-          if (runtimeGeneration === prRuntimeGeneration) {
+          if (inFlight.get(signature) === requestToken) inFlight.delete(signature);
+          if (!signal.aborted) {
             set((prev) => ({ ...prev, activeRequestCount: Math.max(0, prev.activeRequestCount - 1) }));
           }
         }
       },
 
       refreshTargets: async (targets, options) => {
+        const { signal } = getStatusQueries();
         const keys = Array.from(new Set(
           targets
             .map((target) => {
@@ -818,7 +770,9 @@ export const useGitHubPrStatusStore = create<GitHubPrStatusStore>()(
             .filter((key): key is string => Boolean(key)),
         ));
 
-        await mapWithConcurrency(keys, PR_STATUS_REFRESH_CONCURRENCY, (key) => get().refresh(key, options));
+        await mapWithConcurrency(keys, PR_STATUS_REFRESH_CONCURRENCY, async (key) => {
+          if (!signal.aborted) await get().refresh(key, options);
+        });
       },
 
       updateStatus: (key, updater) => {

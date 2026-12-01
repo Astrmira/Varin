@@ -57,7 +57,7 @@ export function useGroupChatDraft(id: string) {
     const current = read();
     if (!current.sending) write({ ...current, ...change, retryId: undefined });
   }
-  return { ...value, edit,
+  return { ...value, edit, snapshot: read,
     begin() {
       const current = read();
       if (current.sending) return null;

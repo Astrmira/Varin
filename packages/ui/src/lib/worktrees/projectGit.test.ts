@@ -44,8 +44,10 @@ test('read cancellation reaches transport but does not cancel a Git mutation obs
 });
 test('full GitHub mutation and identity operations go to original source', async () => {
   const address = projectGitDirectory(project('a')), github = scopedProjectGitHub(address)!;
+  await github.prStatus(address, 'main');
+  expect(f.github).toHaveBeenLastCalledWith('project', project('a').source, { mode: 'live_root' }, 'prStatus', [address, 'main'], expect.any(AbortSignal));
   await github.authActivate!('account');
-  expect(f.github).toHaveBeenLastCalledWith('project', project('a').source, { mode: 'live_root' }, 'authActivate', ['account']);
+  expect(f.github).toHaveBeenLastCalledWith('project', project('a').source, { mode: 'live_root' }, 'authActivate', ['account'], undefined);
   await github.prMerge!({ directory: address, number: 1, method: 'squash' } as never);
   expect(f.github.mock.calls.at(-1)?.[3]).toBe('prMerge');
 });

@@ -3364,13 +3364,13 @@ pub(crate) fn finish_resource_blob_read(
     result: Result<crate::storage::blob_reads::PreparedBlobRead, KernelError>,
 ) -> Result<Value, ResourceFailure> {
     (|| {
-        let (grant, _) = storage.authorize(
+        let (grant, _) = storage.authorize_subject(
             Some(&request.binding.grant_id),
             epoch,
             host_id,
             host_generation,
             task.method(),
-            task.params(),
+            &task.authorization_subject(),
         )?;
         validate_binding(&grant, &request.binding, &request.context)?;
         let effective = storage.deferred_source_binding(&request.binding, &grant)?

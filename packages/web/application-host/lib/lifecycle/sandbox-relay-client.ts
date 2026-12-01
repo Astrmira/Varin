@@ -9,10 +9,11 @@ type Observer = (message: Frame) => void;
 export class SandboxRelayClient {
   private readonly channels = new Map<string, Observer>();
   private readonly pending = new Map<string, Observer>();
+  private closed = false;
 
   constructor() {
     process.on('message', this.receive);
-    process.once('disconnect', this.disconnect);
+    process.once('disconnect', this.close);
   }
 
   private receive = (message: unknown) => {
@@ -20,15 +21,18 @@ export class SandboxRelayClient {
     if (typeof message.id === 'string') this.pending.get(message.id)?.(message);
     if (typeof message.channel === 'string') this.channels.get(message.channel)?.(message);
   };
-  private disconnect = () => {
+  close = () => {
+    if (this.closed) return;
+    this.closed = true;
     process.off('message', this.receive);
+    process.off('disconnect', this.close);
     for (const observer of this.channels.values()) observer({ kind: 'closed' });
     this.channels.clear();
     for (const observer of this.pending.values()) observer({ ok: false });
     this.pending.clear();
   };
   private send(message: Frame, callback: (error?: Error | null) => void) {
-    if (process.send && process.connected) process.send({ type: SANDBOX_RELAY, ...message }, callback);
+    if (!this.closed && process.send && process.connected) process.send({ type: SANDBOX_RELAY, ...message }, callback);
     else callback(new Error('Sandbox supervisor disconnected'));
   }
 

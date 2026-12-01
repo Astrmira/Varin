@@ -1,4 +1,16 @@
 import { getHostSessionResource } from '@varin/application-client';
+import type { ThreadDraft } from '@/stores/useThreadDraftStore';
+
+/** The receipt consumes these exact composer entries, including when it arrives in a later view. */
+export function captureDraftReceipt(draft: ThreadDraft) {
+  return {
+    editorText: draft.text,
+    markerObjectIds: draft.markerObjects?.map(object => object.id),
+    markerOccurrenceIds: draft.references?.filter(reference => reference.target.kind === 'quote' || reference.target.kind === 'image').map(reference => reference.id),
+    fileIds: draft.files?.map(file => file.id),
+    selectedAttachmentIds: draft.selectedAttachments?.map(file => file.id),
+  };
+}
 
 const submissions = Symbol('Draft submissions');
 

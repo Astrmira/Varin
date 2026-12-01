@@ -4,8 +4,20 @@ import { WebSocketServer, type WebSocket } from 'ws';
 import { expect, test, vi } from 'vitest';
 import type { ResourceProvider } from '../deployment/resource-provider.js';
 import { createSupervisorSandbox } from './supervisor-sandbox.js';
+import { SandboxRelayClient } from './sandbox-relay-client.js';
 import { SANDBOX_RELAY, type SandboxReceiverLease } from './sandbox-receiver-lease.js';
 import type { FollowupEventReceiveParams } from '@varin/protocol';
+
+test('stopping a Host detaches its sandbox relay from the supervisor channel', () => {
+  const messageListeners = process.listenerCount('message');
+  const disconnectListeners = process.listenerCount('disconnect');
+  const relay = new SandboxRelayClient();
+  expect(process.listenerCount('message')).toBe(messageListeners + 1);
+  expect(process.listenerCount('disconnect')).toBe(disconnectListeners + 1);
+  relay.close();
+  expect(process.listenerCount('message')).toBe(messageListeners);
+  expect(process.listenerCount('disconnect')).toBe(disconnectListeners);
+});
 
 test('the original sandbox receiver keeps its authenticated stream after Host exit and can only submit or read its exact lease', async () => {
   const server = new WebSocketServer({ host: '127.0.0.1', port: 0 });

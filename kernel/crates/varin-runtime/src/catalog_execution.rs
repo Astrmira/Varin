@@ -3234,8 +3234,22 @@ impl Catalog {
     }
     /// Resource recovery queries only the jobs whose facts are still unresolved.
     pub fn pending_run_operations(&self, run_id: &str) -> Result<Vec<Operation>> {
-        let mut statement=self.db.prepare("SELECT body FROM operations WHERE run_id=?1 AND (json_extract(body,'$.phase')!='terminal' OR json_extract(body,'$.outcome')='indeterminate') ORDER BY id")?;
-        let rows = statement.query_map([run_id], |row| row.get::<_, String>(0))?;
+        self.pending_run_operations_filtered(run_id, None)
+    }
+
+    /// A reconciling executor should only capture receipts from its original Run.
+    pub fn pending_run_operations_for_executor(&self, run_id: &str, executor: &str) -> Result<Vec<Operation>> {
+        self.pending_run_operations_filtered(run_id, Some(executor))
+    }
+
+    fn pending_run_operations_filtered(&self, run_id: &str, executor: Option<&str>) -> Result<Vec<Operation>> {
+        let mut statement = self.db.prepare_cached(
+            "SELECT body FROM operations WHERE run_id=?1
+               AND (?2 IS NULL OR json_extract(body,'$.executor')=?2)
+               AND (json_extract(body,'$.phase')!='terminal' OR json_extract(body,'$.outcome')='indeterminate')
+             ORDER BY id",
+        )?;
+        let rows = statement.query_map(params![run_id, executor], |row| row.get::<_, String>(0))?;
         rows.map(|row| Ok(serde_json::from_str(&row?)?)).collect()
     }
     pub fn pending_external_operations(&self, executor: &str) -> Result<Vec<String>> {

@@ -28,6 +28,9 @@ export function createPrincipalStore(filePath = path.join(resolveVarinDataDir(pr
   const document = (): Promise<PrincipalDocument> => initialized ??= store.transact(raw => {
     const value = parse(raw);
     return { document: value, result: value, write: value.ownerId === id };
+  }).catch(error => {
+    initialized = undefined;
+    throw error;
   });
   return {
     ownerId: async () => (await document()).ownerId,

@@ -358,7 +358,8 @@ import { createMobileDeviceStore } from './lib/mobile/device-store.js';
 import { createMobilePairingRuntime } from './lib/mobile/pairing-runtime.js';
 import { createMobilePushRuntime } from './lib/mobile/push-runtime.js';
 import { registerMobileRoutes } from './lib/mobile/routes.js';
-import { createGracefulShutdownRuntime, createShutdownCollector, ShutdownDeadline, resolveShutdownTimeoutMs, reportShutdownOutcome } from './lib/shutdown-runtime.js';
+import { createGracefulShutdownRuntime, ShutdownDeadline, resolveShutdownTimeoutMs, reportShutdownOutcome } from './lib/shutdown-runtime.js';
+import { createHostResources, type HostResources } from './lib/host-resources.js';
 import { createDrainingAdmission, createHttpObservationDrain, createThreadWriteAdmission } from './lib/draining-admission.js';
 import { assertDataRootMayStart } from './lib/data-restore-guard.js';
 import { hostEnvironment } from './lib/security/host-environment.js';
@@ -750,15 +751,34 @@ const platformRoutesRuntime = createPlatformRoutesRuntime({ clientReloadDelayMs:
 
 let starting = false;
 let drainingHost: Promise<void> | undefined;
+let hostDrainFailed = false;
 async function main(options: StartWebUiServerOptions = {}): Promise<WebUiServerController> {
   if (starting || server?.listening) throw new Error('Varin server is already running or starting');
   if (drainingHost) throw new Error('The previous Varin Host is still stopping');
+  if (hostDrainFailed) throw new Error('The previous Varin Host did not stop. Restart the process before starting it again.');
   starting = true;
-  try { return await startHost(options); }
-  finally { starting = false; }
+  const resources = createHostResources();
+  try {
+    return await startHost(options, resources);
+  } catch (error) {
+    if (!resources.empty && !resources.closing) {
+      isShuttingDown = true;
+      const deadline = new ShutdownDeadline(SHUTDOWN_TIMEOUT_MS);
+      try {
+        await resources.stop(deadline);
+        reportShutdownOutcome(deadline);
+      } catch (failure) {
+        hostDrainFailed = true;
+        reportShutdownOutcome(deadline, failure);
+      }
+    }
+    throw error;
+  } finally {
+    starting = false;
+  }
 }
 
-async function startHost(options: StartWebUiServerOptions): Promise<WebUiServerController> {
+async function startHost(options: StartWebUiServerOptions, resources: HostResources): Promise<WebUiServerController> {
   hostEnvironment.capture();
   const deployment = await readDeploymentPolicy(process.env.VARIN_DEPLOYMENT_POLICY, VARIN_DATA_DIR);
   const denyLocalExecution = deployment?.execution?.mode === 'none'
@@ -783,6 +803,7 @@ async function startHost(options: StartWebUiServerOptions): Promise<WebUiServerC
     && validSupervisorLaunch(supervisorLaunch) && process.connected && process.send;
   const parkIngress = localPark || managedLifecycle ? createParkIngress() : undefined;
   const sandboxRelay = localPark && providerLeases ? new SandboxRelayClient() : undefined;
+  if (sandboxRelay) resources.own("sandboxRelay.close", sandboxRelay.close);
   const authenticateInboxReplay = parkIngress
     ? createInboxReplayAuth(managedLifecycle?.replayProof ?? await requestInboxReplayProof(), id => hostPrincipals().isOwner(id)) : undefined;
   const constrainedEgress = deployment?.egress?.userDestinations === 'public' || Boolean(deployment?.egress?.requiredProxy);
@@ -800,6 +821,7 @@ async function startHost(options: StartWebUiServerOptions): Promise<WebUiServerC
   }
   await assertDataRootMayStart(VARIN_DATA_DIR);
   const listenerShutdown = createListenerShutdown();
+  resources.own("listener.close", deadline => listenerShutdown.gracefulShutdown({ exitProcess: false, deadline, reportOutcome: false }));
   stopHostResources = undefined;
   gracefulShutdownRuntime = listenerShutdown;
   isShuttingDown = false;
@@ -837,10 +859,16 @@ async function startHost(options: StartWebUiServerOptions): Promise<WebUiServerC
   let isNativeThreadLive: (identity: { threadId: string; branchId: string }) => Promise<boolean> = async () => false;
   const clientSurfaceBridge = createClientSurfaceBridge({ writeSseEvent, isThreadLive: identity => isNativeThreadLive(identity) });
   const remoteClientAuthRuntime = createRemoteClientAuthRuntime({ fsPromises, path, crypto, storePath: REMOTE_CLIENTS_FILE_PATH });
+  resources.own("remoteClientAuthRuntime.dispose", () => remoteClientAuthRuntime.dispose());
   const clientPairingRuntime = createClientPairingRuntime({ fsPromises, path, crypto, storePath: CLIENT_PAIRING_SESSIONS_FILE_PATH, remoteClientAuthRuntime });
   let botCalendarScopes: () => Promise<Array<{ id: string; path: string }>> = async () => [];
   const scheduledScopes = async () => [...await readScheduledProjects(readSettingsFromDisk, sanitizeProjects), ...await botCalendarScopes()];
   const scheduledTasksRuntime = createScheduledTasksRuntime({ projectConfigRuntime, listProjects: scheduledScopes, logger: console });
+  let calendarStartup: Promise<void> | undefined;
+  resources.own("scheduledTasksRuntime.stop", async () => {
+    await scheduledTasksRuntime.stop();
+    await calendarStartup;
+  });
   const scheduledTaskService = createScheduledTaskService({ additionalProjects: () => botCalendarScopes(),
     readSettingsFromDisk, sanitizeProjects, projectConfigRuntime, scheduledTasksRuntime });
   const getDesktopRuntimeConfig = typeof options.getDesktopRuntimeConfig === 'function'
@@ -890,6 +918,7 @@ async function startHost(options: StartWebUiServerOptions): Promise<WebUiServerC
   const app = express();
   if (parkIngress) app.use(parkIngress.middleware);
   const httpObservationDrain = createHttpObservationDrain();
+  resources.own("http.observations.close", () => httpObservationDrain.close());
   const threadWriteAdmission = createThreadWriteAdmission(() => isShuttingDown);
   app.use(httpObservationDrain.middleware);
   app.use(createDrainingAdmission(() => isShuttingDown));
@@ -1010,6 +1039,12 @@ async function startHost(options: StartWebUiServerOptions): Promise<WebUiServerC
     externalIngress?.revokeClient(clientId);
     selfHosted.getIngress()?.revokeClient(clientId);
   });
+  resources.own("externalIngress.close", async () => {
+    unsubscribeExternalIngressRevocation();
+    await externalIngress?.close();
+    const managedStop = await selfHosted.shutdown();
+    if (managedStop.state === 'failed') throw new Error('Self-hosted external access did not stop cleanly');
+  });
   let externalIngressError: string | undefined;
   let ingressActivation = 0;
   const serverStartedAt = new Date().toISOString();
@@ -1021,6 +1056,7 @@ async function startHost(options: StartWebUiServerOptions): Promise<WebUiServerC
   let ready = false;
   let realtimeProxyRuntime: Pick<ReturnType<typeof attachRealtimeProxy>, 'stop' | 'beginDraining'> = { beginDraining: () => {}, stop: () => {} };
   let dictationRuntime: ReturnType<typeof createDictationRuntime> | null = null;
+  resources.own("dictationRuntime?.stop?.", () => dictationRuntime?.stop?.());
 
   const activePort = () => tunnelRuntimeContext?.getActivePort() || port;
   const resolveDirectLanUrls = (req: Request): string[] => getLanHostAddresses(effectiveBindHost, req.socket.localAddress)
@@ -1136,6 +1172,7 @@ async function startHost(options: StartWebUiServerOptions): Promise<WebUiServerC
     getUiAuthController: () => uiAuthController,
     isRequestOriginAllowed,
   });
+  resources.own("realtimeProxyRuntime.stop", () => realtimeProxyRuntime.stop());
   const observations = attachObservations({
     server: upgradeServer,
     listener: localServer,
@@ -1143,6 +1180,7 @@ async function startHost(options: StartWebUiServerOptions): Promise<WebUiServerC
     isRequestOriginAllowed,
     rejectWebSocketUpgrade,
   });
+  resources.own("observations.stop", () => observations.stop());
   if (!extensionRuntime) {
     extensionRuntime = await ApplicationExtensionRuntime.create({
       bindSurfacePrincipal: bindPluginInvocationPrincipal,
@@ -1158,6 +1196,7 @@ async function startHost(options: StartWebUiServerOptions): Promise<WebUiServerC
       ...(resourceProvider && providerLeases && { sandboxTransportFactory: extensionSandboxTransport(resourceProvider, providerLeases, sandboxRelay, deployment?.extensions?.sandboxScope) }),
     });
   }
+  if (ownsExtensionRuntime) resources.own("extensionRuntime.stop", () => extensionRuntime.stop());
   const cacheRoot = deploymentCacheRoot(process.env.VARIN_CACHE_DIR, extensionRuntime.services.hostId);
   const projectTrust = new ProjectTrustService(VARIN_DATA_DIR, (id, signal) => documentsAuthority.admitWorkspaceRegistration(id, signal));
   const agentSettings = new AgentSettingsService(VARIN_DATA_DIR, cwd => projectTrust.trusted(cwd));
@@ -1176,15 +1215,14 @@ async function startHost(options: StartWebUiServerOptions): Promise<WebUiServerC
     },
     onExit: (error) => console.error('[VarinKernel] Kernel process exited:', error.message),
   });
+  resources.own("kernelClient?.close", deadline => kernelClient?.close(deadline));
   await kernelClient.start();
-  if (cacheRoot) {
-    try { await relocateModelCaches(VARIN_DATA_DIR, cacheRoot); }
-    catch (error) { await kernelClient.close(); throw error; }
-  }
+  if (cacheRoot) await relocateModelCaches(VARIN_DATA_DIR, cacheRoot);
   await kernelClient.agentRuntimeRequest('runtime.principals.initialize', {
     ownerPrincipalId: await hostPrincipals().ownerId(), claimLegacy: gatewayOnly || uiAuthController.enabled,
   });
   const unsubscribeMessageTime = messageTime.bind(kernelClient);
+  resources.own("unsubscribeMessageTime", unsubscribeMessageTime);
   const scopeDirectory = async (scopeId: string): Promise<string> => { if (isBotScopeId(scopeId)) return botScopeRoot(scopeId); return (await documentsAuthority.inspectWorkspace(scopeId)).root; };
   const scopeDocumentWorkspace = async (scopeId: string): Promise<string> => isBotScopeId(scopeId) ? (await documentsAuthority.resolveWorkspace({ path: await scopeDirectory(scopeId) })).workspaceId : scopeId;
   const { kernelStorageAdapter, kernelFileResources, kernelRecoveryFileResources, kernelRecoveryContentStore,
@@ -1193,6 +1231,7 @@ async function startHost(options: StartWebUiServerOptions): Promise<WebUiServerC
     resolveWorkspaceRoot: async (workspaceId) => isBotScopeId(workspaceId) ? scopeDirectory(workspaceId)
       : (await documentsAuthority.admitWorkspaceRegistration(workspaceId)).canonicalPath,
   });
+  resources.own("kernelStorageAdapter.dispose", () => kernelStorageAdapter.dispose());
   const configuredWorkspace = createWorkspaceConfig({
     env: process.env,
     cwd: process.cwd(),
@@ -1260,6 +1299,7 @@ async function startHost(options: StartWebUiServerOptions): Promise<WebUiServerC
     onIntegrationParentChanged: (workspaceId, resourceIds) => observeThreadIntegrationParentChange(workspaceId, resourceIds),
     ...(dirtyBarrierTimeoutMs !== undefined ? { dirtyBarrierTimeoutMs } : {}),
   });
+  resources.own("documentsAuthority.dispose", async () => { await documentsAuthority.dispose(); activeDocumentsAuthority = null; });
   activeDocumentsAuthority = documentsAuthority;
   nativeWorkspaces=createNativeWorkspaceOwner({kernel:kernelClient,documents:documentsAuthority,
     projects:async()=>(sanitizeProjects((await readSettingsFromDisk()).projects)??[]).filter(project=>project.source?.resourceOwner.kind!=='managed_host'),
@@ -1306,6 +1346,7 @@ async function startHost(options: StartWebUiServerOptions): Promise<WebUiServerC
     listCoordinatorWorkspaces: async () => [{ workspaceId: recoveryCoordinatorWorkspace }],
     get managedRecovery() { return managedRecoveryOwner.current; },
   });
+  resources.own("recovery.dispose", () => foundationalRecoveryEngine.dispose());
   try {
     await foundationalRecoveryEngine.fenceUnfinishedOperations();
     await foundationalRecoveryEngine.resumeWorkspaceOperations();
@@ -1315,6 +1356,8 @@ async function startHost(options: StartWebUiServerOptions): Promise<WebUiServerC
   extensionRuntime.workbench.setWorkspaceScopeResolver((scopeId: unknown) => documentsAuthority.resolveScopeId(scopeId));
   const { kernelProcesses, kernelCompute } = createHostResourceExecution(kernelClient, documentsAuthority,
     error => console.error('[VarinProcess]', error.message));
+  resources.own("kernelProcesses.dispose", () => kernelProcesses.dispose());
+  resources.own("kernelCompute.dispose", () => kernelCompute.dispose());
   const { service: externalAgents, directory: externalAgentDirectory, disposeProcesses: disposeExternalAgentProcesses } = createHostExternalAgents({
     dataDir: VARIN_DATA_DIR,
     hostId: extensionRuntime.services.hostId,
@@ -1333,6 +1376,8 @@ async function startHost(options: StartWebUiServerOptions): Promise<WebUiServerC
     fetch: (input, init) => egressRuntime.fetch(input, init),
     onError: operationId => console.error('[ExternalAgents] Execution or resource cleanup needs reconciliation:', operationId),
   });
+  resources.own("externalAgents.close", () => externalAgents.close());
+  resources.own("externalAgentProcesses.dispose", disposeExternalAgentProcesses);
   registerExternalAgentRoutes(app, externalAgents, uiAuthController.requireAuth, (req, res) => uiAuthController!.resolveAuthContext(req, res));
   const { tools: languageToolProcesses, servers: managedLanguageServers, supervisor: languageSupervisor } = createHostLanguage({
     kernel: kernelClient, hostId: extensionRuntime.services.hostId, dataDir: VARIN_DATA_DIR,
@@ -1340,9 +1385,13 @@ async function startHost(options: StartWebUiServerOptions): Promise<WebUiServerC
     activateProviders: ({ languageId }) => extensionRuntime.activateForEvent('workspace-match', { languageId }),
     fetch: (input, init) => egressRuntime.fetch(input, init),
   });
+  resources.own("process:languageSupervisor", () => languageSupervisor.dispose());
+  resources.own("process:managedLanguageServers", () => managedLanguageServers.dispose());
+  resources.own("languageToolProcesses.dispose", () => languageToolProcesses.dispose());
   const documentReadingDirectory = path.join(VARIN_DATA_DIR, 'document-reading');
   await fsPromises.mkdir(documentReadingDirectory, { recursive: true });
   const documentProcesses = createPrivateProcessService(kernelClient, `document-reading:${extensionRuntime.services.hostId}`, documentReadingDirectory);
+  resources.own("documentProcesses.dispose", () => documentProcesses.dispose());
   // Experiment/resource/source authority (7C/7D, D-300). The service grant is
   // Host-internal — the same trust level as the native process host — so a
   // detached reconciler can inspect, stop and collect jobs after restarts.
@@ -1371,6 +1420,7 @@ async function startHost(options: StartWebUiServerOptions): Promise<WebUiServerC
       resolveExternalAuthority: (machineId, machine) => managedRemoteTargets?.externalAuthority(machineId, machine) ?? null,
     },
   });
+  resources.own("managedTarget.dispose", () => managedTarget.dispose());
   const resourceService = managedTarget.resources;
   managedRemoteTargets = createManagedRemoteTargetRegistry({
     coordinatorHostId: extensionRuntime.services.hostId,
@@ -1417,6 +1467,7 @@ async function startHost(options: StartWebUiServerOptions): Promise<WebUiServerC
     onAttemptChanged: (workspaceId) => broadcastResearchFacts(workspaceId, 'attempt'),
     resolveBackend: (ctx, machineId, machine, caller) => managedRemoteTargets!.resolveBackend(ctx, machineId, machine, caller),
   });
+  resources.own("experimentService.detachObservers", () => experimentService.detachObservers());
   // Agent tools and user settings surfaces share the same native owners and CAS.
   const settingsActionRegistry = createSettingsActionRegistry({
     searchConnections: () => searchConnectionSettings,
@@ -1510,6 +1561,7 @@ async function startHost(options: StartWebUiServerOptions): Promise<WebUiServerC
       settingsRuntime.createSettingsProjection(projectEgressSettings), serviceCredentials.read,
     ),
   });
+  resources.own("egress.close", () => egressRuntime.close());
   registerEgressRoutes(app, {
     requireAuth: uiAuthController.requireAuth,
     readSettings: readSettingsFromDisk,
@@ -1547,14 +1599,24 @@ async function startHost(options: StartWebUiServerOptions): Promise<WebUiServerC
     ...(options.browser?.renderPage ? { renderer: request => options.browser!.renderPage!(request), rendererId: options.browser.browserId } : {}),
     materials: materialStore,
   });
+  resources.own("webFetch.dispose", () => webFetchService.dispose());
   // Scholarly APIs share the same Host network and proxy routing.
   const researchSearchService = createResearchSearchService({ fetch: egressRuntime.fetch });
   // ── Phase 2: Knowledge store, memory agent, observers ────────────
   // Knowledge stores are opened lazily per workspace and cached.
   const knowledgeStores = new Map<string, KnowledgeStore>();
+  resources.own("knowledge.close", async () => {
+    for (const [workspaceId, store] of knowledgeStores) {
+      await store.close();
+      if (knowledgeStores.get(workspaceId) === store) knowledgeStores.delete(workspaceId);
+    }
+  });
   const knowledgeStoreLoads = new Map<string, Promise<KnowledgeStore>>();
+  resources.own("knowledge.open-stores.drain", () => Promise.allSettled([...knowledgeStoreLoads.values()]));
   let userKnowledgeStore: KnowledgeStore | null = null;
+  resources.own("userKnowledge.close", async () => { await userKnowledgeStore?.close(); userKnowledgeStore = null; });
   let userKnowledgeStoreLoad: Promise<KnowledgeStore> | null = null;
+  resources.own("userKnowledge.load", () => userKnowledgeStoreLoad?.catch(() => null));
   let knowledgeVectors: KnowledgeVectorRuntime | null = null;
   const hostId = extensionRuntime.services.hostId;
   const computerServiceRef: { current?: ReturnType<typeof createComputerService> } = {};
@@ -1571,6 +1633,7 @@ async function startHost(options: StartWebUiServerOptions): Promise<WebUiServerC
     publish: presence => broadcastBotChange({ type: 'varin:bot-presence', properties: { botId: presence.botId } }),
     onError: () => console.error('[Bots] Bot presence projection is unavailable'),
   });
+  resources.own("botPresence.dispose", () => botPresence.dispose());
   // BC0: durable Bot identity. The profile record lives in the kernel catalog;
   // the Bot's work is ordinary Threads under the `bot:<id>` owner scope, and
   // its entry conversation is a native Thread and branch.
@@ -1664,6 +1727,7 @@ async function startHost(options: StartWebUiServerOptions): Promise<WebUiServerC
       console.error('[VarinBots]', errorMessage(error));
     },
   });
+  resources.own("botService.dispose", () => botService.dispose());
   kernelClient.subscribeReady(() => {
     botAdmissionReady = false;
     void botService.publishExecutionGates().then(() => { botAdmissionReady = true; }, error => {
@@ -1690,6 +1754,7 @@ async function startHost(options: StartWebUiServerOptions): Promise<WebUiServerC
       options.onConnectionStatus?.(detail);
     },
   });
+  resources.own("process:connections", () => connections.shutdownAll());
   const vmGuestRegistration = createVmGuestRegistration({
     readSettings: async () => await readSettingsFromDisk() as Record<string, unknown>,
     updateSettings: (mutator) => updateSettingsOnDisk((current) => mutator(current as Record<string, unknown>) as typeof current),
@@ -1764,6 +1829,7 @@ async function startHost(options: StartWebUiServerOptions): Promise<WebUiServerC
     // (qemu:///system or qemu+ssh://…); virsh auth stays in the environment.
     vmProviders: async () => connectionPolicy.ssh ? configuredVmProviders(await readSettingsFromDisk() as unknown as Record<string, unknown>) : [],
   });
+  resources.own("process:computerService", () => computerService.dispose());
   computerServiceRef.current = computerService;
   options.onComputerControlsReady?.({
     holderId: desktopControlHolder,
@@ -1846,6 +1912,7 @@ async function startHost(options: StartWebUiServerOptions): Promise<WebUiServerC
     memory: memoryService,
     onError: (error) => console.error('[VarinMemoryOrganizer]', errorMessage(error)),
   });
+  resources.own("memoryOrganizer.dispose", () => memoryOrganizer.dispose());
   memoryOrganizerRef.current = memoryOrganizer;
   const inspectSourceInventory = createSourceGitInventory({ spawn: kernelProcesses.spawn, gitBinary: platformEnvironmentRuntime.resolveGitBinaryForSpawn(), env: { ...process.env, PATH: platformEnvironmentRuntime.buildAugmentedPath() } });
   const harnessWorkingStates = createKernelWorkspaceWorkingStateAccess(kernelStorageAdapter, foundationalRecoveryEngine, kernelRecoveryStore, scopeDocumentWorkspace);
@@ -1873,6 +1940,7 @@ async function startHost(options: StartWebUiServerOptions): Promise<WebUiServerC
     ...(cacheRoot && { cacheRoot }),
     ...(deployment?.localInference && { localInference: deployment.localInference }),
     ...(deployment?.modelCredentials && { credentialPolicy: deployment.modelCredentials }) });
+  resources.own("modelsService.authorizations.close", () => modelsService.authorizations.close());
   if (modelDirectorySnapshot !== undefined) await modelsService.modelDirectory.ready;
   const searchConnectionSettings = createSearchConnectionSettings({ settings: modelsService.settings, credentials: serviceCredentials,
     searchFetch: egressRuntime.fetch as typeof globalThis.fetch, surfaces: clientSurfaceBridge,
@@ -1880,6 +1948,7 @@ async function startHost(options: StartWebUiServerOptions): Promise<WebUiServerC
       ...(request.status === 'completed' ? { connectionId: request.connectionId } : {}) } }),
     credentialChanged: connectionId => broadcastGlobalUiEvent?.({ type: 'varin:search-credential-changed', properties: { connectionId } }),
   });
+  resources.own("searchConnectionSettings.close", () => searchConnectionSettings.close());
   const executionEnvironment = createExecutionEnvironmentRuntime({ platform: platformEnvironmentRuntime,
     preference: async () => (await modelsService.settings.harness()).shell });
   app.get('/api/execution-environment', uiAuthController.requireAuth, async (req, res) => {
@@ -1887,6 +1956,7 @@ async function startHost(options: StartWebUiServerOptions): Promise<WebUiServerC
     catch (error) { res.status(503).json({ error: error instanceof Error ? error.message : String(error) }); }
   });
   const stopModelDirectory = modelsService.startDirectory(egressRuntime.fetch as typeof globalThis.fetch);
+  resources.own("stopModelDirectory", () => stopModelDirectory());
   const resourceManagementDependencies = { dataDirectory: VARIN_DATA_DIR,
     documents: await documentsAuthority.createResourceAccess([VARIN_DATA_DIR, path.join(os.homedir(), '.agents')]), settings: modelsService.settings,
     promptTools: (context: {projectId?:string;projectRoot?:string}, signal?:AbortSignal) => promptToolCatalog(context, signal),
@@ -1906,11 +1976,13 @@ async function startHost(options: StartWebUiServerOptions): Promise<WebUiServerC
     publish: input => kernelClient.publishModelAdapters(input), revoke: bindingId => kernelClient.revokeModelAdapter(bindingId),
     retain: (bindingId, leaseId) => kernelClient.retainModelAdapter(bindingId, leaseId), release: leaseId => kernelClient.releaseModelAdapter(leaseId),
   }, egressRuntime.fetch as typeof globalThis.fetch);
+  resources.own("modelExtensions.close", () => modelExtensions.close());
   kernelClient.setModelProtocolOwner({ protocol: (bindingId, call, signal) => modelExtensions.protocol(bindingId, call, signal),
     release: bindingId => modelExtensions.release(bindingId), disconnected: () => modelExtensions.kernelDisconnected() });
   const unsubscribeModelKernel = kernelClient.subscribeReady(() => {
     void kernelClient.modelProtocolDisconnected().then(() => modelExtensions.kernelReady()).catch(() => {});
   });
+  resources.own("unsubscribeModelKernel", unsubscribeModelKernel);
   // Extension discovery owns its preparation; unrelated settings, MCP and builtins may start now.
   void modelExtensions.start().catch(() => { /* The owner publishes an unavailable issue; no partial candidate is selected. */ });
   const agentMcpDir = VARIN_DATA_DIR;
@@ -1933,6 +2005,7 @@ async function startHost(options: StartWebUiServerOptions): Promise<WebUiServerC
     const workspaceId = `mcp-host:${hostId}`;
     return { workspaceId, executionWorkspaceId: workspaceId, canonicalRoot };
   } });
+  resources.own("globalMcpProcesses.dispose", () => globalMcpProcesses.dispose());
   registerModelRoutes(app, modelsService, uiAuthController?.requireAuth ?? ((_request, _response, next) => next()), egressRuntime.fetch as typeof globalThis.fetch, kernelClient, async () => sanitizeProjects((await readSettingsFromDisk()).projects) ?? []);
   const { registerImageReadRoute } = await import('./lib/images/image-read-route.js');
   registerImageReadRoute(app, uiAuthController?.requireAuth ?? ((_request, _response, next) => next()), egressRuntime.fetch);
@@ -1943,6 +2016,7 @@ async function startHost(options: StartWebUiServerOptions): Promise<WebUiServerC
       catch { uiVarinEventClients.delete(client); }
     }
   });
+  resources.own("unsubscribeModelSettings", unsubscribeModelSettings);
   const unsubscribeProjectTrust = projectTrust.subscribe(revision => {
     for (const listener of extensionConfigurationListeners) listener();
     for (const client of uiVarinEventClients) {
@@ -1950,6 +2024,7 @@ async function startHost(options: StartWebUiServerOptions): Promise<WebUiServerC
       catch { uiVarinEventClients.delete(client); }
     }
   });
+  resources.own("unsubscribeProjectTrust", unsubscribeProjectTrust);
   let modelCatalogRevision = 0;
   const unsubscribeModels = modelsService.subscribe(kind => {
     if (kind === 'channels') void modelsService.tokenizers.collect();
@@ -1960,6 +2035,7 @@ async function startHost(options: StartWebUiServerOptions): Promise<WebUiServerC
       catch { uiVarinEventClients.delete(client); }
     }
   });
+  resources.own("unsubscribeModels", unsubscribeModels);
   const mcpAuthority = new McpAuthority({
     ...(deployment?.mcp && { deployment: deployment.mcp }),
     ...(cacheRoot && { cacheRoot: path.join(cacheRoot, 'mcp') }),
@@ -1982,6 +2058,7 @@ async function startHost(options: StartWebUiServerOptions): Promise<WebUiServerC
     providerToken: async (_scope, provider) => modelsService.mcpBearerToken(provider),
     credentialScope: async (_scope, provider) => modelsService.currentScope(provider),
   });
+  resources.own("mcpAuthority.close", () => mcpAuthority.close());
   let mcpSettingsRevision = 0;
   const resolveMcpSettingsScope = async (cwd: string | undefined, signal: AbortSignal): Promise<import('./lib/mcp/authority.js').McpAuthorityScope> => {
     const workspace = cwd ? await documentsAuthority.resolveWorkspace({ path: cwd }) : undefined;
@@ -2001,8 +2078,10 @@ async function startHost(options: StartWebUiServerOptions): Promise<WebUiServerC
       }
     },
   });
+  resources.own("mcpSettings.close", () => mcpSettings.close());
   mcpSettings.register(app, uiAuthController?.requireAuth ?? ((_request, _response, next) => next()));
   const mcpCompositions = new McpCompositions(mcpAuthority, (code, reference) => { console.error('[MCP]', code, reference); });
+  resources.own("mcpCompositions.close", () => mcpCompositions.close());
   const agentMcpScopes = new Map<string, { identity: string; ready: Promise<McpCompositionScope> }>();
   const releaseAgentMcpScope = (runId: string) => {
     managedMcpOwner.current?.release(runId);
@@ -2046,6 +2125,7 @@ async function startHost(options: StartWebUiServerOptions): Promise<WebUiServerC
     changed: runId => { void agentRuntime.refreshMcp(runId).catch(() => console.error('[MCP] Target contribution preparation requires attention')); },
     onError: () => console.error('[MCP] Target contribution is unavailable; original calls are not replayed'),
   });
+  resources.own("managedMcpOwner.current?.close", () => managedMcpOwner.current?.close());
   const agentRuntime: AgentRuntimeClient = new AgentRuntimeClient(kernelClient, async (input, signal) => {
     const projectMcp = input.child?.selected_profile.project_mcp;
     if (input.fixed && !input.projectDiscovery) return prepareChildMcp(input, signal);
@@ -2174,6 +2254,7 @@ async function startHost(options: StartWebUiServerOptions): Promise<WebUiServerC
   agentRuntime.executionEnvironment = () => executionEnvironment.snapshot();
   agentRuntime.deviceFileAccess = !denyLocalExecution && !workspaceConfig.lockdown;
   let stopTokenizerCollection: (() => Promise<void>) | undefined;
+  resources.own("stopTokenizerCollection?.", () => stopTokenizerCollection?.());
   const startTokenizerCollection = () => {
     stopTokenizerCollection ??= modelsService.tokenizers.startCollection({
       sources: async () => (await modelsService.read()).channels.flatMap(channel => channel.models.flatMap(model => model.tokenizer ? [model.tokenizer] : [])),
@@ -2185,6 +2266,7 @@ async function startHost(options: StartWebUiServerOptions): Promise<WebUiServerC
     void modelsService.tokenizers.collect();
   };
   const unsubscribeTokenizerKernel = kernelClient.subscribeReady(startTokenizerCollection);
+  resources.own("unsubscribeTokenizerKernel", unsubscribeTokenizerKernel);
   if (kernelClient.handshake) startTokenizerCollection();
   managedRecoveryOwner.current = createManagedRecoveryCoordinator({ coordinatorHostId: agentRuntime.coordinatorHostId,
     registry: managedRemoteTargets });
@@ -2201,6 +2283,7 @@ async function startHost(options: StartWebUiServerOptions): Promise<WebUiServerC
     resolveLiveSource: liveSources.validate, experiments: experimentService });
   const binaryFiles = createBinaryFileOwner({ kernel: kernelClient, runtime: agentRuntime, resolveLiveSource: liveSources.validate });
   const browserResources = new BrowserResources();
+  resources.own("browserResources.dispose", () => browserResources.dispose());
   if (options.browser) browserResources.register(options.browser, 'Varin Browser', 'This Host',
     { dispose: false, source: 'embedded', device: { kind: 'service' } });
   const browserSettings = createBrowserSettings({ resources: browserResources, read: readSettingsFromDisk,
@@ -2233,6 +2316,7 @@ async function startHost(options: StartWebUiServerOptions): Promise<WebUiServerC
     inference: { kernel: kernelClient, runtime: agentRuntime, egress: egressRuntime,
       readRetrySettings: () => modelsService.readGlobalInferenceSettings().then(value => value.retry),
       onError: () => console.error('[Web] Original retrieval assistance receipt requires attention') } });
+  resources.own("webRetrievalAssistance.close", () => webRetrievalAssistance.close());
   webRuntimeOwner.current = createWebRuntime({ assistance: webRetrievalAssistance, runtime: agentRuntime, webFetch: webFetchService, documentReader, materials: webMaterials,
     alternateDocumentReader: officeReader.document,
     collections: materialCollectionsService,
@@ -2243,6 +2327,7 @@ async function startHost(options: StartWebUiServerOptions): Promise<WebUiServerC
       return modelsService.settings.snapshot(root);
     },
   });
+  resources.own("webRuntime.close", () => webRuntimeOwner.current?.close());
   researchDiscoveryOwner.current = createResearchDiscoveryRuntime({ service: researchSearchService,
     retainSources: webRuntimeOwner.current.retainScholarlySources,
     settings: async source => {
@@ -2254,11 +2339,13 @@ async function startHost(options: StartWebUiServerOptions): Promise<WebUiServerC
     receiptId => fileObservations.changed(receiptId),nativeWorkspaces);
   const fileObservations = new FileObservationService(agentRuntime, fileObservationOwner,
     () => console.error('[Followup] Original file observation requires attention'),nativeWorkspaces);
+  resources.own("fileObservations.stop", () => fileObservations.stop());
   kernelClient.setFileObservationOwner(fileObservationOwner);
   void fileObservations.recover();
   const modelText = createModelTextService({ kernel: kernelClient, runtime: agentRuntime, models: modelAuthority,
     readSettings: async () => (await modelsService.settings.read()).document,
   });
+  resources.own("modelText.close", () => modelText.close());
   const threadTitles = createThreadTitleService({ runtime: agentRuntime, modelText,
     readSettings: () => modelsService.readGlobalInferenceSettings(),
     botSession: async (thread, signal) => {
@@ -2271,6 +2358,7 @@ async function startHost(options: StartWebUiServerOptions): Promise<WebUiServerC
       console.error('[ThreadTitle] Auxiliary title generation failed; the current title is retained:', code);
     },
   });
+  resources.own("threadTitles.close", () => threadTitles.close());
   registerModelTestRoute(app, modelsService, modelAuthority, modelText, uiAuthController.requireAuth);
   registerUsageRoutes(app, agentRuntime, modelsService, uiAuthController.requireAuth);
   const threadNotifications = createThreadNotificationRuntime({
@@ -2284,7 +2372,9 @@ async function startHost(options: StartWebUiServerOptions): Promise<WebUiServerC
       webPush: sendPushToAllUiSessions, mobilePush: sendMobilePushToAllDevices, apns: sendApnsToAllUiSessions,
     }),
   });
+  resources.own("threadNotifications.dispose", () => threadNotifications.dispose());
   const interactiveUi = createInteractiveUiRuntime({ kernel: kernelClient, runtime: agentRuntime, media: mediaResources, onCollectionNeeded: () => contentMaintenance.request() });
+  resources.own("interactiveUi.close", () => interactiveUi.close());
   const threadMaterialLifetime = createThreadMaterialLifetime({ runtime: agentRuntime, storage: materialStorage, materials: webMaterials,
     retainAttachments: (plan, signal) => threadAttachments.retain(plan, signal),
     reconcileAttachments: (plan, signal) => threadAttachments.reconcilePreparations(plan, signal),
@@ -2300,6 +2390,7 @@ async function startHost(options: StartWebUiServerOptions): Promise<WebUiServerC
   });
   requestSourceMaintenance=contentMaintenance.resourceIdle;
   const removeWorkspaceIdleMaintenance=kernelClient.onWorkspaceIdle(()=>contentMaintenance.resourceIdle());
+  resources.own("contentMaintenance.dispose", () => {removeWorkspaceIdleMaintenance();return contentMaintenance.dispose();});
   materialWriteSettled.current = async (scope, threadId) => {
     // A UI upload admitted before deletion can settle after Catalog maintenance.
     // Its original namespace still identifies the bytes, even after lineage retires.
@@ -2311,6 +2402,7 @@ async function startHost(options: StartWebUiServerOptions): Promise<WebUiServerC
   const runObservers = new RunObservers(agentRuntime, extensionRuntime, (threadId, _error) => {
     console.error('[RunObserver] Activity projection requires attention:', threadId ?? 'selection');
   });
+  resources.own("runObservers.stop", () => runObservers.stop());
   personalizationRuntime = agentRuntime;
   const botHistory = createBotHistory(agentRuntime);
   const botRecallContext = createBotRecallContext({ runtime: agentRuntime,
@@ -2578,7 +2670,9 @@ async function startHost(options: StartWebUiServerOptions): Promise<WebUiServerC
     readSettings: () => modelsService.readGlobalInferenceSettings(),
     onError: code => console.error('[NextStep] Auxiliary suggestion unavailable:', code),
   });
+  resources.own("nextSteps.close", () => nextSteps.close());
   const unsubscribeNextStepSettings = modelsService.settings.subscribe(scope => { if (scope === 'global') { void nextSteps.settingsChanged(); void threadTitles.settingsChanged(); } });
+  resources.own("unsubscribeNextStepSettings", unsubscribeNextStepSettings);
   threads.bindNextSteps(nextSteps);
   threads.bindContextPolicy((run, signal) => contextService.presentation(run, signal));
   threads.bindSourceDirectory(sourceDirectory);
@@ -2640,6 +2734,7 @@ async function startHost(options: StartWebUiServerOptions): Promise<WebUiServerC
     } }),
     validateLiveSource: liveSources.validate, storage: kernelStorageAdapter,
     resourceOwners: threadResourceOwners, languageSupervisor, structureSource: () => structureSource });
+  resources.own("process:targetSourceQuery", () => targetSourceQuery.dispose());
   const targetChildSources = createManagedChildSourceService({ storage: kernelStorageAdapter,
     capture: { documents: documentsAuthority, prepareResources: threadResources.prepareSourceCapture,
       inspectInventory: (directory, signal) => inspectSourceInventory(directory, signal) } });
@@ -2658,12 +2753,14 @@ async function startHost(options: StartWebUiServerOptions): Promise<WebUiServerC
   threads.bindCodeExchangeReader(createThreadCodeExchangeReader({ ...exchangeJournalOwners, runtime: agentRuntime }));
   const userIntegrations = createThreadIntegrations({ ...userIntegrationOwners, requireIdentity: identity => threads.requireIdentity(identity),
     onError: () => console.error('[Integration] Original source cleanup requires attention') });
+  resources.own("userIntegrations.dispose", () => userIntegrations.dispose());
   const targetRecovery = createManagedRecoveryService({ kernel: kernelClient, hostId, documents: documentsAuthority,
     deviceFileAccess: !workspaceConfig.lockdown,
     storage: kernelStorageAdapter, store: kernelRecoveryStore, recovery: foundationalRecoveryEngine,
     validateLiveSource: liveSources.validate });
   const targetScheduleReceipts = createKernelManagedScheduleReceipts(kernelClient,
     operationId => console.error('[Schedules] Original target receipt publication requires attention:', operationId));
+  resources.own("targetScheduleReceipts.dispose", () => targetScheduleReceipts.dispose());
   const targetSchedules = createManagedScheduleService({ hostId, service: scheduledTaskService,
     workspaceRoot: async workspaceId => (await documentsAuthority.admitWorkspaceRegistration(workspaceId)).canonicalPath,
     receipts: targetScheduleReceipts,
@@ -2673,6 +2770,7 @@ async function startHost(options: StartWebUiServerOptions): Promise<WebUiServerC
     onError: () => console.error('[MCP] Original target process observation is unavailable'),
     projectTrusted: cwd => projectTrust.trusted(cwd),
   });
+  resources.own("targetMcpService.close", () => targetMcpService.close());
   kernelClient.subscribeExit(() => { void targetMcpService.close(); });
   let projectGitDispatcher: import('./lib/git/project-dispatch.js').ProjectGitDispatcher | undefined;
   let projectGitHubReader: import('./lib/github/project-read.js').GitHubProjectReader | undefined;
@@ -2773,6 +2871,7 @@ async function startHost(options: StartWebUiServerOptions): Promise<WebUiServerC
     inference: { kernel: kernelClient, runtime: agentRuntime, egress: egressRuntime,
       readRetrySettings: () => modelsService.readGlobalInferenceSettings().then(value => value.retry),
       onError: () => console.error('[Delegation] Original selection inference requires attention') } });
+  resources.own("delegationModels.close", () => delegationModels.close());
   const collaboration = new ThreadCollaboration({ runtime: agentRuntime, prepareProjectSource, prepareModel: delegationModels.prepare,
     canExecuteThread: async (threadId, botSubjects) => {
       const botId = (await agentRuntime.thread(threadId)).bot_id;
@@ -2800,6 +2899,7 @@ async function startHost(options: StartWebUiServerOptions): Promise<WebUiServerC
       console.error('[Collaboration]', stage, operationId ?? 'discovery', code, ...(detail ? [detail] : []));
     },
   });
+  resources.own("collaboration.stop", () => collaboration.stop());
   collaborationOwner.current = collaboration;
   externalAgents.startChildren(createExternalSourceOwner({ managed:{coordinatorHostId:agentRuntime.coordinatorHostId,source:(owner,signal)=>agentRuntime.managedSource(owner,signal)}, kernel: kernelClient, storage: kernelStorageAdapter, prepareProjectSource,
     capture: { documents: documentsAuthority, prepareResources: threadResources.prepareSourceCapture, inspectInventory: (directory, signal) => inspectSourceInventory(directory, signal) } }));
@@ -2821,15 +2921,19 @@ async function startHost(options: StartWebUiServerOptions): Promise<WebUiServerC
   scriptRuntimeOwner.current = createScriptRuntime({ kernel: kernelClient, runtime: agentRuntime, resolveLiveSource: liveSources.validate,
     prepareDormantDefault: modelWorkLocations.prepareScriptDefault, withSourceUse: managedRemoteTargets.withSourceUse,
     onError: () => console.error('[Script] Original environment requires reconciliation') });
+  resources.own("scriptRuntimeOwner.current?.dispose", () => scriptRuntimeOwner.current?.dispose());
   computerRuntimeOwner.current = createComputerRuntime({ kernel: kernelClient, runtime: agentRuntime, computers: computerService, enabled: async runId => {
     const launch = await kernelClient.agentRuntimeRequest<import('./lib/kernel/protocol.generated.js').LaunchIntent | null, 'runtime.launch.inspect'>('runtime.launch.inspect', { runId });
     const workspace = launch?.selection.source?.resource_owner.kind === 'local' ? await documentsAuthority.admitWorkspaceRegistration(launch.selection.source.workspace_id) : undefined;
     return (await modelsService.settings.harness(workspace?.canonicalPath)).tools?.computer !== false;
   } });
+  resources.own("computerRuntimeOwner.current?.stop", () => computerRuntimeOwner.current?.stop());
   const mcpInteractionRuntime = createMcpInteractionRuntime({kernel:kernelClient,runtime:agentRuntime,onError:()=>console.error('[MCP] Original user interaction requires reconciliation')});
+  resources.own("mcpInteractionRuntime.dispose", () => mcpInteractionRuntime.dispose());
   agentRuntime.setMcpInteractionOwner(mcpInteractionRuntime);
   const managedMcpInteractions = createManagedMcpInteractions({ kernel: kernelClient, runtime: agentRuntime, interactions: mcpInteractionRuntime,
     onError: () => console.error('[MCP] Original remote interaction delivery requires reconciliation') });
+  resources.own("managedMcpInteractions.dispose", () => managedMcpInteractions.dispose());
   managedMcpInteractionsOwner.current = managedMcpInteractions;
   agentRuntime.setManagedMcpInteractions(managedMcpInteractions);
   const mcpTaskRecovery = createMcpTaskRecovery({kernel:kernelClient,authority:mcpAuthority,agentDir:agentMcpDir,hostId,runtime:agentRuntime,interactions:managedMcpInteractions,
@@ -2843,6 +2947,7 @@ async function startHost(options: StartWebUiServerOptions): Promise<WebUiServerC
     recover: mcpTaskRecovery, recoverCreation: mcpTaskRecovery.recoverCreation, cleanup: mcpTaskRecovery.cleanup,
     onError:()=>console.error('[MCP] Original task reconciliation requires attention'),
   });
+  resources.own("mcpTaskRuntime.dispose", () => mcpTaskRuntime.dispose());
   mcpTaskRuntimeOwner.current = mcpTaskRuntime;
   const mcpResourceRecovery=createMcpResourceRecovery({kernel:kernelClient,authority:mcpAuthority,agentDir:agentMcpDir,hostId,runtime:agentRuntime,interactions:managedMcpInteractions,
       admitWorkspaceRegistration:(id,signal)=>documentsAuthority.admitWorkspaceRegistration(id,signal),projectTrusted:cwd=>projectTrust.trusted(cwd),
@@ -2854,22 +2959,27 @@ async function startHost(options: StartWebUiServerOptions): Promise<WebUiServerC
     recover:mcpResourceRecovery,recoverCreation:mcpResourceRecovery.recoverCreation,cleanup:mcpResourceRecovery.cleanup,
     onError:()=>console.error('[MCP] Original resource observation requires reconciliation'),
   });
+  resources.own("mcpResourceRuntime.dispose", () => mcpResourceRuntime.dispose());
   mcpResourceRuntimeOwner.current=mcpResourceRuntime;
   agentRuntime.setMcpResourceOwner(mcpResourceRuntime);
   const researchRuntime = createResearchRuntime({ kernel: kernelClient, runtime: agentRuntime,
     experiments: experimentService, resources: resourceService, sources: sourceService,
     onError: error => console.error('[Research]', error.message),
   });
+  resources.own("researchRuntime.dispose", () => researchRuntime.dispose());
   researchOwner.current = researchRuntime;
   computerRuntimeOwner.current.start(error => console.error('[Computer] Native execution cleanup is unconfirmed:', error instanceof Error ? error.message : String(error)));
   const pluginCredentials = new PluginCredentialCapability(extensionRuntime,
     new HostCredentialService(extensionRuntime.services.hostId, fileSecretStore(path.join(VARIN_DATA_DIR, 'plugin-credentials.json'))),
     new AuthorizationFlows());
+  resources.own("pluginCredentials.close", () => pluginCredentials.close());
   pluginCredentialOwner.current = pluginCredentials;
   pluginCredentials.start();
   const pluginEventSources = new PluginEventSources(extensionRuntime, agentRuntime, pluginCredentials, 5_000, hostId, sandboxRelay);
+  resources.own("pluginEventSources.close", () => pluginEventSources.close());
   const pluginEventTransport = new PluginEventTransport(hostId, agentRuntime, managedRemoteTargets,
     principalId => principalId ? hostPrincipals().isOwner(principalId) : Promise.resolve(false), egressRuntime.fetch as typeof fetch);
+  resources.own("pluginEventTransport.close", () => pluginEventTransport.close());
   pluginEventSources.setRemote(pluginEventTransport);
   registerPluginEventTransportRoutes(app, { hostId, catalog: agentRuntime, sources: pluginEventSources,
     requireAuth: uiAuthController.requireAuth, isDraining: () => isShuttingDown });
@@ -2983,12 +3093,14 @@ async function startHost(options: StartWebUiServerOptions): Promise<WebUiServerC
     authenticate: async (request) => Boolean(await uiAuthController?.ensureSessionToken(request, { setHeader: () => undefined })),
     originAllowed: isRequestOriginAllowed,
   });
+  resources.own("desktopMedia.stop", () => desktopMedia.stop());
   // Target side of `environment.forward`: authenticated coordinator Hosts
   // bridge a WebSocket onto a TCP address resolved on THIS machine.
   const serviceForward = constrainedEgress ? undefined : attachServiceForward({ isDraining: () => isShuttingDown, server: upgradeServer, hostId,
     authenticate: async (request) => Boolean(await uiAuthController?.ensureSessionToken(request, { setHeader: () => undefined })),
     originAllowed: isRequestOriginAllowed,
   });
+  resources.own("serviceForward.stop", () => serviceForward?.stop());
   registerConnectionRoutes(app, connections, uiAuthController?.requireAuth ?? ((_request, _response, next) => next()), { ...connectionPolicy, fetch: constrainedEgress ? egressRuntime.fetch : fetch });
   registerDeviceRoutes(app, createDeviceRegistry(VARIN_DATA_DIR), uiAuthController?.requireAuth ?? ((_request, _response, next) => next()));
   const connectionProxy = connectionPolicy.staticHosts ? attachConnectionProxy({
@@ -2998,6 +3110,7 @@ async function startHost(options: StartWebUiServerOptions): Promise<WebUiServerC
     authenticateUpgrade: (request) => uiAuthController?.resolveAuthContext(request, null, { allowClientAuth: true, allowUrlToken: true }) ?? Promise.resolve(null),
     originAllowed: isRequestOriginAllowed,
   }) : undefined;
+  resources.own("connectionProxy.stop", () => connectionProxy?.stop());
   if (connectionPolicy.ssh) void connections.restore().catch((error) => console.error('[HostConnections]', errorMessage(error)));
   managedTarget.mount(app, {
     isDraining: () => isShuttingDown, documents: documentsAuthority,
@@ -3103,6 +3216,12 @@ async function startHost(options: StartWebUiServerOptions): Promise<WebUiServerC
     port: createObservationPort(kernelClient),
     onError: error => console.error('[ContextObservations] Capture awaits reconciliation:', errorMessage(error)),
   });
+  resources.own("environmentObservations.dispose", async () => {
+    const result = await environmentObservations.dispose();
+    if (result.producerGaps.length || result.retiredGaps.length || result.sources.some(source => source.availability !== 'ready')) {
+      console.warn('[ContextObservations] Host stopped with unaccepted capture identities:', result);
+    }
+  });
   const contextObservationPublication = createContextObservationPublication(kernelClient, {
     getLegacyStore: async workspaceId => await knowledgeStoreExistsForScope(workspaceId) ? getKnowledgeStoreForScope(workspaceId) : null,
     onError: error => console.error('[ContextObservations] Original legacy import awaits recovery:', errorMessage(error)),
@@ -3110,6 +3229,12 @@ async function startHost(options: StartWebUiServerOptions): Promise<WebUiServerC
       { workspaceId: error.workspaceId, runId: owner.runId, reason: error.reason,
         ...(error.cause instanceof Error && 'code' in error.cause && error.cause.code === LEGACY_CHECKPOINT_REQUIRED
           ? { recovery: error.cause.message } : {}) }),
+  });
+  resources.own("contextObservationPublication.close", async () => {
+    const sources = await contextObservationPublication.close();
+    if (sources.some(source => source.state !== 'ready')) {
+      console.warn('[ContextObservations] Original legacy import remains incomplete:', sources);
+    }
   });
   const knowledgeContextRuntime = createKnowledgeContextRuntime({
     recallContextForThread: botRecallContext,
@@ -3132,6 +3257,7 @@ async function startHost(options: StartWebUiServerOptions): Promise<WebUiServerC
     getStore: getKnowledgeStoreForScope,
     getUserStore: getUserKnowledgeStore,
   });
+  resources.own("knowledgeContextRuntime.dispose", () => knowledgeContextRuntime.dispose());
   const recoverLegacyObservations = (): void => {
     void contextObservationPublication.recover().catch(error => {
       console.error('[ContextObservations] Original workspace observations await recovery:', errorMessage(error));
@@ -3200,6 +3326,7 @@ async function startHost(options: StartWebUiServerOptions): Promise<WebUiServerC
   }, { ledger: createSemanticInferenceLedger({ dataDir: VARIN_DATA_DIR, hostId }),
     requests: { kernel: kernelClient, runtime: agentRuntime, egress: egressRuntime,
       onError: () => console.error('[Inference] Original inference receipt requires attention') } });
+  resources.own("semanticInference.close", () => semanticInference.close());
   const memoryInference = createMemoryInference({ kernel: kernelClient, runtime: agentRuntime, models: modelAuthority,
     authority: modelsService, decision: semanticInference, canExecuteScope: canExecuteBotScope,
     validateScope: async scopeId => {
@@ -3231,6 +3358,7 @@ async function startHost(options: StartWebUiServerOptions): Promise<WebUiServerC
       }
     },
   });
+  resources.own("localKnowledgeComponent.dispose", () => localKnowledgeComponent.dispose());
   registerLocalSemanticComponentRoutes(app, { manager: localKnowledgeComponent, requireAuth: uiAuthController.requireAuth,
     allowDownload: deployment?.localInference?.embedding !== false && deployment?.localInference?.componentDownloads !== false });
   const knowledgeEmbedding = createKnowledgeEmbeddingOwner(kernelClient, semanticInference, {
@@ -3243,7 +3371,9 @@ async function startHost(options: StartWebUiServerOptions): Promise<WebUiServerC
       await localKnowledgeEmbedder?.retire?.();
     },
   });
+  resources.own("knowledgeEmbedding.close", () => knowledgeEmbedding.close());
   const unsubscribeKnowledgeEmbedding = modelsService.settings.subscribeEmbedding(() => knowledgeVectors?.refreshAll());
+  resources.own("unsubscribeKnowledgeEmbedding", unsubscribeKnowledgeEmbedding);
   registerEmbeddingRequestRoutes(app, embeddingRequestSettings, uiAuthController.requireAuth);
   const storageService = createStorageService({
     hostId, name: os.hostname(), dataDirectory: VARIN_DATA_DIR,
@@ -3269,10 +3399,15 @@ async function startHost(options: StartWebUiServerOptions): Promise<WebUiServerC
     cache: semanticVectorCache,
     resolveEmbedder: knowledgeEmbedding.resolve,
   });
+  resources.own("knowledgeVectors?.close", () => knowledgeVectors?.close());
   const observeEnvironmentGitStatus = createGitStatusObserver({
     resolveWorkspaceId: (scope) => documentsAuthority.resolveScopeId(scope),
     observe: (event) => environmentObservations.observeGitStatus(event),
     onError: (error) => console.error('[HarnessKnowledge] Git status observer failed:', errorMessage(error)),
+  });
+  resources.own("observeEnvironmentGitStatus.close", async () => {
+    const result = await observeEnvironmentGitStatus.close();
+    if (result.gaps) console.warn('[ContextObservations] Git samples stopped with coverage gaps:', result);
   });
   observeEnvironmentDocumentMutation = (event) => {
     languageSupervisor.observeDocumentMutation(event);
@@ -3287,43 +3422,68 @@ async function startHost(options: StartWebUiServerOptions): Promise<WebUiServerC
       console.error('[HarnessKnowledge] Terminal command projection failed:', errorMessage(error));
     },
   });
+  resources.own("terminalCommandProjector.close", async () => {
+    observeEnvironmentDocumentMutation = () => undefined;
+    const result = await terminalCommandProjector.close();
+    if (result.gap || result.failed) console.warn('[ContextObservations] Terminal projection stopped with coverage gaps:', result);
+  });
 
 
   const unregisterMaterialToolCapability = extensionRuntime.capabilities.register(MATERIAL_SNAPSHOT_CAPABILITY, webRuntimeOwner.current.snapshotCapability);
+  resources.own("unregisterMaterialToolCapability", unregisterMaterialToolCapability);
   const unregisterImagesCapability = extensionRuntime.capabilities.register(IMAGES_CAPABILITY, imageRuntimeOwner.current.capability);
+  resources.own("unregisterImagesCapability", unregisterImagesCapability);
   const unregisterResearchDiscoveryCapability = extensionRuntime.capabilities.register(RESEARCH_DISCOVERY_CAPABILITY, researchDiscoveryOwner.current.capability);
+  resources.own("unregisterResearchDiscoveryCapability", unregisterResearchDiscoveryCapability);
   const unregisterInteractiveUiCapability = extensionRuntime.capabilities.register(INTERACTIVE_UI_CAPABILITY, interactiveUi.capability);
+  resources.own("unregisterInteractiveUiCapability", unregisterInteractiveUiCapability);
   const unregisterWebCapability = extensionRuntime.capabilities.register(WEB_CAPABILITY, webRuntimeOwner.current.capability);
+  resources.own("unregisterWebCapability", unregisterWebCapability);
   const unregisterOfficeCapability = extensionRuntime.capabilities.register(OFFICE_CAPABILITY, officeRuntimeOwner.current.capability);
+  resources.own("unregisterOfficeCapability", unregisterOfficeCapability);
   const unregisterBrowserCapability = extensionRuntime.capabilities.register(BROWSER_CAPABILITY, browserRuntimeOwner.current.capability);
+  resources.own("unregisterBrowserCapability", unregisterBrowserCapability);
   const unregisterExtensionPackageCapability = extensionRuntime.capabilities.register(
     VARIN_EXTENSION_PACKAGES_CAPABILITY, createExtensionPackageOwner({ extensions: extensionRuntime, kernel: kernelClient,
       runtime: agentRuntime, storage: kernelStorageAdapter, resolveLiveSource: liveSources.validate,
       onCleanupError: (operationId, error) => console.error("[Varin Extensions] Package source cleanup failed", operationId, errorMessage(error)) }),
   );
+  resources.own("unregisterExtensionPackageCapability", unregisterExtensionPackageCapability);
   const unregisterRuntimeContractCapability = extensionRuntime.capabilities.register(
     VARIN_RUNTIME_CONTRACTS_CAPABILITY, createRuntimeContractOwner({ extensions: extensionRuntime, kernel: kernelClient }),
   );
+  resources.own("unregisterRuntimeContractCapability", unregisterRuntimeContractCapability);
   const unregisterToolConfirmationCapability = extensionRuntime.capabilities.register(VARIN_TOOL_CONFIRMATION_CAPABILITY, (method, params, context) => {
     if (method !== 'consume') throw new Error('Unknown tool confirmation method');
     requireConfirmedToolInvocation(context, params);
     return null;
   });
+  resources.own("unregisterToolConfirmationCapability", unregisterToolConfirmationCapability);
   const unregisterNestedToolCapability = extensionRuntime.capabilities.register(VARIN_RUNTIME_TOOLS_CAPABILITY, createNestedToolOwner(kernelClient));
+  resources.own("unregisterNestedToolCapability", unregisterNestedToolCapability);
   const unregisterRunDriverCapability = extensionRuntime.capabilities.register(VARIN_AGENT_DRIVER_CAPABILITY, createRunDriverOwner(kernelClient));
+  resources.own("unregisterRunDriverCapability", unregisterRunDriverCapability);
   const unregisterScriptCapability = extensionRuntime.capabilities.register(SCRIPT_CAPABILITY, scriptRuntimeOwner.current.capability);
+  resources.own("unregisterScriptCapability", unregisterScriptCapability);
   const unregisterComputerCapability = extensionRuntime.capabilities.register(COMPUTER_CAPABILITY, computerRuntimeOwner.current.capability);
+  resources.own("unregisterComputerCapability", unregisterComputerCapability);
   const unregisterBotGroupCapability = extensionRuntime.capabilities.register(BOT_GROUP_CAPABILITY, createBotGroupToolOwner(botGroupChats, agentRuntime));
+  resources.own("unregisterBotGroupCapability", unregisterBotGroupCapability);
   const unregisterSettingsCapability = extensionRuntime.capabilities.register(SETTINGS_CAPABILITY, createSettingsToolOwner({ service: settingsService, runtime: agentRuntime,
     localWorkspace: authority => authority.source?.resource_owner.kind === 'local' && authority.source.mode === 'live_root' ? authority.source.workspace_id : null,
   }));
+  resources.own("unregisterSettingsCapability", unregisterSettingsCapability);
   const environmentForwards = createEnvironmentForwardRuntime();
+  resources.own("environmentForwards.dispose", () => environmentForwards.dispose());
   const environmentForwardJobs = createEnvironmentForwardJobRuntime({ kernel: kernelClient, runtime: agentRuntime,
     forwards: environmentForwards, targets: managedRemoteTargets,
     onError: () => console.error('[Environment] Original service forward requires reconciliation') });
+  resources.own("environmentForwardJobs.dispose", () => environmentForwardJobs.dispose());
   const unregisterEnvironmentForwardCapability = extensionRuntime.capabilities.register(ENVIRONMENT_FORWARD_CAPABILITY, environmentForwardJobs.capability);
+  resources.own("unregisterEnvironmentForwardCapability", unregisterEnvironmentForwardCapability);
   environmentForwardJobs.start();
   const unregisterResearchCapability = extensionRuntime.capabilities.register(RESEARCH_CAPABILITY, researchRuntime.capability);
+  resources.own("unregisterResearchCapability", unregisterResearchCapability);
   researchRuntime.start();
   mcpInteractionRuntime.start();
   managedMcpInteractions.start();
@@ -3334,6 +3494,7 @@ async function startHost(options: StartWebUiServerOptions): Promise<WebUiServerC
       workspaceRoot: async workspaceId => (await documentsAuthority.admitWorkspaceRegistration(workspaceId)).canonicalPath,
       manageManaged: createManagedScheduleOwner({ coordinatorHostId: () => agentRuntime.coordinatorHostId,
         withRunAuthority: (runId, source, consume, signal) => agentRuntime.withManagedSourceAuthority(runId, source, consume, signal) }) }));
+  resources.own("unregisterScheduleCapability", unregisterScheduleCapability);
   const unregisterChildIntegrationCapability = extensionRuntime.capabilities.register(CHILD_INTEGRATION_CAPABILITY,
     createIntegrationToolOwner({ runtime: agentRuntime, coordinator: threadIntegrationCoordinator,
       onCleanupError: (_operationId, _error) => console.error('[Integration] Source grant cleanup requires attention'),
@@ -3343,19 +3504,23 @@ async function startHost(options: StartWebUiServerOptions): Promise<WebUiServerC
       openTarget: createIntegrationTargetOpener({ kernel: kernelClient, runtime: agentRuntime, storage: kernelStorageAdapter,
         recovery: foundationalRecoveryEngine, metadataReader: kernelRecoveryStore, resolveLiveSource: liveSources.validate,
         documents: documentsAuthority }) }));
+  resources.own("unregisterChildIntegrationCapability", unregisterChildIntegrationCapability);
   const codeExchangeOwners = { kernel: kernelClient, runtime: agentRuntime, storage: kernelStorageAdapter,
       coordinator: threadIntegrationCoordinator, recovery: foundationalRecoveryEngine, metadataReader: kernelRecoveryStore,
       resolveLiveSource: liveSources.validate, documents: documentsAuthority,
       onCleanupError: () => console.error('[CodeExchange] Original delivery or source cleanup requires retry') };
   const codeExchangeQueue = createCodeExchangeQueue(codeExchangeOwners);
+  resources.own("codeExchangeQueue.dispose", () => codeExchangeQueue.dispose());
   threads.bindCodeExchangeQueue(codeExchangeQueue);
   const unregisterCodeExchangeCapability = extensionRuntime.capabilities.register(CODE_EXCHANGE_CAPABILITY,
     createCodeExchangeOwner({ ...codeExchangeOwners, queue: codeExchangeQueue.owner }));
+  resources.own("unregisterCodeExchangeCapability", unregisterCodeExchangeCapability);
   codeExchangeQueue.start();
   const unregisterDocumentsCapability = extensionRuntime.capabilities.register(
     'workspace.documents',
     createDocumentsCapabilityHandler(documentsAuthority),
   );
+  resources.own("unregisterDocumentsCapability", unregisterDocumentsCapability);
   const unregisterWorkspaceRecoveryCapability = extensionRuntime.capabilities.register(
     'workspace.recovery-primitives',
     createWorkspaceRecoveryCapabilityHandler(context => {
@@ -3363,15 +3528,18 @@ async function startHost(options: StartWebUiServerOptions): Promise<WebUiServerC
       return foundationalRecoveryEngine;
     }, fileRecoveryService),
   );
+  resources.own("unregisterWorkspaceRecoveryCapability", unregisterWorkspaceRecoveryCapability);
   const unregisterSearchCapability = extensionRuntime.capabilities.register(
     'workspace.search',
     createWorkspaceSearchCapabilityHandler(workspaceContentSearch),
   );
+  resources.own("unregisterSearchCapability", unregisterSearchCapability);
   const unregisterLanguageCapability = extensionRuntime.capabilities.register(
     'workspace.language',
     createLanguageCapabilityHandler(languageSupervisor),
     { cleanupMethods: ['unregisterProvider'] },
   );
+  resources.own("unregisterLanguageCapability", unregisterLanguageCapability);
   const runRuntime = createRunRuntime({
     documents: documentsAuthority,
     spawn: kernelProcesses.spawn,
@@ -3379,24 +3547,29 @@ async function startHost(options: StartWebUiServerOptions): Promise<WebUiServerC
     env: process.env,
     isTrusted: workspaceRootGuard,
   });
+  resources.own("process:runRuntime", () => runRuntime.dispose());
   const unregisterTasksCapability = extensionRuntime.capabilities.register(
     'workspace.tasks',
     createWorkspaceTasksCapabilityHandler(runRuntime.tasks),
   );
+  resources.own("unregisterTasksCapability", unregisterTasksCapability);
   const unregisterDebugCapability = extensionRuntime.capabilities.register(
     'workspace.debug',
     createWorkspaceDebugCapabilityHandler(runRuntime.debug),
     { cleanupMethods: ['unregisterAdapter'] },
   );
+  resources.own("unregisterDebugCapability", unregisterDebugCapability);
   const unregisterTestCapability = extensionRuntime.capabilities.register(
     'workspace.test',
     createWorkspaceTestCapabilityHandler(runRuntime.tests),
     { cleanupMethods: ['unregisterProvider'] },
   );
+  resources.own("unregisterTestCapability", unregisterTestCapability);
   await extensionRuntime.start().catch((error) => {
     console.warn('[Varin Extensions] Host reconciliation failed:', error?.message || error);
   });
   const unregisterWorkbenchLayoutService = await registerBuiltinWorkbenchLayoutService(extensionRuntime);
+  resources.own("unregisterWorkbenchLayoutService", unregisterWorkbenchLayoutService);
   // Explicit trusted OS-local handoff. Never opens a network event-ingress API
   // or takes over a Catalog source owner.
   const supervisorJournal = process.env.VARIN_LOCAL_SUPERVISOR === '1'
@@ -3409,6 +3582,7 @@ async function startHost(options: StartWebUiServerOptions): Promise<WebUiServerC
       () => console.warn('[Supervisor] Durable inbox unavailable; accepted pages remain pending'),
       () => { void pluginEventSources.reconcile(); })
     : undefined;
+  resources.own("supervisorInbox.close", () => supervisorInbox?.close());
   // Reconcile committed input before the listeners and live event receivers
   // can advance the same Catalog cursors.
   await supervisorInbox?.initialReplay;
@@ -3505,6 +3679,7 @@ async function startHost(options: StartWebUiServerOptions): Promise<WebUiServerC
       return false;
     },
   });
+  resources.own("relayService.stop", () => relayService.stop());
   if (!gatewayOnly) {
     relayServiceInstance = relayService;
     relayService.registerRoutes(app);
@@ -3611,6 +3786,7 @@ async function startHost(options: StartWebUiServerOptions): Promise<WebUiServerC
     isRequestOriginAllowed,
     rejectWebSocketUpgrade,
   });
+  resources.own("previewProxyRuntime.stop", () => previewProxyRuntime.stop());
   const staticRoutesRuntime = createStaticRoutesRuntime({
     fs,
     path,
@@ -3672,10 +3848,19 @@ async function startHost(options: StartWebUiServerOptions): Promise<WebUiServerC
   let listenersStarting: ReturnType<typeof startupPipelineRuntime.run> | undefined;
   let stopBotGroupChats: ReturnType<typeof botGroupChats.start> | undefined;
   let terminalCommandSubscription: ReturnType<TerminalRuntime['subscribeCommands']> | undefined;
-  let calendarStartup: Promise<void> | undefined;
   let relayReconcileTimer: ReturnType<typeof setInterval> | undefined;
   let stopTask: Promise<void> | undefined;
   let parkCatalogCursor: number | undefined;
+  let validParkCheckpoint = true;
+  resources.own("listener.startup", () => listenersStarting?.catch(() => undefined));
+  resources.own("botGroupChats.stop", () => stopBotGroupChats?.());
+  resources.own("terminalCommandSubscription.dispose", () => terminalCommandSubscription?.dispose());
+  resources.own("process:terminalRuntime", async () => { await terminalRuntime?.shutdown(); terminalRuntime = null; });
+  resources.own("catalog.park-checkpoint", async () => {
+    if (parkCatalogCursor !== undefined) {
+      validParkCheckpoint = await agentRuntime.status().then(status => status.eventCursor === parkCatalogCursor, () => false);
+    }
+  });
   const setExternalIngressEnabled = async (enabled: boolean): Promise<void> => {
     if (!externalIngress) throw new Error('External ingress is not configured');
     if (enabled && isShuttingDown) throw new Error('Application Host is shutting down');
@@ -3734,189 +3919,12 @@ async function startHost(options: StartWebUiServerOptions): Promise<WebUiServerC
       previewProxyRuntime.beginDraining();
       clearInterval(relayReconcileTimer);
       stopTask = (async () => {
-        const shutdown = createShutdownCollector({ deadline, stopOnFailure: true });
-        let validParkCheckpoint = true;
-        await shutdown.run('listener.startup', () => listenersStarting?.catch(() => undefined));
-        await shutdown.run('supervisorInbox.close', () => supervisorInbox?.close());
-        await shutdown.run('externalIngress.close', async () => {
-          unsubscribeExternalIngressRevocation();
-          await externalIngress?.close();
-          const managedStop = await selfHosted.shutdown();
-          if (managedStop.state === 'failed') throw new Error('Self-hosted external access did not stop cleanly');
-        });
-        await shutdown.run('remoteClientAuthRuntime.dispose', () => remoteClientAuthRuntime.dispose());
-        await shutdown.run('unsubscribeTokenizerKernel', () => unsubscribeTokenizerKernel());
-        await shutdown.run('stopTokenizerCollection?.', () => stopTokenizerCollection?.());
-        // Stop timer/watcher producers before their runtime and storage
-        // dependencies begin shutting down.
-        await shutdown.run('unsubscribeProjectTrust', () => unsubscribeProjectTrust());
-        await shutdown.run('managedMcpOwner.current?.close', () => managedMcpOwner.current?.close());
-        await shutdown.run('targetMcpService.close', () => targetMcpService.close());
-        await shutdown.run('targetScheduleReceipts.dispose', () => targetScheduleReceipts.dispose());
-        await shutdown.run('scriptRuntimeOwner.current?.dispose', () => scriptRuntimeOwner.current?.dispose());
-        await shutdown.run('environmentForwardJobs.dispose', () => environmentForwardJobs.dispose());
-        await shutdown.run('environmentForwards.dispose', () => environmentForwards.dispose());
-        await shutdown.run('computerRuntimeOwner.current?.stop', () => computerRuntimeOwner.current?.stop());
-        await shutdown.run('threadNotifications.dispose', () => threadNotifications.dispose());
-        await shutdown.run('contentMaintenance.dispose', () => {removeWorkspaceIdleMaintenance();return contentMaintenance.dispose();});
-        await shutdown.run('runObservers.stop', () => runObservers.stop());
-        await shutdown.run('collaboration.stop', () => collaboration.stop());
-        await shutdown.run('fileObservations.stop', () => fileObservations.stop());
-        await shutdown.run('scheduledTasksRuntime.stop', async () => {
-          await scheduledTasksRuntime.stop();
-          await calendarStartup;
-        });
-        await shutdown.run('botPresence.dispose', () => botPresence.dispose());
-        await shutdown.run('botGroupChats.stop', () => stopBotGroupChats?.());
-        await shutdown.run('botService.dispose', () => botService.dispose());
-        await shutdown.run('pluginEventTransport.close', () => pluginEventTransport.close());
-        await shutdown.run('pluginEventSources.close', () => pluginEventSources.close());
-        await shutdown.run('pluginCredentials.close', () => pluginCredentials.close());
-        await shutdown.run('unregisterRuntimeContractCapability', () => unregisterRuntimeContractCapability());
-        await shutdown.run('unregisterExtensionPackageCapability', () => unregisterExtensionPackageCapability());
-        await shutdown.run('unregisterToolConfirmationCapability', () => unregisterToolConfirmationCapability());
-        await shutdown.run('unregisterNestedToolCapability', () => unregisterNestedToolCapability());
-        await shutdown.run('unregisterRunDriverCapability', () => unregisterRunDriverCapability());
-        await shutdown.run('unregisterComputerCapability', () => unregisterComputerCapability());
-        await shutdown.run('unregisterBotGroupCapability', unregisterBotGroupCapability);
-        await shutdown.run('unregisterSettingsCapability', () => unregisterSettingsCapability());
-        await shutdown.run('unregisterEnvironmentForwardCapability', () => unregisterEnvironmentForwardCapability());
-        await shutdown.run('unregisterScriptCapability', () => unregisterScriptCapability());
-        await shutdown.run('unregisterResearchCapability', () => unregisterResearchCapability());
-        await shutdown.run('researchRuntime.dispose', () => researchRuntime.dispose());
-        await shutdown.run('codeExchangeQueue.dispose', () => codeExchangeQueue.dispose());
-        await shutdown.run('userIntegrations.dispose', () => userIntegrations.dispose());
-        await shutdown.run('managedMcpInteractions.dispose', () => managedMcpInteractions.dispose());
-        await shutdown.run('mcpInteractionRuntime.dispose', () => mcpInteractionRuntime.dispose());
-        await shutdown.run('mcpResourceRuntime.dispose', () => mcpResourceRuntime.dispose());
-        await shutdown.run('mcpTaskRuntime.dispose', () => mcpTaskRuntime.dispose());
-        await shutdown.run('managedTarget.dispose', () => managedTarget.dispose());
-        await shutdown.run('experimentService.detachObservers', () => experimentService.detachObservers());
-        await shutdown.run('unregisterWorkbenchLayoutService', () => unregisterWorkbenchLayoutService());
-        if (ownsExtensionRuntime) await shutdown.run('extensionRuntime.stop', () => extensionRuntime.stop());
-        await shutdown.run('unregisterMaterialToolCapability', () => unregisterMaterialToolCapability());
-        await shutdown.run('unregisterWebCapability', () => unregisterWebCapability());
-        await shutdown.run('unregisterOfficeCapability', () => unregisterOfficeCapability());
-        await shutdown.run('unregisterBrowserCapability', () => unregisterBrowserCapability());
-        await shutdown.run('unregisterImagesCapability', () => unregisterImagesCapability());
-        await shutdown.run('unregisterResearchDiscoveryCapability', () => unregisterResearchDiscoveryCapability());
-        await shutdown.run('unregisterInteractiveUiCapability', () => unregisterInteractiveUiCapability());
-        await shutdown.run('interactiveUi.close', () => interactiveUi.close());
-        await shutdown.run('unregisterChildIntegrationCapability', () => unregisterChildIntegrationCapability());
-        await shutdown.run('unregisterCodeExchangeCapability', () => unregisterCodeExchangeCapability());
-        await shutdown.run('unregisterScheduleCapability', () => unregisterScheduleCapability());
-        await shutdown.run('unregisterDocumentsCapability', () => unregisterDocumentsCapability());
-        await shutdown.run('unregisterWorkspaceRecoveryCapability', () => unregisterWorkspaceRecoveryCapability());
-        await shutdown.run('unregisterSearchCapability', () => unregisterSearchCapability());
-        await shutdown.run('unregisterLanguageCapability', () => unregisterLanguageCapability());
-        await shutdown.run('unregisterTasksCapability', () => unregisterTasksCapability());
-        await shutdown.run('unregisterDebugCapability', () => unregisterDebugCapability());
-        await shutdown.run('unregisterTestCapability', () => unregisterTestCapability());
-        await shutdown.run('terminalCommandSubscription.dispose', () => terminalCommandSubscription?.dispose());
-        // Semantic and graph observers still read Documents and use the kernel
-        // services. Stop them while those owners are alive; otherwise each late
-        // document event can race a disposed mutation authority during shutdown.
-        observeEnvironmentDocumentMutation = () => undefined;
-        await shutdown.run('terminalCommandProjector.close', async () => {
-          const result = await terminalCommandProjector.close();
-          if (result.gap || result.failed) console.warn('[ContextObservations] Terminal projection stopped with coverage gaps:', result);
-        });
-        await shutdown.run('observeEnvironmentGitStatus.close', async () => {
-          const result = await observeEnvironmentGitStatus.close();
-          if (result.gaps) console.warn('[ContextObservations] Git samples stopped with coverage gaps:', result);
-        });
-        await shutdown.run('environmentObservations.dispose', async () => {
-          const result = await environmentObservations.dispose();
-          if (result.producerGaps.length || result.retiredGaps.length || result.sources.some(source => source.availability !== 'ready')) {
-            console.warn('[ContextObservations] Host stopped with unaccepted capture identities:', result);
-          }
-        });
-        await shutdown.run('contextObservationPublication.close', async () => {
-          const sources = await contextObservationPublication.close();
-          if (sources.some(source => source.state !== 'ready')) {
-            console.warn('[ContextObservations] Original legacy import remains incomplete:', sources);
-          }
-        });
-
-        // The organizer is a semantic-inference consumer; fence it before closing that owner.
-        await shutdown.run('memoryOrganizer.dispose', () => memoryOrganizer.dispose());
-        await shutdown.run('unsubscribeNextStepSettings', () => unsubscribeNextStepSettings());
-        await shutdown.run('nextSteps.close', () => nextSteps.close());
-        await shutdown.run('threadTitles.close', () => threadTitles.close());
-        await shutdown.run('modelText.close', () => modelText.close());
-        await shutdown.run('unsubscribeKnowledgeEmbedding', () => unsubscribeKnowledgeEmbedding());
-        await shutdown.run('localKnowledgeComponent.dispose', () => localKnowledgeComponent.dispose());
-        await shutdown.run('knowledgeEmbedding.close', () => knowledgeEmbedding.close());
-        await shutdown.run('delegationModels.close', () => delegationModels.close());
-        await shutdown.run('webRuntime.close', () => webRuntimeOwner.current?.close());
-        await shutdown.run('webRetrievalAssistance.close', () => webRetrievalAssistance.close());
-        await shutdown.run('webFetch.dispose', () => webFetchService.dispose());
-        await shutdown.run('browserResources.dispose', () => browserResources.dispose());
-        await shutdown.run('semanticInference.close', () => semanticInference.close());
-        // Stop producers and drain their receipts while process grants are valid.
-        // One refused exit must not prevent the other domains from shutting down.
-        await shutdown.run('process owners', async () => {
-          const results = await Promise.allSettled([
-            terminalRuntime?.shutdown(), targetSourceQuery.dispose(), languageSupervisor.dispose(), managedLanguageServers.dispose(), runRuntime.dispose(),
-            computerService.dispose(), connections.shutdownAll(),
-          ]);
-          const failures = results.flatMap(result => result.status === 'rejected' ? [result.reason] : []);
-          if (failures.length) throw new AggregateError(failures, 'Process owners did not drain');
-        });
-        terminalRuntime = null;
-        await shutdown.run('mcpSettings.close', () => mcpSettings.close());
-        await shutdown.run('mcpCompositions.close', () => mcpCompositions.close());
-        await shutdown.run('mcpAuthority.close', () => mcpAuthority.close());
-        await shutdown.run('globalMcpProcesses.dispose', () => globalMcpProcesses.dispose());
-        await shutdown.run('languageToolProcesses.dispose', () => languageToolProcesses.dispose());
-        await shutdown.run('documentProcesses.dispose', () => documentProcesses.dispose());
-        await shutdown.run('kernelProcesses.dispose', () => kernelProcesses.dispose());
-        await shutdown.run('externalAgents.close', () => externalAgents.close());
-        await shutdown.run('externalAgentProcesses.dispose', disposeExternalAgentProcesses);
-        await shutdown.run('unsubscribeModelSettings', () => unsubscribeModelSettings());
-        await shutdown.run('unsubscribeMessageTime', unsubscribeMessageTime);
-        await shutdown.run('unsubscribeModels', () => unsubscribeModels());
-        await shutdown.run('stopModelDirectory', () => stopModelDirectory());
-        await shutdown.run('modelsService.authorizations.close', () => modelsService.authorizations.close());
-        await shutdown.run('searchConnectionSettings.close', () => searchConnectionSettings.close());
-        await shutdown.run('unsubscribeModelKernel', () => unsubscribeModelKernel());
-        await shutdown.run('modelExtensions.close', () => modelExtensions.close());
-        await shutdown.run('documentsAuthority.dispose', () => documentsAuthority.dispose());
-        activeDocumentsAuthority = null;
-        await shutdown.run('recovery.dispose', () => foundationalRecoveryEngine.dispose());
-        await shutdown.run('kernelCompute.dispose', () => kernelCompute.dispose());
-        await shutdown.run('kernelStorageAdapter.dispose', () => kernelStorageAdapter.dispose());
-        if (parkCatalogCursor !== undefined) {
-          await shutdown.run('catalog.park-checkpoint', async () => {
-            validParkCheckpoint = await agentRuntime.status().then(status => status.eventCursor === parkCatalogCursor, () => false);
-          });
-        }
-        await shutdown.run('kernelClient?.close', () => kernelClient?.close(deadline));
-        await shutdown.run('knowledgeVectors?.close', () => knowledgeVectors?.close());
-        await shutdown.run('knowledgeContextRuntime.dispose', () => knowledgeContextRuntime.dispose());
-        await shutdown.run('Promise.allSettled', () => Promise.allSettled([...knowledgeStoreLoads.values()]));
-        for (const [workspaceId, store] of knowledgeStores) {
-          await shutdown.run('knowledge.close', () => store.close());
-          if (knowledgeStores.get(workspaceId) === store) knowledgeStores.delete(workspaceId);
-        }
-        await shutdown.run('userKnowledge.load', () => userKnowledgeStoreLoad?.catch(() => null));
-        await shutdown.run('userKnowledge.close', () => userKnowledgeStore?.close());
-        userKnowledgeStore = null;
-        await shutdown.run('egress.close', () => egressRuntime.close());
-        await shutdown.run('http.observations.close', () => httpObservationDrain.close());
-        await shutdown.run('realtimeProxyRuntime.stop', () => realtimeProxyRuntime.stop());
-        await shutdown.run('previewProxyRuntime.stop', () => previewProxyRuntime.stop());
-        await shutdown.run('connectionProxy.stop', () => connectionProxy?.stop());
-        await shutdown.run('desktopMedia.stop', () => desktopMedia.stop());
-        await shutdown.run('serviceForward.stop', () => serviceForward?.stop());
-        await shutdown.run('relayService.stop', () => relayService.stop());
-        await shutdown.run('dictationRuntime?.stop?.', () => dictationRuntime?.stop?.());
-        await shutdown.run('observations.stop', () => observations.stop());
-        await listenerShutdown.gracefulShutdown({ exitProcess: false, deadline, reportOutcome: false });
+        await resources.stop(deadline);
         if (!validParkCheckpoint) throw new Error('Catalog advanced during Host parking');
         reportShutdownOutcome(deadline);
         if (shutdownOptions.exitProcess) process.exit(0);
       })().catch(error => {
+        if (!resources.empty) hostDrainFailed = true;
         reportShutdownOutcome(deadline, error);
         if (shutdownOptions.exitProcess) process.exit(1);
         throw error;
@@ -4002,8 +4010,13 @@ async function startHost(options: StartWebUiServerOptions): Promise<WebUiServerC
         void controller.stop({ exitProcess: false }).finally(() => process.exit(1));
       });
     };
+    const detachParking = () => {
+      process.off('message', onPark);
+      process.off('disconnect', detachParking);
+    };
     process.on('message', onPark);
-    process.once('disconnect', () => process.off('message', onPark));
+    process.once('disconnect', detachParking);
+    resources.own("supervisorParking.detach", detachParking);
     process.send?.({ type: 'varin:supervisor-can-park', launchId: supervisorLaunch }, () => undefined);
   }
   if (externalIngress) {

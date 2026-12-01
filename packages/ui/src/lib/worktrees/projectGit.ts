@@ -65,7 +65,8 @@ export function scopedProjectGitHub(directory: string | null | undefined): GitHu
   const methods = Object.keys(createGitHubHttpAPI({ urls: createRuntimeUrlResolver({ apiBaseUrl: 'http://unused.invalid' }) })) as ProjectGitHubOperation[];
   const api = Object.fromEntries(methods.map(operation => [operation, async (...args: unknown[]) => {
     signal.throwIfAborted();
-    return executeProjectGitHub(location.projectId, location.source, location.selection, operation, args as never);
+    const read = operation === 'prStatus' || operation === 'prContext';
+    return executeProjectGitHub(location.projectId, location.source, location.selection, operation, args as never, read ? signal : undefined);
   }])) as unknown as GitHubAPI;
   github.set(key, api);
   return api;

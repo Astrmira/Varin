@@ -424,24 +424,16 @@ pub(crate) fn reconcile(
                     let owner = runtime.catalog();
                     let catalog = owner.lock().map_err(error)?;
                     let operations = catalog
-                        .pending_external_operations(TOOL)
+                        .pending_run_operations_for_executor(&run_id, TOOL)
                         .map_err(error)?
                         .into_iter()
-                        .map(|id| catalog.operation(&id).map_err(error))
-                        .collect::<Result<Vec<varin_runtime::OperationMetadata>, _>>()?
-                        .into_iter()
-                        .filter(|op| op.run_id == run_id)
+                        .map(|operation| catalog.capture_operation_read(operation))
                         .collect::<Vec<_>>();
                     (catalog.epoch(), operations)
                 };
                 let mut reconciled = Vec::new();
                 let mut unresolved = Vec::new();
-                for operation in operations {
-                    let read = runtime
-                        .catalog()
-                        .lock()
-                        .map_err(error)?
-                        .capture_operation_read(operation);
+                for read in operations {
                     let operation = read.load().map_err(error)?;
                     let admitted: ToolInvocation =
                         serde_json::from_value(operation.intent.clone()).map_err(error)?;

@@ -81,8 +81,11 @@ impl BlobReadTask {
     }
     pub(crate) fn with_text_receipt(mut self,format:Option<crate::text::Format>)->Self {if let Self::Immutable(task)=&mut self{task.text_receipt=format;}self}
 
-    pub(crate) fn params(&self) -> &Value {
-        match self { Self::Immutable(task) => &task.params, Self::File(task) => &task.params }
+    pub(crate) fn authorization_subject(&self) -> std::borrow::Cow<'_, Value> {
+        match self {
+            Self::Immutable(task) => std::borrow::Cow::Borrowed(&task.params),
+            Self::File(task) => std::borrow::Cow::Owned(task.authorization_subject()),
+        }
     }
     pub(crate) fn method(&self) -> &'static str {
         match self { Self::Immutable(_) => "storage.getBlob", Self::File(task) => task.method() }

@@ -69,6 +69,13 @@ pub(crate) fn read_verified_node(conn: &Connection, hash: &str) -> Result<TrieNo
     decode_node(conn, hash).map(|(node, _)| node)
 }
 
+pub(super) fn write_node(conn: &Connection, node: &TrieNode) -> Result<String, KernelError> {
+    let hash = node_hash(node);
+    conn.prepare_cached("INSERT OR IGNORE INTO trie_nodes(hash, children_json, state_json) VALUES (?1, ?2, NULL)")?
+        .execute(params![hash, serde_json::to_string(node)?])?;
+    Ok(hash)
+}
+
 impl Storage {
     /// Select a directory without copying its bodies or sibling tree nodes. The
     /// selected directory becomes a root, so its own mode is not an empty path entry.
@@ -88,15 +95,7 @@ impl Storage {
     }
 
     pub(super) fn store_node(&mut self, node: &TrieNode) -> Result<String, KernelError> {
-        let hash = node_hash(node);
-        self.conn
-            .prepare_cached("INSERT OR IGNORE INTO trie_nodes(hash, children_json, state_json) VALUES (?1, ?2, ?3)")?
-            .execute(params![
-                hash,
-                serde_json::to_string(node)?,
-                Option::<String>::None
-            ])?;
-        Ok(hash)
+        write_node(&self.conn, node)
     }
 
     pub(super) fn empty_root(&mut self) -> Result<String, KernelError> {

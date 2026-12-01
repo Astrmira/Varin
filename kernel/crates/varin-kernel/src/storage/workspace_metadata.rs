@@ -1,7 +1,7 @@
 //! Filesystem metadata in the existing immutable tree store. A private metadata
 //! branch retains its root with the ordinary Storage reference graph. Each
-//! new leaf points to a typed SQLite value. Legacy roots keep their original
-//! encoded leaves so saved pin and result identities remain addressable.
+//! leaf points to a typed SQLite value. The format migration retains aliases
+//! for private roots named by frozen publication candidates.
 //! These roots are never used as a project's file namespace or materialized.
 use super::*;
 use base64::engine::general_purpose::URL_SAFE_NO_PAD;
@@ -14,6 +14,9 @@ mod imports;
 mod changes;
 #[path = "workspace_metadata_pins.rs"]
 mod pins;
+#[path = "workspace_metadata_migration.rs"]
+mod migration;
+pub(super) use migration::{migrate_legacy_roots, resolve_receipt_root};
 #[cfg(test)]
 #[path = "workspace_metadata_upgrade_tests.rs"]
 mod upgrade_tests;
@@ -40,6 +43,16 @@ fn metadata_digest(kind: &str, bytes: &[u8]) -> String {
     format!("sha256-{}", hex::encode(digest.finalize()))
 }
 
+fn store_metadata_payload(conn: &Connection, kind: &str, bytes: &[u8]) -> Result<String, KernelError> {
+    let leaf = super::state_tree::write_node(conn, &TrieNode::WorkspaceMetadata {
+        value_hash: metadata_digest(kind, bytes),
+    })?;
+    conn.prepare_cached(
+        "INSERT OR IGNORE INTO workspace_file_metadata(node_hash, kind, payload) VALUES (?1, ?2, ?3)"
+    )?.execute(params![leaf, kind, bytes])?;
+    Ok(leaf)
+}
+
 pub(super) fn read_metadata_payload(
     conn: &Connection,
     node_hash: &str,
@@ -61,7 +74,6 @@ fn decode_metadata_value<T: serde::de::DeserializeOwned>(
     path: &[String],
     hash: &str,
     node: TrieNode,
-    load_node: impl FnOnce(&str) -> Result<TrieNode, KernelError>,
 ) -> Result<T, KernelError> {
     let bytes = match node {
         TrieNode::WorkspaceMetadata { value_hash } => {
@@ -70,19 +82,6 @@ fn decode_metadata_value<T: serde::de::DeserializeOwned>(
                 return Err(KernelError::Storage("workspace metadata slot type mismatch".into()));
             }
             bytes
-        }
-        TrieNode::Path {
-            state: Some(PathState::Directory { .. }),
-            children: Some(index),
-        } => {
-            let TrieNode::Index { key, left: None, right: None, .. } = load_node(&index)? else {
-                return Err(KernelError::Storage("filesystem metadata leaf has ambiguous payload".into()));
-            };
-            URL_SAFE_NO_PAD
-                .decode(key.strip_prefix("v1-").ok_or_else(|| {
-                    KernelError::Storage("unsupported filesystem metadata encoding".into())
-                })?)
-                .map_err(|_| KernelError::Storage("invalid filesystem metadata payload".into()))?
         }
         _ => return Err(KernelError::Storage("invalid filesystem metadata leaf".into())),
     };
@@ -512,7 +511,7 @@ impl Storage {
         let Some(node) = self.find_path_node(root, path)? else {
             return Ok(None);
         };
-        decode_metadata_value(&self.conn, path, &node, self.load_node(&node)?, |hash| self.load_node(hash))
+        decode_metadata_value(&self.conn, path, &node, self.load_node(&node)?)
             .map(Some)
     }
     fn metadata_set<T: Serialize>(
@@ -523,12 +522,7 @@ impl Storage {
     ) -> Result<String, KernelError> {
         let bytes = serde_json::to_vec(value)?;
         let kind = metadata_kind(path)?;
-        let leaf = self.store_node(&TrieNode::WorkspaceMetadata {
-            value_hash: metadata_digest(kind, &bytes),
-        })?;
-        self.conn.prepare_cached(
-            "INSERT OR IGNORE INTO workspace_file_metadata(node_hash, kind, payload) VALUES (?1, ?2, ?3)"
-        )?.execute(params![leaf, kind, bytes])?;
+        let leaf = store_metadata_payload(&self.conn, kind, &bytes)?;
         self.graft_tree_node(root, path, Some(&leaf), true, true)
     }
 

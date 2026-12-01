@@ -603,6 +603,7 @@ impl Kernel {
             ));
         }
         use crate::storage::capture_resources::CaptureRequest;
+        use crate::storage::file_reads::FileReadQuery;
         let mut effect = None;
         let mut recovery_conflicts = None;
         let mut file_recovery = None;
@@ -624,7 +625,7 @@ impl Kernel {
                     .map_err(|error| KernelError::Protocol(format!("invalid {method} params: {error}")))?);
                 None
             }
-            "file.writeText" => None,
+            "file.writeText" | "file.read" | "file.read.check" => None,
             _ => { validate_method_params(method, &params_value)?; None }
         };
         let request_epoch = request
@@ -770,6 +771,13 @@ impl Kernel {
             return Ok(None);
         }
         let host_generation = self.host_generation.as_deref().unwrap_or_default();
+        if matches!(method, "file.read" | "file.read.check") {
+            let query = FileReadQuery::decode(method, &params_value)?;
+            let (grant, _) = storage.authorize_subject(grant_id, &self.epoch, host_id, host_generation, method, &query.authorization_subject())?;
+            let task = storage.prepare_file_read_query(query, &grant, cancellation, method == "file.read.check")?;
+            self.spawn_blob_read(crate::storage::blob_reads::BlobReadTask::File(task), BlobReadReply::Wire(request.clone()), completions)?;
+            return Ok(None);
+        }
         let (authorized_grant, authorized_params) = if effect.is_some() || capture.is_some()
             || file_recovery.is_some() || recovery_conflicts.is_some() {
             let (grant, _) = storage.authorize_subject(grant_id, &self.epoch, host_id, host_generation, method, &params_value)?;
@@ -863,12 +871,6 @@ impl Kernel {
             let task =
                 storage.prepare_blob_read(&authorized_params, &authorized_grant, cancellation)?;
             self.spawn_blob_read(task, BlobReadReply::Wire(request.clone()), completions)?;
-            return Ok(None);
-        }
-        if matches!(method, "file.read" | "file.read.check") {
-            let mut task=storage.prepare_file_read(&authorized_params,&authorized_grant,cancellation)?;
-            if method == "file.read.check" { task=task.regular_identity(); }
-            self.spawn_blob_read(crate::storage::blob_reads::BlobReadTask::File(task),BlobReadReply::Wire(request.clone()),completions)?;
             return Ok(None);
         }
         if method == "working.result.publish" {
@@ -1377,24 +1379,26 @@ impl Kernel {
         let _ = &mut task;
         let cancellation = task.cancellation();
         let retention = task.retain_worker();
+        let identity_check = task.method() == "file.read.check";
         let completed = completions.clone();
-        self.file_workers
-            .retain(|(_, worker)| !worker.is_finished());
-        let worker = thread::Builder::new()
-            .name("blob-read".into())
-            .spawn(move || {
-                let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| task.run()))
-                    .unwrap_or_else(|_| {
-                        Err(KernelError::Storage("blob read worker panicked".into()))
-                    });
-                let _ = completed.send(WorkerRequest::BlobReadDone {
-                    reply,
-                    task,
-                    result,
-                });
-                drop(retention);
-            })?;
-        self.file_workers.push((cancellation, worker));
+        let read = move || {
+            let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| task.run()))
+                .unwrap_or_else(|_| Err(KernelError::Storage("blob read worker panicked".into())));
+            let _ = completed.send(WorkerRequest::BlobReadDone { reply, task, result });
+            drop(retention);
+        };
+        if identity_check {
+            // Retrieval admission checks identity only. Hashing file bodies can
+            // take much longer, and keeps its own worker route below.
+            let pool = Self::file_io_pool(&mut self.file_io_pool)?;
+            let worker = pool.submit_tracked(read);
+            self.file_io_jobs.retain(|(_, job)| !job.is_finished());
+            self.file_io_jobs.push((cancellation, worker));
+        } else {
+            self.file_workers.retain(|(_, worker)| !worker.is_finished());
+            let worker = thread::Builder::new().name("blob-read".into()).spawn(read)?;
+            self.file_workers.push((cancellation, worker));
+        }
         Ok(())
     }
     fn complete_blob_read(
@@ -1408,13 +1412,13 @@ impl Kernel {
             .storage
             .as_mut()
             .ok_or_else(|| KernelError::Storage("kernel stopped".into()))?;
-        let (grant, _) = storage.authorize(
+        let (grant, _) = storage.authorize_subject(
             request["grantId"].as_str(),
             &self.epoch,
             self.host_id.as_deref().unwrap_or(""),
             self.host_generation.as_deref().unwrap_or(""),
             task.method(),
-            task.params(),
+            &task.authorization_subject(),
         )?;
         if request["epoch"].as_str() != Some(&self.epoch)
             || revoked

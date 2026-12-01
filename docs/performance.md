@@ -27,6 +27,7 @@ Measure changes by user-perceived outcomes: streaming smoothness, action respons
 ### Catalog and Host memory
 
 - Recovery selects unfinished work, retained ownership and pending receipt repairs through SQLite indexes. It captures their row IDs inside the recovery transaction and reads each body immediately before processing it. A child receipt can settle another selected operation in the same transaction.
+- Memory and plan reconciliation use the operations index for the original Run. The query filters by executor and returns the pending operation metadata in one pass. The worker loads retained content after releasing the Catalog lock.
 - Prepared context transforms belong to the Run compiler. Each Catalog reader keeps its most recent branch inspection and streams the ancestry metadata needed for a cache miss. Both can reconstruct their views from the durable checkpoint.
 - The active Runtime reuses its frozen model request when recording dispatch and completion. Recovery loads the request from the durable checkpoint when it needs to resume or reconcile an exchange.
 - The Document Registry coalesces unsaved edits per workspace and reuses hashes for unchanged buffers. Recovery barriers require a fresh publication, and Agent input capture publishes the exact buffers it pins.

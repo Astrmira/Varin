@@ -15,6 +15,9 @@ Before sending, the Host deduplicates tokens and groups them by their registered
 environment. It removes producer-supplied Host routing fields and constructs the native Thread/branch
 deep link from the registered Host key. This prevents the notification producer from substituting a
 navigation Host. Revoking registration uses authenticated `DELETE /api/push/apns-token`.
+The mobile app records each registration in device secure storage before sending it. With native
+notifications disabled, it requests revocation when the original authenticated connection becomes
+active or reachable again. It clears an entry after the Host acknowledges deletion.
 
 ## Notification content and visibility
 

@@ -141,7 +141,7 @@ impl Storage {
         let grant = self.require_result_scope(grant_id, workspace)?;
         let candidate_id = required(params, "candidateOperationId")?;
         let operation = self.operation_get(&json!({"operationId":candidate_id}))?;
-        let candidate = operation["result"].clone();
+        let mut candidate = operation["result"].clone();
         Self::require_native_candidate(&candidate)?;
         if operation["kind"] != "working.result.prepare"
             || operation["state"] != "committed"
@@ -166,6 +166,15 @@ impl Storage {
                 return Err(KernelError::Authorization(
                     "working result candidate belongs to another actor".into(),
                 ));
+            }
+        }
+        // A prepared operation keeps its original receipt. Resolve only its
+        // private metadata roots against the migrated pin graph for execution.
+        if let Some(filesystem) = candidate.get_mut("filesystem") {
+            for key in ["root", "baseRoot"] {
+                if let Some(root) = workspace_metadata::resolve_receipt_root(&self.conn, required(filesystem, key)?)? {
+                    filesystem[key] = json!(root);
+                }
             }
         }
         Ok(candidate)

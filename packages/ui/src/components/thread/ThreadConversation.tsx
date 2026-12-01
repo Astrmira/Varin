@@ -71,7 +71,7 @@ import { removeDraftImage, updateDraftImage } from '@/components/chat/composer/i
 import { prepareAnnotatedImages } from '@/lib/images/annotations';
 import { prepareDraftMarkerImages, hasDraftInlineImages, convertDraftMarkerImagesToFiles } from '@/lib/agent-runtime/draftImages';
 import { removeDraftFile, attachmentImageReferences, selectThreadFiles, prepareThreadFiles } from '@/lib/agent-runtime/fileAttachments';
-import { submitDraftOnce } from '@/lib/agent-runtime/draftSubmission';
+import { captureDraftReceipt, submitDraftOnce } from '@/lib/agent-runtime/draftSubmission';
 import { ThreadFileDrafts } from './ThreadAttachments';
 import { useI18n } from '@/lib/i18n';
 import { runFailureMessage } from '@/lib/agent-runtime/runFailure';
@@ -711,9 +711,9 @@ export function ThreadConversation({ api, identity, onBranchCreated, initialWork
         if (pending || !draft.firstSend && sendDisabled) return;
         try {
         const settings = useUIStore.getState();
-        const request = draft.firstSend ?? { key: crypto.randomUUID(), status: 'sending' as const, editorText: text, text: projectedText,
+        const request = draft.firstSend ?? { ...captureDraftReceipt(draft), key: crypto.randomUUID(), status: 'sending' as const, text: projectedText,
           images: requestImages, imageObjects: draft.markerObjects, files: draft.files ?? [], directoryImportIds, selectedAttachments: draft.selectedAttachments, referenceScope, model: { providerId, modelId, thinkingLevel, ...(temperature === undefined ? {} : { temperature }) }, ...(!botSurface && !snapshot?.thread.bot_id && !delegated ? { agent } : {}), workspacePath,
-          sourceSelection: draft.sourceSelection, sourceDisabled: draft.sourceDisabled, attachmentImageReferences: draftAttachmentImageReferences(draft), editorContext, inlineContext, markerObjectIds: draft.markerObjects?.map(object => object.id), markerOccurrenceIds: draft.references?.filter(reference => reference.target.kind === 'quote' || reference.target.kind === 'image').map(reference => reference.id), ...freezeDraftContentReferences(draft), ...composerInputReferences(text, draft.references, referenceScope),
+          sourceSelection: draft.sourceSelection, sourceDisabled: draft.sourceDisabled, attachmentImageReferences: draftAttachmentImageReferences(draft), editorContext, inlineContext, ...freezeDraftContentReferences(draft), ...composerInputReferences(text, draft.references, referenceScope),
           ...(draft.goalArmed && text.trim() ? { goalObjective: text.trim(), ...(settings.sessionGoalDefaultBudgetEnabled ? { goalBudget: settings.sessionGoalDefaultBudget } : {}) } : {}) };
         tapHaptic();
         handoff.submit(request.key, draftKey, handoff.captureDraft());
@@ -765,7 +765,7 @@ export function ThreadConversation({ api, identity, onBranchCreated, initialWork
           const goalSettings = useUIStore.getState();
           const goal = !botSurface && draft.goalArmed && !active && !delegated && text.trim() ? { goalObjective: text.trim(),
             ...(goalSettings.sessionGoalDefaultBudgetEnabled ? { goalBudget: goalSettings.sessionGoalDefaultBudget } : {}) } : {};
-          pendingInput.current = { fingerprint, directoryImportIds, editorText: text, editorImages: requestImages, markerObjectIds: draft.markerObjects?.map(object => object.id), markerOccurrenceIds: draft.references?.filter(reference => reference.target.kind === 'quote' || reference.target.kind === 'image').map(reference => reference.id), fileIds: files.map(file => file.id), selectedAttachmentIds: draft.selectedAttachments?.map(file => file.id), editorContext, inlineContext, preparedSource: sourceForInput, ...goal, status: 'sending', ...(active ? { kind: 'enqueue' as const, input: queued }
+          pendingInput.current = { ...captureDraftReceipt(draft), fingerprint, directoryImportIds, editorImages: requestImages, editorContext, inlineContext, preparedSource: sourceForInput, ...goal, status: 'sending', ...(active ? { kind: 'enqueue' as const, input: queued }
             : delegated ? { kind: 'continue' as const, input: continuation } : { kind: 'submit' as const, input: submit }) };
         }
         const original = pendingInput.current;

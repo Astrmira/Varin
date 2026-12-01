@@ -45,13 +45,23 @@ pub(crate) const CATALOG_SCHEMA: &str = "CREATE TABLE IF NOT EXISTS metadata (ke
      CREATE INDEX IF NOT EXISTS domain_record_refs_hash ON domain_record_refs(object_hash);";
 
 pub(crate) const LEGACY_CATALOG_USER_VERSION: i64 = 16;
-pub(crate) const CATALOG_USER_VERSION: i64 = 17;
+pub(crate) const TYPED_METADATA_USER_VERSION: i64 = 17;
+pub(crate) const CATALOG_USER_VERSION: i64 = 18;
 pub(crate) const WORKSPACE_METADATA_SCHEMA: &str =
     "CREATE TABLE workspace_file_metadata (
         node_hash TEXT PRIMARY KEY REFERENCES trie_nodes(hash) ON DELETE CASCADE,
         kind TEXT NOT NULL CHECK (kind IN ('binding', 'inode', 'directory', 'links')),
         payload BLOB NOT NULL
     )";
+
+// Only private filesystem receipts can resolve these aliases. The replacement
+// root is owned by its branch or pins, so an alias never retains a tree by itself.
+pub(crate) const WORKSPACE_METADATA_ROOTS_SCHEMA: &str =
+    "CREATE TABLE workspace_metadata_roots (
+        old_root TEXT PRIMARY KEY,
+        root_hash TEXT NOT NULL REFERENCES trie_nodes(hash) ON DELETE CASCADE
+    );
+    CREATE INDEX workspace_metadata_roots_target ON workspace_metadata_roots(root_hash)";
 
 // Rebuildable query accelerators do not change stored records or their format.
 // Root admission must visit pending file work, not every historical pipe write.
@@ -104,6 +114,7 @@ pub(crate) const REQUIRED_TABLES: &[&str] = &[
     "root_parents",
     "trie_nodes",
     "workspace_file_metadata",
+    "workspace_metadata_roots",
 ];
 
 pub(crate) const REQUIRED_INDEXES: &[&str] = &[
@@ -125,10 +136,12 @@ pub(crate) const REQUIRED_INDEXES: &[&str] = &[
     "recovery_turns_workspace",
     "revisions_root",
     "root_blobs_blob",
+    "workspace_metadata_roots_target",
 ];
 
 pub(crate) const REQUIRED_COLUMNS: &[(&str, &[&str])] = &[
     ("workspace_file_metadata", &["node_hash", "kind", "payload"]),
+    ("workspace_metadata_roots", &["old_root", "root_hash"]),
     (
         "process_records",
         &[

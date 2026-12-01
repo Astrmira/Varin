@@ -70,6 +70,7 @@ export interface DraftSelectedAttachment { id: string; host: number; filename: s
 export interface ThreadFirstSend extends ContentReferenceInput {
   directoryImportIds?: readonly string[];
   imageObjects?: readonly ComposerMarkerObject[];
+  materials?: ReadonlyArray<{ snapshotId: string }>;
   attachmentImageReferences?: Record<string, number>;
   markerObjectIds?: readonly string[];
   markerOccurrenceIds?: readonly string[];

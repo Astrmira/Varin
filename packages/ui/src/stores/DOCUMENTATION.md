@@ -102,8 +102,9 @@ Centralized PR cache keyed by a collision-safe tuple of runtime, directory, bran
 
 - Each entry stores PR status payload, loading/error state, initial-resolution flag, refresh timestamps, watch count, runtime params, and resolved identity.
 - `ensureEntry()` initializes lazily; `setParams()` attaches runtime context and advances entry revision so stale queued/successful/failed requests cannot overwrite a newer authority.
-- `startWatching()` / `stopWatching()` are for live visible PR consumers only; `refreshTargets()` handles one-shot multi-target bootstrap without enabling live watches.
-- Runtime reset disposes timers, watchers, API refs, and request ownership while keeping inert namespaced snapshots isolated.
+- `startWatching()` subscribes a live visible PR consumer and returns its cleanup; `refreshTargets()` handles one-shot multi-target bootstrap.
+- The active Host session owns PR timers, queued reads and request deduplication. Endpoint reset drops view subscriptions and API references while keeping cached display values scoped to their original connection.
+- Git and PR panels read repository remotes from the same Host session query. A refresh after removing a remote supersedes any earlier read and updates both panels.
 - Persisted cache is versioned, TTL-filtered, and bounded for page-refresh continuity only (not background syncing).
 
 ## Ownership Rules

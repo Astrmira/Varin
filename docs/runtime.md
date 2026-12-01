@@ -162,6 +162,7 @@ deployment.
 
 ## Graceful Shutdown & Cold Backup
 
+- The Application Host registers producers, process owners, and storage owners as it acquires them. Failed startup drains the owners already created in the same dependency order as ordinary shutdown. Once those owners stop, an embedded caller can retry startup in the same process.
 - Host shutdown immediately enters `draining` (revoking readiness and rejecting new executions while allowing reads, cancels, and receipt cleanup) under a single monotonic `VARIN_SHUTDOWN_TIMEOUT_MS` deadline (default 10s; exit code 143 on graceful SIGTERM, 1 on incomplete drain without closing active DB writers early).
 - Cold backup preserves WAL, ContentStore, and identities with startup fencing enabled by default on restored copies ([ops/cold-backup.md](ops/cold-backup.md)).
 - On restart, prepared-but-undispatched requests may proceed; dispatched requests with unknown outcomes never auto-replay.

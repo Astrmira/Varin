@@ -143,7 +143,7 @@ impl Reader<'_> {
         let Some((hash, node)) = self.path_node(root, path)? else {
             return Ok(None);
         };
-        decode_metadata_value(self.connection, path, &hash, node, |hash| self.node(hash)).map(Some)
+        decode_metadata_value(self.connection, path, &hash, node).map(Some)
     }
     pub fn metadata(
         &self,

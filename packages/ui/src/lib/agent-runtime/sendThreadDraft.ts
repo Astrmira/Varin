@@ -18,7 +18,10 @@ const preparations = new Map<string, Preparation>();
 
 /** An explicit first send owns creation and preparation, even if its composer is no longer mounted. */
 export function sendThreadDraft(api: ThreadsAPI, draftKey: string, request: ThreadFirstSend): Promise<string | undefined> {
-  return submitDraftOnce('thread-first', draftKey, () => sendOriginalDraft(api, draftKey, request));
+  const snapshot = request.materials ? request : {
+    ...request, materials: useThreadDraftStore.getState().drafts[draftKey]?.materials.map(({ snapshotId }) => ({ snapshotId })) ?? [],
+  };
+  return submitDraftOnce('thread-first', draftKey, () => sendOriginalDraft(api, draftKey, snapshot));
 }
 
 async function sendOriginalDraft(api: ThreadsAPI, draftKey: string, request: ThreadFirstSend): Promise<string | undefined> {
@@ -83,7 +86,7 @@ async function sendOriginalDraft(api: ThreadsAPI, draftKey: string, request: Thr
       const attachments = await prepareThreadFiles(api, identity, draftKey, request.files);
       const images = await prepareDraftMarkerImages({ images: request.images, markerObjects: request.imageObjects }, api);
       assertHost();
-      const materials = read().materials.map(({ snapshotId }) => ({ snapshotId }));
+      const materials = [...(request.materials ?? [])];
       const quotedFiles = await prepareQuotedFiles({ contentReferences: request.contentReferences, contentReferenceOccurrences: request.contentReferenceOccurrences, attachments: [...attachments.map(({ ref }) => ({ ref })), ...selected], attachmentImageReferences: { ...request.attachmentImageReferences, ...attachmentImageReferences(request.files, attachments).attachmentImageReferences } }, identity, input => api.attachments.upload(identity, input), api, request.imageObjects);
       assertHost();
       const directoryInput = await prepareDirectoryImports(api, draftKey, identity, request.directoryImportIds,

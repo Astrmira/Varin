@@ -6,10 +6,70 @@ use super::file_resources::{
     file_mode, resolve_admitted_resource, FileState,
 };
 use super::*;
+use crate::protocol_generated::{KernelFileReadCheckParams, KernelFileReadParams};
+use crate::text::stream::{self, PageRequest};
+
+pub(crate) struct FileReadQuery {
+    workspace_id: Option<String>,
+    root_id: String,
+    path: String,
+    lease_id: Option<String>,
+    max_read_bytes: Option<u64>,
+    page: PageRequest,
+    encoding: Option<String>,
+    default_encoding: Option<String>,
+}
+
+impl FileReadQuery {
+    pub(crate) fn decode(method: &str, params: &Value) -> Result<Self, KernelError> {
+        use serde::Deserialize;
+        let invalid = |error| KernelError::Protocol(format!("invalid {method} params: {error}"));
+        let request = if method == "file.read.check" {
+            let check = KernelFileReadCheckParams::deserialize(params).map_err(invalid)?;
+            KernelFileReadParams {
+                workspace_id: check.workspace_id, root_id: check.root_id, path: check.path,
+                encoding: None, default_encoding: None, start_line: None, end_line: None,
+                raw: None, offset: None, length: None,
+            }
+        } else {
+            KernelFileReadParams::deserialize(params).map_err(invalid)?
+        };
+        let offset = request.offset.and_then(|value| u64::try_from(value).ok()).unwrap_or(0);
+        let length = request.length.map(u64::try_from).transpose()
+            .map_err(|_| KernelError::Operation("Invalid byte range".into()))?;
+        let line = |value| u64::try_from(value).unwrap_or(0);
+        let lines = super::line_reads::LineRead::validate(request.start_line.map(line), request.end_line.map(line), offset, length)?;
+        Ok(Self {
+            workspace_id: Some(request.workspace_id), root_id: request.root_id, path: request.path,
+            lease_id: None, max_read_bytes: None,
+            page: PageRequest { offset, length, lines, raw: request.raw.unwrap_or(false) },
+            encoding: request.encoding, default_encoding: request.default_encoding,
+        })
+    }
+
+    fn from_internal(params: &Value) -> Result<Self, KernelError> {
+        let string = |key: &str| params[key].as_str().map(str::to_owned);
+        let root_id = string("rootId").ok_or_else(|| KernelError::Authorization("Physical source root is missing".into()))?;
+        let path = string("path").ok_or_else(|| KernelError::Operation("File path is missing".into()))?;
+        super::line_reads::LineRead::from_params(params)?;
+        if params.get("length").is_some_and(|value| !value.is_u64()) {
+            return Err(KernelError::Operation("Invalid byte range".into()));
+        }
+        Ok(Self {
+            workspace_id: string("workspaceId"), root_id, path,
+            lease_id: string("leaseId"), max_read_bytes: params["maxReadBytes"].as_u64(),
+            page: PageRequest::from_params(params), encoding: string("encoding"), default_encoding: string("defaultEncoding"),
+        })
+    }
+
+    pub(crate) fn authorization_subject(&self) -> Value {
+        json!({"workspaceId":self.workspace_id,"rootId":self.root_id,"path":self.path})
+    }
+}
 
 pub(crate) struct FileReadTask {
     _native_retention:Option<Arc<super::native_sources::NativeReadRetention>>,
-    pub params: Value,
+    query: FileReadQuery,
     pub cancellation: Arc<AtomicBool>,
     root: FileRoot,
     text_receipts: super::text_formats::Snapshot,
@@ -50,6 +110,7 @@ pub(super) fn unchanged(before: &fs::Metadata, after: &fs::Metadata) -> io::Resu
     Ok(same)
 }
 impl FileReadTask {
+    pub(crate) fn authorization_subject(&self) -> Value { self.query.authorization_subject() }
     pub(crate) fn with_observed_version(mut self, version: Option<String>) -> Self { self.expected_version = version; self }
     pub(crate) fn with_text_receipts(mut self, allowed: bool)->Self {self.use_text_receipts=allowed; self}
 
@@ -127,7 +188,7 @@ impl FileReadTask {
         if self.identity_only {
             return Ok(canonical);
         }
-        let selected = self.params["leaseId"].as_str();
+        let selected = self.query.lease_id.as_deref();
         if let Some(id) = selected {
             let held = self
                 .leases
@@ -181,7 +242,7 @@ impl FileReadTask {
                 ));
             }
         }
-        let requested = self.params["path"].as_str().expect("admitted path");
+        let requested = self.query.path.as_str();
         let resource = resolve_admitted_resource(&self.root, requested, &self.grant, false)?;
         let canonical = self.canonical(&resource.absolute)?;
         if self.identity_only {
@@ -273,27 +334,15 @@ impl FileReadTask {
         if !before.is_file() || !unchanged(metadata.as_ref().unwrap(), &before)? {
             return Err(KernelError::Operation("File changed before read".into()));
         }
-        if self.retained_lease && self.params["maxReadBytes"].as_u64().is_some_and(|maximum| before.len() > maximum) {
+        if self.retained_lease && self.query.max_read_bytes.is_some_and(|maximum| before.len() > maximum) {
             return Err(KernelError::Execution(varin_runtime::execution::ExecutionError::new(
                 "document-too-large", "Document is too large to read",
             )));
         }
-        let start = self.params["offset"]
-            .as_u64()
-            .unwrap_or(0)
-            .min(before.len());
-        let length = self
-            .params
-            .get("length")
-            .map(|value| {
-                value
-                    .as_u64()
-                    .ok_or_else(|| KernelError::Operation("Invalid byte range".into()))
-            })
-            .transpose()?
-            .unwrap_or(before.len().saturating_sub(start));
+        let page = self.query.page;
+        let length = page.length.unwrap_or(before.len().saturating_sub(page.offset));
         if self.response
-            && super::line_reads::LineRead::from_params(&self.params)?.is_none()
+            && page.lines.is_none()
             && length > MAX_BLOB_RESPONSE_BYTES as u64
         {
             return Err(KernelError::Operation(
@@ -305,8 +354,10 @@ impl FileReadTask {
         let mut hash = Sha256::new();
         let mut position = 0u64;
         let mut original = self.retained_lease.then(Vec::new);
-        let mut utf8_page = (!self.retained_lease && self.params["raw"] != true).then(|| crate::text::stream::Utf8Page::new(&self.params,before.len()));
-        let mut probe=crate::text::Probe::with_encoding(self.params["encoding"].as_str(),self.params["defaultEncoding"].as_str());
+        let mut utf8_page = (!self.retained_lease && !page.raw).then(|| stream::Utf8Page::new(page, before.len()));
+        let encoding = self.query.encoding.as_deref();
+        let default_encoding = self.query.default_encoding.as_deref();
+        let mut probe = crate::text::Probe::with_encoding(encoding, default_encoding);
         let mut buffer = [0u8; 128 * 1024];
         while position < before.len() {
             self.check()?;
@@ -363,15 +414,15 @@ impl FileReadTask {
             return Ok(PreparedFileRead { value: Value::Null, state, resource: canonical, bytes: original, identity });
         }
         let version = super::file_mutations::observation_version(self.expected_version.as_deref(),
-            self.params["rootId"].as_str().expect("admitted root"),
+            &self.root.root_id,
             &resource.path,
             &state,
         )?;
-        let selected=if self.use_text_receipts {self.text_receipts.format(&resource.path,&content_hash).cloned().map(Ok)} else {None}.unwrap_or_else(||probe.finish(self.params["encoding"].as_str(),self.params["defaultEncoding"].as_str()));
-        let selected=crate::text::stream::validate(&mut file,selected,&||self.check())?;
+        let selected=if self.use_text_receipts {self.text_receipts.format(&resource.path,&content_hash).cloned().map(Ok)} else {None}.unwrap_or_else(||probe.finish(encoding, default_encoding));
+        let selected=stream::validate(&mut file,selected,&||self.check())?;
         let mut content=match (utf8_page,selected) {
-            (Some(page),Ok(format)) if format.encoding=="utf-8" => page.finish(&self.params,position,&format,&||self.check())?,
-            (_,format) => crate::text::stream::page(&mut file,position,&self.params,format,&||self.check())?,
+            (Some(captured),Ok(format)) if format.encoding=="utf-8" => captured.finish(page,position,&format,&||self.check())?,
+            (_,format) => stream::page_with_request(&mut file,position,page,format,&||self.check())?,
         };
         content["hash"]=json!(content_hash);
         let version=content["format"]["encoding"].as_str().map(|encoding|super::file_mutations::text_read_version(&version,encoding)).unwrap_or(version);
@@ -381,7 +432,7 @@ impl FileReadTask {
             return Err(KernelError::Operation("file changed while reading text page".into()));
         }
         Ok(PreparedFileRead {
-            value: json!({"path":self.params["path"],"source":{"rootId":self.params["rootId"]},
+            value: json!({"path":requested,"source":{"rootId":self.root.root_id},
             "missing":false,"readVersion":version,"content":content}),
             bytes: None, identity: None,
             state,
@@ -396,51 +447,54 @@ impl Storage {
         grant: &Grant,
         cancellation: Arc<AtomicBool>,
     ) -> Result<FileReadTask, KernelError> {
-        self.prepare_file_read_inner(params, grant, cancellation, true, false)
+        self.prepare_file_read_inner(FileReadQuery::from_internal(params)?, grant, cancellation, true, false, false)
     }
+
+    pub(crate) fn prepare_file_read_query(&self, query: FileReadQuery, grant: &Grant, cancellation: Arc<AtomicBool>, identity: bool) -> Result<FileReadTask, KernelError> {
+        self.prepare_file_read_inner(query, grant, cancellation, true, false, identity)
+    }
+
     pub(super) fn prepare_retained_mutation_read(&self, params: &Value, grant: &Grant, cancellation: Arc<AtomicBool>, version: &str, recovery: bool) -> Result<FileReadTask, KernelError> {
-        let mut task = self.prepare_file_read_inner(params, grant, cancellation, false, true)?;
+        let mut task = self.prepare_file_read_inner(FileReadQuery::from_internal(params)?, grant, cancellation, false, true, false)?;
         task.expected_version = (!version.is_empty()).then(|| version.to_owned());
         task.recovery_metadata = recovery;
         Ok(task)
     }
     fn prepare_file_read_inner(
         &self,
-        params: &Value,
+        query: FileReadQuery,
         grant: &Grant,
         cancellation: Arc<AtomicBool>,
         response: bool,
         retained_lease: bool,
+        regular_only: bool,
     ) -> Result<FileReadTask, KernelError> {
-        let root_id = params["rootId"]
-            .as_str()
-            .ok_or_else(|| KernelError::Authorization("Physical source root is missing".into()))?;
-        let requested = params["path"]
-            .as_str()
-            .ok_or_else(|| KernelError::Operation("File path is missing".into()))?;
-        let path = super::file_resources::resource_path(&self.admitted_file_root(root_id, grant)?, requested, grant, false)?;
+        let root = self.admitted_file_root(&query.root_id, grant)?;
+        let path = super::file_resources::resource_path(&root, &query.path, grant, false)?;
         if !path_allowed(grant, &path) {
             return Err(KernelError::Authorization(
                 "File read is outside grant scope".into(),
             ));
         }
-        if let Some(id) = params["leaseId"].as_str() {
+        if let Some(id) = query.lease_id.as_deref() {
             if retained_lease {
-                self.assert_retained_canonical_file_lease(grant, root_id, &[], id)?;
-            } else { self.active_file_worker_lease(grant, root_id, id)?; }
+                self.assert_retained_canonical_file_lease(grant, &query.root_id, &[], id)?;
+            } else { self.active_file_worker_lease(grant, &query.root_id, id)?; }
         }
         let task = FileReadTask {
-            _native_retention:self.retain_native_reader(root_id)?,
-            params: params.clone(),
+            _native_retention:self.retain_native_reader(&query.root_id)?,
+            text_receipts: if regular_only || retained_lease || query.page.raw && query.page.lines.is_none() {
+                Default::default()
+            } else { self.text_format_for_path(grant, &root, &path)? },
+            use_text_receipts: query.encoding.as_deref().is_none_or(|encoding| encoding == "auto"),
+            query,
             cancellation,
-            root: self.admitted_file_root(root_id, grant)?,
-            text_receipts:if retained_lease || params["raw"] == true && params.get("startLine").is_none() { Default::default() } else { self.text_format_for_path(grant,&self.admitted_file_root(root_id,grant)?,&path)? },
-            use_text_receipts:params["encoding"].as_str().is_none_or(|e|e=="auto"),
+            root,
             grant: grant.clone(),
             leases: self.file_leases.values().cloned().collect(),
             response,
-            identity_only: false,
-            regular_only: false,
+            identity_only: regular_only,
+            regular_only,
             retained_lease, recovery_metadata: false, expected_version: None,
             identity_method: None,
             expected_key: None,
@@ -471,12 +525,12 @@ impl Storage {
         let prepared = result?;
         if !task.identity_only {
             if task.retained_lease {
-                self.assert_retained_canonical_file_lease(grant, &root.root_id, &[prepared.resource], task.params["leaseId"].as_str().expect("retained mutation lease"))?;
+                self.assert_retained_canonical_file_lease(grant, &root.root_id, &[prepared.resource], task.query.lease_id.as_deref().expect("retained mutation lease"))?;
             } else { self.assert_canonical_file_lease(
                 grant,
                 &root.root_id,
                 &[prepared.resource],
-                task.params["leaseId"].as_str(),
+                task.query.lease_id.as_deref(),
             )?; }
         }
         Ok(prepared.value)

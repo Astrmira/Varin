@@ -12,12 +12,18 @@ const mock = vi.hoisted(() => ({
   register: vi.fn(async () => {}),
   state: { hostKey: 'connected', nativeNotificationsEnabled: true },
   apis: vi.fn(),
+  secrets: new Map<string, string>(),
 }));
 
 vi.mock('@capacitor/core', () => ({
   registerPlugin: () => ({ getAvailability: mock.getAvailability }),
 }));
 vi.mock('@capacitor/push-notifications', () => ({ PushNotifications: mock }));
+vi.mock('@aparajita/capacitor-secure-storage', () => ({ SecureStorage: {
+  internalGetItem: async ({ prefixedKey }: { prefixedKey: string }) => ({ data: mock.secrets.get(prefixedKey) }),
+  internalSetItem: async ({ prefixedKey, data }: { prefixedKey: string; data: string }) => { mock.secrets.set(prefixedKey, data); },
+  internalRemoveItem: async ({ prefixedKey }: { prefixedKey: string }) => ({ success: mock.secrets.delete(prefixedKey) }),
+} }));
 vi.mock('@/lib/runtime-api/registry', () => ({ getRegisteredRuntimeAPIs: mock.apis }));
 vi.mock('@/stores/useThreadStore', () => ({
   useThreadStore: Object.assign((select: (state: { hostKey: string }) => unknown) => select(mock.state), { getState: () => mock.state }),
@@ -36,6 +42,7 @@ afterEach(() => {
   mock.state.hostKey = 'connected';
   mock.state.nativeNotificationsEnabled = true;
   mock.apis.mockReset();
+  mock.secrets.clear();
   vi.unstubAllGlobals();
 });
 
@@ -67,23 +74,25 @@ it.each([
   }
 });
 
-it('withdraws a registration only when its original Host is available', async () => {
+it('retains an unconfirmed registration across remount and revokes it through the original Host', async () => {
   const { document, window } = parseHTML('<html><body><div id="root"></div></body></html>');
   Object.defineProperty(window, 'Capacitor', { configurable: true, value: { getPlatform: () => 'ios', isNativePlatform: () => true } });
   vi.stubGlobal('window', window);
   vi.stubGlobal('document', document);
   vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true);
-  const registered = vi.fn(async () => ({ ok: true }));
-  const withdrawn = vi.fn(async () => ({ ok: true }));
+  const registered = vi.fn(async () => { throw new Error('response lost'); });
+  const withdrawn = vi.fn().mockRejectedValueOnce(new Error('offline')).mockResolvedValue({ ok: true });
   mock.apis.mockReturnValue({ push: { registerApnsToken: registered, unregisterApnsToken: withdrawn } });
   mock.addListener.mockClear();
-  const root = createRoot(document.getElementById('root')!);
+  let root = createRoot(document.getElementById('root')!);
   try {
     await act(async () => root.render(<ConnectedPhone />));
     await vi.dynamicImportSettled();
     const listeners = mock.addListener.mock.calls as unknown as [string, (token: { value: string }) => void][];
     await act(async () => listeners.find(([event]) => event === 'registration')![1]({ value: 'original-token' }));
     expect(registered).toHaveBeenCalledOnce();
+    await act(async () => root.unmount());
+    root = createRoot(document.getElementById('root')!);
 
     mock.state.hostKey = 'another-host';
     mock.state.nativeNotificationsEnabled = false;
@@ -93,6 +102,10 @@ it('withdraws a registration only when its original Host is available', async ()
     mock.state.hostKey = 'connected';
     await act(async () => root.render(<ConnectedPhone />));
     expect(withdrawn).toHaveBeenCalledExactlyOnceWith({ token: 'original-token' });
+    expect(mock.secrets.size).toBe(1);
+    await act(async () => { window.dispatchEvent(new window.Event('online')); });
+    expect(withdrawn).toHaveBeenCalledTimes(2);
+    expect(mock.secrets.size).toBe(0);
   } finally {
     await act(async () => root.unmount());
   }

@@ -291,7 +291,7 @@ struct Tools {
     calls: Mutex<Vec<String>>,
     output: String,
     started: Option<mpsc::Sender<String>>,
-    authorized: Option<mpsc::Sender<String>>,
+    watching: Option<mpsc::Sender<(String, String)>>,
     block_read: bool,
     readonly: bool,
     trusted: bool,
@@ -303,7 +303,7 @@ impl Tools {
             calls: Mutex::new(vec![]),
             output: output.into(),
             started: None,
-            authorized: None,
+            watching: None,
             block_read: false,
             readonly: true,
             trusted: true,
@@ -355,19 +355,28 @@ impl ToolExecutor for Tools {
             }],
         })
     }
+    fn watch_admission(
+        &self,
+        context: &ToolExecutionContext,
+        call: &ToolCall,
+        _: &ToolContract,
+        _: &CancellationToken,
+    ) -> Result<Option<varin_runtime::execution_capacity::AdmissionControlGuard>, ExecutionError> {
+        if let Some(sender) = &self.watching {
+            sender.send((call.call_id.clone(), context.operation_id.clone())).unwrap();
+        }
+        Ok(None)
+    }
     fn authorize(
         &self,
         _: &ToolExecutionContext,
-        call: &ToolCall,
+        _: &ToolCall,
         _: &ToolContract,
         _: &CancellationToken,
     ) -> Result<(), ExecutionError> {
         if self.revoked.load(Ordering::SeqCst) {
             Err(ExecutionError::new("revoked", "grant revoked"))
         } else {
-            if let Some(sender) = &self.authorized {
-                sender.send(call.call_id.clone()).unwrap();
-            }
             Ok(())
         }
     }
@@ -697,10 +706,10 @@ fn grant_revoked_while_queued_is_rechecked_at_dispatch() {
         .unwrap()
         .unwrap();
     let (tx, rx) = mpsc::channel();
-    let (auth_tx, auth_rx) = mpsc::channel();
+    let (watch_tx, watch_rx) = mpsc::channel();
     let mut tools = Tools::new("must not read a");
     tools.started = Some(tx);
-    tools.authorized = Some(auth_tx);
+    tools.watching = Some(watch_tx);
     let tools = Arc::new(tools);
     let e = engine(
         &f,
@@ -710,7 +719,12 @@ fn grant_revoked_while_queued_is_rechecked_at_dispatch() {
     let input = f.input.clone();
     let worker = std::thread::spawn(move || e.run(input, CancellationToken::default()));
     assert_eq!(rx.recv_timeout(Duration::from_secs(3)).unwrap(), "b");
-    while auth_rx.recv_timeout(Duration::from_secs(3)).unwrap() != "a" {}
+    let queued = loop {
+        let (call, operation) = watch_rx.recv_timeout(Duration::from_secs(3)).unwrap();
+        if call == "a" { break admission.inspect(&operation).expect("queued read reservation"); }
+    };
+    assert_eq!(queued.state, "queued");
+    assert_eq!(queued.reason, Some("resource_conflict"));
     tools.revoked.store(true, Ordering::SeqCst);
     drop(blocker);
     let _ = worker.join().unwrap();
@@ -2222,6 +2236,13 @@ fn read_only_job_recovery_waits_for_original_executor_at_both_completion_cuts() 
                 .unwrap()
                 .contains(&context.operation_id)
         );
+        {
+            let catalog = f.db.lock().unwrap();
+            let pending = catalog.pending_run_operations_for_executor(&context.run_id, "read").unwrap();
+            assert!(pending.iter().any(|operation| operation.id == context.operation_id));
+            assert!(catalog.pending_run_operations_for_executor("another-run", "read").unwrap().is_empty());
+            assert!(catalog.pending_run_operations_for_executor(&context.run_id, "another-executor").unwrap().is_empty());
+        }
         assert!(
             f.db.resource_admission()
                 .inspect(&context.operation_id)

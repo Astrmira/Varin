@@ -7,7 +7,6 @@ import {
   nativeTheme,
   net as electronNet,
   Notification,
-  powerMonitor,
   powerSaveBlocker,
   protocol,
   screen,
@@ -63,6 +62,7 @@ import { servePackagedUi } from './packaged-ui.js';
 import { rendererRelayStartup, resolveStartupUrlProbePlan, shouldIgnoreLoopbackConnectionLimit } from './startup-url-selection.js';
 import { createStartupSplashHtml } from './startup-splash.js';
 import { createQuitLifecycle } from './quit-lifecycle.js';
+import { observeDesktopResume, registerDesktopWindowLifecycle } from './window-lifecycle.js';
 import { readLocalHostMode, writeLocalHostMode, restartDesktopNormally, type LocalHostModeContext } from './local-host-mode.js';
 import { nativeHostRequestInit, sanitizeRuntimeRequestHeaders } from './runtime-request-headers.js';
 import { assertUpdaterCapability } from './updater-capability.js';
@@ -4756,65 +4756,15 @@ const dispatchTrayAction = async (action: TrayAction | undefined): Promise<void>
   // show-main-window: revealing the window above is the whole action.
 };
 
-app.on('window-all-closed', () => {
-  if (process.platform === 'darwin' && !state.quitRequested) {
-    return;
-  }
-
-  // When tray is enabled (remote mode), hide windows instead of quitting.
-  // The app stays alive in the system tray to receive notifications.
-  if (state.trayEnabled && !state.quitRequested) {
-    return;
-  }
-  if (process.platform !== 'darwin') {
-    if (state.installingUpdate) {
-      app.quit();
-    } else {
-      void requestQuitWithConfirmation();
-    }
-  }
-});
-
-app.on('second-instance', (_event, argv) => {
-  const urls = Array.isArray(argv)
-    ? argv.filter((arg) => typeof arg === 'string' && arg.startsWith(`${DEEP_LINK_PROTOCOL}://`))
-    : [];
-  if (urls.length > 0) handleDeepLinks(urls);
-  if (BrowserWindow.getAllWindows().some(isConversationWindow)) {
-    focusForegroundWindow();
-  } else {
-    void openMainWindow();
-  }
-});
-
-app.on('open-url', (event, url) => {
-  event.preventDefault();
-  handleDeepLinks([url]);
-  if (!BrowserWindow.getAllWindows().some(isConversationWindow)) {
-    void openMainWindow();
-  }
-});
-
-app.on('activate', async () => {
-  const windows = BrowserWindow.getAllWindows().filter(isConversationWindow);
-  // Only spawn a main window when there is genuinely nothing to come back to.
-  if (windows.length === 0) {
-    await openMainWindow();
-    return;
-  }
-
-  // Otherwise bring back the surface the user was last on — restoring it if
-  // minimized — instead of surfacing a hidden window or creating a new one.
-  // This covers e.g. "only a minimized mini-chat remains": it should un-minimize
-  // rather than open the main window.
-  const remembered = resolveTraySurface();
-  const targetWindow = (remembered && !remembered.isDestroyed())
-    ? remembered
-    : (windows.find((window) => window.isVisible() && !window.isMinimized()) || windows[0]);
-  if (!targetWindow) return;
-  if (targetWindow.isMinimized()) targetWindow.restore();
-  targetWindow.show();
-  targetWindow.focus();
+registerDesktopWindowLifecycle({
+  protocol: DEEP_LINK_PROTOCOL,
+  quitState: state,
+  isConversationWindow,
+  handleDeepLinks,
+  openMainWindow,
+  focusForegroundWindow,
+  resolveTraySurface,
+  requestQuit: requestQuitWithConfirmation,
 });
 
 app.whenReady().then(async () => {
@@ -4844,6 +4794,7 @@ app.whenReady().then(async () => {
     Menu.setApplicationMenu(buildAutoHiddenMenu());
   }
   setupTray();
+  observeDesktopResume(timestamp => emitToAllWindows('varin:system-resume', { timestamp }));
 
   if ((process.platform === 'darwin' || process.platform === 'win32') && app.isPackaged) {
     const openAtLogin = loginItemSettings?.openAtLogin === true;
@@ -4882,9 +4833,6 @@ app.whenReady().then(async () => {
     state.startupResolved = !shouldSkipLocalServer();
     state.initScript = buildInitScript(localOrigin, state.bootOutcome, apiBaseUrl, clientToken, state.requestHeaders);
     setupTrayAndListener(bootOutcome);
-    powerMonitor.on('resume', () => {
-      emitToAllWindows('varin:system-resume', { timestamp: Date.now() });
-    });
     log.info('[electron] started in background without window');
     return;
   }
@@ -4915,11 +4863,6 @@ app.whenReady().then(async () => {
   // notifications for task completion, errors, and permission requests.
   setupTrayAndListener(bootOutcome);
 
-  // Notify renderer on OS wake-from-sleep so the SSE event pipeline can
-  // reconnect immediately instead of waiting for the heartbeat watchdog.
-  powerMonitor.on('resume', () => {
-    emitToAllWindows('varin:system-resume', { timestamp: Date.now() });
-  });
 }).catch(async (error) => {
   log.error('[electron] startup failed:', error);
   try {

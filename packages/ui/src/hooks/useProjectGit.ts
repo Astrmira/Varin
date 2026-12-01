@@ -3,10 +3,11 @@ import { useProjectsStore } from '@/stores/useProjectsStore';
 import { useRuntimeAPIs } from './useRuntimeAPIs';
 import { useEffectiveDirectory } from './useEffectiveDirectory';
 import { projectGitDirectory, scopedProjectGit } from '@/lib/worktrees/projectGit';
-import { projectGitDisplayPath, type GitIdentityProfile, type GitIdentitySummary } from '@varin/application-client';
+import { getRuntimeEndpointGeneration, projectGitDisplayPath, subscribeRuntimeEndpointChanged, type GitIdentityProfile, type GitIdentitySummary } from '@varin/application-client';
 import { useGitIdentitiesStore } from '@/stores/useGitIdentitiesStore';
 
 export function useProjectGit(directoryOverride?: string | null) {
+  const generation = React.useSyncExternalStore(subscribeRuntimeEndpointChanged, getRuntimeEndpointGeneration, getRuntimeEndpointGeneration);
   const local = useRuntimeAPIs().git;
   const localDirectory = useEffectiveDirectory();
   const project = useProjectsStore(state => state.projects.find(project => project.id === state.activeProjectId));
@@ -16,7 +17,7 @@ export function useProjectGit(directoryOverride?: string | null) {
     const key = directory;
     let controller: AbortController | undefined;
     return { key, signal: () => { if (!controller || controller.signal.aborted) controller = new AbortController(); return controller.signal; }, cancel: () => controller?.abort() };
-  }, [directory]);
+  }, [directory, generation]);
   React.useEffect(() => () => lease.cancel(), [lease]);
   const remote = React.useMemo(() => scopedProjectGit(directory, lease.signal), [directory, lease]);
   return { git: remote ?? local, directory, remote: Boolean(remote), displayDirectory: directory ? projectGitDisplayPath(directory) : undefined };
@@ -25,7 +26,8 @@ export function useProjectGit(directoryOverride?: string | null) {
 /** Remote profiles never occupy the coordinator's global identity store. */
 export function useProjectGitIdentities(directory: string | null | undefined) {
   const local = useGitIdentitiesStore();
-  const api = React.useMemo(() => scopedProjectGit(directory), [directory]);
+  const generation = React.useSyncExternalStore(subscribeRuntimeEndpointChanged, getRuntimeEndpointGeneration, getRuntimeEndpointGeneration);
+  const api = React.useMemo(() => scopedProjectGit(directory), [directory, generation]);
   const [snapshot, setSnapshot] = React.useState<{ api: typeof api; profiles: GitIdentityProfile[]; identity: GitIdentitySummary | null; defaultId: string | null; error?: string }>();
   const load = React.useCallback(async () => {
     if (!api) return true;

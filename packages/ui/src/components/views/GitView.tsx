@@ -1,4 +1,5 @@
 import { useProjectGit, useProjectGitIdentities } from '@/hooks/useProjectGit';
+import { useRepositoryRemotes } from '@/hooks/useRepositoryRemotes';
 import React from 'react';
 import { usePreferencesStore } from '@/stores/usePreferencesStore';
 import { useThreadStore, selectedComposerKey } from '@/stores/useThreadStore';
@@ -584,13 +585,12 @@ export const GitView: React.FC<GitViewProps> = ({
   const commitFilesMapRef = React.useRef(commitFilesMap);
   const loadingCommitHashesRef = React.useRef(loadingCommitHashes);
   const [historyBranchDivider, setHistoryBranchDivider] = React.useState<HistoryBranchDivider>(null);
-  const [remoteUrl, setRemoteUrl] = React.useState<string | null>(null);
+  const { remotes, remoteUrl, refreshRemotes } = useRepositoryRemotes(currentDirectory, git, isActive);
   const [gitmojiSearch, setGitmojiSearch] = React.useState('');
   const [gitLogDialogMode, setGitLogDialogMode] = React.useState<GitLogDialogMode | null>(null);
 
   const [isUpdateBranchDialogOpen, setIsUpdateBranchDialogOpen] = React.useState(false);
   const [isIntegrateCommitsDialogOpen, setIsIntegrateCommitsDialogOpen] = React.useState(false);
-  const [remotes, setRemotes] = React.useState<GitRemote[]>([]);
   const [removingRemoteName, setRemovingRemoteName] = React.useState<string | null>(null);
   const [branchOperation, setBranchOperation] = React.useState<BranchOperation>(null);
   const [operationLogs, setOperationLogs] = React.useState<OperationLogEntry[]>([]);
@@ -772,42 +772,6 @@ export const GitView: React.FC<GitViewProps> = ({
     loadGlobalIdentity();
     loadDefaultGitIdentityId();
   }, [isActive, loadProfiles, loadGlobalIdentity, loadDefaultGitIdentityId]);
-
-  React.useEffect(() => {
-    if (!isActive) return;
-    if (!currentDirectory || !git?.getRemoteUrl) {
-      setRemoteUrl(null);
-      return;
-    }
-    let cancelled = false;
-    git
-      .getRemoteUrl(currentDirectory)
-      .then((url) => { if (!cancelled) setRemoteUrl(url); })
-      .catch(() => { if (!cancelled) setRemoteUrl(null); });
-    return () => { cancelled = true; };
-  }, [isActive, currentDirectory, git]);
-
-  const refreshRemotes = React.useCallback(async () => {
-    if (!currentDirectory || !git?.getRemotes) {
-      setRemotes([]);
-      return;
-    }
-    try {
-      const remoteList = await git.getRemotes(currentDirectory);
-      if (mountedRef.current) {
-        setRemotes(remoteList);
-      }
-    } catch {
-      if (mountedRef.current) {
-        setRemotes([]);
-      }
-    }
-  }, [currentDirectory, git]);
-
-  React.useEffect(() => {
-    if (!isActive) return;
-    void refreshRemotes();
-  }, [isActive, refreshRemotes]);
 
   React.useEffect(() => {
     if (!isActive) return;

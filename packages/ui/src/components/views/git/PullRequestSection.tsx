@@ -43,6 +43,7 @@ import { Dialog, DialogContent, DialogTitle } from '@/components/ui/dialog';
 import { getGitHubPrStatusKey, useGitHubPrStatusStore } from '@/stores/useGitHubPrStatusStore';
 import { getPrContextKey, usePrContextStore } from '@/stores/usePrContextStore';
 import { summarizeCheckRuns } from '@/lib/githubChecks';
+import { getHostSessionResource, getRuntimeEndpointGeneration, getRuntimeKey, subscribeRuntimeEndpointChanged } from '@varin/application-client';
 import type {
   GitHubPullRequest,
   GitHubCheckRun,
@@ -160,7 +161,8 @@ const remoteBranchToName = (value: string, remoteName: string | null): string =>
   return normalized;
 };
 
-const getPullRequestSnapshotKey = (directory: string, branch: string): string => `${directory}::${branch}`;
+const getPullRequestSnapshotKey = (directory: string, branch: string): string => JSON.stringify([getRuntimeKey(), directory, branch]);
+const pullRequestViewOwner = Symbol('Pull request view owner');
 
 type PullRequestDraftSnapshot = {
   title: string;
@@ -321,7 +323,7 @@ function useDetectedUpstreamRepo(directory: string, github: GitHubAPI | undefine
   return { detectedUpstream, upstreamBranches };
 }
 
-export const PullRequestSection: React.FC<{
+type PullRequestSectionProps = {
   isActive?: boolean;
   directory: string;
   navigationDirectory?: string | null;
@@ -331,7 +333,18 @@ export const PullRequestSection: React.FC<{
   remotes?: GitRemote[];
   remoteBranches?: string[];
   onGeneratedDescription?: () => void;
-}> = ({ isActive = true, directory, branch, baseBranch, trackingBranch, remotes = [], remoteBranches = [], onGeneratedDescription }) => {
+};
+
+export const PullRequestSection: React.FC<PullRequestSectionProps> = (props) => {
+  const generation = React.useSyncExternalStore(subscribeRuntimeEndpointChanged, getRuntimeEndpointGeneration, getRuntimeEndpointGeneration);
+  const key = JSON.stringify([generation, props.directory, props.branch]);
+  return <PullRequestSectionContent key={key} {...props} />;
+};
+
+const PullRequestSectionContent: React.FC<PullRequestSectionProps> = ({
+  isActive = true, directory, branch, baseBranch, trackingBranch, remotes = [], remoteBranches = [], onGeneratedDescription,
+}) => {
+  const owner = getHostSessionResource(pullRequestViewOwner, signal => signal);
   const { t } = useI18n();
   const activeRef = React.useRef(isActive);
   activeRef.current = isActive;
@@ -364,9 +377,11 @@ export const PullRequestSection: React.FC<{
   const ensurePrStatusEntry = useGitHubPrStatusStore((state) => state.ensureEntry);
   const setPrStatusParams = useGitHubPrStatusStore((state) => state.setParams);
   const startPrStatusWatching = useGitHubPrStatusStore((state) => state.startWatching);
-  const stopPrStatusWatching = useGitHubPrStatusStore((state) => state.stopWatching);
   const refreshPrStatus = useGitHubPrStatusStore((state) => state.refresh);
-  const updatePrStatus = useGitHubPrStatusStore((state) => state.updateStatus);
+  const updateStatus = useGitHubPrStatusStore((state) => state.updateStatus);
+  const updatePrStatus = React.useCallback<typeof updateStatus>((...args) => {
+    if (!owner.aborted) updateStatus(...args);
+  }, [owner, updateStatus]);
 
   const [title, setTitle] = React.useState(() => initialSnapshot?.title ?? branchToTitle(branch));
   const [body, setBody] = React.useState(() => initialSnapshot?.body ?? '');
@@ -1046,12 +1061,12 @@ export const PullRequestSection: React.FC<{
   }, [attachCommentDraft, resolveDraftTarget, setActiveMainTab]);
 
   const refresh = React.useCallback(async (options?: { force?: boolean; onlyExistingPr?: boolean; silent?: boolean; markInitialResolved?: boolean }) => {
-    if (!activeRef.current) return;
+    if (!activeRef.current || owner.aborted) return;
     await refreshPrStatus(prStatusKey, options);
-  }, [prStatusKey, refreshPrStatus]);
+  }, [owner, prStatusKey, refreshPrStatus]);
 
   const scheduleActionRefresh = React.useCallback(() => {
-    if (!activeRef.current) return;
+    if (!activeRef.current || owner.aborted) return;
     if (pr) {
       const sourceRepo = status?.repo ?? null;
       invalidatePrContext(directory, pr.number, sourceRepo);
@@ -1065,7 +1080,7 @@ export const PullRequestSection: React.FC<{
     pendingActionRefreshTimersRef.current = PR_ACTION_REFRESH_DELAYS_MS.map((delayMs) => window.setTimeout(() => {
       void refresh({ force: true, silent: true, markInitialResolved: true });
     }, delayMs));
-  }, [activeSegment, directory, ensurePrContext, github, invalidatePrContext, pr, refresh, status?.repo]);
+  }, [activeSegment, directory, ensurePrContext, github, invalidatePrContext, owner, pr, refresh, status?.repo]);
 
   React.useEffect(() => {
     if (!github?.prStatus || !canShow || remotes.length <= 1) {
@@ -1144,11 +1159,8 @@ export const PullRequestSection: React.FC<{
 
   React.useEffect(() => {
     if (!isActive) return;
-    startPrStatusWatching(prStatusKey);
-    return () => {
-      stopPrStatusWatching(prStatusKey);
-    };
-  }, [isActive, prStatusKey, startPrStatusWatching, stopPrStatusWatching]);
+    return startPrStatusWatching(prStatusKey);
+  }, [isActive, prStatusKey, startPrStatusWatching]);
 
   React.useEffect(() => {
     const snapshot = pullRequestDraftSnapshots.get(snapshotKey) ?? null;

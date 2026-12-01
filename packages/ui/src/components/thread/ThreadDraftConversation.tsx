@@ -1,5 +1,5 @@
 import { prepareExternalDraft } from '@/lib/agent-runtime/prepareExternalDraft';
-import { submitDraftOnce } from '@/lib/agent-runtime/draftSubmission';
+import { captureDraftReceipt, submitDraftOnce } from '@/lib/agent-runtime/draftSubmission';
 import { freezeDraftContentReferences, insertDraftMarker, acknowledgeDraftMarkers, draftAttachmentImageReferences } from '@/lib/agent-editor/contentReferences';
 import { DraftContentReferences } from './DraftContentReferences';
 import { draftImageReferences } from '@/lib/images/references';
@@ -289,9 +289,9 @@ export function ThreadDraftConversation({ api, draftKey, handoff }: { api: Threa
         try {
         const settings = useUIStore.getState();
         const request: ThreadFirstSend = draft.firstSend ?? { key: crypto.randomUUID(), status: 'sending',
-          ...composerInputReferences(draft.text, draft.references, referenceScope), editorText: draft.text, text: projectEditorContextAttachments(appendInlineComments(draft.text, inlineDrafts), editorContext), ...freezeDraftContentReferences(draft),
+          ...captureDraftReceipt(draft), ...composerInputReferences(draft.text, draft.references, referenceScope), text: projectEditorContextAttachments(appendInlineComments(draft.text, inlineDrafts), editorContext), ...freezeDraftContentReferences(draft),
           images: draft.images, imageObjects: draft.markerObjects, files: draft.files ?? [], directoryImportIds, selectedAttachments: draft.selectedAttachments, referenceScope, model: model!, ...(!draft.botId ? { agent: { profileId: null, workFocus } } : {}), workspacePath: draft.workspacePath, sourceSelection: draft.sourceSelection, sourceDisabled: draft.sourceDisabled,
-          attachmentImageReferences: draftAttachmentImageReferences(draft), editorContext, inlineContext, markerObjectIds: draft.markerObjects?.map(object => object.id), markerOccurrenceIds: draft.references?.filter(reference => reference.target.kind === 'quote' || reference.target.kind === 'image').map(reference => reference.id),
+          attachmentImageReferences: draftAttachmentImageReferences(draft), editorContext, inlineContext,
           ...(draft.goalArmed && draft.text.trim() ? { goalObjective: draft.text.trim(), ...(settings.sessionGoalDefaultBudgetEnabled ? { goalBudget: settings.sessionGoalDefaultBudget } : {}) } : {}),
         };
         tapHaptic();

@@ -1,25 +1,17 @@
 import { useProjectGit } from '@/hooks/useProjectGit';
+import { useRepositoryRemotes } from '@/hooks/useRepositoryRemotes';
 import React from 'react';
 import { Icon } from '@/components/icon/Icon';
 import { useDetectedWorktreeMetadata } from '@/hooks/useDetectedWorktreeRoot';
 import { useGitStatus, useGitBranches, useGitStore } from '@/stores/useGitStore';
 import { useShallow } from 'zustand/react/shallow';
 import { getRootBranch } from '@/lib/worktrees/worktreeStatus';
-import { getRuntimeKey } from '@varin/application-client';
 import type { GitRemote } from '@varin/application-client';
 import { useI18n } from '@/lib/i18n';
 import { ScrollShadow } from '@/components/ui/ScrollShadow';
 import { ScrollableOverlay } from '@/components/ui/ScrollableOverlay';
 import { PullRequestSection } from './git/PullRequestSection';
 import { deriveBaseBranch } from './git/baseBranch';
-
-// Remotes rarely change; remembering the last fetched list per directory lets
-// a remount pick the same PR-status key immediately instead of flashing
-// through the remote-less "checking status" state while remotes reload.
-// Runtime-scoped so a backend switch never serves another runtime's remotes.
-const remotesCacheByDirectory = new Map<string, GitRemote[]>();
-const remoteUrlCacheByDirectory = new Map<string, string | null>();
-const remoteCacheKey = (directory: string): string => `${getRuntimeKey()}::${directory}`;
 
 /**
  * Standalone pull-request surface: resolves the same repository context
@@ -74,53 +66,7 @@ export const PullRequestView: React.FC<{
     };
   }, [worktreeMetadata?.projectDirectory]);
 
-  const [remotes, setRemotes] = React.useState<GitRemote[]>(() =>
-    (currentDirectory ? remotesCacheByDirectory.get(remoteCacheKey(currentDirectory)) : undefined) ?? []
-  );
-  const [remoteUrl, setRemoteUrl] = React.useState<string | null>(() =>
-    (currentDirectory ? remoteUrlCacheByDirectory.get(remoteCacheKey(currentDirectory)) : undefined) ?? null
-  );
-  React.useEffect(() => {
-    if (!currentDirectory || !git?.getRemotes) {
-      setRemotes([]);
-      return;
-    }
-
-    setRemotes(remotesCacheByDirectory.get(remoteCacheKey(currentDirectory)) ?? []);
-    let cancelled = false;
-    void git.getRemotes(currentDirectory)
-      .then((remoteList) => {
-        if (cancelled) return;
-        remotesCacheByDirectory.set(remoteCacheKey(currentDirectory), remoteList ?? []);
-        setRemotes(remoteList ?? []);
-      })
-      .catch(() => { if (!cancelled) setRemotes(remotesCacheByDirectory.get(remoteCacheKey(currentDirectory)) ?? []); });
-
-    return () => {
-      cancelled = true;
-    };
-  }, [currentDirectory, git]);
-
-  React.useEffect(() => {
-    if (!currentDirectory || !git?.getRemoteUrl) {
-      setRemoteUrl(null);
-      return;
-    }
-
-    setRemoteUrl(remoteUrlCacheByDirectory.get(remoteCacheKey(currentDirectory)) ?? null);
-    let cancelled = false;
-    void git.getRemoteUrl(currentDirectory)
-      .then((url) => {
-        if (cancelled) return;
-        remoteUrlCacheByDirectory.set(remoteCacheKey(currentDirectory), url);
-        setRemoteUrl(url);
-      })
-      .catch(() => { if (!cancelled) setRemoteUrl(remoteUrlCacheByDirectory.get(remoteCacheKey(currentDirectory)) ?? null); });
-
-    return () => {
-      cancelled = true;
-    };
-  }, [currentDirectory, git]);
+  const { remotes, remoteUrl } = useRepositoryRemotes(currentDirectory, git, isActive);
 
   const localBranches = React.useMemo(() => {
     if (!branches?.all) return [];

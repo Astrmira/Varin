@@ -1,7 +1,39 @@
 //! Storage lifecycle, catalog validation, process ownership, and cancellation state.
 use super::*;
 
-const LEGACY_STORAGE_FORMAT: &str = "22";
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum CatalogFormat {
+    EncodedMetadata,
+    TypedMetadata,
+    Current,
+}
+
+impl CatalogFormat {
+    fn parse(format: &str) -> Option<Self> {
+        match format {
+            "22" => Some(Self::EncodedMetadata),
+            "23" => Some(Self::TypedMetadata),
+            STORAGE_FORMAT_VERSION => Some(Self::Current),
+            _ => None,
+        }
+    }
+
+    fn user_version(self) -> i64 {
+        match self {
+            Self::EncodedMetadata => LEGACY_CATALOG_USER_VERSION,
+            Self::TypedMetadata => TYPED_METADATA_USER_VERSION,
+            Self::Current => CATALOG_USER_VERSION,
+        }
+    }
+
+    fn contains(self, table: &str) -> bool {
+        match table {
+            "workspace_file_metadata" => self != Self::EncodedMetadata,
+            "workspace_metadata_roots" | "workspace_metadata_roots_target" => self == Self::Current,
+            _ => true,
+        }
+    }
+}
 
 impl Storage {
     pub(crate) fn root(&self) -> &Path {
@@ -9,26 +41,30 @@ impl Storage {
     }
 
     pub(super) fn catalog_schema_fingerprint() -> String {
-        Self::schema_fingerprint(false)
+        Self::schema_fingerprint(CatalogFormat::Current)
     }
 
-    fn schema_fingerprint(legacy: bool) -> String {
+    fn schema_fingerprint(format: CatalogFormat) -> String {
         let mut digest = Sha256::new();
         digest.update(CATALOG_SCHEMA.as_bytes());
-        if !legacy {
+        if format != CatalogFormat::EncodedMetadata {
             digest.update(b"\n");
             digest.update(WORKSPACE_METADATA_SCHEMA.as_bytes());
+        }
+        if format == CatalogFormat::Current {
+            digest.update(b"\n");
+            digest.update(WORKSPACE_METADATA_ROOTS_SCHEMA.as_bytes());
         }
         format!("sha256-{}", hex::encode(digest.finalize()))
     }
 
     pub(super) fn validate_catalog_schema(conn: &Connection) -> Result<(), KernelError> {
-        Self::validate_schema_version(conn, false)
+        Self::validate_schema_version(conn, CatalogFormat::Current)
     }
 
-    fn validate_schema_version(conn: &Connection, legacy: bool) -> Result<(), KernelError> {
+    fn validate_schema_version(conn: &Connection, format: CatalogFormat) -> Result<(), KernelError> {
         let user_version: i64 = conn.pragma_query_value(None, "user_version", |row| row.get(0))?;
-        let expected_version = if legacy { LEGACY_CATALOG_USER_VERSION } else { CATALOG_USER_VERSION };
+        let expected_version = format.user_version();
         if user_version != expected_version {
             return Err(KernelError::Storage(format!(
                 "catalog user_version is {user_version}, expected {expected_version}"
@@ -41,7 +77,7 @@ impl Storage {
                 |row| row.get(0),
             )
             .optional()?;
-        let expected_fingerprint = Self::schema_fingerprint(legacy);
+        let expected_fingerprint = Self::schema_fingerprint(format);
         if fingerprint.as_deref() != Some(expected_fingerprint.as_str()) {
             return Err(KernelError::Storage(
                 "catalog schema fingerprint does not match this kernel".to_string(),
@@ -53,7 +89,7 @@ impl Storage {
             .collect::<Result<Vec<_>, _>>()?;
         let expected_tables = REQUIRED_TABLES
             .iter()
-            .filter(|&&name| !legacy || name != "workspace_file_metadata")
+            .filter(|name| format.contains(name))
             .map(|value| value.to_string())
             .collect::<Vec<_>>();
         if tables != expected_tables {
@@ -68,6 +104,7 @@ impl Storage {
             .collect::<Result<Vec<_>, _>>()?;
         let expected_indexes = REQUIRED_INDEXES
             .iter()
+            .filter(|name| format.contains(name))
             .map(|value| value.to_string())
             .collect::<Vec<_>>();
         // Extra derived indexes are query plans, not another catalog format.
@@ -79,7 +116,7 @@ impl Storage {
             )));
         }
         for (table, expected) in REQUIRED_COLUMNS {
-            if legacy && *table == "workspace_file_metadata" {
+            if !format.contains(table) {
                 continue;
             }
             let pragma = format!("PRAGMA table_info({table})");
@@ -122,16 +159,12 @@ impl Storage {
         let db = varin_runtime::catalog::open_checkpointed_database(&file)
             .map_err(|error| KernelError::Storage(error.to_string()))?;
         let (version, empty) = Self::read_catalog_format(&db)?;
-        let status = match version.as_deref() {
-            Some(value) if value == target => {
-                Self::validate_catalog_schema(&db)?;
-                "current"
+        let status = match version.as_deref().and_then(CatalogFormat::parse) {
+            Some(format) => {
+                Self::validate_schema_version(&db, format)?;
+                if format == CatalogFormat::Current { "current" } else { "upgrade" }
             }
-            Some(LEGACY_STORAGE_FORMAT) => {
-                Self::validate_schema_version(&db, true)?;
-                "upgrade"
-            }
-            None if empty => "new",
+            None if version.is_none() && empty => "new",
             _ => "unsupported",
         };
         Ok(json!({"status":status, "current":version, "target":target}))
@@ -167,34 +200,30 @@ impl Storage {
             (None, true)
         };
         let initialize_catalog = !catalog_existed || (format.is_none() && catalog_empty);
-        let upgrade_catalog = format.as_deref() == Some(LEGACY_STORAGE_FORMAT);
-        if !initialize_catalog {
-            match format.as_deref() {
-                Some(STORAGE_FORMAT_VERSION | LEGACY_STORAGE_FORMAT) => {}
-                Some(value) => {
-                    return Err(KernelError::Storage(format!(
-                        "unsupported catalog format version: {value}"
-                    )))
-                }
-                None => {
-                    return Err(KernelError::Storage(
-                        "catalog format version is missing".to_string(),
-                    ))
-                }
-            }
-        }
+        let previous_format = if initialize_catalog {
+            None
+        } else {
+            let version = format.as_deref().ok_or_else(|| KernelError::Storage("catalog format version is missing".into()))?;
+            Some(CatalogFormat::parse(version).ok_or_else(|| KernelError::Storage(format!("unsupported catalog format version: {version}")))?)
+        };
         let mut conn = Connection::open(catalog_path)?;
         conn.pragma_update(None, "journal_mode", "WAL")?;
         conn.pragma_update(None, "synchronous", "NORMAL")?;
         conn.pragma_update(None, "foreign_keys", "ON")?;
-        if initialize_catalog || upgrade_catalog {
+        if previous_format != Some(CatalogFormat::Current) {
             let tx = conn.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
-            if initialize_catalog {
-                tx.execute_batch(CATALOG_SCHEMA)?;
-            } else {
-                Self::validate_schema_version(&tx, true)?;
+            match previous_format {
+                Some(format) => Self::validate_schema_version(&tx, format)?,
+                None => tx.execute_batch(CATALOG_SCHEMA)?,
             }
-            tx.execute_batch(WORKSPACE_METADATA_SCHEMA)?;
+            if previous_format != Some(CatalogFormat::TypedMetadata) {
+                tx.execute_batch(WORKSPACE_METADATA_SCHEMA)?;
+            }
+            tx.execute_batch(WORKSPACE_METADATA_ROOTS_SCHEMA)?;
+            tx.execute_batch(CATALOG_QUERY_INDEXES)?;
+            if previous_format.is_some() {
+                workspace_metadata::migrate_legacy_roots(&tx)?;
+            }
             tx.execute(
                 "INSERT INTO metadata(key, value) VALUES ('format_version', ?1), ('schema_fingerprint', ?2)
                  ON CONFLICT(key) DO UPDATE SET value = excluded.value",
@@ -204,8 +233,8 @@ impl Storage {
             tx.commit()?;
         } else {
             Self::validate_catalog_schema(&conn)?;
+            conn.execute_batch(CATALOG_QUERY_INDEXES)?;
         }
-        conn.execute_batch(CATALOG_QUERY_INDEXES)?;
         conn.execute_batch(include_str!("text_formats.sql"))?;
         for directory in ["objects", "staging"] {
             fs::create_dir_all(root.join(directory))?;

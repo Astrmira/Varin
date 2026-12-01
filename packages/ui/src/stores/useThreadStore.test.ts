@@ -193,6 +193,7 @@ it('freezes native first-send quote relations and original image numbers while p
   // exported thumbnail. Exercise the actual export cache without a canvas mock.
   image.payload.image.annotation = { source: { data: 'Yg==', mimeType: 'image/png' }, width: 1, height: 1, marks: [], past: [], future: [] };
   await insertDraftMarker(key, image);
+  useThreadDraftStore.getState().patch(key, { materials: [{ snapshotId: 'original-material', filename: 'original.pdf' }] });
   const draft = useThreadDraftStore.getState().drafts[key];
   const frozen = freezeDraftContentReferences(draft);
   const accepted = deferred<Awaited<ReturnType<ThreadsAPI['submit']>>>();
@@ -202,8 +203,10 @@ it('freezes native first-send quote relations and original image numbers while p
     markerObjectIds: draft.markerObjects?.map(object => object.id), markerOccurrenceIds: draft.references?.map(occurrence => occurrence.id),
     model: { providerId: 'account', modelId: 'model' }, editorContext: [], inlineContext: [], status: 'sending' as const };
   const sending = sendThreadDraft(f.api, key, request);
+  useThreadDraftStore.getState().patch(key, current => ({ materials: [...current.materials, { snapshotId: 'later-material', filename: 'later.pdf' }] }));
   await settle();
   expect(submit).toHaveBeenCalledWith(expect.objectContaining({ ...frozen, text: draft.text,
+    materials: [{ snapshotId: 'original-material' }],
     images: [expect.objectContaining({ reference: 2, data: 'Yg==' })], attachmentImageReferences: { 'attachment:original-pixels': 1 } }));
   useThreadDraftStore.getState().patch(key, current => ({ text: `${current.text} Later: ` }));
   await insertDraftMarker(key, quote);
@@ -213,6 +216,7 @@ it('freezes native first-send quote relations and original image numbers while p
   expect(remainder.references?.map(reference => reference.id)).toEqual([later.id]);
   expect(remainder.text).toBe(`Discuss  Later: ${later.text}`);
   expect(remainder.images).toEqual([]); expect(remainder.files).toEqual([]);
+  expect(remainder.materials.map(material => material.snapshotId)).toEqual(['later-material']);
   expect(remainder.firstMessageReceipt).toMatchObject({ editorText: draft.text, ...frozen, images: [expect.objectContaining({ reference: 2, data: 'Yg==' })],
     files: [expect.objectContaining({ imageReference: 1, attachment: expect.objectContaining({ ref: 'attachment:original-pixels' }) })] });
   expect(submit).toHaveBeenCalledOnce();

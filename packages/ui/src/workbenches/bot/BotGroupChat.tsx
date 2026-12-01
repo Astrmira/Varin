@@ -182,9 +182,10 @@ export function BotGroupChat({ group, bots, api, sequence, panelTarget, onOpenPa
   const send = () => submitDraftOnce('group', id, async () => {
     const isCurrentHost = () => generation === getRuntimeEndpointGeneration();
     if (!isCurrentHost()) return;
+    const { message: draft, files: draftFiles, quote, thinking: draftThinking } = compose.snapshot();
     const { addressed, replyId, gone, recipients } = groupDraftRecipients(draft, members, quote);
-    const thinking = recipients.length === 1 && members.some(member => member.botId === recipients[0] && member.membership === compose.thinking?.membership) ? compose.thinking : undefined;
-    if ((!draft.text.trim() && !draftFiles.length) || gone.length || busy) return;
+    const thinking = recipients.length === 1 && members.some(member => member.botId === recipients[0] && member.membership === draftThinking?.membership) ? draftThinking : undefined;
+    if ((!draft.text.trim() && !draftFiles.length) || gone.length) return;
     const sendId = compose.begin();
     if (!sendId) return;
     setError('');

@@ -4,6 +4,7 @@ import type { ThreadDraft } from '@/stores/useThreadDraftStore';
 import { prepareDraftMarkerImages } from './draftImages';
 import { attachmentImageReferences, prepareDraftFiles } from './fileAttachments';
 import { prepareQuotedFiles } from './quoteAttachments';
+import { captureDraftReceipt } from './draftSubmission';
 
 export async function prepareExternalDraft({
   draft, draftKey, conversationId, api, nativeReader, isCurrent, text, selection,
@@ -19,11 +20,8 @@ export async function prepareExternalDraft({
 }): Promise<{ request: ExternalInput & { key: string }; captured: NonNullable<ThreadDraft['externalInputSnapshot']> } | null> {
   if (!isCurrent()) return null;
   const captured = draft.externalInputSnapshot ?? {
-    editorText: draft.text,
-    markerObjectIds: draft.markerObjects?.map(object => object.id),
-    markerOccurrenceIds: draft.references?.map(reference => reference.id),
+    ...captureDraftReceipt(draft),
     images: draft.images,
-    fileIds: draft.files?.map(file => file.id),
   };
   if (draft.externalInput) return { request: draft.externalInput, captured };
 

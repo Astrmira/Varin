@@ -2,6 +2,7 @@ import React, { act } from 'react';
 import { createRoot, type Root } from 'react-dom/client';
 import { parseHTML } from 'linkedom';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
+import { switchRuntimeEndpoint, type GitRemote } from '@varin/application-client';
 import { PullRequestView } from './PullRequestView';
 
 const mocks = vi.hoisted(() => ({
@@ -13,7 +14,6 @@ vi.mock('@/hooks/useRuntimeAPIs', () => ({ useRuntimeAPIs: () => ({ git: mocks.g
 vi.mock('@/hooks/useDetectedWorktreeRoot', () => ({ useDetectedWorktreeMetadata: () => null }));
 vi.mock('@/lib/worktrees/worktreeStatus', () => ({ getRootBranch: vi.fn() }));
 vi.mock('@/lib/i18n', () => ({ useI18n: () => ({ t: (key: string) => key }) }));
-vi.mock('@varin/application-client', async original => ({ ...await original<typeof import('@varin/application-client')>(), getRuntimeKey: () => 'host-a' }));
 vi.mock('@/stores/useGitStore', () => ({
   useGitStatus: mocks.status,
   useGitBranches: mocks.branches,
@@ -31,6 +31,7 @@ beforeEach(() => {
   const dom = parseHTML('<!doctype html><html><body></body></html>');
   vi.stubGlobal('window', dom.window);
   vi.stubGlobal('document', dom.document);
+  vi.stubGlobal('CustomEvent', dom.CustomEvent);
   vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true);
   mocks.status.mockReturnValue({ current: 'feature', tracking: 'origin/feature' });
   mocks.branches.mockReturnValue({ all: ['feature', 'main'], defaultBranches: { origin: 'main' } });
@@ -60,4 +61,27 @@ it('loads PR data from the explicit repository and retains the panel location fo
   expect(mocks.section).toHaveBeenLastCalledWith(expect.objectContaining({
     isActive: false, directory: '/selected-repo', navigationDirectory: '/session-repo',
   }));
+});
+
+it('shares remotes between panels and drops a retired Host result for the same path', async () => {
+  vi.stubGlobal('fetch', vi.fn(async () => new Response(null, { status: 404 })));
+  let finishOldRead!: (value: GitRemote[]) => void;
+  const oldRead = new Promise<GitRemote[]>(resolve => { finishOldRead = resolve; });
+  mocks.git.getRemotes.mockReturnValueOnce(oldRead);
+
+  await act(async () => root.render(<>
+    <PullRequestView directoryOverride="/shared-repo" />
+    <PullRequestView directoryOverride="/shared-repo" />
+  </>));
+  expect(mocks.git.getRemotes).toHaveBeenCalledTimes(1);
+  expect(mocks.git.getRemoteUrl).toHaveBeenCalledTimes(1);
+
+  const nextRemotes = [{ name: 'origin', fetchUrl: 'https://github.com/test/next', pushUrl: 'https://github.com/test/next' }];
+  mocks.git.getRemotes.mockResolvedValue(nextRemotes);
+  await act(async () => switchRuntimeEndpoint({ apiBaseUrl: 'https://next.example', runtimeKey: 'host-b' }));
+  expect(mocks.git.getRemotes).toHaveBeenCalledTimes(2);
+  expect(mocks.section).toHaveBeenLastCalledWith(expect.objectContaining({ remotes: nextRemotes }));
+
+  await act(async () => finishOldRead([{ name: 'retired', fetchUrl: '', pushUrl: '' }]));
+  expect(mocks.section).toHaveBeenLastCalledWith(expect.objectContaining({ remotes: nextRemotes }));
 });

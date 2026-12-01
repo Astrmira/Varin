@@ -1,10 +1,12 @@
-import { beforeEach, describe, expect, test, vi } from 'vitest'
+import { afterEach, beforeEach, describe, expect, test, vi } from 'vitest'
+import { switchRuntimeEndpoint } from '@varin/application-client'
 import type { GitHubPullRequestStatus, RuntimeAPIs } from "@varin/application-client"
+import { getGitHubPrStatusKey, useGitHubPrStatusStore } from './useGitHubPrStatusStore'
 
-let runtimeKey = "runtime-a"
-vi.doMock("@varin/application-client", () => ({ getRuntimeKey: () => runtimeKey }))
-
-const { getGitHubPrStatusKey, useGitHubPrStatusStore } = await import("./useGitHubPrStatusStore")
+const switchHost = (name: string) => {
+  switchRuntimeEndpoint({ apiBaseUrl: `https://${name}.example`, runtimeKey: name })
+  useGitHubPrStatusStore.getState().resetForRuntimeSwitch()
+}
 
 const deferred = <T>() => {
   let resolve!: (value: T) => void
@@ -24,15 +26,17 @@ const params = (github: RuntimeAPIs["github"], branch = "main") => ({
 
 describe("GitHub PR status cache ownership", () => {
   beforeEach(() => {
-    runtimeKey = "runtime-a"
+    vi.stubGlobal('fetch', vi.fn(async () => new Response(null, { status: 404 })))
+    switchHost('runtime-a')
     useGitHubPrStatusStore.setState({ entries: {}, activeRequestCount: 0, totalRequestCount: 0 })
-    useGitHubPrStatusStore.getState().resetForRuntimeSwitch()
   })
+
+  afterEach(() => vi.unstubAllGlobals())
 
   test("keys colliding paths by runtime and requested remote", () => {
     const originA = getGitHubPrStatusKey("/repo", "main", "origin")
     const upstreamA = getGitHubPrStatusKey("/repo", "main", "upstream")
-    runtimeKey = "runtime-b"
+    switchHost('runtime-b')
     const originB = getGitHubPrStatusKey("/repo", "main", "origin")
 
     expect(new Set([originA, upstreamA, originB]).size).toBe(3)
@@ -54,21 +58,39 @@ describe("GitHub PR status cache ownership", () => {
     expect(useGitHubPrStatusStore.getState().entries[key]?.isLoading).toBe(false)
   })
 
-  test("rejects an old runtime response after reset", async () => {
+  test("retires outstanding PR reads and lets the next Host fetch the same path", async () => {
     const request = deferred<GitHubPullRequestStatus>()
-    const github = { prStatus: () => request.promise } as unknown as RuntimeAPIs["github"]
-    const key = getGitHubPrStatusKey("/repo", "main", "origin")
-    useGitHubPrStatusStore.getState().ensureEntry(key)
-    useGitHubPrStatusStore.getState().setParams(key, params(github))
-    const loading = useGitHubPrStatusStore.getState().refresh(key, { force: true })
+    const oldRead = vi.fn(() => request.promise)
+    const oldGitHub = { prStatus: oldRead } as unknown as RuntimeAPIs['github']
+    const newRead = vi.fn(async () => ({ connected: true, fetchedAt: 2000 }))
+    const newGitHub = { prStatus: newRead } as unknown as RuntimeAPIs['github']
+    const store = useGitHubPrStatusStore.getState()
+    const oldKeys = ['main', 'second', 'queued'].map(branch => {
+      const key = getGitHubPrStatusKey('/repo', branch, 'origin')
+      store.setParams(key, params(oldGitHub, branch))
+      return key
+    })
+    const pending = oldKeys.map(key => store.refresh(key, { force: true }))
+    await Promise.resolve()
+    expect(oldRead).toHaveBeenCalledTimes(2)
 
-    runtimeKey = "runtime-b"
-    useGitHubPrStatusStore.getState().resetForRuntimeSwitch()
-    request.resolve({ connected: true, pr: null })
-    await loading
+    switchHost('runtime-b')
+    const newKey = getGitHubPrStatusKey('/repo', 'main', 'origin')
+    store.setParams(newKey, params(newGitHub))
+    const next = store.refresh(newKey, { force: true })
+    try {
+      await Promise.resolve()
+      expect(newRead).toHaveBeenCalledTimes(1)
+    } finally {
+      request.resolve({ connected: true, fetchedAt: 1000 })
+      await Promise.all([...pending, next])
+    }
 
-    expect(useGitHubPrStatusStore.getState().entries[key]?.status).toBe(null)
-    expect(useGitHubPrStatusStore.getState().activeRequestCount).toBe(0)
+    const current = useGitHubPrStatusStore.getState()
+    expect(oldRead).toHaveBeenCalledTimes(2)
+    expect(current.entries[oldKeys[0]]?.status).toBe(null)
+    expect(current.entries[newKey]?.status?.fetchedAt).toBe(2000)
+    expect(current.activeRequestCount).toBe(0)
   })
 
   test("throttles repeated non-forced refreshes after a failure", async () => {
