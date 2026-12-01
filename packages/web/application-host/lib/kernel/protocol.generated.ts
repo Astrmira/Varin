@@ -3,7 +3,6 @@
  * Do not hand-edit the wire shapes; run `node scripts/generate-kernel-protocol.mjs`.
  */
 
-import type { ThinkingLevel } from '@varin/protocol';
 import type {
   AgentAvatarId,
   OrganizationCreationDefaults,

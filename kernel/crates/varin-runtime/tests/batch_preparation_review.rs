@@ -152,7 +152,7 @@ struct Spec {
     actual_class: ExecutionClass,
     prepare_gate: Option<Arc<Gate>>,
     execute_gate: Option<Arc<Gate>>,
-    cancel_second_authorize: bool,
+    cancel_on_authorize: bool,
 }
 impl Spec {
     fn ready(key: &str, access: Access) -> Self {
@@ -164,7 +164,7 @@ impl Spec {
             actual_class: ExecutionClass::Unmetered,
             prepare_gate: None,
             execute_gate: None,
-            cancel_second_authorize: false,
+            cancel_on_authorize: false,
         }
     }
     fn dynamic(key: &str, access: Access, gate: Arc<Gate>) -> Self {
@@ -246,7 +246,7 @@ impl ToolExecutor for Tools {
         let mut counts = self.authorizations.lock().unwrap();
         let count = counts.entry(call.call_id.clone()).or_default();
         *count += 1;
-        if *count == 2 && self.specs[&call.call_id].cancel_second_authorize {
+        if self.specs[&call.call_id].cancel_on_authorize {
             cancel.cancel();
         }
         self.events
@@ -551,7 +551,11 @@ fn goal_pause_while_waiting_for_a_lease_prevents_read_and_write_dispatch() {
             tx,
             CancellationToken::default(),
         );
-        until(&rx, "authorize:waiting:1");
+        let deadline = std::time::Instant::now() + WAIT;
+        while store.admission.summary().queued == 0 {
+            assert!(std::time::Instant::now() < deadline, "contender must queue behind the writer");
+            std::thread::sleep(Duration::from_millis(1));
+        }
         *store.paused_run.lock().unwrap() = Some("paused".into());
         release.open();
         holder.join().unwrap().unwrap();
@@ -572,7 +576,7 @@ fn cancellation_during_final_authorization_cannot_dispatch() {
         let store = Arc::new(Store::default());
         let (tx, rx) = mpsc::channel();
         let mut spec = Spec::ready("file:a", access);
-        spec.cancel_second_authorize = true;
+        spec.cancel_on_authorize = true;
         let (_, worker) = start(
             store.clone(),
             "last-check",
@@ -581,8 +585,10 @@ fn cancellation_during_final_authorization_cannot_dispatch() {
             CancellationToken::default(),
         );
         worker.join().unwrap().unwrap();
+        let events: Vec<_> = rx.try_iter().collect();
+        assert!(events.iter().any(|event| event == "authorize:cancelled:1"));
         assert!(
-            !rx.try_iter().any(|e| e == "execute:cancelled"),
+            !events.iter().any(|event| event == "execute:cancelled"),
             "operation cancelled before ToolDispatched must not reach execute"
         );
         assert!(

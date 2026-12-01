@@ -21,7 +21,6 @@ import {
 } from '@/stores/useGitStore';
 import { ScrollableOverlay } from '@/components/ui/ScrollableOverlay';
 import { ScrollShadow } from '@/components/ui/ScrollShadow';
-import { Button } from '@/components/ui/button';
 import { GitDirectorySelector } from './git/GitDirectorySelector';
 import {
   RiGitBranchLine,
@@ -44,7 +43,6 @@ import {
   CommandItem,
   CommandList,
 } from '@/components/ui/command';
-import { Icon } from "@/components/icon/Icon";
 
 import { useUIStore } from '@/stores/useUIStore';
 import { useDetectedWorktreeMetadata } from '@/hooks/useDetectedWorktreeRoot';

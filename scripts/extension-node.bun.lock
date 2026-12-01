@@ -35,6 +35,9 @@
     "packages/protocol": {
       "name": "@varin/protocol",
       "version": "0.1.0",
+      "dependencies": {
+        "@varin/extension-contract": "workspace:*",
+      },
     },
     "packages/web": {
       "name": "@varin/web",
@@ -70,6 +73,7 @@
     "body-parser": "2.4.0",
     "browserslist": "4.28.7",
     "builder-util-runtime": "9.7.0",
+    "cross-spawn": "7.1.0",
     "dompurify": "3.5.0",
     "esbuild": "0.28.2",
     "fast-uri": "3.1.9",

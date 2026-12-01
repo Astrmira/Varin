@@ -58,13 +58,13 @@ describe('document authority contract', () => {
     const readerMayClose = new Promise<void>(resolve => { allowReaderClose = resolve; });
     let readPending: ReturnType<ReturnType<typeof createRecoveryJournalStore>['read']> | undefined;
     let readerOpen = false;
-    let journalId: string | undefined;
+    let readDuringWrite = false;
     let holdNextRead = false;
     const journalFs = new Proxy(fs.promises, {
       get(target, property, receiver) {
         if (property === 'writeFile') return async (...args: Parameters<typeof fs.promises.writeFile>) => {
           await target.writeFile(...args);
-          if (!journalId) return;
+          if (!readDuringWrite) return;
           holdNextRead = true;
           readPending = store.read(journalId);
           await readerStarted;
@@ -95,7 +95,8 @@ describe('document authority contract', () => {
     const write = { workspaceId: resource.workspaceId, recoverySessionId: 'session', resource, content: 'before',
       encoding: 'utf-8', bom: false, baseRevision: null, expectedRevision: null, token: harness.token() };
     const initial = requireStatus(await store.write(write), 'written');
-    journalId = initial.journal.journalId;
+    const journalId = initial.journal.journalId;
+    readDuringWrite = true;
     expect(await store.write({ ...write, content: 'after', expectedRevision: initial.journal.revision })).toMatchObject({ status: 'written' });
     expect(await readPending).toMatchObject({ status: 'ready', content: 'before' });
     expect(await store.read(journalId)).toMatchObject({ status: 'ready', content: 'after' });

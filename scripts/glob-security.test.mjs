@@ -16,6 +16,7 @@ const from = (parent, name) => createRequire(parent.resolve(name));
 const lock = fs.readFileSync(new URL('../bun.lock', import.meta.url), 'utf8');
 const lockedVersions = name => [...new Set([...lock.matchAll(new RegExp(`\\["${name}@([^"]+)"`, 'g'))].map(match => match[1]))].sort();
 const builder = from(from(electron, 'electron-builder'), 'app-builder-lib');
+const globConsumers = [from(from(mobile, '@capacitor/cli'), 'rimraf'), from(from(web, 'vite-plugin-pwa'), 'workbox-build')];
 const minimatchConsumers = [
   from(from(from(root, 'typescript-eslint'), '@typescript-eslint/parser'), '@typescript-eslint/typescript-estree'),
   from(root, 'nodemon'),
@@ -25,6 +26,7 @@ const minimatchConsumers = [
   from(from(builtins, 'bash-language-server/package.json'), 'editorconfig'),
   from(from(from(web, 'exceljs'), 'archiver'), 'readdir-glob'),
   from(from(from(from(web, 'exceljs'), 'archiver'), 'archiver-utils'), 'glob'),
+  ...globConsumers.map(consumer => from(consumer, 'glob')),
 ];
 
 test('installed picomatch flattens a repeated wildcard or uses its literal fallback (GHSA-fc5q-39xc-vjpf)', () => {
@@ -88,8 +90,7 @@ test('all affected glob walkers stop filesystem work after abort, for CJS and ES
       await mkdir(join(cwd, directory), { recursive: true });
       await writeFile(join(cwd, directory, 'file.txt'), 'fixture');
     }
-    const consumers = [from(mobile, '@capacitor/cli'), from(from(web, 'vite-plugin-pwa'), 'workbox-build')];
-    for (const consumer of consumers) {
+    for (const consumer of globConsumers) {
       const manifest = consumer('glob/package.json');
       tested.add(manifest.version);
       const modules = [consumer('glob'), await import(pathToFileURL(join(dirname(consumer.resolve('glob/package.json')), 'dist/esm/index.js')).href)];

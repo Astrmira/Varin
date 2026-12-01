@@ -15,7 +15,8 @@ export default defineConfig({
     alias: [
       { find: /^@varin\/application-client$/, replacement: path.resolve(web, '../application-client/src/index.ts') },
       { find: '@varin/application-client/settings-locales', replacement: path.resolve(web, '../application-client/src/settings-locales') },
-      { find: '@varin/extension-contract', replacement: path.resolve(web, '../extension-contract/src/index.ts') },
+      { find: /^@varin\/extension-contract$/, replacement: path.resolve(web, '../extension-contract/src/index.ts') },
+      { find: /^@varin\/extension-contract\/nested-tools$/, replacement: path.resolve(web, '../extension-contract/src/nested-tools.generated.ts') },
       { find: '@varin/extension-loader', replacement: path.resolve(web, '../extension-loader/src/index.ts') },
       { find: '@varin/extension-sdk', replacement: path.resolve(web, '../extension-sdk/src/index.ts') },
       { find: '@varin/extension-surface', replacement: path.resolve(web, '../extension-surface/src/index.ts') },

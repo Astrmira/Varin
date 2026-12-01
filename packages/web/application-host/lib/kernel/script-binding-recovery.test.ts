@@ -1,4 +1,5 @@
 import { spawn } from 'node:child_process';
+import { createHash } from 'node:crypto';
 import { once } from 'node:events';
 import fs from 'node:fs/promises';
 import { createRequire } from 'node:module';
@@ -7,8 +8,9 @@ import path from 'node:path';
 import { createInterface } from 'node:readline';
 import { fileURLToPath } from 'node:url';
 import { afterEach, expect, it, vi } from 'vitest';
-import { ApplicationExtensionRuntime } from '@varin/extension-host';
-import { SCRIPT_CAPABILITY } from '@varin/extension-builtins';
+import { ApplicationExtensionCatalog, ApplicationExtensionRuntime, ExtensionArtifactStore, ExtensionPackageManager } from '@varin/extension-host';
+import { SCRIPT_CAPABILITY, VARIN_BUILTIN_SCRIPT_EXTENSION } from '@varin/extension-builtins';
+import { VARIN_BUILTIN_ARTIFACT_FINGERPRINT_FILE, VARIN_BUILTIN_EXTENSION_PACKAGE_ROOTS } from '@varin/extension-builtins/host';
 import { createExtensionTools, retainExtensionTool } from './extension-tool-owner.js';
 import { resolveScriptNodeBinding, restoreScriptNodeBinding, scriptNodeSpawnInput } from './script-node-binding.js';
 import { createScriptRuntime } from './script-runtime.js';
@@ -58,6 +60,33 @@ async function releases(hoisted = false) {
   const original = await resolveScriptNodeBinding();
   installation.worker = path.join(root, 'current/dist/worker.js');
   return { root, original };
+}
+
+async function legacyScriptPackage(root: string) {
+  const manifest = {
+    ...VARIN_BUILTIN_SCRIPT_EXTENSION.manifest,
+    entrypoints: { host: { activation: ['service-request'], file: 'host.cjs', mode: 'brokered' } },
+  } satisfies typeof VARIN_BUILTIN_SCRIPT_EXTENSION.manifest;
+  const directory = path.join(root, 'legacy-scripts');
+  const files = {
+    'host.cjs': `module.exports.activate = context => {
+      for (const descriptor of ${JSON.stringify(manifest.provides!.services)}) {
+        context.services.provide(descriptor, {
+          inspect: () => descriptor,
+          execute: () => { throw new Error('Restoration must not replay a tool'); },
+        });
+      }
+    };`,
+    'varin.extension.json': JSON.stringify(manifest),
+  };
+  await fs.mkdir(directory);
+  const fingerprint = createHash('sha256');
+  for (const [name, body] of Object.entries(files)) {
+    await fs.writeFile(path.join(directory, name), body);
+    fingerprint.update(name).update('\0').update(body).update('\0');
+  }
+  await fs.writeFile(path.join(directory, VARIN_BUILTIN_ARTIFACT_FINGERPRINT_FILE), `sha256-${fingerprint.digest('hex')}\n`);
+  return { directory, manifest };
 }
 
 it.each([false, true])('restores the exact retained worker, rejects changed originals, and executes its actual Node entry point (hoisted=%s)', async hoisted => {
@@ -127,11 +156,29 @@ it('cold-restores a real saved script service without replay, and rechecks the o
     resolveLiveSource: async () => {}, prepareDormantDefault: async () => ({kind:'source',source}), onError: error => { throw error; } });
   let host: ApplicationExtensionRuntime | undefined;
   const scopes: Awaited<ReturnType<ReturnType<typeof createExtensionTools>>>[] = [];
+  const legacy = await legacyScriptPackage(root);
   async function startHost(legacyBroker = false) {
-    const runtime = await ApplicationExtensionRuntime.create({ dataDir: path.join(root, 'extensions'), varinVersion: '0.9.44',
+    const dataDir = path.join(root, 'extensions');
+    const varinVersion = '0.9.44';
+    const catalog = new ApplicationExtensionCatalog({ dataDir });
+    const id = legacy.manifest.id;
+    const builtinRoots = new Map(VARIN_BUILTIN_EXTENSION_PACKAGE_ROOTS).set(id, legacy.directory);
+    const artifacts = new ExtensionArtifactStore({ dataDir, varinVersion, builtinRoots });
+    const packages = new ExtensionPackageManager({ dataDir, varinVersion, artifacts, catalog });
+    // Both starts use the same artifact identity to exercise exact binding restoration
+    // across the transport change. The shipped declaration-only package has no broker entry.
+    const reconcileBuiltins = catalog.reconcileBuiltins.bind(catalog);
+    vi.spyOn(catalog, 'reconcileBuiltins').mockImplementation((definitions, prefix) =>
+      reconcileBuiltins(definitions.map(definition => definition.manifest.id === id
+        ? { enabledByDefault: true, manifest: legacy.manifest } : definition), prefix));
+    if (legacyBroker) {
+      const isDistributionArtifact = packages.isDistributionArtifact.bind(packages);
+      // Use the legacy package's real broker entry point to capture a historical binding.
+      vi.spyOn(packages, 'isDistributionArtifact').mockImplementation((extensionId, integrity) =>
+        extensionId === id ? Promise.resolve(false) : isDistributionArtifact(extensionId, integrity));
+    }
+    const runtime = await ApplicationExtensionRuntime.create({ dataDir, varinVersion, catalog, packages,
       brokerScript: path.join(repository, 'packages/extension-host/broker/broker-child.mjs') });
-    // Use the real pre-upgrade broker path with the same packaged bytes and persisted Catalog.
-    if (legacyBroker) runtime.packages.isDistributionArtifact = async () => false;
     runtime.capabilities.register(SCRIPT_CAPABILITY, () => { throw new Error('Restoration must not replay a tool'); });
     await runtime.start(); return runtime;
   }

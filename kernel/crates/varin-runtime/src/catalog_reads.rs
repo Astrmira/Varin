@@ -17,7 +17,7 @@ impl ReadConnections {
         let idle = {
             let mut slot = self.0.lock().unwrap_or_else(|error| error.into_inner());
             if slot.closed {
-                return Err(RuntimeError::Conflict("Catalog reader owner closed".into()));
+                return Err(retired_reader());
             }
             slot.idle.take()
         };
@@ -63,6 +63,15 @@ impl std::ops::DerefMut for CatalogReader<'_> {
 }
 
 impl CatalogReader<'_> {
+    fn assert_current(&self, epoch: u64) -> Result<()> {
+        assert_epoch(self, epoch)?;
+        let slot = self.readers.0.lock().unwrap_or_else(|error| error.into_inner());
+        if slot.closed {
+            return Err(retired_reader());
+        }
+        Ok(())
+    }
+
     pub(super) fn cancel_on(&mut self, signal: std::sync::Arc<std::sync::atomic::AtomicBool>) -> Result<()> {
         self.cancellable = true;
         self.progress_handler(1000, Some(move || signal.load(std::sync::atomic::Ordering::Acquire)))?;
@@ -88,14 +97,16 @@ impl Drop for CatalogReader<'_> {
     }
 }
 
+fn retired_reader() -> RuntimeError {
+    RuntimeError::Conflict("Catalog reader belongs to a previous owner epoch".into())
+}
+
 fn assert_epoch(db: &Connection, epoch: u64) -> Result<()> {
     let current = db
         .prepare_cached("SELECT epoch FROM runtime_meta WHERE id=1")?
         .query_row([], |row| read_number(row, 0))?;
     if current != epoch {
-        return Err(RuntimeError::Conflict(
-            "Catalog reader belongs to a previous owner epoch".into(),
-        ));
+        return Err(retired_reader());
     }
     Ok(())
 }
@@ -117,7 +128,7 @@ impl CatalogReadSource {
         db.execute_batch("BEGIN DEFERRED")?;
         let result = assert_epoch(&db, self.epoch).and_then(|()| read(&db));
         db.execute_batch("ROLLBACK")?;
-        assert_epoch(&db, self.epoch)?;
+        db.assert_current(self.epoch)?;
         result
     }
 }

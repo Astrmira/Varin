@@ -78,7 +78,7 @@ import {
 } from './linux-autostart.js';
 import { unsupportedAppSpecificOpenError, validateLocalPath } from './path-open-utils.js';
 import type { RendererRuntimeConfig, WindowFocusListener } from './electron-runtime.js';
-import { errorMessage, recordOf } from './runtime-types.js';
+import { recordOf } from './runtime-types.js';
 import { resolveVarinDataDir } from '../web/application-host/lib/platform/data-paths.js';
 import { inheritUserShellEnv } from './desktop-environment.js';
 import { buildPlatformInstalledApps, fetchDesktopAppIcons, filterDesktopInstalledApps, openDesktopApp } from './desktop-app-launcher.js';

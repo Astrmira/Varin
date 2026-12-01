@@ -146,6 +146,7 @@
     "body-parser": "2.4.0",
     "browserslist": "4.28.7",
     "builder-util-runtime": "9.7.0",
+    "cross-spawn": "7.1.0",
     "dompurify": "3.5.0",
     "esbuild": "0.28.2",
     "fast-uri": "3.1.9",
@@ -221,7 +222,6 @@
     "minimatch@10.2.4": "bun-patches/minimatch@10.2.4.patch",
     "minimatch@10.2.5": "bun-patches/minimatch@10.2.5.patch",
     "minimatch@9.0.9": "bun-patches/minimatch@9.0.9.patch",
-    "glob@13.0.6": "bun-patches/glob@13.0.6.patch",
     "glob@11.1.0": "bun-patches/glob@11.1.0.patch",
     "@legendapp/list@3.9.0": "bun-patches/@legendapp%2Flist@3.9.0.patch",
     "app-builder-lib@26.18.0": "bun-patches/app-builder-lib@26.18.0.patch"
