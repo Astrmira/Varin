@@ -59,7 +59,8 @@ import { GitHistoryDialog, type GitLogDialogMode } from './git/GitHistoryDialog'
 import { ConflictDialog } from './git/ConflictDialog';
 import { StashDialog } from './git/StashDialog';
 import { InProgressOperationBanner } from './git/InProgressOperationBanner';
-import { BranchIntegrationSection, type OperationLogEntry } from './git/BranchIntegrationSection';
+import { BranchIntegrationSection } from './git/BranchIntegrationSection';
+import { useBranchIntegration } from './git/useBranchIntegration';
 import { deriveBaseBranch } from './git/baseBranch';
 import { getFreshestPrStatusForBranch, useGitHubPrStatusStore } from '@/stores/useGitHubPrStatusStore';
 import { createGitIndexMutationQueue, type GitIndexMutationDirection, type GitIndexMutationQueue } from './git/gitIndexMutationQueue';
@@ -72,7 +73,6 @@ import { useI18n } from '@/lib/i18n';
 
 type SyncAction = 'fetch' | 'pull' | 'push' | 'sync' | null;
 type CommitAction = 'commit' | 'commitAndPush' | null;
-type BranchOperation = 'merge' | 'rebase' | null;
 
 type GitViewProps = {
   isActive?: boolean;
@@ -588,66 +588,9 @@ const GitRepositoryView: React.FC<GitViewProps & {
   const [isUpdateBranchDialogOpen, setIsUpdateBranchDialogOpen] = React.useState(false);
   const [isIntegrateCommitsDialogOpen, setIsIntegrateCommitsDialogOpen] = React.useState(false);
   const [removingRemoteName, setRemovingRemoteName] = React.useState<string | null>(null);
-  const [branchOperation, setBranchOperation] = React.useState<BranchOperation>(null);
-  const [operationLogs, setOperationLogs] = React.useState<OperationLogEntry[]>([]);
-  const [conflictDialogOpen, setConflictDialogOpen] = React.useState(false);
-  const [conflictFiles, setConflictFiles] = React.useState<string[]>([]);
-  const [conflictOperation, setConflictOperation] = React.useState<'merge' | 'rebase'>('merge');
-
-  // Conflict state persistence key
-  const conflictStorageKey = React.useMemo(() => {
-    if (!currentSessionId || !currentDirectory || !session.owner) return null;
-    return `varin.conflict:${JSON.stringify([session.owner.hostId, session.owner.principalId, currentSessionId, currentDirectory])}`;
-  }, [currentSessionId, currentDirectory, session.owner]);
-
-  // Save conflict state to localStorage
-  const persistConflictState = React.useCallback((
-    directory: string,
-    files: string[],
-    operation: 'merge' | 'rebase'
-  ) => {
-    if (!conflictStorageKey || typeof window === 'undefined') return;
-    const payload = { directory, conflictFiles: files, operation };
-    window.localStorage.setItem(conflictStorageKey, JSON.stringify(payload));
-  }, [conflictStorageKey]);
-
-  // Clear conflict state from localStorage
-  const clearConflictState = React.useCallback(() => {
-    if (!conflictStorageKey || typeof window === 'undefined') return;
-    window.localStorage.removeItem(conflictStorageKey);
-  }, [conflictStorageKey]);
-
-  // Restore conflict state from localStorage on mount
-  React.useEffect(() => {
-    if (!conflictStorageKey || typeof window === 'undefined' || !currentDirectory) return;
-
-    const raw = window.localStorage.getItem(conflictStorageKey);
-    if (!raw) return;
-
-    try {
-      const parsed = JSON.parse(raw) as {
-        directory: string;
-        conflictFiles: string[];
-        operation: 'merge' | 'rebase';
-      };
-
-      // Validate the stored state matches current directory
-      if (parsed.directory !== currentDirectory) {
-        window.localStorage.removeItem(conflictStorageKey);
-        return;
-      }
-
-      // Restore conflict state
-      setConflictFiles(parsed.conflictFiles ?? []);
-      setConflictOperation(parsed.operation ?? 'merge');
-      setConflictDialogOpen(true);
-    } catch {
-      window.localStorage.removeItem(conflictStorageKey);
-    }
-  }, [conflictStorageKey, currentDirectory]);
-  const [stashDialogOpen, setStashDialogOpen] = React.useState(false);
-  const [stashDialogOperation, setStashDialogOperation] = React.useState<'merge' | 'rebase'>('merge');
-  const [stashDialogBranch, setStashDialogBranch] = React.useState('');
+  const conflictStorageKey = session.owner && currentSessionId && currentDirectory
+    ? `varin.conflict:${JSON.stringify([session.owner.hostId, session.owner.principalId, currentSessionId, currentDirectory])}`
+    : null;
 
   const handleCopyCommitHash = React.useCallback((hash: string) => {
     void copyTextToClipboard(hash).then((result) => {
@@ -1561,367 +1504,22 @@ const GitRepositoryView: React.FC<GitViewProps & {
 
 
 
-  const isUncommittedChangesError = React.useCallback((error: unknown): boolean => {
-    const message = error instanceof Error ? error.message.toLowerCase() : '';
-    return (
-      message.includes('uncommitted changes') ||
-      message.includes('local changes') ||
-      message.includes('your local changes would be overwritten') ||
-      message.includes('please commit your changes or stash them') ||
-      message.includes('cannot rebase: you have unstaged changes') ||
-      message.includes('error: cannot pull with rebase')
-    );
-  }, []);
-
-  // Helper to add/update operation logs
-  const addOperationLog = React.useCallback((message: string, status: OperationLogEntry['status']) => {
-    setOperationLogs(prev => [...prev, { message, status, timestamp: Date.now() }]);
-  }, []);
-
-  const updateLastLog = React.useCallback((status: OperationLogEntry['status'], message?: string) => {
-    setOperationLogs(prev => {
-      if (prev.length === 0) return prev;
-      const updated = [...prev];
-      updated[updated.length - 1] = {
-        ...updated[updated.length - 1],
-        status,
-        ...(message ? { message } : {}),
-      };
-      return updated;
-    });
-  }, []);
-
-  // Called at start of operation to reset logs
-  const resetOperationLogs = React.useCallback(() => {
-    setOperationLogs([]);
-  }, []);
-
-  // Called when dialog is closed to fully reset state
-  const handleOperationComplete = React.useCallback(() => {
-    setOperationLogs([]);
-    setBranchOperation(null);
-  }, []);
-
-  const resolveIntegrationTarget = React.useCallback((branch: string) => {
-    const trimmed = branch.trim();
-    const knownRemoteNames = new Set(effectiveRemotes.map((remote) => remote.name));
-    const slashIndex = trimmed.indexOf('/');
-
-    if (slashIndex > 0) {
-      const remote = trimmed.slice(0, slashIndex);
-      const remoteBranch = trimmed.slice(slashIndex + 1);
-      if (knownRemoteNames.has(remote) && remoteBranch) {
-        return { branch: trimmed, remote, remoteBranch };
-      }
-    }
-
-    for (const remote of effectiveRemotes) {
-      const remoteCandidate = `${remote.name}/${trimmed}`;
-      if (remoteBranches.includes(remoteCandidate)) {
-        return { branch: remoteCandidate, remote: remote.name, remoteBranch: trimmed };
-      }
-    }
-
-    return { branch: trimmed, remote: null, remoteBranch: null };
-  }, [effectiveRemotes, remoteBranches]);
-
-  const handleMerge = React.useCallback(
-    async (branch: string) => {
-      if (!currentDirectory) return;
-      setBranchOperation('merge');
-      resetOperationLogs();
-
-      const currentBranch = status?.current;
-
-      const target = resolveIntegrationTarget(branch);
-
-      try {
-        if (target.remote && target.remoteBranch) {
-          addOperationLog(`Fetching ${target.remote}/${target.remoteBranch}...`, 'running');
-          await git.gitFetch(currentDirectory, { remote: target.remote, branch: target.remoteBranch });
-          updateLastLog('done', `Fetched ${target.remote}/${target.remoteBranch}`);
-        }
-
-        addOperationLog(`Merging ${target.branch} into ${currentBranch}...`, 'running');
-        const result = await git.merge(currentDirectory, { branch: target.branch });
-
-        if (result.conflict) {
-          updateLastLog('error', `Merge conflicts detected`);
-          setConflictFiles(result.conflictFiles ?? []);
-          setConflictOperation('merge');
-          setConflictDialogOpen(true);
-          persistConflictState(currentDirectory, result.conflictFiles ?? [], 'merge');
-        } else {
-          updateLastLog('done', `Merged ${target.branch} into ${currentBranch}`);
-          clearConflictState();
-          addOperationLog('Refreshing repository status...', 'running');
-          await refreshStatusAndBranches();
-          await refreshLog();
-          updateLastLog('done', 'Repository status updated');
-        }
-      } catch (err) {
-        if (isUncommittedChangesError(err)) {
-          updateLastLog('error', 'Uncommitted changes detected');
-          setStashDialogOperation('merge');
-          setStashDialogBranch(target.branch);
-          setStashDialogOpen(true);
-        } else {
-          const message = err instanceof Error ? err.message : `Failed to merge ${target.branch}`;
-          updateLastLog('error', message);
-        }
-      }
-      // Note: branchOperation is cleared when dialog closes via handleOperationComplete
-    },
-    [currentDirectory, git, status, resolveIntegrationTarget, refreshStatusAndBranches, refreshLog, isUncommittedChangesError, persistConflictState, clearConflictState, addOperationLog, updateLastLog, resetOperationLogs]
-  );
-
-  const handleRebase = React.useCallback(
-    async (branch: string) => {
-      if (!currentDirectory) return;
-      setBranchOperation('rebase');
-      resetOperationLogs();
-
-      const currentBranch = status?.current;
-
-      const target = resolveIntegrationTarget(branch);
-
-      try {
-        if (target.remote && target.remoteBranch) {
-          addOperationLog(`Fetching ${target.remote}/${target.remoteBranch}...`, 'running');
-          await git.gitFetch(currentDirectory, { remote: target.remote, branch: target.remoteBranch });
-          updateLastLog('done', `Fetched ${target.remote}/${target.remoteBranch}`);
-        }
-
-        addOperationLog(`Rebasing ${currentBranch} onto ${target.branch}...`, 'running');
-        const result = await git.rebase(currentDirectory, { onto: target.branch });
-
-        if (result.conflict) {
-          updateLastLog('error', `Rebase conflicts detected`);
-          setConflictFiles(result.conflictFiles ?? []);
-          setConflictOperation('rebase');
-          setConflictDialogOpen(true);
-          persistConflictState(currentDirectory, result.conflictFiles ?? [], 'rebase');
-        } else {
-          updateLastLog('done', `Rebased ${currentBranch} onto ${target.branch}`);
-          clearConflictState();
-          addOperationLog('Refreshing repository status...', 'running');
-          await refreshStatusAndBranches();
-          await refreshLog();
-          updateLastLog('done', 'Repository status updated');
-        }
-      } catch (err) {
-        if (isUncommittedChangesError(err)) {
-          updateLastLog('error', 'Uncommitted changes detected');
-          setStashDialogOperation('rebase');
-          setStashDialogBranch(target.branch);
-          setStashDialogOpen(true);
-        } else {
-          const message = err instanceof Error ? err.message : `Failed to rebase onto ${target.branch}`;
-          updateLastLog('error', message);
-        }
-      }
-      // Note: branchOperation is cleared when dialog closes via handleOperationComplete
-    },
-    [currentDirectory, git, status, resolveIntegrationTarget, refreshStatusAndBranches, refreshLog, isUncommittedChangesError, persistConflictState, clearConflictState, addOperationLog, updateLastLog, resetOperationLogs]
-  );
-
-  const handleAbortConflict = React.useCallback(async () => {
-    if (!currentDirectory) return;
-
-    try {
-      if (conflictOperation === 'merge') {
-        await git.abortMerge(currentDirectory);
-        toast.success(t('gitView.toast.mergeAborted'));
-      } else {
-        await git.abortRebase(currentDirectory);
-        toast.success(t('gitView.toast.rebaseAborted'));
-      }
-      clearConflictState();
-      await refreshStatusAndBranches();
-      await refreshLog();
-    } catch (err) {
-      const message = err instanceof Error ? err.message : `Failed to abort ${conflictOperation}`;
-      toast.error(message);
-    }
-  }, [currentDirectory, git, conflictOperation, refreshStatusAndBranches, refreshLog, clearConflictState, t]);
-
-  // Check if there are unresolved conflicts (files with 'U' status)
-  const conflictCount = React.useMemo(() => {
-    if (!status?.files) return 0;
-    return status.files.filter((f) =>
-      (f.index === 'U' || f.working_dir === 'U') ||
-      (f.index === 'A' && f.working_dir === 'A') ||
-      (f.index === 'D' && f.working_dir === 'D')
-    ).length;
-  }, [status?.files]);
-
-  const handleContinueOperation = React.useCallback(async () => {
-    if (!currentDirectory) return;
-
-    try {
-      const isMerge = !!status?.mergeInProgress?.head;
-      const isRebase = !!(status?.rebaseInProgress?.headName || status?.rebaseInProgress?.onto);
-
-      if (isMerge) {
-        const result = await git.continueMerge(currentDirectory);
-        if (result.conflict) {
-          setConflictFiles(result.conflictFiles ?? []);
-          setConflictOperation('merge');
-          setConflictDialogOpen(true);
-          persistConflictState(currentDirectory, result.conflictFiles ?? [], 'merge');
-          toast.error(t('gitView.toast.mergeConflictsDetected'));
-        } else {
-          clearConflictState();
-          toast.success(t('gitView.toast.mergeCompleted'));
-          await refreshStatusAndBranches();
-          await refreshLog();
-        }
-      } else if (isRebase) {
-        const result = await git.continueRebase(currentDirectory);
-        if (result.conflict) {
-          setConflictFiles(result.conflictFiles ?? []);
-          setConflictOperation('rebase');
-          setConflictDialogOpen(true);
-          persistConflictState(currentDirectory, result.conflictFiles ?? [], 'rebase');
-          toast.error(t('gitView.toast.rebaseConflictsDetected'));
-        } else {
-          clearConflictState();
-          toast.success(t('gitView.toast.rebaseStepCompleted'));
-          await refreshStatusAndBranches();
-          await refreshLog();
-        }
-      }
-    } catch (err) {
-      const message = err instanceof Error ? err.message : t('gitView.toast.continueOperationFailed');
-      toast.error(message);
-    }
-  }, [currentDirectory, git, status, refreshStatusAndBranches, refreshLog, persistConflictState, clearConflictState, t]);
-
-  const handleAbortOperation = React.useCallback(async () => {
-    if (!currentDirectory) return;
-
-    try {
-      const isMerge = !!status?.mergeInProgress?.head;
-      if (isMerge) {
-        await git.abortMerge(currentDirectory);
-        toast.success(t('gitView.toast.mergeAborted'));
-      } else {
-        await git.abortRebase(currentDirectory);
-        toast.success(t('gitView.toast.rebaseAborted'));
-      }
-      clearConflictState();
-      await refreshStatusAndBranches();
-      await refreshLog();
-    } catch (err) {
-      const message = err instanceof Error ? err.message : t('gitView.toast.abortOperationFailed');
-      toast.error(message);
-    }
-  }, [currentDirectory, git, status, refreshStatusAndBranches, refreshLog, clearConflictState, t]);
-
-  const handleResolveWithAIFromBanner = React.useCallback(() => {
-    if (!currentDirectory) return;
-
-    // Determine operation type from status
-    const isMerge = !!status?.mergeInProgress?.head;
-    const operation = isMerge ? 'merge' : 'rebase';
-
-    // Get conflict files from status (files with 'U' status indicate unmerged/conflicted)
-    const filesWithConflicts = status?.files
-      ?.filter((f) => f.index === 'U' || f.working_dir === 'U')
-      .map((f) => f.path) ?? [];
-
-    // Update conflict state and open dialog
-    if (filesWithConflicts.length > 0) {
-      setConflictFiles(filesWithConflicts);
-    }
-    setConflictOperation(operation);
-    setConflictDialogOpen(true);
-  }, [currentDirectory, status]);
-
-  const handleStashAndRetry = React.useCallback(
-    async (restoreAfter: boolean) => {
-      if (!currentDirectory) return;
-
-      const currentBranch = status?.current;
-      const operation = stashDialogOperation;
-      const branch = stashDialogBranch;
-      const hadStagedChanges = (status?.files ?? []).some(isStagedStatusFile);
-
-      // Stash changes
-      try {
-        await git.stash(currentDirectory, {
-          message: `Auto-stash before ${operation} with ${branch}`,
-          includeUntracked: true,
-        });
-        if (hadStagedChanges) {
-          bumpIndexRevision(currentDirectory);
-        }
-      } catch (stashErr) {
-        const msg = stashErr instanceof Error ? stashErr.message : 'Failed to stash changes';
-        toast.error(msg);
-        return;
-      }
-
-      let operationSucceeded = false;
-      let hasConflict = false;
-
-      try {
-        // Perform the operation
-        if (operation === 'merge') {
-          const result = await git.merge(currentDirectory, { branch });
-          if (result.conflict) {
-            hasConflict = true;
-            setConflictFiles(result.conflictFiles ?? []);
-            setConflictOperation('merge');
-            setConflictDialogOpen(true);
-          } else {
-            operationSucceeded = true;
-            toast.success(t('gitView.toast.mergedIntoBranch', { branch, currentBranch: currentBranch || '' }));
-          }
-        } else {
-          const result = await git.rebase(currentDirectory, { onto: branch });
-          if (result.conflict) {
-            hasConflict = true;
-            setConflictFiles(result.conflictFiles ?? []);
-            setConflictOperation('rebase');
-            setConflictDialogOpen(true);
-          } else {
-            operationSucceeded = true;
-            toast.success(t('gitView.toast.rebasedOntoBranch', { currentBranch: currentBranch || '', branch }));
-          }
-        }
-
-        // Restore stashed changes if requested and operation succeeded
-        if (restoreAfter && operationSucceeded) {
-          try {
-            await git.stashPop(currentDirectory);
-            bumpIndexRevision(currentDirectory);
-            toast.success(t('gitView.toast.stashedRestored'));
-          } catch (popErr) {
-            const popMessage = popErr instanceof Error ? popErr.message : t('gitView.toast.restoreStashFailed');
-            toast.error(popMessage);
-          }
-        } else if (restoreAfter && hasConflict) {
-          toast.info(t('gitView.toast.restoreStashManually'));
-        }
-
-        await refreshStatusAndBranches();
-        await refreshLog();
-      } catch (err) {
-        // If the operation failed (not due to conflicts), try to restore stash
-        if (restoreAfter) {
-          try {
-            await git.stashPop(currentDirectory);
-            bumpIndexRevision(currentDirectory);
-          } catch {
-            // Ignore stash pop errors in this case
-          }
-        }
-        throw err;
-      }
-    },
-    [bumpIndexRevision, currentDirectory, git, status, stashDialogOperation, stashDialogBranch, refreshStatusAndBranches, refreshLog, t]
-  );
+  const refreshAfterIntegration = React.useCallback(async () => {
+    await refreshStatusAndBranches();
+    if (!session.controller.signal.aborted) await refreshLog();
+  }, [refreshLog, refreshStatusAndBranches, session]);
+  const integration = useBranchIntegration({
+    directory: currentDirectory,
+    git,
+    signal: session.controller.signal,
+    storageKey: conflictStorageKey,
+    status,
+    remotes: effectiveRemotes,
+    remoteBranches,
+    refresh: refreshAfterIntegration,
+    bumpIndexRevision,
+  });
+  const { showConflict } = integration;
 
   const directorySelector = showDirectorySelector ? (
     <GitDirectorySelector
@@ -1975,7 +1573,7 @@ const GitRepositoryView: React.FC<GitViewProps & {
     conflictFiles?: string[];
     operation: 'cherry-pick' | 'revert' | 'merge' | 'rebase';
   }) => {
-    if (!result.conflict) return;
+    if (!result.conflict || session.controller.signal.aborted) return;
 
     if (result.operation === 'cherry-pick' || result.operation === 'revert') {
       // Cherry-pick and revert conflicts are not supported by the shared ConflictDialog
@@ -1993,13 +1591,8 @@ const GitRepositoryView: React.FC<GitViewProps & {
       return;
     }
 
-    setConflictFiles(result.conflictFiles ?? []);
-    setConflictOperation(result.operation);
-    setConflictDialogOpen(true);
-    if (currentDirectory) {
-      persistConflictState(currentDirectory, result.conflictFiles ?? [], result.operation);
-    }
-  }, [t, setConflictFiles, setConflictOperation, setConflictDialogOpen, persistConflictState, currentDirectory, fetchStatus, fetchBranches, fetchLog, logMaxCountLocal, git]);
+    showConflict(result.operation, result.conflictFiles ?? []);
+  }, [t, showConflict, session, currentDirectory, fetchStatus, fetchBranches, fetchLog, logMaxCountLocal, git]);
 
   if (!currentDirectory) {
     return renderGitContent(
@@ -2093,10 +1686,10 @@ const GitRepositoryView: React.FC<GitViewProps & {
           <InProgressOperationBanner
             mergeInProgress={status?.mergeInProgress}
             rebaseInProgress={status?.rebaseInProgress}
-            onContinue={handleContinueOperation}
-            onAbort={handleAbortOperation}
-            onResolveWithAI={handleResolveWithAIFromBanner}
-            conflictCount={conflictCount}
+            onContinue={integration.continueOperation}
+            onAbort={integration.abortOperation}
+            onResolveWithAI={integration.resolveWithAI}
+            conflictCount={integration.conflictCount}
             isLoading={isLoading}
           />
         )}
@@ -2158,7 +1751,7 @@ const GitRepositoryView: React.FC<GitViewProps & {
         onOpenChange={(open) => {
           // Keep the dialog up while a merge/rebase is running so the
           // operation log stays visible until it completes or fails.
-          if (!open && branchOperation !== null) {
+          if (!open && integration.running !== null) {
             return;
           }
           setIsUpdateBranchDialogOpen(open);
@@ -2179,12 +1772,12 @@ const GitRepositoryView: React.FC<GitViewProps & {
               localBranches={localBranches}
               remoteBranches={remoteBranches}
               defaultTargetBranch={updateTargetBranch}
-              onMerge={handleMerge}
-              onRebase={handleRebase}
+              onMerge={integration.merge}
+              onRebase={integration.rebase}
               disabled={isBusy}
-              isOperating={branchOperation !== null}
-              operationLogs={operationLogs}
-              onOperationComplete={handleOperationComplete}
+              isOperating={integration.running !== null}
+              operationLogs={integration.logs}
+              onOperationComplete={integration.closeOperation}
             />
           ) : (
             <p className="typography-meta text-muted-foreground">{t('gitView.branch.actionsUnavailable')}</p>
@@ -2300,22 +1893,24 @@ const GitRepositoryView: React.FC<GitViewProps & {
 
       {currentDirectory && (
         <ConflictDialog
-          open={conflictDialogOpen}
-          onOpenChange={setConflictDialogOpen}
-          conflictFiles={conflictFiles}
+          open={integration.conflict.open}
+          onOpenChange={integration.setConflictOpen}
+          git={git}
+          signal={session.controller.signal}
+          conflictFiles={integration.conflict.files}
           directory={currentDirectory}
-          operation={conflictOperation}
-          onAbort={handleAbortConflict}
-          onClearState={clearConflictState}
+          operation={integration.conflict.operation}
+          onAbort={integration.abortConflict}
+          onClearState={integration.clearConflict}
         />
       )}
 
       <StashDialog
-        open={stashDialogOpen}
-        onOpenChange={setStashDialogOpen}
-        operation={stashDialogOperation}
-        targetBranch={stashDialogBranch}
-        onConfirm={handleStashAndRetry}
+        open={integration.retry.open}
+        onOpenChange={integration.setRetryOpen}
+        operation={integration.retry.operation}
+        targetBranch={integration.retry.branch}
+        onConfirm={integration.stashAndRetry}
       />
 
     </div>

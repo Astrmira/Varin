@@ -1,5 +1,6 @@
-import { create } from 'zustand';
-import { devtools } from 'zustand/middleware';
+import { useSyncExternalStore } from 'react';
+import { createStore, useStore } from 'zustand';
+import { getHostSessionResource, getRuntimeEndpointGeneration, subscribeRuntimeEndpointChanged } from '@varin/application-client';
 
 import type {
   CreateGitCommitOptions,
@@ -10,6 +11,7 @@ import type {
   GitPushResult,
   ProjectEntry,
   SettingsPayload,
+  WorkspaceAPI,
   WorkspaceArchiveExtractRequest,
   WorkspaceArchiveExtractResult,
   WorkspaceArchivePreview,
@@ -92,7 +94,6 @@ type WorkspaceStore = {
   closeGitPanel: () => void;
   openArchiveDialog: (path: string, mode?: WorkspaceArchiveMode) => void;
   closeArchiveDialog: () => void;
-  clearWorkspaceCache: () => void;
   resetForTests: () => void;
 };
 
@@ -175,24 +176,6 @@ const pruneCachedBranch = <TValue>(map: Record<string, TValue>, path: string): R
   return changed ? next : map;
 };
 
-const withAction = async <TResult>(
-  action: string,
-  task: () => Promise<TResult>,
-): Promise<TResult | null> => {
-  useWorkspaceStore.setState({ actionPending: action, error: null });
-  try {
-    return await task();
-  } catch (error) {
-    const message = error instanceof Error ? error.message : String(error);
-    useWorkspaceStore.setState({ error: message || 'Workspace action failed' });
-    return null;
-  } finally {
-    useWorkspaceStore.setState((state) => (
-      state.actionPending === action ? { actionPending: null } : {}
-    ));
-  }
-};
-
 const initialState = {
   root: null,
   entriesByPath: {},
@@ -211,17 +194,50 @@ const initialState = {
   archiveDialog: EMPTY_ARCHIVE_DIALOG,
 };
 
-export const useWorkspaceStore = create<WorkspaceStore>()(
-  devtools((set, get) => ({
+const createWorkspaceStore = (signal: AbortSignal) => createStore<WorkspaceStore>((set, get) => {
+  let pendingAction: symbol | undefined;
+
+  const request = async <T>(send: (api: WorkspaceAPI) => Promise<T>): Promise<T> => {
+    signal.throwIfAborted();
+    const result = await send(getWorkspaceAPI());
+    signal.throwIfAborted();
+    return result;
+  };
+
+  const withAction = async <T>(action: string, task: () => Promise<T>): Promise<T | null> => {
+    if (signal.aborted) return null;
+    const token = Symbol(action);
+    pendingAction = token;
+    set({ actionPending: action, error: null });
+    try {
+      const result = await task();
+      return signal.aborted ? null : result;
+    } catch (error) {
+      if (!signal.aborted && pendingAction === token) {
+        const message = error instanceof Error ? error.message : String(error);
+        set({ error: message || 'Workspace action failed' });
+      }
+      return null;
+    } finally {
+      if (!signal.aborted && pendingAction === token) {
+        pendingAction = undefined;
+        set({ actionPending: null });
+      }
+    }
+  };
+
+  return {
     ...initialState,
 
     loadRoot: async () => {
+      if (signal.aborted) return null;
       set({ loadingRoot: true, error: null });
       try {
-        const root = await getWorkspaceAPI().getRoot();
+        const root = await request(api => api.getRoot());
         set({ root, loadingRoot: false });
         return root;
       } catch (error) {
+        if (signal.aborted) return null;
         const message = error instanceof Error ? error.message : String(error);
         set({ error: message || 'Failed to load workspace root', loadingRoot: false });
         return null;
@@ -234,13 +250,14 @@ export const useWorkspaceStore = create<WorkspaceStore>()(
     },
 
     loadDirectory: async (path = '') => {
+      if (signal.aborted) return [];
       const target = normalizeWorkspacePath(path);
       set((state) => ({
         loadingPaths: { ...state.loadingPaths, [target]: true },
         error: null,
       }));
       try {
-        const result = await getWorkspaceAPI().list(target);
+        const result = await request(api => api.list(target));
         const normalized = normalizeWorkspacePath(result.relativePath ?? target);
         set((state) => ({
           entriesByPath: {
@@ -258,6 +275,7 @@ export const useWorkspaceStore = create<WorkspaceStore>()(
         }));
         return result.entries;
       } catch (error) {
+        if (signal.aborted) return [];
         const message = error instanceof Error ? error.message : String(error);
         set((state) => ({
           error: message || 'Failed to load workspace directory',
@@ -285,7 +303,7 @@ export const useWorkspaceStore = create<WorkspaceStore>()(
       const target = normalizeWorkspacePath(path);
       const parent = parentPathOf(target);
       const result = await withAction(`create-folder:${target}`, async () => {
-        const response = await getWorkspaceAPI().createFolder(target);
+        const response = await request(api => api.createFolder(target));
         await get().loadDirectory(parent);
         return response.entry;
       });
@@ -296,7 +314,7 @@ export const useWorkspaceStore = create<WorkspaceStore>()(
       const target = normalizeWorkspacePath(path);
       const parent = parentPathOf(target);
       return withAction(`create-file:${target}`, async () => {
-        const response = await getWorkspaceAPI().createFile(target, content);
+        const response = await request(api => api.createFile(target, content));
         await get().loadDirectory(parent);
         return response.entry;
       });
@@ -308,7 +326,7 @@ export const useWorkspaceStore = create<WorkspaceStore>()(
       const fromParent = parentPathOf(fromPath);
       const toParent = parentPathOf(toPath);
       return withAction(`move:${fromPath}`, async () => {
-        const response = await getWorkspaceAPI().move(fromPath, toPath);
+        const response = await request(api => api.move(fromPath, toPath));
         set((state) => ({
           entriesByPath: pruneCachedBranch(pruneCachedBranch(state.entriesByPath, fromPath), toPath),
           gitStatusByPath: pruneCachedBranch(pruneCachedBranch(state.gitStatusByPath, fromPath), toPath),
@@ -333,7 +351,7 @@ export const useWorkspaceStore = create<WorkspaceStore>()(
       const target = normalizeWorkspacePath(path);
       const parent = parentPathOf(target);
       const result = await withAction(`delete:${target}`, async () => {
-        await getWorkspaceAPI().deleteEntry(target, options);
+        await request(api => api.deleteEntry(target, options));
         set((state) => ({
           entriesByPath: pruneCachedBranch(state.entriesByPath, target),
           gitStatusByPath: pruneCachedBranch(state.gitStatusByPath, target),
@@ -349,7 +367,7 @@ export const useWorkspaceStore = create<WorkspaceStore>()(
     uploadFiles: async (path: string, files: WorkspaceUploadFile[]) => {
       const target = normalizeWorkspacePath(path);
       const result = await withAction(`upload:${target}`, async () => {
-        const response = await getWorkspaceAPI().upload(target, files);
+        const response = await request(api => api.upload(target, files));
         await get().loadDirectory(target);
         return response.entries;
       });
@@ -358,23 +376,23 @@ export const useWorkspaceStore = create<WorkspaceStore>()(
 
     downloadFile: async (path: string) => {
       const target = normalizeWorkspacePath(path);
-      await getWorkspaceAPI().download(target);
+      await request(api => api.download(target));
     },
 
     previewArchive: async (path: string) => {
       const target = normalizeWorkspacePath(path);
-      return withAction(`archive-preview:${target}`, async () => getWorkspaceAPI().previewArchive(target));
+      return withAction(`archive-preview:${target}`, () => request(api => api.previewArchive(target)));
     },
 
-    extractArchive: async (request) => {
-      const target = normalizeWorkspacePath(request.path);
-      const destination = normalizeWorkspacePath(request.destination);
+    extractArchive: async (input) => {
+      const target = normalizeWorkspacePath(input.path);
+      const destination = normalizeWorkspacePath(input.destination);
       return withAction(`archive-extract:${target}`, async () => {
-        const response = await getWorkspaceAPI().extractArchive({
-          ...request,
+        const response = await request(api => api.extractArchive({
+          ...input,
           path: target,
           destination,
-        });
+        }));
         const destinationParent = parentPathOf(response.destination || destination);
         await Promise.all(Array.from(new Set([
           parentPathOf(target),
@@ -389,7 +407,7 @@ export const useWorkspaceStore = create<WorkspaceStore>()(
       const target = normalizeWorkspacePath(path);
       const projectOwner = useProjectsStore.getState();
       return withAction(`open-project:${target}`, async () => {
-        const result = await getWorkspaceAPI().openProject(target);
+        const result = await request(api => api.openProject(target));
         projectOwner.synchronizeFromSettings(result.settings as SettingsPayload);
         return result.project;
       });
@@ -398,7 +416,7 @@ export const useWorkspaceStore = create<WorkspaceStore>()(
     refreshGitStatus: async (path: string) => {
       const target = normalizeWorkspacePath(path);
       try {
-        const status = await getWorkspaceAPI().gitStatus(target);
+        const status = await request(api => api.gitStatus(target));
         set((state) => ({
           gitStatusByPath: {
             ...state.gitStatusByPath,
@@ -407,6 +425,7 @@ export const useWorkspaceStore = create<WorkspaceStore>()(
         }));
         return status;
       } catch (error) {
+        if (signal.aborted) return null;
         const message = error instanceof Error ? error.message : String(error);
         set({ error: message || 'Failed to refresh git status' });
         return null;
@@ -416,7 +435,7 @@ export const useWorkspaceStore = create<WorkspaceStore>()(
     gitFetch: async (path: string, options) => {
       const target = normalizeWorkspacePath(path);
       const result = await withAction(`git-fetch:${target}`, async () => {
-        await getWorkspaceAPI().gitFetch(target, options);
+        await request(api => api.gitFetch(target, options));
         await get().refreshGitStatus(target);
         return true;
       });
@@ -426,11 +445,11 @@ export const useWorkspaceStore = create<WorkspaceStore>()(
     gitClone: async (path: string, options) => {
       const target = normalizeWorkspacePath(path);
       return withAction(`git-clone:${target}`, async () => {
-        const result = await getWorkspaceAPI().gitClone(target, {
+        const result = await request(api => api.gitClone(target, {
           url: options.url,
           branch: options.branch,
           directoryName: options.directoryName,
-        });
+        }));
         await get().loadDirectory(target);
         await get().refreshGitStatus(target);
         return result;
@@ -440,7 +459,7 @@ export const useWorkspaceStore = create<WorkspaceStore>()(
     gitPull: async (path: string, options) => {
       const target = normalizeWorkspacePath(path);
       return withAction(`git-pull:${target}`, async () => {
-        const result = await getWorkspaceAPI().gitPull(target, options);
+        const result = await request(api => api.gitPull(target, options));
         await get().refreshGitStatus(target);
         await get().loadDirectory(parentPathOf(target));
         return result;
@@ -450,7 +469,7 @@ export const useWorkspaceStore = create<WorkspaceStore>()(
     gitPush: async (path: string, options) => {
       const target = normalizeWorkspacePath(path);
       return withAction(`git-push:${target}`, async () => {
-        const result = await getWorkspaceAPI().gitPush(target, options);
+        const result = await request(api => api.gitPush(target, options));
         await get().refreshGitStatus(target);
         return result;
       });
@@ -459,7 +478,7 @@ export const useWorkspaceStore = create<WorkspaceStore>()(
     gitCheckout: async (path: string, branch: string) => {
       const target = normalizeWorkspacePath(path);
       const result = await withAction(`git-checkout:${target}`, async () => {
-        await getWorkspaceAPI().gitCheckout(target, branch);
+        await request(api => api.gitCheckout(target, branch));
         await get().refreshGitStatus(target);
         return true;
       });
@@ -469,7 +488,7 @@ export const useWorkspaceStore = create<WorkspaceStore>()(
     gitCommit: async (path: string, message: string, options) => {
       const target = normalizeWorkspacePath(path);
       const result = await withAction(`git-commit:${target}`, async () => {
-        await getWorkspaceAPI().gitCommit(target, message, options);
+        await request(api => api.gitCommit(target, message, options));
         await get().refreshGitStatus(target);
         return true;
       });
@@ -479,7 +498,7 @@ export const useWorkspaceStore = create<WorkspaceStore>()(
     loadGitLog: async (path: string, options) => {
       const target = normalizeWorkspacePath(path);
       try {
-        const log = await getWorkspaceAPI().gitLog(target, options);
+        const log = await request(api => api.gitLog(target, options));
         set((state) => ({
           gitLogByPath: {
             ...state.gitLogByPath,
@@ -488,6 +507,7 @@ export const useWorkspaceStore = create<WorkspaceStore>()(
         }));
         return log;
       } catch (error) {
+        if (signal.aborted) return null;
         const message = error instanceof Error ? error.message : String(error);
         set({ error: message || 'Failed to load git log' });
         return null;
@@ -497,7 +517,7 @@ export const useWorkspaceStore = create<WorkspaceStore>()(
     loadGitRemotes: async (path: string) => {
       const target = normalizeWorkspacePath(path);
       try {
-        const remotes = await getWorkspaceAPI().gitRemotes(target);
+        const remotes = await request(api => api.gitRemotes(target));
         set((state) => ({
           gitRemotesByPath: {
             ...state.gitRemotesByPath,
@@ -506,6 +526,7 @@ export const useWorkspaceStore = create<WorkspaceStore>()(
         }));
         return remotes;
       } catch (error) {
+        if (signal.aborted) return [];
         const message = error instanceof Error ? error.message : String(error);
         set({ error: message || 'Failed to load git remotes' });
         return [];
@@ -542,6 +563,7 @@ export const useWorkspaceStore = create<WorkspaceStore>()(
       const target = normalizeWorkspacePath(path);
       set({ gitPanel: { open: true, path: target }, error: null });
       void get().refreshGitStatus(target).then((status) => {
+        if (signal.aborted) return;
         if (status?.isGitRepository) {
           void get().loadGitLog(target, { maxCount: 8 });
           void get().loadGitRemotes(target);
@@ -573,25 +595,19 @@ export const useWorkspaceStore = create<WorkspaceStore>()(
       set({ archiveDialog: EMPTY_ARCHIVE_DIALOG });
     },
 
-    clearWorkspaceCache: () => {
-      set({
-        ...initialState,
-        terminalDialog: EMPTY_TERMINAL_DIALOG,
-        gitPanel: EMPTY_GIT_PANEL,
-        archiveDialog: EMPTY_ARCHIVE_DIALOG,
-      });
-    },
-
     resetForTests: () => {
-      set({
-        ...initialState,
-        terminalDialog: EMPTY_TERMINAL_DIALOG,
-        gitPanel: EMPTY_GIT_PANEL,
-        archiveDialog: EMPTY_ARCHIVE_DIALOG,
-      });
+      pendingAction = undefined;
+      set(initialState);
     },
-  }), { name: 'workspace-store' })
-);
+  };
+});
+
+const workspaceOwner = Symbol('Host workspace overlays');
+const getWorkspaceStore = () => getHostSessionResource(workspaceOwner, createWorkspaceStore);
+export const useWorkspaceStore = Object.assign(function useWorkspace<T>(selector: (state: WorkspaceStore) => T): T {
+  useSyncExternalStore(subscribeRuntimeEndpointChanged, getRuntimeEndpointGeneration, getRuntimeEndpointGeneration);
+  return useStore(getWorkspaceStore(), selector);
+}, { getState: () => getWorkspaceStore().getState() });
 
 export const getWorkspaceParentPath = parentPathOf;
 export const normalizeWorkspaceRelativePath = normalizeWorkspacePath;

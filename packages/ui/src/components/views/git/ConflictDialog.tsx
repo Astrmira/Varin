@@ -12,7 +12,7 @@ import { RiAlertLine, RiLoader4Line, RiChat1Line, RiAddLine } from '@remixicon/r
 import { useUIStore } from '@/stores/useUIStore';
 import { useThreadStore } from '@/stores/useThreadStore';
 import { toast } from '@/components/ui';
-import { getConflictDetails, type MergeConflictDetails } from '@/lib/gitApi';
+import { projectGitLocation, type GitAPI, type MergeConflictDetails } from '@varin/application-client';
 import { actionInstruction } from '@/lib/actionInstructions';
 import {
   createThreadWithDraft,
@@ -24,6 +24,8 @@ import { useI18n } from '@/lib/i18n';
 interface ConflictDialogProps {
   open: boolean;
   onOpenChange: (open: boolean) => void;
+  git: Pick<GitAPI, 'getConflictDetails'>;
+  signal: AbortSignal;
   conflictFiles?: string[];
   directory: string;
   operation: 'merge' | 'rebase';
@@ -34,6 +36,8 @@ interface ConflictDialogProps {
 export const ConflictDialog: React.FC<ConflictDialogProps> = ({
   open,
   onOpenChange,
+  git,
+  signal,
   conflictFiles = [],
   directory,
   operation,
@@ -43,6 +47,8 @@ export const ConflictDialog: React.FC<ConflictDialogProps> = ({
   const { t } = useI18n();
   const currentSessionId = useThreadStore(state => state.selectedIdentity);
   const setActiveMainTab = useUIStore((state) => state.setActiveMainTab);
+  const location = React.useMemo(() => projectGitLocation(directory), [directory]);
+  const displayPath = location?.path ?? directory;
 
   const [isLoading, setIsLoading] = React.useState(false);
   const [conflictDetails, setConflictDetails] = React.useState<MergeConflictDetails | null>(null);
@@ -50,31 +56,34 @@ export const ConflictDialog: React.FC<ConflictDialogProps> = ({
 
   // Fetch conflict details when dialog opens
   React.useEffect(() => {
-    if (!open || !directory) return;
+    if (!open || !directory || signal.aborted) return;
+    let current = true;
+    const acceptsResult = () => current && !signal.aborted;
 
     setIsLoading(true);
     setLoadError(null);
     setConflictDetails(null);
 
-    getConflictDetails(directory)
+    git.getConflictDetails(directory)
       .then((details) => {
-        setConflictDetails(details);
+        if (acceptsResult()) setConflictDetails(details);
       })
       .catch((err) => {
         const message = err instanceof Error ? err.message : t('gitView.conflict.loadFailed');
-        setLoadError(message);
+        if (acceptsResult()) setLoadError(message);
       })
       .finally(() => {
-        setIsLoading(false);
+        if (acceptsResult()) setIsLoading(false);
       });
-  }, [open, directory, t]);
+    return () => { current = false; };
+  }, [directory, git, open, signal, t]);
 
   const buildConflictContext = React.useCallback(async (): Promise<{
     visibleText: string;
     instructionsText: string;
     payloadText: string;
   } | null> => {
-    if (!conflictDetails) return null;
+    if (!conflictDetails || signal.aborted) return null;
 
     const operationLabel = operation === 'merge' ? 'merge' : 'rebase';
     const headRef = conflictDetails.headInfo || (operation === 'merge' ? 'MERGE_HEAD' : 'REBASE_HEAD');
@@ -84,10 +93,11 @@ export const ConflictDialog: React.FC<ConflictDialogProps> = ({
       operation_label: operationLabel,
       head_ref: headRef,
     });
+    if (signal.aborted) return null;
 
     const instructionsText = await actionInstruction('git.conflict.resolve.instructions', {
       operation_label: operationLabel,
-      directory,
+      directory: displayPath,
       operation,
       head_info: conflictDetails.headInfo || 'N/A',
       continue_cmd: continueCmd,
@@ -95,7 +105,7 @@ export const ConflictDialog: React.FC<ConflictDialogProps> = ({
 
     const payloadText = `${operationLabel} conflict context (JSON)\n${JSON.stringify(
       {
-        directory,
+        directory: displayPath,
         operation: conflictDetails.operation,
         headInfo: conflictDetails.headInfo,
         statusPorcelain: conflictDetails.statusPorcelain,
@@ -107,7 +117,7 @@ export const ConflictDialog: React.FC<ConflictDialogProps> = ({
     )}`;
 
     return { visibleText, instructionsText, payloadText };
-  }, [conflictDetails, directory, operation]);
+  }, [conflictDetails, displayPath, operation, signal]);
 
   const handleAbort = () => {
     onAbort();
@@ -121,6 +131,7 @@ export const ConflictDialog: React.FC<ConflictDialogProps> = ({
 
   const handleResolveInCurrentSession = async () => {
     const context = await buildConflictContext();
+    if (signal.aborted) return;
     if (!context) {
       toast.error(t('gitView.conflict.noDetailsAvailable'));
       return;
@@ -143,6 +154,7 @@ export const ConflictDialog: React.FC<ConflictDialogProps> = ({
 
   const handleResolveInNewSession = async () => {
     const context = await buildConflictContext();
+    if (signal.aborted) return;
     if (!context) {
       toast.error(t('gitView.conflict.noDetailsAvailable'));
       return;
@@ -150,7 +162,17 @@ export const ConflictDialog: React.FC<ConflictDialogProps> = ({
 
     try {
       await createThreadWithDraft(
-        { directory },
+        location ? {
+          projectId: location.projectId,
+          sourceSelection: {
+            resourceOwner: location.source.resourceOwner,
+            path: location.path,
+            selection: location.selection,
+            mode: location.selection.mode,
+            contentMode: 'saved-files',
+            captureScopes: [],
+          },
+        } : { directory },
         {
           text: context.visibleText,
           instructions: joinDraftInstructions(context.instructionsText, context.payloadText),
@@ -159,7 +181,7 @@ export const ConflictDialog: React.FC<ConflictDialogProps> = ({
       onClearState?.();
       onOpenChange(false);
     } catch (error) {
-      toast.error(error instanceof Error ? error.message : String(error));
+      if (!signal.aborted) toast.error(error instanceof Error ? error.message : String(error));
     }
   };
 

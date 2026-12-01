@@ -1,4 +1,5 @@
 import { beforeEach, describe, expect, test, vi } from 'vitest';
+import { switchRuntimeEndpoint } from '@varin/application-client';
 
 import type {
   WorkspaceAPI,
@@ -151,6 +152,38 @@ describe("useWorkspaceStore", () => {
       workspacePath: "demo",
       title: "Terminal - /workspace/demo",
     });
+  });
+
+  test('retiring the original workspace closes its terminal and stops a late refresh', async () => {
+    const { useWorkspaceStore } = await import('./useWorkspaceStore');
+    const fetch = vi.spyOn(globalThis, 'fetch').mockResolvedValue(new Response(null, { status: 404 }));
+    let resolveRoot!: (root: WorkspaceRootInfo) => void;
+    const getRoot = vi.spyOn(workspaceApi, 'getRoot').mockReturnValueOnce(new Promise(resolve => { resolveRoot = resolve; }));
+    try {
+      switchRuntimeEndpoint({ apiBaseUrl: 'http://workspace-a.test', runtimeKey: 'workspace-a' });
+      const original = useWorkspaceStore.getState();
+      original.openAttachedTerminal('old-job', 'A job');
+      const refresh = original.refreshWorkspace();
+
+      switchRuntimeEndpoint({ apiBaseUrl: 'http://workspace-b.test', runtimeKey: 'workspace-b' });
+      const current = useWorkspaceStore.getState();
+      current.openAttachedTerminal('new-job', 'B job');
+      resolveRoot(rootInfo);
+      await refresh;
+
+      expect(calls).toEqual([]);
+      expect(useWorkspaceStore.getState()).toMatchObject({
+        root: null,
+        terminalDialog: { open: true, directoryKey: 'new-job' },
+      });
+      switchRuntimeEndpoint({ apiBaseUrl: 'http://workspace-a.test', runtimeKey: 'workspace-a' });
+      expect(useWorkspaceStore.getState().terminalDialog.open).toBe(false);
+    } finally {
+      switchRuntimeEndpoint({ apiBaseUrl: '', runtimeKey: 'url:default' });
+      await new Promise<void>(resolve => setTimeout(resolve, 0));
+      getRoot.mockRestore();
+      fetch.mockRestore();
+    }
   });
 
   test("drops stale child caches after deleting or moving entries", async () => {
