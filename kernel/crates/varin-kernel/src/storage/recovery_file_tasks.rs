@@ -238,9 +238,13 @@ impl Task {
         let (path, id) = (path.to_owned(), id.to_owned());
         let task = self.control(owner, move |t, s| {
             s.prepare_file_lease_task(
-                "file.lease.acquire",
-                &json!({"workspaceId":t.workspace,"rootId":t.root.root_id,"leaseId":id,
-                "resources":[{"path":path,"scope":"exact"}]}),
+                super::file_lease_tasks::LeaseAction::Acquire,
+                crate::protocol_generated::KernelFileLeaseAcquireParams {
+                    workspace_id: t.workspace.clone(), root_id: t.root.root_id.clone(), lease_id: id,
+                    resources: vec![crate::protocol_generated::KernelFileLeaseResource {
+                        path, scope: "exact".into(),
+                    }],
+                },
                 &t.authorize(s)?,
                 t.cancellation.clone(),
             )
@@ -255,8 +259,10 @@ impl Task {
     }
     fn release_lease(&self, owner: &mut impl Control, id: String) -> Result<(), KernelError> {
         self.control(owner, move |t, s| {
-            s.file_lease_release(
-                &json!({"workspaceId":t.workspace,"rootId":t.root.root_id,"leaseId":id}),
+            s.release_file_lease(
+                crate::protocol_generated::KernelFileLeaseReleaseParams {
+                    workspace_id: t.workspace.clone(), root_id: t.root.root_id.clone(), lease_id: id,
+                },
                 &t.grant,
             )
             .map(|_| ())
@@ -307,9 +313,12 @@ impl Task {
     fn inspect(&self, owner: &mut impl Control, operation: String) -> Result<Value, KernelError> {
         let task =
             self.control(owner, move |t, s| {
-                s.prepare_file_inspection("file.operation.reconcile",
-            &json!({"workspaceId":t.workspace,"rootId":t.root.root_id,"operationId":operation}),
-            &t.authorize(s)?, t.cancellation.clone())
+                let inspection = super::file_inspections::Inspection::Reconcile(
+                    crate::protocol_generated::KernelFileOperationReconcileParams {
+                        workspace_id: t.workspace.clone(), root_id: t.root.root_id.clone(), operation_id: operation,
+                    },
+                );
+                s.prepare_file_inspection(inspection, &t.authorize(s)?, t.cancellation.clone())
             })?;
         task.run_with(owner)
     }

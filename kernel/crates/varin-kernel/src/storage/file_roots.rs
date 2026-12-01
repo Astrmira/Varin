@@ -1,14 +1,15 @@
 //! Root registration proves the path on a worker. The same Storage owner admits
 //! the identity and reconciles original journals through worker observations.
+use super::authority_store::FileAuthority;
 use super::file_effects::{Control, Local};
-use super::file_resources::{file_params_value, file_root_identity, parse_file_params};
+use super::file_resources::{file_root_identity, parse_file_params};
 use super::*;
 use crate::protocol_generated::KernelFileRootRegisterParams;
 
 #[derive(Clone)]
 pub(crate) struct Task {
-    params: Value,
-    grant: Grant,
+    params: KernelFileRootRegisterParams,
+    authority: Arc<FileAuthority>,
     selected_execution: Option<String>,
     pub cancellation: Arc<AtomicBool>,
 }
@@ -17,15 +18,7 @@ impl Task {
         if self.cancellation.load(Ordering::Acquire) {
             return Err(KernelError::Cancelled);
         }
-        let mut grant = s.load_grant(&self.grant.grant_id)?;
-        if grant.state != crate::model::GrantState::Active
-            || grant.kernel_epoch != self.grant.kernel_epoch
-        {
-            return Err(KernelError::Authorization(
-                "Root registration's original grant is no longer active".into(),
-            ));
-        }
-        require_capability(&grant, "file.root.register")?;
+        let mut grant = self.authority.grant()?.clone();
         if let Some(execution)=&self.selected_execution {grant.execution_workspace=Some(execution.clone());}
         s.validate_file_root_registration(&self.params, &grant)?;
         Ok(grant)
@@ -51,9 +44,7 @@ impl Task {
         if self.cancellation.load(Ordering::Acquire) {
             return Err(KernelError::Cancelled);
         }
-        let requested = self.params["canonicalRoot"]
-            .as_str()
-            .expect("validated root");
+        let requested = &self.params.canonical_root;
         let canonical = fs::canonicalize(requested)?;
         if !fs::metadata(&canonical)?.is_dir() {
             return Err(KernelError::Operation(
@@ -73,11 +64,13 @@ impl Task {
             result["reconciledOperations"]=json!(0);result["pendingOperations"]=json!(0);
             return Ok(result);
         }
-        let selection = json!({"workspaceId":self.params["workspaceId"],"rootId":result["rootId"]});
+        let inspection = super::file_inspections::Inspection::Register {
+            workspace_id: self.params.workspace_id.clone(),
+            root_id: result["rootId"].as_str().expect("registered root").into(),
+        };
         let inspection = self.control(owner, move |t, s| {
             s.prepare_file_inspection(
-                "file.root.register",
-                &selection,
+                inspection,
                 &t.authorize(s)?,
                 t.cancellation.clone(),
             )
@@ -97,10 +90,9 @@ impl Task {
 impl Storage {
     fn validate_file_root_registration(
         &self,
-        params: &Value,
+        params: &KernelFileRootRegisterParams,
         grant: &Grant,
-    ) -> Result<KernelFileRootRegisterParams, KernelError> {
-        let params: KernelFileRootRegisterParams = parse_file_params(params)?;
+    ) -> Result<(), KernelError> {
         let owning = grant.owning_workspace.as_deref();
         let execution = grant.execution_workspace.as_deref().or(owning);
         if (owning != Some(params.workspace_id.as_str())
@@ -116,18 +108,18 @@ impl Storage {
                 "file root must be absolute".into(),
             ));
         }
-        Ok(params)
+        Ok(())
     }
     pub(crate) fn prepare_file_root_registration(
         &self,
-        params: &Value,
+        params: KernelFileRootRegisterParams,
         grant: &Grant,
         cancellation: Arc<AtomicBool>,
     ) -> Result<Task, KernelError> {
-        self.validate_file_root_registration(params, grant)?;
+        require_capability(grant, "file.root.register")?;
         let task = Task {
-            params: file_params_value(params),
-            grant: grant.clone(),
+            params,
+            authority: self.file_authorities.retain(grant)?,
             selected_execution: None,
             cancellation,
         };
@@ -135,9 +127,9 @@ impl Storage {
         Ok(task)
     }
     pub(super) fn selected_file_root_register(&mut self, params:&Value, original:&Grant, execution:&str)->Result<Value,KernelError>{
-        let mut selected=original.clone();selected.execution_workspace=Some(execution.into());
-        self.validate_file_root_registration(params,&selected)?;
-        let task=Task{params:file_params_value(params),grant:original.clone(),selected_execution:Some(execution.into()),cancellation:self.cancellation.clone().unwrap_or_else(||Arc::new(AtomicBool::new(false)))};
+        require_capability(original, "file.root.register")?;
+        let task=Task{params:parse_file_params(params)?,authority:self.file_authorities.retain(original)?,
+            selected_execution:Some(execution.into()),cancellation:self.cancellation.clone().unwrap_or_else(||Arc::new(AtomicBool::new(false)))};
         task.authorize(self)?;task.run_local(self)
     }
     // Cleanup owns an existing execution-view receipt and no longer has an
@@ -147,15 +139,19 @@ impl Storage {
         let workspace=grant.owning_workspace.as_deref().ok_or_else(||KernelError::Authorization("Cleanup workspace missing".into()))?;
         let execution=grant.execution_workspace.as_deref().unwrap_or(workspace);
         let canonical=fs::canonicalize(&self.root)?;
-        self.register_file_root_metadata(&json!({"workspaceId":workspace,"executionWorkspaceId":execution,"canonicalRoot":canonical}),canonical.clone(),grant)
+        let params = KernelFileRootRegisterParams {
+            workspace_id: workspace.into(), execution_workspace_id: execution.into(),
+            canonical_root: canonical.to_str().ok_or_else(||KernelError::Operation("File root is not UTF-8".into()))?.into(),
+        };
+        self.register_file_root_metadata(&params,canonical,grant)
     }
     fn register_file_root_metadata(
         &mut self,
-        params: &Value,
+        params: &KernelFileRootRegisterParams,
         canonical: PathBuf,
         grant: &Grant,
     ) -> Result<Value, KernelError> {
-        let params = self.validate_file_root_registration(params, grant)?;
+        self.validate_file_root_registration(params, grant)?;
         if let Some(root)=self.file_roots.values().find(|root|root.canonical_root==canonical
             && self.native_file_roots.contains_key(&root.root_id)).cloned(){
             let (branch,generation,scope)=self.native_file_roots[&root.root_id].clone();
@@ -167,7 +163,7 @@ impl Storage {
             session.check_open()?;
             if session.identity().to_string()!=generation{return Err(KernelError::Authorization("Native workspace mount generation changed".into()));}
             let id=super::native_sources::root_id(&params.workspace_id,&params.execution_workspace_id,&branch,&scope);
-            self.file_roots.insert(id.clone(),FileRoot{root_id:id.clone(),owning_workspace_id:params.workspace_id,
+            self.file_roots.insert(id.clone(),FileRoot{root_id:id.clone(),owning_workspace_id:params.workspace_id.clone(),
                 execution_workspace_id:params.execution_workspace_id.clone(),canonical_root:canonical.clone(),native:root.native.clone()});
             self.native_file_roots.insert(id.clone(),(branch,generation,scope));
             return Ok(json!({"rootId":id,"canonicalRoot":canonical,"executionWorkspaceId":params.execution_workspace_id}));
@@ -184,7 +180,7 @@ impl Storage {
             .entry(id.clone())
             .or_insert_with(|| FileRoot {
                 root_id: id.clone(),
-                owning_workspace_id: params.workspace_id,
+                owning_workspace_id: params.workspace_id.clone(),
                 execution_workspace_id: params.execution_workspace_id.clone(),
                 canonical_root: canonical.clone(),
                 native: None,

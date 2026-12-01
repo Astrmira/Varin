@@ -2,6 +2,7 @@
 use super::*;
 use crate::protocol_generated::{
     KernelBranchRecoveryParams, KernelRecoveryOperationGetParams, KernelRecoveryOperationListParams,
+    KernelRecoveryOperationCompleteParams, KernelRecoveryOperationFileCasParams, KernelRecoveryOperationReleaseParams,
 };
 
 pub(crate) enum RecoveryQuery {
@@ -31,7 +32,83 @@ impl RecoveryQuery {
     }
 }
 
+pub(crate) enum RecoveryTransition {
+    File(KernelRecoveryOperationFileCasParams),
+    Complete(KernelRecoveryOperationCompleteParams),
+    Release(KernelRecoveryOperationReleaseParams),
+}
+
+struct RecoveryOperationOwner {
+    state: String,
+    kind: String,
+}
+
+struct RecoveryCompletion<'a> {
+    expected: i64,
+    state: &'a str,
+    result_json: Option<&'a str>,
+    failure_json: Option<&'a str>,
+}
+
+impl RecoveryTransition {
+    pub(crate) fn decode(method: &str, request: &Value) -> Result<Option<Self>, KernelError> {
+        use serde::Deserialize;
+        let decoded = match method {
+            "recovery.operation.file.cas" => KernelRecoveryOperationFileCasParams::deserialize(request).map(Self::File),
+            "recovery.operation.complete" => KernelRecoveryOperationCompleteParams::deserialize(request).map(Self::Complete),
+            "recovery.operation.release" => KernelRecoveryOperationReleaseParams::deserialize(request).map(Self::Release),
+            _ => return Ok(None),
+        };
+        decoded.map(Some).map_err(|error| KernelError::Protocol(format!("invalid {method} params: {error}")))
+    }
+
+    pub(crate) fn execute(self, storage: &mut Storage, grant: &Grant, mut original: Value) -> Result<Value, KernelError> {
+        let (method, workspace, operation, transition) = match &self {
+            Self::File(params) => ("recovery.operation.file.cas", &params.workspace_id, &params.operation_id, &params.transition_id),
+            Self::Complete(params) => ("recovery.operation.complete", &params.workspace_id, &params.operation_id, &params.transition_id),
+            Self::Release(params) => ("recovery.operation.release", &params.workspace_id, &params.operation_id, &params.transition_id),
+        };
+        if transition.is_empty() {
+            return Err(KernelError::Operation(format!("{method} requires transitionId")));
+        }
+        let owner = storage.recovery_operation_owner(workspace, operation, grant)?;
+        // The frozen operation ledger hashes this representation. Preserve it
+        // at the receipt boundary so a pre-upgrade acknowledgement can replay.
+        original["targetOperationId"] = json!(operation);
+        original["operationId"] = json!(transition);
+        original["__pathScopes"] = json!(grant.path_scopes);
+        super::operations::idempotent(storage, method, &original, |storage| match &self {
+            Self::File(params) => {
+                let owner = owner.ok_or_else(|| KernelError::Operation("recovery operation is not found".into()))?;
+                storage.recovery_operation_file_cas(params, &owner.kind, grant)
+            }
+            Self::Complete(params) => {
+                if owner.is_none() { return Err(KernelError::Operation("recovery operation is not found".into())); }
+                storage.complete_recovery_operation(workspace, operation, RecoveryCompletion {
+                    expected: params.expected_revision, state: &params.state,
+                    result_json: params.result_json.as_deref(), failure_json: params.failure_json.as_deref(),
+                })
+            }
+            Self::Release(_) => storage.release_recovery_operation(workspace, operation, owner.as_ref()),
+        })
+    }
+}
+
 impl Storage {
+    fn recovery_operation_owner(
+        &self, workspace: &str, operation: &str, grant: &Grant,
+    ) -> Result<Option<RecoveryOperationOwner>, KernelError> {
+        Self::require_recovery_workspace(grant, workspace)?;
+        let row = self.conn.query_row(
+            "SELECT state, kind, session_id, thread_id, run_id FROM recovery_operations WHERE workspace_id=?1 AND operation_id=?2",
+            params![workspace, operation],
+            |row| Ok((row.get(0)?, row.get(1)?, row.get::<_, Option<String>>(2)?, row.get::<_, Option<String>>(3)?, row.get::<_, Option<String>>(4)?)),
+        ).optional()?;
+        row.map(|(state, kind, session, thread, run)| {
+            Self::require_recovery_grant_owner(grant, session.as_deref(), thread.as_deref(), run.as_deref())?;
+            Ok(RecoveryOperationOwner { state, kind })
+        }).transpose()
+    }
     pub(super) fn recovery_conversation(params: &Value) -> Result<Value, KernelError> {
         let value = params
             .get("conversation")
@@ -425,12 +502,21 @@ impl Storage {
             .ok_or_else(|| {
                 KernelError::Operation("recovery references are required".to_string())
             })?;
+        self.validate_recovery_reference_fields(workspace_id, grant_id, references.iter().map(|reference| (
+            reference["slot"].as_str(), reference["objectHash"].as_str(), reference["ownerId"].as_str(),
+        )))
+    }
+
+    fn validate_recovery_reference_fields<'a>(
+        &self,
+        workspace_id: &str,
+        grant_id: &str,
+        references: impl Iterator<Item = (Option<&'a str>, Option<&'a str>, Option<&'a str>)>,
+    ) -> Result<Vec<(String, String, Option<String>)>, KernelError> {
         let mut slots = BTreeSet::new();
-        let mut result = Vec::with_capacity(references.len());
-        for reference in references {
-            let slot = reference
-                .get("slot")
-                .and_then(Value::as_str)
+        let mut result = Vec::with_capacity(references.size_hint().0);
+        for (slot, hash, owner_id) in references {
+            let slot = slot
                 .filter(|value| !value.is_empty())
                 .ok_or_else(|| {
                     KernelError::Operation("recovery reference slot is malformed".to_string())
@@ -440,17 +526,12 @@ impl Storage {
                     "recovery reference slots must be unique".to_string(),
                 ));
             }
-            let hash = reference
-                .get("objectHash")
-                .and_then(Value::as_str)
+            let hash = hash
                 .filter(|value| super::file_content::valid_reference(value))
                 .ok_or_else(|| {
                     KernelError::Operation("recovery reference objectHash is malformed".to_string())
                 })?;
-            let owner_id = reference
-                .get("ownerId")
-                .and_then(Value::as_str)
-                .filter(|value| !value.is_empty());
+            let owner_id = owner_id.filter(|value| !value.is_empty());
             if let Some(owner_id) = owner_id {
                 let owned_hash: Option<String> = self
                     .conn
@@ -1391,65 +1472,25 @@ impl Storage {
         }
     }
 
-    pub(super) fn recovery_operation_file_cas(
+    fn recovery_operation_file_cas(
         &mut self,
-        params_value: &Value,
-        grant_id: &str,
+        input: &KernelRecoveryOperationFileCasParams,
+        operation_kind: &str,
+        grant: &Grant,
     ) -> Result<Value, KernelError> {
-        let workspace_id = self.recovery_workspace(params_value, grant_id)?;
-        let operation_id = params_value
-            .get("operationId")
-            .and_then(Value::as_str)
-            .ok_or_else(|| KernelError::Operation("operationId is required".to_string()))?;
-        let raw_path = params_value
-            .get("path")
-            .and_then(Value::as_str)
-            .ok_or_else(|| KernelError::Operation("operation file path is required".to_string()))?;
-        let path = Self::recovery_path(raw_path)?;
-        let expected = params_value
-            .get("expectedRevision")
-            .and_then(Value::as_i64)
-            .ok_or_else(|| KernelError::Operation("expectedRevision is required".to_string()))?;
-        let expected_phase = params_value
-            .get("expectedPhase")
-            .and_then(Value::as_str)
-            .ok_or_else(|| KernelError::Operation("expectedPhase is required".to_string()))?;
-        let phase = params_value
-            .get("phase")
-            .and_then(Value::as_str)
-            .filter(|value| {
-                matches!(
-                    *value,
-                    "pending"
-                        | "apply-intent"
-                        | "target-observed"
-                        | "compensate-intent"
-                        | "safety-observed"
-                        | "needs-attention"
-                        | "external-intent"
-                        | "external-dispatched"
-                        | "external-target-observed"
-                        | "external-compensate-intent"
-                        | "external-safety-observed"
-                )
-            })
-            .ok_or_else(|| KernelError::Operation("operation file phase is invalid".to_string()))?;
-        let owner: Option<(Option<String>, Option<String>, Option<String>, String)> = self.conn.query_row(
-            "SELECT session_id, thread_id, run_id, kind FROM recovery_operations WHERE workspace_id = ?1 AND operation_id = ?2",
-            params![workspace_id, operation_id],
-            |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?, row.get(3)?)),
-        ).optional()?;
-        let Some((session_id, thread_id, run_id, operation_kind)) = owner else {
-            return Err(KernelError::Operation(
-                "recovery operation is not found".to_string(),
-            ));
-        };
-        self.require_recovery_owner(
-            grant_id,
-            session_id.as_deref(),
-            thread_id.as_deref(),
-            run_id.as_deref(),
-        )?;
+        let (workspace_id, operation_id, grant_id) = (&input.workspace_id, &input.operation_id, grant.grant_id.as_str());
+        let path = Self::recovery_path(&input.path)?;
+        let expected = input.expected_revision;
+        let expected_phase = input.expected_phase.as_str();
+        let phase = input.phase.as_str();
+        if !matches!(
+            phase,
+            "pending" | "apply-intent" | "target-observed" | "compensate-intent" | "safety-observed"
+                | "needs-attention" | "external-intent" | "external-dispatched" | "external-target-observed"
+                | "external-compensate-intent" | "external-safety-observed"
+        ) {
+            return Err(KernelError::Operation("operation file phase is invalid".into()));
+        }
         let current: Option<(i64, String)> = self.conn.query_row("SELECT revision, phase FROM recovery_operation_files WHERE workspace_id = ?1 AND operation_id = ?2 AND path = ?3", params![workspace_id, operation_id, path], |row| Ok((row.get(0)?, row.get(1)?))).optional()?;
         let Some((revision, current_phase)) = current else {
             return Err(KernelError::Operation(
@@ -1461,24 +1502,27 @@ impl Storage {
                 "operation file phase conflict".to_string(),
             ));
         }
-        let normalized = params_value
-            .get("references")
-            .map(|refs| {
-                self.recovery_references(&json!({"references": refs}), &workspace_id, grant_id)
-            })
-            .transpose()?;
-        for field in ["expectedJson", "targetJson", "safetyJson"] {
-            if let Some(raw) = params_value.get(field).and_then(Value::as_str) {
+        let normalized = input.references.as_ref().map(|refs| {
+            self.validate_recovery_reference_fields(workspace_id, grant_id, refs.iter().map(|reference| (
+                Some(reference.slot.as_str()), Some(reference.object_hash.as_str()), reference.owner_id.as_deref(),
+            )))
+        }).transpose()?;
+        for (field, raw) in [
+            ("expectedJson", input.expected_json.as_deref()),
+            ("targetJson", input.target_json.as_deref()),
+            ("safetyJson", input.safety_json.as_deref()),
+        ] {
+            if let Some(raw) = raw {
                 let value = serde_json::from_str::<Value>(raw)?;
                 Self::validate_root_recovery_state(&path,&value)?;
                 let refs = normalized.as_ref().ok_or_else(|| {
                     KernelError::Operation(format!("{field} update requires references"))
                 })?;
-                Self::require_operation_state_references(&value, field, refs, &operation_kind)?;
+                Self::require_operation_state_references(&value, field, refs, operation_kind)?;
             }
         }
         recovery_fault("file-phase-cas")?;
-        let changed = self.conn.execute("UPDATE recovery_operation_files SET phase = ?1, observed_fingerprint = COALESCE(?2, observed_fingerprint), expected_json = COALESCE(?3, expected_json), target_json = COALESCE(?4, target_json), safety_json = COALESCE(?5, safety_json), revision = revision + 1, updated_at = ?6 WHERE workspace_id = ?7 AND operation_id = ?8 AND path = ?9 AND revision = ?10 AND phase = ?11", params![phase, params_value.get("observedFingerprint").and_then(Value::as_str), params_value.get("expectedJson").and_then(Value::as_str), params_value.get("targetJson").and_then(Value::as_str), params_value.get("safetyJson").and_then(Value::as_str), chrono_like_now(), workspace_id, operation_id, path, expected, expected_phase])?;
+        let changed = self.conn.execute("UPDATE recovery_operation_files SET phase = ?1, observed_fingerprint = COALESCE(?2, observed_fingerprint), expected_json = COALESCE(?3, expected_json), target_json = COALESCE(?4, target_json), safety_json = COALESCE(?5, safety_json), revision = revision + 1, updated_at = ?6 WHERE workspace_id = ?7 AND operation_id = ?8 AND path = ?9 AND revision = ?10 AND phase = ?11", params![phase, input.observed_fingerprint.as_deref(), input.expected_json.as_deref(), input.target_json.as_deref(), input.safety_json.as_deref(), chrono_like_now(), workspace_id, operation_id, path, expected, expected_phase])?;
         if changed != 1 {
             return Err(KernelError::Operation(
                 "operation file phase conflict".to_string(),
@@ -1505,57 +1549,38 @@ impl Storage {
         params_value: &Value,
         grant_id: &str,
     ) -> Result<Value, KernelError> {
-        let workspace_id = self.recovery_workspace(params_value, grant_id)?;
-        let operation_id = params_value
-            .get("operationId")
-            .and_then(Value::as_str)
-            .ok_or_else(|| KernelError::Operation("operationId is required".to_string()))?;
-        let expected = params_value
-            .get("expectedRevision")
-            .and_then(Value::as_i64)
-            .ok_or_else(|| KernelError::Operation("expectedRevision is required".to_string()))?;
-        let state = params_value
-            .get("state")
-            .and_then(Value::as_str)
-            .filter(|value| {
-                matches!(
-                    *value,
-                    "complete"
-                        | "conflict"
-                        | "aborted"
-                        | "compensated"
-                        | "undone"
-                        | "needs-attention"
-                        | "undoing"
-                        | "awaiting-surface"
-                        | "awaiting-turn-binding"
-                        | "applying-files"
-                        | "files-restored"
-                        | "navigating-conversation"
-                        | "compensating-files"
-                )
-            })
-            .ok_or_else(|| {
-                KernelError::Operation("terminal operation state is invalid".to_string())
-            })?;
-        let owner: Option<(Option<String>, Option<String>, Option<String>)> = self.conn.query_row(
-            "SELECT session_id, thread_id, run_id FROM recovery_operations WHERE workspace_id = ?1 AND operation_id = ?2",
-            params![workspace_id, operation_id],
-            |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)),
-        ).optional()?;
-        let Some((session_id, thread_id, run_id)) = owner else {
-            return Err(KernelError::Operation(
-                "recovery operation is not found".to_string(),
-            ));
-        };
-        self.require_recovery_owner(
-            grant_id,
-            session_id.as_deref(),
-            thread_id.as_deref(),
-            run_id.as_deref(),
-        )?;
-        for field in ["resultJson", "failureJson"] {
-            if let Some(raw) = params_value.get(field).and_then(Value::as_str) {
+        let workspace = params_value["workspaceId"].as_str()
+            .ok_or_else(|| KernelError::Operation("recovery workspaceId is required".into()))?;
+        let operation = params_value["operationId"].as_str()
+            .ok_or_else(|| KernelError::Operation("operationId is required".into()))?;
+        let grant = self.load_grant(grant_id)?;
+        if self.recovery_operation_owner(workspace, operation, &grant)?.is_none() {
+            return Err(KernelError::Operation("recovery operation is not found".into()));
+        }
+        self.complete_recovery_operation(workspace, operation, RecoveryCompletion {
+            expected: params_value["expectedRevision"].as_i64()
+                .ok_or_else(|| KernelError::Operation("expectedRevision is required".into()))?,
+            state: params_value["state"].as_str()
+                .ok_or_else(|| KernelError::Operation("terminal operation state is invalid".into()))?,
+            result_json: params_value["resultJson"].as_str(),
+            failure_json: params_value["failureJson"].as_str(),
+        })
+    }
+
+    fn complete_recovery_operation(
+        &mut self, workspace_id: &str, operation_id: &str, completion: RecoveryCompletion<'_>,
+    ) -> Result<Value, KernelError> {
+        let RecoveryCompletion { expected, state, result_json, failure_json } = completion;
+        if !matches!(
+            state,
+            "complete" | "conflict" | "aborted" | "compensated" | "undone" | "needs-attention"
+                | "undoing" | "awaiting-surface" | "awaiting-turn-binding" | "applying-files"
+                | "files-restored" | "navigating-conversation" | "compensating-files"
+        ) {
+            return Err(KernelError::Operation("terminal operation state is invalid".into()));
+        }
+        for (field, raw) in [("resultJson", result_json), ("failureJson", failure_json)] {
+            if let Some(raw) = raw {
                 let value = serde_json::from_str::<Value>(raw)?;
                 if !value.is_object() {
                     return Err(KernelError::Operation(format!(
@@ -1565,7 +1590,7 @@ impl Storage {
             }
         }
         recovery_fault("operation-complete")?;
-        let changed = self.conn.execute("UPDATE recovery_operations SET state = ?1, result_json = ?2, failure_json = ?3, revision = revision + 1, updated_at = ?4 WHERE workspace_id = ?5 AND operation_id = ?6 AND revision = ?7 AND (state NOT IN ('complete', 'aborted', 'compensated', 'undone', 'needs-attention') OR (?1 = 'undoing' AND state IN ('complete', 'conflict')) OR (?1 = 'needs-attention' AND state IN ('complete', 'conflict')))", params![state, params_value.get("resultJson").and_then(Value::as_str), params_value.get("failureJson").and_then(Value::as_str), chrono_like_now(), workspace_id, operation_id, expected])?;
+        let changed = self.conn.execute("UPDATE recovery_operations SET state = ?1, result_json = ?2, failure_json = ?3, revision = revision + 1, updated_at = ?4 WHERE workspace_id = ?5 AND operation_id = ?6 AND revision = ?7 AND (state NOT IN ('complete', 'aborted', 'compensated', 'undone', 'needs-attention') OR (?1 = 'undoing' AND state IN ('complete', 'conflict')) OR (?1 = 'needs-attention' AND state IN ('complete', 'conflict')))", params![state, result_json, failure_json, chrono_like_now(), workspace_id, operation_id, expected])?;
         if changed == 0 {
             return Err(KernelError::Operation(
                 "operation terminal state conflict".to_string(),
@@ -1666,23 +1691,23 @@ impl Storage {
         params_value: &Value,
         grant_id: &str,
     ) -> Result<Value, KernelError> {
-        let workspace_id = self.recovery_workspace(params_value, grant_id)?;
-        let operation_id = params_value
-            .get("operationId")
-            .and_then(Value::as_str)
-            .ok_or_else(|| KernelError::Operation("operationId is required".to_string()))?;
-        let stored: Option<(String, Option<String>, Option<String>, Option<String>)> = self.conn.query_row("SELECT state, session_id, thread_id, run_id FROM recovery_operations WHERE workspace_id = ?1 AND operation_id = ?2", params![workspace_id, operation_id], |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?, row.get(3)?))).optional()?;
-        let Some((state, session_id, thread_id, run_id)) = stored else {
+        let workspace = params_value["workspaceId"].as_str()
+            .ok_or_else(|| KernelError::Operation("recovery workspaceId is required".into()))?;
+        let operation = params_value["operationId"].as_str()
+            .ok_or_else(|| KernelError::Operation("operationId is required".into()))?;
+        let grant = self.load_grant(grant_id)?;
+        let owner = self.recovery_operation_owner(workspace, operation, &grant)?;
+        self.release_recovery_operation(workspace, operation, owner.as_ref())
+    }
+
+    fn release_recovery_operation(
+        &mut self, workspace_id: &str, operation_id: &str, owner: Option<&RecoveryOperationOwner>,
+    ) -> Result<Value, KernelError> {
+        let Some(owner) = owner else {
             return Ok(json!({"operationId": operation_id, "released": false}));
         };
-        self.require_recovery_owner(
-            grant_id,
-            session_id.as_deref(),
-            thread_id.as_deref(),
-            run_id.as_deref(),
-        )?;
         if !matches!(
-            state.as_str(),
+            owner.state.as_str(),
             "complete" | "aborted" | "compensated" | "undone"
         ) {
             return Err(KernelError::Operation(

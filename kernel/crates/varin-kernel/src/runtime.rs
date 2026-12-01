@@ -604,10 +604,25 @@ impl Kernel {
         }
         use crate::storage::capture_resources::CaptureRequest;
         use crate::storage::file_reads::FileReadQuery;
+        use crate::storage::file_inspections::Inspection;
+        use crate::storage::file_lease_tasks::LeaseAction;
         use crate::storage::objects::BlobUpload;
-        use crate::storage::recovery::RecoveryQuery;
+        use crate::storage::recovery::{RecoveryQuery, RecoveryTransition};
         let upload = BlobUpload::decode(method, &params_value)?;
         let recovery_query = RecoveryQuery::decode(method, &params_value)?;
+        let recovery_transition = RecoveryTransition::decode(method, &params_value)?;
+        let inspection = Inspection::decode(method, &params_value)?;
+        let file_root = if method == "file.root.register" {
+            use serde::Deserialize;
+            Some(crate::protocol_generated::KernelFileRootRegisterParams::deserialize(&params_value)
+                .map_err(|error| KernelError::Protocol(format!("invalid {method} params: {error}")))?)
+        } else { None };
+        let lease = LeaseAction::decode(method, &params_value)?;
+        let release_lease = if method == "file.lease.release" {
+            use serde::Deserialize;
+            Some(crate::protocol_generated::KernelFileLeaseReleaseParams::deserialize(&params_value)
+                .map_err(|error| KernelError::Protocol(format!("invalid {method} params: {error}")))?)
+        } else { None };
         let mut effect = None;
         let mut recovery_conflicts = None;
         let mut file_recovery = None;
@@ -630,7 +645,8 @@ impl Kernel {
                 None
             }
             "file.writeText" | "file.read" | "file.read.check" => None,
-            _ if upload.is_some() || recovery_query.is_some() => None,
+            _ if upload.is_some() || recovery_query.is_some() || recovery_transition.is_some() || inspection.is_some()
+                || file_root.is_some() || lease.is_some() || release_lease.is_some() => None,
             _ => { validate_method_params(method, &params_value)?; None }
         };
         let request_epoch = request
@@ -776,10 +792,29 @@ impl Kernel {
             return Ok(None);
         }
         let host_generation = self.host_generation.as_deref().unwrap_or_default();
+        if let Some((action, params)) = lease {
+            let grant = storage.authorize_file_lease(action, &params, grant_id, &self.epoch, host_id, host_generation)?;
+            let task = storage.prepare_file_lease_task(action, params, &grant, cancellation)?;
+            self.spawn_file_lease(json!({"id":id,"epoch":self.epoch}), task, completions)?;
+            return Ok(None);
+        }
+        if let Some(params) = release_lease {
+            let (grant, _) = storage.authorize_subject(grant_id, &self.epoch, host_id, host_generation, method, &params_value)?;
+            storage.sweep_compute_readers()?;
+            return Ok(Some(response_ok(id, storage.release_file_lease(params, &grant)?)));
+        }
         if let Some(query) = recovery_query {
             let (grant, _) = storage.authorize_subject(grant_id, &self.epoch, host_id, host_generation, method, &params_value)?;
             storage.sweep_compute_readers()?;
             return Ok(Some(response_ok(id, query.execute(storage, &grant)?)));
+        }
+        if let Some(transition) = recovery_transition {
+            let (grant, _) = storage.authorize_subject(grant_id, &self.epoch, host_id, host_generation, method, &params_value)?;
+            storage.sweep_compute_readers()?;
+            storage.set_cancellation(cancellation);
+            let result = transition.execute(storage, &grant, params_value);
+            storage.clear_cancellation();
+            return Ok(Some(response_ok(id, result?)));
         }
         if let Some(upload) = upload {
             let (grant, workspace) = storage.authorize_subject(grant_id, &self.epoch, host_id, host_generation, method, &params_value)?;
@@ -797,7 +832,7 @@ impl Kernel {
             return Ok(None);
         }
         let (authorized_grant, authorized_params) = if effect.is_some() || capture.is_some()
-            || file_recovery.is_some() || recovery_conflicts.is_some() {
+            || inspection.is_some() || file_root.is_some() || file_recovery.is_some() || recovery_conflicts.is_some() {
             let (grant, _) = storage.authorize_subject(grant_id, &self.epoch, host_id, host_generation, method, &params_value)?;
             (grant, std::borrow::Cow::Borrowed(&params_value))
         } else {
@@ -825,11 +860,6 @@ impl Kernel {
                 let _ = completed.send(WorkerRequest::ResourceRequestDone { request, result });
             })?;
             self.file_workers.push((cancellation, worker));
-            return Ok(None);
-        }
-        if matches!(method, "file.lease.wait" | "file.lease.acquire" | "file.lease.check") {
-            let task = storage.prepare_file_lease_task(method, &authorized_params, &authorized_grant, cancellation)?;
-            self.spawn_file_lease(request.clone(), task, completions)?;
             return Ok(None);
         }
         if let Some((method, effect)) = effect {
@@ -1033,11 +1063,11 @@ impl Kernel {
                 }
             }
         }
-        if method == "file.operation.reconcile" {
+        if let Some(Inspection::Reconcile(params)) = &inspection {
             let pending = storage.pending_materializations(
-                authorized_params["rootId"].as_str().unwrap_or(""),
-                authorized_params["workspaceId"].as_str().unwrap_or(""),
-                authorized_params["operationId"].as_str(),
+                &params.root_id,
+                &params.workspace_id,
+                Some(&params.operation_id),
             )?;
             if let Some(intent) = pending.first() {
                 match storage.prepare_materialization(
@@ -1081,8 +1111,8 @@ impl Kernel {
             self.file_workers.push((cancellation,worker));
             return Ok(None);
         }
-        if matches!(method,"file.operation.reconcile"|"file.operation.list") {
-            let task=storage.prepare_file_inspection(method,&authorized_params,&authorized_grant,cancellation.clone())?;
+        if let Some(inspection) = inspection {
+            let task=storage.prepare_file_inspection(inspection,&authorized_grant,cancellation.clone())?;
             let (port,completed,request)=(Self::workspace_port(completions),completions.clone(),request.clone());
             let worker=thread::Builder::new().name("file-inspection".into()).spawn(move ||{
                 let result=task.run(port);
@@ -1091,8 +1121,8 @@ impl Kernel {
             self.file_workers.push((cancellation,worker));
             return Ok(None);
         }
-        if method=="file.root.register" {
-            let task=storage.prepare_file_root_registration(&authorized_params,&authorized_grant,cancellation.clone())?;
+        if let Some(params) = file_root {
+            let task=storage.prepare_file_root_registration(params,&authorized_grant,cancellation.clone())?;
             let (port,completed,request)=(Self::workspace_port(completions),completions.clone(),request.clone());
             let worker=thread::Builder::new().name("file-root-registration".into()).spawn(move ||{
                 let result=std::panic::catch_unwind(std::panic::AssertUnwindSafe(||task.run(port)))
@@ -1344,8 +1374,7 @@ impl Kernel {
         let (mut completed, tasks) = storage.prepare_file_lease_waiters(&self.epoch,
             self.host_id.as_deref().unwrap_or_default(), self.host_generation.as_deref().unwrap_or_default());
         for continuation in tasks {
-            let request = json!({"v":PROTOCOL_VERSION,"kind":"request","id":continuation.request_id,
-                "method":"file.lease.wait","params":continuation.task.params,"epoch":self.epoch,"grantId":continuation.grant_id});
+            let request = json!({"id":continuation.request_id,"epoch":self.epoch});
             if let Err(error) = self.spawn_file_lease(request, continuation.task, completions) {
                 if let Some(storage) = self.storage.as_mut() { storage.finish_file_lease_waiter(&continuation.request_id); }
                 completed.push((continuation.request_id, Err(error)));
@@ -1372,13 +1401,16 @@ impl Kernel {
         let storage = self.storage.as_mut().ok_or_else(||KernelError::Storage("Kernel stopped".into()))?;
         let id = request["id"].as_str().unwrap_or("");
         let outcome = (|| {
-            let (grant, _) = storage.authorize(request["grantId"].as_str(), &self.epoch,
-                self.host_id.as_deref().unwrap_or(""),self.host_generation.as_deref().unwrap_or(""),task.method(),&task.params)?;
+            let grant = task.admitted_grant()?;
             if request["epoch"].as_str() != Some(&self.epoch)
+                || grant.kernel_epoch != self.epoch
+                || Some(grant.host_id.as_str()) != self.host_id.as_deref()
+                || Some(grant.host_generation.as_str()) != self.host_generation.as_deref()
                 || revoked.lock().map(|ids|ids.contains(&grant.grant_id)).unwrap_or(true) {
                 return Err(KernelError::Authorization("File lease owner changed or was revoked".into()));
             }
-            storage.finish_file_lease_task(id, task, result, &grant)
+            storage.check_file_lease_handoff(task, grant)?;
+            storage.finish_file_lease_task(id, task, result, grant)
         })();
         if outcome.is_err() { storage.finish_file_lease_waiter(id); }
         outcome

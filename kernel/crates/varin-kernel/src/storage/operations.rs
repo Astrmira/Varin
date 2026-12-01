@@ -215,13 +215,15 @@ pub(super) fn idempotent(
         .get("operationId")
         .and_then(Value::as_str)
         .ok_or_else(|| KernelError::Operation(format!("{kind} requires operationId")))?;
-    let mut identity_params = params_value.clone();
-    if kind == "storage.putBlob.finish" {
+    let params_hash = if kind == "storage.putBlob.finish" {
+        let mut identity_params = params_value.clone();
         if let Some(object) = identity_params.as_object_mut() {
             object.remove("streamId");
         }
-    }
-    let params_hash = hash_json(&identity_params)?;
+        hash_json(&identity_params)?
+    } else {
+        hash_json(params_value)?
+    };
     if let Some(result) = storage.operation_existing(operation_id, kind, &params_hash)? {
         return if kind == "storage.record.release" { storage.retry_ui_cleanup_receipt(operation_id, result) } else { Ok(result) };
     }

@@ -861,16 +861,18 @@ impl Storage {
     }
 
     pub(super) fn file_operation_list(&mut self,params:&Value,grant:&Grant)->Result<Value,KernelError>{
-        let task=self.prepare_file_inspection("file.operation.list",params,grant,self.cancellation.clone().unwrap_or_else(||Arc::new(AtomicBool::new(false))))?;
+        let inspection = super::file_inspections::Inspection::List(parse_file_params(params)?);
+        let task=self.prepare_file_inspection(inspection,grant,self.cancellation.clone().unwrap_or_else(||Arc::new(AtomicBool::new(false))))?;
         task.run_local(self)
     }
     pub(super) fn file_operation_reconcile(&mut self,params:&Value,grant:&Grant)->Result<Value,KernelError>{
-        let task=self.prepare_file_inspection("file.operation.reconcile",params,grant,self.cancellation.clone().unwrap_or_else(||Arc::new(AtomicBool::new(false))))?;
+        let inspection = super::file_inspections::Inspection::Reconcile(parse_file_params(params)?);
+        let task=self.prepare_file_inspection(inspection,grant,self.cancellation.clone().unwrap_or_else(||Arc::new(AtomicBool::new(false))))?;
         task.run_local(self)
     }
 
     pub(super) fn file_root_register(&mut self,params:&Value,grant:&Grant)->Result<Value,KernelError>{
-        let task=self.prepare_file_root_registration(params,grant,self.cancellation.clone().unwrap_or_else(||Arc::new(AtomicBool::new(false))))?;
+        let task=self.prepare_file_root_registration(parse_file_params(params)?,grant,self.cancellation.clone().unwrap_or_else(||Arc::new(AtomicBool::new(false))))?;
         task.run_local(self)
     }
 

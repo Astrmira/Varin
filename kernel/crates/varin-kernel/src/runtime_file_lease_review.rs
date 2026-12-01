@@ -42,6 +42,23 @@ fn file_lease_admission_is_metadata_only_and_late_revocation_never_installs_a_le
 }
 
 #[test]
+fn file_lease_wait_revocation_removes_only_the_original_queue_entry() {
+    let mut f = Fixture::new();
+    f.grant("holder", &["storage.read", "storage.write"], &[""]);
+    f.short("file.lease.acquire", f.lease("file", "held"), Some("holder"));
+    let (waiter, _) = f.begin("file.lease.wait", f.lease("file", "waiting"), "writer");
+    assert!(f.finish_lease().unwrap().is_none());
+
+    f.short("authority.grant.revoke", json!({"grantId":"writer"}), None);
+    let completed = f.kernel.resume_file_lease_waiters(&f.tx);
+    assert_eq!(completed.len(), 1);
+    assert_eq!(completed[0].0, waiter["id"].as_str().unwrap());
+    assert!(matches!(&completed[0].1, Err(KernelError::Authorization(_))));
+    let result = f.short("file.lease.check", f.lease("file", "held"), Some("holder"));
+    assert_eq!(result["checked"], true);
+}
+
+#[test]
 fn lease_wait_remains_queued_until_a_cancelled_capture_worker_has_really_drained() {
     for supplied in [false, true] {
         let mut f = Fixture::new();

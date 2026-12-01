@@ -60,7 +60,9 @@ pub(super) struct RetainedFileLease {
 
 pub(super) struct FileLeaseWaiter {
     pub(super) request_id: String,
-    pub(super) params: Value,
+    pub(super) params: KernelFileLeaseAcquireParams,
+    pub(super) resources: Vec<FileLeaseResource>,
+    pub(super) authority: Arc<super::authority_store::FileAuthority>,
     pub(super) grant_id: String,
     pub(super) lease_id: String,
     pub(super) canonical_resources: Vec<CanonicalFileLeaseResource>,
@@ -102,7 +104,9 @@ impl Storage {
         grant: &Grant,
         cancellation: Arc<AtomicBool>,
     ) -> Result<Option<Value>, KernelError> {
-        let task = self.prepare_file_lease_task("file.lease.wait", params, grant, cancellation)?;
+        let task = self.prepare_file_lease_task(
+            super::file_lease_tasks::LeaseAction::Wait, parse_file_params(params)?, grant, cancellation,
+        )?;
         let result = task.run();
         self.finish_file_lease_task(request_id, &task, result, grant)
     }
@@ -160,11 +164,11 @@ impl Storage {
         &mut self, prepared: FileLeaseRequest, grant: &Grant, cancellation: Arc<AtomicBool>,
     ) -> Result<std::sync::mpsc::Receiver<Result<(), KernelError>>, KernelError> {
         if cancellation.load(Ordering::Acquire) { return Err(KernelError::Cancelled); }
+        let authority = self.file_authorities.retain(grant)?;
         let root = self.admitted_file_root(&prepared.params.root_id, grant)?;
         let lease_id = prepared.params.lease_id.clone();
-        let params = json!({"workspaceId":prepared.params.workspace_id,"rootId":prepared.params.root_id,
-            "leaseId":lease_id,"resources":prepared.resources.iter().map(|resource|json!({"path":resource.path,
-                "scope":if resource.subtree {"subtree"} else {"exact"}})).collect::<Vec<_>>()});
+        let params = prepared.params.clone();
+        let resources = prepared.resources.clone();
         let canonical_resources = prepared.canonical_resources.clone();
         let (completion, receiver) = std::sync::mpsc::sync_channel(1);
         let result = self.acquire_file_lease_for(prepared, grant, Some(&lease_id))?;
@@ -173,7 +177,7 @@ impl Storage {
             let _ = completion.try_send(Ok(()));
         } else {
             self.file_lease_waiters.push_back(FileLeaseWaiter {
-                request_id:lease_id.clone(), params, grant_id:grant.grant_id.clone(), lease_id,
+                request_id:lease_id.clone(), params, resources, authority, grant_id:grant.grant_id.clone(), lease_id,
                 canonical_resources, cancellation, resolving:false,
                 worker:Some(WorkerFileLease {root,completion}),
             });
@@ -524,7 +528,14 @@ impl Storage {
         value: &Value,
         grant: &Grant,
     ) -> Result<Value, KernelError> {
-        let params: KernelFileLeaseReleaseParams = parse_file_params(value)?;
+        self.release_file_lease(parse_file_params(value)?, grant)
+    }
+
+    pub(crate) fn release_file_lease(
+        &mut self,
+        params: KernelFileLeaseReleaseParams,
+        grant: &Grant,
+    ) -> Result<Value, KernelError> {
         let Some(existing) = self.file_leases.get(&params.lease_id) else {
             return Ok(json!({"leaseId": params.lease_id, "released": false}));
         };

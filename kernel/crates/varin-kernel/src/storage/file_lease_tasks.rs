@@ -3,30 +3,63 @@
 use super::file_resource_leases::{
     canonical_lease_path, overlaps, FileLeaseRequest, FileLeaseWaiter,
 };
-use super::file_resources::{parse_file_params, resolve_admitted_resource};
+use super::authority_store::FileAuthority;
+use super::file_resources::resolve_admitted_resource;
 use super::*;
 use crate::model::CanonicalFileLeaseResource;
 use crate::protocol_generated::KernelFileLeaseAcquireParams;
 
 pub(crate) struct Task {
-    pub params: Value,
+    params: KernelFileLeaseAcquireParams,
     pub cancellation: Arc<AtomicBool>,
-    method: &'static str,
+    action: LeaseAction,
     root: FileRoot,
-    grant: Grant,
+    authority: Arc<FileAuthority>,
     resources: Vec<FileLeaseResource>,
     expected: Option<Vec<CanonicalFileLeaseResource>>,
+}
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(crate) enum LeaseAction {
+    Acquire,
+    Check,
+    Wait,
+}
+impl LeaseAction {
+    pub(crate) fn from_method(method: &str) -> Option<Self> {
+        match method {
+            "file.lease.acquire" => Some(Self::Acquire),
+            "file.lease.check" => Some(Self::Check),
+            "file.lease.wait" => Some(Self::Wait),
+            _ => None,
+        }
+    }
+    fn method(self) -> &'static str {
+        match self {
+            Self::Acquire => "file.lease.acquire",
+            Self::Check => "file.lease.check",
+            Self::Wait => "file.lease.wait",
+        }
+    }
+    pub(crate) fn decode(method: &str, value: &Value) -> Result<Option<(Self, KernelFileLeaseAcquireParams)>, KernelError> {
+        use serde::Deserialize;
+        Self::from_method(method).map(|action| {
+            KernelFileLeaseAcquireParams::deserialize(value).map(|params| (action, params))
+                .map_err(|error| KernelError::Protocol(format!("invalid {method} params: {error}")))
+        }).transpose()
+    }
 }
 pub(crate) struct Resolved(FileLeaseRequest);
 pub(crate) struct Continuation {
     pub request_id: String,
+    #[cfg(test)]
     pub grant_id: String,
     pub task: Task,
 }
 impl Task {
-    pub(crate) fn method(&self) -> &'static str {
-        self.method
+    pub(crate) fn admitted_grant(&self) -> Result<&Grant, KernelError> {
+        self.authority.grant()
     }
+
     fn check(&self) -> Result<(), KernelError> {
         if self.cancellation.load(Ordering::Acquire) {
             Err(KernelError::Cancelled)
@@ -36,13 +69,14 @@ impl Task {
     }
     pub(crate) fn run(&self) -> Result<Resolved, KernelError> {
         self.check()?;
+        let grant = self.admitted_grant()?;
         let resolve = || -> Result<Vec<CanonicalFileLeaseResource>, KernelError> {
             self.resources
                 .iter()
                 .map(|resource| {
                     self.check()?;
                     let resolved =
-                        resolve_admitted_resource(&self.root, &resource.path, &self.grant, true)?;
+                        resolve_admitted_resource(&self.root, &resource.path, grant, true)?;
                     Ok(CanonicalFileLeaseResource {
                         absolute: canonical_lease_path(resolved.absolute)?,
                         subtree: resource.subtree,
@@ -63,34 +97,61 @@ impl Task {
         }
         self.check()?;
         Ok(Resolved(FileLeaseRequest {
-            params: parse_file_params(&self.params)?,
+            params: self.params.clone(),
             resources: self.resources.clone(),
             canonical_resources: canonical,
         }))
     }
 }
 impl Storage {
+    pub(crate) fn authorize_file_lease(
+        &self,
+        action: LeaseAction,
+        params: &KernelFileLeaseAcquireParams,
+        grant_id: Option<&str>,
+        epoch: &str,
+        host: &str,
+        generation: &str,
+    ) -> Result<Grant, KernelError> {
+        self.authorize_subject(grant_id, epoch, host, generation, action.method(),
+            &json!({"workspaceId":params.workspace_id,"rootId":params.root_id}))
+            .map(|(grant, _)| grant)
+    }
+
+    pub(crate) fn check_file_lease_handoff(&self, task: &Task, grant: &Grant) -> Result<(), KernelError> {
+        if grant.handoff_operation_id.is_some() {
+            self.authorize_child_handoff(grant, task.action.method(),
+                &json!({"workspaceId":task.params.workspace_id,"rootId":task.params.root_id}))?;
+        }
+        Ok(())
+    }
+
     pub(crate) fn prepare_file_lease_task(
         &self,
-        method: &str,
-        value: &Value,
+        action: LeaseAction,
+        params: KernelFileLeaseAcquireParams,
         grant: &Grant,
         cancellation: Arc<AtomicBool>,
     ) -> Result<Task, KernelError> {
-        let method = match method {
-            "file.lease.acquire" => "file.lease.acquire",
-            "file.lease.check" => "file.lease.check",
-            "file.lease.wait" => "file.lease.wait",
-            _ => return Err(KernelError::Protocol("Unknown file lease action".into())),
-        };
-        let params: KernelFileLeaseAcquireParams = parse_file_params(value)?;
+        let resources = Self::parse_lease_resources(&params)?;
+        self.plan_file_lease(action, params, resources, self.file_authorities.retain(grant)?, cancellation)
+    }
+
+    fn plan_file_lease(
+        &self,
+        action: LeaseAction,
+        params: KernelFileLeaseAcquireParams,
+        resources: Vec<FileLeaseResource>,
+        authority: Arc<FileAuthority>,
+        cancellation: Arc<AtomicBool>,
+    ) -> Result<Task, KernelError> {
+        let grant = authority.grant()?;
         let root = self.admitted_file_root(&params.root_id, grant)?;
         if root.owning_workspace_id != params.workspace_id {
             return Err(KernelError::Authorization(
                 "File lease workspace differs from its original root".into(),
             ));
         }
-        let resources = Self::parse_lease_resources(&params)?;
         if resources
             .iter()
             .any(|resource| !path_allowed(grant, &resource.path))
@@ -100,11 +161,11 @@ impl Storage {
             ));
         }
         let task = Task {
-            params: super::file_resources::file_params_value(value),
+            params,
             cancellation,
-            method,
+            action,
             root,
-            grant: grant.clone(),
+            authority,
             resources,
             expected: None,
         };
@@ -121,7 +182,7 @@ impl Storage {
         let outcome = (|| {
             task.check()?;
             let root = self.admitted_file_root(&task.root.root_id, grant)?;
-            if grant.grant_id != task.grant.grant_id
+            if grant.grant_id != task.admitted_grant()?.grant_id
                 || root.canonical_root != task.root.canonical_root
                 || root.owning_workspace_id != task.root.owning_workspace_id
                 || root.execution_workspace_id != task.root.execution_workspace_id
@@ -131,7 +192,7 @@ impl Storage {
                 ));
             }
             let prepared = result?.0;
-            if task.method == "file.lease.check" {
+            if task.action == LeaseAction::Check {
                 self.assert_canonical_file_lease(
                     grant,
                     &root.root_id,
@@ -147,14 +208,18 @@ impl Storage {
             let value = self.acquire_file_lease_for(
                 prepared,
                 grant,
-                (task.method == "file.lease.wait").then_some(request),
+                (task.action == LeaseAction::Wait).then_some(request),
             )?;
-            if task.method != "file.lease.wait" || value["status"] == "acquired" {
+            if task.action != LeaseAction::Wait || value["status"] == "acquired" {
                 return Ok(Some(value));
             }
             if self.file_lease_waiters.iter().any(|waiter| {
                 waiter.lease_id == lease_id
-                    && (waiter.grant_id != grant.grant_id || waiter.params != task.params)
+                    && (waiter.grant_id != grant.grant_id
+                        || waiter.params.workspace_id != task.params.workspace_id
+                        || waiter.params.root_id != task.params.root_id
+                        || waiter.resources != task.resources
+                        || waiter.canonical_resources != canonical)
             }) {
                 return Err(KernelError::Authorization(
                     "queued file lease belongs to a different request".into(),
@@ -170,6 +235,8 @@ impl Storage {
                 self.file_lease_waiters.push_back(FileLeaseWaiter {
                     request_id: request.into(),
                     params: task.params.clone(),
+                    resources: task.resources.clone(),
+                    authority: task.authority.clone(),
                     grant_id: grant.grant_id.clone(),
                     lease_id,
                     canonical_resources: canonical,
@@ -205,22 +272,21 @@ impl Storage {
             if let Some(worker) = waiter.worker.take() {
                 let outcome = (|| {
                     if waiter.cancellation.load(Ordering::Acquire) { return Err(KernelError::Cancelled); }
-                    let grant = self.load_grant(&waiter.grant_id)?;
+                    let grant = waiter.authority.grant()?;
                     if grant.state != crate::model::GrantState::Active || grant.kernel_epoch != epoch
                         || grant.host_id != host || grant.host_generation != generation {
                         return Err(KernelError::Authorization("Original queued worker grant is no longer active".into()));
                     }
-                    let root = self.admitted_file_root(&worker.root.root_id, &grant)?;
+                    let root = self.admitted_file_root(&worker.root.root_id, grant)?;
                     if root.canonical_root != worker.root.canonical_root
                         || root.owning_workspace_id != worker.root.owning_workspace_id
                         || root.execution_workspace_id != worker.root.execution_workspace_id {
                         return Err(KernelError::Authorization("Original queued worker source changed".into()));
                     }
-                    let params = parse_file_params(&waiter.params)?;
-                    let resources = Self::parse_lease_resources(&params)?;
                     let result = self.acquire_file_lease_for(FileLeaseRequest {
-                        params, resources, canonical_resources:waiter.canonical_resources.clone(),
-                    }, &grant, Some(&waiter.request_id))?;
+                        params: waiter.params.clone(), resources: waiter.resources.clone(),
+                        canonical_resources:waiter.canonical_resources.clone(),
+                    }, grant, Some(&waiter.request_id))?;
                     Ok(result["status"] == "acquired")
                 })();
                 match outcome {
@@ -257,22 +323,21 @@ impl Storage {
             let prepared = if waiter.cancellation.load(Ordering::Acquire) {
                 Err(KernelError::Cancelled)
             } else {
-                self.authorize(
-                    Some(&waiter.grant_id),
-                    epoch,
-                    host,
-                    generation,
-                    "file.lease.wait",
-                    &waiter.params,
-                )
-                .and_then(|(grant, params)| {
-                    self.prepare_file_lease_task(
-                        "file.lease.wait",
-                        &params,
-                        &grant,
+                (|| {
+                    let grant = waiter.authority.grant()?;
+                    if grant.kernel_epoch != epoch || grant.host_id != host || grant.host_generation != generation {
+                        return Err(KernelError::Authorization("Original queued file grant is stale".into()));
+                    }
+                    let task = self.plan_file_lease(
+                        LeaseAction::Wait,
+                        waiter.params.clone(),
+                        waiter.resources.clone(),
+                        waiter.authority.clone(),
                         waiter.cancellation.clone(),
-                    )
-                })
+                    )?;
+                    self.check_file_lease_handoff(&task, grant)?;
+                    Ok(task)
+                })()
             };
             match prepared {
                 Err(error) => completed.push((waiter.request_id, Err(error))),
@@ -282,6 +347,7 @@ impl Storage {
                     waiter.resolving = true;
                     tasks.push(Continuation {
                         request_id: waiter.request_id.clone(),
+                        #[cfg(test)]
                         grant_id: waiter.grant_id.clone(),
                         task,
                     });

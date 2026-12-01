@@ -2,34 +2,6 @@
 use super::operations::idempotent;
 use super::*;
 
-fn recovery_transition(
-    storage: &mut Storage,
-    method: &str,
-    params: &Value,
-    action: impl FnOnce(&mut Storage) -> Result<Value, KernelError>,
-) -> Result<Value, KernelError> {
-    let transition_id = params
-        .get("transitionId")
-        .and_then(Value::as_str)
-        .filter(|value| !value.is_empty())
-        .ok_or_else(|| KernelError::Operation(format!("{method} requires transitionId")))?;
-    let mut identity = params.clone();
-    let object = identity
-        .as_object_mut()
-        .ok_or_else(|| KernelError::Protocol("request params must be an object".to_string()))?;
-    if let Some(target) = params.get("operationId").and_then(Value::as_str) {
-        object.insert(
-            "targetOperationId".to_string(),
-            Value::String(target.to_string()),
-        );
-    }
-    object.insert(
-        "operationId".to_string(),
-        Value::String(transition_id.to_string()),
-    );
-    idempotent(storage, method, &identity, action)
-}
-
 impl Storage {
     pub(crate) fn dispatch(
         &mut self,
@@ -316,20 +288,11 @@ impl Storage {
             "recovery.operation.create" => {
                 storage.recovery_operation_create(authorized_params, grant_id.unwrap_or(""))
             }
-            "recovery.operation.file.cas" => {
-                recovery_transition(storage, method, authorized_params, |storage| {
-                    storage.recovery_operation_file_cas(authorized_params, grant_id.unwrap_or(""))
-                })
-            }
-            "recovery.operation.complete" => {
-                recovery_transition(storage, method, authorized_params, |storage| {
-                    storage.recovery_operation_complete(authorized_params, grant_id.unwrap_or(""))
-                })
-            }
-            "recovery.operation.release" => {
-                recovery_transition(storage, method, authorized_params, |storage| {
-                    storage.recovery_operation_release(authorized_params, grant_id.unwrap_or(""))
-                })
+            #[cfg(test)]
+            "recovery.operation.file.cas" | "recovery.operation.complete" | "recovery.operation.release" => {
+                let wire = super::file_resources::file_params_value(authorized_params);
+                let transition = super::recovery::RecoveryTransition::decode(method, &wire)?.expect("Recovery transition");
+                transition.execute(storage, authorized_grant, wire)
             }
             "file.text.conversions" => storage.file_text_conversions(authorized_params, authorized_grant),
             "operation.get" => storage.operation_get(authorized_params),
