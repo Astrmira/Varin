@@ -899,7 +899,8 @@ impl Storage {
             }
         }
         let (_, ready, resuming) =
-            self.begin_file_operation(task.operation(), task.method, input)?;
+            self.begin_file_operation(task.operation(), task.method, input,
+                task.text_intent.as_ref().map(|text| &text.provenance), restored_text.as_ref())?;
         let mut plan = Plan {
             ready,
             resuming,

@@ -716,8 +716,10 @@ impl Storage {
         operation_id: &str,
         kind: &str,
         params_value: &Value,
+        text: Option<&super::text_commit::TextProvenance>,
+        restored: Option<&super::text_formats::RestoredText>,
     ) -> Result<(String, Option<Value>, bool), KernelError> {
-        let (mut identity_params, params_hash) = file_operation_identity(params_value)?;
+        let (identity_params, params_hash) = file_operation_identity(params_value)?;
         if let Some((state, result)) =
             self.file_operation_record(operation_id, kind, &params_hash)?
         {
@@ -739,12 +741,12 @@ impl Storage {
                 params![operation_id],
             )?;
         }
-        self.admit_text_receipt(&mut identity_params)?;
-        let envelope = super::file_operation_record::encode(json!({"intent": &identity_params}), true, None)?;
+        let started = super::file_operation_record::FileRecord::start(identity_params, text, restored)?;
+        let admission = self.admit_text_receipt(&started)?;
         self.conn.execute_batch("BEGIN IMMEDIATE")?;
         let outcome = (|| {
             self.operation_begin(operation_id, kind, &params_hash)?;
-            self.journal_file_intent(operation_id, &identity_params)?;
+            self.journal_file_intent(operation_id, &started)?;
             self.record_operation_workspace(
                 operation_id,
                 params_value.get("workspaceId").and_then(Value::as_str),
@@ -753,7 +755,7 @@ impl Storage {
                 "UPDATE operations SET result_json = ?2, updated_at = ?3 WHERE operation_id = ?1",
                 params![
                     operation_id,
-                    envelope.to_string(),
+                    started.persist_started(admission)?.to_string(),
                     now_ms()
                 ],
             )?;

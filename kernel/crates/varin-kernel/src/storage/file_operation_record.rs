@@ -63,8 +63,12 @@ fn put_fields(body: &mut Map<String, Value>, mut fields: Map<String, Value>, nam
     }
 }
 
-fn take<T: DeserializeOwned>(body: &mut Map<String, Value>, name: &str) -> Result<Option<T>, KernelError> {
-    Ok(body.remove(name).map(serde_json::from_value).transpose()?)
+fn take<T: DeserializeOwned + Clone>(body: &mut Map<String, Value>, name: &str, typed: Option<&T>) -> Result<Option<T>, KernelError> {
+    let legacy = body.remove(name);
+    match typed {
+        Some(fact) => Ok(Some(fact.clone())),
+        None => Ok(legacy.map(serde_json::from_value).transpose()?),
+    }
 }
 
 fn put<T: Serialize>(body: &mut Map<String, Value>, name: &str, fact: Option<T>) -> Result<(), KernelError> {
@@ -72,24 +76,6 @@ fn put<T: Serialize>(body: &mut Map<String, Value>, name: &str, fact: Option<T>)
         body.insert(name.into(), serde_json::to_value(fact)?);
     }
     Ok(())
-}
-
-/// Keep both SQL access fields and the historical request digest independent
-/// of the representation of privileged provenance.
-pub(super) fn encode(mut value: Value, started: bool, evidence: Option<&Evidence>) -> Result<Value, KernelError> {
-    let body = match if started { value.get_mut("intent") } else { Some(&mut value) }
-        .and_then(Value::as_object_mut) {
-        Some(body) => body,
-        None => return Err(KernelError::Storage("File operation has no body".into())),
-    };
-    let provenance = Provenance {
-        text_write: take(body, "textMutation")?,
-        text_restore: take(body, "restoredText")?,
-        text_legacy: take_fields(body, TEXT),
-        recovery: take_fields(body, RECOVERY),
-        evidence: evidence.cloned(),
-    };
-    encode_envelope(value, provenance)
 }
 
 fn encode_envelope(mut value: Value, provenance: Provenance) -> Result<Value, KernelError> {
@@ -116,6 +102,36 @@ pub(super) struct FileRecord {
 impl FileRecord {
     pub(super) fn receipt(body: Value) -> Self {
         Self { envelope: body, started: false, provenance: None }
+    }
+
+    pub(super) fn start(
+        mut intent: Value,
+        text: Option<&TextProvenance>,
+        restored: Option<&RestoredText>,
+    ) -> Result<Self, KernelError> {
+        let body = intent.as_object_mut().ok_or_else(|| KernelError::Storage("File operation has no body".into()))?;
+        let provenance = Provenance {
+            text_write: take(body, "textMutation", text)?,
+            text_restore: take(body, "restoredText", restored)?,
+            text_legacy: take_fields(body, TEXT),
+            recovery: take_fields(body, RECOVERY),
+            evidence: None,
+        };
+        Ok(Self { envelope: json!({ "intent": intent }), started: true, provenance: Some(provenance) })
+    }
+
+    pub(super) fn persist_started(mut self, admission: Option<TextAdmission>) -> Result<Value, KernelError> {
+        let mut provenance = self.provenance.take().expect("new file intent");
+        if let Some(admission) = admission {
+            if let Some(text) = &mut provenance.text_write {
+                text.admission = Some(admission);
+            } else if let Some(text) = &mut provenance.text_restore {
+                text.admission = Some(admission);
+            } else {
+                provenance.text_legacy.insert("admission".into(), serde_json::to_value(admission)?);
+            }
+        }
+        encode_envelope(self.envelope, provenance)
     }
 
     pub(super) fn read(raw: &str, started: bool) -> Result<Self, KernelError> {
@@ -288,9 +304,30 @@ impl<'a> Journal<'a> {
         self.write().map(|v| v.explicit_encoding).or_else(|| self.restore().map(|v| v.explicit_encoding))
             .or_else(|| self.text("explicitEncoding", "textChoice").as_bool())
     }
-    pub(super) fn branch(&self) -> Option<&'a str> { self.text("branch", "__textBranchId").as_str() }
-    pub(super) fn policy_root(&self) -> Option<&'a str> { self.text("policyRoot", "__textPolicyRoot").as_str() }
-    pub(super) fn source_mode(&self) -> Option<&'a str> { self.text("sourceMode", "__textSourceMode").as_str() }
+    pub(super) fn branch(&self) -> Option<&'a str> {
+        if let Some(v) = self.write() { return v.branch.as_deref() }
+        if let Some(v) = self.restore() { return v.branch.as_deref() }
+        self.text("branch", "__textBranchId").as_str()
+    }
+    pub(super) fn branch_path(&self) -> Option<&'a str> {
+        self.text("branchPath", "__textBranchPath").as_str()
+    }
+    pub(super) fn policy_root(&self) -> Option<&'a str> {
+        if let Some(v) = self.write() { return v.policy_root.as_deref() }
+        if let Some(v) = self.restore() { return v.policy_root.as_deref() }
+        self.text("policyRoot", "__textPolicyRoot").as_str()
+    }
+    pub(super) fn source_mode(&self) -> Option<&'a str> {
+        use varin_runtime::SourceMode;
+        let mode = self.write().map(|v| v.source_mode).or_else(|| self.restore().map(|v| v.source_mode));
+        match mode {
+            Some(SourceMode::FixedBranch) => Some("fixed_branch"),
+            Some(SourceMode::Materialized) => Some("materialized"),
+            Some(SourceMode::LiveRoot) => Some("live_root"),
+            Some(SourceMode::NativeWorkspace) => Some("native_workspace"),
+            None => self.text("sourceMode", "__textSourceMode").as_str(),
+        }
+    }
     pub(super) fn turn(&self) -> Option<&'a Value> {
         if let Some(write) = self.write() { return write.recovery.as_ref().map(|v| &v.turn) }
         let v = self.recovery("turn", "__recoveryTurn");

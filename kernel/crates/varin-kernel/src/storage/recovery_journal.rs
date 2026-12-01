@@ -158,9 +158,10 @@ impl Storage {
     pub(super) fn journal_file_intent(
         &mut self,
         operation: &str,
-        intent: &Value,
+        record: &super::file_operation_record::FileRecord,
     ) -> Result<(), KernelError> {
-        let journal=super::file_operation_record::Journal::original(intent);
+        let intent = record.body();
+        let journal = record.journal();
         let Some(turn) = journal.turn() else { return Ok(()) };
         let workspace = turn["workspaceId"]
             .as_str()

@@ -51,9 +51,9 @@ pub(super) struct RestoredText {
     pub(super) format: Format,
     pub(super) original_format: Option<Format>,
     pub(super) explicit_encoding: bool,
-    branch: Option<String>,
-    policy_root: Option<String>,
-    source_mode: varin_runtime::SourceMode,
+    pub(super) branch: Option<String>,
+    pub(super) policy_root: Option<String>,
+    pub(super) source_mode: varin_runtime::SourceMode,
     pub(super) conversion: Option<super::text_commit::EncodingChange>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub(super) admission: Option<TextAdmission>,
@@ -1151,10 +1151,11 @@ impl Storage {
         self.text_formats.sequence
     }
 
-    pub(super) fn admit_text_receipt(&self, intent: &mut Value) -> Result<(), KernelError> {
-        let text = super::file_operation_record::Journal::original(intent);
+    pub(super) fn admit_text_receipt(&self, record: &super::file_operation_record::FileRecord) -> Result<Option<TextAdmission>, KernelError> {
+        let intent = record.body();
+        let text = record.journal();
         if !text.has_format() {
-            return Ok(());
+            return Ok(None);
         }
         let field = |name: &str| {
             intent[name]
@@ -1162,7 +1163,7 @@ impl Storage {
                 .ok_or_else(|| KernelError::Storage(format!("Text intent omitted {name}")))
         };
         if text.explicit_encoding() == Some(false) && self.text_formats.sequence == 0 {
-            return Ok(());
+            return Ok(None);
         }
         let grant = self.load_grant(
             text.grant()
@@ -1183,7 +1184,7 @@ impl Storage {
             if !previous
                 .is_some_and(|f| f.evidence.explicit_choice || f.evidence.conversion.is_some())
             {
-                return Ok(());
+                return Ok(None);
             }
         }
         let branch = text.branch().map(str::to_owned).or_else(|| {
@@ -1204,8 +1205,7 @@ impl Storage {
             })
             .transpose()?;
         let path = field("path")?;
-        let branch_path = intent["__textBranchPath"]
-            .as_str()
+        let branch_path = text.branch_path()
             .map(str::to_owned)
             .unwrap_or_else(|| {
                 match self
@@ -1218,22 +1218,14 @@ impl Storage {
                     None => path.to_owned(),
                 }
             });
-        let admission = serde_json::to_value(TextAdmission {
+        Ok(Some(TextAdmission {
             source,
             branch,
             base_root,
             branch_path: Some(branch_path),
             policy_root: text.policy_root().map(str::to_owned),
             source_mode: text.source_mode().map(str::to_owned),
-        })?;
-        if let Some(text) = intent.get_mut("textMutation") {
-            text["admission"] = admission;
-        } else if let Some(text) = intent.get_mut("restoredText") {
-            text["admission"] = admission;
-        } else {
-            intent["__textAdmission"] = admission;
-        }
-        Ok(())
+        }))
     }
 
     /// Three indexed maxima also cover released operations retained only by a current

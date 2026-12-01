@@ -732,7 +732,7 @@ impl Storage {
         )?;
         self.assert_file_lease(grant, &params.root_id, &paths[1..], None)?;
         let (_, committed, resuming) =
-            self.begin_file_operation(&params.operation_id, "file.materialize", value)?;
+            self.begin_file_operation(&params.operation_id, "file.materialize", value, None, None)?;
         if let Some(value) = committed {
             return Ok(Admission::Complete(value));
         }
