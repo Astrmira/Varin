@@ -2,7 +2,7 @@ import { CredentialOwnerError } from './credential-owner.js';
 import { KernelClientError } from './kernel-error.js';
 import { McpAuthorityError, McpPreparationError } from '../mcp/errors.js';
 import { sourceFailureCode } from './source-admission-error.js';
-import { SourceCaptureError } from '../harness/working-state/source-preparation.js';
+import { SourceCaptureError } from '../workspace/working-state/source-preparation.js';
 import type { ExecutionError, SourceFailureCode } from './protocol.generated.js';
 
 export type PreparationFailureCode = SourceFailureCode | 'binding_changed' | 'credentials_unavailable' | 'preparation_failed' | 'workspace_backend_unavailable';

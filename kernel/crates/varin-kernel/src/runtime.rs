@@ -604,6 +604,10 @@ impl Kernel {
         }
         use crate::storage::capture_resources::CaptureRequest;
         use crate::storage::file_reads::FileReadQuery;
+        use crate::storage::objects::BlobUpload;
+        use crate::storage::recovery::RecoveryQuery;
+        let upload = BlobUpload::decode(method, &params_value)?;
+        let recovery_query = RecoveryQuery::decode(method, &params_value)?;
         let mut effect = None;
         let mut recovery_conflicts = None;
         let mut file_recovery = None;
@@ -626,6 +630,7 @@ impl Kernel {
                 None
             }
             "file.writeText" | "file.read" | "file.read.check" => None,
+            _ if upload.is_some() || recovery_query.is_some() => None,
             _ => { validate_method_params(method, &params_value)?; None }
         };
         let request_epoch = request
@@ -771,6 +776,19 @@ impl Kernel {
             return Ok(None);
         }
         let host_generation = self.host_generation.as_deref().unwrap_or_default();
+        if let Some(query) = recovery_query {
+            let (grant, _) = storage.authorize_subject(grant_id, &self.epoch, host_id, host_generation, method, &params_value)?;
+            storage.sweep_compute_readers()?;
+            return Ok(Some(response_ok(id, query.execute(storage, &grant)?)));
+        }
+        if let Some(upload) = upload {
+            let (grant, workspace) = storage.authorize_subject(grant_id, &self.epoch, host_id, host_generation, method, &params_value)?;
+            storage.sweep_compute_readers()?;
+            storage.set_cancellation(cancellation);
+            let result = upload.execute(storage, &grant, workspace, &params_value, binary.as_ref().map(AsRef::as_ref));
+            storage.clear_cancellation();
+            return Ok(Some(response_ok(id, result?)));
+        }
         if matches!(method, "file.read" | "file.read.check") {
             let query = FileReadQuery::decode(method, &params_value)?;
             let (grant, _) = storage.authorize_subject(grant_id, &self.epoch, host_id, host_generation, method, &query.authorization_subject())?;
@@ -1085,7 +1103,7 @@ impl Kernel {
             return Ok(None);
         }
         storage.set_cancellation(cancellation);
-        let result = storage.dispatch_body(method, &authorized_params, grant_id, &authorized_grant, binary.as_ref().map(AsRef::as_ref));
+        let result = storage.dispatch(method, &authorized_params, grant_id, &authorized_grant);
         storage.clear_cancellation();
         let result = result?;
         if method == "storage.gc" { self.collect_obsolete_materialized_views(completions)?; }

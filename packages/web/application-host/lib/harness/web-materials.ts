@@ -3,7 +3,7 @@
  * retain access independently of the original fetching Run. */
 import { createHash, randomUUID } from "node:crypto";
 import type { WebSnapshotRef } from "@varin/protocol";
-import type { WorkspaceWorkingStateRootAccess } from "./working-state/types.js";
+import type { WorkspaceWorkingStateRootAccess } from "../workspace/working-state/types.js";
 import { createWorkspaceOpSerializer, kernelContext } from "./kernel-records.js";
 
 export const WEB_SNAPSHOT_RECORD_TYPE = "web.snapshot";

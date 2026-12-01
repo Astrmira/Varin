@@ -3,7 +3,7 @@ import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { expect, it } from "vitest";
-import { parseGitNullList } from "../harness/working-state/workspace-baseline.js";
+import { parseGitNullList } from "../workspace/working-state/workspace-baseline.js";
 import { createSourceGitInventory } from "./source-git-inventory.js";
 
 it("reuses the same index snapshot for tracked paths, deletion and mode data", async () => {

@@ -12,8 +12,9 @@ import { useI18n } from '@/lib/i18n';
 import { pauseLoopsOffscreen } from '@/lib/motion/loops';
 import { useUIStore } from '@/stores/useUIStore';
 
-type BlockProps = Omit<ChatTimelineProps, 'entries' | 'liveAssistant' | 'liveUser' | 'toolExecutions'> & {
+type BlockProps = Omit<ChatTimelineProps, 'entries' | 'liveAssistant' | 'liveUser' | 'toolExecutions' | 'activeRunId'> & {
   block: ChatTimelineBlock;
+  runActive: boolean;
   projection: Pick<ChatTimelineProjection, 'liveAssistant' | 'resultByCallId'>;
   sorted: boolean;
   expanded: boolean;
@@ -28,7 +29,7 @@ export const ChatTimelineBlockView = (props: Omit<BlockProps, 'projection'> & { 
   return <ConversationContext.Provider value={row.presentation}><TimelineRow {...props} projection={row.projection} /></ConversationContext.Provider>;
 };
 
-const TimelineRow = React.memo(({ block, projection, sorted, expanded, activityTransition, onExpandedChange, extensionPresentation, ...props }: BlockProps) => {
+const TimelineRow = React.memo(({ block, projection, sorted, expanded, activityTransition, runActive, onExpandedChange, extensionPresentation, ...props }: BlockProps) => {
   if (import.meta.env.DEV) countUiWork('timeline.row.render');
   const presentation = useConversationPresentation();
   const { t } = useI18n();
@@ -51,7 +52,7 @@ const TimelineRow = React.memo(({ block, projection, sorted, expanded, activityT
     if (!item) return null;
     bodyKind = item.kind === 'text' ? 'prose' : item.kind;
     content = <ChatDialogueBlock item={item} cwd={cwd} sessionId={props.sessionId} executions={toolExecutions}
-      results={projection.resultByCallId} active={props.activeRunId === group.runId || assistantWaiting !== undefined || liveAssistant?.stopReason === 'pending'}
+      results={projection.resultByCallId} active={runActive || assistantWaiting !== undefined || liveAssistant?.stopReason === 'pending'}
       expanded={expanded} onExpandedChange={value => onExpandedChange(block.id, value)} extensionPresentation={extensionPresentation} />;
   }
   else if (block.kind === 'activity-header' || block.kind === 'activity') {
@@ -67,7 +68,7 @@ const TimelineRow = React.memo(({ block, projection, sorted, expanded, activityT
       answerText={block.kind === 'footer' ? block.answerText : undefined}
       entries={block.kind === 'entry' ? [block.entry] : block.kind === 'footer' ? group.entries : []}
       liveAssistant={block.kind === 'footer' || block.kind === 'live-assistant' ? liveAssistant : undefined}
-      turnActive={props.activeRunId === group.runId || assistantWaiting !== undefined || liveAssistant?.stopReason === 'pending'}
+      turnActive={runActive || assistantWaiting !== undefined || liveAssistant?.stopReason === 'pending'}
       projectedResultByCallId={projection.resultByCallId} part={block.kind === 'footer' ? 'footer' : 'body'} sortedPresentation={sortedPresentation} extensionPresentation={extensionPresentation} />;
   }
   // Rows above and below the viewport stay mounted; their loops pause until they scroll back in.

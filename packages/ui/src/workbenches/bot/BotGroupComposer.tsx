@@ -7,7 +7,7 @@ import { GroupThinkingControl } from './GroupThinkingControl';
 import type { ComposerEditorHandle } from '@/components/chat/composer/editor/ComposerEditor';
 import { Icon } from '@/components/icon/Icon';
 import { SwapText } from '@/components/motion/SwapText';
-import { ThreadFileDrafts } from '@/components/thread/ThreadAttachments';
+import { DraftAttachmentTray } from '@/components/thread/DraftAttachmentTray';
 import { ThreadComposer } from '@/components/thread/ThreadComposer';
 import { usePrefersReducedMotion } from '@/hooks/usePrefersReducedMotion';
 import { springTransition } from '@/lib/motion/tokens';
@@ -117,7 +117,7 @@ export function BotGroupComposer({ groupId, editor, draft, onDraft, quote, onCle
         <Icon name="moon" className="size-3.5 shrink-0" /><span className="min-w-0 flex-1 truncate" title={L('awakeToReceive')}>{bot.name} · {L('asleep')}</span>
         <button type="button" className="group-chat-strip-close" onClick={() => onWake(bot)}>{L('wake')}</button>
       </div>)}
-      {files.length > 0 && <div className="px-3 pt-2"><ThreadFileDrafts files={draftAttachments} locked={busy} onRemove={onRemoveFile} /></div>}
+      {files.length > 0 && <div className="px-3 pt-2"><DraftAttachmentTray files={draftAttachments} locked={busy} onRemoveFile={onRemoveFile} /></div>}
     </ThreadComposer>
   </form>;
 }

@@ -13,9 +13,9 @@ import type { ThreadSource } from '@varin/application-client';
 import { createAgentResourceAuthority, type PreparedAgentResources } from '../agent-resources/authority.js';
 import { contentVersion } from '../agent-resources/source-reader.js';
 import { revisionFromBytes } from '../documents/inspect.js';
-import { captureStableSourceBaseline, type SourceCaptureDocuments } from '../harness/working-state/source-preparation.js';
+import { captureStableSourceBaseline, type SourceCaptureDocuments } from '../workspace/working-state/source-preparation.js';
 import { createCaptureInventory, type CaptureInventoryCandidate } from '../documents/capture-inventory.js';
-import type { RecoveryState, WorkingBranchCreateOptions, WorkingSourcePreparation, WorkingStateRootStore, WorkspaceWorkingStateRootAccess } from '../harness/working-state/types.js';
+import type { RecoveryState, WorkingBranchCreateOptions, WorkingSourcePreparation, WorkingStateRootStore, WorkspaceWorkingStateRootAccess } from '../workspace/working-state/types.js';
 import { createThreadResourceScope, parseSourceResourceCapture, ResourceScopeError, type ThreadResourceScopeOwners } from './thread-resource-scope.js';
 
 const nativeResources = (resources: unknown) => JSON.stringify({ resources });

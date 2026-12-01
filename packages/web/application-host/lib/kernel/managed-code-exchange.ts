@@ -2,8 +2,8 @@ import { randomUUID } from 'node:crypto';
 import { externalCodeIntegration } from '../external-agents/code-exchange.js';
 import { isDeepStrictEqual } from 'node:util';
 import type { ManagedSourceServiceHandler } from '../harness/managed-remote-types.js';
-import type { IntegrationOperationReceipt } from '../harness/working-state/integration-coordinator.js';
-import type { WorkingResult } from '../harness/working-state/types.js';
+import type { IntegrationOperationReceipt } from '../workspace/working-state/integration-coordinator.js';
+import type { WorkingResult } from '../workspace/working-state/types.js';
 import { admitRunSourceAuthority, savedSourceLaunch, sourceToolSchemas } from './source-launch.js';
 import { acknowledgedCode, captureCodeSelection, codeBaseline, codeIntegration, openCodeTarget, openFixedCodeSource,
   type CodeExchangeOwners, type CodeParticipant, type CodeSelection } from './code-exchange.js';

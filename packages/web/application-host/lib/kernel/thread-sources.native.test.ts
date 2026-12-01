@@ -9,7 +9,7 @@ import type { ThreadPrepareSource } from '@varin/application-client';
 import { createDocumentAuthority } from '../documents/authority.js';
 import { bindUtf8CoordinationCodec } from '../documents/codec.test-helper.js';
 import { createSurfaceSnapshotStore } from '../documents/surface-snapshot-store.js';
-import type { RecoveryState, WorkingSourcePreparation, WorkingStateRootStore, WorkspaceWorkingStateRootAccess } from '../harness/working-state/types.js';
+import type { RecoveryState, WorkingSourcePreparation, WorkingStateRootStore, WorkspaceWorkingStateRootAccess } from '../workspace/working-state/types.js';
 import { createThreadSourcePreparer } from './thread-sources.js';
 
 const deferred = () => { let resolve!: () => void; const promise = new Promise<void>(done => { resolve = done; }); return { promise, resolve }; };

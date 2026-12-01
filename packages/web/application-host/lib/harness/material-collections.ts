@@ -5,7 +5,7 @@ import type {
   MaterialGrant, MaterialsCollectionParams, MaterialsCollectionResult, WebSnapshotRef,
 } from "@varin/protocol";
 import { HarnessServiceError } from "./service-error.js";
-import type { WorkspaceWorkingStateRootAccess } from "./working-state/types.js";
+import type { WorkspaceWorkingStateRootAccess } from "../workspace/working-state/types.js";
 import { createWorkspaceOpSerializer, kernelContext, type KernelRecordContext } from "./kernel-records.js";
 import type { WebMaterialStore, WebSnapshotReadAuthority } from "./web-materials.js";
 

@@ -18,12 +18,12 @@ import {
 import { savedSourceLaunch } from '../kernel/source-launch.js';
 import { mapSourcePath, sourcePathMap, type SourcePathMap } from '../kernel/source-path-map.js';
 import { integrationCompletion } from '../kernel/integration-tool-owner.js';
-import type { IntegrationPlanInput } from '../harness/working-state/integration-coordinator.js';
+import type { IntegrationPlanInput } from '../workspace/working-state/integration-coordinator.js';
 import type { ToolExecutionReceipt } from '../kernel/tool-bridge.js';
 import { UnconfirmedIntegrationCommitError } from '../recovery/durable-file-operation.js';
 import { normalizePathIdentity } from '../workspace/path-safety.js';
 import { record, text } from './transport.js';
-import type { WorkingResult } from '../harness/working-state/types.js';
+import type { WorkingResult } from '../workspace/working-state/types.js';
 
 export function scopedMapping(base: SourcePathMap, prefix: string): SourcePathMap {
   if (prefix === base.from) return { from: '', to: base.to };

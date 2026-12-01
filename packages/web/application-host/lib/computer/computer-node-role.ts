@@ -52,11 +52,12 @@ export function mountComputerNodeRole(options: {
   const observers = new Set<Response>();
   const processing = new Set<Response>();
   const bootLeaseKey = randomBytes(32);
-  const namespace = (request: Request) => {
+  const peer = (request: Request) => {
     const principal = admitted.get(request);
     if (!principal) throw new Error('Unadmitted Computer peer');
-    return 'computer-peer:' + createHash('sha256').update(principal.clientId).digest('base64url') + ':';
+    return principal;
   };
+  const namespace = (request: Request) => 'computer-peer:' + createHash('sha256').update(peer(request).clientId).digest('base64url') + ':';
   const signature = (clientId: string, token: string) => createHmac('sha256', bootLeaseKey)
     .update(JSON.stringify([clientId, token])).digest();
   const requirePeer = async (req: Request, res: Response, proceed: () => void) => {
@@ -97,33 +98,8 @@ export function mountComputerNodeRole(options: {
         (typeof req.body?.holderId !== 'string' || !req.body.holderId.trim() || req.body.holderId.length > 256)) {
       res.status(400).json({ code: 'invalid-params', error: 'A Computer viewer identity is required' }); return;
     }
-    if (op === 'assignment' && typeof req.body?.origin === 'string') {
-      if (!req.body.origin.trim() || req.body.origin.length > 256) {
-        res.status(400).json({ code: 'invalid-params' }); return;
-      }
-      req.body = { ...req.body, origin: namespace(req) + req.body.origin };
-      if (req.body.op === 'claim') {
-        const json = res.json.bind(res);
-        res.json = (body?: unknown) => {
-          const token = body && typeof body === 'object' && 'token' in body ? body.token : undefined;
-          return json(typeof token === 'string' ? { token: token + '.' + signature(principal.clientId, token).toString('base64url') } : body);
-        };
-      }
-    }
-    if (op === 'lifecycle' || op === 'prepare' || req.path === '/desktops/prepare') {
-      const json = res.json.bind(res);
-      res.json = (body?: unknown) => {
-        if (!body || typeof body !== 'object' || !('endedAssignments' in body) ||
-            !body.endedAssignments || typeof body.endedAssignments !== 'object') return json(body);
-        const { endedAssignments, ...publicResult } = body;
-        const prefix = namespace(req);
-        // The normal coordinator matches this receipt to the same origin it
-        // sent when taking the assignment. Other peers' origins stay private.
-        if ('origin' in endedAssignments && typeof endedAssignments.origin === 'string' && endedAssignments.origin.startsWith(prefix)) {
-          return json({ ...publicResult, endedAssignments: { ...endedAssignments, origin: endedAssignments.origin.slice(prefix.length) } });
-        }
-        return json(publicResult);
-      };
+    if (op === 'assignment' && typeof req.body?.origin === 'string' && (!req.body.origin.trim() || req.body.origin.length > 256)) {
+      res.status(400).json({ code: 'invalid-params' }); return;
     }
     if (op === 'stream') { observers.add(res); res.once('close', () => observers.delete(res)); }
     processing.add(res);
@@ -134,6 +110,18 @@ export function mountComputerNodeRole(options: {
   // Only admitted requests arrive at the original routes below.
   registerComputerRoutes(app, { computers, hostId, requireAuth: (req, res, next) => {
     if (admitted.has(req)) next(); else res.status(403).json({ code: 'computer-peer-required' });
+  }, peerAssignments: {
+    origin: (req, origin) => namespace(req) + origin,
+    token: (req, token) => token + '.' + signature(peer(req).clientId, token).toString('base64url'),
+    desktopChange: (req, result) => {
+      const { endedAssignments, ...publicResult } = result;
+      if (!endedAssignments) return result;
+      const prefix = namespace(req);
+      // The coordinator matches a completed assignment using its original origin.
+      return endedAssignments.origin.startsWith(prefix)
+        ? { ...publicResult, endedAssignments: { ...endedAssignments, origin: endedAssignments.origin.slice(prefix.length) } }
+        : publicResult;
+    },
   }, viewerIdentity: {
     admit: (req, viewer) => namespace(req) + viewer,
     project: (req, control) => {

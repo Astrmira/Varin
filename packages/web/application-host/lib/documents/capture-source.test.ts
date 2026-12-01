@@ -4,8 +4,8 @@ import { EventEmitter } from 'node:events';
 import { createHash } from 'node:crypto';
 import { expect, it, vi } from 'vitest';
 import { createDocumentAuthorityHarness } from './contract-fixtures.js';
-import { captureStableSourceBaseline } from '../harness/working-state/source-preparation.js';
-import type { RecoveryState, WorkingStateRootStore } from '../harness/working-state/types.js';
+import { captureStableSourceBaseline } from '../workspace/working-state/source-preparation.js';
+import type { RecoveryState, WorkingStateRootStore } from '../workspace/working-state/types.js';
 import type { WatchCoverage, WorkspaceWatchFs } from './watch.js';
 
 it('uses the original Documents namespace across captures while reading every current file body', async () => {

@@ -1,5 +1,4 @@
 import React from 'react';
-import { runtimeFetch } from '@varin/application-client';
 
 import { useThemeSystem } from '@/contexts/useThemeSystem';
 import { normalizeCustomColor, type CustomColorField } from '@/lib/theme/customColors';
@@ -29,6 +28,7 @@ import {
 } from '@/lib/desktop';
 import { useDeviceInfo } from '@/lib/device';
 import { usePwaDetection } from '@/hooks/usePwaDetection';
+import { DEFAULT_PWA_INSTALL_NAME, usePwaInstallPreferences } from '@/hooks/usePwaInstallPreferences';
 import { reportSettingsSaveState, updateDesktopSettings } from '@/lib/persistence';
 import { readStoredLocale } from '@/lib/i18n/runtime';
 import { CODE_FONT_OPTIONS, DEFAULT_MONO_FONT, DEFAULT_UI_FONT, UI_FONT_OPTIONS, type MonoFontOption, type UiFontOption } from '@/lib/fontOptions';
@@ -69,7 +69,6 @@ interface Option<T extends string> {
     descriptionKey?: string;
 }
 
-const DEFAULT_PWA_INSTALL_NAME = 'Varin - Agent Workspace';
 const PWA_ORIENTATION_OPTIONS: Option<'system' | 'portrait' | 'landscape'>[] = [
     {
         id: 'system',
@@ -111,12 +110,6 @@ const MOBILE_LAYOUT_OPTIONS: Array<{ value: MobileLayoutPreference; labelKey: st
         labelKey: 'settings.varin.visual.option.mobileLayout.new',
     },
 ];
-
-type PwaInstallNameWindow = Window & {
-    __VARIN_SET_PWA_INSTALL_NAME__?: (value: string) => string;
-    __VARIN_SET_PWA_ORIENTATION__?: (value: 'system' | 'portrait' | 'landscape') => 'system' | 'portrait' | 'landscape';
-    __VARIN_UPDATE_PWA_MANIFEST__?: () => void;
-};
 
 const normalizePwaOrientation = (value: unknown): 'system' | 'portrait' | 'landscape' => {
     return value === 'portrait' || value === 'landscape' ? value : 'system';
@@ -381,8 +374,8 @@ export const VarinVisualSettings: React.FC<VarinVisualSettingsProps> = ({ visibl
     const showMobileKeyboardModeSetting = shouldShow('mobileKeyboardMode') && isWebRuntime() && !isDesktopShell() && supportsMobileKeyboardResizeContent();
     const showTerminalShellSetting = shouldShow('terminalShell') || shouldShow('terminalLoginShell');
     const [mobileLayoutPreference, setMobileLayoutPreference] = React.useState<MobileLayoutPreference>(() => getStoredMobileLayoutPreference());
-    const [pwaInstallName, setPwaInstallName] = React.useState('');
-    const [pwaOrientation, setPwaOrientation] = React.useState<'system' | 'portrait' | 'landscape'>('system');
+    const { installName: pwaInstallName, setInstallName: setPwaInstallName, orientation: pwaOrientation,
+        applyInstallName: applyPwaInstallName, applyOrientation: applyPwaOrientation } = usePwaInstallPreferences(showPwaInstallNameSetting || showPwaOrientationSetting);
     const selectedTimeFormatLabel = React.useMemo(() => {
         const option = TIME_FORMAT_OPTIONS.find((item) => item.id === timeFormatPreference);
         return tUnsafe(option?.labelKey ?? 'settings.varin.visual.option.timeFormat.auto.label');
@@ -409,108 +402,6 @@ export const VarinVisualSettings: React.FC<VarinVisualSettingsProps> = ({ visibl
         setStoredMobileLayoutPreference(value);
         window.location.reload();
     }, [mobileLayoutPreference]);
-
-    const applyPwaInstallName = React.useCallback(async (value: string) => {
-        if (typeof window === 'undefined') {
-            return;
-        }
-
-        const win = window as PwaInstallNameWindow;
-        const normalized = value.trim().replace(/\s+/g, ' ').slice(0, 64);
-        const persistedValue = normalized;
-
-        await updateDesktopSettings({ pwaAppName: persistedValue });
-
-        if (typeof win.__VARIN_SET_PWA_INSTALL_NAME__ === 'function') {
-            const resolved = win.__VARIN_SET_PWA_INSTALL_NAME__(persistedValue);
-            setPwaInstallName(resolved);
-            return;
-        }
-
-        setPwaInstallName(persistedValue || DEFAULT_PWA_INSTALL_NAME);
-        win.__VARIN_UPDATE_PWA_MANIFEST__?.();
-    }, []);
-
-    const applyPwaOrientation = React.useCallback(async (value: 'system' | 'portrait' | 'landscape') => {
-        if (typeof window === 'undefined') {
-            return;
-        }
-
-        const win = window as PwaInstallNameWindow;
-        const normalized = normalizePwaOrientation(value);
-
-        await updateDesktopSettings({ pwaOrientation: normalized });
-
-        if (typeof win.__VARIN_SET_PWA_ORIENTATION__ === 'function') {
-            const resolved = win.__VARIN_SET_PWA_ORIENTATION__(normalized);
-            setPwaOrientation(resolved);
-            return;
-        }
-
-        setPwaOrientation(normalized);
-        win.__VARIN_UPDATE_PWA_MANIFEST__?.();
-    }, []);
-
-    React.useEffect(() => {
-        if (typeof window === 'undefined' || (!showPwaInstallNameSetting && !showPwaOrientationSetting && !showMobileKeyboardModeSetting)) {
-            return;
-        }
-
-        let cancelled = false;
-
-        const loadPwaInstallName = async () => {
-            try {
-                const response = await runtimeFetch('/api/config/settings', {
-                    method: 'GET',
-                    headers: { Accept: 'application/json' },
-                    cache: 'no-store',
-                });
-
-                if (!response.ok) {
-                    if (!cancelled) {
-                        setPwaInstallName(DEFAULT_PWA_INSTALL_NAME);
-                    }
-                    return;
-                }
-
-                const settings = await response.json().catch(() => ({}));
-                const raw = typeof settings?.pwaAppName === 'string' ? settings.pwaAppName : '';
-                const normalized = raw.trim().replace(/\s+/g, ' ').slice(0, 64);
-                const orientation = normalizePwaOrientation(settings?.pwaOrientation);
-                const nextMobileKeyboardMode = normalizeMobileKeyboardMode(settings?.mobileKeyboardMode);
-
-                if (!cancelled) {
-                    if (showPwaInstallNameSetting) {
-                        setPwaInstallName(normalized || DEFAULT_PWA_INSTALL_NAME);
-                    }
-                    if (showPwaOrientationSetting) {
-                        setPwaOrientation(orientation);
-                    }
-                    if (showMobileKeyboardModeSetting) {
-                        setMobileKeyboardMode(nextMobileKeyboardMode);
-                    }
-                }
-            } catch {
-                if (!cancelled) {
-                    if (showPwaInstallNameSetting) {
-                        setPwaInstallName(DEFAULT_PWA_INSTALL_NAME);
-                    }
-                    if (showPwaOrientationSetting) {
-                        setPwaOrientation('system');
-                    }
-                    if (showMobileKeyboardModeSetting) {
-                        setMobileKeyboardMode('native');
-                    }
-                }
-            }
-        };
-
-        void loadPwaInstallName();
-
-        return () => {
-            cancelled = true;
-        };
-    }, [setMobileKeyboardMode, showMobileKeyboardModeSetting, showPwaInstallNameSetting, showPwaOrientationSetting]);
 
     return (
         <div className="space-y-0">
@@ -886,7 +777,6 @@ export const VarinVisualSettings: React.FC<VarinVisualSettingsProps> = ({ visibl
                                         value={pwaOrientation}
                                         onValueChange={(value) => {
                                             const orientation = normalizePwaOrientation(value);
-                                            setPwaOrientation(orientation);
                                             void applyPwaOrientation(orientation);
                                         }}
                                     >
@@ -907,7 +797,6 @@ export const VarinVisualSettings: React.FC<VarinVisualSettingsProps> = ({ visibl
                                         type="button"
                                         variant="ghost"
                                         onClick={() => {
-                                            setPwaOrientation('system');
                                             void applyPwaOrientation('system');
                                         }}
                                         disabled={pwaOrientation === 'system'}

@@ -2,7 +2,7 @@
  * Releases only the addressed native Thread's material records; explicit shares
  * and persisted collections keep their original references. Run settlement and
  * Thread archival never imply permission to delete material. */
-import type { WorkspaceWorkingStateRootAccess } from "./working-state/types.js";
+import type { WorkspaceWorkingStateRootAccess } from "../workspace/working-state/types.js";
 import { createWorkspaceOpSerializer, kernelContext, type KernelRecordContext } from "./kernel-records.js";
 type ContextLike = KernelRecordContext;
 type RecordLike = NonNullable<Awaited<ReturnType<ContextLike["records"]["get"]>>>;

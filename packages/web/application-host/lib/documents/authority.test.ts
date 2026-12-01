@@ -16,6 +16,7 @@ import {
 import type { WorkspaceWatchFs } from './watch.js';
 import type { DurableFileOperationContext } from '../recovery/durable-file-operation.js';
 import { DocumentPathError, DocumentUntrustedError } from './errors.js';
+import { createRecoveryJournalStore } from './recovery-journal.js';
 
 const consumerFor = (threadId: string): AgentInputSnapshotConsumer => ({ kind: 'thread', threadId, branchId: 'main' });
 const readCapturedDraft = (authority: DocumentAuthority, threadId: string, context: AgentInputContext, resourceId: string, workspaceId: string) => {
@@ -47,6 +48,57 @@ describe('document authority contract', () => {
 
   afterEach(async () => {
     await harness?.cleanup();
+  });
+
+  it('lets a journal reader finish before replacing the same journal file', async () => {
+    const resource = harness.resource('notes.txt');
+    let signalReaderStarted!: () => void;
+    let allowReaderClose!: () => void;
+    const readerStarted = new Promise<void>(resolve => { signalReaderStarted = resolve; });
+    const readerMayClose = new Promise<void>(resolve => { allowReaderClose = resolve; });
+    let readPending: ReturnType<ReturnType<typeof createRecoveryJournalStore>['read']> | undefined;
+    let readerOpen = false;
+    let journalId: string | undefined;
+    let holdNextRead = false;
+    const journalFs = new Proxy(fs.promises, {
+      get(target, property, receiver) {
+        if (property === 'writeFile') return async (...args: Parameters<typeof fs.promises.writeFile>) => {
+          await target.writeFile(...args);
+          if (!journalId) return;
+          holdNextRead = true;
+          readPending = store.read(journalId);
+          await readerStarted;
+          setImmediate(allowReaderClose);
+        };
+        if (property === 'readFile') return async (...args: Parameters<typeof fs.promises.readFile>) => {
+          if (!holdNextRead) return target.readFile(...args);
+          holdNextRead = false;
+          const reader = await target.open(args[0] as string, 'r');
+          readerOpen = true;
+          signalReaderStarted();
+          try {
+            await readerMayClose;
+            return await reader.readFile('utf8');
+          } finally {
+            await reader.close();
+            readerOpen = false;
+          }
+        };
+        if (property === 'rename') return async (...args: Parameters<typeof fs.promises.rename>) => {
+          expect(readerOpen).toBe(false);
+          await target.rename(...args);
+        };
+        return Reflect.get(target, property, receiver);
+      },
+    });
+    const store = createRecoveryJournalStore({ rootDir: path.join(harness.root, 'journals'), hostId: 'test', fsPromises: journalFs });
+    const write = { workspaceId: resource.workspaceId, recoverySessionId: 'session', resource, content: 'before',
+      encoding: 'utf-8', bom: false, baseRevision: null, expectedRevision: null, token: harness.token() };
+    const initial = requireStatus(await store.write(write), 'written');
+    journalId = initial.journal.journalId;
+    expect(await store.write({ ...write, content: 'after', expectedRevision: initial.journal.revision })).toMatchObject({ status: 'written' });
+    expect(await readPending).toMatchObject({ status: 'ready', content: 'before' });
+    expect(await store.read(journalId)).toMatchObject({ status: 'ready', content: 'after' });
   });
 
   it('admits the registered namespace after its directory moves while physical reads stay strict', async () => {

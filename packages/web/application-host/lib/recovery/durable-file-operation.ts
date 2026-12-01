@@ -1,7 +1,7 @@
 import type { CapturedState, CaptureStateOptions, RecoveryFileStore, RecoveryIdentity, RecoveryState } from "./journal-files.js";
 import type { RecoveryDurableOperationPort } from "./journal-engine.js";
 import { parseRecoveryState, sameState } from "./journal-files.js";
-import type { WorkingStateRootStore } from "../harness/working-state/types.js";
+import type { WorkingStateRootStore } from "../workspace/working-state/types.js";
 import { isDeepStrictEqual } from "node:util";
 import { createHash } from "node:crypto";
 import type { KernelFileWriteTextParams, LaunchSource, ToolOrigin } from "../kernel/protocol.generated.js";

@@ -12,8 +12,8 @@ import { AgentRuntimeClient } from './agent-runtime-client.js';
 import { ToolBridge, type HostToolCall, type PrivateToolFrame } from './tool-bridge.js';
 import type { KernelClient } from './kernel-client.js';
 import type { DelegatedExecution, ExecutorOwner, LaunchIntent, LaunchSource, RecoveryAnchor, Run } from './protocol.generated.js';
-import type { IntegrationOperationReceipt, IntegrationPlanInput } from '../harness/working-state/integration-coordinator.js';
-import type { WorkspaceWorkingStateRootAccess } from '../harness/working-state/types.js';
+import type { IntegrationOperationReceipt, IntegrationPlanInput } from '../workspace/working-state/integration-coordinator.js';
+import type { WorkspaceWorkingStateRootAccess } from '../workspace/working-state/types.js';
 import { UnconfirmedIntegrationCommitError } from '../recovery/durable-file-operation.js';
 
 const repository = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '../../../../..');

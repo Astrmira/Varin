@@ -6,7 +6,7 @@ import { KernelClientError } from './kernel-error.js';
 import { ThreadCollaboration } from './thread-collaboration.js';
 import { preparationFailure } from './preparation-failure.js';
 import { SourceAdmissionError } from './source-admission-error.js';
-import { SourceCaptureError } from '../harness/working-state/source-preparation.js';
+import { SourceCaptureError } from '../workspace/working-state/source-preparation.js';
 
 // Exercise the real discovery/cleanup coordinator and managed handoff wrapper.
 // Preparation, context readers and native process transport are outside this test.

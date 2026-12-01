@@ -6,7 +6,7 @@ import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { it } from "vitest";
 import { bindDocumentTextCodec } from "../documents/inspect.js";
-import { IntegrationCoordinator } from "../harness/working-state/integration-coordinator.js";
+import { IntegrationCoordinator } from "../workspace/working-state/integration-coordinator.js";
 import { createWorkspaceRecoveryEngine, type CreateWorkspaceRecoveryEngineOptions } from "../recovery/journal-engine.js";
 import { createKernelClient } from "./kernel-client.js";
 import { createKernelWorkspaceWorkingStateAccess, KernelStorageAdapter, KernelWorkingStateRootStore } from "./storage-adapter.js";

@@ -7,7 +7,7 @@ import { KernelWorkingStateRootStore, type KernelStorageAdapter } from '../kerne
 import { prepareDispatchSourceStore } from '../kernel/child-source-store.js';
 import { originalMaterializationLocation, admitMaterializedRoot } from '../kernel/source-launch.js';
 import type { ExternalChild, LaunchSource } from '../kernel/protocol.generated.js';
-import type { StableSourcePreparationOwners } from '../harness/working-state/source-preparation.js';
+import type { StableSourcePreparationOwners } from '../workspace/working-state/source-preparation.js';
 import type { DocumentAuthority } from '../documents/authority.js';
 import { record, text } from './transport.js';
 import { createPhysicalSourceCapture } from '../kernel/child-source-capture.js';

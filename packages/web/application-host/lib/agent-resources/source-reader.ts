@@ -6,7 +6,7 @@ import { constants } from 'node:fs';
 import type { DocumentAuthority } from '../documents/authority.js';
 import { inspectDocumentBytes, type InspectDocumentOptions } from '../documents/inspect.js';
 import { textEncodingForResource, type SourceTextEncoding } from '../projects/text-encoding.js';
-import type { WorkingStatePinnedRoot, WorkingStateRootStore, WorkingStateTreeEntry } from '../harness/working-state/types.js';
+import type { WorkingStatePinnedRoot, WorkingStateRootStore, WorkingStateTreeEntry } from '../workspace/working-state/types.js';
 import { canonicalizePathIdentity, isPathWithinRoot } from '../workspace/path-safety.js';
 
 export type ResourceFailureStatus = AgentResourceFailure['status'];

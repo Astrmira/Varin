@@ -46,12 +46,11 @@ import { completedWorkSteps, type WorkPartRole } from '@/components/conversation
 import { completedWorkDisclosure } from '@/components/conversation/completedWorkDisclosure';
 import { externalComposerKey, threadHostKey, useThreadStore } from '@/stores/useThreadStore';
 import { ToolDisclosure, ToolDisclosureScope, ToolStatus } from '@/components/conversation/ToolDisclosure';
-import { ImageAttachmentStrip } from '@/components/chat/composer/ImageAttachmentStrip';
+import { DraftAttachmentTray } from './DraftAttachmentTray';
 import { hasDraftInlineImages } from '@/lib/agent-runtime/draftImages';
 import { ConversationImageViewer } from '@/components/images/ConversationImage';
 import { ImageReplyDraftContext } from '@/components/images/useImageReply';
 import {
-  removeDraftImage, updateDraftImage,
 } from '@/components/chat/composer/imageAttachments';
 import type { ComposerEditorHandle } from '@/components/chat/composer/editor/ComposerEditor';
 import { Dialog, DialogContent, DialogHeader, DialogTitle } from '@/components/ui/dialog';
@@ -71,8 +70,8 @@ import { ExternalInteractionForm } from './ExternalInteractionForm';
 import { ExternalInputQueue } from './ExternalInputQueue';
 import { ExternalConnectionStatus } from './ExternalConnectionStatus';
 import { externalSessionInput, normalizeExternalSessionChoice } from './externalSessionChoice';
-import { removeDraftFile, selectThreadFiles } from '@/lib/agent-runtime/fileAttachments';
-import { ThreadAttachments, ThreadFileDrafts } from './ThreadAttachments';
+import { selectThreadFiles } from '@/lib/agent-runtime/fileAttachments';
+import { ThreadAttachments } from './ThreadAttachments';
 import { ExternalObservedContent } from './ExternalObservedContent';
 import { externalObservedText } from './externalObservedText';
 
@@ -1037,14 +1036,8 @@ function ExternalConversationSession({ id, host, readOnly, turnId }: { id: strin
                   skills={[]}
                 >
                   <DraftContentReferences draftKey={key} locked={pending || unresolvedInput} />
-                  <ThreadFileDrafts draftKey={key} onReference={insertImageReference} files={draft.files} locked={pending || unresolvedInput} onRemove={id => removeDraftFile(key, id)} />
-                  <ImageAttachmentStrip
-                    key={key}
-                    images={draft.images}
-                    onUpdate={pending || unresolvedInput ? undefined : (index,image)=>updateDraftImage(key,index,image)}
-                    onRemove={(index) => removeDraftImage(key, index)}
-                    onReference={insertImageReference}
-                  />
+                  <DraftAttachmentTray draftKey={key} files={draft.files} images={draft.images} filesFirst
+                    locked={pending || unresolvedInput} onReference={insertImageReference} />
                 </ThreadComposer>
               </form>
             </div>

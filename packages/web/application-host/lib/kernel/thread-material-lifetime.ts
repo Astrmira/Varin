@@ -1,6 +1,6 @@
 import { createHash } from 'node:crypto';
 import type { AgentRuntimeClient } from './agent-runtime-client.js';
-import type { WorkspaceWorkingStateRootAccess } from '../harness/working-state/types.js';
+import type { WorkspaceWorkingStateRootAccess } from '../workspace/working-state/types.js';
 import type { WebMaterialStore } from '../harness/web-materials.js';
 import { createWorkspaceOpSerializer, kernelContext } from '../harness/kernel-records.js';
 import { createMaterialLifecycle, stopMaterialActivity } from '../harness/material-lifecycle.js';

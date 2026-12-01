@@ -6,7 +6,7 @@ import type { ProjectEntry, ThreadSource, VersionedProjectWorkspace } from '@var
 import type { KernelClient, KernelGrantHandle, KernelScopedClient } from './kernel-client.js';
 import type { DocumentAuthority } from '../documents/authority.js';
 import type { KernelWorkspaceInspection, LaunchSource, ChildSourceProvenance, KernelBranchChange } from './protocol.generated.js';
-import { withAncestorDirectories } from '../harness/working-state/workspace-baseline.js';
+import { withAncestorDirectories } from '../workspace/working-state/workspace-baseline.js';
 import { canonicalizePathIdentity, normalizePathIdentity } from '../workspace/path-safety.js';
 import { nativeGitRoots } from './native-git-roots.js';
 import { KernelClientError } from './kernel-error.js';

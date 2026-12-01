@@ -3,7 +3,7 @@ import { isDocumentTextFormat } from '../documents/inspect.js';
 import { SourceAdmissionError, sourceReadError } from './source-admission-error.js';
 import type { ResourceSourceReadInput, ResourceSourceReadView } from "./thread-resource-scope.js";
 import { runKernelCompute } from "./compute-runner.js";
-import type { WorkingStateFileQuery, WorkingStateQueryOptions, WorkingStateQueryResult } from "../harness/working-state/query-contract.js";
+import type { WorkingStateFileQuery, WorkingStateQueryOptions, WorkingStateQueryResult } from "../workspace/working-state/query-contract.js";
 import { randomUUID, createHash } from "node:crypto";
 import path from "node:path";
 import { canonicalizePathIdentity, normalizePathIdentity } from "../workspace/path-safety.js";
@@ -13,8 +13,8 @@ import type { WorkspaceRecoveryEngine } from "../recovery/engine.js";
 import type { RecoveryDurableOperationPort } from "../recovery/journal-engine.js";
 import type { HostFileResourceBackend, HostResourceOperationGate } from "../recovery/durable-file-operation.js";
 import { type RecoveryFileStore, type RecoveryIdentity } from "../recovery/journal-files.js";
-import type { MaterializeResult } from "../harness/working-state/materializer.js";
-import { applyIndexModes } from "../harness/working-state/git-index-mode.js";
+import type { MaterializeResult } from "../workspace/working-state/materializer.js";
+import { applyIndexModes } from "../workspace/working-state/git-index-mode.js";
 import { parseRecoveryState, sameState, stateIdentity } from "../recovery/journal-files.js";
 import type {
   DraftBaseline,
@@ -37,9 +37,9 @@ import type {
   WorkingStateTreeEntry,
   WorkingStateTreeRead,
   WorkspaceWorkingStateRootAccess,
-} from "../harness/working-state/types.js";
-import { withAncestorDirectories } from "../harness/working-state/workspace-baseline.js";
-import { assertVirtualWriteTree } from "../harness/working-state/virtual-write-tree.js";
+} from "../workspace/working-state/types.js";
+import { withAncestorDirectories } from "../workspace/working-state/workspace-baseline.js";
+import { assertVirtualWriteTree } from "../workspace/working-state/virtual-write-tree.js";
 
 type Mode = "exclusive" | "shared";
 

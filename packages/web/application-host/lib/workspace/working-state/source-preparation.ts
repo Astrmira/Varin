@@ -3,7 +3,7 @@ import type { createDocumentAuthority, DirtyBufferPublication } from '../../docu
 import type { CaptureToken } from '../../documents/mutation-authority.js';
 import { CaptureInventoryChangedError } from '../../documents/capture-inventory.js';
 import { stateIdentity } from '../../recovery/journal-files.js';
-import { normalizePathIdentity } from '../../workspace/path-safety.js';
+import { normalizePathIdentity } from '../path-safety.js';
 import type { ChildSourceProvenance, SourceResourceCapture, SourceDraftProvenance, KernelTextPolicy } from '../../kernel/protocol.generated.js';
 type CapturedSourceProvenance = Extract<ChildSourceProvenance, { consistency: 'stable-capture' | 'git-base-with-overlay' }>;
 import { createBranchWithDraftBaseline, overlayDraftsOnBaseline } from './draft-baseline.js';

@@ -12,7 +12,7 @@ cross-cutting contracts.
 
 | Responsibility | Implementation |
 | --- | --- |
-| Fixed source preparation, materialization and integration | `working-state/` |
+| Fixed source preparation, materialization and integration | [`../workspace/working-state/`](../workspace/working-state) |
 | Quick investigation admission and profile configuration | `../kernel/thread-collaboration.ts`, `../kernel/child-profiles.ts` |
 | URL discovery/fetch, scholarly records and original material | `web-search.ts`, `web-fetch.ts`, `research-search.ts`, `web-materials.ts` |
 | PDF/document views and material collections | `document-reading.ts`, `document-material.ts`, `material-collections.ts` |

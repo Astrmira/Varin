@@ -10,8 +10,8 @@ import { freezeDraftContentReferences, acknowledgeDraftMarkers, insertDraftMarke
 import { DraftContentReferences } from './DraftContentReferences';
 import { useThreadComposerWorkflows } from './useThreadComposerWorkflows';
 import { useThreadComposerCommands } from './ThreadComposerCommands';
-import { composerFileSelections, composerHistoryAttachments, selectComposerFile, removeComposerFile } from '@/components/chat/composer/submit/fileSelections';
-import { ComposerSelectedFiles } from './ComposerSelectedFiles';
+import { composerFileSelections, composerHistoryAttachments, selectComposerFile } from '@/components/chat/composer/submit/fileSelections';
+import { DraftAttachmentTray } from './DraftAttachmentTray';
 import { composerInputReferences } from '@/components/chat/composer/submit/references';
 import { canRespondToQuestion, hasPendingThreadInteraction } from './threadOperations';
 import { useOpenThreadContext } from '@/lib/openThreadContext';
@@ -66,13 +66,10 @@ import { useWorkLocationLabel } from './useWorkLocationLabel';
 import { useThreadRecovery } from './useThreadRecovery';
 import { ThreadRecovery } from './ThreadRecovery';
 import type { ImageAttachment } from '@varin/protocol';
-import { ImageAttachmentStrip } from '@/components/chat/composer/ImageAttachmentStrip';
-import { removeDraftImage, updateDraftImage } from '@/components/chat/composer/imageAttachments';
 import { prepareAnnotatedImages } from '@/lib/images/annotations';
 import { prepareDraftMarkerImages, hasDraftInlineImages, convertDraftMarkerImagesToFiles } from '@/lib/agent-runtime/draftImages';
-import { removeDraftFile, attachmentImageReferences, selectThreadFiles, prepareThreadFiles } from '@/lib/agent-runtime/fileAttachments';
+import { attachmentImageReferences, selectThreadFiles, prepareThreadFiles } from '@/lib/agent-runtime/fileAttachments';
 import { captureDraftReceipt, submitDraftOnce } from '@/lib/agent-runtime/draftSubmission';
-import { ThreadFileDrafts } from './ThreadAttachments';
 import { useI18n } from '@/lib/i18n';
 import { runFailureMessage } from '@/lib/agent-runtime/runFailure';
 import { subscribeVarinEvents } from '@/lib/varinEvents';
@@ -877,14 +874,12 @@ export function ThreadConversation({ api, identity, onBranchCreated, initialWork
           {item.fileLabel} · {item.startLine}–{item.endLine} ×
         </Button>))}
       </div>}
-      <ImageAttachmentStrip key={draftKey} images={images} removeLabel={t('chat.fileAttachment.actions.removeImage')}
-        onUpdate={pending || draft.pendingInput || draft.firstSend ? undefined : (index,image)=>updateDraftImage(draftKey,index,image)}
-        onReference={pending || draft.pendingInput || draft.firstSend ? undefined : insertImageReference}
-        onRemove={pending || draft.pendingInput || draft.firstSend ? undefined : index => removeDraftImage(draftKey, index)} />
-      <ThreadMaterialAttachments materials={materials} locked={pending || Boolean(draft.firstSend || draft.pendingInput)}
-        onRemove={snapshotId => { if (!pendingAction.current && !pendingInput.current) setMaterials(current => current.filter(material => material.snapshotId !== snapshotId)); }} />
-      <ComposerSelectedFiles files={draft.selectedAttachments} locked={pending || Boolean(draft.firstSend || draft.pendingInput)} onRemove={id => removeComposerFile(draftKey, id)} />
-      <ThreadFileDrafts draftKey={draftKey} onReference={insertImageReference} files={draft.files} locked={pending || Boolean(draft.firstSend || draft.pendingInput)} onRemove={id => removeDraftFile(draftKey, id)} />
+      <DraftAttachmentTray draftKey={draftKey} images={images} files={draft.files} selectedFiles={draft.selectedAttachments}
+        locked={pending || Boolean(draft.firstSend || draft.pendingInput)} onReference={insertImageReference}
+        materials={<ThreadMaterialAttachments materials={materials} locked={pending || Boolean(draft.firstSend || draft.pendingInput)}
+          onRemove={snapshotId => {
+            if (!pendingAction.current && !pendingInput.current) setMaterials(current => current.filter(material => material.snapshotId !== snapshotId));
+          }} />} />
         </div>
       </ThreadComposer>
       <div className="chat-input-column flex gap-2">

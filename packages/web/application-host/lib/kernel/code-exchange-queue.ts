@@ -5,7 +5,7 @@ import { codeIntegration, openExchangeScope, openFixedCodeSource } from './code-
 import { exchangeManagedCode } from './managed-code-exchange.js';
 import { exchangeExternalCode } from '../external-agents/code-exchange.js';
 import { integrationCompletion } from './integration-tool-owner.js';
-import type { WorkingResult } from '../harness/working-state/types.js';
+import type { WorkingResult } from '../workspace/working-state/types.js';
 import type { ToolInvocationAuthority } from './tool-invocation.js';
 import type { ToolExecutionReceipt } from './tool-bridge.js';
 import type { ExternalChild, HostJobBinding, HostJobPending, KernelMethod, KernelMethodParams, Operation, OperationCallCompletion, ResolvedMedia } from './protocol.generated.js';

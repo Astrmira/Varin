@@ -1,10 +1,10 @@
 import { parseProjectTextEncoding, sourceTextEncodingChoiceId } from '../projects/text-encoding.js';
-import { parseSourceDraftProvenance } from '../harness/working-state/source-drafts.js';
+import { parseSourceDraftProvenance } from '../workspace/working-state/source-drafts.js';
 import { parseSourceResourceCapture } from './thread-resource-scope.js';
 import { isDocumentTextFormat } from '../documents/inspect.js';
 import type { ChildSourceProvenance, KernelTextPolicy, LaunchSource } from './protocol.generated.js';
 import type { KernelScopedClient, KernelClient } from './kernel-client.js';
-import type { WorkingOriginalSource } from '../harness/working-state/types.js';
+import type { WorkingOriginalSource } from '../workspace/working-state/types.js';
 
 const asRecord = (value: unknown): Record<string, unknown> =>
   value && typeof value === 'object' && !Array.isArray(value) ? value as Record<string, unknown> : {};

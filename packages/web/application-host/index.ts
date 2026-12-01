@@ -279,7 +279,7 @@ import { KernelFileResourceBackend } from './lib/kernel/file-resource-backend.js
 import { createWebMaterialStore, type WebMaterialStore } from './lib/harness/web-materials.js';
 import { createMaterialCollections as createMaterialCollectionsService } from './lib/harness/material-collections.js';
 
-import { IntegrationCoordinator } from './lib/harness/working-state/integration-coordinator.js';
+import { IntegrationCoordinator } from './lib/workspace/working-state/integration-coordinator.js';
 import { createThreadFileTargetResolver } from './lib/kernel/thread-file-target.js';
 import { createResourceFilesOwner } from './lib/workspace/resource-files.js';
 import { createResourceFileTransfer, registerResourceFileRoutes } from './lib/workspace/resource-file-routes.js';

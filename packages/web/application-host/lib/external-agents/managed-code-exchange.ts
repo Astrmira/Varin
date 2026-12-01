@@ -5,8 +5,8 @@ import type { ExternalChild, LaunchSource } from '../kernel/protocol.generated.j
 import type { CodeExchangeOwners, CodeParticipant, CodeSelection } from '../kernel/code-exchange.js';
 import type { ToolInvocationAuthority } from '../kernel/tool-invocation.js';
 import type { ToolExecutionReceipt } from '../kernel/tool-bridge.js';
-import type { WorkingResult } from '../harness/working-state/types.js';
-import type { IntegrationOperationReceipt } from '../harness/working-state/integration-coordinator.js';
+import type { WorkingResult } from '../workspace/working-state/types.js';
+import type { IntegrationOperationReceipt } from '../workspace/working-state/integration-coordinator.js';
 import { admitRunSourceAuthority, savedSourceLaunch, sourceToolSchemas } from '../kernel/source-launch.js';
 import { integrationCompletion } from '../kernel/integration-tool-owner.js';
 import { sourcePathMap, mapSourcePath } from '../kernel/source-path-map.js';

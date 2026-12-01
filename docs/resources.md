@@ -2,7 +2,7 @@
 
 Navigation projects, Threads, Sources (what bytes an execution reads), and Resource Hosts (where side effects run) are independent concepts. A conversation needs no project to use files/commands, and can explicitly target another connected Host's Source.
 
-Key owners: [Documents](../packages/web/application-host/lib/documents/DOCUMENTATION.md) · [WorkingState](../packages/web/application-host/lib/harness/working-state) · [native-workspaces.ts](../packages/web/application-host/lib/kernel/native-workspaces.ts) · [workspace_resources.rs](../kernel/crates/varin-kernel/src/workspace_resources.rs) · [process](../packages/web/application-host/lib/process/DOCUMENTATION.md) · [recovery](../packages/web/application-host/lib/recovery/DOCUMENTATION.md) · [computer](../packages/web/application-host/lib/computer/DOCUMENTATION.md).
+Key owners: [Documents](../packages/web/application-host/lib/documents/DOCUMENTATION.md) · [WorkingState](../packages/web/application-host/lib/workspace/working-state) · [native-workspaces.ts](../packages/web/application-host/lib/kernel/native-workspaces.ts) · [workspace_resources.rs](../kernel/crates/varin-kernel/src/workspace_resources.rs) · [process](../packages/web/application-host/lib/process/DOCUMENTATION.md) · [recovery](../packages/web/application-host/lib/recovery/DOCUMENTATION.md) · [computer](../packages/web/application-host/lib/computer/DOCUMENTATION.md).
 
 ## Immutable Attachments
 

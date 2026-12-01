@@ -43,7 +43,7 @@ import {
   type DurableIntegrationInspection,
 } from "../../recovery/durable-file-operation.js";
 import { sameState } from "../../recovery/journal-files.js";
-import { normalizePathIdentity } from "../../workspace/path-safety.js";
+import { normalizePathIdentity } from "../path-safety.js";
 import { inspectDocumentBytes, encodeDocumentText } from "../../documents/inspect.js";
 import { textEncodingForResource } from '../../projects/text-encoding.js';
 import { mapSourcePath, mapSourceResult, type SourcePathMap } from './source-paths.js';

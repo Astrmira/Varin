@@ -64,7 +64,7 @@ import { createKernelProcessService } from './process-service.js';
 import { createExtensionTools } from './extension-tool-owner.js';
 import { CODE_EXCHANGE_TOOL_DECLARATIONS } from '@varin/extension-builtins';
 import { createCodeExchangeOwner, CODE_EXCHANGE_CAPABILITY } from './code-exchange.js';
-import { IntegrationCoordinator } from '../harness/working-state/integration-coordinator.js';
+import { IntegrationCoordinator } from '../workspace/working-state/integration-coordinator.js';
 import { createWorkspaceRecoveryEngine } from '../recovery/journal-engine.js';
 import { KernelFileResourceBackend } from './file-resource-backend.js';
 import { KernelRecoveryContentStore, KernelRecoveryStore, createKernelRecoveryDirectFacade } from './kernel-recovery-store.js';

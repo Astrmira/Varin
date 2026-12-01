@@ -2,7 +2,7 @@ import { describe, expect, it } from 'vitest';
 import { createMaterialCollections, materialMutationOperationId } from './material-collections.js';
 import { createMaterialStoreFixture } from './web-materials.test-helper.js';
 import type { MaterialCollectionContext } from './material-collections.js';
-import type { WorkspaceWorkingStateRootAccess, WorkingStateRootContext } from './working-state/types.js';
+import type { WorkspaceWorkingStateRootAccess, WorkingStateRootContext } from '../workspace/working-state/types.js';
 import type { KernelRecordContext } from './kernel-records.js';
 const context = (threadId = 'a', origin?: string): MaterialCollectionContext => ({
   authority: { kind: 'thread', owningWorkspaceId: 'ws', threadId },

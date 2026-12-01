@@ -1,7 +1,7 @@
 /** Coalesce active captures, retaining their own native grant until the actual
  * worker drains. No baseline cache, content store or durable job lives in TS. */
 import { randomUUID } from 'node:crypto';
-import { captureStableSourceBaseline, type StableSourcePreparationOwners } from '../harness/working-state/source-preparation.js';
+import { captureStableSourceBaseline, type StableSourcePreparationOwners } from '../workspace/working-state/source-preparation.js';
 import { waitWithSignal } from '../cancellation.js';
 import { KernelWorkingStateRootStore, type KernelStorageAdapter } from './storage-adapter.js';
 import type { KernelClient, KernelGrantHandle } from './kernel-client.js';

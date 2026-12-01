@@ -5,7 +5,7 @@ import path from 'node:path';
 import { bindDocumentTextCodec } from '../documents/inspect.js';
 import { utf8CoordinationCodec } from '../documents/codec.test-helper.js';
 import { createAdmittedDirectoryReader, createDocumentResourceReader, createPinnedResourceReader } from './source-reader.js';
-import type { WorkingStatePinnedRoot } from '../harness/working-state/types.js';
+import type { WorkingStatePinnedRoot } from '../workspace/working-state/types.js';
 
 const cleanup: Array<() => void | Promise<void>> = [];
 afterEach(async () => { for (const release of cleanup.splice(0).reverse()) await release(); });

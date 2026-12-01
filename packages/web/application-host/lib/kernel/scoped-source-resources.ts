@@ -5,7 +5,7 @@ import { CONTEXT_FILE_NAMES } from '../agent-resources/formats.js';
 import { decodeResourceBytes } from '../agent-resources/source-reader.js';
 import { textEncodingForResource, type SourceTextEncoding } from '../projects/text-encoding.js';
 import type { SourceResourceCapture, SourceResourceCapsule, SourceResourceTarget } from './protocol.generated.js';
-import type { WorkingStateRootStore } from '../harness/working-state/types.js';
+import type { WorkingStateRootStore } from '../workspace/working-state/types.js';
 
 export async function scopeFixedSourceResources(store: WorkingStateRootStore, source: { branchId: string; revision: number },
   capture: SourceResourceCapture, prefix: string, signal: AbortSignal, textEncoding: SourceTextEncoding = {}): Promise<SourceResourceCapture> {

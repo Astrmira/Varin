@@ -1241,6 +1241,9 @@ const sanitizeWebSettings = (payload: unknown): DesktopSettings | null => {
     const normalized = candidate.pwaAppName.trim().replace(/\s+/g, ' ').slice(0, 64);
     result.pwaAppName = normalized.length > 0 ? normalized : '';
   }
+  if (candidate.pwaOrientation === 'system' || candidate.pwaOrientation === 'portrait' || candidate.pwaOrientation === 'landscape') {
+    result.pwaOrientation = candidate.pwaOrientation;
+  }
 
   const skillCatalogs = sanitizeSkillCatalogs(candidate.skillCatalogs);
   if (skillCatalogs) {
@@ -1353,8 +1356,8 @@ export const fetchWebSettings = async (context = captureSettingsRuntimeContext()
           owner.cache = { value: settings, at: Date.now(), context };
           return settings;
         } catch (error) {
-          if (!isCurrentFetch()) return null;
-          console.warn('Failed to load shared settings from runtime settings API:', error);
+          if (isCurrentFetch()) console.warn('Failed to load shared settings from runtime settings API:', error);
+          return null;
         }
       }
 

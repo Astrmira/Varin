@@ -1,4 +1,4 @@
-import type { WorkspaceWorkingStateRootAccess } from "./working-state/types.js";
+import type { WorkspaceWorkingStateRootAccess } from "../workspace/working-state/types.js";
 
 type StoreLike = {
   putObject(bytes: Buffer): Promise<{ hash: string; byteLength: number }>;

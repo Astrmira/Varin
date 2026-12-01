@@ -2337,7 +2337,7 @@ impl ToolExecutor for KernelToolExecutor {
             executor: self_,
             call: call.clone(),
             request: request.clone(),
-            prepared_file: Default::default(),
+            local_contract: Default::default(),
             operation,
         }))
     }
@@ -2526,48 +2526,48 @@ impl KernelToolExecutor {
         contract: &ToolContract,
         cancel: &CancellationToken,
     ) -> Result<(), ExecutionError> {
-        if let ResourceOperation::FileRead(args)=operation {self.require_search_path(&args.path)?;}
-        if context.run_id != self.binding.run_id || context.operation_id.is_empty() {
-            return Err(ExecutionError::new(
-                "unauthorized",
-                "tool execution identity does not match bound Run",
-            ));
-        }
-        if matches!(operation,ResourceOperation::FileReadBatch(_)) {
-            if &self.planned_contract(context,call,operation,cancel)? != contract {
-                return Err(ExecutionError::new("read_scope_changed","Batch read resource scope changed; retry the original request"));
-            }
-            return Ok(());
-        }
-        if self.binding.remote_authority.is_some()
-            && !operation.coordinator_owned()
-        {
-            return if &self.planned_contract(context, call, operation, cancel)? == contract {
-                Ok(())
+        self.validate_execution_identity(context, operation)?;
+        let managed = self.binding.remote_authority.is_some() && !operation.coordinator_owned();
+        if &self.planned_contract(context, call, operation, cancel)? != contract {
+            let (code, message) = if matches!(operation, ResourceOperation::FileReadBatch(_)) {
+                ("read_scope_changed", "Batch read resource scope changed; retry the original request")
+            } else if managed {
+                ("source_contract", "Managed resource contract changed")
             } else {
-                Err(ExecutionError::new(
-                    "source_contract",
-                    "Managed resource contract changed",
-                ))
+                ("stale_tool_contract", "tool contract changed")
             };
+            return Err(ExecutionError::new(code, message));
         }
-        if let ResourceOperation::RetrievalQuery(args) = &operation {
-            if &self.contract(call, &operation) != contract {
-                return Err(ExecutionError::new(
-                    "stale_tool_contract",
-                    "retrieval contract changed",
-                ));
-            }
-            return self.authorize_retrieval(context, call, args, cancel);
+        if managed { return Ok(()); }
+        self.authorize_planned_local_operation(context, call, operation, cancel)
+    }
+
+    fn validate_execution_identity(
+        &self,
+        context: &ToolExecutionContext,
+        operation: &ResourceOperation,
+    ) -> Result<(), ExecutionError> {
+        if context.run_id != self.binding.run_id || context.operation_id.is_empty() {
+            return Err(ExecutionError::new("unauthorized", "tool execution identity does not match bound Run"));
         }
-        if &self.planned_contract(context, call, &operation, cancel)? != contract {
-            return Err(ExecutionError::new(
-                "stale_tool_contract",
-                "tool contract changed",
-            ));
-        }
-        if self.physical_file(&operation) {
+        if let ResourceOperation::FileRead(args) = operation { self.require_search_path(&args.path)?; }
+        Ok(())
+    }
+
+    fn authorize_planned_local_operation(
+        &self,
+        context: &ToolExecutionContext,
+        call: &ToolCall,
+        operation: &ResourceOperation,
+        cancel: &CancellationToken,
+    ) -> Result<(), ExecutionError> {
+        if self.physical_file(operation) {
+            // The physical owner checks the live grant and admitted resource
+            // key under its lease, immediately before access.
             return Ok(());
+        }
+        if let ResourceOperation::RetrievalQuery(args) = operation {
+            return self.authorize_retrieval(context, call, args, cancel);
         }
         self.resources
             .call(&self.binding, context, operation.clone(), true, cancel)
@@ -2792,7 +2792,7 @@ struct KernelCall {
     executor: Arc<KernelToolExecutor>,
     call: ToolCall,
     request: FrozenToolContext,
-    prepared_file: std::sync::OnceLock<ToolContract>,
+    local_contract: std::sync::OnceLock<ToolContract>,
     operation: ResourceOperation,
 }
 fn execution_context(run_id: &str, call: &ToolCall, origin: &ToolOrigin) -> ToolExecutionContext {
@@ -2849,8 +2849,8 @@ impl PreparedToolCall for KernelCall {
             &execution_context(&self.request.run_id, &self.call, &self.request.origin),
             &self.call, &self.operation, cancel,
         )?;
-        if self.executor.binding.remote_authority.is_none() && self.executor.physical_file(&self.operation) {
-            let _ = self.prepared_file.set(contract.clone());
+        if self.executor.binding.remote_authority.is_none() || self.operation.coordinator_owned() {
+            let _ = self.local_contract.set(contract.clone());
         }
         Ok(contract)
     }
@@ -2884,12 +2884,11 @@ impl PreparedToolCall for KernelCall {
             && self.request.source.as_ref()!=Some(&self.executor.binding.source_selection().map_err(|error|ExecutionError::new("source_changed",error.to_string()))?) {
             return Err(ExecutionError::new("source_changed","Retrieval source differs from the original frozen request"));
         }
-        if self.prepared_file.get() == Some(contract)
+        if self.local_contract.get() == Some(contract)
             && context.run_id == self.request.run_id
             && context.operation_id == self.request.origin.operation_id(&self.call.call_id) {
-            if let ResourceOperation::FileRead(args) = &self.operation { self.executor.require_search_path(&args.path)?; }
-            // Actual I/O validates the live grant and the approved resource key when acquiring its lease.
-            return Ok(());
+            self.executor.validate_execution_identity(context, &self.operation)?;
+            return self.executor.authorize_planned_local_operation(context, &self.call, &self.operation, cancel);
         }
         self.executor.authorize_operation(context, &self.call, &self.operation, contract, cancel)
     }
@@ -3787,8 +3786,8 @@ pub(crate) fn execute_source_tool(
                 .ok_or_else(|| KernelError::Storage("Process owner unavailable".into()))?
                 .access(binding.clone(), id)?;
         } else {
-            executor
-                .authorize_operation(&context, &call, &operation, &contract, &cancel)
+            executor.validate_execution_identity(&context, &operation)
+                .and_then(|()| executor.authorize_planned_local_operation(&context, &call, &operation, &cancel))
                 .map_err(|e| KernelError::Authorization(e.to_string()))?;
         }
         return Ok(serde_json::to_value(contract)?);

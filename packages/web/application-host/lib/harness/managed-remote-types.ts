@@ -117,8 +117,8 @@ export type SourceServiceOperation =
       path: string; expectedRevision: string | null; byteLength: number } & (
         { bytes: Uint8Array; bytesBase64?: never } | { bytes?: never; bytesBase64: string })
   | {kind:'code_capture';invocation:import('../kernel/tool-invocation.js').ToolInvocationAuthority;baselineBranchId:string;baselineRevision:number;files?:import('../kernel/code-exchange.js').CodeSelection[];sourceThreadId:string;targetThreadId:string;mapping?:import('../kernel/source-path-map.js').SourcePathMap;baselineMapping?:import('../kernel/source-path-map.js').SourcePathMap}
-  | {kind:'external_code_apply';invocation:import('../kernel/tool-invocation.js').ToolInvocationAuthority;self:import('../kernel/code-exchange.js').CodeParticipant;child:import('../kernel/protocol.generated.js').ExternalChild;direction:'receive'|'send';externalSource:LaunchSource;result:import('./working-state/types.js').WorkingResult}
-  | {kind:'code_apply';invocation:import('../kernel/tool-invocation.js').ToolInvocationAuthority;branchId:string;source:import('../kernel/code-exchange.js').CodeParticipant;target:import('../kernel/code-exchange.js').CodeParticipant;result:import('./working-state/types.js').WorkingResult}
+  | {kind:'external_code_apply';invocation:import('../kernel/tool-invocation.js').ToolInvocationAuthority;self:import('../kernel/code-exchange.js').CodeParticipant;child:import('../kernel/protocol.generated.js').ExternalChild;direction:'receive'|'send';externalSource:LaunchSource;result:import('../workspace/working-state/types.js').WorkingResult}
+  | {kind:'code_apply';invocation:import('../kernel/tool-invocation.js').ToolInvocationAuthority;branchId:string;source:import('../kernel/code-exchange.js').CodeParticipant;target:import('../kernel/code-exchange.js').CodeParticipant;result:import('../workspace/working-state/types.js').WorkingResult}
   | {kind:'code_release';invocation:import('../kernel/tool-invocation.js').ToolInvocationAuthority;result:{branchId:string;resultRevision?:number}}
   | { kind: 'user_integration'; request: import('../kernel/thread-integrations.js').UserIntegrationRequest }
   | { kind: 'schedule'; invocation: import('../kernel/tool-invocation.js').ToolInvocationAuthority }
@@ -157,7 +157,7 @@ export type SourceServiceOperation =
   | { kind: 'child_result_read'; execution: DelegatedExecution }
   | { kind: 'child_release'; execution: DelegatedExecution }
   | { kind: 'child_unaccepted_release'; source: import('../kernel/protocol.generated.js').UnacceptedChildSourcePin & {operation_id:string;parent_run_id:string;parent_thread_id:string} }
-  | { kind: 'integration'; invocation: import('../kernel/tool-invocation.js').ToolInvocationAuthority; child: DelegatedExecution; journal: RecoveryAnchor; pathMapping?: import('./working-state/source-paths.js').SourcePathMap };
+  | { kind: 'integration'; invocation: import('../kernel/tool-invocation.js').ToolInvocationAuthority; child: DelegatedExecution; journal: RecoveryAnchor; pathMapping?: import('../workspace/working-state/source-paths.js').SourcePathMap };
 export interface ManagedSourceServiceCancelRequest extends ManagedSourceAddress { requestId: string }
 export interface ManagedSourceServiceCancelReceipt { requestId: string; resourceEpoch: string; status: 'drained' | 'not_started' | 'unknown' }
 export interface ManagedSourceServiceRequest extends ManagedSourceAddress {
@@ -269,16 +269,16 @@ export interface SourceServiceResults {
   attachment_release: void;
   attachment_cleanup: void;
   attachment_discard: void;
-  code_capture: import('./working-state/types.js').WorkingResult;
-  code_apply: import('./working-state/integration-coordinator.js').IntegrationOperationReceipt;
-  external_code_apply: import('./working-state/integration-coordinator.js').IntegrationOperationReceipt;
+  code_capture: import('../workspace/working-state/types.js').WorkingResult;
+  code_apply: import('../workspace/working-state/integration-coordinator.js').IntegrationOperationReceipt;
+  external_code_apply: import('../workspace/working-state/integration-coordinator.js').IntegrationOperationReceipt;
   code_release: { released: boolean };
   user_integration: import('../kernel/thread-integrations.js').UserIntegrationResult;
   schedule: import('../kernel/tool-bridge.js').ToolExecutionReceipt;
   mcp: import('./managed-mcp-contract.js').ManagedMcpReply;
   native_resource: unknown;
   validate: { pathScopes: string[] };
-  read: import('./file-snapshot.js').ExploreFileSnapshot;
+  read: import('../workspace/file-snapshot.js').ExploreFileSnapshot;
   document_read: { bytesBase64: string; byteLength: number; sourceUrl: string; title: string; contentType: string; fileObservation?: {path:string;readVersion:string} };
   binary_write: import('../kernel/binary-file-owner.js').BinaryFileWriteResult;
   package_capture: { captureId: string; snapshot: import('../kernel/extension-source.js').ExtensionSourceSnapshot };
@@ -298,15 +298,15 @@ export interface SourceServiceResults {
   structure_units: import('../structure/types.js').StructureUnitsResult;
   files: import('@varin/application-client').ThreadSourceFilePage;
   compute: import('../kernel/compute-runner.js').KernelComputeResult;
-  original_source: import('./working-state/types.js').WorkingOriginalSource | null;
+  original_source: import('../workspace/working-state/types.js').WorkingOriginalSource | null;
   child_prepare: ManagedChildSourceReceipt;
   child_refresh_capture: { captured: true };
-  child_result_prepare: import('./working-state/types.js').WorkingResultCandidate | null;
-  child_result_read: import('./working-state/types.js').WorkingResultCandidate | null;
-  child_result_publish: import('./working-state/types.js').WorkingResult;
+  child_result_prepare: import('../workspace/working-state/types.js').WorkingResultCandidate | null;
+  child_result_read: import('../workspace/working-state/types.js').WorkingResultCandidate | null;
+  child_result_publish: import('../workspace/working-state/types.js').WorkingResult;
   child_release: void;
   child_unaccepted_release: void;
-  integration: import('./working-state/integration-coordinator.js').IntegrationOperationReceipt;
+  integration: import('../workspace/working-state/integration-coordinator.js').IntegrationOperationReceipt;
 }
 export type SourceServiceResponse<Operation extends SourceServiceOperation> = SourceServiceResults[Operation['kind']];
 

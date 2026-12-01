@@ -38,9 +38,6 @@ impl Storage {
         grant_id: Option<&str>,
         authorized_grant: &Grant,
     ) -> Result<Value, KernelError> {
-        self.dispatch_body(method, authorized_params, grant_id, authorized_grant, None)
-    }
-    pub(crate) fn dispatch_body(&mut self, method: &str, authorized_params: &Value, grant_id: Option<&str>, authorized_grant: &Grant, binary: Option<&[u8]>) -> Result<Value, KernelError> {
         self.admit_workspace_branch_request(method, authorized_params)?;
         self.sweep_compute_readers()?;
         // Ownership is rechecked before idempotent dispatch can return a stored receipt.
@@ -79,18 +76,18 @@ impl Storage {
                 Ok(health)
             },
             "storage.snapshot" => storage.snapshot(authorized_params),
-            "storage.putBlob.begin" => {
-                storage.begin_blob_stream(authorized_params, grant_id.unwrap_or(""))
-            }
-            "storage.putBlob.chunk" => {
-                storage.stream_blob_chunk(authorized_params, grant_id.unwrap_or(""), binary)?;
-                Ok(json!({"sequence": authorized_params["sequence"]}))
-            }
-            "storage.putBlob.finish" => idempotent(storage, method, authorized_params, |storage| {
-                storage.finish_blob_stream(authorized_params, grant_id.unwrap_or(""))
-            }),
-            "storage.putBlob.abort" => {
-                storage.abort_blob_stream(authorized_params, grant_id.unwrap_or(""))
+            #[cfg(test)]
+            method if method.starts_with("storage.putBlob.") => {
+                let mut wire = authorized_params.clone();
+                let workspace = wire["workspaceId"].as_str().map(str::to_owned);
+                let args = wire.as_object_mut().expect("fixture upload args");
+                args.remove("__pathScopes");
+                // Some Storage fixtures use one payload for begin and finish.
+                if method == "storage.putBlob.finish" { args.remove("byteLength"); }
+                if method == "storage.putBlob.chunk" { args.remove("workspaceId"); }
+                let upload = super::objects::BlobUpload::decode(method, &wire)?
+                    .ok_or_else(|| KernelError::Protocol(format!("Unknown upload method {method}")))?;
+                upload.execute(storage, authorized_grant, workspace, &wire, None)
             }
             "storage.blob.release" => storage.release_object_owner(
                 authorized_params,
@@ -279,8 +276,12 @@ impl Storage {
             "recovery.operation.conflicts" => {
                 storage.recovery_operation_conflicts(authorized_params, authorized_grant)
             }
-            "recovery.operation.get" => {
-                storage.recovery_operation_get(authorized_params, grant_id.unwrap_or(""))
+            #[cfg(test)]
+            "recovery.operation.get" | "recovery.operation.branch" | "recovery.operation.list" => {
+                let mut wire = authorized_params.clone();
+                wire.as_object_mut().expect("fixture Recovery args").remove("__pathScopes");
+                let query = super::recovery::RecoveryQuery::decode(method, &wire)?.expect("Recovery query");
+                query.execute(storage, authorized_grant)
             }
             "recovery.turn.start" => {
                 storage.recovery_turn_start(authorized_params, grant_id.unwrap_or(""))
@@ -324,12 +325,6 @@ impl Storage {
                 recovery_transition(storage, method, authorized_params, |storage| {
                     storage.recovery_operation_complete(authorized_params, grant_id.unwrap_or(""))
                 })
-            }
-            "recovery.operation.branch" => {
-                storage.recovery_branch_operations(authorized_params, grant_id.unwrap_or(""))
-            }
-            "recovery.operation.list" => {
-                storage.recovery_operation_list(authorized_params, grant_id.unwrap_or(""))
             }
             "recovery.operation.release" => {
                 recovery_transition(storage, method, authorized_params, |storage| {

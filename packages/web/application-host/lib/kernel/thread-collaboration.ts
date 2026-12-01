@@ -12,7 +12,7 @@ import { withManagedChildSource, releaseManagedUnacceptedSource, type ChildSourc
 import { KernelClientError, type KernelClient } from './kernel-client.js';
 import { KernelWorkingStateRootStore, type KernelStorageAdapter } from './storage-adapter.js';
 import type { LiveSourceResolver } from './live-source.js';
-import { type StableSourcePreparationOwners } from '../harness/working-state/source-preparation.js';
+import { type StableSourcePreparationOwners } from '../workspace/working-state/source-preparation.js';
 import { isAbortError, waitWithSignal } from '../cancellation.js';
 import { createChildPhysicalCapture, type ChildPhysicalCapture } from './child-source-capture.js';
 import { requireNativeWorkspaceBackend } from './native-workspaces.js';

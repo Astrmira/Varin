@@ -3,7 +3,7 @@ import { sameWritableSource, sameSharedWritableSource } from './code-exchange.js
 import type { LaunchSource } from './protocol.generated.js';
 import type { AgentRuntimeClient } from './agent-runtime-client.js';
 import { sourcePathMap } from './source-path-map.js';
-import {mapSourcePath}from '../harness/working-state/source-paths.js';
+import {mapSourcePath}from '../workspace/working-state/source-paths.js';
 
 it('maps directory metadata to the selected source root without admitting sibling attributes',()=>{
   expect(mapSourcePath('.',{from:'',to:'project/src'})).toBe('project/src');

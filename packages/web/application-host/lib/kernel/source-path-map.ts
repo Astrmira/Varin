@@ -2,8 +2,8 @@ import { isDeepStrictEqual } from 'node:util';
 import type { AgentRuntimeClient } from './agent-runtime-client.js';
 import type { LaunchSource } from './protocol.generated.js';
 import { normalizeResourceId } from '../recovery/journal-files.js';
-import type { SourcePathMap } from '../harness/working-state/source-paths.js';
-export { mapSourcePath, mapSourceResult, type SourcePathMap } from '../harness/working-state/source-paths.js';
+import type { SourcePathMap } from '../workspace/working-state/source-paths.js';
+export { mapSourcePath, mapSourceResult, type SourcePathMap } from '../workspace/working-state/source-paths.js';
 
 const join = (left: string, right: string) => [left, right].filter(Boolean).join('/');
 

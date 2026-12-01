@@ -16,8 +16,8 @@ import { contentVersion, createAdmittedDirectoryReader, createCapsuleResourceRea
   type ResourceFailure, type ResourceFileResult, type ResourceReader } from '../agent-resources/source-reader.js';
 import type { DocumentAuthority } from '../documents/authority.js';
 import { textEncodingForResource, type SourceTextEncoding } from '../projects/text-encoding.js';
-import type { StableSourcePreparationOwners, SourceResourceCapturePlan } from '../harness/working-state/source-preparation.js';
-import type { WorkspaceWorkingStateRootAccess, WorkingStateRootStore, WorkingStatePinnedRoot, WorkingOriginalSource } from '../harness/working-state/types.js';
+import type { StableSourcePreparationOwners, SourceResourceCapturePlan } from '../workspace/working-state/source-preparation.js';
+import type { WorkspaceWorkingStateRootAccess, WorkingStateRootStore, WorkingStatePinnedRoot, WorkingOriginalSource } from '../workspace/working-state/types.js';
 import { canonicalizePathIdentity, isPathWithinRoot, normalizePathIdentity } from '../workspace/path-safety.js';
 import type { LiveSourceResolver } from './live-source.js';
 import type { AgentResourceRequest, SourceResourceCapture, SourceResourceCapsule, SourceResourceTarget } from './protocol.generated.js';

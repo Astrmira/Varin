@@ -1,5 +1,5 @@
 import { createHash } from "node:crypto";
-import type { WorkingStateRootContext, WorkingStateRootStore, WorkspaceWorkingStateRootAccess } from "./working-state/types.js";
+import type { WorkingStateRootContext, WorkingStateRootStore, WorkspaceWorkingStateRootAccess } from "../workspace/working-state/types.js";
 import { createMaterialLifecycle } from "./material-lifecycle.js";
 import type { KernelRecordContext } from "./kernel-records.js";
 import { createWebMaterialStore } from "./web-materials.js";

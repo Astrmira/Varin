@@ -1,7 +1,79 @@
 //! Content objects, streaming uploads, durable owners, and authorized blob reads.
 use super::*;
+use crate::protocol_generated::{
+    KernelPutBlobAbortParams, KernelPutBlobBeginParams, KernelPutBlobChunkParams,
+    KernelPutBlobFinishParams,
+};
+
+pub(crate) enum BlobUpload {
+    Begin(KernelPutBlobBeginParams),
+    Chunk(KernelPutBlobChunkParams),
+    Finish(KernelPutBlobFinishParams),
+    Abort(KernelPutBlobAbortParams),
+}
+
+impl BlobUpload {
+    pub(crate) fn decode(method: &str, params: &Value) -> Result<Option<Self>, KernelError> {
+        use serde::Deserialize;
+        let request = match method {
+            "storage.putBlob.begin" => KernelPutBlobBeginParams::deserialize(params).map(Self::Begin),
+            "storage.putBlob.chunk" => KernelPutBlobChunkParams::deserialize(params).map(Self::Chunk),
+            "storage.putBlob.finish" => KernelPutBlobFinishParams::deserialize(params).map(Self::Finish),
+            "storage.putBlob.abort" => KernelPutBlobAbortParams::deserialize(params).map(Self::Abort),
+            _ => return Ok(None),
+        };
+        request.map(Some).map_err(|error| KernelError::Protocol(format!("invalid {method} params: {error}")))
+    }
+
+    pub(crate) fn execute(
+        self,
+        storage: &mut Storage,
+        grant: &Grant,
+        workspace: Option<String>,
+        request: &Value,
+        binary: Option<&[u8]>,
+    ) -> Result<Value, KernelError> {
+        match self {
+            Self::Begin(mut params) => {
+                if request.get("workspaceId").is_none() { params.workspace_id = workspace; }
+                storage.begin_blob_upload(params, &grant.grant_id)
+            }
+            Self::Chunk(params) => {
+                storage.stream_blob_chunk(&params, &grant.grant_id, binary)?;
+                Ok(json!({"sequence": params.sequence}))
+            }
+            Self::Finish(mut params) => {
+                // Match receipts written before typed dispatch. The authenticated
+                // scope belongs to this encoder, never to the wire request.
+                let mut identity = request.clone();
+                let identity_fields = identity.as_object_mut().expect("decoded blob upload object");
+                if let Some(workspace) = &workspace {
+                    identity_fields.entry("workspaceId").or_insert_with(|| json!(workspace));
+                }
+                identity_fields.insert("__pathScopes".into(), json!(grant.path_scopes));
+                if request.get("workspaceId").is_none() { params.workspace_id = workspace; }
+                super::operations::idempotent(storage, "storage.putBlob.finish", &identity, |storage| {
+                    storage.finish_blob_upload(&params, &grant.grant_id)
+                })
+            }
+            Self::Abort(params) => storage.abort_blob_stream(&params.stream_id, &grant.grant_id),
+        }
+    }
+}
 
 impl Storage {
+    #[cfg(test)]
+    pub(super) fn begin_blob_stream(&mut self, params: &Value, grant_id: &str) -> Result<Value, KernelError> {
+        self.begin_blob_upload(serde::Deserialize::deserialize(params)?, grant_id)
+    }
+
+    #[cfg(test)]
+    pub(super) fn finish_blob_stream(&mut self, params: &Value, grant_id: &str) -> Result<Value, KernelError> {
+        let mut params = params.clone();
+        params.as_object_mut().expect("fixture upload args").remove("byteLength");
+        self.finish_blob_upload(&serde_json::from_value(params)?, grant_id)
+    }
+
     pub(super) fn record_root_blobs(&mut self, root: &str) -> Result<(), KernelError> {
         let mut nodes = BTreeSet::new();
         let mut blobs = BTreeSet::new();
@@ -207,34 +279,22 @@ impl Storage {
         Ok(())
     }
 
-    pub(super) fn begin_blob_stream(
-        &mut self,
-        params: &Value,
-        grant_id: &str,
-    ) -> Result<Value, KernelError> {
+    fn begin_blob_upload(&mut self, params: KernelPutBlobBeginParams, grant_id: &str) -> Result<Value, KernelError> {
         self.check_cancelled()?;
-        let operation_id = params
-            .get("operationId")
-            .and_then(Value::as_str)
-            .ok_or_else(|| KernelError::Operation("operationId is required".to_string()))?;
-        let stream_id = params
-            .get("streamId")
-            .and_then(Value::as_str)
-            .filter(|value| !value.is_empty())
-            .ok_or_else(|| KernelError::Operation("streamId is required".to_string()))?;
-        let expected_length = params
-            .get("byteLength")
-            .and_then(Value::as_u64)
-            .ok_or_else(|| KernelError::Operation("byteLength is required".to_string()))?;
-        let expected_hash = params
-            .get("expectedHash")
-            .and_then(Value::as_str)
-            .map(str::to_string);
+        let operation_id = &params.operation_id;
+        let stream_id = &params.stream_id;
+        if stream_id.is_empty() {
+            return Err(KernelError::Operation("streamId is required".into()));
+        }
+        let expected_length = u64::try_from(params.byte_length)
+            .map_err(|_| KernelError::Operation("byteLength must be a non-negative integer".into()))?;
+        let expected_hash = params.expected_hash;
         if let Some(stream) = self.streams.get(stream_id) {
             if stream.grant_id != grant_id
-                || stream.operation_id != operation_id
+                || &stream.operation_id != operation_id
                 || stream.expected_length != expected_length
                 || stream.expected_hash != expected_hash
+                || stream.workspace_id != params.workspace_id
             {
                 return Err(KernelError::Operation(
                     "operationId was reused with different stream parameters".to_string(),
@@ -247,7 +307,7 @@ impl Storage {
         let staging = self
             .root
             .join("staging")
-            .join(format!("{stream_id}.stream"));
+            .join(format!("{}.stream", Uuid::new_v4()));
         OpenOptions::new()
             .write(true)
             .create_new(true)
@@ -262,10 +322,7 @@ impl Storage {
                 expected_hash,
                 staging: staging.clone(),
                 grant_id: grant_id.to_string(),
-                workspace_id: params
-                    .get("workspaceId")
-                    .and_then(Value::as_str)
-                    .map(str::to_string),
+                workspace_id: params.workspace_id,
             },
         );
         if let Err(error) = self.check_cancelled() {
@@ -278,29 +335,19 @@ impl Storage {
         )
     }
 
-    pub(crate) fn stream_blob_chunk(
+    fn stream_blob_chunk(
         &mut self,
-        params: &Value,
+        params: &KernelPutBlobChunkParams,
         grant_id: &str,
         binary: Option<&[u8]>,
     ) -> Result<(), KernelError> {
         self.check_cancelled()?;
-        let stream_id = params
-            .get("streamId")
-            .and_then(Value::as_str)
-            .ok_or_else(|| KernelError::Operation("streamId is required".to_string()))?;
-        let sequence = params
-            .get("sequence")
-            .and_then(Value::as_u64)
-            .ok_or_else(|| KernelError::Operation("sequence is required".to_string()))?;
-        let bytes = params
-            .get("bytesBase64")
-            .and_then(Value::as_str)
-            .ok_or_else(|| KernelError::Operation("bytesBase64 is required".to_string()))?;
+        let sequence = u64::try_from(params.sequence)
+            .map_err(|_| KernelError::Operation("sequence must be a non-negative integer".into()))?;
         let decoded;
         let body = if let Some(raw) = binary { raw } else {
             decoded = BASE64
-            .decode(bytes)
+            .decode(&params.bytes_base64)
             .map_err(|error| KernelError::Operation(format!("invalid bytesBase64: {error}")))?;
             &decoded
         };
@@ -309,7 +356,7 @@ impl Storage {
                 "Upload chunk exceeds transport bound".into(),
             ));
         }
-        self.stream_blob_bytes(stream_id, sequence, body, grant_id)
+        self.stream_blob_bytes(&params.stream_id, sequence, body, grant_id)
     }
 
     pub(super) fn stream_blob_bytes(
@@ -345,33 +392,29 @@ impl Storage {
         Ok(())
     }
 
-    pub(super) fn finish_blob_stream(
+    fn finish_blob_upload(
         &mut self,
-        params: &Value,
+        params: &KernelPutBlobFinishParams,
         grant_id: &str,
     ) -> Result<Value, KernelError> {
         self.check_cancelled()?;
-        let stream_id = params
-            .get("streamId")
-            .and_then(Value::as_str)
-            .ok_or_else(|| KernelError::Operation("streamId is required".to_string()))?;
+        let stream_id = &params.stream_id;
         let stream = self
             .streams
-            .remove(stream_id)
+            .get(stream_id)
             .ok_or_else(|| KernelError::Operation("stream not found".to_string()))?;
-        if stream.grant_id != grant_id {
-            let _ = fs::remove_file(&stream.staging);
+        if stream.grant_id != grant_id || stream.operation_id != params.operation_id {
             return Err(KernelError::Authorization(
                 "content stream identity is invalid".to_string(),
             ));
         }
-        if params.get("workspaceId").and_then(Value::as_str) != stream.workspace_id.as_deref() {
-            let _ = fs::remove_file(&stream.staging);
+        if params.workspace_id != stream.workspace_id {
             return Err(KernelError::Authorization(
                 "content stream workspace identity is invalid".to_string(),
             ));
         }
-        if let Some(expected_hash) = params.get("expectedHash").and_then(Value::as_str) {
+        let stream = self.streams.remove(stream_id).expect("checked content stream");
+        if let Some(expected_hash) = params.expected_hash.as_deref() {
             if stream.expected_hash.as_deref() != Some(expected_hash) {
                 let _ = fs::remove_file(&stream.staging);
                 return Err(KernelError::Operation(
@@ -502,22 +545,14 @@ impl Storage {
         self.record_object_owner(
             &owner_id,
             &hash,
-            params.get("workspaceId").and_then(Value::as_str),
+            params.workspace_id.as_deref(),
             Some(&stream.operation_id),
             grant_id,
         )?;
         Ok(json!({"hash": hash, "byteLength": byte_length, "ownerId": owner_id}))
     }
 
-    pub(super) fn abort_blob_stream(
-        &mut self,
-        params: &Value,
-        grant_id: &str,
-    ) -> Result<Value, KernelError> {
-        let stream_id = params
-            .get("streamId")
-            .and_then(Value::as_str)
-            .ok_or_else(|| KernelError::Operation("streamId is required".to_string()))?;
+    fn abort_blob_stream(&mut self, stream_id: &str, grant_id: &str) -> Result<Value, KernelError> {
         let Some(stream) = self.streams.remove(stream_id) else {
             return Ok(json!({"streamId": stream_id, "aborted": false}));
         };

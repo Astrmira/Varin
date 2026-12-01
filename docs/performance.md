@@ -28,6 +28,7 @@ Measure changes by user-perceived outcomes: streaming smoothness, action respons
 
 - Recovery selects unfinished work, retained ownership and pending receipt repairs through SQLite indexes. It captures their row IDs inside the recovery transaction and reads each body immediately before processing it. A child receipt can settle another selected operation in the same transaction.
 - Memory and plan reconciliation use the operations index for the original Run. The query filters by executor and returns the pending operation metadata in one pass. The worker loads retained content after releasing the Catalog lock.
+- History paging and Bot history links follow the stored parent relation. A Bot link loads and decodes the selected item's body after validating the branch witness and item ownership.
 - Prepared context transforms belong to the Run compiler. Each Catalog reader keeps its most recent branch inspection and streams the ancestry metadata needed for a cache miss. Both can reconstruct their views from the durable checkpoint.
 - The active Runtime reuses its frozen model request when recording dispatch and completion. Recovery loads the request from the durable checkpoint when it needs to resume or reconcile an exchange.
 - The Document Registry coalesces unsaved edits per workspace and reuses hashes for unchanged buffers. Recovery barriers require a fresh publication, and Agent input capture publishes the exact buffers it pins.
@@ -57,6 +58,24 @@ node --import tsx packages/web/scripts/perf-knowledge-recall.ts 1000 8 2048 ipc
 - [measure-interaction-hotpaths.mjs](../scripts/measure-interaction-hotpaths.mjs): Host Documents file-op counts, UI embed/layout counts, and snapshot counts (uses portable fixtures — not full durable save/server latency).
 - [measure-kernel.mjs](../scripts/measure-kernel.mjs): `--compute-hotpaths` against a staged release kernel.
 - Browser profiling: [scripts/profile-browser.md](../scripts/profile-browser.md).
+
+### Catalog index and column comparison
+
+The Windows development Catalog fixture contained 129 threads, 1,025 runs, 24,577 operations and 8,193 history items. The active-operation query with one matching row took 67 SQLite VM instructions. Over 21 warm calls, its median was 0.136 ms. The median for a recent 64-item history page was 1.39 ms, and for a page anchored about 7,700 links back it was 31.5 ms. History paging uses cached parent lookups with a cancellation check at each step.
+
+An isolated in-memory SQLite comparison used the active-operation and pending-wait predicates against 49,152 operations and 8,192 waits. Each layout used equivalent partial indexes and returned the same rows. For ten batches of 2,048 paired reads, the mean was 28.54 ms with the existing expressions, 29.89 ms with virtual generated columns, and 27.84 ms with physical columns. Physical columns increased page count from 4,303 to 4,906 with the current body retained. These samples support keeping the existing indexes and Catalog format for these predicates. The comparison excludes migration and on-disk commit cost.
+
+### Virtual workspace UUID indexes
+
+An isolated Windows SQLite comparison used 16,384 deterministic UUID keys, 2,048 point reads and 256 updates per layout. Each write kept its previous root. The cold column bypassed the decoded-node cache with SQLite pages already warm. The hot run repeatedly read 128 keys using a 2 MiB cache.
+
+| Layout | SQL lookups per cold read | Encoded bytes per cold read | New index rows per update | Allocated SQLite bytes per update |
+| --- | ---: | ---: | ---: | ---: |
+| Binary AVL | 13.01 | 4,059 | 13 | 6,448 |
+| 256 prefix buckets | 2 | 27,501 | 2 | 29,920 |
+| Fan-out 32 pages | 3 | 9,241 | 3 | 12,528 |
+
+All three layouts made zero SQL lookups on the hot working set. Fan-out 32 had the lowest elapsed time with the decoded cache bypassed. AVL wrote the fewest bytes when retaining each modified root, so Storage keeps that layout. The comparison isolates the index path. It excludes filesystem value rows, outer root lookups, disk-cold reads and whole-workspace GC. The actual Storage tests cover linked subtrees, historical roots and GC separately.
 
 ### Built-in preparation and process memory
 

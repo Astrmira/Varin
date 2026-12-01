@@ -2,7 +2,7 @@ import { describe, expect, it, vi } from 'vitest';
 import { captureContinuationStage, prepareContinuationSourceStore, prepareDispatchSourceStore } from './child-source-store.js';
 import type { ChildSourceStoreOwners } from './child-source-store.js';
 import type { DelegatedExecution, LaunchSource, KernelTextPolicy } from './protocol.generated.js';
-import type { WorkingStateRootStore } from '../harness/working-state/types.js';
+import type { WorkingStateRootStore } from '../workspace/working-state/types.js';
 import { KernelStorageAdapter, KernelWorkingStateRootStore } from './storage-adapter.js';
 import type { KernelClient, KernelGrantHandle, KernelScopedClient } from './kernel-client.js';
 

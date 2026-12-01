@@ -5,7 +5,7 @@ import { sourceReadError } from './source-admission-error.js';
  * service contexts prepare and release Storage-owned views; they never replace a Run grant. */
 import { isDeepStrictEqual } from 'node:util';
 import type { DocumentAuthority } from '../documents/authority.js';
-import type { ExploreFileSnapshot } from '../harness/file-snapshot.js';
+import type { ExploreFileSnapshot } from '../workspace/file-snapshot.js';
 import { normalizePathIdentity, stripWindowsNamespacePrefix } from '../workspace/path-safety.js';
 import type { KernelClient, KernelGrantHandle, KernelScopedClient } from './kernel-client.js';
 import type { LiveSourceResolver } from './live-source.js';

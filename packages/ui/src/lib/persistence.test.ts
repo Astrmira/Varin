@@ -12,6 +12,7 @@ import { useDirectoryStore } from '@/stores/useDirectoryStore';
 import { useProjectsStore } from '@/stores/useProjectsStore';
 import {
   applyPersistedHomeDirectoryToWindow,
+  fetchWebSettings,
   getSettingsSaveState,
   invalidateSettingsCache,
   subscribeToSettingsSaveState,
@@ -443,6 +444,16 @@ describe('updateDesktopSettings', () => {
     expect(getSettingsSaveState()).toBe('error');
     expect(save).toHaveBeenCalledOnce();
     expect(fixtureFetch.mock.calls.filter(([, init]) => init?.method === 'PUT')).toEqual([]);
+  });
+
+  test('preserves installation preferences in the shared Host settings projection', async () => {
+    getWindow();
+    invalidateSettingsCache();
+    registerSettingsApi(vi.fn(), async () => ({
+      settings: { pwaAppName: '  Project   console  ', pwaOrientation: 'landscape' },
+      source: 'web',
+    }));
+    expect(await fetchWebSettings()).toMatchObject({ pwaAppName: 'Project console', pwaOrientation: 'landscape' });
   });
 
   test('does not retry a failed old-runtime save against the new runtime', async () => {

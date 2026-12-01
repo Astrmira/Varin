@@ -47,6 +47,7 @@ import { subscribeVarinEvents } from '@/lib/varinEvents';
 import { parseDesktopSshStatus } from '@/lib/desktopSsh';
 import { getRuntimeApiBaseUrl, getRuntimeBearerTokenSync, getRuntimeExtraHeadersSync, subscribeRuntimeEndpointChanged, switchRuntimeEndpointSafely } from '@varin/application-client';
 import { StaticHostDirectory } from './StaticHostDirectory';
+import { SshConnectionLogs } from './SshConnectionLogs';
 
 const randomPort = (): number => {
   return Math.floor(20000 + Math.random() * 30000);
@@ -179,19 +180,6 @@ const toBrowserHost = (host: string | undefined): string => {
   return value;
 };
 
-const formatLogLine = (line: string): string => {
-  const match = line.match(/^\[(\d{10,})\]\s*(?:\[([A-Z]+)\]\s*)?(.*)$/);
-  if (!match) {
-    return line;
-  }
-
-  const millis = Number(match[1]);
-  const iso = Number.isFinite(millis) ? new Date(millis).toISOString() : match[1];
-  const level = (match[2] || 'INFO').toUpperCase();
-  const message = match[3] || '';
-  return `[${iso}] [${level}] ${message}`;
-};
-
 const navigateToUrl = (rawUrl: string): void => {
   const target = rawUrl.trim();
   if (!target) {
@@ -312,17 +300,13 @@ const RemoteInstancesContent: React.FC<{ view: 'hosts' | 'resources'; intro?: Re
   const [draft, setDraft] = React.useState<DesktopSshInstance | null>(null);
   const [editorFooter, setEditorFooter] = React.useState<HTMLDivElement | null>(null);
   const baseline = React.useRef<DesktopSshInstance | null>(null);
-  const [logDialogOpen, setLogDialogOpen] = React.useState(false);
-  const [logDialogLoading, setLogDialogLoading] = React.useState(false);
-  const [logDialogError, setLogDialogError] = React.useState<string | null>(null);
-  const [logDialogLines, setLogDialogLines] = React.useState<string[]>([]);
   const [patternHost, setPatternHost] = React.useState<string | null>(null);
   const [patternDestination, setPatternDestination] = React.useState('');
   const [patternCreating, setPatternCreating] = React.useState(false);
   const [expandedForwards, setExpandedForwards] = React.useState<Record<string, boolean>>({});
   const [isPrimaryActionPending, setIsPrimaryActionPending] = React.useState(false);
   const [isRetryPending, setIsRetryPending] = React.useState(false);
-  const [clockMs, setClockMs] = React.useState(() => Date.now());
+  const [elapsedReconnectAt, setElapsedReconnectAt] = React.useState<number | null>(null);
   const [sshAddDialogOpen, setSshAddDialogOpen] = React.useState(false);
   const [sshCommandDraft, setSshCommandDraft] = React.useState('ssh user@example.com');
   const [sshNameDraft, setSshNameDraft] = React.useState('');
@@ -385,45 +369,6 @@ const RemoteInstancesContent: React.FC<{ view: 'hosts' | 'resources'; intro?: Re
     };
   }, [refreshStatuses, selectedId]);
 
-  React.useEffect(() => {
-    // Use requestAnimationFrame for smoother clock updates without setInterval overhead
-    let rafId: number | null = null;
-    let lastTime = Date.now();
-
-    const tick = () => {
-      const now = Date.now();
-      // Update only once per second
-      if (now - lastTime >= 1_000) {
-        setClockMs(now);
-        lastTime = now;
-      }
-      rafId = requestAnimationFrame(tick);
-    };
-
-    // Only run when visible
-    if (typeof document === 'undefined' || document.visibilityState === 'visible') {
-      rafId = requestAnimationFrame(tick);
-    }
-
-    const onVisibility = () => {
-      if (document.visibilityState === 'visible' && rafId === null) {
-        rafId = requestAnimationFrame(tick);
-      } else if (document.visibilityState !== 'visible' && rafId !== null) {
-        cancelAnimationFrame(rafId);
-        rafId = null;
-      }
-    };
-
-    document.addEventListener('visibilitychange', onVisibility);
-
-    return () => {
-      document.removeEventListener('visibilitychange', onVisibility);
-      if (rafId !== null) {
-        cancelAnimationFrame(rafId);
-      }
-    };
-  }, []);
-
   const status = selectedId ? statusesById[selectedId] : null;
   const statusPhase = status?.phase;
   const isReady = statusPhase === 'ready';
@@ -431,8 +376,13 @@ const RemoteInstancesContent: React.FC<{ view: 'hosts' | 'resources'; intro?: Re
   const isConnecting = isConnectingPhase(statusPhase);
   const isBusy = isConnecting || isReconnecting;
   const canDisconnect = isReady || isBusy;
-  const statusAgeMs = status ? Math.max(0, clockMs - status.updatedAtMs) : 0;
-  const reconnectAppearsStuck = isReconnecting && statusAgeMs > 12_000;
+  const reconnectDeadline = status?.phase === 'degraded' ? status.updatedAtMs + 12_000 : null;
+  const reconnectAppearsStuck = reconnectDeadline !== null && reconnectDeadline === elapsedReconnectAt;
+  React.useEffect(() => {
+    if (reconnectDeadline === null) return;
+    const timer = window.setTimeout(() => setElapsedReconnectAt(reconnectDeadline), Math.max(0, reconnectDeadline - Date.now()));
+    return () => window.clearTimeout(timer);
+  }, [reconnectDeadline]);
 
   const hasChanges = React.useMemo(() => {
     if (!draft || !selectedInstance) return false;
@@ -591,90 +541,12 @@ const RemoteInstancesContent: React.FC<{ view: 'hosts' | 'resources'; intro?: Re
     }
   }, [connect, selectedInstance, t, upsertInstance]);
 
-  const readLogsForInstance = React.useCallback(async (id: string) => {
-    const lines = await (resources ? resourceAPI.ssh.logs(id) : desktopSshLogs(id, 600));
-    return lines.map((line) => formatLogLine(line));
+  const readLogs = React.useCallback((id: string) => (
+    resources ? resourceAPI.ssh.logs(id) : desktopSshLogs(id, 600)
+  ), [resources, resourceAPI]);
+  const clearLogs = React.useCallback(async (id: string) => {
+    await (resources ? resourceAPI.ssh.clearLogs(id) : desktopSshLogsClear(id));
   }, [resources, resourceAPI]);
-
-  const handleOpenLogs = React.useCallback(async () => {
-    if (!draft) return;
-    setLogDialogOpen(true);
-    setLogDialogLoading(true);
-    setLogDialogError(null);
-    try {
-      const lines = await readLogsForInstance(draft.id);
-      setLogDialogLines(lines);
-    } catch (error) {
-      setLogDialogLines([]);
-      setLogDialogError(error instanceof Error ? error.message : String(error));
-    } finally {
-      setLogDialogLoading(false);
-    }
-  }, [draft, readLogsForInstance]);
-
-  React.useEffect(() => {
-    if (!logDialogOpen || !draft) {
-      return;
-    }
-
-    let disposed = false;
-    const run = async () => {
-      try {
-        const lines = await readLogsForInstance(draft.id);
-        if (!disposed) {
-          setLogDialogLines(lines);
-          setLogDialogError(null);
-        }
-      } catch (error) {
-        if (!disposed) {
-          setLogDialogError(error instanceof Error ? error.message : String(error));
-        }
-      }
-    };
-
-    void run();
-    const interval = window.setInterval(() => {
-      // Skip polling when tab is hidden
-      if (typeof document !== 'undefined' && document.visibilityState !== 'visible') {
-        return;
-      }
-      void run();
-    }, 1_000);
-
-    return () => {
-      disposed = true;
-      window.clearInterval(interval);
-    };
-  }, [draft, logDialogOpen, readLogsForInstance]);
-
-  const logLinesText = React.useMemo(() => logDialogLines.join('\n'), [logDialogLines]);
-
-  const handleCopyAllLogs = React.useCallback(() => {
-    if (!logLinesText.trim()) {
-      toast.error(t('settings.remoteInstances.page.toast.noLogsToCopy'));
-      return;
-    }
-    void copyTextToClipboard(logLinesText).then((result) => {
-      if (result.ok) {
-        toast.success(t('settings.remoteInstances.page.toast.logsCopied'));
-      }
-    });
-  }, [logLinesText, t]);
-
-  const handleClearLogs = React.useCallback(async () => {
-    if (!draft) {
-      return;
-    }
-    try {
-      await (resources ? resourceAPI.ssh.clearLogs(draft.id) : desktopSshLogsClear(draft.id));
-      setLogDialogLines([]);
-      toast.success(t('settings.remoteInstances.page.toast.logsCleared'));
-    } catch (error) {
-      toast.error(t('settings.remoteInstances.page.toast.clearLogsFailed'), {
-        description: error instanceof Error ? error.message : String(error),
-      });
-    }
-  }, [draft, t, resources, resourceAPI]);
 
   const handleOpenCurrentInstance = React.useCallback(async () => {
     if (resources) return;
@@ -967,18 +839,13 @@ const RemoteInstancesContent: React.FC<{ view: 'hosts' | 'resources'; intro?: Re
               <Icon name="refresh" className={`h-3.5 w-3.5 ${isConnecting || (isReconnecting && !reconnectAppearsStuck) ? 'animate-spin' : ''}`} />
               {retryButtonLabel}
             </Button>
-            <Button
-              type="button"
-              variant="outline"
-              size="xs"
-              className="!font-normal"
-              onClick={() => {
-                void handleOpenLogs();
-              }}
-            >
-              <Icon name="terminal-window" className="h-3.5 w-3.5" />
-              {t('settings.remoteInstances.page.actions.logs')}
-            </Button>
+            <SshConnectionLogs
+              key={JSON.stringify([resources ? ownerGeneration : 'desktop', draft.id])}
+              connectionId={draft.id}
+              label={draft.nickname?.trim() || draft.sshParsed?.destination || draft.id}
+              readLogs={readLogs}
+              clearLogs={clearLogs}
+            />
             <Button
               type="button"
               variant="outline"
@@ -1657,36 +1524,6 @@ const RemoteInstancesContent: React.FC<{ view: 'hosts' | 'resources'; intro?: Re
       </SettingsActionBar>
       </SettingsFooterContext.Provider>
       <div ref={setEditorFooter} className="shrink-0" />
-
-      <Dialog open={logDialogOpen} onOpenChange={setLogDialogOpen}>
-        <DialogContent className="sm:max-w-2xl">
-          <DialogHeader>
-            <DialogTitle>{t('settings.remoteInstances.page.logsDialog.title')}</DialogTitle>
-            <DialogDescription>
-              {draft?.nickname?.trim() || draft?.sshParsed?.destination || draft?.id || t('settings.remoteInstances.page.logsDialog.selectedInstanceFallback')}
-            </DialogDescription>
-          </DialogHeader>
-          <div className="flex items-center justify-end gap-2">
-            <Button type="button" variant="outline" size="xs" className="!font-normal" onClick={handleCopyAllLogs} disabled={logDialogLoading || !logLinesText.trim()}>
-              <Icon name="file-copy" className="h-3.5 w-3.5" />
-              {t('settings.common.actions.copyAll')}
-            </Button>
-            <Button type="button" variant="outline" size="xs" className="!font-normal" onClick={() => void handleClearLogs()} disabled={logDialogLoading}>
-              <Icon name="delete-bin" className="h-3.5 w-3.5" />
-              {t('settings.common.actions.clear')}
-            </Button>
-          </div>
-          {logDialogLoading ? (
-            <div className="typography-meta text-muted-foreground">{t('settings.remoteInstances.page.logsDialog.loading')}</div>
-          ) : logDialogError ? (
-            <div className="typography-meta text-[var(--status-error)]">{logDialogError}</div>
-          ) : (
-            <pre className="max-h-[55vh] overflow-auto rounded-md border border-[var(--interactive-border)] bg-[var(--surface-elevated)] p-3 typography-micro text-foreground whitespace-pre-wrap break-words">
-              {logDialogLines.length > 0 ? logDialogLines.join('\n') : t('settings.remoteInstances.page.logsDialog.empty')}
-            </pre>
-          )}
-        </DialogContent>
-      </Dialog>
 
       <Dialog
         open={Boolean(patternHost)}

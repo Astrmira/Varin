@@ -1,4 +1,3 @@
-import { VARIN_CONVERSATION_SLOTS } from '@varin/extension-contract';
 import React from 'react';
 import { ReferenceNavigationContext, type ReferenceSourceTarget } from './ReferenceNavigation';
 import { findChatSourceElement } from './chatSelection';
@@ -35,21 +34,11 @@ import {
   type ChatTimelineViewportAnchor,
 } from './chatTimelineScrollState';
 import {
-  projectChatTimeline,
-  type ChatTimelineProjection,
-} from './chatTimelineProjection';
-import {
   ChatToolDisclosureScope,
   type ChatTimelineProps,
 } from './ChatTimelineEntries';
-import {
-  findChatAssistantWaitingTurnId,
-} from './chatAssistantWaiting';
-import { ChatTimelineBlockView } from './ChatTimelineBlockView';
-import { projectChatTimelineBlocks, blockGroupDialogue, type ChatTimelineBlock, type ChatTimelineBlocks, type ChatTimelineBlockAliases } from './chatTimelineBlocks';
+import { blockGroupDialogue, type ChatTimelineBlock } from './chatTimelineBlocks';
 import { dialogueContains } from './chatDialogueProjection';
-import { timelinePresentationCache } from './timelinePresentationCache';
-import { completedWorkDisclosure } from './completedWorkDisclosure';
 import { ToolTargetScope } from './ToolTargetScope';
 import { ChatContextMenu } from './ChatContextMenu';
 import { ChatTurnNavigator, type ChatTurnNavigatorHandle } from './ChatTurnNavigator';
@@ -63,9 +52,7 @@ import { requestAfterFrame, type FrameHandle } from '@/lib/motion/frame';
 import { ScrollTravel } from '@/lib/motion/scrollTravel';
 import { ChatReadingAnchor } from './chatReadingAnchor';
 import { springTransition, transitionFor, TWEENS } from '@/lib/motion/tokens';
-import { useWorkbenchMatchRenderers } from '@/lib/extensions/workbench-registry';
-import type { ChatSessionEntry } from './types';
-import { ConversationPreviewContext } from './ConversationContext';
+import { useChatTimelinePresentation } from './useChatTimelinePresentation';
 
 /** Following is a critically damped spring on the scroll position. */
 const FOLLOW_SPRING = omegaSpring(14);
@@ -102,20 +89,11 @@ const timelineScroller = (list: LegendListRef | null): HTMLElement | null => {
   return node && typeof node.scrollTop === 'number' ? node : null;
 };
 
-const NO_EXTENSION_PRESENTATION: ReadonlyMap<string, () => React.ReactNode> = new Map();
-
 const maxScrollTop = (node: HTMLElement): number => Math.max(0, node.scrollHeight - node.clientHeight);
 
 export const ChatTimeline: React.FC<ChatTimelineProps> = (props) => {
   const { t } = useI18n();
   const showTurnNavigator = useUIStore(state => state.promptNavigatorEnabled && !state.isMobile);
-  const renderMode = useUIStore(state => state.chatRenderMode);
-  const sortedMessages = renderMode === 'sorted';
-  const dialogueMessages = renderMode === 'dialogue';
-  const stickyUserHeader = useUIStore(state => state.stickyUserHeader);
-  const activityRenderMode = useUIStore(state => state.activityRenderMode);
-  const collapseCompletedWork = useUIStore(state => state.collapseCompletedWork);
-  const showThinking = useUIStore(state => state.showReasoningTraces);
   const isMobile = useUIStore((state) => state.isMobile);
   const onScrollContainerChange = props.onScrollContainerChange;
   const listRef = React.useRef<LegendListRef>(null);
@@ -129,19 +107,10 @@ export const ChatTimeline: React.FC<ChatTimelineProps> = (props) => {
   const surfaceRef = React.useRef<HTMLDivElement>(null);
   const turnNavigatorRef = React.useRef<ChatTurnNavigatorHandle>(null);
   const endSpaceRef = React.useRef<HTMLDivElement>(null);
-  const projectionRef = React.useRef<ChatTimelineProjection | undefined>(undefined);
-  const projectionSessionRef = React.useRef(props.sessionId);
-  if (projectionSessionRef.current !== props.sessionId) {
-    projectionSessionRef.current = props.sessionId;
-    projectionRef.current = undefined;
-  }
-  const projection = React.useMemo(() => projectChatTimeline(
-    props.entries,
-    props.liveAssistant,
-    props.liveUser,
-    projectionRef.current,
-  ), [props.entries, props.liveAssistant, props.liveUser]);
-  projectionRef.current = projection;
+  const {
+    projection, projectionRef, projectionSessionRef, blocks, blocksRef, stickyHeaders,
+    sortedMessages, dialogueMessages, showThinking, isActivityExpanded, setActivityExpanded, renderItem, extraData,
+  } = useChatTimelinePresentation(props, isMobile);
   const navigationRef = React.useRef(props.navigation);
   navigationRef.current = props.navigation;
   const readRunPreview = React.useCallback((runId: string, signal: AbortSignal) => {
@@ -149,74 +118,6 @@ export const ChatTimeline: React.FC<ChatTimelineProps> = (props) => {
     const text = current ? readChatRunNavigationText(current.visibleEntries, runId, current.liveAssistant) : '';
     return text ? Promise.resolve(text) : navigationRef.current?.readPreview(runId, signal) ?? Promise.resolve('');
   }, []);
-  const assistantWaitingTurnId = React.useMemo(() => findChatAssistantWaitingTurnId(
-    projection.items,
-    props.assistantWaiting !== undefined,
-    projection.liveItem,
-    props.activeRunId,
-  ), [projection.items, projection.liveItem, props.assistantWaiting, props.activeRunId]);
-
-  const [activityRevision, updateActivity] = React.useReducer(value => value + 1, 0);
-  const preview = React.useContext(ConversationPreviewContext);
-  const messageRenderers = useWorkbenchMatchRenderers<{ cwd: string; entry: ChatSessionEntry; sessionId: string }>('message-renderer', VARIN_CONVERSATION_SLOTS.messages, !preview);
-  const extensionPresentation = React.useMemo(() => {
-    if (preview || !messageRenderers.length) return NO_EXTENSION_PRESENTATION;
-    const rendered = new Map<string, () => React.ReactNode>();
-    if (!preview && messageRenderers.length) for (const entry of projection.visibleEntries) {
-      const input = { cwd: props.cwd, entry, sessionId: props.sessionId };
-      const renderer = messageRenderers.find(renderer => renderer.implementation.matches(input));
-      if (renderer) rendered.set(entry.id, () => renderer.implementation.render(input));
-    }
-    return rendered;
-  }, [preview, messageRenderers, projection.visibleEntries, props.cwd, props.sessionId]);
-  const customIds = React.useMemo(() => new Set(extensionPresentation.keys()), [extensionPresentation]);
-  const activityState = React.useMemo(() => timelinePresentationCache(props.sessionId, 'activity', () => ({ mode: activityRenderMode, choices: new Map<string, boolean>() })), [props.sessionId, activityRenderMode]);
-  if (activityState.mode !== activityRenderMode) { activityState.mode = activityRenderMode; activityState.choices.clear(); }
-  const dialogueChoices = React.useMemo(() => timelinePresentationCache(props.sessionId, 'dialogue-disclosure', () => new Map<string, boolean>()), [props.sessionId]);
-  const workDisclosure = React.useMemo(() => completedWorkDisclosure(props.sessionId), [props.sessionId]);
-  const isActivityExpanded = React.useCallback((id: string) => {
-    if (id.startsWith('work:')) return workDisclosure.isOpen(id);
-    if (id.startsWith('dialogue:')) return dialogueChoices.get(id) ?? false;
-    return activityState.choices.get(id) ?? activityRenderMode === 'summary';
-  }, [activityState, activityRenderMode, dialogueChoices, workDisclosure]);
-  const activityTransitions = React.useMemo(() => new Map<string, { phase: 'opening' | 'closing'; timer: ReturnType<typeof setTimeout> }>(), [props.sessionId, renderMode, activityRenderMode]);
-  React.useEffect(() => () => { for (const item of activityTransitions.values()) clearTimeout(item.timer); activityTransitions.clear(); }, [activityTransitions]);
-  const setActivityExpanded = React.useCallback((id: string, expanded: boolean) => {
-    if (id.startsWith('work:')) {
-      workDisclosure.setOpen(id, expanded);
-      updateActivity();
-      return;
-    }
-    (id.startsWith('dialogue:') ? dialogueChoices : activityState.choices).set(id, expanded);
-    const previous = activityTransitions.get(id);
-    if (previous) clearTimeout(previous.timer);
-    activityTransitions.delete(id);
-    if (!id.startsWith('dialogue:') && !prefersReducedMotion()) {
-      // Retain virtual rows through their closing motion. The list measures the
-      // changing height and keeps its existing reading-position ownership.
-      activityTransitions.set(id, { phase: expanded ? 'opening' : 'closing', timer: setTimeout(() => { activityTransitions.delete(id); updateActivity(); }, 220) });
-    }
-    updateActivity();
-  }, [activityState, dialogueChoices, activityTransitions, workDisclosure]);
-  const blocksRef = React.useRef<ChatTimelineBlocks | undefined>(undefined);
-  const blockAliases = React.useMemo(() => timelinePresentationCache(props.sessionId, 'block-identities', () => new Map() as ChatTimelineBlockAliases), [props.sessionId]);
-  const blocks = React.useMemo(() => projectChatTimelineBlocks(projection, {
-    sorted: sortedMessages, dialogue: dialogueMessages, collapseCompletedWork, activeRunId: props.activeRunId,
-    expanded: id => isActivityExpanded(id) || activityTransitions.get(id)?.phase === 'closing',
-    previous: blocksRef.current, customIds, showThinking, aliases: blockAliases, executions: props.toolExecutions,
-  }), [projection, sortedMessages, dialogueMessages, collapseCompletedWork, props.activeRunId, customIds,
-    showThinking, blockAliases, props.toolExecutions, isActivityExpanded, activityTransitions, activityRevision]);
-  blocksRef.current = blocks;
-  const stickyHeaders = React.useMemo(() => !isMobile && stickyUserHeader ? blocks.items.flatMap((block, index) => block.kind === 'user' ? [index] : []) : [], [blocks.items, isMobile, stickyUserHeader]);
-  const waitingGroupId = React.useMemo(() => {
-    if (!props.assistantWaiting) return undefined;
-    let runGroup: string | undefined, turnGroup: string | undefined;
-    for (const group of blocks.groups.values()) {
-      if (props.activeRunId && group.runId === props.activeRunId) runGroup = group.id;
-      if (group.ownerId === assistantWaitingTurnId) turnGroup = group.id;
-    }
-    return runGroup ?? turnGroup;
-  }, [blocks.groups, props.assistantWaiting, props.activeRunId, assistantWaitingTurnId]);
 
   const timelineView = useTimelineViewStore(useShallow((state) => (
     state.views[props.sessionId] ?? DEFAULT_CHAT_TIMELINE_VIEW
@@ -781,81 +682,6 @@ export const ChatTimeline: React.FC<ChatTimelineProps> = (props) => {
     if (!scrollMotionRef.current) settleScrollMotionRef.current({ kind: 'return', token });
   }, [completeTimelineReturn, haltScrollMotion, props.sessionId, requestTimelineReturn, returnTarget, scrollToContentEnd, startScrollMotion]);
 
-  const extraData = React.useMemo(() => ({
-    projection,
-    activityRevision,
-    activeRunId: props.activeRunId,
-    assistantWaiting: props.assistantWaiting,
-    assistantWaitingTurnId,
-    forkBusyEntryId: props.forkBusyEntryId,
-    hiddenThinkingLabel: props.hiddenThinkingLabel,
-    isMobile,
-    liveUserStatus: props.liveUserStatus,
-    onFork: props.onFork,
-    onOpenThread: props.onOpenThread,
-    onRecover: props.onRecover,
-    recoveryBusyEntryId: props.recoveryBusyEntryId,
-    threadBusyEntryId: props.threadBusyEntryId,
-  }), [
-    projection,
-    activityRevision,
-    props.activeRunId,
-    props.assistantWaiting,
-    assistantWaitingTurnId,
-    props.forkBusyEntryId,
-    props.hiddenThinkingLabel,
-    isMobile,
-    props.liveUserStatus,
-    props.onFork,
-    props.onOpenThread,
-    props.onRecover,
-    props.recoveryBusyEntryId,
-    props.threadBusyEntryId,
-  ]);
-  const renderItem = React.useCallback(({ item: block }: { item: ChatTimelineBlock }) => {
-    return (
-    <ChatTimelineBlockView
-      {...('group' in block && block.group.id === waitingGroupId && props.assistantWaiting
-        ? { assistantWaiting: props.assistantWaiting }
-        : {})}
-      cwd={props.cwd}
-      activeRunId={props.activeRunId}
-      forkBusyEntryId={props.forkBusyEntryId}
-      hiddenThinkingLabel={props.hiddenThinkingLabel}
-      block={block} projection={projection} sorted={sortedMessages}
-      activityTransition={'group' in block ? activityTransitions.get(block.group.id)?.phase : undefined}
-      extensionPresentation={extensionPresentation}
-      expanded={block.kind === 'dialogue' || block.kind === 'work-header' ? isActivityExpanded(block.id) : 'group' in block && isActivityExpanded(block.group.id)} onExpandedChange={setActivityExpanded}
-      liveUserStatus={props.liveUserStatus}
-      onFork={props.onFork}
-      onOpenThread={props.onOpenThread}
-      onRecover={props.onRecover}
-      recoveryBusyEntryId={props.recoveryBusyEntryId}
-      sessionId={props.sessionId}
-      threadBusyEntryId={props.threadBusyEntryId}
-    />
-    );
-  }, [
-    projection,
-    props.assistantWaiting,
-    waitingGroupId,
-    props.cwd,
-    props.activeRunId,
-    props.forkBusyEntryId,
-    props.hiddenThinkingLabel,
-    sortedMessages,
-    isActivityExpanded,
-    setActivityExpanded,
-    activityTransitions,
-    extensionPresentation,
-    props.liveUserStatus,
-    props.onFork,
-    props.onOpenThread,
-    props.onRecover,
-    props.recoveryBusyEntryId,
-    props.sessionId,
-    props.threadBusyEntryId,
-  ]);
   const endBreathingSpace = React.useMemo(() => (
     <>
       {props.compactionStatus ? (

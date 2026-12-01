@@ -5,7 +5,7 @@ import type { ChildSourceHandoff, DelegatedExecution, LaunchSource, UnacceptedCh
 import { sourceToolSchemas, savedSourceLaunch } from './source-launch.js';
 import { KernelWorkingStateRootStore, type KernelStorageAdapter } from './storage-adapter.js';
 import { captureContinuationStage, prepareChildSourceStore, prepareContinuationSourceStore, prepareRefreshedContinuationSourceStore, releaseRefreshScratch, type ChildSourcePreparation } from './child-source-store.js';
-import type { StableSourcePreparationOwners } from '../harness/working-state/source-preparation.js';
+import type { StableSourcePreparationOwners } from '../workspace/working-state/source-preparation.js';
 import { createChildPhysicalCapture } from './child-source-capture.js';
 import { requireNativeWorkspaceBackend } from './native-workspaces.js';
 import type { ManagedSourceClient } from '../harness/managed-remote-client.js';

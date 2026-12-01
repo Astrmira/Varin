@@ -3,7 +3,7 @@ import { createCodeExchangeQueue } from './code-exchange-queue.js';
 import type { CodeExchangeOwners, CodeParticipant } from './code-exchange.js';
 import type { ToolInvocationAuthority } from './tool-invocation.js';
 import type { Operation, HostJobBinding } from './protocol.generated.js';
-import type { WorkingResult } from '../harness/working-state/types.js';
+import type { WorkingResult } from '../workspace/working-state/types.js';
 import { exchangeExternalCode } from '../external-agents/code-exchange.js';
 import { openFixedCodeSource } from './code-exchange.js';
 vi.mock('./code-exchange.js', () => ({ codeIntegration: vi.fn(), openExchangeScope: vi.fn(), openFixedCodeSource: vi.fn() }));

@@ -323,10 +323,7 @@ impl Task {
         let (row, active) = self.control(owner, move |t, s| {
             t.authorize(s)?;
             Ok((
-                s.recovery_operation_get(
-                    &json!({"workspaceId":t.workspace,"operationId":id}),
-                    &t.grant.grant_id,
-                )?,
+                s.recovery_operation_get(&t.workspace, &id, &t.grant)?,
                 s.active_recoveries.contains(&id) && !own_reservation,
             ))
         })?;

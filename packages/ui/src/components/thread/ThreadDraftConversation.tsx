@@ -4,8 +4,8 @@ import { freezeDraftContentReferences, insertDraftMarker, acknowledgeDraftMarker
 import { DraftContentReferences } from './DraftContentReferences';
 import { draftImageReferences } from '@/lib/images/references';
 import { externalAttachmentSupported } from './externalAttachments';
-import { selectComposerFile, removeComposerFile } from '@/components/chat/composer/submit/fileSelections';
-import { ComposerSelectedFiles } from './ComposerSelectedFiles';
+import { selectComposerFile } from '@/components/chat/composer/submit/fileSelections';
+import { DraftAttachmentTray } from './DraftAttachmentTray';
 import { composerInputReferences } from '@/components/chat/composer/submit/references';
 import React from 'react';
 import { createExternalAgentsHttpAPI, ExternalAgentError } from '@varin/application-client';
@@ -27,11 +27,8 @@ import { useProjectsStore } from '@/stores/useProjectsStore';
 import { projectModelSettingsId } from '@/lib/projectResolution';
 import { WorkOverviewControl } from './WorkOverviewControl';
 import { DraftPresetChips } from '@/components/chat/DraftPresetChips';
-import { ImageAttachmentStrip } from '@/components/chat/composer/ImageAttachmentStrip';
 import type { ComposerEditorHandle } from '@/components/chat/composer/editor/ComposerEditor';
-import { removeDraftFile, selectThreadFiles } from '@/lib/agent-runtime/fileAttachments';
-import { ThreadFileDrafts } from './ThreadAttachments';
-import { removeDraftImage, updateDraftImage } from '@/components/chat/composer/imageAttachments';
+import { selectThreadFiles } from '@/lib/agent-runtime/fileAttachments';
 import { hasDraftInlineImages, convertDraftMarkerImagesToFiles } from '@/lib/agent-runtime/draftImages';
 import { ActiveEditorSuggestion } from '@/components/conversation/ActiveEditorSuggestion';
 import { EditorContextAttachmentChips } from '@/components/workbench/EditorContextAttachmentChips';
@@ -347,12 +344,8 @@ export function ThreadDraftConversation({ api, draftKey, handoff }: { api: Threa
             <EditorContextAttachmentChips threadKey={draftKey} /><DraftContentReferences draftKey={draftKey} locked={locked} />
             {inlineDrafts.map(item => <Button key={item.id} type="button" size="sm" variant="outline" disabled={locked}
               onClick={() => { for (const bucket of inlineContext) useInlineCommentDraftStore.getState().acknowledgeDrafts(bucket.key, [item]); }}>{item.fileLabel} · {item.startLine}–{item.endLine} ×</Button>)}
-            <ImageAttachmentStrip key={draftKey} images={draft.images} removeLabel={t('chat.fileAttachment.actions.removeImage')}
-              onUpdate={locked ? undefined : (index,image)=>updateDraftImage(draftKey,index,image)}
-              onReference={locked ? undefined : insertImageReference}
-              onRemove={locked ? undefined : index => removeDraftImage(draftKey, index)} />
-            <ComposerSelectedFiles files={draft.selectedAttachments} locked={sending} onRemove={id => removeComposerFile(draftKey, id)} />
-          <ThreadFileDrafts draftKey={draftKey} onReference={insertImageReference} files={draft.files} locked={locked} onRemove={id => removeDraftFile(draftKey, id)} />
+            <DraftAttachmentTray draftKey={draftKey} images={draft.images} files={draft.files} selectedFiles={draft.selectedAttachments}
+              selectionLocked={sending} locked={locked} onReference={insertImageReference} />
             {readingFiles && <p role="status">{t('chat.fileAttachment.uploading')}</p>}
           </div>
         </ThreadComposer>

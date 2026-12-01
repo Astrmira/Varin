@@ -164,6 +164,13 @@ impl HistoryPageRead {
         })
     }
 }
+const HISTORY_PARENT_QUERY: &str = "SELECT parent FROM history WHERE id=?1";
+
+fn history_parent(statement: &mut rusqlite::Statement<'_>, key: &str) -> Result<Option<String>> {
+    statement.query_row([key], |row| row.get(0)).optional()?
+        .ok_or_else(|| RuntimeError::NotFound(key.into()))
+}
+
 fn query_history_page(
     db: &Connection,
     current: Option<String>,
@@ -181,11 +188,7 @@ fn query_history_page(
     let mut cursor = current.clone();
     // Ancestry is an original Catalog relation. Traverse it without repeatedly decoding
     // unrelated history metadata; only the returned page needs complete references.
-    let mut parents = db.prepare_cached("SELECT parent FROM history WHERE id=?1")?;
-    let mut parent = |key: &str| -> Result<Option<String>> {
-        parents.query_row([key], |row| row.get(0)).optional()?
-            .ok_or_else(|| RuntimeError::NotFound(key.into()))
-    };
+    let mut parents = db.prepare_cached(HISTORY_PARENT_QUERY)?;
     if let Some(anchor) = head_id {
         while cursor.as_deref() != Some(anchor) {
             if cancelled() {
@@ -194,7 +197,7 @@ fn query_history_page(
             let key = cursor.ok_or_else(|| {
                 RuntimeError::Conflict("history anchor is no longer on this branch".into())
             })?;
-            cursor = parent(&key)?;
+            cursor = history_parent(&mut parents, &key)?;
         }
     }
     let head = cursor.clone();
@@ -209,7 +212,7 @@ fn query_history_page(
             if after_id == Some(key.as_str()) {
                 return Err(RuntimeError::Conflict("history cursor precedes the selected incremental boundary".into()));
             }
-            cursor = parent(&key)?;
+            cursor = history_parent(&mut parents, &key)?;
             if key == before {
                 break;
             }
@@ -290,17 +293,27 @@ impl BotHistoryRead {
         let (thread, mut cursor): (String, Option<String>) = db.query_row("SELECT thread_id,head FROM branches WHERE id=?1", [&self.branch_id], |r| Ok((r.get(0)?, r.get(1)?)))?;
         if thread != self.thread_id { return Err(RuntimeError::Conflict("History witness belongs to another Thread".into())); }
         let mut witnessed = false;
+        let mut parents = db.prepare_cached(HISTORY_PARENT_QUERY)?;
         let item = loop {
-            if cancelled() { return Err(RuntimeError::DispatchCancelled); }
-            let key = cursor.ok_or_else(|| RuntimeError::Conflict("History item is not an ancestor of the selected head".into()))?;
-            let item: HistoryItem = record(&db, "history", &key)?;
-            if key == self.head_id { witnessed = true; }
+            if cancelled() {
+                return Err(RuntimeError::DispatchCancelled);
+            }
+            let key = cursor.ok_or_else(|| {
+                RuntimeError::Conflict("History item is not an ancestor of the selected head".into())
+            })?;
+            if key == self.head_id {
+                witnessed = true;
+            }
             if witnessed && key == self.item_id {
-                if item.thread_id != self.thread_id { return Err(RuntimeError::Conflict("History item owner changed".into())); }
+                let item: HistoryItem = record(&db, "history", &key)?;
+                if item.thread_id != self.thread_id {
+                    return Err(RuntimeError::Conflict("History item owner changed".into()));
+                }
                 break item;
             }
-            cursor = item.parent;
+            cursor = history_parent(&mut parents, &key)?;
         };
+        drop(parents);
         let result = self.content.hydrate_history(item)?;
         if cancelled() { return Err(RuntimeError::DispatchCancelled); }
         let current = self.reader.checkout()?;

@@ -4,7 +4,7 @@ import path from 'node:path';
 import { expect, it } from 'vitest';
 import { createDocumentAuthority } from '../documents/authority.js';
 import { createAuthorityTestRuntime } from './authority.test-helper.js';
-import { IntegrationCoordinator } from '../harness/working-state/integration-coordinator.js';
+import { IntegrationCoordinator } from '../workspace/working-state/integration-coordinator.js';
 import { captureCodeSelection, acknowledgedCode, codeIntegration, type CodeParticipant, type ExchangeScope } from './code-exchange.js';
 import type { ToolInvocationAuthority } from './tool-invocation.js';
 import type { CodeSelection } from './code-exchange.js';

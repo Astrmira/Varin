@@ -2,7 +2,7 @@
  * registering a file source or opening a Pi session. This Host-private service
  * grant is injected only into the original material owners, never a tool client. */
 import { randomUUID } from 'node:crypto';
-import type { WorkspaceWorkingStateRootAccess } from '../harness/working-state/types.js';
+import type { WorkspaceWorkingStateRootAccess } from '../workspace/working-state/types.js';
 import type { KernelClient } from './kernel-client.js';
 import { KernelStorageAdapter, KernelWorkingStateRootStore } from './storage-adapter.js';
 

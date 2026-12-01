@@ -2,10 +2,10 @@ import {nativeExecutionWorkspaceId} from './native-workspaces.js';
 /** Storage-side child preparation. The caller has already admitted the original source
  * owner; these functions neither create a Catalog Run nor mint a resource grant. */
 import type { DelegatedExecution, ChildSourceProvenance, ChildSourcePin, LaunchSource, ChildPreparationProgress, KernelTextPolicy } from './protocol.generated.js';
-import type { WorkingStateRootStore, WorkingStatePin } from '../harness/working-state/types.js';
-import { captureStableSourceBaseline, type StableSourcePreparationOwners } from '../harness/working-state/source-preparation.js';
+import type { WorkingStateRootStore, WorkingStatePin } from '../workspace/working-state/types.js';
+import { captureStableSourceBaseline, type StableSourcePreparationOwners } from '../workspace/working-state/source-preparation.js';
 import { normalizePathIdentity } from '../workspace/path-safety.js';
-import { buildThreeWayMergePlan, type PathTextInterpretations } from '../harness/working-state/three-way-merge.js';
+import { buildThreeWayMergePlan, type PathTextInterpretations } from '../workspace/working-state/three-way-merge.js';
 import type { ChildPhysicalCapture } from './child-source-capture.js';
 import { scopeFixedSourceResources } from './scoped-source-resources.js';
 import { textEncodingForResource } from '../projects/text-encoding.js';

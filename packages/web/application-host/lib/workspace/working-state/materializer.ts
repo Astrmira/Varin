@@ -1,8 +1,8 @@
 import fs from "node:fs";
 import path from "node:path";
 import type { RecoveryState } from "./types.js";
-import { assertAbsolutePathInWorkspace } from "../../workspace/path-safety.js";
-import { copyFilePreferReflink, verifyObjectIntegrity } from "../../workspace/reflink.js";
+import { assertAbsolutePathInWorkspace } from "../path-safety.js";
+import { copyFilePreferReflink, verifyObjectIntegrity } from "../reflink.js";
 
 export interface MaterializeOptions {
   targetDir: string;

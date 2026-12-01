@@ -11,6 +11,7 @@ Owns local workspace configuration, path-safety/scope enforcement, file browsing
 | [`filesystem.ts`](filesystem.ts), [`workspace-routes.ts`](workspace-routes.ts) | Authenticated `/api/workspace/*` browsing, folder/file CRUD, move/delete, upload, archive, download, project open, and Git routes |
 | [`archive.ts`](archive.ts), [`download.ts`](download.ts), [`git.ts`](git.ts), [`reflink.ts`](reflink.ts) | Safe archive preview/extraction, streaming file/directory downloads, Git command helpers, and copy-on-write reflink helpers |
 | [`native-workspace-routes.ts`](native-workspace-routes.ts) | `POST /api/projects/:projectId/workspace/:action` routes delegating to `NativeWorkspaceOwner` |
+| [`working-state/`](working-state) | Fixed source preparation, child materialization and result integration through Documents and Storage |
 | [`resource-files.ts`](resource-files.ts), [`resource-file-routes.ts`](resource-file-routes.ts), [`asset-response.ts`](asset-response.ts) | `/api/resource-files/*` and `/api/resource-office` local/managed file transfers and safe file-content response forwarding |
 
 ## Ownership and invariants

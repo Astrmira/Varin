@@ -8,7 +8,7 @@ import { isDeepStrictEqual } from 'node:util';
 import { parseVarinExtensionPackagePath, parseVarinPackageSourcePath, parseVarinExtensionSourceViewProvenance,
   type VarinExtensionSourceViewProvenance } from '@varin/extension-contract';
 import { parseRecoveryState, type RecoveryState } from '../recovery/journal-files.js';
-import type { WorkingStatePin } from '../harness/working-state/types.js';
+import type { WorkingStatePin } from '../workspace/working-state/types.js';
 import type { KernelWorkingStateRootStore } from './storage-adapter.js';
 import type { KernelScopedClient } from './kernel-client.js';
 import type { KernelObjectSlice, LaunchSource, LiveRoot } from './protocol.generated.js';

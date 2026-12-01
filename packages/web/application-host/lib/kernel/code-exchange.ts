@@ -12,8 +12,8 @@ import { runToolDomainCall, type ToolInvocationAuthority } from './tool-invocati
 import { admitRunSourceAuthority, savedSourceLaunch, sourceToolSchemas } from './source-launch.js';
 import { openScopedIntegrationTarget, integrationCompletion, type IntegrationTargetOwners, type IntegrationTargetScope } from './integration-tool-owner.js';
 import { KernelWorkingStateRootStore } from './storage-adapter.js';
-import type { IntegrationCoordinator, IntegrationPlanInput } from '../harness/working-state/integration-coordinator.js';
-import type { RecoveryState, WorkingResult, WorkingStateRootStore } from '../harness/working-state/types.js';
+import type { IntegrationCoordinator, IntegrationPlanInput } from '../workspace/working-state/integration-coordinator.js';
+import type { RecoveryState, WorkingResult, WorkingStateRootStore } from '../workspace/working-state/types.js';
 import { normalizeResourceId } from '../recovery/journal-files.js';
 import { projectIntegrationOperation, UnconfirmedIntegrationCommitError } from '../recovery/durable-file-operation.js';
 import { exchangeManagedCode } from './managed-code-exchange.js';

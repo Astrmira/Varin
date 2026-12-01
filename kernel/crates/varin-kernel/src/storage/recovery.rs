@@ -1,5 +1,35 @@
 //! Typed Recovery checkpoints, turns, changes, operations, and per-file phases.
 use super::*;
+use crate::protocol_generated::{
+    KernelBranchRecoveryParams, KernelRecoveryOperationGetParams, KernelRecoveryOperationListParams,
+};
+
+pub(crate) enum RecoveryQuery {
+    Operation(KernelRecoveryOperationGetParams),
+    Operations(KernelRecoveryOperationListParams),
+    Branch(KernelBranchRecoveryParams),
+}
+
+impl RecoveryQuery {
+    pub(crate) fn decode(method: &str, request: &Value) -> Result<Option<Self>, KernelError> {
+        use serde::Deserialize;
+        let decoded = match method {
+            "recovery.operation.get" => KernelRecoveryOperationGetParams::deserialize(request).map(Self::Operation),
+            "recovery.operation.list" => KernelRecoveryOperationListParams::deserialize(request).map(Self::Operations),
+            "recovery.operation.branch" => KernelBranchRecoveryParams::deserialize(request).map(Self::Branch),
+            _ => return Ok(None),
+        };
+        decoded.map(Some).map_err(|error| KernelError::Protocol(format!("invalid {method} params: {error}")))
+    }
+
+    pub(crate) fn execute(self, storage: &Storage, grant: &Grant) -> Result<Value, KernelError> {
+        match self {
+            Self::Operation(params) => storage.recovery_operation_get(&params.workspace_id, &params.operation_id, grant),
+            Self::Operations(params) => storage.recovery_operation_list(&params, grant),
+            Self::Branch(params) => storage.recovery_branch_operations(&params, grant),
+        }
+    }
+}
 
 impl Storage {
     pub(super) fn recovery_conversation(params: &Value) -> Result<Value, KernelError> {
@@ -43,13 +73,7 @@ impl Storage {
                 KernelError::Operation("recovery workspaceId is required".to_string())
             })?;
         let grant = self.load_grant(grant_id)?;
-        if grant.owning_workspace.as_deref() != Some(workspace_id)
-            && !grant.capabilities.contains("storage.admin")
-        {
-            return Err(KernelError::Authorization(
-                "recovery workspace does not match actor grant".to_string(),
-            ));
-        }
+        Self::require_recovery_workspace(&grant, workspace_id)?;
         if params_value.get("sessionId").is_some_and(|value| !value.is_null()) {
             return Err(KernelError::Operation("recovery requires an original native Thread owner".into()));
         }
@@ -117,6 +141,18 @@ impl Storage {
         Ok(workspace_id.to_string())
     }
 
+    fn require_recovery_workspace(grant: &Grant, workspace: &str) -> Result<(), KernelError> {
+        if workspace.is_empty() {
+            return Err(KernelError::Operation("recovery workspaceId is required".into()));
+        }
+        if grant.owning_workspace.as_deref() != Some(workspace)
+            && !grant.capabilities.contains("storage.admin")
+        {
+            return Err(KernelError::Authorization("recovery workspace does not match actor grant".into()));
+        }
+        Ok(())
+    }
+
     pub(super) fn require_recovery_conversation_owner(
         &self, grant_id: &str, conversation: &Value, run_id: Option<&str>,
     ) -> Result<(), KernelError> {
@@ -139,10 +175,19 @@ impl Storage {
         thread_id: Option<&str>,
         run_id: Option<&str>,
     ) -> Result<(), KernelError> {
+        let grant = self.load_grant(grant_id)?;
+        Self::require_recovery_grant_owner(&grant, session_id, thread_id, run_id)
+    }
+
+    fn require_recovery_grant_owner(
+        grant: &Grant,
+        session_id: Option<&str>,
+        thread_id: Option<&str>,
+        run_id: Option<&str>,
+    ) -> Result<(), KernelError> {
         if session_id.is_some() {
             return Err(KernelError::Storage("unsupported legacy recovery owner; stored assets were not changed".into()));
         }
-        let grant = self.load_grant(grant_id)?;
         if grant.capabilities.contains("recovery.maintenance")
             || grant.capabilities.contains("storage.admin")
         {
@@ -1531,15 +1576,16 @@ impl Storage {
         )
     }
 
-    pub(super) fn recovery_branch_operations(&self, input: &Value, grant_id: &str) -> Result<Value, KernelError> {
-        let workspace = self.recovery_workspace(input, grant_id)?;
-        let grant = self.load_grant(grant_id)?;
-        if workspace != format!("recovery-coordinator:{}", grant.host_id) || grant.run_id.is_some() || grant.thread_id.is_some() {
+    fn recovery_branch_operations(&self, params: &KernelBranchRecoveryParams, grant: &Grant) -> Result<Value, KernelError> {
+        Self::require_recovery_workspace(grant, &params.workspace_id)?;
+        if params.workspace_id != format!("recovery-coordinator:{}", grant.host_id)
+            || grant.run_id.is_some() || grant.thread_id.is_some()
+            || !(grant.capabilities.contains("recovery.maintenance") || grant.capabilities.contains("storage.admin")) {
             return Err(KernelError::Authorization("branch recovery summaries require the Host coordinator".into()));
         }
         // Return just the list fields. The editor draft, before-images and file
         // targets belong to an individual operation and can be large.
-        let mut query = self.conn.prepare(
+        let mut query = self.conn.prepare_cached(
             "WITH matching AS (
                SELECT o.*, coalesce(result_json -> '$.plan', data_json -> '$.plan') AS plan,
                  coalesce(result_json, data_json) AS current
@@ -1561,7 +1607,7 @@ impl Storage {
                'createdAt',current ->> '$.createdAt','updatedAt',current ->> '$.updatedAt')
              FROM matching m ORDER BY created_at DESC, operation_id")?;
         let mut operations = Vec::new();
-        let mut rows = query.query(params![input["threadId"].as_str(), input["branchId"].as_str()])?;
+        let mut rows = query.query(params![params.thread_id, params.branch_id])?;
         while let Some(row) = rows.next()? {
             let mut op: Value = serde_json::from_str(&row.get::<_, String>(0)?)?;
             for name in ["failure", "undoOf", "navigationMarkerId"] {
@@ -1571,30 +1617,25 @@ impl Storage {
         }
         Ok(Value::Array(operations))
     }
-    pub(super) fn recovery_operation_list(
+    fn recovery_operation_list(
         &self,
-        params_value: &Value,
-        grant_id: &str,
+        params: &KernelRecoveryOperationListParams,
+        grant: &Grant,
     ) -> Result<Value, KernelError> {
-        let workspace_id = self.recovery_workspace(params_value, grant_id)?;
-        self.require_recovery_owner(grant_id, None, None, None)?;
-        let cursor = params_value
-            .get("cursor")
-            .and_then(Value::as_i64)
-            .unwrap_or(0);
-        let page_size = params_value
-            .get("pageSize")
-            .and_then(Value::as_i64)
-            .unwrap_or(128);
+        let workspace_id = &params.workspace_id;
+        Self::require_recovery_workspace(grant, workspace_id)?;
+        Self::require_recovery_grant_owner(grant, None, None, None)?;
+        let cursor = params.cursor.unwrap_or(0);
+        let page_size = params.page_size.unwrap_or(128);
         if page_size <= 0 {
             return Err(KernelError::Operation(
                 "pageSize must be positive".to_string(),
             ));
         }
-        let kind = params_value.get("kind").and_then(Value::as_str);
+        let kind = params.kind.as_deref();
         let columns = "SELECT operation_id,kind,state,data_json,revision,session_id,thread_id,run_id,created_at,updated_at FROM recovery_operations WHERE workspace_id=?1";
         let filter = if kind.is_some() { " AND kind=?4" } else { "" };
-        let resumable = if params_value["resumableOnly"] == true {
+        let resumable = if params.resumable_only.unwrap_or(false) {
             if kind != Some("combined") { return Err(KernelError::Operation("resumable lookup requires combined recovery".into())); }
             " AND state NOT IN ('complete','aborted','compensated','needs-attention')
               AND json_extract(data_json,'$.fileParticipant') IS NULL
@@ -1602,7 +1643,7 @@ impl Storage {
                    OR json_extract(coalesce(result_json,data_json),'$.managedPreparation') IS NOT NULL)"
         } else { "" };
         let sql = format!("{columns}{filter}{resumable} ORDER BY updated_at DESC,rowid DESC LIMIT ?2 OFFSET ?3");
-        let mut statement = self.conn.prepare(&sql)?;
+        let mut statement = self.conn.prepare_cached(&sql)?;
         let limit = page_size.saturating_add(1);
         let mut rows = match kind {
             Some(kind) => statement.query(params![workspace_id, limit, cursor, kind])?,
@@ -1658,22 +1699,29 @@ impl Storage {
 
     pub(super) fn recovery_operation_get(
         &self,
-        params_value: &Value,
-        grant_id: &str,
+        workspace: &str,
+        operation: &str,
+        grant: &Grant,
     ) -> Result<Value, KernelError> {
-        let workspace_id = self.recovery_workspace(params_value, grant_id)?;
-        let operation_id = params_value
-            .get("operationId")
-            .and_then(Value::as_str)
-            .filter(|value| !value.is_empty())
-            .ok_or_else(|| KernelError::Operation("operationId is required".to_string()))?;
-        self.read_recovery_operation(&workspace_id, operation_id, Some(grant_id))
+        Self::require_recovery_workspace(grant, workspace)?;
+        if operation.is_empty() { return Err(KernelError::Operation("operationId is required".into())); }
+        self.read_recovery_operation_with_owner(workspace, operation, Some(grant))
     }
     pub(super) fn read_recovery_operation(
         &self,
         workspace_id: &str,
         operation_id: &str,
         grant_id: Option<&str>,
+    ) -> Result<Value, KernelError> {
+        let grant = grant_id.map(|id| self.load_grant(id)).transpose()?;
+        self.read_recovery_operation_with_owner(workspace_id, operation_id, grant.as_ref())
+    }
+
+    fn read_recovery_operation_with_owner(
+        &self,
+        workspace_id: &str,
+        operation_id: &str,
+        grant: Option<&Grant>,
     ) -> Result<Value, KernelError> {
         let typed: Option<(String, String, String, Option<String>, Option<String>, Option<String>, String, Option<String>, Option<String>, i64)> = self.conn.query_row(
             "SELECT kind, state, data_json, session_id, thread_id, run_id, created_at, result_json, failure_json, revision FROM recovery_operations WHERE workspace_id = ?1 AND operation_id = ?2",
@@ -1695,9 +1743,9 @@ impl Storage {
         else {
             return Ok(Value::Null);
         };
-        if let Some(grant_id) = grant_id {
-            self.require_recovery_owner(
-                grant_id,
+        if let Some(grant) = grant {
+            Self::require_recovery_grant_owner(
+                grant,
                 session_id.as_deref(),
                 thread_id.as_deref(),
                 run_id.as_deref(),

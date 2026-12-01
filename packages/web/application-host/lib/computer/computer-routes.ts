@@ -3,7 +3,7 @@ import { BINARY_EVENT_CONTENT_TYPE, encodeBinaryEvent } from '@varin/application
 import type { Express, Request, RequestHandler, Response } from "express";
 import { HarnessServiceError } from "../harness/service-error.js";
 import { ComputerBeforeDispatchError, ComputerEffectError, type ComputerService } from "./computer-service.js";
-import { parseComputerActor, type ComputerAccess, type ComputerControlState } from '@varin/protocol';
+import { parseComputerActor, type ComputerAccess, type ComputerControlState, type ComputerDesktopChangeResult } from '@varin/protocol';
 import { ComputerError } from './computer-error.js';
 
 /**
@@ -18,6 +18,11 @@ export interface ComputerRoutesOptions {
   viewerIdentity?: {
     admit(request: Request, viewer: string): string;
     project(request: Request, control: ComputerControlState): ComputerControlState;
+  };
+  peerAssignments?: {
+    origin(request: Request, origin: string): string;
+    token(request: Request, token: string): string;
+    desktopChange(request: Request, result: ComputerDesktopChangeResult): ComputerDesktopChangeResult;
   };
 }
 
@@ -38,8 +43,9 @@ const sendError = (response: Response, error: unknown, fallback: string): void =
   response.status(500).json({ error: error instanceof Error ? error.message : fallback });
 };
 
-export function registerComputerRoutes(app: Express, { computers, requireAuth = noAuth, hostId, viewerIdentity }: ComputerRoutesOptions): void {
+export function registerComputerRoutes(app: Express, { computers, requireAuth = noAuth, hostId, viewerIdentity, peerAssignments }: ComputerRoutesOptions): void {
   const visibleControl = (request: Request, control: ComputerControlState) => viewerIdentity?.project(request, control) ?? control;
+  const visibleDesktop = (request: Request, result: ComputerDesktopChangeResult) => peerAssignments?.desktopChange(request, result) ?? result;
   const holder = (request: Request) => {
     const supplied = request.body?.holderId;
     return typeof supplied === 'string' && supplied ? viewerIdentity?.admit(request, supplied) ?? supplied : undefined;
@@ -79,9 +85,11 @@ export function registerComputerRoutes(app: Express, { computers, requireAuth = 
         throw new HarnessServiceError('invalid-params', 'A trusted Host execution identity is required');
       }
       const desktopId = String(request.params.desktopId);
-      if (body.op === 'drop' && ['observe', 'control'].includes(body.access)) { await computers.dropDesktopClaim(body.origin, body.assignmentId, actor, desktopId, body.access as ComputerAccess); response.json({ released: true }); }
+      const origin = peerAssignments?.origin(request, body.origin) ?? body.origin;
+      if (body.op === 'drop' && ['observe', 'control'].includes(body.access)) { await computers.dropDesktopClaim(origin, body.assignmentId, actor, desktopId, body.access as ComputerAccess); response.json({ released: true }); }
       else if (body.op === 'claim' && ['observe', 'control'].includes(body.access)) {
-        response.json({ token: await computers.claimDesktop(body.origin, body.assignmentId, actor, desktopId, body.access as ComputerAccess) });
+        const token = await computers.claimDesktop(origin, body.assignmentId, actor, desktopId, body.access as ComputerAccess);
+        response.json({ token: peerAssignments?.token(request, token) ?? token });
       } else throw new HarnessServiceError('invalid-params', 'Unknown desktop assignment operation');
     } catch (error) { sendError(response, error, 'Unable to coordinate desktop assignment'); }
   });
@@ -156,16 +164,23 @@ export function registerComputerRoutes(app: Express, { computers, requireAuth = 
   app.post('/api/computers/desktops/prepare', requireAuth, async (request, response) => {
     try {
       if (request.body?.automation === true) throw new ComputerBeforeDispatchError(new HarnessServiceError('forbidden', 'Automated preparation requires the managed target and its original assignment'));
-      response.json(await computers.prepareDesktop(request.body ?? {}, { signal: changeSignal(response) }));
+      const result = await computers.prepareDesktop(request.body ?? {}, { signal: changeSignal(response) });
+      response.json(visibleDesktop(request, result));
     } catch (error) { sendError(response, error, 'Unable to prepare desktop'); }
   });
   app.post('/api/computers/desktops/:desktopId/prepare', requireAuth, async (request, response) => {
-    try { response.json(await computers.prepareDesktop(request.body ?? {}, { desktopId: String(request.params.desktopId), automated: request.body?.automation === true, signal: changeSignal(response) })); }
+    try {
+      const result = await computers.prepareDesktop(request.body ?? {}, { desktopId: String(request.params.desktopId), automated: request.body?.automation === true, signal: changeSignal(response) });
+      response.json(visibleDesktop(request, result));
+    }
     catch (error) { sendError(response, error instanceof ComputerEffectError ? error : new ComputerBeforeDispatchError(error), 'Unable to prepare desktop'); }
   });
   app.post('/api/computers/desktops/:desktopId/lifecycle', requireAuth, async (request, response) => {
-    try { response.json(await computers.desktopLifecycle(String(request.params.desktopId), request.body?.action, {
-      automated: request.body?.automation === true, ...(typeof request.body?.automationEpoch === 'string' ? { automationEpoch: request.body.automationEpoch } : {}), signal: changeSignal(response) })); }
+    try {
+      const result = await computers.desktopLifecycle(String(request.params.desktopId), request.body?.action, {
+        automated: request.body?.automation === true, ...(typeof request.body?.automationEpoch === 'string' ? { automationEpoch: request.body.automationEpoch } : {}), signal: changeSignal(response) });
+      response.json(visibleDesktop(request, result));
+    }
     catch (error) { sendError(response, error instanceof ComputerEffectError ? error : new ComputerBeforeDispatchError(error), 'Unable to change desktop lifecycle'); }
   });
 

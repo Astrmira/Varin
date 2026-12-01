@@ -2,7 +2,6 @@ import {
   app,
   BrowserWindow,
   dialog,
-  ipcMain,
   Menu,
   nativeTheme,
   net as electronNet,
@@ -14,10 +13,7 @@ import {
   shell,
   webContents,
   type BrowserWindowConstructorOptions,
-  type IpcMainEvent,
-  type IpcMainInvokeEvent,
   type MessageBoxOptions,
-  type OpenDialogOptions,
   type Rectangle,
   type WebContents,
 } from 'electron';
@@ -42,7 +38,6 @@ import { fileURLToPath } from 'node:url';
 import updaterPkg from 'electron-updater';
 import type { UpdateCheckResult } from 'electron-updater';
 import {
-  isVarinDesktopCommand,
   type DesktopHostsConfig as DesktopHostsContract,
   type DesktopNotificationDelivery,
   type DesktopUpdateProgressEvent,
@@ -63,6 +58,8 @@ import { rendererRelayStartup, resolveStartupUrlProbePlan, shouldIgnoreLoopbackC
 import { createStartupSplashHtml } from './startup-splash.js';
 import { createQuitLifecycle } from './quit-lifecycle.js';
 import { observeDesktopResume, registerDesktopWindowLifecycle } from './window-lifecycle.js';
+import { registerDesktopRendererIpc } from './renderer-ipc.js';
+import { createDesktopDeepLinks, DEEP_LINK_PROTOCOL, desktopDeepLinkArguments, parseConnectPairingDeepLinkPayload, type DeepLink, type PairingPayload } from './deep-links.js';
 import { readLocalHostMode, writeLocalHostMode, restartDesktopNormally, type LocalHostModeContext } from './local-host-mode.js';
 import { nativeHostRequestInit, sanitizeRuntimeRequestHeaders } from './runtime-request-headers.js';
 import { assertUpdaterCapability } from './updater-capability.js';
@@ -71,10 +68,8 @@ import { resolveUpdaterChannel } from './updater-channel.js';
 import { resolveUpdaterFeed } from './updater-feed.js';
 import { updateWindowInitScript } from './window-init-script.js';
 import {
-  createPreloadBootstrapPayload,
   isTrustedLocalRendererUrl,
   normalizeExternalUrl,
-  REMOTE_SAFE_DESKTOP_COMMANDS,
 } from './renderer-security-policy.js';
 import {
   readLinuxAutostartEnabled,
@@ -101,7 +96,6 @@ const __dirname = path.dirname(__filename);
 const isDev = process.env.VARIN_ELECTRON_DEV === '1' || !app.isPackaged;
 const electronStartupStartedAt = performance.now();
 
-const DEEP_LINK_PROTOCOL = 'varin';
 const UI_PROTOCOL = 'varin-ui';
 const PACKAGED_APP_USER_MODEL_ID = __VARIN_LIGHT_DESKTOP__ ? 'dev.varin.desktop.light' : 'dev.varin.desktop';
 const DEV_APP_USER_MODEL_ID = 'dev.varin.desktop.dev';
@@ -1768,110 +1762,13 @@ const setTaskbarProgress = (value: number): void => {
   }
 };
 
-interface DeepLink {
-  branchId?: string | undefined;
-  hostId?: string | undefined;
-  runtimeConfig?: Partial<RendererRuntimeConfig> | undefined;
-  directory?: string | undefined;
-  raw?: string | undefined;
-  type: string;
-  value: string;
-}
-
-interface PairingCandidate {
-  priority: number;
-  type: 'lan' | 'relay' | 'tunnel';
-  url: string;
-}
-
-interface PairingPayload {
-  candidates: PairingCandidate[];
-  expiresAt: string | null;
-  fingerprint: string;
-  label: string;
-  pairingId: string;
-  secret: string;
-}
-
 interface ConnectImportPayload {
   label?: string | undefined;
   serverUrl: string;
   token: string;
 }
 
-const pendingDeepLinks: DeepLink[] = [];
 const pendingTrayActions: TrayAction[] = [];
-
-const parseDeepLink = (raw: unknown): DeepLink | null => {
-  if (typeof raw !== 'string') return null;
-  const trimmed = raw.trim();
-  if (!trimmed) return null;
-  try {
-    const url = new URL(trimmed);
-    if (url.protocol !== `${DEEP_LINK_PROTOCOL}:`) return null;
-    const type = url.hostname;
-    if (!type) return null;
-    const segments = url.pathname.split('/').filter(Boolean);
-    const value = segments.length > 0
-      ? decodeURIComponent(segments.join('/'))
-      : '';
-    return { type, value, raw: trimmed, branchId: url.searchParams.get('branch') || undefined, hostId: url.searchParams.get('host') || undefined, directory: url.searchParams.get('dir') || undefined };
-  } catch {
-    return null;
-  }
-};
-
-const decodeBase64UrlJson = (value: unknown): unknown => {
-  if (typeof value !== 'string' || !value.trim()) return null;
-  try {
-    const json = Buffer.from(value.trim(), 'base64url').toString('utf8');
-    return JSON.parse(json);
-  } catch {
-    return null;
-  }
-};
-
-const parseConnectPairingDeepLinkPayload = (raw: unknown): PairingPayload | null => {
-  if (typeof raw !== 'string') return null;
-  try {
-    const url = new URL(raw.trim());
-    if (url.protocol !== `${DEEP_LINK_PROTOCOL}:` || url.hostname !== 'connect') return null;
-    if (url.searchParams.get('v') !== '2') return null;
-    const payload = recordOf(decodeBase64UrlJson(url.searchParams.get('p') || ''));
-    if (payload.v !== 2) return null;
-    const pairingId = typeof payload.pairingId === 'string' ? payload.pairingId.trim() : '';
-    const secret = typeof payload.secret === 'string' ? payload.secret.trim() : '';
-    if (!pairingId || !secret) return null;
-    const candidates = Array.isArray(payload.candidates)
-      ? payload.candidates.flatMap<PairingCandidate>((rawCandidate) => {
-        const candidate = recordOf(rawCandidate);
-        const type = candidate.type === 'lan' || candidate.type === 'tunnel' || candidate.type === 'relay'
-          ? candidate.type
-          : null;
-        const candidateUrl = normalizeHostUrl(candidate.url || '');
-        if (!type || !candidateUrl) return [];
-        const priority = typeof candidate.priority === 'number' && Number.isFinite(candidate.priority) ? candidate.priority : 100;
-        return [{ type, url: candidateUrl, priority }];
-      })
-      : [];
-    if (candidates.length === 0) return null;
-    const expiresAt = typeof payload.expiresAt === 'string' ? payload.expiresAt.trim() : '';
-    if (expiresAt) {
-      const expiresTime = Date.parse(expiresAt);
-      if (!Number.isFinite(expiresTime) || expiresTime <= Date.now()) return null;
-    }
-    return {
-      pairingId,
-      secret,
-      label: typeof payload.label === 'string' && payload.label.trim() ? payload.label.trim() : 'Varin',
-      fingerprint: typeof payload.fingerprint === 'string' && payload.fingerprint.trim() ? payload.fingerprint.trim() : '',
-      expiresAt: expiresAt || null,
-      candidates: candidates.sort((left, right) => left.priority - right.priority),
-    };
-  } catch {
-    return null;
-  }
-};
 
 const importConnectDeepLink = async (payload: ConnectImportPayload): Promise<string | null> => {
   if (!payload?.serverUrl || !payload?.token) return null;
@@ -1999,11 +1896,10 @@ const confirmConnectDeepLink = async (payload: ConnectImportPayload): Promise<bo
   }
 };
 
-const dispatchDeepLink = (link: DeepLink | undefined): void => {
-  if (!link) return;
+const dispatchDeepLink = (link: DeepLink): void => {
   log.info('[electron] dispatching deep-link', { type: link.type, valueLen: link.value?.length || 0 });
   if (link.type === 'connect') {
-    const pairingPayload = parseConnectPairingDeepLinkPayload(link.raw);
+    const pairingPayload = parseConnectPairingDeepLinkPayload(link.raw, normalizeHostUrl);
     if (pairingPayload) {
       const previewUrl = pairingPayload.candidates[0]?.url || pairingPayload.label;
       void confirmConnectDeepLink({
@@ -2058,12 +1954,6 @@ const dispatchDeepLink = (link: DeepLink | undefined): void => {
   log.warn('[electron] unknown deep-link action:', link.type);
 };
 
-const flushPendingDeepLinks = () => {
-  while (pendingDeepLinks.length > 0 && isMainWindowReadyForDeepLink()) {
-    dispatchDeepLink(pendingDeepLinks.shift());
-  }
-};
-
 const canDeliverWindowNavigation = (window: BrowserWindow): boolean => {
   if (window.isDestroyed() || window.webContents.isLoadingMainFrame()) return false;
   const url = window.webContents.getURL();
@@ -2080,20 +1970,7 @@ const flushPendingTrayActions = () => {
   }
 };
 
-const handleDeepLinks = (urls: unknown[]): void => {
-  for (const raw of urls) {
-    const parsed = parseDeepLink(raw);
-    if (!parsed) continue;
-    if (isMainWindowReadyForDeepLink()) {
-      dispatchDeepLink(parsed);
-    } else {
-      pendingDeepLinks.push(parsed);
-    }
-  }
-};
-
-const extractInitialDeepLinks = () =>
-  process.argv.filter((arg) => typeof arg === 'string' && arg.startsWith(`${DEEP_LINK_PROTOCOL}://`));
+const desktopDeepLinks = createDesktopDeepLinks(isMainWindowReadyForDeepLink, dispatchDeepLink);
 
 const getMenuTargetWindow = () => {
   const focused = BrowserWindow.getFocusedWindow();
@@ -2470,7 +2347,7 @@ const createBrowserWindow = ({
 
   browserWindow.webContents.on('did-stop-loading', () => {
     if (browserWindow !== state.mainWindow) return;
-    flushPendingDeepLinks();
+    desktopDeepLinks.flush();
     flushPendingTrayActions();
   });
 
@@ -4423,130 +4300,32 @@ app.on('web-contents-created', (_event, contents) => {
 // remote page could read arbitrary local files, open arbitrary apps, etc.
 //
 // Strategy: commands fall into two buckets by capability, not by origin.
-// Presentation-only window operations remain available to a remote renderer.
-// Saved-host enumeration, network probing, LAN discovery, filesystem access,
-// shell operations, installed-app scans, relaunch, and file dialogs stay local:
-// several of those return credentials or let the main process reach resources
-// that the remote page itself cannot access.
-const ipcSenderUrl = (event: IpcMainEvent | IpcMainInvokeEvent): string => {
-  const frameUrl = typeof event?.senderFrame?.url === 'string' ? event.senderFrame.url : '';
-  if (frameUrl) return frameUrl;
-  return typeof event?.sender?.getURL === 'function' ? event.sender.getURL() : '';
-};
-
-const isLocalSender = (event: IpcMainEvent | IpcMainInvokeEvent): boolean => isTrustedLocalRendererUrl(ipcSenderUrl(event), {
-  uiProtocol: UI_PROTOCOL,
-  developmentUiOrigin: isDev ? `http://127.0.0.1:${process.env.VARIN_HMR_UI_PORT || '5173'}` : '',
-  localOrigins: [state.localOrigin, state.sidecarUrl],
-});
-
-ipcMain.on('varin:bootstrap', (event) => {
-  const browserWindow = BrowserWindow.fromWebContents(event.sender);
-  const runtimeConfig = getWindowRuntimeConfig(browserWindow);
-  event.returnValue = createPreloadBootstrapPayload({
-    senderUrl: ipcSenderUrl(event),
+registerDesktopRendererIpc({
+  trust: () => ({
     uiProtocol: UI_PROTOCOL,
     developmentUiOrigin: isDev ? `http://127.0.0.1:${process.env.VARIN_HMR_UI_PORT || '5173'}` : '',
     localOrigins: [state.localOrigin, state.sidecarUrl],
-    localOrigin: state.localOrigin || state.sidecarUrl || '',
-    apiBaseUrl: runtimeConfig.apiBaseUrl,
-    clientToken: runtimeConfig.clientToken,
-    requestHeaders: sanitizeRuntimeRequestHeaders(runtimeConfig.requestHeaders),
-    relayHostId: runtimeConfig.relayHostId,
-    homeDirectory: resolveLocalWorkspaceHome(),
-    macosMajor: macosMajorVersion(),
-    macVibrancy: process.platform !== 'darwin' || readSettingsRoot().desktopVibrancy !== false,
-    trayEnabled: process.platform !== 'darwin' || readSettingsRoot().desktopMacMenuBarEnabled !== false,
-    locale: desktopLocaleConfigured ? getNativeLocale() : undefined,
-  });
-});
-
-ipcMain.handle('varin:invoke', async (event: IpcMainInvokeEvent, rawCommand: unknown, rawArgs: unknown) => {
-  const command = isVarinDesktopCommand(rawCommand) ? rawCommand : null;
-  const args = recordOf(rawArgs);
-  if (!isLocalSender(event) && (!command || !REMOTE_SAFE_DESKTOP_COMMANDS.has(command))) {
-    log.warn(`[ipc] rejected ${typeof rawCommand === 'string' ? rawCommand : '(invalid command)'} from non-local origin: ${event.sender?.getURL?.() || '(unknown)'}`);
-    throw new Error('IPC not available for this origin');
-  }
-  if (!command) throw new Error('Unknown desktop command');
-  const browserWindow = BrowserWindow.fromWebContents(event.sender);
-  return handleInvoke(browserWindow, command, args);
-});
-
-ipcMain.handle('varin:dialog:open', async (event: IpcMainInvokeEvent, rawOptions: unknown) => {
-  // Native file dialogs expose absolute local paths; never grant to remote.
-  if (!isLocalSender(event)) {
-    log.warn(`[ipc] rejected dialog:open from non-local origin: ${event.sender?.getURL?.() || '(unknown)'}`);
-    throw new Error('IPC not available for this origin');
-  }
-  const options = recordOf(rawOptions);
-  const browserWindow = BrowserWindow.fromWebContents(event.sender);
-  const title = typeof options.title === 'string' ? options.title : '';
-  const defaultPath = typeof options.defaultPath === 'string' ? options.defaultPath.trim() : '';
-  const filters = Array.isArray(options.filters)
-    ? options.filters.map((rawFilter) => {
-        const filter = recordOf(rawFilter);
-        return {
-          name: typeof filter.name === 'string' && filter.name.trim() ? filter.name : nativeText('Files'),
-          extensions: Array.isArray(filter.extensions)
-            ? filter.extensions.filter((extension): extension is string => typeof extension === 'string' && Boolean(extension.trim()))
-            : [],
-        };
-      })
-    : [];
-  const properties = [
-      options?.directory ? 'openDirectory' : 'openFile',
-      options?.multiple ? 'multiSelections' : null,
-      'createDirectory',
-    ].filter((property): property is NonNullable<OpenDialogOptions['properties']>[number] => typeof property === 'string');
-  const dialogOptions: OpenDialogOptions = {
-    title: title || nativeText(options.directory ? 'Select Folder' : 'Open File'),
-    buttonLabel: nativeText(options.directory ? 'Select Folder' : 'Open'),
-    ...(defaultPath ? { defaultPath } : {}),
-    ...(filters.length > 0 ? { filters } : {}),
-    properties,
-  };
-  const result = browserWindow
-    ? await dialog.showOpenDialog(browserWindow, dialogOptions)
-    : await dialog.showOpenDialog(dialogOptions);
-  if (result.canceled) return null;
-  const grantFilePath = async (filePath: string) => {
-    if (options?.directory || __VARIN_LIGHT_DESKTOP__) return { path: filePath };
-    try {
-      const grant = await (await loadEmbeddedHost()).mintOutsideFileGrant(filePath, { scopes: ['stat', 'read', 'raw'], fsPromises: fsp, path });
-      return { path: grant.path, outsideFileGrant: grant.outsideFileGrant, expiresAt: grant.expiresAt };
-    } catch (error) {
-      log.warn(`[ipc] failed to mint outside file grant: ${errorMessage(error)}`);
-      return { path: filePath };
-    }
-  };
-  if (options?.returnGrant) {
-    if (options?.multiple) {
-      return Promise.all(result.filePaths.map((filePath) => grantFilePath(filePath)));
-    }
-    return result.filePaths[0] ? grantFilePath(result.filePaths[0]) : null;
-  }
-  if (options?.multiple) return result.filePaths;
-  return result.filePaths[0] || null;
-});
-
-ipcMain.handle('varin:file:grant-existing', async (event, filePath) => {
-  if (!isLocalSender(event)) {
-    log.warn(`[ipc] rejected file:grant-existing from non-local origin: ${event.sender?.getURL?.() || '(unknown)'}`);
-    throw new Error('IPC not available for this origin');
-  }
-
-  const targetPath = typeof filePath === 'string' ? filePath.trim() : '';
-  if (!targetPath) {
-    throw new Error('Path is required');
-  }
-
-  const grant = await (await loadEmbeddedHost()).mintOutsideFileGrant(targetPath, { scopes: ['stat', 'read', 'raw'], fsPromises: fsp, path });
-  return {
-    path: grant.path,
-    outsideFileGrant: grant.outsideFileGrant,
-    expiresAt: grant.expiresAt,
-  };
+  }),
+  bootstrap: browserWindow => {
+    const runtime = getWindowRuntimeConfig(browserWindow);
+    return {
+      localOrigin: state.localOrigin || state.sidecarUrl || '',
+      apiBaseUrl: runtime.apiBaseUrl,
+      clientToken: runtime.clientToken,
+      requestHeaders: sanitizeRuntimeRequestHeaders(runtime.requestHeaders),
+      relayHostId: runtime.relayHostId,
+      homeDirectory: resolveLocalWorkspaceHome(),
+      macosMajor: macosMajorVersion(),
+      macVibrancy: process.platform !== 'darwin' || readSettingsRoot().desktopVibrancy !== false,
+      trayEnabled: process.platform !== 'darwin' || readSettingsRoot().desktopMacMenuBarEnabled !== false,
+      locale: desktopLocaleConfigured ? getNativeLocale() : undefined,
+    };
+  },
+  invoke: handleInvoke,
+  nativeFileGrants: !__VARIN_LIGHT_DESKTOP__,
+  grantFile: async filePath => (await loadEmbeddedHost()).mintOutsideFileGrant(filePath, {
+    scopes: ['stat', 'read', 'raw'], fsPromises: fsp, path,
+  }),
 });
 
 // --- Native tray / menu bar ---------------------------------------------------
@@ -4677,7 +4456,7 @@ const focusMainWindowWithThread = async (
     loading: window => !canDeliverWindowNavigation(window),
     activate: focusMainWindowRuntime,
     focus: window => { if (window.isMinimized()) window.restore(); window.show(); window.focus(); },
-    queue: (identity, host) => { pendingDeepLinks.push({ type: 'thread', value: identity.threadId, branchId: identity.branchId, directory: identity.directory || '', runtimeConfig: host }); },
+    queue: (identity, host) => { desktopDeepLinks.queue({ type: 'thread', value: identity.threadId, branchId: identity.branchId, directory: identity.directory || '', runtimeConfig: host }); },
     emit: (window, identity, host) => emitToWindow(window, 'varin:open-thread', { ...identity, apiBaseUrl: host.apiBaseUrl, relayHostId: host.relayHostId }),
   });
 };
@@ -4760,7 +4539,7 @@ registerDesktopWindowLifecycle({
   protocol: DEEP_LINK_PROTOCOL,
   quitState: state,
   isConversationWindow,
-  handleDeepLinks,
+  handleDeepLinks: desktopDeepLinks.receive,
   openMainWindow,
   focusForegroundWindow,
   resolveTraySurface,
@@ -4843,8 +4622,7 @@ app.whenReady().then(async () => {
     url: null,
   });
 
-  const initial = extractInitialDeepLinks();
-  if (initial.length > 0) handleDeepLinks(initial);
+  desktopDeepLinks.receive(desktopDeepLinkArguments(process.argv));
 
   const { initialUrl, localOrigin, bootOutcome, apiBaseUrl, clientToken, requestHeaders, relayHostId } = await resolveInitialUrl();
   await activateMainWindow(initialUrl, localOrigin, bootOutcome, { apiBaseUrl, clientToken, requestHeaders, relayHostId });

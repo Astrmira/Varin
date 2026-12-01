@@ -176,6 +176,9 @@ export const createRecoveryJournalStore = ({
   pathModule = path,
 }: RecoveryJournalStoreOptions) => {
   const queues = createSerialQueues();
+  // Listing one resource can read another resource's journal while it is being
+  // replaced. On Windows the reader's open handle can block the replacement.
+  const journalFiles = createSerialQueues();
   const directoryFor = (workspaceId: string, recoverySessionId: string): string => pathModule.join(
     rootDir,
     assertPathSegment(hostId, 'hostId'),
@@ -185,7 +188,7 @@ export const createRecoveryJournalStore = ({
 
   const readFile = async (filePath: string, journalId: string, expected: ExpectedMatch = {}): Promise<ParsedRecord> => {
     try {
-      const raw = JSON.parse(await fsPromises.readFile(filePath, 'utf8'));
+      const raw = JSON.parse(await journalFiles.run(filePath, () => fsPromises.readFile(filePath, 'utf8')));
       return parseRecord(raw, journalId, { hostId, ...expected });
     } catch (error) {
       if ((error as NodeJS.ErrnoException)?.code === 'ENOENT') return { status: 'missing', journalId };
@@ -227,7 +230,7 @@ export const createRecoveryJournalStore = ({
     const tmp = `${filePath}.${process.pid}.${randomUUID()}.tmp`;
     try {
       await fsPromises.writeFile(tmp, JSON.stringify(record), { encoding: 'utf8', mode: 0o600 });
-      await fsPromises.rename(tmp, filePath);
+      await journalFiles.run(filePath, () => fsPromises.rename(tmp, filePath));
     } catch (error) {
       await fsPromises.unlink(tmp).catch(() => undefined);
       throw error;
@@ -431,7 +434,7 @@ export const createRecoveryJournalStore = ({
         if (current.record.revision !== expectedRevision) {
           return { status: 'conflict', journal: summarize(current.record) };
         }
-        await fsPromises.unlink(found.filePath);
+        await journalFiles.run(found.filePath, () => fsPromises.unlink(found.filePath));
         return { status: 'deleted' };
       });
     },

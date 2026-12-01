@@ -7,7 +7,7 @@ import { expect, it } from 'vitest';
 import { createDocumentAuthority } from '../documents/authority.js';
 import { createAuthorityTestRuntime } from './authority.test-helper.js';
 import { KernelRequestError } from './kernel-error.js';
-import { IntegrationCoordinator } from '../harness/working-state/integration-coordinator.js';
+import { IntegrationCoordinator } from '../workspace/working-state/integration-coordinator.js';
 
 const exec = promisify(execFile);
 

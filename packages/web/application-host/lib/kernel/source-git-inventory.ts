@@ -1,6 +1,6 @@
 import { createHash } from 'node:crypto';
 import { waitForManagedExit, type ManagedSpawn } from '../process/types.js';
-import { isNotGitRepositoryError, isUnbornHeadError, parseGitNullList, parseGitStageList, type BaselineInventory } from '../harness/working-state/workspace-baseline.js';
+import { isNotGitRepositoryError, isUnbornHeadError, parseGitNullList, parseGitStageList, type BaselineInventory } from '../workspace/working-state/workspace-baseline.js';
 /** Read-only Git inventory for native source capture; all processes remain Kernel-owned. */
 export function createSourceGitInventory(options: { spawn: ManagedSpawn; gitBinary: string; env: NodeJS.ProcessEnv }) {
   const abortError = () => new DOMException('Source inventory cancelled', 'AbortError');

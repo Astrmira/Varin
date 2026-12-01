@@ -217,10 +217,7 @@ impl Storage {
     }
     pub(super) fn prepare_named_point_metadata(&self,workspace:&str,root:&str,thread:&str,point:&super::recovery_file_tasks::NamedPoint,grant:&Grant)->Result<Option<Vec<String>>,KernelError>{
         let changes = self.point_changes(workspace, root, thread, grant)?;
-        let existing = self.recovery_operation_get(
-            &json!({"workspaceId":workspace,"operationId":point.operation}),
-            &grant.grant_id,
-        )?;
+        let existing = self.recovery_operation_get(workspace, &point.operation, grant)?;
         if !existing.is_null()
             && (existing["kind"] != "file-point"
                 || existing["threadId"] != thread
@@ -246,10 +243,7 @@ impl Storage {
             "UPDATE recovery_checkpoints SET execution_id=?3 WHERE workspace_id=?1 AND id=?2",
             params![workspace, checkpoint["id"].as_str(), operation],
         )?;
-        let row = self.recovery_operation_get(
-            &json!({"workspaceId":workspace,"operationId":operation}),
-            &grant.grant_id,
-        )?;
+        let row = self.recovery_operation_get(workspace, operation, grant)?;
         if row["state"] != "complete" {
             self.recovery_operation_complete(&json!({"workspaceId":workspace,"operationId":operation,"expectedRevision":row["revision"],"state":"complete","resultJson":json!({"checkpointId":checkpoint["id"]}).to_string()}),&grant.grant_id)?;
         }
@@ -770,10 +764,7 @@ impl Storage {
             let canonical=super::file_resources::resource_path(&admitted,path,grant,true)?;
             if !path_allowed(grant,&canonical){return Err(KernelError::Authorization("Restore path is outside grant scope".into()));}
         }
-        let original = self.recovery_operation_get(
-            &json!({"workspaceId":workspace,"operationId":operation}),
-            &grant.grant_id,
-        )?;
+        let original = self.recovery_operation_get(workspace, operation, grant)?;
         if !original.is_null() {
             if original["kind"] != "file-restore"
                 || original["threadId"] != thread
@@ -861,10 +852,7 @@ impl Storage {
         let pending = files.iter().any(|f| f["status"] == "pending");
         let mut result = json!({"operationId":operation,"status":if pending {"pending"} else if conflicts.is_empty() {"applied"} else if applied.is_empty() {"failed"} else {"partial"},
             "appliedPaths":applied,"conflictPaths":conflicts,"files":files});
-        let row = self.recovery_operation_get(
-            &json!({"workspaceId":workspace,"operationId":operation}),
-            &grant.grant_id,
-        )?;
+        let row = self.recovery_operation_get(workspace, operation, grant)?;
         if let Some(point) = row["data"]["arguments"]["point"].as_str() {
             result["point"] = json!(match (
                 point.strip_prefix("current:"),
@@ -906,10 +894,7 @@ impl Storage {
         grant: &Grant,
         result: Option<Value>,
     ) -> Result<Option<varin_runtime::ExternalReceipt>, KernelError> {
-        let row = self.recovery_operation_get(
-            &json!({"workspaceId":workspace,"operationId":operation}),
-            &grant.grant_id,
-        )?;
+        let row = self.recovery_operation_get(workspace, operation, grant)?;
         if row.is_null() {
             return Ok(None);
         }

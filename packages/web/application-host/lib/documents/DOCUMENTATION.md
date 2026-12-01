@@ -7,6 +7,7 @@ Text editors and workspace text helpers consume DocumentsAPI. `FilesAPI` remains
 Independent resource views reuse this entire protocol. The framework-neutral HTTP client lives in
 `application-client/src/documents-http.ts`; `/api/resource-documents` forwards to the selected managed
 Host's original Documents routes, including watch, dirty-buffer coordination and recovery journals.
+The journal owner orders physical reads and replacements of each journal file. Independent drafts keep their own save and revision checks. This ordering lets Windows close an open journal reader before replacing the file.
 Desktop/Web still use Monaco and mobile uses the document-bound CodeMirror adapter. Resource-scoped
 editors do not advertise local IDE language/debug ownership for a remote document.
 
@@ -108,7 +109,7 @@ the final capture fence, not an atomic filesystem snapshot or content coherence.
 verification belong separately to the Rust capture owner below. Windows/network/unsupported roots still fully recheck
 their directory inventory; no Windows filesystem guarantee is inferred from Linux checks.
 
-`../harness/working-state/source-preparation.ts` captures the selected paths, then supplies the original
+`../workspace/working-state/source-preparation.ts` captures the selected paths, then supplies the original
 physical states to `file.captureBatch` for whole-baseline verification. The Host retains physical modes
 before the Windows Git-index projection; explicit scope files join the same verification and their
 namespace is rechecked afterward.

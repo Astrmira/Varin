@@ -9,7 +9,7 @@ import type { ExternalConversation, ThreadIdentity } from '@varin/application-cl
 import type { AgentRuntimeClient } from './agent-runtime-client.js';
 import type { KernelClient, KernelScopedClient, KernelBlobReadSource } from './kernel-client.js';
 import type { KernelStorageContext } from './storage-adapter.js';
-import type { WorkspaceWorkingStateRootAccess } from '../harness/working-state/types.js';
+import type { WorkspaceWorkingStateRootAccess } from '../workspace/working-state/types.js';
 import type { WebMaterialStore } from '../harness/web-materials.js';
 import type { LiveSourceResolver } from './live-source.js';
 import type { KernelBranchState, LaunchSource, ToolOrigin, MaterialRetention, KernelObjectSlice } from './protocol.generated.js';

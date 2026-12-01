@@ -44,6 +44,7 @@ vi.mock('@/components/ui/dialog', () => ({ Dialog: ({ open, children }: React.Pr
   DialogContent: ({ children }: React.PropsWithChildren) => <div>{children}</div>, DialogHeader: ({ children }: React.PropsWithChildren) => <div>{children}</div>, DialogTitle: ({ children }: React.PropsWithChildren) => <h2>{children}</h2>, DialogDescription: ({ children }: React.PropsWithChildren) => <p>{children}</p>,
 }));
 import { RemoteInstancesPage } from './RemoteInstancesPage';
+import { SshConnectionLogs } from './SshConnectionLogs';
 
 let root: Root, container: HTMLDivElement;
 const existing: DesktopHostsConfig = { hosts: [{ id: 'kept', label: 'Existing resource', url: 'https://existing.example', apiUrl: 'https://existing.example' }], defaultHostId: 'kept', initialHostChoiceCompleted: false };
@@ -63,6 +64,26 @@ beforeEach(() => {
   container = document.createElement('div'); document.body.append(container); root = createRoot(container);
 });
 afterEach(() => { act(() => root.unmount()); container.remove(); vi.unstubAllGlobals(); });
+
+it('reads SSH logs once on open and discards a pending result when the connection owner changes', async () => {
+  Object.defineProperty(document, 'visibilityState', { value: 'visible', configurable: true });
+  let finishOldRead!: (lines: string[]) => void;
+  const readOld = vi.fn(() => new Promise<string[]>(resolve => { finishOldRead = resolve; }));
+  const readNew = vi.fn(async () => ['new owner output']);
+  const clear = vi.fn(async () => {});
+  const open = () => button('settings.remoteInstances.page.actions.logs').click();
+
+  await act(async () => root.render(<SshConnectionLogs key="old" connectionId="same-id" label="Old Host" readLogs={readOld} clearLogs={clear} />));
+  await act(async () => open());
+  expect(readOld).toHaveBeenCalledExactlyOnceWith('same-id');
+
+  await act(async () => root.render(<SshConnectionLogs key="new" connectionId="same-id" label="New Host" readLogs={readNew} clearLogs={clear} />));
+  expect(container.querySelector('aside')).toBeNull();
+  await act(async () => open());
+  await act(async () => finishOldRead(['old owner output']));
+  expect(readNew).toHaveBeenCalledExactlyOnceWith('same-id');
+  expect(container.querySelector('pre')?.textContent).toBe('new owner output');
+});
 
 it('cannot replace an unread Host connection collection, then preserves the loaded baseline on add', async () => {
   let finish!: (value: DesktopHostsConfig) => void;

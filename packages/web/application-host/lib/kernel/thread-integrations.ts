@@ -2,7 +2,7 @@
 import { createHash, randomUUID } from 'node:crypto';
 import { isDeepStrictEqual } from 'node:util';
 import type { ThreadIntegrationCommand, ThreadIntegrationState, ThreadIdentity } from '@varin/application-client';
-import type { IntegrationCoordinator, IntegrationOperationReceipt, IntegrationPlanInput } from '../harness/working-state/integration-coordinator.js';
+import type { IntegrationCoordinator, IntegrationOperationReceipt, IntegrationPlanInput } from '../workspace/working-state/integration-coordinator.js';
 import type { IntegrationOperationBinding } from '../recovery/durable-file-operation.js';
 import type { ManagedSourceServiceHandler } from '../harness/managed-remote-types.js';
 import type { HostJobPending } from './protocol.generated.js';

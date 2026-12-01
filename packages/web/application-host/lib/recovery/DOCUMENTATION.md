@@ -67,6 +67,8 @@ Inspect reads only path metadata; opening a file reads the current physical file
 create a checkpoint. Large text is paged at UTF-8 boundaries and the viewer checks versions before
 appending. Restore history is separately paged, and storage details are requested from the original
 resource Host only when opened.
+Storage decodes recovery operation lookup, listing and branch lookup once at the protocol boundary.
+Each read uses the admitted workspace and operation identity when selecting retained files and references.
 The Host uses Documents barriers for the affected registered paths, preserves unsaved drafts as
 per-file results, and lets clean files proceed. File-only recovery keeps the conversation active.
 

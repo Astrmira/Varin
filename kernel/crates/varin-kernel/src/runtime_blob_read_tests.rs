@@ -58,6 +58,29 @@ impl Fixture {
 }
 
 #[test]
+fn blob_upload_retains_the_original_stream_after_a_mismatched_completion() {
+    let mut f = Fixture::new();
+    f.short("storage.putBlob.begin", json!({
+        "operationId": "upload", "streamId": "body", "workspaceId": "workspace", "byteLength": 4,
+    }), Some("writer"));
+    f.short("storage.putBlob.chunk", json!({
+        "streamId": "body", "sequence": 0, "bytesBase64": BASE64.encode(b"body"),
+    }), Some("writer"));
+    let mismatch = Fixture::request("storage.putBlob.finish", json!({
+        "operationId": "other-upload", "streamId": "body", "workspaceId": "workspace",
+    }), Some("writer"));
+    assert!(matches!(f.kernel.handle(&mismatch, Arc::new(AtomicBool::new(false)), &f.tx), Err(KernelError::Authorization(_))));
+    let receipt = f.short("storage.putBlob.finish", json!({
+        "operationId": "upload", "streamId": "body", "workspaceId": "workspace",
+    }), Some("writer"));
+    let replay = f.short("storage.putBlob.finish", json!({
+        "operationId": "upload", "streamId": "reconnected-body", "workspaceId": "workspace",
+    }), Some("writer"));
+    assert_eq!(receipt["byteLength"], 4);
+    assert_eq!(receipt, replay);
+}
+
+#[test]
 fn physical_file_range_hashes_off_actor_and_honors_cancellation() {
     let mut f = Fixture::new();
     fs::write(f.work().join("body"), "第一🙂行").unwrap();

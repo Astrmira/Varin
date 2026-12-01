@@ -1,5 +1,4 @@
 import React from 'react';
-import { runtimeFetch } from '@varin/application-client';
 import { useI18n, type Locale } from '@/lib/i18n';
 import { useUIStore } from '@/stores/useUIStore';
 import { reportSettingsSaveState, updateDesktopSettings } from '@/lib/persistence';
@@ -7,20 +6,12 @@ import { readStoredLocale } from '@/lib/i18n/runtime';
 import { isDesktopShell, isWebRuntime } from '@/lib/desktop';
 import { useDeviceInfo } from '@/lib/device';
 import { usePwaDetection } from '@/hooks/usePwaDetection';
-import { normalizeMobileKeyboardMode, supportsMobileKeyboardResizeContent, type MobileKeyboardMode } from '@/lib/mobileKeyboardMode';
+import { DEFAULT_PWA_INSTALL_NAME, usePwaInstallPreferences } from '@/hooks/usePwaInstallPreferences';
+import { supportsMobileKeyboardResizeContent, type MobileKeyboardMode } from '@/lib/mobileKeyboardMode';
 import { getStoredMobileLayoutPreference, setStoredMobileLayoutPreference, type MobileLayoutPreference } from '@/lib/mobileLayoutPreference';
 import { After, Btn, Chip, CommitField, Page, Row, Section, Seg, Select, Sw, UnitBar } from '@/components/sections/shared/kit';
 import { SettingsScopeLabel } from '@/components/sections/shared/SettingsScope';
 import { useDesktopNetwork } from '@/components/sections/varin/useDesktopNetwork';
-
-const DEFAULT_PWA_INSTALL_NAME = 'Varin - Agent Workspace';
-type Orientation = 'system' | 'portrait' | 'landscape';
-type PwaWindow = Window & {
-  __VARIN_SET_PWA_INSTALL_NAME__?: (value: string) => string;
-  __VARIN_SET_PWA_ORIENTATION__?: (value: Orientation) => Orientation;
-  __VARIN_UPDATE_PWA_MANIFEST__?: () => void;
-};
-const orientationOf = (value: unknown): Orientation => (value === 'portrait' || value === 'landscape' ? value : 'system');
 
 /** 通用: language and time formats, how the app starts and how it is installed. */
 export function GeneralPage() {
@@ -41,40 +32,7 @@ export function GeneralPage() {
   const showKeyboard = web && supportsMobileKeyboardResizeContent();
   const showMobileLayout = isMobile && web;
   const [mobileLayout, setMobileLayout] = React.useState<MobileLayoutPreference>(() => getStoredMobileLayoutPreference());
-  const [installName, setInstallName] = React.useState('');
-  const [orientation, setOrientation] = React.useState<Orientation>('system');
-
-  React.useEffect(() => {
-    if (!showInstallName && !showOrientation && !showKeyboard) return;
-    let cancelled = false;
-    void runtimeFetch('/api/config/settings', { headers: { Accept: 'application/json' }, cache: 'no-store' })
-      .then(response => (response.ok ? response.json() : {}))
-      .catch(() => ({}))
-      .then((settings: Record<string, unknown>) => {
-        if (cancelled) return;
-        const raw = typeof settings.pwaAppName === 'string' ? settings.pwaAppName.trim().replace(/\s+/g, ' ').slice(0, 64) : '';
-        setInstallName(raw || DEFAULT_PWA_INSTALL_NAME);
-        setOrientation(orientationOf(settings.pwaOrientation));
-        if (showKeyboard) setKeyboardMode(normalizeMobileKeyboardMode(settings.mobileKeyboardMode));
-      });
-    return () => { cancelled = true; };
-  }, [setKeyboardMode, showInstallName, showKeyboard, showOrientation]);
-
-  const applyInstallName = async (value: string) => {
-    const normalized = value.trim().replace(/\s+/g, ' ').slice(0, 64);
-    await updateDesktopSettings({ pwaAppName: normalized });
-    const win = window as PwaWindow;
-    if (typeof win.__VARIN_SET_PWA_INSTALL_NAME__ === 'function') { setInstallName(win.__VARIN_SET_PWA_INSTALL_NAME__(normalized)); return; }
-    setInstallName(normalized || DEFAULT_PWA_INSTALL_NAME);
-    win.__VARIN_UPDATE_PWA_MANIFEST__?.();
-  };
-  const applyOrientation = async (value: Orientation) => {
-    setOrientation(value);
-    await updateDesktopSettings({ pwaOrientation: value });
-    const win = window as PwaWindow;
-    if (typeof win.__VARIN_SET_PWA_ORIENTATION__ === 'function') { setOrientation(win.__VARIN_SET_PWA_ORIENTATION__(value)); return; }
-    win.__VARIN_UPDATE_PWA_MANIFEST__?.();
-  };
+  const { installName, orientation, applyInstallName, applyOrientation } = usePwaInstallPreferences(showInstallName || showOrientation);
 
   const desktopTag = <Chip tiny>{t('settings.kit.desktopOnly')}</Chip>;
   const startup = desktop.isLocalDesktop && (desktop.launchAtLoginSupported || desktop.minimizeToTraySupported || desktop.isMacDesktop);
