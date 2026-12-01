@@ -9,7 +9,6 @@ import { resetRunDebugServices } from '@/lib/run-debug/session';
 import { resetAgentEditorCoordination } from '@/lib/agent-editor/session';
 import { resetEditorWorkbenchForRuntimeSwitch } from '@/lib/workbench/editors/session';
 import { resetIdeWorkbenchLayoutForRuntimeSwitch } from '@/lib/workbench/ide-layout';
-import { useFileSearchStore } from '@/stores/useFileSearchStore';
 import { useProjectsStore } from '@/stores/useProjectsStore';
 import { useTerminalStore } from '@/stores/useTerminalStore';
 import { useUIStore } from '@/stores/useUIStore';
@@ -20,7 +19,6 @@ export const resetAppForRuntimeEndpointChange = (detail: RuntimeEndpointChangedD
   disposeTerminalInputTransport();
   useTerminalStore.getState().clearAll();
   useProjectsStore.getState().resetForRuntimeSwitch();
-  useFileSearchStore.getState().resetForRuntimeSwitch();
   useFilesExplorerStore.getState().resetForRuntimeSwitch(detail.runtimeKey);
   resetEditorWorkbenchForRuntimeSwitch(detail.runtimeKey);
   resetIdeWorkbenchLayoutForRuntimeSwitch();

@@ -29,7 +29,7 @@ const searchFilesMock = vi.fn(() => {
   return request.promise;
 });
 
-const { useFileSearchStore } = await import('./useFileSearchStore');
+const { getFileSearch } = await import('./file-search');
 
 const hit = (path: string) => ({
   extension: path.split('.').pop()?.toLowerCase(),
@@ -38,7 +38,7 @@ const hit = (path: string) => ({
   relativePath: path.replace(/^\/project(?:::nested)?\/?/, ''),
 });
 
-describe('useFileSearchStore', () => {
+describe('getFileSearch', () => {
   beforeEach(() => {
     previousFetch = globalThis.fetch;
     fixtureFetch.mockClear();
@@ -49,11 +49,6 @@ describe('useFileSearchStore', () => {
     registerRuntimeAPIs({
       files: { search: searchFilesMock },
     } as unknown as RuntimeAPIs);
-    useFileSearchStore.setState({
-      cache: {},
-      cacheKeys: [],
-      inFlight: {},
-    });
   });
 
   afterEach(async () => {
@@ -72,80 +67,54 @@ describe('useFileSearchStore', () => {
     }
   });
 
-  test('does not cache a stale in-flight search after invalidation', async () => {
-    const searchPromise = useFileSearchStore.getState().searchFiles('/project', 'foo');
-    expect(Object.keys(useFileSearchStore.getState().inFlight)).toHaveLength(1);
-
-    useFileSearchStore.getState().invalidateDirectory('/project');
-    expect(Object.keys(useFileSearchStore.getState().inFlight)).toHaveLength(0);
-
-    searchRequests[0].resolve([{ path: '/project/stale.ts' }]);
-    await searchPromise;
-
-    expect(useFileSearchStore.getState().cache).toEqual({});
-    expect(useFileSearchStore.getState().cacheKeys).toEqual([]);
-  });
-
-  test('does not notify subscribers when stale search handlers make no state change', async () => {
-    const searchPromise = useFileSearchStore.getState().searchFiles('/project', 'foo');
-    useFileSearchStore.getState().invalidateDirectory('/project');
-
-    let updateCount = 0;
-    const unsubscribe = useFileSearchStore.subscribe(() => {
-      updateCount += 1;
-    });
-
-    searchRequests[0].resolve([{ path: '/project/stale.ts' }]);
-    await searchPromise;
-    unsubscribe();
-
-    expect(updateCount).toBe(0);
-  });
-
   test('does not let a stale request remove a newer in-flight search', async () => {
-    const stalePromise = useFileSearchStore.getState().searchFiles('/project', 'foo');
-    useFileSearchStore.getState().invalidateDirectory('/project');
-    const freshPromise = useFileSearchStore.getState().searchFiles('/project', 'foo');
+    const stalePromise = getFileSearch().searchFiles('/project', 'foo');
+    getFileSearch().invalidateDirectory('/project');
+    const freshPromise = getFileSearch().searchFiles('/project', 'foo');
 
     searchRequests[0].resolve([{ path: '/project/stale.ts' }]);
     await stalePromise;
 
-    expect(Object.keys(useFileSearchStore.getState().inFlight)).toHaveLength(1);
+    const shared = getFileSearch().searchFiles('/project', 'foo');
+    expect(searchRequests).toHaveLength(2);
 
     searchRequests[1].resolve([{ path: '/project/fresh.ts' }]);
-    await freshPromise;
-
-    const cacheEntries = Object.values(useFileSearchStore.getState().cache);
-    expect(cacheEntries).toHaveLength(1);
-    expect(cacheEntries[0]?.files).toEqual([hit('/project/fresh.ts')]);
+    expect(await freshPromise).toEqual([hit('/project/fresh.ts')]);
+    expect(await shared).toEqual([hit('/project/fresh.ts')]);
+    expect(await getFileSearch().searchFiles('/project', 'foo')).toEqual([hit('/project/fresh.ts')]);
   });
 
   test('keeps directory and query separators from colliding in cache keys', async () => {
-    const firstPromise = useFileSearchStore.getState().searchFiles('/project::nested', 'foo');
+    const firstPromise = getFileSearch().searchFiles('/project::nested', 'foo');
     searchRequests[0].resolve([{ path: '/project::nested/first.ts' }]);
     await firstPromise;
 
-    const secondPromise = useFileSearchStore.getState().searchFiles('/project', 'nested::foo');
+    const secondPromise = getFileSearch().searchFiles('/project', 'nested::foo');
     expect(searchRequests).toHaveLength(2);
 
     searchRequests[1].resolve([{ path: '/project/second.ts' }]);
     expect(await secondPromise).toEqual([hit('/project/second.ts')]);
   });
 
-  test('isolates cache and in-flight ownership by runtime', async () => {
-    const firstPromise = useFileSearchStore.getState().searchFiles('/project', 'foo');
+  test('retires in-flight results and cached entries with the original connection', async () => {
+    const firstSearch = getFileSearch().searchFiles;
+    const firstPromise = firstSearch('/project', 'foo');
+    const firstRejects = expect(firstPromise).rejects.toMatchObject({ name: 'AbortError' });
     switchRuntimeEndpoint({ apiBaseUrl: 'http://runtime-b.local', runtimeKey: 'runtime-b' });
-    const secondPromise = useFileSearchStore.getState().searchFiles('/project', 'foo');
+    const secondPromise = getFileSearch().searchFiles('/project', 'foo');
     expect(searchRequests).toHaveLength(2);
 
     searchRequests[1].resolve([{ path: '/project/runtime-b.ts' }]);
     expect(await secondPromise).toEqual([hit('/project/runtime-b.ts')]);
     searchRequests[0].resolve([{ path: '/project/runtime-a.ts' }]);
-    await firstPromise;
-
+    await firstRejects;
+    await expect(firstSearch('/project', 'foo')).rejects.toMatchObject({ name: 'AbortError' });
+    expect(await getFileSearch().searchFiles('/project', 'foo')).toEqual([hit('/project/runtime-b.ts')]);
     switchRuntimeEndpoint({ apiBaseUrl: 'http://runtime-b.local', runtimeKey: 'runtime-b' });
-    expect(await useFileSearchStore.getState().searchFiles('/project', 'foo')).toEqual([hit('/project/runtime-b.ts')]);
-    expect(searchRequests).toHaveLength(2);
+    const reconnected = getFileSearch().searchFiles('/project', 'foo');
+    expect(searchRequests).toHaveLength(3);
+    searchRequests[2].resolve([{ path: '/project/current.ts' }]);
+    expect(await reconnected).toEqual([hit('/project/current.ts')]);
   });
 });
 

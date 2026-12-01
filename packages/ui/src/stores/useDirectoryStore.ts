@@ -3,7 +3,7 @@ import { devtools } from 'zustand/middleware';
 import { getDesktopHomeDirectory, isDesktopLocalOriginActive } from '@/lib/desktop';
 import { subscribeRuntimeEndpointChanged } from '@varin/application-client';
 import { updateDesktopSettings } from '@/lib/persistence';
-import { useFileSearchStore } from '@/stores/useFileSearchStore';
+import { getFileSearch } from '@/lib/file-search';
 import { streamDebugEnabled } from '@/stores/utils/streamDebug';
 import { getDeferredSafeStorage } from './utils/safeStorage';
 
@@ -35,7 +35,7 @@ const initialHasPersistedDirectory =
 
 const invalidateFileSearchCache = (scope?: string | null) => {
   try {
-    useFileSearchStore.getState().invalidateDirectory(scope);
+    getFileSearch().invalidateDirectory(scope);
   } catch (error) {
     console.warn('Failed to invalidate file search cache:', error);
   }

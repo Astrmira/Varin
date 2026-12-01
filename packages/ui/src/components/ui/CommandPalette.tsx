@@ -18,7 +18,7 @@ import {
 import { useUIStore } from '@/stores/useUIStore';
 import { useThreadStore } from '@/stores/useThreadStore';
 import { useDirectoryStore } from '@/stores/useDirectoryStore';
-import { useFileSearchStore } from '@/stores/useFileSearchStore';
+import { useFileSearch } from '@/lib/file-search';
 import { useDeviceInfo } from '@/lib/device';
 import { useDebouncedValue } from '@/hooks/useDebouncedValue';
 import { useProjectFileLocation } from '@/hooks/useProjectFileLocation';
@@ -110,7 +110,7 @@ export const CommandPalette: React.FC<{ fileOpenTarget?: 'context' | 'editor' }>
   const projects = useProjectsStore((s) => s.projects);
   const fileContext = useProjectFileLocation(isCommandPaletteOpen);
   const effectiveDirectory = fileContext.root;
-  const searchFiles = useFileSearchStore((s) => s.searchFiles);
+  const searchFiles = useFileSearch();
   const { documents } = useRuntimeAPIs();
   const { isMobile } = useDeviceInfo();
   const mcpInstalled = true;

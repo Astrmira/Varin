@@ -3,7 +3,7 @@ import React from 'react';
 import { useProjectFileLocation, type ProjectFileContext } from '@/hooks/useProjectFileLocation';
 import { projectFileOperations, projectRelativePath } from '@/lib/projectFileOperations';
 import { openProjectResourceFile, resolveProjectEditorWorkspace } from '@/lib/workbench/editors/resource-workspace';
-import { getRuntimeKey, type FilesAPI } from '@varin/application-client';
+import { getHostSessionResource, getRuntimeEndpointGeneration, subscribeRuntimeEndpointChanged, type FilesAPI } from '@varin/application-client';
 
 import { toast } from '@/components/ui';
 import {
@@ -48,7 +48,7 @@ import {
   openWorkbenchEditor,
   renameWorkbenchResourcePrefix,
 } from '@/lib/workbench/editors/session';
-import { useFileSearchStore } from '@/stores/useFileSearchStore';
+import { useFileSearch } from '@/lib/file-search';
 import { useFilesExplorerStore } from '@/stores/useFilesExplorerStore';
 import { useUIStore } from '@/stores/useUIStore';
 import { useGitStatus, useGitStore } from '@/stores/useGitStore';
@@ -128,56 +128,48 @@ const shouldIgnorePath = (path: string): boolean => {
 // (the component remounts but the Map is module-scoped) — without this, every
 // sidebar reopen would re-list every expanded directory.
 //
-// LRU by touchedAt; cap is generous because large repos can have hundreds
+// LRU by root access; large repos can have hundreds
 // of expanded directories and each FileNode is small (~80 bytes). Stale
 // roots are evicted on the next touch.
 type FileTreeCache = {
   childrenByDir: Record<string, FileNode[]>;
   loadErrorsByDir: Record<string, string>;
   loadedDirs: Set<string>;
-  touchedAt: number;
 };
 const FILE_TREE_CACHE_MAX_ROOTS = 8;
-const fileTreeCacheByRoot = new Map<string, FileTreeCache>();
-const fileTreeCacheKey = (root: string): string => JSON.stringify([getRuntimeKey(), root]);
+const fileTreeOwner = Symbol('Host file tree cache');
+const getFileTreeCache = () => getHostSessionResource(fileTreeOwner, signal => {
+  const entries = new Map<string, FileTreeCache>();
+  signal.addEventListener('abort', () => entries.clear(), { once: true });
+  return entries;
+});
 
-const touchCache = (root: string): FileTreeCache | null => {
-  const key = fileTreeCacheKey(root);
-  const entry = fileTreeCacheByRoot.get(key);
+const touchCache = (entries: Map<string, FileTreeCache>, key: string): FileTreeCache | null => {
+  const entry = entries.get(key);
   if (!entry) return null;
-  entry.touchedAt = Date.now();
   // Touch on read promotes the key to the end of the Map's iteration order,
   // so the oldest (front) entry is the next eviction candidate.
-  fileTreeCacheByRoot.delete(key);
-  fileTreeCacheByRoot.set(key, entry);
+  entries.delete(key);
+  entries.set(key, entry);
   return entry;
 };
 
-const getOrCreateCache = (root: string): FileTreeCache => {
-  const key = fileTreeCacheKey(root);
-  const existing = fileTreeCacheByRoot.get(key);
-  if (existing) {
-    existing.touchedAt = Date.now();
-    return existing;
-  }
-  if (fileTreeCacheByRoot.size >= FILE_TREE_CACHE_MAX_ROOTS) {
-    const oldest = fileTreeCacheByRoot.keys().next().value;
+const getOrCreateCache = (entries: Map<string, FileTreeCache>, key: string): FileTreeCache => {
+  const existing = entries.get(key);
+  if (existing) return existing;
+  if (entries.size >= FILE_TREE_CACHE_MAX_ROOTS) {
+    const oldest = entries.keys().next().value;
     if (oldest !== undefined) {
-      fileTreeCacheByRoot.delete(oldest);
+      entries.delete(oldest);
     }
   }
   const created: FileTreeCache = {
     childrenByDir: {},
     loadErrorsByDir: {},
     loadedDirs: new Set(),
-    touchedAt: Date.now(),
   };
-  fileTreeCacheByRoot.set(key, created);
+  entries.set(key, created);
   return created;
-};
-
-const dropCacheForRoot = (root: string): void => {
-  fileTreeCacheByRoot.delete(fileTreeCacheKey(root));
 };
 
 const getFileIcon = (filePath: string, extension?: string): React.ReactNode => {
@@ -446,8 +438,9 @@ const MemoizedFileRow = React.memo(FileRow, areFileRowPropsEqual);
 type SidebarFilesTreeProps = { onEditorOpen?(): void; openTarget?: 'context' | 'editor' };
 export const SidebarFilesTree: React.FC<SidebarFilesTreeProps> = props => {
   const context = useProjectFileLocation(); const { t } = useI18n();
+  const generation = React.useSyncExternalStore(subscribeRuntimeEndpointChanged, getRuntimeEndpointGeneration, getRuntimeEndpointGeneration);
   if (context.remote && !context.location) return <div className="p-2 typography-meta" role={context.error ? 'alert' : 'status'}>{context.error ?? t('common.loading')}{context.error && <Button variant="ghost" size="sm" onClick={context.retry}>{t('common.retry')}</Button>}</div>;
-  return <SidebarFilesTreeContent key={context.key} {...props} fileContext={context} />;
+  return <SidebarFilesTreeContent key={JSON.stringify([generation, context.key])} {...props} fileContext={context} />;
 };
 const SidebarFilesTreeContent: React.FC<SidebarFilesTreeProps & { fileContext: ProjectFileContext }> = ({ onEditorOpen, openTarget = 'context', fileContext }) => {
   const { t } = useI18n();
@@ -463,9 +456,10 @@ const SidebarFilesTreeContent: React.FC<SidebarFilesTreeProps & { fileContext: P
   const currentDirectory = fileContext.root;
   const root = normalizePath(currentDirectory.trim());
   const cacheRoot = fileContext.remote ? fileContext.key : root;
+  const fileTreeCache = getFileTreeCache();
   const showHidden = useDirectoryShowHidden();
   const showGitignored = useFilesViewShowGitignored();
-  const searchFiles = useFileSearchStore((state) => state.searchFiles);
+  const searchFiles = useFileSearch();
   const openContextFile = useUIStore((state) => state.openContextFile);
   const gitDirectory = React.useMemo(() => fileContext.location ? projectGitFileLocation(fileContext.location) : currentDirectory, [fileContext.location, currentDirectory]);
   const gitStatus = useGitStatus(gitDirectory ?? null);
@@ -487,8 +481,7 @@ const SidebarFilesTreeContent: React.FC<SidebarFilesTreeProps & { fileContext: P
   const mounted = React.useRef(true);
   React.useEffect(() => { mounted.current = true; return () => { mounted.current = false; }; }, []);
 
-  // Hydrate the per-root cache on mount or root change. The cache is
-  // module-scoped so it survives close-and-reopen of the right sidebar;
+  // Hydrate the Host's per-root cache when reopening the right sidebar.
   // expanded paths are already persisted by the Explorer store, so
   // combining the two means the tree re-paints with cached data instead
   // of blanking out and re-listing every directory.
@@ -499,7 +492,7 @@ const SidebarFilesTreeContent: React.FC<SidebarFilesTreeProps & { fileContext: P
       loadedDirsRef.current = new Set();
       return;
     }
-    const cached = touchCache(cacheRoot);
+    const cached = touchCache(fileTreeCache, cacheRoot);
     if (cached) {
       // Shallow-clone so the state and cache hold independent references.
       // This protects the cache from accidental in-place mutation of state
@@ -512,22 +505,20 @@ const SidebarFilesTreeContent: React.FC<SidebarFilesTreeProps & { fileContext: P
       setLoadErrorsByDir({});
       loadedDirsRef.current = new Set();
     }
-  }, [root, cacheRoot]);
+  }, [root, cacheRoot, fileTreeCache]);
 
-  // Mirror local state into the per-root cache. Don't bump touchedAt here:
-  // writes are frequent and the LRU should reflect user attention, not
-  // background re-renders.
+  // Update the saved view without changing the cache's access order.
   React.useEffect(() => {
     if (!root) return;
-    const cache = getOrCreateCache(cacheRoot);
+    const cache = getOrCreateCache(fileTreeCache, cacheRoot);
     cache.childrenByDir = childrenByDir;
-  }, [root, cacheRoot, childrenByDir]);
+  }, [root, cacheRoot, fileTreeCache, childrenByDir]);
 
   React.useEffect(() => {
     if (!root) return;
-    const cache = getOrCreateCache(cacheRoot);
+    const cache = getOrCreateCache(fileTreeCache, cacheRoot);
     cache.loadErrorsByDir = loadErrorsByDir;
-  }, [root, cacheRoot, loadErrorsByDir]);
+  }, [root, cacheRoot, fileTreeCache, loadErrorsByDir]);
 
   // The ref's contents must be persisted to the cache so a remount (e.g.
   // close-and-reopen of the right sidebar) skips re-listing already-known
@@ -536,9 +527,9 @@ const SidebarFilesTreeContent: React.FC<SidebarFilesTreeProps & { fileContext: P
   // `loadDirectory` and isn't tracked by React otherwise.
   React.useEffect(() => {
     if (!root) return;
-    const cache = getOrCreateCache(cacheRoot);
+    const cache = getOrCreateCache(fileTreeCache, cacheRoot);
     cache.loadedDirs = new Set(loadedDirsRef.current);
-  }, [root, cacheRoot, childrenByDir, loadErrorsByDir]);
+  }, [root, cacheRoot, fileTreeCache, childrenByDir, loadErrorsByDir]);
 
   // Drop the cache entry for this root on unmount when no data was loaded
   // (e.g. user opened the tab and immediately switched projects before any
@@ -546,11 +537,11 @@ const SidebarFilesTreeContent: React.FC<SidebarFilesTreeProps & { fileContext: P
   // rehydrates instantly.
   React.useEffect(() => () => {
     if (!root) return;
-    const cache = fileTreeCacheByRoot.get(fileTreeCacheKey(cacheRoot));
+    const cache = fileTreeCache.get(cacheRoot);
     if (cache && cache.loadedDirs.size === 0 && Object.keys(cache.childrenByDir).length === 0) {
-      dropCacheForRoot(cacheRoot);
+      fileTreeCache.delete(cacheRoot);
     }
-  }, [root, cacheRoot]);
+  }, [root, cacheRoot, fileTreeCache]);
 
   const EMPTY_PATHS: string[] = React.useMemo(() => [], []);
   const EMPTY_CONTEXT_TABS: Array<{ mode: string; targetPath: string | null }> = React.useMemo(() => [], []);

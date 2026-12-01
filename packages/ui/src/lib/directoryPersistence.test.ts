@@ -23,8 +23,8 @@ vi.mock('@/lib/desktop', () => ({
   getDesktopHomeDirectory: runtime.desktopHome,
 }));
 vi.mock('@/lib/persistence', () => ({ updateDesktopSettings: runtime.save }));
-vi.mock('@/stores/useFileSearchStore', () => ({
-  useFileSearchStore: { getState: () => ({ invalidateDirectory: () => {} }) },
+vi.mock('@/lib/file-search', () => ({
+  getFileSearch: () => ({ invalidateDirectory: () => {} }),
 }));
 
 const deferred = <T>() => {

@@ -1,4 +1,4 @@
-import { createResourceFilesHttpAPI, type FilesAPI, type ResourceFileLocation, type ResourceFileResult } from '@varin/application-client';
+import { createResourceFilesHttpAPI, getActiveHostSession, type FilesAPI, type ResourceFileCommand, type ResourceFileLocation, type ResourceFileResult } from '@varin/application-client';
 const normalized = (path: string) => path.replace(/\\/g, '/').replace(/\/+$/, '');
 export function projectRelativePath(location: ResourceFileLocation, path: string): string {
   const root = normalized(location.root), value = normalized(path);
@@ -11,25 +11,33 @@ export const projectAbsolutePath = (location: ResourceFileLocation, resourceId: 
 /** Adapts the existing tree's operations to its original Files/Documents owner. */
 export function projectFileOperations(location: ResourceFileLocation): Pick<FilesAPI, 'listDirectory' | 'createDirectory' | 'rename' | 'delete' | 'downloadFile'> {
   const api = createResourceFilesHttpAPI();
+  const owner = getActiveHostSession().controller.signal;
+  const request = async (command: ResourceFileCommand, callerSignal?: AbortSignal) => {
+    const signal = callerSignal ? AbortSignal.any([owner, callerSignal]) : owner;
+    signal.throwIfAborted();
+    const result = await api.request({ ...location, command }, signal);
+    signal.throwIfAborted();
+    return result;
+  };
   return {
     async listDirectory(path) {
       const entries: Awaited<ReturnType<FilesAPI['listDirectory']>>['entries'] = [];
       let cursor: string | undefined;
       do {
-        const response = await api.request({ ...location, command: { kind: 'list', path: projectRelativePath(location, path), ...(cursor ? { cursor } : {}) } });
+        const response = await request({ kind: 'list', path: projectRelativePath(location, path), ...(cursor ? { cursor } : {}) });
         if (response.kind !== 'list') throw new Error('Source directory listing is unavailable');
         entries.push(...response.page.entries.map(entry => ({ name: entry.name, path: projectAbsolutePath(location, entry.path), isDirectory: entry.kind === 'directory' })));
         cursor = response.page.nextCursor ?? undefined;
       } while (cursor);
       return { directory: path, entries };
     },
-    async createDirectory(path) { await api.request({ ...location, command: { kind: 'mkdir', path: projectRelativePath(location, path) } }); return { success: true, path }; },
-    async rename(path, destination) { await api.request({ ...location, command: { kind: 'rename', path: projectRelativePath(location, path), destination: projectRelativePath(location, destination), key: crypto.randomUUID() } }); return { success: true, path: destination }; },
-    async delete(path) { await api.request({ ...location, command: { kind: 'remove', path: projectRelativePath(location, path), key: crypto.randomUUID() } }); return { success: true }; },
+    async createDirectory(path) { await request({ kind: 'mkdir', path: projectRelativePath(location, path) }); return { success: true, path }; },
+    async rename(path, destination) { await request({ kind: 'rename', path: projectRelativePath(location, path), destination: projectRelativePath(location, destination), key: crypto.randomUUID() }); return { success: true, path: destination }; },
+    async delete(path) { await request({ kind: 'remove', path: projectRelativePath(location, path), key: crypto.randomUUID() }); return { success: true }; },
     async downloadFile(path, options) {
       const chunks: Uint8Array<ArrayBuffer>[] = []; let first: Extract<ResourceFileResult, { kind: 'bytes' }> | undefined, offset = 0;
       for (;;) {
-        const response = await api.request({ ...location, command: { kind: 'bytes', path: projectRelativePath(location, path), offset } }, options?.signal);
+        const response = await request({ kind: 'bytes', path: projectRelativePath(location, path), offset }, options?.signal);
         if (response.kind !== 'bytes') throw new Error('Source file content is unavailable');
         first ??= response;
         if (first.version !== response.version || first.byteLength !== response.byteLength) throw new Error('Source file changed while downloading');

@@ -45,6 +45,7 @@ The workbench is a replaceable UI layer over shared client kernels and Host serv
   - Mobile & small embeds: [CodeMirror](../packages/ui/src/lib/codemirror/DOCUMENTATION.md) (official IDE does not target mobile).
   - [Agent/editor bridge](../packages/ui/src/lib/agent-editor/DOCUMENTATION.md): Captures selections/diffs/diagnostics from visible views only; accepted agent patches land as dirty buffers requiring explicit save.
 - **Provider resolution**: Enabled declarations → explicit association → filename/language + priority → text fallback (pinned providers like Git diff/browser never become default).
+- **File navigation**: Filename search and file-tree caches belong to the active Host session. The file tree retains expanded directories when its panel is reopened within that session. A project file operation keeps the original connection across paginated reads and stops when the connection retires.
 
 ## Conversation Continuity & Shared Navigation
 
