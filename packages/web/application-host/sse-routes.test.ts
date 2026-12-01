@@ -5,7 +5,7 @@ import compression from 'compression';
 import request from 'supertest';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { NOTIFICATION_SSE_HEARTBEAT_INTERVAL_MS, registerNotificationStreamRoute } from './lib/notifications/routes.js';
-import { createNotificationEmitterRuntime } from './lib/notifications/emitter-runtime.js';
+import { createHostUiEvents } from './lib/notifications/emitter-runtime.js';
 import { registerVarinEventRoutes } from './lib/scheduled-tasks/routes.js';
 
 // Exercise Express middleware, streaming headers and disconnects over real HTTP.
@@ -18,14 +18,13 @@ describe('local SSE routes', () => {
 
   beforeEach(async () => {
     vi.useFakeTimers({ toFake: ['setInterval', 'clearInterval'] });
-    notifications = new Set();
-    events = new Set();
     const app = express();
     app.use(compression());
-    const { writeSseEvent } = createNotificationEmitterRuntime({
+    const { writeSseEvent, notificationStream, varinStream } = createHostUiEvents({
       process, desktopNotifyPrefix: '', getDesktopNotifyEnabled: () => false,
-      getUiNotificationClients: () => notifications, getBroadcastGlobalUiEvent: () => null,
     });
+    notifications = notificationStream.clients();
+    events = varinStream.clients();
     registerNotificationStreamRoute(app, {
       uiAuthController: {
         async ensureSessionToken(req, res) {

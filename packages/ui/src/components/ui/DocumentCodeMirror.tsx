@@ -5,12 +5,7 @@ import { CodeMirrorEditor, type CodeMirrorTextChange } from '@/components/ui/Cod
 import { getDocumentRegistry } from '@/lib/documents/session';
 import { useDocumentRecord } from '@/lib/documents/hooks';
 import { useDocumentLanguageExtensions } from '@/lib/codemirror/language-client';
-import {
-  acquireLanguageDocument,
-  notifyLanguageDocumentChange,
-  notifyLanguageDocumentSave,
-  releaseLanguageDocument,
-} from '@/lib/language-services/session';
+import { getLanguageSession } from '@/lib/language-services/session';
 import { documentKey, type DocumentEditResult, type DocumentIdentity, type DocumentRecord } from '@/lib/documents/types';
 
 /**
@@ -64,6 +59,7 @@ export const DocumentCodeMirror: React.FC<DocumentCodeMirrorProps> = ({
   const origin = React.useId();
   const viewRef = React.useRef<import('@codemirror/view').EditorView | null>(null);
   const registry = scopedRegistry ?? getDocumentRegistry();
+  const languageSession = getLanguageSession();
   const record = useDocumentRecord(identity, registry);
   const previousBaseRevisionRef = React.useRef<string | null | undefined>(record?.baseRevision);
   const previousSavingRef = React.useRef(record?.saving ?? false);
@@ -77,9 +73,9 @@ export const DocumentCodeMirror: React.FC<DocumentCodeMirrorProps> = ({
 
   React.useEffect(() => {
     if (!identity || scopedRegistry) return undefined;
-    acquireLanguageDocument(identity);
-    return () => releaseLanguageDocument(identity);
-  }, [identity, scopedRegistry]);
+    languageSession.acquireLanguageDocument(identity);
+    return () => languageSession.releaseLanguageDocument(identity);
+  }, [identity, languageSession, scopedRegistry]);
 
   React.useEffect(() => {
     const identityKey = identity ? `${identity.workspaceId}\0${identity.resourceId}` : '';
@@ -96,8 +92,8 @@ export const DocumentCodeMirror: React.FC<DocumentCodeMirrorProps> = ({
     previousBaseRevisionRef.current = record?.baseRevision;
     previousSavingRef.current = record?.saving ?? false;
     if (!identity || !wasSaving || record?.saving || previous === undefined || previous === record?.baseRevision) return;
-    if (!scopedRegistry) notifyLanguageDocumentSave(identity);
-  }, [identity, record?.baseRevision, record?.localEditRevision, record?.saving, scopedRegistry]);
+    if (!scopedRegistry) languageSession.notifyLanguageDocumentSave(identity);
+  }, [identity, languageSession, record?.baseRevision, record?.localEditRevision, record?.saving, scopedRegistry]);
 
   React.useEffect(() => {
     projectedRevisionRef.current = record?.localEditRevision ?? 0;
@@ -128,7 +124,7 @@ export const DocumentCodeMirror: React.FC<DocumentCodeMirrorProps> = ({
       case 'applied':
         projectedRevisionRef.current = result.record.localEditRevision;
         rejectedChangeRef.current = null;
-        if (!scopedRegistry) notifyLanguageDocumentChange(identity);
+        if (!scopedRegistry) languageSession.notifyLanguageDocumentChange(identity);
         return;
       case 'stale':
       case 'invalid':
@@ -157,7 +153,7 @@ export const DocumentCodeMirror: React.FC<DocumentCodeMirrorProps> = ({
         }
         return;
     }
-  }, [identity, origin, registry, scopedRegistry]);
+  }, [identity, languageSession, origin, registry, scopedRegistry]);
 
   const formatUndo = React.useMemo(() => Prec.highest(keymap.of([{ key: 'Mod-z', run: () => Boolean(identity && registry.undoFormat(identity)) }])), [identity, registry]);
 

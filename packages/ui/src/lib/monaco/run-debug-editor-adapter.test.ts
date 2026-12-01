@@ -8,7 +8,7 @@ import type {
   WorkspaceTasksAPI,
   WorkspaceTestAPI,
 } from '@varin/application-client';
-import { bindRunDebugServices, resetRunDebugServices } from '@/lib/run-debug/session';
+import { bindRunDebugServices, getRunDebugSession } from '@/lib/run-debug/session';
 import {
   createRunDebugEditorAdapter,
   RUN_DEBUG_DECORATION_CLASS_NAMES,
@@ -166,7 +166,7 @@ const createServices = () => {
 };
 
 afterEach(() => {
-  resetRunDebugServices();
+  getRunDebugSession().resetRunDebugServices();
 });
 
 describe('Monaco run/debug editor adapter', () => {

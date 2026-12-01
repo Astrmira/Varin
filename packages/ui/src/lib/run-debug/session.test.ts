@@ -1,4 +1,5 @@
-import { afterEach, describe, expect, test } from 'vitest';
+import { afterEach, describe, expect, test, vi } from 'vitest';
+import { getRuntimeKey, switchRuntimeEndpoint } from '@varin/application-client';
 import type {
   VarinDebugEvent,
   VarinDebugFeatureResult,
@@ -10,17 +11,7 @@ import type {
   WorkspaceTasksAPI,
   WorkspaceTestAPI,
 } from '@varin/application-client';
-import {
-  acquireRunDebugView,
-  bindRunDebugServices,
-  getBoundRunDebugServices,
-  isRunDebugViewActive,
-  peekLastTestFailure,
-  peekRunDebugEditorProjection,
-  releaseRunDebugView,
-  resetRunDebugServices,
-  subscribeRunDebugEditorProjection,
-} from './session';
+import { getRunDebugSession } from './session';
 
 const WORKSPACE_ID = 'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa';
 
@@ -141,18 +132,16 @@ const createHarness = (options: HarnessOptions = {}) => {
 };
 
 afterEach(() => {
-  resetRunDebugServices();
+  getRunDebugSession().resetRunDebugServices();
 });
 
 describe('run/debug editor projection lifecycle', () => {
   test('hidden workspaces do not retain event subscriptions or projected state', async () => {
     const harness = createHarness();
-    bindRunDebugServices(harness.apis);
-    expect(getBoundRunDebugServices()).not.toBeNull();
+    getRunDebugSession().bindRunDebugServices(harness.apis);
     expect(harness.subscribed.debug).toBe(0);
 
-    acquireRunDebugView(WORKSPACE_ID);
-    expect(isRunDebugViewActive(WORKSPACE_ID)).toBe(true);
+    const release = getRunDebugSession().acquireRunDebugView(WORKSPACE_ID);
     expect(harness.subscribed).toEqual({ tasks: 1, debug: 1, tests: 1 });
     harness.testEvent({
       kind: 'status',
@@ -164,26 +153,58 @@ describe('run/debug editor projection lifecycle', () => {
       generation: 1,
       test: { id: 'fail.test.js', label: 'fails', status: 'failed', message: 'boom' },
     });
-    expect(peekLastTestFailure(WORKSPACE_ID)?.message).toBe('boom');
+    expect(getRunDebugSession().peekLastTestFailure(WORKSPACE_ID)?.message).toBe('boom');
 
-    releaseRunDebugView(WORKSPACE_ID);
+    release();
     await flushPromises();
-    expect(isRunDebugViewActive(WORKSPACE_ID)).toBe(false);
     expect(harness.subscribed).toEqual({ tasks: 0, debug: 0, tests: 0 });
-    expect(peekLastTestFailure(WORKSPACE_ID)).toBeUndefined();
-    expect(peekRunDebugEditorProjection(WORKSPACE_ID).breakpoints).toEqual([]);
+    expect(getRunDebugSession().peekLastTestFailure(WORKSPACE_ID)).toBeUndefined();
+    expect(getRunDebugSession().peekRunDebugEditorProjection(WORKSPACE_ID).breakpoints).toEqual([]);
   });
 
   test('a projection consumer shares one workspace subscription and releases it on dispose', () => {
     const harness = createHarness();
-    bindRunDebugServices(harness.apis);
-    const first = subscribeRunDebugEditorProjection(WORKSPACE_ID, () => {});
-    const second = subscribeRunDebugEditorProjection(WORKSPACE_ID, () => {});
+    getRunDebugSession().bindRunDebugServices(harness.apis);
+    const first = getRunDebugSession().subscribeRunDebugEditorProjection(WORKSPACE_ID, () => {});
+    const second = getRunDebugSession().subscribeRunDebugEditorProjection(WORKSPACE_ID, () => {});
     expect(harness.subscribed).toEqual({ tasks: 1, debug: 1, tests: 1 });
     first();
     expect(harness.subscribed.debug).toBe(1);
     second();
     expect(harness.subscribed).toEqual({ tasks: 0, debug: 0, tests: 0 });
+  });
+
+  test('shares events with the run panel and retires all consumers on a same-device reconnect', async () => {
+    const guardedFetch = globalThis.fetch;
+    vi.stubGlobal('fetch', (input: RequestInfo | URL, init?: RequestInit) =>
+      input === '/auth/url-token' && init?.method === 'POST'
+        ? Promise.resolve(new Response(null, { status: 404 }))
+        : guardedFetch(input, init));
+    const previous = createHarness();
+    const next = createHarness();
+    try {
+      const old = getRunDebugSession();
+      old.bindRunDebugServices(previous.apis);
+      const releaseOldProjection = old.subscribeRunDebugEditorProjection(WORKSPACE_ID, vi.fn());
+      const receive = vi.fn();
+      const releaseOldPanel = old.acquireRunDebugView(WORKSPACE_ID, { debug: vi.fn(), test: receive, task: vi.fn() });
+      expect(previous.subscribed).toEqual({ tasks: 1, debug: 1, tests: 1 });
+      previous.testEvent({ kind: 'status', snapshot: { status: 'running', workspaceId: WORKSPACE_ID, runId: 'old', generation: 1 } });
+      expect(receive).toHaveBeenCalledOnce();
+
+      switchRuntimeEndpoint({ apiBaseUrl: '', runtimeKey: getRuntimeKey() });
+      expect(previous.subscribed).toEqual({ tasks: 0, debug: 0, tests: 0 });
+      const current = getRunDebugSession();
+      current.bindRunDebugServices(next.apis);
+      const releaseCurrent = current.acquireRunDebugView(WORKSPACE_ID);
+      releaseOldPanel();
+      releaseOldProjection();
+      expect(next.subscribed).toEqual({ tasks: 1, debug: 1, tests: 1 });
+      releaseCurrent();
+      await flushPromises();
+    } finally {
+      vi.unstubAllGlobals();
+    }
   });
 });
 
@@ -209,8 +230,8 @@ describe('run/debug editor projection ownership', () => {
         };
       },
     });
-    bindRunDebugServices(harness.apis);
-    acquireRunDebugView(WORKSPACE_ID);
+    getRunDebugSession().bindRunDebugServices(harness.apis);
+    getRunDebugSession().acquireRunDebugView(WORKSPACE_ID);
     harness.debugEvent({
       kind: 'status',
       snapshot: { status: 'paused', workspaceId: WORKSPACE_ID, sessionId: 'debug-1', generation: 1 },
@@ -230,7 +251,7 @@ describe('run/debug editor projection ownership', () => {
     });
     await flushPromises();
     expect(stackRequests).toEqual([{ workspaceId: WORKSPACE_ID, threadId: 22 }]);
-    const projection = peekRunDebugEditorProjection(WORKSPACE_ID);
+    const projection = getRunDebugSession().peekRunDebugEditorProjection(WORKSPACE_ID);
     expect(projection.debugOwner).toEqual({ sessionId: 'debug-2', generation: 2 });
     expect(projection.currentDebugFrame).toEqual({
       id: 202,
@@ -249,7 +270,7 @@ describe('run/debug editor projection ownership', () => {
     });
     await flushPromises();
     expect(stackRequests).toHaveLength(1);
-    expect(peekRunDebugEditorProjection(WORKSPACE_ID).currentDebugFrame?.name).toBe('newTop');
+    expect(getRunDebugSession().peekRunDebugEditorProjection(WORKSPACE_ID).currentDebugFrame?.name).toBe('newTop');
   });
 
   test('a new test run clears the previous failure and an older status completion cannot restore its owner', async () => {
@@ -257,8 +278,8 @@ describe('run/debug editor projection ownership', () => {
     const harness = createHarness({
       getTestStatus: () => initialStatus.promise,
     });
-    bindRunDebugServices(harness.apis);
-    acquireRunDebugView(WORKSPACE_ID);
+    getRunDebugSession().bindRunDebugServices(harness.apis);
+    getRunDebugSession().acquireRunDebugView(WORKSPACE_ID);
     harness.testEvent({
       kind: 'status',
       snapshot: { status: 'running', workspaceId: WORKSPACE_ID, runId: 'run-1', generation: 1 },
@@ -269,17 +290,17 @@ describe('run/debug editor projection ownership', () => {
       generation: 1,
       test: { id: 'old', label: 'old', status: 'failed', message: 'old failure' },
     });
-    expect(peekLastTestFailure(WORKSPACE_ID)?.id).toBe('old');
+    expect(getRunDebugSession().peekLastTestFailure(WORKSPACE_ID)?.id).toBe('old');
 
     harness.testEvent({
       kind: 'status',
       snapshot: { status: 'running', workspaceId: WORKSPACE_ID, runId: 'run-2', generation: 2 },
     });
-    expect(peekRunDebugEditorProjection(WORKSPACE_ID).testOwner).toEqual({
+    expect(getRunDebugSession().peekRunDebugEditorProjection(WORKSPACE_ID).testOwner).toEqual({
       runId: 'run-2',
       generation: 2,
     });
-    expect(peekLastTestFailure(WORKSPACE_ID)).toBeUndefined();
+    expect(getRunDebugSession().peekLastTestFailure(WORKSPACE_ID)).toBeUndefined();
 
     harness.testEvent({
       kind: 'test',
@@ -287,7 +308,7 @@ describe('run/debug editor projection ownership', () => {
       generation: 1,
       test: { id: 'late-old', label: 'late old', status: 'failed', message: 'late old failure' },
     });
-    expect(peekLastTestFailure(WORKSPACE_ID)).toBeUndefined();
+    expect(getRunDebugSession().peekLastTestFailure(WORKSPACE_ID)).toBeUndefined();
 
     harness.testEvent({
       kind: 'test',
@@ -295,7 +316,7 @@ describe('run/debug editor projection ownership', () => {
       generation: 2,
       test: { id: 'new', label: 'new', status: 'failed', message: 'new failure' },
     });
-    expect(peekLastTestFailure(WORKSPACE_ID)?.id).toBe('new');
+    expect(getRunDebugSession().peekLastTestFailure(WORKSPACE_ID)?.id).toBe('new');
 
     initialStatus.resolve({
       status: 'failed',
@@ -304,10 +325,10 @@ describe('run/debug editor projection ownership', () => {
       generation: 1,
     });
     await flushPromises();
-    expect(peekRunDebugEditorProjection(WORKSPACE_ID).testOwner).toEqual({
+    expect(getRunDebugSession().peekRunDebugEditorProjection(WORKSPACE_ID).testOwner).toEqual({
       runId: 'run-2',
       generation: 2,
     });
-    expect(peekLastTestFailure(WORKSPACE_ID)?.id).toBe('new');
+    expect(getRunDebugSession().peekLastTestFailure(WORKSPACE_ID)?.id).toBe('new');
   });
 });

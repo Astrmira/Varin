@@ -1,11 +1,7 @@
 import type { editor } from 'monaco-editor/editor';
 
 import type { DocumentIdentity } from '@/lib/documents/types';
-import {
-  peekRunDebugEditorProjection,
-  subscribeRunDebugEditorProjection,
-  toggleRunDebugBreakpoint,
-} from '@/lib/run-debug/session';
+import { getRunDebugSession } from '@/lib/run-debug/session';
 import type { MonacoRuntime } from './runtime';
 
 export const RUN_DEBUG_DECORATION_CLASS_NAMES = {
@@ -44,6 +40,7 @@ export const createRunDebugEditorAdapter = ({
   identity,
   monaco,
 }: RunDebugEditorAdapterOptions): RunDebugEditorAdapter => {
+  const session = getRunDebugSession();
   const decorations = editorInstance.createDecorationsCollection();
   let disposed = false;
 
@@ -55,7 +52,7 @@ export const createRunDebugEditorAdapter = ({
       return;
     }
     const lineCount = model.getLineCount();
-    const projection = peekRunDebugEditorProjection(identity.workspaceId);
+    const projection = session.peekRunDebugEditorProjection(identity.workspaceId);
     const next: editor.IModelDeltaDecoration[] = [];
     for (const breakpoint of projection.breakpoints) {
       if (
@@ -93,7 +90,7 @@ export const createRunDebugEditorAdapter = ({
     decorations.set(next);
   };
 
-  const unsubscribeProjection = subscribeRunDebugEditorProjection(identity.workspaceId, refresh);
+  const unsubscribeProjection = session.subscribeRunDebugEditorProjection(identity.workspaceId, refresh);
   const disposables = [
     editorInstance.onDidChangeModel(refresh),
     editorInstance.onMouseDown((event) => {
@@ -108,7 +105,7 @@ export const createRunDebugEditorAdapter = ({
           && browserTarget.closest('.varin-editor-inline-comment-glyph')
         )
       ) return;
-      void toggleRunDebugBreakpoint(identity, event.target.position.lineNumber).catch(() => undefined);
+      void session.toggleRunDebugBreakpoint(identity, event.target.position.lineNumber).catch(() => undefined);
     }),
   ];
   refresh();

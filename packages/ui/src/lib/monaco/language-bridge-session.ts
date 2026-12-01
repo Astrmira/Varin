@@ -1,29 +1,26 @@
-import { subscribeRuntimeEndpointWillChange } from '@varin/application-client';
+import { getHostSessionResource } from '@varin/application-client';
 import { MonacoLanguageBridge } from './language-bridge';
 import type { FileEditorModelRegistry } from './model-registry';
 import type { MonacoRuntime } from './runtime';
 
-let active: MonacoLanguageBridge | null = null;
-let boundModels: FileEditorModelRegistry | null = null;
-let boundMonaco: MonacoRuntime | null = null;
-
-const reset = (): void => {
-  active?.dispose();
-  active = null;
-  boundModels = null;
-  boundMonaco = null;
-};
-
-subscribeRuntimeEndpointWillChange(reset);
+const monacoLanguageBridge = Symbol('Monaco language bridge');
+const currentBridge = () => getHostSessionResource(monacoLanguageBridge, signal => {
+  const state: { bridge?: MonacoLanguageBridge; models?: FileEditorModelRegistry; monaco?: MonacoRuntime } = {};
+  signal.addEventListener('abort', () => {
+    state.bridge?.dispose();
+    state.bridge = state.models = state.monaco = undefined;
+  }, { once: true });
+  return state;
+});
 
 export const getMonacoLanguageBridge = (
   monaco: MonacoRuntime,
   models: FileEditorModelRegistry,
 ): MonacoLanguageBridge => {
-  if (active && boundMonaco === monaco && boundModels === models) return active;
-  reset();
-  boundMonaco = monaco;
-  boundModels = models;
-  active = new MonacoLanguageBridge({ monaco, modelRegistry: models });
-  return active;
+  const state = currentBridge();
+  if (state.bridge && state.monaco === monaco && state.models === models) return state.bridge;
+  state.bridge?.dispose();
+  state.monaco = monaco;
+  state.models = models;
+  return state.bridge = new MonacoLanguageBridge({ monaco, modelRegistry: models });
 };

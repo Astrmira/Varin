@@ -350,7 +350,7 @@ import { createDictationRuntime } from './lib/dictation/runtime.js';
 import { createFsSearchRuntime as createFsSearchRuntimeFactory } from './lib/fs/search.js';
 import { mintOutsideFileGrant } from './lib/fs/routes.js';
 import { registerNotificationRoutes } from './lib/notifications/routes.js';
-import { createGlobalUiEventBroadcaster, createNotificationEmitterRuntime } from './lib/notifications/emitter-runtime.js';
+import { createHostUiEvents } from './lib/notifications/emitter-runtime.js';
 import { createHostNotificationChannels } from './lib/notifications/host-channels.js';
 import { registerMobileRoutes } from './lib/mobile/routes.js';
 import { createGracefulShutdownRuntime, ShutdownDeadline, resolveShutdownTimeoutMs, reportShutdownOutcome } from './lib/shutdown-runtime.js';
@@ -766,24 +766,21 @@ async function startHost(options: StartWebUiServerOptions, resources: HostResour
     throw new Error(getUnauthenticatedLanErrorMessage(effectiveBindHost));
   }
   if (typeof options.exitOnShutdown === 'boolean') exitOnShutdown = options.exitOnShutdown;
-  const uiNotificationClients = new Set<Response>();
-  const uiVarinEventClients = new Set<Response>();
   const notifications = createHostNotificationChannels({
     readSettingsFromDisk, updateSettingsOnDisk,
     webSubscriptions: PUSH_SUBSCRIPTIONS_FILE_PATH,
     apnsTokens: APNS_TOKENS_FILE_PATH,
     mobileDevices: MOBILE_DEVICES_FILE_PATH,
   });
-  const { writeSseEvent, emitDesktopNotification, broadcastUiNotification } = createNotificationEmitterRuntime({
+  const uiEvents = createHostUiEvents({
     process,
     getDesktopNotifyEnabled: () => desktopNotifyEnabled,
     desktopNotifyPrefix: DESKTOP_NOTIFY_PREFIX,
-    getUiNotificationClients: () => uiNotificationClients,
-    getBroadcastGlobalUiEvent: () => broadcastGlobalUiEvent,
     onDesktopNotification: options.onDesktopNotification,
   });
-  const broadcastGlobalUiEvent = createGlobalUiEventBroadcaster({ sseClients: uiNotificationClients, writeSseEvent });
-  const broadcastBotChange = createGlobalUiEventBroadcaster({ sseClients: uiVarinEventClients, writeSseEvent });
+  const { writeSseEvent, emitDesktopNotification, broadcastUiNotification } = uiEvents;
+  const publishNotificationEvent = uiEvents.notificationStream.publish;
+  const publishVarinEvent = uiEvents.varinStream.publish;
   let isNativeThreadLive: (identity: { threadId: string; branchId: string }) => Promise<boolean> = async () => false;
   const clientSurfaceBridge = createClientSurfaceBridge({ writeSseEvent, isThreadLive: identity => isNativeThreadLive(identity) });
   const remoteClientAuthRuntime = createRemoteClientAuthRuntime({ fsPromises, path, crypto, storePath: REMOTE_CLIENTS_FILE_PATH });
@@ -933,7 +930,7 @@ async function startHost(options: StartWebUiServerOptions, resources: HostResour
   const selfHosted = createSelfHostedAccess({
     createIngress,
     resolveFrpc: () => frpcComponents.resolveExecutable(),
-    onStatus: () => broadcastGlobalUiEvent?.({ type: 'varin:external-access-changed', properties: {} }),
+    onStatus: () => publishNotificationEvent({ type: 'varin:external-access-changed', properties: {} }),
     read: async () => {
       const record = readExternalAccessRecord((await readSettingsFromDisk())[EXTERNAL_ACCESS_SETTINGS_KEY]);
       return record ? { revision: record.revision, enabled: record.enabled, config: record.configuration } : { revision: 0, enabled: false, config: null };
@@ -1058,7 +1055,7 @@ async function startHost(options: StartWebUiServerOptions, resources: HostResour
     updateUiVisibility: notifications.web.updateUiVisibility,
     clearPendingPushBadge: () => {},
     isUiVisible: notifications.web.isUiVisible,
-    getUiNotificationClients: () => uiNotificationClients,
+    getUiNotificationClients: uiEvents.notificationStream.clients,
     writeSseEvent,
     setPushInitialized: notifications.web.setPushInitialized,
     fs,
@@ -1319,18 +1316,8 @@ async function startHost(options: StartWebUiServerOptions, resources: HostResour
   // Experiment/resource/source authority (7C/7D, D-300). The service grant is
   // Host-internal — the same trust level as the native process host — so a
   // detached reconciler can inspect, stop and collect jobs after restarts.
-  const broadcastResearchFacts = (workspaceId: string, fact: 'attempt' | 'machine' | 'source' | 'followup') => {
-    for (const client of uiVarinEventClients) {
-      try {
-        writeSseEvent(client, {
-          type: 'varin:harness-experiment-changed',
-          properties: { workspaceId, fact },
-        });
-      } catch {
-        uiVarinEventClients.delete(client);
-      }
-    }
-  };
+  const broadcastResearchFacts = (workspaceId: string, fact: 'attempt' | 'machine' | 'source' | 'followup') =>
+    publishVarinEvent({ type: 'varin:harness-experiment-changed', properties: { workspaceId, fact } });
   let managedRemoteTargets: ManagedRemoteTargetRegistry | null = null;
   const researchOwner: { current?: ReturnType<typeof createResearchRuntime> } = {};
   const managedTarget = createManagedResourceTarget({
@@ -1454,18 +1441,7 @@ async function startHost(options: StartWebUiServerOptions, resources: HostResour
       if (source === 'models') return (await modelsService.listModels()).map(model => ({ value: model.modelId, label: `${model.name} (${model.providerId})` }));
       return null;
     },
-    onChanged: (change) => {
-      for (const client of uiVarinEventClients) {
-        try {
-          writeSseEvent(client, {
-            type: 'varin:settings-changed',
-            properties: change,
-          });
-        } catch {
-          uiVarinEventClients.delete(client);
-        }
-      }
-    },
+    onChanged: change => publishVarinEvent({ type: 'varin:settings-changed', properties: change }),
   });
   const workspaceContentSearch = createWorkspaceContentSearch({ documents: documentsAuthority, compute: kernelCompute });
   // ── Harness service host ──────────────────────────────────────────
@@ -1562,7 +1538,7 @@ async function startHost(options: StartWebUiServerOptions, resources: HostResour
         }
       }
     },
-    onPlanChanged: change => broadcastGlobalUiEvent?.({ type: 'varin:plan-changed', properties: { ...change } }),
+    onPlanChanged: change => publishNotificationEvent({ type: 'varin:plan-changed', properties: { ...change } }),
   });
   const getKnowledgeStoreForScope = knowledgeStores.get;
   const getUserKnowledgeStore = () => knowledgeStores.get('user');
@@ -1576,7 +1552,7 @@ async function startHost(options: StartWebUiServerOptions, resources: HostResour
     bots: () => botService.list(),
     scope: botId => agentRuntime.botScope(botId),
     operations: (thread, branch) => agentRuntime.activeOperations(thread, branch),
-    publish: presence => broadcastBotChange({ type: 'varin:bot-presence', properties: { botId: presence.botId } }),
+    publish: presence => publishVarinEvent({ type: 'varin:bot-presence', properties: { botId: presence.botId } }),
     onError: () => console.error('[Bots] Bot presence projection is unavailable'),
   });
   resources.own("botPresence.dispose", () => botPresence.dispose());
@@ -1644,10 +1620,10 @@ async function startHost(options: StartWebUiServerOptions, resources: HostResour
       if (!botLifecycleRuntime) throw new Error('Bot lifecycle is not ready');
       return botLifecycleRuntime;
     },
-    onChange: (bot) => { broadcastBotChange({ type: 'varin:bot-changed', properties: { botId: bot.id } }); botPresence.schedule(); botGroupDelivery.botChanged?.(bot.id); },
-    onDeleted: (botId) => { broadcastBotChange({ type: 'varin:bot-changed', properties: { botId } }); botPresence.schedule(); },
-    onOrganizationChange: () => { broadcastBotChange({ type: 'varin:bot-organization-changed', properties: {} }); },
-    onAppearanceLibraryChange: () => { broadcastBotChange({ type: 'varin:bot-appearance-library-changed', properties: {} }); },
+    onChange: (bot) => { publishVarinEvent({ type: 'varin:bot-changed', properties: { botId: bot.id } }); botPresence.schedule(); botGroupDelivery.botChanged?.(bot.id); },
+    onDeleted: (botId) => { publishVarinEvent({ type: 'varin:bot-changed', properties: { botId } }); botPresence.schedule(); },
+    onOrganizationChange: () => { publishVarinEvent({ type: 'varin:bot-organization-changed', properties: {} }); },
+    onAppearanceLibraryChange: () => { publishVarinEvent({ type: 'varin:bot-appearance-library-changed', properties: {} }); },
     removeData: createBotDataCleanup({
       dataDir: VARIN_DATA_DIR, hostId,
       deleteAgentScope: async bot => {
@@ -1692,7 +1668,7 @@ async function startHost(options: StartWebUiServerOptions, resources: HostResour
     settingsFilePath: path.join(VARIN_DATA_DIR, 'settings.json'),
     appVersion: VARIN_VERSION,
     emit: (event, detail) => {
-      broadcastGlobalUiEvent?.({ type: event, properties: { ...detail } });
+      publishNotificationEvent({ type: event, properties: { ...detail } });
       options.onConnectionStatus?.(detail);
     },
   });
@@ -1715,7 +1691,7 @@ async function startHost(options: StartWebUiServerOptions, resources: HostResour
   const browserRuntimeOwner: { current?: ReturnType<typeof createBrowserRuntime> } = {};
   const computerHost = createHostComputers({
     desktop: options,
-    emit: broadcastGlobalUiEvent,
+    emit: publishNotificationEvent,
     cancelExecutor: async (actor, desktopIds) => {
       if (!scriptRuntimeOwner.current) throw new ComputerError('computer-owner-unavailable', 'The original script executor is unavailable');
       await scriptRuntimeOwner.current.cancelComputer(actor.execution.runId, desktopIds);
@@ -1754,7 +1730,7 @@ async function startHost(options: StartWebUiServerOptions, resources: HostResour
     readHistorySource: async (botId, span) => (await botHistory.read(botId, span)).text,
     vectors: () => knowledgeVectors,
     onChanged: (owner, ids) => {
-      broadcastBotChange({
+      publishVarinEvent({
         type: 'varin:harness-knowledge-changed',
         properties: {
           scope: owner.scope,
@@ -1767,7 +1743,7 @@ async function startHost(options: StartWebUiServerOptions, resources: HostResour
   });
   let personalizationRuntime: AgentRuntimeClient | undefined = undefined;
   const agentPersonalization = createAgentPersonalization({ client: kernelClient, context: createPersonalizationContextResolver({ runtime: () => personalizationRuntime }), onChanged: () => {
-    broadcastGlobalUiEvent?.({ type: 'varin:agent-personalization-changed', properties: {} });
+    publishNotificationEvent({ type: 'varin:agent-personalization-changed', properties: {} });
     void threads.refreshPersonalization().catch(() => console.error('[Thread] Personalization refresh requires attention'));
   } });
   // Bot background memory organizer reads durable session/run sources.
@@ -1833,9 +1809,9 @@ async function startHost(options: StartWebUiServerOptions, resources: HostResour
   if (modelDirectorySnapshot !== undefined) await modelsService.modelDirectory.ready;
   const searchConnectionSettings = createSearchConnectionSettings({ settings: modelsService.settings, credentials: serviceCredentials,
     searchFetch: egressRuntime.fetch as typeof globalThis.fetch, surfaces: clientSurfaceBridge,
-    changed: request => broadcastGlobalUiEvent?.({ type: 'varin:search-credential-changed', properties: { requestId: request.id, status: request.status,
+    changed: request => publishNotificationEvent({ type: 'varin:search-credential-changed', properties: { requestId: request.id, status: request.status,
       ...(request.status === 'completed' ? { connectionId: request.connectionId } : {}) } }),
-    credentialChanged: connectionId => broadcastGlobalUiEvent?.({ type: 'varin:search-credential-changed', properties: { connectionId } }),
+    credentialChanged: connectionId => publishNotificationEvent({ type: 'varin:search-credential-changed', properties: { connectionId } }),
   });
   resources.own("searchConnectionSettings.close", () => searchConnectionSettings.close());
   const executionEnvironment = createExecutionEnvironmentRuntime({ platform: platformEnvironmentRuntime,
@@ -1900,18 +1876,12 @@ async function startHost(options: StartWebUiServerOptions, resources: HostResour
   registerImageReadRoute(app, uiAuthController?.requireAuth ?? ((_request, _response, next) => next()), egressRuntime.fetch);
   const unsubscribeModelSettings = modelsService.settings.subscribe((scope, _cwd, revision) => {
     for (const listener of extensionConfigurationListeners) listener();
-    for (const client of uiVarinEventClients) {
-      try { writeSseEvent(client, { type: 'varin:settings-changed', properties: { owner: 'agent-settings', scope, revision, ids: [] } }); }
-      catch { uiVarinEventClients.delete(client); }
-    }
+    publishVarinEvent({ type: 'varin:settings-changed', properties: { owner: 'agent-settings', scope, revision, ids: [] } });
   });
   resources.own("unsubscribeModelSettings", unsubscribeModelSettings);
   const unsubscribeProjectTrust = projectTrust.subscribe(revision => {
     for (const listener of extensionConfigurationListeners) listener();
-    for (const client of uiVarinEventClients) {
-      try { writeSseEvent(client, { type: 'varin:settings-changed', properties: { owner: 'agent-settings', scope: 'host', revision, ids: ['project-trust'] } }); }
-      catch { uiVarinEventClients.delete(client); }
-    }
+    publishVarinEvent({ type: 'varin:settings-changed', properties: { owner: 'agent-settings', scope: 'host', revision, ids: ['project-trust'] } });
   });
   resources.own("unsubscribeProjectTrust", unsubscribeProjectTrust);
   let modelCatalogRevision = 0;
@@ -1919,10 +1889,7 @@ async function startHost(options: StartWebUiServerOptions, resources: HostResour
     if (kind === 'channels') void modelsService.tokenizers.collect();
     for (const listener of extensionConfigurationListeners) listener();
     const revision = String(++modelCatalogRevision), ids = [kind === 'authorization' ? 'model-authorization' : kind === 'credentials' ? 'model-credentials' : 'model-channels'];
-    for (const client of uiVarinEventClients) {
-      try { writeSseEvent(client, { type: 'varin:settings-changed', properties: { owner: 'agent-settings', scope: 'host', revision, ids } }); }
-      catch { uiVarinEventClients.delete(client); }
-    }
+    publishVarinEvent({ type: 'varin:settings-changed', properties: { owner: 'agent-settings', scope: 'host', revision, ids } });
   });
   resources.own("unsubscribeModels", unsubscribeModels);
   const mcpAuthority = new McpAuthority({
@@ -1961,10 +1928,7 @@ async function startHost(options: StartWebUiServerOptions, resources: HostResour
     resolveScope: resolveMcpSettingsScope,
     changed: () => {
       const revision = String(++mcpSettingsRevision);
-      for (const client of uiVarinEventClients) {
-        try { writeSseEvent(client, { type: 'varin:settings-changed', properties: { owner: 'agent-settings', scope: 'host', revision, ids: ['mcp'] } }); }
-        catch { uiVarinEventClients.delete(client); }
-      }
+      publishVarinEvent({ type: 'varin:settings-changed', properties: { owner: 'agent-settings', scope: 'host', revision, ids: ['mcp'] } });
     },
   });
   resources.own("mcpSettings.close", () => mcpSettings.close());
@@ -2773,7 +2737,7 @@ async function startHost(options: StartWebUiServerOptions, resources: HostResour
     reconcileDomainReceipts: async signal => { await Promise.all([reconcileFileEffectReceipts(signal), reconcileMaterialReceipts(signal), reconcileScheduleReceipts(signal)]); },
     continueRun: (runId, signal) => threads.continueLaunch(runId, { signal }), recoverLaunches: signal => threads.recover(signal),
     recoverColdBotWork: signal => threads.recoverBotWork(signal),
-    onWorkChanged: () => { broadcastBotChange({ type: 'varin:bot-work-changed', properties: {} }); botPresence.schedule(); },
+    onWorkChanged: () => { publishVarinEvent({ type: 'varin:bot-work-changed', properties: {} }); botPresence.schedule(); },
     recoverCheckpoints: recoveryCheckpoints.recover, settleRunCheckpoints: recoveryCheckpoints.settle,
     prepareContext: threadContext,
     prepareMaterials: threadMaterialLifetime.prepareChild,
@@ -2804,7 +2768,7 @@ async function startHost(options: StartWebUiServerOptions, resources: HostResour
         ? await botWorkingDirectory(projectPath) : projectPath;
       return threads.prepareCalendarWork(work, directory, signal);
     },
-    onChanged: () => { for (const client of uiVarinEventClients) { try { writeSseEvent(client, { type: 'varin:scheduled-task-changed', properties: {} }); } catch { uiVarinEventClients.delete(client); } } },
+    onChanged: () => publishVarinEvent({ type: 'varin:scheduled-task-changed', properties: {} }),
     onError: error => console.warn('[Calendar] preparation or asset synchronization requires attention:', calendarErrorCode(error)),
   });
   scheduledTasksRuntime.setCalendarOwner(calendarOwner);
@@ -2912,12 +2876,7 @@ async function startHost(options: StartWebUiServerOptions, resources: HostResour
   const agentProfiles = createAgentProfilesAPI({ settings: modelsService.settings,
     capabilities: signal => agentRuntime.childCapabilities(signal),
     contextAgentDefinition: signal => agentRuntime.contextAgentDefinition(signal),
-    onChanged: () => {
-      for (const client of uiVarinEventClients) {
-        try { writeSseEvent(client, { type: 'varin:settings-changed', properties: { owner: 'agent-settings' } }); }
-        catch { uiVarinEventClients.delete(client); }
-      }
-    },
+    onChanged: () => publishVarinEvent({ type: 'varin:settings-changed', properties: { owner: 'agent-settings' } }),
   });
   registerAgentProfileRoutes(app, agentProfiles, uiAuthController.requireAuth);
   threads.bindAgentProfiles(agentProfiles);
@@ -2945,7 +2904,7 @@ async function startHost(options: StartWebUiServerOptions, resources: HostResour
       for (const task of tasks) await projectConfigRuntime.upsertScheduledTask(scope, { ...task, enabled: false });
       if (tasks.length) await scheduledTasksRuntime.syncProject(scope);
     },
-    changed: () => broadcastBotChange({ type: 'varin:bot-group-chat-changed', properties: {} }),
+    changed: () => publishVarinEvent({ type: 'varin:bot-group-chat-changed', properties: {} }),
     onError: error => console.warn('[Bot group chat] Delivery reconciliation requires attention', error instanceof Error ? error.name : 'unknown'),
   });
   botGroupDelivery.botChanged = botGroupChats.botChanged;
@@ -3575,7 +3534,7 @@ async function startHost(options: StartWebUiServerOptions, resources: HostResour
     projectConfigRuntime,
     scheduledTasksRuntime,
     scheduledTaskService,
-    getVarinEventClients: () => uiVarinEventClients,
+    getVarinEventClients: uiEvents.varinStream.clients,
     writeSseEvent,
     surfaceBridge: clientSurfaceBridge,
     resolveAuthContext: uiAuthController.resolveAuthContext,

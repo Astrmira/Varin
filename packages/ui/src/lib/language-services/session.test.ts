@@ -6,14 +6,7 @@ import type {
   VarinLanguageDocumentSyncRequest,
 } from '@varin/application-client';
 import { bindDocumentRegistry, resetDocumentRegistry } from '@/lib/documents/session';
-import {
-  acquireLanguageDocument,
-  bindLanguageServices,
-  flushLanguageDocumentSync,
-  notifyLanguageDocumentChange,
-  notifyLanguageDocumentSave,
-  resetLanguageServices,
-} from './session';
+import { getLanguageSession } from './session';
 
 const identity = {
   workspaceId: 'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa',
@@ -55,7 +48,7 @@ const createDocuments = (): DocumentsAPI => ({
 });
 
 afterEach(() => {
-  resetLanguageServices();
+  getLanguageSession().resetLanguageServices();
   resetDocumentRegistry();
 });
 
@@ -93,8 +86,8 @@ describe('language document synchronization', () => {
 
     const registry = bindDocumentRegistry(createDocuments());
     await registry.open(identity);
-    bindLanguageServices(language);
-    acquireLanguageDocument(identity);
+    getLanguageSession().bindLanguageServices(language);
+    getLanguageSession().acquireLanguageDocument(identity);
     await waitUntil(() => requests.length === 1);
 
     registry.applyTransaction(identity, 'XbcdeY', {
@@ -104,16 +97,16 @@ describe('language document synchronization', () => {
         { from: 0, to: 1, insert: 'X' },
       ],
     });
-    notifyLanguageDocumentChange(identity);
+    getLanguageSession().notifyLanguageDocumentChange(identity);
     registry.applyTransaction(identity, 'XbcdeYZ', {
       origin: 'editor',
       changes: [{ from: 6, to: 6, insert: 'Z' }],
     });
-    notifyLanguageDocumentChange(identity);
-    notifyLanguageDocumentSave(identity);
+    getLanguageSession().notifyLanguageDocumentChange(identity);
+    getLanguageSession().notifyLanguageDocumentSave(identity);
 
     releaseOpen?.();
-    await flushLanguageDocumentSync(identity);
+    await getLanguageSession().flushLanguageDocumentSync(identity);
     expect(requests).toHaveLength(4);
 
     expect(maxActiveRequests).toBe(1);
@@ -168,8 +161,8 @@ describe('language document synchronization', () => {
 
     const registry = bindDocumentRegistry(createDocuments());
     await registry.open(identity);
-    bindLanguageServices(language);
-    acquireLanguageDocument(identity);
+    getLanguageSession().bindLanguageServices(language);
+    getLanguageSession().acquireLanguageDocument(identity);
     await waitUntil(() => requests.length === 1);
 
     listener?.({

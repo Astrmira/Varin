@@ -80,9 +80,11 @@ Language diagnostics publish into the Problems panel through the language-servic
 Stale diagnostic versions are dropped. Hidden search views do not start language servers.
 
 Run, debug, and test live in `lib/run-debug`. The Application Host owns DAP adapters, test
-providers, and task processes; renderers never start a debugger. `acquireRunDebugView` opens
-SSE subscriptions only while a Run view is visible. Hidden views drop those listeners and
-do not keep refreshing. Agent attachments may cite a test failure or stack frame as prompt
+providers, and task processes; renderers never start a debugger. One set of workspace
+SSE subscriptions serves the visible Run panel and editor decorations in the active Host session.
+The last consumer releases the streams. Host retirement also drops the language document queues
+and Monaco language bridge, so pending events and late editor cleanup stay with the original owner.
+Agent attachments may cite a test failure or stack frame as prompt
 text; they never grant process, debug, or test-runner capability.
 
 Agent/editor coordination lives in `lib/agent-editor`: attachments are Host+Thread/branch scoped,

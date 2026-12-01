@@ -21,14 +21,7 @@ import {
   getLanguageProviderStatus,
   subscribeLanguageProviderStatus,
 } from '@/lib/language-services/provider-status-registry';
-import {
-  acquireLanguageDocument,
-  flushLanguageDocumentSync,
-  getBoundLanguageServices,
-  notifyLanguageDocumentChange,
-  notifyLanguageDocumentSave,
-  releaseLanguageDocument,
-} from '@/lib/language-services/session';
+import { getLanguageSession } from '@/lib/language-services/session';
 import { applyLanguageWorkspaceEdit } from '@/lib/language-services/workspace-edit-application';
 import { formatMessage, useI18nStore, type I18nKey, type I18nParams } from '@/lib/i18n';
 import { openExternalUrl } from '@/lib/url';
@@ -148,6 +141,7 @@ const unique = (values: readonly string[]): string[] => [...new Set(values)].sor
 export class MonacoLanguageBridge {
   private readonly acquireDocument: (identity: DocumentIdentity, languageId?: string) => void;
   private readonly diagnosticsFor: (identity: DocumentIdentity) => readonly VarinLanguageDiagnostic[];
+  private readonly flushDocumentSync: (identity: DocumentIdentity) => Promise<void>;
   private readonly getLanguage: () => LanguageServicesAPI | null;
   private readonly documentRegistry: () => DocumentRegistry;
   private readonly modelRegistry: FileEditorModelRegistry;
@@ -169,11 +163,13 @@ export class MonacoLanguageBridge {
   constructor(options: MonacoLanguageBridgeOptions) {
     this.monaco = options.monaco;
     this.modelRegistry = options.modelRegistry;
-    this.acquireDocument = options.acquireDocument ?? acquireLanguageDocument;
-    this.releaseDocument = options.releaseDocument ?? releaseLanguageDocument;
-    this.notifyDocumentChange = options.notifyDocumentChange ?? notifyLanguageDocumentChange;
-    this.notifyDocumentSave = options.notifyDocumentSave ?? notifyLanguageDocumentSave;
-    this.getLanguage = options.getLanguage ?? getBoundLanguageServices;
+    const session = getLanguageSession();
+    this.acquireDocument = options.acquireDocument ?? session.acquireLanguageDocument;
+    this.releaseDocument = options.releaseDocument ?? session.releaseLanguageDocument;
+    this.notifyDocumentChange = options.notifyDocumentChange ?? session.notifyLanguageDocumentChange;
+    this.notifyDocumentSave = options.notifyDocumentSave ?? session.notifyLanguageDocumentSave;
+    this.getLanguage = options.getLanguage ?? session.getBoundLanguageServices;
+    this.flushDocumentSync = session.flushLanguageDocumentSync;
     this.documentRegistry = options.getDocumentRegistry ?? getDocumentRegistry;
     this.diagnosticsFor = options.diagnosticsFor ?? ((identity) => (
       getLanguageDiagnosticsForResource(identity.workspaceId, identity.resourceId)
@@ -901,7 +897,7 @@ export class MonacoLanguageBridge {
       let record = registry.getByDocumentInstance(original.documentInstanceId);
       if (!record && !editApplied) throw new Error(t('filesView.workspaceEdit.stale'));
       const commandResource = record?.identity ?? invocation.context.resource;
-      await flushLanguageDocumentSync(commandResource);
+      await this.flushDocumentSync(commandResource);
       record = registry.getByDocumentInstance(original.documentInstanceId);
       // A workspace command is authorized by the original provider generation.
       // Its edit may have renamed, deleted, or overwritten the originating file.

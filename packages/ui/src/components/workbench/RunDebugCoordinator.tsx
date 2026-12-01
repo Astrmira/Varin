@@ -1,16 +1,11 @@
 import React from 'react';
+import { getActiveHostSession, subscribeRuntimeEndpointChanged } from '@varin/application-client';
 import { toast } from '@/components/ui';
 import { useI18n, type I18nKey } from '@/lib/i18n';
 import { useRuntimeAPIs } from '@/hooks/useRuntimeAPIs';
 import { useWorkbenchWorkspaceId } from '@/lib/extensions/workbench-workspace';
 import { attachEditorContext } from '@/lib/agent-editor/attach';
-import {
-  peekLastStackFrame,
-  peekLastTestFailure,
-  peekRunDebugEditorProjection,
-  subscribeRunDebugEditorProjection,
-  toggleRunDebugBreakpoint,
-} from '@/lib/run-debug/session';
+import { getRunDebugSession } from '@/lib/run-debug/session';
 import { registerWorkbenchCommand } from '@/lib/workbench/editors/commands';
 import { activeEditorTab } from '@/lib/workbench/editors/groups';
 import { peekEditorWorkbench, subscribeEditorWorkbench } from '@/lib/workbench/editors/session';
@@ -33,6 +28,8 @@ const ATTACH_ERROR_KEYS = {
 export const RunDebugCoordinator: React.FC = () => {
   const { t } = useI18n();
   const apis = useRuntimeAPIs();
+  const host = React.useSyncExternalStore(subscribeRuntimeEndpointChanged, getActiveHostSession, getActiveHostSession);
+  const runtime = getRunDebugSession();
   const workspaceId = useWorkbenchWorkspaceId();
   const directory = useDirectoryStore((state) => state.currentDirectory);
   const sessionId = useThreadStore(state => selectedComposerKey(state));
@@ -48,10 +45,10 @@ export const RunDebugCoordinator: React.FC = () => {
   const [, refreshDebugProjection] = React.useReducer((value: number) => value + 1, 0);
   React.useEffect(() => (
     workspaceId && activeViewId
-      ? subscribeRunDebugEditorProjection(workspaceId, refreshDebugProjection)
+      ? runtime.subscribeRunDebugEditorProjection(workspaceId, refreshDebugProjection)
       : () => undefined
-  ), [activeViewId, workspaceId]);
-  const debugProjection = workspaceId && activeViewId ? peekRunDebugEditorProjection(workspaceId) : undefined;
+  ), [activeViewId, runtime, workspaceId]);
+  const debugProjection = workspaceId && activeViewId ? runtime.peekRunDebugEditorProjection(workspaceId) : undefined;
   const revealedFrameRef = React.useRef('');
 
   React.useEffect(() => {
@@ -72,14 +69,17 @@ export const RunDebugCoordinator: React.FC = () => {
 
   React.useEffect(() => {
     revealedFrameRef.current = '';
-  }, [workspaceId]);
+  }, [host, workspaceId]);
 
   React.useEffect(() => {
     const notify = (status: keyof typeof ATTACH_ERROR_KEYS) => {
       toast.error(t(ATTACH_ERROR_KEYS[status]));
     };
+    const register = (id: string, invoke: () => void) => registerWorkbenchCommand(id, OWNER, () => {
+      if (!host.controller.signal.aborted) invoke();
+    });
     const dispose = [
-      registerWorkbenchCommand('workbench.action.debug.start', OWNER, () => {
+      register('workbench.action.debug.start', () => {
         if (!workspaceId) return;
         const currentTab = tabRef.current;
         void apis.debug.start({
@@ -92,54 +92,54 @@ export const RunDebugCoordinator: React.FC = () => {
             : {}),
         });
       }),
-      registerWorkbenchCommand('workbench.action.debug.stop', OWNER, () => {
+      register('workbench.action.debug.stop', () => {
         if (!workspaceId) return;
         void apis.debug.stop({ workspaceId });
       }),
-      registerWorkbenchCommand('workbench.action.debug.continue', OWNER, () => {
+      register('workbench.action.debug.continue', () => {
         if (!workspaceId) return;
         void apis.debug.continue({ workspaceId });
       }),
-      registerWorkbenchCommand('workbench.action.debug.pause', OWNER, () => {
+      register('workbench.action.debug.pause', () => {
         if (!workspaceId) return;
         void apis.debug.pause({ workspaceId });
       }),
-      registerWorkbenchCommand('workbench.action.debug.stepOver', OWNER, () => {
+      register('workbench.action.debug.stepOver', () => {
         if (!workspaceId) return;
         void apis.debug.stepOver({ workspaceId });
       }),
-      registerWorkbenchCommand('workbench.action.debug.stepInto', OWNER, () => {
+      register('workbench.action.debug.stepInto', () => {
         if (!workspaceId) return;
         void apis.debug.stepIn({ workspaceId });
       }),
-      registerWorkbenchCommand('workbench.action.debug.stepOut', OWNER, () => {
+      register('workbench.action.debug.stepOut', () => {
         if (!workspaceId) return;
         void apis.debug.stepOut({ workspaceId });
       }),
-      registerWorkbenchCommand('workbench.action.test.run', OWNER, () => {
+      register('workbench.action.test.run', () => {
         if (!workspaceId) return;
         void apis.tests.run({ workspaceId });
       }),
-      registerWorkbenchCommand('workbench.action.test.discover', OWNER, () => {
+      register('workbench.action.test.discover', () => {
         if (!workspaceId) return;
         void apis.tests.discover({ workspaceId });
       }),
-      registerWorkbenchCommand('editor.debug.toggleBreakpoint', OWNER, () => {
+      register('editor.debug.toggleBreakpoint', () => {
         const fallbackTab = tabRef.current;
         if (!workspaceId || !fallbackTab) return;
         const currentWorkbench = peekEditorWorkbench(workspaceId);
         const currentTab = (currentWorkbench ? activeEditorTab(currentWorkbench) : undefined) ?? fallbackTab;
         const line = textEditorSummaryFromViewState(currentTab.viewState)?.cursor.line ?? 1;
-        void toggleRunDebugBreakpoint({ workspaceId, resourceId: currentTab.resourceId }, line).catch((error) => {
-          toast.error(error instanceof Error ? error.message : String(error));
+        void runtime.toggleRunDebugBreakpoint({ workspaceId, resourceId: currentTab.resourceId }, line).catch((error) => {
+          if (!host.controller.signal.aborted) toast.error(error instanceof Error ? error.message : String(error));
         });
       }),
-      registerWorkbenchCommand('varin.editor.attachTestFailure', OWNER, () => {
+      register('varin.editor.attachTestFailure', () => {
         if (!sessionId || !workspaceId) {
           notify('no-session');
           return;
         }
-        const failure = peekLastTestFailure(workspaceId);
+        const failure = runtime.peekLastTestFailure(workspaceId);
         if (!failure) {
           notify('missing-test');
           return;
@@ -167,12 +167,12 @@ export const RunDebugCoordinator: React.FC = () => {
           notify(result.status);
         }
       }),
-      registerWorkbenchCommand('varin.editor.attachStackFrame', OWNER, () => {
+      register('varin.editor.attachStackFrame', () => {
         if (!sessionId || !workspaceId) {
           notify('no-session');
           return;
         }
-        const frame = peekLastStackFrame(workspaceId);
+        const frame = runtime.peekLastStackFrame(workspaceId);
         if (!frame) {
           notify('missing-stack');
           return;
@@ -199,7 +199,7 @@ export const RunDebugCoordinator: React.FC = () => {
     return () => {
       for (const close of dispose) close();
     };
-  }, [apis.debug, apis.tests, sessionId, t, workspaceId]);
+  }, [apis.debug, apis.tests, host, runtime, sessionId, t, workspaceId]);
 
   return null;
 };

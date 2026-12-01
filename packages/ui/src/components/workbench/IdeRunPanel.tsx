@@ -6,14 +6,7 @@ import { useRuntimeAPIs } from '@/hooks/useRuntimeAPIs';
 import { useI18n } from '@/lib/i18n';
 import { cn } from '@/lib/utils';
 import { useWorkbenchWorkspaceId } from '@/lib/extensions/workbench-workspace';
-import {
-  acquireRunDebugView,
-  peekLastStackFrame,
-  peekLastTestFailure,
-  rememberStackFrame,
-  releaseRunDebugView,
-  subscribeRunDebugUi,
-} from '@/lib/run-debug/session';
+import { getRunDebugSession } from '@/lib/run-debug/session';
 import { revealResourceInEditor } from '@/lib/agent-editor/navigation';
 import type {
   VarinBreakpoint,
@@ -23,7 +16,7 @@ import type {
   VarinTaskConfiguration,
   VarinTestItem,
 } from '@varin/application-client';
-import { RunServicesError } from '@varin/application-client';
+import { getActiveHostSession, RunServicesError, subscribeRuntimeEndpointChanged } from '@varin/application-client';
 import { ideDebugControlAvailability } from '@/lib/workbench/ide-debug-controls';
 import { useDirectoryStore } from '@/stores/useDirectoryStore';
 import { useEditorContextStore } from '@/stores/useEditorContextStore';
@@ -48,11 +41,18 @@ const ignoreStale = (error: unknown): boolean => (
 );
 
 export const IdeRunPanel: React.FC = () => {
+  const host = React.useSyncExternalStore(subscribeRuntimeEndpointChanged, getActiveHostSession, getActiveHostSession);
+  return <IdeRunPanelContent key={host.generation} signal={host.controller.signal} />;
+};
+
+const IdeRunPanelContent: React.FC<{ signal: AbortSignal }> = ({ signal }) => {
   const { t } = useI18n();
   const workspaceId = useWorkbenchWorkspaceId();
   const directory = useDirectoryStore((state) => state.currentDirectory);
   const activeEditorFile = useEditorContextStore((state) => state.activeEditorFile);
   const apis = useRuntimeAPIs();
+  const session = getRunDebugSession();
+  const { peekLastStackFrame, peekLastTestFailure, rememberStackFrame, subscribeRunDebugUi } = session;
   const [tasks, setTasks] = React.useState<TasksState>({ status: 'idle' });
   const [tests, setTests] = React.useState<TestsState>({ status: 'idle' });
   const [debugStatus, setDebugStatus] = React.useState<VarinDebugSessionStatus | null>(null);
@@ -80,38 +80,30 @@ export const IdeRunPanel: React.FC = () => {
 
   const runAction = React.useCallback((operation: () => Promise<unknown>) => {
     const ownerWorkspaceId = workspaceId;
-    if (!ownerWorkspaceId) return;
+    if (!ownerWorkspaceId || signal.aborted) return;
     void operation().catch((error) => {
-      if (workspaceIdRef.current === ownerWorkspaceId) reportActionFailure(error);
+      if (!signal.aborted && workspaceIdRef.current === ownerWorkspaceId) reportActionFailure(error);
     });
-  }, [reportActionFailure, workspaceId]);
+  }, [reportActionFailure, signal, workspaceId]);
 
   const runDebugAction = React.useCallback((operation: () => Promise<VarinDebugSessionStatus>) => {
     const ownerWorkspaceId = workspaceId;
-    if (!ownerWorkspaceId) return;
+    if (!ownerWorkspaceId || signal.aborted) return;
     void operation().then((snapshot) => {
-      if (workspaceIdRef.current === ownerWorkspaceId && snapshot.workspaceId === ownerWorkspaceId) {
+      if (!signal.aborted && workspaceIdRef.current === ownerWorkspaceId && snapshot.workspaceId === ownerWorkspaceId) {
         setDebugStatus(snapshot);
         if ((snapshot.status === 'absent' || snapshot.status === 'failed') && snapshot.message) {
           toast.error(snapshot.message);
         }
       }
-    }).catch(reportActionFailure);
-  }, [reportActionFailure, workspaceId]);
-
-  React.useEffect(() => {
-    if (!workspaceId) return undefined;
-    acquireRunDebugView(workspaceId);
-    return () => {
-      releaseRunDebugView(workspaceId);
-    };
-  }, [workspaceId]);
+    }).catch(error => { if (!signal.aborted) reportActionFailure(error); });
+  }, [reportActionFailure, signal, workspaceId]);
 
   const refresh = React.useCallback(async () => {
-    if (!workspaceId) return;
+    if (!workspaceId || signal.aborted) return;
     const generation = ++refreshGenerationRef.current;
     const isCurrent = () => (
-      refreshGenerationRef.current === generation && workspaceIdRef.current === workspaceId
+      !signal.aborted && refreshGenerationRef.current === generation && workspaceIdRef.current === workspaceId
     );
     setTasks({ status: 'loading' });
     setTests({ status: 'loading' });
@@ -127,6 +119,7 @@ export const IdeRunPanel: React.FC = () => {
       }
     }
     try {
+      if (!isCurrent()) return;
       const discovered = await apis.tests.discover({ workspaceId });
       if (!isCurrent()) return;
       if (discovered.status === 'failure') setTests({ status: 'failure', message: discovered.message });
@@ -143,6 +136,7 @@ export const IdeRunPanel: React.FC = () => {
       }
     }
     try {
+      if (!isCurrent()) return;
       const status = await apis.debug.getStatus(workspaceId);
       if (!isCurrent()) return;
       setDebugStatus(status);
@@ -202,7 +196,7 @@ export const IdeRunPanel: React.FC = () => {
         setDebugStatus({ status: 'failed', workspaceId, message: error instanceof Error ? error.message : 'failed' });
       }
     }
-  }, [apis.debug, apis.tasks, apis.tests, workspaceId]);
+  }, [apis.debug, apis.tasks, apis.tests, rememberStackFrame, signal, workspaceId]);
 
   React.useEffect(() => {
     refreshGenerationRef.current += 1;
@@ -230,12 +224,12 @@ export const IdeRunPanel: React.FC = () => {
 
   React.useEffect(() => {
     if (!workspaceId) return undefined;
-    const close = [
-      apis.tasks.subscribe(workspaceId, (event) => {
+    return session.acquireRunDebugView(workspaceId, {
+      task(event) {
         if (workspaceIdRef.current !== workspaceId) return;
         if (event.kind === 'output') setConsoleLines((lines) => [...lines, event.text]);
-      }),
-      apis.debug.subscribe(workspaceId, (event) => {
+      },
+      debug(event) {
         if (workspaceIdRef.current !== workspaceId) return;
         if (event.kind === 'output') setConsoleLines((lines) => [...lines, event.text]);
         if (event.kind === 'status') {
@@ -244,8 +238,8 @@ export const IdeRunPanel: React.FC = () => {
             void refresh();
           }
         }
-      }),
-      apis.tests.subscribe(workspaceId, (event) => {
+      },
+      test(event) {
         if (workspaceIdRef.current !== workspaceId) return;
         if (event.kind === 'status') {
           testOwnerRef.current = event.snapshot.runId && typeof event.snapshot.generation === 'number'
@@ -265,15 +259,12 @@ export const IdeRunPanel: React.FC = () => {
             };
           });
         }
-      }),
-    ];
-    return () => {
-      for (const subscription of close) subscription.close();
-    };
-  }, [apis.debug, apis.tasks, apis.tests, refresh, workspaceId]);
+      },
+    });
+  }, [refresh, session, workspaceId]);
 
   const selectStackFrame = React.useCallback((frame: VarinDebugStackFrame): void => {
-    if (!workspaceId) return;
+    if (!workspaceId || signal.aborted) return;
     rememberStackFrame(workspaceId, frame);
     if (frame.resourceId) {
       revealResourceInEditor({
@@ -294,7 +285,7 @@ export const IdeRunPanel: React.FC = () => {
     runAction(async () => {
       const scopes = await apis.debug.getScopes({ workspaceId, frameId: frame.id });
       if (
-        scopes.status !== 'ready'
+        signal.aborted || workspaceIdRef.current !== workspaceId || scopes.status !== 'ready'
         || scopes.sessionId !== ownerSessionId
         || scopes.generation !== ownerGeneration
       ) return;
@@ -308,12 +299,12 @@ export const IdeRunPanel: React.FC = () => {
         variablesReference: scope.variablesReference,
       });
       if (
-        nextVariables.status === 'ready'
+        !signal.aborted && workspaceIdRef.current === workspaceId && nextVariables.status === 'ready'
         && nextVariables.sessionId === ownerSessionId
         && nextVariables.generation === ownerGeneration
       ) setVariables(nextVariables.value);
     });
-  }, [apis.debug, debugStatus, directory, runAction, workspaceId]);
+  }, [apis.debug, debugStatus, directory, rememberStackFrame, runAction, signal, workspaceId]);
 
   if (!workspaceId) {
     return (

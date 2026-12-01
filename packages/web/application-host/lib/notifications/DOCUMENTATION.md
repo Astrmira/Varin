@@ -26,7 +26,8 @@ Bot report processing is execution, independently of notification delivery. A co
 distinguishes actual user/assistant communication from silent internal acceptance and completion.
 Failures and explicit permission/question requests retain their original notification behavior.
 
-`createGlobalUiEventBroadcaster()` is SSE-only. Native Thread observation uses its authenticated
+`createHostUiEvents()` owns the two SSE subscriber sets for application events and notifications.
+A broadcast is encoded once and shared by all subscribers on its stream. Native Thread observation uses its authenticated
 HTTP/SSE routes; terminal and dictation WebSockets retain their own transport owners. Closing a
 notification stream does not stop native work.
 
