@@ -48,6 +48,10 @@ undone when its retained evidence and current path conditions allow. Interrupted
 reuse their original IDs and receipts after reconnect; do not start a second attempt merely because the
 first response was lost. Compensation changes only the operation's own still-unchanged outputs.
 
+In **Files**, choose **Check restore status** after a lost reply. **Continue restore** appears when the
+original operation has files that never started. It uses the saved plan and checks current drafts and
+disk versions before continuing. Files already recorded as restored keep their original receipts.
+
 Managed multi-Host recovery displays the actual target Hosts. Each keeps its own file journal and
 permissions; the conversation Host coordinates their receipts before navigating. This is recoverable
 coordination, not an atomic rollback across machines. An offline owner or unconfirmed stop can leave an

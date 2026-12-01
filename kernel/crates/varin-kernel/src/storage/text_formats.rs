@@ -62,15 +62,30 @@ impl RestoreTextMetadata {
         }
         if let Some(intent) = &self.intent {
             result["target"] = json!(intent.format);
-            result["intent"] = json!({"__textFormat":intent.format,
-                "__nativeGrantId":intent.grant,"__nativeEpoch":intent.epoch,"__textSourceMode":intent.source_mode});
-            for (key, field) in [("__textSourceFormat", json!(intent.original_format)),
-                ("__textBranchId", json!(intent.branch)), ("__textPolicyRoot", json!(intent.policy_root)),
-                ("__textConversion", json!(intent.conversion))] {
-                if !field.is_null() { result["intent"][key] = field; }
-            }
+            result["intent"] = Value::Object(intent.legacy_fields());
         }
         result
+    }
+}
+
+impl RestoredText {
+    /// Frozen file-only restoration receipts include this original layout.
+    pub(super) fn legacy_fields(&self) -> serde_json::Map<String, Value> {
+        let mut fields = serde_json::Map::from_iter([
+            ("__textFormat".into(), json!(self.format)),
+            ("__nativeGrantId".into(), json!(self.grant)),
+            ("__nativeEpoch".into(), json!(self.epoch)),
+            ("__textSourceMode".into(), json!(self.source_mode)),
+        ]);
+        for (key, field) in [
+            ("__textSourceFormat", json!(self.original_format)),
+            ("__textBranchId", json!(self.branch)),
+            ("__textPolicyRoot", json!(self.policy_root)),
+            ("__textConversion", json!(self.conversion)),
+        ] {
+            if !field.is_null() { fields.insert(key.into(), field); }
+        }
+        fields
     }
 }
 

@@ -11,10 +11,14 @@ export async function restoreFilesWithEditors(
   command: Parameters<KernelFileResourceBackend['recoveryFiles']>[2], signal?: AbortSignal,
 ): Promise<Record<string, unknown>> {
   const args = command.arguments;
-  const inspected = await files.recoveryFiles(identity, 'recovery.points', { ...command, arguments: args.undo
-    ? { operation: args.undo } : { point: args.point, ...(args.paths ? { paths: args.paths } : {}) } }, signal);
+  const resume = args.point === undefined && args.undo === undefined;
+  const inspected = await files.recoveryFiles(identity, 'recovery.points', { ...command, arguments: resume
+    ? { operation: command.operationId } : args.undo
+      ? { operation: args.undo } : { point: args.point, ...(args.paths ? { paths: args.paths } : {}) } }, signal);
+  if (resume && inspected.resumable !== true) return inspected;
   const paths = args.undo ? inspected.appliedPaths as string[]
-    : (inspected.files as Array<{ path: string }>).map(file => file.path);
+    : (inspected.files as Array<{ path: string; status?: string }>)
+      .filter(file => !resume || file.status === 'pending').map(file => file.path);
   const selected = Array.isArray(args.paths) ? paths.filter(path => (args.paths as string[]).includes(path)) : paths;
   return withFileRecoveryEditors(documents, identity.canonicalRoot, selected, blockedPaths =>
     files.recoveryFiles(identity, 'recovery.files.restore', { ...command, arguments: { ...args, blockedPaths } }, signal),

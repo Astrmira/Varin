@@ -408,6 +408,44 @@ fn recovery_cached_create_and_transition_cannot_bypass_persisted_session_owner()
 }
 
 #[test]
+fn recovery_change_replays_legacy_digest_only_for_the_original_turn() {
+    let (mut storage, root) = fixture();
+    let conversation = json!({"kind":"thread","threadId":"thread","branchId":"branch"});
+    let turn = invoke(&mut storage, "recovery.turn.start", &json!({
+        "workspaceId":"workspace","operationId":"start-turn","executionId":"turn","conversation":conversation,
+        "runId":"run","userEntryId":"input","workerId":"kernel","runtimeGeneration":1,
+        "activeWriterScopes":[],"provenance":"caused-by"
+    })).unwrap();
+    let before = json!({
+        "workspaceId":"workspace","operationId":"record-before","executionId":"turn","conversation":conversation,
+        "checkpointId":turn["checkpointId"],"path":"new.txt","toolName":"file_write","mutationId":"write",
+        "beforeJson":"{\"kind\":\"missing\"}","references":[]
+    });
+    let recorded = invoke(&mut storage, "recovery.change.before", &before).unwrap();
+    let after = json!({
+        "workspaceId":"workspace","operationId":"record-after","executionId":"turn","conversation":conversation,
+        "checkpointId":turn["checkpointId"],"path":"new.txt","expectedRevision":recorded["revision"],
+        "afterJson":"{\"kind\":\"missing\"}","succeeded":false,"references":[]
+    });
+    let completed = invoke(&mut storage, "recovery.change.after", &after).unwrap();
+    assert_eq!(completed["revision"], 2);
+    assert_eq!(completed["unchanged"], true);
+
+    let (_, legacy_params) = storage.authorize(
+        Some("actor"), "epoch", "host", "generation", "recovery.change.after", &after,
+    ).unwrap();
+    let digest = hash_json(&legacy_params).unwrap();
+    assert_eq!(storage.operation_existing("record-after", "recovery.change.after", &digest).unwrap(), Some(completed.clone()));
+    assert_eq!(invoke(&mut storage, "recovery.change.after", &after).unwrap(), completed);
+
+    storage.conn.execute("UPDATE recovery_turns SET session_id='legacy' WHERE execution_id='turn'", []).unwrap();
+    assert!(matches!(invoke(&mut storage, "recovery.change.before", &before), Err(KernelError::Authorization(_))));
+    assert!(matches!(invoke(&mut storage, "recovery.change.after", &after), Err(KernelError::Authorization(_))));
+    drop(storage);
+    fs::remove_dir_all(root).unwrap();
+}
+
+#[test]
 fn removed_working_verification_and_review_methods_do_not_dispatch() {
     let (mut storage, root) = fixture();
     for kind in ["verification", "review"] {

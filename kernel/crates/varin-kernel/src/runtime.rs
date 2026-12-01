@@ -649,7 +649,7 @@ impl Kernel {
                     .map_err(|error| KernelError::Protocol(format!("invalid {method} params: {error}")))?);
                 None
             }
-            "recovery.points" | "recovery.files.restore" | "recovery.point.create" => {
+            "recovery.points" | "recovery.files.restore" | "recovery.point.create" | "recovery.point.release" => {
                 use serde::Deserialize;
                 file_recovery = Some(crate::protocol_generated::KernelFileRecoveryParams::deserialize(&params_value)
                     .map_err(|error| KernelError::Protocol(format!("invalid {method} params: {error}")))?);
@@ -1101,6 +1101,13 @@ impl Kernel {
         }
         if let Some(params) = file_recovery {
             use crate::storage::recovery_file_tasks::{journal_anchor, Action, NamedPoint};
+            if method == "recovery.point.release" {
+                storage.sweep_compute_readers()?;
+                storage.set_cancellation(cancellation);
+                let result = storage.release_file_point(&params, &authorized_grant);
+                storage.clear_cancellation();
+                return Ok(Some(response_ok(id, result?)));
+            }
             let action = match method {
                 "recovery.point.create" => Action::CreatePoint(NamedPoint::from_params(&params)?),
                 "recovery.points" => Action::Points(serde_json::from_value(Value::Object(params.arguments.into_iter().collect()))?),

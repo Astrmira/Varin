@@ -167,7 +167,7 @@ it('never applies an undo prepared by a previous Host after the user switches Ho
   expect(f.applyCombinedRecovery).not.toHaveBeenCalled(); expect(f.cancelCombinedOperation).not.toHaveBeenCalled();
 });
 
-it('inspects the original worktree and reads a lost file-restore reply by its original operation ID', async () => {
+it('checks and continues a lost file-restore reply by its original operation ID', async () => {
   fixture();
   const point = { id: 'p-saved', label: 'Saved files', runId: 'named-operation', sourceRunId: 'original-worktree-run',
     before: 'p-saved', after: 'p-saved', createdAt: '2026-10-20T00:00:00Z', state: 'ready', paths: ['a.ts'], byteLength: 12 };
@@ -176,6 +176,8 @@ it('inspects the original worktree and reads a lost file-restore reply by its or
     if (input.action === 'inspect') return { files: [{ path: 'a.ts', target: { kind: 'regular-file' } }] };
     if (input.action === 'restore') throw new Error('Reply lost');
     if (input.action === 'operation') return { operation: { operationId: input.operationId!, sourceRunId: input.sourceRunId!,
+      status: 'pending', resumable: true, appliedPaths: [], conflictPaths: [], files: [{ path: 'a.ts', status: 'pending' }] } };
+    if (input.action === 'resume') return { operation: { operationId: input.operationId!, sourceRunId: input.sourceRunId!,
       status: 'applied', appliedPaths: ['a.ts'], conflictPaths: [], files: [{ path: 'a.ts', status: 'applied' }] } };
     throw new Error('Unexpected recovery request');
   });
@@ -189,4 +191,7 @@ it('inspects the original worktree and reads a lost file-restore reply by its or
   await act(async () => button('contextPanel.recovery.files.checkOperation').click());
   expect(fileRecovery.mock.calls.filter(([input]) => input.action === 'restore')).toHaveLength(1);
   expect(fileRecovery).toHaveBeenCalledWith(expect.objectContaining({ action: 'operation', operationId: original.requestId, sourceRunId: original.sourceRunId }));
+  await act(async () => button('contextPanel.recovery.files.resume').click());
+  expect(fileRecovery).toHaveBeenCalledWith(expect.objectContaining({ action: 'resume', operationId: original.requestId, sourceRunId: original.sourceRunId }));
+  expect(fileRecovery.mock.calls.filter(([input]) => input.action === 'restore')).toHaveLength(1);
 });

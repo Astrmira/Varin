@@ -356,7 +356,7 @@ fn partial_file_fork_keeps_only_changed_ranges_and_survives_reopen_and_collectio
         storage.conn.execute("INSERT INTO recovery_refs(workspace_id,owner_kind,owner_id,slot,object_hash) VALUES('project','change','range-review',?1,?2)",
             params![slot,hash]).unwrap();
     }
-    let statistics = storage.recovery_statistics(&json!({"workspaceId":"project"}), &grant).unwrap();
+    let statistics = storage.recovery_statistics("project", &grant).unwrap();
     assert_eq!(statistics["objectCount"], 3);
     assert_eq!(statistics["byteLength"], bytes.len() as u64 + 1024 +
         fs::metadata(super::file_content::path(&directory, &reference).unwrap()).unwrap().len());

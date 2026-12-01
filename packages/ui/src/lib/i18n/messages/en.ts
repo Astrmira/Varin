@@ -456,6 +456,7 @@ export const dict = {
   'contextPanel.recovery.files.more': 'Earlier points',
   'contextPanel.recovery.files.operations': 'Recent file restores',
   'contextPanel.recovery.files.checkOperation': 'Check restore status',
+  'contextPanel.recovery.files.resume': 'Continue restore',
   'contextPanel.recovery.files.applied': 'Restored',
   'contextPanel.recovery.files.unchanged': 'Already at target',
   'contextPanel.recovery.files.partial': 'Partially restored',

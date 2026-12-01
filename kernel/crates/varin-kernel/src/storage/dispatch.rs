@@ -26,12 +26,9 @@ impl Storage {
                 }
             }
         }
-        if method.starts_with("recovery.") {
-            self.recovery_workspace(authorized_params, grant_id.unwrap_or(""))?;
-        }
         let storage = self;
         match method {
-            "recovery.statistics" => storage.recovery_statistics(authorized_params, authorized_grant),
+            #[cfg(test)]
             "recovery.points" | "recovery.files.restore" | "recovery.point.create" | "recovery.point.release" =>
                 storage.dispatch_file_recovery(method, authorized_params, authorized_grant),
             method if method.starts_with("compute.") => {
@@ -251,29 +248,16 @@ impl Storage {
             #[cfg(test)]
             "recovery.operation.get" | "recovery.operation.branch" | "recovery.operation.list"
             | "recovery.change.list" | "recovery.change.get" | "recovery.checkpoint.list"
-            | "recovery.turn.get" | "recovery.turn.pending" | "recovery.entry.resolve" => {
+            | "recovery.turn.get" | "recovery.turn.pending" | "recovery.entry.resolve" | "recovery.statistics" => {
                 let mut wire = authorized_params.clone();
                 wire.as_object_mut().expect("fixture Recovery args").remove("__pathScopes");
                 let query = super::recovery::RecoveryQuery::decode(method, &wire)?.expect("Recovery query");
                 query.execute(storage, authorized_grant)
             }
-            "recovery.turn.start" => {
-                storage.recovery_turn_start(authorized_params, grant_id.unwrap_or(""))
-            }
-            "recovery.turn.settle" => {
-                storage.recovery_turn_settle(authorized_params, grant_id.unwrap_or(""))
-            }
-            "recovery.checkpoint.create" => {
-                storage.recovery_checkpoint_create(authorized_params, grant_id.unwrap_or(""))
-            }
-            "recovery.change.before" => idempotent(storage, method, authorized_params, |storage| {
-                storage.recovery_change_before(authorized_params, grant_id.unwrap_or(""))
-            }),
-            "recovery.change.after" => idempotent(storage, method, authorized_params, |storage| {
-                storage.recovery_change_after(authorized_params, grant_id.unwrap_or(""))
-            }),
             #[cfg(test)]
-            "recovery.operation.create" | "recovery.operation.file.cas" | "recovery.operation.complete" | "recovery.operation.release" => {
+            "recovery.operation.create" | "recovery.operation.file.cas" | "recovery.operation.complete" | "recovery.operation.release"
+            | "recovery.turn.start" | "recovery.turn.settle" | "recovery.checkpoint.create"
+            | "recovery.change.before" | "recovery.change.after" => {
                 let wire = super::file_resources::file_params_value(authorized_params);
                 let transition = super::recovery::RecoveryTransition::decode(method, &wire)?.expect("Recovery transition");
                 transition.execute(storage, authorized_grant, wire)

@@ -430,6 +430,7 @@ export const dict: Record<I18nKey, string> = {
   'contextPanel.recovery.files.more': '查看更早的记录',
   'contextPanel.recovery.files.operations': '最近的文件恢复',
   'contextPanel.recovery.files.checkOperation': '查看恢复进度',
+  'contextPanel.recovery.files.resume': '继续恢复',
   'contextPanel.recovery.files.applied': '已恢复',
   'contextPanel.recovery.files.unchanged': '已在目标状态',
   'contextPanel.recovery.files.partial': '部分已恢复',

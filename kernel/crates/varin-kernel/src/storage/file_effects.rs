@@ -114,6 +114,22 @@ pub(crate) struct Task {
     private_lease: bool,
     root_metadata: bool,
     text_intent: Option<Arc<super::text_commit::TextIntent>>,
+    restore_binding: Option<Arc<RestoreBinding>>,
+}
+
+pub(super) struct RestoreBinding {
+    pub(super) turn: Option<Value>,
+    pub(super) text: Option<Arc<super::text_formats::RestoredText>>,
+}
+
+pub(super) struct RestoreFileEffect {
+    pub(super) operation: String,
+    pub(super) path: String,
+    pub(super) lease: String,
+    pub(super) target: FileState,
+    pub(super) expected: FileState,
+    pub(super) record: String,
+    pub(super) binding: RestoreBinding,
 }
 struct Plan {
     ready: Option<Value>,
@@ -217,7 +233,7 @@ impl Task {
             params, effect, cancellation, method:"file.apply",
             root:root.clone(), grant, authority, storage_root:storage_root.to_owned(),
             resources:vec![FileLeaseResource {path:file.path.clone(),subtree:false}], lease_id:file.lease.clone(),
-            root_metadata:false, private_lease:false, text_intent:Some(Arc::new(intent)),
+            root_metadata:false, private_lease:false, text_intent:Some(Arc::new(intent)), restore_binding:None,
         })
     }
     pub(super) fn commit_text(&self, owner: &mut impl Control, text: super::text_commit::TextCommit, admitted: &CanonicalFileLeaseResource) -> Result<Value, KernelError> {
@@ -581,6 +597,28 @@ impl Task {
     }
 }
 impl Storage {
+    pub(super) fn prepare_restore_file_effect(
+        &self, root: &FileRoot, grant: &Grant, input: RestoreFileEffect, cancellation: Arc<AtomicBool>,
+    ) -> Result<Task, KernelError> {
+        let workspace = &root.owning_workspace_id;
+        let mut receipt = json!({"workspaceId":workspace,"rootId":root.root_id,"path":input.path,
+            "operationId":input.operation,"leaseId":input.lease,"targetJson":serde_json::to_value(&input.target)?.to_string(),
+            "expectedJson":serde_json::to_value(&input.expected)?.to_string()});
+        let (record, slot) = if matches!(input.target, FileState::RegularFile { .. }) {
+            receipt["recordId"] = json!(input.record);
+            receipt["slot"] = json!("target");
+            (Some(input.record), Some("target".into()))
+        } else {
+            (None, None)
+        };
+        let effect = Effect::Apply {
+            target: input.target, expected: Some(input.expected), owner: None, record, slot, recovery_format: None,
+        };
+        let mut task = self.prepare_decoded_file_effect("file.apply", effect, &receipt, grant, cancellation, None)?;
+        task.restore_binding = Some(Arc::new(input.binding));
+        Ok(task)
+    }
+
     pub(crate) fn prepare_file_effect(
         &self,
         method: &str,
@@ -677,6 +715,7 @@ impl Storage {
             params: file_params_value(value),
             effect: Arc::new(effect),
             text_intent: None,
+            restore_binding: None,
             cancellation,
             method,
             root,
@@ -801,6 +840,16 @@ impl Storage {
             let mut record=task.params.clone();
             record["textMutation"]=serde_json::to_value(intent.as_ref())?;
             Some(record)
+        } else if let Some(binding) = &task.restore_binding {
+            let mut input = task.params.clone();
+            if let Some(text) = &binding.text {
+                input.as_object_mut().expect("file restore receipt").extend(text.legacy_fields());
+            }
+            if let Some(turn) = &binding.turn {
+                input["__recoveryTurn"] = turn.clone();
+                input["__recoveryTool"] = json!("file_restore");
+            }
+            Some(input)
         } else if task.method == "file.apply" {
             self.journal_for_file_reservation(&task.params, &grant)?
         } else {
@@ -975,7 +1024,8 @@ impl Storage {
                     && matches!(expected, Some(FileState::Missing))
                     && !matches!(current, FileState::Missing) {
                     Some(json!({"status":"conflict","reason":"create_target_exists","stateJson":serde_json::to_string(&original_states[0])?}))
-                } else if Self::file_state_matches(current, target) && (resuming || recovery_format.is_none()
+                } else if Self::file_state_matches(current, target) && (resuming
+                    || recovery_format.is_none() && task.restore_binding.is_none()
                     || expected.as_ref().is_some_and(|before| Self::file_state_matches(current, before))) {
                     Some(
                         json!({"status":"applied","reconciled":resuming,"stateJson":serde_json::to_string(&original_states[0])?}),

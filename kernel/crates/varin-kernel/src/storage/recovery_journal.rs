@@ -102,19 +102,23 @@ impl Storage {
             return Err(KernelError::Authorization("External file journal requires its original conversation and execution".into()));
         }
         let root = self.admitted_file_root(root_id, grant)?;
-        let conversation = json!({"kind":"external","conversationId":binding.conversation_id});
+        let conversation = varin_runtime::RecoveryConversation::External {
+            conversation_id: binding.conversation_id.clone(),
+        };
         let file_target = json!({"kind":"physical","workspaceId":workspace,"conversationId":binding.conversation_id,"rootId":root_id,
             "canonicalRoot":root.canonical_root,"executionWorkspaceId":root.execution_workspace_id});
         let execution = &binding.turn_id;
         let checkpoint = format!("recovery.checkpoint:{workspace}:{execution}");
         if let Some(turn) = self.recovery_turn_value(workspace, execution)? {
-            if turn["conversation"] != conversation || turn["userEntryId"] != *execution || turn["fileTarget"] != file_target {
+            if turn["conversation"] != serde_json::to_value(&conversation)? || turn["userEntryId"] != *execution || turn["fileTarget"] != file_target {
                 return Err(KernelError::Operation("External file journal scope changed".into()));
             }
         } else {
-            self.recovery_turn_start(&json!({"operationId":format!("recovery-turn-start:{workspace}:{execution}"),
-                "workspaceId":workspace,"executionId":execution,"conversation":conversation,"userEntryId":execution,
-                "workerId":"external-acp","activeWriterScopes":[],"provenance":"caused-by","fileTarget":file_target}), &grant.grant_id)?;
+            self.start_local_recovery_turn(super::recovery::LocalRecoveryTurn {
+                operation: format!("recovery-turn-start:{workspace}:{execution}"),
+                workspace, execution, conversation: &conversation, file_target: &file_target,
+                run: None, entry: execution, worker: "external-acp", generation: None,
+            }, grant)?;
         }
         Ok(json!({"workspaceId":workspace,"executionId":execution,"checkpointId":checkpoint,
             "conversation":conversation,"fileTarget":file_target}))
@@ -137,16 +141,24 @@ impl Storage {
         }
         let root = self.admitted_file_root(root_id, grant)?;
         let file_target = json!({"kind":"physical","workspaceId":workspace,"threadId":anchor.thread_id,"runId":anchor.run_id,"rootId":root_id,"canonicalRoot":root.canonical_root,"executionWorkspaceId":root.execution_workspace_id,"sourceMode":mode});
-        let conversation =
-            json!({"kind":"thread","threadId":anchor.thread_id,"branchId":anchor.branch_id});
+        let conversation = varin_runtime::RecoveryConversation::Thread {
+            thread_id: anchor.thread_id.clone(),
+            branch_id: anchor.branch_id.clone(),
+        };
         if let Some(turn) = self.recovery_turn_value(workspace, &anchor.execution_id)? {
-            if turn["conversation"] != conversation || turn["userEntryId"] != anchor.entry_id {
+            if turn["conversation"] != serde_json::to_value(&conversation)? || turn["userEntryId"] != anchor.entry_id {
                 return Err(KernelError::Operation(
                     "journal input anchor changed".into(),
                 ));
             }
         } else {
-            self.recovery_turn_start(&json!({"operationId":format!("recovery-turn-start:{workspace}:{}",anchor.execution_id),"workspaceId":workspace,"executionId":anchor.execution_id,"conversation":conversation,"runId":anchor.run_id,"userEntryId":anchor.entry_id,"workerId":"kernel","runtimeGeneration":anchor.epoch,"activeWriterScopes":[],"provenance":"caused-by","fileTarget":file_target}),&grant.grant_id)?;
+            let generation = i64::try_from(anchor.epoch)
+                .map_err(|_| KernelError::Operation("recovery runtime generation is out of range".into()))?;
+            self.start_local_recovery_turn(super::recovery::LocalRecoveryTurn {
+                operation: format!("recovery-turn-start:{workspace}:{}", anchor.execution_id),
+                workspace, execution: &anchor.execution_id, conversation: &conversation, file_target: &file_target,
+                run: Some(&anchor.run_id), entry: &anchor.entry_id, worker: "kernel", generation: Some(generation),
+            }, grant)?;
         }
         Ok(
             json!({"workspaceId":workspace,"executionId":anchor.execution_id,"checkpointId":format!("recovery.checkpoint:{workspace}:{}",anchor.execution_id),"conversation":conversation,"fileTarget":file_target,"runId":anchor.run_id}),

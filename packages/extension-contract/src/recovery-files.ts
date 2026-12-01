@@ -44,6 +44,7 @@ export interface FileRecoveryPath {
 }
 export interface FileRecoveryOperation {
   message?: string;
+  resumable?: boolean;
   point?: string;
   undoOf?: string;
   sourceRunId?: string;
@@ -57,7 +58,7 @@ export interface FileRecoveryOperation {
 }
 export interface FileRecoveryRequest {
   conversation: RecoveryConversation;
-  action: 'list' | 'history' | 'inspect' | 'preview' | 'storage' | 'operation' | 'restore' | 'undo' | 'name' | 'release';
+  action: 'list' | 'history' | 'inspect' | 'preview' | 'storage' | 'operation' | 'restore' | 'resume' | 'undo' | 'name' | 'release';
   path?: string;
   currentOffset?: number;
   targetOffset?: number;
@@ -89,7 +90,7 @@ export interface FileRecoveryResult {
 export function parseFileRecoveryRequest(input: unknown): FileRecoveryRequest {
   if (!input || typeof input !== 'object' || Array.isArray(input)) throw new Error('File recovery request is required');
   const value = input as FileRecoveryRequest;
-  if (!['list', 'history', 'inspect', 'preview', 'storage', 'operation', 'restore', 'undo', 'name', 'release'].includes(value.action)
+  if (!['list', 'history', 'inspect', 'preview', 'storage', 'operation', 'restore', 'resume', 'undo', 'name', 'release'].includes(value.action)
     || value.conversation?.kind !== 'thread' || !value.conversation.threadId || !value.conversation.branchId) throw new Error('File recovery requires its conversation');
   for (const key of ['sourceRunId', 'sourceId', 'point', 'operationId', 'requestId', 'name', 'path'] as const) {
     if (value[key] !== undefined && (typeof value[key] !== 'string' || !value[key].trim())) throw new Error(`${key} must be a non-empty string`);
@@ -102,7 +103,7 @@ export function parseFileRecoveryRequest(input: unknown): FileRecoveryRequest {
   }
   if (['inspect', 'preview', 'restore', 'release'].includes(value.action) && !value.point) throw new Error('A recovery point is required');
   if (value.action === 'preview' && !value.path) throw new Error('Select a file to preview');
-  if (['undo', 'operation'].includes(value.action) && !value.operationId) throw new Error('An original restore operation is required');
+  if (['undo', 'operation', 'resume'].includes(value.action) && !value.operationId) throw new Error('An original restore operation is required');
   if (value.action === 'name' && !value.name) throw new Error('A recovery point name is required');
   return {
     action: value.action,
@@ -133,6 +134,7 @@ export function parseFileRecoveryResult(input: unknown): FileRecoveryResult {
     if (!['applied', 'partial', 'failed', 'pending'].includes(text(row.status))) throw new Error('Invalid restore status');
     return { operationId: text(row.operationId), status: row.status as FileRecoveryOperation['status'],
       appliedPaths: strings(row.appliedPaths), conflictPaths: strings(row.conflictPaths), files: files(row.files),
+      ...(row.resumable === true ? { resumable: true } : {}),
       ...Object.fromEntries(['sourceRunId', 'sourceId', 'createdAt', 'point', 'undoOf', 'message'].filter(key => row[key] !== undefined && row[key] !== null).map(key => [key, text(row[key])])) };
   };
   const row = object(input);

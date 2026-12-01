@@ -161,11 +161,17 @@ export function FileRecoveryTimeline({ conversation, refreshKey, onChanged, hist
     : status === 'conflict' ? 'contextPanel.recovery.files.conflict' : 'contextPanel.recovery.files.notRestored');
   const canUndo = (operation: FileRecoveryOperation) => operation.status !== 'pending' && operation.appliedPaths.length > 0
     && !operations.some(item => item.undoOf === operation.operationId && item.status === 'applied');
-  const resultActions = (operation: FileRecoveryOperation) => operation.sourceRunId && <Button size="xs" variant="ghost"
-    disabled={Boolean(busy) || operation.status !== 'pending' && !canUndo(operation)}
-    onClick={() => void act({ action: operation.status === 'pending' ? 'operation' : 'undo', sourceRunId: operation.sourceRunId, sourceId: operation.sourceId, operationId: operation.operationId })}>
-    {t(operation.status === 'pending' ? 'contextPanel.recovery.files.checkOperation' : 'contextPanel.recovery.actions.undo')}
-  </Button>;
+  const resultActions = (operation: FileRecoveryOperation) => {
+    if (!operation.sourceRunId) return null;
+    const pending = operation.status === 'pending';
+    const action = pending ? (operation.resumable ? 'resume' : 'operation') : 'undo';
+    const label = action === 'resume' ? 'contextPanel.recovery.files.resume'
+      : action === 'operation' ? 'contextPanel.recovery.files.checkOperation' : 'contextPanel.recovery.actions.undo';
+    return <Button size="xs" variant="ghost" disabled={Boolean(busy) || !pending && !canUndo(operation)}
+      onClick={() => void act({ action, sourceRunId: operation.sourceRunId, sourceId: operation.sourceId, operationId: operation.operationId })}>
+      {t(label)}
+    </Button>;
+  };
   const problems = (operation: FileRecoveryOperation) => operation.files.filter(file => !['applied', 'unchanged'].includes(file.status ?? '')).map(file => <div key={file.path} className="mt-2 space-y-1 typography-micro">
     <div className="flex flex-wrap gap-x-2"><span className="min-w-0 flex-1 break-all">{file.path}</span><span className="text-[var(--status-warning)]">{statusText(file.status)}</span></div>
     {file.message && <p className="text-muted-foreground">{file.message}</p>}
@@ -299,7 +305,7 @@ export function FileRecoveryTimeline({ conversation, refreshKey, onChanged, hist
       </>}
     </div>
     {page === 'timeline' && (selection || feedback || attempt) && <footer className="shrink-0 border-t border-border/60 px-4 py-3">
-      {busy === 'restore' || busy === 'undo' ? <div role="status" className="flex items-center gap-2 py-2 typography-meta text-muted-foreground"><Icon name="loader-4" className="size-4 animate-spin" />{t(busy === 'undo' ? 'contextPanel.recovery.files.undoing' : 'contextPanel.recovery.files.restoring')}</div>
+      {busy === 'restore' || busy === 'resume' || busy === 'undo' ? <div role="status" className="flex items-center gap-2 py-2 typography-meta text-muted-foreground"><Icon name="loader-4" className="size-4 animate-spin" />{t(busy === 'undo' ? 'contextPanel.recovery.files.undoing' : 'contextPanel.recovery.files.restoring')}</div>
         : feedback ? <div aria-live="polite">
           <div className="flex items-center gap-2"><Icon name={feedback.status === 'applied' ? 'checkbox-circle' : 'error-warning'} className={cn('size-4', feedback.status === 'applied' ? 'text-[var(--status-success)]' : 'text-[var(--status-warning)]')} />
             <span className="min-w-0 flex-1 typography-ui-label">{feedback.undoOf && feedback.status === 'applied' ? t('contextPanel.recovery.files.undoDone') : feedback.appliedPaths.length ? t('contextPanel.recovery.files.restoredCount', { count: feedback.appliedPaths.length }) : statusText(feedback.status)}</span>
