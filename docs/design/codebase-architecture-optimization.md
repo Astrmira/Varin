@@ -163,6 +163,8 @@ Electron 主进程按嵌入 Host、窗口、启动器、深链、更新和 prelo
 
 IDE 布局保存每个工作区只发一个请求。在途请求成功后，下一份布局使用刚确认的版本。保存失败时用户可在原 Host 重试，或主动放弃待保存的改动并重新读取。文件树展开状态在本机以 Host 和资源身份分开保存。旧连接上的改名、删除等回调退休后失效，重连同一 Host 时仍能恢复原布局。Monaco、CodeMirror 和问题面板读取同一连接的语言状态与诊断。[IDE 布局](../../packages/ui/src/lib/workbench/ide-layout-session.ts) · [文件树布局](../../packages/ui/src/lib/workbench/editors/file-explorer-layout.ts)
 
+扩展目录、观察请求、服务路由和变更队列也归当前连接。切换后新 Host 自行读取目录。等待中的目录变更结束，已经派发的变更由原 Host 处理。停用后删除这类多步操作在下一次提交前确认连接仍有效。[扩展目录](../../packages/ui/src/lib/extensions/catalog-store.ts)
+
 字段的 UI 分类和持久作用域分别登记。终端 Shell 随 Host 加载，字号、输入偏移和键盘模式随设备保存。通用和外观页面通过同一 Host 设置所有者读取 PWA 安装名称与方向，键盘模式沿用本机设置。[本地切片](../../packages/ui/src/stores/useUIStore.ts) · [外观差量](../../packages/ui/src/lib/appearanceAutoSave.ts) · [设置读写](../../packages/ui/src/lib/persistence.ts)
 
 | 字段组 | 目标作用域与旧值归宿 |

@@ -38,7 +38,7 @@ import { usePwaManifestSync } from '@/hooks/usePwaManifestSync';
 import { bindMobileWorkspaceShell } from './mobileWorkspaceShell';
 import { WorkbenchProfileBridge } from '@/lib/extensions/workbench-registry';
 import { WorkbenchShellHost } from '@/lib/extensions/workbench-shell-host';
-import { resetVarinExtensionCatalogForHostSwitch, startVarinExtensionCatalog } from '@/lib/extensions/catalog-store';
+import { startVarinExtensionCatalog } from '@/lib/extensions/catalog-store';
 import { MOBILE_WORKSPACE_DISCONNECTED_EVENT } from '@/workbenches/agent/AgentWorkspaceShell';
 import { BusyDots } from '@/components/chat/message/parts/BusyDots';
 import {
@@ -1274,7 +1274,6 @@ export function MobileApp({ apis }: MobileAppProps) {
         setConnectionEpoch((epoch) => epoch + 1);
         return;
       }
-      if (isNativeMobileApp) resetVarinExtensionCatalogForHostSwitch();
       resetAppForRuntimeEndpointChange(detail);
       setRuntimeEndpointEpoch((epoch) => epoch + 1);
       setConnectionEpoch((epoch) => epoch + 1);

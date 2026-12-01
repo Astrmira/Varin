@@ -15,7 +15,6 @@ import { selectActiveWorkbenchProfile } from './workbench-shell-transition';
 const state = vi.hoisted(() => ({
   snapshot: null as unknown as VarinExtensionHostStateSnapshot,
   runtimeGeneration: 1,
-  watchGeneration: 1,
   prepare: vi.fn<() => Promise<WorkbenchTransitionScenePreparation>>(),
   select: vi.fn<(request: VarinWorkbenchProfileSelectionRequest) => Promise<void>>(),
   restore: vi.fn(),
@@ -24,7 +23,6 @@ vi.mock('@varin/application-client', () => ({ getRuntimeEndpointGeneration: () =
 vi.mock('@/hooks/usePrefersReducedMotion', () => ({ prefersReducedMotion: () => false }));
 vi.mock('./catalog-store', () => ({
   getVarinExtensionCatalogState: () => ({ snapshot: state.snapshot }),
-  getVarinExtensionCatalogWatchGeneration: () => state.watchGeneration,
   refreshVarinExtensionCatalog: async () => {}, setVarinExtensionEnabled: async () => {},
 }));
 vi.mock('@/lib/runtime-api/registry', () => ({ getRegisteredRuntimeAPIs: () => ({ extensions: { selectWorkbenchProfile: state.select } }) }));
@@ -42,7 +40,7 @@ beforeEach(() => {
   vi.useFakeTimers();
   resetWorkbenchProfileTransitionForTests();
   vi.clearAllMocks();
-  state.runtimeGeneration = 1; state.watchGeneration = 1;
+  state.runtimeGeneration = 1;
   const document = defaultVarinWorkbenchProfileDocument();
   document.activeProfileId = VARIN_WORKBENCH_BOT_PROFILE_ID;
   // Builtin/no-replacement profiles exercise the actual coordinator and commit gate.
@@ -110,9 +108,11 @@ test('a rejected Bot-to-workbench commit reveals the still-authoritative Bot and
   expect(state.restore).not.toHaveBeenCalled();
 });
 
-test('catalog watch restart on the same Host keeps the switch valid', async () => {
+test('a refreshed catalog on the same Host keeps the profile switch valid', async () => {
   const result = selectActiveWorkbenchProfile(VARIN_WORKBENCH_DEFAULT_PROFILE_ID, undefined, {
-    beforeCommit: async () => { state.watchGeneration += 1; },
+    beforeCommit: async () => {
+      state.snapshot = { ...state.snapshot, revision: state.snapshot.revision + 1 };
+    },
   });
   await vi.runAllTimersAsync();
   await result;

@@ -1,5 +1,6 @@
 import { afterEach, beforeEach, expect, test, vi } from 'vitest';
 import { parseHTML } from 'linkedom';
+import { switchRuntimeEndpoint } from '@varin/application-client';
 afterEach(() => vi.unstubAllGlobals());
 
 vi.doMock('@/hooks/useProviderLogo', () => ({
@@ -187,7 +188,7 @@ test('recovers when the initial authoritative Host-state read fails', async () =
   stopVarinExtensionCatalog();
 });
 
-test('a Host switch clears the old catalog and rejects a late completion', async () => {
+test('a Host switch clears the old catalog and retires pending and queued mutations', async () => {
   const oldSnapshot = snapshot();
   const newHostId = '8d9b2b76-faf2-45d5-908a-88c0d66bfb6e';
   const newSnapshot = {
@@ -199,13 +200,19 @@ test('a Host switch clears the old catalog and rejects a late completion', async
   };
   const waitResolvers: Array<(next: VarinExtensionHostStateSnapshot) => void> = [];
   const signals: AbortSignal[] = [];
+  let finishRefresh: (() => void) | undefined;
+  const removeExtension = vi.fn(async () => removedCatalog());
+  const discardCandidate = vi.fn(async () => removedCatalog());
   let oldWaitCalls = 0;
   let newHostStateReads = 0;
+  vi.stubGlobal('fetch', vi.fn(async () => new Response(null, { status: 404 })));
   Object.defineProperty(globalThis, 'window', {
     configurable: true,
-    value: {
+    value: Object.assign(new EventTarget(), {
       __VARIN_RUNTIME_APIS__: {
         extensions: {
+          removeExtension,
+          discardCandidate,
           hostState: async () => {
             newHostStateReads += 1;
             return newHostStateReads === 1 ? oldSnapshot : newSnapshot;
@@ -219,24 +226,38 @@ test('a Host switch clears the old catalog and rejects a late completion', async
           },
         },
       },
-    },
+    }),
   });
   const {
+    discardVarinExtensionCandidate,
     getVarinExtensionCatalogState,
-    resetVarinExtensionCatalogForHostSwitch,
+    removeVarinExtension,
+    resetVarinExtensionCatalogForTests,
     startVarinExtensionCatalog,
     stopVarinExtensionCatalog,
   } = await import('./catalog-store');
 
+  resetVarinExtensionCatalogForTests({
+    ...catalogSurfaceRuntime,
+    refresh: () => new Promise<void>(resolve => { finishRefresh = resolve; }),
+  });
   await startVarinExtensionCatalog();
   await waitUntil(() => oldWaitCalls === 1);
-  resetVarinExtensionCatalogForHostSwitch();
+  const pending = removeVarinExtension('dev.example.removable', true).catch((error: unknown) => error);
+  await waitUntil(() => Boolean(finishRefresh));
+  const queued = discardVarinExtensionCandidate('dev.example.removable', 'fixture').catch((error: unknown) => error);
+  switchRuntimeEndpoint({ apiBaseUrl: '', runtimeKey: 'catalog-b' });
   expect(signals[0]?.aborted).toBe(true);
   expect(getVarinExtensionCatalogState().snapshot).toBeNull();
   await startVarinExtensionCatalog();
   expect(getVarinExtensionCatalogState().snapshot?.catalog.hostId).toBe(newHostId);
 
   waitResolvers[0]?.({ ...oldSnapshot, revision: 99, catalog: { ...oldSnapshot.catalog, revision: 99 } });
+  finishRefresh!();
+  expect(await pending).toMatchObject({ message: expect.stringMatching(/Host changed/) });
+  expect(await queued).toMatchObject({ name: 'AbortError' });
+  expect(removeExtension).not.toHaveBeenCalled();
+  expect(discardCandidate).not.toHaveBeenCalled();
   await new Promise((resolve) => setTimeout(resolve, 5));
   expect(getVarinExtensionCatalogState().snapshot?.catalog.hostId).toBe(newHostId);
   stopVarinExtensionCatalog();
@@ -302,16 +323,6 @@ test('setEnabled only mutates catalog desired state', async () => {
   await setVarinExtensionEnabled('varin.builtin.agent-workspace', false);
   expect(calls).toEqual([['varin.builtin.agent-workspace', false, 1]]);
   expect(refreshCount).toBe(0);
-});
-
-test('exposes catalog watch generation so in-flight shell candidates can abort', async () => {
-  const {
-    getVarinExtensionCatalogWatchGeneration,
-    resetVarinExtensionCatalogForTests,
-  } = await import('./catalog-store');
-  const before = getVarinExtensionCatalogWatchGeneration();
-  resetVarinExtensionCatalogForTests();
-  expect(getVarinExtensionCatalogWatchGeneration()).toBeGreaterThan(before);
 });
 
 test('routing mutations preserve ordered and unavailable members through refresh and reload, separating empty from automatic', async () => {
