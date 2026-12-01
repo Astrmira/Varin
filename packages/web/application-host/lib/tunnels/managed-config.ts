@@ -218,10 +218,10 @@ export const createManagedTunnelConfigRuntime = (deps: ManagedTunnelConfigDepend
   const resolveManagedRemoteTunnelToken = async ({ presetId, hostname }: {
     hostname?: unknown;
     presetId?: unknown;
-  }): Promise<string> => {
+  }, snapshot?: ManagedTunnelConfig): Promise<string> => {
     const normalizedPresetId = typeof presetId === 'string' ? presetId.trim() : '';
     const normalizedHostname = normalizeManagedRemoteTunnelHostname(hostname);
-    const config = await readManagedRemoteTunnelConfigFromDisk();
+    const config = snapshot ?? await readManagedRemoteTunnelConfigFromDisk();
 
     if (normalizedPresetId) {
       const byId = config.tunnels.find((entry) => entry.id === normalizedPresetId);

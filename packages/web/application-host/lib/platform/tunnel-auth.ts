@@ -1,4 +1,5 @@
 import crypto from 'crypto';
+import { buildSessionCookie, getAuthenticationPeer, isSecureRequest, parseSessionCookies } from '../client-auth/http-session.js';
 import { getExternalIngress } from './public-ingress.js';
 interface TunnelRequest {
   connection?: { remoteAddress?: string | undefined } | undefined;
@@ -51,68 +52,6 @@ interface TunnelSessionRecord {
 }
 
 interface RateLimitRecord { count: number; lastAttempt: number; lockedUntil: number | null }
-
-const parseCookies = (cookieHeader: unknown): Record<string, string> => {
-  if (!cookieHeader || typeof cookieHeader !== 'string') {
-    return {};
-  }
-
-  return cookieHeader.split(';').reduce<Record<string, string>>((acc, segment) => {
-    const [name, ...rest] = segment.split('=');
-    if (!name) {
-      return acc;
-    }
-    const key = name.trim();
-    if (!key) {
-      return acc;
-    }
-    const value = rest.join('=').trim();
-    acc[key] = decodeURIComponent(value || '');
-    return acc;
-  }, {});
-};
-
-const isSecureRequest = (req: TunnelRequest): boolean => {
-  if (req.secure) {
-    return true;
-  }
-  const forwardedProto = req.headers['x-forwarded-proto'];
-  if (typeof forwardedProto === 'string') {
-    const firstProto = forwardedProto.split(',')[0]?.trim().toLowerCase();
-    return firstProto === 'https';
-  }
-  return false;
-};
-
-const buildCookie = ({ name, value, maxAge, secure }: {
-  maxAge: number;
-  name: string;
-  secure: boolean;
-  value: string;
-}): string => {
-  const attributes = [
-    `${name}=${value}`,
-    'Path=/',
-    'HttpOnly',
-    'SameSite=Lax',
-  ];
-
-  if (typeof maxAge === 'number') {
-    attributes.push(`Max-Age=${Math.max(0, Math.floor(maxAge))}`);
-  }
-
-  const expires = maxAge === 0
-    ? 'Thu, 01 Jan 1970 00:00:00 GMT'
-    : new Date(Date.now() + maxAge * 1000).toUTCString();
-
-  attributes.push(`Expires=${expires}`);
-
-  if (secure) {
-    attributes.push('Secure');
-  }
-
-  return attributes.join('; ');
-};
 
 const nowTs = (): number => Date.now();
 
@@ -228,26 +167,7 @@ const isLocalHost = (host: string | null, req: TunnelRequest): boolean => {
   return isLocalHostname && isPrivateOrLoopbackIp(getSocketRemoteIp(req));
 };
 
-const getClientIp = (req: TunnelRequest): string | null => {
-  // Bootstrap-token exchange happens before authentication. Never let an
-  // untrusted X-Forwarded-For value choose its rate-limit bucket.
-  const ip = req.socket?.remoteAddress || req.connection?.remoteAddress;
-  if (ip) {
-    if (ip.startsWith('::ffff:')) {
-      return ip.substring(7);
-    }
-    return ip;
-  }
-  return null;
-};
-
-const getRateLimitKey = (req: TunnelRequest): string => {
-  const ip = getClientIp(req);
-  if (ip) {
-    return ip;
-  }
-  return 'connect-rate-limit:no-ip';
-};
+const getRateLimitKey = (req: TunnelRequest): string => getAuthenticationPeer(req) ?? 'connect-rate-limit:no-ip';
 
 const rateLimitMaxForKey = (key: string): number => {
   if (key === 'connect-rate-limit:no-ip') {
@@ -268,11 +188,12 @@ export const createTunnelAuth = () => {
 
   const clearTunnelSessionCookie = (req: TunnelRequest, res: CookieResponse): void => {
     const secure = isSecureRequest(req);
-    const header = buildCookie({
+    const header = buildSessionCookie({
       name: TUNNEL_SESSION_COOKIE_NAME,
       value: '',
       maxAge: 0,
       secure,
+      sameSite: 'Lax',
     });
     res.setHeader('Set-Cookie', header);
   };
@@ -280,11 +201,12 @@ export const createTunnelAuth = () => {
   const setTunnelSessionCookie = (req: TunnelRequest, res: CookieResponse, sessionId: string, ttlMs: number): void => {
     const secure = isSecureRequest(req);
     const maxAge = Math.max(0, Math.floor(ttlMs / 1000));
-    const header = buildCookie({
+    const header = buildSessionCookie({
       name: TUNNEL_SESSION_COOKIE_NAME,
-      value: encodeURIComponent(sessionId),
+      value: sessionId,
       maxAge,
       secure,
+      sameSite: 'Lax',
     });
     res.setHeader('Set-Cookie', header);
   };
@@ -476,7 +398,7 @@ export const createTunnelAuth = () => {
   };
 
   const getTunnelSessionFromRequest = (req: TunnelRequest): TunnelSessionRecord | null => {
-    const cookies = parseCookies(req.headers.cookie);
+    const cookies = parseSessionCookies(req.headers.cookie);
     const token = cookies[TUNNEL_SESSION_COOKIE_NAME];
     if (!token) {
       return null;

@@ -339,7 +339,7 @@ import type { ExternalAccessSnapshot } from '@varin/application-client';
 import { createTunnelProviderRegistry } from './lib/tunnels/registry.js';
 import { createCloudflareTunnelProvider } from './lib/tunnels/providers/cloudflare.js';
 import { createNgrokTunnelProvider } from './lib/tunnels/providers/ngrok.js';
-import { TUNNEL_MODE_MANAGED_LOCAL, TUNNEL_MODE_MANAGED_REMOTE, TUNNEL_MODE_QUICK, TUNNEL_PROVIDER_CLOUDFLARE, TunnelServiceError, isSupportedTunnelMode, normalizeOptionalPath, normalizeTunnelMode, normalizeTunnelProvider, normalizeTunnelStartRequest, type TunnelController } from './lib/tunnels/types.js';
+import { TUNNEL_MODE_MANAGED_LOCAL, TUNNEL_MODE_MANAGED_REMOTE, TUNNEL_MODE_QUICK, TUNNEL_PROVIDER_CLOUDFLARE, TunnelServiceError, normalizeOptionalPath, normalizeTunnelMode, normalizeTunnelProvider, normalizeTunnelStartRequest } from './lib/tunnels/types.js';
 import { createRequestSecurityRuntime } from './lib/security/request-security.js';
 import { getInvalidBindHostErrorMessage, getUnauthenticatedLanErrorMessage, isLoopbackBindHost, isNetworkExposedBindHost, isUnsafeUnauthenticatedLanAllowed, normalizeBindHost } from './lib/security/bind-host.js';
 import { getLanHostAddresses } from './lib/platform/lan-addresses.js';
@@ -410,7 +410,7 @@ import { createStartupPipelineRuntime } from './lib/platform/startup-pipeline-ru
 import { createThemeRuntime } from './lib/platform/theme-runtime.js';
 import { createTunnelAuth } from './lib/platform/tunnel-auth.js';
 import { createPublicIngress, getExternalIngress, normalizeExternalIngress, readExternalIngressEnvironment, type ExternalIngressConfiguration } from './lib/platform/public-ingress.js';
-import { createTunnelWiringRuntime } from './lib/platform/tunnel-wiring-runtime.js';
+import { attachLegacyTunnel } from './lib/platform/tunnel-wiring-runtime.js';
 import type { StartWebUiServerOptions, WebUiServerController } from './public-contract.js';
 export type * from './public-contract.js';
 
@@ -664,49 +664,16 @@ const tunnelProviderRegistry = createTunnelProviderRegistry([
   createNgrokTunnelProvider(),
 ]);
 tunnelProviderRegistry.seal();
-const tunnelAuthController = createTunnelAuth();
 
 type UiAuthController = ReturnType<typeof createUiAuth>;
 type TerminalRuntime = ReturnType<typeof createTerminalRuntime>;
 
 let server: http.Server | null = null;
 let uiAuthController: UiAuthController | null = null;
-let activeTunnelController: TunnelController | null = null;
 let terminalRuntime: TerminalRuntime | null = null;
 let activeDocumentsAuthority: DocumentAuthority | null = null;
 let exitOnShutdown = true;
 let isShuttingDown = false;
-let runtimeManagedRemoteTunnelToken = '';
-let runtimeManagedRemoteTunnelHostname = '';
-
-const tunnelWiringRuntime = createTunnelWiringRuntime({
-  crypto,
-  URL,
-  tunnelProviderRegistry,
-  tunnelAuthController,
-  readSettingsFromDisk,
-  readManagedRemoteTunnelConfigFromDisk,
-  normalizeTunnelProvider,
-  normalizeTunnelMode,
-  normalizeOptionalPath,
-  normalizeManagedRemoteTunnelHostname,
-  normalizeTunnelBootstrapTtlMs,
-  normalizeTunnelSessionTtlMs,
-  isSupportedTunnelMode,
-  upsertManagedRemoteTunnelToken,
-  resolveManagedRemoteTunnelToken,
-  TUNNEL_MODE_QUICK,
-  TUNNEL_MODE_MANAGED_LOCAL,
-  TUNNEL_MODE_MANAGED_REMOTE,
-  TUNNEL_PROVIDER_CLOUDFLARE,
-  TunnelServiceError,
-  getActiveTunnelController: () => activeTunnelController,
-  setActiveTunnelController: (value) => { activeTunnelController = value; },
-  getRuntimeManagedRemoteTunnelHostname: () => runtimeManagedRemoteTunnelHostname,
-  setRuntimeManagedRemoteTunnelHostname: (value) => { runtimeManagedRemoteTunnelHostname = value; },
-  getRuntimeManagedRemoteTunnelToken: () => runtimeManagedRemoteTunnelToken,
-  setRuntimeManagedRemoteTunnelToken: (value) => { runtimeManagedRemoteTunnelToken = value; },
-});
 
 const createListenerShutdown = () => createGracefulShutdownRuntime({
   process,
@@ -721,9 +688,6 @@ const createListenerShutdown = () => createGracefulShutdownRuntime({
   getServer: () => server?.listening ? server : null,
   getUiAuthController: () => uiAuthController,
   setUiAuthController: (value) => { uiAuthController = value; },
-  getActiveTunnelController: () => activeTunnelController,
-  setActiveTunnelController: (value) => { activeTunnelController = value; },
-  tunnelAuthController,
 });
 let gracefulShutdownRuntime = createListenerShutdown();
 let stopHostResources: WebUiServerController['stop'] | undefined;
@@ -1048,7 +1012,8 @@ async function startHost(options: StartWebUiServerOptions, resources: HostResour
   let ingressActivation = 0;
   const serverStartedAt = new Date().toISOString();
   type RelayService = ReturnType<typeof createRelayService>;
-  type TunnelRuntimeContext = ReturnType<ReturnType<typeof createTunnelWiringRuntime>['initialize']>;
+  type TunnelRuntimeContext = ReturnType<typeof attachLegacyTunnel>;
+  const tunnelAuthController = createTunnelAuth();
   let relayServiceInstance: RelayService | null = null;
   let tunnelRuntimeContext: TunnelRuntimeContext | null = null;
   let kernelClient: KernelClient | null = null;
@@ -1116,7 +1081,7 @@ async function startHost(options: StartWebUiServerOptions, resources: HostResour
       return ingress?.enabled ? ingress.configuration.origin : null;
     },
     getServerPort: activePort,
-    getTunnelUrl: () => tunnelService.getPublicUrl(),
+    getTunnelUrl: () => tunnelRuntimeContext?.tunnelService.getPublicUrl() ?? null,
     getServerLabel: () => os.hostname()?.trim() || 'Varin',
     readSettingsFromDisk,
     normalizeTunnelSessionTtlMs,
@@ -3537,12 +3502,14 @@ async function startHost(options: StartWebUiServerOptions, resources: HostResour
     remove: selfHosted.remove,
     actions: { enable: selfHosted.enable, disable: selfHosted.disable, retry: selfHosted.retry },
   });
-  tunnelRuntimeContext = tunnelWiringRuntime.initialize(app, port, reserveLegacyIngress);
-  const { tunnelService, startTunnelWithNormalizedRequest } = tunnelRuntimeContext;
-  resources.own("legacyTunnel.close", async () => {
-    tunnelAuthController.clearActiveTunnel();
-    await tunnelService.close();
-  });
+  tunnelRuntimeContext = attachLegacyTunnel(app, port, {
+    tunnelProviderRegistry, tunnelAuthController,
+    readSettingsFromDisk, readManagedRemoteTunnelConfigFromDisk,
+    normalizeManagedRemoteTunnelHostname, normalizeTunnelBootstrapTtlMs, normalizeTunnelSessionTtlMs,
+    upsertManagedRemoteTunnelToken, resolveManagedRemoteTunnelToken,
+  }, reserveLegacyIngress);
+  const { tunnelService, startTunnelWithNormalizedRequest, close: closeLegacyTunnel } = tunnelRuntimeContext;
+  resources.own("legacyTunnel.close", closeLegacyTunnel);
   const relayService = createRelayService({
     crypto,
     readSettingsFromDisk,
@@ -3807,7 +3774,7 @@ async function startHost(options: StartWebUiServerOptions, resources: HostResour
       ingressActivation += 1;
       externalIngress?.setEnabled(false);
       selfHosted.beginShutdown();
-      void tunnelService.close().catch(() => undefined);
+      void closeLegacyTunnel().catch(() => undefined);
       kernelClient.beginDraining();
       terminalRuntime?.beginDraining();
       realtimeProxyRuntime.beginDraining();

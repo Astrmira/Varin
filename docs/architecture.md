@@ -28,7 +28,7 @@ Web / Electron / Mobile renderer
 - **Browser Use & Office**: Embedded Browser Use is owned by Electron's trusted `BrowserOwner` (remote Hosts without it never borrow local browser login state). Office conversion (DOCX/XLSX/PPTX) runs in Host and commits output via native file transactions.
 - **Assembly entrypoint**: [application-host/index.ts](../packages/web/application-host/index.ts). Trace owners from there; UI routes, path strings, and type tags never grant authority.
 
-The Application Host creates its calendar, paired-client authorization runtime, and client event streams for each start. An embedded Host leaves process signals and uncaught exceptions to its parent. The standalone entry attaches those handlers for its own lifetime. Readiness starts after the listener and its producers are installed. A listener bind failure drains the owners created for that start.
+The Application Host creates its calendar, paired-client authorization, legacy tunnel owner and client event streams for each start. The tunnel owner retains its bootstrap sessions, live provider and pending transitions through shutdown. An embedded Host leaves process signals and uncaught exceptions to its parent. The standalone entry attaches those handlers for its own lifetime. Readiness starts after the listener and its producers are installed. A listener bind failure drains the owners created for that start.
 
 ## State Ownership
 

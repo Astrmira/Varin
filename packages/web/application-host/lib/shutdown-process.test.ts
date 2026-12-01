@@ -41,7 +41,6 @@ it.each(triggers)('a real child using %s bounds a stuck owner, withdraws readine
       getTerminalRuntime: () => null, setTerminalRuntime() {}, getServer: () => server,
       getDocumentsAuthority: () => ({ dispose: () => process.send({ kind: 'unsafe-store-close' }) }),
       setDocumentsAuthority() {}, getUiAuthController: () => null, setUiAuthController() {},
-      getActiveTunnelController: () => null, setActiveTunnelController() {}, tunnelAuthController: { clearActiveTunnel() {} },
     });
     process.on('SIGTERM', () => { void runtime.gracefulShutdown(); });
     process.on('message', message => { if (message?.kind === 'stop') void runtime.gracefulShutdown(); });

@@ -3,6 +3,10 @@
 ## Purpose
 This module owns Varin UI authentication for browser access, including password session auth, WebAuthn passkeys, and trusted-device session handling.
 
+UI login and tunnel bootstrap share HTTP cookie handling and use the actual
+socket peer for pre-authentication rate-limit keys. Each entry point keeps its
+own cookies, expiry, attempt limits and authentication policy.
+
 Trusted-device access has one durable credential model: a remote client bearer token stored by `packages/web/application-host/lib/client-auth/remote-clients.ts`. Password, passkey, and Pairing v2 are issuance methods for that credential, not separate credential systems. Issued client tokens are returned once, stored server-side only as hashes, and are later authenticated via `Authorization: Bearer varin_client_...`.
 
 Pairing v2 is implemented by `packages/web/application-host/lib/client-auth/pairing.ts`. It stores short-lived one-time pairing sessions with hashed secrets, exposes create/cancel/redeem routes under `/api/client-auth/pairing/*`, and redeems a valid pairing secret into the same remote client token used by password/passkey trusted-device flows.

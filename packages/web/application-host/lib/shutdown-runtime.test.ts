@@ -27,9 +27,6 @@ const createRuntime = (
   getServer: () => server,
   getUiAuthController: () => null,
   setUiAuthController: vi.fn(),
-  getActiveTunnelController: () => null,
-  setActiveTunnelController: vi.fn(),
-  tunnelAuthController: { clearActiveTunnel: vi.fn() },
 });
 
 describe('graceful shutdown runtime', () => {
@@ -133,8 +130,6 @@ describe('shared shutdown deadline', () => {
       getServer: () => ({ close: vi.fn() }),
       getDocumentsAuthority: () => store, setDocumentsAuthority: vi.fn(),
       getUiAuthController: () => null, setUiAuthController: vi.fn(),
-      getActiveTunnelController: () => null, setActiveTunnelController: vi.fn(),
-      tunnelAuthController: { clearActiveTunnel: vi.fn() },
     });
     await vi.advanceTimersByTimeAsync(70);
     const stopping = runtime.gracefulShutdown({ deadline });

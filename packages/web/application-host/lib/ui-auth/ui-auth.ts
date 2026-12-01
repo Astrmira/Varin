@@ -3,6 +3,7 @@ import { hostEnvironment } from '../security/host-environment.js';
 import fs from 'fs';
 import path from 'path';
 import { browserClientCookie, browserClientCookieName } from '../client-auth/browser-pairing.js';
+import { buildSessionCookie, getAuthenticationPeer, isSecureRequest, parseSessionCookies } from '../client-auth/http-session.js';
 import { getExternalIngress, markExternalIngressClient } from '../platform/public-ingress.js';
 import { createUiPasskeys } from './ui-passkeys.js';
 import { hostPrincipals, type PrincipalStore } from './principals.js';
@@ -110,26 +111,7 @@ let rateLimitCleanupTimer: ReturnType<typeof setInterval> | null = null;
 
 const rateLimitLocks = new Map<string, Promise<void>>();
 
-const getClientIp = (req: UiAuthRequest): string | null => {
-  // Password login is unauthenticated, so forwarded headers are attacker input
-  // unless every deployment configures an exact proxy trust chain. Bucket by
-  // the actual peer instead; a reverse proxy intentionally becomes one shared
-  // protection boundary rather than an unlimited source of spoofed identities.
-  const ip = req.socket?.remoteAddress || req.connection?.remoteAddress;
-  if (ip) {
-    if (ip.startsWith('::ffff:')) {
-      return ip.substring(7);
-    }
-    return ip;
-  }
-  return null;
-};
-
-const getRateLimitKey = (req: UiAuthRequest): string => {
-  const ip = getClientIp(req);
-  if (ip) return ip;
-  return 'rate-limit:no-ip';
-};
+const getRateLimitKey = (req: UiAuthRequest): string => getAuthenticationPeer(req) ?? 'rate-limit:no-ip';
 
 const getRateLimitConfig = (key: string): { maxAttempts: number; windowMs: number } => {
   if (key === 'rate-limit:no-ip') {
@@ -291,42 +273,6 @@ const stopRateLimitCleanup = (): void => {
   }
 };
 
-const isSecureRequest = (req: UiAuthRequest): boolean => {
-  if (req.secure) {
-    return true;
-  }
-  const forwardedProto = req.headers['x-forwarded-proto'];
-  if (typeof forwardedProto === 'string') {
-    const firstProto = forwardedProto.split(',')[0]?.trim().toLowerCase();
-    return firstProto === 'https';
-  }
-  return false;
-};
-
-const parseCookies = (cookieHeader: unknown): Record<string, string> => {
-  if (!cookieHeader || typeof cookieHeader !== 'string') {
-    return {};
-  }
-
-  return cookieHeader.split(';').reduce<Record<string, string>>((acc, segment) => {
-    const [name, ...rest] = segment.split('=');
-    if (!name) {
-      return acc;
-    }
-    const key = name.trim();
-    if (!key) {
-      return acc;
-    }
-    const value = rest.join('=').trim();
-    try {
-      acc[key] = decodeURIComponent(value || '');
-    } catch {
-      acc[key] = value || '';
-    }
-    return acc;
-  }, {});
-};
-
 const getBearerTokenFromRequest = (req: UiAuthRequest): string | null => {
   const header = req?.headers?.authorization;
   const value = Array.isArray(header) ? header[0] : header;
@@ -437,36 +383,6 @@ const canUseUrlAuthTokenForRequest = (req: UiAuthRequest): boolean => {
   return method === 'GET' && isUrlAuthReadableHttpPath(pathname);
 };
 
-const buildCookie = ({
-  name,
-  value,
-  maxAge,
-  secure,
-}: { maxAge: number; name: string; secure: boolean; value: string }): string => {
-  const attributes = [
-    `${name}=${value}`,
-    'Path=/',
-    'HttpOnly',
-    'SameSite=Strict',
-  ];
-
-  if (typeof maxAge === 'number') {
-    attributes.push(`Max-Age=${Math.max(0, Math.floor(maxAge))}`);
-  }
-
-  const expires = maxAge === 0
-    ? 'Thu, 01 Jan 1970 00:00:00 GMT'
-    : new Date(Date.now() + maxAge * 1000).toUTCString();
-
-  attributes.push(`Expires=${expires}`);
-
-  if (secure) {
-    attributes.push('Secure');
-  }
-
-  return attributes.join('; ');
-};
-
 const normalizePassword = (candidate: unknown): string => {
   if (typeof candidate !== 'string') {
     return '';
@@ -536,7 +452,7 @@ export const createUiAuth = ({
   const browserToken = async (req: UiAuthRequest): Promise<string | null> => {
     if (!getExternalIngress(req)) return null;
     const name = await getBrowserCookieName();
-    return name ? parseCookies(req.headers.cookie)[name] ?? null : null;
+    return name ? parseSessionCookies(req.headers.cookie)[name] ?? null : null;
   };
   const requiresClient = (req: UiAuthRequest) => issuedClientsOnly || requireClientAuth || Boolean(getExternalIngress(req));
   const clientCredential = async (req: UiAuthRequest) => await browserToken(req) ?? getBearerTokenFromRequest(req);
@@ -545,7 +461,7 @@ export const createUiAuth = ({
     const name = await getBrowserCookieName();
     if (!ingress || req.headers.origin !== ingress.origin || !name) throw Object.assign(new Error('Browser pairing is unavailable'), { statusCode: 403 });
     res.setHeader('Set-Cookie', [browserClientCookie(name, credential.token, credential.expiresAt),
-      buildCookie({ name: cookieName, value: '', maxAge: 0, secure: true })]);
+      buildSessionCookie({ name: cookieName, value: '', maxAge: 0, secure: true, sameSite: 'Strict' })]);
   };
   const handleBrowserSessionDelete = async (req: UiAuthRequest, res: UiAuthResponse) => {
     const ingress = getExternalIngress(req);
@@ -556,7 +472,7 @@ export const createUiAuth = ({
     const name = await getBrowserCookieName();
     res.setHeader('Set-Cookie', [
       ...(name ? [browserClientCookie(name, '', null)] : []),
-      buildCookie({ name: cookieName, value: '', maxAge: 0, secure: true }),
+      buildSessionCookie({ name: cookieName, value: '', maxAge: 0, secure: true, sameSite: 'Strict' }),
     ]);
     res.setHeader('Cache-Control', 'no-store');
     return res.json({ signedOut: true });
@@ -738,7 +654,7 @@ export const createUiAuth = ({
           const client = await authenticateClientRequest(req, { allowUrlToken });
           return client ? clientAuthContext(client) : null;
         }
-        const token = parseCookies(req.headers.cookie)[cookieName] ?? null;
+        const token = parseSessionCookies(req.headers.cookie)[cookieName] ?? null;
         const principalId = normalizedPassword || !requiresClient(req) ? await sessionPrincipal(token, req) : null;
         if (principalId) return { type: 'session', token: token!, principalId };
         if (allowClientAuth) {
@@ -780,11 +696,12 @@ export const createUiAuth = ({
     const setSessionCookie = (req: UiAuthRequest, res: UiAuthHeaderResponse, token: string, ttlMs = sessionTtlMs): void => {
       const secure = isSecureRequest(req);
       const maxAgeSeconds = Math.floor(ttlMs / 1000);
-      const header = buildCookie({
+      const header = buildSessionCookie({
         name: cookieName,
-        value: encodeURIComponent(token),
+        value: token,
         maxAge: maxAgeSeconds,
         secure,
+        sameSite: 'Strict',
       });
       res.setHeader('Set-Cookie', header);
     };
@@ -794,7 +711,7 @@ export const createUiAuth = ({
         const clientAuth = await authenticateClientRequest(req);
         return clientAuth ? clientSessionToken(clientAuth) : null;
       }
-      const cookies = parseCookies(req.headers.cookie);
+      const cookies = parseSessionCookies(req.headers.cookie);
       if (cookies[cookieName]) {
         return cookies[cookieName];
       }
@@ -954,7 +871,7 @@ export const createUiAuth = ({
   };
 
   const getTokenFromRequest = (req: UiAuthRequest): string | null => {
-    const cookies = parseCookies(req.headers.cookie);
+    const cookies = parseSessionCookies(req.headers.cookie);
     if (cookies[cookieName]) {
       return cookies[cookieName];
     }
@@ -964,22 +881,24 @@ export const createUiAuth = ({
   const setSessionCookie = (req: UiAuthRequest, res: UiAuthHeaderResponse, token: string, ttlMs: number): void => {
     const secure = isSecureRequest(req);
     const maxAgeSeconds = Math.floor(ttlMs / 1000);
-    const header = buildCookie({
+    const header = buildSessionCookie({
       name: cookieName,
-      value: encodeURIComponent(token),
+      value: token,
       maxAge: maxAgeSeconds,
       secure,
+      sameSite: 'Strict',
     });
     res.setHeader('Set-Cookie', header);
   };
 
   const clearSessionCookie = (req: UiAuthRequest, res: UiAuthHeaderResponse): void => {
     const secure = isSecureRequest(req);
-    const header = buildCookie({
+    const header = buildSessionCookie({
       name: cookieName,
       value: '',
       maxAge: 0,
       secure,
+      sameSite: 'Strict',
     });
     res.setHeader('Set-Cookie', header);
   };
@@ -1013,7 +932,7 @@ export const createUiAuth = ({
     if (getExternalIngress(req)) {
       const name = await getBrowserCookieName();
       if (name) res.setHeader('Set-Cookie', [
-        buildCookie({ name: cookieName, value: encodeURIComponent(token), maxAge: Math.floor(ttlMs / 1000), secure: true }),
+        buildSessionCookie({ name: cookieName, value: token, maxAge: Math.floor(ttlMs / 1000), secure: true, sameSite: 'Strict' }),
         browserClientCookie(name, '', null),
       ]);
     }

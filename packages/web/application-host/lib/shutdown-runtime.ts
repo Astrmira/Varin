@@ -91,16 +91,13 @@ interface StoppableRuntime { stop(): Promise<unknown> | unknown }
 interface TerminalRuntime { shutdown(): Promise<unknown> }
 interface DocumentsAuthorityRuntime { dispose(): Promise<unknown> }
 interface UiAuthRuntime { dispose(): unknown }
-interface TunnelController { stop?(): unknown }
 interface ClosableServer { close(callback: (error?: Error) => void): unknown }
 
 export interface GracefulShutdownDependencies<
   Terminal extends TerminalRuntime = TerminalRuntime,
   Documents extends DocumentsAuthorityRuntime = DocumentsAuthorityRuntime,
   UiAuth extends UiAuthRuntime = UiAuthRuntime,
-  Tunnel extends TunnelController = TunnelController,
 > {
-  getActiveTunnelController(): Tunnel | null;
   getDocumentsAuthority?(): Documents | null;
   getExitOnShutdown(): boolean;
   getIsShuttingDown(): boolean;
@@ -109,21 +106,18 @@ export interface GracefulShutdownDependencies<
   getUiAuthController(): UiAuth | null;
   process: { exit(code?: number): unknown };
   scheduledTasksRuntime?: StoppableRuntime | null | undefined;
-  setActiveTunnelController(value: Tunnel | null): void;
   setDocumentsAuthority?(value: Documents | null): void;
   setIsShuttingDown(value: boolean): void;
   setTerminalRuntime(value: Terminal | null): void;
   setUiAuthController(value: UiAuth | null): void;
   shutdownTimeoutMs: number;
-  tunnelAuthController: { clearActiveTunnel(): void };
 }
 
 export const createGracefulShutdownRuntime = <
   Terminal extends TerminalRuntime,
   Documents extends DocumentsAuthorityRuntime,
   UiAuth extends UiAuthRuntime,
-  Tunnel extends TunnelController,
->(dependencies: GracefulShutdownDependencies<Terminal, Documents, UiAuth, Tunnel>) => {
+>(dependencies: GracefulShutdownDependencies<Terminal, Documents, UiAuth>) => {
   let shutdownPromise: Promise<void> | null = null;
   const gracefulShutdown = (options: { exitProcess?: boolean | undefined; deadline?: ShutdownDeadline; reportOutcome?: boolean } = {}): Promise<void> => {
     if (shutdownPromise) return shutdownPromise;
@@ -151,12 +145,6 @@ export const createGracefulShutdownRuntime = <
       if (uiAuth) {
         await shutdown.run('uiAuth.dispose', () => uiAuth.dispose());
         dependencies.setUiAuthController(null);
-      }
-      const tunnel = dependencies.getActiveTunnelController();
-      if (tunnel) {
-        await shutdown.run('tunnel.stop', () => tunnel.stop?.());
-        dependencies.setActiveTunnelController(null);
-        dependencies.tunnelAuthController.clearActiveTunnel();
       }
       if (options.reportOutcome !== false) reportShutdownOutcome(deadline);
       if (exitProcess) dependencies.process.exit(0);
