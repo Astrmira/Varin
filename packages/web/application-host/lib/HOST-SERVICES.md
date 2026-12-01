@@ -21,7 +21,7 @@ cross-cutting contracts.
 | Research attempt orchestration and fixed input | [`experiments.ts`](research/experiments.ts), [`experiment-workspace.ts`](research/experiment-workspace.ts), [`experiment-backend.ts`](research/experiment-backend.ts) |
 | Machine commitments and observations | [`resources.ts`](research/resources.ts), [`gpu-resources.ts`](research/gpu-resources.ts) |
 | Environment forwarding | [`environment-forwards.ts`](workspace-forwards/environment-forwards.ts), [`environment-forward-server.ts`](workspace-forwards/environment-forward-server.ts) |
-| Managed Source and MCP dispatch | [`managed-source-service.ts`](resource-nodes/managed-source-service.ts), [`managed-mcp-service.ts`](mcp/managed-mcp-service.ts) |
+| Managed Source and MCP dispatch | [Host Source assembly](resource-nodes/host-source-services.ts), [request and observer lifecycle](resource-nodes/managed-resource-target.ts), [`managed-source-service.ts`](resource-nodes/managed-source-service.ts), [`managed-mcp-service.ts`](mcp/managed-mcp-service.ts) |
 | Product settings actions | [`settings-service.ts`](settings/settings-service.ts), [`settings-actions.ts`](settings/settings-actions.ts) |
 | Network target/proxy/redirect policy | [`egress.ts`](egress/egress.ts) |
 
@@ -58,6 +58,11 @@ retain intent, original receipts, conditional compensation and needs-attention s
 Native process owners retain cwd, input, output and stop identity. Observing output cannot trigger
 completion, and cancelling an observation does not prove that the process stopped. Actual exit and
 writer receipts govern release. See [process consumers](process/DOCUMENTATION.md) and [Terminal](terminal/DOCUMENTATION.md).
+
+The [resource scopes](host-resources.ts) hold the Application Host and standalone Resource Node
+shutdown order. Both roles detach managed process, terminal, and MCP observers on drain, then wait for
+admitted managed requests before releasing their dependencies. Recovery stops before Documents.
+A failed listener startup releases the owners acquired during that attempt.
 
 ## Retrieval and materials
 

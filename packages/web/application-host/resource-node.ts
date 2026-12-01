@@ -18,7 +18,6 @@ import { createDocumentAuthority } from './lib/documents/authority.js';
 import { bindDocumentTextCodec } from './lib/documents/inspect.js';
 import { createManagedResourceTarget } from './lib/resource-nodes/managed-resource-target.js';
 import { createManagedMcpTarget } from './lib/mcp/managed-mcp-target.js';
-import { isManagedMcpObservation } from './lib/resource-nodes/managed-source-routes-contract.js';
 import { McpAuthority, McpCompositions } from './lib/mcp/authority.js';
 import { createResourceFilesOwner } from './lib/workspace/resource-files.js';
 import { createHostResourceStorage, createHostResourceExecution } from './lib/kernel/host-resource-owners.js';
@@ -42,6 +41,7 @@ import { registerGitRoutes } from './lib/git/routes.js';
 import { drainWorktreeBootstraps, hasActiveWorktreeBootstrap } from './lib/git/service.js';
 import { createManagedProjectManagementOwner } from './lib/projects/managed-project-management.js';
 import { createHostLanguage } from './lib/lsp/host-language.js';
+import { createResourceNodeResources } from './lib/host-resources.js';
 
 const liveProjectOperations = new Set([
   'git-command', 'git-branches', 'git-root-context', 'worktrees', 'worktree-create', 'worktree-validate',
@@ -140,38 +140,37 @@ export async function startResourceNode(options: NodeOptions) {
   if (!Number.isInteger(port) || port < 0 || port > 65_535) throw new Error('Invalid node port');
   const { dataDir, workspaceRoot } = await directories(options);
   const { kernel, version, hostId } = await createNodeKernel(dataDir, options.kernelPath);
-  const cleanup: (() => Promise<unknown> | void)[] = [];
-  let closing: Promise<void> | undefined;
+  const resources = createResourceNodeResources();
   let draining = false;
   const close = () => {
     draining = true;
-    return closing ??= (async () => {
-      const errors = [];
-      for (const stop of cleanup.splice(0).reverse()) try { await stop(); } catch (error) { errors.push(error); }
-      if (errors.length) throw new AggregateError(errors, 'Resource node shutdown incomplete');
-    })();
+    return resources.stop();
   };
   try {
-    cleanup.push(() => kernel.close());
+    resources.own('kernel.close', () => kernel.close());
     await kernel.start();
     const { clients, principals } = openAuth(dataDir);
-    cleanup.push(() => clients.dispose());
+    resources.own('clients.dispose', () => clients.dispose());
     const auth = createUiAuth({ principals, dataDir, requireClientAuth: true, clientAuthController: clients,
       getServerId: async () => hostId });
-    cleanup.push(auth.dispose, bindDocumentTextCodec(kernel));
+    resources.own('auth.dispose', auth.dispose);
+    resources.own('textCodec.unbind', bindDocumentTextCodec(kernel));
     const deployment = createDocumentRootGuard({ workspace: { root: workspaceRoot, lockdown: true }, fsPromises: fs, pathModule: path });
     // A replaced root alias may go offline, but cannot retarget this running node to another directory.
     const guard = async (root: string) => isPathWithinRoot(root, workspaceRoot) && await deployment(root);
     const documents = createDocumentAuthority({ hostId, dataDir, isAllowedRoot: guard, isTrusted: guard });
-    cleanup.push(() => documents.dispose());
+    resources.own('documents.dispose', () => documents.dispose());
     const storage = createHostResourceStorage({ kernel, documents: () => documents,
       resolveWorkspaceRoot: async id => (await documents.admitWorkspaceRegistration(id)).canonicalPath });
-    cleanup.push(() => storage.kernelStorageAdapter.dispose());
+    resources.own('storage.dispose', () => storage.kernelStorageAdapter.dispose());
     documents.bindDurableMutationStorage(async (id, work) => work(await storage.kernelRecoveryStore.workspaceStorageContext(id)));
     const execution = createHostResourceExecution(kernel, documents, () => console.error('[ResourceNode] Native process observation unavailable'));
-    cleanup.push(() => execution.kernelProcesses.dispose(), () => execution.kernelCompute.dispose());
+    resources.own('kernelProcesses.dispose', () => execution.kernelProcesses.dispose());
+    resources.own('kernelCompute.dispose', () => execution.kernelCompute.dispose());
     const language = createHostLanguage({ kernel, hostId, dataDir, documents, isTrusted: guard, processes: execution.kernelProcesses });
-    cleanup.push(() => language.tools.dispose(), () => language.servers.dispose(), () => language.supervisor.dispose());
+    resources.own('language.tools.dispose', () => language.tools.dispose());
+    resources.own('language.servers.dispose', () => language.servers.dispose());
+    resources.own('language.supervisor.dispose', () => language.supervisor.dispose());
     // Resource Nodes use the shipped language assets without starting a full extension Host.
     const typescriptRoot = VARIN_BUILTIN_EXTENSION_PACKAGE_ROOTS.get(VARIN_BUILTIN_TYPESCRIPT_LANGUAGE_EXTENSION_ID)!;
     const languageRoot = VARIN_BUILTIN_EXTENSION_PACKAGE_ROOTS.get(VARIN_BUILTIN_LANGUAGE_SERVERS_EXTENSION_ID)!;
@@ -182,18 +181,19 @@ export async function startResourceNode(options: NodeOptions) {
     const documentReadingDirectory = path.join(dataDir, 'document-reading');
     await fs.mkdir(documentReadingDirectory, { recursive: true });
     const documentProcesses = createPrivateProcessService(kernel, `document-reading:${hostId}`, documentReadingDirectory);
-    cleanup.push(() => documentProcesses.dispose());
+    resources.own('documents.processes.dispose', () => documentProcesses.dispose());
     const office = createOfficeRenderer({ spawn: documentProcesses.spawn, temporaryRoot: documentReadingDirectory,
       command: () => process.env.VARIN_LIBREOFFICE_COMMAND });
     const environment = createPlatformEnvironmentRuntime();
     const externalDirectory = path.join(dataDir, 'external-agents');
     const externalProcesses = createPrivateProcessService(kernel, `external-agents:${hostId}`, externalDirectory);
+    resources.own('external.processes.dispose', () => externalProcesses.dispose());
     const externalPrograms = createExternalPrograms({ directory: externalDirectory, environment, spawn: externalProcesses.spawn });
-    cleanup.push(() => externalProcesses.dispose(), externalPrograms.close);
+    resources.own('external.programs.close', externalPrograms.close);
     const terminal = createTerminalRuntime({ fs: fsSync, path, documents,
       buildAugmentedPath: environment.buildAugmentedPath, searchPathFor: environment.searchPathFor, isExecutable: environment.isExecutable,
       loadPtyProvider: async () => execution.kernelProcesses.ptyProvider });
-    cleanup.push(() => terminal.shutdown());
+    resources.own('terminal.shutdown', () => terminal.shutdown());
     const liveSources = createLiveSourceOwner({ documents, kernel });
     const projectTrusted = (cwd: string) => readProjectTrust(dataDir, cwd) === true;
     const sourceQuery = createSourceQueryService({
@@ -207,7 +207,7 @@ export async function startResourceNode(options: NodeOptions) {
         withSourceRead: storage.kernelStorageAdapter.withResourceRead.bind(storage.kernelStorageAdapter),
       },
     });
-    cleanup.push(() => sourceQuery.dispose());
+    resources.own('sourceQuery.dispose', () => sourceQuery.dispose());
     const mcpAuthority = new McpAuthority({
       deployment: { transports: ['stdio'], stdioPlacement: 'managed' },
       adaptTransport: (scope, transport) => mcp.adaptTransport(scope, transport),
@@ -215,15 +215,22 @@ export async function startResourceNode(options: NodeOptions) {
       sampling: (input, scope) => mcp.receiveSampling(scope, input),
       interactionErrors: (input, scope) => mcp.receiveInteractionError(scope, input),
     });
+    resources.own('mcp.authority.close', () => mcpAuthority.close());
+    const compositions = new McpCompositions(mcpAuthority, code => console.error('[ResourceNode MCP]', code));
+    resources.own('mcp.compositions.close', () => compositions.close());
     const mcp = createManagedMcpTarget({ kernel, documents, authority: mcpAuthority,
-      compositions: new McpCompositions(mcpAuthority, code => console.error('[ResourceNode MCP]', code)), agentDir: dataDir, hostId,
+      compositions, agentDir: dataDir, hostId,
       projectTrusted,
       onError: () => console.error('[ResourceNode] Managed MCP process observation unavailable'),
     });
-    cleanup.push(() => mcpAuthority.close(), () => mcp.close(), kernel.subscribeExit(() => { void mcp.close(); }));
+    resources.own('mcp.target.close', () => mcp.close());
+    resources.own('mcp.unsubscribeKernel', kernel.subscribeExit(() => {
+      void mcp.close().catch(() => console.error('[ResourceNode] Managed MCP shutdown incomplete'));
+    }));
     const target = createManagedResourceTarget({ kernel, liveSourceOnly: true, storageAvailable: false,
       onError: () => console.error('[ResourceNode] Managed resource observation unavailable') });
-    cleanup.push(drainWorktreeBootstraps, () => target.dispose());
+    resources.own('worktreeBootstraps.drain', drainWorktreeBootstraps);
+    resources.own('managedTarget.dispose', () => target.dispose());
     const projects = createManagedProjectManagementOwner({ kernel, documents, gitDispatch: registerGitRoutes(undefined, { documents }) });
     let activeProjectOperations = 0;
     target.attachSources({ documents, deviceFileAccess: false, validateLiveSource: liveSources.validate,
@@ -257,7 +264,6 @@ export async function startResourceNode(options: NodeOptions) {
       } });
     const app = express();
     app.disable('x-powered-by');
-    const observers = new Set<http.ServerResponse>();
     let controlProbe: Promise<boolean> | undefined;
     app.get('/health', async (_req, res) => {
       if (!draining && kernel.handshake?.capabilities.includes('resourcesOnly')) {
@@ -286,12 +292,6 @@ export async function startResourceNode(options: NodeOptions) {
       next();
     });
     app.use(express.json({ limit: '4mb' }));
-    app.use('/api/harness/managed-execution/v1/sources', (req, res, next) => {
-      if (['/processSubscribe', '/terminalStream'].includes(req.path) || req.path === '/service' && isManagedMcpObservation(req.body?.operation)) {
-        observers.add(res); res.once('close', () => observers.delete(res));
-      }
-      next();
-    });
     target.mount(app, { documents, office, requireAuth: auth.requireAuth, resolveAuthContext: auth.resolveAuthContext, isDraining: () => draining });
     // Body parser and middleware failures must not echo request fragments, bearer data or stack traces.
     const fail: express.ErrorRequestHandler = (error, _req, res, _next) => {
@@ -305,14 +305,17 @@ export async function startResourceNode(options: NodeOptions) {
       server.once('error', reject);
       server.listen(port, options.host ?? '127.0.0.1', () => { server.off('error', reject); resolve(); });
     });
-    cleanup.push(() => new Promise<void>((done, reject) => {
+    resources.own('listener.close', () => new Promise<void>((done, reject) => {
       server.close(error => error ? reject(error) : done());
-      for (const observer of observers) observer.destroy();
+      target.beginDraining();
     }));
     const address = server.address();
     if (!address || typeof address === 'string') throw new Error('Resource node failed to bind TCP');
     return { hostId, port: address.port, close };
-  } catch (error) { await close(); throw error; }
+  } catch (error) {
+    await close().catch(() => console.error('[ResourceNode] Startup cleanup incomplete'));
+    throw error;
+  }
 }
 
 async function main(args: string[]) {

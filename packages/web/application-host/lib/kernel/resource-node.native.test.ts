@@ -103,7 +103,7 @@ it('discovers a dormant provider workspace and reads it after the Resource Node 
   }
 });
 
-it('pairs offline, serves an actual original live file and process, and reopens the same resource-only node', async () => {
+it('pairs offline, recovers from a failed listener, and serves live files and processes across restart', async () => {
   const dir = await fs.mkdtemp(path.join(os.tmpdir(), 'varin-standalone-node-'));
   const workspaceRoot = path.join(dir, 'shared'), dataDir = path.join(dir, 'state');
   const options = { workspaceRoot, dataDir, port: 0, kernelPath, releaseId: 'test-artifact' };
@@ -120,6 +120,15 @@ it('pairs offline, serves an actual original live file and process, and reopens 
     await fs.writeFile(path.join(workspaceRoot, 'AGENTS.md'), 'Instructions from the resource workspace.');
     await fs.writeFile(path.join(dir, 'AGENTS.md'), 'Outside workspace instructions.');
     const reader = await creds('read', false, false), worker = await creds('work', true, true);
+    const occupied = createServer();
+    try {
+      await new Promise<void>((resolve, reject) => occupied.once('error', reject).listen(0, '127.0.0.1', resolve));
+      const address = occupied.address();
+      if (!address || typeof address === 'string') throw new Error('Expected a TCP listener');
+      await expect(startResourceNode({ ...options, port: address.port })).rejects.toMatchObject({ code: 'EADDRINUSE' });
+    } finally {
+      await new Promise<void>(resolve => occupied.close(() => resolve()));
+    }
     node = await startResourceNode(options);
     const origin = () => 'http://127.0.0.1:' + node!.port;
     const api = (route: string, token?: string, input?: unknown) => fetch(origin() + '/api/harness/managed-execution/v1' + route, {
@@ -292,7 +301,22 @@ it('pairs offline, serves an actual original live file and process, and reopens 
     await expect.poll(() => fs.readFile(path.join(workspaceRoot, 'pty.txt'), 'utf8').catch(() => null)).toBe('resource-terminal');
     expect(await accepted(terminal({ action: 'close', force: true }))).toMatchObject({ status: 'exited' });
     await expect.poll(() => accepted(api('/retention', worker.token))).toMatchObject({ retireReady: true });
+    const observedTerminal = { sessionId: 'terminal-active-during-drain' };
+    expect(await accepted(source('terminal', worker.token, { ...observedTerminal,
+      command: { action: 'create', options: { cwd: workspaceRoot, shell } },
+    }))).toMatchObject({ status: 'running' });
+    const terminalStream = await source('terminalStream', worker.token, observedTerminal);
+    expect(terminalStream.status).toBe(200);
+    const body = terminalStream.body!.getReader();
+    const terminalSnapshot = await body.read();
+    expect(Buffer.from(terminalSnapshot.value!).toString()).toContain('"t":"snapshot"');
+    const drain = (async () => {
+      try { while (!(await body.read()).done) { /* Wait for the observer to disconnect. */ } }
+      catch { /* A draining target may close a live response socket. */ }
+      finally { body.releaseLock(); }
+    })();
     await node.close();
+    await drain;
     await revokeResourceNodeClient(options, worker.clientId);
     node = await startResourceNode(options);
     expect((await accepted<ManagedRemoteIdentity>(api('/identity', reader.token))).hostId).toBe(identity.hostId);

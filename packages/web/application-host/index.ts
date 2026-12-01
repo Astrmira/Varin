@@ -46,8 +46,7 @@ import { ThreadRecoverySelection, createThreadRecoveryNavigation, createThreadRe
 import { createCheckpointLifecycle } from './lib/recovery/checkpoint-lifecycle.js';
 import { createFileRecoveryService } from './lib/recovery/file-recovery-service.js';
 import { createManagedRecoveryCoordinator, type ManagedRecoveryPort } from './lib/recovery/managed-recovery-coordinator.js';
-import { createManagedRecoveryService } from './lib/kernel/managed-recovery-service.js';
-import { createManagedScheduleService, createManagedScheduleOwner, createKernelManagedScheduleReceipts, createManagedScheduleReconciler } from './lib/kernel/managed-schedule-service.js';
+import { createManagedScheduleOwner, createManagedScheduleReconciler } from './lib/kernel/managed-schedule-service.js';
 import { createBotMemoryOwner } from './lib/kernel/bot-memory-owner.js';
 import { createBotHistory } from './lib/memory/bot-history.js';
 import { createBotRecallContext } from './lib/memory/bot-recall-context.js';
@@ -99,7 +98,7 @@ import { createDelegationModelSelection } from './lib/kernel/delegation-model-se
 import { createChildProfilePreparer } from './lib/kernel/child-profiles.js';
 import { createCodeExchangeOwner, CODE_EXCHANGE_CAPABILITY } from './lib/kernel/code-exchange.js';
 import { createCodeExchangeQueue } from './lib/kernel/code-exchange-queue.js';
-import { createManagedCodeExchangeService, exchangeManagedCode } from './lib/kernel/managed-code-exchange.js';
+import { exchangeManagedCode } from './lib/kernel/managed-code-exchange.js';
 import { exchangeExternalCode } from './lib/external-agents/code-exchange.js';
 import { createPlanOwner } from './lib/kernel/plan-owner.js';
 import { PlanService } from './lib/kernel/plan-service.js';
@@ -124,15 +123,11 @@ import { listWorkLocations, createBotWorkingDirectoryResolver, createConversatio
 import { registeredModelSettingsScope } from './lib/models/project-settings-scope.js';
 import { createThreadSourcePreparer, createThreadSourceAdmission, createThreadSourceDirectory, parseSourceResourceOwner } from './lib/kernel/thread-sources.js';
 import { createManagedSourceConsumers } from './lib/kernel/managed-source-consumers.js';
-import { createSourceQueryService } from './lib/kernel/source-query-service.js';
-import { createManagedMcpTarget } from './lib/mcp/managed-mcp-target.js';
 import { createManagedMcpLease } from './lib/kernel/managed-mcp-lease.js';
 import { createManagedMcpInteractions } from './lib/kernel/managed-mcp-interactions.js';
 import { createManagedMcpPreparer, selectMcpServers } from './lib/kernel/managed-mcp-preparation.js';
-import { createManagedChildSourceService } from './lib/kernel/managed-source-collaboration.js';
-import { createManagedIntegrationService, createManagedIntegrationOwner } from './lib/kernel/managed-source-integration.js';
-import { createThreadIntegrations, createUserIntegrationService } from './lib/kernel/thread-integrations.js';
-import { createThreadCodeExchangeReader, createManagedCodeExchangeReader } from './lib/kernel/thread-code-exchange.js';
+import { createManagedIntegrationOwner } from './lib/kernel/managed-source-integration.js';
+import { createHostSourceServices } from './lib/resource-nodes/host-source-services.js';
 import { createThreadContext } from './lib/kernel/thread-context.js';
 import { createThreadResourceScope } from './lib/kernel/thread-resource-scope.js';
 import { createThreadSkillInputPreparer } from './lib/kernel/thread-skill-input.js';
@@ -744,7 +739,7 @@ async function startHost(options: StartWebUiServerOptions, resources: HostResour
   }
   await assertDataRootMayStart(VARIN_DATA_DIR);
   const listenerShutdown = createListenerShutdown();
-  resources.own("listener.close", deadline => listenerShutdown.gracefulShutdown({ exitProcess: false, deadline, reportOutcome: false }));
+  resources.own("listener.close", deadline => listenerShutdown.gracefulShutdown({ exitProcess: false, ...(deadline && { deadline }), reportOutcome: false }));
   stopHostResources = undefined;
   gracefulShutdownRuntime = listenerShutdown;
   isShuttingDown = false;
@@ -2319,13 +2314,14 @@ async function startHost(options: StartWebUiServerOptions, resources: HostResour
   const threadAttachments = createThreadAttachments({ kernel: kernelClient, runtime: agentRuntime, storage: materialStorage,
     materials: webMaterials, resolveLiveSource: liveSources.validate, requestMaintenance: () => contentMaintenance.request() });
   threadAttachments.bindEventAttachmentCapture(createEventAttachmentCapture(agentRuntime));
-  threadAttachments.bindAbsolutePathCapture(createAbsoluteAttachmentCapture({ kernel: kernelClient,
+  const captureAbsoluteAttachment = createAbsoluteAttachmentCapture({ kernel: kernelClient,
     resolveWorkspace: async (directory, signal) => {
       signal?.throwIfAborted();
       const selected = await documentsAuthority.resolveWorkspace({ path: directory });
       const workspace = await documentsAuthority.getWorkspace(selected.workspaceId, signal);
       return { workspaceId: selected.workspaceId, canonicalRoot: workspace.root };
-    } }));
+    } });
+  threadAttachments.bindAbsolutePathCapture(captureAbsoluteAttachment);
   documentSources.bindAttachments(threadAttachments);
   app.use(['/api/threads', '/api/interactive-ui'], uiAuthController.requireAuth, createThreadPrincipalMiddleware(agentRuntime,
     req => uiAuthController!.resolveRequestAuth(req), id => hostPrincipals().isOwner(id)));
@@ -2581,52 +2577,20 @@ async function startHost(options: StartWebUiServerOptions, resources: HostResour
   threads.bindCompaction(contextCompaction);
   threads.bindContextAgent(contextAgent);
   scheduledTaskService.bindSourceDirectory(sourceDirectory);
-  const targetSourceQuery = createSourceQueryService({ kernel: kernelClient, documents: documentsAuthority,
-    captureAbsoluteAttachment: createAbsoluteAttachmentCapture({ kernel: kernelClient, resolveWorkspace: async (directory, signal) => {
-      signal?.throwIfAborted(); const selected = await documentsAuthority.resolveWorkspace({ path: directory });
-      const workspace = await documentsAuthority.getWorkspace(selected.workspaceId, signal);
-      return { workspaceId: selected.workspaceId, canonicalRoot: workspace.root };
-    } }),
-    validateLiveSource: liveSources.validate, storage: kernelStorageAdapter,
-    resourceOwners: threadResourceOwners, languageSupervisor, structureSource: () => structureSource });
-  resources.own("process:targetSourceQuery", () => targetSourceQuery.dispose());
-  const targetChildSources = createManagedChildSourceService({ storage: kernelStorageAdapter,
-    capture: { documents: documentsAuthority, prepareResources: threadResources.prepareSourceCapture,
-      inspectInventory: (directory, signal) => inspectSourceInventory(directory, signal) } });
-  const targetIntegrations = createManagedIntegrationService({ kernel: kernelClient, storage: kernelStorageAdapter,
-    documents: documentsAuthority, recovery: foundationalRecoveryEngine, metadataReader: kernelRecoveryStore,
-    coordinator: threadIntegrationCoordinator });
-  const targetCodeExchange = createManagedCodeExchangeService({ kernel: kernelClient, storage: kernelStorageAdapter,
-    documents: documentsAuthority, recovery: foundationalRecoveryEngine, metadataReader: kernelRecoveryStore,
-    coordinator: threadIntegrationCoordinator });
-  const userIntegrationOwners = { kernel: kernelClient, runtime: agentRuntime, storage: kernelStorageAdapter,
-    documents: documentsAuthority, recovery: foundationalRecoveryEngine, metadataReader: kernelRecoveryStore,
-    coordinator: threadIntegrationCoordinator, resolveLiveSource: liveSources.validate };
-  const targetUserIntegrations = createUserIntegrationService(userIntegrationOwners);
-  const exchangeJournalOwners = { journal: kernelRecoveryStore, files: kernelRecoveryContentStore };
-  const targetExchangeReader = createManagedCodeExchangeReader(exchangeJournalOwners);
-  threads.bindCodeExchangeReader(createThreadCodeExchangeReader({ ...exchangeJournalOwners, runtime: agentRuntime }));
-  const userIntegrations = createThreadIntegrations({ ...userIntegrationOwners, requireIdentity: identity => threads.requireIdentity(identity),
-    onError: () => console.error('[Integration] Original source cleanup requires attention') });
-  resources.own("userIntegrations.dispose", () => userIntegrations.dispose());
-  const targetRecovery = createManagedRecoveryService({ kernel: kernelClient, hostId, documents: documentsAuthority,
-    deviceFileAccess: !workspaceConfig.lockdown,
-    storage: kernelStorageAdapter, store: kernelRecoveryStore, recovery: foundationalRecoveryEngine,
-    validateLiveSource: liveSources.validate });
-  const targetScheduleReceipts = createKernelManagedScheduleReceipts(kernelClient,
-    operationId => console.error('[Schedules] Original target receipt publication requires attention:', operationId));
-  resources.own("targetScheduleReceipts.dispose", () => targetScheduleReceipts.dispose());
-  const targetSchedules = createManagedScheduleService({ hostId, service: scheduledTaskService,
-    workspaceRoot: async workspaceId => (await documentsAuthority.admitWorkspaceRegistration(workspaceId)).canonicalPath,
-    receipts: targetScheduleReceipts,
-    onReceiptError: operationId => console.error('[Schedules] Original target receipt publication is pending:', operationId) });
-  const targetMcpService = createManagedMcpTarget({ kernel: kernelClient, documents: documentsAuthority,
-    authority: mcpAuthority, compositions: mcpCompositions, agentDir: agentMcpDir, hostId,
-    onError: () => console.error('[MCP] Original target process observation is unavailable'),
-    projectTrusted: cwd => projectTrust.trusted(cwd),
+  const childCapture = { documents: documentsAuthority, prepareResources: threadResources.prepareSourceCapture,
+    inspectInventory: inspectSourceInventory };
+  const { sourceServices, targetRecovery, targetMcpService, userIntegrations, readThreadCodeExchange } = createHostSourceServices({
+    hostId, resources, childCapture, deviceFileAccess: !workspaceConfig.lockdown,
+    owners: { kernel: kernelClient, runtime: agentRuntime, storage: kernelStorageAdapter, documents: documentsAuthority,
+      recovery: foundationalRecoveryEngine, metadataReader: kernelRecoveryStore, coordinator: threadIntegrationCoordinator,
+      resolveLiveSource: liveSources.validate, requireIdentity: identity => threads.requireIdentity(identity) },
+    query: { captureAbsoluteAttachment, resourceOwners: threadResourceOwners, languageSupervisor, structureSource: () => structureSource },
+    exchangeJournal: { journal: kernelRecoveryStore, files: kernelRecoveryContentStore },
+    scheduledTasks: scheduledTaskService,
+    mcp: { authority: mcpAuthority, compositions: mcpCompositions, agentDir: agentMcpDir,
+      projectTrusted: cwd => projectTrust.trusted(cwd) },
   });
-  resources.own("targetMcpService.close", () => targetMcpService.close());
-  kernelClient.subscribeExit(() => { void targetMcpService.close(); });
+  threads.bindCodeExchangeReader(readThreadCodeExchange);
   let projectGitDispatcher: import('./lib/git/project-dispatch.js').ProjectGitDispatcher | undefined;
   let projectGitHubReader: import('./lib/github/project-read.js').GitHubProjectReader | undefined;
   managedTarget.attachSources({
@@ -2640,7 +2604,7 @@ async function startHost(options: StartWebUiServerOptions, resources: HostResour
       }), { projectId: 'registered-source' }, command, signal),
       githubRead: (command, directory, signal) => { if (!projectGitHubReader) throw new Error('Target GitHub owner is unavailable'); return projectGitHubReader(command, directory, signal); } }),
     externalChildSource:createManagedExternalChildSourceOwner({kernel:kernelClient,hostId,sources:createExternalSourceOwner({kernel:kernelClient,storage:kernelStorageAdapter,
-      capture:{documents:documentsAuthority,prepareResources:threadResources.prepareSourceCapture,inspectInventory:(directory,signal)=>inspectSourceInventory(directory,signal)}})}),
+      capture:childCapture})}),
     externalProjectSource:createManagedExternalProjectSourceOwner({kernel:kernelClient,storage:kernelStorageAdapter,hostId}),
     externalSettings: (signal, discover) => externalAgents.settings(signal, undefined, discover),
     externalNativeSessions: externalAgents.managedNativeSessions,
@@ -2660,25 +2624,7 @@ async function startHost(options: StartWebUiServerOptions, resources: HostResour
     documents: documentsAuthority, validateLiveSource: liveSources.validate, prepareSource: prepareThreadSource,
     draftSourceFiles: (input, signal) => threadSourceFiles.draftFiles(input, signal),
     draftSourceSkills: (workspaceId, signal) => threadResources.draftSourceSkills!(workspaceId, signal),
-    recovery: targetRecovery.handle,
-    readCodeExchange: targetExchangeReader,
-    ...targetMcpService.continuations,
-    releaseSource: async (scope, retention) => {
-      const [, mcp] = await Promise.all([targetSourceQuery.release(scope), targetMcpService.release(scope, retention), targetScheduleReceipts.flush(scope)]);
-      return { mcpExecutorStopped: mcp.executorStopped, mcpTaskControlsDrained: mcp.taskControlsDrained };
-    }, cleanupSource: async scope => { await targetScheduleReceipts.flush(scope); await targetSourceQuery.cleanup(scope); },
-    serviceOperation: (scope, operation, signal) => {
-      switch (operation.kind) {
-        case 'mcp': return targetMcpService.request(scope, operation.action, signal);
-        case 'child_refresh_capture': case 'child_prepare': case 'child_result_prepare': case 'child_result_publish': case 'child_result_read': case 'child_release': case 'child_unaccepted_release':
-          return targetChildSources(scope, operation, signal);
-        case 'integration': return targetIntegrations(scope, operation, signal);
-        case 'code_capture': case 'code_apply': case 'external_code_apply': case 'code_release': return targetCodeExchange(scope, operation, signal);
-        case 'user_integration': return targetUserIntegrations(scope, operation, signal);
-        case 'schedule': return targetSchedules(scope, operation, signal);
-        default: return targetSourceQuery(scope, operation, signal);
-      }
-    },
+    ...sourceServices,
   });
   const threadRecoveryOwners = { threads, runtime: agentRuntime, store: kernelRecoveryStore, storage: kernelStorageAdapter, kernel: kernelClient, liveSources };
   const threadRecoveryNavigation = createThreadRecoveryNavigation(threadRecoveryOwners);
@@ -3698,6 +3644,7 @@ async function startHost(options: StartWebUiServerOptions, resources: HostResour
       ingressActivation += 1;
       externalIngress?.setEnabled(false);
       selfHosted.beginShutdown();
+      managedTarget.beginDraining();
       void closeLegacyTunnel().catch(() => undefined);
       kernelClient.beginDraining();
       terminalRuntime?.beginDraining();

@@ -15,13 +15,13 @@ import { assertResourcePathAllowed } from '../workspace/resource-access.js';
 import type { OfficeRenderer } from '../office/renderer.js';
 import { readManagedBinaryWrite } from './managed-binary-wire.js';
 import {
-  MANAGED_EXECUTION_PATH, managedExecutionRoutes, managedSourcePath, managedSourceRoutes, managedSourceStreamRoutes,
+  MANAGED_EXECUTION_PATH, isManagedMcpObservation, managedExecutionRoutes, managedSourcePath, managedSourceRoutes, managedSourceStreamRoutes,
   type ManagedExecutionRoute, type ManagedSourceRoute, type ManagedSourceRouteMethod, type ManagedSourceStreamMethod,
 } from './managed-source-routes-contract.js';
 
 export interface ManagedRemoteRoutesOptions {
   isDraining?: () => boolean;
-  trackRequest?(work: Promise<void>): void;
+  runRequest?(start: () => Promise<void>, response: Response, observing: boolean): Promise<void>;
   documents?: import('../documents/authority.js').DocumentAuthority;
   office?: OfficeRenderer;
   service: ManagedRemoteExecutionService;
@@ -107,13 +107,12 @@ const managedRoute = (handler: (request: Request, response: Response) => Promise
 
 export function registerManagedRemoteRoutes(
   app: Express,
-  { service, requireAuth = noAuth, resolveAuthContext, documents, office, trackRequest, isDraining = () => false }: ManagedRemoteRoutesOptions,
+  { service, requireAuth = noAuth, resolveAuthContext, documents, office, runRequest, isDraining = () => false }: ManagedRemoteRoutesOptions,
 ): void {
-  const route = (handler: Parameters<typeof managedRoute>[0]) => managedRoute((req, res) => {
-    const work = handler(req, res);
-    trackRequest?.(work);
-    return work;
-  });
+  const route = (handler: Parameters<typeof managedRoute>[0], observes?: (request: Request) => boolean) =>
+    managedRoute((req, res) => runRequest
+      ? runRequest(() => handler(req, res), res, observes?.(req) ?? false)
+      : handler(req, res));
   const base = MANAGED_EXECUTION_PATH;
   const principals = new WeakMap<Request, ManagedSourcePrincipal>();
   const requiredCapabilities = ["filesystem:read", "filesystem:write", "logs:read", "terminal:use", "process:control"];
@@ -256,12 +255,13 @@ export function registerManagedRemoteRoutes(
         response.setHeader('Cache-Control', 'no-store');
         response.json(result === undefined ? null : result);
       }
-    }));
+    }, method === 'service' ? request => isManagedMcpObservation(value(request.body).operation) : undefined));
   }
 
   const stream = (name: ManagedSourceStreamMethod, handler: Parameters<typeof managedRoute>[0]) => {
     const { method, path } = managedSourceStreamRoutes[name];
-    app[method === 'POST' ? 'post' : 'put'](base + path, requireAuth, requireSourceAuth, route(handler));
+    const observes = name === 'processSubscribe' || name === 'terminalStream';
+    app[method === 'POST' ? 'post' : 'put'](base + path, requireAuth, requireSourceAuth, route(handler, () => observes));
   };
 
   stream('attachmentContent', async (request, response) => {

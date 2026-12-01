@@ -1,6 +1,6 @@
 import { createShutdownCollector, type ShutdownDeadline } from './shutdown-runtime.js';
 
-type Stop = (deadline: ShutdownDeadline) => unknown;
+type Stop = (deadline: ShutdownDeadline | undefined) => unknown;
 
 /** Register each owner as it is acquired, including before the listener exists. */
 export function createHostResourceScope<const Name extends string>(order: readonly (Name | readonly Name[])[]) {
@@ -12,9 +12,9 @@ export function createHostResourceScope<const Name extends string>(order: readon
     own(name: Name, stop: Stop): void {
       owners.set(name, stop);
     },
-    stop(deadline: ShutdownDeadline): Promise<void> {
+    stop(deadline?: ShutdownDeadline): Promise<void> {
       return closing ??= (async () => {
-        const shutdown = createShutdownCollector({ deadline, stopOnFailure: true });
+        const shutdown = createShutdownCollector({ ...(deadline && { deadline }), stopOnFailure: true });
         const release = async (name: Name) => {
           const stop = owners.get(name);
           if (!stop) return;
@@ -47,8 +47,6 @@ const order = [
   "stopTokenizerCollection?.",
   "unsubscribeProjectTrust",
   "managedMcpOwner.current?.close",
-  "targetMcpService.close",
-  "targetScheduleReceipts.dispose",
   "scriptRuntimeOwner.current?.dispose",
   "environmentForwardJobs.dispose",
   "environmentForwards.dispose",
@@ -78,12 +76,14 @@ const order = [
   "unregisterResearchCapability",
   "researchRuntime.dispose",
   "codeExchangeQueue.dispose",
-  "userIntegrations.dispose",
   "managedMcpInteractions.dispose",
   "mcpInteractionRuntime.dispose",
   "mcpResourceRuntime.dispose",
   "mcpTaskRuntime.dispose",
   "managedTarget.dispose",
+  "targetMcpService.close",
+  "targetScheduleReceipts.dispose",
+  "userIntegrations.dispose",
   "experimentService.detachObservers",
   "unregisterWorkbenchLayoutService",
   "extensionRuntime.stop",
@@ -125,9 +125,10 @@ const order = [
   "webFetch.dispose",
   "browserResources.dispose",
   "semanticInference.close",
+  "externalAgents.close",
+  "process:targetSourceQuery",
   [
     "process:terminalRuntime",
-    "process:targetSourceQuery",
     "process:languageSupervisor",
     "process:managedLanguageServers",
     "process:runRuntime",
@@ -140,9 +141,8 @@ const order = [
   "globalMcpProcesses.dispose",
   "languageToolProcesses.dispose",
   "documentProcesses.dispose",
-  "kernelProcesses.dispose",
-  "externalAgents.close",
   "externalAgentProcesses.dispose",
+  "kernelProcesses.dispose",
   "unsubscribeModelSettings",
   "unsubscribeMessageTime",
   "unsubscribeModels",
@@ -151,8 +151,8 @@ const order = [
   "searchConnectionSettings.close",
   "unsubscribeModelKernel",
   "modelExtensions.close",
-  "documentsAuthority.dispose",
   "recovery.dispose",
+  "documentsAuthority.dispose",
   "kernelCompute.dispose",
   "kernelStorageAdapter.dispose",
   "catalog.park-checkpoint",
@@ -175,3 +175,29 @@ const order = [
 
 export const createHostResources = () => createHostResourceScope(order);
 export type HostResources = ReturnType<typeof createHostResources>;
+
+export const createResourceNodeResources = () => createHostResourceScope([
+  'listener.close',
+  'managedTarget.dispose',
+  'worktreeBootstraps.drain',
+  'sourceQuery.dispose',
+  'mcp.unsubscribeKernel',
+  'mcp.target.close',
+  'mcp.compositions.close',
+  'mcp.authority.close',
+  'terminal.shutdown',
+  'language.supervisor.dispose',
+  'language.servers.dispose',
+  'language.tools.dispose',
+  'external.programs.close',
+  'external.processes.dispose',
+  'documents.processes.dispose',
+  'kernelProcesses.dispose',
+  'kernelCompute.dispose',
+  'documents.dispose',
+  'storage.dispose',
+  'textCodec.unbind',
+  'auth.dispose',
+  'clients.dispose',
+  'kernel.close',
+] as const);

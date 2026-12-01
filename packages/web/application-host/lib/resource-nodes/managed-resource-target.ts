@@ -1,6 +1,6 @@
 /** Inbound resource service, independent of the Agent's outbound connection registry,
  * model accounts, scheduler and Bot. Mount only behind the owning Host's pairing authority. */
-import type { Express } from 'express';
+import type { Express, Response } from 'express';
 import { createResourceService } from '../research/resources.js';
 import { createManagedRemoteExecutionService } from './managed-remote-service.js';
 import { createManagedSourceService, type ManagedSourceServiceOptions } from './managed-source-service.js';
@@ -33,6 +33,29 @@ export function createManagedResourceTarget(options: {
   });
   const scans = new Set<Promise<void>>();
   const active = new Set<Promise<void>>();
+  const observers = new Set<Response>();
+  let draining = false;
+  let closed = false;
+  let closing: Promise<void> | undefined;
+  const beginDraining = () => {
+    draining = true;
+    for (const response of observers) response.destroy();
+  };
+  const runRequest = async (start: () => Promise<void>, response: Response, observing: boolean) => {
+    if (observing && response.destroyed) return;
+    if (closed || (draining && observing)) {
+      response.status(503).json({ code: 'host-draining', admission: 'not_started' });
+      return;
+    }
+    if (observing) observers.add(response);
+    const work = start();
+    active.add(work);
+    try { await work; }
+    finally {
+      active.delete(work);
+      if (observing) observers.delete(response);
+    }
+  };
   const recover = () => {
     if (options.liveSourceOnly) return; // No legacy job admission/observers on this role.
     const scan = execution.reconcile().catch(options.onError).finally(() => scans.delete(scan));
@@ -43,7 +66,7 @@ export function createManagedResourceTarget(options: {
   let hasExternalPrograms = false;
   recover(); // Reattach to durable original jobs; never submit a replacement.
   return {
-    resources, execution,
+    resources, execution, beginDraining,
     attachSources(source: Omit<ManagedSourceServiceOptions, 'kernel' | 'hostId'>) {
       hasExternalPrograms = Boolean(source.externalLaunch);
       execution.setSourceOwner(createManagedSourceService({ ...source, liveSourceOnly: options.liveSourceOnly === true, kernel: options.kernel, hostId: identity.hostId }));
@@ -72,20 +95,18 @@ export function createManagedResourceTarget(options: {
           res.status(404).json({ code: 'resource-node-operation-unavailable' });
         });
       }
-      registerManagedRemoteRoutes(app, { ...routes, service: execution, ...(options.liveSourceOnly ? {
-        trackRequest(work: Promise<void>) {
-          active.add(work);
-          const done = () => { active.delete(work); };
-          void work.then(done, done);
-        },
-      } : {}) });
+      registerManagedRemoteRoutes(app, { ...routes, service: execution, runRequest });
     },
-    async dispose() {
-      removeReady();
-      removeExit();
-      await Promise.allSettled([...active]);
-      await Promise.all([execution.detachObservers(), ...scans]);
-      await resources.dispose();
+    dispose() {
+      return closing ??= (async () => {
+        closed = true;
+        beginDraining();
+        removeReady();
+        removeExit();
+        await Promise.allSettled([...active]);
+        await Promise.all([execution.detachObservers(), ...scans]);
+        await resources.dispose();
+      })();
     },
   };
 }
