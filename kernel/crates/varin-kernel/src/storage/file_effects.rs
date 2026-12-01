@@ -128,6 +128,19 @@ impl Task {
     pub(super) fn commit_text(&self, owner: &mut impl Control, text: super::text_commit::TextCommit, admitted: &CanonicalFileLeaseResource) -> Result<Value, KernelError> {
         self.run_with(owner, true, Some((&text,admitted)))
     }
+    fn confirm_reservations(&self, owner: &mut impl Control, reservations: &[Value], canonical: &[CanonicalFileLeaseResource]) -> Result<(), KernelError> {
+        if !super::recovery::resolve_reservation_conflicts(reservations, canonical)?.is_empty() {
+            return Err(KernelError::Operation("affected resource has an unfinished Integration".into()));
+        }
+        let (task, expected) = (self.clone(), reservations.to_vec());
+        owner.call(move |s| {
+            s.validate_file_effect(&task)?;
+            if s.recovery_file_reservations(task.workspace(), task.params["reservationOperationId"].as_str())? != expected {
+                return Err(KernelError::Operation("Integration reservations changed before the file effect".into()));
+            }
+            Ok(())
+        })
+    }
     fn run_with(&self, owner: &mut impl Control, borrowed: bool, text: Option<(&super::text_commit::TextCommit,&CanonicalFileLeaseResource)>) -> Result<Value, KernelError> {
         let mut retained = false;
         let outcome = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
@@ -154,11 +167,15 @@ impl Task {
             if let Some(value) = plan.ready {
                 return Ok(value);
             }
-            if let Some((text,admitted)) = text.filter(|(text,_)| self.root.native.is_none() && !plan.resuming && plan.reservations.is_none()
+            if let Some((text,admitted)) = text.filter(|(text,_)| self.root.native.is_none() && !plan.resuming
                 && (text.before_identity.is_some() || matches!(text.before, FileState::Missing))) {
                 self.check()?;
-                let task=self.clone();
-                owner.call(move |s| s.validate_file_effect(&task).map(|_| ()))?;
+                if let Some(reservations) = &plan.reservations {
+                    self.confirm_reservations(owner, reservations, &canonical)?;
+                } else {
+                    let task=self.clone();
+                    owner.call(move |s| s.validate_file_effect(&task).map(|_| ()))?;
+                }
                 let target=self.resolve("path")?;
                 if canonical_lease_path(target.absolute.clone())? != admitted.absolute {
                     return Err(KernelError::Authorization("The text destination changed".into()));
@@ -209,27 +226,7 @@ impl Task {
                 return Ok(value);
             }
             if let Some(reservations) = &plan.reservations {
-                if !super::recovery::resolve_reservation_conflicts(reservations, &canonical)?
-                    .is_empty()
-                {
-                    return Err(KernelError::Operation(
-                        "affected resource has an unfinished Integration".into(),
-                    ));
-                }
-                let (task, expected) = (self.clone(), reservations.clone());
-                owner.call(move |s| {
-                    s.validate_file_effect(&task)?;
-                    if s.recovery_file_reservations(
-                        task.workspace(),
-                        task.params["reservationOperationId"].as_str(),
-                    )? != expected
-                    {
-                        return Err(KernelError::Operation(
-                            "Integration reservations changed before the file effect".into(),
-                        ));
-                    }
-                    Ok(())
-                })?;
+                self.confirm_reservations(owner, reservations, &canonical)?;
             }
             self.check()?;
             if self.canonical()? != canonical {
@@ -688,9 +685,15 @@ impl Storage {
             };
             // A live, non-journalled native text commit already owns its bytes.
             // A restarted worker only inspects the original durable intent.
+            if grant.capabilities.contains("recovery.maintenance") {
+                plan.reservations = Some(self.recovery_file_reservations(
+                    task.workspace(),
+                    task.params["reservationOperationId"].as_str(),
+                )?);
+            }
             if owner_id.is_none() && (task.text_intent.is_some() || resuming && super::text_commit::Journal::of(input).is_text_write())
                 && super::text_commit::Journal::of(input).turn().is_null() && task.root.native.is_none()
-                && !grant.capabilities.contains("recovery.maintenance") {
+            {
                 return Ok(plan);
             }
             if record_id.is_some() || slot.is_some() {
@@ -732,12 +735,6 @@ impl Storage {
                     ));
                 }
                 plan._content = Some(self.blob_read_roots.retain(object_hash));
-            }
-            if grant.capabilities.contains("recovery.maintenance") {
-                plan.reservations = Some(self.recovery_file_reservations(
-                    task.workspace(),
-                    task.params["reservationOperationId"].as_str(),
-                )?);
             }
         }
         if task.method == "file.remove" || task.method == "file.rename" {

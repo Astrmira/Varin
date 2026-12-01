@@ -351,6 +351,10 @@ export class KernelScopedClient {
     return this.owner.fileApply(params, this.grant, signal);
   }
 
+  fileWriteText(params: KernelMethodParams['file.writeText'], signal?: AbortSignal): Promise<Record<string, unknown>> {
+    return this.owner.fileWriteText(params, this.grant, signal);
+  }
+
   fileMkdir(params: KernelMethodParams["file.mkdir"], signal?: AbortSignal): Promise<Record<string, unknown>> {
     return this.owner.fileMkdir(params, this.grant, signal);
   }
@@ -1603,6 +1607,10 @@ export class KernelClient {
 
   async fileApply(params: KernelMethodParams["file.apply"], grant: KernelGrantHandle, signal?: AbortSignal): Promise<Record<string, unknown>> {
     return this.requestRaw<Record<string, unknown>>("file.apply", params, { signal, grant });
+  }
+
+  async fileWriteText(params: KernelMethodParams['file.writeText'], grant: KernelGrantHandle, signal?: AbortSignal): Promise<Record<string, unknown>> {
+    return this.requestRaw<Record<string, unknown>>('file.writeText', params, { signal, grant });
   }
 
   async fileMkdir(params: KernelMethodParams["file.mkdir"], grant: KernelGrantHandle, signal?: AbortSignal): Promise<Record<string, unknown>> {

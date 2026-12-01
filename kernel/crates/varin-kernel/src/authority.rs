@@ -68,6 +68,7 @@ pub(crate) fn required_capability(method: &str) -> &'static str {
         | "file.capture"
         | "file.captureBatch"
         | "file.apply"
+        | "file.writeText"
         | "recovery.files.restore"
         | "recovery.point.create"
         | "recovery.point.release"

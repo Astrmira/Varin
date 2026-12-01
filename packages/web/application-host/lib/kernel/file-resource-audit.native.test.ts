@@ -414,19 +414,40 @@ it("audit: real Documents write, stale save, move and delete use the kernel Reco
     assert.equal(written.status, "written");
     if (written.status !== "written") throw new Error("expected a real disk write");
     sourceReads = 0;
-    const updated = await h.authority.write({ resource: h.resource("saved.txt"), token: h.token(), content: "edited", encoding: "utf-8", bom: false, expectedRevision: written.revision, operationId: "editor-update" });
+    const edit = { resource: h.resource("saved.txt"), token: h.token(), content: "edited\n".repeat(50_000), encoding: "utf-8", bom: false, expectedRevision: written.revision, operationId: "editor-update" };
+    const updated = await h.authority.write(edit);
     if (updated.status !== "written") throw new Error("expected a real disk update");
-    assert.equal(sourceReads, 1, "Host inspects and serializes the same baseline read");
-    assert.equal(await fs.readFile(path.join(h.workspaceRoot, "saved.txt"), "utf8"), "edited");
+    assert.equal(sourceReads, 0, "The kernel owns the successful save's baseline read");
+    assert.equal(await fs.readFile(path.join(h.workspaceRoot, "saved.txt"), "utf8"), edit.content);
+    assert.deepEqual(await h.authority.write(edit), updated, "A retry returns the original receipt");
     const stale = await h.authority.write({ resource: h.resource("saved.txt"), token: h.token(), content: "stale", encoding: "utf-8", bom: false, expectedRevision: null });
     assert.equal(stale.status, "conflict");
+    await fs.writeFile(path.join(h.workspaceRoot, "saved.txt"), "externally edited");
+    assert.equal((await h.authority.write(edit)).status, "conflict", "A replay never overwrites a subsequent edit");
+    assert.equal((await h.authority.write({ ...edit, operationId: "another-edit" })).status, "conflict");
+    assert.equal(await fs.readFile(path.join(h.workspaceRoot, "saved.txt"), "utf8"), "externally edited");
+    await fs.writeFile(path.join(h.workspaceRoot, "saved.txt"), edit.content);
     const moved = await h.authority.move({ from: h.resource("saved.txt"), to: h.resource("nested/moved.txt"), token: h.token(), expectedRevision: updated.revision, operationId: "editor-move" });
     assert.equal(moved.status, "moved");
     if (moved.status !== "moved") throw new Error("expected a real disk rename");
-    assert.equal(await fs.readFile(path.join(h.workspaceRoot, "nested/moved.txt"), "utf8"), "edited");
+    assert.equal(await fs.readFile(path.join(h.workspaceRoot, "nested/moved.txt"), "utf8"), edit.content);
     const removed = await h.authority.delete({ resource: h.resource("nested/moved.txt"), token: h.token(), expectedRevision: moved.revision, operationId: "editor-delete" });
     assert.equal(removed.status, "deleted");
     await assert.rejects(fs.stat(path.join(h.workspaceRoot, "nested/moved.txt")), { code: "ENOENT" });
+    const legacyPath = path.join(h.workspaceRoot, "legacy.txt");
+    const baseline = Buffer.from("bcd70d0ad2d20ab1fb0d", "hex");
+    await fs.writeFile(legacyPath, baseline);
+    const decoded = await f.host.textDecode({ bytes: baseline, encoding: "gbk" });
+    if (decoded.kind !== "text") throw new Error("expected a legacy encoding baseline");
+    const legacyEdit = { resource: h.resource("legacy.txt"), token: h.token(), content: "甲\n乙乙\n丙\n", encoding: "gbk", bom: false,
+      expectedRevision: "d1_" + createHash("sha256").update(baseline).digest("base64url"), sourceFormat: decoded.format,
+      edits: [{ start: 2, end: 3, text: "乙乙" }] };
+    assert.equal((await h.authority.write(legacyEdit)).status, "written");
+    const legacyBytes = await fs.readFile(legacyPath);
+    assert.deepEqual(legacyBytes, Buffer.from("bcd70d0ad2d2d2d20ab1fb0d", "hex"));
+    const revision = "d1_" + createHash("sha256").update(legacyBytes).digest("base64url");
+    await assert.rejects(h.authority.write({ ...legacyEdit, expectedRevision: revision, content: "🙂", edits: [{ start: 0, end: 7, text: "🙂" }] }), { code: "unrepresentable" });
+    assert.deepEqual(await fs.readFile(legacyPath), legacyBytes);
     let invoked = false;
     await h.authority.runResourceOperation(h.identity.workspaceId, [{ resourceId: "nested", scope: "exact" }], async () => {
       await assert.rejects(h.authority.runResourceOperation(h.identity.workspaceId, [{ resourceId: "nested", scope: "subtree" }], async () => { invoked = true; }), /scope|lease/i);

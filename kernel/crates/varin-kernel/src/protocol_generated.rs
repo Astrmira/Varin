@@ -5,7 +5,7 @@ use crate::model::PathState;
 use serde::Deserialize;
 use serde_json::Value;
 
-pub(crate) const KERNEL_PROTOCOL_VERSION: u64 = 97;
+pub(crate) const KERNEL_PROTOCOL_VERSION: u64 = 98;
 pub(crate) const KERNEL_MAX_FRAME_BYTES: usize = 16777216;
 pub(crate) const KERNEL_REQUEST_WINDOW: usize = 256;
 pub(crate) const KERNEL_STREAM_CREDITS: usize = 4;
@@ -146,6 +146,7 @@ pub(crate) const KERNEL_BODY_METHODS: &[&str] = &[
     "storage.record.put",
     "branch.create.append",
     "branch.write.append",
+    "file.writeText",
     "text.decode",
     "text.serialize",
     "runtime.tokenizers.count",
@@ -2671,6 +2672,25 @@ pub(crate) struct KernelFileApplyParams {
     pub(crate) record_id: Option<String>,
     pub(crate) slot: Option<String>,
     pub(crate) lease_id: Option<String>,
+}
+
+#[derive(Clone, Debug, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub(crate) struct KernelFileWriteTextParams {
+    pub(crate) operation_id: String,
+    pub(crate) workspace_id: String,
+    pub(crate) root_id: String,
+    pub(crate) path: String,
+    pub(crate) lease_id: String,
+    #[serde(deserialize_with = "required_nullable")]
+    pub(crate) expected_revision: RequiredNullable<String>,
+    pub(crate) content: String,
+    pub(crate) target_format: KernelTextTargetFormat,
+    pub(crate) source_format: Option<crate::text::Format>,
+    pub(crate) encoding: Option<String>,
+    pub(crate) default_encoding: Option<String>,
+    pub(crate) edits: Option<Vec<KernelTextEdit>>,
+    pub(crate) max_read_bytes: Option<i64>,
 }
 
 #[derive(Clone, Debug, Deserialize)]
@@ -6239,6 +6259,9 @@ pub(crate) fn validate_generated_method_params(method: &str, params: &Value) -> 
                 .map_err(|error| error.to_string())
         }
         "file.apply" => serde_json::from_value::<KernelFileApplyParams>(params.clone())
+            .map(|_| ())
+            .map_err(|error| error.to_string()),
+        "file.writeText" => serde_json::from_value::<KernelFileWriteTextParams>(params.clone())
             .map(|_| ())
             .map_err(|error| error.to_string()),
         "file.mkdir" => serde_json::from_value::<KernelFileMkdirParams>(params.clone())

@@ -242,6 +242,7 @@ fn pending_file_worker(method: &str) -> bool {
             | "file.lease.acquire"
             | "file.lease.check"
             | "file.apply"
+            | "file.writeText"
             | "file.mkdir"
             | "file.remove"
             | "file.rename"
@@ -580,7 +581,9 @@ impl Kernel {
                 "handshake is required before requests".to_string(),
             ));
         }
-        validate_method_params(method, &params_value)?;
+        if method != "file.writeText" {
+            validate_method_params(method, &params_value)?;
+        }
         let request_epoch = request
             .get("epoch")
             .and_then(Value::as_str)
@@ -705,6 +708,21 @@ impl Kernel {
                 id,
                 storage.revoke_grant(&params_value, host_id)?,
             )));
+        }
+        if method == "file.writeText" {
+            let params: crate::protocol_generated::KernelFileWriteTextParams = serde_json::from_value(params_value)?;
+            let (grant, _) = storage.authorize(grant_id, &self.epoch, host_id,
+                self.host_generation.as_deref().unwrap_or_default(), method,
+                &json!({"workspaceId":params.workspace_id,"rootId":params.root_id,"path":params.path}))?;
+            let task = storage.prepare_document_write(params, &grant, cancellation.clone())?;
+            let (port, completed, request) = (Self::workspace_port(completions), completions.clone(), request.clone());
+            self.file_workers.retain(|(_, worker)| !worker.is_finished());
+            let worker = thread::Builder::new().name("document-write".into()).spawn(move || {
+                let result = task.run(port).map_err(|failure| failure.error);
+                let _ = completed.send(WorkerRequest::ResourceRequestDone { request, result });
+            })?;
+            self.file_workers.push((cancellation, worker));
+            return Ok(None);
         }
         let (authorized_grant, authorized_params) = storage.authorize(
             grant_id,

@@ -181,6 +181,15 @@ impl Storage {
         Ok(receiver)
     }
 
+    pub(super) fn retain_host_file_lease(&mut self, grant: &Grant, root: &str, path: &CanonicalFileLeaseResource, lease: &str) -> Result<(), KernelError> {
+        self.assert_canonical_file_lease(grant, root, std::slice::from_ref(path), Some(lease))?;
+        if self.retained_file_leases.contains_key(lease) {
+            return Err(KernelError::Operation("The file lease already has an active worker".into()));
+        }
+        self.retained_file_leases.insert(lease.into(), RetainedFileLease { release_requested: false });
+        Ok(())
+    }
+
     pub(crate) fn finish_retained_file_lease(&mut self, lease_id: &str) {
         if self
             .retained_file_leases

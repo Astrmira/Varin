@@ -461,12 +461,13 @@ impl DriverContext {
             )?;
             return Err(unavailable("model was cancelled before dispatch"));
         }
-        if let Err(cause) = self.catalog.commit(
+        if let Err(cause) = self.catalog.commit_with_request(
             &self.run_id,
             self.epoch,
             &ExecutionRecord::ModelDispatched {
                 request_id: request_id.clone(),
             },
+            Some(&snapshot),
         ) {
             self.catalog.commit(
                 &self.run_id,
@@ -508,7 +509,7 @@ impl DriverContext {
                 Some(failure),
             ),
         };
-        self.catalog.commit(
+        self.catalog.commit_with_request(
             &self.run_id,
             self.epoch,
             &ExecutionRecord::ModelFinished {
@@ -520,6 +521,7 @@ impl DriverContext {
                 usage: usage.clone(),
                 failure: failure.clone(),
             },
+            Some(&snapshot),
         )?;
         Ok(DriverModelReceipt {
             id: request.id.clone(),

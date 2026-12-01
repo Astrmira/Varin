@@ -11,7 +11,8 @@ import type {
   ResolvedPath,
 } from "../recovery/journal-files.js";
 import { createRecoveryFileReader, normalizeResourceId, parseRecoveryState } from "../recovery/journal-files.js";
-import type { HostResourceOperation, HostResourceOperationGate } from "../recovery/durable-file-operation.js";
+import type { DocumentTextWriteOptions, FileWriteReceipt, HostResourceOperation, HostResourceOperationGate } from "../recovery/durable-file-operation.js";
+import { isDocumentTextFormat } from '../documents/inspect.js';
 import type { RecoveryOperationConflict } from "../recovery/journal-engine.js";
 import { canonicalizePathIdentity } from "../workspace/path-safety.js";
 import type { KernelFileAuthorityContext, KernelStorageAdapter } from "./storage-adapter.js";
@@ -358,15 +359,39 @@ export class KernelFileResourceBackend implements RecoveryFileStore {
     await this.options.authorizeApplyState?.(identity, relativePath, state);
   }
 
-  async readWriteReceipt(identity: RecoveryIdentity, operationId: string): Promise<{ status: 'applied' | 'conflict'; state: RecoveryState } | null> {
+  async readWriteReceipt(identity: RecoveryIdentity, operationId: string): Promise<FileWriteReceipt | null> {
     const context = await this.bind(identity);
     const value = await context.client.fileOperationReconcile({ workspaceId: context.owningWorkspaceId,
       rootId: context.rootId, operationId });
     if (value.status === 'missing') return null;
     if (value.status !== 'reconciled' || value.kind !== 'file.apply') throw new Error('The original document write outcome is still uncertain');
     const result = value.result as Record<string, unknown>;
-    if ((result?.status !== 'applied' && result?.status !== 'conflict') || typeof result.stateJson !== 'string') throw new Error('The original document write receipt is malformed');
-    return { status: result.status, state: parseRecoveryState(JSON.parse(result.stateJson)) };
+    const text = result?.textMutation as { format?: unknown } | undefined;
+    return this.parseTextWriteReceipt(result?.status, typeof result?.stateJson === 'string' ? JSON.parse(result.stateJson) : undefined, text?.format);
+  }
+
+  async writeText(identity: RecoveryIdentity, relativePath: string, options: DocumentTextWriteOptions): Promise<FileWriteReceipt | { status: 'existing' }> {
+    const resolved = await this.relativePathFor(identity, relativePath);
+    const context = await this.bind(identity);
+    const lease = this.leaseFor(context);
+    if (!lease) throw new Error('An admitted document write lease is required');
+    const pathId = this.translated(context, resolved.relative);
+    const value = await context.client.fileWriteText({ ...options,
+      workspaceId: context.owningWorkspaceId, rootId: context.rootId, path: pathId, leaseId: lease.leaseId,
+    }, lease.signal);
+    if (value.status === 'existing') return { status: 'existing' };
+    const receipt = this.parseTextWriteReceipt(value.status, value.state, value.format);
+    if (receipt.status === 'applied') lease.observed.set(pathId, receipt.state);
+    return receipt;
+  }
+
+  private parseTextWriteReceipt(status: unknown, rawState: unknown, format: unknown): FileWriteReceipt {
+    if (status === 'conflict') return { status };
+    if (status === 'applied' && rawState) {
+      const state = parseRecoveryState(rawState);
+      if (state.kind === 'regular-file') return { status, state, ...(isDocumentTextFormat(format) ? { format } : {}) };
+    }
+    throw new Error('The original document write receipt is malformed');
   }
 
   async writeBytes(

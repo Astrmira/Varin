@@ -66,7 +66,7 @@ impl Runtime {
         let result = self.execute_inner(request);
         if result.is_err() {
             if let Some(automation) = &self.automation {
-                automation.rollback_retained(&retained);
+                automation.rollback_retained(retained);
             }
         }
         result
@@ -1639,6 +1639,18 @@ mod semantic_tests {
         assert_eq!(found.records.len(), 1);
         let observed = found.records[0].clone();
         assert_eq!(observed.checked, Some(json!(false)));
+        let bounded = automation
+            .query(
+                &root,
+                &root,
+                &bounds,
+                &request(json!({"id":"bounded","tool":"query_elements","max_tree_nodes":100,
+                    "match":{"role":"checkbox","name":"Auto save"}})),
+                || Ok(()),
+            )
+            .unwrap();
+        assert_eq!(bounded.records.len(), 1);
+        assert_eq!(bounded.records[0].native_element_id, observed.native_element_id);
         let selected = automation
             .relocate(&root, &observed, || Ok(()))
             .unwrap()
@@ -1709,6 +1721,11 @@ mod semantic_tests {
                 .code,
             "target_lost"
         );
+        let found_again = automation
+            .query(&root, &root, &bounds, &find_checkbox, || Ok(()))
+            .unwrap();
+        assert_eq!(found_again.records.len(), 1);
+        assert_ne!(found_again.records[0].native_element_id, observed.native_element_id);
         let hwnd = fixture.hwnd();
         drop(fixture);
         // Destroy notifications invalidate tokens independently of title/PID,

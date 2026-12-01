@@ -31,7 +31,8 @@ import {
   DocumentWorkspaceUnregisteredError,
   isDocumentAuthorityError,
 } from './errors.js';
-import { documentTextEncodings, serializeDocumentText, inspectDocumentBytes, isDocumentEncoding, isDocumentTextFormat, isDocumentTextEdits, sameDocumentTextFormat, revisionFromBytes } from './inspect.js';
+import { assertDocumentText, documentTextEncodings, serializeDocumentText, inspectDocumentBytes, isDocumentEncoding, isDocumentTextFormat, isDocumentTextEdits, sameDocumentTextFormat, revisionFromBytes } from './inspect.js';
+import { KernelClientError } from '../kernel/kernel-error.js';
 import { createWorkspaceMutationAuthority, type CaptureToken } from './mutation-authority.js';
 import { createCaptureInventory } from './capture-inventory.js';
 import {
@@ -1180,29 +1181,52 @@ export const createDocumentAuthority = (options: DocumentAuthorityOptions) => {
       // Bind retries to the exact original interpretation and save intent. The original
       // Storage operation is also the recovery receipt when preference coordination fails.
       const writeId = documentWriteOperationId(request);
-      if (writeId && durableMutationStorage) {
-        const originalState = await durableMutationStorage(request.resource.workspaceId, async context => {
-          const original = await context.fileResources?.readWriteReceipt?.(context.identity, writeId);
-          return original?.status === 'applied' && original.state.kind === 'regular-file' ? original.state : null;
+      const conflict = async (): Promise<DocumentWriteResult> => ({ status: 'conflict', current: {
+        ...(await snapshotFile(request.resource, resolved.absolutePath, undefined, false)), epoch: request.token.epoch,
+      } });
+      const native = await durableMutationStorage?.(request.resource.workspaceId, async ({ fileResources, identity }) => {
+        if (!fileResources) return null;
+        const operationId = writeId ?? `document-write:${randomUUID()}`;
+        assertDocumentText(request.content);
+        const interpretation = request.sourceFormat ? {} : await options.resolveTextEncoding?.(request.resource) ?? {};
+        const result = await fileResources.writeText(identity, request.resource.resourceId, {
+          ...interpretation, operationId, expectedRevision: request.expectedRevision, content: request.content,
+          ...(request.sourceFormat ? { sourceFormat: request.sourceFormat } : {}),
+          targetFormat: { encoding: request.encoding, bom: request.bom, ...(request.lineEnding ? { lineEnding: request.lineEnding } : {}) },
+          ...(request.edits ? { edits: request.edits } : {}),
+          ...(Number.isFinite(maxReadBytes) ? { maxReadBytes: Math.floor(maxReadBytes) } : {}),
         });
-        if (originalState) {
+        if (result.status === 'conflict') return { result: await conflict(), replay: false };
+        const original = result.status === 'existing' ? await fileResources.readWriteReceipt?.(identity, operationId) : result;
+        if (!original) throw new Error('The original document write receipt is unavailable');
+        if (original.status === 'conflict') return { result: await conflict(), replay: true };
+        const revision = revisionFromObjectHash(original.state.objectHash);
+        if (!revision) throw new Error('The document write receipt has no raw revision');
+        let format = original.format;
+        if (result.status === 'existing') {
           const currentBytes = await fsPromises.readFile(resolved.absolutePath).catch(error => {
             if ((error as NodeJS.ErrnoException).code === 'ENOENT') return undefined;
             throw error;
           });
-          const revision = currentBytes && revisionFromBytes(currentBytes);
-          if (!currentBytes || revision !== revisionFromObjectHash(originalState.objectHash)) {
-            return { status: 'conflict', current: { ...(await snapshotFile(request.resource, resolved.absolutePath, undefined, false)), epoch: request.token.epoch } };
+          if (!currentBytes || revisionFromBytes(currentBytes) !== revision) return { result: await conflict(), replay: true };
+          if (!format) {
+            const inspected = await inspectDocumentBytes(currentBytes, false, { encoding: request.encoding });
+            if (inspected.kind === 'text') format = inspected.format;
           }
-          // The current bytes are used only after proving the original receipt's raw hash.
-          // No new content owner/grant or fallback write is needed to consume this receipt.
-          const inspected = await inspectDocumentBytes(currentBytes, false, { encoding: request.encoding });
-          if (inspected.kind !== 'text') throw new Error('The original document write format is unavailable');
-          const receipt = { status: 'written' as const, revision, byteLength: currentBytes.length,
-            encoding: inspected.encoding, bom: inspected.bom, format: inspected.format };
-          await reconcileWrittenEncoding(request, receipt.encoding);
-          return receipt;
         }
+        if (!format) throw new Error('The original document write format is unavailable');
+        const written: DocumentWriteResult = { status: 'written', revision, byteLength: original.state.byteLength,
+          encoding: format.encoding, bom: format.bom, format };
+        return { result: written, replay: result.status === 'existing' };
+      });
+      if (native) {
+        if (native.result.status !== 'written') return native.result;
+        if (!native.replay) await writer.markMutated();
+        await reconcileWrittenEncoding(request, native.result.encoding);
+        if (!native.replay) publishMutation({ workspaceId: request.resource.workspaceId, resourceId: request.resource.resourceId,
+          kind: request.expectedRevision === null ? 'created' : 'modified',
+          ...(request.operationId ? { operationId: request.operationId } : {}), owner: writer.owner });
+        return native.result;
       }
 
       const { snapshot, bytes: sourceBytes } = await snapshotFileWithBytes(request.resource, resolved.absolutePath);
@@ -1225,68 +1249,14 @@ export const createDocumentAuthority = (options: DocumentAuthorityOptions) => {
         ...(request.edits ? { edits: request.edits } : {}),
       });
       const bytes = serialized.bytes;
-      // Non-native embedders have no Storage CAS. Keep a final read check on
-      // that fallback only; atomicReplace itself is not a compare-and-swap.
-      const replaceAfterRecheck = async (): Promise<boolean> => {
-        const observed = await fsPromises.readFile(resolved.absolutePath).catch(error => {
-          if ((error as NodeJS.ErrnoException).code === 'ENOENT') return undefined;
-          throw error;
-        });
-        if (current.status === 'missing' ? observed !== undefined :
-          observed === undefined || revisionFromBytes(observed) !== current.revision) return true;
-        await atomicReplace(resolved.absolutePath, bytes);
-        return false;
-      };
-      let writeConflict: boolean;
-      if (durableMutationStorage) {
-        writeConflict = await durableMutationStorage(request.resource.workspaceId, async (context) => {
-          if (!context.fileResources) {
-            return replaceAfterRecheck();
-          }
-          const captured = await context.fileStore.captureState(
-            context.identity,
-            context.root,
-            request.resource.resourceId,
-            { store: false },
-          );
-          const capturedRevision = captured.state.kind === 'regular-file'
-            ? revisionFromObjectHash(captured.state.objectHash)
-            : null;
-          if (
-            (current.status === 'missing' && captured.state.kind !== 'missing')
-            || (current.status !== 'missing' && (
-              captured.state.kind !== 'regular-file'
-              || capturedRevision !== current.revision
-            ))
-          ) {
-            return true;
-          }
-          const result = await context.fileResources.writeBytes(
-            context.identity,
-            request.resource.resourceId,
-            bytes,
-            {
-              expected: captured.state,
-              ...(captured.state.kind === 'regular-file' && captured.state.mode !== undefined
-                ? { mode: captured.state.mode }
-                : {}),
-              ...(writeId
-                ? { operationId: writeId }
-                : {}),
-            },
-          );
-          return result.status === 'conflict';
-        });
-      } else {
-        writeConflict = await replaceAfterRecheck();
-      }
-      if (writeConflict) {
-        const latest = {
-          ...(await snapshotFile(request.resource, resolved.absolutePath, undefined, false)),
-          epoch: request.token.epoch,
-        } as WithoutContentResult;
-        return { status: 'conflict', current: latest };
-      }
+      // Embedders without a Storage backend keep their portable fixture path.
+      const observed = await fsPromises.readFile(resolved.absolutePath).catch(error => {
+        if ((error as NodeJS.ErrnoException).code === 'ENOENT') return undefined;
+        throw error;
+      });
+      if (current.status === 'missing' ? observed !== undefined :
+        observed === undefined || revisionFromBytes(observed) !== current.revision) return await conflict();
+      await atomicReplace(resolved.absolutePath, bytes);
       await writer.markMutated();
       // The accepted serializer/Storage bytes are the receipt, not a racy reread that
       // may already observe an external writer or a changed project interpretation.
@@ -1304,6 +1274,16 @@ export const createDocumentAuthority = (options: DocumentAuthorityOptions) => {
       });
       return result;
     } catch (error) {
+      if (error instanceof KernelClientError) {
+        if (error.code === 'document-too-large') {
+          throw new DocumentAuthorityError(error.message, { code: 'failed', statusCode: 413 });
+        }
+        if (error.code === 'text_unrepresentable' || error.code === 'text_encoding') {
+          throw new DocumentAuthorityError(error.message, {
+            code: error.code === 'text_unrepresentable' ? 'unrepresentable' : 'invalid-text', statusCode: 400,
+          });
+        }
+      }
       if ((error as NodeJS.ErrnoException)?.code === 'stale-epoch') {
         return { status: 'stale-epoch', currentEpoch: (error as NodeJS.ErrnoException & { currentEpoch?: number }).currentEpoch };
       }

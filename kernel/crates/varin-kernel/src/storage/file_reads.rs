@@ -273,6 +273,11 @@ impl FileReadTask {
         if !before.is_file() || !unchanged(metadata.as_ref().unwrap(), &before)? {
             return Err(KernelError::Operation("File changed before read".into()));
         }
+        if self.retained_lease && self.params["maxReadBytes"].as_u64().is_some_and(|maximum| before.len() > maximum) {
+            return Err(KernelError::Execution(varin_runtime::execution::ExecutionError::new(
+                "document-too-large", "Document is too large to read",
+            )));
+        }
         let start = self.params["offset"]
             .as_u64()
             .unwrap_or(0)

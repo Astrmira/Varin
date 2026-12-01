@@ -40,6 +40,7 @@ struct RetainedElement {
     element: IUIAutomationElement,
     window: String,
     runtime_id: Vec<i32>,
+    sequence: u64,
 }
 #[derive(Clone)]
 struct RetainedWindow {
@@ -51,7 +52,33 @@ struct RetainedWindow {
 struct Retained {
     next: u64,
     elements: HashMap<String, RetainedElement>,
+    by_runtime_id: HashMap<String, HashMap<Vec<i32>, String>>,
     windows: HashMap<isize, RetainedWindow>,
+}
+
+impl Retained {
+    fn forget_window(&mut self, window: &str) {
+        self.elements.retain(|_, element| element.window != window);
+        self.by_runtime_id.remove(window);
+    }
+
+    fn release(&mut self, token: &str) {
+        if let Some(element) = self.elements.remove(token) {
+            if let Some(index) = self.by_runtime_id.get_mut(&element.window) {
+                index.remove(&element.runtime_id);
+            }
+        }
+    }
+
+    fn prune_since(&mut self, checkpoint: u64, keep: impl Fn(&str) -> bool) {
+        if self.next == checkpoint {
+            return;
+        }
+        self.elements.retain(|token, entry| entry.sequence <= checkpoint || keep(token));
+        for index in self.by_runtime_id.values_mut() {
+            index.retain(|_, token| self.elements.contains_key(token));
+        }
+    }
 }
 
 pub struct Rendered {
@@ -217,9 +244,7 @@ impl Automation {
         if !same {
             let mut retained = self.retained.borrow_mut();
             if let Some(previous) = previous {
-                retained
-                    .elements
-                    .retain(|_, element| element.window != previous.token);
+                retained.forget_window(&previous.token);
             }
             retained.next += 1;
             let token = format!("{}:w{}", self.session, retained.next);
@@ -249,9 +274,7 @@ impl Automation {
         let mut retained = self.retained.borrow_mut();
         for hwnd in destroyed {
             if let Some(window) = retained.windows.remove(&hwnd) {
-                retained
-                    .elements
-                    .retain(|_, element| element.window != window.token);
+                retained.forget_window(&window.token);
             }
         }
     }
@@ -275,54 +298,44 @@ impl Automation {
     }
     fn retain(
         &self,
-        root: &IUIAutomationElement,
+        window: &str,
         element: &IUIAutomationElement,
         record: &mut ElementRecord,
-    ) -> Result<()> {
-        let window = self.window_token(root)?;
-        let existing = self
-            .retained
-            .borrow()
-            .elements
-            .iter()
-            .find_map(|(token, entry)| {
-                (entry.window == window
-                    && !record.runtime_id.is_empty()
-                    && entry.runtime_id == record.runtime_id)
-                    .then(|| token.clone())
-            });
-        if let Some(token) = existing {
-            record.native_element_id = Some(token);
-            return Ok(());
-        }
+    ) {
         let mut retained = self.retained.borrow_mut();
+        if let Some(token) = retained.by_runtime_id.get(window).and_then(|index| index.get(&record.runtime_id)) {
+            record.native_element_id = Some(token.clone());
+            return;
+        }
         retained.next += 1;
-        let token = format!("{}:e{}", self.session, retained.next);
+        let sequence = retained.next;
+        let token = format!("{}:e{sequence}", self.session);
+        if !record.runtime_id.is_empty() {
+            retained.by_runtime_id.entry(window.to_owned()).or_default()
+                .insert(record.runtime_id.clone(), token.clone());
+        }
         retained.elements.insert(
             token.clone(),
             RetainedElement {
                 element: element.clone(),
-                window,
+                window: window.to_owned(),
                 runtime_id: record.runtime_id.clone(),
+                sequence,
             },
         );
         record.native_element_id = Some(token);
-        Ok(())
     }
-    pub fn retained_checkpoint(&self) -> HashSet<String> {
-        self.retained.borrow().elements.keys().cloned().collect()
+    pub fn retained_checkpoint(&self) -> u64 {
+        self.retained.borrow().next
     }
-    pub fn rollback_retained(&self, checkpoint: &HashSet<String>) {
-        self.retained
-            .borrow_mut()
-            .elements
-            .retain(|token, _| checkpoint.contains(token));
+    pub fn rollback_retained(&self, checkpoint: u64) {
+        self.retained.borrow_mut().prune_since(checkpoint, |_| false);
     }
     pub fn release(&self, records: &[Value]) {
         let mut retained = self.retained.borrow_mut();
         for record in records {
             if let Some(token) = record.get("nativeElementId").and_then(Value::as_str) {
-                retained.elements.remove(token);
+                retained.release(token);
             }
         }
         // Window roots stay until the next window-instance validation; they also
@@ -366,6 +379,7 @@ impl Automation {
         };
         let mut visited = HashSet::new();
         checkpoint()?;
+        let window = self.window_token(window_root)?;
         let root = unsafe { root.BuildUpdatedCache(&self.observation)? };
         let walker = unsafe { self.api.RawViewWalker()? };
         let mut stack = vec![(root, 0usize, None::<usize>)];
@@ -387,7 +401,7 @@ impl Automation {
             }
             record.parent_index = parent;
             record.depth = level;
-            self.retain(window_root, &element, &mut record)?;
+            self.retain(&window, &element, &mut record);
             let index = record.index;
             // A one-child probe establishes expandability without reading an
             // entire omitted branch at the outline/depth boundary.
@@ -669,6 +683,7 @@ impl Automation {
             .unwrap_or(0);
         let limit = request.positive("limit", request.positive("max_tree_nodes", 100));
         let end = offset.saturating_add(limit).min(count);
+        let window = self.window_token(window_root)?;
         let mut result = Rendered {
             records: vec![],
             lines: vec![],
@@ -685,7 +700,7 @@ impl Automation {
                 bounds,
                 text_limit(request.value("text_limit")),
             );
-            self.retain(window_root, &element, &mut record)?;
+            self.retain(&window, &element, &mut record);
             record.ancestor_names = self.ancestors(root, &element, &checkpoint)?;
             result.lines.push(tree_line(&record, 0));
             result.records.push(record);
@@ -701,8 +716,7 @@ impl Automation {
         request: &Request,
         checkpoint: impl Fn() -> Result<()>,
     ) -> Result<Rendered> {
-        let retained_before: HashSet<String> =
-            self.retained.borrow().elements.keys().cloned().collect();
+        let retained_before = self.retained_checkpoint();
         let mut read = request.clone();
         read.params.insert("text_limit".into(), json!("max"));
         let rendered = self.render(window_root, root, bounds, &read, &checkpoint)?;
@@ -751,9 +765,7 @@ impl Automation {
             .iter()
             .filter_map(|record| record.native_element_id.as_deref())
             .collect();
-        self.retained.borrow_mut().elements.retain(|token, _| {
-            retained_before.contains(token) || selected.contains(token.as_str())
-        });
+        self.retained.borrow_mut().prune_since(retained_before, |token| selected.contains(token));
         let lines = records.iter().map(|record| tree_line(record, 0)).collect();
         Ok(Rendered {
             records,

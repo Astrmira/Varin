@@ -4,7 +4,8 @@ import { parseRecoveryState, sameState } from "./journal-files.js";
 import type { WorkingStateRootStore } from "../harness/working-state/types.js";
 import { isDeepStrictEqual } from "node:util";
 import { createHash } from "node:crypto";
-import type { LaunchSource, ToolOrigin } from "../kernel/protocol.generated.js";
+import type { KernelFileWriteTextParams, LaunchSource, ToolOrigin } from "../kernel/protocol.generated.js";
+import type { VarinTextFormat } from '@varin/application-client';
 
 interface IntegrationBinding {
   journal?: import('../kernel/protocol.generated.js').RecoveryAnchor;
@@ -134,9 +135,17 @@ export interface HostResourceOperationGate {
   run<Result>(resources: readonly HostResourceOperation[], operation: () => Promise<Result>, options?: { signal?: AbortSignal }): Promise<Result>;
 }
 
+export type DocumentTextWriteOptions = Omit<KernelFileWriteTextParams, 'workspaceId' | 'rootId' | 'path' | 'leaseId'>;
+export type FileWriteReceipt =
+  | { status: 'applied'; state: Extract<RecoveryState, { kind: 'regular-file' }>; format?: VarinTextFormat }
+  | { status: 'conflict' };
+
 export interface HostFileResourceBackend {
   /** Observe/reconcile the original durable write, never dispatch a new write. */
-  readWriteReceipt?(identity: RecoveryIdentity, operationId: string): Promise<{ status: 'applied' | 'conflict'; state: RecoveryState } | null>;
+  readWriteReceipt?(identity: RecoveryIdentity, operationId: string): Promise<FileWriteReceipt | null>;
+  writeText(identity: RecoveryIdentity, relativePath: string, options: DocumentTextWriteOptions): Promise<
+    FileWriteReceipt | { status: 'existing' }
+  >;
   gateFor(identity: RecoveryIdentity): HostResourceOperationGate;
   captureDetailed(
     identity: RecoveryIdentity,

@@ -87,9 +87,12 @@ export interface EncodeDocumentTextOptions {
   lineEnding?: 'lf' | 'crlf' | 'cr' | 'mixed'; normalizeLineEndings?: boolean;
   edits?: Array<{ start: number; end: number; text: string }>;
 }
-export const serializeDocumentText = async (options: EncodeDocumentTextOptions) => {
+export const assertDocumentText = (content: string): void => {
   // JSON would replace lone surrogates before Rust can inspect a string. Reject them at this boundary.
-  if (/[\uD800-\uDBFF](?![\uDC00-\uDFFF])|(?<![\uD800-\uDBFF])[\uDC00-\uDFFF]/u.test(options.content)) throw new DocumentAuthorityError('The document contains an unpaired Unicode surrogate', { code: 'invalid-text', statusCode: 400 });
+  if (/[\uD800-\uDBFF](?![\uDC00-\uDFFF])|(?<![\uD800-\uDBFF])[\uDC00-\uDFFF]/u.test(content)) throw new DocumentAuthorityError('The document contains an unpaired Unicode surrogate', { code: 'invalid-text', statusCode: 400 });
+};
+export const serializeDocumentText = async (options: EncodeDocumentTextOptions) => {
+  assertDocumentText(options.content);
   const result = await codec().textSerialize({ content: options.content,
     ...(options.sourceBytes ? { sourceBytes: options.sourceBytes } : {}),
     ...(options.sourceFormat ? { sourceFormat: options.sourceFormat } : {}),

@@ -220,45 +220,29 @@ describe('document authority contract', () => {
     expect(['first-write', 'second-write']).toContain(final.content);
   });
 
-  it('reuses one Host source read when a durable save still has a Storage guard', async () => {
-    await harness.cleanup();
-    let reads = 0;
-    const fsPromises = new Proxy(fs.promises, {
-      get(target, property, receiver) {
-        if (property === 'readFile') return (...args: Parameters<typeof fs.promises.readFile>) => {
-          if (String(args[0]).endsWith(`${path.sep}counted.txt`)) reads += 1;
-          return Reflect.apply(target.readFile, target, args) as ReturnType<typeof fs.promises.readFile>;
-        };
-        return Reflect.get(target, property, receiver);
-      },
-    });
-    harness = await createDocumentAuthorityHarness({ authority: { fsPromises } });
-    const resource = harness.resource('counted.txt');
+  it('passes the save intent through the Storage lease and returns its revision', async () => {
+    const resource = harness.resource('native-save.txt');
     const filename = path.join(harness.workspaceRoot, resource.resourceId);
-    const original = Buffer.from('the same baseline');
-    await fs.promises.writeFile(filename, original);
+    await fs.promises.writeFile(filename, 'the original baseline');
     const before = requireStatus(await harness.authority.read(resource), 'ready');
-    reads = 0;
-    const nativeState = { kind: 'regular-file', objectHash: `sha256-${createHash('sha256').update(original).digest('hex')}`, byteLength: original.length };
-    const captureState = vi.fn(async () => ({ state: nativeState }));
-    const writeBytes = vi.fn(async (_identity: unknown, _file: string, bytes: Uint8Array) => {
-      await fs.promises.writeFile(filename, bytes);
-      return { status: 'applied', state: nativeState };
-    });
+    const content = 'new version';
+    const writeText = vi.fn(async () => ({
+      status: 'applied', state: { kind: 'regular-file', objectHash: surfaceHash(content), byteLength: content.length }, format: before.format,
+    }));
+    const run = vi.fn((_paths: unknown, operation: () => Promise<unknown>) => operation());
     const context = { root: harness.workspaceRoot, identity: harness.identity,
-      resourceOperationGate: { run: (_paths: unknown, operation: () => Promise<unknown>) => operation() },
-      fileStore: { captureState }, fileResources: { writeBytes },
+      resourceOperationGate: { run }, fileResources: { writeText },
     } as unknown as DurableFileOperationContext;
     harness.authority.bindDurableMutationStorage(async (_workspace, operation) => operation(context));
     const result = await harness.authority.write({
-      token: harness.token(), resource, content: 'new version', encoding: 'utf-8',
+      token: harness.token(), resource, content, encoding: 'utf-8',
       bom: false, expectedRevision: before.revision,
     });
-    expect(result.status).toBe('written');
-    expect(reads).toBe(1);
-    expect(captureState).toHaveBeenCalledOnce();
-    expect(writeBytes).toHaveBeenCalledExactlyOnceWith(context.identity, 'counted.txt', Buffer.from('new version'), { expected: nativeState });
-    expect(await fs.promises.readFile(filename, 'utf8')).toBe('new version');
+    expect(run).toHaveBeenCalledOnce();
+    expect(writeText).toHaveBeenCalledExactlyOnceWith(context.identity, resource.resourceId, expect.objectContaining({
+      expectedRevision: before.revision, content, targetFormat: { encoding: 'utf-8', bom: false },
+    }));
+    expect(result).toMatchObject({ status: 'written', revision: 'd1_' + createHash('sha256').update(content).digest('base64url') });
   });
 
   it('does not overwrite an external replacement on the non-CAS fallback', async () => {
