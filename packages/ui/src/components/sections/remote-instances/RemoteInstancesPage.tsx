@@ -36,28 +36,19 @@ import { useI18n, type I18nKey } from '@/lib/i18n';
 import {
   desktopSshLogsClear,
   desktopSshLogs,
-  type DesktopSshInstance,
   type DesktopSshPortForward,
   type DesktopSshPortForwardType,
 } from '@/lib/desktopSsh';
 import { redactSensitiveUrl } from '@/lib/desktopHosts';
 import { isDesktopShell } from '@/lib/desktop';
-import { createHostConnectionsHttpAPI, getRuntimeEndpointGeneration } from '@varin/application-client';
+import { createHostConnectionsHttpAPI, getActiveHostSession, getRuntimeEndpointGeneration } from '@varin/application-client';
 import { subscribeVarinEvents } from '@/lib/varinEvents';
 import { parseDesktopSshStatus } from '@/lib/desktopSsh';
 import { getRuntimeApiBaseUrl, getRuntimeBearerTokenSync, getRuntimeExtraHeadersSync, subscribeRuntimeEndpointChanged, switchRuntimeEndpointSafely } from '@varin/application-client';
 import { StaticHostDirectory } from './StaticHostDirectory';
 import { SshConnectionLogs } from './SshConnectionLogs';
 import { useSshConnectionEditor } from './useSshConnectionEditor';
-
-const randomPort = (): number => {
-  return Math.floor(20000 + Math.random() * 30000);
-};
-
-const isPortInUseError = (error: unknown): boolean => {
-  const message = (error instanceof Error ? error.message : String(error)).toLowerCase();
-  return message.includes('address already in use') || message.includes('eaddrinuse') || message.includes('port already in use');
-};
+import { isConnectingPhase, randomPort, useSshConnectionActions } from './useSshConnectionActions';
 
 // Friendly label for a device's self-reported platform in the device list.
 const phaseLabelKey = (phase?: string): I18nKey => {
@@ -89,22 +80,6 @@ const phaseLabelKey = (phase?: string): I18nKey => {
     default:
       return 'settings.remoteInstances.sidebar.phase.idle';
   }
-};
-
-const CONNECTING_PHASES = new Set<string>([
-  'config_resolved',
-  'auth_check',
-  'master_connecting',
-  'remote_probe',
-  'installing',
-  'updating',
-  'server_detecting',
-  'server_starting',
-  'forwarding',
-]);
-
-const isConnectingPhase = (phase?: string): boolean => {
-  return Boolean(phase && CONNECTING_PHASES.has(phase));
 };
 
 const phaseDotClass = (phase?: string): string => {
@@ -203,6 +178,7 @@ export const RemoteInstancesPage: React.FC<RemoteInstancesPageProps> = ({ view =
 
 const RemoteInstancesContent: React.FC<{ view: 'hosts' | 'resources'; intro?: React.ReactNode }> = ({ view = 'hosts', intro }) => {
   const ownerGeneration = getRuntimeEndpointGeneration();
+  const signal = getActiveHostSession().controller.signal;
   const resources = view === 'resources';
   const resourceAPI = React.useMemo(() => createHostConnectionsHttpAPI(ownerGeneration), [ownerGeneration]);
   const useConnectionsStore = React.useMemo(() => resources ? createSshConnectionsStore({ ...resourceAPI.ssh,
@@ -258,9 +234,6 @@ const RemoteInstancesContent: React.FC<{ view: 'hosts' | 'resources'; intro?: Re
   const [patternDestination, setPatternDestination] = React.useState('');
   const [patternCreating, setPatternCreating] = React.useState(false);
   const [expandedForwards, setExpandedForwards] = React.useState<Record<string, boolean>>({});
-  const [isPrimaryActionPending, setIsPrimaryActionPending] = React.useState(false);
-  const [isRetryPending, setIsRetryPending] = React.useState(false);
-  const [elapsedReconnectAt, setElapsedReconnectAt] = React.useState<number | null>(null);
   const [sshAddDialogOpen, setSshAddDialogOpen] = React.useState(false);
   const [sshCommandDraft, setSshCommandDraft] = React.useState('ssh user@example.com');
   const [sshNameDraft, setSshNameDraft] = React.useState('');
@@ -272,6 +245,7 @@ const RemoteInstancesContent: React.FC<{ view: 'hosts' | 'resources'; intro?: Re
   }, [load, loadImports, showSsh]);
 
   const createSshInstanceFromDialog = React.useCallback(async () => {
+    if (signal.aborted) return false;
     const command = sshCommandDraft.trim();
     if (!command) {
       toast.error(t('settings.remoteInstances.page.toast.sshCommandRequired'));
@@ -280,6 +254,7 @@ const RemoteInstancesContent: React.FC<{ view: 'hosts' | 'resources'; intro?: Re
     const id = `ssh-${Date.now()}-${Math.random().toString(16).slice(2)}`;
     try {
       await createFromCommand(id, command, sshNameDraft.trim() || t('settings.remoteInstances.sidebar.newSshInstanceName'));
+      if (signal.aborted) return false;
       setSelectedId(id);
       setSshAddDialogOpen(false);
       setSshCommandDraft('ssh user@example.com');
@@ -287,12 +262,13 @@ const RemoteInstancesContent: React.FC<{ view: 'hosts' | 'resources'; intro?: Re
       toast.success(t('settings.remoteInstances.page.toast.instanceCreated'));
       return true;
     } catch (error) {
+      if (signal.aborted) return false;
       toast.error(t('settings.remoteInstances.sidebar.toast.createFailed'), {
         description: error instanceof Error ? error.message : String(error),
       });
       return false;
     }
-  }, [createFromCommand, setSelectedId, sshCommandDraft, sshNameDraft, t]);
+  }, [createFromCommand, setSelectedId, signal, sshCommandDraft, sshNameDraft, t]);
 
 
   React.useEffect(() => {
@@ -313,36 +289,28 @@ const RemoteInstancesContent: React.FC<{ view: 'hosts' | 'resources'; intro?: Re
 
   const status = selectedId ? statusesById[selectedId] : null;
   const statusPhase = status?.phase;
-  const isReady = statusPhase === 'ready';
-  const isReconnecting = statusPhase === 'degraded';
-  const isConnecting = isConnectingPhase(statusPhase);
-  const isBusy = isConnecting || isReconnecting;
-  const canDisconnect = isReady || isBusy;
-  const reconnectDeadline = status?.phase === 'degraded' ? status.updatedAtMs + 12_000 : null;
-  const reconnectAppearsStuck = reconnectDeadline !== null && reconnectDeadline === elapsedReconnectAt;
-  React.useEffect(() => {
-    if (reconnectDeadline === null) return;
-    const timer = window.setTimeout(() => setElapsedReconnectAt(reconnectDeadline), Math.max(0, reconnectDeadline - Date.now()));
-    return () => window.clearTimeout(timer);
-  }, [reconnectDeadline]);
+  const actions = useSshConnectionActions(selectedInstance, status, signal, { connect, disconnect, retry, upsertInstance });
 
 
   const createImportedInstance = React.useCallback(
     async (host: string, destination: string): Promise<boolean> => {
+      if (signal.aborted) return false;
       const id = `ssh-${Date.now()}-${Math.random().toString(16).slice(2)}`;
       try {
         await createFromCommand(id, `ssh ${destination}`, host);
+        if (signal.aborted) return false;
         setSelectedId(id);
         toast.success(t('settings.remoteInstances.page.toast.instanceCreated'));
         return true;
       } catch (error) {
+        if (signal.aborted) return false;
         toast.error(t('settings.remoteInstances.sidebar.toast.createFailed'), {
           description: error instanceof Error ? error.message : String(error),
         });
         return false;
       }
     },
-    [createFromCommand, setSelectedId, t],
+    [createFromCommand, setSelectedId, signal, t],
   );
 
   const closePatternDialog = React.useCallback(() => {
@@ -390,35 +358,6 @@ const RemoteInstancesContent: React.FC<{ view: 'hosts' | 'resources'; intro?: Re
     }
   }, [createImportedInstance, patternCreating, patternDestination, patternHost, t]);
 
-  const connectWithPortRecovery = React.useCallback(async () => {
-    if (!selectedInstance) return;
-    try {
-      await connect(selectedInstance.id);
-      return;
-    } catch (error) {
-      if (!isPortInUseError(error)) {
-        throw error;
-      }
-
-      const allow = window.confirm(t('settings.remoteInstances.sidebar.confirm.localPortInUseRetry'));
-      if (!allow) {
-        throw error;
-      }
-
-      const nextInstance: DesktopSshInstance = {
-        ...selectedInstance,
-        localForward: {
-          ...selectedInstance.localForward,
-          preferredLocalPort: randomPort(),
-        },
-      };
-
-      await upsertInstance(nextInstance);
-      await connect(nextInstance.id);
-      toast.success(t('settings.remoteInstances.sidebar.toast.retriedWithRandomPort'));
-    }
-  }, [connect, selectedInstance, t, upsertInstance]);
-
   const readLogs = React.useCallback((id: string) => (
     resources ? resourceAPI.ssh.logs(id) : desktopSshLogs(id, 600)
   ), [resources, resourceAPI]);
@@ -427,12 +366,12 @@ const RemoteInstancesContent: React.FC<{ view: 'hosts' | 'resources'; intro?: Re
   }, [resources, resourceAPI]);
 
   const handleOpenCurrentInstance = React.useCallback(async () => {
-    if (resources) return;
+    if (resources || signal.aborted) return;
     if (!isDesktopShell() && draft) {
       const gateway = (getRuntimeApiBaseUrl() || window.location.origin).replace(/\/$/u, '');
       await switchRuntimeEndpointSafely({ apiBaseUrl: `${gateway}/api/connections/hosts/${encodeURIComponent(draft.id)}/proxy`,
-        clientToken: getRuntimeBearerTokenSync(), requestHeaders: getRuntimeExtraHeadersSync(), runtimeKey: `connection:${gateway}:${draft.id}` });
-      setSelectedId(null);
+        clientToken: getRuntimeBearerTokenSync(), requestHeaders: getRuntimeExtraHeadersSync(), runtimeKey: `connection:${gateway}:${draft.id}` },
+      { beforeCommit: () => setSelectedId(null) });
       return;
     }
     if (!status?.localUrl) {
@@ -447,75 +386,7 @@ const RemoteInstancesContent: React.FC<{ view: 'hosts' | 'resources'; intro?: Re
     }
 
     navigateToUrl(target);
-  }, [resources, draft, setSelectedId, status?.localUrl, t]);
-
-  const handlePrimaryConnectionAction = React.useCallback(() => {
-    if (!draft) {
-      return;
-    }
-
-    setIsPrimaryActionPending(true);
-    const operation = canDisconnect ? disconnect(draft.id) : connectWithPortRecovery();
-    void operation
-      .catch((error) => {
-        const key = canDisconnect
-          ? (isReady
-            ? 'settings.remoteInstances.page.toast.disconnectFailed'
-            : 'settings.remoteInstances.page.toast.cancelConnectionFailed')
-          : 'settings.remoteInstances.page.toast.connectFailed';
-        toast.error(t(key), {
-          description: error instanceof Error ? error.message : String(error),
-        });
-      })
-      .finally(() => {
-        setIsPrimaryActionPending(false);
-      });
-  }, [canDisconnect, connectWithPortRecovery, disconnect, draft, isReady, t]);
-
-  const handleRetryAction = React.useCallback(() => {
-    if (!draft) {
-      return;
-    }
-
-    if (isConnecting) {
-      return;
-    }
-
-    setIsRetryPending(true);
-    const operation = isReconnecting
-      ? disconnect(draft.id).then(() => connectWithPortRecovery())
-      : retry(draft.id);
-
-    void operation
-      .catch((error) => {
-        toast.error(t('settings.remoteInstances.page.toast.retryFailed'), {
-          description: error instanceof Error ? error.message : String(error),
-        });
-      })
-      .finally(() => {
-        setIsRetryPending(false);
-      });
-  }, [connectWithPortRecovery, disconnect, draft, isConnecting, isReconnecting, retry, t]);
-
-  const retryButtonLabel = isConnecting
-    ? t('settings.remoteInstances.page.actions.connecting')
-    : isReconnecting
-      ? reconnectAppearsStuck
-        ? t('settings.remoteInstances.page.actions.reconnectNow')
-        : t('settings.remoteInstances.page.actions.reconnecting')
-      : t('settings.remoteInstances.sidebar.actions.retry');
-
-  const canRetry =
-    !isPrimaryActionPending &&
-    !isRetryPending &&
-    (statusPhase === 'error' || statusPhase === 'idle' || !statusPhase || (isReconnecting && reconnectAppearsStuck)) &&
-    !isConnecting;
-
-  const primaryButtonLabel = isReady
-    ? t('settings.remoteInstances.sidebar.actions.disconnect')
-    : canDisconnect
-      ? t('settings.remoteInstances.page.actions.cancel')
-      : t('settings.remoteInstances.sidebar.actions.connect');
+  }, [resources, draft, setSelectedId, signal, status?.localUrl, t]);
 
   const cancelSshAdd = () => { setSshAddDialogOpen(false); setSshNameDraft(''); setSshCommandDraft('ssh user@example.com'); };
   if (!draft) {
@@ -545,7 +416,7 @@ const RemoteInstancesContent: React.FC<{ view: 'hosts' | 'resources'; intro?: Re
               const instanceStatus = statusesById[instance.id];
               const title = instance.nickname?.trim() || instance.sshParsed?.destination || instance.id;
               const phase = instanceStatus?.phase;
-              const ready = phase === 'ready';
+              const primary = actions.describePrimary(phase);
               return (
                 <div key={instance.id} className="flex items-center justify-between gap-3 py-1.5">
                   <div className="min-w-0 space-y-0.5">
@@ -558,25 +429,24 @@ const RemoteInstancesContent: React.FC<{ view: 'hosts' | 'resources'; intro?: Re
                     </p>
                   </div>
                   <div className="flex shrink-0 items-center gap-1">
-                    <Button type="button" variant="ghost" size="xs" className="!font-normal" onClick={() => {
-                      const op = ready ? disconnect(instance.id) : connect(instance.id);
-                      void op.catch((err) => toast.error(ready ? t('settings.remoteInstances.sidebar.toast.disconnectFailed') : t('settings.remoteInstances.sidebar.toast.connectFailed'), {
-                        description: err instanceof Error ? err.message : String(err),
-                      }));
-                    }}>
-                      {ready ? <Icon name="stop" className="h-3.5 w-3.5" /> : <Icon name="plug-2" className="h-3.5 w-3.5" />}
-                      {ready ? t('settings.remoteInstances.sidebar.actions.disconnect') : t('settings.remoteInstances.sidebar.actions.connect')}
+                    <Button type="button" variant="ghost" size="xs" className="!font-normal"
+                      disabled={actions.primaryBlockedFor(instance.id, primary.disconnect)} onClick={() => actions.primaryFor(instance, instanceStatus)}>
+                      <Icon name={primary.disconnect ? 'stop' : 'plug-2'} className="h-3.5 w-3.5" />
+                      {t(primary.label)}
                     </Button>
                     <Button type="button" variant="ghost" size="xs" className="!font-normal" onClick={() => setSelectedId(instance.id)}>
                       <Icon name="pencil" className="h-3.5 w-3.5" />
                       {t('desktopHostSwitcher.actions.edit')}
                     </Button>
                     <Button type="button" variant="ghost" size="xs" className="!font-normal" onClick={() => {
+                      if (signal.aborted) return;
                       const ok = window.confirm(t('settings.remoteInstances.page.confirm.removeInstance'));
                       if (!ok) return;
-                      void removeInstance(instance.id).catch((err) => toast.error(t('settings.remoteInstances.page.toast.removeInstanceFailed'), {
-                        description: err instanceof Error ? err.message : String(err),
-                      }));
+                      void removeInstance(instance.id).catch((err) => {
+                        if (!signal.aborted) toast.error(t('settings.remoteInstances.page.toast.removeInstanceFailed'), {
+                          description: err instanceof Error ? err.message : String(err),
+                        });
+                      });
                     }}>
                       <Icon name="delete-bin" className="h-3.5 w-3.5" />
                       {t('settings.common.actions.delete')}
@@ -684,7 +554,7 @@ const RemoteInstancesContent: React.FC<{ view: 'hosts' | 'resources'; intro?: Re
           <span className={`h-2.5 w-2.5 rounded-full ${phaseDotClass(statusPhase)}`} />
           <span>{t(phaseLabelKey(statusPhase))}</span>
           {status?.localUrl ? <span className="font-mono text-foreground/80">{status.localUrl}</span> : null}
-          {reconnectAppearsStuck ? <span>{t('settings.remoteInstances.page.status.reconnectStale')}</span> : null}
+          {actions.reconnectAppearsStuck ? <span>{t('settings.remoteInstances.page.status.reconnectStale')}</span> : null}
         </div>
       </div>
 
@@ -697,25 +567,25 @@ const RemoteInstancesContent: React.FC<{ view: 'hosts' | 'resources'; intro?: Re
           <div className="flex flex-wrap items-center gap-2">
             <Button
               type="button"
-              variant={canDisconnect ? 'outline' : 'default'}
+              variant={actions.canDisconnect ? 'outline' : 'default'}
               size="xs"
               className="!font-normal"
-              onClick={handlePrimaryConnectionAction}
-              disabled={isPrimaryActionPending || isRetryPending}
+              onClick={actions.primary}
+              disabled={actions.primaryBlocked}
             >
-              {canDisconnect ? <Icon name="stop" className="h-3.5 w-3.5" /> : <Icon name="plug-2" className="h-3.5 w-3.5" />}
-              {primaryButtonLabel}
+              {actions.canDisconnect ? <Icon name="stop" className="h-3.5 w-3.5" /> : <Icon name="plug-2" className="h-3.5 w-3.5" />}
+              {actions.primaryLabel}
             </Button>
             <Button
               type="button"
               variant="outline"
               size="xs"
               className="!font-normal"
-              onClick={handleRetryAction}
-              disabled={!canRetry}
+              onClick={actions.retryCurrent}
+              disabled={!actions.canRetry}
             >
-              <Icon name="refresh" className={`h-3.5 w-3.5 ${isConnecting || (isReconnecting && !reconnectAppearsStuck) ? 'animate-spin' : ''}`} />
-              {retryButtonLabel}
+              <Icon name="refresh" className={`h-3.5 w-3.5 ${actions.retrying ? 'animate-spin' : ''}`} />
+              {actions.retryLabel}
             </Button>
             <SshConnectionLogs
               key={JSON.stringify([resources ? ownerGeneration : 'desktop', draft.id])}
@@ -730,14 +600,18 @@ const RemoteInstancesContent: React.FC<{ view: 'hosts' | 'resources'; intro?: Re
               size="xs"
               className="!font-normal text-[var(--status-error)] border-[var(--status-error)]/30 hover:text-[var(--status-error)]"
               onClick={() => {
+                if (signal.aborted) return;
                 const ok = window.confirm(t('settings.remoteInstances.page.confirm.removeInstance'));
                 if (!ok) return;
                 void removeInstance(draft.id)
                   .then(() => {
-                    setSelectedId(null);
+                    if (signal.aborted) return;
+                    if (resources) setResourceSelectedId(id => id === draft.id ? null : id);
+                    else if (useUIStore.getState().settingsRemoteInstancesSelectedId === draft.id) setClientSelectedId(null);
                     toast.success(t('settings.remoteInstances.page.toast.instanceRemoved'));
                   })
                   .catch((err) => {
+                    if (signal.aborted) return;
                     toast.error(t('settings.remoteInstances.page.toast.removeInstanceFailed'), {
                       description: err instanceof Error ? err.message : String(err),
                     });

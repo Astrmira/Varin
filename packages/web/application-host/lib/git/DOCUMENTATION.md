@@ -9,7 +9,8 @@ This module provides Git repository operations for the web server runtime, inclu
   - `routes.ts`: Express route registration for `/api/git/*` endpoints.
   - `service.ts`: Core Git operations (repository, branch, worktree, commit, merge/rebase, status/diff, log).
   - `credentials.ts`: Git credentials management.
-  - `identity-storage.ts`: Git identity (user.name, user.email) storage.
+  - `identity-storage.ts`: Saved Git profiles and their selection.
+  - `identity.ts`: Reads author and SSH fields in one Git query per scope and applies a selected profile to local Git configuration. Config commands run without SSH agent discovery.
 
 ## Managed project ownership
 

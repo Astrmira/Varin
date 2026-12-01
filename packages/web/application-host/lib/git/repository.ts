@@ -10,8 +10,7 @@ const gitIndexMutationQueues = new Map<string, Promise<void>>();
 
 export const createGit = async (
   directory: unknown,
-  { allowUnsafeSshCommand = false, nonInteractiveEditor = false }: {
-    allowUnsafeSshCommand?: boolean;
+  { nonInteractiveEditor = false }: {
     nonInteractiveEditor?: boolean;
   } = {},
 ): Promise<SimpleGit> => {
@@ -24,10 +23,9 @@ export const createGit = async (
   const spawnOptions: SimpleGitOptions['spawnOptions'] & { windowsHide: boolean } = { windowsHide: true };
   const binary = getGitBinary();
   const hasCustomBinary = Boolean(binary.trim() && binary !== 'git' && binary !== 'git.exe');
-  const unsafe = hasCustomBinary || allowUnsafeSshCommand || nonInteractiveEditor
+  const unsafe = hasCustomBinary || nonInteractiveEditor
     ? {
       ...(hasCustomBinary && { allowUnsafeCustomBinary: true }),
-      ...(allowUnsafeSshCommand && { allowUnsafeSshCommand: true }),
       ...(nonInteractiveEditor && { allowUnsafeEditor: true }),
     }
     : undefined;
@@ -43,8 +41,6 @@ export const createGit = async (
   }
   return git;
 };
-
-export const createGitForGlobalConfig = async (): Promise<SimpleGit> => createGit(os.homedir());
 
 export const normalizeDirectoryPath = (value: unknown): string => {
   if (typeof value !== 'string') {

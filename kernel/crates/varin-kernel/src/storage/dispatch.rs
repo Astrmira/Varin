@@ -285,11 +285,8 @@ impl Storage {
             "recovery.change.after" => idempotent(storage, method, authorized_params, |storage| {
                 storage.recovery_change_after(authorized_params, grant_id.unwrap_or(""))
             }),
-            "recovery.operation.create" => {
-                storage.recovery_operation_create(authorized_params, grant_id.unwrap_or(""))
-            }
             #[cfg(test)]
-            "recovery.operation.file.cas" | "recovery.operation.complete" | "recovery.operation.release" => {
+            "recovery.operation.create" | "recovery.operation.file.cas" | "recovery.operation.complete" | "recovery.operation.release" => {
                 let wire = super::file_resources::file_params_value(authorized_params);
                 let transition = super::recovery::RecoveryTransition::decode(method, &wire)?.expect("Recovery transition");
                 transition.execute(storage, authorized_grant, wire)

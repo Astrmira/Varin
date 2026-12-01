@@ -588,30 +588,6 @@ export async function getCommitFileDiff(
   return gitHttp.getCommitFileDiff(directory, hash, filePath, isBinary);
 }
 
-export async function getGitIdentities(): Promise<import('@varin/application-client').GitIdentityProfile[]> {
-  const runtime = getRuntimeGit();
-  if (runtime) return runtime.getGitIdentities();
-  return gitHttp.getGitIdentities();
-}
-
-export async function createGitIdentity(profile: import('@varin/application-client').GitIdentityProfile): Promise<import('@varin/application-client').GitIdentityProfile> {
-  const runtime = getRuntimeGit();
-  if (runtime) return runtime.createGitIdentity(profile);
-  return gitHttp.createGitIdentity(profile);
-}
-
-export async function updateGitIdentity(id: string, updates: import('@varin/application-client').GitIdentityProfile): Promise<import('@varin/application-client').GitIdentityProfile> {
-  const runtime = getRuntimeGit();
-  if (runtime) return runtime.updateGitIdentity(id, updates);
-  return gitHttp.updateGitIdentity(id, updates);
-}
-
-export async function deleteGitIdentity(id: string): Promise<void> {
-  const runtime = getRuntimeGit();
-  if (runtime) return runtime.deleteGitIdentity(id);
-  return gitHttp.deleteGitIdentity(id);
-}
-
 export async function getCurrentGitIdentity(directory: string): Promise<import('@varin/application-client').GitIdentitySummary | null> {
   const runtime = getRuntimeGit(directory);
   if (runtime) return runtime.getCurrentGitIdentity(directory);
@@ -631,18 +607,6 @@ export async function setGitIdentity(
   const runtime = getRuntimeGit(directory);
   if (runtime) return runtime.setGitIdentity(directory, profileId);
   return gitHttp.setGitIdentity(directory, profileId);
-}
-
-export async function discoverGitCredentials(): Promise<import('@varin/application-client').DiscoveredGitCredential[]> {
-  const runtime = getRuntimeGit();
-  if (runtime?.discoverGitCredentials) return runtime.discoverGitCredentials();
-  return gitHttp.discoverGitCredentials();
-}
-
-export async function getGlobalGitIdentity(): Promise<import('@varin/application-client').GitIdentitySummary | null> {
-  const runtime = getRuntimeGit();
-  if (runtime?.getGlobalGitIdentity) return runtime.getGlobalGitIdentity();
-  return gitHttp.getGlobalGitIdentity();
 }
 
 export async function getRemoteUrl(directory: string, remote?: string): Promise<string | null> {

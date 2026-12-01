@@ -1,233 +1,143 @@
-import { create } from "zustand";
-import type { StoreApi, UseBoundStore } from "zustand";
-import { devtools, persist } from "zustand/middleware";
-import { createDeferredSafeJSONStorage } from "./utils/safeStorage";
+import { useSyncExternalStore } from 'react';
+import { createStore, useStore } from 'zustand';
 import {
-  getGitIdentities,
-  createGitIdentity,
-  updateGitIdentity,
-  deleteGitIdentity,
-  discoverGitCredentials,
-  getGlobalGitIdentity
-} from "@/lib/gitApi";
-import { loadHostSettings, reportSettingsSaveState, saveHostSettings } from "@/lib/persistence";
-import { type GitIdentityProfile, type DiscoveredGitCredential } from "@varin/application-client";
+  getHostGitHttpClient,
+  getHostSessionResource,
+  getRuntimeEndpointGeneration,
+  getRuntimeGitHttpClient,
+  subscribeRuntimeEndpointChanged,
+  type DiscoveredGitCredential,
+  type GitIdentityProfile,
+} from '@varin/application-client';
+import { loadHostSettings, reportSettingsSaveState, saveHostSettings } from '@/lib/persistence';
+import { getRegisteredRuntimeAPIs } from '@/lib/runtime-api/registry';
 
-export type { GitIdentityAuthType, GitIdentityProfile, DiscoveredGitCredential } from "@varin/application-client";
+export type { GitIdentityAuthType, GitIdentityProfile, DiscoveredGitCredential } from '@varin/application-client';
 
 interface GitIdentitiesStore {
-
-  selectedProfileId: string | null;
-  defaultGitIdentityId: string | null; // null = unset, 'global' = system, profile id = custom
+  defaultGitIdentityId: string | null;
   profiles: GitIdentityProfile[];
   globalIdentity: GitIdentityProfile | null;
   discoveredCredentials: DiscoveredGitCredential[];
-  isLoading: boolean;
-
-  setSelectedProfile: (id: string | null) => void;
   loadProfiles: () => Promise<boolean>;
   loadGlobalIdentity: () => Promise<boolean>;
   loadDiscoveredCredentials: () => Promise<boolean>;
   loadDefaultGitIdentityId: () => Promise<boolean>;
   setDefaultGitIdentityId: (id: string | null) => Promise<boolean>;
-
   createProfile: (profile: Omit<GitIdentityProfile, 'id'> & { id?: string }) => Promise<boolean>;
   updateProfile: (id: string, updates: Partial<GitIdentityProfile>) => Promise<boolean>;
   deleteProfile: (id: string) => Promise<boolean>;
   getProfileById: (id: string) => GitIdentityProfile | undefined;
-  getUnimportedCredentials: () => DiscoveredGitCredential[];
 }
 
-declare global {
-  interface Window {
-    __zustand_git_identities_store__?: UseBoundStore<StoreApi<GitIdentitiesStore>>;
-  }
-}
+const gitIdentitiesOwner = Symbol('Host Git identities');
 
-export const useGitIdentitiesStore = create<GitIdentitiesStore>()(
-  devtools(
-    persist(
-      (set, get) => ({
+export function getGitIdentitiesStore() {
+  return getHostSessionResource(gitIdentitiesOwner, signal => {
+    const http = getHostGitHttpClient();
+    const platform = getRegisteredRuntimeAPIs()?.git;
+    const git = platform && platform !== getRuntimeGitHttpClient() ? platform : http;
 
-        selectedProfileId: null,
+    const read = <T,>(label: string, request: () => Promise<T>, apply: (result: T) => void) => {
+      let inflight: Promise<boolean> | undefined;
+      const load = (afterPending = false): Promise<boolean> => {
+        if (signal.aborted) return Promise.resolve(false);
+        if (inflight) return afterPending ? inflight.then(() => load()) : inflight;
+        return inflight = Promise.resolve().then(() => {
+          signal.throwIfAborted();
+          return request();
+        }).then(value => {
+          if (signal.aborted) return false;
+          apply(value);
+          return true;
+        }).catch(error => {
+          if (!signal.aborted) console.error(`Failed to load ${label}:`, error);
+          return false;
+        }).finally(() => { inflight = undefined; });
+      };
+      return load;
+    };
+
+    return createStore<GitIdentitiesStore>((set, get) => {
+      const loadProfiles = read('Git identity profiles', () => git.getGitIdentities(), profiles => set({ profiles }));
+
+      async function mutate(request: () => Promise<unknown>) {
+        if (signal.aborted) return false;
+        reportSettingsSaveState('saving');
+        try {
+          await request();
+          if (signal.aborted) return false;
+          reportSettingsSaveState('saved');
+          // Drain a read which may have started before the mutation settled.
+          // A second read is only needed when that earlier query was in flight.
+          await loadProfiles(true);
+          return !signal.aborted;
+        } catch (error) {
+          if (!signal.aborted) {
+            reportSettingsSaveState('error');
+            console.error('Failed to save Git identity:', error);
+          }
+          return false;
+        }
+      }
+
+      return {
         defaultGitIdentityId: null,
         profiles: [],
         globalIdentity: null,
         discoveredCredentials: [],
-        isLoading: false,
-
-        setSelectedProfile: (id: string | null) => {
-          set({ selectedProfileId: id });
-        },
-
-        loadProfiles: async () => {
-          set({ isLoading: true });
-          const previousProfiles = get().profiles;
-
-          try {
-            const profiles = await getGitIdentities();
-            set({ profiles, isLoading: false });
-            return true;
-          } catch (error) {
-            console.error("Failed to load git identity profiles:", error);
-            set({ profiles: previousProfiles, isLoading: false });
-            return false;
-          }
-        },
-
-        loadGlobalIdentity: async () => {
-          try {
-            const data = await getGlobalGitIdentity();
-
-            if (data && data.userName && data.userEmail) {
-              const globalProfile: GitIdentityProfile = {
-                id: 'global',
-                name: 'Global Identity',
-                userName: data.userName,
-                userEmail: data.userEmail,
-                authType: data.sshCommand ? 'ssh' : undefined,
-                sshKey: data.sshCommand ? data.sshCommand.replace('ssh -i ', '') : null,
-                color: 'info',
-                icon: 'fingerprint'
-              };
-              set({ globalIdentity: globalProfile });
-            } else {
-              set({ globalIdentity: null });
-            }
-
-            return true;
-          } catch (error) {
-            console.error("Failed to load global git identity:", error);
-            set({ globalIdentity: null });
-            return false;
-          }
-        },
-
-        loadDiscoveredCredentials: async () => {
-          try {
-            const credentials = await discoverGitCredentials();
-            set({ discoveredCredentials: credentials });
-            return true;
-          } catch (error) {
-            console.error("Failed to discover git credentials:", error);
-            set({ discoveredCredentials: [] });
-            return false;
-          }
-        },
-
+        loadProfiles,
+        loadGlobalIdentity: read('global Git identity', () => git.getGlobalGitIdentity?.() ?? http.getGlobalGitIdentity(), identity => {
+          const globalIdentity: GitIdentityProfile | null = identity?.userName && identity.userEmail ? {
+            id: 'global',
+            name: 'Global Identity',
+            userName: identity.userName,
+            userEmail: identity.userEmail,
+            authType: identity.sshCommand ? 'ssh' : undefined,
+            sshKey: identity.sshCommand?.replace('ssh -i ', '') ?? null,
+            color: 'info',
+            icon: 'fingerprint',
+          } : null;
+          set({ globalIdentity });
+        }),
+        loadDiscoveredCredentials: read('discovered Git credentials', () => git.discoverGitCredentials?.() ?? http.discoverGitCredentials(), discoveredCredentials => set({ discoveredCredentials })),
         loadDefaultGitIdentityId: async () => {
+          if (signal.aborted) return false;
           const settings = await loadHostSettings();
-          if (!settings) return false;
-          const id = settings.defaultGitIdentityId;
-          set({ defaultGitIdentityId: typeof id === 'string' ? id.trim() || null : null });
+          if (signal.aborted || !settings) return false;
+          const value = settings.defaultGitIdentityId;
+          set({ defaultGitIdentityId: typeof value === 'string' ? value.trim() || null : null });
           return true;
         },
-
-        setDefaultGitIdentityId: async (id) => {
+        setDefaultGitIdentityId: async id => {
+          if (signal.aborted) return false;
           const value = id?.trim() ?? '';
           const saved = await saveHostSettings({ defaultGitIdentityId: value });
-          if (!saved) return false;
+          if (signal.aborted || !saved) return false;
           const accepted = saved.defaultGitIdentityId;
-          set({ defaultGitIdentityId: typeof accepted === 'string' ? accepted.trim() || null : value || null });
+          set({ defaultGitIdentityId: (typeof accepted === 'string' ? accepted.trim() : value) || null });
           return true;
         },
-
-        createProfile: async (profileData) => {
-          try {
-
-            const profile = {
-              ...profileData,
-              id: profileData.id || `profile-${Date.now()}-${Math.random().toString(36).substring(2, 9)}`,
-              color: profileData.color || 'keyword',
-              icon: profileData.icon || 'branch'
-            };
-
-            reportSettingsSaveState('saving');
-            await createGitIdentity(profile);
-            reportSettingsSaveState('saved');
-
-            await get().loadProfiles();
-            return true;
-          } catch (error) {
-            reportSettingsSaveState('error');
-            console.error("Failed to create git identity profile:", error);
-            return false;
-          }
+        createProfile: profile => mutate(() => git.createGitIdentity({
+          ...profile,
+          id: profile.id || `profile-${Date.now()}-${Math.random().toString(36).substring(2, 9)}`,
+          color: profile.color || 'keyword',
+          icon: profile.icon || 'branch',
+        })),
+        updateProfile: (id, updates) => {
+          const existing = get().profiles.find(profile => profile.id === id);
+          return existing ? mutate(() => git.updateGitIdentity(id, { ...existing, ...updates })) : Promise.resolve(false);
         },
+        deleteProfile: id => mutate(() => git.deleteGitIdentity(id)),
+        getProfileById: id => id === 'global' ? get().globalIdentity ?? undefined : get().profiles.find(profile => profile.id === id),
+      };
+    });
+  });
+}
 
-        updateProfile: async (id, updates) => {
-          try {
-
-            const existing = get().profiles.find(p => p.id === id);
-            if (!existing) {
-              throw new Error("Profile not found");
-            }
-
-            const updated = { ...existing, ...updates };
-            reportSettingsSaveState('saving');
-            await updateGitIdentity(id, updated);
-            reportSettingsSaveState('saved');
-
-            await get().loadProfiles();
-            return true;
-          } catch (error) {
-            reportSettingsSaveState('error');
-            console.error("Failed to update git identity profile:", error);
-            return false;
-          }
-        },
-
-        deleteProfile: async (id) => {
-          try {
-            reportSettingsSaveState('saving');
-            await deleteGitIdentity(id);
-            reportSettingsSaveState('saved');
-
-            if (get().selectedProfileId === id) {
-              set({ selectedProfileId: null });
-            }
-
-            await get().loadProfiles();
-            return true;
-          } catch (error) {
-            reportSettingsSaveState('error');
-            console.error("Failed to delete git identity profile:", error);
-            return false;
-          }
-        },
-
-        getProfileById: (id) => {
-          const { profiles, globalIdentity } = get();
-          if (id === 'global') {
-            return globalIdentity || undefined;
-          }
-          return profiles.find((p) => p.id === id);
-        },
-
-        getUnimportedCredentials: () => {
-          const { profiles, discoveredCredentials } = get();
-          // Filter out credentials that have already been imported as token-based profiles
-          return discoveredCredentials.filter(cred => {
-            return !profiles.some(p =>
-              p.authType === 'token' && p.host === cred.host
-            );
-          });
-        },
-      }),
-      {
-        name: "git-identities-store",
-        storage: createDeferredSafeJSONStorage(),
-        partialize: (state) => ({
-          selectedProfileId: state.selectedProfileId,
-        }),
-      },
-    ),
-    {
-      name: "git-identities-store",
-    },
-  ),
-);
-
-if (typeof window !== "undefined") {
-  window.__zustand_git_identities_store__ = useGitIdentitiesStore;
+export function useGitIdentitiesStore(): GitIdentitiesStore;
+export function useGitIdentitiesStore<T>(selector: (state: GitIdentitiesStore) => T): T;
+export function useGitIdentitiesStore<T>(selector?: (state: GitIdentitiesStore) => T) {
+  useSyncExternalStore(subscribeRuntimeEndpointChanged, getRuntimeEndpointGeneration, getRuntimeEndpointGeneration);
+  return useStore(getGitIdentitiesStore(), (state): GitIdentitiesStore | T => selector ? selector(state) : state);
 }

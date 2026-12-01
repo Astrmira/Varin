@@ -231,12 +231,14 @@ impl Storage {
         }
         Ok(existing.is_null().then(||changes.iter().map(|change|change.path.clone()).collect::<BTreeSet<_>>().into_iter().collect()))
     }
-    pub(super) fn commit_named_point_metadata(&mut self,workspace:&str,root:&str,thread:&str,point:&super::recovery_file_tasks::NamedPoint,files:Option<Vec<Value>>,grant:&Grant)->Result<Value,KernelError>{
+    pub(super) fn commit_named_point_metadata(&mut self,workspace:&str,root:&str,thread:&str,point:&super::recovery_file_tasks::NamedPoint,files:Option<Vec<super::recovery::RecoveryFileRegistration>>,grant:&Grant)->Result<Value,KernelError>{
         let (operation, source, name) = (&point.operation, &point.source_run, &point.name);
         if let Some(files)=files {
-            let formats:serde_json::Map<String,Value>=files.iter().filter_map(|file|Some((file["path"].as_str()?.into(),file.get("textFormat")?.clone()))).collect();
-            self.recovery_operation_create(&json!({"operationId":operation,"workspaceId":workspace,"threadId":thread,"kind":"file-point","state":"planned",
-                "dataJson":json!({"rootId":root,"sourceRunId":source,"name":name,"textFormats":formats}).to_string(),"files":files}),&grant.grant_id)?;
+            let formats:serde_json::Map<String,Value>=files.iter().filter_map(|file|Some((file.file.path.clone(),file.receipt.get("textFormat")?.clone()))).collect();
+            self.create_local_recovery_operation(super::recovery::LocalRecoveryOperation {
+                workspace, operation, thread, kind: "file-point", state: "planned",
+                data: json!({"rootId":root,"sourceRunId":source,"name":name,"textFormats":formats}), files: &files,
+            }, grant)?;
         }
         let checkpoint=self.recovery_checkpoint_create(&json!({"workspaceId":workspace,"operationId":format!("point-label:{operation}"),"label":name}),&grant.grant_id)?;
         self.conn.execute(
@@ -302,9 +304,10 @@ impl Storage {
         let run = &selected[0].run;
         // Removing a point hides it immediately. Shared journal records remain until
         // older retained points no longer need their expected states and new paths.
-        self.recovery_operation_create(&json!({"workspaceId":workspace,"operationId":format!("release-point:{root}:{thread}:{run}"),
-            "threadId":thread,"kind":"file-point-release","state":"complete",
-            "dataJson":json!({"rootId":root,"runId":run}).to_string(),"files":[]}),&grant.grant_id)?;
+        self.create_local_recovery_operation(super::recovery::LocalRecoveryOperation {
+            workspace, operation: &format!("release-point:{root}:{thread}:{run}"), thread,
+            kind: "file-point-release", state: "complete", data: json!({"rootId":root,"runId":run}), files: &[],
+        }, grant)?;
         self.prune_released_file_points(workspace, root, thread, grant)
     }
 
@@ -1263,10 +1266,12 @@ mod tests {
             .unwrap();
         let target = serde_json::to_value(target).unwrap();
         let expected: Value = serde_json::from_str(before["stateJson"].as_str().unwrap()).unwrap();
-        f.storage.recovery_operation_create(&json!({"workspaceId":"workspace","operationId":"integration-parent","threadId":"thread","runId":"run","kind":"integration","state":"applying",
+        let original = json!({"workspaceId":"workspace","operationId":"integration-parent","threadId":"thread","runId":"run","kind":"integration","state":"applying",
             "dataJson":json!({"operationBinding":{"parentRunId":"run","parentThreadId":"thread","parentBranchId":"main","journal":f.anchor,"target":{"mode":"live_root"}}}).to_string(),
             "files":[{"path":"a.txt","expectedJson":expected.to_string(),"targetJson":target.to_string(),"safetyJson":expected.to_string(),
-                "references":[{"slot":"before","objectHash":expected["objectHash"],"ownerId":before["ownerId"]},{"slot":"target","objectHash":target["objectHash"]}]}]}),&f.grant.grant_id).unwrap();
+                "references":[{"slot":"before","objectHash":expected["objectHash"],"ownerId":before["ownerId"]},{"slot":"target","objectHash":target["objectHash"]}]}]});
+        crate::storage::recovery::RecoveryTransition::decode("recovery.operation.create", &original).unwrap().unwrap()
+            .execute(&mut f.storage, &f.grant, original).unwrap();
         let applied=f.storage.file_apply(&json!({"workspaceId":"workspace","rootId":f.root_id,"operationId":"integration-file","reservationOperationId":"integration-parent","path":"a.txt",
             "leaseId":lease,"expectedJson":expected.to_string(),"targetJson":target.to_string(),"recordId":"operation-file:integration-parent:a.txt","slot":"target"}),&f.grant).unwrap();
         assert_eq!(applied["status"], "applied");

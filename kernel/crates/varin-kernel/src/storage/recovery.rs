@@ -2,7 +2,8 @@
 use super::*;
 use crate::protocol_generated::{
     KernelBranchRecoveryParams, KernelRecoveryOperationGetParams, KernelRecoveryOperationListParams,
-    KernelRecoveryOperationCompleteParams, KernelRecoveryOperationFileCasParams, KernelRecoveryOperationReleaseParams,
+    KernelRecoveryOperationCompleteParams, KernelRecoveryOperationCreateParams,
+    KernelRecoveryOperationFile, KernelRecoveryOperationFileCasParams, KernelRecoveryOperationReleaseParams,
 };
 
 pub(crate) enum RecoveryQuery {
@@ -33,6 +34,7 @@ impl RecoveryQuery {
 }
 
 pub(crate) enum RecoveryTransition {
+    Create(KernelRecoveryOperationCreateParams),
     File(KernelRecoveryOperationFileCasParams),
     Complete(KernelRecoveryOperationCompleteParams),
     Release(KernelRecoveryOperationReleaseParams),
@@ -50,10 +52,29 @@ struct RecoveryCompletion<'a> {
     failure_json: Option<&'a str>,
 }
 
+#[derive(Clone)]
+pub(super) struct RecoveryFileRegistration {
+    pub file: KernelRecoveryOperationFile,
+    // Historical file-point and file-restore receipts carry text metadata in
+    // their public result and original operation hash.
+    pub receipt: Value,
+}
+
+pub(super) struct LocalRecoveryOperation<'a> {
+    pub workspace: &'a str,
+    pub operation: &'a str,
+    pub thread: &'a str,
+    pub kind: &'static str,
+    pub state: &'static str,
+    pub data: Value,
+    pub files: &'a [RecoveryFileRegistration],
+}
+
 impl RecoveryTransition {
     pub(crate) fn decode(method: &str, request: &Value) -> Result<Option<Self>, KernelError> {
         use serde::Deserialize;
         let decoded = match method {
+            "recovery.operation.create" => KernelRecoveryOperationCreateParams::deserialize(request).map(Self::Create),
             "recovery.operation.file.cas" => KernelRecoveryOperationFileCasParams::deserialize(request).map(Self::File),
             "recovery.operation.complete" => KernelRecoveryOperationCompleteParams::deserialize(request).map(Self::Complete),
             "recovery.operation.release" => KernelRecoveryOperationReleaseParams::deserialize(request).map(Self::Release),
@@ -64,6 +85,10 @@ impl RecoveryTransition {
 
     pub(crate) fn execute(self, storage: &mut Storage, grant: &Grant, mut original: Value) -> Result<Value, KernelError> {
         let (method, workspace, operation, transition) = match &self {
+            Self::Create(params) => {
+                original["__pathScopes"] = json!(grant.path_scopes);
+                return storage.recovery_operation_create(params, grant, original);
+            }
             Self::File(params) => ("recovery.operation.file.cas", &params.workspace_id, &params.operation_id, &params.transition_id),
             Self::Complete(params) => ("recovery.operation.complete", &params.workspace_id, &params.operation_id, &params.transition_id),
             Self::Release(params) => ("recovery.operation.release", &params.workspace_id, &params.operation_id, &params.transition_id),
@@ -78,6 +103,7 @@ impl RecoveryTransition {
         original["operationId"] = json!(transition);
         original["__pathScopes"] = json!(grant.path_scopes);
         super::operations::idempotent(storage, method, &original, |storage| match &self {
+            Self::Create(_) => unreachable!("creation owns its original operation identity"),
             Self::File(params) => {
                 let owner = owner.ok_or_else(|| KernelError::Operation("recovery operation is not found".into()))?;
                 storage.recovery_operation_file_cas(params, &owner.kind, grant)
@@ -95,6 +121,24 @@ impl RecoveryTransition {
 }
 
 impl Storage {
+    pub(super) fn create_local_recovery_operation(&mut self, request: LocalRecoveryOperation<'_>, grant: &Grant) -> Result<Value, KernelError> {
+        let input = KernelRecoveryOperationCreateParams {
+            operation_id: request.operation.into(),
+            workspace_id: request.workspace.into(),
+            kind: request.kind.into(),
+            state: request.state.into(),
+            data_json: request.data.to_string(),
+            files: request.files.iter().map(|entry| entry.file.clone()).collect(),
+            session_id: None,
+            thread_id: Some(request.thread.into()),
+            run_id: None,
+        };
+        let files = request.files.iter().map(|entry| entry.receipt.clone()).collect::<Vec<_>>();
+        let original = json!({"operationId":request.operation,"workspaceId":request.workspace,"threadId":request.thread,
+            "kind":request.kind,"state":request.state,"dataJson":input.data_json,"files":files});
+        self.recovery_operation_create(&input, grant, original)
+    }
+
     fn recovery_operation_owner(
         &self, workspace: &str, operation: &str, grant: &Grant,
     ) -> Result<Option<RecoveryOperationOwner>, KernelError> {
@@ -451,6 +495,10 @@ impl Storage {
             .get(field)
             .and_then(Value::as_str)
             .ok_or_else(|| KernelError::Operation(format!("{field} is required")))?;
+        Self::parse_recovery_json_object(raw, field)
+    }
+
+    fn parse_recovery_json_object(raw: &str, field: &str) -> Result<Value, KernelError> {
         let value = serde_json::from_str::<Value>(raw)
             .map_err(|error| KernelError::Operation(format!("{field} is malformed: {error}")))?;
         if !value.is_object() {
@@ -1336,98 +1384,89 @@ impl Storage {
         )
     }
 
-    pub(super) fn recovery_operation_create(
+    fn recovery_operation_create(
         &mut self,
-        params_value: &Value,
-        grant_id: &str,
+        input: &KernelRecoveryOperationCreateParams,
+        grant: &Grant,
+        mut original: Value,
     ) -> Result<Value, KernelError> {
-        let workspace_id = self.recovery_workspace(params_value, grant_id)?;
-        let operation_id = params_value
-            .get("operationId")
-            .and_then(Value::as_str)
-            .filter(|value| !value.is_empty())
-            .ok_or_else(|| KernelError::Operation("operationId is required".to_string()))?;
-        let kind = params_value
-            .get("kind")
-            .and_then(Value::as_str)
-            .filter(|value| !value.is_empty())
-            .ok_or_else(|| KernelError::Operation("operation kind is required".to_string()))?;
-        let state = params_value
-            .get("state")
-            .and_then(Value::as_str)
-            .filter(|value| {
-                matches!(
-                    *value,
-                    "planned"
-                        | "applying"
-                        | "applying-files"
-                        | "complete"
-                        | "aborted"
-                        | "compensated"
-                        | "needs-attention"
-                        | "undone"
-                        | "awaiting-surface"
-                        | "awaiting-turn-binding"
-                )
-            })
-            .ok_or_else(|| KernelError::Operation("operation state is invalid".to_string()))?;
-        let session_id = params_value.get("sessionId").and_then(Value::as_str);
-        let thread_id = params_value.get("threadId").and_then(Value::as_str);
-        let run_id = params_value.get("runId").and_then(Value::as_str);
-        self.require_recovery_owner(grant_id, session_id, thread_id, run_id)?;
-        let data = Self::recovery_json_object(params_value, "dataJson")?;
-        let files = params_value
-            .get("files")
-            .and_then(Value::as_array)
-            .ok_or_else(|| KernelError::Operation("operation files are required".to_string()))?;
+        let workspace_id = input.workspace_id.as_str();
+        let operation_id = input.operation_id.as_str();
+        let kind = input.kind.as_str();
+        let state = input.state.as_str();
+        let grant_id = grant.grant_id.as_str();
+        Self::require_recovery_workspace(grant, workspace_id)?;
+        if input.session_id.is_some() {
+            return Err(KernelError::Operation("recovery requires an original native Thread owner".into()));
+        }
+        let thread_id = input.thread_id.as_deref();
+        let run_id = input.run_id.as_deref();
+        for (name, supplied, actor) in [
+            ("threadId", thread_id, grant.thread_id.as_deref()),
+            ("runId", run_id, grant.run_id.as_deref()),
+        ] {
+            if supplied.is_some() && actor.is_some() && supplied != actor {
+                return Err(KernelError::Authorization(format!("recovery {name} does not match actor grant")));
+            }
+        }
+        if operation_id.is_empty() { return Err(KernelError::Operation("operationId is required".into())); }
+        if kind.is_empty() { return Err(KernelError::Operation("operation kind is required".into())); }
+        if !matches!(state, "planned" | "applying" | "applying-files" | "complete" | "aborted" | "compensated"
+            | "needs-attention" | "undone" | "awaiting-surface" | "awaiting-turn-binding") {
+            return Err(KernelError::Operation("operation state is invalid".into()));
+        }
+        Self::require_recovery_grant_owner(grant, None, thread_id, run_id)?;
+        let data = Self::parse_recovery_json_object(&input.data_json, "dataJson")?;
         let mut paths = BTreeSet::new();
         let now = format!("{}", chrono_like_now());
-        let identity_hash = hash_json(params_value)?;
+        // Preserve the old acknowledgement identity and file projection. The
+        // mutation itself uses only the admitted owner and typed file plans.
+        let identity_hash = hash_json(&original)?;
+        let files = original.as_object_mut().expect("decoded Recovery operation").remove("files");
         self.conn.execute_batch("BEGIN IMMEDIATE")?;
         let result = (|| {
+            let existing = self.conn.query_row(
+                "SELECT revision, state, data_json, session_id, thread_id, run_id FROM recovery_operations WHERE workspace_id=?1 AND operation_id=?2",
+                params![workspace_id, operation_id],
+                |row| Ok((row.get::<_, i64>(0)?, row.get::<_, String>(1)?, row.get::<_, String>(2)?,
+                    row.get::<_, Option<String>>(3)?, row.get::<_, Option<String>>(4)?, row.get::<_, Option<String>>(5)?)),
+            ).optional()?;
+            if let Some((_, _, _, session, thread, run)) = existing.as_ref() {
+                Self::require_recovery_grant_owner(grant, session.as_deref(), thread.as_deref(), run.as_deref())?;
+            }
             if let Some(existing_result) =
                 self.operation_existing(operation_id, "recovery.operation.create", &identity_hash)?
             {
                 return Ok(existing_result);
             }
-            let existing: Option<(i64, String, String)> = self.conn.query_row("SELECT revision, state, data_json FROM recovery_operations WHERE workspace_id = ?1 AND operation_id = ?2", params![workspace_id, operation_id], |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?))).optional()?;
-            if let Some(existing) = existing {
+            if let Some((revision, state, data, ..)) = existing {
                 return Ok(
-                    json!({"operationId": operation_id, "workspaceId": workspace_id, "state": existing.1, "revision": existing.0, "data": serde_json::from_str::<Value>(&existing.2)?, "files": []}),
+                    json!({"operationId": operation_id, "workspaceId": workspace_id, "state": state, "revision": revision, "data": serde_json::from_str::<Value>(&data)?, "files": []}),
                 );
             }
             self.operation_begin(operation_id, "recovery.operation.create", &identity_hash)?;
-            self.record_operation_workspace(operation_id, Some(&workspace_id))?;
-            self.conn.execute("INSERT INTO recovery_operations(operation_id, workspace_id, kind, state, session_id, thread_id, run_id, data_json, created_at, updated_at, revision) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?9, 1)", params![operation_id, workspace_id, kind, state, session_id, thread_id, run_id, serde_json::to_string(&data)?, now])?;
+            self.record_operation_workspace(operation_id, Some(workspace_id))?;
+            self.conn.execute("INSERT INTO recovery_operations(operation_id, workspace_id, kind, state, thread_id, run_id, data_json, created_at, updated_at, revision) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?8, 1)", params![operation_id, workspace_id, kind, state, thread_id, run_id, serde_json::to_string(&data)?, now])?;
             recovery_fault("operation-before-files")?;
-            for (ordinal, file) in files.iter().enumerate() {
-                let raw_path = file
-                    .get("path")
-                    .and_then(Value::as_str)
-                    .filter(|value| !value.is_empty())
-                    .ok_or_else(|| {
-                        KernelError::Operation("operation file path is required".to_string())
-                    })?;
-                let path = Self::recovery_path(raw_path)?;
-                if !paths.insert(path.to_string()) {
+            for (ordinal, file) in input.files.iter().enumerate() {
+                if file.path.is_empty() { return Err(KernelError::Operation("operation file path is required".into())); }
+                let path = Self::recovery_path(&file.path)?;
+                if !paths.insert(path.clone()) {
                     return Err(KernelError::Operation(
                         "operation file paths must be unique".to_string(),
                     ));
                 }
-                let refs = file.get("references").cloned().unwrap_or_else(|| json!([]));
-                let refs_params = json!({"references": refs});
-                let normalized = self.recovery_references(&refs_params, &workspace_id, grant_id)?;
-                for field in ["expectedJson", "targetJson", "safetyJson"] {
-                    if let Some(raw) = file.get(field).and_then(Value::as_str) {
+                let normalized = self.validate_recovery_reference_fields(workspace_id, grant_id,
+                    file.references.iter().flatten().map(|reference| (Some(reference.slot.as_str()),
+                        Some(reference.object_hash.as_str()), reference.owner_id.as_deref())))?;
+                for (field, raw) in [("expectedJson", &file.expected_json), ("targetJson", &file.target_json), ("safetyJson", &file.safety_json)] {
+                    if let Some(raw) = raw {
                         let value = serde_json::from_str::<Value>(raw)?;
                         Self::validate_root_recovery_state(&path,&value)?;
                         Self::require_operation_state_references(&value, field, &normalized, kind)?;
                     }
                 }
-                let phase = file
-                    .get("phase")
-                    .and_then(Value::as_str)
-                    .unwrap_or("pending");
+                let phase = file.phase.as_deref().unwrap_or("pending");
                 if !matches!(
                     phase,
                     "pending"
@@ -1446,9 +1485,9 @@ impl Storage {
                         "operation file phase is invalid".to_string(),
                     ));
                 }
-                self.conn.execute("INSERT INTO recovery_operation_files(workspace_id, operation_id, ordinal, path, expected_json, target_json, safety_json, phase, revision, updated_at) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, 1, ?9)", params![workspace_id, operation_id, ordinal as i64, path, file.get("expectedJson").and_then(Value::as_str), file.get("targetJson").and_then(Value::as_str), file.get("safetyJson").and_then(Value::as_str), phase, now])?;
+                self.conn.execute("INSERT INTO recovery_operation_files(workspace_id, operation_id, ordinal, path, expected_json, target_json, safety_json, phase, revision, updated_at) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, 1, ?9)", params![workspace_id, operation_id, ordinal as i64, path, file.expected_json, file.target_json, file.safety_json, phase, now])?;
                 self.insert_recovery_refs(
-                    &workspace_id,
+                    workspace_id,
                     "operation-file",
                     &format!("operation-file:{operation_id}:{path}"),
                     &normalized,

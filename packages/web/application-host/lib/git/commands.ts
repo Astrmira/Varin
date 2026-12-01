@@ -223,11 +223,11 @@ export const parseGitErrorText = (error: unknown): string => {
     .trim();
 };
 
-export const runGitCommand = async (cwd: string, args: string[]): Promise<GitCommandResult> => {
+export const runGitCommand = async (cwd: string, args: string[], options: { env?: NodeJS.ProcessEnv } = {}): Promise<GitCommandResult> => {
   try {
     const { stdout, stderr } = await execFileAsync(getGitBinary(), args, {
       cwd,
-      env: await buildGitEnv(),
+      env: options.env ?? await buildGitEnv(),
       windowsHide: true,
       maxBuffer: 20 * 1024 * 1024,
     });

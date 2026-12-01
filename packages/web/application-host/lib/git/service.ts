@@ -3,6 +3,7 @@ import path from 'path';
 import os from 'os';
 import { resolveVarinDataDir } from '../platform/data-paths.js';
 import { createProjectIdFromPath } from '../projects/project-id.js';
+import { buildSshCommand, setLocalIdentity } from './identity.js';
 import { canonicalizePathIdentity, normalizePathIdentity } from '../workspace/path-safety.js';
 import type { MutationOwner } from '../documents/authority.js';
 import type {
@@ -24,7 +25,7 @@ import type {
 
 import { buildGitEnv, errorRecord, execFileAsync, getGitBinary, parseGitErrorText, runGitCommand } from './commands.js';
 import {
-  createGit, createGitForGlobalConfig, createRepositoryGitContext, isInsideOrSameDirectory,
+  createGit, createRepositoryGitContext, isInsideOrSameDirectory,
   normalizeDirectoryPath, normalizeFilePathList, normalizePath, resolveGitFileContext,
   resolveGitInternalPath, resolveGitRepositoryRoot, toGitPath, validateRepositoryFilePaths, withGitIndexMutationQueue,
 } from './repository.js';
@@ -121,54 +122,6 @@ const waitForActiveWorktreeBootstrap = async (directory: unknown): Promise<void>
     await task.catch(() => undefined);
   }
 };
-
-/**
- * Escape an SSH key path for use in core.sshCommand.
- * Handles Windows/Unix differences and prevents command injection.
- */
-function escapeSshKeyPath(sshKeyPath: string): string {
-  const isWindows = process.platform === 'win32';
-
-  // Normalize path first on Windows (convert backslashes to forward slashes)
-  let normalizedPath = sshKeyPath;
-  if (isWindows) {
-    normalizedPath = sshKeyPath.replace(/\\/g, '/');
-  }
-
-  // Validate: reject paths with characters that could enable injection
-  // Allow only alphanumeric, path separators, dots, dashes, underscores, spaces, and colons (for Windows drives)
-  // Note: backslash is not in this list since we've already normalized Windows paths
-  const dangerousChars = /[`$!"';&|<>(){}[\]*?#~]/;
-  if (dangerousChars.test(normalizedPath)) {
-    throw new Error(`SSH key path contains invalid characters: ${sshKeyPath}`);
-  }
-
-  if (isWindows) {
-    // On Windows, Git (via MSYS/MinGW) expects Unix-style paths
-    // Convert "C:/path" to "/c/path" for MSYS compatibility
-    let unixPath = normalizedPath;
-    const driveMatch = unixPath.match(/^([A-Za-z]):\//);
-    if (driveMatch) {
-      unixPath = `/${(driveMatch[1] ?? '').toLowerCase()}${unixPath.slice(2)}`;
-    }
-
-    // Use single quotes for the path (prevents shell interpretation)
-    return `'${unixPath}'`;
-  } else {
-    // On Unix, use single quotes and escape any single quotes in the path
-    // Single quotes prevent all shell interpretation except for single quotes themselves
-    const escaped = normalizedPath.replace(/'/g, "'\\''");
-    return `'${escaped}'`;
-  }
-}
-
-/**
- * Build the SSH command string for git config
- */
-function buildSshCommand(sshKeyPath: string): string {
-  const escapedPath = escapeSshKeyPath(sshKeyPath);
-  return `ssh -i ${escapedPath} -o IdentitiesOnly=yes`;
-}
 
 const buildUntrackedSymlinkDiff = async (fileContext: GitFileContext): Promise<string> => {
   const target = await fsp.readlink(fileContext.absolutePath);
@@ -1731,29 +1684,6 @@ export async function getDirectoryGitSummary(directory: string) {
   return { branch: branch === '(detached)' ? 'HEAD' : branch, remote, ahead, behind, dirty };
 }
 
-export async function getGlobalIdentity() {
-  const git = await createGitForGlobalConfig();
-
-  try {
-    const userName = await git.getConfig('user.name', 'global').catch(() => null);
-    const userEmail = await git.getConfig('user.email', 'global').catch(() => null);
-    const sshCommand = await git.getConfig('core.sshCommand', 'global').catch(() => null);
-
-    return {
-      userName: userName?.value || null,
-      userEmail: userEmail?.value || null,
-      sshCommand: sshCommand?.value || null
-    };
-  } catch (error) {
-    console.error('Failed to get global Git identity:', error);
-    return {
-      userName: null,
-      userEmail: null,
-      sshCommand: null
-    };
-  }
-}
-
 export async function getRemoteUrl(directory: string, remoteName = 'origin') {
   const git = await createGit(directory);
 
@@ -1762,91 +1692,6 @@ export async function getRemoteUrl(directory: string, remoteName = 'origin') {
     return url?.trim() || null;
   } catch {
     return null;
-  }
-}
-
-export async function getCurrentIdentity(directory: string) {
-  const git = await createGit(directory);
-
-  try {
-
-    const userName = await git.getConfig('user.name', 'local').catch(() =>
-      git.getConfig('user.name', 'global')
-    );
-
-    const userEmail = await git.getConfig('user.email', 'local').catch(() =>
-      git.getConfig('user.email', 'global')
-    );
-
-    const sshCommand = await git.getConfig('core.sshCommand', 'local').catch(() =>
-      git.getConfig('core.sshCommand', 'global')
-    );
-
-    return {
-      userName: userName?.value || null,
-      userEmail: userEmail?.value || null,
-      sshCommand: sshCommand?.value || null
-    };
-  } catch (error) {
-    console.error('Failed to get current Git identity:', error);
-    return {
-      userName: null,
-      userEmail: null,
-      sshCommand: null
-    };
-  }
-}
-
-export async function hasLocalIdentity(directory: string) {
-  const git = await createGit(directory);
-
-  try {
-    const localName = await git.getConfig('user.name', 'local').catch(() => null);
-    const localEmail = await git.getConfig('user.email', 'local').catch(() => null);
-    return Boolean(localName?.value || localEmail?.value);
-  } catch {
-    return false;
-  }
-}
-
-export async function setLocalIdentity(directory: string, profile: GitIdentityInput) {
-  const git = await createGit(directory, { allowUnsafeSshCommand: true });
-
-  try {
-
-    await git.addConfig('user.name', profile.userName, false, 'local');
-    await git.addConfig('user.email', profile.userEmail, false, 'local');
-
-    const authType = profile.authType || 'ssh';
-
-    if (authType === 'ssh' && profile.sshKey) {
-      await git.raw([
-        'config',
-        '--local',
-        'core.sshCommand',
-        buildSshCommand(profile.sshKey)
-      ]);
-      await git.raw(['config', '--local', '--unset', 'credential.helper']).catch(() => {});
-    } else if (authType === 'token' && profile.host) {
-      await git.addConfig(
-        'credential.helper',
-        'store',
-        false,
-        'local'
-      );
-      await git.raw(['config', '--local', '--unset', 'core.sshCommand']).catch(() => {});
-    }
-
-    if (profile.signCommits === true && typeof profile.signingKey === 'string' && profile.signingKey.trim()) {
-      await git.addConfig('gpg.format', 'ssh', false, 'local');
-      await git.addConfig('user.signingkey', profile.signingKey.trim(), false, 'local');
-      await git.addConfig('commit.gpgsign', 'true', false, 'local');
-    }
-
-    return true;
-  } catch (error) {
-    console.error('Failed to set Git identity:', error);
-    throw error;
   }
 }
 

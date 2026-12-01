@@ -133,41 +133,48 @@ const dispatchSettingsSynced = (settings: DesktopSettings): void => {
 
 type SettingsSaveState = 'idle' | 'saving' | 'saved' | 'error';
 
-let _settingsSaveState: SettingsSaveState = 'idle';
-let _settingsSaveStateResetTimer: ReturnType<typeof setTimeout> | null = null;
+const settingsSaveIndicator = Symbol('Host settings save indicator');
+const getSettingsSaveIndicator = () => getHostSessionResource(settingsSaveIndicator, signal => {
+  const indicator: { state: SettingsSaveState; timer?: ReturnType<typeof setTimeout> } = { state: 'idle' };
+  signal.addEventListener('abort', () => clearTimeout(indicator.timer), { once: true });
+  return indicator;
+});
 const _settingsSaveStateListeners = new Set<() => void>();
 
-export const getSettingsSaveState = (): SettingsSaveState => _settingsSaveState;
+export const getSettingsSaveState = (): SettingsSaveState => getSettingsSaveIndicator().state;
 
 export const subscribeToSettingsSaveState = (listener: () => void): (() => void) => {
   _settingsSaveStateListeners.add(listener);
-  return () => _settingsSaveStateListeners.delete(listener);
+  const stopEndpointSubscription = subscribeRuntimeEndpointChanged(listener);
+  return () => {
+    _settingsSaveStateListeners.delete(listener);
+    stopEndpointSubscription();
+  };
 };
 
 /**
  * Drive the shared settings save indicator from pages that persist through
- * their own APIs instead of updateDesktopSettings. 'error' resets to idle.
+ * their own APIs instead of updateDesktopSettings.
  */
 export const reportSettingsSaveState = (state: 'saving' | 'saved' | 'error'): void => {
   dispatchSettingsSaveState(state);
 };
 
 const dispatchSettingsSaveState = (state: 'saving' | 'saved' | 'error'): void => {
-  if (_settingsSaveStateResetTimer) {
-    clearTimeout(_settingsSaveStateResetTimer);
-    _settingsSaveStateResetTimer = null;
-  }
+  const indicator = getSettingsSaveIndicator();
+  clearTimeout(indicator.timer);
+  indicator.timer = undefined;
 
   // Success is shown only after the owner acknowledges persistence.
-  const nextState: SettingsSaveState = state;
-  if (nextState !== _settingsSaveState) {
-    _settingsSaveState = nextState;
+  if (state !== indicator.state) {
+    indicator.state = state;
     _settingsSaveStateListeners.forEach((listener) => listener());
   }
 
-  if (nextState === 'saved') {
-    _settingsSaveStateResetTimer = setTimeout(() => {
-      _settingsSaveState = 'idle';
+  if (state === 'saved') {
+    indicator.timer = setTimeout(() => {
+      indicator.timer = undefined;
+      indicator.state = 'idle';
       _settingsSaveStateListeners.forEach(listener => listener());
     }, 2500);
   }

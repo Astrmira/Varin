@@ -4,3 +4,4 @@
 export * from './service.js';
 export * from './credentials.js';
 export * from './identity-storage.js';
+export { getGlobalIdentity, getCurrentIdentity, hasLocalIdentity, setLocalIdentity } from './identity.js';

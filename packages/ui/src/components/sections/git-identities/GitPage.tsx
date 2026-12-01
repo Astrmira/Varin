@@ -27,6 +27,7 @@ import { cn } from '@/lib/utils';
 import { useI18n } from '@/lib/i18n';
 import { SettingsPageLayout } from '@/components/sections/shared/SettingsPageLayout';
 import { SettingsSection } from '@/components/sections/shared/SettingsSection';
+import { getActiveHostSession, getRuntimeEndpointGeneration, subscribeRuntimeEndpointChanged } from '@varin/application-client';
 
 const ICON_MAP: Record<string, IconName> = {
   branch: 'git-branch',
@@ -46,6 +47,11 @@ const COLOR_MAP: Record<string, string> = {
 };
 
 export const GitPage: React.FC = () => {
+  const generation = React.useSyncExternalStore(subscribeRuntimeEndpointChanged, getRuntimeEndpointGeneration, getRuntimeEndpointGeneration);
+  return <GitPageForHost key={generation} signal={getActiveHostSession().controller.signal} />;
+};
+
+const GitPageForHost: React.FC<{ signal: AbortSignal }> = ({ signal }) => {
   const { t } = useI18n();
   const {
     profiles,
@@ -57,7 +63,7 @@ export const GitPage: React.FC = () => {
     loadDiscoveredCredentials,
     loadDefaultGitIdentityId,
     setDefaultGitIdentityId,
-    getUnimportedCredentials,
+    discoveredCredentials,
   } = useGitIdentitiesStore(useShallow((s) => ({
     profiles: s.profiles,
     globalIdentity: s.globalIdentity,
@@ -68,7 +74,7 @@ export const GitPage: React.FC = () => {
     loadDiscoveredCredentials: s.loadDiscoveredCredentials,
     loadDefaultGitIdentityId: s.loadDefaultGitIdentityId,
     setDefaultGitIdentityId: s.setDefaultGitIdentityId,
-    getUnimportedCredentials: s.getUnimportedCredentials,
+    discoveredCredentials: s.discoveredCredentials,
   })));
 
   const [editorOpen, setEditorOpen] = React.useState(false);
@@ -84,7 +90,9 @@ export const GitPage: React.FC = () => {
     loadDefaultGitIdentityId();
   }, [loadProfiles, loadGlobalIdentity, loadDiscoveredCredentials, loadDefaultGitIdentityId]);
 
-  const unimportedCredentials = getUnimportedCredentials();
+  const unimportedCredentials = discoveredCredentials.filter(credential =>
+    !profiles.some(profile => profile.authType === 'token' && profile.host === credential.host)
+  );
 
   const openEditor = (id: string | null, importData?: { host: string; username: string } | null) => {
     setEditorProfileId(id);
@@ -95,6 +103,7 @@ export const GitPage: React.FC = () => {
   const handleToggleDefault = async (profileId: string) => {
     const next = defaultGitIdentityId === profileId ? null : profileId;
     const ok = await setDefaultGitIdentityId(next);
+    if (signal.aborted) return;
     if (!ok) {
       toast.error(t('settings.gitIdentities.page.toast.updateDefaultFailed'));
       return;
@@ -106,6 +115,7 @@ export const GitPage: React.FC = () => {
     if (!deleteDialogProfile) return;
     setIsDeletePending(true);
     const success = await deleteProfile(deleteDialogProfile.id);
+    if (signal.aborted) return;
     if (success) {
       toast.success(t('settings.gitIdentities.page.toast.profileDeleted', { name: deleteDialogProfile.name }));
       setDeleteDialogProfile(null);
@@ -197,6 +207,7 @@ export const GitPage: React.FC = () => {
         onOpenChange={setEditorOpen}
         profileId={editorProfileId}
         importData={editorImportData}
+        signal={signal}
       />
 
       {/* Delete confirmation */}

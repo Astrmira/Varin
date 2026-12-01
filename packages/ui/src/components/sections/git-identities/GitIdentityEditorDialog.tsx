@@ -37,6 +37,7 @@ const PROFILE_ICONS: Array<{ key: string; Icon: IconName; label: string }> = [
 interface GitIdentityEditorDialogProps {
   open: boolean;
   onOpenChange: (open: boolean) => void;
+  signal: AbortSignal;
   /** Profile ID to edit, 'new' for creation, or null */
   profileId: string | null;
   /** Pre-fill data for importing a discovered credential */
@@ -46,6 +47,7 @@ interface GitIdentityEditorDialogProps {
 export const GitIdentityEditorDialog: React.FC<GitIdentityEditorDialogProps> = ({
   open,
   onOpenChange,
+  signal,
   profileId,
   importData,
 }) => {
@@ -168,6 +170,7 @@ export const GitIdentityEditorDialog: React.FC<GitIdentityEditorDialogProps> = (
         return;
       }
 
+      if (signal.aborted) return;
       if (success) {
         toast.success(isNewProfile ? t('settings.gitIdentities.editor.toast.profileCreated') : t('settings.gitIdentities.editor.toast.profileUpdated'));
         onOpenChange(false);
@@ -175,10 +178,11 @@ export const GitIdentityEditorDialog: React.FC<GitIdentityEditorDialogProps> = (
         toast.error(isNewProfile ? t('settings.gitIdentities.editor.toast.createProfileFailed') : t('settings.gitIdentities.editor.toast.updateProfileFailed'));
       }
     } catch (error) {
+      if (signal.aborted) return;
       console.error('Error saving profile:', error);
       toast.error(t('settings.gitIdentities.editor.toast.saveUnexpectedError'));
     } finally {
-      setIsSaving(false);
+      if (!signal.aborted) setIsSaving(false);
     }
   };
 
@@ -187,6 +191,7 @@ export const GitIdentityEditorDialog: React.FC<GitIdentityEditorDialogProps> = (
     setIsDeleting(true);
     try {
       const success = await deleteProfile(profileId);
+      if (signal.aborted) return;
       if (success) {
         toast.success(t('settings.gitIdentities.editor.toast.profileDeleted'));
         setIsDeleteDialogOpen(false);
@@ -195,10 +200,11 @@ export const GitIdentityEditorDialog: React.FC<GitIdentityEditorDialogProps> = (
         toast.error(t('settings.gitIdentities.editor.toast.deleteProfileFailed'));
       }
     } catch (error) {
+      if (signal.aborted) return;
       console.error('Error deleting profile:', error);
       toast.error(t('settings.gitIdentities.editor.toast.deleteUnexpectedError'));
     } finally {
-      setIsDeleting(false);
+      if (!signal.aborted) setIsDeleting(false);
     }
   };
 

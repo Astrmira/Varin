@@ -5,6 +5,7 @@ import path from 'node:path';
 import { afterAll, afterEach, describe, expect, it, vi } from 'vitest';
 import { createGitTemplate } from './repository.test-helper.js';
 import { createProjectIdFromPath } from '../projects/project-id.js';
+import { getCurrentIdentity, getGlobalIdentity, hasLocalIdentity, setLocalIdentity } from './identity.js';
 
 import {
   checkoutCommit,
@@ -23,7 +24,6 @@ import {
   resetToCommit,
   resolveBaseRefForLog,
   revertCommit,
-  setLocalIdentity,
   stageFiles,
   unstageFiles,
   applyHunk,
@@ -174,7 +174,7 @@ describe('resolveBaseRefForLog', () => {
 });
 
 describe('setLocalIdentity', () => {
-  it('writes an explicitly selected SSH key through the targeted simple-git opt-in', async () => {
+  it('writes an explicitly selected SSH key through Git config', async () => {
     const { tmpDir } = await createTempRepo();
 
     await setLocalIdentity(tmpDir, {
@@ -188,6 +188,23 @@ describe('setLocalIdentity', () => {
       "ssh -i '/tmp/test key' -o IdentitiesOnly=yes"
     );
   });
+});
+
+it('reads each identity field from its configured scope', async () => {
+  const { tmpDir } = await createTempRepo();
+  const config = path.join(tmpDir, 'example.gitconfig');
+  vi.stubEnv('GIT_CONFIG_GLOBAL', config);
+  try {
+    runGit(tmpDir, ['config', '--global', 'user.name', 'Global User']);
+    runGit(tmpDir, ['config', '--global', 'user.email', 'global@example.invalid']);
+    runGit(tmpDir, ['config', '--local', '--add', 'user.name', 'Newest Local']);
+    runGit(tmpDir, ['config', '--local', '--unset', 'user.email']);
+    await expect(getCurrentIdentity(tmpDir)).resolves.toEqual({ userName: 'Newest Local', userEmail: 'global@example.invalid', sshCommand: null });
+    await expect(getGlobalIdentity()).resolves.toEqual({ userName: 'Global User', userEmail: 'global@example.invalid', sshCommand: null });
+    await expect(hasLocalIdentity(tmpDir)).resolves.toBe(true);
+  } finally {
+    vi.unstubAllEnvs();
+  }
 });
 
 it.each(['merge', 'rebase'] as const)('continues resolved %s conflicts without opening an editor', async (operation) => {

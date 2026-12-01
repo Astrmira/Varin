@@ -278,6 +278,7 @@ struct Kernel {
     initial_message_time: Option<varin_runtime::message_time::MessageTime>,
     file_workers: Vec<(Arc<AtomicBool>, thread::JoinHandle<()>)>,
     file_io_pool: Option<crate::blocking_pool::BlockingPool>,
+    capture_io_pool: Option<crate::blocking_pool::BlockingPool>,
     file_io_jobs: Vec<(Arc<AtomicBool>, crate::blocking_pool::BlockingTask)>,
     #[cfg(test)]
     inventory_traversal_hold: Option<Box<dyn FnOnce() + Send>>,
@@ -393,6 +394,7 @@ impl Kernel {
             initial_message_time: None,
             file_workers: Vec::new(),
             file_io_pool: None,
+            capture_io_pool: None,
             file_io_jobs: Vec::new(),
             #[cfg(test)]
             inventory_traversal_hold: None,
@@ -423,6 +425,13 @@ impl Kernel {
             *pool = Some(crate::blocking_pool::BlockingPool::new("file-io")?);
         }
         Ok(pool.as_ref().expect("file I/O pool is open"))
+    }
+
+    fn capture_io_pool(pool: &mut Option<crate::blocking_pool::BlockingPool>) -> Result<&crate::blocking_pool::BlockingPool, KernelError> {
+        if pool.is_none() {
+            *pool = Some(crate::blocking_pool::BlockingPool::new("file-capture")?);
+        }
+        Ok(pool.as_ref().expect("capture I/O pool is open"))
     }
 
     #[cfg(test)]
@@ -1223,7 +1232,9 @@ impl Kernel {
             .storage
             .as_mut()
             .ok_or_else(|| KernelError::Storage("Kernel stopped".into()))?;
-        let pool = Self::file_io_pool(&mut self.file_io_pool)?;
+        // Capture may scan an entire tree while holding its file lease. Keep
+        // its body off the lane that resolves leases and admits observations.
+        let pool = Self::capture_io_pool(&mut self.capture_io_pool)?;
         let task = storage.finish_capture_resolution(prepared, resolved?)?;
         let cancellation = task.cancellation();
         #[cfg(test)]
@@ -1283,7 +1294,7 @@ impl Kernel {
                 return Err(KernelError::Authorization("grant is revoked".into()));
             }
             let hashed = result?;
-            let pool = Self::file_io_pool(&mut self.file_io_pool)?;
+            let pool = Self::capture_io_pool(&mut self.capture_io_pool)?;
             storage.retain_capture_objects(&mut task, &hashed, &grant)?;
             let cancellation = task.cancellation();
             // Queued completion may be consumed before this worker tail returns.
@@ -1386,13 +1397,14 @@ impl Kernel {
         completions: &mpsc::Sender<WorkerRequest>) -> Result<(), KernelError> {
         let completed = completions.clone();
         let cancellation = task.cancellation.clone();
-        self.file_workers.retain(|(_, worker)|!worker.is_finished());
-        let worker = thread::Builder::new().name("file-lease".into()).spawn(move || {
-            let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(||task.run()))
-                .unwrap_or_else(|_|Err(KernelError::Storage("File lease resolution worker panicked".into())));
+        let pool = Self::file_io_pool(&mut self.file_io_pool)?;
+        let worker = pool.submit_tracked(move || {
+            let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| task.run()))
+                .unwrap_or_else(|_| Err(KernelError::Storage("File lease resolution worker panicked".into())));
             let _ = completed.send(WorkerRequest::FileLeaseResolved { request, task, result });
-        })?;
-        self.file_workers.push((cancellation, worker));
+        });
+        self.file_io_jobs.retain(|(_, job)| !job.is_finished());
+        self.file_io_jobs.push((cancellation, worker));
         Ok(())
     }
     fn complete_file_lease(&mut self, request: &Value, task: &crate::storage::file_lease_tasks::Task,

@@ -2,9 +2,10 @@
 //! the mounted source and returns metadata stages to the same Storage owner.
 use super::file_effects::{Control, Local};
 use super::file_mutations::TextMutation;
+use super::recovery::{LocalRecoveryOperation, RecoveryFileRegistration};
 use super::recovery_points::{restored_file, FileRestoreArgs, RecoveryPointsArgs};
 use super::*;
-use crate::protocol_generated::KernelFileRecoveryParams;
+use crate::protocol_generated::{KernelFileRecoveryParams, KernelRecoveryOperationFile, KernelRecoveryReference};
 use varin_runtime::catalog::journal::JournalAnchor;
 
 /// A reservation query resolves filesystem aliases on a worker, just like file
@@ -454,41 +455,44 @@ impl Task {
                 continue;
             }
             let mut references = Vec::new();
+            let mut receipt_refs = Vec::new();
             for (slot, value) in [
                 ("expected", &state),
                 ("target", &target),
                 ("safety", &state),
             ] {
                 if let Some(hash) = value["objectHash"].as_str() {
-                    let mut reference = json!({"slot":slot,"objectHash":hash});
+                    let mut receipt_reference = json!({"slot":slot,"objectHash":hash});
                     if slot != "target" {
-                        reference["ownerId"] = safety["ownerId"].clone();
+                        receipt_reference["ownerId"] = safety["ownerId"].clone();
                     }
-                    references.push(reference);
+                    references.push(KernelRecoveryReference {
+                        slot: slot.into(), object_hash: hash.into(), owner_id: receipt_reference["ownerId"].as_str().map(str::to_owned),
+                    });
+                    receipt_refs.push(receipt_reference);
                 }
             }
-            files.push(
-                json!({"path":path,"expectedJson":state.to_string(),"targetJson":target.to_string(),
-                "safetyJson":state.to_string(),"references":references,"textMetadata":text_metadata.legacy_record()}),
-            );
-        }
-        files.sort_by_key(|file| {
-            let target: Value =
-                serde_json::from_str(file["targetJson"].as_str().unwrap()).expect("prepared state");
-            let depth = file["path"].as_str().unwrap().split('/').count() as i64;
-            let group = if target["kind"] == "missing" {
-                0
-            } else if target["kind"] == "directory" {
-                1
-            } else {
-                2
+            let observed = state.to_string();
+            let desired = target.to_string();
+            let depth = path.split('/').count() as i64;
+            let order = match target["kind"].as_str() {
+                Some("missing") => (0, -depth),
+                Some("directory") => (1, depth),
+                _ => (2, depth),
             };
-            (
-                group,
-                if group == 0 { -depth } else { depth },
-                file["path"].as_str().unwrap().to_owned(),
-            )
+            files.push((order, RecoveryFileRegistration {
+                receipt: json!({"path":path,"expectedJson":observed,"targetJson":desired,
+                    "safetyJson":observed,"references":receipt_refs,"textMetadata":text_metadata.legacy_record()}),
+                file: KernelRecoveryOperationFile {
+                    path, expected_json: Some(observed.clone()), target_json: Some(desired),
+                    safety_json: Some(observed), phase: None, references: Some(references),
+                },
+            }));
+        }
+        files.sort_unstable_by(|(left_order, left), (right_order, right)| {
+            left_order.cmp(right_order).then_with(|| left.file.path.cmp(&right.file.path))
         });
+        let files = files.into_iter().map(|(_, file)| file).collect::<Arc<[_]>>();
         let (id, arguments, initial, selected) = (
             operation.to_owned(),
             args.clone(),
@@ -499,15 +503,19 @@ impl Task {
             let grant = t.authorize(s)?;
             let journal = if selected.is_empty() {None} else {Some(s.restore_journal(&t.workspace,&t.root.root_id,
                 &t.thread,&id,t.anchor.as_ref(),t.mode,&grant)?)};
-            let formats:serde_json::Map<String,Value>=selected.iter().filter_map(|file|Some((file["path"].as_str()?.into(),file.get("textMetadata")?.clone()))).collect();
-            s.recovery_operation_create(&json!({"operationId":id,"workspaceId":t.workspace,"threadId":t.thread,
-                "kind":"file-restore","state":"applying","dataJson":json!({"rootId":t.root.root_id,"runId":grant.run_id,
-                "pointRunId":t.anchor.as_ref().map(|a|&a.run_id),"epoch":grant.kernel_epoch,"arguments":arguments,
-                "files":initial,"journal":journal,"textFormats":formats}).to_string(),"files":selected}), &grant.grant_id)?;
+            let formats: serde_json::Map<String,Value> = selected.iter()
+                .map(|file| (file.file.path.clone(), file.receipt["textMetadata"].clone())).collect();
+            s.create_local_recovery_operation(LocalRecoveryOperation {
+                workspace: &t.workspace, operation: &id, thread: &t.thread, kind: "file-restore", state: "applying",
+                data: json!({"rootId":t.root.root_id,"runId":grant.run_id,
+                    "pointRunId":t.anchor.as_ref().map(|a|&a.run_id),"epoch":grant.kernel_epoch,"arguments":arguments,
+                    "files":initial,"journal":journal,"textFormats":formats}), files: &selected,
+            }, &grant)?;
             Ok(journal)
         })?;
-        for (index, file) in files.iter().enumerate() {
-            let path = file["path"].as_str().unwrap();
+        for (index, registration) in files.iter().enumerate() {
+            let file = &registration.receipt;
+            let path = registration.file.path.as_str();
             let id = format!("{operation}:file:{index}");
             let mut params = json!({"workspaceId":self.workspace,"rootId":self.root.root_id,"path":path,"operationId":id,
                 "leaseId":format!("restore:{operation}:{}",hex::encode(Sha256::digest(path.as_bytes()))),
@@ -602,12 +610,22 @@ impl Task {
                     serde_json::from_str(captured["stateJson"].as_str().ok_or_else(|| {
                         KernelError::Storage("Point capture omitted state".into())
                     })?)?;
-                let refs=state["objectHash"].as_str().map(|hash|vec![json!({"slot":"target","objectHash":hash,"ownerId":captured["ownerId"]})]).unwrap_or_default();
+                let hash = state["objectHash"].as_str();
+                let refs = hash.map(|hash| vec![json!({"slot":"target","objectHash":hash,"ownerId":captured["ownerId"]})]).unwrap_or_default();
                 let (path_key,observed)=(path.clone(),state.clone());
                 let format=self.control(owner,move |t,s|s.restore_text_metadata(&t.authorize(s)?,&t.root.root_id,&path_key,&observed,&observed,None,t.mode))?;
-                let mut file=json!({"path":path,"targetJson":state.to_string(),"references":refs});
-                if let Some(format)=format.safety { file["textFormat"]=json!(format); }
-                files.push(file);
+                let target_json = state.to_string();
+                let mut receipt = json!({"path":path,"targetJson":target_json,"references":refs});
+                if let Some(format) = format.safety { receipt["textFormat"] = json!(format); }
+                files.push(RecoveryFileRegistration {
+                    file: KernelRecoveryOperationFile {
+                        path, target_json: Some(target_json), expected_json: None, safety_json: None, phase: None,
+                        references: Some(hash.map(|hash| vec![KernelRecoveryReference {
+                            slot: "target".into(), object_hash: hash.into(), owner_id: captured["ownerId"].as_str().map(str::to_owned),
+                        }]).unwrap_or_default()),
+                    },
+                    receipt,
+                });
             }
             Some(files)
         } else {
