@@ -141,6 +141,10 @@ impl FileRecord {
         if self.started { &self.envelope["intent"] } else { &self.envelope }
     }
 
+    pub(super) fn rename_source_state(&self) -> Result<Option<super::file_resources::FileState>, KernelError> {
+        self.envelope.get("renameSourceState").map(Deserialize::deserialize).transpose().map_err(Into::into)
+    }
+
     pub(super) fn journal(&self) -> Journal<'_> {
         Journal { body: self.body(), stored: self.provenance.as_ref() }
     }

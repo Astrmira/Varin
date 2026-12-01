@@ -379,6 +379,8 @@ export type DocumentDeleteResult =
 export interface DocumentAuthorityOptions {
   hostId: string;
   dataDir: string;
+  /** Embedders and fixtures can explicitly select in-process disk writes when no kernel is attached. */
+  fileMutationBackend?: 'kernel' | 'portable';
   fsPromises?: DocumentFsPromises;
   fsModule?: WorkspaceWatchFs;
   pathModule?: typeof path;
@@ -507,6 +509,14 @@ export const createDocumentAuthority = (options: DocumentAuthorityOptions) => {
   const dirtyBarriers = new Map<string, DirtyBarrier>();
   const pendingSurfaceOperations = new Map<string, PendingDocumentSurfaceOperation>();
   let durableMutationStorage: DurableMutationStorageFn | null = null;
+  const withFileMutationBackend = <T>(
+    storage: DurableFileOperationContext | undefined,
+    operation: (files: NonNullable<DurableFileOperationContext['fileResources']>, identity: DurableFileOperationContext['identity']) => Promise<T>,
+  ): Promise<T> | undefined => {
+    if (storage?.fileResources) return operation(storage.fileResources, storage.identity);
+    if (options.fileMutationBackend === 'portable') return undefined;
+    throw new DocumentAuthorityError('Document file storage is unavailable', { code: 'failed', statusCode: 503 });
+  };
   const surfaceSnapshots = createSurfaceSnapshotStore({ caseSensitive: platform !== 'win32' });
   let dirtyPublicationRevision = 0;
   let disposed = false;
@@ -703,7 +713,7 @@ export const createDocumentAuthority = (options: DocumentAuthorityOptions) => {
 
   const withResolvedResourceOperation = async <Result>(
     requests: ReadonlyArray<{ resource: DocumentResource; scope: 'exact' | 'subtree' }>,
-    operation: (resolved: readonly ResolveResourceResult[]) => Promise<Result>,
+    operation: (resolved: readonly ResolveResourceResult[], storage?: DurableFileOperationContext) => Promise<Result>,
     options: { signal?: AbortSignal; reportPhase?: (phase: string) => void } = {},
   ): Promise<Result> => {
     options.signal?.throwIfAborted();
@@ -752,7 +762,7 @@ export const createDocumentAuthority = (options: DocumentAuthorityOptions) => {
               }
               return { resourceId: relative.split(pathModule.sep).join('/'), scope: request.scope };
             }),
-            () => operation(resolved),
+            () => operation(resolved, context),
             options,
           );
         });
@@ -1172,7 +1182,7 @@ export const createDocumentAuthority = (options: DocumentAuthorityOptions) => {
 
   const write = (request: WriteRequest): Promise<DocumentWriteResult> => withResolvedResourceOperation([
     { resource: request.resource, scope: 'subtree' },
-  ], async ([target]) => {
+  ], async ([target], storage) => {
     let writer: DocumentWriter | undefined;
     try {
       assertTokenWorkspace(request.token, request.resource.workspaceId);
@@ -1184,8 +1194,7 @@ export const createDocumentAuthority = (options: DocumentAuthorityOptions) => {
       const conflict = async (): Promise<DocumentWriteResult> => ({ status: 'conflict', current: {
         ...(await snapshotFile(request.resource, resolved.absolutePath, undefined, false)), epoch: request.token.epoch,
       } });
-      const native = await durableMutationStorage?.(request.resource.workspaceId, async ({ fileResources, identity }) => {
-        if (!fileResources) return null;
+      const native = await withFileMutationBackend(storage, async (fileResources, identity) => {
         const operationId = writeId ?? `document-write:${randomUUID()}`;
         assertDocumentText(request.content);
         const interpretation = request.sourceFormat ? {} : await options.resolveTextEncoding?.(request.resource) ?? {};
@@ -1249,7 +1258,7 @@ export const createDocumentAuthority = (options: DocumentAuthorityOptions) => {
         ...(request.edits ? { edits: request.edits } : {}),
       });
       const bytes = serialized.bytes;
-      // Embedders without a Storage backend keep their portable fixture path.
+      // The portable backend checks the revision again before replacing the file.
       const observed = await fsPromises.readFile(resolved.absolutePath).catch(error => {
         if ((error as NodeJS.ErrnoException).code === 'ENOENT') return undefined;
         throw error;
@@ -1296,7 +1305,7 @@ export const createDocumentAuthority = (options: DocumentAuthorityOptions) => {
   const move = (request: MoveRequest): Promise<DocumentMoveResult> => withResolvedResourceOperation([
     { resource: request.from, scope: 'subtree' },
     { resource: request.to, scope: 'subtree' },
-  ], async ([source, target]) => {
+  ], async ([source, target], storage) => {
     let writer: DocumentWriter | undefined;
     try {
       if (request.from.workspaceId !== request.to.workspaceId) {
@@ -1318,8 +1327,8 @@ export const createDocumentAuthority = (options: DocumentAuthorityOptions) => {
       const operationId = request.operationId
         ? `document-move:${request.from.workspaceId}:${request.from.resourceId}:${request.to.resourceId}:${request.operationId}`
         : `document-move:${randomUUID()}`;
-      const receipt = await durableMutationStorage?.(request.from.workspaceId, async ({ fileResources, identity }) =>
-        fileResources?.changeDocumentPath(identity, request.from.resourceId, { kind: 'move', to: request.to.resourceId },
+      const receipt = await withFileMutationBackend(storage, (fileResources, identity) =>
+        fileResources.changeDocumentPath(identity, request.from.resourceId, { kind: 'move', to: request.to.resourceId },
           { expectedRevision: request.expectedRevision, operationId }));
       if (receipt) {
         if (receipt.status === 'missing') return { status: 'missing', resource: request.from };
@@ -1373,7 +1382,7 @@ export const createDocumentAuthority = (options: DocumentAuthorityOptions) => {
 
   const remove = (request: DeleteRequest): Promise<DocumentDeleteResult> => withResolvedResourceOperation([
     { resource: request.resource, scope: 'subtree' },
-  ], async ([target]) => {
+  ], async ([target], storage) => {
     let writer: DocumentWriter | undefined;
     try {
       assertTokenWorkspace(request.token, request.resource.workspaceId);
@@ -1386,8 +1395,8 @@ export const createDocumentAuthority = (options: DocumentAuthorityOptions) => {
       const operationId = request.operationId
         ? `document-delete:${request.resource.workspaceId}:${request.resource.resourceId}:${request.operationId}`
         : `document-delete:${randomUUID()}`;
-      const receipt = await durableMutationStorage?.(request.resource.workspaceId, async ({ fileResources, identity }) =>
-        fileResources?.changeDocumentPath(identity, request.resource.resourceId, { kind: 'delete' },
+      const receipt = await withFileMutationBackend(storage, (fileResources, identity) =>
+        fileResources.changeDocumentPath(identity, request.resource.resourceId, { kind: 'delete' },
           { expectedRevision: request.expectedRevision, operationId }));
       if (receipt) {
         if (receipt.status === 'missing') return { status: 'missing', resource: request.resource };

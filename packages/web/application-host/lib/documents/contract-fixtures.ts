@@ -62,6 +62,7 @@ export const createDocumentAuthorityHarness = async (
   const authority = createDocumentAuthority({
     hostId: overrides.hostId ?? '11111111-1111-4111-8111-111111111111',
     dataDir,
+    fileMutationBackend: 'portable',
     isTrusted: async () => trusted,
     isAllowedRoot: async (candidate: string) => {
       const normalized = process.platform === 'win32' ? candidate.toLowerCase() : candidate;

@@ -191,6 +191,22 @@ describe('document authority contract', () => {
     }
   });
 
+  it('keeps the file unchanged when the kernel mutation backend is unavailable', async () => {
+    await harness.cleanup();
+    harness = await createDocumentAuthorityHarness({ authority: { fileMutationBackend: 'kernel' } });
+    const resource = harness.resource('original.txt');
+    const file = path.join(harness.workspaceRoot, resource.resourceId);
+    await fs.promises.writeFile(file, 'original');
+    const { revision } = requireStatus(await harness.authority.read(resource), 'ready');
+    const token = harness.token();
+    await expect(harness.authority.write({ token, resource, content: 'replacement', encoding: 'utf-8', bom: false,
+      expectedRevision: revision })).rejects.toMatchObject({ statusCode: 503 });
+    await expect(harness.authority.move({ token, from: resource, to: harness.resource('moved.txt'),
+      expectedRevision: revision })).rejects.toMatchObject({ statusCode: 503 });
+    await expect(harness.authority.delete({ token, resource, expectedRevision: revision })).rejects.toMatchObject({ statusCode: 503 });
+    expect(await fs.promises.readFile(file, 'utf8')).toBe('original');
+  });
+
   it('creates when expected revision is missing and conflicts when the file exists', async () => {
     const resource = harness.resource('created.txt');
     const written = requireStatus(await harness.authority.write({
@@ -286,11 +302,16 @@ describe('document authority contract', () => {
     const context = { root: harness.workspaceRoot, identity: harness.identity,
       resourceOperationGate: { run }, fileResources: { writeText },
     } as unknown as DurableFileOperationContext;
-    harness.authority.bindDurableMutationStorage(async (_workspace, operation) => operation(context));
+    let storageReads = 0;
+    harness.authority.bindDurableMutationStorage(async (_workspace, operation) => {
+      storageReads++;
+      return operation(context);
+    });
     const result = await harness.authority.write({
       token: harness.token(), resource, content, encoding: 'utf-8',
       bom: false, expectedRevision: before.revision,
     });
+    expect(storageReads).toBe(1);
     expect(run).toHaveBeenCalledOnce();
     expect(writeText).toHaveBeenCalledExactlyOnceWith(context.identity, resource.resourceId, expect.objectContaining({
       expectedRevision: before.revision, content, targetFormat: { encoding: 'utf-8', bom: false },

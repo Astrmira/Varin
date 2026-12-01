@@ -431,12 +431,7 @@ fn evidence(row: &Row, states: &[FileState]) -> Result<(Option<Value>, &'static 
             }
         }
         "file.rename" => {
-            let before = row
-                .record.body()
-                .get("renameSourceState")
-                .cloned()
-                .map(serde_json::from_value::<FileState>)
-                .transpose()?;
+            let before = row.record.rename_source_state()?;
             if let Some(before) = before.as_ref().filter(|before| {
                 matches!(observed, FileState::Missing) &&
                     matches!(

@@ -25,7 +25,8 @@ async function fixture(lockdown = false, authorityOptions: Partial<DocumentAutho
   let trusted = true;
   const settings = new AgentSettingsService(data, cwd => trusted && cwd === project);
   const guard = createDocumentRootGuard({ fsPromises: fs, pathModule: path, workspace: { root: project, lockdown } });
-  const documents = createDocumentAuthority({ hostId: '11111111-1111-4111-8111-111111111111', dataDir: data, isAllowedRoot: guard, isTrusted: guard, ...authorityOptions });
+  const documents = createDocumentAuthority({ hostId: '11111111-1111-4111-8111-111111111111', dataDir: data,
+    fileMutationBackend: 'portable', isAllowedRoot: guard, isTrusted: guard, ...authorityOptions });
   cleanups.push(() => documents.dispose());
   const access = lockdown ? await documents.createResourceAccess([data, userAgents]) : documents;
   const owner = createResourceManagement({ dataDirectory: data, settings, documents: access, userAgentsDirectory: userAgents, resolveProjectRoot: id => id === 'project-1' ? project : null });
