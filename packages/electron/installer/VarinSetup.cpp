@@ -273,6 +273,14 @@ static COLORREF color(const std::wstring& value) {
 static void move(HWND window, int x, int y, int width, int height) {
   if (window) SetWindowPos(window, nullptr, px(x), px(y), px(width), px(height), SWP_NOZORDER | SWP_NOACTIVATE);
 }
+static void layoutFooter(HWND parent, bool showPrimary) {
+  constexpr int right = windowWidth - 30, y = footerTop + 15, height = 34;
+  // Leave room for longer fallback labels such as "Uninstall and delete data".
+  constexpr int primaryWidth = 158, cancelWidth = 88, gap = 8;
+  move(GetDlgItem(parent, IDOK), right - primaryWidth, y, primaryWidth, height);
+  const int cancelRight = showPrimary ? right - primaryWidth - gap : right;
+  move(GetDlgItem(parent, IDCANCEL), cancelRight - cancelWidth, y, cancelWidth, height);
+}
 static std::wstring windowText(HWND window);
 static void setShown(HWND page, int id, bool visible) {
   ShowWindow(GetDlgItem(page, id), visible ? SW_SHOW : SW_HIDE);
@@ -657,9 +665,7 @@ extern "C" __declspec(dllexport) void __cdecl Theme(HWND parent, int size, wchar
   EnumChildWindows(parent, styleChild, 0);
   EnumChildWindows(parent, hideChrome, reinterpret_cast<LPARAM>(parent));
   EnableWindow(GetDlgItem(parent,IDFRAMECLOSE),TRUE);
-  // Leave room for longer fallback labels such as "Uninstall and delete data".
-  move(GetDlgItem(parent, IDOK), 574, 400, 158, 34);
-  move(GetDlgItem(parent, IDCANCEL), 478, 400, 88, 34);
+  layoutFooter(parent, true);
   InvalidateRect(parent, nullptr, FALSE);
 }
 extern "C" __declspec(dllexport) void __cdecl Page(HWND parent, int size, wchar_t*, Stack** stack, void*) {
@@ -675,6 +681,7 @@ extern "C" __declspec(dllexport) void __cdecl Page(HWND parent, int size, wchar_
   EnumChildWindows(page, styleChild, 0);
   EnumChildWindows(parent, hideChrome, reinterpret_cast<LPARAM>(parent));
   EnableWindow(GetDlgItem(parent,IDFRAMECLOSE),TRUE);
+  layoutFooter(parent, true);
   if (scene == L"complete") {
     SetPropW(page, L"VarinComplete", reinterpret_cast<HANDLE>(1));
     SetPropW(parent, L"VarinFinished", reinterpret_cast<HANDLE>(1));
@@ -769,6 +776,7 @@ extern "C" __declspec(dllexport) void __cdecl Progress(HWND parent, int size, wc
   SetWindowSubclass(progress,progressProc,1,0);
   ShowWindow(GetDlgItem(parent, IDBACK), SW_HIDE);
   ShowWindow(GetDlgItem(parent, IDOK), SW_HIDE);
+  layoutFooter(parent, false);
   EnableWindow(GetDlgItem(parent,IDFRAMECLOSE),IsWindowEnabled(GetDlgItem(parent,IDCANCEL)));
   animateArt(page, -8);
 }
@@ -798,6 +806,7 @@ extern "C" __declspec(dllexport) void __cdecl Retry(HWND parent, int size, wchar
   SendMessageW(page, errorMessage, 0, reinterpret_cast<LPARAM>(&detail));
   SetWindowTextW(heading,title.c_str()); SetWindowTextW(next,retry.c_str()); SetWindowTextW(close,cancel.c_str());
   EnableWindow(next,TRUE); EnableWindow(close,TRUE);
+  layoutFooter(parent, true);
   ShowWindow(next,SW_SHOW); ShowWindow(close,SW_SHOW); EnableWindow(GetDlgItem(parent,IDFRAMECLOSE),TRUE);
   retryDecision=-1; awaitingRetry=true;
   SendMessageW(parent, WM_NEXTDLGCTL, reinterpret_cast<WPARAM>(next), TRUE);
@@ -817,7 +826,9 @@ extern "C" __declspec(dllexport) void __cdecl Retry(HWND parent, int size, wchar
   SendMessageW(page, errorMessage, 0, 0);
   SetWindowTextW(heading,oldHeading.c_str()); SetWindowTextW(next,oldNext.c_str()); SetWindowTextW(close,oldClose.c_str());
   EnableWindow(next,nextEnabled); EnableWindow(close,closeEnabled);
-  ShowWindow(next,nextVisible?SW_SHOW:SW_HIDE); ShowWindow(close,closeVisible?SW_SHOW:SW_HIDE);
+  ShowWindow(next,nextVisible?SW_SHOW:SW_HIDE);
+  layoutFooter(parent, nextVisible);
+  ShowWindow(close,closeVisible?SW_SHOW:SW_HIDE);
   EnableWindow(GetDlgItem(parent,IDFRAMECLOSE),closeEnabled);
   call.push(retryDecision==1?L"retry":L"cancel");
 }
