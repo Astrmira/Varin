@@ -1,5 +1,5 @@
 import React from 'react';
-import { getRuntimeEndpointGeneration, subscribeRuntimeEndpointWillChange } from '@varin/application-client';
+import { getRuntimeEndpointGeneration, readThreadRunReply, subscribeRuntimeEndpointWillChange, type ThreadRunReplyItem } from '@varin/application-client';
 import type { CalendarOccurrence } from '@varin/protocol';
 import { Dialog, DialogContent, DialogDescription, DialogTitle } from '@/components/ui/dialog';
 import { Button } from '@/components/ui/button';
@@ -9,7 +9,6 @@ import { useI18n } from '@/lib/i18n';
 import { BotFigure } from './BotFigure';
 import { useBotPanel } from './botPanelModel';
 import { occurrenceTime } from './botPresentation';
-import { readCalendarReply, type CalendarReplyItem } from './calendarReply';
 
 export function BotScheduleResult({ name, record, locale, open, onClose, finalFocus }: {
   name: string;
@@ -23,7 +22,7 @@ export function BotScheduleResult({ name, record, locale, open, onClose, finalFo
   const { bot, threads } = useBotPanel();
   const { thread_id: threadId, branch_id: branchId, run_id: runId } = record;
   const ready = record.state === 'completed' && Boolean(runId);
-  const [result, setResult] = React.useState<{ reply?: CalendarReplyItem[]; failed?: true }>();
+  const [result, setResult] = React.useState<{ reply?: ThreadRunReplyItem[]; failed?: true }>();
   const [retry, retryRead] = React.useReducer(value => value + 1, 0);
   const dismiss = React.useEffectEvent(onClose);
   React.useEffect(() => subscribeRuntimeEndpointWillChange(() => dismiss()), []);
@@ -34,7 +33,7 @@ export function BotScheduleResult({ name, record, locale, open, onClose, finalFo
     const controller = new AbortController();
     const host = getRuntimeEndpointGeneration();
     const current = () => !controller.signal.aborted && host === getRuntimeEndpointGeneration();
-    void readCalendarReply(threads.family, { runtime: 'agent', threadId, branchId }, runId, controller.signal)
+    void readThreadRunReply(threads.family, { runtime: 'agent', threadId, branchId }, runId, controller.signal)
       .then(reply => { if (current()) setResult({ reply }); }, () => { if (current()) setResult({ failed: true }); });
     return () => controller.abort();
   }, [open, ready, runId, threadId, branchId, threads, retry]);

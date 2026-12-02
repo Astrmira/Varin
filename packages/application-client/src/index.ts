@@ -13,6 +13,7 @@ export { createSettingsHttpClient } from './settings-http.js';
 export { AGENT_PROFILE_CONFIG_SCHEMA, HARNESS_MODEL_BINDING_SCHEMA } from "./settings-value-schemas.js";
 export { settingsSearchTranslations } from './settings-search-translations.js';
 export * from "./thread-history.js";
+export * from "./thread-run-reply.js";
 export * from "./desktop.js";
 export { companionAssetBase } from './companion-assets.js';
 export * from "./documents-errors.js";

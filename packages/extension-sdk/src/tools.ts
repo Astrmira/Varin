@@ -2,6 +2,7 @@ import {
   parseVarinExtensionServiceProvision, parseVarinToolJson,
   type JsonValue, type VarinExtensionServiceProvision, type VarinExtensionToolDeclaration,
   type NestedToolInput, type NestedToolReceipt, type NestedToolInspection, type OutputPart, type IncomingMedia, parseIncomingOutputPart,
+  type VarinToolEffectReport,
 } from "@varin/extension-contract";
 import type { VarinBrokeredHostContext, VarinHostServiceInvocationContext } from "./index.js";
 
@@ -9,6 +10,7 @@ export type VarinToolServiceDeclaration = VarinExtensionServiceProvision & { too
 import { VARIN_RUNTIME_TOOLS_CAPABILITY } from '@varin/extension-contract';
 export { VARIN_RUNTIME_TOOLS_CAPABILITY } from '@varin/extension-contract';
 export type { NestedToolInput, NestedToolReceipt, NestedToolInspection } from '@varin/extension-contract';
+export type { VarinToolEffectReport, VarinToolEffectStatus } from '@varin/extension-contract';
 export type NestedToolList = Extract<NestedToolInspection, { action: 'list' }>;
 export type NestedToolDescription = Extract<NestedToolInspection, { action: 'describe' }>;
 export interface VarinToolInvocationContext extends VarinHostServiceInvocationContext {
@@ -27,7 +29,31 @@ export function provideTool<TInput extends JsonValue = JsonValue>(
   declaration: unknown,
   execute: (input: TInput, call: VarinToolInvocationContext) => JsonValue | Promise<JsonValue>,
 ): void {
+  registerTool(context, parseVarinExtensionServiceProvision(declaration), execute);
+}
+
+/** The original Operation ID can be used to derive a stable provider request key. */
+export function provideEffectTool<TInput extends JsonValue = JsonValue>(
+  context: VarinBrokeredHostContext,
+  declaration: unknown,
+  execute: (input: TInput, call: VarinToolInvocationContext & { readonly operationId: string }) =>
+    VarinToolEffectReport | Promise<VarinToolEffectReport>,
+): void {
   const descriptor = parseVarinExtensionServiceProvision(declaration);
+  if (descriptor.tool?.resultMode !== 'effect-report') throw new Error('Effect tools must declare resultMode: effect-report');
+  registerTool<TInput>(context, descriptor, async (input, call) => {
+    const operationId = await call.capabilities.call(VARIN_RUNTIME_TOOLS_CAPABILITY, 'operationId', {});
+    if (typeof operationId !== 'string' || !operationId) throw new Error('Missing original Operation ID');
+    call.signal.throwIfAborted();
+    return execute(input, { ...call, operationId });
+  });
+}
+
+function registerTool<TInput extends JsonValue>(
+  context: VarinBrokeredHostContext,
+  descriptor: VarinExtensionServiceProvision,
+  execute: (input: TInput, call: VarinToolInvocationContext) => JsonValue | Promise<JsonValue>,
+): void {
   if (!descriptor.tool) throw new Error("Tool service declaration requires tool metadata");
   const inspection = parseVarinToolJson(descriptor);
   context.services.provide(descriptor, {

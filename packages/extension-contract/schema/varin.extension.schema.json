@@ -697,6 +697,9 @@
         "confirmation": {
           "const": "always"
         },
+        "resultMode": {
+          "const": "effect-report"
+        },
         "operation": {
           "enum": [
             "read",
@@ -743,6 +746,17 @@
         }
       },
       "allOf": [
+        {
+          "if": {
+            "required": ["resultMode"]
+          },
+          "then": {
+            "properties": {
+              "completion": { "const": "result" },
+              "operation": { "const": "effect" }
+            }
+          }
+        },
         {
           "if": {
             "properties": {

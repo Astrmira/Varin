@@ -13,9 +13,11 @@ import {
 } from '@varin/extension-host';
 import {
   parseVarinExtensionServiceProvision,
+  parseVarinToolEffectReport,
   parseVarinToolJson,
   type VarinExtensionServiceProvision,
   type VarinExtensionHostStateSnapshot,
+  type VarinToolEffectStatus,
 } from '@varin/extension-contract';
 import {
   evaluatePermissionSubjects,
@@ -30,11 +32,13 @@ import type { ThreadToolPreparation, AgentSettingsSnapshot } from '@varin/applic
 import type { KernelClient } from './kernel-client.js';
 import type {
   ExecutorOwner,
+  Effect,
   ExtensionToolBinding,
   HostToolCall,
   LaunchIntent,
   LaunchTool,
   Operation,
+  Outcome,
   Run,
 } from './protocol.generated.js';
 import {
@@ -53,6 +57,13 @@ import {
 } from './tool-invocation.js';
 const object = (v: unknown): v is Record<string, unknown> =>
   v !== null && typeof v === 'object' && !Array.isArray(v);
+
+const reportedEffects: Record<VarinToolEffectStatus, { outcome: Outcome; effect: Effect }> = {
+  applied: { outcome: 'succeeded', effect: 'confirmed' },
+  rejected: { outcome: 'failed', effect: 'none' },
+  partial: { outcome: 'failed', effect: 'partial' },
+  unknown: { outcome: 'indeterminate', effect: 'unknown' },
+};
 
 // Compatibility services remain bindable by frozen runs, but are not new model tools.
 function compatibilityOnlyTool(descriptor: VarinExtensionServiceProvision): boolean {
@@ -474,22 +485,31 @@ export async function retainExtensionTool(
             },
           );
           if (domainReceipt) return completeDomain(domainReceipt);
-          if (!validators.output()(output))
+          const reportsEffect = descriptor.tool!.resultMode === 'effect-report';
+          const report = reportsEffect ? parseVarinToolEffectReport(output) : null;
+          const data = report ? report.data : output;
+          const settlement = report && reportedEffects[report.status];
+          const readOnly = descriptor.tool!.operation === 'read';
+          const invalidReport = reportsEffect && !report;
+          if (invalidReport || !validators.output()(data))
             return {
               completion: {
                 kind: 'result',
-                outcome: descriptor.tool!.operation === 'read' ? 'failed' : 'indeterminate',
-                effect: descriptor.tool!.operation === 'read' ? 'none' : 'unknown',
-                content: { data: { error: 'extension_tool_output_schema_invalid', output }, parts },
+                outcome: readOnly || (settlement && settlement.effect !== 'unknown') ? 'failed' : 'indeterminate',
+                // A bad result payload can fail the tool without erasing its separately reported effect.
+                effect: settlement ? settlement.effect : readOnly ? 'none' : 'unknown',
+                content: { data: { error: invalidReport ? 'extension_tool_effect_report_invalid' : 'extension_tool_output_schema_invalid', output }, parts },
               },
               executor_stopped: true,
             };
           return completeDomain({
             completion: {
               kind: 'result',
-              outcome: 'succeeded',
-              effect: descriptor.tool!.operation === 'read' ? 'none' : 'confirmed',
-              content: { data: output, parts: [] },
+              ...(settlement || {
+                outcome: 'succeeded',
+                effect: readOnly ? 'none' : 'confirmed',
+              }),
+              content: { data, parts: [] },
             },
             executor_stopped: true,
           });

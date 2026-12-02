@@ -130,7 +130,20 @@ presentation parts. `call.output`, like `call.tools`, requires the reviewed Host
 capability and a live invocation. The original completion retains one `{ data, parts }` body; a returned
 JSON object that resembles a media descriptor remains ordinary data. Accepted parts survive
 callback or output-schema failure with the actual failure receipt. Producers cannot author
-storage references, source identity, outcome, effect or stop evidence through this callback.
+storage references, source identity, or executor stop evidence through this callback.
+
+An external write tool can opt into `resultMode: "effect-report"` with `operation: "effect"` and
+`completion: "result"`. Register it with `provideEffectTool` and grant its Host entrypoint
+`runtime.tools`. The callback receives the original `call.operationId`, which can be used to
+derive a provider idempotency key. Return `{ status, data }`, where the tool's `outputSchema`
+describes `data`. Use `applied` for an effect the provider confirms, `rejected` for a definitive
+failure with no write, `partial` for an incomplete write with confirmed effects, and `unknown`
+when the provider may have acted. A timeout after dispatch belongs to `unknown`. Include the
+provider's receipt and identifiers in `data` as available. The Host maps the report to an
+Operation result. Match the tool's declared action to the evidence it can obtain, such as
+handing a message to a provider for delivery.
+Set the package's Varin engine range to include only versions that support this result mode.
+
 Declarations support `completion: result` and independent `completion: job` with an explicit
 `lifetime: thread | environment`. A Job needs a trusted domain adapter that durably accepts the original
 invocation and owns its cancellation/recovery; returned extension JSON cannot create an execution owner

@@ -23,6 +23,10 @@
       "types": "./dist/locale.d.ts",
       "import": "./dist/locale.js"
     },
+    "./thread-content": {
+      "types": "./dist/thread-content.d.ts",
+      "import": "./dist/thread-content.js"
+    },
     "./settings-locales/*": {
       "types": "./dist/settings-locales/*.d.ts",
       "import": "./dist/settings-locales/*.js"
