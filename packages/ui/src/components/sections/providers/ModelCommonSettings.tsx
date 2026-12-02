@@ -1,6 +1,7 @@
 import React from 'react';
 import { MODEL_THINKING_EFFORTS, modelThinkingConfiguration, type ChannelModel } from '@varin/application-client';
 import { isModelThinkingConfiguration } from '@varin/protocol';
+import { Button } from '@/components/ui/button';
 import { Switch } from '@/components/ui/switch';
 import { Checkbox } from '@/components/ui/checkbox';
 import { useI18n, getCurrentIntlLocale } from '@/lib/i18n';
@@ -42,7 +43,21 @@ export function ModelCommonSettings({ model, disabled, onChange, group, children
       {children}
       {thinking.mode === 'levels' ? <div className="space-y-3">
         <ModelFieldLabel field="thinking">{t('settings.models.availableLevels')}</ModelFieldLabel>
-        <div className="flex flex-wrap gap-2">{MODEL_THINKING_EFFORTS.map(effort => <button key={effort} type="button" disabled={disabled} aria-pressed={thinking.levels.includes(effort)} onClick={() => onChange({ thinking: { ...thinking, levels: MODEL_THINKING_EFFORTS.filter(value => value === effort ? !thinking.levels.includes(value) : thinking.levels.includes(value)) } })} className={cn('rounded-lg border px-3 py-1.5 typography-meta transition-colors', thinking.levels.includes(effort) ? 'border-foreground/40 bg-foreground/10 text-foreground' : 'border-border/60 text-muted-foreground hover:bg-interactive-hover')}>{t(`settings.agents.thinking.${effort}`)}</button>)}</div>
+        <div className="flex flex-wrap gap-2">
+          {MODEL_THINKING_EFFORTS.map(effort => {
+            const selected = thinking.levels.includes(effort);
+            return <Button
+              key={effort}
+              type="button"
+              variant="ghost"
+              size="sm"
+              disabled={disabled}
+              aria-pressed={selected}
+              className={cn('rounded-lg border px-3', selected ? 'border-foreground/40 bg-foreground/10' : 'border-border/60 text-muted-foreground')}
+              onClick={() => onChange({ thinking: { ...thinking, levels: MODEL_THINKING_EFFORTS.filter(value => value === effort ? !selected : thinking.levels.includes(value)) } })}
+            >{t(`settings.agents.thinking.${effort}`)}</Button>;
+          })}
+        </div>
         {!thinking.levels.length ? <p role="alert" className="typography-micro text-destructive">{t('settings.models.chooseLevels')}</p> : null}
       </div> : null}
       {thinking.mode === 'budget' ? <SettingsFieldRow label={<ModelFieldLabel field="thinking">{t('settings.models.thinkingTokens')}</ModelFieldLabel>}><ModelAutoSaveField catalogField="thinking" type="number" min="1" step="1" aria-label={t('settings.models.thinkingTokens')} value={String(thinking.tokens)} disabled={disabled}
