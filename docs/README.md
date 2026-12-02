@@ -22,7 +22,6 @@ For contributing and local setup, see [CONTRIBUTING.md](../.github/CONTRIBUTING.
 | Trust boundaries, auth & privilege limits | [security.md](security.md) |
 | Local dev, build graph & verification | [development.md](development.md), [performance.md](performance.md) |
 | Proposed resource optimizations and rollout | [Host, kernel, client and distribution design](design/resource-optimization.md) |
-| Model guidance and cross-model acceptance plan | [Model guidance design](design/model-guidance.md) |
 | Real-environment acceptance checklist | [runtime-acceptance.md](runtime-acceptance.md) |
 | Deployment, managed hosts, parking, reverse proxy, backup, themes & extension authoring | [ops/README.md](ops/README.md) |
 
