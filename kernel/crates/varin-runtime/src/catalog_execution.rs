@@ -2430,6 +2430,7 @@ impl Catalog {
                 visible["atMs"] = json!(observations::wall_time_ms()?);
                   super::bot_work_events::completed(&tx, &run)?;
                 event(&tx, run_id, run.revision, "run.changed", visible)?;
+                super::extension_effect_rules::accept_for_run(&tx, &run)?;
                 goals::settle_run(&tx, &run)?;
             }
         }

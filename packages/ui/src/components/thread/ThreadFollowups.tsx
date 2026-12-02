@@ -18,6 +18,7 @@ import { ThreadFollowupOccurrenceDetails } from './ThreadFollowupOccurrenceDetai
 function jobSubjectLabel(subject: HostJobSubject): string {
   if (subject.kind === 'workspace') return `${subject.workspaceId} · ${subject.subjectId}`;
   if (subject.kind === 'environment_forward') return `${subject.hostId} · ${subject.serviceHost}:${subject.servicePort}`;
+  if (subject.kind === 'extension_effect') return subject.serviceId;
   return `${subject.endpoint.server} · local dispatch ${subject.dispatchId}`;
 }
 

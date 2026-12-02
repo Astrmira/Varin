@@ -222,8 +222,8 @@ export class PluginEventSources {
       await this.#checkConnection(declaration, held, flight.identity.source);
       const checkpoint = await this.catalog.eventSourceCheckpoint(flight.identity, held.context.signal);
       held.allowReceive();
-      if (declaration.declaration.credentials === 'required') unrestricted = this.credentials.bindEventReceiver(
-        held.scope, flight.identity.source.connectionId, flight.identity.source.accountId);
+      if (declaration.declaration.credentials === 'required') unrestricted = this.credentials.bindConnectionRead(
+        held.scope, { connectionId: flight.identity.source.connectionId, accountId: flight.identity.source.accountId });
       const status: FollowupEventSourceStatus = { code: 'connecting', message: null,
         coverage: declaration.declaration.recovery === 'realtime' ? { kind: 'from', fromMs: Date.now() } : checkpoint.status?.coverage ?? null,
         lastConnectedAtMs: checkpoint.status?.lastConnectedAtMs ?? null };

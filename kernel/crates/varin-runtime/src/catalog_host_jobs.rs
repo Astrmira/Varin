@@ -9,6 +9,8 @@ pub(super) const PENDING_JOB: &str = "json_extract(body,'$.host_job') IS NOT NUL
     OR coalesce(json_extract(body,'$.external_receipt.executor_stopped'),0)=0
     OR json_extract(body,'$.phase')!='terminal'
     OR (json_extract(body,'$.host_job.mcpTask') IS NOT NULL AND json_extract(body,'$.host_job.mcpTask.resultRef') IS NULL))";
+pub(super) const PENDING_EXTENSION_EFFECT: &str = "json_extract(body,'$.host_job.binding.domain')='extension.effect'
+    AND (coalesce(json_extract(body,'$.external_receipt.executor_stopped'),0)=0 OR json_extract(body,'$.phase')!='terminal')";
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
@@ -26,6 +28,10 @@ pub struct McpEndpoint {
     deny_unknown_fields
 )]
 pub enum HostJobSubject {
+    ExtensionEffect {
+        extension_id: String,
+        service_id: String,
+    },
     EnvironmentForward {
         host_id: String,
         host_epoch: String,
@@ -115,6 +121,26 @@ pub struct HostJobLink {
     pub mcp_task: Option<McpTaskLink>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub code_exchange: Option<super::code_exchange_queue::CodeExchangeQueue>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub deferred_effect: Option<DeferredExtensionEffect>,
+}
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct DeferredExtensionEffect {
+    pub request_ref: Value,
+    pub claimed: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub rule: Option<super::extension_effect_rules::DeferredEffectRuleRevision>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub original_operation_id: Option<String>,
+    #[serde(default)]
+    pub reconciles: bool,
+}
+fn extension_effect_link<'a>(op: &'a Operation, binding: &HostJobBinding) -> Result<&'a HostJobLink> {
+    op.host_job.as_ref().filter(|job| &job.binding == binding
+        && op.execution_owner.as_ref() == Some(&binding.execution_owner)
+        && matches!(binding.subject, HostJobSubject::ExtensionEffect { .. }))
+        .ok_or_else(|| RuntimeError::Conflict("Original deferred effect binding is unavailable".into()))
 }
 /// Public body projection. Durable records retain only the original content references.
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
@@ -188,6 +214,8 @@ impl HostJobPending {
                 tool_name: intent.call().name.clone(),
                 schema_version: intent.call().schema_version.clone(),
             }
+        } else if matches!(op.intent["kind"].as_str(), Some("extension_effect_rule" | "extension_effect_retry")) {
+            HostJobOrigin::User { key: op.id.clone() }
         } else {
             let intent: UserJobIntent = serde_json::from_value(op.intent)?;
             HostJobOrigin::User { key: intent.key }
@@ -404,6 +432,7 @@ impl Catalog {
                 mcp_holder_released: domain != "mcp.task",
                 mcp_task: None,
                 code_exchange: None,
+                deferred_effect: None,
             }),
             external_receipt: None,
             call_completion: None,
@@ -581,6 +610,9 @@ impl Catalog {
             None
         };
         match &binding.subject {
+            HostJobSubject::ExtensionEffect { .. } => {
+                return Err(RuntimeError::Conflict("Deferred effects are linked at acceptance".into()));
+            }
             HostJobSubject::EnvironmentForward {
                 host_id,
                 host_epoch,
@@ -685,6 +717,7 @@ impl Catalog {
             acceptance_ref: None,
             mcp_task: None,
             code_exchange: None,
+            deferred_effect: None,
         });
         op.revision += 1;
         put(&tx, "operations", &op.id, &op)?;
@@ -711,8 +744,57 @@ impl Catalog {
         prepared: result_content::PreparedOperationResult,
         task: Option<McpTaskState>,
     ) -> Result<Operation> {
+        self.accept_host_job_with_request(binding, prepared, task, None)
+    }
+    pub fn accept_deferred_extension_effect(
+        &mut self,
+        binding: HostJobBinding,
+        accepted: result_content::PreparedOperationResult,
+        request: result_content::PreparedOperationResult,
+        reconciles: bool,
+    ) -> Result<Operation> {
+        self.accept_host_job_with_request(binding, accepted, None, Some((request, reconciles, None)))
+    }
+    pub fn accept_deferred_extension_rule(
+        &mut self,
+        binding: HostJobBinding,
+        accepted: result_content::PreparedOperationResult,
+        request: result_content::PreparedOperationResult,
+        reconciles: bool,
+        queued: result_content::PreparedOperationResult,
+        receipt: result_content::PreparedExternalReceipt,
+    ) -> Result<Operation> {
+        self.accept_host_job_with_request(binding, accepted, None, Some((request, reconciles, Some((queued, receipt)))))
+    }
+    fn accept_host_job_with_request(
+        &mut self,
+        binding: HostJobBinding,
+        prepared: result_content::PreparedOperationResult,
+        task: Option<McpTaskState>,
+        deferred: Option<(result_content::PreparedOperationResult, bool, Option<(
+            result_content::PreparedOperationResult, result_content::PreparedExternalReceipt,
+        )>)>,
+    ) -> Result<Operation> {
         let tx = self.db.transaction()?;
         let mut op: Operation = record(&tx, "operations", &binding.operation_id)?;
+        if op.host_job.is_none() && deferred.is_some() {
+            let tool = tool_content::ToolIntent::from_operation(&op)?;
+            let valid_subject = matches!(&binding.subject, HostJobSubject::ExtensionEffect { extension_id, service_id }
+                if !extension_id.is_empty() && !service_id.is_empty());
+            if !valid_subject || binding.domain != "extension.effect" || binding.domain_version != 1
+                || !matches!(&binding.execution_owner, ExecutorOwner::External { .. })
+                || op.execution_owner.as_ref() != Some(&binding.execution_owner)
+                || op.lifetime != Lifetime::Thread || tool.contract().completion != CompletionKind::Job
+                || tool.contract().read_only || op.cancel_requested || op.phase != OperationPhase::Running
+                || op.call_completion.is_some()
+            {
+                return Err(RuntimeError::Conflict("Deferred effect requires its original active tool Job".into()));
+            }
+            op.host_job = Some(HostJobLink {
+                binding: binding.clone(), acceptance_ref: None, mcp_holder_released: true,
+                mcp_task: None, code_exchange: None, deferred_effect: None,
+            });
+        }
         let linked = op.host_job.as_ref().ok_or_else(|| {
             RuntimeError::Conflict("Host domain intent was not dispatched".into())
         })?;
@@ -724,10 +806,11 @@ impl Catalog {
             ));
         }
         match (&binding.subject, &task) {
+            (HostJobSubject::ExtensionEffect { .. }, None) if deferred.is_some() => {}
             (
                 HostJobSubject::Workspace { .. } | HostJobSubject::EnvironmentForward { .. },
                 None,
-            ) => {}
+            ) if deferred.is_none() => {}
             (HostJobSubject::Mcp { .. }, Some(task))
                 if !task.task_id.is_empty()
                     && !task.created_at.is_empty()
@@ -740,6 +823,8 @@ impl Catalog {
         }
         if let Some(original) = &linked.acceptance_ref {
             if original != &prepared.reference
+                || linked.deferred_effect.as_ref().map(|plan| (&plan.request_ref, plan.reconciles))
+                    != deferred.as_ref().map(|(request, reconciles, _)| (&request.reference, *reconciles))
                 || linked
                     .mcp_task
                     .as_ref()
@@ -809,6 +894,12 @@ impl Catalog {
         }
         op.host_job.as_mut().expect("checked link").acceptance_ref =
             Some(prepared.reference.clone());
+        if let Some((deferred, reconciles, _)) = &deferred {
+            op.host_job.as_mut().expect("checked link").deferred_effect = Some(DeferredExtensionEffect {
+                request_ref: deferred.reference.clone(), claimed: false, rule: None,
+                original_operation_id: None, reconciles: *reconciles,
+            });
+        }
         op.handed_off = true;
         op.effect = Effect::Confirmed;
         op.revision += 1;
@@ -829,9 +920,49 @@ impl Catalog {
             "host_job.accepted",
             serde_json::to_value(&op)?,
         )?;
+        if let Some((_, _, Some((queued, receipt)))) = &deferred {
+            super::extension_effect_rules::set_rule_in(&tx, &op, None, true, queued)?;
+            op = execution_persistence::record_external_receipt_in(&tx, &op.id, receipt.receipt.clone(), true, false)?;
+        }
         tx.commit()?;
         self.release_unoccupied_resource_owner(&op.id)?;
         Ok(op)
+    }
+    pub fn deferred_extension_effect_request(&self, binding: &HostJobBinding) -> Result<result_content::ToolCompletionRead> {
+        let op = self.operation(&binding.operation_id)?;
+        let plan = extension_effect_link(&op, binding)?.deferred_effect.as_ref()
+            .ok_or_else(|| RuntimeError::Conflict("Deferred effect was never accepted".into()))?;
+        Ok(result_content::ToolCompletionRead {
+            completion: result_content::ToolCompletionMetadata::Result {
+                outcome: Outcome::Succeeded, effect: Effect::None, content_ref: plan.request_ref.clone(),
+            },
+            content: self.content.clone(),
+            _publication: self.content.begin_publication(),
+        })
+    }
+    /// Commit the uncertainty boundary before the Host can dispatch. No retry can claim it again.
+    pub fn claim_deferred_extension_effect(&mut self, binding: &HostJobBinding) -> Result<bool> {
+        let tx = self.db.transaction()?;
+        let mut op: Operation = record(&tx, "operations", &binding.operation_id)?;
+        let plan = extension_effect_link(&op, binding)?.deferred_effect.as_ref()
+            .ok_or_else(|| RuntimeError::Conflict("Deferred effect was never accepted".into()))?;
+        if plan.claimed || op.cancel_requested || op.phase == OperationPhase::Terminal {
+            return Ok(false);
+        }
+        let run: Run = record(&tx, "runs", &op.run_id)?;
+        let available: bool = tx.query_row("SELECT EXISTS(SELECT 1 FROM threads t JOIN branches b ON b.thread_id=t.id
+            WHERE t.id=?1 AND b.id=?2 AND t.deleted_at_ms IS NULL)", params![run.thread_id, run.branch_id], |row| row.get(0))?;
+        if !available || run.cancel_requested || run.state != RunState::Completed
+            || !super::extension_effect_rules::permits_claim(&tx, plan)?
+        {
+            return Ok(false);
+        }
+        op.host_job.as_mut().unwrap().deferred_effect.as_mut().unwrap().claimed = true;
+        op.revision += 1;
+        put(&tx, "operations", &op.id, &op)?;
+        event(&tx, &op.id, op.revision, "host_job.extension_effect_claimed", Value::Null)?;
+        tx.commit()?;
+        Ok(true)
     }
     pub fn update_mcp_task(
         &mut self,
@@ -1088,6 +1219,21 @@ impl Catalog {
         ))?;
         let rows = query.query_map([], |r| r.get::<_, String>(0))?;
         rows.map(|raw| Ok(serde_json::from_str(&raw?)?)).collect()
+    }
+    pub fn pending_deferred_extension_effects(&self) -> Result<Vec<(Operation, bool)>> {
+        let mut query = self.db.prepare_cached(&format!(
+            "WITH pending AS (SELECT body, run_id, rowid FROM operations INDEXED BY pending_extension_effects
+             WHERE {PENDING_EXTENSION_EFFECT})
+             SELECT pending.body, (json_extract(pending.body,'$.cancel_requested')=1
+                OR json_extract(runs.body,'$.cancel_requested')=1 OR json_extract(runs.body,'$.state')='cancelled') AS cancelled
+             FROM pending JOIN runs ON pending.run_id=runs.id
+             WHERE cancelled OR json_extract(runs.body,'$.state') IN ('completed','failed') ORDER BY pending.rowid"
+        ))?;
+        let rows = query.query_map([], |row| Ok((row.get::<_, String>(0)?, row.get::<_, bool>(1)?)))?;
+        rows.map(|row| {
+            let (body, cancelled) = row?;
+            Ok((serde_json::from_str(&body)?, cancelled))
+        }).collect()
     }
     pub fn record_host_job_terminal(
         &mut self,

@@ -278,6 +278,8 @@ export function registerThreadRoutes(app: Express, adapter: ThreadAdapter, requi
     'input/edit': ['inputId', 'expectedRevision', 'text', 'images', 'skills', 'contentReferences', 'contentReferenceOccurrences'], 'input/cancel': ['inputId', 'expectedRevision'],
     'input/send-now': ['inputId', 'expectedRevision', 'expectedRunId'],
     run: ['runId'], 'run/cancel': ['runId'], 'run/resume': ['runId', 'waitId'], 'run/retry-preparation': ['runId'], operation: ['operationId'], 'operation/cancel': ['operationId'], events: ['cursor'],
+    'operation/effect-rule': ['operationId'], 'operation/effect-rule/set': ['operationId', 'enabled', 'expectedRevision'], 'operation/effect-reconcile': ['operationId'],
+    'operation/effect-retry': ['operationId'],
   };
   fields['operation/calls'] = ['operationId'];
   fields['operation/retrieval-trace'] = ['operationId', 'headId', 'beforeId'];
@@ -782,6 +784,14 @@ export function registerThreadRoutes(app: Express, adapter: ThreadAdapter, requi
     return adapter.runtime.toolCalls(operationId, signal);
   });
   post('operation/cancel', 'write', body => adapter.cancelOperation(text(body.operationId)));
+  post('operation/effect-rule', 'read', (body, signal) => adapter.extensionEffectRule(text(body.operationId), signal));
+  post('operation/effect-rule/set', 'write', (body, signal) => {
+    if (typeof body.enabled !== 'boolean') throw new Error('Rule enabled state is required');
+    return adapter.setExtensionEffectRule(text(body.operationId), body.enabled,
+      body.expectedRevision === undefined ? undefined : revision(body.expectedRevision), signal);
+  });
+  post('operation/effect-reconcile', 'write', (body, signal) => adapter.reconcileExtensionEffect(text(body.operationId), signal));
+  post('operation/effect-retry', 'write', (body, signal) => adapter.retryExtensionEffect(text(body.operationId), signal));
   post('operation/retrieval-file', 'read', (body, signal) => adapter.retrievalFileTarget(text(body.operationId), text(body.itemId), text(body.path), signal));
   post('operation/retrieval-trace', 'read', (body, signal) => adapter.retrievalTrace(text(body.operationId),
     body.beforeId === undefined ? undefined : { headId: text(body.headId), beforeId: text(body.beforeId) }, signal));

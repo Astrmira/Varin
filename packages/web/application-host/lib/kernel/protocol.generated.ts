@@ -178,6 +178,9 @@ import type {
   HostJobSource,
   HostJobLink,
   HostJobBeginParams,
+  DeferredExtensionEffect,
+  DeferredEffectRuleRevision,
+  DeferredEffectRuleState,
   CodeExchangeQueue,
   HostJobAcceptParams,
   HostJobTerminalParams,
@@ -836,6 +839,9 @@ export type {
   HostJobSource,
   HostJobLink,
   HostJobBeginParams,
+  DeferredExtensionEffect,
+  DeferredEffectRuleRevision,
+  DeferredEffectRuleState,
   CodeExchangeQueue,
   HostJobAcceptParams,
   HostJobTerminalParams,
@@ -1500,6 +1506,15 @@ export type KernelMethod =
   | "runtime.host_job.code_exchange.pending"
   | "runtime.host_job.user"
   | "runtime.host_job.accept"
+  | "runtime.host_job.deferred.accept"
+  | "runtime.host_job.deferred.rule.inspect"
+  | "runtime.host_job.deferred.rule.set"
+  | "runtime.host_job.deferred.retry"
+  | "runtime.host_job.deferred.artifacts.freeze"
+  | "runtime.host_job.deferred.artifacts.restore"
+  | "runtime.host_job.deferred.pending"
+  | "runtime.host_job.deferred.request"
+  | "runtime.host_job.deferred.claim"
   | "runtime.host_job.sources"
   | "runtime.host_job.pending"
   | "runtime.host_job.acceptance"
@@ -2557,6 +2572,33 @@ export interface ComputerScope {
   currentRunId: string | null;
   currentRootRunId: string | null;
   canExecute: boolean;
+}
+
+export interface HostJobDeferredAcceptParams {
+  binding: HostJobBinding;
+  request: unknown;
+  reconciles?: boolean;
+  rule?: unknown;
+  attachments?: Attachment[];
+}
+
+export interface HostJobDeferredRuleInspectParams {
+  operationId: string;
+}
+
+export interface HostJobDeferredRuleSetParams {
+  operationId: string;
+  expectedRevision?: number;
+  enabled: boolean;
+}
+
+export interface DeferredArtifactFreezeParams {
+  selections: unknown[];
+}
+
+export interface DeferredArtifactRestoreParams {
+  runId: string;
+  selections: unknown[];
 }
 
 export interface CodeExchangeQueueParams {
@@ -5224,6 +5266,15 @@ export type KernelMethodParams = {
   "runtime.host_job.code_exchange.pending": KernelEmptyParams;
   "runtime.host_job.user": HostJobUserParams;
   "runtime.host_job.accept": HostJobAcceptParams;
+  "runtime.host_job.deferred.accept": HostJobDeferredAcceptParams;
+  "runtime.host_job.deferred.rule.inspect": HostJobDeferredRuleInspectParams;
+  "runtime.host_job.deferred.rule.set": HostJobDeferredRuleSetParams;
+  "runtime.host_job.deferred.retry": HostJobDeferredRuleInspectParams;
+  "runtime.host_job.deferred.artifacts.freeze": DeferredArtifactFreezeParams;
+  "runtime.host_job.deferred.artifacts.restore": DeferredArtifactRestoreParams;
+  "runtime.host_job.deferred.pending": KernelEmptyParams;
+  "runtime.host_job.deferred.request": HostJobBeginParams;
+  "runtime.host_job.deferred.claim": HostJobBeginParams;
   "runtime.host_job.sources": RunParams;
   "runtime.host_job.pending": KernelEmptyParams;
   "runtime.host_job.acceptance": OperationParams;
@@ -6809,6 +6860,87 @@ export type KernelRequest =
       id: string;
       method: "runtime.host_job.accept";
       params: HostJobAcceptParams;
+      epoch?: string;
+      grantId?: string;
+    }
+  | {
+      v: typeof KERNEL_PROTOCOL_VERSION;
+      kind: "request";
+      id: string;
+      method: "runtime.host_job.deferred.accept";
+      params: HostJobDeferredAcceptParams;
+      epoch?: string;
+      grantId?: string;
+    }
+  | {
+      v: typeof KERNEL_PROTOCOL_VERSION;
+      kind: "request";
+      id: string;
+      method: "runtime.host_job.deferred.rule.inspect";
+      params: HostJobDeferredRuleInspectParams;
+      epoch?: string;
+      grantId?: string;
+    }
+  | {
+      v: typeof KERNEL_PROTOCOL_VERSION;
+      kind: "request";
+      id: string;
+      method: "runtime.host_job.deferred.rule.set";
+      params: HostJobDeferredRuleSetParams;
+      epoch?: string;
+      grantId?: string;
+    }
+  | {
+      v: typeof KERNEL_PROTOCOL_VERSION;
+      kind: "request";
+      id: string;
+      method: "runtime.host_job.deferred.retry";
+      params: HostJobDeferredRuleInspectParams;
+      epoch?: string;
+      grantId?: string;
+    }
+  | {
+      v: typeof KERNEL_PROTOCOL_VERSION;
+      kind: "request";
+      id: string;
+      method: "runtime.host_job.deferred.artifacts.freeze";
+      params: DeferredArtifactFreezeParams;
+      epoch?: string;
+      grantId?: string;
+    }
+  | {
+      v: typeof KERNEL_PROTOCOL_VERSION;
+      kind: "request";
+      id: string;
+      method: "runtime.host_job.deferred.artifacts.restore";
+      params: DeferredArtifactRestoreParams;
+      epoch?: string;
+      grantId?: string;
+    }
+  | {
+      v: typeof KERNEL_PROTOCOL_VERSION;
+      kind: "request";
+      id: string;
+      method: "runtime.host_job.deferred.pending";
+      params: KernelEmptyParams;
+      epoch?: string;
+      grantId?: string;
+    }
+  | {
+      v: typeof KERNEL_PROTOCOL_VERSION;
+      kind: "request";
+      id: string;
+      method: "runtime.host_job.deferred.request";
+      params: HostJobBeginParams;
+      epoch?: string;
+      grantId?: string;
+    }
+  | {
+      v: typeof KERNEL_PROTOCOL_VERSION;
+      kind: "request";
+      id: string;
+      method: "runtime.host_job.deferred.claim";
+      params: HostJobBeginParams;
       epoch?: string;
       grantId?: string;
     }

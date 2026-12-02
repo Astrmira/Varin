@@ -631,6 +631,13 @@ export interface ThreadAttachmentsAPI {
   upload(identity: ThreadIdentity, request: ThreadAttachmentUpload, signal?: AbortSignal): Promise<import('@varin/protocol').Attachment>;
   read(identity: ThreadIdentity, request: { ref: string }, signal?: AbortSignal): Promise<Blob>;
 }
+
+export interface ThreadExtensionEffectsAPI {
+  rule(operationId: string, signal?: AbortSignal): Promise<import('@varin/protocol').DeferredEffectRuleState | null>;
+  setRule(operationId: string, enabled: boolean, expectedRevision?: number): Promise<import('@varin/protocol').DeferredEffectRuleState>;
+  reconcile(operationId: string, signal?: AbortSignal): Promise<Operation>;
+  retry(operationId: string): Promise<{ operationId: string }>;
+}
 export interface ThreadsAPI {
   sessionOwner?(): Promise<import('./transport/runtime-switch.js').HostSessionOwner | null>;
   workflows?: import('./thread-workflows.js').ThreadWorkflowsAPI;
@@ -709,6 +716,7 @@ export interface ThreadsAPI {
   operation(operationId: string): Promise<Operation>;
   toolCalls(operationId: string, signal?: AbortSignal): Promise<import('@varin/protocol').OperationCallSummary[]>;
   cancelOperation(operationId: string): Promise<OperationCancellationReceipt>;
+  extensionEffects?: ThreadExtensionEffectsAPI;
   retrievalTrace(operationId: string, cursor?: { headId: string; beforeId: string }, signal?: AbortSignal): Promise<ThreadRetrievalTrace>;
   retrievalFileTarget(operationId: string, itemId: string, path: string, signal?: AbortSignal): Promise<ThreadFileTarget>;
   decidePermission(input: ThreadIdentity & { operationId: string; permissionId: string; decision: 'allow_once' | 'allow_always' | 'deny' }): Promise<Operation>;

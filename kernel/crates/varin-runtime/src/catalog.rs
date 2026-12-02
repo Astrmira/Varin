@@ -54,7 +54,7 @@ pub enum RuntimeError {
 }
 type Result<T> = std::result::Result<T, RuntimeError>;
 const LEGACY_FAILED_RESULT: &str = "json_extract(body,'$.phase')='terminal' AND json_extract(body,'$.outcome')='failed' AND json_extract(body,'$.effect')='none' AND json_extract(body,'$.execution_owner.kind')='kernel' AND json_extract(body,'$.call_completion') IS NULL";
-pub(crate) const FORMAT: i64 = 104;
+pub(crate) const FORMAT: i64 = 105;
 fn sql_number(value: u64) -> Result<i64> {
     i64::try_from(value).map_err(|_| RuntimeError::Invalid("integer exceeds catalog range".into()))
 }
@@ -190,6 +190,7 @@ pub fn format_preflight(root: &Path) -> Result<Value> {
 
 fn check_catalog_schema(db: &Connection, version: i64) -> Result<()> {
     threads::check_format(db)?;
+    if version >= 105 { extension_effect_rules::check_format(db)?; }
     if version >= 102 { db.prepare("SELECT thread_id,model FROM thread_model_preferences")?; }
     if version >= 101 { branch_workspace::check_format(db)?; }
     if version >= 99 { event_scope::check_format(db)?; }
@@ -299,6 +300,8 @@ fn initialize_metadata(
     tx.execute_batch(&format!("CREATE INDEX IF NOT EXISTS unsettled_managed_processes ON operations(id) WHERE {}", managed_process::UNSETTLED_MANAGED_PROCESS))?;
     // Product discovery and Bot ancestry need only memory-work owners, not every retained tool.
     tx.execute_batch(&format!("CREATE INDEX IF NOT EXISTS pending_host_jobs ON operations(run_id) WHERE {}", host_jobs::PENDING_JOB))?;
+    tx.execute_batch(&format!("CREATE INDEX IF NOT EXISTS pending_extension_effects ON operations(run_id) WHERE {}", host_jobs::PENDING_EXTENSION_EFFECT))?;
+    if version == 0 { extension_effect_rules::initialize(&tx)?; }
     tx.execute_batch("CREATE INDEX IF NOT EXISTS thread_memory_operations ON operations(run_id) WHERE json_extract(body,'$.intent.kind')='memory_work_v1'")?;
     tx.execute_batch("CREATE INDEX IF NOT EXISTS pending_code_exchange_jobs ON operations(run_id) WHERE json_extract(body,'$.host_job.binding.domain')='collaboration.code' AND (coalesce(json_extract(body,'$.external_receipt.executor_stopped'),0)=0 OR json_extract(body,'$.phase')!='terminal')")?;
     tx.execute_batch(&format!("CREATE INDEX IF NOT EXISTS pending_waits_by_event ON waits(json_extract(body,'$.subject'),json_extract(body,'$.kind')) WHERE {PENDING_WAIT}"))?;
@@ -911,6 +914,7 @@ impl Catalog {
             serde_json::to_value(&run)?,
         )?;
         if run.state.terminal() {
+            extension_effect_rules::accept_for_run(&tx, &run)?;
             goals::settle_run(&tx, &run)?;
         }
         tx.commit()?;
@@ -2302,6 +2306,8 @@ mod ingress;
 
 #[path = "catalog_host_jobs.rs"]
 pub mod host_jobs;
+#[path = "catalog_extension_effect_rules.rs"]
+pub mod extension_effect_rules;
 #[path = "catalog_code_exchange_queue.rs"]
 pub mod code_exchange_queue;
 

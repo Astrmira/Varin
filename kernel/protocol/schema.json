@@ -528,6 +528,9 @@
   "HostJobPending",
   "HostJobOrigin",
   "HostJobLink",
+  "DeferredExtensionEffect",
+  "DeferredEffectRuleRevision",
+  "DeferredEffectRuleState",
   "CodeExchangeQueue",
   "HostJobBeginParams",
   "HostJobBinding",
@@ -1406,6 +1409,15 @@
     "runtime.host_job.code_exchange.pending": "KernelEmptyParams",
     "runtime.host_job.user": "HostJobUserParams",
     "runtime.host_job.accept": "HostJobAcceptParams",
+    "runtime.host_job.deferred.accept": "HostJobDeferredAcceptParams",
+    "runtime.host_job.deferred.rule.inspect": "HostJobDeferredRuleInspectParams",
+    "runtime.host_job.deferred.rule.set": "HostJobDeferredRuleSetParams",
+    "runtime.host_job.deferred.retry": "HostJobDeferredRuleInspectParams",
+    "runtime.host_job.deferred.artifacts.freeze": "DeferredArtifactFreezeParams",
+    "runtime.host_job.deferred.artifacts.restore": "DeferredArtifactRestoreParams",
+    "runtime.host_job.deferred.pending": "KernelEmptyParams",
+    "runtime.host_job.deferred.request": "HostJobBeginParams",
+    "runtime.host_job.deferred.claim": "HostJobBeginParams",
     "runtime.host_job.sources": "RunParams",
     "runtime.host_job.pending": "KernelEmptyParams",
     "runtime.host_job.acceptance":"OperationParams",
@@ -2159,6 +2171,7 @@
     "HostJobLink": {
       "fields": {
         "codeExchange": {"type":"CodeExchangeQueue","optional":true},
+        "deferredEffect": {"type":"DeferredExtensionEffect","optional":true},
         "mcpHolderReleased": {
           "type": "boolean"
         },
@@ -2176,6 +2189,14 @@
       "rustType": "varin_runtime::catalog::host_jobs::HostJobLink"
     },
     "HostJobBeginParams": {"fields":{"binding":{"type":"HostJobBinding"}}},
+    "DeferredExtensionEffect": {"fields":{"requestRef":{"type":"unknown"},"claimed":{"type":"boolean"},"reconciles":{"type":"boolean","optional":true},"rule":{"type":"DeferredEffectRuleRevision","optional":true},"originalOperationId":{"type":"string","optional":true}},"rustType":"varin_runtime::catalog::host_jobs::DeferredExtensionEffect"},
+    "DeferredEffectRuleRevision": {"fields":{"id":{"type":"string"},"revision":{"type":"number"}},"rustType":"varin_runtime::catalog::extension_effect_rules::DeferredEffectRuleRevision"},
+    "DeferredEffectRuleState": {"fields":{"id":{"type":"string"},"revision":{"type":"number"},"enabled":{"type":"boolean"}},"rustType":"varin_runtime::catalog::extension_effect_rules::DeferredEffectRuleState"},
+    "HostJobDeferredAcceptParams": {"fields":{"binding":{"type":"HostJobBinding"},"request":{"type":"unknown"},"reconciles":{"type":"boolean","optional":true},"rule":{"type":"unknown","optional":true},"attachments":{"type":"Attachment[]","optional":true}}},
+    "HostJobDeferredRuleInspectParams": {"fields":{"operationId":{"type":"string"}}},
+    "HostJobDeferredRuleSetParams": {"fields":{"operationId":{"type":"string"},"expectedRevision":{"type":"number","optional":true},"enabled":{"type":"boolean"}}},
+    "DeferredArtifactFreezeParams": {"fields":{"selections":{"type":"unknown[]"}}},
+    "DeferredArtifactRestoreParams": {"fields":{"runId":{"type":"string"},"selections":{"type":"unknown[]"}}},
     "CodeExchangeQueue": {"fields":{
       "requestRef":{"type":"unknown"},"targetThreadId":{"type":"string"},"targetBranchId":{"type":"string"},
       "afterRunId":{"type":"string | null"},"externalOperationId":{"type":"string | null"},"started":{"type":"boolean"}
@@ -2419,7 +2440,7 @@
     "BranchDeleteParams": {"raw":"export interface BranchDeleteParams { threadId: string; branchId: string; key: string; }", "rustType":"varin_runtime::catalog::threads::BranchDelete"},
     "ThreadReadPositionParams": {"raw":"export interface ThreadReadPositionParams { threadId: string; key: string; throughCursor: number; }", "rustType":"varin_runtime::catalog::threads::ThreadRead"},
     "ThreadSummary": {"fields":{"model_preference":{"type":"ThreadModelPreference","optional":true},"creation_identity_known":{"type":"boolean","optional":true},"principal_id":{"type":"string | null","optional":true},"agent_code":{"type":"string","optional":true},"parent_thread_id":{"type":"string | null"},"main_branch_id":{"type":"string"},"title":{"type":"string"},"title_mode":{"type":"'automatic' | 'manual'","optional":true},"revision":{"type":"number"},"created_at_ms":{"type":"number"},"updated_at_ms":{"type":"number"},"pinned":{"type":"boolean"},"archived":{"type":"boolean"},"deleted_at_ms":{"type":"number | null"},"activity_cursor":{"type":"number"},"read_cursor":{"type":"number"},"unread":{"type":"boolean"},"bot_id":{"type":"string | null"},"thread_id":{"type":"string"},"branches":{"type":"ThreadBranch[]"},"observer_project_ids":{"type":"Array<string | null>"},"avatar":{"type":"string","optional":true}}},
-    "AgentRuntimeStreamEvent": {"raw":"export type AgentRuntimeStreamEvent = ({v: $protocolVersion; kind: 'runtime-event'; kernelEpoch: string} & ({stream: 'durable'; cursor: number} | {stream: 'progress'; runId: string; threadId: string; branchId: string; requestId: string; streamId: string; sequence: number; event: unknown})) | {v: $protocolVersion; kind: 'runtime-event'; stream: 'resync'; cursor: number; kernelEpoch?: string; reason: string};"},
+    "AgentRuntimeStreamEvent": {"raw":"export type AgentRuntimeStreamEvent = ({v: $protocolVersion; kind: 'runtime-event'; kernelEpoch: string} & ({stream: 'durable'; cursor: number; deferredEffects?: boolean} | {stream: 'progress'; runId: string; threadId: string; branchId: string; requestId: string; streamId: string; sequence: number; event: unknown})) | {v: $protocolVersion; kind: 'runtime-event'; stream: 'resync'; cursor: number; kernelEpoch?: string; reason: string};"},
     "SourceMode": {"raw":"export type SourceMode = 'fixed_branch' | 'materialized' | 'live_root' | 'native_workspace';"},
     "LiveRoot": {"fields":{"hostId":{"type":"string"},"canonicalRoot":{"type":"string"},"rootId":{"type":"string"}}},
     "SourceToolsParams": {"fields":{"mode":{"type":"SourceMode"}}},
@@ -3213,10 +3234,10 @@
     "FamilyHistoryEntry": {"fields": {"id": {"type": "string"}, "parentId": {"type": "string | null"}, "sequence": {"type": "number"}, "runId": {"type": "string"}, "source": {"type": "string"}, "kind": {"type": "string"}, "assistantPhase": {"type": "'commentary' | 'final_answer'", "optional": true}, "assistantResponse": {"type": "string", "optional": true}, "body": {"type": "unknown | null"}, "preview": {"type": "string", "optional": true}, "bodyBytes": {"type": "number"}, "bodyTruncated": {"type": "boolean"}, "tool": {"type": "FamilyToolAssociation | null"}}},
     "FamilyRead": {"fields": {"threadId": {"type": "string"}, "branchId": {"type": "string"}, "runId": {"type": "string | null"}, "headId": {"type": "string | null"}, "anchor": {"type": "string"}, "items": {"type": "FamilyHistoryEntry[]"}, "nextCursor": {"type": "string | null"}, "scanned": {"type": "number"}, "scanComplete": {"type": "boolean"}, "hasEarlier": {"type": "boolean"}, "hasLater": {"type": "boolean"}}},
     "FamilyItem": {
-      "raw": "export interface FamilyItem { threadId: string; branchId: string; runId: string | null; headId: string | null; anchor: string; itemId: string; format: 'conversation_json'; text: string; offset: number; nextOffset: number | null; totalBytes: number }"
+      "raw": "export interface FamilyItem { threadId: string; branchId: string; runId: string | null; headId: string | null; anchor: string; itemId: string; source?: HistorySource; kind?: string; attachments?: Attachment[]; format: 'conversation_json'; text: string; offset: number; nextOffset: number | null; totalBytes: number }"
     },
     "HostJobSubject": {
-      "raw": "export type HostJobSubject = {kind:'workspace';workspaceId:string;subjectId:string} | {kind:'mcp';endpoint:McpEndpoint;dispatchId:string} | {kind:'environment_forward';hostId:string;hostEpoch:string;target:SourceResourceOwner;serviceHost:string;servicePort:number};",
+      "raw": "export type HostJobSubject = {kind:'workspace';workspaceId:string;subjectId:string} | {kind:'mcp';endpoint:McpEndpoint;dispatchId:string} | {kind:'environment_forward';hostId:string;hostEpoch:string;target:SourceResourceOwner;serviceHost:string;servicePort:number} | {kind:'extension_effect';extensionId:string;serviceId:string};",
       "rustType": "varin_runtime::catalog::host_jobs::HostJobSubject"
     },
     "McpTaskStatus": {
@@ -3613,6 +3634,15 @@
     "runtime.host_job.code_exchange.pending": "Unfinished original file deliveries",
     "runtime.host_job.user": "Trusted Host research and original job authority",
     "runtime.host_job.accept": "Trusted Host research and original job authority",
+    "runtime.host_job.deferred.accept": "Original admitted extension tool Job and immutable dispatch request",
+    "runtime.host_job.deferred.rule.inspect": "Authenticated original extension tool Job rule",
+    "runtime.host_job.deferred.rule.set": "Authenticated original approved Job and exact rule revision",
+    "runtime.host_job.deferred.retry": "User-authorized second attempt for the original extension Job with confirmed no effect",
+    "runtime.host_job.deferred.artifacts.freeze": "Freeze an authorized history selection independently of transport epoch",
+    "runtime.host_job.deferred.artifacts.restore": "Rebind a stored extension artifact selection to the current reader epoch",
+    "runtime.host_job.deferred.pending": "Trusted Host pending extension effects ready to settle",
+    "runtime.host_job.deferred.request": "Exact extension effect Job binding",
+    "runtime.host_job.deferred.claim": "Exact extension effect Job binding and successful source Run",
     "runtime.host_job.sources": "Accepted original Jobs readable by an actual observer Run",
     "runtime.host_job.pending": "Trusted Host research and original job authority",
     "runtime.host_job.acceptance":"Original durable Job acceptance body",

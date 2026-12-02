@@ -2,11 +2,10 @@ import React, { act } from 'react';
 import { createRoot, type Root } from 'react-dom/client';
 import { parseHTML } from 'linkedom';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
-import type { ScheduledTask, ThreadFamilyAPI } from '@varin/application-client';
+import { readThreadRunReply, type ScheduledTask, type ThreadFamilyAPI } from '@varin/application-client';
 import type { CalendarOccurrence, FamilyHistoryEntry } from '@varin/protocol';
 import { BotSchedulePane } from './BotSchedulePane';
 import { BotPanelContext, type BotPanelModel } from './botPanelModel';
-import { readCalendarReply } from './calendarReply';
 
 const state = vi.hoisted(() => ({ page: vi.fn(), reveal: vi.fn() }));
 vi.mock('@/stores/useUIStore', () => ({
@@ -105,7 +104,7 @@ it('joins only the original final reply across pages and reads an unabridged lon
   const item = vi.fn().mockResolvedValueOnce({ text: '{"content":{"kind":"text","text":"- **Original', nextOffset: 45 })
     .mockResolvedValueOnce({ text: ' Markdown**"}}', nextOffset: null });
   const signal = new AbortController().signal;
-  const reply = await readCalendarReply({ read, item } as unknown as ThreadFamilyAPI, selected, 'specific-run', signal);
+  const reply = await readThreadRunReply({ read, item } as unknown as ThreadFamilyAPI, selected, 'specific-run', signal);
   expect(reply.flatMap(value => value.parts)).toEqual([{ kind: 'text', text: '## Result' }, { kind: 'text', text: '- **Original Markdown**' }]);
   expect(read).toHaveBeenCalledWith(selected, expect.objectContaining({ runId: 'specific-run', branchId: selected.branchId, cursor: 'earlier' }), signal);
   expect(item).toHaveBeenLastCalledWith(selected, expect.objectContaining({ runId: 'specific-run', anchor: 'fixed', itemId: 'tail', offset: 45 }), signal);

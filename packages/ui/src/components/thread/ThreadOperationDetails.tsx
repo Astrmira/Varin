@@ -1,10 +1,11 @@
-import React from 'react';
-import type { ThreadIdentity, ThreadSnapshot, ThreadsAPI } from '@varin/application-client';
-import type { InferenceBinding, InferenceReceipt } from '@varin/protocol';
+import React, { useEffect, useState } from 'react';
+import type { ThreadExtensionEffectsAPI, ThreadIdentity, ThreadSnapshot, ThreadsAPI } from '@varin/application-client';
+import type { DeferredEffectRuleState, InferenceBinding, InferenceReceipt } from '@varin/protocol';
 import { Button } from '@/components/ui/button';
 import { ThreadOutput } from './ThreadMedia';
 import { useI18n } from '@/lib/i18n';
 import { canCancelOperation, type QuestionScope } from './threadOperations';
+import { savedDelivery } from './ThreadPermission';
 
 const operationCancelLabel = (operation: ThreadSnapshot['operations'][number]): string => {
   if ((operation.intent as { kind?: string } | null)?.kind === 'inference_request_v1') return 'Stop inference request';
@@ -102,9 +103,80 @@ function McpResourceStatus({ operation }: { operation: ThreadSnapshot['operation
 }
 
 
+export function ExtensionEffectControls({ api, operation, pending }: {
+  api: ThreadExtensionEffectsAPI; operation: ThreadSnapshot['operations'][number]; pending: boolean;
+}) {
+  const { t } = useI18n();
+  const [rule, setRule] = useState<DeferredEffectRuleState | null>();
+  const [confirm, setConfirm] = useState<'rule' | 'retry'>();
+  const [busy, setBusy] = useState(false);
+  const [status, setStatus] = useState<'unknown' | 'verified' | 'retryQueued' | 'error'>();
+  useEffect(() => {
+    const loading = new AbortController();
+    void api.rule(operation.id, loading.signal).then(setRule, () => {
+      if (!loading.signal.aborted) setStatus('error');
+    });
+    return () => loading.abort();
+  }, [api, operation.id]);
+  const toggle = async (enabled: boolean) => {
+    setBusy(true);
+    setStatus(undefined);
+    try { setRule(await api.setRule(operation.id, enabled, rule?.revision)); setConfirm(undefined); }
+    catch {
+      setStatus('error');
+      const current = await api.rule(operation.id).catch(() => undefined);
+      if (current !== undefined) setRule(current);
+    } finally { setBusy(false); }
+  };
+  const reconcile = async () => {
+    setBusy(true);
+    setStatus(undefined);
+    try { setStatus((await api.reconcile(operation.id)).effect === 'unknown' ? 'unknown' : 'verified'); }
+    catch { setStatus('error'); }
+    finally { setBusy(false); }
+  };
+  const retry = async () => {
+    setBusy(true);
+    setStatus(undefined);
+    try { await api.retry(operation.id); setConfirm(undefined); setStatus('retryQueued'); }
+    catch { setStatus('error'); }
+    finally { setBusy(false); }
+  };
+  const disabled = pending || busy;
+  const reconcilable = operation.host_job?.deferredEffect?.reconciles && operation.external_receipt?.executor_stopped
+    && operation.effect === 'unknown' && status !== 'verified';
+  const retryable = operation.external_receipt?.executor_stopped && operation.outcome === 'failed'
+    && operation.effect === 'none' && status !== 'retryQueued';
+  return <div className="space-y-2">
+    <div className="flex flex-wrap gap-2">
+      {rule !== undefined && !confirm && <Button type="button" size="sm" variant="outline" disabled={disabled}
+        onClick={() => rule?.enabled ? void toggle(false) : setConfirm('rule')}>
+        {t(rule?.enabled ? 'thread.effectRule.stop' : 'thread.effectRule.start')}
+      </Button>}
+      {reconcilable && <Button type="button" size="sm" variant="outline" disabled={disabled}
+        onClick={() => void reconcile()}>{t('thread.effectRule.reconcile')}</Button>}
+      {retryable && !confirm && <Button type="button" size="sm" variant="outline" disabled={disabled}
+        onClick={() => setConfirm('retry')}>{t('thread.effectRule.retry')}</Button>}
+    </div>
+    {confirm && <div className="space-y-2">
+      <p>{t(confirm === 'rule' ? 'thread.effectRule.confirm' : 'thread.effectRule.confirmRetry')}</p>
+      <div className="flex flex-wrap gap-2">
+        <Button type="button" size="sm" autoFocus disabled={disabled} onClick={() => confirm === 'rule' ? void toggle(true) : void retry()}>
+          {t(confirm === 'rule' ? 'thread.effectRule.enable' : 'thread.effectRule.retry')}
+        </Button>
+        <Button type="button" size="sm" variant="ghost" disabled={disabled} onClick={() => setConfirm(undefined)}>{t('thread.effectRule.back')}</Button>
+      </div>
+    </div>}
+    {status && <p role={status === 'error' ? 'alert' : 'status'}>
+      {t(status === 'error' ? 'thread.effectRule.error' : status === 'unknown' ? 'thread.effectRule.unknown'
+        : status === 'retryQueued' ? 'thread.effectRule.retryQueued' : 'thread.effectRule.verified')}
+    </p>}
+  </div>;
+}
+
 export function ThreadOperationDetails({ api, identity, operation, readOnly, pending, waitingOn, questionScope, onCancel, onOpenTerminal }: {
   api: ThreadsAPI; identity: ThreadIdentity; operation: ThreadSnapshot['operations'][number]; readOnly: boolean; pending: boolean;
-  waitingOn?: string | null; questionScope?: QuestionScope; onCancel(): void; onOpenTerminal(): void;
+  waitingOn?: string | null; questionScope?: QuestionScope; onCancel(): void; onOpenTerminal?(): void;
 }) {
   const { t } = useI18n();
   return <div className="space-y-3 break-words typography-meta">
@@ -113,12 +185,38 @@ export function ThreadOperationDetails({ api, identity, operation, readOnly, pen
     <McpTaskStatus operation={operation} />
     <McpResourceStatus operation={operation} />
     {operation.host_job?.mcpTaskResult && <ThreadOutput api={api} identity={identity} holder={{ kind: 'operation', operationId: operation.id, output: 'mcp_task_result' }} output={operation.host_job.mcpTaskResult} messageId={operation.id} />}
-    {!readOnly && api.processes && operation.executor === 'process_spawn' && operation.call_completion?.kind === 'job_accepted'
+    {!readOnly && onOpenTerminal && api.processes && operation.executor === 'process_spawn' && operation.call_completion?.kind === 'job_accepted'
       && (operation.intent as { call?: { arguments?: { mode?: string } } } | null)?.call?.arguments?.mode === 'pty'
       && <Button variant="outline" size="sm" disabled={pending} onClick={onOpenTerminal}>Open process terminal</Button>}
     {operation.call_completion && operation.call_completion.kind !== 'not_dispatched' && operation.call_completion.content && <ThreadOutput api={api} identity={identity} holder={{ kind: 'operation', operationId: operation.id, output: 'completion' }} output={operation.call_completion.content} messageId={operation.id + ':completion'} />}
     {operation.result?.kind === 'output' && <ThreadOutput api={api} identity={identity} holder={{ kind: 'operation', operationId: operation.id, output: 'result' }} output={operation.result.output} messageId={operation.id + ':result'} />}
     {operation.external_receipt && <ThreadOutput api={api} identity={identity} holder={{ kind: 'operation', operationId: operation.id, output: 'external_receipt' }} output={operation.external_receipt.result} messageId={operation.id + ':receipt'} />}
+    {!readOnly && api.extensionEffects && operation.host_job?.deferredEffect && <ExtensionEffectControls key={operation.id}
+      api={api.extensionEffects} operation={operation} pending={pending} />}
     {!readOnly && canCancelOperation(operation, waitingOn, questionScope) && <Button variant="ghost" size="sm" disabled={pending} onClick={onCancel}>{operationCancelLabel(operation)}</Button>}
   </div>;
+}
+
+export function ThreadExternalEffects({ api, identity, operations, readOnly, pending, onCancel }: {
+  api: ThreadsAPI; identity: ThreadIdentity; operations: ThreadSnapshot['operations']; readOnly: boolean; pending: boolean;
+  onCancel(operationId: string): void;
+}) {
+  const { t } = useI18n();
+  const [open, setOpen] = useState(false);
+  const [selection, select] = useState<string>();
+  const effects = operations.filter(operation => operation.host_job?.deferredEffect && !savedDelivery(operation));
+  const selected = effects.find(operation => operation.id === selection);
+  if (!effects.length) return null;
+  return <details className="mx-auto max-w-3xl px-4 py-2 typography-meta" onToggle={event => setOpen(event.currentTarget.open)}>
+    <summary className="cursor-pointer">{t('thread.effectRule.actions')}</summary>
+    {open && <div className="space-y-2 pt-2">
+      <div className="flex flex-wrap gap-2">{effects.map(operation => <Button key={operation.id} size="sm" type="button"
+        variant={selected?.id === operation.id ? 'secondary' : 'outline'} aria-pressed={selected?.id === operation.id}
+        data-operation-id={operation.id} onClick={() => select(operation.id)}>
+        {operation.executor ?? t('thread.effectRule.actions')}
+      </Button>)}</div>
+      {selected && <ThreadOperationDetails api={api} identity={identity} operation={selected} readOnly={readOnly} pending={pending}
+        onCancel={() => onCancel(selected.id)} />}
+    </div>}
+  </details>;
 }

@@ -346,6 +346,38 @@ const openOperation = async (id: string) => {
   await act(async () => container.querySelector<HTMLButtonElement>(`[data-operation-id="${id}"]`)!.click());
 };
 
+it('manages the original external effect rule and checks its uncertain receipt from execution details', async () => {
+  const f = fixture(true);
+  const operation = {
+    id: 'approved-effect', run_id: 'ui-run', epoch: 1, revision: 2, phase: 'terminal',
+    lifetime: 'thread', executor: 'external_publish', handed_off: true, cancel_requested: false,
+    effect: 'unknown', outcome: 'indeterminate', waiting_on: null, intent: { kind: 'tool' },
+    external_receipt: { executor_stopped: true, effect: 'unknown', result: { data: null, parts: [] } },
+    host_job: {
+      binding: { operationId: 'approved-effect', executionOwner: { kind: 'external', identity: 'fixture', epoch: 'epoch' },
+        domain: 'extension.effect', domainVersion: 1, subject: { kind: 'extension_effect', extensionId: 'fixture', serviceId: 'fixture.publish' } },
+      deferredEffect: { requestRef: null, claimed: true, reconciles: true },
+    },
+  } as unknown as ThreadSnapshot['operations'][number];
+  f.view.operations = [operation];
+  const rule = { id: operation.id, revision: 1, enabled: true };
+  const setRule = vi.fn(async (_id: string, enabled: boolean, revision?: number) => ({ ...rule, enabled, revision: (revision ?? 0) + 1 }));
+  const reconcile = vi.fn(async () => ({ ...operation, effect: 'confirmed' as const, outcome: 'succeeded' as const }));
+  f.api.extensionEffects = { rule: async () => null, setRule, reconcile, retry: vi.fn(async () => ({ operationId: 'new-effect' })) };
+  await act(async () => root.render(<ThreadConversation api={f.api} identity={identity} />));
+  await openOperation(operation.id);
+  await act(async () => button('thread.effectRule.start').click());
+  expect(setRule).not.toHaveBeenCalled();
+  await act(async () => button('thread.effectRule.enable').click());
+  expect(setRule).toHaveBeenLastCalledWith(operation.id, true, undefined);
+  await act(async () => button('thread.effectRule.stop').click());
+  expect(setRule).toHaveBeenLastCalledWith(operation.id, false, 1);
+  await act(async () => button('thread.effectRule.reconcile').click());
+  expect(reconcile).toHaveBeenCalledExactlyOnceWith(operation.id);
+  expect(container.textContent).toContain('thread.effectRule.verified');
+  expect(button('thread.effectRule.retry')).toBeUndefined();
+});
+
 it('opens and closes the work overview during streaming without redrawing the conversation for disclosure', async () => {
   const flushFrames = historyFrames();
   const f = fixture(true);

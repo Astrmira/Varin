@@ -790,6 +790,7 @@ export interface HostJobSource {
 
 export interface HostJobLink {
   codeExchange?: CodeExchangeQueue;
+  deferredEffect?: DeferredExtensionEffect;
   mcpHolderReleased: boolean;
   binding: HostJobBinding;
   acceptanceRef: unknown | null;
@@ -798,6 +799,25 @@ export interface HostJobLink {
 
 export interface HostJobBeginParams {
   binding: HostJobBinding;
+}
+
+export interface DeferredExtensionEffect {
+  requestRef: unknown;
+  claimed: boolean;
+  reconciles?: boolean;
+  rule?: DeferredEffectRuleRevision;
+  originalOperationId?: string;
+}
+
+export interface DeferredEffectRuleRevision {
+  id: string;
+  revision: number;
+}
+
+export interface DeferredEffectRuleState {
+  id: string;
+  revision: number;
+  enabled: boolean;
 }
 
 export interface CodeExchangeQueue {
@@ -1877,7 +1897,7 @@ export interface ThreadSummary {
   avatar?: string;
 }
 
-export type AgentRuntimeStreamEvent = ({v: 99; kind: 'runtime-event'; kernelEpoch: string} & ({stream: 'durable'; cursor: number} | {stream: 'progress'; runId: string; threadId: string; branchId: string; requestId: string; streamId: string; sequence: number; event: unknown})) | {v: 99; kind: 'runtime-event'; stream: 'resync'; cursor: number; kernelEpoch?: string; reason: string};
+export type AgentRuntimeStreamEvent = ({v: 99; kind: 'runtime-event'; kernelEpoch: string} & ({stream: 'durable'; cursor: number; deferredEffects?: boolean} | {stream: 'progress'; runId: string; threadId: string; branchId: string; requestId: string; streamId: string; sequence: number; event: unknown})) | {v: 99; kind: 'runtime-event'; stream: 'resync'; cursor: number; kernelEpoch?: string; reason: string};
 
 export type SourceMode = 'fixed_branch' | 'materialized' | 'live_root' | 'native_workspace';
 
@@ -3655,9 +3675,9 @@ export interface FamilyRead {
   hasLater: boolean;
 }
 
-export interface FamilyItem { threadId: string; branchId: string; runId: string | null; headId: string | null; anchor: string; itemId: string; format: 'conversation_json'; text: string; offset: number; nextOffset: number | null; totalBytes: number }
+export interface FamilyItem { threadId: string; branchId: string; runId: string | null; headId: string | null; anchor: string; itemId: string; source?: HistorySource; kind?: string; attachments?: Attachment[]; format: 'conversation_json'; text: string; offset: number; nextOffset: number | null; totalBytes: number }
 
-export type HostJobSubject = {kind:'workspace';workspaceId:string;subjectId:string} | {kind:'mcp';endpoint:McpEndpoint;dispatchId:string} | {kind:'environment_forward';hostId:string;hostEpoch:string;target:SourceResourceOwner;serviceHost:string;servicePort:number};
+export type HostJobSubject = {kind:'workspace';workspaceId:string;subjectId:string} | {kind:'mcp';endpoint:McpEndpoint;dispatchId:string} | {kind:'environment_forward';hostId:string;hostEpoch:string;target:SourceResourceOwner;serviceHost:string;servicePort:number} | {kind:'extension_effect';extensionId:string;serviceId:string};
 
 export type McpTaskStatus = 'working' | 'input_required' | 'completed' | 'failed' | 'cancelled';
 

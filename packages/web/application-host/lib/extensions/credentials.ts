@@ -22,11 +22,11 @@ export class PluginCredentialCapability {
   bindConnectionDiscovery(scope: HostInvocationScope): () => void {
     this.#discovery.add(scope); return () => { this.#discovery.delete(scope); };
   }
-  readonly #receivers = new WeakMap<HostInvocationScope, { connectionId: string; accountId: string }>();
-  /** Restrict a background receiver to reading its exact selected credential, never replacing it. */
-  bindEventReceiver(scope: HostInvocationScope, connectionId: string, accountId: string): () => void {
+  readonly #receivers = new WeakMap<HostInvocationScope, { connectionId: string; accountId: string } | null>();
+  /** Restrict a background invocation to its exact selected credential. */
+  bindConnectionRead(scope: HostInvocationScope, connection: { connectionId: string; accountId: string } | null): () => void {
     if (this.#receivers.has(scope)) throw invalid();
-    this.#receivers.set(scope, { connectionId, accountId });
+    this.#receivers.set(scope, connection);
     return () => { this.#receivers.delete(scope); };
   }
   /** Park grants one already-bound connection. Refresh authority stays with the Host. */
@@ -123,7 +123,7 @@ export class PluginCredentialCapability {
     }
     if (context.invocation && this.#discovery.has(context.invocation) && method !== 'inspect') throw invalid();
     const receiver = context.invocation && this.#receivers.get(context.invocation);
-    if (receiver && (!object(raw) || !['inspect', 'resolve'].includes(method)
+    if (receiver === null || receiver && (!object(raw) || !['inspect', 'resolve'].includes(method)
       || raw.connectionId !== receiver.connectionId || raw.expectedAccount !== receiver.accountId)) throw invalid();
     const fields: Record<string, string[]> = { put: ['key'], inspect: [], resolve: ['adapter'], remove: [], start: ['adapter'], read: ['id'], reply: ['id', 'redirect'], cancel: ['id'] };
     if (!object(raw) || !Object.hasOwn(fields, method) || Object.keys(raw).some(key => key !== 'connectionId' && key !== 'expectedAccount' && !fields[method]!.includes(key))

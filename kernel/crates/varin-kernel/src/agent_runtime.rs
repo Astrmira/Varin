@@ -573,7 +573,7 @@ pub(crate) fn spawn(
                                     if previous == Some(cursor) { continue; }
                                     previous = Some(cursor);
                                     // A disconnected Host projection cannot stop native durable work.
-                                    let _ = event_responses.send(json!({"v":PROTOCOL_VERSION,"kind":"runtime-event","kernelEpoch":event_epoch,"stream":"durable","cursor":cursor}));
+                                    let _ = event_responses.send(json!({"v":PROTOCOL_VERSION,"kind":"runtime-event","kernelEpoch":event_epoch,"stream":"durable","cursor":cursor,"deferredEffects":work.wake_deferred_effects}));
                                 }
                             }
                         });

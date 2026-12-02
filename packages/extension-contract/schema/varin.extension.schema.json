@@ -697,6 +697,20 @@
         "confirmation": {
           "const": "always"
         },
+        "resultMode": {
+          "const": "effect-report"
+        },
+        "afterRun": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["includeReply", "credentials"],
+          "properties": {
+            "includeReply": { "type": "boolean" },
+            "credentials": { "enum": ["required", "none"] },
+            "artifacts": { "const": "selected" },
+            "reconcile": { "const": true }
+          }
+        },
         "operation": {
           "enum": [
             "read",
@@ -743,6 +757,37 @@
         }
       },
       "allOf": [
+        {
+          "if": {
+            "required": ["resultMode"]
+          },
+          "then": {
+            "properties": {
+              "operation": { "const": "effect" }
+            },
+            "if": {
+              "not": { "required": ["afterRun"] }
+            },
+            "then": {
+              "properties": {
+                "completion": { "const": "result" }
+              }
+            }
+          }
+        },
+        {
+          "if": {
+            "required": ["afterRun"]
+          },
+          "then": {
+            "required": ["resultMode"],
+            "properties": {
+              "completion": { "const": "job" },
+              "lifetime": { "const": "thread" },
+              "operation": { "const": "effect" }
+            }
+          }
+        },
         {
           "if": {
             "properties": {

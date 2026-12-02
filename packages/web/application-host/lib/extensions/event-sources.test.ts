@@ -163,7 +163,9 @@ describe('durable plugin event ingress', () => {
     await expect(f.credentials.call('resolve', { connectionId: 'mailbox' }, user)).rejects.toThrow();
     await expect(f.credentials.call('put', { connectionId: 'mailbox', key: 'injected' }, user)).rejects.toThrow();
     release();
-    const releaseReceiver = f.credentials.bindEventReceiver(user.invocation!, 'mailbox', f.checkpoint.identity.source.accountId);
+    const releaseReceiver = f.credentials.bindConnectionRead(user.invocation!, {
+      connectionId: 'mailbox', accountId: f.checkpoint.identity.source.accountId,
+    });
     await expect(f.credentials.call('resolve', { connectionId: 'mailbox', expectedAccount: f.checkpoint.identity.source.accountId }, user)).resolves.toEqual({ kind: 'api-key', key: 'secret' });
     await expect(f.credentials.call('put', { connectionId: 'mailbox', expectedAccount: f.checkpoint.identity.source.accountId, key: 'injected' }, user)).rejects.toThrow();
     await expect(f.credentials.call('inspect', { connectionId: 'different', expectedAccount: f.checkpoint.identity.source.accountId }, user)).rejects.toThrow();

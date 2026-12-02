@@ -387,7 +387,7 @@ impl Shared {
         self.enqueue_control(value)
             .map_err(|_| io::ErrorKind::BrokenPipe.into())
     }
-    fn enqueue_control(&self, value: Value) -> Result<(), mpsc::SendError<Value>> {
+    fn enqueue_control(&self, mut value: Value) -> Result<(), mpsc::SendError<Value>> {
         if self.stopped.load(Ordering::Acquire) {
             return Err(mpsc::SendError(value));
         }
@@ -397,7 +397,10 @@ impl Shared {
             let mut latest = self.durable_cursor.lock().unwrap();
             if let Some(previous) = latest.as_mut() {
                 if value["cursor"].as_u64() >= previous["cursor"].as_u64() {
+                    if previous["deferredEffects"] == true { value["deferredEffects"] = json!(true); }
                     *previous = value;
+                } else if value["deferredEffects"] == true {
+                    previous["deferredEffects"] = json!(true);
                 }
                 return Ok(());
             }

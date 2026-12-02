@@ -270,6 +270,12 @@ export function createThreadsHttpAPI(): ThreadsAPI {
     cancelRun: runId => post('run/cancel', { runId }), operation: operationId => post('operation', { operationId }),
     toolCalls: (operationId, signal) => post('operation/calls', { operationId }, signal),
     cancelOperation: operationId => post('operation/cancel', { operationId }),
+    extensionEffects: {
+      rule: (operationId, signal) => post('operation/effect-rule', { operationId }, signal),
+      setRule: (operationId, enabled, expectedRevision) => post('operation/effect-rule/set', { operationId, enabled, expectedRevision }),
+      reconcile: (operationId, signal) => post('operation/effect-reconcile', { operationId }, signal),
+      retry: operationId => post('operation/effect-retry', { operationId }),
+    },
     retrievalTrace: (operationId, cursor, signal) => post('operation/retrieval-trace', { operationId, ...cursor }, signal),
     retrievalFileTarget: (operationId, itemId, path, signal) => post('operation/retrieval-file', { operationId, itemId, path }, signal),
     decidePermission: input => post('permission/decide', input),
