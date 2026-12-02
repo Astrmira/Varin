@@ -18,7 +18,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { createRequire } from 'node:module';
-import type { VarinAgentPolicyInput } from '@varin/extension-contract';
+import type { VarinAgentPolicyDecision, VarinAgentPolicyInput } from '@varin/extension-contract';
 import { ApplicationExtensionRuntime } from '@varin/extension-host';
 import { createAgentPolicy } from './agent-policy.js';
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it } from 'vitest';
@@ -161,7 +161,7 @@ async function fixture(reply: (request: RecordedRequest, index: number) => void 
   // A separately selected child model is a distinct execution binding on the same account.
   const retrievalConfiguration = { ...configuration, model: retrievalModel.modelId, configurationGeneration: 2 };
   let projectId = 'child-review-project'; let trusted = true;
-  async function openHost(options: { context?: (original: ContextPreparer) => ContextPreparer; collaboration?: boolean; sourceGrantScopes?: string[]; policyExample?: boolean; plans?: boolean; structure?:boolean; freshModelOwners?: boolean; external?: boolean; managedFactory?:(kernel:import('./kernel-client.js').KernelClient)=>ManagedRemoteTargetRegistry } = {}) {
+  async function openHost(options: { context?: (original: ContextPreparer) => ContextPreparer; collaboration?: boolean; sourceGrantScopes?: string[]; policyExample?: boolean; policyDecision?: (input: VarinAgentPolicyInput) => VarinAgentPolicyDecision | undefined; plans?: boolean; structure?:boolean; freshModelOwners?: boolean; external?: boolean; managedFactory?:(kernel:import('./kernel-client.js').KernelClient)=>ManagedRemoteTargetRegistry } = {}) {
     let kernelProcess: ChildProcess | undefined;
     const kernel = createKernelClient({ hostId: 'child-review-host', storageRoot: root, buildVersion,
       kernelPath, allowCargoDevRunner: false, spawnProcess: ((command, args, options) => { kernelProcess = spawn(command, args ?? [], options ?? {}); return kernelProcess; }) as typeof spawn });
@@ -273,7 +273,7 @@ async function fixture(reply: (request: RecordedRequest, index: number) => void 
       const lease = await createAgentPolicy(extensions)({ threadId, projectId, ...(requiredBinding ? { requiredBinding } : {}) }, signal);
       return lease && { ...lease, decide: async (input, signal) => {
         policyDecisions.push(structuredClone(input));
-        const decision = await lease.decide(input, signal);
+        const decision = options.policyDecision?.(input) ?? await lease.decide(input, signal);
         firstPolicyDecision.release();
         return decision;
       } };
@@ -2723,6 +2723,7 @@ it('installed collaboration policy reopens its pending Wait without duplicating 
 it('cancelling a policy child observation resumes from the real cancellation fact while the child remains independent', async ({ signal }) => {
   const entered = gate(); const release = gate();
   let parentSteps = 0; let childSteps = 0;
+  let originalRunId: string | undefined;
   const f = await fixture(({ body, response }) => {
     assertPairing(body);
     if (isParent(body)) {
@@ -2737,13 +2738,27 @@ it('cancelling a policy child observation resumes from the real cancellation fac
       }
     } else { childSteps++; complete(response, [answer('POLICY_CHILD_FINISHED_LATER', 'policy-independent-child')]); }
   });
-  const h = await f.openHost({ policyExample: true, context: original => blockChild(original, entered, release) });
+  const h = await f.openHost({
+    policyExample: true,
+    context: original => blockChild(original, entered, release),
+    policyDecision: input => {
+      if (!originalRunId || input.view.run_id === originalRunId) return undefined;
+      // Report activations inherit the original policy. Acknowledge the report
+      // directly here so the example does not delegate a second child.
+      if (input.event.kind === 'started' || input.event.kind === 'input_delivered') {
+        return { action: { kind: 'request_model' }, state: null };
+      }
+      expect(input.event).toMatchObject({ kind: 'model_completed', reason: 'stop', tool_calls: 0 });
+      return { action: { kind: 'complete' }, state: null };
+    },
+  });
   try {
     const identity = await h.api.create('policy-child-cancel-observation');
     await h.selectParentPolicy(identity.threadId);
     const prepared = await h.api.prepareSource({ ...identity, key: 'fixed', resourceOwner: { kind: 'local' as const }, workspaceId: (await h.documents.resolveWorkspace({ path: f.workspace })).workspaceId, content: { mode: 'saved-files' }, captureScopes: [], mode: 'fixed_branch' });
     prepared.source.tools = ['file_read'];
     const receipt = await h.api.submit({ ...identity, key: 'input', expectedHead: null, text: 'Delegate and observe', model, source: prepared.source });
+    originalRunId = receipt.run_id;
     await expectPolicyChildAdmission(h, receipt.run_id, signal);
     await entered.promise;
     await expect.poll(async () => (await h.runtime.run(receipt.run_id)).waiting_on, { timeout: 10_000 }).toMatch(/^child-wait:/);
@@ -2768,7 +2783,8 @@ it('cancelling a policy child observation resumes from the real cancellation fac
     expect(finalHistory.filter(item => item.id === report.messageId)).toMatchObject([{ run_id: runId, source: 'agent' }]);
     expect(await durableRequests(f.root, receipt.run_id)).toHaveLength(1);
     expect(await durableRequests(f.root, finished.receipt!.run_id)).toHaveLength(1);
-    expect(parentSteps).toBe(2); expect(h.errors.map(String)).toEqual([]);
+    expect(await h.runtime.children()).toHaveLength(1);
+    expect(parentSteps).toBe(2); expect(childSteps).toBe(1); expect(h.errors.map(String)).toEqual([]);
   } finally { release.release(); }
 }, 30_000);
 
