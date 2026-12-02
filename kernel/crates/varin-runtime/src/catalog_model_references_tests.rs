@@ -36,7 +36,7 @@ fn fixed_observation_reuses_reference_and_preserves_original_version_after_reope
     let mut db = root.open();
     db.create_thread("agent", "main").unwrap();
     let run = submit(&mut db, "first", "main");
-    let target = json!({"path":"notes.txt","source":"source-a","readVersion":"v1","encoding":"gbk","bom":false,"lineEnding":"crlf"});
+    let target = json!({"kind":"observation","path":"notes.txt","source":"source-a","readVersion":"v1","encoding":"gbk","bom":false,"lineEnding":"crlf"});
     let original = db
         .register_model_reference(ReferenceKind::File, "storage-a", &target, &run.run_id)
         .unwrap();
@@ -49,7 +49,7 @@ fn fixed_observation_reuses_reference_and_preserves_original_version_after_reope
         .register_model_reference(
             ReferenceKind::File,
             "storage-a",
-            &json!({"path":"notes.txt","source":"source-a","readVersion":"v2"}),
+            &json!({"kind":"observation","path":"notes.txt","source":"source-a","readVersion":"v2"}),
             &run.run_id,
         )
         .unwrap();
@@ -64,9 +64,16 @@ fn fixed_observation_reuses_reference_and_preserves_original_version_after_reope
         .to_string()
         .contains("needs proc"));
     let space = db.model_reference_space().unwrap();
+    db.create_thread("other", "other-route").unwrap();
+    let other = db.submit(&SubmitInput {
+        key: "other".into(), thread_id: "other".into(), branch_id: "other-route".into(),
+        expected_head: None, input: json!({"text":"independent"}), configuration: json!({}),
+    }).unwrap();
+    assert!(db.latest_file_observation(&other.run_id, &json!("source-a"), "notes.txt").unwrap().is_none());
     drop(db);
     let db = root.open();
     assert_eq!(db.model_reference_space().unwrap(), space);
+    assert_eq!(db.latest_file_observation(&run.run_id, &json!("source-a"), "notes.txt").unwrap(), Some(target.clone()));
     assert_eq!(
         db.resolve_model_reference(ReferenceKind::File, &original)
             .unwrap()

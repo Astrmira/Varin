@@ -14,6 +14,9 @@ pub(crate) struct FileWriteArgs {
     pub path: String,
     #[serde(default)]
     pub read_version: String,
+    /// The version and format came from the conversation, outside the call.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub use_latest_observation: bool,
     pub content: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub source_format: Option<crate::text::Format>,
@@ -32,7 +35,11 @@ pub(crate) struct TextEdit {
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub(crate) struct FileEditArgs {
     pub path: String,
+    #[serde(default)]
     pub read_version: String,
+    /// Set by the path-based edit contract, never by a model argument.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub use_current: bool,
     pub edits: Vec<TextEdit>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub source_format: Option<crate::text::Format>,
@@ -46,6 +53,29 @@ pub(crate) enum TextMutation {
     Edit(FileEditArgs),
 }
 impl TextMutation {
+    pub(crate) fn uses_current(&self) -> bool {
+        matches!(self, Self::Edit(args) if args.use_current)
+    }
+    pub(crate) fn missing_required_version(&self) -> bool {
+        self.read_version().is_empty() && match self {
+            Self::Edit(args) => !args.use_current,
+            Self::Write(args) => args.mode == Some(FileWriteMode::Replace) && !args.use_latest_observation,
+        }
+    }
+    pub(crate) fn uses_path_basis(&self) -> bool {
+        self.uses_current() || matches!(self, Self::Write(args) if args.use_latest_observation)
+    }
+    pub(super) fn request_identity(&self) -> Result<Value, KernelError> {
+        let mut identity = serde_json::to_value(self)?;
+        if self.uses_path_basis() {
+            // The latest observation can advance after this operation commits.
+            // Its actual compare-and-swap basis lives in the original intent.
+            let fields = identity.as_object_mut().expect("serialized text mutation");
+            fields.remove("readVersion");
+            fields.remove("sourceFormat");
+        }
+        Ok(identity)
+    }
     pub(crate) fn source_format(&self)->Option<&crate::text::Format>{match self{Self::Write(a)=>a.source_format.as_ref(),Self::Edit(a)=>a.source_format.as_ref()}}
     pub(crate) fn target_format(&self)->Option<&crate::text::TargetFormat>{match self{Self::Write(a)=>a.target_format.as_ref(),Self::Edit(a)=>a.target_format.as_ref()}}
     pub(crate) fn raw_read_version(&self)->&str{read_basis(self.read_version()).0}
@@ -92,21 +122,21 @@ pub(crate) fn observation_version(expected: Option<&str>, root: &str, path: &str
 pub(crate) fn fixed_read_namespace(workspace: &str, source: &crate::tools::FixedFileSource) -> String {
     format!("fixed:{workspace}:{}@{}",source.branch_id,source.revision)
 }
-fn edit_original(text: &str, edits: &[TextEdit]) -> Result<String, KernelError> {
+fn edit_original(text: &str, edits: &[TextEdit], path: &str) -> Result<String, KernelError> {
     if edits.is_empty() {
         return Err(KernelError::Operation(
             "edit requires at least one replacement".into(),
         ));
     }
     let mut matches = Vec::with_capacity(edits.len());
-    for edit in edits {
+    for (index, edit) in edits.iter().enumerate() {
         if edit.old_text.is_empty() {
             return Err(KernelError::Operation(
                 "Edit oldText must not be empty".into(),
             ));
         }
         let start = text.find(&edit.old_text).ok_or_else(|| {
-            KernelError::Operation("Could not find the exact text to replace".into())
+            KernelError::Operation(format!("Edit {}: oldText does not occur in the current content of {path}. Read the file to see its current text.", index + 1))
         })?;
         // Advancing one Unicode scalar also detects overlapping matches (aaa/aa),
         // while retaining valid UTF-8 boundaries for non-ASCII text.
@@ -117,8 +147,9 @@ fn edit_original(text: &str, edits: &[TextEdit]) -> Result<String, KernelError> 
                 .expect("nonempty match")
                 .len_utf8();
         if text[next..].contains(&edit.old_text) {
+            let count = text[start..].char_indices().filter(|(offset, _)| text[start + offset..].starts_with(&edit.old_text)).count();
             return Err(KernelError::Operation(
-                "Edit oldText matched more than once; make the text unique".into(),
+                format!("Edit {}: oldText occurs {count} times in {path}; include more surrounding lines so it matches once.", index + 1),
             ));
         }
         matches.push((start, start + edit.old_text.len(), edit.new_text.as_str()));
@@ -141,13 +172,13 @@ fn edit_original(text: &str, edits: &[TextEdit]) -> Result<String, KernelError> 
 }
 /// Exact matches keep their original byte provenance. LF-only model edits may
 /// fall back to the normalized baseline without rewriting untouched EOLs.
-pub(super) fn located_edits(text:&str,edits:&[TextEdit])->Result<(String,Vec<crate::text::Edit>,bool),KernelError>{
+pub(super) fn located_edits(text:&str,edits:&[TextEdit],path:&str)->Result<(String,Vec<crate::text::Edit>,bool),KernelError>{
     let normalize=|s:&str|s.replace("\r\n","\n").replace('\r',"\n");
     let eol=text.char_indices().find(|(_,c)|*c=='\r'||*c=='\n').map(|(i,c)|if c=='\r'&&text[i..].starts_with("\r\n"){"\r\n"}else if c=='\r'{"\r"}else{"\n"}).unwrap_or("\n");
     let exact=edits.iter().map(|e|TextEdit{old_text:e.old_text.clone(),new_text:normalize(&e.new_text).replace('\n',eol)}).collect::<Vec<_>>();
-    let (baseline,edits,result,normalized)=match edit_original(text,&exact){
+    let (baseline,edits,result,normalized)=match edit_original(text,&exact,path){
         Ok(result)=>(text.to_owned(),exact,result,false),
-        Err(original)=>{let baseline=normalize(text);let edits=edits.iter().map(|e|TextEdit{old_text:normalize(&e.old_text),new_text:normalize(&e.new_text)}).collect::<Vec<_>>();let result=edit_original(&baseline,&edits).map_err(|_|original)?;(baseline,edits,result,true)}
+        Err(original)=>{let baseline=normalize(text);let edits=edits.iter().map(|e|TextEdit{old_text:normalize(&e.old_text),new_text:normalize(&e.new_text)}).collect::<Vec<_>>();let result=edit_original(&baseline,&edits,path).map_err(|_|original)?;(baseline,edits,result,true)}
     };
     let ranges=edits.iter().map(|edit|{let start=baseline.find(&edit.old_text).expect("validated exact edit");crate::text::Edit{start:baseline[..start].encode_utf16().count(),end:baseline[..start+edit.old_text.len()].encode_utf16().count(),text:edit.new_text.clone()}}).collect();
     Ok((result,ranges,normalized))

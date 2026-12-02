@@ -722,7 +722,10 @@ impl Catalog {
             &prepared.job.request.branch_id,
             &prepared.job.request.through_id,
         )?;
-        context::publish_prepared(&tx, &prepared.checkpoint, &prepared.reference)?;
+        if context::publish_prepared(&tx, &prepared.checkpoint, &prepared.reference)? {
+            super::tool_promotions::compact(&tx, &prepared.job.request.branch_id,
+                &prepared.job.request.through_id, &prepared.retained_tool_groups)?;
+        }
         tx.commit()?;
         Ok(prepared.checkpoint)
     }
@@ -1485,6 +1488,7 @@ pub struct PreparedContextCheckpoint {
     run_revision: u64,
     checkpoint: context::ContextCheckpoint,
     reference: Value,
+    retained_tool_groups: std::collections::BTreeSet<&'static str>,
     _publication: crate::content::ContentPublication,
 }
 impl PreparedContextCheckpoint {
@@ -1548,12 +1552,17 @@ impl ContextJobPublication {
         let selection = if matches!(recipe.compaction.plan, ContextCompactionPlan::Text { .. }) {
             crate::context_retention::Selection { summary, retain: Vec::new() }
         } else { crate::context_retention::Selection::parse(&summary)? };
+        let mut retained_tool_groups = std::collections::BTreeSet::new();
         let retained = recipe.originals.as_ref().map(|reference| -> Result<_> {
             let counter = recipe.continuation_tokenizer.clone();
             let originals = recipe.originals(self.content.load_items(reference, &|| false)?);
             let items = originals.select_with_sources(&selection.retain, &selection.summary)?;
             crate::execution::validate_history_pairs(&items)
                 .map_err(|error| RuntimeError::Invalid(error.to_string()))?;
+            retained_tool_groups.extend(items.iter().filter_map(|item| match &item.content {
+                crate::execution::Content::ToolCall { call } => crate::tool_disclosure::promotion_group(&call.name),
+                _ => None,
+            }));
             let estimated_tokens = counter.count(&selection.summary)
                 + items.iter().map(|item| if recipe.source_materials.is_some() { counter.model_item(item) } else { counter.item(item) }).sum::<u64>();
             Ok(crate::context_retention::RetainedContext { items: self.content.save_items(&items)?,
@@ -1594,6 +1603,7 @@ impl ContextJobPublication {
             run_revision: self.run_revision,
             checkpoint,
             reference,
+            retained_tool_groups,
             _publication: self.publication,
         })
     }

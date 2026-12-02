@@ -520,6 +520,9 @@ impl StreamState {
                             }
                         }
                         "MAX_TOKENS" => FinishReason::Length,
+                        "MALFORMED_FUNCTION_CALL" | "UNEXPECTED_TOOL_CALL" => return Err(failure(
+                            "provider_tool_rejected", "The model service rejected the generated tool call.",
+                        )),
                         "SAFETY" | "RECITATION" | "BLOCKLIST" | "PROHIBITED_CONTENT" | "SPII"
                         | "IMAGE_SAFETY" => FinishReason::ContentFilter,
                         _ => {

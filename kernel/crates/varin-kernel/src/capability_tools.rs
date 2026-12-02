@@ -186,10 +186,29 @@ fn parse(call: &ToolCall, frozen: &FrozenToolContext) -> Result<Request, Executi
                     "Call the registered tool_describe or tool_invoke function directly; a gateway cannot invoke another gateway.",
                 ));
             }
+            if args.arguments.as_object().is_some_and(|fields| fields.len() == 1 && fields.contains_key("arguments"))
+                && !allows_arguments_field(&target.schema) {
+                return Err(error(format!(
+                    r#"arguments holds a single arguments field. Put {}'s parameters directly in arguments: tool_invoke({{"name": "{}", "arguments": {{…}}}})."#,
+                    args.name, args.name
+                )));
+            }
             Ok(Request::Invoke(args))
         }
         _ => Err(error("unknown disclosure operation")),
     }
+}
+fn allows_arguments_field(schema: &Value) -> bool {
+    if schema.pointer("/properties/arguments").is_some() {
+        return true;
+    }
+    let choices = ["oneOf", "anyOf", "allOf"];
+    if choices.iter().any(|key| schema.get(key).is_some()) {
+        return choices.iter().any(|key|
+            schema[key].as_array().is_some_and(|branches| branches.iter().any(allows_arguments_field)));
+    }
+    schema["additionalProperties"] != false
+        && schema["required"].as_array().is_none_or(Vec::is_empty)
 }
 fn contract(name: &str) -> ToolContract {
     // The gateway only delivers a receipt. Actual effects and independent Jobs belong to
@@ -261,11 +280,7 @@ impl Call {
     fn describe(&self, supplied: &Describe) -> Result<Value, ExecutionError> {
         use varin_runtime::tool_documentation as docs;
         let index = self.owner.index(&self.frozen)?;
-        let directory = docs::identity(&(
-            &index.identity,
-            &self.frozen.direct_tools,
-            &self.frozen.child_dispatch,
-        ));
+        let directory = docs::identity(&(&index.identity, &self.frozen.child_dispatch));
         let (args, offset) = if let Some(cursor) = &supplied.cursor {
             let continuation = docs::Continuation::decode(cursor)?;
             if continuation.directory != directory {
@@ -305,7 +320,7 @@ impl Call {
                     json!({"status":"unavailable","name":name,"message":"This tool is not in the current frozen directory."}),
                 );
             };
-            let mut entry = self.detail(tool, &args)?;
+            let mut entry = self.detail(tool, &args, args.path.is_none())?;
             if let Some(path) = &args.path {
                 let value = entry
                     .pointer(path)
@@ -355,7 +370,7 @@ impl Call {
                                 name: Some(name.clone()),
                                 detail: args.detail.clone(),
                                 ..Default::default()
-                            },
+                            }, true,
                         )?;
                         Ok(entry)
                     }
@@ -375,7 +390,7 @@ impl Call {
                             name: Some(tool.name.clone()),
                             detail: args.detail.clone(),
                             ..Default::default()
-                        },
+                        }, false,
                     )?;
                     self.fit_detail(&mut entry, tool, budget);
                     entry["match"] = "exact_name".into();
@@ -412,7 +427,7 @@ impl Call {
                                 name: Some(tool.name.clone()),
                                 detail: Some("full".into()),
                                 ..Default::default()
-                            },
+                            }, false,
                         )?
                     } else {
                         self.summary(tool)
@@ -470,7 +485,7 @@ impl Call {
             "directlyCallable":disclosure::is_declared_for(tool,self.frozen.direct_tools.as_deref()),
             "describe":{"tool":disclosure::DESCRIBE,"arguments":{"name":tool.name}}})
     }
-    fn detail(&self, tool: &ToolSchema, args: &Describe) -> Result<Value, ExecutionError> {
+    fn detail(&self, tool: &ToolSchema, args: &Describe, learn: bool) -> Result<Value, ExecutionError> {
         use varin_runtime::tool_documentation as docs;
         let mut value = self.summary(tool);
         if args.detail.as_deref() == Some("summary") {
@@ -547,6 +562,12 @@ impl Call {
                 value["invocation"]["arguments"] = arguments;
             } else {
                 value["invocation"]["arguments"]["arguments"] = arguments;
+                if learn && disclosure::promotion_group(&tool.name).is_some() {
+                    value["promote"] = true.into();
+                    value["guidance"] = format!("{} and its related tools are in your tool list from your next step; call them directly then.", tool.name).into();
+                } else {
+                    value["guidance"] = format!(r#"Call it with tool_invoke({{"name": "{}", "arguments": {{…}}}}), with the parameters above directly inside arguments."#, tool.name).into();
+                }
             }
             if let Some(output) = &tool.output_schema {
                 value["outputSchema"] = output.clone();

@@ -279,6 +279,35 @@ it('run.cancel interrupts an active local HTTP stream and leaves control usable'
   expect((await f.runtimeClient.status()).epoch).toBeGreaterThan(0);
 }, 30_000);
 
+it('requests one correction when the model service rejects tool generation', async () => {
+  const f = await fixture();
+  let attempt = 0;
+  const provider = await localProvider((_body, response) => {
+    if (++attempt === 1) {
+      response.writeHead(400, { 'content-type': 'application/json' });
+      response.end(JSON.stringify({ error: {
+        code: 'tool_use_failed',
+        failed_generation: 'raw generated body must stay private',
+      } }));
+      return;
+    }
+    completeLocalResponse(response, 'corrected-answer', 'Correction worked');
+  });
+  await f.runtimeClient.createThread('correction-thread', 'correction-branch');
+  const run = await f.runtimeClient.submit({
+    key: 'correction-input', threadId: 'correction-thread', branchId: 'correction-branch',
+    expectedHead: null, input: { text: 'complete the test' }, configuration: provider.configuration,
+  });
+  await f.runtimeClient.startRun(run.run_id);
+  await expect.poll(async () => (await f.runtimeClient.run(run.run_id)).state, { timeout: 8_000 }).toBe('completed');
+  expect(provider.requests).toHaveLength(2);
+  expect(JSON.stringify(provider.requests[1])).toContain('No tool in your previous response ran');
+  expect(JSON.stringify(provider.requests[1])).not.toContain('raw generated body must stay private');
+  const history = JSON.stringify(await f.runtimeClient.history('correction-branch'));
+  expect(history).toContain('Correction worked');
+  expect(history).not.toContain('No tool in your previous response ran');
+}, 30_000);
+
 it.each([false,true])('model choice preserves the dispatched exchange and never falls back after preparation failure (invalid=%s)',async invalid=>{
   const f = await fixture();
   const revision = await publishSource(f.host,'model-choice-source','frozen tool result');
@@ -819,8 +848,8 @@ it('file write and edit preserve conflict receipts and round-trip through the re
     else if (turn === 2) {
       firstRef = last?.content?.ref ?? '';
       expect(firstRef).toMatch(/^file:/);
-      toolResponse(response, 'file_write', { ref: firstRef, content: 'alpha\nbeta\n' }, turn);
-    } else if (turn === 3) toolResponse(response, 'file_edit', { ref: last?.content?.ref, edits: [{ oldText: 'beta', newText: 'gamma' }] }, turn);
+      toolResponse(response, 'file_write', { path: 'source.txt', content: 'alpha\nbeta\n' }, turn);
+    } else if (turn === 3) toolResponse(response, 'file_edit', { path: 'source.txt', edits: [{ oldText: 'beta', newText: 'gamma' }] }, turn);
     else if (turn === 4 || turn === 6) toolResponse(response, 'file_read', { path: 'source.txt' }, turn);
     else if (turn === 5) toolResponse(response, 'file_write', { ref: firstRef, content: 'must not overwrite newer text' }, turn);
     else completeLocalResponse(response, 'mutation-answer', 'mutation fixture finished');

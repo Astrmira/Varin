@@ -5,6 +5,34 @@ use crate::resource_references::{self as refs, FileTarget, ProcessTarget, ReadTa
 use varin_runtime::catalog::model_references::ReferenceKind;
 
 impl KernelToolExecutor {
+    pub(super) fn resolve_path_mutation_basis(&self, kind: ToolKind, arguments: &mut Value) -> Result<(), ExecutionError> {
+        let Some(path) = arguments["path"].as_str() else { return Ok(()); };
+        if arguments["readVersion"].as_str().is_some_and(|version| !version.is_empty())
+            || arguments["useCurrent"] == true || arguments["useLatestObservation"] == true
+            || arguments["mode"] == "create" { return Ok(()); }
+        let mut path = path.to_owned();
+        normalize_separators(&mut path);
+        let seen = if let Some(catalog) = &self.resources.reference_catalog {
+            let source = self.binding.source_selection().map_err(ExecutionError::from)?;
+            catalog.lock().map_err(|_|ExecutionError::new("resource_reference", "The reference Catalog is unavailable"))?
+                .latest_file_observation(&self.binding.run_id, &json!(source), &path)
+                .map_err(|error|ExecutionError::new("resource_reference", error.to_string()))?
+        } else { None };
+        if let Some(version) = seen.as_ref().and_then(|file| file["readVersion"].as_str()) {
+            arguments["readVersion"] = json!(version);
+            if kind == ToolKind::FileWrite {
+                if let Some(format) = seen.as_ref().and_then(|file| file.get("format")).filter(|format| !format.is_null()) {
+                    arguments["sourceFormat"] = format.clone();
+                }
+            }
+        }
+        if kind == ToolKind::FileEdit {
+            arguments["useCurrent"] = true.into();
+        } else {
+            arguments["useLatestObservation"] = true.into();
+        }
+        Ok(())
+    }
     pub(super) fn resolve_resource_arguments(&self, kind: ToolKind, input: &Value) -> Result<Value, ExecutionError> {
         let mut args = input.clone();
         if let Some(reference) = args.get("ref").and_then(Value::as_str).filter(|r|r.starts_with("read:")) {

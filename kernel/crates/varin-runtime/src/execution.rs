@@ -1840,6 +1840,10 @@ pub trait Persistence: Send + Sync + 'static {
         reuse: Option<&mut crate::catalog::context::ContextCompileReuse>,
     ) -> Result<Option<ContextProjection>, ExecutionError>;
 
+    fn promoted_tools(&self, _branch: &str) -> Result<Vec<String>, ExecutionError> {
+        Ok(Vec::new())
+    }
+
     fn consume_inputs(
         &self,
         run_id: &str,
@@ -2827,6 +2831,13 @@ impl<
                         finish!('agent, RunState::Failed, None, Some(error));
                     }
                     binding.history_range.leaf_id = history_cursor.clone();
+                    if crate::tool_disclosure::enabled(&binding.tools) && binding.direct_tools.is_some() {
+                        let groups = self.persistence.promoted_tools(&binding.history_range.branch_id)?;
+                        if !groups.is_empty() {
+                            binding.direct_tools = crate::tool_disclosure::with_promoted(
+                                &binding.tools, binding.direct_tools.take(), &groups);
+                        }
+                    }
                     let request_tools = match selected_tools {
                         Some(selected) => Some(selected.executor),
                         None => self.tools.freeze(&binding.tools)?,
@@ -2853,6 +2864,15 @@ impl<
                         .persistence
                         .goal_context(&input.run_id, input.owner_generation)?;
                     binding.goal = goal.as_ref().map(|g| g.binding.clone());
+                    let deferred_roster = crate::tool_disclosure::deferred_roster(
+                        &binding.tools, binding.direct_tools.as_deref()
+                    ).map(|text| Arc::new(ConversationItem {
+                        id: format!("deferred-tools:{}", crate::tool_documentation::identity(&text)),
+                        resource_activation: None,
+                        provenance: Provenance::SystemInstruction { source: "deferred_tools".into() },
+                        content: Content::Text { text },
+                        opaque: None,
+                    }));
                     // Current binding instructions belong to the fixed request context, after
                     // the existing system prefix and before growing history. Keep Goal's original
                     // provenance (and provider user role); neither these items nor their placement
@@ -2871,7 +2891,8 @@ impl<
                         }
                         let prefix = request_history.iter().take_while(|item| item.provenance.is_system()).count();
                         request_history.splice(prefix..prefix,
-                            binding_context.iter().cloned().chain(goal.as_ref().and_then(|g| g.item.clone()).map(Arc::new)));
+                            binding_context.iter().cloned().chain(deferred_roster.iter().cloned())
+                                .chain(goal.as_ref().and_then(|g| g.item.clone()).map(Arc::new)));
                         request_history.extend(tool_correction.iter().cloned());
                         request_history
                     };
@@ -3120,20 +3141,20 @@ impl<
                         Err(failure) => {
                             // No tool from a rejected exchange was dispatched. Give the model the
                             // real invocation contract in a fresh, normally prepared request.
-                            if failure.code == "tool_not_declared" && tool_correction.is_none() {
-                                if let Some(name) = failure.tool_name.as_ref().filter(|name|
-                                    snapshot.view.binding.tools.iter().any(|tool| &tool.name == *name)) {
+                            if let Some(text) = crate::tool_disclosure::correction(&failure,
+                                &snapshot.view.binding.tools, snapshot.view.binding.direct_tools.as_deref()) {
+                                if tool_correction.is_none() {
                                     let id = format!("{}:tool-correction", snapshot.view.request_id);
                                     tool_correction = Some(Arc::new(ConversationItem {
                                         resource_activation: None, id: id.clone(),
                                         provenance: Provenance::EnvironmentFact { event_id: id },
-                                        content: Content::Text { text: format!(
-                                            "No tool in the previous response ran. {name} is available through tool_invoke, with name and arguments. Submit the intended calls again using the declared interfaces.") },
+                                        content: Content::Text { text },
                                         opaque: None,
                                     }));
                                     policy_state = previous_policy_state;
                                     continue 'agent;
                                 }
+                                finish!('agent, RunState::Failed, None, Some(failure.into()));
                             }
                             let decision = retry_policy.decide(&(&failure).into(), retries_used);
                             if decision.retry {
@@ -3565,6 +3586,11 @@ pub(crate) fn validate_model_items(
     let mut calls = Vec::new();
     for item in items {
         if item.id.is_empty() || !item_ids.insert(&item.id) {
+            if let Content::ToolCall { call } = &item.content {
+                return Err(crate::tool_disclosure::call_error(
+                    "invalid_tool_call", &call.name, "Tool item identity is empty or duplicated.",
+                ));
+            }
             return Err(ExecutionError::new(
                 "invalid_provider_item",
                 "provider item identity is empty or duplicated",
@@ -3592,6 +3618,11 @@ pub(crate) fn validate_model_items(
                 if schema.version != call.schema_version {
                     return Err(crate::tool_disclosure::call_error("stale_tool_schema", &call.name,
                         "The tool call uses a different schema version from this request. Use the declared schema, or refresh the target reference with tool_describe before tool_invoke."));
+                }
+                if !call.arguments.is_object() {
+                    return Err(crate::tool_disclosure::call_error(
+                        "invalid_tool_arguments", &call.name, "Tool arguments must be a JSON object.",
+                    ));
                 }
                 calls.push(call.clone());
             }

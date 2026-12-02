@@ -92,10 +92,11 @@ pub(crate) fn select_frozen(
             let current = available.iter().find(|tool| &tool.name == name).ok_or_else(unsupported)?;
             let original = selected.frozen.allowed_delegation.iter().find(|tool| &tool.name == name);
             let mut legacy;
-            let current = if current.version == "5" && matches!(name.as_str(), "file_write" | "file_edit")
-                && selected.catalog.native_capabilities.iter().any(|cap| cap.name == *name && cap.version == "2") {
+            let current = if current.version == "9" && matches!(name.as_str(), "file_write" | "file_edit")
+                && selected.catalog.native_capabilities.iter().any(|cap| cap.name == *name && matches!(cap.version.as_str(), "2" | "5")) {
                 legacy = current.clone();
-                crate::tools::legacy_file_schema(&mut legacy);
+                let version = selected.catalog.native_capabilities.iter().find(|cap| cap.name == *name).expect("selected file capability").version.as_str();
+                crate::tools::file_schema_for_version(&mut legacy, version);
                 &legacy
             } else { current };
             let catalogued = || selected.catalog.native_capabilities.iter()
@@ -243,17 +244,11 @@ impl varin_runtime::execution::ContextPreparation for BindingPreparation {
                 let bot_main = owner.parent_direct_bot_for_thread(&run.thread_id).map_err(|e| error(e.to_string()))?.is_some();
                 (root, bot_main)
             };
-            let main_goal = (is_root && !launch.bot_conversation) || is_bot_dispatched_main;
             let mut text=String::new();
-            if main_goal {text.push_str("Advance the user's goal while maintaining an understanding of the overall task, related work, and current progress. Use findings and results to adjust the work and judge the overall delivery.");}
             if !launch.bot_conversation && binding.tools.iter().any(|tool|tool.name=="dispatch") {
-                if available("worker") {
-                    if !text.is_empty() { text.push('\n'); }
-                    text.push_str("You can delegate work to Agents and organize collaboration as the task requires.");
-                }
+                text.push_str("Dispatching suits parts of the work that can proceed independently or in parallel, and explorations or long runs whose intermediate output this conversation does not need; their reports come back here. Work that is short, or that depends on what is already in this conversation, is usually quicker to do yourself.");
                 if available("verifier") {
-                    if !text.is_empty() { text.push('\n'); }
-                    text.push_str("You can delegate verification to an independent Agent and proceed with implementation in parallel. When a verification Agent handles verification, you can let implementers focus on implementation and leave test writing and execution to the verifier as needed.");
+                    text.push_str("\nA verification Agent checks work it did not write, which is how it catches what the author overlooked, and it can run while implementation continues. While one is verifying, implementers can leave writing and running tests to it.");
                 }
             }
             if (!is_root || is_bot_dispatched_main || view["presets"].as_array().is_some_and(|presets|presets.iter().any(|preset|preset["unavailable"].is_null())))

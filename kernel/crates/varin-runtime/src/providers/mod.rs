@@ -318,6 +318,15 @@ impl ReqwestTransport {
                     _ = cancel.cancelled() => None,
                     body = response.json::<Value>() => body.ok(),
                 };
+                if let Some(error) = body.as_ref().and_then(|body| body.get("error"))
+                    .filter(|error| error["code"] == "tool_use_failed") {
+                    let name = error["tool_name"].as_str().or_else(|| error.pointer("/failed_generation/name").and_then(Value::as_str));
+                    return Err(ModelFailure {
+                        tool_name: name.and_then(crate::tool_disclosure::diagnostic_tool_name),
+                        provider_request_id: request_id,
+                        ..failure("provider_tool_rejected", "The model service rejected the generated tool call.")
+                    });
+                }
                 // Keep the provider's diagnostic field, never the full response (HTML,
                 // request echoes, stack traces, etc.). Renderers display it as error text.
                 let detail = body.as_ref().and_then(|body| body.pointer("/error/message").or_else(|| body.get("message")))

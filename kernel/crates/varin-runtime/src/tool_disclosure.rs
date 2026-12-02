@@ -1,6 +1,6 @@
 //! A stable model interface over the original executable directory. Disclosure is conversation
 //! data; it never adds declarations to the provider's tools or grants execution authority.
-use crate::execution::{ExecutionError, ToolSchema};
+use crate::execution::{ExecutionError, ModelFailure, ToolSchema};
 use serde_json::json;
 
 pub const DESCRIBE: &str = "tool_describe";
@@ -48,18 +48,13 @@ fn definitions() -> &'static [ToolSchema] {
 }
 
 fn build_schemas() -> Vec<ToolSchema> {
-    let index = GROUPS
-        .iter()
-        .map(|(id, purpose)| format!("{id}: {purpose}"))
-        .collect::<Vec<_>>()
-        .join("; ");
     [
-        (DESCRIBE, format!("Inspect available tools in this session's directory. Omit all parameters to list groups; pass namespace to browse a group or query to search candidates. Use name or names for known tools; multi-operation tools return an operation list—pass operation to read one operation's documentation and schema, or detail:'full' for the complete contract (follow next to page, or path for a JSON pointer such as /examples). Directly declared tools are called directly; deferred tools are called via tool_invoke({{name, arguments: targetArgs}}) without nesting arguments twice. In scripts use tools.invoke({{name, arguments: targetArgs}}) and read result.completion.kind, result.completion.content.data, and parts. MCP servers use mcp_discover/mcp_call. Groups: {index}."),
+        (DESCRIBE, "Look up a tool's parameters and documentation, including tools that are not in your tool list. Pass name or names for known tools, query to search, or namespace to browse a group. Multi-operation tools return their operations; pass operation for one operation's parameters, or detail:'full' for the complete contract (follow next to page, or path for a JSON pointer such as /examples). In scripts, call tools with tools.invoke({name, arguments}) and read result.completion.kind, result.completion.content.data and parts. MCP servers use mcp_discover and mcp_call.".into(),
          json!({"type":"object","additionalProperties":false,"properties":{"namespace":{"type":"string","minLength":1},"name":{"type":"string","minLength":1},
              "names":{"type":"array","minItems":1,"uniqueItems":true,"items":{"type":"string","minLength":1}},
              "query":{"type":"string","minLength":1},"detail":{"type":"string","enum":["summary","full"]},
              "operation":{"type":"string","minLength":1},"path":{"type":"string"},"cursor":{"type":"string","minLength":1,"description":"Use alone; continues the same frozen directory and query."}}})),
-        (INVOKE, "Invoke an available tool by name with its target arguments object. Use tool_describe first when you need to discover a deferred tool or verify its parameter schema. Execution uses this request's tool definitions and permissions.".into(),
+        (INVOKE, "Call a tool that is not in your tool list. name is the tool; arguments holds that tool's own parameters directly. Look up the parameters with tool_describe first. The call runs with the same permissions as any other tool.".into(),
          json!({"type":"object","additionalProperties":false,"required":["name","arguments"],"properties":{
              "name":{"type":"string","minLength":1},
              "arguments":{"type":"object"}}})),
@@ -167,6 +162,61 @@ pub fn is_declared_for(tool: &ToolSchema, direct: Option<&[String]>) -> bool {
     direct.map_or_else(|| is_declared(tool), |names| names.contains(&tool.name))
 }
 
+pub fn deferred_roster(tools: &[ToolSchema], direct: Option<&[String]>) -> Option<String> {
+    if !enabled(tools) { return None; }
+    let mut groups = std::collections::BTreeMap::<&str, Vec<&str>>::new();
+    for tool in tools {
+        if !is_declared_for(tool, direct) {
+            if let Some(group) = namespace(&tool.name).filter(|group| *group != "mcp") {
+                groups.entry(group).or_default().push(&tool.name);
+            }
+        }
+    }
+    if groups.is_empty() { return None; }
+    let mut text = r#"More tools are available through tool_invoke. They are not in your tool list, so calling them directly fails; call tool_invoke({"name": "<tool>", "arguments": {<its parameters>}}). tool_describe gives a tool's parameters."#.to_owned();
+    for (group, purpose) in GROUPS {
+        if let Some(names) = groups.get_mut(group) {
+            names.sort_unstable();
+            text.push_str(&format!("\n- {group} ({purpose}): {}", names.join(", ")));
+        }
+    }
+    Some(text)
+}
+
+pub(crate) fn correction(failure: &ModelFailure, tools: &[ToolSchema], direct: Option<&[String]>) -> Option<String> {
+    let name = failure.tool_name.as_deref().and_then(diagnostic_tool_name);
+    let deferred_call = |name: &str| format!(
+        r#"{name} is not in your tool list; call it through tool_invoke({{"name": "{name}", "arguments": {{…}}}}). Send the calls again."#);
+    let retry = "Send the calls again.";
+    let invalid_arguments = "The arguments did not form a valid call; write them as one JSON object matching the tool's parameters. Send the calls again.";
+    let discovery = if enabled(tools) { "Use tool_describe with a query to find the tool for a job." }
+        else { "Choose a tool from your tool list." };
+    let schema_source = if enabled(tools) { "your tool list or tool_describe" } else { "your tool list" };
+    let advice = match failure.code.as_str() {
+        "tool_not_declared" => deferred_call(name.as_deref()?),
+        "unknown_tool_schema" => match name {
+            Some(name) => format!("There is no tool named {name} in this conversation. {discovery} {retry}"),
+            None => format!("That tool is not available in this conversation. {discovery} {retry}"),
+        },
+        "stale_tool_schema" => match name {
+            Some(name) => format!("The call to {name} used an outdated parameter schema; its current parameters are in {schema_source}. {retry}"),
+            None => format!("A call used an outdated parameter schema; current parameters are in {schema_source}. {retry}"),
+        },
+        "provider_tool_rejected" => {
+            let advice = match name {
+                Some(name) if enabled(tools) && tools.iter().any(|tool| tool.name == name && !is_declared_for(tool, direct)) => deferred_call(&name),
+                Some(name) if !tools.iter().any(|tool| tool.name == name) => format!("There is no tool named {name} in this conversation. {discovery} {retry}"),
+                _ => invalid_arguments.to_owned(),
+            };
+            return Some(format!("No tool in your previous response ran: the model service did not accept its tool call.\n{advice}"));
+        },
+        "invalid_tool_arguments" => invalid_arguments.to_owned(),
+        "invalid_tool_call" | "invalid_model_exchange" => retry.to_owned(),
+        _ => return None,
+    };
+    Some(format!("No tool in your previous response ran. {advice}"))
+}
+
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub enum Presentation { #[default] General, Code, Research, Office, Bot }
 
@@ -216,6 +266,47 @@ pub fn direct_tools(tools: &[ToolSchema], presentation: Presentation) -> Option<
     }).map(|tool| tool.name.clone()).collect::<Vec<_>>();
     names.sort();
     Some(names)
+}
+
+/// Groups represent tools commonly used together after their first discovery.
+pub fn promotion_group(name: &str) -> Option<&'static str> {
+    Some(match name {
+        "browser_resources" | "browser_tabs" | "browser_open" | "browser_read" | "browser_act" | "browser_files"
+        | "computer_browser" | "computer_browser_read" => "browser",
+        "office_write" | "office_export" | "office_environment" | "computer_office" | "computer_office_read" => "office",
+        "computer_list" | "computer_apps" | "computer_environment" | "computer_observe" | "computer_query"
+        | "computer_await" | "computer_act" | "computer_open" | "computer_put" | "computer_artifact" | "computer_evidence" => "desktop-work",
+        "computer_request" | "computer_access" | "computer_grant" | "computer_deny" | "computer_wait"
+        | "computer_control" | "computer_release" | "computer_cancel" => "desktop-access",
+        "script_open" | "script_run" | "script_close" => "scripts",
+        "environment_forward" | "environment_forwards" | "environment_forward_get"
+        | "environment_forward_close" | "environment_forward_wait" => "forwarding",
+        _ => return None,
+    })
+}
+
+pub(crate) fn with_promoted(
+    tools: &[ToolSchema], base: Option<Vec<String>>, groups: &[String],
+) -> Option<Vec<String>> {
+    let mut direct = base?;
+    for tool in tools {
+        if promotion_group(&tool.name).is_some_and(|group| groups.iter().any(|selected| selected == group)) {
+            direct.push(tool.name.clone());
+        }
+    }
+    direct.sort_unstable();
+    direct.dedup();
+    Some(direct)
+}
+
+pub(crate) fn valid_presentation(tools: &[ToolSchema], presentation: Presentation, direct: &[String]) -> bool {
+    let base = direct_tools(tools, presentation);
+    let groups = direct.iter()
+        .filter(|name| base.as_ref().is_none_or(|base| !base.contains(name)))
+        .filter_map(|name| promotion_group(name))
+        .map(str::to_owned)
+        .collect::<Vec<_>>();
+    with_promoted(tools, base, &groups).as_deref() == Some(direct)
 }
 
 /// Actual interface relationships, used only to make adjacent available tools

@@ -295,7 +295,8 @@ impl ModelProvider for Provider {
                 ).unwrap_err().into());
             }
             assert!(request.view.history.iter().any(|item| matches!(&item.content,
-                Content::Text { text } if text.contains("tool_invoke") && text.contains("read"))));
+                Content::Text { text } if text.starts_with("No tool in your previous response ran")
+                    && text.contains("tool_invoke") && text.contains("read"))));
             send(emit, ProviderEvent::ItemCompleted { item: ProviderItem { id: "answer".into(),
                 content: Content::Text { text: "corrected".into() }, opaque: None } })?;
             return Ok(FinishReason::Stop);

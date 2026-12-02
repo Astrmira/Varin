@@ -211,7 +211,8 @@ impl ModelProvider for Provider {
             }
             2 if self.mode.starts_with("direct_") => {
                 assert!(request.view.history.iter().any(|item| matches!(&item.content,
-                    Content::Text { text } if text.contains("fixture_effect is available through tool_invoke"))));
+                    Content::Text { text } if text.starts_with("No tool in your previous response ran")
+                        && text.contains(r#"tool_invoke({"name": "fixture_effect""#))));
                 Content::ToolCall { call: ToolCall {
                     call_id: "invoke-again".into(),
                     name: "fixture_effect".into(),

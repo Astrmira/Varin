@@ -262,8 +262,6 @@ impl Catalog {
                 kind: if body.request.message_id.starts_with("message:group-message:")
                     || requester_run.cancel_requested
                     || requester_run.state == RunState::Cancelled
-                    || super::super::bot::thread_bot(&self.db, &body.request.sender_thread_id)?
-                        .is_none()
                 {
                     MessageKind::Inform
                 } else {

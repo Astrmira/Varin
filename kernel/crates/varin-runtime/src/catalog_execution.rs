@@ -87,6 +87,7 @@ fn safe_run_failure(failure: &ExecutionError) -> ExecutionError {
         "invalid_provider_event" | "invalid_provider_item" | "invalid_model_exchange" | "provider_family_mismatch" | "invalid_event_order" | "unsupported_content_delta" | "missing_stop_reason" | "unsupported_stop_reason" => (failure.code.as_str(), "The model response did not match the selected API protocol. Check the model endpoint and protocol settings."),
         "invalid_tool_call" => ("invalid_tool_call", "The model returned a malformed tool call, such as a missing or duplicate call ID. No tools from this response were executed. Retry with a valid call to a registered function."),
         "invalid_tool_arguments" => ("invalid_tool_arguments", "The model returned invalid tool arguments. Arguments must be a JSON object matching the declared parameters. For tool_invoke, supply name and arguments; tool_describe provides parameter details when needed. This response's tools were not executed."),
+        "provider_tool_rejected" => ("provider_tool_rejected", "The model service rejected a generated tool call. No tools from this response were executed."),
         "tool_not_declared" => ("tool_not_declared", "The model directly called a tool that was not registered in this request. Call tool_invoke with name and arguments; use tool_describe when parameter details are needed. No tools from this response were executed."),
         "unknown_tool_schema" => ("unknown_tool_schema", "The requested tool is not in this request's available directory. Use tool_describe to check the selected capabilities. tool_invoke cannot enable an unavailable tool. No tools from this response were executed."),
         "stale_tool_schema" => ("stale_tool_schema", "The tool binding does not match this request. Retry using the current request's registered tools. This call was not executed."),
@@ -96,7 +97,7 @@ fn safe_run_failure(failure: &ExecutionError) -> ExecutionError {
         "catalog_input" | "catalog_input_content" | "catalog_commit" => (failure.code.as_str(), "The runtime could not read or commit the conversation's execution data."),
         _ => ("execution_failed", "Run execution failed."),
     };
-    let tool_name = matches!(code, "tool_not_declared" | "unknown_tool_schema" | "stale_tool_schema" | "invalid_tool_call" | "invalid_tool_arguments")
+    let tool_name = matches!(code, "tool_not_declared" | "unknown_tool_schema" | "stale_tool_schema" | "invalid_tool_call" | "invalid_tool_arguments" | "provider_tool_rejected")
         .then(|| failure.tool_name.as_deref().and_then(crate::tool_disclosure::diagnostic_tool_name)).flatten();
     ExecutionError { code: code.into(), message: tool_name.as_ref().map(|name| format!("Tool `{name}`: {message}")).unwrap_or_else(|| message.into()), tool_name, details: None }
 }
@@ -776,6 +777,11 @@ impl Persistence for Mutex<Catalog> {
         .map_err(|error| ExecutionError::new("context_content", error.to_string()))
     }
 
+    fn promoted_tools(&self, branch: &str) -> std::result::Result<Vec<String>, ExecutionError> {
+        self.lock().map_err(|_| ExecutionError::new("catalog_poisoned", "catalog owner failed"))?
+            .promoted_tools(branch).map_err(policy_error)
+    }
+
     fn consume_inputs(
         &self,
         run_id: &str,
@@ -1117,10 +1123,16 @@ impl ExecutionBodyPreparation {
                     if !permitted {
                         return Err(RuntimeError::Conflict("request differs from the admitted capability selection".into()));
                     }
-                    if !driver && snapshot.view.binding.direct_tools.is_some()
-                        && snapshot.view.binding.direct_tools != crate::tool_disclosure::direct_tools(&snapshot.view.binding.tools,
-                            launch.tool_presentation()) {
-                        return Err(RuntimeError::Conflict("request disclosure differs from the admitted tool presentation".into()));
+                    if !driver {
+                        if let Some(direct) = &snapshot.view.binding.direct_tools {
+                            // A concurrent compaction may already have pruned the live groups.
+                            // Validate the frozen presentation against this launch's directory.
+                            if !crate::tool_disclosure::valid_presentation(
+                                &snapshot.view.binding.tools, launch.tool_presentation(), direct,
+                            ) {
+                                return Err(RuntimeError::Conflict("request disclosure differs from the admitted tool presentation".into()));
+                            }
+                        }
                     }
                     Some(launch.selection.tools_ref.clone())
                 } else {
@@ -2208,10 +2220,10 @@ impl Catalog {
                             RuntimeError::Invalid("prepared tool result missing".into())
                         })?;
                     let serialized_result = encode(receipt)?;
-                    let previous: Option<String> = tx.query_row(
-                        "SELECT receipt FROM tool_calls WHERE request_id=?1 AND call_id=?2",
+                    let (previous, name): (Option<String>, String) = tx.query_row(
+                        "SELECT receipt,json_extract(body,'$.name') FROM tool_calls WHERE request_id=?1 AND call_id=?2",
                         params![request_id, result.call_id],
-                        |r| r.get(0),
+                        |r| Ok((r.get(0)?, r.get(1)?)),
                     )?;
                     if previous
                         .as_ref()
@@ -2279,6 +2291,8 @@ impl Catalog {
                                 RuntimeError::Invalid("prepared tool history body missing".into())
                             })?,
                     )?;
+                    super::tool_promotions::record(&tx, &run.branch_id,
+                        &format!("{}:result:{}", request_id, result.call_id), &name, &result.completion)?;
                     if matches!(result.completion, ToolCompletion::Result { outcome: Outcome::Succeeded, .. }) {
                         super::bot_reports::commit_report_reads(&tx, &run, &key,
                             &format!("{}:result:{}", request_id, result.call_id))?;

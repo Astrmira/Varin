@@ -94,35 +94,35 @@ impl ToolKind {
     fn description(self) -> &'static str {
         match self {
             Self::FileRead => {
-                "Read file text or bytes by path, batch multiple reads in files, or read an attachment or nextRead continuation by ref. Returns a reusable file ref that pins source, version, and text format for file_write and file_edit. Read unit, encoding, and range options via tool_describe({\"name\":\"file_read\"})."
+                "Read file text or bytes by path, several files at once with files, or an attachment or nextRead continuation by ref. Returns a file ref for the version read; file_edit and file_write accept it to work on exactly that version. Read units, encodings and ranges via tool_describe({\"name\":\"file_read\"})."
             }
             Self::FileList => "List files and directories with pagination. Live sources accept absolute device paths or paths relative to the working directory; isolated sources use their own file view.",
             Self::FileSearch => "Search file text and return bounded matches. Live sources accept absolute device paths or paths relative to the working directory; isolated sources use their own file view.",
             Self::FileWrite => {
-                "Create a new file with path and content, or write against a file observation using its ref and content. Reuse the returned ref for the next change."
+                "Create a file with path and content, or replace the whole content of an existing file. Replacing needs the current version to be one you have seen in this conversation, through a read or your own last write, so that changes made by someone else are not overwritten; if the file changed since, read it again first. Pass ref to replace a specific version. Returns the new file ref."
             }
             Self::FileEdit => {
-                "Edit an existing file using the ref returned by file_read or the previous write. Returns the updated file ref."
+                "Edit an existing file by path. Each edit replaces oldText, which must occur exactly once in the file, with newText; include enough surrounding lines to make it unique. Edits apply to the file as it is now, and if it changed since you last read it, the result says so. Pass ref instead of path to apply the edits only to that exact version. Returns the new file ref."
             }
             Self::RecoveryPoints => "Find file recovery points by conversation round, or inspect a point and its affected paths.",
             Self::FileRestore => "Restore recorded files to a recovery point or undo a restore. current:before restores the start of this entire conversation round, including deleting files created in this round; it does not mean undo the last edit. Use recovery_points to inspect the selected point and affected paths first. paths selects files. Returns per-file results and keeps the conversation active.",
             Self::ProcessInspect => {
-                "Inspect a retained process owned by the admitted execution environment."
+                "Inspect a process started with process_spawn: its current state and exit details."
             }
             Self::ProcessRead => {
                 "Read retained process output. mode:screen shows the current PTY viewport for interactive programs, with redraws applied; it does not consume the log. Text mode reads log pages, aligns complete characters and omits terminal controls. Raw mode returns exact bytes. Byte cursors refer to the original log and can be revisited; nextCursor continues it."
             }
             Self::ProcessSpawn => {
-                "Start a process in the admitted execution environment and return its durable operation handle."
+                "Start a process on the execution host and return its processId. The call returns at once by default while the command keeps running; pass waitMs to wait up to that long for it to finish, which suits short commands such as builds and tests. For longer runs, wait with wait_process or register follow_up with a process_stopped trigger, and read output with process_read. Output that has not arrived when the call returns does not mean the command produced none."
             }
             Self::ProcessWrite => {
                 "Send UTF-8 text to the original process input channel. With submit:true, line breaks are normalized to input.lineEnding and a final Enter is added if needed; empty text sends Enter. Without submit, bytes and PTY control characters remain exact. confirmedBytes/state:applied confirms channel writes, not application execution. Read output for the response. Pipe EOF is explicit."
             }
             Self::ProcessResize => {
-                "Resize the original PTY and wait for its actual size-change receipt."
+                "Resize the terminal of a process started in pty mode. Returns once the new size has taken effect."
             }
             Self::CodeRetrieval => {
-                "Start an internal background investigation of a focused question about the admitted source files or materials. Returns an operationId after acceptance, allowing other work to continue. The investigation uses ordinary tools and delivers its final answer automatically, with precise source locations and relevant gaps. Use retrieval_control to inspect its latest assistant message and actual action, wait for it, or stop it."
+                "Start a background investigation of a focused question about the source files or materials, and return right away so you can keep working. It searches with ordinary tools in its own context, so the files it opens along the way do not fill this conversation. Its answer, with precise source locations and gaps, arrives here automatically. Use retrieval_control to check on it, wait for it or stop it."
             }
         }
     }
@@ -492,6 +492,13 @@ enum ResourceOperation {
     ProcessResize(ProcessResizeArgs),
 }
 impl ResourceOperation {
+    fn source_wire_version<'a>(&self, version: &'a str) -> &'a str {
+        match self {
+            Self::FileMutation(mutation) if version == "5"
+                || (version == "9" && !mutation.uses_path_basis()) => "2",
+            _ => version,
+        }
+    }
     /// These compose original source reads with Host-owned services/history.
     /// Remote resource Hosts have no coordinator Catalog or language bridge.
     fn coordinator_owned(&self) -> bool {
@@ -610,11 +617,10 @@ impl ResourceOperation {
                     TextMutation::Edit(args) => &mut args.path,
                 });
                 normalized_path(mutation.path(), false)?;
-                if mutation.read_version().is_empty() && (matches!(mutation, TextMutation::Edit(_))
-                    || matches!(mutation, TextMutation::Write(args) if args.mode == Some(crate::storage::file_mutations::FileWriteMode::Replace))) {
+                if mutation.missing_required_version() {
                     return Err(ExecutionError::new(
                         "invalid_tool_arguments",
-                        "readVersion is required",
+                        "Read the file with file_read and use its version before changing it.",
                     ));
                 }
             }
@@ -1963,7 +1969,7 @@ impl KernelToolExecutor {
                 output_schema: None,
                 metadata: if *kind == ToolKind::FileRead { Some(read::metadata()) } else { None },
                 name: kind.name().into(),
-                version: if matches!(kind, ToolKind::FileWrite | ToolKind::FileEdit) { "5" } else { "2" }.into(),
+                version: if matches!(kind, ToolKind::FileWrite | ToolKind::FileEdit) { "9" } else { "2" }.into(),
                 schema: tool_schema(*kind),
             })
             .collect()
@@ -1982,7 +1988,7 @@ impl KernelToolExecutor {
             ));
         }
         if !matches!(call.schema_version.as_str(), "1" | "2")
-            && !(call.schema_version == "5" && matches!(call.name.as_str(), "file_write" | "file_edit")) {
+            && !(matches!(call.schema_version.as_str(), "5" | "9") && matches!(call.name.as_str(), "file_write" | "file_edit")) {
             return Err(ExecutionError::new(
                 "stale_tool_schema",
                 "tool schema version is not bound",
@@ -1993,7 +1999,14 @@ impl KernelToolExecutor {
             .ok_or_else(|| {
                 ExecutionError::new("tool_not_bound", "tool is not selected in this Run")
             })?;
+        if ["useCurrent", "useLatestObservation"].iter().any(|key| call.arguments.get(key).is_some())
+            && !(call.schema_version == "9" && self.binding.target_authority.is_some()) {
+            return Err(ExecutionError::new("invalid_tool_arguments", "Use path or ref to select a file."));
+        }
         let mut arguments = self.resolve_resource_arguments(kind, &call.arguments)?;
+        if call.schema_version == "9" && matches!(kind, ToolKind::FileEdit | ToolKind::FileWrite) {
+            self.resolve_path_mutation_basis(kind, &mut arguments)?;
+        }
         let mut selected_shell = None;
         if kind == ToolKind::ProcessSpawn {
             let inherit=arguments.get("env").is_none();
@@ -2231,12 +2244,13 @@ impl KernelToolExecutor {
             && !operation.coordinator_owned()
         {
             return self
-                .remote_tool("authorize", context, call, cancel)
+                .remote_tool_with_operation("authorize", context, call, Some(operation), cancel)
                 .and_then(|value| {
                     let mut contract: ToolContract = serde_json::from_value(value)
                         .map_err(|e| ExecutionError::new("source_contract", e.to_string()))?;
-                    if call.schema_version == "5" && matches!(operation, ResourceOperation::FileMutation(_)) {
-                        if contract.name != call.name || contract.schema_version != "2" {
+                    let wire_version = operation.source_wire_version(&call.schema_version);
+                    if wire_version != call.schema_version {
+                        if contract.name != call.name || contract.schema_version != wire_version {
                             return Err(ExecutionError::new("source_contract", "Unexpected source file contract"));
                         }
                         contract.schema_version.clone_from(&call.schema_version);
@@ -2295,15 +2309,25 @@ impl KernelToolExecutor {
                     "Create with file_write({path, content}). To change an existing file, use the ref returned by file_read or the last successful write."));
             }
         }
+        if matches!(call.name.as_str(), "file_write" | "file_edit") {
+            let args = &call.arguments;
+            if ["useCurrent", "useLatestObservation"].iter().any(|key| args.get(key).is_some())
+                || call.schema_version == "9" && (args.get("path").is_some() == args.get("ref").is_some()
+                    || args.get("ref").is_some() && args.get("readVersion").is_some()
+                    || args.get("sourceFormat").is_some()) {
+                return Err(ExecutionError::new("invalid_tool_arguments", "Use path or ref, and pass readVersion only with path."));
+            }
+        }
         let operation = self.operation(None, call)?;
         let expected = self
             .schemas
             .iter()
             .find(|schema| schema.name == call.name)
             .expect("selected tool");
+        let mut expected = expected.clone();
+        frozen_file_schema(&mut expected, &request.tools);
         if !request.tools.iter().any(|schema| schema.name == call.name && schema.version == call.schema_version
-            && (schema.same_execution_contract(expected) || call.schema_version == "1"
-                || call.schema_version == "2" && expected.version == "5")) {
+            && (schema.same_execution_contract(&expected) || call.schema_version == "1")) {
             return Err(ExecutionError::new(
                 "stale_tool_schema",
                 "tool does not match the frozen request schema",
@@ -2419,10 +2443,16 @@ impl ToolExecutor for KernelToolExecutor {
 }
 impl KernelToolExecutor {
     pub(crate) fn remote_tool(
+        &self, phase: &str, context: &ToolExecutionContext, call: &ToolCall, cancel: &CancellationToken,
+    ) -> Result<Value, ExecutionError> {
+        self.remote_tool_with_operation(phase, context, call, None, cancel)
+    }
+    fn remote_tool_with_operation(
         &self,
         phase: &str,
         context: &ToolExecutionContext,
         call: &ToolCall,
+        operation: Option<&ResourceOperation>,
         cancel: &CancellationToken,
     ) -> Result<Value, ExecutionError> {
         let journal = if phase == "execute"
@@ -2449,10 +2479,16 @@ impl KernelToolExecutor {
         };
         let mut resolved_call = call.clone();
         if let Some(kind) = ToolKind::from_name(&call.name) {
-            resolved_call.arguments = self.resolve_resource_arguments(kind, &call.arguments)?;
-            if call.schema_version == "5" && matches!(kind, ToolKind::FileEdit | ToolKind::FileWrite) {
-                // Source nodes consume resolved paths/versions; the new public selector never crosses this wire.
-                resolved_call.schema_version = "2".into();
+            resolved_call.arguments = match operation {
+                Some(ResourceOperation::FileMutation(TextMutation::Edit(args))) => serde_json::to_value(args)
+                    .map_err(|error|ExecutionError::new("invalid_tool_arguments",error.to_string()))?,
+                Some(ResourceOperation::FileMutation(TextMutation::Write(args))) => serde_json::to_value(args)
+                    .map_err(|error|ExecutionError::new("invalid_tool_arguments",error.to_string()))?,
+                _ => self.resolve_resource_arguments(kind, &call.arguments)?,
+            };
+            if let Some(operation) = operation {
+                // Pinned writes use the existing typed path/version contract on the wire.
+                resolved_call.schema_version = operation.source_wire_version(&call.schema_version).into();
             }
         }
         // The coordinator invocation retains `call` exactly. This private source
@@ -2716,14 +2752,28 @@ impl KernelToolExecutor {
             // Use the explicit no-dispatch receipt; generic mutating Result(None)
             // is deliberately normalized to unknown by the runtime.
             Ok(result) if mutation && result["status"] == "conflict" => {
-                let (code, message) = match result["reason"].as_str() {
+                let (mut code, mut message) = match result["reason"].as_str() {
                     Some("create_target_exists") => ("file_exists", "The create target already exists. Choose another path, or read it and explicitly replace/edit it if that is intended."),
                     Some("replace_target_missing") => ("file_missing", "The target is missing. Create it with file_write({path, content})."),
                     _ if call.schema_version == "1" => ("file_version_conflict", "Read the current path and use the returned readVersion."),
                     _ => ("file_version_conflict", "Read the current path with file_read, review its contents, then use the returned ref to write or edit."),
                 };
+                let path = result["path"].as_str().unwrap_or("The file");
+                let automatic_write = call.name == "file_write" && call.schema_version == "9"
+                    && (call.arguments["useLatestObservation"] == true || (
+                        call.arguments.get("ref").is_none() && call.arguments.get("readVersion").is_none()
+                        && call.arguments["mode"] != "create"));
+                let guidance = match (automatic_write, result["reason"].as_str()) {
+                    (true, Some("create_target_exists")) => {
+                        code = "file_unobserved";
+                        Some(format!("{path} already exists and this conversation has not read it, so it was not overwritten. Read it with file_read first, or change part of it with file_edit."))
+                    }
+                    (true, Some("read_version_changed")) => Some(format!("{path} changed since this conversation last saw it, so it was not overwritten. Read it with file_read, then write again.")),
+                    _ => None,
+                };
+                if let Some(guidance) = &guidance { message = guidance; }
                 let mut details = json!({"path":result["path"],"reason":result["reason"]});
-                if code == "file_version_conflict" {
+                if matches!(code, "file_version_conflict" | "file_unobserved") {
                     details["read"] = json!({"tool":"file_read","arguments":{"path":result["path"]}});
                 }
                 ToolCompletion::not_dispatched(ExecutionError::new(code, message).with_details(details))
@@ -2903,7 +2953,7 @@ impl PreparedToolCall for KernelCall {
         {
             return self
                 .executor
-                .remote_tool("execute", context, &self.call, cancel)
+                .remote_tool_with_operation("execute", context, &self.call, Some(&self.operation), cancel)
                 .and_then(|value| {
                     let mut receipt: varin_runtime::execution::ToolExecutionReceipt = serde_json::from_value(value["result"].clone())
                         .map_err(|e| ExecutionError::new("source_receipt", e.to_string()))?;
@@ -2971,6 +3021,27 @@ impl PreparedToolCall for KernelCall {
 
 fn tool_schema(kind: ToolKind) -> Value {
     if matches!(kind, ToolKind::FileWrite | ToolKind::FileEdit) {
+        let mut schema = v5_file_schema(kind);
+        schema["properties"]["path"] = json!({"type":"string","description":"Path in the current location."});
+        schema["properties"]["ref"] = json!({"type":"string","description":"File ref from file_read or a previous write; the change applies only to that version."});
+        schema["properties"]["readVersion"] = json!({"type":"string","minLength":1,"description":"Optional version pin for a path."});
+        if kind == ToolKind::FileWrite {
+            schema["properties"]["mode"] = json!({"type":"string","enum":["create","replace"],
+                "description":"create fails if the file exists; replace requires an existing file. Omit to create a missing file or replace an existing one."});
+        } else {
+            schema["required"] = json!(["edits"]);
+        }
+        schema["oneOf"] = json!([
+            {"required":["path"],"not":{"required":["ref"]}},
+            {"required":["ref"],"not":{"anyOf":[{"required":["path"]},{"required":["readVersion"]}]}}
+        ]);
+        return schema;
+    }
+    v2_tool_schema(kind)
+}
+
+fn v5_file_schema(kind: ToolKind) -> Value {
+    if matches!(kind, ToolKind::FileWrite | ToolKind::FileEdit) {
         let mut fields = json!({"ref":{"type":"string","description":"File observation returned by file_read or a successful write."},
             "targetFormat":crate::text::target_schema()});
         if kind == ToolKind::FileWrite {
@@ -2989,10 +3060,23 @@ fn tool_schema(kind: ToolKind) -> Value {
 /// Reconstruct the inner native declaration of an already selected legacy route.
 pub(crate) fn frozen_file_schema(schema: &mut ToolSchema, selected: &[ToolSchema]) {
     let Some(original) = selected.iter().find(|tool| tool.name == schema.name) else { return };
-    if schema.version == "5" && matches!(original.version.as_str(), "1" | "2" | "3" | "4") {
-        legacy_file_schema(schema);
-    }
+    file_schema_for_version(schema, &original.version);
     if schema.same_execution_contract(original) { schema.clone_from(original); }
+}
+
+pub(crate) fn file_schema_for_version(schema: &mut ToolSchema, version: &str) {
+    if schema.version != "9" { return; }
+    if matches!(version, "1" | "2" | "3" | "4") {
+        legacy_file_schema(schema);
+    } else if matches!(version, "5" | "6" | "7" | "8") {
+        let kind = ToolKind::from_name(&schema.name).expect("native file mutation");
+        schema.version = "5".into();
+        schema.schema = v5_file_schema(kind);
+        schema.description = match kind {
+            ToolKind::FileWrite => "Create a new file with path and content, or write against a file observation using its ref and content. Reuse the returned ref for the next change.",
+            _ => "Edit an existing file using the ref returned by file_read or the previous write. Returns the updated file ref.",
+        }.into();
+    }
 }
 
 pub(crate) fn legacy_file_schema(schema: &mut ToolSchema) {
@@ -3042,7 +3126,7 @@ fn v2_tool_schema(kind: ToolKind) -> Value {
             json!({"cwd":{"type":"string","default":"","description":"Working directory on the execution Host. Live sources accept absolute paths and paths relative to the default directory; empty or . selects that directory. Isolated sources retain their own file view."},"command":{"type":"string","minLength":1},"args":{"type":"array","items":{"type":"string"}},
             "shellCommand":{"type":"string","minLength":1,"description":"Command text for the execution Host's published default Shell, or the selected shell. Mutually exclusive with command/args/windowsRawArguments. The body is passed unchanged."},
             "shell":{"type":"string","minLength":1,"description":"Shell ID from the execution Host's available shells (for example bash, pwsh, powershell, cmd). Omit or use auto for the published default. Only with shellCommand. Unavailable choices fail without replaying in another interpreter."},
-            "waitMs":{"type":"integer","minimum":0,"maximum":9007199254740991u64,"default":0,"description":"Observe until the process exits and its output finishes, or this interval elapses. Zero returns immediately. Never a kill timeout."},
+            "waitMs":{"type":"integer","minimum":0,"maximum":9007199254740991u64,"default":0,"description":"Wait up to this many milliseconds for the process to exit and its output to finish. 0, the default, returns immediately. The process keeps running when the wait ends."},
             "maxOutputBytes":{"type":"integer","minimum":1,"maximum":crate::process::CHUNK_BYTES,"description":"Initial output page. Continue with process_read at observation.nextCursor."},
             "inputEncoding":{"type":"string","description":"Persistent text stdin default, independently of output; omitted or auto uses UTF-8. Raw byte input remains unchanged."},
             "outputEncoding":{"type":"string","description":"Persistent output decoding default, for example gbk, utf-8 or auto. Per-read encoding overrides it. Pipe defaults to auto; PTY defaults to UTF-8."},

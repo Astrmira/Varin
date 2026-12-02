@@ -375,7 +375,7 @@ fn independent_roots_and_bots_report_to_the_exact_requesting_branch_without_adop
         let reply_id = format!("message:bot-report:run:{}:{}", work.run_id, sent.identity.message_id);
         let reply = db.capture_message("caller", "caller-route", &reply_id).unwrap().load().unwrap();
         assert_eq!(reply.summary.receipt.identity.target_branch_id, "caller-route");
-        assert_eq!(reply.summary.receipt.identity.kind, if bots { MessageKind::Request } else { MessageKind::Inform });
+        assert_eq!(reply.summary.receipt.identity.kind, MessageKind::Request);
         assert!(reply.text.contains("Answer from the independent receiver"));
         assert!(db.capture_message("caller", "caller-main", &reply_id).is_err());
         let original = db.capture_message("caller", "caller-route", &sent.identity.message_id).unwrap().load().unwrap();

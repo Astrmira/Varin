@@ -601,8 +601,25 @@ impl Catalog {
             "INSERT OR IGNORE INTO model_reference_holders VALUES(?1,?2)",
             params![sql_number(number)?, holder],
         )?;
+        if kind == ReferenceKind::File {
+            let file: Value = serde_json::from_str(&target)?;
+            if file["kind"] == "observation" {
+                let key = encode(&(&file["source"], &file["path"]))?;
+                tx.execute("INSERT INTO branch_file_observations(branch_id,file_key,reference_id)
+                    SELECT branch_id,?2,?3 FROM runs WHERE id=?1
+                    ON CONFLICT(branch_id,file_key) DO UPDATE SET reference_id=excluded.reference_id",
+                    params![holder, key, sql_number(number)?])?;
+            }
+        }
         tx.commit()?;
         Ok(format!("{}:{number}", kind.prefix()))
+    }
+    pub fn latest_file_observation(&self, run: &str, source: &Value, path: &str) -> Result<Option<Value>> {
+        let key = encode(&(source, path))?;
+        self.db.query_row("SELECT m.target FROM runs r JOIN branch_file_observations f ON f.branch_id=r.branch_id
+                JOIN model_references m ON m.id=f.reference_id WHERE r.id=?1 AND f.file_key=?2",
+            params![run, key], |row| row.get::<_, String>(0)).optional()?
+            .map(|raw| serde_json::from_str(&raw).map_err(Into::into)).transpose()
     }
     pub fn resolve_model_reference(
         &self,

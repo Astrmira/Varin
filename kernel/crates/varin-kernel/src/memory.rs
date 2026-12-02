@@ -56,7 +56,7 @@ pub(crate) fn builtin_schema(bot: bool) -> crate::run_tools::BuiltinSchema {
     )
 }
 pub(crate) fn schema(mutations: bool) -> ToolSchema {
-    ToolSchema { requirements: None, description: "Read, search, save, or delete persistent notes scoped to global, project, or currentThread. Updating or deleting an existing note requires its revision from read/search; writes commit immediately and prompt snapshots refresh on compaction.".into(), output_schema: None, metadata: None,
+    ToolSchema { requirements: None, description: "Save, search, read or delete notes that persist across conversations. Notes in scope global reach every future conversation, project every conversation in that project, and currentThread this conversation after compaction; each note is placed in those conversations' context and takes space there. Worth saving is what a future conversation would need and otherwise have to work out again: what the user asks you to remember, their stable preferences, facts about their projects. Progress on the current task belongs in the conversation. New notes appear in context from the next conversation or compaction. Updating or deleting a note needs its revision from read or search.".into(), output_schema: None, metadata: None,
         name: TOOL.into(),
         version: if mutations { "1" } else { "1-read" }.into(),
         schema: json!({"type":"object",
