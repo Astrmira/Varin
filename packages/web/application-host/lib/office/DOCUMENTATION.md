@@ -1,23 +1,34 @@
 # Office format owner
 
-## Reading and editing
+## Reading and format detection
 
 `document_read` serves PDF and Office in new Runs. Office provides a directory and feature summary
 in `overview`, compact anchored text and worksheet grids in `text`, detailed object rows in
-`structure`, and rendered pages in `page-image`. Continuations stay on the same retained material.
-The former Office read and render declarations remain available to their retained tool bindings.
-The material uploader and workbench reader identify Office files by their contents. The workbench
-uses the structured reader for section navigation, selections and quotes.
+`structure`, and rendered pages in `page-image`. A call returns the requested representation.
+Office text includes Word numbering and review marks, formatted worksheet values with formula and
+cache information, and slide objects and notes. `position` selects a section, sheet-qualified range,
+or object. Text pagination follows output size and `nextRead` stays on the same retained material.
+Frozen Runs keep their original `document_read`, `office_read`, and `office_render` contracts.
+See the [reading projection](projection.ts) and [Office tool declarations](../../../../extension-builtins/src/office-tools.ts).
 
-`OfficePackage` owns editable OOXML, including the macro and template variants. Word paragraph
-identities, worksheet addresses, and PowerPoint shape identities are used when available.
-Positional anchors require the revision that produced them. Preview and write share the original
-file owner. A group of edits starts from one revision and publishes through the conditional native
-file transaction. Recovery retains the original bytes and the actual write receipt. In-place edits
-preserve unrelated parts. A new file can use an admitted file or material as its base. The output
-format determines whether VBA is retained. Legacy binary and ODF files use a converted copy.
-The Thread material store reuses that copy by original source, byte hash and engine version across
-Host restarts. Encrypted files are identified at read time.
+Content-based detection identifies Word, Excel, and PowerPoint OOXML variants from the main part's
+content type. DOC, XLS, PPT, XLSB, RTF, and ODF inputs use an OOXML copy made by an engine.
+The Thread material store reuses that copy across Host restarts by source, content hash, and
+engine version. Anchors refer to the converted copy. Encrypted OOXML produces a password-required
+result. See [format detection](formats.ts) for the exact set.
+
+## Editing and review
+
+`OfficePackage` prefers Word paragraph IDs, worksheet addresses, and PowerPoint shape IDs for
+anchors. Position-based anchors require the revision that produced them. A stable anchor,
+worksheet address, or section and matching text can resolve against the current revision. A group
+of edits uses one starting revision and commits conditionally through the Source's file owner.
+Package-only edits preserve unrelated parts. Recovery retains the original bytes and the write
+receipt.
+
+`office_write` can create from a blank document or use an admitted file, attachment, or snapshot as
+the base. For a legacy source, use `create` to write an OOXML copy and `office_export` to convert to a
+separate destination. The output extension determines whether VBA is retained.
 
 For a legacy file with VBA, the reading snapshot uses a macro-enabled intermediate when the
 engine preserves the linked project. A new copy made directly from the source requests its final
@@ -26,19 +37,19 @@ needed for template output. A pinned base keeps its observed revision. A reading
 that omits VBA records that fact, and a later macro-preserving write asks for the original source.
 Legacy conversion cache entries distinguish macro-enabled and macro-free outputs.
 
-The worksheet reader lets users drag a range, extend it with Shift and the arrow keys, or enter
-its address. The quote reads the full range from the retained revision and links back to the
-same worksheet and range.
+Word supports per-edit text revisions and comments. Revision resolution applies by author or
+document object and covers formatting, table changes, paragraph marks, and both ends of a tracked
+move. Worksheet edits support A1 formula fill, range clearing, and appending to structured tables.
+Formula fill reports unsupported references, including structured, 3D, and external references.
+PowerPoint copies charts, embedded workbooks, and notes as separate parts. Chart edits update both
+the series cache and its embedded workbook. A single-plot chart can grow or shrink its series.
+A combination chart keeps its plot assignments. The [Office protocol](../../../../protocol/src/office.ts)
+defines the exact operations.
 
-Word supports tracked text edits and comments. Revision resolution applies by author or document
-object and covers formatting, table changes, paragraph marks and both ends of a tracked move.
-Spreadsheet reads keep the formula, formatted stored value and recalculation state distinct.
-PowerPoint copies charts, embedded workbooks and notes as separate parts. When chart data changes,
-updated caches and ranges point to the same data in the embedded workbook. A single-plot chart can
-grow or shrink its series. A combination chart keeps its plot assignments. The same
-object comparison feeds the write summary, chat cards, and Recovery. The model's output reader can
-page through the retained changes, and the chat card pages through links to affected objects.
-Recovery can also render both versions and list the pages whose pixels differ.
+The object comparison feeds the write summary, chat cards, and Recovery. The write result reports
+the committed revision, new object anchors, formula cache invalidations, and relevant facts about
+signatures, VBA, and open-file markers. The tool output reader pages through larger changes.
+Recovery caches rendered page comparisons by file content and engine version.
 
 ## Engines
 
@@ -48,9 +59,10 @@ and compatible legacy DOC, XLS and PPT files. Legacy inputs with external depend
 macro sheets use the isolated LibreOffice path. The Host setting
 `harness.documentReading.officeEngine` selects an engine. `VARIN_OFFICE_ENGINE` can override it,
 and `VARIN_LIBREOFFICE_COMMAND` selects the LibreOffice executable. `office_environment` reports
-available registrations and the actual engine/version used by results. Structural spreadsheet
-edits and Word field updates use Office COM or a LibreOffice-compatible Python UNO interpreter on
-Windows, macOS or Linux. Varin checks the LibreOffice installation first. An operator can set
+available registrations and results report the actual engine and version. Word field updates and
+Excel structural edits use Office COM or a LibreOffice-compatible Python UNO interpreter on
+Windows, macOS or Linux. Excel delegates row and column changes, worksheet renames, sorting,
+pivot refreshes, and chart source changes to the engine. An operator can set
 `VARIN_LIBREOFFICE_PYTHON` to the interpreter supplied by that installation. Source
 formats and engine capabilities determine which conversions and edits are available.
 
@@ -90,6 +102,7 @@ stay compressed and preserved during local edits. External LibreOffice conversio
 unused parts, so its original renderer validates the whole archive's expansion and checksums before
 starting the process. Raise the Host budget only for an intentionally large, trusted document.
 
-Focused tests cover tracked changes and comments, mixed A1 references and display formats, slide
-copy with independent charts, and retained package parts. Verify layout, formula recalculation and
-the live document bridge with the selected Office application on an actual desktop.
+Focused tests cover Office format detection, tracked changes and comments, mixed A1 references,
+slide copy with independent charts, retained VBA, and worksheet range quoting. See
+[Office workflow acceptance](../../../../../docs/runtime-acceptance.md#office-workflow-acceptance)
+for checks that use actual Office applications.

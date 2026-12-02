@@ -25,7 +25,8 @@ Web / Electron / Mobile renderer
 - **`application-client`** defines framework-neutral APIs, DTOs, and typed failures. Its active connection owns in-flight reads, observations, and the identity reported by the authenticated Host. Explicit device-local calls keep their own transport and authentication. **`protocol`** holds shared domain and surface types. The private Rust wire is generated from [kernel/protocol/schema.json](../kernel/protocol/schema.json), with common TypeScript declarations imported from their runtime or SDK package.
 - **`ui`** owns React presentation, Thread projections, the client Document Registry, and editor groups — never direct file writes, credentials, or durable execution.
 - **`web`** is the Application Host. Electron embeds the same Host and adds native shell, preload, browser views (`WebContentsView`), notifications, and updates; mobile connects to a Host over HTTP/WS or relay.
-- **Browser Use & Office**: Embedded Browser Use is owned by Electron's trusted `BrowserOwner` (remote Hosts without it never borrow local browser login state). Office conversion (DOCX/XLSX/PPTX) runs in Host and commits output via native file transactions.
+- **Browser Use** is owned by Electron's trusted `BrowserOwner` and uses that Host's browser sessions.
+- **Office documents** use the Host's format owner for package edits and managed engines for conversion and structural edits. The Source's file owner commits the resulting bytes through a native file transaction. See [Office documents](workbench.md#office-documents).
 - **Assembly entrypoint**: [application-host/index.ts](../packages/web/application-host/index.ts). Trace owners from there; UI routes, path strings, and type tags never grant authority.
 
 The protocol schema generates three surfaces: the private Host/kernel wire, public runtime types,

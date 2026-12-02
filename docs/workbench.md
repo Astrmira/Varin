@@ -45,10 +45,30 @@ The workbench is a replaceable UI layer over shared client kernels and Host serv
   - Mobile & small embeds: [CodeMirror](../packages/ui/src/lib/codemirror/DOCUMENTATION.md) (official IDE does not target mobile).
   - [Agent/editor bridge](../packages/ui/src/lib/agent-editor/DOCUMENTATION.md): Captures selections/diffs/diagnostics from visible views only; accepted agent patches land as dirty buffers requiring explicit save.
 - **Provider resolution**: Enabled declarations → explicit association → filename/language + priority → text fallback (pinned providers like Git diff/browser never become default).
-- **Office reader**: Native document and spreadsheet objects can be quoted to the connected conversation. A change link in an Office tool card opens the original file and selects its object. Recovery provides a text comparison and on-demand rendered page comparison for Office files.
 - **File navigation**: Filename search and file-tree caches belong to the active Host session. The file tree retains expanded directories when its panel is reopened within that session. A project file operation keeps the original connection across paginated reads and stops when the connection retires.
 - **IDE layout**: Saves are serialized per workspace and use the last acknowledged revision. A failed save keeps the pending layout available to retry on the original Host or discard explicitly. File-tree expansion is stored by Host and workspace identity on the device. Editor models and the Problems panel read diagnostics from the same workspace connection.
 - **Terminals**: Tabs, buffers, streams, input confirmations, and reconnect timers belong to the active Host session. The device saves ordinary tab layout by connection. An attached job retains its original Host process identity. Managed terminal restart uses the same connection to close the original terminal and request its successor.
+
+## Office Documents
+
+The workbench and Thread materials open Office files in a structured reader with an optional rendered
+preview. Users can quote a Word selection across paragraphs or quote worksheet cells to the connected
+conversation. In Excel, drag to select a rectangle, extend it with Shift and the arrow keys, or enter
+its address. The resulting citation opens the retained revision at the same worksheet and range.
+
+Agents use `document_read` for content and `office_write` for new documents, template-based copies,
+and edits. `office_export` converts an existing source or recalculates a workbook, and
+`office_environment` reports the available engines and script libraries. For manual editing, the
+reader can open the original file in an external Office application. On supported desktops the
+[live Office bridge](../packages/computer-driver/README.md) can work with documents already open in
+the application, with saving as a separate operation.
+
+An applied Office write appears in the turn's changed files through its file receipt. Links on the
+Office tool card open the document at the changed object and highlight affected objects. Recovery
+compares the recorded versions by object and can render both versions on demand to locate changed
+pages. Restoring an Office file uses the same [affected-file recovery](resources.md#affected-file-recovery)
+as other files. See the [Office format owner](../packages/web/application-host/lib/office/DOCUMENTATION.md)
+for edit operations, format boundaries, and engine selection.
 
 ## Conversation Continuity & Shared Navigation
 
