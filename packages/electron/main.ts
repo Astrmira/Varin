@@ -1540,15 +1540,12 @@ const requestJsonWithTimeout = async (
 };
 
 const selectPairingCandidateUrl = async (payload: PairingPayload): Promise<string | null> => {
-  for (const candidate of payload.candidates || []) {
-    try {
-      const health = await requestJsonWithTimeout(`${candidate.url.replace(/\/+$/g, '')}/health`, { method: 'GET' }, 3500);
-      if (health.ok) return candidate.url.replace(/\/+$/g, '');
-    } catch {
-      /* candidate unreachable; try next pairing candidate */
-    }
-  }
-  return null;
+  return Promise.any(payload.candidates.map(async (candidate) => {
+    const url = candidate.url.replace(/\/+$/g, '');
+    const health = await requestJsonWithTimeout(`${url}/health`, { method: 'GET', redirect: 'error' }, 3500);
+    if (health.ok && (!payload.serverId || health.data?.serverId === payload.serverId)) return url;
+    throw new Error('Pairing address did not identify the expected Host');
+  })).catch(() => null);
 };
 
 const redeemConnectPairingDeepLink = async (
@@ -1557,6 +1554,7 @@ const redeemConnectPairingDeepLink = async (
 ): Promise<ConnectImportPayload | null> => {
   const response = await requestJsonWithTimeout(`${serverUrl.replace(/\/+$/g, '')}/api/client-auth/pairing/redeem`, {
     method: 'POST',
+    redirect: 'error',
     headers: { 'Content-Type': 'application/json', Accept: 'application/json' },
     body: JSON.stringify({
       pairingId: payload.pairingId,

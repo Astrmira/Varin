@@ -109,6 +109,7 @@ export type MobileSavedConnection = {
   id: string;
   label: string;
   candidates: MobileTransportCandidate[];
+  serverId?: string;
   lastUsedAt: number;
   // Native: a token exists in the secure store, keyed by this connection's `id`.
   hasToken?: boolean;
@@ -120,6 +121,7 @@ export type MobilePendingConnection = {
   id: string;
   label: string;
   candidates: MobileTransportCandidate[];
+  serverId?: string;
   // Present when the password unlock must ride the relay tunnel.
   relay?: MobileRelayConfig;
   relayGrant?: string;
@@ -143,6 +145,15 @@ type MobileFetchResponse = {
   source: 'native-http' | 'browser-fetch';
   json: () => Promise<unknown>;
 };
+
+type MobileRequestFailure = 'timeout' | 'refused' | 'network';
+type MobileRequestResult = { response: MobileFetchResponse } | { failure: MobileRequestFailure };
+type MobileRequestOptions = { totalTimeoutMs?: number; source?: MobileFetchResponse['source'] };
+
+export type MobilePairingProbeFailure = { url: string } & (
+  | { kind: MobileRequestFailure | 'identity' }
+  | { kind: 'http'; status: number }
+);
 
 type MobileSessionStatus = {
   authenticated?: boolean;
@@ -328,8 +339,16 @@ const getJsonRequestData = (body: BodyInit | null | undefined): unknown => {
   }
 };
 
-const nativeHttpRequest = async (url: string, init?: RequestInit): Promise<MobileFetchResponse | null> => {
-  if (!isCapacitorApp()) return null;
+const classifyRequestFailure = (error: unknown): MobileRequestFailure => {
+  // Capacitor can reject with either an Error or a native plugin error object.
+  const record = error && typeof error === 'object' ? error as { code?: string; message?: string } : null;
+  const reason = `${record?.code ?? ''} ${record?.message ?? String(error)}`;
+  if (/ECONNREFUSED|connection refused/i.test(reason)) return 'refused';
+  if (/ETIMEDOUT|timed?\s*out|timeout/i.test(reason)) return 'timeout';
+  return 'network';
+};
+
+const nativeHttpRequest = async (url: string, init: RequestInit | undefined, timeoutMs: number): Promise<MobileRequestResult> => {
   try {
     const { CapacitorHttp } = await import('@capacitor/core');
     const headers = Object.fromEntries(new Headers(init?.headers).entries());
@@ -338,26 +357,33 @@ const nativeHttpRequest = async (url: string, init?: RequestInit): Promise<Mobil
       method: init?.method || 'GET',
       headers,
       data: getJsonRequestData(init?.body),
+      connectTimeout: timeoutMs,
+      readTimeout: timeoutMs,
+      disableRedirects: init?.redirect === 'error',
     });
-    return {
+    return { response: {
       ok: response.status >= 200 && response.status < 300,
       status: response.status,
       source: 'native-http',
       json: async () => parseMaybeJson(response.data),
-    };
+    } };
   } catch (error) {
     console.warn('[mobile-connect]', 'native-http failed', logDetail({ url, error: error instanceof Error ? error.message : String(error) }));
-    return null;
+    return { failure: classifyRequestFailure(error) };
   }
 };
 
-const browserFetchRequest = async (url: string, init?: RequestInit): Promise<MobileFetchResponse | null> => {
-  const response = await fetch(url, init).catch((error) => {
+const browserFetchRequest = async (url: string, init?: RequestInit): Promise<MobileRequestResult> => {
+  try {
+    const response = await fetch(url, init);
+    // Include the response body in the network deadline. An HTTP peer can
+    // accept the request and send headers while leaving its JSON incomplete.
+    const data = response.ok ? await response.json().catch(() => null) : null;
+    return { response: { ok: response.ok, status: response.status, source: 'browser-fetch', json: async () => data } };
+  } catch (error) {
     console.warn('[mobile-connect]', 'browser-fetch failed', logDetail({ url, error: error instanceof Error ? error.message : String(error) }));
-    return null;
-  });
-  if (!response) return null;
-  return { ok: response.ok, status: response.status, source: 'browser-fetch', json: () => response.json() };
+    return { failure: classifyRequestFailure(error) };
+  }
 };
 
 const raceWithTimeout = async <T,>(timeoutMs: number, operation: Promise<T | null>, onTimeout?: () => void): Promise<T | null> => {
@@ -377,26 +403,46 @@ const raceWithTimeout = async <T,>(timeoutMs: number, operation: Promise<T | nul
   }
 };
 
-const requestWithTimeout = async (
+const requestWithOutcome = async (
   url: string,
   init?: RequestInit,
-  options?: { totalTimeoutMs?: number },
-): Promise<MobileFetchResponse | null> => {
+  options?: MobileRequestOptions,
+): Promise<MobileRequestResult> => {
   const total = options?.totalTimeoutMs ?? MOBILE_CONNECT_TIMEOUT_MS;
   const startedAt = Date.now();
-  const native = await raceWithTimeout(
-    Math.min(MOBILE_NATIVE_HTTP_TIMEOUT_MS, total),
-    nativeHttpRequest(url, init),
-  );
-  if (native) return native;
+  let nativeFailure: MobileRequestFailure | undefined;
+  if (isCapacitorApp() && options?.source !== 'browser-fetch') {
+    const budget = options?.source === 'native-http' ? total : Math.min(MOBILE_NATIVE_HTTP_TIMEOUT_MS, total);
+    const native = await raceWithTimeout(budget, nativeHttpRequest(url, init, budget));
+    if (native && 'response' in native) return native;
+    nativeFailure = native?.failure ?? 'timeout';
+    if (options?.source === 'native-http') return { failure: nativeFailure };
+  }
 
   const controller = new AbortController();
-  const remainingMs = Math.max(500, total - (Date.now() - startedAt));
-  return raceWithTimeout(
+  const remainingMs = Math.max(1, total - (Date.now() - startedAt));
+  const browser = await raceWithTimeout(
     remainingMs,
     browserFetchRequest(url, { ...init, signal: controller.signal }),
     () => controller.abort(),
   );
+  if (browser && 'response' in browser) return browser;
+  const browserFailure = browser?.failure ?? 'timeout';
+  return { failure: nativeFailure === 'refused' || browserFailure === 'refused' ? 'refused'
+    : nativeFailure === 'timeout' || browserFailure === 'timeout' ? 'timeout' : 'network' };
+};
+
+const requestWithTimeout = async (url: string, init?: RequestInit, options?: MobileRequestOptions): Promise<MobileFetchResponse | null> => {
+  const result = await requestWithOutcome(url, init, options);
+  return 'response' in result ? result.response : null;
+};
+
+const healthMatchesHost = async (response: MobileFetchResponse, serverId?: string, legacyRelayId?: string): Promise<boolean> => {
+  if (!serverId && !legacyRelayId) return true;
+  const payload = await response.json().catch(() => null) as { serverId?: unknown } | null;
+  if (serverId) return payload?.serverId === serverId;
+  // Legacy relay links accepted Hosts that did not yet report an identity.
+  return typeof payload?.serverId !== 'string' || !payload.serverId || payload.serverId === legacyRelayId;
 };
 
 const readSessionStatus = async (response: { json: () => Promise<unknown> } | null): Promise<MobileSessionStatus | null> => {
@@ -559,6 +605,7 @@ const readConnections = (): MobileSavedConnection[] => {
         id: c.id,
         label,
         candidates,
+        ...(typeof c.serverId === 'string' && c.serverId ? { serverId: c.serverId } : {}),
         lastUsedAt: typeof c.lastUsedAt === 'number' ? c.lastUsedAt : 0,
       };
       if (native) return [{ ...base, hasToken: Boolean(c.hasToken) || Boolean(inlineToken) }];
@@ -581,6 +628,7 @@ const writeConnections = (connections: MobileSavedConnection[]): void => {
       id: c.id,
       label: c.label,
       candidates: c.candidates.map(serializeCandidate),
+      serverId: c.serverId,
       lastUsedAt: c.lastUsedAt,
     };
     return native
@@ -594,18 +642,25 @@ const writeConnections = (connections: MobileSavedConnection[]): void => {
   }
 };
 
+type MobileConnectionDraft = Pick<MobileSavedConnection, 'label' | 'candidates' | 'clientToken' | 'hasToken'> & {
+  id?: string;
+  serverId?: string | null;
+};
+
 const upsertConnectionInList = (
   connections: MobileSavedConnection[],
-  draft: { id?: string; label: string; candidates: MobileTransportCandidate[]; clientToken?: string; hasToken?: boolean },
+  draft: MobileConnectionDraft,
 ): MobileSavedConnection[] => {
   const existing = connections.find(
     (item) => (draft.id && item.id === draft.id) || candidateSetsMatch(item.candidates, draft.candidates),
   );
+  const serverId = draft.serverId === undefined ? existing?.serverId : draft.serverId;
   const native = isCapacitorApp();
   const next: MobileSavedConnection = {
     id: draft.id || existing?.id || crypto.randomUUID(),
     label: draft.label,
     candidates: draft.candidates,
+    ...(serverId ? { serverId } : {}),
     lastUsedAt: Date.now(),
     ...(native
       ? { hasToken: draft.hasToken ?? (Boolean(draft.clientToken) || existing?.hasToken || false) }
@@ -709,7 +764,7 @@ export const loadMobileConnections = async (): Promise<MobileSavedConnection[]> 
 };
 
 export const upsertMobileConnection = async (
-  connection: { id?: string; label: string; candidates: MobileTransportCandidate[]; clientToken?: string },
+  connection: MobileConnectionDraft,
 ): Promise<MobileSavedConnection[]> => {
   const next = upsertConnectionInList(readConnections(), connection);
   writeConnections(next);
@@ -758,15 +813,10 @@ const RELAY_RACE_HEADSTART_MS = 1_500;
 const probeConnectionCandidates = async (
   candidates: MobileTransportCandidate[],
   token: string | undefined,
-  options?: { fast?: boolean },
+  options?: { fast?: boolean; serverId?: string },
 ): Promise<ProbeResult> => {
   const requestOptions = options?.fast ? { totalTimeoutMs: MOBILE_FAST_PROBE_TIMEOUT_MS } : undefined;
-  // Identity gate for direct probes: when the device knows its server's identity
-  // (via its relay pairing), a direct candidate must report the SAME serverId in
-  // /health before we send the bearer token to it — a re-assigned LAN address may
-  // now belong to a different machine. Older servers omit serverId from /health;
-  // the gate only rejects an explicit mismatch (matching today's behavior otherwise).
-  const expectedServerId = relayCandidateOf({ candidates })?.serverId ?? null;
+  const legacyRelayId = relayCandidateOf({ candidates })?.serverId;
   const relayCandidate = candidates.find((c): c is Extract<MobileTransportCandidate, { kind: 'relay' }> => c.kind === 'relay') ?? null;
   const directList = candidates.filter((c): c is Extract<MobileTransportCandidate, { kind: 'direct' }> => c.kind === 'direct');
 
@@ -776,20 +826,17 @@ const probeConnectionCandidates = async (
       const headers = token ? { Authorization: `Bearer ${token}` } : undefined;
       // /health is unauthenticated by design — never send the bearer token to an
       // address whose identity has not been checked yet.
-      const health = await requestWithTimeout(`${url}/health`, { method: 'GET' }, requestOptions);
+      const health = await requestWithTimeout(`${url}/health`, { method: 'GET', redirect: 'error' }, requestOptions);
       if (!health?.ok) continue;
-      if (expectedServerId) {
-        const payload = await health.json().catch(() => null);
-        const reported = payload && typeof payload === 'object' ? (payload as Record<string, unknown>).serverId : null;
-        if (typeof reported === 'string' && reported && reported !== expectedServerId) {
-          logConnect('probe:server-id-mismatch', { url });
-          continue;
-        }
+      if (!await healthMatchesHost(health, options?.serverId, legacyRelayId)) {
+        logConnect('probe:server-id-mismatch', { url });
+        continue;
       }
       // A saved bearer token must be validated on its own. A stale but valid UI
       // cookie must not make a revoked device token appear usable.
       const session = await requestWithTimeout(`${url}/auth/session`, {
         method: 'GET',
+        redirect: 'error',
         credentials: token ? 'omit' : 'include',
         headers,
       }, requestOptions);
@@ -949,7 +996,7 @@ export const autoConnectLastInstance = async (
     if (!token) return { status: 'no-candidate' };
   }
 
-  const result = await probeConnectionCandidates(candidate.candidates, token, { fast });
+  const result = await probeConnectionCandidates(candidate.candidates, token, { fast, serverId: candidate.serverId });
   if (result.status === 'needs-login') return { label: candidate.label, status: 'needs-login' };
   if (result.status !== 'ok') return { label: candidate.label, status: 'unreachable' };
   // A slow background retry must not replace a connection the user selected
@@ -966,6 +1013,7 @@ export const autoConnectLastInstance = async (
 export const validateMobileConnectionSession = async (input: {
   url: string;
   clientToken?: string | null;
+  serverId?: string;
 }, options?: { fast?: boolean }): Promise<boolean> => {
   let url = '';
   try {
@@ -979,11 +1027,12 @@ export const validateMobileConnectionSession = async (input: {
   const headers = token ? { Authorization: `Bearer ${token}` } : undefined;
   const requestOptions = options?.fast ? { totalTimeoutMs: MOBILE_FAST_PROBE_TIMEOUT_MS } : undefined;
 
-  const health = await requestWithTimeout(`${url}/health`, { method: 'GET', headers }, requestOptions);
-  if (!health?.ok) return false;
+  const health = await requestWithTimeout(`${url}/health`, { method: 'GET', redirect: 'error' }, requestOptions);
+  if (!health?.ok || !await healthMatchesHost(health, input.serverId)) return false;
 
   const session = await requestWithTimeout(`${url}/auth/session`, {
     method: 'GET',
+    redirect: 'error',
     credentials: token ? 'omit' : 'include',
     headers,
   }, requestOptions);
@@ -996,7 +1045,7 @@ export const validateMobileConnectionSession = async (input: {
 // A live transport a redeem/login settled on: a reachable direct URL, or an OPEN
 // relay tunnel the caller must close after use.
 type LiveTransport =
-  | { kind: 'direct'; url: string }
+  | { kind: 'direct'; url: string; source: MobileFetchResponse['source'] }
   | { kind: 'relay'; relay: MobileRelayConfig; tunnel: ReturnType<typeof createRelayTunnelClient> };
 
 // Convert pairing-payload candidates into ordered mobile transport candidates:
@@ -1018,39 +1067,48 @@ const pairingCandidatesToMobile = (candidates: PairingEndpointCandidate[]): Mobi
       return directCandidatesFromUrl(c.url);
     });
 
-// Establish the first reachable LIVE transport for an ordered candidate set:
-// health-check a direct URL, or open + health-check a relay tunnel. A returned
-// relay transport owns an OPEN tunnel the caller must close.
-const establishLiveTransport = async (
+// Probe LAN addresses together. A dead adapter can otherwise hold up the
+// working address for an entire network timeout. Only the winning transport
+// receives the one-time credential.
+export const establishLiveTransport = async (
   candidates: MobileTransportCandidate[],
-): Promise<LiveTransport | null> => {
-  // Same identity gate as probeConnectionCandidates: a redeem/login must not send
-  // its secret to a direct address that reports a different server identity.
-  const expectedServerId = relayCandidateOf({ candidates })?.serverId ?? null;
+  serverId?: string,
+): Promise<{ transport: LiveTransport | null; failures: MobilePairingProbeFailure[] }> => {
+  const failures: MobilePairingProbeFailure[] = [];
+  const legacyRelayId = relayCandidateOf({ candidates })?.serverId;
+  const urls = new Set(directCandidates({ candidates }).map(candidate => candidate.url));
+  const transport = await Promise.any([...urls].map(async (url): Promise<LiveTransport> => {
+    const result = await requestWithOutcome(`${url}/health`, { method: 'GET', redirect: 'error' });
+    let failure: MobilePairingProbeFailure;
+    if ('failure' in result) {
+      failure = { url, kind: result.failure };
+    } else if (!result.response.ok) {
+      failure = { url, kind: 'http', status: result.response.status };
+    } else if (!await healthMatchesHost(result.response, serverId, legacyRelayId)) {
+      failure = { url, kind: 'identity' };
+    } else {
+      return { kind: 'direct', url, source: result.response.source };
+    }
+    failures.push(failure);
+    throw failure;
+  })).catch(() => null);
+  if (transport) return { transport, failures: [] };
+
   for (const candidate of candidates) {
-    if (candidate.kind === 'relay') {
-      const tunnel = createRelayTunnelClient(candidate.relay);
-      const health = await raceWithTimeout(RELAY_CONNECT_TIMEOUT_MS, tunnel.fetch('/health').catch(() => null));
-      logConnect('establish:relay:health', { ok: health?.ok === true, status: health?.status ?? null });
-      if (health?.ok) return { kind: 'relay', relay: candidate.relay, tunnel };
-      tunnel.close();
+    if (candidate.kind !== 'relay') continue;
+    const { relay } = candidate;
+    const url = relay.relayUrl;
+    if (serverId && relay.serverId !== serverId) {
+      failures.push({ url, kind: 'identity' });
       continue;
     }
-    const url = normalizeConnectionUrl(candidate.url) || candidate.url;
-    const health = await requestWithTimeout(`${url}/health`, { method: 'GET' });
-    logConnect('establish:direct:health', { ok: health?.ok === true, status: health?.status ?? null });
-    if (!health?.ok) continue;
-    if (expectedServerId) {
-      const payload = await health.json().catch(() => null);
-      const reported = payload && typeof payload === 'object' ? (payload as Record<string, unknown>).serverId : null;
-      if (typeof reported === 'string' && reported && reported !== expectedServerId) {
-        logConnect('establish:server-id-mismatch', { url });
-        continue;
-      }
-    }
-    return { kind: 'direct', url };
+    const tunnel = createRelayTunnelClient(relay);
+    const health = await raceWithTimeout(RELAY_CONNECT_TIMEOUT_MS, tunnel.fetch('/health'));
+    if (health?.ok) return { transport: { kind: 'relay', relay, tunnel }, failures: [] };
+    tunnel.close();
+    failures.push(health ? { url, kind: 'http', status: health.status } : { url, kind: 'network' });
   }
-  return null;
+  return { transport: null, failures };
 };
 
 // Relay-aware session validation for the ACTIVE runtime (native resume path).
@@ -1061,6 +1119,7 @@ const establishLiveTransport = async (
 export const validateActiveRuntimeSession = async (input: {
   url: string;
   clientToken?: string | null;
+  serverId?: string;
 }, options?: { fast?: boolean }): Promise<boolean> => {
   if (!isRelayModeActive()) return validateMobileConnectionSession(input, options);
   const session = await raceWithTimeout(
@@ -1125,7 +1184,7 @@ export const reprobeActiveConnection = async (options?: { fast?: boolean }): Pro
 
   // 1. A higher-priority transport becoming reachable means "came home" (relay → LAN).
   const higher = currentIndex >= 0 ? active.candidates.slice(0, currentIndex) : active.candidates;
-  const better = await probeConnectionCandidates(higher, token, { fast });
+  const better = await probeConnectionCandidates(higher, token, { fast, serverId: active.serverId });
   if (better.status === 'ok') {
     await upsertMobileConnection({ id: active.id, label: active.label, candidates: active.candidates });
     await switchToTransport(better.transport, token, { runtimeKey: secureTokenKeyOf(active) });
@@ -1135,7 +1194,7 @@ export const reprobeActiveConnection = async (options?: { fast?: boolean }): Pro
 
   // 2. No better transport — is the current one still alive on its live channel?
   if (currentIndex >= 0) {
-    const stillValid = await validateActiveRuntimeSession({ url: getRuntimeApiBaseUrl(), clientToken: token }, { fast });
+    const stillValid = await validateActiveRuntimeSession({ url: getRuntimeApiBaseUrl(), clientToken: token, serverId: active.serverId }, { fast });
     if (stillValid) {
       // Still on the same transport (typically: woke up on the relay, old LAN
       // candidate dead). Ask the server for its current LAN addresses in the
@@ -1148,7 +1207,7 @@ export const reprobeActiveConnection = async (options?: { fast?: boolean }): Pro
 
   // 3. Current transport is dead — fall through to lower-priority candidates.
   const lower = currentIndex >= 0 ? active.candidates.slice(currentIndex + 1) : [];
-  const fallback = await probeConnectionCandidates(lower, token, { fast });
+  const fallback = await probeConnectionCandidates(lower, token, { fast, serverId: active.serverId });
   if (fallback.status === 'ok') {
     await upsertMobileConnection({ id: active.id, label: active.label, candidates: active.candidates });
     await switchToTransport(fallback.transport, token, { runtimeKey: secureTokenKeyOf(active) });
@@ -1276,6 +1335,7 @@ export type UseMobileConnection = {
   isBusy: boolean;
   isPasswordBusy: boolean;
   error: string | null;
+  pairingFailures: MobilePairingProbeFailure[];
   pendingConnection: MobilePendingConnection | null;
   connect: (input: MobileConnectInput) => Promise<void>;
   redeemPairingConnection: (payload: PairingConnectionPayload) => Promise<void>;
@@ -1292,11 +1352,17 @@ export const useMobileConnection = (onConnected: () => void): UseMobileConnectio
   const { t } = useI18n();
   const [connections, setConnections] = React.useState<MobileSavedConnection[]>(() => readConnections());
   const [busyOperation, setBusyOperation] = React.useState<'connect' | 'password' | 'pairing' | null>(null);
-  const [error, setError] = React.useState<string | null>(null);
+  const [error, setErrorMessage] = React.useState<string | null>(null);
+  const [pairingFailures, setPairingFailures] = React.useState<MobilePairingProbeFailure[]>([]);
   const [pendingConnection, setPendingConnection] = React.useState<MobilePendingConnection | null>(null);
   const connectionsRef = React.useRef(connections);
   const busyRef = React.useRef<'connect' | 'password' | 'pairing' | null>(null);
   const passwordOperationRef = React.useRef(createMobilePasswordOperationTracker());
+
+  const setError = React.useCallback((message: string | null) => {
+    setErrorMessage(message);
+    setPairingFailures([]);
+  }, []);
 
   const applyConnections = React.useCallback((next: MobileSavedConnection[]) => {
     connectionsRef.current = next;
@@ -1324,7 +1390,7 @@ export const useMobileConnection = (onConnected: () => void): UseMobileConnectio
   }, [applyConnections]);
 
   // Persist metadata for a connection and reflect it in state immediately.
-  const persistMetadata = React.useCallback((draft: { id?: string; label: string; candidates: MobileTransportCandidate[]; clientToken?: string }) => {
+  const persistMetadata = React.useCallback((draft: MobileConnectionDraft) => {
     const next = upsertConnectionInList(connectionsRef.current, draft);
     applyConnections(next);
     writeConnections(next);
@@ -1358,7 +1424,7 @@ export const useMobileConnection = (onConnected: () => void): UseMobileConnectio
       }
 
       logConnect('connect:start', { candidates: candidates.map((c) => c.kind), hasToken: Boolean(token) });
-      const result = await probeConnectionCandidates(candidates, token);
+      const result = await probeConnectionCandidates(candidates, token, { serverId: saved?.serverId });
       logConnect('connect:probe', { status: result.status });
 
       if (result.status === 'unreachable') {
@@ -1371,6 +1437,7 @@ export const useMobileConnection = (onConnected: () => void): UseMobileConnectio
           id: saved?.id ?? crypto.randomUUID(),
           label,
           candidates,
+          serverId: saved?.serverId,
           relay: relayCandidateOf({ candidates }) ?? undefined,
           relayGrant: grant,
         });
@@ -1391,7 +1458,7 @@ export const useMobileConnection = (onConnected: () => void): UseMobileConnectio
     } finally {
       endBusy('connect');
     }
-  }, [beginBusy, endBusy, onConnected, persistMetadata, t]);
+  }, [beginBusy, endBusy, onConnected, persistMetadata, setError, t]);
 
   const redeemPairingConnection = React.useCallback(async (payload: PairingConnectionPayload) => {
     if (busyRef.current === 'pairing') return;
@@ -1404,9 +1471,11 @@ export const useMobileConnection = (onConnected: () => void): UseMobileConnectio
     let adopted = false;
     try {
       // 1. Find the first reachable transport across all candidates.
-      chosen = await establishLiveTransport(deviceCandidates);
+      const { transport, failures } = await establishLiveTransport(deviceCandidates, payload.serverId);
+      chosen = transport;
       if (!chosen) {
         setError(t('mobile.connect.error.unreachable'));
+        setPairingFailures(failures);
         return;
       }
 
@@ -1425,14 +1494,15 @@ export const useMobileConnection = (onConnected: () => void): UseMobileConnectio
       });
       const redeemInit = {
         method: 'POST',
+        redirect: 'error',
         headers: { 'Content-Type': 'application/json', Accept: 'application/json' },
         body: redeemBody,
       } as const;
       const response = chosen.kind === 'relay'
         ? await raceWithTimeout(RELAY_CONNECT_TIMEOUT_MS, chosen.tunnel.fetch('/api/client-auth/pairing/redeem', redeemInit).catch(() => null))
-        : await requestWithTimeout(`${chosen.url}/api/client-auth/pairing/redeem`, redeemInit);
+        : await requestWithTimeout(`${chosen.url}/api/client-auth/pairing/redeem`, redeemInit, { source: chosen.source });
       if (!response?.ok) {
-        setError(t('mobile.connect.error.authRequired'));
+        setError(t(response ? 'mobile.connect.error.pairingRejected' : 'mobile.connect.error.pairingInterrupted'));
         return;
       }
       const result = await response.json().catch(() => null) as PairingRedeemResponse | null;
@@ -1446,24 +1516,28 @@ export const useMobileConnection = (onConnected: () => void): UseMobileConnectio
       // phone in their device list, not a name for the server we connect to.
       const serverLabel = typeof result?.server?.label === 'string' ? result.server.label : '';
       const label = payload.label || serverLabel || getConnectionLabel(connectionDisplayUrl({ candidates: deviceCandidates }));
+      const chosenUrl = chosen.kind === 'direct' ? chosen.url : undefined;
+      const preferred = deviceCandidates.find(candidate => candidate.kind === 'direct' && candidate.url === chosenUrl);
+      const candidates = preferred ? [preferred, ...deviceCandidates.filter(candidate => candidate !== preferred)] : deviceCandidates;
 
-      // 3. Persist the device with ALL its candidates + one token, then switch to
-      // whichever transport answered. Reconnect re-probes the full set so the
-      // device works at home (direct) and away (relay) with no re-pairing.
+      // 3. Keep every candidate, starting with the address that actually worked.
+      // Pin the Host identity so later DHCP changes cannot move the token to
+      // an address now belonging to another Host.
+      const runtimeKey = secureTokenKeyOf({ candidates });
       if (isCapacitorApp()) {
-        const stored = await writeSecureToken(secureTokenKeyOf({ candidates: deviceCandidates }), issuedToken);
+        const stored = await writeSecureToken(runtimeKey, issuedToken);
         if (!stored) {
           setError(t('mobile.connect.error.authRequired'));
           return;
         }
       }
-      persistMetadata({ label, candidates: deviceCandidates, clientToken: issuedToken });
+      persistMetadata({ label, candidates, serverId: payload.serverId, clientToken: issuedToken });
       // A relay transport hands its live redeem tunnel to the runtime (adopted
       // inside switchToTransport) — closing it here would tear down the runtime.
       await switchToTransport(
         chosen.kind === 'relay' ? { kind: 'relay', relay: chosen.relay, tunnel: chosen.tunnel } : { kind: 'direct', url: chosen.url },
         issuedToken,
-        { runtimeKey: secureTokenKeyOf({ candidates: deviceCandidates }) },
+        { runtimeKey },
       );
       adopted = chosen.kind === 'relay';
       onConnected();
@@ -1474,7 +1548,7 @@ export const useMobileConnection = (onConnected: () => void): UseMobileConnectio
       if (!adopted && chosen?.kind === 'relay') chosen.tunnel.close();
       endBusy('pairing');
     }
-  }, [beginBusy, endBusy, onConnected, persistMetadata, t]);
+  }, [beginBusy, endBusy, onConnected, persistMetadata, setError, t]);
 
   const submitPassword = React.useCallback(async (password: string) => {
     if (!pendingConnection || !password.trim() || busyRef.current === 'password') return;
@@ -1491,15 +1565,16 @@ export const useMobileConnection = (onConnected: () => void): UseMobileConnectio
       // Log in over whichever transport is reachable. Relay login rides the
       // tunnel; cookies never cross it, so an issued bearer token is mandatory
       // there. `issueClientToken` mints the device's token in one round-trip.
-      chosen = await establishLiveTransport(candidates);
+      ({ transport: chosen } = await establishLiveTransport(candidates, pendingConnection.serverId));
       if (!isCurrentOperation()) return;
       if (!chosen) {
         setError(t('mobile.connect.error.unreachable'));
         return;
       }
-      const loginInit = {
+      const loginInit: RequestInit = {
         method: 'POST',
-        credentials: 'include' as const,
+        redirect: 'error',
+        credentials: 'include',
         headers: { 'Content-Type': 'application/json', Accept: 'application/json' },
         // Same dedupe key as pairing: re-authenticating after a token expires
         // reuses this phone's existing device record instead of duplicating it.
@@ -1508,7 +1583,7 @@ export const useMobileConnection = (onConnected: () => void): UseMobileConnectio
       logConnect('password:start', { transport: chosen.kind });
       const response = chosen.kind === 'relay'
         ? await raceWithTimeout(RELAY_CONNECT_TIMEOUT_MS, chosen.tunnel.fetch('/auth/session', loginInit).catch(() => null))
-        : await requestWithTimeout(`${chosen.url}/auth/session`, loginInit);
+        : await requestWithTimeout(`${chosen.url}/auth/session`, loginInit, { source: chosen.source });
       if (!isCurrentOperation()) return;
       logConnect('password:done', { ok: response?.ok === true, status: response?.status ?? null });
       if (!response?.ok) {
@@ -1562,14 +1637,14 @@ export const useMobileConnection = (onConnected: () => void): UseMobileConnectio
       if (!adopted && chosen?.kind === 'relay') chosen.tunnel.close();
       if (isCurrentOperation()) endBusy('password');
     }
-  }, [beginBusy, endBusy, onConnected, pendingConnection, persistMetadata, t]);
+  }, [beginBusy, endBusy, onConnected, pendingConnection, persistMetadata, setError, t]);
 
   const cancelPassword = React.useCallback(() => {
     passwordOperationRef.current.cancel();
     endBusy('password');
     setPendingConnection(null);
     setError(null);
-  }, [endBusy]);
+  }, [endBusy, setError]);
 
   const saveConnection = React.useCallback(async (input: MobileConnectInput): Promise<MobileSavedConnection | null> => {
     setError(null);
@@ -1584,11 +1659,13 @@ export const useMobileConnection = (onConnected: () => void): UseMobileConnectio
       // https:// directs and the relay candidate are preserved. Dropping the
       // relay here used to change the token key and orphan the stored token.
       const inputDirects = candidates.filter((c): c is Extract<MobileTransportCandidate, { kind: 'direct' }> => c.kind === 'direct');
-      const preservedHttps = directCandidates(existing).filter(
+      const knownDirects = directCandidates(existing);
+      const unchangedUrl = inputDirects.length === 1 && knownDirects[0] && isSameConnectionUrl(inputDirects[0]!.url, knownDirects[0].url);
+      const preservedHttps = knownDirects.filter(
         (c) => c.url.startsWith('https://') && !inputDirects.some((n) => isSameConnectionUrl(n.url, c.url)),
       );
       const relay = relayCandidateOf(existing);
-      candidates = [...inputDirects, ...preservedHttps, ...(relay ? [{ kind: 'relay' as const, relay }] : [])];
+      candidates = unchangedUrl ? existing.candidates : [...inputDirects, ...preservedHttps, ...(relay ? [{ kind: 'relay' as const, relay }] : [])];
     }
     if (candidates.length === 0) {
       setError(t('mobile.connect.error.urlRequired'));
@@ -1614,7 +1691,7 @@ export const useMobileConnection = (onConnected: () => void): UseMobileConnectio
     }
     const next = persistMetadata({ id: input.id, label, candidates, clientToken });
     return next.find((connection) => candidateSetsMatch(connection.candidates, candidates)) ?? null;
-  }, [persistMetadata, t]);
+  }, [persistMetadata, setError, t]);
 
   const removeConnection = React.useCallback(async (id: string): Promise<MobileSavedConnection | null> => {
     const removed = connectionsRef.current.find((connection) => connection.id === id) ?? null;
@@ -1628,6 +1705,7 @@ export const useMobileConnection = (onConnected: () => void): UseMobileConnectio
     isBusy: busyOperation !== null,
     isPasswordBusy: busyOperation === 'password',
     error,
+    pairingFailures,
     pendingConnection,
     connect,
     redeemPairingConnection,
@@ -1650,7 +1728,7 @@ export const connectMobileDeepLinkHost = async (hostKey: string): Promise<boolea
   const generation = getRuntimeEndpointGeneration();
   const token = isCapacitorApp() ? candidate.hasToken ? await readSecureToken(runtimeKey) : undefined : candidate.clientToken;
   if (!token) return false;
-  const result = await probeConnectionCandidates(candidate.candidates, token, { fast: false });
+  const result = await probeConnectionCandidates(candidate.candidates, token, { fast: false, serverId: candidate.serverId });
   if (result.status !== 'ok') return false;
   if (generation !== getRuntimeEndpointGeneration()) { if (result.transport.kind === 'relay') result.transport.tunnel?.close(); return false; }
   await switchToTransport(result.transport, token, { runtimeKey });

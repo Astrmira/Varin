@@ -398,6 +398,24 @@ describe('core-routes', () => {
     ]);
   });
 
+  it('includes every current LAN address and the Host identity when creating a LAN link', async () => {
+    const wifi = 'http://192.168.1.20:57123';
+    const virtual = 'http://172.24.0.1:57123';
+    const { app } = createPairingRouteApp({
+      getDirectCandidateUrls: () => [virtual, wifi, `${wifi}/`],
+      getServerId: async () => 'desktop-host',
+    });
+    const makeLink = (body: object) => request(app).post('/api/client-auth/pairing/sessions')
+      .set('Host', '127.0.0.1:57123').send(body).expect(201);
+    const { body } = await makeLink({ includeLanCandidates: true, includeRelay: false, serverUrl: virtual });
+    expect(body.server).toEqual({ label: 'Varin', serverId: 'desktop-host', candidates: [
+      { type: 'lan', url: virtual, priority: 10 },
+      { type: 'lan', url: wifi, priority: 10 },
+    ] });
+    const local = await makeLink({ includeRelay: false, serverUrl: 'http://127.0.0.1:57123' });
+    expect(local.body.server.candidates).toEqual([{ type: 'lan', url: 'http://127.0.0.1:57123', priority: 10 }]);
+  });
+
   it('offers the configured guarded origin to native clients without changing relay-only intent', async () => {
     const publicOrigin = 'https://work.example.test:8443';
     const relay = { type: 'relay', relayUrl: 'wss://relay.example/ws', serverId: 'same-host', priority: 30 };

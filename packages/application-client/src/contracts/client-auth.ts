@@ -133,6 +133,7 @@ export interface PairingSessionCreateResult {
   };
   server: {
     label: string;
+    serverId?: string;
     // Transport candidates for the pairing-v2 payload. Shape matches
     // PairingEndpointCandidate in `@/lib/connectionPayload` (direct lan/tunnel or
     // relay); left as a structural type here so this contract file stays leaf.
@@ -163,6 +164,8 @@ export interface ClientAuthAPI {
     /** One-time link expiration, independent of device lifetime. */
     expiresAt?: string;
     serverUrl?: string;
+    /** Include all addresses on which the Host listens for LAN pairing. */
+    includeLanCandidates?: boolean;
     // Per-link transport choice. `includeRelay: true` adds the relay candidate
     // and enables the relay host on demand; `false` omits it; omitted keeps the
     // legacy "relay only if already enabled" behavior. `includeDirect: false`
@@ -178,5 +181,5 @@ export interface ClientAuthAPI {
   // Direct transports the server can be reached on, for the create-device dialog.
   // LAN reflects the server's actual bind, independent of the UI origin.
   // `relayAvailable` is false unless the server has a relay endpoint (VARIN_RELAY_URL).
-  getPairingTransports(): Promise<{ local: string | null; lan: string | null; relayAvailable: boolean }>;
+  getPairingTransports(): Promise<{ local: string | null; lan: string | null; lanListening?: boolean; relayAvailable: boolean }>;
 }

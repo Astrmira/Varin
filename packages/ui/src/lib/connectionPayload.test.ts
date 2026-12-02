@@ -15,6 +15,7 @@ describe('connection payload helpers', () => {
       pairingId: 'pair_123',
       secret: 'one-time-secret',
       label: 'Desktop',
+      serverId: 'desktop-host',
       fingerprint: 'ABCD-1234',
       expiresAt: '2099-01-01T00:00:00.000Z',
       candidates: [

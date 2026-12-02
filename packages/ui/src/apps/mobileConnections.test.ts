@@ -1,6 +1,6 @@
 import { describe, expect, test, vi } from 'vitest';
 
-import { createMobilePasswordOperationTracker, loadMobileConnections, migrateLegacyInlineTokenRecords, upsertMobileConnection, validateMobileConnectionSession, type MobileRelayConfig } from './mobileConnections';
+import { createMobilePasswordOperationTracker, establishLiveTransport, loadMobileConnections, migrateLegacyInlineTokenRecords, upsertMobileConnection, validateMobileConnectionSession, type MobileRelayConfig } from './mobileConnections';
 
 const originalFetch = globalThis.fetch;
 const originalWindow = globalThis.window;
@@ -38,6 +38,71 @@ const testRelay: MobileRelayConfig = {
   serverId: 'srv_test123',
   hostEncPubJwk: { kty: 'EC', crv: 'P-256', x: 'eHhY', y: 'eVlZ' },
 };
+
+describe('LAN pairing', () => {
+  test('uses the reachable issuing Host while the first address is still waiting', async () => {
+    const slow = 'http://172.24.0.1:57123';
+    const wrong = 'http://192.168.1.10:57123';
+    const wifi = 'http://192.168.1.20:57123';
+    let finishSlow: (response: Response) => void = () => {};
+    const pending = new Promise<Response>(resolve => { finishSlow = resolve; });
+    try {
+      installTestWindow();
+      const http = vi.fn(async (url: string, _init?: RequestInit) => {
+        if (url === `${slow}/health`) return pending;
+        return Response.json({ serverId: url === `${wifi}/health` ? 'desktop-host' : 'another-host' });
+      });
+      globalThis.fetch = http as typeof fetch;
+      const result = await establishLiveTransport([slow, wrong, wifi].map(url => ({ kind: 'direct', url })), 'desktop-host');
+      expect(result.transport).toEqual({ kind: 'direct', url: wifi, source: 'browser-fetch' });
+      expect(http.mock.calls.map(([url]) => url)).toEqual([`${slow}/health`, `${wrong}/health`, `${wifi}/health`]);
+      expect(http.mock.calls.every(([, init]) => !init?.headers && init?.redirect === 'error')).toBe(true);
+    } finally {
+      finishSlow(new Response(null, { status: 503 }));
+      restoreGlobals();
+    }
+  });
+
+  test('reports network errors separately from an HTTP response or a missing identity', async () => {
+    const endpoints = ['http://192.168.1.10:57123', 'http://192.168.1.20:57123', 'http://192.168.1.30:57123'];
+    try {
+      installTestWindow();
+      globalThis.fetch = vi.fn(async (url: string) => {
+        if (url.startsWith(endpoints[0]!)) throw new Error('ECONNREFUSED');
+        if (url.startsWith(endpoints[1]!)) return new Response(null, { status: 503 });
+        return Response.json({ status: 'ok' });
+      }) as typeof fetch;
+      const result = await establishLiveTransport(endpoints.map(url => ({ kind: 'direct', url })), 'desktop-host');
+      expect(result.transport).toBeNull();
+      expect(result.failures).toEqual(expect.arrayContaining([
+        { url: endpoints[0], kind: 'refused' },
+        { url: endpoints[1], kind: 'http', status: 503 },
+        { url: endpoints[2], kind: 'identity' },
+      ]));
+    } finally {
+      restoreGlobals();
+    }
+  });
+
+  test('times out when a peer sends headers and stalls before sending its identity', async () => {
+    const url = 'http://192.168.1.20:57123';
+    vi.useFakeTimers();
+    try {
+      installTestWindow();
+      globalThis.fetch = vi.fn(async (_url, init) => new Response(new ReadableStream({
+        start(controller) {
+          init?.signal?.addEventListener('abort', () => controller.error(init.signal?.reason), { once: true });
+        },
+      }))) as typeof fetch;
+      const probe = establishLiveTransport([{ kind: 'direct', url }], 'desktop-host');
+      await vi.runAllTimersAsync();
+      expect(await probe).toEqual({ transport: null, failures: [{ url, kind: 'timeout' }] });
+    } finally {
+      vi.useRealTimers();
+      restoreGlobals();
+    }
+  });
+});
 
 describe('mobile connection storage', () => {
   test('cancellation invalidates an in-flight password completion', async () => {

@@ -983,6 +983,7 @@ async function startHost(options: StartWebUiServerOptions, resources: HostResour
   const resolvePairingTransports = (req: Request) => ({
     local: `http://127.0.0.1:${activePort()}`,
     lan: resolveDirectLanUrls(req)[0] ?? null,
+    lanListening: !isLoopbackBindHost(effectiveBindHost),
     relayAvailable: resolveRelayEndpoint().state === 'configured',
   });
 

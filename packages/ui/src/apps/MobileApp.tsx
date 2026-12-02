@@ -49,6 +49,7 @@ import {
   reprobeActiveConnection,
   useMobileConnection,
   type AutoConnectOutcome,
+  type MobilePairingProbeFailure,
 } from './mobileConnections';
 import { isRelayModeActive } from '@/lib/relay/runtime-tunnel';
 import { isQrScanSupported, parseConnectionPayload, scanConnectionQr } from './mobileQrScan';
@@ -460,10 +461,37 @@ const mobileInputKeyboardProps = {
 } as const;
 
 
+function MobileConnectionError({ error, attempts = [], className }: {
+  error: string | null;
+  attempts?: MobilePairingProbeFailure[];
+  className?: string;
+}) {
+  const { t } = useI18n();
+  if (!error) return null;
+  return (
+    <div className={cn('w-full px-1 typography-small', className)}>
+      <p role="alert" className="text-[var(--status-error)]">{error}</p>
+      {attempts.length > 0 ? (
+        <details className="mt-2 text-left text-muted-foreground" open>
+          <summary className="cursor-pointer">{t('mobile.connect.probe.addresses')}</summary>
+          <ul className="mt-1 space-y-1 break-all">
+            {attempts.map((attempt) => (
+              <li key={attempt.url}>
+                <span className="font-mono">{attempt.url}</span>{' · '}
+                {attempt.kind === 'http' ? t('mobile.connect.probe.http', { status: attempt.status }) : t(`mobile.connect.probe.${attempt.kind}`)}
+              </li>
+            ))}
+          </ul>
+        </details>
+      ) : null}
+    </div>
+  );
+}
+
 const MobileConnectionWelcome: React.FC<{ onConnected: () => void }> = ({ onConnected }) => {
   const { t } = useI18n();
   const conn = useMobileConnection(onConnected);
-  const { connections, isBusy, isPasswordBusy, error, pendingConnection } = conn;
+  const { connections, isBusy, isPasswordBusy, error, pairingFailures, pendingConnection } = conn;
   const [serverUrl, setServerUrl] = React.useState('');
   const [connectionName, setConnectionName] = React.useState('');
   const [clientToken, setClientToken] = React.useState('');
@@ -632,7 +660,7 @@ const MobileConnectionWelcome: React.FC<{ onConnected: () => void }> = ({ onConn
               </div>
             ) : null}
 
-            {error && !manualOpen ? <p className="px-1 text-center typography-small text-[var(--status-error)]">{error}</p> : null}
+            {!manualOpen ? <MobileConnectionError error={error} attempts={pairingFailures} className="text-center" /> : null}
 
             {connections.length > 0 ? (
               <section className="flex w-full flex-col gap-2.5">
@@ -729,7 +757,7 @@ const MobileConnectionWelcome: React.FC<{ onConnected: () => void }> = ({ onConn
                       className="h-12 w-full rounded-[16px] border border-border/70 bg-surface-elevated px-4 text-center text-[16px] text-foreground outline-none transition-colors placeholder:text-muted-foreground focus:border-primary focus:ring-2 focus:ring-primary/20"
                     />
                     <p className="px-1 text-center typography-micro text-muted-foreground">{t('mobile.connect.token.hint')}</p>
-                    {error ? <p className="px-1 text-center typography-small text-[var(--status-error)]">{error}</p> : null}
+                    <MobileConnectionError error={error} attempts={pairingFailures} className="text-center" />
                     <Button type="submit" variant={qrScanSupported ? 'outline' : 'default'} size="lg" className="h-12 w-full" disabled={isBusy || isScanning || !serverUrl.trim()}>
                       {isBusy ? t('mobile.connect.connecting') : t('mobile.connect.connectButton')}
                     </Button>
@@ -752,7 +780,7 @@ const MobileInstancesSurface: React.FC<{
   const { t } = useI18n();
   const conn = useMobileConnection(onConnect);
   const {
-    connections, isBusy, isPasswordBusy, error, pendingConnection,
+    connections, isBusy, isPasswordBusy, error, pairingFailures, pendingConnection,
     connect, submitPassword, cancelPassword, saveConnection, removeConnection, setError,
   } = conn;
   const [editingId, setEditingId] = React.useState<string | null>(null);
@@ -1052,7 +1080,7 @@ const MobileInstancesSurface: React.FC<{
                 <Icon name="add" className="size-[18px]" />
                 {t('mobile.instances.addManual')}
               </Button>
-              {error ? <p className="px-1 text-center typography-small text-[var(--status-error)]">{error}</p> : null}
+              <MobileConnectionError error={error} attempts={pairingFailures} className="text-center" />
             </div>
           ) : (
             <form className="space-y-3" onSubmit={saveInstance}>
@@ -1102,7 +1130,7 @@ const MobileInstancesSurface: React.FC<{
                 />
                 <p className="px-1 typography-micro text-muted-foreground">{t('mobile.connect.token.hint')}</p>
               </label>
-              {error ? <p className="px-1 typography-small text-[var(--status-error)]">{error}</p> : null}
+              <MobileConnectionError error={error} attempts={pairingFailures} />
               <Button type="submit" size="lg" className="mt-1 h-12 w-full">
                 {editingConnection ? t('mobile.instances.saveEdit') : t('mobile.instances.saveNew')}
               </Button>

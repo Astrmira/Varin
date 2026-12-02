@@ -83,6 +83,7 @@ export const importDesktopHostPairing = async (
   const installId = await desktopInstallIdGet().catch(() => '');
   const redeemInit: RequestInit = {
     method: 'POST',
+    redirect: 'error',
     headers: { 'Content-Type': 'application/json', Accept: 'application/json' },
     body: JSON.stringify({
       pairingId: payload.pairingId,
@@ -107,6 +108,7 @@ export const importDesktopHostPairing = async (
   );
   for (const candidate of candidates) {
     if (candidate.type === 'relay') {
+      if (payload.serverId && candidate.serverId !== payload.serverId) continue;
       const tunnel = createRelayTunnelClient({
         relayUrl: candidate.relayUrl,
         serverId: candidate.serverId,
@@ -131,6 +133,11 @@ export const importDesktopHostPairing = async (
     }
     const directUrl = normalizeHostUrl(candidate.url);
     if (!directUrl) continue;
+    if (payload.serverId) {
+      const health = await fetch(`${directUrl}/health`, { redirect: 'error', signal: AbortSignal.timeout(3500) }).catch(() => null);
+      const identity = health?.ok ? await health.json().catch(() => null) as { serverId?: unknown } | null : null;
+      if (identity?.serverId !== payload.serverId) continue;
+    }
     try {
       const token = await readToken(await fetch(`${directUrl}/api/client-auth/pairing/redeem`, redeemInit));
       if (token) {
@@ -140,6 +147,7 @@ export const importDesktopHostPairing = async (
     } catch {
       // Try the next advertised transport.
     }
+    if (payload.serverId) break;
   }
   if (!redeemed) throw new Error('pairing-redeem-failed');
 

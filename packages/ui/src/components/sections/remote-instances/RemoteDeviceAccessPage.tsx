@@ -63,6 +63,7 @@ const isLoopbackUrl = (value: string): boolean => {
 type PairingTransportOptions = {
   localUrl: string | null;
   lanUrl: string | null;
+  lanListening?: boolean;
   relayAvailable: boolean;
   // The legacy pairing fallback may use the current origin, including a tunnel.
   lanReportedByHost?: boolean;
@@ -221,7 +222,13 @@ export function RemoteDeviceAccessPage({ intro }: { intro?: React.ReactNode }) {
     if (clientAuth?.getPairingTransports) {
       try {
         const transports = await clientAuth.getPairingTransports();
-        return { localUrl: transports.local, lanUrl: transports.lan, relayAvailable: transports.relayAvailable, lanReportedByHost: true };
+        return {
+          localUrl: transports.local,
+          lanUrl: transports.lan,
+          lanListening: transports.lanListening,
+          relayAvailable: transports.relayAvailable,
+          lanReportedByHost: true,
+        };
       } catch {
         // fall through to the client-side guess
       }
@@ -286,6 +293,7 @@ export function RemoteDeviceAccessPage({ intro }: { intro?: React.ReactNode }) {
         serverUrl,
         includeRelay,
         includeDirect,
+        includeLanCandidates: addDeviceTransport !== 'local' && includeDirect && Boolean(transportOptions.lanReportedByHost),
       });
       const payload = buildPairingConnectionPayload({
         pairingId: pairing.id,
@@ -295,6 +303,7 @@ export function RemoteDeviceAccessPage({ intro }: { intro?: React.ReactNode }) {
         // label is what the paired device names its connection by, which must be
         // the issuing server's name (hostname), not the device's own name.
         label: server.label,
+        serverId: server.serverId,
         fingerprint: pairing.fingerprint ?? undefined,
         expiresAt: pairing.expiresAt,
         candidates: server.candidates as unknown as PairingEndpointCandidate[],
@@ -457,6 +466,15 @@ export function RemoteDeviceAccessPage({ intro }: { intro?: React.ReactNode }) {
               />
               <div className="space-y-1.5">
                 <p className="typography-ui-label text-foreground">{t('settings.remoteInstances.clientAuth.addDevice.transportLabel')}</p>
+                {transportOptions?.lanListening !== undefined ? (
+                  <p className="typography-meta text-muted-foreground">{t(
+                    !transportOptions.lanListening
+                      ? 'settings.remoteInstances.clientAuth.lan.loopback'
+                      : transportOptions.lanUrl
+                        ? 'settings.remoteInstances.clientAuth.lan.listening'
+                        : 'settings.remoteInstances.clientAuth.lan.noAddress',
+                  )}</p>
+                ) : null}
                 {/* Ordered by how likely a first-time user is to want each option;
                     "Anywhere" is the default. Every option explains its outcome in
                     plain words — "relay" appears only inside the description. */}

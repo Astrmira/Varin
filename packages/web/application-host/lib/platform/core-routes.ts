@@ -4,6 +4,7 @@ import type { VarinAuthenticatedClient, VarinRequestAuthContext } from '../clien
 import { BROWSER_PAIRING_PATH, BROWSER_PAIRING_REDEEM_PATH, createBrowserPairingPage, buildBrowserPairingUrl } from '../client-auth/browser-pairing.js';
 import { getExternalIngress } from './public-ingress.js';
 import { isRelayUnavailableError } from '../relay/endpoint.js';
+import { isLoopbackBindHost } from '../security/bind-host.js';
 
 type TunnelAuthController = ReturnType<typeof import('./tunnel-auth.js').createTunnelAuth>;
 type UiAuthController = ReturnType<typeof import('../ui-auth/ui-auth.js').createUiAuth>;
@@ -588,17 +589,15 @@ export const registerAuthAndAccessRoutes = (app: Express, rawDependencies: unkno
 
   const isLoopbackCandidateUrl = (url: string): boolean => {
     try {
-      const hostname = new URL(url).hostname.toLowerCase();
-      return hostname === 'localhost' || hostname === '127.0.0.1' || hostname === '::1' || hostname === '[::1]';
+      return isLoopbackBindHost(new URL(url).hostname);
     } catch {
       return true;
     }
   };
 
-  // `preferredServerUrl` is the caller-supplied externally reachable URL (the
-  // desktop UI reaches its own server over loopback, so the request origin is not
-  // scannable — it passes the LAN URL instead). Falls back to the request origin
-  // for remote callers where the Host header IS the reachable address.
+  // LAN pairing advertises addresses derived from the actual bind and network
+  // interfaces. An explicit URL or the request origin still serves callers
+  // creating a local or custom link.
   //
   // `includeRelay` is the per-link transport choice from the create-link dialog:
   //   true  → add the relay candidate, enabling the relay host on demand; a
@@ -606,8 +605,9 @@ export const registerAuthAndAccessRoutes = (app: Express, rawDependencies: unkno
   //   false → direct only, never relay;
   //   undefined → legacy: advertise relay only if it is already enabled.
   // `includeDirect === false` produces a relay-only link (no direct candidate).
-  const pairingServerCandidates = async (req: Request, { preferredServerUrl, includeRelay, includeDirect = true }: {
+  const pairingServerCandidates = async (req: Request, { preferredServerUrl, includeRelay, includeDirect = true, includeLanCandidates = false }: {
     includeDirect?: boolean;
+    includeLanCandidates?: boolean;
     includeRelay?: boolean;
     preferredServerUrl?: unknown;
   } = {}): Promise<Array<Record<string, unknown> & { priority: number; type: string }>> => {
@@ -615,15 +615,14 @@ export const registerAuthAndAccessRoutes = (app: Express, rawDependencies: unkno
     if (includeDirect) {
       const preferred = normalizeCandidateUrl(preferredServerUrl);
       const origin = normalizeCandidateUrl(requestOrigin(req));
-      const direct = preferred || origin;
-      if (direct) {
-        candidates.push({ type: candidateUrlType(direct), url: direct, priority: 10 });
-      }
+      const direct = includeLanCandidates ? getDirectCandidateUrls(req).map(normalizeCandidateUrl) : [preferred || origin];
+      const urls = new Set(direct.filter((url): url is string => Boolean(url)));
+      for (const url of urls) candidates.push({ type: candidateUrlType(url), url, priority: 10 });
       // A reverse-proxy origin is often the only address reachable both on and
       // off the LAN. The server cannot discover it from local interfaces, so
       // retain it behind the caller's preferred address. Desktop-shell loopback
       // origins are not reachable from the device scanning the link.
-      if (origin && direct && origin !== direct && !isLoopbackCandidateUrl(origin)) {
+      if (origin && !urls.has(origin) && !isLoopbackCandidateUrl(origin)) {
         candidates.push({ type: candidateUrlType(origin), url: origin, priority: 20 });
       }
       // A local operator cannot discover the fixed public address from LAN
@@ -905,12 +904,19 @@ export const registerAuthAndAccessRoutes = (app: Express, rawDependencies: unkno
         return res.status(201).json({ ...result, browserUrl: buildBrowserPairingUrl(origin, result.pairing),
           server: { label: getServerLabel(), candidates: [{ type: 'tunnel', url: origin, priority: 10 }] } });
       }
+      const includeLanCandidates = req.body?.includeLanCandidates === true && req.body?.includeDirect !== false;
+      let serverId: string | null = null;
+      if (includeLanCandidates) {
+        try { serverId = await getServerId(); } catch { /* Report an unavailable identity below. */ }
+        if (!serverId) return res.status(503).json({ error: 'Host identity is unavailable' });
+      }
       let candidates: Awaited<ReturnType<typeof pairingServerCandidates>>;
       try {
         candidates = await pairingServerCandidates(req, {
           preferredServerUrl: req.body?.serverUrl,
           includeRelay: typeof req.body?.includeRelay === 'boolean' ? req.body.includeRelay : undefined,
           includeDirect: req.body?.includeDirect !== false,
+          includeLanCandidates,
         });
       } catch (error) {
         if (isRelayUnavailableError(error)) {
@@ -919,6 +925,9 @@ export const registerAuthAndAccessRoutes = (app: Express, rawDependencies: unkno
         }
         res.status(503).json({ error: `The relay could not be prepared for this link: ${error instanceof Error && error.message ? error.message : 'unknown error'}` });
         return;
+      }
+      if (includeLanCandidates && candidates.length === 0) {
+        return res.status(409).json({ error: 'No LAN address is available for pairing' });
       }
       const usesRelay = candidates.some((candidate) => candidate.type === 'relay');
       const result = await clientPairingRuntime.createPairingSession({
@@ -932,7 +941,7 @@ export const registerAuthAndAccessRoutes = (app: Express, rawDependencies: unkno
       res.setHeader('Cache-Control', 'no-store');
       res.status(201).json({
         ...result,
-        server: { label: getServerLabel(), candidates },
+        server: { label: getServerLabel(), ...(serverId ? { serverId } : {}), candidates },
       });
     });
   });

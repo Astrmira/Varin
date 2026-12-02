@@ -43,6 +43,7 @@ export type PairingConnectionPayload = {
   label?: string;
   fingerprint?: string;
   expiresAt?: string;
+  serverId?: string;
   candidates: PairingEndpointCandidate[];
 };
 
@@ -222,6 +223,7 @@ const normalizePairingPayload = (value: unknown): PairingConnectionPayload | nul
   }
   const label = typeof record.label === 'string' && record.label.trim() ? record.label.trim() : undefined;
   const fingerprint = typeof record.fingerprint === 'string' && record.fingerprint.trim() ? record.fingerprint.trim() : undefined;
+  const serverId = typeof record.serverId === 'string' ? record.serverId.trim() : '';
   return {
     v: 2,
     pairingId,
@@ -229,6 +231,7 @@ const normalizePairingPayload = (value: unknown): PairingConnectionPayload | nul
     ...(label ? { label } : {}),
     ...(fingerprint ? { fingerprint } : {}),
     ...(expiresAt ? { expiresAt } : {}),
+    ...(serverId ? { serverId } : {}),
     candidates,
   };
 };
@@ -240,6 +243,7 @@ export const buildPairingConnectionPayload = (input: Omit<PairingConnectionPaylo
   ...(input.label?.trim() ? { label: input.label.trim() } : {}),
   ...(input.fingerprint?.trim() ? { fingerprint: input.fingerprint.trim() } : {}),
   ...(input.expiresAt?.trim() ? { expiresAt: input.expiresAt.trim() } : {}),
+  ...(input.serverId?.trim() ? { serverId: input.serverId.trim() } : {}),
   candidates: input.candidates,
 });
 

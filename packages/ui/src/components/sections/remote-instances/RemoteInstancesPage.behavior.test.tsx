@@ -176,22 +176,25 @@ it('keeps read failure distinct from an empty collection and preserves form text
 
 it.each(['http://192.168.5.2:57123', null])('copies the Host-reported LAN address separately from the pairing link (%s)', async (lan) => {
   fixture.copy.mockResolvedValue({ ok: true });
+  const createPairingSession = vi.fn(async () => ({
+    pairing: { id: 'test', secret: 'test-secret', expiresAt: new Date(Date.now() + 60000).toISOString() },
+    server: { label: 'Test Host', candidates: [{ type: 'lan', priority: 10, url: lan ?? 'http://127.0.0.1:57123' }] },
+  }));
   fixture.runtimeAPIs.mockReturnValue({
     clientAuth: {
       listClients: async () => [],
       listPendingPairings: async () => [],
-      getPairingTransports: async () => ({ local: 'http://127.0.0.1:57123', lan, relayAvailable: false }),
-      createPairingSession: async () => ({
-        pairing: { id: 'test', secret: 'test-secret', expiresAt: new Date(Date.now() + 60000).toISOString() },
-        server: { label: 'Test Host', candidates: [{ type: 'lan', priority: 10, url: lan ?? 'http://127.0.0.1:57123' }] },
-      }),
+      getPairingTransports: async () => ({ local: 'http://127.0.0.1:57123', lan, lanListening: Boolean(lan), relayAvailable: false }),
+      createPairingSession,
     },
   });
 
   await act(async () => root.render(<RemoteInstancesPage view="access" />));
   await act(async () => button('settings.remoteInstances.clientAuth.actions.addDevice').click());
+  expect(container.querySelector('aside')?.textContent).toContain(`settings.remoteInstances.clientAuth.lan.${lan ? 'listening' : 'loopback'}`);
   const form = container.querySelector('aside form')!;
   await act(async () => form.dispatchEvent(new window.Event('submit', { bubbles: true, cancelable: true })));
+  expect(createPairingSession).toHaveBeenCalledWith(expect.objectContaining({ includeLanCandidates: Boolean(lan) }));
 
   const copyAddress = button('settings.remoteInstances.clientAuth.actions.copyAddress');
   if (lan) {

@@ -55,6 +55,7 @@ export const createWebClientAuthAPI = (): ClientAuthAPI => ({
         label: input.label ?? '',
         ...(input.allowedClientKinds ? { allowedClientKinds: input.allowedClientKinds } : {}),
         ...(input.serverUrl ? { serverUrl: input.serverUrl } : {}),
+        ...(input.includeLanCandidates ? { includeLanCandidates: true } : {}),
         ...(typeof input.includeRelay === 'boolean' ? { includeRelay: input.includeRelay } : {}),
         ...(typeof input.includeDirect === 'boolean' ? { includeDirect: input.includeDirect } : {}),
       }),
@@ -78,17 +79,22 @@ export const createWebClientAuthAPI = (): ClientAuthAPI => ({
     return Array.isArray(payload.pending) ? payload.pending : [];
   },
 
-  async getPairingTransports(): Promise<{ local: string | null; lan: string | null; relayAvailable: boolean }> {
+  async getPairingTransports() {
     const response = await runtimeFetch('/api/client-auth/pairing/transports', {
       method: 'GET',
       headers: { Accept: 'application/json' },
     });
-    const payload = await jsonOrNull<{ local?: string | null; lan?: string | null; relayAvailable?: boolean; error?: string }>(response);
+    const payload = await jsonOrNull<Partial<Awaited<ReturnType<ClientAuthAPI['getPairingTransports']>>> & { error?: string }>(response);
     if (!response.ok || !payload) {
       throw new Error(payload?.error || response.statusText || 'Failed to load pairing transports');
     }
     // The relay needs an operator-configured endpoint; only an explicit yes offers it.
-    return { local: payload.local ?? null, lan: payload.lan ?? null, relayAvailable: payload.relayAvailable === true };
+    return {
+      local: payload.local ?? null,
+      lan: payload.lan ?? null,
+      ...(typeof payload.lanListening === 'boolean' ? { lanListening: payload.lanListening } : {}),
+      relayAvailable: payload.relayAvailable === true,
+    };
   },
 
   async cancelPairing(id: string): Promise<{ cancelled: boolean }> {

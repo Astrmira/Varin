@@ -26,6 +26,7 @@ export interface PairingPayload {
   label: string;
   pairingId: string;
   secret: string;
+  serverId?: string;
 }
 
 
@@ -71,6 +72,7 @@ export function parseConnectPairingDeepLinkPayload(
     if (payload.v !== 2) return null;
     const pairingId = typeof payload.pairingId === 'string' ? payload.pairingId.trim() : '';
     const secret = typeof payload.secret === 'string' ? payload.secret.trim() : '';
+    const serverId = typeof payload.serverId === 'string' ? payload.serverId.trim() : '';
     if (!pairingId || !secret) return null;
     const candidates = Array.isArray(payload.candidates)
       ? payload.candidates.flatMap<PairingCandidate>((rawCandidate) => {
@@ -93,6 +95,7 @@ export function parseConnectPairingDeepLinkPayload(
     return {
       pairingId,
       secret,
+      ...(serverId ? { serverId } : {}),
       label: typeof payload.label === 'string' && payload.label.trim() ? payload.label.trim() : 'Varin',
       fingerprint: typeof payload.fingerprint === 'string' && payload.fingerprint.trim() ? payload.fingerprint.trim() : '',
       expiresAt: expiresAt || null,
