@@ -53,6 +53,14 @@ import {
 } from './tool-invocation.js';
 const object = (v: unknown): v is Record<string, unknown> =>
   v !== null && typeof v === 'object' && !Array.isArray(v);
+
+// Compatibility services remain bindable by frozen runs, but are not new model tools.
+function compatibilityOnlyTool(descriptor: VarinExtensionServiceProvision): boolean {
+  const { id, version } = descriptor;
+  return id === 'varin.office.read' || id === 'varin.office.render'
+    || version === 1 && (id === 'varin.web.read' || id === 'varin.office.write' || id === 'varin.office.export');
+}
+
 // Stable declaration identity does not depend on object property insertion order.
 function canonical(v: unknown): string {
   return JSON.stringify(v, (_key, value) =>
@@ -586,7 +594,7 @@ export function createExtensionTools(
       for (const extension of state.catalog.extensions)
         if (extension.desired.enabled && varinHostActivation(extension))
           for (const descriptor of extension.manifest.provides?.services ?? [])
-            if (descriptor.tool) {
+            if (descriptor.tool && (extension.source.kind !== 'builtin' || !compatibilityOnlyTool(descriptor))) {
               const slot = `${descriptor.id}@${descriptor.version}`,
                 entry = entries.get(slot) ?? {
                   id: descriptor.id,

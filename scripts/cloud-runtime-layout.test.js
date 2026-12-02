@@ -206,6 +206,7 @@ describe('Varin cloud runtime layout', () => {
       'scripts/build-cloud-runtime.mjs', 'scripts/sync-workspace-lock-versions.mjs',
       'scripts/smoke-kernel-release.mjs', 'scripts/smoke-cloud-services.mjs',
       'bun-patches/braces@3.0.3.patch', 'bun-patches/picomatch@4.0.7.patch',
+      'bun-patches/tar@7.5.23.patch',
       'kernel/THIRD_PARTY_NOTICES.md',
     ]) {
       fs.mkdirSync(path.dirname(path.join(source, relative)), { recursive: true });

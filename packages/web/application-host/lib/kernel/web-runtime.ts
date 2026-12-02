@@ -451,7 +451,6 @@ export function createWebRuntime(options: WebRuntimeOptions) {
     }, descriptor => {
       if (!WEB_TOOL_DECLARATIONS.some(value => value.id === descriptor.id && value.version === descriptor.version)) return undefined;
       if (!captured || 'error' in captured) return undefined;
-      if (descriptor.id === 'varin.web.read' && descriptor.version === 1) return false;
       if (captured.value.disabledTools.includes(descriptor.tool!.name)) return false;
       // Missing search settings means the product-provided anonymous route.
       // Explicit disabling and invalid assets must never turn into that default.

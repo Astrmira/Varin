@@ -43,7 +43,7 @@ test('installed picomatch flattens a repeated wildcard or uses its literal fallb
   assert.deepEqual([...tested].sort(), lockedVersions('picomatch'));
 });
 
-test('all installed minimatch lines preserve matches and avoid globparts amplification (GHSA-g3hv-75wg-m249)', async () => {
+test('all installed minimatch lines preserve ordinary matching and verified security repairs', async () => {
   const tested = new Set();
   for (const consumer of minimatchConsumers) {
     const manifest = consumer('minimatch/package.json');
@@ -53,7 +53,7 @@ test('all installed minimatch lines preserve matches and avoid globparts amplifi
     const modern = major >= 9;
     const modules = [consumer('minimatch')];
     if (modern) modules.push(await import(pathToFileURL(join(dirname(consumer.resolve('minimatch/package.json')), 'dist/esm/index.js')).href));
-    for (const { Minimatch } of modules) {
+    for (const { Minimatch, escape, unescape } of modules) {
       const preprocess = () => new Minimatch(Array(8).fill('**/../a/b').join('/'), { optimizationLevel: 2, braceExpandMax: 64 });
       if (modern) {
         // v11 rejects the entire over-budget pattern. Our v9/v10 backports stop expanding it.
@@ -68,6 +68,18 @@ test('all installed minimatch lines preserve matches and avoid globparts amplifi
         assert.equal(large.match('.y/5'), false);
         const ordinary = new Minimatch('**/../a/b/**/../c/d', { optimizationLevel: 2 });
         assert.equal(ordinary.match('../a/b/../c/d'), true);
+        for (const windowsPathsNoEscape of [false, true]) {
+          const options = { windowsPathsNoEscape, magicalBraces: true };
+          for (const name of ['#notes.md', '!draft.md', 'report{jan,feb}']) {
+            const pattern = escape(name, options);
+            assert.equal(unescape(pattern, options), name);
+            assert.equal(new Minimatch(pattern, options).match(name), true);
+            assert.equal(new Minimatch(pattern, options).match('notes.md'), false);
+          }
+        }
+        const basename = 'draft\\notes';
+        const pattern = escape(basename) + '.{md,txt}';
+        assert.equal(new Minimatch(pattern, { platform: 'linux' }).match(basename + '.md'), true);
       } else {
         // Versions 3 and 5 predate this optimization; the advisory's broad range
         // also lists them, but they never enter either affected preprocessing pass.

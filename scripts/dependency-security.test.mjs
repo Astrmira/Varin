@@ -1,8 +1,12 @@
 import assert from 'node:assert/strict';
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { createRequire } from 'node:module';
+import { tmpdir } from 'node:os';
+import path from 'node:path';
 import { spawnSync } from 'node:child_process';
 import { PassThrough } from 'node:stream';
 import test from 'node:test';
+import { pathToFileURL } from 'node:url';
 
 // Resolve from real consumers, rather than Bun's editable top-level patch copies.
 const web = createRequire(new URL('../packages/web/package.json', import.meta.url));
@@ -28,6 +32,40 @@ const rateLimit = createRequire(legacyMcp.resolve('express-rate-limit'));
 const pwa = createRequire(web.resolve('vite-plugin-pwa'));
 const workbox = createRequire(pwa.resolve('workbox-build'));
 const nodeResolve = createRequire(workbox.resolve('@rollup/plugin-node-resolve'));
+
+test('tar synchronous extraction finishes after a local directory conflict', async () => {
+  const manifestPath = web.resolve('tar/package.json');
+  const manifest = web(manifestPath);
+  const esm = path.resolve(path.dirname(manifestPath), manifest.exports['.'].import.default);
+  for (const tar of [web('tar'), await import(pathToFileURL(esm))]) {
+    const directory = mkdtempSync(path.join(tmpdir(), 'varin-tar-test-'));
+    try {
+      const source = path.join(directory, 'source');
+      const destination = path.join(directory, 'destination');
+      const archive = path.join(directory, 'files.tar');
+      mkdirSync(source);
+      mkdirSync(path.join(destination, 'existing'), { recursive: true });
+      writeFileSync(path.join(source, 'existing'), 'archive entry');
+      writeFileSync(path.join(source, 'next'), 'next entry');
+      writeFileSync(path.join(destination, 'existing', 'keep'), 'local entry');
+      tar.c({ cwd: source, file: archive, sync: true }, ['existing', 'next']);
+
+      const unpack = tar.x({ cwd: destination, sync: true });
+      const warnings = [];
+      let finished = false;
+      unpack.on('warn', code => warnings.push(code));
+      unpack.on('finish', () => { finished = true; });
+      unpack.end(readFileSync(archive));
+
+      assert.equal(finished, true);
+      assert.deepEqual(warnings, ['TAR_ENTRY_ERROR']);
+      assert.equal(readFileSync(path.join(destination, 'existing', 'keep'), 'utf8'), 'local entry');
+      assert.equal(readFileSync(path.join(destination, 'next'), 'utf8'), 'next entry');
+    } finally {
+      rmSync(directory, { recursive: true, force: true });
+    }
+  }
+});
 
 // GHSA-27r3-jxmh-p828: send the trailing bytes only after the compressed frame
 // has parsed. Isolate the old uncaught decoder error, with no listener or large body.

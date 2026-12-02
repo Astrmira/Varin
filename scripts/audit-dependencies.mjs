@@ -11,12 +11,11 @@ const repairs = [
   ['http-cache-semantics@4.2.0', 'GHSA-ch52-4w7c-c8xp'],
   ['sprintf-js@1.1.3', 'GHSA-hp3w-g68c-fv3c'],
   ['deepmerge@4.3.1', 'GHSA-gcqx-w48m-w2h4'],
-  ['minimatch@9.0.9', 'GHSA-g3hv-75wg-m249'],
-  ['minimatch@10.2.4', 'GHSA-g3hv-75wg-m249'],
-  ['minimatch@10.2.5', 'GHSA-g3hv-75wg-m249'],
-  ['minimatch@10.2.6', 'GHSA-g3hv-75wg-m249'],
+  ...['9.0.9', '10.2.4', '10.2.5', '10.2.6'].flatMap(version =>
+    ['GHSA-g3hv-75wg-m249', 'GHSA-c859-jr93-m5j4'].map(advisory => [`minimatch@${version}`, advisory])),
   ['glob@11.1.0', 'GHSA-3g3m-2fjr-6pw4'],
   ['picomatch@4.0.7', 'GHSA-fc5q-39xc-vjpf'],
+  ['tar@7.5.23', 'GHSA-25mm-r35j-6hgm'],
 ];
 for (const [dependency] of repairs) {
   if (manifest.patchedDependencies?.[dependency] !== `bun-patches/${dependency}.patch`) {
@@ -35,4 +34,7 @@ run(process.execPath, ['--test', 'scripts/dependency-security.test.mjs', 'script
 for (const [dependency, advisory] of repairs) console.log(`[audit] Verified local repair: ${dependency}; exclude version report ${advisory}`);
 // Ordinary code checks retain the deterministic security regressions. Live
 // advisory discovery runs on dependency changes, qualification and releases.
-if (!args.includes('--local-only')) run('bun', ['audit', ...repairs.flatMap(([, advisory]) => ['--ignore', advisory])]);
+if (!args.includes('--local-only')) {
+  const advisories = new Set(repairs.map(([, advisory]) => advisory));
+  run('bun', ['audit', ...[...advisories].flatMap(advisory => ['--ignore', advisory])]);
+}

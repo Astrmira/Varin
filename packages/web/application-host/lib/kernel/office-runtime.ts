@@ -16,7 +16,6 @@ import { threadMaterialScope } from './material-storage.js';
 import type { ToolExecutionReceipt } from './tool-bridge.js';
 import { webOutput } from './web-runtime.js';
 import { createToolFamilySettings } from './tool-family-settings.js';
-import { extendToolConfiguration } from './extension-tool-owner.js';
 import { isOoxmlFileType } from '../office/formats.js';
 import { OFFICE_FAMILIES, type OfficeFileType } from '@varin/protocol';
 import { officeChangeSummary, officeComparison } from '../office/projection.js';
@@ -181,10 +180,5 @@ export function createOfficeRuntime(options: {
       }
     });
   };
-  return { capability, async prepareConfiguration(...args: Parameters<typeof settings.prepareConfiguration>) {
-    const configured = await settings.prepareConfiguration(...args);
-    return extendToolConfiguration(configured, (descriptor, original) => configured(descriptor, original), descriptor =>
-      ['varin.office.read', 'varin.office.render'].includes(descriptor.id)
-      || descriptor.version === 1 && ['varin.office.write','varin.office.export'].includes(descriptor.id) ? false : undefined);
-  } };
+  return { capability, prepareConfiguration: settings.prepareConfiguration };
 }

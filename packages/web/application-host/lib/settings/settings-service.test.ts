@@ -220,12 +220,12 @@ describe("settings service catalog search", () => {
     const search = await service.search(caller, { id: "harness.document-reading" });
     assert.equal(search.total, 1);
     assert.equal(search.items[0]?.writable, true);
-    assert.deepEqual(search.items[0]?.paths, ["harness.documentReading.doclingCommand", "harness.documentReading.tesseractCommand", "harness.documentReading.ocrLanguage"]);
+    assert.deepEqual(search.items[0]?.paths, ["harness.documentReading.doclingCommand", "harness.documentReading.tesseractCommand", "harness.documentReading.ocrLanguage", "harness.documentReading.officeEngine"]);
 
     const read = await service.read(caller, { id: "harness.document-reading" });
     assert.equal(read.fields?.[0]?.isSet, false);
     assert.deepEqual(Object.fromEntries(read.fields!.map(field => [field.path.split('.').at(-1), field.effective?.value])), {
-      doclingCommand: "docling", tesseractCommand: "tesseract", ocrLanguage: "eng",
+      doclingCommand: "docling", tesseractCommand: "tesseract", ocrLanguage: "eng", officeEngine: "auto",
     });
     assert.ok(read.fields?.every(field => field.effective?.source === 'default'));
   });
@@ -241,7 +241,7 @@ describe("settings service catalog search", () => {
     assert.equal(read.fields?.[0]?.isSet, false);
     assert.ok(read.fields?.every(field => field.effective?.source === 'default'));
     assert.deepEqual(Object.fromEntries(read.fields!.map(field => [field.path.split('.').at(-1), field.effective?.value])), {
-      doclingCommand: "docling", tesseractCommand: "tesseract", ocrLanguage: "eng",
+      doclingCommand: "docling", tesseractCommand: "tesseract", ocrLanguage: "eng", officeEngine: "auto",
     });
   });
 

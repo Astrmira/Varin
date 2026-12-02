@@ -67,7 +67,7 @@ export const verifyCloudRuntimeLock = (root = repoRoot, candidate = path.join(ro
 
 // All shipped native authorities use verified prebuilt binaries. No PTY source rebuild fallback.
 export const CLOUD_RUNTIME_TRUSTED_DEPENDENCIES = Object.freeze([]);
-const cloudPatchedPackages = ['braces@3.0.3', 'picomatch@4.0.7'];
+const cloudPatchedPackages = ['braces@3.0.3', 'picomatch@4.0.7', 'tar@7.5.23'];
 const cloudRuntimePatches = (rootPackage) => Object.fromEntries(cloudPatchedPackages.map(dependency => {
   const relative = `bun-patches/${dependency}.patch`;
   if (rootPackage.patchedDependencies?.[dependency] !== relative) {
