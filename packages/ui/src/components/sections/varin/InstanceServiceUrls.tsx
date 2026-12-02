@@ -3,13 +3,14 @@ import { Button } from '@/components/ui/button';
 import { Icon } from '@/components/icon/Icon';
 import { runtimeFetch } from '@varin/application-client';
 import { openExternalUrl } from '@/lib/url';
+import { cn } from '@/lib/utils';
 
 interface InstanceServiceInfo {
   port: number | null;
   tunnelUrl: string | null;
 }
 
-export const InstanceServiceUrls: React.FC = () => {
+export const InstanceServiceUrls: React.FC<{ centered?: boolean }> = ({ centered }) => {
   const [info, setInfo] = React.useState<InstanceServiceInfo | null>(null);
 
   React.useEffect(() => {
@@ -36,7 +37,7 @@ export const InstanceServiceUrls: React.FC = () => {
   if (urls.length === 0) return null;
 
   return (
-    <div className="flex flex-wrap items-center gap-2">
+    <div className={cn("flex min-w-0 max-w-full flex-wrap items-center gap-2", centered && "mt-3 justify-center")}>
       {urls.map((url) => (
         <Button
           key={url}
@@ -48,7 +49,7 @@ export const InstanceServiceUrls: React.FC = () => {
           onClick={() => { void openExternalUrl(url); }}
         >
           <Icon name="external-link" className="size-3.5 shrink-0" />
-          <span className="max-w-64 truncate font-mono typography-micro">{url}</span>
+          <span className="min-w-0 max-w-64 truncate font-mono typography-micro">{url}</span>
         </Button>
       ))}
     </div>

@@ -15,6 +15,7 @@ import { usePreferencesStore } from '@/stores/usePreferencesStore';
 import { InstanceServiceUrls } from './InstanceServiceUrls';
 import {
   SettingsCheckboxRow,
+  SettingsInset,
   SettingsSection,
   SETTINGS_BRAND_TITLE_CLASS,
   SETTINGS_FIELD_LABEL_CLASS,
@@ -132,7 +133,7 @@ export const AboutSettings: React.FC<AboutSettingsProps> = ({ initialUpdateDialo
           <div className="mt-2 space-y-1 typography-ui text-muted-foreground">
             <p>{t('aboutDialog.versionLabel', { version: currentVersion })}</p>
           </div>
-          <InstanceServiceUrls />
+          <InstanceServiceUrls centered />
         </div>
 
         <div className="flex justify-center">
@@ -303,9 +304,9 @@ export const AboutSettings: React.FC<AboutSettingsProps> = ({ initialUpdateDialo
           />
         </div>
 
-        <div className="flex flex-col gap-2 border-b border-border/40 px-4 py-3 @xl:flex-row @xl:items-center @xl:justify-between">
+        <SettingsInset className="border-b border-border/40">
           <InstanceServiceUrls />
-        </div>
+        </SettingsInset>
 
         <div className="flex flex-wrap items-center gap-x-4 gap-y-2 px-4 py-4">
           <a
