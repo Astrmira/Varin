@@ -3,6 +3,7 @@ import type { ChannelModel, ModelCatalogField } from '@varin/application-client'
 
 export const ModelFieldContext = React.createContext<{
   model: ChannelModel; defaults?: ChannelModel;
+  reset: number;
   restored: Partial<Record<ModelCatalogField, number>>;
   onFollow(field: ModelCatalogField): void;
 } | null>(null);

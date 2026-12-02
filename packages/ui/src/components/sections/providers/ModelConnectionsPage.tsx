@@ -1,6 +1,6 @@
 import { SettingsScopeLabel } from '../shared/SettingsScope';
 import React from 'react';
-import { applyModelDirectoryDefaults, createModelConnectionsHttpAPI, getRuntimeEndpointGeneration, subscribeRuntimeEndpointChanged, registerRuntimeEndpointSwitchBlocker, type AgentSettingsSnapshot, type ChannelModel, type ModelChannel, type ModelConnectionOptions, type DiscoveredModel, type ConnectionAuthentication, type AuthorizationState, type ModelConnectionTestResult } from '@varin/application-client';
+import { applyModelDirectoryDefaults, createModelConnectionsHttpAPI, getRuntimeEndpointGeneration, subscribeRuntimeEndpointChanged, registerRuntimeEndpointSwitchBlocker, type AgentSettingsSnapshot, type ChannelModel, type ModelChannel, type ModelConnectionOptions, type DiscoveredModel, type ConnectionAuthentication, type AuthorizationState } from '@varin/application-client';
 import { SettingsActionBar } from '../shared/SettingsActionBar';
 import { Av, Catalog, CatalogGroup, CatalogItem, Empty, Loading, Note, ObjectHeader, Section, useSettingsShell } from '../shared/kit';
 import { useSettingsSearchTarget } from '@/lib/settings/search-target';
@@ -8,7 +8,7 @@ import { RetrySettings } from '../varin/RetrySettings';
 import { parseModelRetrySettings } from '@varin/protocol';
 import { ConnectionSettings } from './ConnectionSettings';
 import { accountSignInProviders } from './account-sign-in';
-import { ModelConfigurationDrawer } from './ModelConfiguration';
+import { ModelConfiguration } from './ModelConfiguration';
 import { ModelPicker, ModelSelection, type ModelDiscoveryResult } from './ModelSelection';
 import { addModels, editModel, followModel, modelCandidates } from './model-edits';
 import { useModelConnectionWrites } from './useModelConnectionWrites';
@@ -26,6 +26,7 @@ import { cn } from '@/lib/utils';
 
 type ConnectionDraft = Pick<ModelChannel, 'name' | 'baseUrl' | 'authentication' | 'parameters' | 'connection'>;
 type ModelServiceAction = 'test' | 'discover' | 'save' | 'other';
+type ModelDetail = { channelId: string; modelId: string; scrollTop?: number };
 const connectionDraft = ({ name, baseUrl, authentication, parameters, connection }: ModelChannel): ConnectionDraft => structuredClone({ name, baseUrl, authentication, parameters, connection });
 const discoveryConfiguration = (channel: ModelChannel) => JSON.stringify([channel.type, channel.baseUrl, channel.connection, channel.authentication, channel.parameters]);
 const providerEndpoint = (baseUrl: string) => { try { const url = new URL(baseUrl); return `${url.host}${url.pathname.replace(/\/$/, '')}`; } catch { return baseUrl; } };
@@ -51,8 +52,10 @@ function ModelConnectionsEditor({ host }: { host: number }) {
   const [step, setStep] = React.useState<0 | 1 | 2 | null>(null);
   const [query, setQuery] = React.useState('');
   const [providerQuery, setProviderQuery] = React.useState('');
-  const [selectedModelId, setSelectedModelId] = React.useState<string | null>(null);
-  const [drawerOpen, setDrawerOpen] = React.useState(false);
+  const [modelDetail, setModelDetail] = React.useState<ModelDetail | null>(null);
+  const serviceView = React.useRef<HTMLDivElement>(null);
+  const modelView = React.useRef<HTMLDivElement>(null);
+  const previousModelDetail = React.useRef<ModelDetail | null>(null);
   const [secret, setSecret] = React.useState('');
   const [candidates, setCandidates] = React.useState<DiscoveredModel[]>([]);
   const [modelDiscovery, setModelDiscovery] = React.useState<ModelDiscoveryResult | null>(null);
@@ -98,12 +101,12 @@ function ModelConnectionsEditor({ host }: { host: number }) {
     ++actionGeneration.current; setActivity(null);
     cancelAuthorization(); invalidateConnection(); setSelectedId(value.id); setStep(null); setNewChannel(null);
     const next = connectionDraft(value); setDraft(next); setBaseDraft(JSON.stringify(next)); setSecret('');
-    setSelectedModelId(null); setInvalidFields(new Set()); setEditorGeneration(value => value + 1); setRetrySelected(false); setError(null);
+    setModelDetail(null); setInvalidFields(new Set()); setEditorGeneration(value => value + 1); setRetrySelected(false); setError(null);
     if (details) shell.setCatalogStage('detail');
   };
   const close = () => {
     ++actionGeneration.current; setActivity(null); cancelAuthorization(); invalidateConnection();
-    setDraft(null); setSelectedId(null); setSelectedModelId(null); setDrawerOpen(false); setSecret(''); setStep(null); setNewChannel(null);
+    setDraft(null); setSelectedId(null); setModelDetail(null); setSecret(''); setStep(null); setNewChannel(null);
   };
   const selectRetry = () => { close(); setRetrySelected(true); shell.setCatalogStage('detail'); };
   React.useEffect(() => {
@@ -137,7 +140,12 @@ function ModelConnectionsEditor({ host }: { host: number }) {
   React.useEffect(() => {
     if (!snapshot || !focus) return;
     const target = snapshot.channels.find(channel => channel.id === focus.channelId);
-    if (target) { choose(target); setSelectedModelId(focus.modelId); setDrawerOpen(true); }
+    if (target) {
+      choose(target);
+      if (target.models.some(model => model.id === focus.modelId)) {
+        setModelDetail({ channelId: target.id, modelId: focus.modelId });
+      }
+    }
     useUIStore.getState().setSettingsModelFocus(null);
   // The intent is consumed once after the selected Host's snapshot arrives.
   // eslint-disable-next-line react-hooks/exhaustive-deps
@@ -222,16 +230,17 @@ function ModelConnectionsEditor({ host }: { host: number }) {
     }
     return ok;
   };
-  const mutateChannel = (transform: (channel: ModelChannel) => ModelChannel) => {
+  const mutateChannel = (transform: (channel: ModelChannel) => ModelChannel, optimistic = true) => {
     const id = channel!.id;
     const project = (current: NonNullable<typeof snapshot>) => ({ ...current, channels: current.channels.map(channel => channel.id === id ? transform(channel) : channel) });
     return enqueue(current => {
       const latest = current.channels.find(value => value.id === id);
       if (!latest) throw new Error(t('settings.models.serviceUnavailable'));
       return api.save(transform(latest), current.revision);
-    }, project);
+    }, optimistic ? project : undefined);
   };
-  const mutateModels = (transform: (models: ChannelModel[]) => ChannelModel[]) => mutateChannel(channel => ({ ...channel, models: transform(channel.models) }));
+  const mutateModels = (transform: (models: ChannelModel[]) => ChannelModel[], optimistic = true) =>
+    mutateChannel(channel => ({ ...channel, models: transform(channel.models) }), optimistic);
   const signIn = (provider: string) => { if (preview) void run('other', async () => {
     const generation = connectionGeneration.current;
     const reference = preview.authentication.kind === 'credential' && preview.authentication.reference || `model:${preview.id}`;
@@ -313,7 +322,45 @@ function ModelConnectionsEditor({ host }: { host: number }) {
         purpose === 'web-reading' ? 'harness.models.reader' : purpose === 'web-selection' ? 'harness.models.webSelection' : 'harness.fastDecision');
     }
   }
-  const selectedModel = models.find(model => model.id === selectedModelId);
+  const selectedModel = modelDetail && modelDetail.channelId === savedChannel?.id
+    ? models.find(model => model.id === modelDetail.modelId) : undefined;
+  const activeDetail = selectedModel ? modelDetail : null;
+  const returnToModels = React.useCallback(() => {
+    const focused = document.activeElement;
+    if (focused instanceof HTMLElement && modelView.current?.contains(focused)) focused.blur();
+    setModelDetail(null);
+  }, []);
+  const registerCatalogBack = shell.registerCatalogBack;
+  React.useLayoutEffect(() => {
+    if (activeDetail) return registerCatalogBack?.(returnToModels);
+  }, [activeDetail, registerCatalogBack, returnToModels]);
+  React.useLayoutEffect(() => {
+    const previous = previousModelDetail.current;
+    previousModelDetail.current = activeDetail;
+    const scroller = serviceView.current?.closest<HTMLElement>('[data-settings-page-scroll]');
+    if (activeDetail) {
+      if (scroller) scroller.scrollTop = 0;
+      serviceView.current?.removeAttribute('data-model-return');
+      modelView.current?.querySelector<HTMLElement>('[data-model-title]')?.focus({ preventScroll: true });
+      return;
+    }
+    if (!previous || previous.channelId !== selectedId) return;
+    serviceView.current?.setAttribute('data-model-return', '');
+    const row = Array.from(serviceView.current?.querySelectorAll<HTMLElement>('[data-model-id]') ?? [])
+      .find(element => element.dataset.modelId === previous.modelId);
+    const target = row ?? serviceView.current?.querySelector<HTMLElement>('[data-model-list-heading]');
+    target?.focus({ preventScroll: true });
+    if (scroller && previous.scrollTop !== undefined && row) scroller.scrollTop = previous.scrollTop;
+    else target?.scrollIntoView?.({ block: 'nearest' });
+  }, [activeDetail, selectedId]);
+  React.useEffect(() => {
+    if (modelDetail && !selectedModel) setModelDetail(null);
+  }, [modelDetail, selectedModel]);
+  const openModel = (modelId: string) => {
+    if (!savedChannel) return;
+    const scroller = serviceView.current?.closest<HTMLElement>('[data-settings-page-scroll]');
+    setModelDetail({ channelId: savedChannel.id, modelId, scrollTop: scroller?.scrollTop });
+  };
   const connectionValid = !invalidFields.size && Boolean(draft?.name.trim()) && authorization?.status !== 'pending';
   const connectionControls = preview && type && <ConnectionSettings draft={preview} type={type} busy={working} secret={secret} authorization={authorization} edit={edit} editConnection={editConnection} validity={validity}
     setSecret={value => { invalidateConnection(); setSecret(value); }} cancelAuthorization={cancelAuthorization} onSignIn={signIn}
@@ -367,7 +414,7 @@ function ModelConnectionsEditor({ host }: { host: number }) {
     </>}
     detailKey={retrySelected ? 'retry' : step !== null ? 'new' : selectedId ?? 'empty'}
     detail={<>
-      {error ? <Note kind="err" actions={<Button variant="ghost" size="sm" onClick={() => void refresh()}>{t('settings.harness.retry')}</Button>}>{error}</Note> : null}
+      {!activeDetail && error ? <Note kind="err" actions={<Button variant="ghost" size="sm" onClick={() => void refresh()}>{t('settings.harness.retry')}</Button>}>{error}</Note> : null}
       {retrySelected ? <><ObjectHeader avatar={<Av><Icon name="refresh" className="size-4" /></Av>} title={t('settings.retry.title')} sub={t('settings.retry.description')} />
         {settings ? <RetrySettings value={settings.global.retry} disabled={false} api={api} onSave={saveRetry} standalone /> : !error ? <Loading /> : null}
       </> : snapshot && <>
@@ -376,7 +423,7 @@ function ModelConnectionsEditor({ host }: { host: number }) {
           <Input aria-label={t('settings.models.filterProviders')} placeholder={t('settings.models.filterProviders')} value={providerQuery} onChange={event => setProviderQuery(event.target.value)} className="mb-5" />
           <div className="grid gap-3 @xl:grid-cols-2">{snapshot.types.filter(type => `${type.name} ${type.id}`.toLowerCase().includes(providerQuery.toLowerCase())).map(type => <button key={type.id} type="button" onClick={() => selectType(type.id)} className="flex items-center gap-3 rounded-xl border border-border/60 p-4 text-left transition-colors hover:bg-interactive-hover"><ProviderLogo providerId={type.id} className="size-6 shrink-0" /><span className="min-w-0 flex-1"><span className="block typography-ui-label">{type.name}</span><span className="mt-1 block truncate typography-micro text-muted-foreground" title={type.defaultBaseUrl}>{type.defaultBaseUrl ? providerEndpoint(type.defaultBaseUrl) : t('settings.models.customEndpoint')}</span>{accountSignInProviders(type).length ? <span className="mt-2 inline-block rounded bg-muted px-1.5 py-0.5 typography-micro text-muted-foreground">{t('settings.models.accountSignIn')}</span> : null}</span></button>)}</div>
         </> : null}
-        {preview && type && step !== 0 ? <div key={`${preview.id}:${editorGeneration}`}>
+        {preview && type && step !== 0 ? <div ref={serviceView} hidden={Boolean(activeDetail)} key={`${preview.id}:${editorGeneration}`}>
           <ObjectHeader avatar={<Av><ProviderLogo providerId={type.id} className="size-6" /></Av>} title={preview.name || type.name} sub={type.name}
             actions={step === null ? <><Switch aria-label={t('settings.models.enabled')} checked={channel!.enabled} onCheckedChange={enabled => { void mutateChannel(channel => ({ ...channel, enabled })); }} /><DropdownMenu><DropdownMenuTrigger render={<Button variant="ghost" size="icon" aria-label={t('settings.models.serviceActions')} />}><Icon name="more" className="size-4" /></DropdownMenuTrigger><DropdownMenuContent align="end"><DropdownMenuItem onClick={remove}>{t('settings.models.removeService')}</DropdownMenuItem></DropdownMenuContent></DropdownMenu></> : null} />
           <div hidden={step === 2}><Section title={t('settings.models.connection')} description={t('settings.models.connectionDraft')}>
@@ -391,7 +438,7 @@ function ModelConnectionsEditor({ host }: { host: number }) {
           {step === 2 && connectionFailure ? <Note kind="err">{connectionFailure}</Note> : null}
           {step === 2 ? <><Button variant="ghost" size="sm" className="mb-4" disabled={working} onClick={() => setStep(1)}><Icon name="arrow-left-s" className="size-4" />{t('settings.models.connection')}</Button><ModelPicker available={modelCandidates(type, candidates)} initialIds={type.defaultModelIds} busy={working || saving} allowEmpty confirmLabel={t('settings.models.addChannel')} onConfirm={entries => { void save(entries); }} /></> : null}
           {step === null ? <>
-            <ModelSelection models={models} type={type} candidates={candidates} busy={working || saving} discovering={activity === 'discover'} discovery={modelDiscovery} usages={usages} onConfigure={id => { setSelectedModelId(id); setDrawerOpen(true); }}
+            <ModelSelection active={!activeDetail} models={models} type={type} candidates={candidates} busy={working || saving} discovering={activity === 'discover'} discovery={modelDiscovery} usages={usages} onConfigure={openModel}
               onToggle={(id, enabled) => { void mutateModels(models => models.map(model => model.id === id ? { ...model, enabled } : model)); }}
               onAdd={entries => mutateModels(models => addModels(models, entries, type))} onDiscover={discoverModels} />
             <Button variant="ghost" size="sm" className="text-destructive" disabled={saving || working} onClick={remove}>{t('settings.models.removeService')}</Button>
@@ -400,12 +447,28 @@ function ModelConnectionsEditor({ host }: { host: number }) {
         {!preview && step === null ? <Empty icon="cloud" title={t('settings.models.emptyTitle')}
           action={<Button variant="outline" onClick={begin}>{t('settings.models.addChannel')}</Button>} /> : null}
       </>}
+      {activeDetail && selectedModel && type && savedChannel ? <div ref={modelView} className="model-configuration-enter">
+        <ModelConfiguration
+          key={`${savedChannel.id}:${selectedModel.id}`}
+          reset={reset} model={selectedModel} type={type} defaults={type.catalog?.find(model => model.id === selectedModel.id)}
+          serviceName={savedChannel.name} saving={saving} error={error} onBack={returnToModels}
+          onReload={() => { setError(null); void refresh(); }}
+          inheritedImageApi={typeof savedChannel.parameters.imageApi === 'string' ? savedChannel.parameters.imageApi : undefined}
+          inheritedDecisionApi={typeof savedChannel.parameters.decisionApi === 'string' ? savedChannel.parameters.decisionApi : undefined}
+          inheritedPaths={savedChannel.connection?.paths}
+          onChange={patch => {
+            void mutateModels(models => models.map(model => model.id === selectedModel.id
+              ? editModel(model, patch, type.catalog?.find(value => value.id === model.id)) : model));
+          }}
+          onFollow={field => {
+            const defaults = type.catalog?.find(value => value.id === selectedModel.id);
+            if (defaults) void mutateModels(models => models.map(model => model.id === selectedModel.id ? followModel(model, defaults, field) : model));
+          }}
+          onRemove={() => { void mutateModels(models => models.filter(model => model.id !== selectedModel.id), false); }}
+          connectionKey={discoveryConfiguration(savedChannel)}
+          onTest={(model, thinkingLevel, signal) => api.test({ key: crypto.randomUUID(), channel: { ...savedChannel, models: [model] }, modelId: model.id, thinkingLevel }, signal)}
+        />
+      </div> : null}
     </>}
-    dock={selectedModel && type && savedChannel ? <ModelConfigurationDrawer key={`${savedChannel.id}:${selectedModel.id}`} reset={reset} open={drawerOpen} onOpenChange={setDrawerOpen} model={selectedModel} type={type} defaults={type.catalog?.find(model => model.id === selectedModel.id)}
-      inheritedImageApi={typeof savedChannel.parameters.imageApi === 'string' ? savedChannel.parameters.imageApi : undefined} inheritedDecisionApi={typeof savedChannel.parameters.decisionApi === 'string' ? savedChannel.parameters.decisionApi : undefined} inheritedPaths={savedChannel.connection?.paths}
-      onChange={patch => { void mutateModels(models => models.map(model => model.id === selectedModel.id ? editModel(model, patch, type.catalog?.find(value => value.id === model.id)) : model)); }}
-      onFollow={field => { void mutateModels(models => models.map(model => { const defaults = type.catalog?.find(value => value.id === model.id); return model.id === selectedModel.id && defaults ? followModel(model, defaults, field) : model; })); }}
-      onRemove={() => { void mutateModels(models => models.filter(model => model.id !== selectedModel.id)).then(ok => { if (ok) setSelectedModelId(null); }); }}
-      onTest={(thinkingLevel, signal): Promise<ModelConnectionTestResult> => api.test({ key: crypto.randomUUID(), channel: { ...savedChannel, models }, modelId: selectedModel.id, thinkingLevel }, signal)} /> : null}
   />;
 }

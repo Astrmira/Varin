@@ -103,6 +103,11 @@ export const SettingsView: React.FC<SettingsViewProps> = ({ onClose, forceMobile
 
   const [stage, setStage] = React.useState<Stage>(() => (initialMobileStage === 'nav' && (requested === 'home') ? 'nav' : 'page'));
   const [catalogStage, setCatalogStage] = React.useState<CatalogStage>(() => useUIStore.getState().settingsCatalogSelection ? 'detail' : 'list');
+  const catalogBack = React.useRef<(() => void) | null>(null);
+  const registerCatalogBack = React.useCallback((back: () => void) => {
+    catalogBack.current = back;
+    return () => { if (catalogBack.current === back) catalogBack.current = null; };
+  }, []);
   const [enterKey, setEnterKey] = React.useState(0);
   const pendingSelection = React.useRef(new Map<string, string>());
   const [pendingItem, setPendingItem] = React.useState<string | null>(null);
@@ -132,6 +137,7 @@ export const SettingsView: React.FC<SettingsViewProps> = ({ onClose, forceMobile
     if (onClose) requestSettingsNavigation(() => onClose(origin));
   }, [onClose]);
   const back = React.useCallback(() => {
+    if (stage === 'page' && stackedCatalog && catalogStage === 'detail' && catalogBack.current) { catalogBack.current(); return; }
     if (stage === 'page' && stackedCatalog && catalogStage === 'detail' && activeMeta?.kind === 'split') { setCatalogStage('list'); return; }
     if (stage === 'page' && stackedCatalog && catalogStage === 'detail' && rootRef.current?.querySelector('.sk-cat')) { setCatalogStage('list'); return; }
     if (compact && stage === 'page') { requestSettingsNavigation(() => setStage('nav')); return; }
@@ -237,9 +243,9 @@ export const SettingsView: React.FC<SettingsViewProps> = ({ onClose, forceMobile
   }, [runtimeEpoch]);
 
   const shellValue = React.useMemo<SettingsShellValue>(() => ({
-    layout, catalogStage: stackedCatalog ? catalogStage : 'detail', setCatalogStage, openPage, closeSettings: onClose ? close : undefined,
+    layout, catalogStage: stackedCatalog ? catalogStage : 'detail', setCatalogStage, registerCatalogBack, openPage, closeSettings: onClose ? close : undefined,
     takeSelection: (page: string) => { const value = pendingSelection.current.get(page); if (value) pendingSelection.current.delete(page); return value; },
-  }), [catalogStage, close, layout, onClose, openPage, stackedCatalog]);
+  }), [catalogStage, close, layout, onClose, openPage, registerCatalogBack, stackedCatalog]);
 
   const renderContent = () => {
     const registration = registrations.find(candidate => candidate.meta.slug === slug);

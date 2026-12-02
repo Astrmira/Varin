@@ -9,6 +9,8 @@ export interface SettingsShellValue {
   layout: SettingsLayout;
   catalogStage: CatalogStage;
   setCatalogStage(stage: CatalogStage): void;
+  /** Let a catalog detail return to its parent before the shell returns to the catalog list. */
+  registerCatalogBack?(back: () => void): () => void;
   /** Open another settings page; `item` scrolls to and highlights a [data-settings-item]. `select` is passed to catalog pages. */
   openPage(slug: string, options?: { item?: string; select?: string }): void;
   /** One-shot selection request for a catalog page, consumed by the page on mount. */
