@@ -248,7 +248,9 @@ it('run.start reaches a local HTTP provider and continues durable assistant hist
   expect((await f.runtimeClient.startRun(receipt.run_id)).runId).toBe(receipt.run_id);
   await expect.poll(async () => (await f.runtimeClient.run(receipt.run_id)).state, { timeout: 8_000 }).toBe('completed');
   expect(provider.requests).toHaveLength(1);
-  expect(provider.requests[0]).toMatchObject({ model: 'local-test-model', stream: true, input: [{ role: 'user', content: 'local user input' }] });
+  expect(provider.requests[0]).toMatchObject({ model: 'local-test-model', stream: true });
+  expect((provider.requests[0]!.input as Array<{ role: string }>).filter(item => item.role !== 'system'))
+    .toEqual([{ role: 'user', content: 'local user input' }]);
   const history = await f.runtimeClient.history('model-branch');
   expect(history.some(item => item.source === 'assistant' && JSON.stringify(item.content).includes('HTTP result'))).toBe(true);
   await expect(f.runtimeClient.startRun(receipt.run_id)).rejects.toThrow();

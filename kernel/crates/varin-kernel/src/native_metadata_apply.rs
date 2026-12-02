@@ -213,7 +213,13 @@ pub(crate) fn apply(
             System::{IO::DeviceIoControl, Ioctl::FSCTL_SET_REPARSE_POINT},
         };
         let previous = observe(path)?;
-        let security_changed = value.security != previous.attributes.security;
+        // The filesystem's self-relative descriptor can lay out the same
+        // owner, group, and DACL differently than a stored recovery state.
+        let previous_security = previous.attributes.security.as_deref()
+            .map(crate::native_security::canonical).transpose()?;
+        let security = value.security.as_deref()
+            .map(crate::native_security::canonical).transpose()?;
+        let security_changed = security != previous_security;
         let reparse_changed = value.reparse_data != previous.attributes.reparse_data;
         let access = FILE_WRITE_ATTRIBUTES
             | if security_changed && value.security.is_some() {
@@ -252,7 +258,7 @@ pub(crate) fn apply(
                 return Err(std::io::Error::last_os_error().into());
             }
         }
-        if let Some(bytes) = value.security.as_ref().filter(|_| security_changed) {
+        if let Some(bytes) = security.as_ref().filter(|_| security_changed) {
             if unsafe {
                 SetKernelObjectSecurity(
                     file.as_raw_handle().cast(),

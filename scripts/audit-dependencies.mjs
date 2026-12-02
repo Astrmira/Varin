@@ -15,7 +15,6 @@ const repairs = [
     ['GHSA-g3hv-75wg-m249', 'GHSA-c859-jr93-m5j4'].map(advisory => [`minimatch@${version}`, advisory])),
   ['glob@11.1.0', 'GHSA-3g3m-2fjr-6pw4'],
   ['picomatch@4.0.7', 'GHSA-fc5q-39xc-vjpf'],
-  ['tar@7.5.23', 'GHSA-25mm-r35j-6hgm'],
 ];
 for (const [dependency] of repairs) {
   if (manifest.patchedDependencies?.[dependency] !== `bun-patches/${dependency}.patch`) {

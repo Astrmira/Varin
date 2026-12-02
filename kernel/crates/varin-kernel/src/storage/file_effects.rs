@@ -555,12 +555,20 @@ impl Task {
                     &self.grant,
                     &AtomicBool::new(false),
                 )?;
-                if !Storage::file_state_matches(
-                    &super::file_content::physical_state(&self.storage_root, &observed, &AtomicBool::new(false))?,
-                    &super::file_content::physical_state(&self.storage_root, &target, &AtomicBool::new(false))?) {
+                let observed_physical = super::file_content::physical_state(&self.storage_root, &observed, &AtomicBool::new(false))?;
+                let target_physical = super::file_content::physical_state(&self.storage_root, &target, &AtomicBool::new(false))?;
+                if !Storage::file_state_matches(&observed_physical, &target_physical) {
+                    let details = match (observed.native(), target.native()) {
+                        (_, None) => "content, mode or entry type",
+                        (None, Some(_)) => "native attributes unavailable",
+                        (Some(old), Some(new)) if old == new => "content, mode or entry type",
+                        (Some(old), Some(new)) if old.security != new.security => "security descriptor",
+                        (Some(old), Some(new)) if old.modified != new.modified || old.created != new.created || old.backup != new.backup => "timestamps",
+                        (Some(old), Some(new)) if old.windows_attributes != new.windows_attributes => "Windows attributes",
+                        _ => "native attributes",
+                    };
                     return Err(KernelError::Storage(format!(
-                        "file state did not match target after apply: {}",
-                        resource.path
+                        "file state did not match target after apply: {} ({details})", resource.path
                     )));
                 }
                 Ok(

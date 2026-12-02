@@ -6,7 +6,6 @@ import type { AddressInfo } from 'node:net';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import type { Readable } from 'node:stream';
-import { pipeline } from 'node:stream/promises';
 import { fileURLToPath } from 'node:url';
 import { extract } from 'tar';
 import WebSocket, { WebSocketServer } from 'ws';
@@ -30,13 +29,12 @@ export async function receiveExtensionArtifact(store: ExtensionArtifactStore, ex
   await mkdir(directory, { mode: 0o700 });
   try {
     let invalid = false;
-    const upload = extract({ cwd: directory, strict: true, preserveOwner: false, filter: (name, entry) => {
+    await extract({ input, cwd: directory, strict: true, preserveOwner: false, filter: (name, entry) => {
       const valid = 'type' in entry && entry.type === 'File' &&
         !name.split('/').some(part => !part || part === '..' || part === '.') && !/[\\:\0]/u.test(name);
       if (!valid) invalid = true;
       return valid;
     } });
-    await pipeline(input, upload);
     if (invalid) throw new Error('Extension artifact contains an invalid archive entry');
     const artifact = await store.verifyBrokeredArtifact(integrity, extensionId);
     await makeArtifactReadable(directory);
