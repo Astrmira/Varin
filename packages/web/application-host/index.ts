@@ -2797,6 +2797,7 @@ async function startHost(options: StartWebUiServerOptions, resources: HostResour
     reportError: () => console.error('[Extensions] Could not settle a deferred effect from its original Operation.'),
   });
   resources.own("deferredExtensionEffects.dispose", () => deferredExtensionEffects?.dispose());
+  threads.bindExtensionEffects(deferredExtensionEffects);
   const pluginEventSources = new PluginEventSources(extensionRuntime, agentRuntime, pluginCredentials, 5_000, hostId, sandboxRelay);
   resources.own("pluginEventSources.close", () => pluginEventSources.close());
   const pluginEventTransport = new PluginEventTransport(hostId, agentRuntime, managedRemoteTargets,

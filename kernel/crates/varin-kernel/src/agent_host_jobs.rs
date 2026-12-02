@@ -25,8 +25,33 @@ pub(super) fn execute(
             let request = request.write_result(&p.request).map_err(domain)?;
             if cancelled.load(Ordering::Acquire) { return Err(KernelError::Cancelled); }
             let mut db = owner.lock().map_err(|_| KernelError::Storage("catalog owner failed".into()))?;
-            let op = db.accept_deferred_extension_effect(p.binding, acceptance, request).map_err(domain)?;
+            let op = db.accept_deferred_extension_effect(p.binding, acceptance, request, p.reconciles.unwrap_or(false)).map_err(domain)?;
             Ok(serde_json::to_value(HostJobPending::from_operation(op).map_err(domain)?)?)
+        }
+        "runtime.host_job.deferred.rule.inspect" => {
+            let p: HostJobDeferredRuleInspectParams = serde_json::from_value(params)?;
+            let rule = owner.lock().map_err(|_| KernelError::Storage("catalog owner failed".into()))?
+                .deferred_effect_rule(&p.operation_id).map_err(domain)?;
+            Ok(json!(rule))
+        }
+        "runtime.host_job.deferred.retry" => {
+            let p: HostJobDeferredRuleInspectParams = serde_json::from_value(params)?;
+            let content = owner.lock().map_err(|_| KernelError::Storage("catalog owner failed".into()))?.prepare_result_content();
+            let acceptance = content.write_result(&json!({"status":"queued"})).map_err(domain)?;
+            if cancelled.load(Ordering::Acquire) { return Err(KernelError::Cancelled); }
+            let operation_id = owner.lock().map_err(|_| KernelError::Storage("catalog owner failed".into()))?
+                .retry_deferred_extension_effect(&p.operation_id, acceptance).map_err(domain)?;
+            Ok(json!({"operationId":operation_id}))
+        }
+        "runtime.host_job.deferred.rule.set" => {
+            let p: HostJobDeferredRuleSetParams = serde_json::from_value(params)?;
+            let content = owner.lock().map_err(|_| KernelError::Storage("catalog owner failed".into()))?.prepare_result_content();
+            let acceptance = content.write_result(&json!({"status":"queued"})).map_err(domain)?;
+            if cancelled.load(Ordering::Acquire) { return Err(KernelError::Cancelled); }
+            let rule = owner.lock().map_err(|_| KernelError::Storage("catalog owner failed".into()))?
+                .set_deferred_effect_rule(&p.operation_id, p.expected_revision.map(u64::try_from).transpose()
+                    .map_err(|_| KernelError::Protocol("invalid effect rule revision".into()))?, p.enabled, acceptance).map_err(domain)?;
+            Ok(json!(rule))
         }
         "runtime.host_job.deferred.pending" => {
             let _: KernelEmptyParams = serde_json::from_value(params)?;
@@ -36,6 +61,20 @@ pub(super) fn execute(
                 HostJobPending::from_operation(operation).map(|job| json!({ "job": job, "cancelled": cancelled }))
             }).collect::<std::result::Result<Vec<_>, _>>().map_err(domain)?;
             Ok(json!(rows))
+        }
+        "runtime.host_job.deferred.artifacts.freeze" => {
+            let p: DeferredArtifactFreezeParams = serde_json::from_value(params)?;
+            let db = owner.lock().map_err(|_| KernelError::Storage("catalog owner failed".into()))?;
+            let frozen = p.selections.iter().map(|item| db.model_history_read_target(
+                varin_runtime::catalog::family::READ_TOOL, item)).collect::<Result<Vec<_>, _>>().map_err(domain)?;
+            Ok(json!(frozen))
+        }
+        "runtime.host_job.deferred.artifacts.restore" => {
+            let p: DeferredArtifactRestoreParams = serde_json::from_value(params)?;
+            let db = owner.lock().map_err(|_| KernelError::Storage("catalog owner failed".into()))?;
+            let restored = p.selections.iter().map(|item| db.model_history_read_arguments(&p.run_id, item))
+                .collect::<Result<Vec<_>, _>>().map_err(domain)?;
+            Ok(json!(restored))
         }
         "runtime.host_job.deferred.request" => {
             let p: HostJobBeginParams = serde_json::from_value(params)?;

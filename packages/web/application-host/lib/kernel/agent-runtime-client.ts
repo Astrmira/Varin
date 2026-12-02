@@ -2240,6 +2240,16 @@ export class AgentRuntimeClient {
   findOperation(operationId: string, signal?: AbortSignal): Promise<Operation | null> {
     return this.kernel.agentRuntimeRequest('runtime.operation.inspect', { operationId, allowMissing: true }, signal);
   }
+  deferredEffectRule(operationId: string, signal?: AbortSignal): Promise<import('./protocol.generated.js').DeferredEffectRuleState | null> {
+    return this.kernel.agentRuntimeRequest('runtime.host_job.deferred.rule.inspect', { operationId }, signal);
+  }
+  retryDeferredEffect(operationId: string, signal?: AbortSignal): Promise<{ operationId: string }> {
+    return this.kernel.agentRuntimeRequest('runtime.host_job.deferred.retry', { operationId }, signal);
+  }
+  setDeferredEffectRule(operationId: string, enabled: boolean, expectedRevision?: number, signal?: AbortSignal): Promise<import('./protocol.generated.js').DeferredEffectRuleState> {
+    return this.kernel.agentRuntimeRequest('runtime.host_job.deferred.rule.set',
+      { operationId, enabled, ...(expectedRevision === undefined ? {} : { expectedRevision }) }, signal);
+  }
   operationStatus(operationId: string, signal?: AbortSignal): Promise<OperationCancellationReceipt> {
     return this.kernel.agentRuntimeRequest('runtime.operation.status', { operationId }, signal);
   }

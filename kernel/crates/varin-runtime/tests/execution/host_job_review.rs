@@ -22,6 +22,7 @@ struct Fixture {
 }
 #[test]
 fn deferred_extension_effect_keeps_the_approved_request_and_claim_across_reopen() {
+    use varin_runtime::catalog::family::{FamilyReadQuery, ItemRequest, ReadRequest, READ_TOOL};
     let mut f = Fixture::new();
     let (context, call) = f.tool("research_submit", "deferred-effect");
     let op = f.db.operation(&context.operation_id).unwrap();
@@ -37,9 +38,9 @@ fn deferred_extension_effect_keeps_the_approved_request_and_claim_across_reopen(
          db.prepare_result_content().write_result(&json!({"target":target})).unwrap())
     };
     let (acceptance, request) = prepare(&f.db, "approved-target");
-    f.db.accept_deferred_extension_effect(binding.clone(), acceptance, request).unwrap();
+    f.db.accept_deferred_extension_effect(binding.clone(), acceptance, request, true).unwrap();
     let (acceptance, request) = prepare(&f.db, "changed-target");
-    assert!(f.db.accept_deferred_extension_effect(binding.clone(), acceptance, request).is_err());
+    assert!(f.db.accept_deferred_extension_effect(binding.clone(), acceptance, request, true).is_err());
     assert!(f.db.pending_deferred_extension_effects().unwrap().is_empty());
     assert!(!f.db.claim_deferred_extension_effect(&binding).unwrap());
     let completion = f.db.host_job_acceptance(&op.id).unwrap().load().unwrap();
@@ -47,6 +48,17 @@ fn deferred_extension_effect_keeps_the_approved_request_and_claim_across_reopen(
     f.record(ExecutionRecord::ToolBatchCommitted { request_id: "deferred-effect".into(), results: vec![ToolResult {
         request_id: "deferred-effect".into(), call_id: call.call_id, completion,
     }] });
+    let epoch = f.db.epoch();
+    let head = f.db.head("branch").unwrap();
+    let draft = f.db.append_history(&f.run, epoch, head.as_deref(), HistorySource::Assistant,
+        json!({"id":"approved-draft","provenance":{"kind":"assistant"},"content":{"kind":"text","text":"original draft"},"opaque":null}), None).unwrap();
+    let cut = f.db.capture_family_read("thread", Some("thread"), Some("branch")).unwrap().read(ReadRequest {
+        run_id: Some(f.run.clone()), anchor: None, cursor: None, query: FamilyReadQuery::Recent { limit: None, max_item_bytes: None },
+    }, &|| false).unwrap();
+    let frozen = f.db.model_history_read_target(READ_TOOL,
+        &json!({"anchor":cut.anchor,"runId":f.run,"itemId":draft.id})).unwrap();
+    let queued = |db: &Catalog| db.prepare_result_content().write_result(&json!({"status":"queued"})).unwrap();
+    let enabled = f.db.set_deferred_effect_rule(&op.id, None, true, queued(&f.db)).unwrap();
     f.record(ExecutionRecord::StateChanged { state: RunState::Completed, waiting_on: None });
     let pending = f.db.pending_deferred_extension_effects().unwrap();
     assert_eq!(pending.len(), 1);
@@ -56,6 +68,11 @@ fn deferred_extension_effect_keeps_the_approved_request_and_claim_across_reopen(
     let old = std::mem::replace(&mut f.db, Catalog::open(f.root.join("replacement")).unwrap());
     drop(old);
     f.db = Catalog::open(&f.root).unwrap();
+    let rebound = f.db.model_history_read_arguments(&f.run, &frozen).unwrap();
+    assert_ne!(rebound["anchor"], cut.anchor);
+    let draft = f.db.capture_family_read("thread", Some("thread"), Some("branch")).unwrap().item(
+        serde_json::from_value::<ItemRequest>(rebound).unwrap(), &|| false).unwrap();
+    assert!(draft.text.contains("original draft"));
     let pending = f.db.pending_deferred_extension_effects().unwrap();
     assert!(pending[0].0.host_job.as_ref().unwrap().deferred_effect.as_ref().unwrap().claimed);
     assert!(!f.db.claim_deferred_extension_effect(&binding).unwrap());
@@ -64,14 +81,39 @@ fn deferred_extension_effect_keeps_the_approved_request_and_claim_across_reopen(
     let public = f.db.host_job_acceptance(&op.id).unwrap().load().unwrap();
     assert!(!serde_json::to_string(&public).unwrap().contains("approved-target"));
     let ExecutorOwner::External { epoch, .. } = &binding.execution_owner else { panic!() };
-    let receipt = f.db.prepare_result_content().write_external_receipt(ExternalReceipt {
-        executor: op.executor.unwrap(), identity: op.id.clone(), epoch: epoch.clone(),
-        outcome: Outcome::Indeterminate, effect: Effect::Unknown,
-        result: json!({"code":"deferred_effect_interrupted_after_claim"}).into(),
+    let receipt = |db: &Catalog, outcome, effect| db.prepare_result_content().write_external_receipt(ExternalReceipt {
+        executor: op.executor.clone().unwrap(), identity: op.id.clone(), epoch: epoch.clone(), outcome, effect,
+        result: json!({"effect":effect}).into(),
     }).unwrap();
-    let settled = f.db.record_host_job_terminal(&binding, receipt, true).unwrap();
+    let unknown = receipt(&f.db, Outcome::Indeterminate, Effect::Unknown);
+    let settled = f.db.record_host_job_terminal(&binding, unknown, true).unwrap();
     assert_eq!((settled.outcome, settled.effect), (Some(Outcome::Indeterminate), Effect::Unknown));
     assert!(f.db.pending_deferred_extension_effects().unwrap().is_empty());
+    assert!(f.db.retry_deferred_extension_effect(&op.id, queued(&f.db)).is_err());
+    let rejected = receipt(&f.db, Outcome::Failed, Effect::None);
+    let settled = f.db.record_host_job_terminal(&binding, rejected, true).unwrap();
+    assert_eq!((settled.outcome, settled.effect), (Some(Outcome::Failed), Effect::None));
+    let retry = f.db.retry_deferred_extension_effect(&op.id, queued(&f.db)).unwrap();
+    assert_ne!(retry, op.id);
+    assert_eq!(retry, f.db.retry_deferred_extension_effect(&op.id, queued(&f.db)).unwrap());
+
+    let finish = |db: &mut Catalog, key: &str| {
+        let run = db.submit(&SubmitInput { key: key.into(), thread_id: "thread".into(), branch_id: "branch".into(),
+            expected_head: db.head("branch").unwrap(), input: json!(key), configuration: json!({}) }).unwrap().run_id;
+        for state in [RunState::Preparing, RunState::Runnable, RunState::Completed] {
+            db.commit_execution(&run, db.epoch(), &ExecutionRecord::StateChanged { state, waiting_on: None }).unwrap();
+        }
+        db.pending_deferred_extension_effects().unwrap().into_iter().find(|(op, _)| op.run_id == run)
+            .unwrap().0.host_job.unwrap().binding
+    };
+    let first_rule_action = finish(&mut f.db, "future-run-1");
+    let disabled = f.db.set_deferred_effect_rule(&op.id, Some(enabled.revision), false, queued(&f.db)).unwrap();
+    f.db.set_deferred_effect_rule(&op.id, Some(disabled.revision), true, queued(&f.db)).unwrap();
+    assert!(!f.db.claim_deferred_extension_effect(&first_rule_action).unwrap());
+    let second_rule_action = finish(&mut f.db, "future-run-2");
+    assert_ne!(first_rule_action.operation_id, second_rule_action.operation_id);
+    assert!(f.db.claim_deferred_extension_effect(&second_rule_action).unwrap());
+    assert_eq!(f.db.deferred_extension_effect_request(&second_rule_action).unwrap().load().unwrap(), approved);
 }
 
 #[test]

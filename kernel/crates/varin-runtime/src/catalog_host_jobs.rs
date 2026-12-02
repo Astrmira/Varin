@@ -129,6 +129,12 @@ pub struct HostJobLink {
 pub struct DeferredExtensionEffect {
     pub request_ref: Value,
     pub claimed: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub rule: Option<super::extension_effect_rules::DeferredEffectRuleRevision>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub original_operation_id: Option<String>,
+    #[serde(default)]
+    pub reconciles: bool,
 }
 fn extension_effect_link<'a>(op: &'a Operation, binding: &HostJobBinding) -> Result<&'a HostJobLink> {
     op.host_job.as_ref().filter(|job| &job.binding == binding
@@ -208,6 +214,8 @@ impl HostJobPending {
                 tool_name: intent.call().name.clone(),
                 schema_version: intent.call().schema_version.clone(),
             }
+        } else if matches!(op.intent["kind"].as_str(), Some("extension_effect_rule" | "extension_effect_retry")) {
+            HostJobOrigin::User { key: op.id.clone() }
         } else {
             let intent: UserJobIntent = serde_json::from_value(op.intent)?;
             HostJobOrigin::User { key: intent.key }
@@ -743,15 +751,16 @@ impl Catalog {
         binding: HostJobBinding,
         accepted: result_content::PreparedOperationResult,
         request: result_content::PreparedOperationResult,
+        reconciles: bool,
     ) -> Result<Operation> {
-        self.accept_host_job_with_request(binding, accepted, None, Some(request))
+        self.accept_host_job_with_request(binding, accepted, None, Some((request, reconciles)))
     }
     fn accept_host_job_with_request(
         &mut self,
         binding: HostJobBinding,
         prepared: result_content::PreparedOperationResult,
         task: Option<McpTaskState>,
-        deferred: Option<result_content::PreparedOperationResult>,
+        deferred: Option<(result_content::PreparedOperationResult, bool)>,
     ) -> Result<Operation> {
         let tx = self.db.transaction()?;
         let mut op: Operation = record(&tx, "operations", &binding.operation_id)?;
@@ -801,8 +810,8 @@ impl Catalog {
         }
         if let Some(original) = &linked.acceptance_ref {
             if original != &prepared.reference
-                || linked.deferred_effect.as_ref().map(|plan| &plan.request_ref)
-                    != deferred.as_ref().map(|request| &request.reference)
+                || linked.deferred_effect.as_ref().map(|plan| (&plan.request_ref, plan.reconciles))
+                    != deferred.as_ref().map(|(request, reconciles)| (&request.reference, *reconciles))
                 || linked
                     .mcp_task
                     .as_ref()
@@ -872,9 +881,10 @@ impl Catalog {
         }
         op.host_job.as_mut().expect("checked link").acceptance_ref =
             Some(prepared.reference.clone());
-        if let Some(deferred) = &deferred {
+        if let Some((deferred, reconciles)) = &deferred {
             op.host_job.as_mut().expect("checked link").deferred_effect = Some(DeferredExtensionEffect {
-                request_ref: deferred.reference.clone(), claimed: false,
+                request_ref: deferred.reference.clone(), claimed: false, rule: None,
+                original_operation_id: None, reconciles: *reconciles,
             });
         }
         op.handed_off = true;
@@ -925,7 +935,9 @@ impl Catalog {
         let run: Run = record(&tx, "runs", &op.run_id)?;
         let available: bool = tx.query_row("SELECT EXISTS(SELECT 1 FROM threads t JOIN branches b ON b.thread_id=t.id
             WHERE t.id=?1 AND b.id=?2 AND t.deleted_at_ms IS NULL)", params![run.thread_id, run.branch_id], |row| row.get(0))?;
-        if !available || run.cancel_requested || run.state != RunState::Completed {
+        if !available || run.cancel_requested || run.state != RunState::Completed
+            || !super::extension_effect_rules::permits_claim(&tx, plan)?
+        {
             return Ok(false);
         }
         op.host_job.as_mut().unwrap().deferred_effect.as_mut().unwrap().claimed = true;

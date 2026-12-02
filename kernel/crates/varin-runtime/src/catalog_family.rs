@@ -352,6 +352,8 @@ pub struct ItemPage {
     pub head_id: Option<String>,
     pub anchor: String,
     pub item_id: String,
+    pub source: HistorySource,
+    pub kind: String,
     pub format: String,
     pub text: String,
     pub offset: usize,
@@ -1575,7 +1577,7 @@ impl FamilyRead {
     }
     pub fn item(self, request: ItemRequest, cancel: &dyn Fn() -> bool) -> Result<ItemPage> {
         let (anchor, item) = self.original_item(request.run_id.as_deref(), request.anchor.as_deref(), &request.item_id, cancel)?;
-        let (body, _, _) = self.semantic(&item, cancel)?;
+        let (body, kind, _) = self.semantic(&item, cancel)?;
         let attachments = {
             let db = self.open(cancel)?;
             super::attachments::history_attachments_with_report(&db, &item, &body)?
@@ -1593,6 +1595,8 @@ impl FamilyRead {
             run_id: anchor.run,
             head_id: anchor.head,
             item_id: request.item_id,
+            source: item.source,
+            kind,
             format: "conversation_json".into(),
             text: text[offset..end].into(),
             offset,

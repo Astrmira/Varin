@@ -172,14 +172,39 @@ same `operationId`, approved arguments, and optional connection identity. When r
 `call.readAttachment(ref, offset, length)` for its file parts and
 `call.readMedia(ref, chunkIndex)` for its inline media. Continue file reads with
 `nextOffset` until `eof` and read media from chunk zero through `chunkCount - 1`.
-These reads are available during the callback for references in that reply. A file the
-task leaves in its workspace or presents in an earlier tool output needs its own delivery
-path. With `includeReply: false`, the callback receives an empty reply array.
+These reads are available during the callback for references in the approved content.
+With `includeReply: false`, the callback receives an empty reply array.
+
+To deliver a specific draft, file, or earlier tool output, opt in with
+`afterRun.artifacts: "selected"`. Declare an `artifactItems` input containing the
+`{ itemId, anchor, runId? }` selections from the original thread's history view.
+A file can be selected through the history item that presents it as an attachment.
+Varin binds each selection to its original history cut at approval. It records the
+fixed position and reissues the read cursor after a restart. Read the resulting
+`call.artifacts` array in the callback. Files and media use the same scoped readers.
+Use these items as the payload when the user approves a particular version.
 
 Return the same `{ status, data }` report as `provideEffectTool`. The accepted Job resumes
 after a Host restart when dispatch has yet to be claimed. A restart across the dispatch
 boundary yields an unknown result when the original receipt is unavailable. Derive a
 stable provider key from `operationId` wherever the provider supports one.
+
+Opt in with `afterRun.reconcile: true` and pass a fourth, read-only callback to
+`provideDeferredEffectTool(context, declaration, execute, reconcile)`. The user can
+request a status check from the original operation. The callback receives the
+original arguments, `operationId`, connection and receipt data. Query that exact
+provider request. Return `unknown` while evidence is inconclusive; definitive
+evidence refines the original receipt. Return `rejected` only when the service
+confirms there was no write.
+
+In execution details, a user can save the approved action as a rule for future
+successful Runs on that branch. Each Run gets its own Operation while retaining
+the original account, target and selected artifacts. `includeReply` uses the
+new Run's final reply. Disabling the rule invalidates all unclaimed actions from
+its earlier revision. A confirmed failed action with no effect can be retried
+from its own receipt. The new attempt keeps the original input and has its own
+Operation ID. Separate provider writes belong in separate Operations so a retry
+can target the one that failed.
 
 Declarations support `completion: result` and independent `completion: job` with an explicit
 `lifetime: thread | environment`. A Job needs a trusted domain adapter that durably accepts the original

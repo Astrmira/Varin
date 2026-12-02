@@ -706,7 +706,9 @@
           "required": ["includeReply", "credentials"],
           "properties": {
             "includeReply": { "type": "boolean" },
-            "credentials": { "enum": ["required", "none"] }
+            "credentials": { "enum": ["required", "none"] },
+            "artifacts": { "const": "selected" },
+            "reconcile": { "const": true }
           }
         },
         "operation": {

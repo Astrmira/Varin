@@ -1356,6 +1356,34 @@ pub(crate) struct HostJobAcceptParams {
 pub(crate) struct HostJobDeferredAcceptParams {
     pub(crate) binding: varin_runtime::catalog::host_jobs::HostJobBinding,
     pub(crate) request: Value,
+    pub(crate) reconciles: Option<bool>,
+}
+
+#[derive(Clone, Debug, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub(crate) struct HostJobDeferredRuleInspectParams {
+    pub(crate) operation_id: String,
+}
+
+#[derive(Clone, Debug, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub(crate) struct HostJobDeferredRuleSetParams {
+    pub(crate) operation_id: String,
+    pub(crate) expected_revision: Option<i64>,
+    pub(crate) enabled: bool,
+}
+
+#[derive(Clone, Debug, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub(crate) struct DeferredArtifactFreezeParams {
+    pub(crate) selections: Vec<Value>,
+}
+
+#[derive(Clone, Debug, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub(crate) struct DeferredArtifactRestoreParams {
+    pub(crate) run_id: String,
+    pub(crate) selections: Vec<Value>,
 }
 
 #[derive(Clone, Debug, Deserialize)]
@@ -5320,6 +5348,27 @@ pub(crate) fn validate_generated_method_params(method: &str, params: &Value) -> 
         "runtime.host_job.deferred.accept" => HostJobDeferredAcceptParams::deserialize(params)
             .map(|_| ())
             .map_err(|error| error.to_string()),
+        "runtime.host_job.deferred.rule.inspect" => {
+            HostJobDeferredRuleInspectParams::deserialize(params)
+                .map(|_| ())
+                .map_err(|error| error.to_string())
+        }
+        "runtime.host_job.deferred.rule.set" => HostJobDeferredRuleSetParams::deserialize(params)
+            .map(|_| ())
+            .map_err(|error| error.to_string()),
+        "runtime.host_job.deferred.retry" => HostJobDeferredRuleInspectParams::deserialize(params)
+            .map(|_| ())
+            .map_err(|error| error.to_string()),
+        "runtime.host_job.deferred.artifacts.freeze" => {
+            DeferredArtifactFreezeParams::deserialize(params)
+                .map(|_| ())
+                .map_err(|error| error.to_string())
+        }
+        "runtime.host_job.deferred.artifacts.restore" => {
+            DeferredArtifactRestoreParams::deserialize(params)
+                .map(|_| ())
+                .map_err(|error| error.to_string())
+        }
         "runtime.host_job.deferred.pending" => KernelEmptyParams::deserialize(params)
             .map(|_| ())
             .map_err(|error| error.to_string()),

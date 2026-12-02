@@ -14,6 +14,10 @@ export type { NestedToolInput, NestedToolReceipt, NestedToolInspection } from '@
 export type { VarinToolEffectReport, VarinToolEffectStatus } from '@varin/extension-contract';
 export { VARIN_DEFERRED_EFFECT_CAPABILITY };
 export type { VarinDeferredEffectContext, VarinDeferredAttachmentPage, VarinDeferredMediaChunk };
+export type { VarinDeferredArtifactSelection, VarinDeferredEffectPart } from '@varin/extension-contract';
+type ReconcileEffect<TInput> = (input: TInput, call: VarinHostServiceInvocationContext
+  & Pick<VarinDeferredEffectContext, 'operationId' | 'connection'> & { receipt: JsonValue }) =>
+  VarinToolEffectReport | Promise<VarinToolEffectReport>;
 export type NestedToolList = Extract<NestedToolInspection, { action: 'list' }>;
 export type NestedToolDescription = Extract<NestedToolInspection, { action: 'describe' }>;
 export interface VarinToolInvocationContext extends VarinHostServiceInvocationContext {
@@ -59,9 +63,11 @@ export function provideDeferredEffectTool<TInput extends JsonValue = JsonValue>(
     readAttachment(ref: string, offset?: number, length?: number): Promise<VarinDeferredAttachmentPage>;
     readMedia(ref: string, chunkIndex: number): Promise<VarinDeferredMediaChunk>;
   }) => VarinToolEffectReport | Promise<VarinToolEffectReport>,
+  reconcile?: ReconcileEffect<TInput>,
 ): void {
   const descriptor = parseVarinExtensionServiceProvision(declaration);
   if (!descriptor.tool?.afterRun) throw new Error('Deferred effect tools must declare afterRun');
+  if (Boolean(descriptor.tool.afterRun.reconcile) !== Boolean(reconcile)) throw new Error('Deferred effect reconciliation must match the manifest');
   registerTool<TInput>(context, descriptor, async (input, call) => {
     const capability = (method: string, params: JsonValue) => call.capabilities.call(VARIN_DEFERRED_EFFECT_CAPABILITY, method, params);
     const original = await capability('context', {}) as unknown as VarinDeferredEffectContext;
@@ -73,13 +79,14 @@ export function provideDeferredEffectTool<TInput extends JsonValue = JsonValue>(
       }) as unknown as VarinDeferredAttachmentPage,
       readMedia: async (ref, chunkIndex) => await capability('readMedia', { ref, chunkIndex }) as unknown as VarinDeferredMediaChunk,
     });
-  });
+  }, reconcile);
 }
 
 function registerTool<TInput extends JsonValue>(
   context: VarinBrokeredHostContext,
   descriptor: VarinExtensionServiceProvision,
   execute: (input: TInput, call: VarinToolInvocationContext) => JsonValue | Promise<JsonValue>,
+  reconcile?: ReconcileEffect<TInput>,
 ): void {
   if (!descriptor.tool) throw new Error("Tool service declaration requires tool metadata");
   const inspection = parseVarinToolJson(descriptor);
@@ -101,5 +108,12 @@ function registerTool<TInput extends JsonValue>(
       } };
       return parseVarinToolJson(await execute(input, scoped), "tool output");
     },
+    ...(reconcile && { reconcile: async (args: JsonValue[], call: VarinHostServiceInvocationContext) => {
+      if (args.length !== 2) throw new Error("Effect reconciliation requires the original input and receipt");
+      const { operationId, connection } = await call.capabilities.call(VARIN_DEFERRED_EFFECT_CAPABILITY, 'context', {}) as unknown as VarinDeferredEffectContext;
+      call.signal.throwIfAborted();
+      return parseVarinToolJson(await reconcile(parseVarinToolJson(args[0], 'tool input') as TInput,
+        { ...call, operationId, connection, receipt: parseVarinToolJson(args[1], 'original receipt') }), 'reconciliation result');
+    } }),
   });
 }

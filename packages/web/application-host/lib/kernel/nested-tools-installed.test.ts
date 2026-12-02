@@ -5,7 +5,7 @@ import { createRequire } from 'node:module';
 import { fileURLToPath } from 'node:url';
 import { expect, it, vi } from 'vitest';
 import { ApplicationExtensionRuntime } from '@varin/extension-host';
-import { parseVarinExtensionManifest, VARIN_DEFERRED_EFFECT_CAPABILITY } from '@varin/extension-contract';
+import { parseVarinExtensionManifest, VARIN_CREDENTIALS_CAPABILITY, VARIN_DEFERRED_EFFECT_CAPABILITY } from '@varin/extension-contract';
 import { retainExtensionTool } from './extension-tool-owner.js';
 import { createNestedToolOwner, VARIN_RUNTIME_TOOLS_CAPABILITY } from './nested-tool-owner.js';
 import { createNestedMemoryHostFixture } from './nested-memory-host.test-helper.js';
@@ -14,7 +14,10 @@ import type { KernelClient } from './kernel-client.js';
 import { toolOperationId, type ExecutorOwner, type HostJobPending, type NestedToolInvokeParams, type NestedToolReceipt, type ToolOrigin } from './protocol.generated.js';
 import type { MemoryQuery } from './memory-owner.js';
 import type { AgentRuntimeClient } from './agent-runtime-client.js';
-import type { PluginCredentialCapability } from '../extensions/credentials.js';
+import { PluginCredentialCapability } from '../extensions/credentials.js';
+import { bindPluginInvocationPrincipal } from '../extensions/invocation-principal.js';
+import { HostCredentialService, type SecretStore } from '../credentials/service.js';
+import { AuthorizationFlows } from '../authorization-flows.js';
 import { createDeferredExtensionEffects, type DeferredExtensionEffects } from './deferred-extension-effects.js';
 import { permissionService, type PermissionScope } from './permission-service.js';
 
@@ -192,18 +195,19 @@ it('keeps the original Operation key and maps installed plugin reports without g
   }
 });
 
-it('delivers the approved final reply through an installed plugin and never redispatches a claimed Job', async () => {
+it('delivers frozen content through an installed plugin and reconciles a claimed Job without redispatching it', async () => {
   const repository = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '../../../../..');
   const root = await fs.mkdtemp(path.join(os.tmpdir(), 'varin-deferred-installed-'));
   const manifest = parseVarinExtensionManifest({
     schemaVersion: 1, id: 'example.deferred', displayName: 'Deferred delivery', version: '1.0.0',
     engines: { varin: '*' },
     entrypoints: { host: { file: 'host.cjs', mode: 'brokered', activation: ['service-request'] } },
-    capabilities: { host: [VARIN_DEFERRED_EFFECT_CAPABILITY] },
+    capabilities: { host: [VARIN_DEFERRED_EFFECT_CAPABILITY, VARIN_CREDENTIALS_CAPABILITY] },
     provides: { services: [{ id: 'example.final.publish', version: 1, tool: {
       name: 'publish_final', description: 'Publish the final reply to the selected destination.',
       operation: 'effect', completion: 'job', lifetime: 'thread', confirmation: 'always', resultMode: 'effect-report',
-      afterRun: { includeReply: true, credentials: 'none' }, inputSchema: { type: 'object', required: ['target'] }, outputSchema: true,
+      afterRun: { includeReply: true, credentials: 'required', artifacts: 'selected', reconcile: true },
+      inputSchema: { type: 'object', required: ['target', 'connectionId', 'accountId', 'artifactItems'] }, outputSchema: true,
     } }] },
   });
   const service = manifest.provides!.services![0]!;
@@ -220,6 +224,9 @@ it('delivers the approved final reply through an installed plugin and never redi
   let invoked: HostToolCall;
   let job: HostJobPending | undefined;
   let original: unknown;
+  let binding: HostJobPending['binding'];
+  let receipt: Record<string, unknown> | undefined;
+  let credentialOwner: PluginCredentialCapability | undefined;
   let permission: { permissionId: string; scope: PermissionScope } | undefined;
   let state = 'runnable', claimed = false, cancelled = false;
   const terminal = vi.fn();
@@ -235,21 +242,33 @@ it('delivers the approved final reply through an installed plugin and never redi
         case 'runtime.permission.decide':
         case 'runtime.permission.consume': return {};
         case 'runtime.operation.inspect': return {
-          id: invoked.operationId, run_id: 'run', phase: 'running', execution_owner: owner, cancel_requested: cancelled,
+          id: invoked.operationId, run_id: 'run', phase: receipt ? 'terminal' : 'running', execution_owner: owner, cancel_requested: cancelled,
+          effect: receipt?.effect, external_receipt: receipt,
           intent: { origin, call: { call_id: invoked.callId, name: invoked.name, schema_version: invoked.schemaVersion, arguments: invoked.arguments } },
-          host_job: { deferredEffect: { claimed } },
+          host_job: { binding, deferredEffect: { claimed, reconciles: true } },
         };
         case 'runtime.run.inspect': return { id: 'run', thread_id: 'thread', branch_id: 'branch', principal_id: 'principal', state };
         case 'runtime.launch.inspect': return { run_id: 'run', selection: { source: null } };
         case 'runtime.host_job.deferred.accept': {
           original = params.request;
-          job = { binding: params.binding, runId: 'run', accepted: true } as HostJobPending;
+          binding = params.binding as HostJobPending['binding'];
+          job = { binding, runId: 'run', accepted: true } as HostJobPending;
           return job;
         }
         case 'runtime.host_job.deferred.pending': return job && (state === 'completed' || state === 'failed' || cancelled) ? [{ job, cancelled }] : [];
         case 'runtime.host_job.deferred.request': return { kind: 'result', content: { data: original, parts: [] } };
+        case 'runtime.host_job.deferred.artifacts.freeze': return [{ itemId: 'draft-1', runId: 'earlier-run', cut: 'approved-draft-head' }];
+        case 'runtime.host_job.deferred.artifacts.restore': {
+          expect(params.selections).toEqual([{ itemId: 'draft-1', runId: 'earlier-run', cut: 'approved-draft-head' }]);
+          return [{ itemId: 'draft-1', runId: 'earlier-run', anchor: 'restored-cut' }];
+        }
         case 'runtime.host_job.deferred.claim': return claim();
-        case 'runtime.host_job.terminal': terminal(params); job = undefined; return {};
+        case 'runtime.host_job.terminal': {
+          terminal(params);
+          receipt = { effect: params.effect, outcome: params.outcome, result: params.content, executor_stopped: true };
+          job = undefined;
+          return {};
+        }
         default: throw new Error(`Unexpected request: ${method}`);
       }
     },
@@ -264,6 +283,10 @@ it('delivers the approved final reply through an installed plugin and never redi
       { id: 'comment', runId: 'run', source: 'assistant', kind: 'text', assistantPhase: 'commentary', body: { content: { kind: 'text', text: 'Private progress' } } },
       { id: 'final', runId: 'run', source: 'assistant', kind: 'output', assistantPhase: 'final_answer', body: { content: { kind: 'output', output } } },
     ] }),
+    familyItem: async (selection: { anchor: string; itemId: string; runId: string }) => {
+      expect(selection).toMatchObject({ itemId: 'draft-1', runId: 'earlier-run', anchor: state === 'runnable' ? 'approval-cut' : 'restored-cut' });
+      return { source: 'assistant', kind: 'text', text: JSON.stringify({ content: { kind: 'text', text: 'Original draft' } }), nextOffset: null };
+    },
     mediaRead, onEvent(listener: typeof notify) { notify = listener; return () => { notify = () => {}; }; },
     onReady: () => () => {}, onExit: () => () => {},
   } as unknown as AgentRuntimeClient;
@@ -274,15 +297,19 @@ it('delivers the approved final reply through an installed plugin and never redi
     await fs.writeFile(path.join(plugin, 'varin.extension.json'), JSON.stringify(manifest));
     const { build } = createRequire(path.join(repository, 'packages/extension-builtins/package.json'))('esbuild');
     await build({ stdin: { resolveDir: repository, contents: `
-      import { defineHostExtension, provideDeferredEffectTool } from '@varin/extension-sdk';
+      import { defineHostExtension, provideDeferredEffectTool, credentials } from '@varin/extension-sdk';
       export default defineHostExtension({ activate(ctx) {
         provideDeferredEffectTool(ctx, ${JSON.stringify(service)}, async (input, call) => {
           const [text, file, media] = call.reply;
           const allowed = await call.readAttachment(file.attachment.ref);
           const inline = await call.readMedia(media.media.ref, 0);
           const blocked = await call.readAttachment('attachment:other').then(() => false, () => true);
+          const credential = (await credentials(call.capabilities, call.connection.connectionId, call.connection.accountId).resolve()).key;
           return { status: 'applied', data: { target: input.target, operationId: call.operationId,
-            text: text.text, attachment: allowed.bytesBase64, media: inline.bytesBase64, blocked } };
+            text: text.text, draft: call.artifacts[0].parts[0].text, attachment: allowed.bytesBase64, media: inline.bytesBase64, blocked,
+            originalCredential: credential === 'fixture-key' } };
+        }, (input, call) => {
+          return { status: 'applied', data: { target: input.target, operationId: call.operationId, checkedOriginal: call.receipt.code } };
         });
       } });
     ` }, bundle: true, platform: 'node', format: 'cjs', outfile: path.join(plugin, 'host.cjs'),
@@ -293,18 +320,32 @@ it('delivers the approved final reply through an installed plugin and never redi
     await runtime.start();
     await runtime.installOrStage({ source: { kind: 'local', display: 'Deferred delivery', specifier: plugin }, expectedRevision: (await runtime.catalog.snapshot()).revision });
     await runtime.reviewCapabilities({ extensionId: manifest.id, expectedRevision: (await runtime.catalog.snapshot()).revision,
-      decisions: [{ capability: VARIN_DEFERRED_EFFECT_CAPABILITY, realm: 'host', granted: true }] });
+      decisions: [VARIN_DEFERRED_EFFECT_CAPABILITY, VARIN_CREDENTIALS_CAPABILITY].map(capability => ({ capability, realm: 'host', granted: true })) });
     await runtime.setEnabled(manifest.id, true, (await runtime.catalog.snapshot()).revision);
     const options = { kernel, currentPolicy: async () => ({ mode: 'normal' as const, rules: [{ tool: 'publish_final', decision: 'allow' as const }] }) };
-    const createWorker = (runtime: ApplicationExtensionRuntime) => createDeferredExtensionEffects({ ...options, runtime, agent,
-      reportError, attachments: { readChunk } as never,
-      credentials: { bindConnectionRead: () => () => {} } as unknown as PluginCredentialCapability });
+    const storedSecrets = new Map<string, string>();
+    const secretStore: SecretStore = {
+      read: async key => storedSecrets.get(key) ?? null,
+      modify: async (key, mutation) => { const value = mutation(storedSecrets.get(key) ?? null); if (value === null) storedSecrets.delete(key); else storedSecrets.set(key, value); },
+    };
+    const createWorker = (runtime: ApplicationExtensionRuntime) => {
+      credentialOwner = new PluginCredentialCapability(runtime, new HostCredentialService('fixture', secretStore), new AuthorizationFlows());
+      credentialOwner.start();
+      return createDeferredExtensionEffects({ ...options, runtime, agent, reportError,
+        attachments: { readChunk } as never, credentials: credentialOwner });
+    };
     effects = createWorker(runtime);
     const selected = await runtime.prepareService({ serviceId: service.id, version: 1, method: 'execute', args: [], routing: { threadId: 'thread' } });
     retained = await retainExtensionTool({ ...options, runtime, deferredEffects: () => effects }, selected);
-    invoked = { runId: 'run', origin, operationId: toolOperationId(origin, 'publish'), callId: 'publish',
-      name: 'publish_final', schemaVersion: retained.binding.tool.version, arguments: { target: 'approved' } };
     const signal = new AbortController().signal;
+    const scope = { id: 'fixture-setup', value: null };
+    const unbind = bindPluginInvocationPrincipal(scope, 'principal');
+    const context = { signal, invocation: scope, owner: retained.deferred!.owner };
+    const account = await credentialOwner!.call('put', { connectionId: 'chosen', key: 'fixture-key' }, context) as { account: string };
+    unbind();
+    invoked = { runId: 'run', origin, operationId: toolOperationId(origin, 'publish'), callId: 'publish',
+      name: 'publish_final', schemaVersion: retained.binding.tool.version, arguments: { target: 'approved', connectionId: 'chosen',
+        accountId: account.account, artifactItems: [{ itemId: 'draft-1', runId: 'earlier-run', anchor: 'approval-cut' }] } };
     const authorize = retained.lease.authorize(invoked, signal);
     await expect.poll(() => permission?.scope).toMatchObject({ confirmation: 'always', reason: expect.stringContaining('future final reply') });
     await permissionService(kernel).decide(invoked.operationId, permission!.permissionId, 'allow_once');
@@ -313,6 +354,7 @@ it('delivers the approved final reply through an installed plugin and never redi
     expect(claim).not.toHaveBeenCalled();
     const acceptedJob = job!;
     await effects.dispose();
+    credentialOwner?.close();
     retained.lease.release(); retained = undefined;
     await runtime.stop();
     runtime = await ApplicationExtensionRuntime.create(runtimeOptions);
@@ -320,23 +362,29 @@ it('delivers the approved final reply through an installed plugin and never redi
     effects = createWorker(runtime);
     state = 'completed'; wake();
     await expect.poll(() => terminal.mock.calls[0]?.[0]).toMatchObject({ outcome: 'succeeded', effect: 'confirmed', content: { data: {
-      target: 'approved', operationId: invoked.operationId, text: 'Final reply', attachment: 'YWJj', media: 'aW1n', blocked: true,
+      target: 'approved', operationId: invoked.operationId, text: 'Final reply', draft: 'Original draft', attachment: 'YWJj', media: 'aW1n', blocked: true, originalCredential: true,
     } } });
     expect(readChunk).toHaveBeenCalledTimes(1);
     expect(mediaRead).toHaveBeenCalledWith(expect.objectContaining({ holder: { kind: 'family', threadId: 'thread', branchId: 'branch',
       runId: 'run', anchor: 'anchor', itemId: 'final' }, partIndex: 2, expectedContentRef: 'original-image' }), expect.any(AbortSignal));
     await effects.dispose();
-    job = acceptedJob; claimed = true;
+    credentialOwner?.close();
+    job = acceptedJob; claimed = true; receipt = undefined;
     effects = createWorker(runtime);
     await expect.poll(() => terminal.mock.calls[1]?.[0]).toMatchObject({ outcome: 'indeterminate', effect: 'unknown' });
-    job = acceptedJob; claimed = false; cancelled = true; wake();
-    await expect.poll(() => terminal.mock.calls[2]?.[0]).toMatchObject({ outcome: 'cancelled', effect: 'none' });
-    job = acceptedJob; cancelled = false; state = 'failed'; wake();
-    await expect.poll(() => terminal.mock.calls[3]?.[0]).toMatchObject({ outcome: 'failed', effect: 'none' });
+    expect((await effects.reconcile(await agent.operation(invoked.operationId))).effect).toBe('confirmed');
+    expect(terminal.mock.calls[2]?.[0]).toMatchObject({ outcome: 'succeeded', effect: 'confirmed', content: { data: {
+      operationId: invoked.operationId, checkedOriginal: 'deferred_effect_interrupted_after_claim',
+    } } });
+    job = acceptedJob; claimed = false; cancelled = true; receipt = undefined; wake();
+    await expect.poll(() => terminal.mock.calls[3]?.[0]).toMatchObject({ outcome: 'cancelled', effect: 'none' });
+    job = acceptedJob; cancelled = false; state = 'failed'; receipt = undefined; wake();
+    await expect.poll(() => terminal.mock.calls[4]?.[0]).toMatchObject({ outcome: 'failed', effect: 'none' });
     expect(claim).toHaveBeenCalledTimes(1);
     expect(reportError).not.toHaveBeenCalled();
   } finally {
     await effects?.dispose();
+    credentialOwner?.close();
     retained?.lease.release();
     await runtime?.stop();
     await fs.rm(root, { recursive: true, force: true });

@@ -317,6 +317,31 @@ export class ThreadAdapter {
   private codeExchangeReader?: import('./thread-code-exchange.js').ThreadCodeExchangeReader;
   private exchangeQueue?: ReturnType<typeof import('./code-exchange-queue.js').createCodeExchangeQueue>;
   bindCodeExchangeQueue(queue: NonNullable<ThreadAdapter['exchangeQueue']>): void { this.exchangeQueue = queue; }
+  private extensionEffects?: Pick<import('./deferred-extension-effects.js').DeferredExtensionEffects, 'reconcile'>;
+  bindExtensionEffects(owner: NonNullable<ThreadAdapter['extensionEffects']>): void { this.extensionEffects = owner; }
+  private async originalExtensionEffect(operationId: string) {
+    const operation = await this.requireOperation(operationId);
+    if (!operation.host_job?.deferredEffect) throw new Error('Select an original extension effect');
+    return { operation, ruleId: operation.host_job.deferredEffect.rule?.id
+      ?? operation.host_job.deferredEffect.originalOperationId ?? operation.id };
+  }
+  async extensionEffectRule(operationId: string, signal?: AbortSignal) {
+    const { ruleId } = await this.originalExtensionEffect(operationId);
+    return this.runtime.deferredEffectRule(ruleId, signal);
+  }
+  async setExtensionEffectRule(operationId: string, enabled: boolean, expectedRevision?: number, signal?: AbortSignal) {
+    const { ruleId } = await this.originalExtensionEffect(operationId);
+    return this.runtime.setDeferredEffectRule(ruleId, enabled, expectedRevision, signal);
+  }
+  async reconcileExtensionEffect(operationId: string, signal?: AbortSignal) {
+    const { operation } = await this.originalExtensionEffect(operationId);
+    if (!this.extensionEffects) throw new Error('Extension effect owner is unavailable');
+    return this.extensionEffects.reconcile(operation, signal);
+  }
+  async retryExtensionEffect(operationId: string, signal?: AbortSignal) {
+    await this.originalExtensionEffect(operationId);
+    return this.runtime.retryDeferredEffect(operationId, signal);
+  }
   async queuedExchanges(identity: ThreadIdentity, signal?: AbortSignal) {
     await this.requireIdentity(identity);
     if (!this.exchangeQueue) throw new Error('File exchange queue is unavailable');

@@ -91,6 +91,7 @@ import { useUIStore } from '@/stores/useUIStore';
 import type { ComposerEditorHandle } from '@/components/chat/composer/editor/ComposerEditor';
 import type { OverviewPeekSection } from './WorkOverviewControl';
 import { ThreadOverview } from './ThreadOverview';
+import { ThreadExternalEffects } from './ThreadOperationDetails';
 import { ConversationScrollbar } from '../conversation/ConversationScrollbar';
 import { useWorkOverviewStore } from '@/stores/useWorkOverviewStore';
 import { VarinLogo } from '@/components/ui/VarinLogo';
@@ -672,6 +673,9 @@ export function ThreadConversation({ api, identity, onBranchCreated, initialWork
       </div>)}</div>
       {!readOnly && snapshot && <ThreadMcpInteractions key={`mcp:${host}:${identity.threadId}:${identity.branchId}`} api={api} identity={identity} eventCursor={snapshot.eventCursor}
         models={models} selectedModel={samplingModel} modelError={modelError} />}
+      {botSurface && snapshot && <ThreadExternalEffects key={contentOwner} api={api} identity={identity}
+        operations={snapshot.operations} readOnly={readOnly} pending={pending}
+        onCancel={operationId => void act(() => api.cancelOperation(operationId))} />}
 </>} />}
     </ConversationSurface>
     {readOnly && error && <p role="alert" className="px-4 text-sm text-destructive">{error}</p>}

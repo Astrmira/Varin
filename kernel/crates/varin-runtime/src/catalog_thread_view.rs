@@ -142,6 +142,10 @@ impl Catalog {
             .into_iter()
             .map(|operation| (operation.id.clone(), operation))
             .collect::<BTreeMap<_, _>>();
+        let latest_run_id = branch.pointer("/latest_run/id").and_then(Value::as_str);
+        for operation in self.extension_effect_operations(branch_id, latest_run_id)? {
+            operations.entry(operation.id.clone()).or_insert(operation);
+        }
         for (id, observer) in references {
             check()?;
             if operations.contains_key(&id) {

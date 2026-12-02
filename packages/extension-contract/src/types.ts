@@ -89,7 +89,7 @@ export interface VarinExtensionToolDeclaration {
   /** Interpret an effect tool's return value as an explicit report. */
   resultMode?: "effect-report";
   /** Execute the admitted tool after the original Run succeeds. */
-  afterRun?: { includeReply: boolean; credentials: 'required' | 'none' };
+  afterRun?: { includeReply: boolean; credentials: 'required' | 'none'; artifacts?: 'selected'; reconcile?: true };
   /** Require an exact, one-action confirmation regardless of saved allow rules. */
   confirmation?: "always";
   examples?: JsonValue[];

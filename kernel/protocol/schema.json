@@ -529,6 +529,8 @@
   "HostJobOrigin",
   "HostJobLink",
   "DeferredExtensionEffect",
+  "DeferredEffectRuleRevision",
+  "DeferredEffectRuleState",
   "CodeExchangeQueue",
   "HostJobBeginParams",
   "HostJobBinding",
@@ -1408,6 +1410,11 @@
     "runtime.host_job.user": "HostJobUserParams",
     "runtime.host_job.accept": "HostJobAcceptParams",
     "runtime.host_job.deferred.accept": "HostJobDeferredAcceptParams",
+    "runtime.host_job.deferred.rule.inspect": "HostJobDeferredRuleInspectParams",
+    "runtime.host_job.deferred.rule.set": "HostJobDeferredRuleSetParams",
+    "runtime.host_job.deferred.retry": "HostJobDeferredRuleInspectParams",
+    "runtime.host_job.deferred.artifacts.freeze": "DeferredArtifactFreezeParams",
+    "runtime.host_job.deferred.artifacts.restore": "DeferredArtifactRestoreParams",
     "runtime.host_job.deferred.pending": "KernelEmptyParams",
     "runtime.host_job.deferred.request": "HostJobBeginParams",
     "runtime.host_job.deferred.claim": "HostJobBeginParams",
@@ -2182,8 +2189,14 @@
       "rustType": "varin_runtime::catalog::host_jobs::HostJobLink"
     },
     "HostJobBeginParams": {"fields":{"binding":{"type":"HostJobBinding"}}},
-    "DeferredExtensionEffect": {"fields":{"requestRef":{"type":"unknown"},"claimed":{"type":"boolean"}},"rustType":"varin_runtime::catalog::host_jobs::DeferredExtensionEffect"},
-    "HostJobDeferredAcceptParams": {"fields":{"binding":{"type":"HostJobBinding"},"request":{"type":"unknown"}}},
+    "DeferredExtensionEffect": {"fields":{"requestRef":{"type":"unknown"},"claimed":{"type":"boolean"},"reconciles":{"type":"boolean","optional":true},"rule":{"type":"DeferredEffectRuleRevision","optional":true},"originalOperationId":{"type":"string","optional":true}},"rustType":"varin_runtime::catalog::host_jobs::DeferredExtensionEffect"},
+    "DeferredEffectRuleRevision": {"fields":{"id":{"type":"string"},"revision":{"type":"number"}},"rustType":"varin_runtime::catalog::extension_effect_rules::DeferredEffectRuleRevision"},
+    "DeferredEffectRuleState": {"fields":{"id":{"type":"string"},"revision":{"type":"number"},"enabled":{"type":"boolean"}},"rustType":"varin_runtime::catalog::extension_effect_rules::DeferredEffectRuleState"},
+    "HostJobDeferredAcceptParams": {"fields":{"binding":{"type":"HostJobBinding"},"request":{"type":"unknown"},"reconciles":{"type":"boolean","optional":true}}},
+    "HostJobDeferredRuleInspectParams": {"fields":{"operationId":{"type":"string"}}},
+    "HostJobDeferredRuleSetParams": {"fields":{"operationId":{"type":"string"},"expectedRevision":{"type":"number","optional":true},"enabled":{"type":"boolean"}}},
+    "DeferredArtifactFreezeParams": {"fields":{"selections":{"type":"unknown[]"}}},
+    "DeferredArtifactRestoreParams": {"fields":{"runId":{"type":"string"},"selections":{"type":"unknown[]"}}},
     "CodeExchangeQueue": {"fields":{
       "requestRef":{"type":"unknown"},"targetThreadId":{"type":"string"},"targetBranchId":{"type":"string"},
       "afterRunId":{"type":"string | null"},"externalOperationId":{"type":"string | null"},"started":{"type":"boolean"}
@@ -3221,7 +3234,7 @@
     "FamilyHistoryEntry": {"fields": {"id": {"type": "string"}, "parentId": {"type": "string | null"}, "sequence": {"type": "number"}, "runId": {"type": "string"}, "source": {"type": "string"}, "kind": {"type": "string"}, "assistantPhase": {"type": "'commentary' | 'final_answer'", "optional": true}, "assistantResponse": {"type": "string", "optional": true}, "body": {"type": "unknown | null"}, "preview": {"type": "string", "optional": true}, "bodyBytes": {"type": "number"}, "bodyTruncated": {"type": "boolean"}, "tool": {"type": "FamilyToolAssociation | null"}}},
     "FamilyRead": {"fields": {"threadId": {"type": "string"}, "branchId": {"type": "string"}, "runId": {"type": "string | null"}, "headId": {"type": "string | null"}, "anchor": {"type": "string"}, "items": {"type": "FamilyHistoryEntry[]"}, "nextCursor": {"type": "string | null"}, "scanned": {"type": "number"}, "scanComplete": {"type": "boolean"}, "hasEarlier": {"type": "boolean"}, "hasLater": {"type": "boolean"}}},
     "FamilyItem": {
-      "raw": "export interface FamilyItem { threadId: string; branchId: string; runId: string | null; headId: string | null; anchor: string; itemId: string; format: 'conversation_json'; text: string; offset: number; nextOffset: number | null; totalBytes: number }"
+      "raw": "export interface FamilyItem { threadId: string; branchId: string; runId: string | null; headId: string | null; anchor: string; itemId: string; source?: HistorySource; kind?: string; attachments?: Attachment[]; format: 'conversation_json'; text: string; offset: number; nextOffset: number | null; totalBytes: number }"
     },
     "HostJobSubject": {
       "raw": "export type HostJobSubject = {kind:'workspace';workspaceId:string;subjectId:string} | {kind:'mcp';endpoint:McpEndpoint;dispatchId:string} | {kind:'environment_forward';hostId:string;hostEpoch:string;target:SourceResourceOwner;serviceHost:string;servicePort:number} | {kind:'extension_effect';extensionId:string;serviceId:string};",
@@ -3622,6 +3635,11 @@
     "runtime.host_job.user": "Trusted Host research and original job authority",
     "runtime.host_job.accept": "Trusted Host research and original job authority",
     "runtime.host_job.deferred.accept": "Original admitted extension tool Job and immutable dispatch request",
+    "runtime.host_job.deferred.rule.inspect": "Authenticated original extension tool Job rule",
+    "runtime.host_job.deferred.rule.set": "Authenticated original approved Job and exact rule revision",
+    "runtime.host_job.deferred.retry": "User-authorized second attempt for the original extension Job with confirmed no effect",
+    "runtime.host_job.deferred.artifacts.freeze": "Freeze an authorized history selection independently of transport epoch",
+    "runtime.host_job.deferred.artifacts.restore": "Rebind a stored extension artifact selection to the current reader epoch",
     "runtime.host_job.deferred.pending": "Trusted Host pending extension effects ready to settle",
     "runtime.host_job.deferred.request": "Exact extension effect Job binding",
     "runtime.host_job.deferred.claim": "Exact extension effect Job binding and successful source Run",

@@ -6,14 +6,22 @@ export const VARIN_TOOL_CONFIRMATION_CAPABILITY = 'varin.tools.confirmation';
 export const VARIN_RUNTIME_TOOLS_CAPABILITY = 'runtime.tools';
 export const VARIN_DEFERRED_EFFECT_CAPABILITY = 'varin.deferred-effects';
 
+export type VarinDeferredEffectPart =
+    { kind: 'text'; text: string } |
+    { kind: 'attachment'; attachment: { ref: string; filename: string; mimeType: string; byteLength: number } } |
+    { kind: 'media'; media: { ref: string; mimeType: string } };
+
+export interface VarinDeferredArtifactSelection {
+  anchor: string;
+  itemId: string;
+  runId?: string;
+}
+
 export interface VarinDeferredEffectContext {
   operationId: string;
   connection: { connectionId: string; accountId: string } | null;
-  reply: Array<
-    { kind: 'text'; text: string } |
-    { kind: 'attachment'; attachment: { ref: string; filename: string; mimeType: string; byteLength: number } } |
-    { kind: 'media'; media: { ref: string; mimeType: string } }
-  >;
+  reply: VarinDeferredEffectPart[];
+  artifacts: Array<{ itemId: string; parts: VarinDeferredEffectPart[] }>;
 }
 
 export interface VarinDeferredAttachmentPage {
@@ -78,8 +86,11 @@ export function parseVarinExtensionToolDeclaration(value: unknown): VarinExtensi
   if (declaration.operation !== "read" && declaration.operation !== "effect") throw new Error("tool.operation must be read or effect");
   const afterRun = declaration.afterRun;
   if (afterRun !== undefined && (!afterRun || typeof afterRun !== 'object' || Array.isArray(afterRun)
-    || Object.keys(afterRun).length !== 2 || typeof afterRun.includeReply !== 'boolean'
+    || Object.keys(afterRun).some(key => !['includeReply', 'credentials', 'artifacts', 'reconcile'].includes(key))
+    || typeof afterRun.includeReply !== 'boolean'
     || (afterRun.credentials !== 'required' && afterRun.credentials !== 'none')
+    || (afterRun.artifacts !== undefined && afterRun.artifacts !== 'selected')
+    || (afterRun.reconcile !== undefined && afterRun.reconcile !== true)
     || declaration.completion !== 'job' || declaration.lifetime !== 'thread' || declaration.resultMode !== 'effect-report'
     || declaration.confirmation !== 'always')) {
     throw new Error('tool.afterRun requires a thread-lifetime effect report Job with explicit confirmation, includeReply and credentials');

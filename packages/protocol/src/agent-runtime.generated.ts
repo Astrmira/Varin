@@ -804,6 +804,20 @@ export interface HostJobBeginParams {
 export interface DeferredExtensionEffect {
   requestRef: unknown;
   claimed: boolean;
+  reconciles?: boolean;
+  rule?: DeferredEffectRuleRevision;
+  originalOperationId?: string;
+}
+
+export interface DeferredEffectRuleRevision {
+  id: string;
+  revision: number;
+}
+
+export interface DeferredEffectRuleState {
+  id: string;
+  revision: number;
+  enabled: boolean;
 }
 
 export interface CodeExchangeQueue {
@@ -3661,7 +3675,7 @@ export interface FamilyRead {
   hasLater: boolean;
 }
 
-export interface FamilyItem { threadId: string; branchId: string; runId: string | null; headId: string | null; anchor: string; itemId: string; format: 'conversation_json'; text: string; offset: number; nextOffset: number | null; totalBytes: number }
+export interface FamilyItem { threadId: string; branchId: string; runId: string | null; headId: string | null; anchor: string; itemId: string; source?: HistorySource; kind?: string; attachments?: Attachment[]; format: 'conversation_json'; text: string; offset: number; nextOffset: number | null; totalBytes: number }
 
 export type HostJobSubject = {kind:'workspace';workspaceId:string;subjectId:string} | {kind:'mcp';endpoint:McpEndpoint;dispatchId:string} | {kind:'environment_forward';hostId:string;hostEpoch:string;target:SourceResourceOwner;serviceHost:string;servicePort:number} | {kind:'extension_effect';extensionId:string;serviceId:string};
 

@@ -420,6 +420,7 @@ impl Catalog {
         }
         checked_revision(&tx, &command.thread_id, Some(command.expected_revision))?;
         tx.execute("UPDATE threads SET deleted_at_ms=?2,revision=revision+1,updated_at_ms=max(updated_at_ms,?2) WHERE id=?1", params![command.thread_id, sql_number(now_ms()?)?])?;
+        tx.execute("DELETE FROM extension_effect_rules WHERE branch_id IN (SELECT id FROM branches WHERE thread_id=?1)", [&command.thread_id])?;
         event(
             &tx,
             &command.thread_id,

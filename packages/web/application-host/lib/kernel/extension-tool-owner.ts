@@ -123,7 +123,6 @@ export function extensionToolSchema(
       completion: tool.completion,
       ...(tool.lifetime ? { lifetime: tool.lifetime } : {}),
       operation: tool.operation,
-      ...(tool.confirmation ? { confirmation: tool.confirmation } : {}),
       ...(tool.examples ? { examples: structuredClone(tool.examples) } : {}),
       ...(tool.source ? { source: structuredClone(tool.source) } : {}),
     },
@@ -140,6 +139,7 @@ export interface ExtensionToolLease {
     options: NonNullable<NonNullable<VarinExtensionServiceProvision['tool']>['afterRun']>;
     validate(input: unknown): ReturnType<typeof parseVarinToolJson>;
     invoke(input: ReturnType<typeof parseVarinToolJson>, scope: HostInvocationScope, signal: AbortSignal): Promise<ToolExecutionReceipt>;
+    reconcile?(input: ReturnType<typeof parseVarinToolJson>, originalReceipt: unknown, scope: HostInvocationScope, signal: AbortSignal): Promise<ExtensionResult>;
   };
 }
 export interface ExtensionToolConfiguration {
@@ -430,8 +430,10 @@ export async function retainExtensionTool(
               policyGeneration: current.identity,
               reason: afterRun
                 ? (afterRun.includeReply
-                  ? 'Approve this target and the task’s future final reply, including its files and media. Delivery starts only if the task succeeds.'
-                  : 'Approve these arguments for one action after this task succeeds.')
+                  ? 'Approve this target, any selected artifacts, and the task’s future final reply with its files and media. Delivery starts only if the task succeeds.'
+                  : afterRun.artifacts
+                    ? 'Approve this target and the selected versions of its artifacts. Delivery starts only if the task succeeds.'
+                    : 'Approve these arguments for one action after this task succeeds.')
                 : confirmation === 'always'
                   ? 'Confirm this exact action and full content once. Saved rules and bypass mode do not approve it.'
                   : decision.reason ?? 'Extension tool permission required',
@@ -568,6 +570,9 @@ export async function retainExtensionTool(
           completion: extensionResult(true, false, await pin.invoke('execute', [input], signal, scope), data => validators.output()(data)).completion,
           executor_stopped: true,
         }),
+        ...(descriptor.tool.afterRun.reconcile && { reconcile: async (input, originalReceipt, scope, signal) =>
+          extensionResult(true, false, await pin.invoke('reconcile', [input, parseVarinToolJson(originalReceipt)], signal, scope),
+            data => validators.output()(data)).completion }),
       } } : {}),
     };
   } catch (error) {

@@ -9,6 +9,7 @@ struct Upgrade {
 }
 
 const UPGRADES: &[Upgrade] = &[
+    Upgrade { from: 104, to: 105, convert: |tx, _| extension_effect_rules::initialize(tx) },
     Upgrade { from: 103, to: 104, convert: |tx, _| external::inputs::upgrade(tx) },
     // Existing references may omit history-view metadata and are indexed on first read.
     Upgrade { from: 102, to: 103, convert: |_, _| Ok(()) },

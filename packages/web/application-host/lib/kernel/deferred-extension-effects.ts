@@ -1,13 +1,13 @@
 import { randomUUID } from 'node:crypto';
-import { readThreadRunReply } from '@varin/application-client';
-import { VARIN_DEFERRED_EFFECT_CAPABILITY, type JsonValue, type VarinDeferredEffectContext } from '@varin/extension-contract';
+import { isDeliverableHistoryItem, readThreadArtifactItem, readThreadRunReply, type ThreadFamilyAPI, type ThreadIdentity, type ThreadRunReplyItem } from '@varin/application-client';
+import { parseVarinToolJson, VARIN_DEFERRED_EFFECT_CAPABILITY, type JsonValue, type VarinDeferredArtifactSelection, type VarinDeferredEffectContext } from '@varin/extension-contract';
 import type { HostCapabilityCallContext, HostInvocationScope, HostServiceOwnerIdentity } from '@varin/extension-host';
 import { evaluatePermissionSubjects } from '@varin/protocol';
 import { bindPluginInvocationPrincipal } from '../extensions/invocation-principal.js';
 import type { PluginCredentialCapability } from '../extensions/credentials.js';
 import type { AgentRuntimeClient } from './agent-runtime-client.js';
 import { restoreExtensionTool, type ExtensionToolLease, type ExtensionToolOwnerOptions } from './extension-tool-owner.js';
-import type { ExtensionToolBinding, HostJobBinding, HostJobPending, MediaReadParams, OperationCallCompletion, ResolvedMedia, StoredMedia } from './protocol.generated.js';
+import type { ExtensionToolBinding, HostJobBinding, HostJobPending, MediaReadParams, Operation, OperationCallCompletion, ResolvedMedia, StoredMedia } from './protocol.generated.js';
 import type { ThreadAttachmentOwner } from './thread-attachments.js';
 import { undispatchedToolReceipt, type ToolExecutionReceipt } from './tool-bridge.js';
 import type { ToolInvocationAuthority } from './tool-invocation.js';
@@ -17,6 +17,7 @@ type Request = {
   binding: ExtensionToolBinding;
   args: JsonValue;
   connection: VarinDeferredEffectContext['connection'];
+  artifacts?: { identity: ThreadIdentity; frozen: JsonValue[] };
 };
 type Result = Extract<ToolExecutionReceipt['completion'], { kind: 'result' }>;
 const domain = 'extension.effect';
@@ -44,12 +45,52 @@ export function createDeferredExtensionEffects(options: ExtensionToolOwnerOption
   const scopes = new WeakMap<HostInvocationScope, {
     owner: HostServiceOwnerIdentity;
     value: VarinDeferredEffectContext;
-    read: (ref: string, offset: number | undefined, length: number | undefined, signal: AbortSignal) => Promise<JsonValue>;
-    media: (ref: string, chunkIndex: number, signal: AbortSignal) => Promise<JsonValue>;
+    read?: (ref: string, offset: number | undefined, length: number | undefined, signal: AbortSignal) => Promise<JsonValue>;
+    media?: (ref: string, chunkIndex: number, signal: AbortSignal) => Promise<JsonValue>;
   }>();
   let scan: Promise<void> | undefined;
   let dirty = false;
   let ready = false;
+  const family: Pick<ThreadFamilyAPI, 'read' | 'item'> = {
+    read: (caller, query, signal) => agent.familyRead({ ...query, callerThreadId: caller.threadId }, signal),
+    item: (caller, query, signal) => agent.familyItem({ ...query, callerThreadId: caller.threadId }, signal),
+  };
+
+  async function readRequest(binding: HostJobBinding, signal: AbortSignal): Promise<Request> {
+    const loaded = await kernel.agentRuntimeRequest<OperationCallCompletion<ResolvedMedia>, 'runtime.host_job.deferred.request'>(
+      'runtime.host_job.deferred.request', { binding }, signal);
+    if (loaded.kind !== 'result' || !loaded.content?.data) throw new Error('deferred_effect_request_unavailable');
+    return loaded.content.data as unknown as Request;
+  }
+
+  async function collectArtifacts(authority: ToolInvocationAuthority, raw: unknown, signal: AbortSignal): Promise<NonNullable<Request['artifacts']>> {
+    if (!Array.isArray(raw) || !raw.length) throw new Error('Select the original history records');
+    const items = raw.map(value => {
+      const item = asObject(value);
+      if (typeof item?.anchor !== 'string' || !item.anchor || typeof item.itemId !== 'string' || !item.itemId
+        || item.runId !== undefined && (typeof item.runId !== 'string' || !item.runId)
+        || Object.keys(item).some(key => !['anchor', 'itemId', 'runId'].includes(key))) throw new Error('Invalid artifact selection');
+      return { anchor: item.anchor, itemId: item.itemId, ...(typeof item.runId === 'string' && { runId: item.runId }) };
+    });
+    const source = await agent.run(authority.runId, signal);
+    const identity = { runtime: 'agent' as const, threadId: source.thread_id, branchId: source.branch_id };
+    for (const item of items) {
+      // The family owner checks the signed history cut and exact item. Later reads
+      // use this same selection, even when a saved rule runs on a newer Run.
+      const approved = await family.item(identity, { threadId: identity.threadId, branchId: identity.branchId, ...item, maxBytes: 1 }, signal);
+      if (!isDeliverableHistoryItem(approved)) throw new Error('Select visible text, files or media from history');
+    }
+    const frozen = await kernel.agentRuntimeRequest<JsonValue[], 'runtime.host_job.deferred.artifacts.freeze'>(
+      'runtime.host_job.deferred.artifacts.freeze', { selections: items }, signal);
+    return { identity, frozen };
+  }
+
+  async function restoreInputs(request: Request, runId: string, signal: AbortSignal) {
+    if (!request.artifacts) return { args: request.args, items: [] };
+    const items = await kernel.agentRuntimeRequest<VarinDeferredArtifactSelection[], 'runtime.host_job.deferred.artifacts.restore'>(
+      'runtime.host_job.deferred.artifacts.restore', { runId, selections: request.artifacts.frozen }, signal);
+    return { args: parseVarinToolJson({ ...asObject(request.args), artifactItems: items }), items };
+  }
 
   function openScope(owner: HostServiceOwnerIdentity, principalId: string | null, connection: Request['connection']) {
     const scope: HostInvocationScope = Object.freeze({ id: randomUUID(), value: undefined });
@@ -71,10 +112,14 @@ export function createDeferredExtensionEffects(options: ExtensionToolOwnerOption
   async function publish(binding: HostJobBinding, result: Result) {
     if (!result.content) throw new Error('Deferred effect result lacks a body');
     unpublished.set(binding.operationId, { binding, result });
+    await recordReceipt(binding, result);
+    unpublished.delete(binding.operationId);
+  }
+
+  async function recordReceipt(binding: HostJobBinding, result: Result, signal?: AbortSignal) {
     await kernel.agentRuntimeRequest('runtime.host_job.terminal', {
       binding, outcome: result.outcome, effect: result.effect, content: result.content, executorStopped: true,
-    });
-    unpublished.delete(binding.operationId);
+    }, signal);
   }
 
   async function run(job: HostJobPending, cancel: AbortController) {
@@ -101,16 +146,14 @@ export function createDeferredExtensionEffects(options: ExtensionToolOwnerOption
     let invoked = false;
     let result: Result;
     try {
-      const loaded = await kernel.agentRuntimeRequest<OperationCallCompletion<ResolvedMedia>, 'runtime.host_job.deferred.request'>(
-        'runtime.host_job.deferred.request', { binding: job.binding }, cancel.signal);
-      if (loaded.kind !== 'result' || !loaded.content?.data) throw new Error('deferred_effect_request_unavailable');
-      const request = loaded.content.data as unknown as Request;
+      const request = await readRequest(job.binding, cancel.signal);
       tool = await restoreExtensionTool(options, request.binding, { threadId: identity.threadId }, cancel.signal);
       const selected = tool.deferred;
       if (!selected || job.binding.subject.kind !== 'extension_effect' || selected.owner.extensionId !== job.binding.subject.extensionId
         || tool.binding.serviceId !== job.binding.subject.serviceId) throw new Error('deferred_effect_binding_changed');
-      const args = selected.validate(request.args);
       const signal = AbortSignal.any([cancel.signal, tool.revocationSignal, lifetime.signal]);
+      const input = await restoreInputs(request, job.runId, signal);
+      const args = selected.validate(input.args);
       const { scope, release } = openScope(selected.owner, source.principal_id ?? null, request.connection);
       releaseScope = release;
       if (request.connection) {
@@ -121,37 +164,51 @@ export function createDeferredExtensionEffects(options: ExtensionToolOwnerOption
         });
         await verifyAccount(selected.owner, scope, connection, signal);
       }
-      const reply: VarinDeferredEffectContext['reply'] = [];
+      const assets = new Map<string, ThreadIdentity>();
       const media = new Map<string, Omit<MediaReadParams, 'chunkIndex'>>();
-      if (selected.options.includeReply) {
-        const records = await readThreadRunReply({
-          read: (caller, query, signal) => agent.familyRead({ ...query, callerThreadId: caller.threadId }, signal),
-          item: (caller, query, signal) => agent.familyItem({ ...query, callerThreadId: caller.threadId }, signal),
-        }, identity, job.runId, signal);
-        for (const { itemId, anchor, parts } of records) {
-          const holder = { kind: 'family' as const, threadId: identity.threadId, branchId: identity.branchId,
-            runId: job.runId, anchor, itemId };
-          const addMedia = (value: StoredMedia, partIndex: number) => {
-            const ref = randomUUID();
-            media.set(ref, { ...identity, holder, partIndex, expectedContentRef: value.content_ref.content_object });
-            reply.push({ kind: 'media', media: { ref, mimeType: value.media_type } });
-          };
-          for (const part of parts) {
-            if (part.kind === 'text' || part.kind === 'attachment') reply.push(part);
-            else if (part.kind === 'media') addMedia(part.media, part.partIndex);
-            else if (part.kind === 'output') for (const [partIndex, output] of part.output.parts.entries()) {
-              if (output.kind === 'media') addMedia(output.media, partIndex);
-              else reply.push(output);
-            }
+      const project = ({ itemId, anchor, parts }: ThreadRunReplyItem, origin: ThreadIdentity, runId?: string) => {
+        const projected: VarinDeferredEffectContext['reply'] = [];
+        const holder = { kind: 'family' as const, threadId: origin.threadId, branchId: origin.branchId,
+          ...(runId === undefined ? {} : { runId }), anchor, itemId };
+        const addMedia = (value: StoredMedia, partIndex: number) => {
+          const ref = randomUUID();
+          media.set(ref, { ...origin, holder, partIndex, expectedContentRef: value.content_ref.content_object });
+          projected.push({ kind: 'media', media: { ref, mimeType: value.media_type } });
+        };
+        const addPart = (part: Exclude<VarinDeferredEffectContext['reply'][number], { kind: 'media' }>) => {
+          if (part.kind === 'attachment') assets.set(part.attachment.ref, origin);
+          projected.push(part);
+        };
+        for (const part of parts) {
+          if (part.kind === 'text' || part.kind === 'attachment') addPart(part);
+          else if (part.kind === 'media') addMedia(part.media, part.partIndex);
+          else if (part.kind === 'output') for (const [partIndex, output] of part.output.parts.entries()) {
+            if (output.kind === 'media') addMedia(output.media, partIndex);
+            else addPart(output);
           }
         }
-        if (!reply.length) { await publish(job.binding, failure('failed', 'deferred_effect_reply_unavailable')); return; }
+        return projected;
+      };
+      const reply = selected.options.includeReply
+        ? (await readThreadRunReply(family, identity, job.runId, signal)).flatMap(item => project(item, identity, job.runId)) : [];
+      if (selected.options.includeReply && !reply.length) {
+        await publish(job.binding, failure('failed', 'deferred_effect_reply_unavailable')); return;
       }
-      const refs = new Set(reply.flatMap(part => part.kind === 'attachment' ? [part.attachment.ref] : []));
-      scopes.set(scope, { owner: selected.owner, value: { operationId: id, connection: request.connection, reply },
+      const artifacts: VarinDeferredEffectContext['artifacts'] = [];
+      if (request.artifacts) {
+        const { identity: origin } = request.artifacts;
+        for (const selection of input.items) {
+          const item = await readThreadArtifactItem(family, origin, selection, signal);
+          const parts = project(item, origin, selection.runId);
+          if (!parts.length) throw new Error('Approved artifact has no deliverable content');
+          artifacts.push({ itemId: item.itemId, parts });
+        }
+      }
+      scopes.set(scope, { owner: selected.owner, value: { operationId: id, connection: request.connection, reply, artifacts },
         read: async (ref, offset, length, readSignal) => {
-          if (!refs.has(ref)) throw new Error('Attachment is outside the authorized reply');
-          const { bytesBase64, nextOffset, eof } = await attachments.readChunk(identity, ref, offset, length, readSignal);
+          const origin = assets.get(ref);
+          if (!origin) throw new Error('Attachment is outside the authorized content');
+          const { bytesBase64, nextOffset, eof } = await attachments.readChunk(origin, ref, offset, length, readSignal);
           return { bytesBase64, nextOffset, eof };
         },
         media: async (ref, index, readSignal) => {
@@ -222,10 +279,10 @@ export function createDeferredExtensionEffects(options: ExtensionToolOwnerOption
       context.signal.throwIfAborted();
       if (!live || !sameOwner(live.owner, context.owner) || !params) throw new Error('deferred_effect_scope_unavailable');
       if (method === 'context' && !Object.keys(params).length) return live.value as unknown as JsonValue;
-      if (method === 'readMedia' && typeof params.ref === 'string' && typeof params.chunkIndex === 'number'
+      if (method === 'readMedia' && live.media && typeof params.ref === 'string' && typeof params.chunkIndex === 'number'
         && Number.isSafeInteger(params.chunkIndex) && params.chunkIndex >= 0 && Object.keys(params).length === 2)
         return live.media(params.ref, params.chunkIndex, context.signal);
-      if (method !== 'readAttachment' || typeof params.ref !== 'string'
+      if (method !== 'readAttachment' || !live.read || typeof params.ref !== 'string'
         || Object.keys(params).some(key => !['ref', 'offset', 'length'].includes(key))
         || params.offset !== undefined && typeof params.offset !== 'number'
         || params.length !== undefined && typeof params.length !== 'number') throw new Error('Invalid deferred effect request');
@@ -238,6 +295,29 @@ export function createDeferredExtensionEffects(options: ExtensionToolOwnerOption
   ready = Boolean(kernel.handshake);
   wake();
   return {
+    async reconcile(operation: Operation, caller?: AbortSignal): Promise<Operation> {
+      const link = operation.host_job;
+      if (!link?.deferredEffect?.reconciles) throw new Error('The original plugin did not declare effect reconciliation');
+      const receipt = operation.external_receipt;
+      if (operation.phase !== 'terminal' || receipt?.effect !== 'unknown' || !receipt.executor_stopped) return operation;
+      const signal = caller ? AbortSignal.any([caller, lifetime.signal]) : lifetime.signal;
+      const [source, request] = await Promise.all([agent.run(operation.run_id, signal), readRequest(link.binding, signal)]);
+      const restored = await restoreExtensionTool(options, request.binding, { threadId: source.thread_id }, signal);
+      try {
+        const selected = restored.deferred;
+        if (!selected?.reconcile) throw new Error('The original plugin cannot reconcile this action');
+        const activeSignal = AbortSignal.any([signal, restored.revocationSignal]);
+        const { scope, release } = openScope(selected.owner, source.principal_id ?? null, request.connection);
+        try {
+          if (request.connection) await verifyAccount(selected.owner, scope, request.connection, activeSignal);
+          scopes.set(scope, { owner: selected.owner, value: { operationId: operation.id, connection: request.connection, reply: [], artifacts: [] } });
+          const { args } = await restoreInputs(request, operation.run_id, activeSignal);
+          const result = await selected.reconcile(selected.validate(args), receipt.result.data, scope, activeSignal);
+          if (result.effect !== 'unknown') await recordReceipt(link.binding, result, activeSignal);
+          return await agent.operation(operation.id, signal);
+        } finally { release(); }
+      } finally { restored.lease.release(); }
+    },
     async enqueue(input: { binding: ExtensionToolBinding; authority: ToolInvocationAuthority; owner: HostServiceOwnerIdentity;
       args: JsonValue; options: Configuration }, signal: AbortSignal): Promise<ToolExecutionReceipt> {
       const { binding, authority, owner, args } = input;
@@ -255,10 +335,19 @@ export function createDeferredExtensionEffects(options: ExtensionToolOwnerOption
       }
       const id = authority.operationId;
       const request: Request = { binding, args, connection };
+      if (input.options.artifacts === 'selected') {
+        try {
+          const { artifactItems, ...fixed } = account ?? {};
+          request.artifacts = await collectArtifacts(authority, artifactItems, signal);
+          request.args = parseVarinToolJson(fixed);
+        }
+        catch { return undispatchedToolReceipt('deferred_effect_artifacts_unavailable'); }
+      }
       const job = await kernel.agentRuntimeRequest<HostJobPending, 'runtime.host_job.deferred.accept'>('runtime.host_job.deferred.accept', {
         binding: { operationId: id, executionOwner: authority.executorOwner, domain, domainVersion: 1,
           subject: { kind: 'extension_effect', extensionId: binding.extensionId, serviceId: binding.serviceId } },
         request,
+        ...(input.options.reconcile && { reconciles: true }),
       }, signal);
       if (!job.accepted) throw new Error('Deferred effect acceptance was not committed');
       wake();
