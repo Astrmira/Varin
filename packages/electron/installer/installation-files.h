@@ -7,10 +7,26 @@ static std::wstring extendedPath(const std::wstring& path) {
   return path.rfind(L"\\\\", 0) == 0 ? L"\\\\?\\UNC\\" + path.substr(2) : L"\\\\?\\" + path;
 }
 
+static uint64_t countRemovalEntries(const std::wstring& path) {
+  uint64_t count = 1;
+  WIN32_FIND_DATAW item{};
+  HANDLE search = FindFirstFileW((path + L"\\*").c_str(), &item);
+  if (search == INVALID_HANDLE_VALUE) return count;
+  do {
+    if (!wcscmp(item.cFileName, L".") || !wcscmp(item.cFileName, L"..")) continue;
+    if ((item.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY) && !(item.dwFileAttributes & FILE_ATTRIBUTE_REPARSE_POINT))
+      count += countRemovalEntries(path + L"\\" + item.cFileName);
+    else ++count;
+  } while (FindNextFileW(search, &item));
+  FindClose(search);
+  return count;
+}
+
 struct InstallationRemoval {
   std::wstring source, staging, failedPath;
   std::vector<std::wstring> moved, directories;
   DWORD failure = 0;
+  RemovalProgress progress;
 
   bool fail(const std::wstring& path, DWORD error = GetLastError()) {
     if (!failure) { failure = error; failedPath = path; }
@@ -24,6 +40,7 @@ struct InstallationRemoval {
     if (!(attributes & FILE_ATTRIBUTE_DIRECTORY) || (attributes & FILE_ATTRIBUTE_REPARSE_POINT)) {
       if (!MoveFileExW(from.c_str(), to.c_str(), 0)) return fail(from);
       moved.push_back(relative);
+      progress.advance();
       return true;
     }
     if (!relative.empty() && !CreateDirectoryW(to.c_str(), nullptr)) return fail(to);
@@ -72,23 +89,28 @@ struct InstallationRemoval {
   }
 
   void run() {
+    // Each entry is first moved out of the installation, then removed from staging.
+    if (progress.page) progress.total = 2 * countRemovalEntries(source);
     if (!stage(L"")) { restore(); return; }
     // A newly created file stops removal and is preserved. This pass removes
     // directories only, so it cannot silently delete concurrent new content.
     for (auto directory = directories.rbegin(); directory != directories.rend(); ++directory) {
       const auto path = source + *directory;
       if (!RemoveDirectoryW(path.c_str())) { fail(path); restore(); return; }
+      progress.advance();
     }
-    removeTree(staging, failure, failedPath);
+    removeTree(staging, failure, failedPath, &progress);
     // A removal failure keeps surviving files at the known installation path
     // so retry can finish cleanup without abandoning a hidden staging tree.
     if (failure) restore(true);
+    else progress.report(100);
   }
 };
 
 extern "C" __declspec(dllexport) void __cdecl RemoveInstall(HWND, int size, wchar_t*, Stack** stack, void*) {
   Call call{size, stack};
   const auto input = call.pop();
+  const auto progressPage = reinterpret_cast<HWND>(wcstoull(call.pop().c_str(), nullptr, 0));
   const bool drive = input.size() >= 3 && input[1] == L':' && (input[2] == L'\\' || input[2] == L'/');
   if (!drive && input.rfind(L"\\\\", 0) != 0) {
     call.push(input + L": " + systemError(ERROR_INVALID_NAME)); call.push(std::to_wstring(ERROR_INVALID_NAME)); return;
@@ -110,6 +132,7 @@ extern "C" __declspec(dllexport) void __cdecl RemoveInstall(HWND, int size, wcha
   }
   InstallationRemoval removal;
   removal.source = extendedPath(absolute);
+  removal.progress.page = progressPage;
   const DWORD attributes = GetFileAttributesW(removal.source.c_str());
   if (attributes == INVALID_FILE_ATTRIBUTES) {
     const DWORD error = GetLastError();

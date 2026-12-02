@@ -3,11 +3,14 @@ Var VarinRemovalCode
 Var VarinRemovalDetail
 Var VarinRemovalFile
 Var VarinRemovalReceipt
+Var VarinRemovalProgress
 !macro customRemoveFiles
   ; The executable runs outside INSTDIR. Release its working directory too.
   SetOutPath $TEMP
 varin_remove_retry:
-  VarinSetup::RemoveInstall "$INSTDIR"
+  VarinSetup::Stage "$VarinProgressPage" 0
+  ${StdUtils.GetParameter} $VarinRemovalProgress "varin-removal-progress" "$VarinProgressPage"
+  VarinSetup::RemoveInstall "$INSTDIR" "$VarinRemovalProgress"
   Pop $VarinRemovalCode
   Pop $VarinRemovalDetail
   ${If} $VarinRemovalCode != "0"

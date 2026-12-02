@@ -181,6 +181,8 @@ bun run branding:generate                              # Regenerate icons/marks 
   reads the actual installer log and supports copying it. Setup and uninstall have distinct taskbar
   identities and EN / zh-CN / zh-TW copy. Folder selection resolves a parent directory such as
   `D:\` to `D:\Varin` and accepts an existing `D:\Varin` as the installation folder.
+- Setup progress allocates part of the bar to each stage. Removal follows file moves and deletions,
+  extraction follows the 7-Zip percentage, and final steps advance when their work completes.
 - The first-install page offers WinFsp as an explicit option and detects an existing compatible
   version. MSI permission and completion come from Windows. Setup reports the component outcome
   separately from Varin's installation outcome.

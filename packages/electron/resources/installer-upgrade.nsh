@@ -22,14 +22,14 @@ Function VarinRemovePreviousVersion
   SetOutPath "$PLUGINSDIR"
   SetDetailsPrint both
   DetailPrint "$(VarinRemovingPrevious) $VarinUpgradeDirectory"
-  VarinSetup::Stage "$VarinProgressPage" 0
 varin_upgrade_retry:
+  VarinSetup::Stage "$VarinProgressPage" 0
   Delete "$PLUGINSDIR\varin-removal.txt"
   StrCpy $VarinUpgradeDetail "$(VarinRemoveFailed)$\r$\n$VarinUpgradeDirectory"
   ClearErrors
   ; _?= makes the embedded uninstaller run in place, so both sides address
   ; the diagnostic beside that executable without parsing a quoted path.
-  ExecWait '"$PLUGINSDIR\varin-upgrade-uninstaller.exe" /S /KEEP_APP_DATA $VarinUpgradeArguments --varin-removal-result _?=$VarinUpgradeDirectory' $VarinUpgradeResult
+  ExecWait '"$PLUGINSDIR\varin-upgrade-uninstaller.exe" /S /KEEP_APP_DATA $VarinUpgradeArguments --varin-removal-result --varin-removal-progress=$VarinProgressPage _?=$VarinUpgradeDirectory' $VarinUpgradeResult
   ${If} ${Errors}
     StrCpy $VarinUpgradeResult "2"
   ${EndIf}

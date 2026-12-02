@@ -15,6 +15,7 @@
 #include <string>
 #include <algorithm>
 #include <atomic>
+#include <cstdint>
 #include <cwchar>
 #include <iterator>
 #include "installer-brand.h"
@@ -55,13 +56,15 @@ static bool darkMode, highContrast, animate;
 static constexpr int windowWidth = 762, windowHeight = 450, titlebarHeight = 44, footerTop = 385;
 static constexpr int IDFRAMEMINIMIZE = 9103, IDFRAMECLOSE = 9104;
 static constexpr int IDBACK = 3;
-static constexpr int IDTITLE = 9001, IDDESCRIPTION = 9002, IDLOG = 9010, IDLOGTITLE = 9011,
+static constexpr int IDTITLE = 9001, IDDESCRIPTION = 9002, IDPERCENT = 9003, IDPROGRESS = 9004, IDLOG = 9010, IDLOGTITLE = 9011,
                      IDCOPY = 9012, IDDETAILS = 9013, IDERROR = 9014, IDSTEP = 9020;
-static constexpr UINT stepMessage = WM_APP + 32, errorMessage = WM_APP + 33;
+static constexpr UINT stepMessage = WM_APP + 32, errorMessage = WM_APP + 33, progressMessage = WM_APP + 34;
+enum InstallStep : unsigned { Removing, Extracting, Finalizing, WorkspaceComponent, Finished };
 struct ProgressView {
   std::wstring showDetails, hideDetails, failure;
   unsigned count = 0, step = 0;
-  bool details = false;
+  int percent = 0;
+  bool details = false, upgrade = false;
   int entryChars = 0;
 };
 static std::atomic<bool> awaitingRetry{false};
@@ -69,6 +72,40 @@ static std::atomic<int> retryDecision{-1};
 static Handle retrySignal;
 static int scale = 100;
 static int px(int value) { return MulDiv(value, scale, 100); }
+struct BufferedPaint {
+  HDC dc;
+  HDC target, buffer;
+  HBITMAP bitmap;
+  HGDIOBJ original = nullptr;
+  RECT dirty;
+
+  BufferedPaint(HDC target, const RECT& bounds, RECT dirty)
+    : dc(target), target(target), buffer(CreateCompatibleDC(target)),
+      bitmap(buffer ? CreateCompatibleBitmap(target, bounds.right, bounds.bottom) : nullptr), dirty(dirty) {
+    if (bitmap) { original = SelectObject(buffer, bitmap); dc = buffer; }
+  }
+  ~BufferedPaint() {
+    if (bitmap) {
+      BitBlt(target, dirty.left, dirty.top, dirty.right-dirty.left, dirty.bottom-dirty.top,
+             buffer, dirty.left, dirty.top, SRCCOPY);
+      SelectObject(buffer, original);
+      DeleteObject(bitmap);
+    }
+    if (buffer) DeleteDC(buffer);
+  }
+};
+template <typename Draw>
+static void paintWindow(HWND window, Draw draw) {
+  PAINTSTRUCT paint{};
+  const HDC target = BeginPaint(window, &paint);
+  if (!IsRectEmpty(&paint.rcPaint)) {
+    RECT bounds;
+    GetClientRect(window, &bounds);
+    BufferedPaint frame(target, bounds, paint.rcPaint);
+    draw(frame.dc, bounds);
+  }
+  EndPaint(window, &paint);
+}
 static void taskbarIdentity(HWND window, const std::wstring& id, const std::wstring& name, const std::wstring& executable) {
   const HRESULT initialized=CoInitializeEx(nullptr,COINIT_APARTMENTTHREADED);
   IPropertyStore* store=nullptr;
@@ -124,6 +161,7 @@ static void label(HDC dc, const wchar_t* text, HFONT font, COLORREF textColor, R
   DrawTextW(dc,text,-1,&rect,flags|DT_SINGLELINE|DT_VCENTER); SelectObject(dc,old);
 }
 static LRESULT CALLBACK buttonProc(HWND window, UINT message, WPARAM wp, LPARAM lp, UINT_PTR, DWORD_PTR) {
+  if (message == WM_ERASEBKGND) return 1;
   // NSIS reapplies the default-button style after page callbacks; keep its behavior
   // while retaining the installer palette instead of restoring classic white chrome.
   if (message == BM_SETSTYLE) wp = (wp & ~BS_TYPEMASK) | BS_OWNERDRAW;
@@ -146,7 +184,8 @@ static LRESULT CALLBACK buttonProc(HWND window, UINT message, WPARAM wp, LPARAM 
 static LRESULT CALLBACK choiceProc(HWND window, UINT message, WPARAM wp, LPARAM lp, UINT_PTR, DWORD_PTR) {
   if(message==WM_ERASEBKGND) return 1;
   if(message==WM_PAINT) {
-    PAINTSTRUCT paint; HDC dc=BeginPaint(window,&paint); RECT rect; GetClientRect(window,&rect); FillRect(dc,&rect,backgroundBrush);
+    paintWindow(window, [window](HDC dc, RECT rect) {
+    FillRect(dc,&rect,backgroundBrush);
     const bool checked=SendMessageW(window,BM_GETCHECK,0,0)==BST_CHECKED;
     const auto type=GetWindowLongPtrW(window,GWL_STYLE)&BS_TYPEMASK;
     const bool radio=type==BS_AUTORADIOBUTTON || type==BS_RADIOBUTTON;
@@ -170,7 +209,8 @@ static LRESULT CALLBACK choiceProc(HWND window, UINT message, WPARAM wp, LPARAM 
     wchar_t text[1024]{}; GetWindowTextW(window,text,1024); rect.left=px(28);
     label(dc,text,bodyFont,IsWindowEnabled(window)?foreground:muted,rect,DT_LEFT);
     if(GetFocus()==window && !(SendMessageW(window,WM_QUERYUISTATE,0,0)&UISF_HIDEFOCUS)) { InflateRect(&rect,-px(2),-px(4)); DrawFocusRect(dc,&rect); }
-    EndPaint(window,&paint); return 0;
+    });
+    return 0;
   }
   if(message==WM_NCDESTROY) RemoveWindowSubclass(window,choiceProc,1);
   const auto result=DefSubclassProc(window,message,wp,lp);
@@ -195,35 +235,28 @@ static LRESULT CALLBACK editProc(HWND window, UINT message, WPARAM wp, LPARAM lp
   if(message==WM_SETFOCUS || message==WM_KILLFOCUS) RedrawWindow(window,nullptr,nullptr,RDW_FRAME|RDW_INVALIDATE);
   return result;
 }
+static ProgressView* progressView(HWND page) {
+  return reinterpret_cast<ProgressView*>(GetPropW(page, L"VarinProgressView"));
+}
 static LRESULT CALLBACK progressProc(HWND window, UINT message, WPARAM wp, LPARAM lp, UINT_PTR, DWORD_PTR) {
   if(message==WM_ERASEBKGND) return 1;
   if(message==WM_PAINT) {
-    PAINTSTRUCT paint; HDC dc=BeginPaint(window,&paint); RECT rect; GetClientRect(window,&rect);
-    FillRect(dc,&rect,backgroundBrush); rounded(dc,rect,surface,2);
-    RECT bar=rect;
-    if(GetPropW(window,L"VarinMarquee")) {
-      const int width=rect.right/4;
-      bar.left=static_cast<int>((GetTickCount64()%1800)*(rect.right+width)/1800)-width;
-      bar.right=bar.left+width;
-    } else {
-      PBRANGE range{}; SendMessageW(window,PBM_GETRANGE,FALSE,reinterpret_cast<LPARAM>(&range));
-      const auto position=static_cast<int>(SendMessageW(window,PBM_GETPOS,0,0));
-      bar.right=range.iHigh>range.iLow?MulDiv(rect.right,std::clamp(position,range.iLow,range.iHigh)-range.iLow,range.iHigh-range.iLow):0;
-    }
-    if(bar.right>bar.left) rounded(dc,bar,primary,2);
-    EndPaint(window,&paint); return 0;
+    paintWindow(window, [window](HDC dc, RECT rect) {
+      FillRect(dc,&rect,backgroundBrush);
+      rounded(dc,rect,borderColor,3);
+      const auto* view = progressView(GetParent(window));
+      rect.right = view ? MulDiv(rect.right, view->percent, 100) : 0;
+      if (rect.right >= px(7)) rounded(dc,rect,primary,3);
+      else if (rect.right > 0) {
+        SetDCBrushColor(dc, primary);
+        InflateRect(&rect, 0, -1);
+        FillRect(dc, &rect, static_cast<HBRUSH>(GetStockObject(DC_BRUSH)));
+      }
+    });
+    return 0;
   }
-  if(message==PBM_SETMARQUEE) {
-    if(wp) { SetPropW(window,L"VarinMarquee",reinterpret_cast<HANDLE>(1)); SetTimer(window,1,40,nullptr); }
-    else { RemovePropW(window,L"VarinMarquee"); KillTimer(window,1); }
-    InvalidateRect(window,nullptr,FALSE); return 1;
-  }
-  if(message==WM_TIMER && wp==1) { InvalidateRect(window,nullptr,FALSE); return 0; }
-  if(message==WM_NCDESTROY) { KillTimer(window,1); RemoveWindowSubclass(window,progressProc,1); }
-  const auto result=DefSubclassProc(window,message,wp,lp);
-  if(message==PBM_SETPOS || message==PBM_DELTAPOS || message==PBM_SETRANGE || message==PBM_SETRANGE32 || message==PBM_STEPIT)
-    InvalidateRect(window,nullptr,FALSE);
-  return result;
+  if(message==WM_NCDESTROY) RemoveWindowSubclass(window,progressProc,1);
+  return DefSubclassProc(window,message,wp,lp);
 }
 static BOOL CALLBACK hideChrome(HWND child, LPARAM parent) {
   if (GetParent(child) != reinterpret_cast<HWND>(parent)) return TRUE;
@@ -241,15 +274,34 @@ static void move(HWND window, int x, int y, int width, int height) {
   if (window) SetWindowPos(window, nullptr, px(x), px(y), px(width), px(height), SWP_NOZORDER | SWP_NOACTIVATE);
 }
 static std::wstring windowText(HWND window);
-static ProgressView* progressView(HWND page) {
-  return reinterpret_cast<ProgressView*>(GetPropW(page, L"VarinProgressView"));
-}
 static void setShown(HWND page, int id, bool visible) {
   ShowWindow(GetDlgItem(page, id), visible ? SW_SHOW : SW_HIDE);
 }
 static void positionPage(HWND page) {
+  SetWindowLongPtrW(page, GWL_STYLE, GetWindowLongPtrW(page, GWL_STYLE) | WS_CLIPCHILDREN | WS_CLIPSIBLINGS);
   SetWindowPos(page, HWND_BOTTOM, 0, px(titlebarHeight), px(windowWidth),
                px(windowHeight - titlebarHeight), SWP_NOACTIVATE);
+}
+static int installPercent(const ProgressView& view, unsigned step, int percent) {
+  if (view.count == 1) return percent;
+  const int extractionStart = view.upgrade ? 30 : 0;
+  const int finalizationStart = view.count > WorkspaceComponent ? 90 : 95;
+  switch (step) {
+    case Removing: return MulDiv(extractionStart, percent, 100);
+    case Extracting: return extractionStart + MulDiv(finalizationStart-extractionStart, percent, 100);
+    case Finalizing: return finalizationStart;
+    case WorkspaceComponent: return 95;
+    case Finished: return 100;
+  }
+  return view.percent;
+}
+static void setProgress(HWND page, ProgressView& view, int percent) {
+  if (percent == view.percent) return;
+  view.percent = percent;
+  SetDlgItemTextW(page, IDPERCENT, (std::to_wstring(percent) + L"%").c_str());
+  HWND bar = GetDlgItem(page, IDPROGRESS);
+  SendMessageW(bar, PBM_SETPOS, percent, 0);
+  InvalidateRect(bar, nullptr, FALSE);
 }
 static void refreshLog(HWND page, const ProgressView& view) {
   if (!view.details) return;
@@ -385,19 +437,28 @@ static LRESULT CALLBACK windowProc(HWND window, UINT message, WPARAM wp, LPARAM 
   if (auto* view = progressView(window)) {
     if (message == stepMessage) {
       view->step = static_cast<unsigned>(wp);
-      const auto title = windowText(GetDlgItem(window, IDSTEP + static_cast<int>(view->step)));
-      SetWindowTextW(GetDlgItem(window, IDDESCRIPTION), title.c_str());
-      setShown(window, 1006, view->step == 1 && view->count > 1);
-      InvalidateRect(window, nullptr, FALSE);
+      if (view->step < view->count) {
+        const auto title = windowText(GetDlgItem(window, IDSTEP + static_cast<int>(view->step)));
+        SetWindowTextW(GetDlgItem(window, IDDESCRIPTION), title.c_str());
+      }
+      setProgress(window, *view, view->step == Finished ? 100 : installPercent(*view, view->step, 0));
+      const RECT markers{px(30), px(127), px(48), px(127 + static_cast<int>(view->count) * 27)};
+      InvalidateRect(window, &markers, FALSE);
       refreshLog(window, *view);
+      return 0;
+    }
+    if (message == progressMessage) {
+      if (view->step == wp && lp >= 0 && lp <= 100) {
+        const auto percent = installPercent(*view, view->step, static_cast<int>(lp));
+        if (percent > view->percent) setProgress(window, *view, percent);
+      }
       return 0;
     }
     if (message == errorMessage) {
       const auto* failure = reinterpret_cast<const std::wstring*>(lp);
       view->failure = failure ? *failure : L"";
       for (unsigned i = 0; i < view->count; ++i) setShown(window, IDSTEP + static_cast<int>(i), !failure);
-      for (const int id : {1004, IDDESCRIPTION}) setShown(window, id, !failure);
-      setShown(window, 1006, !failure && view->step == 1 && view->count > 1);
+      for (const int id : {IDPROGRESS, IDPERCENT, IDDESCRIPTION}) setShown(window, id, !failure);
       setShown(window, IDERROR, failure != nullptr);
       SetWindowTextW(GetDlgItem(window, IDERROR), view->failure.c_str());
       InvalidateRect(window, nullptr, FALSE);
@@ -415,21 +476,22 @@ static LRESULT CALLBACK windowProc(HWND window, UINT message, WPARAM wp, LPARAM 
     InvalidateRect(window, &canvas, FALSE);
     return 0;
   }
-  if (message == WM_ERASEBKGND) {
-    RECT rect; GetClientRect(window, &rect); FillRect(reinterpret_cast<HDC>(wp), &rect, backgroundBrush); return 1;
-  }
+  if (message == WM_ERASEBKGND && (window == installerWindow || GetPropW(window,L"VarinScene"))) return 1;
   if (message==WM_PAINT) {
-    PAINTSTRUCT paint; HDC dc=BeginPaint(window,&paint); RECT rect; GetClientRect(window,&rect); FillRect(dc,&rect,backgroundBrush);
-    if (window==installerWindow) {
-      RECT header = rect; header.bottom = px(titlebarHeight);
-      FillRect(dc, &header, frameBrush);
-      SetDCBrushColor(dc, borderColor);
-      header.top = header.bottom - 1;
-      FillRect(dc, &header, static_cast<HBRUSH>(GetStockObject(DC_BRUSH)));
-      brand(dc, 24, 22, 21);
-      label(dc, frameLabel.c_str(), captionFont, foreground, {px(43),0,px(420),px(titlebarHeight)}, DT_LEFT);
-    } else if (GetPropW(window,L"VarinScene")) paintPage(dc, window, rect);
-    EndPaint(window,&paint); return 0;
+    if (window != installerWindow && !GetPropW(window,L"VarinScene")) return DefSubclassProc(window, message, wp, lp);
+    paintWindow(window, [window](HDC dc, const RECT& rect) {
+      FillRect(dc, &rect, backgroundBrush);
+      if (window==installerWindow) {
+        RECT header = rect; header.bottom = px(titlebarHeight);
+        FillRect(dc, &header, frameBrush);
+        SetDCBrushColor(dc, borderColor);
+        header.top = header.bottom - 1;
+        FillRect(dc, &header, static_cast<HBRUSH>(GetStockObject(DC_BRUSH)));
+        brand(dc, 24, 22, 21);
+        label(dc, frameLabel.c_str(), captionFont, foreground, {px(43),0,px(420),px(titlebarHeight)}, DT_LEFT);
+      } else paintPage(dc, window, rect);
+    });
+    return 0;
   }
   if (message == WM_CTLCOLORSTATIC || message == WM_CTLCOLORBTN || message == WM_CTLCOLORDLG ||
       message == WM_CTLCOLOREDIT || message == WM_CTLCOLORLISTBOX) {
@@ -443,7 +505,15 @@ static LRESULT CALLBACK windowProc(HWND window, UINT message, WPARAM wp, LPARAM 
   }
   if (message == WM_DRAWITEM) {
     auto* item = reinterpret_cast<DRAWITEMSTRUCT*>(lp);
+    if (item->CtlType == ODT_STATIC && item->CtlID == IDPERCENT) {
+      BufferedPaint frame(item->hDC, item->rcItem, item->rcItem);
+      FillRect(frame.dc, &item->rcItem, backgroundBrush);
+      label(frame.dc, windowText(item->hwndItem).c_str(), monoFont, foreground, item->rcItem, DT_RIGHT);
+      return TRUE;
+    }
     if (item->CtlType == ODT_BUTTON) {
+      BufferedPaint frame(item->hDC, item->rcItem, item->rcItem);
+      const HDC dc = frame.dc;
       const bool main = item->CtlID == IDOK;
       const bool link = GetPropW(item->hwndItem,L"VarinLink") != nullptr;
       const bool hot = GetPropW(item->hwndItem,L"VarinHot")!=nullptr;
@@ -460,33 +530,29 @@ static LRESULT CALLBACK windowProc(HWND window, UINT message, WPARAM wp, LPARAM 
       if (hot && item->CtlID==IDFRAMECLOSE && !(item->itemState&ODS_DISABLED) && !highContrast) {
         fill=RGB(186,50,58); text=RGB(255,255,255);
       }
-      SetDCBrushColor(item->hDC, behind);
-      FillRect(item->hDC,&item->rcItem,static_cast<HBRUSH>(GetStockObject(DC_BRUSH)));
+      SetDCBrushColor(dc, behind);
+      FillRect(dc,&item->rcItem,static_cast<HBRUSH>(GetStockObject(DC_BRUSH)));
       if (chrome) {
-        SetDCBrushColor(item->hDC, fill);
-        FillRect(item->hDC,&item->rcItem,static_cast<HBRUSH>(GetStockObject(DC_BRUSH)));
+        SetDCBrushColor(dc, fill);
+        FillRect(dc,&item->rcItem,static_cast<HBRUSH>(GetStockObject(DC_BRUSH)));
       } else {
-        rounded(item->hDC,item->rcItem,fill,6);
+        rounded(dc,item->rcItem,fill,6);
         if (!main && !link) {
           RECT inner = item->rcItem; InflateRect(&inner,-1,-1);
-          rounded(item->hDC,inner,hot ? mix(surface,foreground,7) : surface,5);
+          rounded(dc,inner,hot ? mix(surface,foreground,7) : surface,5);
         }
       }
       if(chrome) {
-        Gdiplus::Graphics graphics(item->hDC); graphics.SetSmoothingMode(Gdiplus::SmoothingModeAntiAlias);
+        Gdiplus::Graphics graphics(dc); graphics.SetSmoothingMode(Gdiplus::SmoothingModeAntiAlias);
         Gdiplus::Pen pen(ink(text),static_cast<float>(px(1)));
         const float cx=(item->rcItem.right+item->rcItem.left)/2.0f,cy=(item->rcItem.bottom+item->rcItem.top)/2.0f,d=static_cast<float>(px(5));
         if(item->CtlID==IDFRAMECLOSE) { graphics.DrawLine(&pen,cx-d,cy-d,cx+d,cy+d); graphics.DrawLine(&pen,cx-d,cy+d,cx+d,cy-d); }
         else graphics.DrawLine(&pen,cx-d,cy,cx+d,cy);
       } else {
-      wchar_t label[1024]{}; GetWindowTextW(item->hwndItem, label, 1024);
-      SetBkMode(item->hDC, TRANSPARENT); SetTextColor(item->hDC, text);
-      auto oldFont = SelectObject(item->hDC, main ? emphasisFont : bodyFont);
-      DrawTextW(item->hDC, label, -1, &item->rcItem, DT_CENTER | DT_VCENTER | DT_SINGLELINE);
-      SelectObject(item->hDC, oldFont);
+        label(dc, windowText(item->hwndItem).c_str(), main ? emphasisFont : bodyFont, text, item->rcItem, DT_CENTER);
       }
       if ((item->itemState & ODS_FOCUS) && !(item->itemState & ODS_NOFOCUSRECT)) {
-        RECT focus = item->rcItem; InflateRect(&focus, -px(4), -px(4)); DrawFocusRect(item->hDC, &focus);
+        RECT focus = item->rcItem; InflateRect(&focus, -px(4), -px(4)); DrawFocusRect(dc, &focus);
       }
       return TRUE;
     }
@@ -507,9 +573,9 @@ static BOOL CALLBACK styleChild(HWND child, LPARAM) {
     LONG_PTR style = GetWindowLongPtrW(child, GWL_STYLE);
     const auto buttonType = style & BS_TYPEMASK;
     if (buttonType == BS_PUSHBUTTON || buttonType == BS_DEFPUSHBUTTON || buttonType == BS_OWNERDRAW) {
-      SetWindowLongPtrW(child, GWL_STYLE, (style & ~BS_TYPEMASK) | BS_OWNERDRAW);
+      SetWindowLongPtrW(child, GWL_STYLE, (style & ~BS_TYPEMASK) | BS_OWNERDRAW | WS_CLIPSIBLINGS);
       SetWindowSubclass(child, buttonProc, 1, 0);
-      InvalidateRect(child, nullptr, TRUE);
+      InvalidateRect(child, nullptr, FALSE);
     } else if(buttonType==BS_AUTOCHECKBOX || buttonType==BS_CHECKBOX || buttonType==BS_AUTORADIOBUTTON || buttonType==BS_RADIOBUTTON) {
       SetWindowSubclass(child,choiceProc,1,0);
     }
@@ -518,13 +584,6 @@ static BOOL CALLBACK styleChild(HWND child, LPARAM) {
     SetWindowSubclass(child,editProc,1,0);
     SetWindowLongPtrW(child,GWL_EXSTYLE,GetWindowLongPtrW(child,GWL_EXSTYLE)&~WS_EX_CLIENTEDGE);
     SetWindowPos(child,nullptr,0,0,0,0,SWP_NOMOVE|SWP_NOSIZE|SWP_NOZORDER|SWP_FRAMECHANGED);
-  } else if (wcscmp(type, PROGRESS_CLASSW) == 0) {
-    SetWindowTheme(child, L"", L"");
-    SetWindowLongPtrW(child,GWL_STYLE,GetWindowLongPtrW(child,GWL_STYLE)&~WS_BORDER);
-    SetWindowLongPtrW(child,GWL_EXSTYLE,GetWindowLongPtrW(child,GWL_EXSTYLE)&~(WS_EX_CLIENTEDGE|WS_EX_STATICEDGE));
-    SetWindowSubclass(child,progressProc,1,0);
-    SetWindowPos(child,nullptr,0,0,0,0,SWP_NOMOVE|SWP_NOSIZE|SWP_NOZORDER|SWP_FRAMECHANGED);
-    SendMessageW(child, PBM_SETBKCOLOR, 0, surface); SendMessageW(child, PBM_SETBARCOLOR, 0, primary);
   } else if (wcscmp(type, WC_LISTVIEWW) == 0) {
     SetWindowTheme(child, L"", L"");
     ListView_SetBkColor(child, background); ListView_SetTextBkColor(child, background); ListView_SetTextColor(child, muted);
@@ -581,7 +640,7 @@ extern "C" __declspec(dllexport) void __cdecl Theme(HWND parent, int size, wchar
     taskbarIdentity(parent,appId,displayName,executable);
     SetWindowSubclass(parent,windowProc,1,0);
     const LONG_PTR style=GetWindowLongPtrW(parent,GWL_STYLE);
-    SetWindowLongPtrW(parent,GWL_STYLE,(style & ~(WS_CAPTION|WS_THICKFRAME|WS_MAXIMIZEBOX|DS_MODALFRAME))|WS_POPUP|WS_MINIMIZEBOX|WS_SYSMENU);
+    SetWindowLongPtrW(parent,GWL_STYLE,(style & ~(WS_CAPTION|WS_THICKFRAME|WS_MAXIMIZEBOX|DS_MODALFRAME))|WS_POPUP|WS_MINIMIZEBOX|WS_SYSMENU|WS_CLIPCHILDREN);
     SetWindowLongPtrW(parent,GWL_EXSTYLE,GetWindowLongPtrW(parent,GWL_EXSTYLE)&
                      ~(WS_EX_DLGMODALFRAME|WS_EX_CLIENTEDGE|WS_EX_STATICEDGE|WS_EX_WINDOWEDGE));
     const int left = (monitor.rcWork.left + monitor.rcWork.right - px(windowWidth)) / 2;
@@ -601,7 +660,7 @@ extern "C" __declspec(dllexport) void __cdecl Theme(HWND parent, int size, wchar
   // Leave room for longer fallback labels such as "Uninstall and delete data".
   move(GetDlgItem(parent, IDOK), 574, 400, 158, 34);
   move(GetDlgItem(parent, IDCANCEL), 478, 400, 88, 34);
-  InvalidateRect(parent, nullptr, TRUE);
+  InvalidateRect(parent, nullptr, FALSE);
 }
 extern "C" __declspec(dllexport) void __cdecl Page(HWND parent, int size, wchar_t*, Stack** stack, void*) {
   Call call{size, stack};
@@ -621,7 +680,7 @@ extern "C" __declspec(dllexport) void __cdecl Page(HWND parent, int size, wchar_
     SetPropW(parent, L"VarinFinished", reinterpret_cast<HANDLE>(1));
     animateArt(page, 9);
   }
-  InvalidateRect(page, nullptr, TRUE);
+  InvalidateRect(page, nullptr, FALSE);
 }
 extern "C" __declspec(dllexport) void __cdecl OpenAfterFinish(HWND parent, int size, wchar_t*, Stack** stack, void*) {
   Call call{size, stack};
@@ -639,7 +698,7 @@ extern "C" __declspec(dllexport) void __cdecl Link(HWND, int size, wchar_t*, Sta
   const auto location=call.pop();
   if (location==L"footer") SetPropW(control,L"VarinFooter",reinterpret_cast<HANDLE>(1));
   if (location==L"card") SetPropW(control,L"VarinCard",reinterpret_cast<HANDLE>(1));
-  SetPropW(control,L"VarinLink",reinterpret_cast<HANDLE>(1)); InvalidateRect(control,nullptr,TRUE);
+  SetPropW(control,L"VarinLink",reinterpret_cast<HANDLE>(1)); InvalidateRect(control,nullptr,FALSE);
 }
 extern "C" __declspec(dllexport) void __cdecl TextStyle(HWND, int size, wchar_t*, Stack** stack, void*) {
   Call call{size,stack}; HWND control=reinterpret_cast<HWND>(wcstoull(call.pop().c_str(),nullptr,0)); auto role=call.pop();
@@ -674,6 +733,7 @@ extern "C" __declspec(dllexport) void __cdecl Progress(HWND parent, int size, wc
   auto* view = new ProgressView;
   view->showDetails = details;
   view->hideDetails = hideDetails;
+  view->upgrade = call.pop() == L"1";
   view->entryChars = size;
   SetPropW(page, L"VarinProgressView", view);
   SetPropW(page, L"VarinScene", reinterpret_cast<HANDLE>(1));
@@ -690,14 +750,9 @@ extern "C" __declspec(dllexport) void __cdecl Progress(HWND parent, int size, wc
   }
   HWND status = makeControl(page,L"STATIC",steps[0],IDDESCRIPTION, WS_VISIBLE, 30, 250, 279, 24, captionFont);
   SetPropW(status,L"VarinMuted",reinterpret_cast<HANDLE>(1));
-  move(GetDlgItem(page, 1006), 311, 250, 80, 24);
-  const auto position = GetDlgItem(page, 1006);
-  SetWindowLongPtrW(position,GWL_STYLE,(GetWindowLongPtrW(position,GWL_STYLE) & ~SS_TYPEMASK)|SS_RIGHT);
-  SendMessageW(position, WM_SETFONT, reinterpret_cast<WPARAM>(monoFont), TRUE);
-  // The engine keeps producing ListView rows while the details panel is closed.
-  move(GetDlgItem(page, 1016), windowWidth, 0, 0, 0);
-  setShown(page, 1027, false);
-  setShown(page, 1006, false);
+  makeControl(page,L"STATIC",L"0%",IDPERCENT,WS_VISIBLE|SS_OWNERDRAW,311,250,80,24,monoFont);
+  // Keep the engine's log and progress controls available to NSIS offscreen.
+  for (const int id : {1004, 1006, 1016, 1027}) move(GetDlgItem(page, id), windowWidth, 0, 0, 0);
   makeControl(page,L"STATIC",logTitle,IDLOGTITLE,0,443,43,202,24,emphasisFont);
   auto copyButton = makeControl(page,L"BUTTON",copy,IDCOPY,WS_TABSTOP|BS_OWNERDRAW,653,40,64,30,bodyFont);
   SetPropW(copyButton,L"VarinLink",reinterpret_cast<HANDLE>(1));
@@ -709,9 +764,9 @@ extern "C" __declspec(dllexport) void __cdecl Progress(HWND parent, int size, wc
   styleChild(detailButton,0);
   makeControl(page,L"EDIT",L"",IDERROR,WS_TABSTOP|WS_VSCROLL|ES_MULTILINE|ES_READONLY,
               30,128,361,150,bodyFont);
-  HWND progress = GetDlgItem(page, 1004);
-  move(progress, 30, 282, 361, 5);
-  SendMessageW(progress, PBM_SETMARQUEE, TRUE, 0);
+  HWND progress = makeControl(page,PROGRESS_CLASSW,L"",IDPROGRESS,WS_VISIBLE,30,282,361,7,bodyFont);
+  SendMessageW(progress, PBM_SETRANGE32, 0, 100);
+  SetWindowSubclass(progress,progressProc,1,0);
   ShowWindow(GetDlgItem(parent, IDBACK), SW_HIDE);
   ShowWindow(GetDlgItem(parent, IDOK), SW_HIDE);
   EnableWindow(GetDlgItem(parent,IDFRAMECLOSE),IsWindowEnabled(GetDlgItem(parent,IDCANCEL)));
@@ -722,7 +777,6 @@ extern "C" __declspec(dllexport) void __cdecl Stage(HWND, int size, wchar_t*, St
   HWND page = reinterpret_cast<HWND>(wcstoull(call.pop().c_str(), nullptr, 0));
   const auto stage = static_cast<WPARAM>(_wtoi(call.pop().c_str()));
   SendMessageW(page, stepMessage, stage, 0);
-  SendDlgItemMessageW(page, 1004, PBM_SETMARQUEE, TRUE, 0);
 }
 static std::wstring windowText(HWND window) {
   std::wstring text(GetWindowTextLengthW(window)+1, L'\0');
@@ -779,10 +833,8 @@ static std::wstring systemError(DWORD code) {
 extern "C" __declspec(dllexport) void __cdecl Extract(HWND parent, int size, wchar_t*, Stack** stack, void*) {
   Call call{size, stack};
   const auto executable = call.pop(), archive = call.pop(), destination = call.pop();
-  HWND progress = reinterpret_cast<HWND>(wcstoull(call.pop().c_str(), nullptr, 0));
-  HWND status = reinterpret_cast<HWND>(wcstoull(call.pop().c_str(), nullptr, 0));
-  SendMessageW(GetParent(progress), stepMessage, 1, 0);
-  SetWindowTextW(status, L"");
+  HWND page = reinterpret_cast<HWND>(wcstoull(call.pop().c_str(), nullptr, 0));
+  SendMessageW(page, stepMessage, Extracting, 0);
   Handle reader, writer, input, job, process, thread;
   SECURITY_ATTRIBUTES security{sizeof(security), nullptr, TRUE};
   DWORD code = 0;
@@ -819,7 +871,7 @@ extern "C" __declspec(dllexport) void __cdecl Extract(HWND parent, int size, wch
     call.push(systemError(code)); call.push(std::to_wstring(code)); return;
   }
   std::string line, lastError;
-  int previous = -1;
+  int previous = 0;
   auto read = [&] {
     DWORD available = 0, count = 0;
     while (PeekNamedPipe(reader.value, nullptr, 0, nullptr, &available, nullptr) && available) {
@@ -842,11 +894,9 @@ extern "C" __declspec(dllexport) void __cdecl Extract(HWND parent, int size, wch
             while (start && line[start-1] >= '0' && line[start-1] <= '9') --start;
             if (start < line.size()-1 && line.size()-start <= 4 && line.find_first_not_of(" \t") == start) {
               int percent = std::stoi(line.substr(start, line.size()-start-1));
-              if (percent >= 0 && percent <= 100 && percent != previous) {
-                if (previous < 0) SendMessageW(progress, PBM_SETMARQUEE, FALSE, 0);
+              if (percent > previous && percent <= 100) {
                 previous = percent;
-                SendMessageW(progress, PBM_SETRANGE32, 0, 100); SendMessageW(progress, PBM_SETPOS, percent, 0);
-                SetWindowTextW(status, (std::to_wstring(percent) + L"%").c_str());
+                SendMessageW(page, progressMessage, Extracting, percent);
               }
             }
           }
@@ -874,7 +924,23 @@ extern "C" __declspec(dllexport) void __cdecl Extract(HWND parent, int size, wch
   call.push(detail); call.push(std::to_wstring(code));
 }
 
-static void removeTree(const std::wstring& path, DWORD& failure, std::wstring& failedPath) {
+struct RemovalProgress {
+  HWND page = nullptr;
+  uint64_t total = 0, completed = 0;
+  int last = 0;
+
+  void report(int percent) {
+    if (page && percent > last) {
+      last = percent;
+      PostMessageW(page, progressMessage, Removing, percent);
+    }
+  }
+  void advance() {
+    if (total) report(static_cast<int>(std::min<uint64_t>(99, ++completed * 100 / total)));
+  }
+};
+static void removeTree(const std::wstring& path, DWORD& failure, std::wstring& failedPath,
+                       RemovalProgress* progress = nullptr) {
   const DWORD attributes = GetFileAttributesW(path.c_str());
   if (attributes == INVALID_FILE_ATTRIBUTES) {
     DWORD error = GetLastError();
@@ -888,7 +954,7 @@ static void removeTree(const std::wstring& path, DWORD& failure, std::wstring& f
     if (search != INVALID_HANDLE_VALUE) {
       do {
         if (wcscmp(item.cFileName, L".") && wcscmp(item.cFileName, L".."))
-          removeTree(path + L"\\" + item.cFileName, failure, failedPath);
+          removeTree(path + L"\\" + item.cFileName, failure, failedPath, progress);
       } while (FindNextFileW(search, &item));
       DWORD error = GetLastError();
       FindClose(search);
@@ -902,6 +968,7 @@ static void removeTree(const std::wstring& path, DWORD& failure, std::wstring& f
     SetFileAttributesW(path.c_str(), attributes & ~FILE_ATTRIBUTE_READONLY);
   const BOOL removed = attributes & FILE_ATTRIBUTE_DIRECTORY ? RemoveDirectoryW(path.c_str()) : DeleteFileW(path.c_str());
   if (!removed && !failure) { failure = GetLastError(); failedPath = path; }
+  if (removed && progress) progress->advance();
 }
 extern "C" __declspec(dllexport) void __cdecl RemoveData(HWND, int size, wchar_t*, Stack** stack, void*) {
   Call call{size, stack};

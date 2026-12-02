@@ -1,8 +1,7 @@
 !ifndef VARIN_INSTALLER_EXTRACT_INCLUDED
 !define VARIN_INSTALLER_EXTRACT_INCLUDED
 
-Var VarinProgressBar
-Var VarinProgressStatus
+Var VarinProgressPage
 !ifndef BUILD_UNINSTALLER
   !define /ifndef VARIN_INSTALLER_UI_DIR "${__FILEDIR__}\installer-tools"
   !addplugindir /x86-unicode "${VARIN_INSTALLER_UI_DIR}"
@@ -24,7 +23,7 @@ Var VarinProgressStatus
     Push $R0
     Push $R2
   varin_extract_retry:
-    VarinSetup::Extract "$PLUGINSDIR\varin-7za.exe" "$R1" "$OUTDIR" "$VarinProgressBar" "$VarinProgressStatus"
+    VarinSetup::Extract "$PLUGINSDIR\varin-7za.exe" "$R1" "$OUTDIR" "$VarinProgressPage"
     Pop $R0
     Pop $R2
     StrCmp $R0 "0" varin_extract_done

@@ -12,6 +12,7 @@ Var VarinWorkspaceInstalled
 
 !macro customInstall
   Call VarinInstallWorkspaceComponent
+  VarinSetup::Stage "$VarinProgressPage" 4
 !macroend
 
 !macro VarinWorkspaceFunctions

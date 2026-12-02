@@ -55,7 +55,6 @@ Var VarinMuted
 Var VarinSurface
 Var VarinPrimary
 Var VarinOnPrimary
-Var VarinProgressPage
 Var VarinProgressTitle
 Var VarinProgressDescription
 !include "${__FILEDIR__}\installer-extract.nsh"
@@ -124,22 +123,15 @@ Var VarinProgressDescription
   FunctionEnd
   Function ${PREFIX}VarinProgressShow
     FindWindow $VarinProgressPage "#32770" "" $HWNDPARENT
-    GetDlgItem $VarinProgressBar $VarinProgressPage 1004
-    GetDlgItem $VarinProgressStatus $VarinProgressPage 1006
     !if "${PREFIX}" == "un."
-      VarinSetup::Progress "$VarinProgressPage" "$VarinProgressTitle" "$(VarinDetails)" "$(VarinHideDetails)" "$(VarinLogTitle)" "$(VarinCopyDetails)" "$VarinProgressDescription" "" "" ""
+      VarinSetup::Progress "$VarinProgressPage" "$VarinProgressTitle" "$(VarinDetails)" "$(VarinHideDetails)" "$(VarinLogTitle)" "$(VarinCopyDetails)" "$VarinProgressDescription" "" "" "" "0"
     !else
       StrCpy $0 ""
       ${If} $VarinWorkspaceChoice == "${BST_CHECKED}"
         StrCpy $0 "$(VarinWinFsp)"
       ${EndIf}
-      VarinSetup::Progress "$VarinProgressPage" "$VarinProgressTitle" "$(VarinDetails)" "$(VarinHideDetails)" "$(VarinLogTitle)" "$(VarinCopyDetails)" "$VarinProgressDescription" "$(VarinExtracting)" "$(VarinFinalizing)" "$0"
+      VarinSetup::Progress "$VarinProgressPage" "$VarinProgressTitle" "$(VarinDetails)" "$(VarinHideDetails)" "$(VarinLogTitle)" "$(VarinCopyDetails)" "$VarinProgressDescription" "$(VarinExtracting)" "$(VarinFinalizing)" "$0" "$VarinIsUpgrade"
     !endif
-  FunctionEnd
-  Function ${PREFIX}VarinProgressLeave
-    ; Stop the custom timer on both success and abort, before NSIS leaves or
-    ; retains the instfiles page. Completion is owned by NSIS, not bar position.
-    SendMessage $VarinProgressBar ${PBM_SETMARQUEE} 0 0
   FunctionEnd
 !macroend
 
@@ -169,7 +161,6 @@ Var VarinProgressDescription
     Page custom VarinReadyCreate VarinReadyLeave
     !insertmacro VarinWorkspaceFunctions
     !define MUI_PAGE_CUSTOMFUNCTION_SHOW VarinProgressShow
-    !define MUI_PAGE_CUSTOMFUNCTION_LEAVE VarinProgressLeave
     !insertmacro MUI_PAGE_INSTFILES
     Page custom VarinFinishCreate VarinFinishLeave
   !else
@@ -179,7 +170,6 @@ Var VarinProgressDescription
     !insertmacro PAGE_INSTALL_MODE
     UninstPage custom un.VarinReadyCreate un.VarinReadyLeave
     !define MUI_PAGE_CUSTOMFUNCTION_SHOW un.VarinProgressShow
-    !define MUI_PAGE_CUSTOMFUNCTION_LEAVE un.VarinProgressLeave
     !insertmacro MUI_UNPAGE_INSTFILES
     UninstPage custom un.VarinFinishCreate
   !endif
