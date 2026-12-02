@@ -1,6 +1,7 @@
 !ifndef BUILD_UNINSTALLER
 !define VARIN_INSTALLER_LICENSE "${__FILEDIR__}\..\..\..\LICENSE"
 !include "${__FILEDIR__}\installer-directory.nsh"
+Var VarinWorkspaceCheckbox
 
 !macro customInit
   StrCpy $VarinShortcut "${BST_CHECKED}"

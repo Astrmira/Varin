@@ -6,9 +6,22 @@
 !include "${__FILEDIR__}\workspace-component\component.nsh"
 !define VARIN_WINFSP_MSI "${__FILEDIR__}\workspace-component\${VARIN_WINFSP_FILE}"
 Var VarinWorkspaceChoice
-Var VarinWorkspaceCheckbox
 Var VarinWorkspaceResult
 Var VarinWorkspaceInstalled
+
+!macro VarinWorkspaceExec RESULT PROGRAM VERB ARGUMENTS
+  Push $R0
+  Push $R1
+  ${StdUtils.ExecShellWaitEx} $R0 $R1 "${PROGRAM}" "${VERB}" '${ARGUMENTS}'
+  ${If} $R0 == "ok"
+    ${StdUtils.WaitForProcEx} $R0 $R1
+    StrCpy ${RESULT} "$R0"
+  ${Else}
+    StrCpy ${RESULT} "$R0: $R1"
+  ${EndIf}
+  Pop $R1
+  Pop $R0
+!macroend
 
 !macro customInstall
   Call VarinInstallWorkspaceComponent
@@ -59,13 +72,7 @@ Function VarinInstallWorkspaceComponent
   DetailPrint "$(VarinWinFsp)"
   InitPluginsDir
   File "/oname=$PLUGINSDIR\${VARIN_WINFSP_FILE}" "${VARIN_WINFSP_MSI}"
-  ${StdUtils.ExecShellWaitEx} $0 $1 "$SYSDIR\msiexec.exe" "runas" '/i "$PLUGINSDIR\${VARIN_WINFSP_FILE}" /passive /norestart'
-  ${If} $0 == "ok"
-    ${StdUtils.WaitForProcEx} $0 $1
-    StrCpy $VarinWorkspaceResult "$0"
-  ${Else}
-    StrCpy $VarinWorkspaceResult "$0: $1"
-  ${EndIf}
+  !insertmacro VarinWorkspaceExec $VarinWorkspaceResult "$SYSDIR\msiexec.exe" "runas" '/i "$PLUGINSDIR\${VARIN_WINFSP_FILE}" /passive /norestart'
   DetailPrint "WinFsp: $VarinWorkspaceResult"
 varin_workspace_done:
 FunctionEnd

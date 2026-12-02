@@ -7,11 +7,10 @@ import { promisify } from 'node:util';
 import path from 'node:path';
 import os from 'node:os';
 import { fileURLToPath } from 'node:url';
-import { prepareWorkspaceComponent } from './prepare-workspace-component.mjs';
 
 const require = createRequire(import.meta.url);
-test('workspace page compiles in every installer language and reads real child exit codes without installing WinFsp', { skip: process.platform !== 'win32' }, async () => {
-  await prepareWorkspaceComponent();
+test('workspace install hook compiles in every installer language and reads real child exit codes without installing WinFsp', { skip: process.platform !== 'win32' }, async () => {
+  const installerTools = await require('./prepare-installer-tool.cjs').prepare();
   const builder = createRequire(require.resolve('electron-builder'));
   builder('app-builder-lib');
   const library = createRequire(builder.resolve('app-builder-lib'));
@@ -44,10 +43,13 @@ test('workspace page compiles in every installer language and reads real child e
     await writeFile(script, '\uFEFF' + [
       'Unicode true', 'RequestExecutionLevel user', 'SilentInstall silent', 'SetCompress off', 'Name "Varin component compile check"',
       `!addincludedir "${native(includeDirectory)}"`, `!addplugindir /x86-unicode "${native(pluginDirectory)}"`,
+      `!addplugindir /x86-unicode "${native(installerTools)}"`,
       `OutFile "${native(output)}"`, '!include "MUI2.nsh"', '!include "LogicLib.nsh"', '!include "FileFunc.nsh"', '!include "nsDialogs.nsh"',
-      'Var VarinPage', '!macro VarinPageHeader TITLE SUBTITLE', 'nsDialogs::Create 1018', 'Pop $VarinPage', '${NSD_CreateLabel} 0 0 100% 12% "${TITLE}"', 'Pop $0', '!macroend',
-      'Function VarinStylePage', 'FunctionEnd', `!include "${native(include)}"`, '!insertmacro VarinWorkspaceFunctions',
-      'Page custom VarinWorkspaceCreate VarinWorkspaceLeave', '!insertmacro MUI_PAGE_INSTFILES', 'Section',
+      'Var VarinIsUpgrade', 'Var VarinProgressPage',
+      `!include "${native(path.join(installerTools, 'installer-generated.nsh'))}"`,
+      `!include "${native(include)}"`, '!insertmacro VarinWorkspaceFunctions',
+      '!insertmacro MUI_PAGE_INSTFILES', 'Section',
+      'StrCpy $VarinIsUpgrade "0"', 'StrCpy $VarinProgressPage "0"', '!insertmacro customInstall',
       `FileOpen $9 "${native(receipt)}" w`,
       'StrCpy $R0 "preserved-0"', 'StrCpy $R1 "preserved-1"',
       ...[0, 3010, 1603].flatMap(code => [
