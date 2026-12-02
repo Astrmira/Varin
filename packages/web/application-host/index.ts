@@ -384,6 +384,7 @@ import { clearAppImageArgv0FromProcessEnv } from './lib/platform/inherited-env.j
 import { pathLooksUserConfigured, mergePathValues } from './lib/platform/path-utils.js';
 import { createProjectDirectoryRuntime } from './lib/platform/project-directory-runtime.js';
 import { projectHostActivity, registerHostActivityRoute } from './lib/lifecycle/host-activity.js';
+import { HostObservability, registerHostMetricsRoute } from './lib/lifecycle/host-observability.js';
 import { startSupervisorInbox } from './lib/lifecycle/supervisor-inbox.js';
 import { createInboxReplayAuth, requestInboxReplayProof } from './lib/lifecycle/user-inbox-auth.js';
 import { INBOX_RECONCILE_PATH } from './lib/lifecycle/user-inbox-wire.js';
@@ -677,18 +678,21 @@ async function main(options: StartWebUiServerOptions = {}): Promise<WebUiServerC
   if (hostDrainFailed) throw new Error('The previous Varin Host did not stop. Restart the process before starting it again.');
   starting = true;
   const resources = createHostResources();
+  const observability = HostObservability.fromEnvironment('host');
+  const startup = observability?.startup();
   try {
-    return await startHost(options, resources);
+    return await startHost(options, resources, observability, startup);
   } catch (error) {
+    startup?.finish('failed');
     if (!resources.empty && !resources.closing) {
       isShuttingDown = true;
       const deadline = new ShutdownDeadline(SHUTDOWN_TIMEOUT_MS);
       try {
         await resources.stop(deadline);
-        reportShutdownOutcome(deadline);
+        reportShutdownOutcome(deadline, undefined, observability);
       } catch (failure) {
         hostDrainFailed = true;
-        reportShutdownOutcome(deadline, failure);
+        reportShutdownOutcome(deadline, failure, observability);
       }
     }
     throw error;
@@ -697,7 +701,12 @@ async function main(options: StartWebUiServerOptions = {}): Promise<WebUiServerC
   }
 }
 
-async function startHost(options: StartWebUiServerOptions, resources: HostResources): Promise<WebUiServerController> {
+async function startHost(
+  options: StartWebUiServerOptions,
+  resources: HostResources,
+  observability: HostObservability | undefined,
+  startup: ReturnType<HostObservability['startup']> | undefined,
+): Promise<WebUiServerController> {
   hostEnvironment.capture();
   const deployment = await readDeploymentPolicy(process.env.VARIN_DEPLOYMENT_POLICY, VARIN_DATA_DIR);
   const denyLocalExecution = deployment?.execution?.mode === 'none'
@@ -705,7 +714,7 @@ async function startHost(options: StartWebUiServerOptions, resources: HostResour
     : undefined;
   const placement = denyLocalExecution ? { denyLocal: denyLocalExecution } : {};
   const providerOptions = deployment?.resourceProvider;
-  const resourceProvider = providerOptions ? await deploymentResourceProvider(providerOptions, VARIN_DATA_DIR) : undefined;
+  const resourceProvider = providerOptions ? await deploymentResourceProvider(providerOptions, VARIN_DATA_DIR, observability) : undefined;
   const providerLeases = resourceProvider && deployment?.extensions?.brokeredTransport === 'sandbox'
     ? createProviderLeaseOwner(resourceProvider, () => console.warn('[ResourceProvider] A resource lease could not be renewed or released'))
     : undefined;
@@ -720,7 +729,7 @@ async function startHost(options: StartWebUiServerOptions, resources: HostResour
   }
   const localPark = !managedLifecycle && gatewayOnly && process.env[SUPERVISOR_PARKING] === '1'
     && validSupervisorLaunch(supervisorLaunch) && process.connected && process.send;
-  const parkIngress = localPark || managedLifecycle ? createParkIngress() : undefined;
+  const parkIngress = localPark || managedLifecycle ? createParkIngress(Boolean(observability)) : undefined;
   const sandboxRelay = localPark && providerLeases ? new SandboxRelayClient() : undefined;
   if (sandboxRelay) resources.own("sandboxRelay.close", sandboxRelay.close);
   const authenticateInboxReplay = parkIngress
@@ -1123,6 +1132,7 @@ async function startHost(options: StartWebUiServerOptions, resources: HostResour
     error => console.error('[Context] Message time configuration failed', error));
   kernelClient = createKernelClient({
     hostId: extensionRuntime.services.hostId,
+    ...(observability && { observability }),
     storageRoot: path.join(VARIN_DATA_DIR, 'kernel', extensionRuntime.services.hostId),
     buildVersion: VARIN_VERSION,
     kernelBuildIdentity: VARIN_VERSION,
@@ -1135,7 +1145,9 @@ async function startHost(options: StartWebUiServerOptions, resources: HostResour
     onExit: (error) => console.error('[VarinKernel] Kernel process exited:', error.message),
   });
   resources.own("kernelClient?.close", deadline => kernelClient?.close(deadline));
+  startup?.enter('kernel');
   await kernelClient.start();
+  startup?.enter('assembly');
   if (cacheRoot) await relocateModelCaches(VARIN_DATA_DIR, cacheRoot);
   await kernelClient.agentRuntimeRequest('runtime.principals.initialize', {
     ownerPrincipalId: await hostPrincipals().ownerId(), claimLegacy: gatewayOnly || uiAuthController.enabled,
@@ -3449,10 +3461,19 @@ async function startHost(options: StartWebUiServerOptions, resources: HostResour
     knowledgeRequests: activeKnowledgeStorageRequests,
     installingComponent: localKnowledgeComponent.installing,
   }, signal);
-  registerHostActivityRoute(app, uiAuthController.requireAuth, async request => {
+  const authorizeHostDiagnostics = async (request: Request) => {
     const auth = await uiAuthController!.resolveRequestAuth(request, { allowUrlToken: false });
     return typeof auth?.principalId === 'string' && await hostPrincipals().isOwner(auth.principalId);
-  }, getHostActivity);
+  };
+  registerHostActivityRoute(app, uiAuthController.requireAuth, authorizeHostDiagnostics, getHostActivity);
+  if (observability) registerHostMetricsRoute(app, observability, uiAuthController.requireAuth, authorizeHostDiagnostics, async () => {
+    const acceptsWork = () => ready && !isShuttingDown && kernelClient.isReady;
+    const admission = acceptsWork()
+      ? await agentRuntime.status(AbortSignal.timeout(2000)).then(status => status.admission, () => undefined)
+      : undefined;
+    return { ready: acceptsWork(), observations: httpObservationDrain.count(), provider: managedRemoteTargets.providerActivity(),
+      ...(admission && { admission }) };
+  });
 
 
   await platformRoutesRuntime.registerRoutes(app, {
@@ -3666,11 +3687,11 @@ async function startHost(options: StartWebUiServerOptions, resources: HostResour
       stopTask = (async () => {
         await resources.stop(deadline);
         if (!validParkCheckpoint) throw new Error('Catalog advanced during Host parking');
-        reportShutdownOutcome(deadline);
+        reportShutdownOutcome(deadline, undefined, observability);
         if (shutdownOptions.exitProcess) process.exit(0);
       })().catch(error => {
         if (!resources.empty) hostDrainFailed = true;
-        reportShutdownOutcome(deadline, error);
+        reportShutdownOutcome(deadline, error, observability);
         if (shutdownOptions.exitProcess) process.exit(1);
         throw error;
       }).finally(() => {
@@ -3685,6 +3706,7 @@ async function startHost(options: StartWebUiServerOptions, resources: HostResour
   try {
     await botService.reconcile();
     if (isShuttingDown) throw new Error('Application Host stopped during startup');
+    startup?.enter('listeners');
     listenersStarting = startupPipelineRuntime.run(listenerOptions).then(started => {
       startupResult = started;
       terminalRuntime = started.terminalRuntime;
@@ -3698,9 +3720,14 @@ async function startHost(options: StartWebUiServerOptions, resources: HostResour
     terminalCommandSubscription = started.terminalRuntime.subscribeCommands(record => {
       void terminalCommandProjector.project(record);
     });
-    const calendarStartup = scheduledTasksRuntime.start().catch((error) => {
-      console.warn('[ScheduledTasks] Failed to start runtime:', error?.message || error);
-    });
+    startup?.enter('calendar');
+    const calendarStartup = scheduledTasksRuntime.start().then(
+      () => startup?.finish('success'),
+      (error) => {
+        startup?.finish('failed');
+        console.warn('[ScheduledTasks] Failed to start runtime:', error?.message || error);
+      },
+    );
     if (isShuttingDown) throw new Error('Application Host stopped during startup');
     if (!gatewayOnly) {
       void relayService.reconcile();
@@ -3708,6 +3735,7 @@ async function startHost(options: StartWebUiServerOptions, resources: HostResour
       relayReconcileTimer.unref();
     }
     ready = true;
+    startup?.ready();
     started.announceReady();
     // Calendar discovery can walk project files. The HTTP listener is usable
     // now, while parking is enabled only after calendar discovery settles.

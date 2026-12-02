@@ -7,6 +7,7 @@ import { DatabaseSync } from 'node:sqlite';
 import { expect, test, vi } from 'vitest';
 import { openSupervisorGateway } from './supervisor-gateway.js';
 import { SupervisorUserInbox } from './user-inbox.js';
+import { HOST_METRICS_PATH, HostObservability, SUPERVISOR_METRICS_PATH } from './host-observability.js';
 
 test('the stable gateway wakes only for foreground demand and forwards the original write once', async () => {
   const gateway = await openSupervisorGateway(0);
@@ -26,20 +27,53 @@ test('the stable gateway wakes only for foreground demand and forwards the origi
     const mint = await fetch(endpoint + '/auth/url-token?observation=1', { method: 'POST' });
     expect(mint.status).toBe(503);
     await mint.body?.cancel();
-    expect(await gateway.hasDemand()).toBe(false);
+    expect(await gateway.demandSource()).toBeUndefined();
     const pending = fetch(endpoint + '/api/threads/submit', {
       method: 'POST', body: 'first-input', headers: { Authorization: 'Bearer test-client' },
     });
-    await expect.poll(() => gateway.hasDemand()).toBe(true);
+    await expect.poll(() => gateway.demandSource()).toBe('foreground');
     expect(requests).toEqual([]);
     gateway.setTarget((owner.address() as AddressInfo).port);
     expect((await pending).status).toBe(201);
     expect(requests).toEqual([{ url: '/api/threads/submit', authorization: 'Bearer test-client', method: 'POST', body: 'first-input' }]);
-    await expect.poll(() => gateway.hasDemand()).toBe(false);
+    await expect.poll(() => gateway.demandSource()).toBeUndefined();
   } finally {
     await gateway.close();
     owner.closeAllConnections();
     await new Promise<void>(resolve => owner.close(() => resolve()));
+  }
+});
+
+test('owner scrapes report supervisor activity while the Host stays asleep', async () => {
+  const directory = await mkdtemp(path.join(tmpdir(), 'varin-metrics-'));
+  const inbox = new SupervisorUserInbox(directory);
+  const write = vi.fn();
+  const telemetry = new HostObservability('supervisor', write);
+  const gateway = await openSupervisorGateway(0, {
+    inbox, authenticate: async auth => auth === 'Bearer owner' ? { principalId: 'private-principal', clientId: 'private-client' } : null,
+  }, telemetry);
+  const origin = 'http://127.0.0.1:' + gateway.port;
+  try {
+    telemetry.record('wake', 'scheduled', 'success', performance.now());
+    const denied = await fetch(origin + SUPERVISOR_METRICS_PATH + '?token=owner');
+    expect(denied.status).toBe(401);
+    await denied.body?.cancel();
+    const response = await fetch(origin + SUPERVISOR_METRICS_PATH, { headers: { Authorization: 'Bearer owner' } });
+    expect(response.headers.get('content-type')).toContain('application/openmetrics-text');
+    const body = await response.text();
+    expect(body).toContain('varin_operation_duration_seconds_count{operation="wake",stage="scheduled",outcome="success"} 1');
+    expect(body).toContain('varin_supervisor_host_routable{component="host"} 0');
+    expect(body).not.toContain('private-principal');
+    expect(body.endsWith('# EOF\n')).toBe(true);
+    expect(JSON.parse(write.mock.calls[0]![0])).toMatchObject({ event: 'wake', component: 'supervisor', stage: 'scheduled' });
+    const host = await fetch(origin + HOST_METRICS_PATH, { headers: { Authorization: 'Bearer owner' } });
+    expect(host.status).toBe(503);
+    await host.body?.cancel();
+    expect(await gateway.demandSource()).toBeUndefined();
+  } finally {
+    await gateway.close();
+    inbox.close();
+    await rm(directory, { recursive: true, force: true });
   }
 });
 

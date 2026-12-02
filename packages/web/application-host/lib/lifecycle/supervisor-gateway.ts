@@ -8,6 +8,7 @@ import { pipeline } from 'node:stream/promises';
 import { createHash } from 'node:crypto';
 import { attachmentUploadIdentity } from '../kernel/attachment-upload-identity.js';
 import { InboxError, type InboxCommand, type IngressInbox } from './ingress-inbox.js';
+import { HOST_METRICS_PATH, OPENMETRICS_CONTENT_TYPE, SUPERVISOR_METRICS_PATH, type HostObservability } from './host-observability.js';
 import { rejectedInboxDraft } from './user-inbox-auth.js';
 import { inboxMethod, INBOX_ACTOR_HEADER, INBOX_RECONCILE_PATH, INBOX_REPLAY_HEADER, INBOX_REQUEST_BYTES, INBOX_STATUS_PATH,
   type InboxActor, type InboxResult } from './user-inbox-wire.js';
@@ -62,7 +63,7 @@ const replayHeaders = (replayProof: string, entry: InboxActor) => ({
 function passive(request: IncomingMessage): boolean {
   const method = request.method === 'HEAD' ? 'GET' : request.method ?? 'GET';
   const pathname = (request.url ?? '').split('?', 1)[0]!;
-  return (method === 'GET' && ['/live', '/health', OBSERVATION_WEBSOCKET_PATH, '/api/varin/realtime-proxy/sse'].includes(pathname)) ||
+  return (method === 'GET' && ['/live', '/health', HOST_METRICS_PATH, OBSERVATION_WEBSOCKET_PATH, '/api/varin/realtime-proxy/sse'].includes(pathname)) ||
     (method === 'POST' && request.url === '/auth/url-token?observation=1') ||
     isAllowedObservationRequest(method, pathname);
 }
@@ -76,7 +77,7 @@ function notification() {
 /** One loopback endpoint for the upstream gateway across Host generations.
  * App authentication remains at the Host. Waiting requests carry their
  * original headers and body and are forwarded at most once. */
-export async function openSupervisorGateway(port: number, durable?: DurableIngress) {
+export async function openSupervisorGateway(port: number, durable?: DurableIngress, observability?: HostObservability) {
   let target: number | undefined;
   let active = 0;
   let lastTraffic = performance.now();
@@ -195,6 +196,27 @@ export async function openSupervisorGateway(port: number, durable?: DurableIngre
     let url: URL;
     try { url = new URL(req.url ?? '/', 'http://localhost'); }
     catch { json(res, 400, { code: 'invalid-request-target' }); return; }
+    const read = req.method === 'GET' || req.method === 'HEAD';
+    if (read && url.pathname === SUPERVISOR_METRICS_PATH) {
+      if (!observability || !durable) { res.writeHead(404).end(); return; }
+      void (async () => {
+        if (!await durable.authenticate(req.headers.authorization)) {
+          json(res, 401, { code: 'unauthorized' });
+          return;
+        }
+        const pending = await durable.inbox.hasPending();
+        const body = observability.render([
+          { name: 'varin_supervisor_host_routable', help: 'Whether the supervised Host is ready for traffic.', label: 'component',
+            values: { host: Number(target !== undefined) } },
+          { name: 'varin_supervisor_pending_input', help: 'Whether the supervisor inbox has unsettled admissions.', label: 'component',
+            values: { inbox: Number(pending) } },
+        ]);
+        res.writeHead(200, { 'Content-Type': OPENMETRICS_CONTENT_TYPE, 'Cache-Control': 'no-store' }).end(req.method === 'HEAD' ? undefined : body);
+      })().catch(() => {
+        if (!res.destroyed && !res.headersSent) json(res, 503, { code: 'supervisor-metrics-unavailable' });
+      });
+      return;
+    }
     const method = req.method === 'POST' ? inboxMethod(url.pathname) : undefined;
     const cold = !target;
     const stagedUpload = method === 'attachments/upload' && Number(url.searchParams.get('byteLength')) <= INBOX_REQUEST_BYTES;
@@ -214,14 +236,14 @@ export async function openSupervisorGateway(port: number, durable?: DurableIngre
       });
       return;
     }
-    if (!target && passive(req)) {
-      const live = req.url === '/live';
+    const diagnostic = read && ['/health', '/live', HOST_METRICS_PATH].includes(url.pathname);
+    if (!target && (diagnostic || passive(req))) {
+      const live = url.pathname === '/live';
       res.writeHead(live ? 200 : 503, { 'Content-Type': 'application/json', 'Cache-Control': 'no-store' })
         .end(JSON.stringify(live ? { status: 'ok' } : { code: 'host-asleep' }));
       return;
     }
-    const health = ['GET', 'HEAD'].includes(req.method ?? '') && /^\/(?:health|live)(?:\?|$)/u.test(req.url ?? '');
-    const signal = health ? stopSignal.signal : enter(res);
+    const signal = diagnostic ? stopSignal.signal : enter(res);
     void prepare(req, signal).then(ready => {
       if (ready) return proxy(req, res);
       res.writeHead(503).end();
@@ -249,7 +271,7 @@ export async function openSupervisorGateway(port: number, durable?: DurableIngre
   return {
     port: (server.address() as AddressInfo).port,
     wake: signalDemand,
-    hasDemand: async () => active !== 0 || (await durable?.inbox.hasPending() ?? false),
+    demandSource: async () => active ? 'foreground' as const : await durable?.inbox.hasPending() ? 'input' as const : undefined,
     async waitForDemand(ms: number, signal: AbortSignal) {
       if (active || await durable?.inbox.hasPending()) return;
       const until = AbortSignal.any([signal, AbortSignal.timeout(ms)]);
@@ -265,9 +287,11 @@ export async function openSupervisorGateway(port: number, durable?: DurableIngre
         waiters = notification();
       }
       if (replaying || !durable || performance.now() < replayAfter) return;
+      let replayStartedAt: number | undefined;
       replaying = (async () => {
         if (!await durable.inbox.hasPending()) { inboxBacklog = false; return; }
         inboxBacklog = true;
+        replayStartedAt = observability ? performance.now() : undefined;
         await durable.inbox.replay(async entry => {
           const headers = replayHeaders(replayProof, entry.actor);
           const replaySignal = AbortSignal.any([signal, stopSignal.signal, AbortSignal.timeout(20_000)]);
@@ -333,7 +357,13 @@ export async function openSupervisorGateway(port: number, durable?: DurableIngre
           return result;
         }, AbortSignal.any([signal, stopSignal.signal]), () => { settled.resolve(); settled = notification(); });
         inboxBacklog = await durable.inbox.hasPending();
-      })().catch(() => { /* Durable entries remain pending and will be retried. */ })
+        if (replayStartedAt !== undefined) observability?.record('inbox_replay', 'batch',
+          inboxBacklog ? 'deferred' : 'success', replayStartedAt, inboxBacklog ? 'reconciliation_pending' : undefined);
+      })().catch(() => {
+        // Unsettled commands stay in the original durable inbox.
+        if (replayStartedAt !== undefined) observability?.record('inbox_replay', 'batch',
+          signal.aborted || stopSignal.signal.aborted ? 'cancelled' : 'failed', replayStartedAt, 'reconciliation_pending');
+      })
         .finally(() => {
           replayAfter = performance.now() + 2000;
           replaying = undefined;

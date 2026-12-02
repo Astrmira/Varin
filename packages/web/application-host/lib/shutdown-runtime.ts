@@ -1,3 +1,5 @@
+import type { HostObservability } from './lifecycle/host-observability.js';
+
 const MAX_TIMER_MS = 2_147_483_647;
 export const resolveShutdownTimeoutMs = (value: string | undefined): number => {
   if (value === undefined || !value.trim()) return 10_000;
@@ -53,7 +55,7 @@ export class ShutdownDeadline {
 }
 
 /** Fixed labels and timing only; never include owner identities, request bodies or causes. */
-export const reportShutdownOutcome = (deadline: ShutdownDeadline, error?: unknown): void => {
+export const reportShutdownOutcome = (deadline: ShutdownDeadline, error?: unknown, observability?: HostObservability): void => {
   const failure = error instanceof ShutdownIncompleteError ? error : undefined;
   const record = {
     outcome: error === undefined ? 'graceful' : 'incomplete',
@@ -62,7 +64,10 @@ export const reportShutdownOutcome = (deadline: ShutdownDeadline, error?: unknow
     elapsedMs: Math.round(performance.now() - deadline.startedAt),
     deadlineMs: deadline.timeoutMs,
   };
-  if (error === undefined) console.log('[Shutdown]', JSON.stringify(record));
+  if (observability) {
+    observability.record('shutdown', 'drain', error === undefined ? 'success' : 'failed', deadline.startedAt,
+      record.owner && record.reason ? `${record.owner}:${record.reason}` : undefined);
+  } else if (error === undefined) console.log('[Shutdown]', JSON.stringify(record));
   else console.error('[Shutdown]', JSON.stringify(record));
 };
 

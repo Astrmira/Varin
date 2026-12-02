@@ -30,6 +30,7 @@ services:
       VARIN_WORKSPACE_ROOT: /home/varin/workspaces
       VARIN_HOST: ${VARIN_HOST:-0.0.0.0}
       VARIN_SHUTDOWN_TIMEOUT_MS: ${VARIN_SHUTDOWN_TIMEOUT_MS:-10000}
+      VARIN_HOST_OBSERVABILITY: ${VARIN_HOST_OBSERVABILITY:-0}
       # Port publishing makes UI authentication mandatory. Generate a value,
       # for example: VARIN_UI_PASSWORD="$(openssl rand -base64 24)" docker compose up -d
       VARIN_UI_PASSWORD: ${VARIN_UI_PASSWORD:?Set VARIN_UI_PASSWORD before exposing Varin through Docker}

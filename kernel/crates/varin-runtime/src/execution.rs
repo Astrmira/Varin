@@ -3863,6 +3863,7 @@ pub(crate) fn generate_model<P: Persistence + ?Sized, M: ModelProvider + ?Sized>
             persistence.observe_generation(run_id, owner_generation, &snapshot.view.request_id, None);
         }
         let metrics = meter.finish(&usage);
+        crate::generation_metrics::report_generation(&snapshot.view.binding.provider_family, &metrics, &result);
         persistence.observe_generation_metrics(run_id, owner_generation, &snapshot.view.request_id, metrics.clone());
         progress.emit(run_id, &snapshot.view.request_id, ExecutionEvent::Generation(metrics));
         (items, deltas, usage, result)

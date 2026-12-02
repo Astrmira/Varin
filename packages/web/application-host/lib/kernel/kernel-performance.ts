@@ -21,23 +21,35 @@ class LatencyHistogram {
   snapshot() { return {count: this.count, totalMs: this.totalMs, maxMs: this.maxMs, p50Ms: this.percentile(0.5), p95Ms: this.percentile(0.95)}; }
 }
 export interface KernelRequestMeasurement { admitted(): void; finished(disconnected?: boolean): void }
+type Report = (waitMs: number, roundTripMs: number | undefined, disconnected: boolean) => void;
+
+export function measureKernelRequest(report: Report, onAdmitted?: (waitMs: number) => void): KernelRequestMeasurement {
+  const queued = performance.now();
+  let admitted: number | undefined;
+  let finished = false;
+  return {
+    admitted() { admitted = performance.now(); onAdmitted?.(admitted - queued); },
+    finished(disconnected = false) {
+      if (finished) return;
+      finished = true;
+      const now = performance.now();
+      report((admitted ?? now) - queued, admitted === undefined ? undefined : now - admitted, disconnected);
+    },
+  };
+}
+
 export class KernelPerformance {
   private readonly methods = new Map<string, {count: number; disconnected: number; wait: LatencyHistogram; roundTrip: LatencyHistogram}>();
-  start(method: string): KernelRequestMeasurement {
+  start(method: string, report?: Report): KernelRequestMeasurement {
     let metrics = this.methods.get(method);
     if (!metrics) { metrics = {count: 0, disconnected: 0, wait: new LatencyHistogram(), roundTrip: new LatencyHistogram()}; this.methods.set(method, metrics); }
     metrics.count++;
-    const entry = metrics, queued = performance.now();
-    let admitted: number | undefined, finished = false;
-    return {
-      admitted() { admitted = performance.now(); entry.wait.add(admitted - queued); },
-      finished(disconnected = false) {
-        if (finished) return;
-        finished = true;
-        if (disconnected) entry.disconnected++;
-        if (admitted !== undefined) entry.roundTrip.add(performance.now() - admitted);
-      },
-    };
+    const entry = metrics;
+    return measureKernelRequest((waitMs, roundTripMs, disconnected) => {
+      if (disconnected) entry.disconnected++;
+      if (roundTripMs !== undefined) entry.roundTrip.add(roundTripMs);
+      report?.(waitMs, roundTripMs, disconnected);
+    }, waitMs => entry.wait.add(waitMs));
   }
   snapshot() { return Object.fromEntries([...this.methods].map(([method, entry]) => [method, {count: entry.count, disconnected: entry.disconnected, windowWait: entry.wait.snapshot(), roundTrip: entry.roundTrip.snapshot()}])); }
   reset(): void { this.methods.clear(); }
