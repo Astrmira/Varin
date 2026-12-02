@@ -318,14 +318,10 @@ impl ReqwestTransport {
                     _ = cancel.cancelled() => None,
                     body = response.json::<Value>() => body.ok(),
                 };
-                if let Some(error) = body.as_ref().and_then(|body| body.get("error"))
-                    .filter(|error| error["code"] == "tool_use_failed") {
-                    let name = error["tool_name"].as_str().or_else(|| error.pointer("/failed_generation/name").and_then(Value::as_str));
-                    return Err(ModelFailure {
-                        tool_name: name.and_then(crate::tool_disclosure::diagnostic_tool_name),
-                        provider_request_id: request_id,
-                        ..failure("provider_tool_rejected", "The model service rejected the generated tool call.")
-                    });
+                if let Some(mut rejected) = body.as_ref().and_then(|body| body.get("error"))
+                    .and_then(tool_rejection) {
+                    rejected.provider_request_id = request_id;
+                    return Err(rejected);
                 }
                 // Keep the provider's diagnostic field, never the full response (HTML,
                 // request echoes, stack traces, etc.). Renderers display it as error text.
@@ -552,6 +548,7 @@ pub(super) fn validate_view(view: &RequestView, family: &str) -> Result<(), Exec
 /// Error messages are deliberately not copied: remote endpoints may echo sensitive input.
 /// Preserve a bounded machine code when it has the protocol's identifier shape.
 pub(super) fn provider_failure(error: &Value, fallback: &str) -> ModelFailure {
+    if let Some(rejected) = tool_rejection(error) { return rejected; }
     let code = error
         .get("code")
         .or_else(|| error.get("type"))
@@ -564,6 +561,32 @@ pub(super) fn provider_failure(error: &Value, fallback: &str) -> ModelFailure {
         })
         .unwrap_or(fallback);
     failure(code, "model provider reported a generation error")
+}
+
+fn tool_rejection(error: &Value) -> Option<ModelFailure> {
+    if error["code"] != "tool_use_failed" { return None; }
+    let name = |value: Option<&str>| value.and_then(crate::tool_disclosure::diagnostic_tool_name);
+    let generated = &error["failed_generation"];
+    let tool_name = name(error["tool_name"].as_str())
+        .or_else(|| name(generated["name"].as_str()))
+        .or_else(|| {
+            let raw = generated.as_str()?.trim_start();
+            let (name_in_tag, _) = raw.strip_prefix("<function=")?.split_once('>')?;
+            name(Some(name_in_tag))
+        })
+        .or_else(|| {
+            let generated: Value = serde_json::from_str(generated.as_str()?).ok()?;
+            name(generated["name"].as_str().or_else(|| generated.pointer("/function/name").and_then(Value::as_str)))
+        })
+        .or_else(|| {
+            let (_, rest) = error["message"].as_str()?.split_once("attempted to call tool '")?;
+            let (tool, _) = rest.split_once("' which was not in request.tools")?;
+            name(Some(tool))
+        });
+    Some(ModelFailure {
+        tool_name,
+        ..failure("provider_tool_rejected", "The model service rejected the generated tool call.")
+    })
 }
 
 /// Trusted configuration names environment variables; the model may only select a registered ref.

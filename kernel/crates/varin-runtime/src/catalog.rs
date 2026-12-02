@@ -277,6 +277,13 @@ fn initialize_metadata(
         reference_id INTEGER NOT NULL REFERENCES model_references(id) ON DELETE CASCADE,
         PRIMARY KEY(branch_id,file_key)
     ); CREATE INDEX IF NOT EXISTS branch_file_observations_reference ON branch_file_observations(reference_id)")?;
+    tx.execute_batch("CREATE TABLE IF NOT EXISTS history_file_observations (
+        history_id TEXT NOT NULL REFERENCES history(id) ON DELETE CASCADE,
+        file_key TEXT NOT NULL,
+        reference_id INTEGER NOT NULL REFERENCES model_references(id) ON DELETE CASCADE,
+        PRIMARY KEY(history_id,file_key)
+    ); CREATE INDEX IF NOT EXISTS history_file_observations_reference ON history_file_observations(reference_id);
+       CREATE INDEX IF NOT EXISTS history_file_observations_path ON history_file_observations(file_key)")?;
     // Derived lookup over the original descriptive events; no second matter/task state.
     tx.execute_batch("CREATE INDEX IF NOT EXISTS bot_matter_revisions ON events(subject,json_extract(data,'$.id'),cursor DESC) WHERE kind='bot.matter.updated'")?;
     tx.execute_batch("CREATE INDEX IF NOT EXISTS deleted_conversation_branches ON events(subject) WHERE kind='branch.deleted'")?;

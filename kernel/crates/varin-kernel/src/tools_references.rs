@@ -14,9 +14,10 @@ impl KernelToolExecutor {
         normalize_separators(&mut path);
         let seen = if let Some(catalog) = &self.resources.reference_catalog {
             let source = self.binding.source_selection().map_err(ExecutionError::from)?;
-            catalog.lock().map_err(|_|ExecutionError::new("resource_reference", "The reference Catalog is unavailable"))?
-                .latest_file_observation(&self.binding.run_id, &json!(source), &path)
-                .map_err(|error|ExecutionError::new("resource_reference", error.to_string()))?
+            let observed = catalog.lock().map_err(|_|ExecutionError::new("resource_reference", "The reference Catalog is unavailable"))?
+                .capture_file_observation(&self.binding.run_id, &json!(source), &path)
+                .map_err(|error|ExecutionError::new("resource_reference", error.to_string()))?;
+            observed.load().map_err(|error|ExecutionError::new("resource_reference", error.to_string()))?
         } else { None };
         if let Some(version) = seen.as_ref().and_then(|file| file["readVersion"].as_str()) {
             arguments["readVersion"] = json!(version);

@@ -211,7 +211,7 @@ impl ModelProvider for Provider {
             }
             2 if self.mode.starts_with("direct_") => {
                 assert!(request.view.history.iter().any(|item| matches!(&item.content,
-                    Content::Text { text } if text.starts_with("No tool in your previous response ran")
+                    Content::Text { text } if text.starts_with("The response you gave at this point was not accepted")
                         && text.contains(r#"tool_invoke({"name": "fixture_effect""#))));
                 Content::ToolCall { call: ToolCall {
                     call_id: "invoke-again".into(),

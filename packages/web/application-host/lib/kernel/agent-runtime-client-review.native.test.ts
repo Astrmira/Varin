@@ -301,11 +301,24 @@ it('requests one correction when the model service rejects tool generation', asy
   await f.runtimeClient.startRun(run.run_id);
   await expect.poll(async () => (await f.runtimeClient.run(run.run_id)).state, { timeout: 8_000 }).toBe('completed');
   expect(provider.requests).toHaveLength(2);
-  expect(JSON.stringify(provider.requests[1])).toContain('No tool in your previous response ran');
+  expect(JSON.stringify(provider.requests[1])).toContain('The model service did not accept the response you gave at this point');
+  expect(JSON.stringify(provider.requests[1])).toContain('Send the calls again');
   expect(JSON.stringify(provider.requests[1])).not.toContain('raw generated body must stay private');
-  const history = JSON.stringify(await f.runtimeClient.history('correction-branch'));
-  expect(history).toContain('Correction worked');
-  expect(history).not.toContain('No tool in your previous response ran');
+  const history = await f.runtimeClient.history('correction-branch');
+  expect(JSON.stringify(history)).toContain('Correction worked');
+  expect(history.some(item => item.source === 'environment' &&
+    JSON.stringify(item).includes('The model service did not accept the response you gave at this point'))).toBe(true);
+  expect(JSON.stringify(history)).not.toContain('Send the calls again');
+  const next = await f.runtimeClient.submit({
+    key: 'correction-followup', threadId: 'correction-thread', branchId: 'correction-branch',
+    expectedHead: history.at(-1)!.id, input: { text: 'follow up' }, configuration: provider.configuration,
+  });
+  await f.runtimeClient.startRun(next.run_id);
+  await expect.poll(async () => (await f.runtimeClient.run(next.run_id)).state, { timeout: 8_000 }).toBe('completed');
+  expect(provider.requests).toHaveLength(3);
+  const followup = JSON.stringify(provider.requests[2]);
+  expect(followup).toContain('The model service did not accept the response you gave at this point');
+  expect(followup).not.toContain('Send the calls again');
 }, 30_000);
 
 it.each([false,true])('model choice preserves the dispatched exchange and never falls back after preparation failure (invalid=%s)',async invalid=>{

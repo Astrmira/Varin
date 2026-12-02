@@ -115,6 +115,69 @@ fn idle_parents_are_activated_by_reports_and_cancelled_parents_only_keep_them() 
 }
 
 #[test]
+fn reports_arriving_around_activation_share_one_requester_run() {
+    use crate::execution::{ExecutionRecord, ToolCall};
+    let mut f = child_fixture::Fixture::new();
+    let first = f.accept();
+    f.settle_exchange();
+    let mut children = vec![first.clone()];
+    for index in 2..=3 {
+        let context = f.admit_policy_call(ToolCall {
+            name: "dispatch".into(), schema_version: "1".into(), call_id: format!("dispatch-{index}"),
+            arguments: serde_json::to_value(&f.input).unwrap(),
+        });
+        f.context = context.clone();
+        children.push(f.accept());
+        f.settle_policy_call(&context, "accepted");
+    }
+    f.db.commit_execution(&first.parent_run_id, f.db.epoch(), &ExecutionRecord::StateChanged {
+        state: RunState::Completed, waiting_on: None,
+    }).unwrap();
+    let deliver = |db: &mut Catalog, execution: &str| {
+        db.fail_child_preparation(execution, "source_unavailable").unwrap();
+        let report = db.pending_bot_reports().unwrap().remove(0);
+        let prepared = db.prepare_bot_report(report).unwrap().load().unwrap();
+        db.admit_message(prepared).unwrap().receipt.identity.message_id
+    };
+    let reports = [
+        deliver(&mut f.db, &children[0].execution_id),
+        deliver(&mut f.db, &children[1].execution_id),
+    ];
+    let activate = f.db.capture_request_activations().unwrap();
+    let mut prepared = activate.into_iter().filter(|a| reports.iter().any(|id| id == a.input_id()))
+        .map(|read| read.load().unwrap());
+    let super::super::activation::RequestActivationAdmission::Bound(run_id) =
+        f.db.admit_request_activation(prepared.next().unwrap()).unwrap() else { panic!("requester run") };
+    if let Some(competing) = prepared.next() {
+        assert!(matches!(f.db.admit_request_activation(competing).unwrap(), super::super::activation::RequestActivationAdmission::Stale));
+    }
+    f.db.commit_execution(&run_id, f.db.epoch(), &ExecutionRecord::StateChanged {
+        state: RunState::Runnable, waiting_on: None,
+    }).unwrap();
+    let advance = |db: &mut Catalog| {
+        let head = db.head(&first.parent_branch_id).unwrap();
+        let boundary = db.prepare_input_delivery(&run_id, db.epoch(), head.as_deref()).unwrap().load().unwrap();
+        db.admit_input_delivery(boundary).unwrap().unwrap();
+        db.head(&first.parent_branch_id).unwrap()
+    };
+    let head = advance(&mut f.db);
+    for (child, message) in children.iter().zip(reports.iter()) {
+        assert_eq!(visible_report(&f.db.db, head.as_deref(), &child.execution_id).unwrap().as_deref(), Some(message.as_str()));
+    }
+    let third = deliver(&mut f.db, &children[2].execution_id);
+    assert!(f.db.capture_request_activations().unwrap().iter().all(|a| a.input_id() != third));
+    let head = advance(&mut f.db);
+    assert_eq!(visible_report(&f.db.db, head.as_deref(), &children[2].execution_id).unwrap().as_deref(), Some(third.as_str()));
+    for message in reports.iter().chain(std::iter::once(&third)) {
+        let received: inputs::QueuedInputMetadata = record(&f.db.db, "input_queue", message).unwrap();
+        assert_eq!(received.run_id.as_deref(), Some(run_id.as_str()));
+    }
+    let root = f.root.clone();
+    drop(f);
+    std::fs::remove_dir_all(root).unwrap();
+}
+
+#[test]
 fn reopening_does_not_backfill_historical_reports_but_finishes_preupgrade_accepted_work() {
     let mut f=child_fixture::Fixture::new(); let child=f.accept(); f.settle_exchange();
     let root=f.root.clone(); drop(f.db);

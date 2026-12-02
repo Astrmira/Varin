@@ -573,6 +573,36 @@ fn http_status_preserves_retry_and_request_id_without_echoing_body() {
     assert_eq!(error.provider_request_id.as_deref(), Some("server-123"));
     assert!(!error.message.contains("secret prompt"));
 }
+
+#[test]
+fn groq_tool_rejections_in_http_and_chat_streams_explain_deferred_invocation() {
+    let body = json!({"error":{"code":"tool_use_failed","failed_generation":
+        "<function=browser_open>{\"url\":\"PRIVATE\"}</function>"}}).to_string();
+    let response = format!("HTTP/1.1 400 Bad Request\r\nContent-Type: application/json\r\nContent-Length: {}\r\nX-Request-ID: rejected-http\r\nConnection: close\r\n\r\n{body}", body.len());
+    let (endpoint, server) = loopback_response(response.into_bytes());
+    let http = ReqwestTransport::new(|| reqwest::Client::builder().no_proxy())
+        .stream(HttpRequest { endpoint: &endpoint, headers: reqwest::header::HeaderMap::new(), body: &json!({}).into() },
+            &CancellationToken::default(), &mut |_| Ok(false)).unwrap_err();
+    server.join().unwrap();
+    assert_eq!(http.provider_request_id.as_deref(), Some("rejected-http"));
+    let stream = chat::ChatProvider::new(chat_connection(vec![json!({"error":{
+        "code":"tool_use_failed","failed_generation": "{\"name\":\"browser_open\",\"arguments\":{\"url\":\"PRIVATE\"}}"
+    }})], true));
+    let sse = generate(&stream, chat::FAMILY).0.unwrap_err();
+    let mut request = view(chat::FAMILY);
+    let mut tool = request.binding.tools.remove(0);
+    tool.name = "browser_open".into();
+    request.binding.tools = crate::tool_disclosure::schemas();
+    request.binding.tools.push(tool);
+    for failure in [http, sse] {
+        assert_eq!(failure.code, "provider_tool_rejected");
+        assert_eq!(failure.tool_name.as_deref(), Some("browser_open"));
+        let advice = crate::tool_disclosure::correction(&failure, &request.binding.tools, None).unwrap();
+        assert!(advice.contains(r#"tool_invoke({"name": "browser_open""#));
+        assert!(!advice.contains("PRIVATE"));
+        assert!(!failure.message.contains("PRIVATE"));
+    }
+}
 #[test]
 fn http_schema_failure_retains_diagnostic_without_credentials_or_other_response_fields() {
     let body = json!({"error":{"message":"Invalid schema for function 'follow_up': type must be object. Bearer fixture-secret", "code":"invalid_request_error"}, "request":"private prompt"}).to_string();

@@ -1865,6 +1865,7 @@ pub trait Persistence: Send + Sync + 'static {
         owner_generation: u64,
         record: &ExecutionRecord,
         _request: Option<&RequestSnapshot>,
+        _correction: Option<&ConversationItem>,
     ) -> Result<(), ExecutionError> {
         self.commit(run_id, owner_generation, record)
     }
@@ -2303,7 +2304,8 @@ impl<
             recovered_decision = None;
         }
         let mut steps = input.completed_model_steps;
-        let mut tool_correction: Option<Arc<ConversationItem>> = None;
+        let mut correction_used = false;
+        let mut correcting_request = false;
         let mut interrupted_generation = false;
         macro_rules! finish {
             ($label:lifetime,$next:expr,$waiting:expr,$failure:expr $(,$rollback:expr)?)=>{{
@@ -2374,6 +2376,7 @@ impl<
                         .or(history_cursor);
                     history.extend(incoming.items);
                     if activating {
+                        correcting_request = false;
                         if let Some(committed_state) = &control_state {
                             // Active ingress invalidates an unexecuted decision, not the
                             // original durable action's completion or committed private state.
@@ -2893,7 +2896,14 @@ impl<
                         request_history.splice(prefix..prefix,
                             binding_context.iter().cloned().chain(deferred_roster.iter().cloned())
                                 .chain(goal.as_ref().and_then(|g| g.item.clone()).map(Arc::new)));
-                        request_history.extend(tool_correction.iter().cloned());
+                        if correcting_request {
+                            let id = format!("{}:tool-retry", binding.history_range.leaf_id.as_deref().unwrap_or(&input.run_id));
+                            request_history.push(Arc::new(ConversationItem {
+                                provenance: Provenance::EnvironmentFact { event_id: id.clone() },
+                                id, content: Content::Text { text: "Send the calls again.".into() },
+                                resource_activation: None, opaque: None,
+                            }));
+                        }
                         request_history
                     };
                     let request_history = project_request(&history, Some(&mut history_projection_reuse));
@@ -3035,6 +3045,7 @@ impl<
                             request_id: snapshot.view.request_id.clone(),
                         },
                         Some(&snapshot),
+                        None,
                     ) {
                         Ok(()) => {
                             // The durable checkpoint and its in-memory continuation are consumed
@@ -3111,6 +3122,19 @@ impl<
                     } else {
                         ModelOutcome::Interrupted
                     };
+                    let correction_text = if !stopping && !interrupted {
+                        result.as_ref().err().and_then(|failure| crate::tool_disclosure::correction(
+                            failure, &snapshot.view.binding.tools, snapshot.view.binding.direct_tools.as_deref(),
+                        ))
+                    } else { None };
+                    let correction_eligible = correction_text.is_some();
+                    let correction = correction_text.filter(|_| !correction_used).map(|text| {
+                            let id = format!("{}:tool-correction", snapshot.view.request_id);
+                            ConversationItem {
+                                provenance: Provenance::EnvironmentFact { event_id: id.clone() },
+                                id, content: Content::Text { text }, resource_activation: None, opaque: None,
+                            }
+                    });
                     self.persistence.commit_with_request(
                         &input.run_id,
                         input.owner_generation,
@@ -3128,6 +3152,7 @@ impl<
                             failure: result.as_ref().err().cloned(),
                         },
                         Some(&snapshot),
+                        correction.as_ref(),
                     )?;
                     if stopping {
                         continue 'agent;
@@ -3141,19 +3166,15 @@ impl<
                         Err(failure) => {
                             // No tool from a rejected exchange was dispatched. Give the model the
                             // real invocation contract in a fresh, normally prepared request.
-                            if let Some(text) = crate::tool_disclosure::correction(&failure,
-                                &snapshot.view.binding.tools, snapshot.view.binding.direct_tools.as_deref()) {
-                                if tool_correction.is_none() {
-                                    let id = format!("{}:tool-correction", snapshot.view.request_id);
-                                    tool_correction = Some(Arc::new(ConversationItem {
-                                        resource_activation: None, id: id.clone(),
-                                        provenance: Provenance::EnvironmentFact { event_id: id },
-                                        content: Content::Text { text },
-                                        opaque: None,
-                                    }));
-                                    policy_state = previous_policy_state;
-                                    continue 'agent;
-                                }
+                            if let Some(item) = correction {
+                                history_cursor = Some(item.id.clone());
+                                history.push(Arc::new(item));
+                                correction_used = true;
+                                correcting_request = true;
+                                policy_state = previous_policy_state;
+                                continue 'agent;
+                            }
+                            if correction_eligible {
                                 finish!('agent, RunState::Failed, None, Some(failure.into()));
                             }
                             let decision = retry_policy.decide(&(&failure).into(), retries_used);
@@ -3179,7 +3200,8 @@ impl<
                     };
                     break (snapshot, items, calls, reason);
                     };
-                    tool_correction = None;
+                    correction_used = false;
+                    correcting_request = false;
                     let committed: Vec<_> = items
                         .iter()
                         .map(|item| model_history_item(&snapshot.view.request_id, item))

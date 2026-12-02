@@ -3,6 +3,90 @@
 use super::*;
 use serde::Deserialize;
 
+fn file_receipt<'a>(value: &'a Value, tool: Option<&str>) -> Option<&'a Value> {
+    let is_file = |name| matches!(name, "file_read" | "file_write" | "file_edit");
+    match tool {
+        Some(name) if is_file(name) => Some(value),
+        Some("tool_invoke") | None if value["name"].as_str().is_some_and(is_file) => value.get("result"),
+        None => Some(value),
+        _ => None,
+    }
+}
+
+fn file_reference_ids(result: &Value) -> impl DoubleEndedIterator<Item = u64> + '_ {
+    // Native batch reads expose one observation per successful member.
+    std::iter::once(result)
+        .chain(result["files"].as_array().into_iter().flatten().filter_map(|entry| entry.get("result")))
+        .filter_map(|entry| match parse(entry["ref"].as_str()?).ok()? {
+            (ReferenceKind::File, number) => Some(number),
+            _ => None,
+        })
+}
+
+pub(super) fn record_file_observations(
+    tx: &Transaction<'_>,
+    history: &str,
+    run: &str,
+    tool: &str,
+    completion: &crate::execution::ToolCompletion,
+) -> Result<()> {
+    let crate::execution::ToolCompletion::Result { outcome: Outcome::Succeeded, content, .. } = completion else {
+        return Ok(());
+    };
+    let Some(result) = content.model_data.as_ref().and_then(|data| file_receipt(data, Some(tool))) else {
+        return Ok(());
+    };
+    for number in file_reference_ids(result) {
+        let number = sql_number(number)?;
+        let target: Option<String> = tx.query_row(
+            "SELECT m.target FROM model_references m JOIN model_reference_holders h ON h.reference_id=m.id
+             WHERE m.id=?1 AND m.kind='file' AND h.holder=?2", params![number, run], |r| r.get(0),
+        ).optional()?;
+        let Some(target) = target else { continue };
+        let target: Value = serde_json::from_str(&target)?;
+        if target["kind"] == "observation" {
+            let key = encode(&(&target["source"], &target["path"]))?;
+            tx.execute("INSERT INTO history_file_observations VALUES(?1,?2,?3)
+                ON CONFLICT(history_id,file_key) DO UPDATE SET reference_id=excluded.reference_id",
+                params![history, key, number])?;
+        }
+    }
+    Ok(())
+}
+
+pub struct FileObservationRead(FileObservationReadKind);
+enum FileObservationReadKind {
+    Current(Option<Value>),
+    Legacy {
+        receipts: Vec<String>,
+        targets: std::collections::HashMap<u64, String>,
+        content: crate::content::ContentStore,
+        _publication: crate::content::ContentPublication,
+    },
+}
+impl FileObservationRead {
+    /// Historic content I/O runs outside the Catalog owner.
+    pub fn load(self) -> Result<Option<Value>> {
+        let (receipts, targets, content, _publication) = match self.0 {
+            FileObservationReadKind::Current(value) => return Ok(value),
+            FileObservationReadKind::Legacy { receipts, targets, content, _publication } =>
+                (receipts, targets, content, _publication),
+        };
+        for receipt in receipts {
+            let (item, _) = content.load_stored_history_payload(&serde_json::from_str(&receipt)?, &|| false)?;
+            let Some(result) = item.pointer("/content/result/completion")
+                .filter(|result| result["outcome"] == "succeeded")
+                .and_then(|result| result.pointer("/content/model_data"))
+                .and_then(|result| file_receipt(result, None)) else { continue };
+            let target = file_reference_ids(result).rev().find_map(|number| targets.get(&number));
+            if let Some(target) = target {
+                return Ok(Some(serde_json::from_str(target)?));
+            }
+        }
+        Ok(None)
+    }
+}
+
 #[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(rename_all = "snake_case")]
 pub enum ReferenceKind {
@@ -601,25 +685,56 @@ impl Catalog {
             "INSERT OR IGNORE INTO model_reference_holders VALUES(?1,?2)",
             params![sql_number(number)?, holder],
         )?;
-        if kind == ReferenceKind::File {
-            let file: Value = serde_json::from_str(&target)?;
-            if file["kind"] == "observation" {
-                let key = encode(&(&file["source"], &file["path"]))?;
-                tx.execute("INSERT INTO branch_file_observations(branch_id,file_key,reference_id)
-                    SELECT branch_id,?2,?3 FROM runs WHERE id=?1
-                    ON CONFLICT(branch_id,file_key) DO UPDATE SET reference_id=excluded.reference_id",
-                    params![holder, key, sql_number(number)?])?;
-            }
-        }
         tx.commit()?;
         Ok(format!("{}:{number}", kind.prefix()))
     }
-    pub fn latest_file_observation(&self, run: &str, source: &Value, path: &str) -> Result<Option<Value>> {
+    pub fn capture_file_observation(&self, run: &str, source: &Value, path: &str) -> Result<FileObservationRead> {
         let key = encode(&(source, path))?;
-        self.db.query_row("SELECT m.target FROM runs r JOIN branch_file_observations f ON f.branch_id=r.branch_id
-                JOIN model_references m ON m.id=f.reference_id WHERE r.id=?1 AND f.file_key=?2",
-            params![run, key], |row| row.get::<_, String>(0)).optional()?
-            .map(|raw| serde_json::from_str(&raw).map_err(Into::into)).transpose()
+        let observed = self.db.query_row(
+            "WITH RECURSIVE lineage(id,parent,reference_id) AS (
+                SELECT h.id,h.parent,f.reference_id FROM runs r JOIN branches b ON b.id=r.branch_id
+                JOIN history h ON h.id=b.head LEFT JOIN history_file_observations f ON f.history_id=h.id AND f.file_key=?2
+                WHERE r.id=?1 AND EXISTS(SELECT 1 FROM history_file_observations WHERE file_key=?2)
+                UNION ALL
+                SELECT h.id,h.parent,f.reference_id FROM lineage l JOIN history h ON h.id=l.parent
+                LEFT JOIN history_file_observations f ON f.history_id=h.id AND f.file_key=?2
+                WHERE l.reference_id IS NULL
+            ) SELECT m.target FROM lineage l JOIN model_references m ON m.id=l.reference_id",
+            params![run, key], |row| row.get::<_, String>(0)).optional()?;
+        if let Some(raw) = observed {
+            return Ok(FileObservationRead(FileObservationReadKind::Current(Some(serde_json::from_str(&raw)?))));
+        }
+        // A pre-upgrade lookup is only needed for paths that the old live index recorded.
+        let legacy: bool = self.db.query_row(
+            "SELECT EXISTS(SELECT 1 FROM branch_file_observations WHERE file_key=?1)", [&key], |r| r.get(0),
+        )?;
+        if !legacy {
+            return Ok(FileObservationRead(FileObservationReadKind::Current(None)));
+        }
+        let mut receipts = self.db.prepare(
+            "WITH RECURSIVE lineage(id,parent,run_id,body,depth) AS (
+                SELECT h.id,h.parent,h.run_id,h.body,0 FROM runs r JOIN branches b ON b.id=r.branch_id
+                JOIN history h ON h.id=b.head WHERE r.id=?1
+                UNION ALL
+                SELECT h.id,h.parent,h.run_id,h.body,l.depth+1 FROM lineage l JOIN history h ON h.id=l.parent
+            ) SELECT json_extract(l.body,'$.content') FROM lineage l JOIN runs r ON r.id=l.run_id
+                JOIN branch_file_observations f ON f.branch_id=r.branch_id AND f.file_key=?2
+                WHERE json_extract(l.body,'$.source')='tool' ORDER BY l.depth",
+        )?;
+        let receipts = receipts.query_map(params![run, key], |r| r.get::<_, String>(0))?
+            .collect::<rusqlite::Result<Vec<_>>>()?;
+        let mut targets = self.db.prepare(
+            "SELECT id,target FROM model_references WHERE kind='file' AND json_extract(target,'$.kind')='observation'
+                AND json_extract(target,'$.path')=?1 AND target -> '$.source'=?2",
+        )?;
+        let targets = targets.query_map(params![path, encode(source)?], |r| Ok((read_number(r, 0)?, r.get::<_, String>(1)?)))?
+            .collect::<rusqlite::Result<std::collections::HashMap<_, _>>>()?;
+        if receipts.is_empty() || targets.is_empty() {
+            return Ok(FileObservationRead(FileObservationReadKind::Current(None)));
+        }
+        Ok(FileObservationRead(FileObservationReadKind::Legacy {
+            receipts, targets, content: self.content.clone(), _publication: self.content.begin_publication(),
+        }))
     }
     pub fn resolve_model_reference(
         &self,

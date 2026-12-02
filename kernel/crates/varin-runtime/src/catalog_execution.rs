@@ -85,6 +85,7 @@ fn safe_run_failure(failure: &ExecutionError) -> ExecutionError {
         "credential_required" | "credential_unavailable" | "credential_binding_required" | "invalid_credential_reference" | "credential_scope" | "invalid_credential_header" => (failure.code.as_str(), "The model credential could not be prepared for this request. Check the selected account and authentication settings."),
         "invalid_content_type" => ("invalid_content_type", "The model endpoint returned an unsupported response content type. Check the endpoint and API protocol."),
         "invalid_provider_event" | "invalid_provider_item" | "invalid_model_exchange" | "provider_family_mismatch" | "invalid_event_order" | "unsupported_content_delta" | "missing_stop_reason" | "unsupported_stop_reason" => (failure.code.as_str(), "The model response did not match the selected API protocol. Check the model endpoint and protocol settings."),
+        "unexpected_tool_call" => ("unexpected_tool_call", "The model returned a tool call for a request with tools disabled."),
         "invalid_tool_call" => ("invalid_tool_call", "The model returned a malformed tool call, such as a missing or duplicate call ID. No tools from this response were executed. Retry with a valid call to a registered function."),
         "invalid_tool_arguments" => ("invalid_tool_arguments", "The model returned invalid tool arguments. Arguments must be a JSON object matching the declared parameters. For tool_invoke, supply name and arguments; tool_describe provides parameter details when needed. This response's tools were not executed."),
         "provider_tool_rejected" => ("provider_tool_rejected", "The model service rejected a generated tool call. No tools from this response were executed."),
@@ -176,7 +177,7 @@ impl Persistence for Mutex<Catalog> {
             .map_err(policy_error)?;
         let projected_record = preparation.projected_record.take();
         let prepared = preparation
-            .write_projected(&record, projected_record.as_ref(), None)
+            .write_projected(&record, projected_record.as_ref(), None, None)
             .map_err(policy_error)?;
         let submitted = prepared.completion.clone();
         // Domain owners can publish their raw acceptance before the tool bridge adds its
@@ -814,7 +815,7 @@ impl Persistence for Mutex<Catalog> {
         epoch: u64,
         record: &ExecutionRecord,
     ) -> std::result::Result<(), ExecutionError> {
-        self.commit_with_request(run_id, epoch, record, None)
+        self.commit_with_request(run_id, epoch, record, None, None)
     }
 
     fn commit_with_request(
@@ -823,6 +824,7 @@ impl Persistence for Mutex<Catalog> {
         epoch: u64,
         record: &ExecutionRecord,
         live_request: Option<&RequestSnapshot>,
+        correction: Option<&ConversationItem>,
     ) -> std::result::Result<(), ExecutionError> {
         if let Some(request) = live_request {
             let request_id = match record {
@@ -844,7 +846,7 @@ impl Persistence for Mutex<Catalog> {
         // Hashing, body serialization and durable object I/O belong to the executing worker.
         // The publication lease keeps these objects alive until their metadata commits.
         let prepared = preparation
-            .and_then(|preparation| preparation.write_with_request(record, live_request));
+            .and_then(|preparation| preparation.write_with_request(record, live_request, correction));
         let result = prepared.and_then(|prepared| {
             self
                 .lock()
@@ -1054,6 +1056,7 @@ pub(super) struct PreparedExecutionBodies {
     request_usage: Option<super::usage_ledger::FrozenRequest>,
     memory_deliveries: Option<super::memory::PreparedMemoryDeliveries>,
     history: std::collections::HashMap<String, Value>,
+    correction_history_id: Option<String>,
     originals: Option<Vec<ProviderOriginal>>,
     output: Option<Value>,
     receipts: std::collections::HashMap<String, ToolReceiptMetadata>,
@@ -1063,16 +1066,17 @@ pub(super) struct PreparedExecutionBodies {
 }
 impl ExecutionBodyPreparation {
     pub(super) fn write(self, record: &ExecutionRecord) -> Result<PreparedExecutionBodies> {
-        self.write_with_request(record, None)
+        self.write_with_request(record, None, None)
     }
 
     fn write_with_request(
         mut self,
         record: &ExecutionRecord,
         live_request: Option<&RequestSnapshot>,
+        correction: Option<&ConversationItem>,
     ) -> Result<PreparedExecutionBodies> {
         let projected_record = self.projected_record.take();
-        self.write_projected(record, projected_record.as_ref(), live_request)
+        self.write_projected(record, projected_record.as_ref(), live_request, correction)
     }
 
     fn write_projected(
@@ -1080,6 +1084,7 @@ impl ExecutionBodyPreparation {
         record: &ExecutionRecord,
         projected_record: Option<&ExecutionRecord>,
         live_request: Option<&RequestSnapshot>,
+        correction: Option<&ConversationItem>,
     ) -> Result<PreparedExecutionBodies> {
         // Executor evidence belongs to the original output. Model-facing attachment
         // references are a projection and must never change that output's identity.
@@ -1221,12 +1226,25 @@ impl ExecutionBodyPreparation {
                 self.content.save_conversation(&item, &provider)?,
             );
         }
+        let correction_history_id = if let Some(item) = correction {
+            if driver_request || !matches!(record, ExecutionRecord::ModelFinished {
+                outcome: ModelOutcome::Failed | ModelOutcome::Interrupted, ..
+            }) {
+                return Err(RuntimeError::Invalid("correction belongs to a rejected conversation response".into()));
+            }
+            history.insert(item.id.clone(), self.content.save_conversation(item, &None)?);
+            Some(item.id.clone())
+        } else { None };
         let (originals, output) = if let ExecutionRecord::ModelFinished { items, .. } = record {
             (
                 Some(self.content.save_originals(&provider_originals(items))?),
                 Some(
                     self.content
-                        .save(&json!({"status":"committed","record":record}))?,
+                        .save(&if let Some(id) = &correction_history_id {
+                            json!({"status":"committed","record":record,"correction":history[id]})
+                        } else {
+                            json!({"status":"committed","record":record})
+                        })?,
                 ),
             )
         } else {
@@ -1325,6 +1343,7 @@ impl ExecutionBodyPreparation {
             frozen_history_range,
             memory_deliveries,
             history,
+            correction_history_id,
             originals,
             output,
             receipts,
@@ -1411,6 +1430,7 @@ impl Catalog {
             request_usage,
             memory_deliveries,
             history: prepared_history,
+            correction_history_id,
             originals: prepared_originals,
             output: prepared_output,
             receipts: prepared_receipts,
@@ -1842,6 +1862,9 @@ impl Catalog {
                             )?;
                         }
                     }
+                }
+                if let Some(id) = &correction_history_id {
+                    append_item(&tx, &run, id, HistorySource::Environment, &prepared_history[id])?;
                 }
                 tx.execute(
                     "INSERT INTO model_outputs(request_id,body) VALUES(?1,?2)",
@@ -2280,22 +2303,24 @@ impl Catalog {
                         }
                     }
                     tx.execute("UPDATE tool_calls SET receipt=?3,committed=1 WHERE request_id=?1 AND call_id=?2",params![request_id,result.call_id,serialized_result])?;
+                    let history_id = format!("{}:result:{}", request_id, result.call_id);
                     append_item(
                         &tx,
                         &run,
-                        &format!("{}:result:{}", request_id, result.call_id),
+                        &history_id,
                         HistorySource::Tool,
                         prepared_history
-                            .get(&format!("{}:result:{}", request_id, result.call_id))
+                            .get(&history_id)
                             .ok_or_else(|| {
                                 RuntimeError::Invalid("prepared tool history body missing".into())
                             })?,
                     )?;
+                    super::model_references::record_file_observations(&tx, &history_id, &run.id, &name, &result.completion)?;
                     super::tool_promotions::record(&tx, &run.branch_id,
-                        &format!("{}:result:{}", request_id, result.call_id), &name, &result.completion)?;
+                        &history_id, &name, &result.completion)?;
                     if matches!(result.completion, ToolCompletion::Result { outcome: Outcome::Succeeded, .. }) {
                         super::bot_reports::commit_report_reads(&tx, &run, &key,
-                            &format!("{}:result:{}", request_id, result.call_id))?;
+                            &history_id)?;
                     }
                 }
             }

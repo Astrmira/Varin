@@ -186,35 +186,34 @@ pub fn deferred_roster(tools: &[ToolSchema], direct: Option<&[String]>) -> Optio
 pub(crate) fn correction(failure: &ModelFailure, tools: &[ToolSchema], direct: Option<&[String]>) -> Option<String> {
     let name = failure.tool_name.as_deref().and_then(diagnostic_tool_name);
     let deferred_call = |name: &str| format!(
-        r#"{name} is not in your tool list; call it through tool_invoke({{"name": "{name}", "arguments": {{…}}}}). Send the calls again."#);
-    let retry = "Send the calls again.";
-    let invalid_arguments = "The arguments did not form a valid call; write them as one JSON object matching the tool's parameters. Send the calls again.";
-    let discovery = if enabled(tools) { "Use tool_describe with a query to find the tool for a job." }
-        else { "Choose a tool from your tool list." };
+        r#"{name} is available through tool_invoke({{"name": "{name}", "arguments": {{…}}}})."#);
+    let invalid_arguments = "A tool call needs one JSON object matching the tool's parameters.";
+    let discovery = if enabled(tools) { "tool_describe with a query finds the tool for a job." }
+        else { "The tools you can call are in your tool list." };
+    let unavailable = |name: Option<&str>| name.map_or_else(
+        || format!("That tool is unavailable in this conversation. {discovery}"),
+        |name| format!("There is no tool named {name} in this conversation. {discovery}"));
     let schema_source = if enabled(tools) { "your tool list or tool_describe" } else { "your tool list" };
     let advice = match failure.code.as_str() {
         "tool_not_declared" => deferred_call(name.as_deref()?),
-        "unknown_tool_schema" => match name {
-            Some(name) => format!("There is no tool named {name} in this conversation. {discovery} {retry}"),
-            None => format!("That tool is not available in this conversation. {discovery} {retry}"),
-        },
+        "unknown_tool_schema" => unavailable(name.as_deref()),
         "stale_tool_schema" => match name {
-            Some(name) => format!("The call to {name} used an outdated parameter schema; its current parameters are in {schema_source}. {retry}"),
-            None => format!("A call used an outdated parameter schema; current parameters are in {schema_source}. {retry}"),
+            Some(name) => format!("The call to {name} used an outdated schema. Its current parameters are in {schema_source}."),
+            None => format!("A call used an outdated schema. Current parameters are in {schema_source}."),
         },
         "provider_tool_rejected" => {
             let advice = match name {
                 Some(name) if enabled(tools) && tools.iter().any(|tool| tool.name == name && !is_declared_for(tool, direct)) => deferred_call(&name),
-                Some(name) if !tools.iter().any(|tool| tool.name == name) => format!("There is no tool named {name} in this conversation. {discovery} {retry}"),
+                Some(name) if !tools.iter().any(|tool| tool.name == name) => unavailable(Some(&name)),
                 _ => invalid_arguments.to_owned(),
             };
-            return Some(format!("No tool in your previous response ran: the model service did not accept its tool call.\n{advice}"));
+            return Some(format!("The model service did not accept the response you gave at this point, and none of its tool calls ran. {advice}"));
         },
         "invalid_tool_arguments" => invalid_arguments.to_owned(),
-        "invalid_tool_call" | "invalid_model_exchange" => retry.to_owned(),
+        "invalid_tool_call" => "The tool call was incomplete or malformed.".to_owned(),
         _ => return None,
     };
-    Some(format!("No tool in your previous response ran. {advice}"))
+    Some(format!("The response you gave at this point was not accepted, and none of its tool calls ran. {advice}"))
 }
 
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
