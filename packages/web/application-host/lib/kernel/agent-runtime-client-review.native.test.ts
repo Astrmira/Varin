@@ -884,7 +884,14 @@ it('file write and edit preserve conflict receipts and round-trip through the re
   expect(restored.operation).toMatchObject({ status: 'applied', appliedPaths: ['source.txt'] });
   expect(await fs.readFile(path.join(workspace, 'source.txt'), 'utf8')).toBe('original text\n');
   expect((await service({ conversation, sourceRunId: point.sourceRunId, action: 'operation', operationId: 'panel-restore' })).operation).toMatchObject({ status: 'applied' });
-  expect((await service({ conversation, sourceRunId: point.sourceRunId, action: 'undo', operationId: 'panel-restore', requestId: 'panel-undo' })).operation).toMatchObject({ status: 'applied' });
+  const undo = await service({ conversation, sourceRunId: point.sourceRunId, action: 'undo', operationId: 'panel-restore', requestId: 'panel-undo' });
+  // Check the original receipt if the filesystem effect needs reconciliation.
+  const undone = undo.operation?.status === 'pending'
+    ? (await service({ conversation, sourceRunId: point.sourceRunId, action: 'operation', operationId: 'panel-undo' })).operation
+    : undo.operation;
+  expect(undone, JSON.stringify({ initial: undo.operation?.files, final: undone?.files })).toMatchObject({
+    operationId: 'panel-undo', status: 'applied', appliedPaths: ['source.txt'],
+  });
   expect(await fs.readFile(path.join(workspace, 'source.txt'), 'utf8')).toBe('alpha\ngamma\n');
   const restoredHistory = await service({ conversation, action: 'history' });
   expect(restoredHistory.failures).toBeUndefined();
