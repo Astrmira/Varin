@@ -866,7 +866,7 @@ async function startHost(
     });
   let extensionRuntime = options.extensionRuntime || null;
   const pluginCredentialOwner: { current?: PluginCredentialCapability } = {};
-  let deferredExtensionEffects: DeferredExtensionEffects | undefined;
+  const deferredExtensionEffectsOwner: { current?: DeferredExtensionEffects } = {};
   const ownsExtensionRuntime = !extensionRuntime;
   app.set('trust proxy', true);
   app.use((_req, res, next) => {
@@ -2099,7 +2099,7 @@ async function startHost(
     settings: async () => ({ global: await modelsService.readGlobalInferenceSettings() }),
   }), liveSources.validate, createExtensionTools({runtime:extensionRuntime,kernel:kernelClient,
     judgePermission,
-    deferredEffects: () => deferredExtensionEffects,
+    deferredEffects: () => deferredExtensionEffectsOwner.current,
     permissionSubjects: createSettingsPermissionSubjects({ models: () => modelsService }),
     subscribeConfiguration: listener => { extensionConfigurationListeners.add(listener); return () => extensionConfigurationListeners.delete(listener); },
     prepareConfiguration: async (run, required) => {
@@ -2803,12 +2803,13 @@ async function startHost(
   resources.own("pluginCredentials.close", () => pluginCredentials.close());
   pluginCredentialOwner.current = pluginCredentials;
   pluginCredentials.start();
-  deferredExtensionEffects = createDeferredExtensionEffects({ runtime: extensionRuntime, kernel: kernelClient, agent: agentRuntime,
+  const deferredExtensionEffects = createDeferredExtensionEffects({ runtime: extensionRuntime, kernel: kernelClient, agent: agentRuntime,
     attachments: threadAttachments, credentials: pluginCredentials, currentPolicy: extensionToolPolicy,
     permissionSubjects: createSettingsPermissionSubjects({ models: () => modelsService }),
     reportError: () => console.error('[Extensions] Could not settle a deferred effect from its original Operation.'),
   });
-  resources.own("deferredExtensionEffects.dispose", () => deferredExtensionEffects?.dispose());
+  deferredExtensionEffectsOwner.current = deferredExtensionEffects;
+  resources.own("deferredExtensionEffects.dispose", () => deferredExtensionEffects.dispose());
   threads.bindExtensionEffects(deferredExtensionEffects);
   const pluginEventSources = new PluginEventSources(extensionRuntime, agentRuntime, pluginCredentials, 5_000, hostId, sandboxRelay);
   resources.own("pluginEventSources.close", () => pluginEventSources.close());

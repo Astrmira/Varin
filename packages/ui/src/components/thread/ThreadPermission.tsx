@@ -3,20 +3,9 @@ import type { Operation } from '@varin/protocol';
 import { Button } from '@/components/ui/button';
 import { Icon } from '@/components/icon/Icon';
 import { useI18n } from '@/lib/i18n';
+import { deliveryReview, savedDelivery } from './threadOperations';
 
 const record = (value: unknown): Record<string, unknown> | null => value !== null && typeof value === 'object' && !Array.isArray(value) ? value as Record<string, unknown> : null;
-const deliveryReview = (value: unknown) => {
-  const review = record(value);
-  return review && (review.mode === 'rule' || review.mode === 'once') && typeof review.action === 'string'
-    && Array.isArray(review.fields) && Array.isArray(review.artifacts) ? review : null;
-};
-
-export function savedDelivery(operation: Operation) {
-  if (!operation.host_job?.deferredEffect) return null;
-  const completion = operation.call_completion;
-  const data = completion?.kind === 'job_accepted' && record(completion.content?.data);
-  return data && data.status === 'rule_saved' ? deliveryReview(data.delivery) : null;
-}
 
 function DeliveryPreview({ review }: { review: NonNullable<ReturnType<typeof deliveryReview>> }) {
   const { t } = useI18n();

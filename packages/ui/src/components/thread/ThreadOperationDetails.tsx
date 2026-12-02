@@ -4,8 +4,7 @@ import type { DeferredEffectRuleState, InferenceBinding, InferenceReceipt } from
 import { Button } from '@/components/ui/button';
 import { ThreadOutput } from './ThreadMedia';
 import { useI18n } from '@/lib/i18n';
-import { canCancelOperation, type QuestionScope } from './threadOperations';
-import { savedDelivery } from './ThreadPermission';
+import { canCancelOperation, savedDelivery, type QuestionScope } from './threadOperations';
 
 const operationCancelLabel = (operation: ThreadSnapshot['operations'][number]): string => {
   if ((operation.intent as { kind?: string } | null)?.kind === 'inference_request_v1') return 'Stop inference request';
