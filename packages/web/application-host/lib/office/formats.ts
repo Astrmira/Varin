@@ -28,8 +28,64 @@ const mainTypes = new Map(Object.entries(OOXML_MAIN_TYPES).map(([format, mime]) 
 const families = Object.keys(MAIN_PART) as OfficeFormat[];
 const oleSignature = Buffer.from('d0cf11e0a1b11ae1', 'hex');
 const compound = (bytes: Buffer) => (require('cfb') as typeof import('cfb')).read(bytes, { type: 'buffer' });
+const parsePackageXml = (bytes: Buffer) => {
+  const encoding = bytes[0] === 0xff && bytes[1] === 0xfe ? 'utf-16le'
+    : bytes[0] === 0xfe && bytes[1] === 0xff ? 'utf-16be' : 'utf-8';
+  return parseOfficeXml(new TextDecoder(encoding, { fatal:true }).decode(bytes));
+};
 export const isOoxmlFileType = (format: unknown): format is OoxmlFileType => typeof format === 'string' && Object.hasOwn(OOXML_MAIN_TYPES, format);
 export const supportsVba = (format: OoxmlFileType): boolean => format.endsWith('m');
+
+const rootOfficeStream = (file: ReturnType<typeof compound>, name: string) => {
+  const index = file.FullPaths.indexOf(file.FullPaths[0] + name);
+  const content = file.FileIndex[index]?.content;
+  return content ? Buffer.from(content) : undefined;
+};
+
+function inspectPowerPointRecords(bytes: Buffer, allow: (type: number, offset: number, length: number) => boolean): boolean {
+  const containers = [bytes.length];
+  let offset = 0;
+  while (containers.length) {
+    const limit = containers.at(-1)!;
+    if (offset === limit) { containers.pop(); continue; }
+    if (offset + 8 > limit) return false;
+    const start = offset + 8;
+    const length = bytes.readUInt32LE(offset + 4);
+    const end = start + length;
+    if (end > limit || !allow(bytes.readUInt16LE(offset + 2), start, length)) return false;
+    if ((bytes[offset]! & 0x0f) === 0x0f) { containers.push(end); offset = start; } else offset = end;
+  }
+  return true;
+}
+
+export const legacyVbaFormat = (format: OfficeFileType) =>
+  format === 'doc' ? 'docm' : format === 'xls' || format === 'xlsb' ? 'xlsm' : format === 'ppt' ? 'pptm' : undefined;
+
+export function legacyOfficeHasVba(bytes: Buffer, format: OfficeFileType): boolean {
+  if (format === 'xlsb') {
+    const archive = openOfficeArchive(bytes);
+    const entry = archive.zip.getEntry('xl/_rels/workbook.bin.rels');
+    if (!entry) return false;
+    const relationships = parsePackageXml(archive.read(entry));
+    return Array.from(relationships.getElementsByTagName('*')).some(node => node.localName === 'Relationship'
+      && /\/vbaProject$/i.test(node.getAttribute('Type') ?? '') && node.getAttribute('TargetMode') !== 'External');
+  }
+  if (format !== 'doc' && format !== 'xls' && format !== 'ppt') return false;
+  const file = compound(bytes);
+  if (format === 'ppt') {
+    const presentation = rootOfficeStream(file, 'PowerPoint Document');
+    if (!presentation) return false;
+    let hasVba = false;
+    inspectPowerPointRecords(presentation, (type, offset, length) => {
+      if (type === 0x0400 && length === 12) hasVba = presentation.readUInt32LE(offset + 4) === 1; // VBAInfoAtom.fHasMacros
+      return true;
+    });
+    return hasVba;
+  }
+  const storage = format === 'doc' ? 'macros/' : '_vba_project_cur/';
+  const expectedPath = file.FullPaths[0]!.toLowerCase() + storage;
+  return file.FullPaths.some((name, index) => file.FileIndex[index]?.type === 1 && name.toLowerCase() === expectedPath);
+}
 
 export function isVbaProject(bytes: Buffer): boolean {
   if (!bytes.subarray(0, 8).equals(oleSignature)) return false;
@@ -50,7 +106,7 @@ export function identifyOfficeArchive(archive: ReturnType<typeof openOfficeArchi
   if (format) {
     const contentTypes = archive.zip.getEntry('[Content_Types].xml');
     if (!contentTypes) return requireMainContentType ? undefined : format;
-    const types = parseOfficeXml(archive.read(contentTypes).toString('utf8'));
+    const types = parsePackageXml(archive.read(contentTypes));
     const main = Array.from(types.getElementsByTagName('*')).find(node =>
       node.localName === 'Override' && node.getAttribute('PartName') === '/' + MAIN_PART[format]);
     const variant = mainTypes.get((main?.getAttribute('ContentType') ?? '').toLowerCase());
@@ -89,10 +145,7 @@ export function hasLiveOfficeConnections(archive: ReturnType<typeof openOfficeAr
   return archive.zip.getEntries().some(entry => {
     if (/\/(?:macrosheets|externalLinks|queryTables|connections\.xml)(?:\/|$)/i.test(entry.entryName)) return true;
     if (!entry.entryName.endsWith('.rels')) return false;
-    const bytes = archive.read(entry);
-    const decoder = new TextDecoder(bytes[0] === 0xff && bytes[1] === 0xfe ? 'utf-16le'
-      : bytes[0] === 0xfe && bytes[1] === 0xff ? 'utf-16be' : 'utf-8', { fatal:true });
-    const xml = parseOfficeXml(decoder.decode(bytes));
+    const xml = parsePackageXml(archive.read(entry));
     return Array.from(xml.getElementsByTagName('*')).some(node => {
       if (node.localName !== 'Relationship') return false;
       const type = node.getAttribute('Type') ?? '';
@@ -108,11 +161,7 @@ export function nativeLegacyOfficeEligible(bytes: Buffer, format: OfficeFileType
   if (format === 'rtf') return !/\\(?:fldinst|template|object)\b/i.test(bytes.toString('latin1'));
   if (format !== 'xls' && format !== 'ppt' && format !== 'doc') return false;
   const file = compound(bytes);
-  const stream = (name: string) => {
-    const path = file.FullPaths.findIndex(full => full === file.FullPaths[0] + name);
-    const content = file.FileIndex[path]?.content;
-    return content ? Buffer.from(content) : undefined;
-  };
+  const stream = (name: string) => rootOfficeStream(file, name);
   if (format === 'xls') {
     const data = stream('Workbook') ?? stream('Book');
     if (!data || data.length < 8 || data.readUInt16LE(0) !== 0x0809 || data.readUInt16LE(4) !== 0x0600) return false;
@@ -131,18 +180,8 @@ export function nativeLegacyOfficeEligible(bytes: Buffer, format: OfficeFileType
   if (format === 'ppt') {
     const data = stream('PowerPoint Document');
     if (!data || !stream('Current User') || stream('EncryptedSummary')) return false;
-    const containers: number[] = [data.length];
     const linked = new Set([0x0fce, 0x0fd1, 0x1005, 0x1006, 0x1007, 0x100d, 0x100e, 0x1010, 0x2f14]);
-    let offset = 0;
-    while (containers.length) {
-      const limit = containers.at(-1)!;
-      if (offset === limit) { containers.pop(); continue; }
-      if (offset + 8 > limit) return false;
-      const body = offset + 8, end = body + data.readUInt32LE(offset + 4);
-      if (end > limit || linked.has(data.readUInt16LE(offset + 2))) return false;
-      if ((data[offset]! & 0x0f) === 0x0f) { containers.push(end); offset = body; } else offset = end;
-    }
-    return true;
+    return inspectPowerPointRecords(data, type => !linked.has(type));
   }
   const document = stream('WordDocument');
   if (!document || document.length < 34 || document.readUInt16LE(0) !== 0xa5ec) return false;

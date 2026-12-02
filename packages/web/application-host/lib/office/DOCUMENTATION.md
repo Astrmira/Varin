@@ -19,6 +19,17 @@ format determines whether VBA is retained. Legacy binary and ODF files use a con
 The Thread material store reuses that copy by original source, byte hash and engine version across
 Host restarts. Encrypted files are identified at read time.
 
+For a legacy file with VBA, the reading snapshot uses a macro-enabled intermediate when the
+engine preserves the linked project. A new copy made directly from the source requests its final
+macro-enabled format, with the corresponding macro-enabled document as an intermediate when
+needed for template output. A pinned base keeps its observed revision. A reading conversion
+that omits VBA records that fact, and a later macro-preserving write asks for the original source.
+Legacy conversion cache entries distinguish macro-enabled and macro-free outputs.
+
+The worksheet reader lets users drag a range, extend it with Shift and the arrow keys, or enter
+its address. The quote reads the full range from the retained revision and links back to the
+same worksheet and range.
+
 Word supports tracked text edits and comments. Revision resolution applies by author or document
 object and covers formatting, table changes, paragraph marks and both ends of a tracked move.
 Spreadsheet reads keep the formula, formatted stored value and recalculation state distinct.

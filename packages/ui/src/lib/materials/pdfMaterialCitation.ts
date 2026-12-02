@@ -60,6 +60,15 @@ export const formatPdfMaterialCitationUrl = (citation: PdfMaterialCitation): str
   return `varin-material://${encodeURIComponent(citation.snapshotId)}?${query.toString()}`;
 };
 
+export function formatOfficeMaterialCitationUrl(citation: {
+  snapshotId: string; sourceHash: string; format: string; section: string; objectId: string; range?: string;
+}): string {
+  const params = new URLSearchParams({ format: citation.format, section: citation.section });
+  if (citation.range) params.set('range', citation.range);
+  else params.set('objectId', citation.objectId);
+  return formatPdfMaterialCitationUrl({ snapshotId: citation.snapshotId, sourceHash: citation.sourceHash, page: 1 }) + '&' + params.toString();
+}
+
 export const parsePdfMaterialCitationUrl = (value: string): PdfMaterialCitation | null => {
   if (!value.startsWith('varin-material://')) return null;
   const raw = value.slice('varin-material://'.length);

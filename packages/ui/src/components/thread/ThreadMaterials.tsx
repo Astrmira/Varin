@@ -3,7 +3,7 @@ import { getRuntimeEndpointGeneration, subscribeRuntimeEndpointChanged, subscrib
 import type { ThreadIdentity, ThreadMaterialsAPI } from '@varin/application-client';
 import { PdfMaterialReader, type PdfMaterialDraft, type PdfMaterialReaderPort } from '@/components/materials/PdfMaterialReader';
 import { MaterialLinkContext } from '@/components/materials/MaterialLinkContext';
-import { formatPdfMaterialCitationUrl, parsePdfMaterialCitationUrl } from '@/lib/materials/pdfMaterialCitation';
+import { formatOfficeMaterialCitationUrl, formatPdfMaterialCitationUrl, parsePdfMaterialCitationUrl } from '@/lib/materials/pdfMaterialCitation';
 import { Button } from '@/components/ui/button';
 import { ThreadMaterialDraftContext } from './ThreadMaterialDraftContext';
 import { formatWebSourceCitation, parseWebSourceCitation, type OfficeFormat } from '@varin/protocol';
@@ -47,7 +47,8 @@ export function ThreadMaterials({ api, identity, onAddRegion, children, readOnly
       if (controller.signal.aborted || current.current !== owner || !owner.active) return;
       setSelected({ owner, material: { ...material, title: retainedTitle || title || 'Document', ...(kind ? { format: kind } : {}),
         ...(isWeb ? { web: web ?? { snapshotId: material.snapshotId } } : {}),
-        ...(query.get('section') ? { section: query.get('section')! } : {}), ...(query.get('objectId') ? { objectId: query.get('objectId')! } : {}) } });
+        ...(query.get('section') ? { section: query.get('section')! } : {}), ...(query.get('objectId') ? { objectId: query.get('objectId')! } : {}),
+        ...(kind === 'xlsx' && query.get('range') ? { range: query.get('range')! } : {}) } });
     };
     if (officeFormat(format)) { select(format); return; }
     // Citation URLs need not guess a format; the retained material is authoritative.
@@ -84,10 +85,9 @@ export function ThreadMaterials({ api, identity, onAddRegion, children, readOnly
       if (!reader.isCurrent()) return;
       appendThreadDraftText(identity, `[${material.title.replace(/[[\]]/g, '')}](${href})\n${text.split('\n').map(line => `> ${line}`).join('\n')}`);
     }} /> : material?.format ? <OfficeMaterialReader key={`${reader.key}:${material.snapshotId}`} reader={reader} title={material.title} snapshotId={material.snapshotId} sourceHash={material.sourceHash}
-      initialSection={material.section} initialObjectId={material.objectId} onOpenChange={value => { if (!value) close(); }} onQuote={readOnly ? undefined : quote => {
+      initialSection={material.section} initialObjectId={material.objectId} initialRange={material.range} onOpenChange={value => { if (!value) close(); }} onQuote={readOnly ? undefined : quote => {
         if (!reader.isCurrent()) return;
-        const href = formatPdfMaterialCitationUrl({ snapshotId: quote.snapshotId, sourceHash: quote.sourceHash, page: 1 })
-          + `&format=${quote.format}&section=${encodeURIComponent(quote.section)}&objectId=${encodeURIComponent(quote.objectId)}`;
+        const href = formatOfficeMaterialCitationUrl(quote);
         appendThreadDraftText(identity, `[${material.title.replace(/[[\]]/g, '')}](${href})\n${quote.text.split('\n').map(line => `> ${line}`).join('\n')}`);
       }} /> : material && <PdfMaterialReader key={reader.key} reader={reader} title={material.title} snapshotId={material.snapshotId}
       sourceHash={material.sourceHash} initialPage={material.page} initialRegion={material.region} analysisId={material.analysisId}

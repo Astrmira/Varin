@@ -1,10 +1,10 @@
-import { OFFICE_FORMAT_MIME_TYPES, type DocumentReadRequest, type FetchResult, type OfficeFormat, type OfficeReadRequest, type OfficeReadResult, type WebSnapshotRef } from '@varin/protocol';
+import { OFFICE_FORMAT_MIME_TYPES, type DocumentReadRequest, type FetchResult, type OfficeFormat, type OfficeReadRequest, type OfficeReadResult, type WebSnapshotDocument, type WebSnapshotRef } from '@varin/protocol';
 import type { DocumentIngestInput, DocumentReader, DocumentReaderContext } from '../materials/document-reading.js';
 import type { DocumentMaterialSources } from '../materials/document-material.js';
 import { officeConversionSnapshotId, type WebMaterialStore } from '../materials/web-materials.js';
 import type { OfficePackage } from './package.js';
-import type { OfficeRenderer } from './renderer.js';
-import { identifyOfficeFile, isOoxmlFileType } from './formats.js';
+import { OfficeRenderFailure, type OfficeRenderer } from './renderer.js';
+import { identifyOfficeFile, isOoxmlFileType, legacyOfficeHasVba, legacyVbaFormat, supportsVba, type OoxmlFileType } from './formats.js';
 import { OFFICE_FAMILIES, OFFICE_FILE_TYPES, type OfficeFileType } from '@varin/protocol';
 import { projectOffice } from './projection.js';
 import { observeOfficeOpenFile } from './open-document.js';
@@ -16,11 +16,13 @@ const bodyText = (result: OfficeReadResult): string => (result.objects ?? []).ma
   ? `${object.address}\t${object.formula ? `=${object.formula.text}\tstored value: ${object.cachedValue ?? '(not stored)'}` : object.value ?? ''}`
   : object.kind === 'table' && object.rows ? object.rows.map(row => row.cells.map(cell => cell.text).join('\t')).join('\n') : object.text ?? '').filter(Boolean).join('\n');
 
-export function createOfficeReader(options: { materials: Pick<WebMaterialStore, 'put' | 'read'>; pdf: DocumentReader; renderer: OfficeRenderer }) {
+export function createOfficeReader(options: { materials: Pick<WebMaterialStore, 'put' | 'read'>; pdf: DocumentReader;
+  renderer: Pick<OfficeRenderer, 'convert' | 'conversionVersion'> }) {
   const load = async (input: Pick<OfficeReadRequest, 'path' | 'snapshotId' | 'ref'>, context: DocumentReaderContext,
-    sources: DocumentMaterialSources, captured?: DocumentIngestInput, identified?: OfficeFileType): Promise<{
+    sources: DocumentMaterialSources, captured?: DocumentIngestInput, identified?: OfficeFileType,
+    base?: { output: OoxmlFileType; expectedRevision?: string }): Promise<{
       package: OfficePackage; bytes: Buffer; snapshot: WebSnapshotRef; fileObservation?: DocumentIngestInput['fileObservation'];
-      conversion?: { format: OfficeFileType; engine: string; version: string };
+      conversion?: NonNullable<WebSnapshotDocument['officeConversion']>;
       openFile?: NonNullable<Awaited<ReturnType<typeof observeOfficeOpenFile>>>;
     }> => {
     context.signal?.throwIfAborted();
@@ -45,27 +47,63 @@ export function createOfficeReader(options: { materials: Pick<WebMaterialStore, 
     const format = identified ?? identifyOfficeFile(source.source);
     if (format === 'encrypted-office') throw new Error('This Office document is encrypted and requires a password');
     if (!format) throw new Error('The file is not a recognized Office document');
+    const family = OFFICE_FAMILIES[format];
+    if (base && OFFICE_FAMILIES[base.output] !== family) throw new Error('Output and source must belong to the same Office format family');
     const originalType = isOoxmlFileType(format);
+    const vbaFormat = legacyVbaFormat(format);
+    const hasVba = !!vbaFormat && legacyOfficeHasVba(source.source, format);
+    const preserveVba = hasVba && (!base || supportsVba(base.output) || !!base.expectedRevision);
     const engineVersion = originalType ? undefined : await options.renderer.conversionVersion?.(format, context.signal);
     context.signal?.throwIfAborted();
-    const cache = engineVersion ? { sourceUrl: source.finalUrl ?? source.sourceUrl,
+    const cacheIdentity = engineVersion ? { sourceUrl: source.finalUrl ?? source.sourceUrl,
       sourceHash: createHash('sha256').update(source.source).digest('hex'), engineVersion } : undefined;
     const openFile = source.fileObservation ? await observeOfficeOpenFile(source.sourceUrl) : undefined;
-    if (cache) {
-      const cached = await options.materials.read(context.workspaceId, officeConversionSnapshotId(context.authority, cache), context.authority,
-        { includeSource: true, ...(context.signal ? { signal:context.signal } : {}) });
-      if (cached?.source && cached.ref.document?.officeConversion) return {
-        package:new OfficePackage(cached.source.bytes), bytes:cached.source.bytes, snapshot:cached.ref, conversion:cached.ref.document.officeConversion,
-        ...(openFile ? { openFile } : {}),
-      };
+    const sourceBytes = source.source;
+    const normalize = async (output: OoxmlFileType) => {
+      const cache = cacheIdentity && { ...cacheIdentity, ...(vbaFormat ? { outputFormat:output } : {}) };
+      if (cache) {
+        const cached = await options.materials.read(context.workspaceId, officeConversionSnapshotId(context.authority, cache), context.authority,
+          { includeSource: true, ...(context.signal ? { signal:context.signal } : {}) });
+        if (cached?.source && cached.ref.document?.officeConversion) return {
+          bytes:cached.source.bytes, document:new OfficePackage(cached.source.bytes), conversion:cached.ref.document.officeConversion,
+          cache, snapshot:cached.ref,
+        };
+      }
+      const result = await options.renderer.convert(sourceBytes, format, output, context.signal);
+      context.signal?.throwIfAborted();
+      const document = new OfficePackage(result.bytes, undefined, output);
+      const vba = document.vbaProjectState();
+      if (supportsVba(output) && vba !== 'linked')
+        throw new Error(`${result.engine.name} did not preserve the source VBA project in .${output}`);
+      if (!supportsVba(output) && vba !== 'absent')
+        throw new Error(`${result.engine.name} returned VBA parts for macro-free .${output} output`);
+      const conversion: NonNullable<WebSnapshotDocument['officeConversion']> = { format, engine:result.engine.name, version:result.engine.version };
+      if (vbaFormat) conversion.vba = !hasVba ? 'absent' : supportsVba(output) ? 'retained' : 'omitted';
+      return { bytes:result.bytes, document, conversion, cache, snapshot:undefined };
+    };
+    let normalized: Awaited<ReturnType<typeof normalize>> | undefined;
+    if (!originalType) {
+      const output = preserveVba && vbaFormat
+        ? base && supportsVba(base.output) && !base.expectedRevision ? base.output : vbaFormat
+        : family;
+      try {
+        normalized = await normalize(output);
+      } catch (error) {
+        context.signal?.throwIfAborted();
+        if (output === family || (error instanceof OfficeRenderFailure && !error.executorStopped)) throw error;
+        if (base && supportsVba(base.output)) {
+          if (!vbaFormat || output === vbaFormat) throw error;
+          normalized = await normalize(vbaFormat);
+        } else normalized = await normalize(family);
+      }
     }
-    const converted = originalType ? undefined : await options.renderer.convert(source.source, format, OFFICE_FAMILIES[format], context.signal);
-    const bytes = converted?.bytes ?? source.source;
-    const document = new OfficePackage(bytes);
-    const conversion = converted ? { format, engine: converted.engine.name, version: converted.engine.version } : undefined;
+    const bytes = normalized?.bytes ?? sourceBytes;
+    const document = normalized?.document ?? new OfficePackage(bytes);
+    const conversion = normalized?.conversion, cache = normalized?.cache;
+    if (normalized?.snapshot) return { package:document, bytes, snapshot:normalized.snapshot, ...(conversion ? { conversion } : {}), ...(openFile ? { openFile } : {}) };
     const body = document.sections().map(section => `${section.name}\t${section.id}`).join('\n');
     const snapshot = await options.materials.put(context.workspaceId, { sourceUrl: source.sourceUrl, finalUrl: source.finalUrl ?? source.sourceUrl,
-      ...(source.title ? { title: converted ? source.title.replace(/\.[^.]+$/, '') + '.' + document.fileType : source.title } : {}),
+      ...(source.title ? { title: conversion ? source.title.replace(/\.[^.]+$/, '') + '.' + document.fileType : source.title } : {}),
       contentType: OFFICE_FILE_TYPES[document.fileType], representation: 'ooxml-index',
       document: { kind: document.format, parser: 'ooxml', ...(conversion ? { officeConversion:conversion } : {}),
         ...(document.format === 'pptx' ? { pageCount: document.sections().length } : {}) } },
@@ -92,6 +130,16 @@ export function createOfficeReader(options: { materials: Pick<WebMaterialStore, 
   };
   return {
     load,
+    async loadBase(input: Pick<OfficeReadRequest, 'path' | 'snapshotId' | 'ref'> & { expectedRevision?: string }, context: DocumentReaderContext,
+      sources: DocumentMaterialSources, output: OoxmlFileType) {
+      const loaded = await load(input, context, sources, undefined, undefined, { output, ...(input.expectedRevision ? { expectedRevision:input.expectedRevision } : {}) });
+      if (input.expectedRevision && input.expectedRevision !== loaded.package.revision)
+        throw new Error('The base document changed after it was read. Read the current revision before creating the copy.');
+      const conversion = loaded.conversion;
+      if (conversion && supportsVba(output) && legacyVbaFormat(conversion.format) && (!conversion.vba || conversion.vba === 'omitted'))
+        throw new Error('This converted snapshot cannot preserve the original VBA project. Choose the original file or its attachment as the base.');
+      return loaded;
+    },
     render,
     async read(input: OfficeReadRequest, context: DocumentReaderContext, sources: DocumentMaterialSources, captured?: DocumentIngestInput): Promise<OfficeReadResult> {
       const original = await load(input, context, sources, captured);
@@ -130,6 +178,7 @@ export function createOfficeReader(options: { materials: Pick<WebMaterialStore, 
           : { snapshotId, view, ...(position ? { position } : {}), ...(find ? { find } : {}), offset: projection.nextOffset };
         const markdown = [
           original.conversion && `Converted ${original.conversion.format.toUpperCase()} copy · ${original.conversion.engine} ${original.conversion.version}`,
+          original.conversion?.vba === 'omitted' && 'The reading copy omits VBA. Use the original file or attachment to retain VBA in a new file.',
           original.openFile && `Open-file marker: ${original.openFile.application}${original.openFile.owner ? ' · ' + original.openFile.owner : ''}`,
           projection.text,
         ].filter(Boolean).join('\n');

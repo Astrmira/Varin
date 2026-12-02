@@ -13,6 +13,11 @@ const exportFormats = ['docx', 'xlsx', 'pptx', 'pdf', 'csv', 'doc', 'xls', 'ppt'
 export type OfficeExportFormat = typeof exportFormats[number];
 export type OfficeConversionFormat = OfficeExportFormat | OoxmlFileType;
 export const isOfficeExportFormat = (format: unknown): format is OfficeExportFormat => exportFormats.includes(format as OfficeExportFormat);
+const libreVbaFilters: Partial<Record<OfficeConversionFormat, string>> = {
+  docm: 'MS Word 2007 XML VBA', dotm: 'MS Word 2007 XML Template',
+  xlsm: 'Calc MS Excel 2007 VBA XML', xltm: 'Calc MS Excel 2007 XML Template',
+  pptm: 'Impress MS PowerPoint 2007 XML VBA', potm: 'Impress MS PowerPoint 2007 XML Template',
+};
 type WindowsEngine = { id: 'microsoft' | 'wps'; family: OfficeFormat };
 const engineName = { microsoft: 'Microsoft Office', wps: 'WPS Office' } as const;
 export class OfficeRenderFailure extends Error {
@@ -212,11 +217,12 @@ ${vbaSettings}
         // A private profile prevents conversion from attaching to or closing the user's live Office session.
         const python = edits.length ? await unoPython(libreOffice, signal) : undefined;
         if (edits.length && !python) throw new Error('LibreOffice structural edits require a Python runtime with UNO. Select the LibreOffice Python executable with VARIN_LIBREOFFICE_PYTHON.');
+        const filter = libreVbaFilters[format];
         const conversion = python ? await runOwnedCommand(options.spawn, python, [
           path.join(computerDriverDir(), 'office_candidate.py'), libreOffice, profile, source, resultPath, plan,
         ], root, signal, state)
           : await runOwnedCommand(options.spawn, libreOffice, [`-env:UserInstallation=${pathToFileURL(profile).href}`,
-            '--headless', '--nologo', '--nodefault', '--nofirststartwizard', '--convert-to', format, '--outdir', output, source], root, signal, state);
+            '--headless', '--nologo', '--nodefault', '--nofirststartwizard', '--convert-to', filter ? `${format}:${filter}` : format, '--outdir', output, source], root, signal, state);
         signal?.throwIfAborted();
         let result: Buffer;
         try { result = await readFile(resultPath); }
