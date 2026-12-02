@@ -278,6 +278,7 @@ fn preparation_wakes_registered_waits_without_reconciling_unrelated_work() {
     publish(&mut db);
     let work = db.event_dispatch_since(Some(cursor)).unwrap();
     assert!(!work.reconcile_continuations && !work.check_managed_processes);
+    assert!(!work.wake_deferred_effects);
     db.register_wait("wait-for-model", &receipt.run_id, &receipt.run_id, "run.model_prepared", work.cursor).unwrap();
     let cursor = db.event_cursor().unwrap();
     publish(&mut db);

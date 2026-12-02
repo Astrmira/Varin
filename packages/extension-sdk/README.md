@@ -154,17 +154,24 @@ succeed. Declare the reviewed Host capability `varin.deferred-effects` and confi
   "operation": "effect",
   "completion": "job",
   "lifetime": "thread",
-  "confirmation": "always",
   "resultMode": "effect-report",
   "afterRun": { "includeReply": true, "credentials": "required" }
 }
 ```
 
-With `credentials: "required"`, the input schema must accept top-level `connectionId`
-and `accountId` strings from the selected connection. Declare the Host credential capability
-as well if the callback resolves that credential. Its scope permits the approved connection
-and account only. Use `credentials: "none"` when the effect has no Host credential.
-The user approves the fixed arguments and the option to include the Run's future reply.
+Declare the action's own arguments in `inputSchema`, such as a destination or folder.
+Varin exposes these arguments to the model under `input`, with a separate `delivery`
+object for scheduling and content. Schema `title` values label arguments in chat.
+Use `credentials: "none"` when the effect has no Host credential. With
+`credentials: "required"`, the Agent supplies the connection selected through your
+plugin as `delivery.connection`. Varin resolves the exact account and exposes it as
+`call.connection`. Declare the Host credential capability if the callback resolves
+that credential. Its scope permits the selected connection and account.
+
+An omitted `delivery.mode` or `"once"` follows the user's current tool permission
+settings. Declare `confirmation: "always"` if the action itself needs confirmation
+each time. Use `delivery.mode: "rule"` to offer a rule in chat for future successful
+Runs on the current branch. Saving the rule queues no delivery for the originating Run.
 
 The tool call immediately receives a queued Job ID. The SDK callback runs later with the
 same `operationId`, approved arguments, and optional connection identity. When requested,
@@ -176,13 +183,10 @@ These reads are available during the callback for references in the approved con
 With `includeReply: false`, the callback receives an empty reply array.
 
 To deliver a specific draft, file, or earlier tool output, opt in with
-`afterRun.artifacts: "selected"`. Declare an `artifactItems` input containing the
-`{ itemId, anchor, runId? }` selections from the original thread's history view.
-A file can be selected through the history item that presents it as an attachment.
-Varin binds each selection to its original history cut at approval. It records the
-fixed position and reissues the read cursor after a restart. Read the resulting
-`call.artifacts` array in the callback. Files and media use the same scoped readers.
-Use these items as the payload when the user approves a particular version.
+`afterRun.artifacts: "selected"`. The Agent passes the existing `item:` and `file:`
+references in `delivery.artifacts`. Varin retains the versions behind those references
+for later Runs. The callback receives them in `call.artifacts`. Files and media use the
+same scoped readers.
 
 Return the same `{ status, data }` report as `provideEffectTool`. The accepted Job resumes
 after a Host restart when dispatch has yet to be claimed. A restart across the dispatch
@@ -197,10 +201,9 @@ provider request. Return `unknown` while evidence is inconclusive; definitive
 evidence refines the original receipt. Return `rejected` only when the service
 confirms there was no write.
 
-In execution details, a user can save the approved action as a rule for future
-successful Runs on that branch. Each Run gets its own Operation while retaining
-the original account, target and selected artifacts. `includeReply` uses the
-new Run's final reply. Disabling the rule invalidates all unclaimed actions from
+Users can stop a rule from its chat card. Each eligible Run gets its own Operation
+while retaining the original account, target and selected artifacts. `includeReply`
+uses the new Run's final reply. Disabling the rule cancels unclaimed actions from
 its earlier revision. A confirmed failed action with no effect can be retried
 from its own receipt. The new attempt keeps the original input and has its own
 Operation ID. Separate provider writes belong in separate Operations so a retry

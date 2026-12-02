@@ -15,17 +15,44 @@ pub(super) fn execute(
     match method {
         "runtime.host_job.deferred.accept" => {
             let p: HostJobDeferredAcceptParams = serde_json::from_value(params)?;
-            let (acceptance, request) = {
+            let (acceptance, request, save_rule) = {
                 let db = owner.lock().map_err(|_| KernelError::Storage("catalog owner failed".into()))?;
-                (db.prepare_result_content(), db.prepare_result_content())
+                let rule = p.rule.as_ref().map(|_| {
+                    let op = db.operation(&p.binding.operation_id).map_err(domain)?;
+                    let executor = op.executor.ok_or_else(|| KernelError::Protocol("Rule tool executor missing".into()))?;
+                    Ok::<_, KernelError>((executor, db.prepare_result_content(), db.prepare_result_content()))
+                }).transpose()?;
+                (db.prepare_result_content(), db.prepare_result_content(), rule)
             };
-            let acceptance = acceptance.write_result(&json!({
-                "status": "queued", "operationId": p.binding.operation_id,
-            })).map_err(domain)?;
+            let data = match p.rule {
+                Some(delivery) => json!({"status":"rule_saved", "operationId":p.binding.operation_id, "delivery":delivery}),
+                None => json!({"status":"queued", "operationId":p.binding.operation_id}),
+            };
+            let parts: Vec<_> = p.attachments.unwrap_or_default().into_iter()
+                .map(|attachment| varin_runtime::output::OutputPart::Attachment { attachment }).collect();
+            let rule = save_rule.map(|(executor, queue, receipt)| {
+                let ExecutorOwner::External { epoch, .. } = &p.binding.execution_owner else {
+                    return Err(KernelError::Authorization("Original external owner required".into()));
+                };
+                let queued = queue.write_output(&varin_runtime::output::OutputBody {
+                    data: json!({"status":"queued"}), model_data: None, parts: parts.clone(),
+                }).map_err(domain)?;
+                let receipt = receipt.write_external_receipt(ExternalReceipt {
+                    executor, identity: p.binding.operation_id.clone(), epoch: epoch.clone(),
+                    outcome: varin_runtime::Outcome::Succeeded, effect: varin_runtime::Effect::Confirmed,
+                    result: data.clone().into(),
+                }).map_err(domain)?;
+                Ok((queued, receipt))
+            }).transpose()?;
+            let acceptance = acceptance.write_output(&varin_runtime::output::OutputBody { data, model_data: None, parts }).map_err(domain)?;
             let request = request.write_result(&p.request).map_err(domain)?;
             if cancelled.load(Ordering::Acquire) { return Err(KernelError::Cancelled); }
             let mut db = owner.lock().map_err(|_| KernelError::Storage("catalog owner failed".into()))?;
-            let op = db.accept_deferred_extension_effect(p.binding, acceptance, request, p.reconciles.unwrap_or(false)).map_err(domain)?;
+            let reconciles = p.reconciles.unwrap_or(false);
+            let op = match rule {
+                Some((queued, receipt)) => db.accept_deferred_extension_rule(p.binding, acceptance, request, reconciles, queued, receipt),
+                None => db.accept_deferred_extension_effect(p.binding, acceptance, request, reconciles),
+            }.map_err(domain)?;
             Ok(serde_json::to_value(HostJobPending::from_operation(op).map_err(domain)?)?)
         }
         "runtime.host_job.deferred.rule.inspect" => {

@@ -2578,6 +2578,8 @@ export interface HostJobDeferredAcceptParams {
   binding: HostJobBinding;
   request: unknown;
   reconciles?: boolean;
+  rule?: unknown;
+  attachments?: Attachment[];
 }
 
 export interface HostJobDeferredRuleInspectParams {

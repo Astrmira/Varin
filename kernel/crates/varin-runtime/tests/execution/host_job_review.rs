@@ -59,7 +59,9 @@ fn deferred_extension_effect_keeps_the_approved_request_and_claim_across_reopen(
         &json!({"anchor":cut.anchor,"runId":f.run,"itemId":draft.id})).unwrap();
     let queued = |db: &Catalog| db.prepare_result_content().write_result(&json!({"status":"queued"})).unwrap();
     let enabled = f.db.set_deferred_effect_rule(&op.id, None, true, queued(&f.db)).unwrap();
+    let cursor = f.db.event_cursor().unwrap();
     f.record(ExecutionRecord::StateChanged { state: RunState::Completed, waiting_on: None });
+    assert!(f.db.event_dispatch_since(Some(cursor)).unwrap().wake_deferred_effects);
     let pending = f.db.pending_deferred_extension_effects().unwrap();
     assert_eq!(pending.len(), 1);
     assert_eq!((pending[0].0.id.as_str(), pending[0].1), (op.id.as_str(), false));

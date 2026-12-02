@@ -25,6 +25,7 @@ export interface PermissionScope {
   policyGeneration: string;
   reason: string;
   confirmation?: 'always';
+  delivery?: import('./deferred-effect-input.js').DeliveryReview;
   persistent?: PersistentPermissionScope;
 }
 interface Pending {

@@ -205,9 +205,10 @@ it('delivers frozen content through an installed plugin and reconciles a claimed
     capabilities: { host: [VARIN_DEFERRED_EFFECT_CAPABILITY, VARIN_CREDENTIALS_CAPABILITY] },
     provides: { services: [{ id: 'example.final.publish', version: 1, tool: {
       name: 'publish_final', description: 'Publish the final reply to the selected destination.',
-      operation: 'effect', completion: 'job', lifetime: 'thread', confirmation: 'always', resultMode: 'effect-report',
+      operation: 'effect', completion: 'job', lifetime: 'thread', resultMode: 'effect-report',
       afterRun: { includeReply: true, credentials: 'required', artifacts: 'selected', reconcile: true },
-      inputSchema: { type: 'object', required: ['target', 'connectionId', 'accountId', 'artifactItems'] }, outputSchema: true,
+      inputSchema: { type: 'object', required: ['target'], additionalProperties: false,
+        properties: { target: { type: 'string', title: 'Destination' } } }, outputSchema: true,
     } }] },
   });
   const service = manifest.provides!.services![0]!;
@@ -228,11 +229,14 @@ it('delivers frozen content through an installed plugin and reconciles a claimed
   let receipt: Record<string, unknown> | undefined;
   let credentialOwner: PluginCredentialCapability | undefined;
   let permission: { permissionId: string; scope: PermissionScope } | undefined;
+  const draft = { tool: 'read_thread', arguments: { threadId: 'thread', branchId: 'branch', query: { kind: 'item', itemId: 'draft-1' } }, view: { anchor: {} } };
+  const fixedFile = { ref: 'attachment:selected', filename: 'draft.txt', mimeType: 'text/plain', byteLength: 3 };
+  const savedRule = vi.fn();
   let state = 'runnable', claimed = false, cancelled = false;
   const terminal = vi.fn();
   const claim = vi.fn(() => { claimed = true; return true; });
   let notify = (_frame: Parameters<Parameters<AgentRuntimeClient['onEvent']>[0]>[0]) => {};
-  const wake = () => notify({ v: 99, kind: 'runtime-event', kernelEpoch: 'epoch', stream: 'durable', cursor: 1 });
+  const wake = () => notify({ v: 99, kind: 'runtime-event', kernelEpoch: 'epoch', stream: 'durable', cursor: 1, deferredEffects: true });
   const output = { data: {}, parts: finalParts };
   const kernel = {
     handshake: {}, subscribeExit: () => () => {},
@@ -250,6 +254,10 @@ it('delivers frozen content through an installed plugin and reconciles a claimed
         case 'runtime.run.inspect': return { id: 'run', thread_id: 'thread', branch_id: 'branch', principal_id: 'principal', state };
         case 'runtime.launch.inspect': return { run_id: 'run', selection: { source: null } };
         case 'runtime.host_job.deferred.accept': {
+          if (params.rule) {
+            savedRule(params.rule);
+            return { binding: params.binding, runId: 'run', accepted: true };
+          }
           original = params.request;
           binding = params.binding as HostJobPending['binding'];
           job = { binding, runId: 'run', accepted: true } as HostJobPending;
@@ -257,10 +265,10 @@ it('delivers frozen content through an installed plugin and reconciles a claimed
         }
         case 'runtime.host_job.deferred.pending': return job && (state === 'completed' || state === 'failed' || cancelled) ? [{ job, cancelled }] : [];
         case 'runtime.host_job.deferred.request': return { kind: 'result', content: { data: original, parts: [] } };
-        case 'runtime.host_job.deferred.artifacts.freeze': return [{ itemId: 'draft-1', runId: 'earlier-run', cut: 'approved-draft-head' }];
+        case 'runtime.model_reference.resolve': return params.kind === 'item' ? { owner: 'history', target: draft } : { target: { path: 'draft.txt' } };
         case 'runtime.host_job.deferred.artifacts.restore': {
-          expect(params.selections).toEqual([{ itemId: 'draft-1', runId: 'earlier-run', cut: 'approved-draft-head' }]);
-          return [{ itemId: 'draft-1', runId: 'earlier-run', anchor: 'restored-cut' }];
+          expect(params.selections).toEqual([draft]);
+          return [{ ...draft.arguments, anchor: 'restored-cut' }];
         }
         case 'runtime.host_job.deferred.claim': return claim();
         case 'runtime.host_job.terminal': {
@@ -284,7 +292,7 @@ it('delivers frozen content through an installed plugin and reconciles a claimed
       { id: 'final', runId: 'run', source: 'assistant', kind: 'output', assistantPhase: 'final_answer', body: { content: { kind: 'output', output } } },
     ] }),
     familyItem: async (selection: { anchor: string; itemId: string; runId: string }) => {
-      expect(selection).toMatchObject({ itemId: 'draft-1', runId: 'earlier-run', anchor: state === 'runnable' ? 'approval-cut' : 'restored-cut' });
+      expect(selection).toMatchObject({ itemId: 'draft-1', anchor: 'restored-cut' });
       return { source: 'assistant', kind: 'text', text: JSON.stringify({ content: { kind: 'text', text: 'Original draft' } }), nextOffset: null };
     },
     mediaRead, onEvent(listener: typeof notify) { notify = listener; return () => { notify = () => {}; }; },
@@ -303,10 +311,12 @@ it('delivers frozen content through an installed plugin and reconciles a claimed
           const [text, file, media] = call.reply;
           const allowed = await call.readAttachment(file.attachment.ref);
           const inline = await call.readMedia(media.media.ref, 0);
+          const selected = await call.readAttachment(call.artifacts[1].parts[0].attachment.ref);
           const blocked = await call.readAttachment('attachment:other').then(() => false, () => true);
           const credential = (await credentials(call.capabilities, call.connection.connectionId, call.connection.accountId).resolve()).key;
           return { status: 'applied', data: { target: input.target, operationId: call.operationId,
-            text: text.text, draft: call.artifacts[0].parts[0].text, attachment: allowed.bytesBase64, media: inline.bytesBase64, blocked,
+            text: text.text, draft: call.artifacts[0].parts[0].text, attachment: allowed.bytesBase64, selected: selected.bytesBase64,
+            media: inline.bytesBase64, blocked,
             originalCredential: credential === 'fixture-key' } };
         }, (input, call) => {
           return { status: 'applied', data: { target: input.target, operationId: call.operationId, checkedOriginal: call.receipt.code } };
@@ -332,7 +342,7 @@ it('delivers frozen content through an installed plugin and reconciles a claimed
       credentialOwner = new PluginCredentialCapability(runtime, new HostCredentialService('fixture', secretStore), new AuthorizationFlows());
       credentialOwner.start();
       return createDeferredExtensionEffects({ ...options, runtime, agent, reportError,
-        attachments: { readChunk } as never, credentials: credentialOwner });
+        attachments: { readChunk, prepareForRun: async () => [fixedFile] } as never, credentials: credentialOwner });
     };
     effects = createWorker(runtime);
     const selected = await runtime.prepareService({ serviceId: service.id, version: 1, method: 'execute', args: [], routing: { threadId: 'thread' } });
@@ -341,15 +351,27 @@ it('delivers frozen content through an installed plugin and reconciles a claimed
     const scope = { id: 'fixture-setup', value: null };
     const unbind = bindPluginInvocationPrincipal(scope, 'principal');
     const context = { signal, invocation: scope, owner: retained.deferred!.owner };
-    const account = await credentialOwner!.call('put', { connectionId: 'chosen', key: 'fixture-key' }, context) as { account: string };
+    await credentialOwner!.call('put', { connectionId: 'chosen', key: 'fixture-key' }, context);
     unbind();
     invoked = { runId: 'run', origin, operationId: toolOperationId(origin, 'publish'), callId: 'publish',
-      name: 'publish_final', schemaVersion: retained.binding.tool.version, arguments: { target: 'approved', connectionId: 'chosen',
-        accountId: account.account, artifactItems: [{ itemId: 'draft-1', runId: 'earlier-run', anchor: 'approval-cut' }] } };
+      name: 'publish_final', schemaVersion: retained.binding.tool.version, arguments: { input: { target: 'approved' },
+        delivery: { connection: 'chosen', artifacts: ['item:draft', 'file:draft'] } } };
+    const once = invoked;
+    invoked = { ...once, callId: 'rule', operationId: toolOperationId(origin, 'rule'), arguments: { input: { target: 'approved' },
+      delivery: { mode: 'rule', connection: 'chosen', artifacts: ['item:draft', 'file:draft'] } } };
     const authorize = retained.lease.authorize(invoked, signal);
-    await expect.poll(() => permission?.scope).toMatchObject({ confirmation: 'always', reason: expect.stringContaining('future final reply') });
+    const expectedReview = { mode: 'rule', connection: 'chosen', includeReply: true, artifacts: ['Original draft', 'draft.txt'],
+      fields: [{ label: 'Destination', value: 'approved' }] };
+    await expect.poll(() => permission?.scope).toMatchObject({ confirmation: 'always', delivery: expectedReview });
     await permissionService(kernel).decide(invoked.operationId, permission!.permissionId, 'allow_once');
     await authorize;
+    expect(await retained.lease.execute(invoked, signal, owner)).toMatchObject({ executor_stopped: true, completion: { content: { data: { status: 'rule_saved' } } } });
+    expect(savedRule).toHaveBeenCalledWith(expect.objectContaining(expectedReview));
+    expect(job).toBeUndefined();
+    permission = undefined;
+    invoked = once;
+    await retained.lease.authorize(invoked, signal);
+    expect(permission).toBeUndefined();
     expect((await retained.lease.execute(invoked, signal, owner)).completion).toMatchObject({ kind: 'job_accepted', operation_id: invoked.operationId });
     expect(claim).not.toHaveBeenCalled();
     const acceptedJob = job!;
@@ -362,9 +384,9 @@ it('delivers frozen content through an installed plugin and reconciles a claimed
     effects = createWorker(runtime);
     state = 'completed'; wake();
     await expect.poll(() => terminal.mock.calls[0]?.[0]).toMatchObject({ outcome: 'succeeded', effect: 'confirmed', content: { data: {
-      target: 'approved', operationId: invoked.operationId, text: 'Final reply', draft: 'Original draft', attachment: 'YWJj', media: 'aW1n', blocked: true, originalCredential: true,
+      target: 'approved', operationId: invoked.operationId, text: 'Final reply', draft: 'Original draft', attachment: 'YWJj', selected: 'YWJj', media: 'aW1n', blocked: true, originalCredential: true,
     } } });
-    expect(readChunk).toHaveBeenCalledTimes(1);
+    expect(readChunk).toHaveBeenCalledTimes(2);
     expect(mediaRead).toHaveBeenCalledWith(expect.objectContaining({ holder: { kind: 'family', threadId: 'thread', branchId: 'branch',
       runId: 'run', anchor: 'anchor', itemId: 'final' }, partIndex: 2, expectedContentRef: 'original-image' }), expect.any(AbortSignal));
     await effects.dispose();

@@ -1357,6 +1357,8 @@ pub(crate) struct HostJobDeferredAcceptParams {
     pub(crate) binding: varin_runtime::catalog::host_jobs::HostJobBinding,
     pub(crate) request: Value,
     pub(crate) reconciles: Option<bool>,
+    pub(crate) rule: Option<Value>,
+    pub(crate) attachments: Option<Vec<varin_runtime::catalog::attachments::Attachment>>,
 }
 
 #[derive(Clone, Debug, Deserialize)]

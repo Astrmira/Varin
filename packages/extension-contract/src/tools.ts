@@ -91,9 +91,8 @@ export function parseVarinExtensionToolDeclaration(value: unknown): VarinExtensi
     || (afterRun.credentials !== 'required' && afterRun.credentials !== 'none')
     || (afterRun.artifacts !== undefined && afterRun.artifacts !== 'selected')
     || (afterRun.reconcile !== undefined && afterRun.reconcile !== true)
-    || declaration.completion !== 'job' || declaration.lifetime !== 'thread' || declaration.resultMode !== 'effect-report'
-    || declaration.confirmation !== 'always')) {
-    throw new Error('tool.afterRun requires a thread-lifetime effect report Job with explicit confirmation, includeReply and credentials');
+    || declaration.completion !== 'job' || declaration.lifetime !== 'thread' || declaration.resultMode !== 'effect-report')) {
+    throw new Error('tool.afterRun requires a thread-lifetime effect report Job with includeReply and credentials');
   }
   if (declaration.resultMode !== undefined && (declaration.resultMode !== "effect-report"
     || declaration.operation !== "effect" || (declaration.completion !== "result" && afterRun === undefined))) {

@@ -780,7 +780,7 @@
             "required": ["afterRun"]
           },
           "then": {
-            "required": ["resultMode", "confirmation"],
+            "required": ["resultMode"],
             "properties": {
               "completion": { "const": "job" },
               "lifetime": { "const": "thread" },

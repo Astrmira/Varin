@@ -753,14 +753,27 @@ impl Catalog {
         request: result_content::PreparedOperationResult,
         reconciles: bool,
     ) -> Result<Operation> {
-        self.accept_host_job_with_request(binding, accepted, None, Some((request, reconciles)))
+        self.accept_host_job_with_request(binding, accepted, None, Some((request, reconciles, None)))
+    }
+    pub fn accept_deferred_extension_rule(
+        &mut self,
+        binding: HostJobBinding,
+        accepted: result_content::PreparedOperationResult,
+        request: result_content::PreparedOperationResult,
+        reconciles: bool,
+        queued: result_content::PreparedOperationResult,
+        receipt: result_content::PreparedExternalReceipt,
+    ) -> Result<Operation> {
+        self.accept_host_job_with_request(binding, accepted, None, Some((request, reconciles, Some((queued, receipt)))))
     }
     fn accept_host_job_with_request(
         &mut self,
         binding: HostJobBinding,
         prepared: result_content::PreparedOperationResult,
         task: Option<McpTaskState>,
-        deferred: Option<(result_content::PreparedOperationResult, bool)>,
+        deferred: Option<(result_content::PreparedOperationResult, bool, Option<(
+            result_content::PreparedOperationResult, result_content::PreparedExternalReceipt,
+        )>)>,
     ) -> Result<Operation> {
         let tx = self.db.transaction()?;
         let mut op: Operation = record(&tx, "operations", &binding.operation_id)?;
@@ -811,7 +824,7 @@ impl Catalog {
         if let Some(original) = &linked.acceptance_ref {
             if original != &prepared.reference
                 || linked.deferred_effect.as_ref().map(|plan| (&plan.request_ref, plan.reconciles))
-                    != deferred.as_ref().map(|(request, reconciles)| (&request.reference, *reconciles))
+                    != deferred.as_ref().map(|(request, reconciles, _)| (&request.reference, *reconciles))
                 || linked
                     .mcp_task
                     .as_ref()
@@ -881,7 +894,7 @@ impl Catalog {
         }
         op.host_job.as_mut().expect("checked link").acceptance_ref =
             Some(prepared.reference.clone());
-        if let Some((deferred, reconciles)) = &deferred {
+        if let Some((deferred, reconciles, _)) = &deferred {
             op.host_job.as_mut().expect("checked link").deferred_effect = Some(DeferredExtensionEffect {
                 request_ref: deferred.reference.clone(), claimed: false, rule: None,
                 original_operation_id: None, reconciles: *reconciles,
@@ -907,6 +920,10 @@ impl Catalog {
             "host_job.accepted",
             serde_json::to_value(&op)?,
         )?;
+        if let Some((_, _, Some((queued, receipt)))) = &deferred {
+            super::extension_effect_rules::set_rule_in(&tx, &op, None, true, queued)?;
+            op = execution_persistence::record_external_receipt_in(&tx, &op.id, receipt.receipt.clone(), true, false)?;
+        }
         tx.commit()?;
         self.release_unoccupied_resource_owner(&op.id)?;
         Ok(op)

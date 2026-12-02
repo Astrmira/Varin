@@ -1,6 +1,7 @@
 import { randomUUID } from 'node:crypto';
 import { isDeliverableHistoryItem, readThreadArtifactItem, readThreadRunReply, type ThreadFamilyAPI, type ThreadIdentity, type ThreadRunReplyItem } from '@varin/application-client';
 import { parseVarinToolJson, VARIN_DEFERRED_EFFECT_CAPABILITY, type JsonValue, type VarinDeferredArtifactSelection, type VarinDeferredEffectContext } from '@varin/extension-contract';
+import type { Attachment } from '@varin/protocol';
 import type { HostCapabilityCallContext, HostInvocationScope, HostServiceOwnerIdentity } from '@varin/extension-host';
 import { evaluatePermissionSubjects } from '@varin/protocol';
 import { bindPluginInvocationPrincipal } from '../extensions/invocation-principal.js';
@@ -11,14 +12,23 @@ import type { ExtensionToolBinding, HostJobBinding, HostJobPending, MediaReadPar
 import type { ThreadAttachmentOwner } from './thread-attachments.js';
 import { undispatchedToolReceipt, type ToolExecutionReceipt } from './tool-bridge.js';
 import type { ToolInvocationAuthority } from './tool-invocation.js';
+import { createHostModelReferences } from './model-references.js';
+import type { DeliveryInput, DeliveryReview } from './deferred-effect-input.js';
 
 type Configuration = NonNullable<ExtensionToolLease['deferred']>['options'];
 type Request = {
   binding: ExtensionToolBinding;
   args: JsonValue;
   connection: VarinDeferredEffectContext['connection'];
-  artifacts?: { identity: ThreadIdentity; frozen: JsonValue[] };
+  artifacts?: { identity: ThreadIdentity; frozen: JsonValue[]; separateInput?: true };
+  files?: { identity: ThreadIdentity; attachments: Attachment[] };
 };
+export interface PreparedDelivery {
+  request: Request;
+  review: Pick<DeliveryReview, 'connection' | 'artifacts'>;
+  files: string[];
+  identity: ThreadIdentity;
+}
 type Result = Extract<ToolExecutionReceipt['completion'], { kind: 'result' }>;
 const domain = 'extension.effect';
 const asObject = (value: unknown): Record<string, unknown> | undefined =>
@@ -35,10 +45,11 @@ export type DeferredExtensionEffects = ReturnType<typeof createDeferredExtension
 export function createDeferredExtensionEffects(options: ExtensionToolOwnerOptions & {
   agent: AgentRuntimeClient;
   credentials: PluginCredentialCapability;
-  attachments: Pick<ThreadAttachmentOwner, 'readChunk'>;
+  attachments: Pick<ThreadAttachmentOwner, 'read' | 'readChunk' | 'prepareForRun'>;
   reportError(): void;
 }) {
   const { agent, runtime, kernel, credentials, attachments } = options;
+  const references = createHostModelReferences(kernel);
   const lifetime = new AbortController();
   const active = new Map<string, { cancel: AbortController; work: Promise<void>; changed: boolean }>();
   const unpublished = new Map<string, { binding: HostJobBinding; result: Result }>();
@@ -63,7 +74,7 @@ export function createDeferredExtensionEffects(options: ExtensionToolOwnerOption
     return loaded.content.data as unknown as Request;
   }
 
-  async function collectArtifacts(authority: ToolInvocationAuthority, raw: unknown, signal: AbortSignal): Promise<NonNullable<Request['artifacts']>> {
+  async function collectArtifacts(identity: ThreadIdentity, raw: unknown, signal: AbortSignal): Promise<NonNullable<Request['artifacts']>> {
     if (!Array.isArray(raw) || !raw.length) throw new Error('Select the original history records');
     const items = raw.map(value => {
       const item = asObject(value);
@@ -72,8 +83,6 @@ export function createDeferredExtensionEffects(options: ExtensionToolOwnerOption
         || Object.keys(item).some(key => !['anchor', 'itemId', 'runId'].includes(key))) throw new Error('Invalid artifact selection');
       return { anchor: item.anchor, itemId: item.itemId, ...(typeof item.runId === 'string' && { runId: item.runId }) };
     });
-    const source = await agent.run(authority.runId, signal);
-    const identity = { runtime: 'agent' as const, threadId: source.thread_id, branchId: source.branch_id };
     for (const item of items) {
       // The family owner checks the signed history cut and exact item. Later reads
       // use this same selection, even when a saved rule runs on a newer Run.
@@ -87,14 +96,16 @@ export function createDeferredExtensionEffects(options: ExtensionToolOwnerOption
 
   async function restoreInputs(request: Request, runId: string, signal: AbortSignal) {
     if (!request.artifacts) return { args: request.args, items: [] };
-    const items = await kernel.agentRuntimeRequest<VarinDeferredArtifactSelection[], 'runtime.host_job.deferred.artifacts.restore'>(
-      'runtime.host_job.deferred.artifacts.restore', { runId, selections: request.artifacts.frozen }, signal);
-    return { args: parseVarinToolJson({ ...asObject(request.args), artifactItems: items }), items };
+    const restored = await kernel.agentRuntimeRequest<Array<VarinDeferredArtifactSelection & { query?: { itemId: string } }>,
+      'runtime.host_job.deferred.artifacts.restore'>('runtime.host_job.deferred.artifacts.restore',
+      { runId, selections: request.artifacts.frozen }, signal);
+    const items = restored.map(({ anchor, itemId, runId, query }) => ({ anchor, itemId: query?.itemId ?? itemId, ...(runId && { runId }) }));
+    return { args: request.artifacts.separateInput ? request.args : parseVarinToolJson({ ...asObject(request.args), artifactItems: items }), items };
   }
 
-  function openScope(owner: HostServiceOwnerIdentity, principalId: string | null, connection: Request['connection']) {
+  function openScope(owner: HostServiceOwnerIdentity, principalId: string | null, connection: Request['connection'] | undefined) {
     const scope: HostInvocationScope = Object.freeze({ id: randomUUID(), value: undefined });
-    const unbindAccount = credentials.bindConnectionRead(scope, connection);
+    const unbindAccount = connection === undefined ? credentials.bindConnectionDiscovery(scope) : credentials.bindConnectionRead(scope, connection);
     const unbindPrincipal = principalId
       ? bindPluginInvocationPrincipal(scope, principalId, context => sameOwner(owner, context.owner) && !context.signal.aborted)
       : undefined;
@@ -204,6 +215,10 @@ export function createDeferredExtensionEffects(options: ExtensionToolOwnerOption
           artifacts.push({ itemId: item.itemId, parts });
         }
       }
+      for (const attachment of request.files?.attachments ?? []) {
+        assets.set(attachment.ref, request.files!.identity);
+        artifacts.push({ itemId: attachment.ref, parts: [{ kind: 'attachment', attachment }] });
+      }
       scopes.set(scope, { owner: selected.owner, value: { operationId: id, connection: request.connection, reply, artifacts },
         read: async (ref, offset, length, readSignal) => {
           const origin = assets.get(ref);
@@ -288,13 +303,79 @@ export function createDeferredExtensionEffects(options: ExtensionToolOwnerOption
         || params.length !== undefined && typeof params.length !== 'number') throw new Error('Invalid deferred effect request');
       return live.read(params.ref, params.offset as number | undefined, params.length as number | undefined, context.signal);
     }),
-    agent.onEvent(event => { if (event.stream === 'durable' || event.stream === 'resync') wake(); }),
+    agent.onEvent(event => {
+      if (event.stream === 'resync' || event.stream === 'durable' && event.deferredEffects) wake();
+    }),
     agent.onExit(() => { ready = false; }),
     agent.onReady(() => { ready = true; wake(); }),
   ];
   ready = Boolean(kernel.handshake);
   wake();
   return {
+    async prepare(input: { binding: ExtensionToolBinding; runId: string; owner: HostServiceOwnerIdentity;
+      args: JsonValue; options: Configuration; delivery?: DeliveryInput }, signal: AbortSignal): Promise<PreparedDelivery> {
+      const { binding, owner, args, delivery } = input;
+      const source = await agent.run(input.runId, signal);
+      const identity: ThreadIdentity = { runtime: 'agent', threadId: source.thread_id, branchId: source.branch_id };
+      const account = asObject(args);
+      const request: Request = { binding, args, connection: null };
+      const review: PreparedDelivery['review'] = { artifacts: [] };
+      const files: string[] = [];
+      if (input.options.credentials === 'required') {
+        const connectionId = delivery?.connection ?? account?.connectionId;
+        const expected = delivery ? undefined : account?.accountId;
+        if (typeof connectionId !== 'string' || !connectionId || !source.principal_id
+          || !delivery && (typeof expected !== 'string' || !expected)) throw new Error('Select an available plugin connection');
+        const { scope, release } = openScope(owner, source.principal_id, undefined);
+        try {
+          const metadata = asObject(await credentials.call('inspect', {
+            connectionId, ...(typeof expected === 'string' && { expectedAccount: expected }),
+          }, { owner, signal, invocation: scope }));
+          if (!metadata?.connected || typeof metadata.account !== 'string') throw new Error('Reconnect the selected account');
+          request.connection = { connectionId, accountId: metadata.account };
+          review.connection = typeof metadata.accountId === 'string' ? metadata.accountId : connectionId;
+        } finally { release(); }
+      }
+      if (delivery) {
+        const history: Array<{ target: JsonValue; index: number }> = [];
+        for (const ref of delivery.artifacts) {
+          if (ref.startsWith('file:')) {
+            const original = await references.resolve('file', ref, signal, input.runId);
+            const target = asObject(original.target);
+            const name = target?.kind === 'attachment' && typeof target.reference === 'string'
+              ? (await attachments.read(identity, target.reference, signal)).attachment.filename
+              : typeof target?.path === 'string' ? target.path.split(/[\\/]/).at(-1) : undefined;
+            files.push(ref);
+            review.artifacts.push(name ?? '');
+            continue;
+          }
+          const original = await references.resolve('item', ref, signal, input.runId);
+          const target = asObject(original.target);
+          const args = asObject(target?.arguments);
+          if (original.owner !== 'history' || target?.tool !== 'read_thread' || !args || asObject(args.query)?.kind !== 'item'
+            || args.threadId !== identity.threadId || args.branchId !== identity.branchId || !asObject(target.view)?.anchor)
+            throw new Error('Select a result from this conversation branch');
+          history.push({ target: parseVarinToolJson(target), index: review.artifacts.length });
+          review.artifacts.push('');
+        }
+        if (history.length) {
+          request.artifacts = { identity, frozen: history.map(item => item.target), separateInput: true };
+          const { items } = await restoreInputs(request, input.runId, signal);
+          for (const [index, item] of items.entries()) {
+            const loaded = await readThreadArtifactItem(family, identity, item, signal);
+            const label = loaded.parts.map(part => (part.kind === 'output' ? part.output.parts : [part])
+              .map(piece => piece.kind === 'text' ? piece.text : piece.kind === 'attachment' ? piece.attachment.filename : undefined)
+              .find(Boolean)).find(Boolean);
+            review.artifacts[history[index]!.index] = label?.split('\n').find(line => line.trim())?.trim() ?? '';
+          }
+        }
+      } else if (input.options.artifacts === 'selected') {
+        const { artifactItems, ...fixed } = account ?? {};
+        request.artifacts = await collectArtifacts(identity, artifactItems, signal);
+        request.args = parseVarinToolJson(fixed);
+      }
+      return { request, review, files, identity };
+    },
     async reconcile(operation: Operation, caller?: AbortSignal): Promise<Operation> {
       const link = operation.host_job;
       if (!link?.deferredEffect?.reconciles) throw new Error('The original plugin did not declare effect reconciliation');
@@ -318,42 +399,32 @@ export function createDeferredExtensionEffects(options: ExtensionToolOwnerOption
         } finally { release(); }
       } finally { restored.lease.release(); }
     },
-    async enqueue(input: { binding: ExtensionToolBinding; authority: ToolInvocationAuthority; owner: HostServiceOwnerIdentity;
-      args: JsonValue; options: Configuration }, signal: AbortSignal): Promise<ToolExecutionReceipt> {
-      const { binding, authority, owner, args } = input;
-      const account = asObject(args);
-      let connection: Request['connection'] = null;
-      if (input.options.credentials === 'required') {
-        const { connectionId, accountId } = account ?? {};
-        if (typeof connectionId !== 'string' || !connectionId || typeof accountId !== 'string' || !accountId || !authority.principalId)
-          return undispatchedToolReceipt('deferred_effect_account_required');
-        connection = { connectionId, accountId };
-        const { scope, release } = openScope(owner, authority.principalId, connection);
-        try { await verifyAccount(owner, scope, connection, signal); }
-        catch { return undispatchedToolReceipt('deferred_effect_account_unavailable'); }
-        finally { release(); }
-      }
+    async enqueue(input: { authority: ToolInvocationAuthority; options: Configuration; prepared: PreparedDelivery; review?: DeliveryReview },
+      signal: AbortSignal): Promise<ToolExecutionReceipt> {
+      const { authority, prepared, review } = input;
+      const { request, identity } = prepared, { binding } = request;
       const id = authority.operationId;
-      const request: Request = { binding, args, connection };
-      if (input.options.artifacts === 'selected') {
-        try {
-          const { artifactItems, ...fixed } = account ?? {};
-          request.artifacts = await collectArtifacts(authority, artifactItems, signal);
-          request.args = parseVarinToolJson(fixed);
-        }
-        catch { return undispatchedToolReceipt('deferred_effect_artifacts_unavailable'); }
+      const files: Attachment[] = [];
+      try {
+        for (const ref of prepared.files) files.push(...await attachments.prepareForRun(authority, ref, signal));
+      } catch {
+        return undispatchedToolReceipt('deferred_effect_artifacts_unavailable');
       }
+      if (files.length) request.files = { identity, attachments: files };
+      const rule = review?.mode === 'rule' ? review : undefined;
+      const data = rule ? { status: 'rule_saved', operationId: id, delivery: rule } : { status: 'queued', operationId: id };
       const job = await kernel.agentRuntimeRequest<HostJobPending, 'runtime.host_job.deferred.accept'>('runtime.host_job.deferred.accept', {
         binding: { operationId: id, executionOwner: authority.executorOwner, domain, domainVersion: 1,
           subject: { kind: 'extension_effect', extensionId: binding.extensionId, serviceId: binding.serviceId } },
         request,
+        ...(rule && { rule }),
+        ...(files.length && { attachments: files }),
         ...(input.options.reconcile && { reconciles: true }),
       }, signal);
       if (!job.accepted) throw new Error('Deferred effect acceptance was not committed');
-      wake();
-      return { executor_stopped: false, completion: {
+      return { executor_stopped: Boolean(rule), completion: {
         kind: 'job_accepted', operation_id: id, phase: 'accepted', effect: 'confirmed', lifetime: 'thread',
-        content: { data: { status: 'queued', operationId: id }, parts: [] },
+        content: { data, parts: files.map(attachment => ({ kind: 'attachment', attachment })) },
       } };
     },
     async dispose() {

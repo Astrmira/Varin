@@ -68,42 +68,10 @@ impl Catalog {
         acceptance: result_content::PreparedOperationResult,
     ) -> Result<DeferredEffectRuleState> {
         let tx = self.db.transaction()?;
-        let operation: Operation = record(&tx, "operations", operation_id)?;
-        let source: Run = record(&tx, "runs", &operation.run_id)?;
-        let link = operation.host_job.as_ref().filter(|link| {
-            operation.intent["kind"] == "tool" && link.acceptance_ref.is_some()
-                && matches!(link.binding.subject, HostJobSubject::ExtensionEffect { .. })
-        }).ok_or_else(|| RuntimeError::Conflict("Select an approved original extension Job".into()))?;
-        let plan = link.deferred_effect.as_ref().ok_or_else(||
-            RuntimeError::Conflict("The approved extension Job has no request".into()))?;
-        let mut rule = match optional_record::<Rule>(&tx, "extension_effect_rules", operation_id)? {
-            Some(rule) if Some(rule.state.revision) == expected_revision => rule,
-            None if expected_revision.is_none() && enabled => Rule {
-                state: DeferredEffectRuleState { id: operation_id.into(), revision: 0, enabled: false },
-                thread_id: source.thread_id.clone(),
-                principal_id: source.principal_id,
-                source_run_id: source.id,
-                subject: link.binding.subject.clone(),
-                executor: operation.executor.ok_or_else(|| RuntimeError::Invalid("Original tool name missing".into()))?,
-                request_ref: plan.request_ref.clone(),
-                acceptance_ref: acceptance.reference,
-                reconciles: plan.reconciles,
-            },
-            _ => return Err(RuntimeError::Conflict("Extension effect rule changed; refresh it".into())),
-        };
-        if enabled == rule.state.enabled {
-            return Ok(rule.state);
-        }
-        rule.state.enabled = enabled;
-        rule.state.revision += 1;
-        tx.execute(
-            "INSERT INTO extension_effect_rules(id,branch_id,body) VALUES(?1,?2,?3)
-             ON CONFLICT(id) DO UPDATE SET body=excluded.body",
-            params![operation_id, source.branch_id, encode(&rule)?],
-        )?;
-        event(&tx, operation_id, rule.state.revision, "extension_effect.rule_changed", json!(&rule.state))?;
+        let operation = record(&tx, "operations", operation_id)?;
+        let state = set_rule_in(&tx, &operation, expected_revision, enabled, &acceptance)?;
         tx.commit()?;
-        Ok(rule.state)
+        Ok(state)
     }
 
     pub fn retry_deferred_extension_effect(
@@ -134,6 +102,47 @@ impl Catalog {
         tx.commit()?;
         Ok(id)
     }
+}
+
+pub(super) fn set_rule_in(
+    tx: &Transaction<'_>, operation: &Operation, expected_revision: Option<u64>, enabled: bool,
+    acceptance: &result_content::PreparedOperationResult,
+) -> Result<DeferredEffectRuleState> {
+    let operation_id = &operation.id;
+    let source: Run = record(tx, "runs", &operation.run_id)?;
+    let link = operation.host_job.as_ref().filter(|link| {
+        operation.intent["kind"] == "tool" && link.acceptance_ref.is_some()
+            && matches!(link.binding.subject, HostJobSubject::ExtensionEffect { .. })
+    }).ok_or_else(|| RuntimeError::Conflict("Select an approved original extension Job".into()))?;
+    let plan = link.deferred_effect.as_ref().ok_or_else(||
+        RuntimeError::Conflict("The approved extension Job has no request".into()))?;
+    let mut rule = match optional_record::<Rule>(tx, "extension_effect_rules", operation_id)? {
+        Some(rule) if Some(rule.state.revision) == expected_revision => rule,
+        None if expected_revision.is_none() && enabled => Rule {
+            state: DeferredEffectRuleState { id: operation_id.into(), revision: 0, enabled: false },
+            thread_id: source.thread_id.clone(),
+            principal_id: source.principal_id,
+            source_run_id: source.id,
+            subject: link.binding.subject.clone(),
+            executor: operation.executor.clone().ok_or_else(|| RuntimeError::Invalid("Original tool name missing".into()))?,
+            request_ref: plan.request_ref.clone(),
+            acceptance_ref: acceptance.reference.clone(),
+            reconciles: plan.reconciles,
+        },
+        _ => return Err(RuntimeError::Conflict("Extension effect rule changed; refresh it".into())),
+    };
+    if enabled == rule.state.enabled {
+        return Ok(rule.state);
+    }
+    rule.state.enabled = enabled;
+    rule.state.revision += 1;
+    tx.execute(
+        "INSERT INTO extension_effect_rules(id,branch_id,body) VALUES(?1,?2,?3)
+         ON CONFLICT(id) DO UPDATE SET body=excluded.body",
+        params![operation_id, source.branch_id, encode(&rule)?],
+    )?;
+    event(tx, operation_id, rule.state.revision, "extension_effect.rule_changed", json!(&rule.state))?;
+    Ok(rule.state)
 }
 
 pub(super) fn permits_claim(tx: &Transaction<'_>, effect: &DeferredExtensionEffect) -> Result<bool> {

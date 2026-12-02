@@ -52,7 +52,8 @@ import { permissionService } from './permission-service.js';
 import type { PermissionJudge } from './permission-judge.js';
 import { withToolConfirmation } from './tool-confirmation.js';
 import { HostToolAdmissionError } from './tool-admission.js';
-import type { DeferredExtensionEffects } from './deferred-extension-effects.js';
+import type { DeferredExtensionEffects, PreparedDelivery } from './deferred-extension-effects.js';
+import { deferredEffectSchema, readDeferredEffectInput, reviewDelivery, type DeliveryReview } from './deferred-effect-input.js';
 import {
   withToolInvocation,
   type ToolInvocationAuthority,
@@ -106,15 +107,17 @@ function canonical(v: unknown): string {
 }
 export function extensionToolSchema(
   descriptor: VarinExtensionServiceProvision,
+  legacyDelivery = false,
 ): LaunchTool {
   const tool = descriptor.tool;
   if (!tool) throw new Error('service_has_no_tool_declaration');
+  const delivery = !legacyDelivery && tool.afterRun;
   return {
     ...(tool.requirements ? { requirements: structuredClone(tool.requirements) } : {}),
     name: tool.name,
-    version: createHash('sha256').update(canonical(descriptor)).digest('hex'),
-    description: tool.description,
-    schema: structuredClone(tool.inputSchema),
+    version: createHash('sha256').update(canonical(descriptor)).update(delivery ? '\ndelivery-input-v2' : '').digest('hex'),
+    description: delivery ? `${tool.description} Runs after a successful task. Use delivery.mode=rule to propose repeating it on this branch without running the action now.` : tool.description,
+    schema: delivery ? deferredEffectSchema(tool.inputSchema, delivery) : structuredClone(tool.inputSchema),
     output_schema: structuredClone(tool.outputSchema),
     metadata: {
       ...(tool.disclosure ? { disclosure: structuredClone(tool.disclosure) } : {}),
@@ -123,7 +126,7 @@ export function extensionToolSchema(
       completion: tool.completion,
       ...(tool.lifetime ? { lifetime: tool.lifetime } : {}),
       operation: tool.operation,
-      ...(tool.examples ? { examples: structuredClone(tool.examples) } : {}),
+      ...(tool.examples ? { examples: structuredClone(delivery ? tool.examples.map(input => ({ input })) : tool.examples) } : {}),
       ...(tool.source ? { source: structuredClone(tool.source) } : {}),
     },
   };
@@ -252,7 +255,9 @@ export async function retainExtensionTool(
       || !isScriptService(originalDescriptor.id, originalDescriptor.version)
     )) throw new ExtensionToolSourceError(originalDescriptor.id, 'physical');
     const descriptor = parseVarinExtensionServiceProvision(options.configurationIdentity?.declaration?.(originalDescriptor, configurationIdentity) ?? originalDescriptor);
-    const schema = extensionToolSchema(descriptor);
+    const afterRun = descriptor.tool!.afterRun;
+    const legacyDelivery = !!(afterRun && required && required.tool.version === extensionToolSchema(descriptor, true).version);
+    const schema = extensionToolSchema(descriptor, legacyDelivery);
     const alwaysDeclared = required?.tool.metadata?.always_declared === true;
     if (alwaysDeclared) schema.metadata!.always_declared = true;
     releaseConfiguration = options.configurationIdentity?.retain?.(descriptor, configurationIdentity);
@@ -272,11 +277,17 @@ export async function retainExtensionTool(
     if (required && !isDeepStrictEqual(binding, required))
       throw new HostBindingRestoreError('tool', 'binding_changed', required.providerKey);
     const references = createHostModelReferences(kernel);
-    const referenceDeclaration = { trustedBuiltin: runtime.supervisor.isRetainedBuiltin?.(provider) === true, extensionId: binding.extensionId, serviceId: binding.serviceId, ...(descriptor.tool?.references ? { references: descriptor.tool.references } : {}) };
+    const referenceFields = descriptor.tool!.references;
+    const referenceDeclaration = { trustedBuiltin: runtime.supervisor.isRetainedBuiltin?.(provider) === true, extensionId: binding.extensionId, serviceId: binding.serviceId,
+      ...(referenceFields && { references: afterRun && !legacyDelivery && referenceFields.inputs ? {
+        ...referenceFields, inputs: referenceFields.inputs.map(field => ({ ...field, path: '/input' + field.path })),
+      } : referenceFields }) };
     const directHost = runtime.supervisor.isHostBuiltin?.(provider) === true;
-    const validators = toolValidators(schema, directHost && isDeepStrictEqual(descriptor, originalDescriptor)
+    const validators = toolValidators(afterRun ? { ...schema, schema: descriptor.tool!.inputSchema } : schema, directHost && isDeepStrictEqual(descriptor, originalDescriptor)
       ? `${binding.extensionId}:${binding.serviceId}@${binding.serviceVersion}` : undefined);
-    const approved = new Map<string, { identity: string; policy: string; subjects: PermissionSubject[]; permissionSettingsRevision?: PermissionSettingsRevision; arguments: ReturnType<typeof parseVarinToolJson> }>();
+    const approved = new Map<string, { identity: string; policy: string; subjects: PermissionSubject[];
+      permissionSettingsRevision?: PermissionSettingsRevision; arguments: ReturnType<typeof parseVarinToolJson>;
+      prepared?: PreparedDelivery; review?: DeliveryReview }>();
     let released = false;
     const policy = async (run: string) => {
       const current = await options.currentPolicy(run);
@@ -402,7 +413,9 @@ export async function retainExtensionTool(
       async authorize(call, signal) {
         const combined = AbortSignal.any([signal, pin.revocationSignal]);
         combined.throwIfAborted();
-        const args = validate(call, await resolveHostToolArguments(references, call, referenceDeclaration, combined)), identity = canonical(call);
+        const resolved = await resolveHostToolArguments(references, call, referenceDeclaration, combined);
+        const plan = afterRun && !legacyDelivery ? readDeferredEffectInput(call.arguments, afterRun) : undefined;
+        const args = validate(call, plan && object(resolved) ? resolved.input : resolved), identity = canonical(call);
         const { subjects, semantic } = await permissionSubjects(call, combined, args);
         let current = await policy(call.runId);
         const decision = evaluatePermissionSubjects(subjects, current.value),
@@ -415,10 +428,19 @@ export async function retainExtensionTool(
         )
           throw new Error('extension_tool_permission_changed');
         let permissionSettingsRevision = previous?.permissionSettingsRevision;
-        const { confirmation, afterRun } = descriptor.tool!;
+        let prepared = previous?.prepared;
+        let review = previous?.review;
+        if (afterRun && !prepared) {
+          const deferred = options.deferredEffects?.();
+          if (!deferred) throw new Error('Deferred effects are unavailable');
+          prepared = await deferred.prepare({ binding, runId: call.runId, owner: provider, args, options: afterRun,
+            ...(plan && { delivery: plan.delivery }) }, combined);
+          if (plan) review = reviewDelivery(descriptor.tool!, plan.input, plan.delivery, prepared.review);
+        }
+        const confirmation = review?.mode === 'rule' ? 'always' : descriptor.tool!.confirmation;
         const smartAllowed = !previous && !confirmation && !semantic && decision.smartEligible && await options.judgePermission?.({
           operationId: call.operationId, name: schema.name, description: schema.description,
-          operation: descriptor.tool!.operation, schema: schema.schema, arguments: args,
+          operation: descriptor.tool!.operation, schema: schema.schema, arguments: plan ? call.arguments : args,
         }, combined);
         if (!previous && (confirmation === 'always' || decision.decision === 'ask' && !smartAllowed))
           permissionSettingsRevision = await permissionService(kernel).authorize(
@@ -428,7 +450,9 @@ export async function retainExtensionTool(
               ownerGeneration: provider.generation,
               toolSchemaVersion: schema.version,
               policyGeneration: current.identity,
-              reason: afterRun
+              ...(review && { delivery: review }),
+              reason: review?.mode === 'rule' ? 'Save this action for future successful tasks on this branch.'
+                : afterRun
                 ? (afterRun.includeReply
                   ? 'Approve this target, any selected artifacts, and the task’s future final reply with its files and media. Delivery starts only if the task succeeds.'
                   : afterRun.artifacts
@@ -450,12 +474,16 @@ export async function retainExtensionTool(
           if (evaluatePermissionSubjects(subjects, latest.value).decision !== 'allow') throw new HostToolAdmissionError('extension_tool_permission_changed');
           current = latest;
         }
-        approved.set(call.operationId, { identity, policy: current.identity, subjects: structuredClone(subjects), ...(permissionSettingsRevision ? { permissionSettingsRevision } : {}), arguments: args });
+        approved.set(call.operationId, { identity, policy: current.identity, subjects: structuredClone(subjects),
+          ...(permissionSettingsRevision ? { permissionSettingsRevision } : {}), arguments: args,
+          ...(prepared && { prepared }), ...(review && { review }) });
       },
       async execute(call, signal, owner): Promise<ToolExecutionReceipt> {
         const combined = AbortSignal.any([signal, pin.revocationSignal]);
         let context: ToolInvocationAuthority;
         let args: ReturnType<typeof parseVarinToolJson>;
+        let prepared: PreparedDelivery | undefined;
+        let review: DeliveryReview | undefined;
         try {
           combined.throwIfAborted();
           assertAvailable(call);
@@ -474,6 +502,7 @@ export async function retainExtensionTool(
           )
             throw new Error('authorization changed');
           args = previous.arguments;
+          ({ prepared, review } = previous);
           const settingsSurface = referenceDeclaration.trustedBuiltin && referenceDeclaration.serviceId.startsWith('varin.settings.')
             ? await references.target(call.operationId,'host.settings.surface',call.arguments,combined) as ToolInvocationAuthority['settingsSurface'] | null : null;
           context = { ...await authority(call, combined, owner),
@@ -504,10 +533,10 @@ export async function retainExtensionTool(
         };
         // Scope lifetime follows the actual pin callback, including cancellation/worker exit.
         try {
-          if (descriptor.tool!.afterRun) {
+          if (afterRun) {
             const effects = options.deferredEffects?.();
-            if (!effects) return undispatchedToolReceipt('deferred_effect_owner_unavailable');
-            return await effects.enqueue({ binding, authority: context, owner: provider, args, options: descriptor.tool!.afterRun }, combined);
+            if (!effects || !prepared) return undispatchedToolReceipt('deferred_effect_owner_unavailable');
+            return await effects.enqueue({ authority: context, options: afterRun, prepared, ...(review && { review }) }, combined);
           }
           const output = await withToolInvocation(
             {

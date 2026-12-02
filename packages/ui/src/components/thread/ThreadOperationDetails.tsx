@@ -5,6 +5,7 @@ import { Button } from '@/components/ui/button';
 import { ThreadOutput } from './ThreadMedia';
 import { useI18n } from '@/lib/i18n';
 import { canCancelOperation, type QuestionScope } from './threadOperations';
+import { savedDelivery } from './ThreadPermission';
 
 const operationCancelLabel = (operation: ThreadSnapshot['operations'][number]): string => {
   if ((operation.intent as { kind?: string } | null)?.kind === 'inference_request_v1') return 'Stop inference request';
@@ -102,7 +103,7 @@ function McpResourceStatus({ operation }: { operation: ThreadSnapshot['operation
 }
 
 
-function ExtensionEffectControls({ api, operation, pending }: {
+export function ExtensionEffectControls({ api, operation, pending }: {
   api: ThreadExtensionEffectsAPI; operation: ThreadSnapshot['operations'][number]; pending: boolean;
 }) {
   const { t } = useI18n();
@@ -203,7 +204,7 @@ export function ThreadExternalEffects({ api, identity, operations, readOnly, pen
   const { t } = useI18n();
   const [open, setOpen] = useState(false);
   const [selection, select] = useState<string>();
-  const effects = operations.filter(operation => operation.host_job?.deferredEffect);
+  const effects = operations.filter(operation => operation.host_job?.deferredEffect && !savedDelivery(operation));
   const selected = effects.find(operation => operation.id === selection);
   if (!effects.length) return null;
   return <details className="mx-auto max-w-3xl px-4 py-2 typography-meta" onToggle={event => setOpen(event.currentTarget.open)}>

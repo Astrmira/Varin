@@ -34,6 +34,10 @@
 .thread-permission-actions,.thread-permission-receipt { display: flex; align-items: center; flex-wrap: wrap; gap: 8px; }
 .thread-permission-receipt { font-size: var(--text-meta); color: var(--muted-foreground); }
 .thread-permission-receipt p { width: 100%; }
+.thread-permission-delivery { display: grid; gap: 6px; margin-block: 8px 12px; font-size: var(--text-meta); }
+.thread-permission-delivery div { display: grid; grid-template-columns: minmax(0, max-content) minmax(0, 1fr); gap: 8px; overflow-wrap: anywhere; }
+.thread-permission-delivery dt { color: var(--muted-foreground); }
+.thread-permission-delivery dd { white-space: pre-wrap; }
 .thread-questions { min-height: 0; }
 .thread-questions:empty { display: none; }
 .thread-composer-stack > .thread-questions:not(:empty) { margin-bottom: 12px; }
