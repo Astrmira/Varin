@@ -86,8 +86,10 @@ export interface VarinExtensionToolDeclaration {
   /** Independent jobs explicitly bind their accepted lifetime. */
   lifetime?: "thread" | "environment";
   operation: "read" | "effect";
-  /** Interpret a synchronous effect tool's return value as an explicit report. */
+  /** Interpret an effect tool's return value as an explicit report. */
   resultMode?: "effect-report";
+  /** Execute the admitted tool after the original Run succeeds. */
+  afterRun?: { includeReply: boolean; credentials: 'required' | 'none' };
   /** Require an exact, one-action confirmation regardless of saved allow rules. */
   confirmation?: "always";
   examples?: JsonValue[];

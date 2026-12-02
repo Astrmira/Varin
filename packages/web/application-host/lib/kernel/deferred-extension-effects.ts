@@ -1,0 +1,278 @@
+import { randomUUID } from 'node:crypto';
+import { readThreadRunReply } from '@varin/application-client';
+import { VARIN_DEFERRED_EFFECT_CAPABILITY, type JsonValue, type VarinDeferredEffectContext } from '@varin/extension-contract';
+import type { HostCapabilityCallContext, HostInvocationScope, HostServiceOwnerIdentity } from '@varin/extension-host';
+import { evaluatePermissionSubjects } from '@varin/protocol';
+import { bindPluginInvocationPrincipal } from '../extensions/invocation-principal.js';
+import type { PluginCredentialCapability } from '../extensions/credentials.js';
+import type { AgentRuntimeClient } from './agent-runtime-client.js';
+import { restoreExtensionTool, type ExtensionToolLease, type ExtensionToolOwnerOptions } from './extension-tool-owner.js';
+import type { ExtensionToolBinding, HostJobBinding, HostJobPending, MediaReadParams, OperationCallCompletion, ResolvedMedia, StoredMedia } from './protocol.generated.js';
+import type { ThreadAttachmentOwner } from './thread-attachments.js';
+import { undispatchedToolReceipt, type ToolExecutionReceipt } from './tool-bridge.js';
+import type { ToolInvocationAuthority } from './tool-invocation.js';
+
+type Configuration = NonNullable<ExtensionToolLease['deferred']>['options'];
+type Request = {
+  binding: ExtensionToolBinding;
+  args: JsonValue;
+  connection: VarinDeferredEffectContext['connection'];
+};
+type Result = Extract<ToolExecutionReceipt['completion'], { kind: 'result' }>;
+const domain = 'extension.effect';
+const asObject = (value: unknown): Record<string, unknown> | undefined =>
+  value && typeof value === 'object' && !Array.isArray(value) ? value as Record<string, unknown> : undefined;
+const sameOwner = (a: HostServiceOwnerIdentity, b: HostServiceOwnerIdentity) =>
+  a.extensionId === b.extensionId && a.entrypointId === b.entrypointId && a.extensionVersion === b.extensionVersion
+  && a.instanceKey === b.instanceKey && a.generation === b.generation;
+const failure = (outcome: 'failed' | 'cancelled' | 'indeterminate', code: string): Result => ({
+  kind: 'result', outcome, effect: outcome === 'indeterminate' ? 'unknown' : 'none', content: { data: { code }, parts: [] },
+});
+
+export type DeferredExtensionEffects = ReturnType<typeof createDeferredExtensionEffects>;
+
+export function createDeferredExtensionEffects(options: ExtensionToolOwnerOptions & {
+  agent: AgentRuntimeClient;
+  credentials: PluginCredentialCapability;
+  attachments: Pick<ThreadAttachmentOwner, 'readChunk'>;
+  reportError(): void;
+}) {
+  const { agent, runtime, kernel, credentials, attachments } = options;
+  const lifetime = new AbortController();
+  const active = new Map<string, { cancel: AbortController; work: Promise<void>; changed: boolean }>();
+  const unpublished = new Map<string, { binding: HostJobBinding; result: Result }>();
+  const scopes = new WeakMap<HostInvocationScope, {
+    owner: HostServiceOwnerIdentity;
+    value: VarinDeferredEffectContext;
+    read: (ref: string, offset: number | undefined, length: number | undefined, signal: AbortSignal) => Promise<JsonValue>;
+    media: (ref: string, chunkIndex: number, signal: AbortSignal) => Promise<JsonValue>;
+  }>();
+  let scan: Promise<void> | undefined;
+  let dirty = false;
+  let ready = false;
+
+  function openScope(owner: HostServiceOwnerIdentity, principalId: string | null, connection: Request['connection']) {
+    const scope: HostInvocationScope = Object.freeze({ id: randomUUID(), value: undefined });
+    const unbindAccount = credentials.bindConnectionRead(scope, connection);
+    const unbindPrincipal = principalId
+      ? bindPluginInvocationPrincipal(scope, principalId, context => sameOwner(owner, context.owner) && !context.signal.aborted)
+      : undefined;
+    return { scope, release: () => { scopes.delete(scope); unbindAccount(); unbindPrincipal?.(); } };
+  }
+
+  async function verifyAccount(owner: HostServiceOwnerIdentity, scope: HostInvocationScope,
+    connection: NonNullable<Request['connection']>, signal: AbortSignal) {
+    const metadata = asObject(await credentials.call('inspect', {
+      connectionId: connection.connectionId, expectedAccount: connection.accountId,
+    }, { owner, signal, invocation: scope }));
+    if (!metadata?.connected || metadata.account !== connection.accountId) throw new Error('deferred_effect_account_unavailable');
+  }
+
+  async function publish(binding: HostJobBinding, result: Result) {
+    if (!result.content) throw new Error('Deferred effect result lacks a body');
+    unpublished.set(binding.operationId, { binding, result });
+    await kernel.agentRuntimeRequest('runtime.host_job.terminal', {
+      binding, outcome: result.outcome, effect: result.effect, content: result.content, executorStopped: true,
+    });
+    unpublished.delete(binding.operationId);
+  }
+
+  async function run(job: HostJobPending, cancel: AbortController) {
+    const id = job.binding.operationId;
+    const saved = unpublished.get(id);
+    if (saved) { await publish(saved.binding, saved.result); return; }
+    const [operation, source] = await Promise.all([agent.operation(id), agent.run(job.runId)]);
+    if (operation.phase === 'terminal' && operation.external_receipt?.executor_stopped) return;
+    if (operation.host_job?.deferredEffect?.claimed) {
+      await publish(job.binding, failure('indeterminate', 'deferred_effect_interrupted_after_claim')); return;
+    }
+    if (operation.cancel_requested || source.cancel_requested || source.state === 'cancelled') {
+      await publish(job.binding, failure('cancelled', 'deferred_effect_cancelled')); return;
+    }
+    if (source.state === 'failed') {
+      await publish(job.binding, failure('failed', 'deferred_effect_source_unavailable')); return;
+    }
+    if (source.state !== 'completed') return;
+
+    const identity = { runtime: 'agent' as const, threadId: source.thread_id, branchId: source.branch_id };
+    let tool: ExtensionToolLease | undefined;
+    let releaseScope: (() => void) | undefined;
+    let unsubscribeAccount: (() => void) | undefined;
+    let invoked = false;
+    let result: Result;
+    try {
+      const loaded = await kernel.agentRuntimeRequest<OperationCallCompletion<ResolvedMedia>, 'runtime.host_job.deferred.request'>(
+        'runtime.host_job.deferred.request', { binding: job.binding }, cancel.signal);
+      if (loaded.kind !== 'result' || !loaded.content?.data) throw new Error('deferred_effect_request_unavailable');
+      const request = loaded.content.data as unknown as Request;
+      tool = await restoreExtensionTool(options, request.binding, { threadId: identity.threadId }, cancel.signal);
+      const selected = tool.deferred;
+      if (!selected || job.binding.subject.kind !== 'extension_effect' || selected.owner.extensionId !== job.binding.subject.extensionId
+        || tool.binding.serviceId !== job.binding.subject.serviceId) throw new Error('deferred_effect_binding_changed');
+      const args = selected.validate(request.args);
+      const signal = AbortSignal.any([cancel.signal, tool.revocationSignal, lifetime.signal]);
+      const { scope, release } = openScope(selected.owner, source.principal_id ?? null, request.connection);
+      releaseScope = release;
+      if (request.connection) {
+        const connection = request.connection;
+        unsubscribeAccount = credentials.subscribe(change => {
+          if (change.extensionId === selected.owner.extensionId && change.principalId === source.principal_id
+            && change.connectionId === connection.connectionId) cancel.abort();
+        });
+        await verifyAccount(selected.owner, scope, connection, signal);
+      }
+      const reply: VarinDeferredEffectContext['reply'] = [];
+      const media = new Map<string, Omit<MediaReadParams, 'chunkIndex'>>();
+      if (selected.options.includeReply) {
+        const records = await readThreadRunReply({
+          read: (caller, query, signal) => agent.familyRead({ ...query, callerThreadId: caller.threadId }, signal),
+          item: (caller, query, signal) => agent.familyItem({ ...query, callerThreadId: caller.threadId }, signal),
+        }, identity, job.runId, signal);
+        for (const { itemId, anchor, parts } of records) {
+          const holder = { kind: 'family' as const, threadId: identity.threadId, branchId: identity.branchId,
+            runId: job.runId, anchor, itemId };
+          const addMedia = (value: StoredMedia, partIndex: number) => {
+            const ref = randomUUID();
+            media.set(ref, { ...identity, holder, partIndex, expectedContentRef: value.content_ref.content_object });
+            reply.push({ kind: 'media', media: { ref, mimeType: value.media_type } });
+          };
+          for (const part of parts) {
+            if (part.kind === 'text' || part.kind === 'attachment') reply.push(part);
+            else if (part.kind === 'media') addMedia(part.media, part.partIndex);
+            else if (part.kind === 'output') for (const [partIndex, output] of part.output.parts.entries()) {
+              if (output.kind === 'media') addMedia(output.media, partIndex);
+              else reply.push(output);
+            }
+          }
+        }
+        if (!reply.length) { await publish(job.binding, failure('failed', 'deferred_effect_reply_unavailable')); return; }
+      }
+      const refs = new Set(reply.flatMap(part => part.kind === 'attachment' ? [part.attachment.ref] : []));
+      scopes.set(scope, { owner: selected.owner, value: { operationId: id, connection: request.connection, reply },
+        read: async (ref, offset, length, readSignal) => {
+          if (!refs.has(ref)) throw new Error('Attachment is outside the authorized reply');
+          const { bytesBase64, nextOffset, eof } = await attachments.readChunk(identity, ref, offset, length, readSignal);
+          return { bytesBase64, nextOffset, eof };
+        },
+        media: async (ref, index, readSignal) => {
+          const original = media.get(ref);
+          if (!original) throw new Error('Media is outside the authorized reply');
+          const { bytesBase64, chunkIndex, chunkCount, totalBytes } = await agent.mediaRead({ ...original, chunkIndex: index }, readSignal);
+          return { bytesBase64, chunkIndex, chunkCount, totalBytes };
+        } });
+      const subject = { tool: tool.binding.tool.name, arguments: asObject(args) ?? { input: args } };
+      const subjects = await options.permissionSubjects?.(subject.tool, subject.arguments, signal) ?? [subject];
+      if (evaluatePermissionSubjects(subjects, await options.currentPolicy(job.runId)).decision === 'deny') {
+        await publish(job.binding, failure('failed', 'deferred_effect_permission_revoked')); return;
+      }
+      signal.throwIfAborted();
+      const claimed = await kernel.agentRuntimeRequest<boolean, 'runtime.host_job.deferred.claim'>(
+        'runtime.host_job.deferred.claim', { binding: job.binding }, signal);
+      if (!claimed) {
+        await publish(job.binding, failure('cancelled', 'deferred_effect_claim_unavailable')); return;
+      }
+      signal.throwIfAborted();
+      invoked = true;
+      const receipt = await selected.invoke(args, scope, signal);
+      if (receipt.completion.kind !== 'result') throw new Error('deferred_effect_result_unavailable');
+      result = receipt.completion;
+    } catch (error) {
+      if (unpublished.has(id)) throw error;
+      if (!invoked && (lifetime.signal.aborted || !ready)) return;
+      result = invoked ? failure('indeterminate', 'deferred_effect_outcome_unknown') : failure(
+        cancel.signal.aborted ? 'cancelled' : 'failed', 'deferred_effect_not_dispatched');
+    } finally { unsubscribeAccount?.(); releaseScope?.(); tool?.lease.release(); }
+    await publish(job.binding, result);
+  }
+
+  function wake() {
+    dirty = true;
+    if (!ready || scan || lifetime.signal.aborted) return;
+    scan = (async () => {
+      while (dirty && ready && !lifetime.signal.aborted) {
+        dirty = false;
+        const pending = await kernel.agentRuntimeRequest<Array<{ job: HostJobPending; cancelled: boolean }>, 'runtime.host_job.deferred.pending'>(
+          'runtime.host_job.deferred.pending', {});
+        const pendingIds = new Set(pending.map(({ job }) => job.binding.operationId));
+        for (const id of unpublished.keys()) if (!pendingIds.has(id) && !active.has(id)) unpublished.delete(id);
+        for (const { job, cancelled } of pending) {
+          const id = job.binding.operationId;
+          const existing = active.get(id);
+          if (existing) {
+            if (cancelled) existing.cancel.abort();
+            existing.changed = true;
+            continue;
+          }
+          const cancel = new AbortController();
+          const entry = { cancel, changed: false, work: Promise.resolve() };
+          entry.work = run(job, cancel).catch(options.reportError).finally(() => {
+            active.delete(id);
+            if (entry.changed) wake();
+          });
+          active.set(id, entry);
+        }
+      }
+    })().catch(options.reportError).finally(() => { scan = undefined; if (dirty) wake(); });
+  }
+
+  const unsubscribe = [
+    runtime.capabilities.register(VARIN_DEFERRED_EFFECT_CAPABILITY, async (method, input, context: HostCapabilityCallContext) => {
+      const live = context.invocation && scopes.get(context.invocation);
+      const params = asObject(input);
+      context.signal.throwIfAborted();
+      if (!live || !sameOwner(live.owner, context.owner) || !params) throw new Error('deferred_effect_scope_unavailable');
+      if (method === 'context' && !Object.keys(params).length) return live.value as unknown as JsonValue;
+      if (method === 'readMedia' && typeof params.ref === 'string' && typeof params.chunkIndex === 'number'
+        && Number.isSafeInteger(params.chunkIndex) && params.chunkIndex >= 0 && Object.keys(params).length === 2)
+        return live.media(params.ref, params.chunkIndex, context.signal);
+      if (method !== 'readAttachment' || typeof params.ref !== 'string'
+        || Object.keys(params).some(key => !['ref', 'offset', 'length'].includes(key))
+        || params.offset !== undefined && typeof params.offset !== 'number'
+        || params.length !== undefined && typeof params.length !== 'number') throw new Error('Invalid deferred effect request');
+      return live.read(params.ref, params.offset as number | undefined, params.length as number | undefined, context.signal);
+    }),
+    agent.onEvent(event => { if (event.stream === 'durable' || event.stream === 'resync') wake(); }),
+    agent.onExit(() => { ready = false; }),
+    agent.onReady(() => { ready = true; wake(); }),
+  ];
+  ready = Boolean(kernel.handshake);
+  wake();
+  return {
+    async enqueue(input: { binding: ExtensionToolBinding; authority: ToolInvocationAuthority; owner: HostServiceOwnerIdentity;
+      args: JsonValue; options: Configuration }, signal: AbortSignal): Promise<ToolExecutionReceipt> {
+      const { binding, authority, owner, args } = input;
+      const account = asObject(args);
+      let connection: Request['connection'] = null;
+      if (input.options.credentials === 'required') {
+        const { connectionId, accountId } = account ?? {};
+        if (typeof connectionId !== 'string' || !connectionId || typeof accountId !== 'string' || !accountId || !authority.principalId)
+          return undispatchedToolReceipt('deferred_effect_account_required');
+        connection = { connectionId, accountId };
+        const { scope, release } = openScope(owner, authority.principalId, connection);
+        try { await verifyAccount(owner, scope, connection, signal); }
+        catch { return undispatchedToolReceipt('deferred_effect_account_unavailable'); }
+        finally { release(); }
+      }
+      const id = authority.operationId;
+      const request: Request = { binding, args, connection };
+      const job = await kernel.agentRuntimeRequest<HostJobPending, 'runtime.host_job.deferred.accept'>('runtime.host_job.deferred.accept', {
+        binding: { operationId: id, executionOwner: authority.executorOwner, domain, domainVersion: 1,
+          subject: { kind: 'extension_effect', extensionId: binding.extensionId, serviceId: binding.serviceId } },
+        request,
+      }, signal);
+      if (!job.accepted) throw new Error('Deferred effect acceptance was not committed');
+      wake();
+      return { executor_stopped: false, completion: {
+        kind: 'job_accepted', operation_id: id, phase: 'accepted', effect: 'confirmed', lifetime: 'thread',
+        content: { data: { status: 'queued', operationId: id }, parts: [] },
+      } };
+    },
+    async dispose() {
+      lifetime.abort();
+      for (const stop of unsubscribe) stop();
+      for (const entry of active.values()) entry.cancel.abort();
+      await scan;
+      await Promise.allSettled([...active.values()].map(entry => entry.work));
+    },
+  };
+}

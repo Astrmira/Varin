@@ -3,16 +3,20 @@ import os from 'node:os';
 import path from 'node:path';
 import { createRequire } from 'node:module';
 import { fileURLToPath } from 'node:url';
-import { expect, it } from 'vitest';
+import { expect, it, vi } from 'vitest';
 import { ApplicationExtensionRuntime } from '@varin/extension-host';
-import { parseVarinExtensionManifest } from '@varin/extension-contract';
+import { parseVarinExtensionManifest, VARIN_DEFERRED_EFFECT_CAPABILITY } from '@varin/extension-contract';
 import { retainExtensionTool } from './extension-tool-owner.js';
 import { createNestedToolOwner, VARIN_RUNTIME_TOOLS_CAPABILITY } from './nested-tool-owner.js';
 import { createNestedMemoryHostFixture } from './nested-memory-host.test-helper.js';
 import { ToolBridge, type HostToolCall, type PrivateToolFrame } from './tool-bridge.js';
 import type { KernelClient } from './kernel-client.js';
-import { toolOperationId, type ExecutorOwner, type NestedToolInvokeParams, type NestedToolReceipt, type ToolOrigin } from './protocol.generated.js';
+import { toolOperationId, type ExecutorOwner, type HostJobPending, type NestedToolInvokeParams, type NestedToolReceipt, type ToolOrigin } from './protocol.generated.js';
 import type { MemoryQuery } from './memory-owner.js';
+import type { AgentRuntimeClient } from './agent-runtime-client.js';
+import type { PluginCredentialCapability } from '../extensions/credentials.js';
+import { createDeferredExtensionEffects, type DeferredExtensionEffects } from './deferred-extension-effects.js';
+import { permissionService, type PermissionScope } from './permission-service.js';
 
 it('installed nested-tools uses actual SDK, broker scope, runtime capability and original Host memory owner', async () => {
   const repository = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '../../../../..');
@@ -187,3 +191,154 @@ it('keeps the original Operation key and maps installed plugin reports without g
     await fs.rm(root, { recursive: true, force: true });
   }
 });
+
+it('delivers the approved final reply through an installed plugin and never redispatches a claimed Job', async () => {
+  const repository = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '../../../../..');
+  const root = await fs.mkdtemp(path.join(os.tmpdir(), 'varin-deferred-installed-'));
+  const manifest = parseVarinExtensionManifest({
+    schemaVersion: 1, id: 'example.deferred', displayName: 'Deferred delivery', version: '1.0.0',
+    engines: { varin: '*' },
+    entrypoints: { host: { file: 'host.cjs', mode: 'brokered', activation: ['service-request'] } },
+    capabilities: { host: [VARIN_DEFERRED_EFFECT_CAPABILITY] },
+    provides: { services: [{ id: 'example.final.publish', version: 1, tool: {
+      name: 'publish_final', description: 'Publish the final reply to the selected destination.',
+      operation: 'effect', completion: 'job', lifetime: 'thread', confirmation: 'always', resultMode: 'effect-report',
+      afterRun: { includeReply: true, credentials: 'none' }, inputSchema: { type: 'object', required: ['target'] }, outputSchema: true,
+    } }] },
+  });
+  const service = manifest.provides!.services![0]!;
+  const owner: ExecutorOwner = { kind: 'external', identity: 'fixture', epoch: 'epoch' };
+  const origin: ToolOrigin = { kind: 'model_step', request_id: 'request' };
+  const finalParts = [
+    { kind: 'text', text: 'Final reply' },
+    { kind: 'attachment', attachment: { ref: 'attachment:allowed', filename: 'report.txt', mimeType: 'text/plain', byteLength: 3 } },
+    { kind: 'media', media: { media_type: 'image/png', content_ref: { content_object: 'original-image' }, source: { kind: 'history' } } },
+  ];
+  let runtime: ApplicationExtensionRuntime | undefined;
+  let retained: Awaited<ReturnType<typeof retainExtensionTool>> | undefined;
+  let effects: DeferredExtensionEffects | undefined;
+  let invoked: HostToolCall;
+  let job: HostJobPending | undefined;
+  let original: unknown;
+  let permission: { permissionId: string; scope: PermissionScope } | undefined;
+  let state = 'runnable', claimed = false, cancelled = false;
+  const terminal = vi.fn();
+  const claim = vi.fn(() => { claimed = true; return true; });
+  let notify = (_frame: Parameters<Parameters<AgentRuntimeClient['onEvent']>[0]>[0]) => {};
+  const wake = () => notify({ v: 99, kind: 'runtime-event', kernelEpoch: 'epoch', stream: 'durable', cursor: 1 });
+  const output = { data: {}, parts: finalParts };
+  const kernel = {
+    handshake: {}, subscribeExit: () => () => {},
+    agentRuntimeRequest: async (method: string, params: Record<string, unknown>) => {
+      switch (method) {
+        case 'runtime.permission.open': permission = params as typeof permission; return {};
+        case 'runtime.permission.decide':
+        case 'runtime.permission.consume': return {};
+        case 'runtime.operation.inspect': return {
+          id: invoked.operationId, run_id: 'run', phase: 'running', execution_owner: owner, cancel_requested: cancelled,
+          intent: { origin, call: { call_id: invoked.callId, name: invoked.name, schema_version: invoked.schemaVersion, arguments: invoked.arguments } },
+          host_job: { deferredEffect: { claimed } },
+        };
+        case 'runtime.run.inspect': return { id: 'run', thread_id: 'thread', branch_id: 'branch', principal_id: 'principal', state };
+        case 'runtime.launch.inspect': return { run_id: 'run', selection: { source: null } };
+        case 'runtime.host_job.deferred.accept': {
+          original = params.request;
+          job = { binding: params.binding, runId: 'run', accepted: true } as HostJobPending;
+          return job;
+        }
+        case 'runtime.host_job.deferred.pending': return job && (state === 'completed' || state === 'failed' || cancelled) ? [{ job, cancelled }] : [];
+        case 'runtime.host_job.deferred.request': return { kind: 'result', content: { data: original, parts: [] } };
+        case 'runtime.host_job.deferred.claim': return claim();
+        case 'runtime.host_job.terminal': terminal(params); job = undefined; return {};
+        default: throw new Error(`Unexpected request: ${method}`);
+      }
+    },
+  } as unknown as KernelClient;
+  const readChunk = vi.fn(async () => ({ bytesBase64: 'YWJj', nextOffset: 3, eof: true }));
+  const mediaRead = vi.fn(async () => ({ bytesBase64: 'aW1n', chunkIndex: 0, chunkCount: 1, totalBytes: 3 }));
+  const reportError = vi.fn();
+  const agent = {
+    operation: (operationId: string) => kernel.agentRuntimeRequest('runtime.operation.inspect', { operationId }),
+    run: (runId: string) => kernel.agentRuntimeRequest('runtime.run.inspect', { runId }),
+    familyRead: async () => ({ anchor: 'anchor', items: [
+      { id: 'comment', runId: 'run', source: 'assistant', kind: 'text', assistantPhase: 'commentary', body: { content: { kind: 'text', text: 'Private progress' } } },
+      { id: 'final', runId: 'run', source: 'assistant', kind: 'output', assistantPhase: 'final_answer', body: { content: { kind: 'output', output } } },
+    ] }),
+    mediaRead, onEvent(listener: typeof notify) { notify = listener; return () => { notify = () => {}; }; },
+    onReady: () => () => {}, onExit: () => () => {},
+  } as unknown as AgentRuntimeClient;
+  try {
+    const plugin = path.join(root, 'plugin');
+    await fs.mkdir(plugin);
+    await fs.writeFile(path.join(plugin, 'package.json'), JSON.stringify({ name: manifest.id, version: manifest.version }));
+    await fs.writeFile(path.join(plugin, 'varin.extension.json'), JSON.stringify(manifest));
+    const { build } = createRequire(path.join(repository, 'packages/extension-builtins/package.json'))('esbuild');
+    await build({ stdin: { resolveDir: repository, contents: `
+      import { defineHostExtension, provideDeferredEffectTool } from '@varin/extension-sdk';
+      export default defineHostExtension({ activate(ctx) {
+        provideDeferredEffectTool(ctx, ${JSON.stringify(service)}, async (input, call) => {
+          const [text, file, media] = call.reply;
+          const allowed = await call.readAttachment(file.attachment.ref);
+          const inline = await call.readMedia(media.media.ref, 0);
+          const blocked = await call.readAttachment('attachment:other').then(() => false, () => true);
+          return { status: 'applied', data: { target: input.target, operationId: call.operationId,
+            text: text.text, attachment: allowed.bytesBase64, media: inline.bytesBase64, blocked } };
+        });
+      } });
+    ` }, bundle: true, platform: 'node', format: 'cjs', outfile: path.join(plugin, 'host.cjs'),
+    alias: { '@varin/extension-sdk': path.join(repository, 'packages/extension-sdk/dist/index.js') } });
+    const runtimeOptions = { dataDir: path.join(root, 'extensions'), varinVersion: '0.9.58',
+      brokerScript: path.join(repository, 'packages/extension-host/broker/broker-child.mjs') };
+    runtime = await ApplicationExtensionRuntime.create(runtimeOptions);
+    await runtime.start();
+    await runtime.installOrStage({ source: { kind: 'local', display: 'Deferred delivery', specifier: plugin }, expectedRevision: (await runtime.catalog.snapshot()).revision });
+    await runtime.reviewCapabilities({ extensionId: manifest.id, expectedRevision: (await runtime.catalog.snapshot()).revision,
+      decisions: [{ capability: VARIN_DEFERRED_EFFECT_CAPABILITY, realm: 'host', granted: true }] });
+    await runtime.setEnabled(manifest.id, true, (await runtime.catalog.snapshot()).revision);
+    const options = { kernel, currentPolicy: async () => ({ mode: 'normal' as const, rules: [{ tool: 'publish_final', decision: 'allow' as const }] }) };
+    const createWorker = (runtime: ApplicationExtensionRuntime) => createDeferredExtensionEffects({ ...options, runtime, agent,
+      reportError, attachments: { readChunk } as never,
+      credentials: { bindConnectionRead: () => () => {} } as unknown as PluginCredentialCapability });
+    effects = createWorker(runtime);
+    const selected = await runtime.prepareService({ serviceId: service.id, version: 1, method: 'execute', args: [], routing: { threadId: 'thread' } });
+    retained = await retainExtensionTool({ ...options, runtime, deferredEffects: () => effects }, selected);
+    invoked = { runId: 'run', origin, operationId: toolOperationId(origin, 'publish'), callId: 'publish',
+      name: 'publish_final', schemaVersion: retained.binding.tool.version, arguments: { target: 'approved' } };
+    const signal = new AbortController().signal;
+    const authorize = retained.lease.authorize(invoked, signal);
+    await expect.poll(() => permission?.scope).toMatchObject({ confirmation: 'always', reason: expect.stringContaining('future final reply') });
+    await permissionService(kernel).decide(invoked.operationId, permission!.permissionId, 'allow_once');
+    await authorize;
+    expect((await retained.lease.execute(invoked, signal, owner)).completion).toMatchObject({ kind: 'job_accepted', operation_id: invoked.operationId });
+    expect(claim).not.toHaveBeenCalled();
+    const acceptedJob = job!;
+    await effects.dispose();
+    retained.lease.release(); retained = undefined;
+    await runtime.stop();
+    runtime = await ApplicationExtensionRuntime.create(runtimeOptions);
+    await runtime.start();
+    effects = createWorker(runtime);
+    state = 'completed'; wake();
+    await expect.poll(() => terminal.mock.calls[0]?.[0]).toMatchObject({ outcome: 'succeeded', effect: 'confirmed', content: { data: {
+      target: 'approved', operationId: invoked.operationId, text: 'Final reply', attachment: 'YWJj', media: 'aW1n', blocked: true,
+    } } });
+    expect(readChunk).toHaveBeenCalledTimes(1);
+    expect(mediaRead).toHaveBeenCalledWith(expect.objectContaining({ holder: { kind: 'family', threadId: 'thread', branchId: 'branch',
+      runId: 'run', anchor: 'anchor', itemId: 'final' }, partIndex: 2, expectedContentRef: 'original-image' }), expect.any(AbortSignal));
+    await effects.dispose();
+    job = acceptedJob; claimed = true;
+    effects = createWorker(runtime);
+    await expect.poll(() => terminal.mock.calls[1]?.[0]).toMatchObject({ outcome: 'indeterminate', effect: 'unknown' });
+    job = acceptedJob; claimed = false; cancelled = true; wake();
+    await expect.poll(() => terminal.mock.calls[2]?.[0]).toMatchObject({ outcome: 'cancelled', effect: 'none' });
+    job = acceptedJob; cancelled = false; state = 'failed'; wake();
+    await expect.poll(() => terminal.mock.calls[3]?.[0]).toMatchObject({ outcome: 'failed', effect: 'none' });
+    expect(claim).toHaveBeenCalledTimes(1);
+    expect(reportError).not.toHaveBeenCalled();
+  } finally {
+    await effects?.dispose();
+    retained?.lease.release();
+    await runtime?.stop();
+    await fs.rm(root, { recursive: true, force: true });
+  }
+}, 20_000);

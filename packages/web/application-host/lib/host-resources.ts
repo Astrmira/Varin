@@ -62,6 +62,7 @@ const order = [
   "botService.dispose",
   "pluginEventTransport.close",
   "pluginEventSources.close",
+  "deferredExtensionEffects.dispose",
   "pluginCredentials.close",
   "unregisterRuntimeContractCapability",
   "unregisterExtensionPackageCapability",

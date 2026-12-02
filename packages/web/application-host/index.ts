@@ -158,6 +158,7 @@ import { createMcpLease } from './lib/kernel/mcp-owner.js';
 import { createChildMcpPreparer } from './lib/kernel/mcp-child-preparation.js';
 import { createManagedChildMcpPreparer } from './lib/kernel/managed-child-mcp-preparation.js';
 import { createExtensionTools, configuredToolAvailability } from './lib/kernel/extension-tool-owner.js';
+import { createDeferredExtensionEffects, type DeferredExtensionEffects } from './lib/kernel/deferred-extension-effects.js';
 import { MATERIAL_SNAPSHOT_CAPABILITY } from './lib/kernel/material-tool-owner.js';
 import { createIntegrationToolOwner, createIntegrationTargetOpener, createFileEffectReceiptReconciler, CHILD_INTEGRATION_CAPABILITY } from './lib/kernel/integration-tool-owner.js';
 
@@ -856,6 +857,7 @@ async function startHost(options: StartWebUiServerOptions, resources: HostResour
     });
   let extensionRuntime = options.extensionRuntime || null;
   const pluginCredentialOwner: { current?: PluginCredentialCapability } = {};
+  let deferredExtensionEffects: DeferredExtensionEffects | undefined;
   const ownsExtensionRuntime = !extensionRuntime;
   app.set('trust proxy', true);
   app.use((_req, res, next) => {
@@ -1984,6 +1986,13 @@ async function startHost(options: StartWebUiServerOptions, resources: HostResour
     onError: () => console.error('[MCP] Target contribution is unavailable; original calls are not replayed'),
   });
   resources.own("managedMcpOwner.current?.close", () => managedMcpOwner.current?.close());
+  const extensionToolPolicy = async (runId: string) => {
+    const launch = await kernelClient.agentRuntimeRequest<import('./lib/kernel/protocol.generated.js').LaunchIntent | null, 'runtime.launch.inspect'>('runtime.launch.inspect', { runId });
+    const workspace = launch?.selection.source?.resource_owner.kind === 'local'
+      ? await documentsAuthority.admitWorkspaceRegistration(launch.selection.source.workspace_id) : undefined;
+    const cwd = workspace?.canonicalPath ?? VARIN_DATA_DIR;
+    return agentMcpPolicy(cwd, Boolean(workspace) && await projectTrust.trusted(cwd));
+  };
   const agentRuntime: AgentRuntimeClient = new AgentRuntimeClient(kernelClient, async (input, signal) => {
     const projectMcp = input.child?.selected_profile.project_mcp;
     if (input.fixed && !input.projectDiscovery) return prepareChildMcp(input, signal);
@@ -2078,6 +2087,7 @@ async function startHost(options: StartWebUiServerOptions, resources: HostResour
     settings: async () => ({ global: await modelsService.readGlobalInferenceSettings() }),
   }), liveSources.validate, createExtensionTools({runtime:extensionRuntime,kernel:kernelClient,
     judgePermission,
+    deferredEffects: () => deferredExtensionEffects,
     permissionSubjects: createSettingsPermissionSubjects({ models: () => modelsService }),
     subscribeConfiguration: listener => { extensionConfigurationListeners.add(listener); return () => extensionConfigurationListeners.delete(listener); },
     prepareConfiguration: async (run, required) => {
@@ -2100,12 +2110,7 @@ async function startHost(options: StartWebUiServerOptions, resources: HostResour
         ? (await documentsAuthority.admitWorkspaceRegistration(run.source.workspace_id)).canonicalPath : undefined;
       return configuredToolAvailability(await modelsService.settings.snapshot(root), configuration);
     } catch (error) { configuration.release?.(); throw error; }
-  },currentPolicy:async runId=>{
-    const launch=await kernelClient.agentRuntimeRequest<import('./lib/kernel/protocol.generated.js').LaunchIntent|null,'runtime.launch.inspect'>('runtime.launch.inspect',{runId});
-    const workspace=launch?.selection.source?.resource_owner.kind === 'local'?await documentsAuthority.admitWorkspaceRegistration(launch.selection.source.workspace_id):undefined;
-    const cwd=workspace?.canonicalPath??VARIN_DATA_DIR;
-    return agentMcpPolicy(cwd,Boolean(workspace) && await projectTrust.trusted(cwd));
-  }}), documentsAuthority.admitWorkspaceRegistration, createAgentDriver(extensionRuntime));
+  },currentPolicy: extensionToolPolicy}), documentsAuthority.admitWorkspaceRegistration, createAgentDriver(extensionRuntime));
   agentRuntime.principalCanUseHostResources = async principalId => principalId === null || typeof principalId === 'string' && await hostPrincipals().isOwner(principalId);
   agentRuntime.bindManagedSources(managedRemoteTargets);
   agentRuntime.executionEnvironment = () => executionEnvironment.snapshot();
@@ -2786,6 +2791,12 @@ async function startHost(options: StartWebUiServerOptions, resources: HostResour
   resources.own("pluginCredentials.close", () => pluginCredentials.close());
   pluginCredentialOwner.current = pluginCredentials;
   pluginCredentials.start();
+  deferredExtensionEffects = createDeferredExtensionEffects({ runtime: extensionRuntime, kernel: kernelClient, agent: agentRuntime,
+    attachments: threadAttachments, credentials: pluginCredentials, currentPolicy: extensionToolPolicy,
+    permissionSubjects: createSettingsPermissionSubjects({ models: () => modelsService }),
+    reportError: () => console.error('[Extensions] Could not settle a deferred effect from its original Operation.'),
+  });
+  resources.own("deferredExtensionEffects.dispose", () => deferredExtensionEffects?.dispose());
   const pluginEventSources = new PluginEventSources(extensionRuntime, agentRuntime, pluginCredentials, 5_000, hostId, sandboxRelay);
   resources.own("pluginEventSources.close", () => pluginEventSources.close());
   const pluginEventTransport = new PluginEventTransport(hostId, agentRuntime, managedRemoteTargets,

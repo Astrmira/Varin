@@ -1353,6 +1353,13 @@ pub(crate) struct HostJobAcceptParams {
 
 #[derive(Clone, Debug, Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub(crate) struct HostJobDeferredAcceptParams {
+    pub(crate) binding: varin_runtime::catalog::host_jobs::HostJobBinding,
+    pub(crate) request: Value,
+}
+
+#[derive(Clone, Debug, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub(crate) struct HostJobTerminalParams {
     pub(crate) binding: varin_runtime::catalog::host_jobs::HostJobBinding,
     pub(crate) outcome: varin_runtime::Outcome,
@@ -5308,6 +5315,18 @@ pub(crate) fn validate_generated_method_params(method: &str, params: &Value) -> 
             .map(|_| ())
             .map_err(|error| error.to_string()),
         "runtime.host_job.accept" => HostJobAcceptParams::deserialize(params)
+            .map(|_| ())
+            .map_err(|error| error.to_string()),
+        "runtime.host_job.deferred.accept" => HostJobDeferredAcceptParams::deserialize(params)
+            .map(|_| ())
+            .map_err(|error| error.to_string()),
+        "runtime.host_job.deferred.pending" => KernelEmptyParams::deserialize(params)
+            .map(|_| ())
+            .map_err(|error| error.to_string()),
+        "runtime.host_job.deferred.request" => HostJobBeginParams::deserialize(params)
+            .map(|_| ())
+            .map_err(|error| error.to_string()),
+        "runtime.host_job.deferred.claim" => HostJobBeginParams::deserialize(params)
             .map(|_| ())
             .map_err(|error| error.to_string()),
         "runtime.host_job.sources" => RunParams::deserialize(params)

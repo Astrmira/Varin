@@ -528,6 +528,7 @@
   "HostJobPending",
   "HostJobOrigin",
   "HostJobLink",
+  "DeferredExtensionEffect",
   "CodeExchangeQueue",
   "HostJobBeginParams",
   "HostJobBinding",
@@ -1406,6 +1407,10 @@
     "runtime.host_job.code_exchange.pending": "KernelEmptyParams",
     "runtime.host_job.user": "HostJobUserParams",
     "runtime.host_job.accept": "HostJobAcceptParams",
+    "runtime.host_job.deferred.accept": "HostJobDeferredAcceptParams",
+    "runtime.host_job.deferred.pending": "KernelEmptyParams",
+    "runtime.host_job.deferred.request": "HostJobBeginParams",
+    "runtime.host_job.deferred.claim": "HostJobBeginParams",
     "runtime.host_job.sources": "RunParams",
     "runtime.host_job.pending": "KernelEmptyParams",
     "runtime.host_job.acceptance":"OperationParams",
@@ -2159,6 +2164,7 @@
     "HostJobLink": {
       "fields": {
         "codeExchange": {"type":"CodeExchangeQueue","optional":true},
+        "deferredEffect": {"type":"DeferredExtensionEffect","optional":true},
         "mcpHolderReleased": {
           "type": "boolean"
         },
@@ -2176,6 +2182,8 @@
       "rustType": "varin_runtime::catalog::host_jobs::HostJobLink"
     },
     "HostJobBeginParams": {"fields":{"binding":{"type":"HostJobBinding"}}},
+    "DeferredExtensionEffect": {"fields":{"requestRef":{"type":"unknown"},"claimed":{"type":"boolean"}},"rustType":"varin_runtime::catalog::host_jobs::DeferredExtensionEffect"},
+    "HostJobDeferredAcceptParams": {"fields":{"binding":{"type":"HostJobBinding"},"request":{"type":"unknown"}}},
     "CodeExchangeQueue": {"fields":{
       "requestRef":{"type":"unknown"},"targetThreadId":{"type":"string"},"targetBranchId":{"type":"string"},
       "afterRunId":{"type":"string | null"},"externalOperationId":{"type":"string | null"},"started":{"type":"boolean"}
@@ -3216,7 +3224,7 @@
       "raw": "export interface FamilyItem { threadId: string; branchId: string; runId: string | null; headId: string | null; anchor: string; itemId: string; format: 'conversation_json'; text: string; offset: number; nextOffset: number | null; totalBytes: number }"
     },
     "HostJobSubject": {
-      "raw": "export type HostJobSubject = {kind:'workspace';workspaceId:string;subjectId:string} | {kind:'mcp';endpoint:McpEndpoint;dispatchId:string} | {kind:'environment_forward';hostId:string;hostEpoch:string;target:SourceResourceOwner;serviceHost:string;servicePort:number};",
+      "raw": "export type HostJobSubject = {kind:'workspace';workspaceId:string;subjectId:string} | {kind:'mcp';endpoint:McpEndpoint;dispatchId:string} | {kind:'environment_forward';hostId:string;hostEpoch:string;target:SourceResourceOwner;serviceHost:string;servicePort:number} | {kind:'extension_effect';extensionId:string;serviceId:string};",
       "rustType": "varin_runtime::catalog::host_jobs::HostJobSubject"
     },
     "McpTaskStatus": {
@@ -3613,6 +3621,10 @@
     "runtime.host_job.code_exchange.pending": "Unfinished original file deliveries",
     "runtime.host_job.user": "Trusted Host research and original job authority",
     "runtime.host_job.accept": "Trusted Host research and original job authority",
+    "runtime.host_job.deferred.accept": "Original admitted extension tool Job and immutable dispatch request",
+    "runtime.host_job.deferred.pending": "Trusted Host pending extension effects ready to settle",
+    "runtime.host_job.deferred.request": "Exact extension effect Job binding",
+    "runtime.host_job.deferred.claim": "Exact extension effect Job binding and successful source Run",
     "runtime.host_job.sources": "Accepted original Jobs readable by an actual observer Run",
     "runtime.host_job.pending": "Trusted Host research and original job authority",
     "runtime.host_job.acceptance":"Original durable Job acceptance body",

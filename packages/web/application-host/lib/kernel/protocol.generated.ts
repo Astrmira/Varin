@@ -178,6 +178,7 @@ import type {
   HostJobSource,
   HostJobLink,
   HostJobBeginParams,
+  DeferredExtensionEffect,
   CodeExchangeQueue,
   HostJobAcceptParams,
   HostJobTerminalParams,
@@ -836,6 +837,7 @@ export type {
   HostJobSource,
   HostJobLink,
   HostJobBeginParams,
+  DeferredExtensionEffect,
   CodeExchangeQueue,
   HostJobAcceptParams,
   HostJobTerminalParams,
@@ -1500,6 +1502,10 @@ export type KernelMethod =
   | "runtime.host_job.code_exchange.pending"
   | "runtime.host_job.user"
   | "runtime.host_job.accept"
+  | "runtime.host_job.deferred.accept"
+  | "runtime.host_job.deferred.pending"
+  | "runtime.host_job.deferred.request"
+  | "runtime.host_job.deferred.claim"
   | "runtime.host_job.sources"
   | "runtime.host_job.pending"
   | "runtime.host_job.acceptance"
@@ -2557,6 +2563,11 @@ export interface ComputerScope {
   currentRunId: string | null;
   currentRootRunId: string | null;
   canExecute: boolean;
+}
+
+export interface HostJobDeferredAcceptParams {
+  binding: HostJobBinding;
+  request: unknown;
 }
 
 export interface CodeExchangeQueueParams {
@@ -5224,6 +5235,10 @@ export type KernelMethodParams = {
   "runtime.host_job.code_exchange.pending": KernelEmptyParams;
   "runtime.host_job.user": HostJobUserParams;
   "runtime.host_job.accept": HostJobAcceptParams;
+  "runtime.host_job.deferred.accept": HostJobDeferredAcceptParams;
+  "runtime.host_job.deferred.pending": KernelEmptyParams;
+  "runtime.host_job.deferred.request": HostJobBeginParams;
+  "runtime.host_job.deferred.claim": HostJobBeginParams;
   "runtime.host_job.sources": RunParams;
   "runtime.host_job.pending": KernelEmptyParams;
   "runtime.host_job.acceptance": OperationParams;
@@ -6809,6 +6824,42 @@ export type KernelRequest =
       id: string;
       method: "runtime.host_job.accept";
       params: HostJobAcceptParams;
+      epoch?: string;
+      grantId?: string;
+    }
+  | {
+      v: typeof KERNEL_PROTOCOL_VERSION;
+      kind: "request";
+      id: string;
+      method: "runtime.host_job.deferred.accept";
+      params: HostJobDeferredAcceptParams;
+      epoch?: string;
+      grantId?: string;
+    }
+  | {
+      v: typeof KERNEL_PROTOCOL_VERSION;
+      kind: "request";
+      id: string;
+      method: "runtime.host_job.deferred.pending";
+      params: KernelEmptyParams;
+      epoch?: string;
+      grantId?: string;
+    }
+  | {
+      v: typeof KERNEL_PROTOCOL_VERSION;
+      kind: "request";
+      id: string;
+      method: "runtime.host_job.deferred.request";
+      params: HostJobBeginParams;
+      epoch?: string;
+      grantId?: string;
+    }
+  | {
+      v: typeof KERNEL_PROTOCOL_VERSION;
+      kind: "request";
+      id: string;
+      method: "runtime.host_job.deferred.claim";
+      params: HostJobBeginParams;
       epoch?: string;
       grantId?: string;
     }

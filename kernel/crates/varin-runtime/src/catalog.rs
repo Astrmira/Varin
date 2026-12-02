@@ -299,6 +299,7 @@ fn initialize_metadata(
     tx.execute_batch(&format!("CREATE INDEX IF NOT EXISTS unsettled_managed_processes ON operations(id) WHERE {}", managed_process::UNSETTLED_MANAGED_PROCESS))?;
     // Product discovery and Bot ancestry need only memory-work owners, not every retained tool.
     tx.execute_batch(&format!("CREATE INDEX IF NOT EXISTS pending_host_jobs ON operations(run_id) WHERE {}", host_jobs::PENDING_JOB))?;
+    tx.execute_batch(&format!("CREATE INDEX IF NOT EXISTS pending_extension_effects ON operations(run_id) WHERE {}", host_jobs::PENDING_EXTENSION_EFFECT))?;
     tx.execute_batch("CREATE INDEX IF NOT EXISTS thread_memory_operations ON operations(run_id) WHERE json_extract(body,'$.intent.kind')='memory_work_v1'")?;
     tx.execute_batch("CREATE INDEX IF NOT EXISTS pending_code_exchange_jobs ON operations(run_id) WHERE json_extract(body,'$.host_job.binding.domain')='collaboration.code' AND (coalesce(json_extract(body,'$.external_receipt.executor_stopped'),0)=0 OR json_extract(body,'$.phase')!='terminal')")?;
     tx.execute_batch(&format!("CREATE INDEX IF NOT EXISTS pending_waits_by_event ON waits(json_extract(body,'$.subject'),json_extract(body,'$.kind')) WHERE {PENDING_WAIT}"))?;

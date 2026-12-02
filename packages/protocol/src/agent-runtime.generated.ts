@@ -790,6 +790,7 @@ export interface HostJobSource {
 
 export interface HostJobLink {
   codeExchange?: CodeExchangeQueue;
+  deferredEffect?: DeferredExtensionEffect;
   mcpHolderReleased: boolean;
   binding: HostJobBinding;
   acceptanceRef: unknown | null;
@@ -798,6 +799,11 @@ export interface HostJobLink {
 
 export interface HostJobBeginParams {
   binding: HostJobBinding;
+}
+
+export interface DeferredExtensionEffect {
+  requestRef: unknown;
+  claimed: boolean;
 }
 
 export interface CodeExchangeQueue {
@@ -3657,7 +3663,7 @@ export interface FamilyRead {
 
 export interface FamilyItem { threadId: string; branchId: string; runId: string | null; headId: string | null; anchor: string; itemId: string; format: 'conversation_json'; text: string; offset: number; nextOffset: number | null; totalBytes: number }
 
-export type HostJobSubject = {kind:'workspace';workspaceId:string;subjectId:string} | {kind:'mcp';endpoint:McpEndpoint;dispatchId:string} | {kind:'environment_forward';hostId:string;hostEpoch:string;target:SourceResourceOwner;serviceHost:string;servicePort:number};
+export type HostJobSubject = {kind:'workspace';workspaceId:string;subjectId:string} | {kind:'mcp';endpoint:McpEndpoint;dispatchId:string} | {kind:'environment_forward';hostId:string;hostEpoch:string;target:SourceResourceOwner;serviceHost:string;servicePort:number} | {kind:'extension_effect';extensionId:string;serviceId:string};
 
 export type McpTaskStatus = 'working' | 'input_required' | 'completed' | 'failed' | 'cancelled';
 

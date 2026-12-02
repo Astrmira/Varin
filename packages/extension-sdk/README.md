@@ -144,6 +144,43 @@ Operation result. Match the tool's declared action to the evidence it can obtain
 handing a message to a provider for delivery.
 Set the package's Varin engine range to include only versions that support this result mode.
 
+### Run an approved effect after the task
+
+Use `provideDeferredEffectTool` for a write that should wait for the original Run to
+succeed. Declare the reviewed Host capability `varin.deferred-effects` and configure the tool:
+
+```json
+{
+  "operation": "effect",
+  "completion": "job",
+  "lifetime": "thread",
+  "confirmation": "always",
+  "resultMode": "effect-report",
+  "afterRun": { "includeReply": true, "credentials": "required" }
+}
+```
+
+With `credentials: "required"`, the input schema must accept top-level `connectionId`
+and `accountId` strings from the selected connection. Declare the Host credential capability
+as well if the callback resolves that credential. Its scope permits the approved connection
+and account only. Use `credentials: "none"` when the effect has no Host credential.
+The user approves the fixed arguments and the option to include the Run's future reply.
+
+The tool call immediately receives a queued Job ID. The SDK callback runs later with the
+same `operationId`, approved arguments, and optional connection identity. When requested,
+`call.reply` contains the final visible assistant response in order. Use
+`call.readAttachment(ref, offset, length)` for its file parts and
+`call.readMedia(ref, chunkIndex)` for its inline media. Continue file reads with
+`nextOffset` until `eof` and read media from chunk zero through `chunkCount - 1`.
+These reads are available during the callback for references in that reply. A file the
+task leaves in its workspace or presents in an earlier tool output needs its own delivery
+path. With `includeReply: false`, the callback receives an empty reply array.
+
+Return the same `{ status, data }` report as `provideEffectTool`. The accepted Job resumes
+after a Host restart when dispatch has yet to be claimed. A restart across the dispatch
+boundary yields an unknown result when the original receipt is unavailable. Derive a
+stable provider key from `operationId` wherever the provider supports one.
+
 Declarations support `completion: result` and independent `completion: job` with an explicit
 `lifetime: thread | environment`. A Job needs a trusted domain adapter that durably accepts the original
 invocation and owns its cancellation/recovery; returned extension JSON cannot create an execution owner

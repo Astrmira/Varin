@@ -21,6 +21,60 @@ struct Fixture {
     dispatch: Option<Value>,
 }
 #[test]
+fn deferred_extension_effect_keeps_the_approved_request_and_claim_across_reopen() {
+    let mut f = Fixture::new();
+    let (context, call) = f.tool("research_submit", "deferred-effect");
+    let op = f.db.operation(&context.operation_id).unwrap();
+    let binding = HostJobBinding {
+        operation_id: op.id.clone(),
+        execution_owner: op.execution_owner.unwrap(),
+        domain: "extension.effect".into(),
+        domain_version: 1,
+        subject: HostJobSubject::ExtensionEffect { extension_id: "fixture.plugin".into(), service_id: "fixture.publish".into() },
+    };
+    let prepare = |db: &Catalog, target: &str| {
+        (db.prepare_result_content().write_result(&json!({"status":"queued"})).unwrap(),
+         db.prepare_result_content().write_result(&json!({"target":target})).unwrap())
+    };
+    let (acceptance, request) = prepare(&f.db, "approved-target");
+    f.db.accept_deferred_extension_effect(binding.clone(), acceptance, request).unwrap();
+    let (acceptance, request) = prepare(&f.db, "changed-target");
+    assert!(f.db.accept_deferred_extension_effect(binding.clone(), acceptance, request).is_err());
+    assert!(f.db.pending_deferred_extension_effects().unwrap().is_empty());
+    assert!(!f.db.claim_deferred_extension_effect(&binding).unwrap());
+    let completion = f.db.host_job_acceptance(&op.id).unwrap().load().unwrap();
+    f.record(ExecutionRecord::ToolSettled { context, completion: completion.clone(), executor_stopped: false });
+    f.record(ExecutionRecord::ToolBatchCommitted { request_id: "deferred-effect".into(), results: vec![ToolResult {
+        request_id: "deferred-effect".into(), call_id: call.call_id, completion,
+    }] });
+    f.record(ExecutionRecord::StateChanged { state: RunState::Completed, waiting_on: None });
+    let pending = f.db.pending_deferred_extension_effects().unwrap();
+    assert_eq!(pending.len(), 1);
+    assert_eq!((pending[0].0.id.as_str(), pending[0].1), (op.id.as_str(), false));
+    assert!(f.db.claim_deferred_extension_effect(&binding).unwrap());
+
+    let old = std::mem::replace(&mut f.db, Catalog::open(f.root.join("replacement")).unwrap());
+    drop(old);
+    f.db = Catalog::open(&f.root).unwrap();
+    let pending = f.db.pending_deferred_extension_effects().unwrap();
+    assert!(pending[0].0.host_job.as_ref().unwrap().deferred_effect.as_ref().unwrap().claimed);
+    assert!(!f.db.claim_deferred_extension_effect(&binding).unwrap());
+    let approved = f.db.deferred_extension_effect_request(&binding).unwrap().load().unwrap();
+    assert!(serde_json::to_string(&approved).unwrap().contains("approved-target"));
+    let public = f.db.host_job_acceptance(&op.id).unwrap().load().unwrap();
+    assert!(!serde_json::to_string(&public).unwrap().contains("approved-target"));
+    let ExecutorOwner::External { epoch, .. } = &binding.execution_owner else { panic!() };
+    let receipt = f.db.prepare_result_content().write_external_receipt(ExternalReceipt {
+        executor: op.executor.unwrap(), identity: op.id.clone(), epoch: epoch.clone(),
+        outcome: Outcome::Indeterminate, effect: Effect::Unknown,
+        result: json!({"code":"deferred_effect_interrupted_after_claim"}).into(),
+    }).unwrap();
+    let settled = f.db.record_host_job_terminal(&binding, receipt, true).unwrap();
+    assert_eq!((settled.outcome, settled.effect), (Some(Outcome::Indeterminate), Effect::Unknown));
+    assert!(f.db.pending_deferred_extension_effects().unwrap().is_empty());
+}
+
+#[test]
 fn deferred_file_job_claims_only_after_recipient_run_and_cannot_be_withdrawn_after_claim() {
     let mut f = Fixture::new();
     let (context, _) = f.tool("research_submit", "queued-files");

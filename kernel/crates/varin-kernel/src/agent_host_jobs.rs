@@ -13,6 +13,42 @@ pub(super) fn execute(
     }
     let owner = runtime.catalog();
     match method {
+        "runtime.host_job.deferred.accept" => {
+            let p: HostJobDeferredAcceptParams = serde_json::from_value(params)?;
+            let (acceptance, request) = {
+                let db = owner.lock().map_err(|_| KernelError::Storage("catalog owner failed".into()))?;
+                (db.prepare_result_content(), db.prepare_result_content())
+            };
+            let acceptance = acceptance.write_result(&json!({
+                "status": "queued", "operationId": p.binding.operation_id,
+            })).map_err(domain)?;
+            let request = request.write_result(&p.request).map_err(domain)?;
+            if cancelled.load(Ordering::Acquire) { return Err(KernelError::Cancelled); }
+            let mut db = owner.lock().map_err(|_| KernelError::Storage("catalog owner failed".into()))?;
+            let op = db.accept_deferred_extension_effect(p.binding, acceptance, request).map_err(domain)?;
+            Ok(serde_json::to_value(HostJobPending::from_operation(op).map_err(domain)?)?)
+        }
+        "runtime.host_job.deferred.pending" => {
+            let _: KernelEmptyParams = serde_json::from_value(params)?;
+            let pending = owner.lock().map_err(|_| KernelError::Storage("catalog owner failed".into()))?
+                .pending_deferred_extension_effects().map_err(domain)?;
+            let rows = pending.into_iter().map(|(operation, cancelled)| {
+                HostJobPending::from_operation(operation).map(|job| json!({ "job": job, "cancelled": cancelled }))
+            }).collect::<std::result::Result<Vec<_>, _>>().map_err(domain)?;
+            Ok(json!(rows))
+        }
+        "runtime.host_job.deferred.request" => {
+            let p: HostJobBeginParams = serde_json::from_value(params)?;
+            let read = owner.lock().map_err(|_| KernelError::Storage("catalog owner failed".into()))?
+                .deferred_extension_effect_request(&p.binding).map_err(domain)?;
+            Ok(serde_json::to_value(read.load().map_err(domain)?)?)
+        }
+        "runtime.host_job.deferred.claim" => {
+            let p: HostJobBeginParams = serde_json::from_value(params)?;
+            let claimed = owner.lock().map_err(|_| KernelError::Storage("catalog owner failed".into()))?
+                .claim_deferred_extension_effect(&p.binding).map_err(domain)?;
+            Ok(json!(claimed))
+        }
         "runtime.host_job.code_exchange.pending" => {
             let _: KernelEmptyParams = serde_json::from_value(params)?;
             let operations = owner.lock().map_err(|_| KernelError::Storage("catalog owner failed".into()))?.pending_code_exchanges().map_err(domain)?;

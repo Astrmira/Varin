@@ -9,7 +9,9 @@ import {
   HostCompositionPreparationRequiredError,
   HostBindingRestoreError,
   type ApplicationExtensionRuntime,
+  type HostInvocationScope,
   type HostServiceBinding,
+  type HostServiceOwnerIdentity,
 } from '@varin/extension-host';
 import {
   parseVarinExtensionServiceProvision,
@@ -50,6 +52,7 @@ import { permissionService } from './permission-service.js';
 import type { PermissionJudge } from './permission-judge.js';
 import { withToolConfirmation } from './tool-confirmation.js';
 import { HostToolAdmissionError } from './tool-admission.js';
+import type { DeferredExtensionEffects } from './deferred-extension-effects.js';
 import {
   withToolInvocation,
   type ToolInvocationAuthority,
@@ -64,6 +67,23 @@ const reportedEffects: Record<VarinToolEffectStatus, { outcome: Outcome; effect:
   partial: { outcome: 'failed', effect: 'partial' },
   unknown: { outcome: 'indeterminate', effect: 'unknown' },
 };
+type ExtensionResult = Extract<ToolExecutionReceipt['completion'], { kind: 'result' }>;
+function extensionResult(reportsEffect: boolean, readOnly: boolean, output: unknown,
+  valid: (data: unknown) => boolean): { completion: ExtensionResult; validOutput: boolean } {
+  const report = reportsEffect ? parseVarinToolEffectReport(output) : null;
+  const data = report ? report.data : output;
+  const settlement = report && reportedEffects[report.status];
+  const invalidReport = reportsEffect && !report;
+  if (invalidReport || !valid(data)) return { validOutput: false, completion: {
+    kind: 'result',
+    outcome: readOnly || (settlement && settlement.effect !== 'unknown') ? 'failed' : 'indeterminate',
+    effect: settlement ? settlement.effect : readOnly ? 'none' : 'unknown',
+    content: { data: { error: invalidReport ? 'extension_tool_effect_report_invalid' : 'extension_tool_output_schema_invalid', output }, parts: [] },
+  } };
+  return { validOutput: true, completion: {
+    kind: 'result', ...(settlement || { outcome: 'succeeded', effect: readOnly ? 'none' : 'confirmed' }), content: { data, parts: [] },
+  } };
+}
 
 // Compatibility services remain bindable by frozen runs, but are not new model tools.
 function compatibilityOnlyTool(descriptor: VarinExtensionServiceProvision): boolean {
@@ -115,6 +135,12 @@ export interface ExtensionToolLease {
   generation: number;
   lease: HostToolLease;
   revocationSignal: AbortSignal;
+  deferred?: {
+    owner: HostServiceOwnerIdentity;
+    options: NonNullable<NonNullable<VarinExtensionServiceProvision['tool']>['afterRun']>;
+    validate(input: unknown): ReturnType<typeof parseVarinToolJson>;
+    invoke(input: ReturnType<typeof parseVarinToolJson>, scope: HostInvocationScope, signal: AbortSignal): Promise<ToolExecutionReceipt>;
+  };
 }
 export interface ExtensionToolConfiguration {
   (descriptor: VarinExtensionServiceProvision, original?: string | null): string | null;
@@ -174,6 +200,7 @@ export interface ExtensionToolOwnerOptions {
   runtime: ApplicationExtensionRuntime;
   kernel: KernelClient;
   currentPolicy(runId: string): Promise<PermissionPolicy>;
+  deferredEffects?: () => DeferredExtensionEffects | undefined;
   judgePermission?: PermissionJudge;
   /** Trusted domain normalization; batch items and sensitive management targets keep their real scope. */
   permissionSubjects?(tool: string, args: Record<string, unknown>, signal: AbortSignal): Promise<PermissionSubject[] | undefined>;
@@ -271,19 +298,22 @@ export async function retainExtensionTool(
         throw new Error('extension_tool_binding_changed');
       pin.assertAvailable();
     };
-    const validate = (call: HostToolCall, input: unknown = call.arguments) => {
-      assertAvailable(call);
+    const validateInput = (input: unknown) => {
       let args: ReturnType<typeof parseVarinToolJson>;
       try { args = parseVarinToolJson(input); }
       catch {
         throw new HostToolAdmissionError('extension_tool_input_schema_invalid', 'Tool arguments must be a valid JSON value.');
       }
-      const validateInput = validators.input();
-      if (!validateInput(args)) {
+      const schemaCheck = validators.input();
+      if (!schemaCheck(args)) {
         throw new HostToolAdmissionError('extension_tool_input_schema_invalid',
-          `Invalid arguments for ${schema.name}: ${describeToolSchemaFailure(validateInput, args)}.`);
+          `Invalid arguments for ${schema.name}: ${describeToolSchemaFailure(schemaCheck, args)}.`);
       }
       return args;
+    };
+    const validate = (call: HostToolCall, input: unknown = call.arguments) => {
+      assertAvailable(call);
+      return validateInput(input);
     };
     const permissionSubjects = async (call: HostToolCall, signal: AbortSignal, resolved: unknown = call.arguments) => {
       const args = object(resolved) ? resolved : { input: resolved };
@@ -385,7 +415,7 @@ export async function retainExtensionTool(
         )
           throw new Error('extension_tool_permission_changed');
         let permissionSettingsRevision = previous?.permissionSettingsRevision;
-        const confirmation = descriptor.tool!.confirmation;
+        const { confirmation, afterRun } = descriptor.tool!;
         const smartAllowed = !previous && !confirmation && !semantic && decision.smartEligible && await options.judgePermission?.({
           operationId: call.operationId, name: schema.name, description: schema.description,
           operation: descriptor.tool!.operation, schema: schema.schema, arguments: args,
@@ -398,9 +428,13 @@ export async function retainExtensionTool(
               ownerGeneration: provider.generation,
               toolSchemaVersion: schema.version,
               policyGeneration: current.identity,
-              reason: confirmation === 'always'
-                ? 'Confirm this exact action and full content once. Saved rules and bypass mode do not approve it.'
-                : decision.reason ?? 'Extension tool permission required',
+              reason: afterRun
+                ? (afterRun.includeReply
+                  ? 'Approve this target and the task’s future final reply, including its files and media. Delivery starts only if the task succeeds.'
+                  : 'Approve these arguments for one action after this task succeeds.')
+                : confirmation === 'always'
+                  ? 'Confirm this exact action and full content once. Saved rules and bypass mode do not approve it.'
+                  : decision.reason ?? 'Extension tool permission required',
               ...(confirmation ? { confirmation } : {}),
             },
             combined,
@@ -468,6 +502,11 @@ export async function retainExtensionTool(
         };
         // Scope lifetime follows the actual pin callback, including cancellation/worker exit.
         try {
+          if (descriptor.tool!.afterRun) {
+            const effects = options.deferredEffects?.();
+            if (!effects) return undispatchedToolReceipt('deferred_effect_owner_unavailable');
+            return await effects.enqueue({ binding, authority: context, owner: provider, args, options: descriptor.tool!.afterRun }, combined);
+          }
           const output = await withToolInvocation(
             {
               authority: context,
@@ -485,34 +524,11 @@ export async function retainExtensionTool(
             },
           );
           if (domainReceipt) return completeDomain(domainReceipt);
-          const reportsEffect = descriptor.tool!.resultMode === 'effect-report';
-          const report = reportsEffect ? parseVarinToolEffectReport(output) : null;
-          const data = report ? report.data : output;
-          const settlement = report && reportedEffects[report.status];
-          const readOnly = descriptor.tool!.operation === 'read';
-          const invalidReport = reportsEffect && !report;
-          if (invalidReport || !validators.output()(data))
-            return {
-              completion: {
-                kind: 'result',
-                outcome: readOnly || (settlement && settlement.effect !== 'unknown') ? 'failed' : 'indeterminate',
-                // A bad result payload can fail the tool without erasing its separately reported effect.
-                effect: settlement ? settlement.effect : readOnly ? 'none' : 'unknown',
-                content: { data: { error: invalidReport ? 'extension_tool_effect_report_invalid' : 'extension_tool_output_schema_invalid', output }, parts },
-              },
-              executor_stopped: true,
-            };
-          return completeDomain({
-            completion: {
-              kind: 'result',
-              ...(settlement || {
-                outcome: 'succeeded',
-                effect: readOnly ? 'none' : 'confirmed',
-              }),
-              content: { data, parts: [] },
-            },
-            executor_stopped: true,
-          });
+          const { completion, validOutput } = extensionResult(descriptor.tool!.resultMode === 'effect-report',
+            descriptor.tool!.operation === 'read', output, data => validators.output()(data));
+          const receipt = { completion, executor_stopped: true };
+          if (!validOutput) return { ...receipt, completion: { ...completion, content: { ...completion.content, parts } } };
+          return completeDomain(receipt);
         } catch {
           if (domainReceipt) return completeDomain(domainReceipt);
           // Broker transport keeps dispatched promises pending until actual response or process exit.
@@ -544,12 +560,43 @@ export async function retainExtensionTool(
       generation: provider.generation,
       lease,
       revocationSignal: pin.revocationSignal,
+      ...(descriptor.tool?.afterRun ? { deferred: {
+        owner: provider,
+        options: descriptor.tool.afterRun,
+        validate: validateInput,
+        invoke: async (input, scope, signal) => ({
+          completion: extensionResult(true, false, await pin.invoke('execute', [input], signal, scope), data => validators.output()(data)).completion,
+          executor_stopped: true,
+        }),
+      } } : {}),
     };
   } catch (error) {
     releaseConfiguration?.();
     pin.release();
     selected.release();
     throw error;
+  }
+}
+
+/** Retain the same admitted provider generation or reconstruct its immutable composition. */
+export async function restoreExtensionTool(options: ExtensionToolOwnerOptions, binding: ExtensionToolBinding,
+  routing: { threadId: string; projectId?: string }, signal: AbortSignal): Promise<ExtensionToolLease> {
+  const { runtime } = options;
+  const original = runtime.services.getSnapshot().providers.find(candidate =>
+    candidate.providerKey === binding.providerKey && candidate.extensionId === binding.extensionId
+    && candidate.extensionVersion === binding.extensionVersion
+    && runtime.supervisor.getRetainedArtifactIdentity(candidate) === binding.artifactIntegrity
+    && runtime.supervisor.getRetainedComposition(candidate)?.root === binding.composition.root);
+  if (original) return retainExtensionTool(options,
+    runtime.services.bindPinned(binding.serviceId, binding.serviceVersion, original.providerId), binding);
+  try {
+    const selected = await runtime.prepareService({ serviceId: binding.serviceId, version: binding.serviceVersion,
+      method: 'execute', args: [], routing }, { signal, frozenComposition: binding.composition });
+    return await retainExtensionTool(options, selected, binding);
+  } catch (cause) {
+    signal.throwIfAborted();
+    if (cause instanceof HostBindingRestoreError) throw cause;
+    throw new HostBindingRestoreError('tool', 'implementation_unavailable', binding.providerKey, { cause });
   }
 }
 export interface ExtensionToolScope {
@@ -690,40 +737,8 @@ export function createExtensionTools(
     try {
       for (const binding of required) {
         requireToolSource(binding.serviceId, binding.tool.requirements, run.source);
-        // A live original exchange can outlast ordinary package replacement. Derive an
-        // independent pin before consulting the installed package, which now may be newer.
-        const original = runtime.services
-          .getSnapshot()
-          .providers.find(
-            (candidate) =>
-              candidate.providerKey === binding.providerKey &&
-              candidate.extensionId === binding.extensionId &&
-              candidate.extensionVersion === binding.extensionVersion &&
-              runtime.supervisor.getRetainedArtifactIdentity(candidate) ===
-                binding.artifactIntegrity &&
-              runtime.supervisor.getRetainedComposition(candidate)?.root === binding.composition.root,
-          );
-        if (original) {
-          const selected = runtime.services.bindPinned(
-            binding.serviceId,
-            binding.serviceVersion,
-            original.providerId,
-          );
-          initial.push(await retainExtensionTool(preparedOptions, selected, binding));
-          signal.throwIfAborted();
-          continue;
-        }
-        try {
-          const selected = await runtime.prepareService({ serviceId: binding.serviceId, version: binding.serviceVersion,
-            method: 'execute', args: [], routing: routingScope }, { signal, frozenComposition: binding.composition });
-          const retained = await retainExtensionTool(preparedOptions, selected, binding);
-          initial.push(retained);
-          signal.throwIfAborted();
-        } catch (cause) {
-          signal.throwIfAborted();
-          if (cause instanceof HostBindingRestoreError) throw cause;
-          throw new HostBindingRestoreError('tool', 'implementation_unavailable', binding.providerKey, { cause });
-        }
+        initial.push(await restoreExtensionTool(preparedOptions, binding, routingScope, signal));
+        signal.throwIfAborted();
       }
       if (!required.length && !run.fixed) {
         const candidates: Array<{ serviceId: string; version: number; declarations: VarinExtensionServiceProvision[] }> = [];
