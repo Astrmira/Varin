@@ -12,11 +12,10 @@ varin_remove_retry:
   Pop $VarinRemovalDetail
   ${If} $VarinRemovalCode != "0"
     DetailPrint "$VarinRemovalDetail"
-    ${GetParameters} $VarinRemovalReceipt
-    ClearErrors
-    ${GetOptions} $VarinRemovalReceipt "--varin-removal-result=" $VarinRemovalReceipt
-    ${IfNot} ${Errors}
-      FileOpen $VarinRemovalFile "$VarinRemovalReceipt" w
+    ${StdUtils.TestParameter} $VarinRemovalReceipt "varin-removal-result"
+    ${If} $VarinRemovalReceipt == "true"
+      ClearErrors
+      FileOpen $VarinRemovalFile "$EXEDIR\varin-removal.txt" w
       ${IfNot} ${Errors}
         FileWriteUTF16LE $VarinRemovalFile "$VarinRemovalDetail"
         FileClose $VarinRemovalFile
@@ -27,6 +26,10 @@ varin_remove_retry:
     Pop $VarinRemovalCode
     StrCmp "$VarinRemovalCode" "retry" varin_remove_retry
 varin_remove_failed:
+    ${If} ${isUpdated}
+      SetErrorLevel $VarinRemovalCode
+      Quit
+    ${EndIf}
     SetErrorLevel 2
     Quit
   ${EndIf}
@@ -86,21 +89,29 @@ Function un.VarinToggleData
 FunctionEnd
 Function un.VarinReadyCreate
   !insertmacro VarinPageHeader "$(VarinUninstallTitle)" "$(VarinUninstallSubtitle)"
-  ${NSD_CreateLabel} 0 40% 100% 8% "$(VarinKeepData)"
+  ${NSD_CreateLabel} 0 0 8u 8u "$(VarinKeepData)"
   Pop $VarinRetentionTitle
-  ${NSD_CreateLabel} 0 49% 100% 10% "$(VarinKeepDataSubtitle)"
+  VarinSetup::Place "$VarinRetentionTitle" 30 135 361 24
+  ${NSD_CreateLabel} 0 0 8u 8u "$(VarinKeepDataSubtitle)"
   Pop $VarinRetentionText
-  ${NSD_CreateCheckbox} 0 62% 100% 9% "$(VarinRemoveData)"
+  VarinSetup::Place "$VarinRetentionText" 30 162 361 38
+  ${NSD_CreateCheckbox} 0 0 8u 8u "$(VarinRemoveData)"
   Pop $VarinDataControl
+  VarinSetup::Place "$VarinDataControl" 30 201 369 27
   ${NSD_SetState} $VarinDataControl $VarinRemoveData
   ${NSD_OnClick} $VarinDataControl un.VarinToggleData
-  ${NSD_CreateLabel} 0 73% 100% 12% "$VarinUserData"
+  ${NSD_CreateLabel} 0 0 8u 8u "$VarinUserData"
   Pop $0
-  ${NSD_CreateLabel} 0 85% 100% 9% "$(VarinDataWarning)"
+  VarinSetup::Place "$0" 30 231 361 25
+  ${NSD_CreateLabel} 0 0 8u 8u "$(VarinDataWarning)"
   Pop $VarinDataWarning
-  ${NSD_CreateLabel} 0 94% 100% 6% "$(VarinKeepProjects)"
+  VarinSetup::Place "$VarinDataWarning" 30 257 361 34
+  ${NSD_CreateLabel} 0 0 8u 8u "$(VarinKeepProjects)"
   Pop $0
+  VarinSetup::Place "$0" 30 295 361 39
   Call un.VarinStylePage
+  VarinSetup::TextStyle "$VarinRetentionTitle" "label"
+  VarinSetup::TextStyle "$VarinRetentionText" "muted"
   Push 0
   Call un.VarinToggleData
   nsDialogs::Show
@@ -139,19 +150,27 @@ Function un.VarinRetryData
 FunctionEnd
 Function un.VarinFinishCreate
   !insertmacro VarinPageHeader "$(VarinUninstalled)" "$(VarinDataKept)"
+  StrCpy $VarinScene "complete"
   ${If} $VarinRemoveData == "1"
     ${NSD_SetText} $VarinSubtitle "$(VarinDataRemoved)"
   ${EndIf}
   ${If} $VarinDataFailed == "1"
     ${NSD_SetText} $VarinSubtitle "$(VarinDataFailed)"
-    ${NSD_CreateLabel} 0 42% 100% 15% "$VarinUserData"
+    StrCpy $VarinScene "standard"
+    ${NSD_CreateLabel} 0 0 8u 8u "$VarinUserData"
     Pop $0
-    ${NSD_CreateButton} 0 64% 55% 11% "$(VarinRetry)"
+    VarinSetup::Place "$0" 30 152 361 32
+    ${NSD_CreateButton} 0 0 8u 8u "$(VarinRetry)"
     Pop $VarinDataControl
+    VarinSetup::Place "$VarinDataControl" 30 191 200 34
     ${NSD_OnClick} $VarinDataControl un.VarinRetryData
     SetErrorLevel 1
   ${EndIf}
   Call un.VarinStylePage
+  ${If} $VarinDataFailed != "1"
+    VarinSetup::Place "$VarinTitle" 30 120 361 47
+    VarinSetup::Place "$VarinSubtitle" 30 176 361 57
+  ${EndIf}
   GetDlgItem $0 $HWNDPARENT 1
   ShowWindow $0 ${SW_SHOW}
   SendMessage $0 ${WM_SETTEXT} 0 "STR:$(VarinFinish)"

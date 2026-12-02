@@ -4,9 +4,12 @@
 !include "UAC.nsh"
 !include "${__FILEDIR__}\installer-tools\installer-generated.nsh"
 !addplugindir /x86-unicode "${__FILEDIR__}\installer-tools"
-!define VARIN_EXTRACT_LABEL "$(VarinExtracting)"
-!define VARIN_FINALIZE_LABEL "$(VarinFinalizing)"
 !define VARIN_EXTRACT_INLINE_RETRY
+!ifdef APP_ARM64
+  !define VARIN_WINDOWS_PLATFORM "Windows arm64"
+!else
+  !define VARIN_WINDOWS_PLATFORM "Windows x64"
+!endif
 
 Var VarinPage
 Var VarinTitle
@@ -25,6 +28,14 @@ Var VarinShortcut
 Var VarinScopeControl
 Var VarinAllUsersControl
 Var VarinOptionsButton
+Var VarinBackButton
+Var VarinScopeLabel
+Var VarinAdminHint
+Var VarinUserPath
+Var VarinAllPath
+Var VarinVersionLabel
+Var VarinInstalledVersion
+Var VarinWorkspaceHintControl
 Var VarinOptionsOpen
 Var VarinDesiredDirectory
 Var VarinIsUpgrade
@@ -44,7 +55,6 @@ Var VarinMuted
 Var VarinSurface
 Var VarinPrimary
 Var VarinOnPrimary
-Var VarinTitleFont
 Var VarinProgressPage
 Var VarinProgressTitle
 Var VarinProgressDescription
@@ -100,11 +110,10 @@ Var VarinProgressDescription
       StrCpy $VarinOnPrimary "${VARIN_LIGHT_ON_PRIMARY}"
     ${EndIf}
     !if "${PREFIX}" == "un."
-      VarinSetup::Theme "$VarinBackground" "$VarinForeground" "$VarinMuted" "$VarinSurface" "$VarinPrimary" "$VarinOnPrimary" "${VERSION} · Windows" "${APP_ID}.uninstall" "$(VarinUninstallTitle)" "$INSTDIR\${UNINSTALL_FILENAME}"
+      VarinSetup::Theme "$VarinBackground" "$VarinForeground" "$VarinMuted" "$VarinSurface" "$VarinPrimary" "$VarinOnPrimary" "${VERSION}" "${VARIN_WINDOWS_PLATFORM}" "${APP_ID}.uninstall" "$(VarinUninstallTitle)" "$INSTDIR\${UNINSTALL_FILENAME}" "$(VarinUninstallTitle)" "$(VarinMinimize)" "$(VarinClose)"
     !else
-      VarinSetup::Theme "$VarinBackground" "$VarinForeground" "$VarinMuted" "$VarinSurface" "$VarinPrimary" "$VarinOnPrimary" "${VERSION} · Windows" "${APP_ID}.setup" "${PRODUCT_NAME}" "$EXEPATH"
+      VarinSetup::Theme "$VarinBackground" "$VarinForeground" "$VarinMuted" "$VarinSurface" "$VarinPrimary" "$VarinOnPrimary" "${VERSION}" "${VARIN_WINDOWS_PLATFORM}" "${APP_ID}.setup" "${PRODUCT_NAME}" "$EXEPATH" "$(VarinSetupTitle)" "$(VarinMinimize)" "$(VarinClose)"
     !endif
-    CreateFont $VarinTitleFont "Segoe UI" 18 500
   FunctionEnd
   Function ${PREFIX}VarinStylePage
     VarinSetup::Page "$VarinPage" "$VarinScene"
@@ -118,9 +127,13 @@ Var VarinProgressDescription
     GetDlgItem $VarinProgressBar $VarinProgressPage 1004
     GetDlgItem $VarinProgressStatus $VarinProgressPage 1006
     !if "${PREFIX}" == "un."
-      VarinSetup::Progress "$VarinProgressPage" "$VarinProgressTitle" "$VarinProgressDescription" "$(VarinDetails)" "uninstall"
+      VarinSetup::Progress "$VarinProgressPage" "$VarinProgressTitle" "$(VarinDetails)" "$(VarinHideDetails)" "$(VarinLogTitle)" "$(VarinCopyDetails)" "$VarinProgressDescription" "" "" ""
     !else
-      VarinSetup::Progress "$VarinProgressPage" "$VarinProgressTitle" "$VarinProgressDescription" "$(VarinDetails)" "install"
+      StrCpy $0 ""
+      ${If} $VarinWorkspaceChoice == "${BST_CHECKED}"
+        StrCpy $0 "$(VarinWinFsp)"
+      ${EndIf}
+      VarinSetup::Progress "$VarinProgressPage" "$VarinProgressTitle" "$(VarinDetails)" "$(VarinHideDetails)" "$(VarinLogTitle)" "$(VarinCopyDetails)" "$VarinProgressDescription" "$(VarinExtracting)" "$(VarinFinalizing)" "$0"
     !endif
   FunctionEnd
   Function ${PREFIX}VarinProgressLeave
@@ -137,10 +150,12 @@ Var VarinProgressDescription
   ${If} $VarinPage == error
     Abort
   ${EndIf}
-  ${NSD_CreateLabel} 0 17% 100% 12% "${TITLE}"
+  ${NSD_CreateLabel} 0 0 8u 8u "${TITLE}"
   Pop $VarinTitle
-  ${NSD_CreateLabel} 0 29% 100% 10% "${SUBTITLE}"
+  VarinSetup::Place "$VarinTitle" 30 38 361 40
+  ${NSD_CreateLabel} 0 0 8u 8u "${SUBTITLE}"
   Pop $VarinSubtitle
+  VarinSetup::Place "$VarinSubtitle" 30 84 361 45
 !macroend
 
 !include "${__FILEDIR__}\installer-install.nsh"
@@ -153,7 +168,6 @@ Var VarinProgressDescription
     !insertmacro VarinInstallFunctions
     Page custom VarinReadyCreate VarinReadyLeave
     !insertmacro VarinWorkspaceFunctions
-    Page custom VarinWorkspaceCreate VarinWorkspaceLeave
     !define MUI_PAGE_CUSTOMFUNCTION_SHOW VarinProgressShow
     !define MUI_PAGE_CUSTOMFUNCTION_LEAVE VarinProgressLeave
     !insertmacro MUI_PAGE_INSTFILES

@@ -20,13 +20,13 @@ async function prepareInstallerUI(destination) {
       strings.push(`LangString ${key} ${lcid[lang]} "${text.replaceAll('$', '$$').replaceAll('"', '$\\"')}"`);
     }
   }
-  for (const appearance of ['light', 'dark']) {
-    const { colors } = JSON.parse(await fs.readFile(path.join(root, `../ui/src/lib/theme/themes/varin-${appearance}.json`), 'utf8'));
-    for (const [key, value] of Object.entries({
-      BACKGROUND: colors.surface.background, FOREGROUND: colors.surface.foreground,
-      MUTED: colors.surface.mutedForeground, SURFACE: colors.surface.elevated,
-      PRIMARY: colors.primary.base, ON_PRIMARY: colors.primary.foreground,
-    })) strings.push(`!define VARIN_${appearance.toUpperCase()}_${key} "${value.slice(1)}"`);
+  // The native installer has its own palette, including the neutral dark grid.
+  const palettes = {
+    LIGHT: { BACKGROUND: 'fafafb', FOREGROUND: '20242b', MUTED: '56606d', SURFACE: 'ffffff', PRIMARY: '31598e', ON_PRIMARY: 'ffffff' },
+    DARK: { BACKGROUND: '24262b', FOREGROUND: 'eef0f5', MUTED: 'b5bcc8', SURFACE: '2c2f36', PRIMARY: 'a5c4f4', ON_PRIMARY: '1d304d' },
+  };
+  for (const [appearance, palette] of Object.entries(palettes)) {
+    for (const [key, value] of Object.entries(palette)) strings.push(`!define VARIN_${appearance}_${key} "${value}"`);
   }
   await fs.writeFile(path.join(destination, 'installer-generated.nsh'), '\uFEFF' + strings.join('\n') + '\n');
   // Render the same vector mark as the product, without a second hand-copied logo.
