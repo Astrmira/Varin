@@ -84,6 +84,8 @@ export interface BotSummary extends BotProfile {
   /** Exact native profile record revision; pass expectedRevision for optimistic edits. */
   revision: number;
   archived: boolean;
+  /** Redacted diagnostic category for a failed deletion. Older Hosts may omit it. */
+  deletion?: NonNullable<BotProfile['deletion']> & { reason?: 'activity-changed' | 'work-pending' };
 }
 
 /** One native Thread branch in the Bot's owner scope. */

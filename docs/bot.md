@@ -62,7 +62,7 @@ Aggregated under **Schedules & Watches** (`follow_up` tool: `sources`, `arrange`
 - **Sleep** (`bot-lifecycle-runtime.ts`) is distinct from closing the UI or putting the desktop companion to sleep: it closes new admission first, then stops and drains native Runs, remote work, memory jobs, scripts, forwards, and Computer Use (`sleeping` / `asleep` / `sleep-failed` / `waking`). Unknown side effects remain visible and are never auto-replayed on wake.
 - Only VMs verified as exclusive to that Bot shut down on sleep; shared or coordinator Hosts stay running.
 - **Archive** sleeps the Bot to `asleep` first; unarchiving restores entry without waking.
-- **Delete** drains the Bot's executors before removing its private data. Ended model requests can have unknown provider results or usage. Those results do not hold the Bot's data open, and any recorded usage stays in the usage ledger. Unreleased resources and unresolved tool effects still require reconciliation.
+- **Delete** drains the Bot's executors before removing its private data. Startup recovery and manual retries share the same deletion attempt while it is running. The Host publishes completion once the profile is gone so clients can refresh their Bot and conversation lists. Ended model requests can have unknown provider results or usage. Those results do not hold the Bot's data open, and any recorded usage stays in the usage ledger. Unreleased resources and unresolved tool effects still require reconciliation.
 - Entrypoints: [bot-service.ts](../packages/web/application-host/lib/bots/bot-service.ts) · [bot-lifecycle-runtime.ts](../packages/web/application-host/lib/bots/bot-lifecycle-runtime.ts).
 
 ## Matters, Cross-Session Access & Projects

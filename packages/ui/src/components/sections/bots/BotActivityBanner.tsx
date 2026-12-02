@@ -7,6 +7,8 @@ import { useI18n } from '@/lib/i18n';
 export function BotActivityBanner({ bot, busy, onAction }: { bot: BotSummary; busy: boolean; onAction(action: 'sleep' | 'wake' | 'restore' | 'retry'): void }) {
   const { t } = useI18n();
   const state = bot.activity?.state ?? 'awake';
+  const deletionMessage = bot.deletion?.reason === 'activity-changed' ? 'settings.bots.deleteActivityChanged'
+    : bot.deletion?.reason === 'work-pending' ? 'settings.bots.deleteWorkPending' : 'settings.bots.deleteCleanupFailed';
   const executionStatus = bot.activity?.execution ? <div className="space-y-1 text-muted-foreground" aria-label="Bot execution settlement">
       <p>{bot.activity.execution.currentKernelWorkersDrained ? 'Current local workers drained.' : 'Local worker stop is not yet confirmed.'}</p>
       {bot.activity.execution.unprovenOperationStopIds.length > 0 && <p>Stop remains unconfirmed for {bot.activity.execution.unprovenOperationStopIds.length} operations. They may still be running.</p>}
@@ -18,7 +20,7 @@ export function BotActivityBanner({ bot, busy, onAction }: { bot: BotSummary; bu
       <span className="flex-1">{t(bot.deletion.error ? 'settings.bots.deleteFailed' : 'settings.bots.deleting')}</span>
       {bot.deletion.error ? <Button size="sm" variant="outline" disabled={busy} onClick={() => onAction('retry')}>{t('settings.bots.deleteRetry')}</Button> : null}
     </div>
-    {bot.deletion.error ? <p role="alert" className="whitespace-pre-wrap text-destructive">{bot.deletion.error}</p> : null}
+    {bot.deletion.error ? <p role="alert" className="text-destructive">{t(deletionMessage)}</p> : null}
     {executionStatus}
     {bot.activity?.machines.filter(machine => machine.state === 'kept-running').map(machine => <p key={machine.machineId} className="text-muted-foreground">{machine.label} · {t('settings.bots.machine.kept-running')}</p>)}
   </div>;

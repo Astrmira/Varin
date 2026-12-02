@@ -15,7 +15,7 @@ import { useI18n } from '@/lib/i18n';
 import { copyTextToClipboard } from '@/lib/clipboard';
 import { toast } from '@/components/ui';
 import {
-  archiveBot, changeBotState, createBot, ensureBotEntry, ensurePrimaryBot, listBots, listBotSessions, listBotWork, recentBotSession,
+  archiveBot, changeBotState, createBot, deleteBot, ensureBotEntry, ensurePrimaryBot, listBots, listBotSessions, listBotWork, recentBotSession,
   openBotConversation, openBotWorkInWorkbench, sameBotEntry, updateBot, useBotNavigation, useBotReturn,
   type BotModelSelection, type BotReturnPoint, type BotSummary, type BotWorkItem,
 } from '@/lib/bots';
@@ -242,32 +242,48 @@ const BotWorkspace: React.FC<{ committed: boolean }> = ({ committed }) => {
   const floatingSidebar = useMatchMedia('(max-width: 1279px)') && !isMobile;
   useBotSidebar(committed, isMobile, floatingSidebar);
 
+  const forgetDeletedBot = React.useCallback((botId: string) => {
+    setBots(list => list?.filter(bot => bot.id !== botId) ?? null);
+    setSelectedId(id => id === botId ? null : id);
+    setDetails(value => value?.id === botId ? null : value);
+    if (useBotNavigation.getState().botId === botId) {
+      useBotNavigation.setState({ botId: null, entry: null, model: null, archived: undefined });
+    }
+    const draftKey = useThreadStore.getState().selectedDraftKey;
+    if (draftKey && useThreadDraftStore.getState().drafts[draftKey]?.botId === botId) dismissDraft();
+  }, [dismissDraft]);
+
   React.useEffect(() => { alive.current = true; return () => { alive.current = false; opening.current?.abort(); }; }, []);
   React.useEffect(() => committed ? subscribeVarinEvents((event) => {
+    if (event.type === 'bot-changed' && event.deleted) forgetDeletedBot(event.botId);
     if (event.type === 'bot-changed' || event.type === 'stream-ready') refresh();
     if (event.type === 'bot-work-changed') refreshWork();
-  }) : undefined, [committed]);
+  }) : undefined, [committed, forgetDeletedBot]);
 
   React.useEffect(() => {
     if (!committed || settingsOpen) return;
     const controller = new AbortController();
+    const navigationAtRequest = useBotNavigation.getState();
     void listBots(controller.signal).then(async (list) => {
+      if (controller.signal.aborted) return;
       if (!showArchived && !list.some(bot => !bot.archived && !bot.deletion)) {
         const primary = await ensurePrimaryBot(controller.signal);
         list = [...list.filter(bot => bot.id !== primary.id), primary];
       }
       if (controller.signal.aborted) return;
       const visible = list.filter((bot) => bot.archived === showArchived);
+      const { botId } = navigationAtRequest;
+      if (botId && navigationAtRequest === useBotNavigation.getState() && !list.some(bot => bot.id === botId)) forgetDeletedBot(botId);
       setBots(list);
       setError(null);
       setSelectedId((previous) => visible.find((bot) => bot.id === previous)?.id
         ?? visible.find((bot) => bot.id === useBotNavigation.getState().botId)?.id
-        ?? visible[0]?.id ?? null);
+        ?? visible.find(bot => !bot.deletion)?.id ?? visible[0]?.id ?? null);
     }).catch((cause: unknown) => {
       if (!controller.signal.aborted) setError(message(cause));
     });
     return () => controller.abort();
-  }, [committed, settingsOpen, revision, showArchived]);
+  }, [committed, settingsOpen, revision, showArchived, forgetDeletedBot]);
 
   const openEntry = React.useCallback(async (botId: string) => {
     opening.current?.abort();
@@ -683,6 +699,13 @@ const BotWorkspace: React.FC<{ committed: boolean }> = ({ committed }) => {
     setError(null);
     const host = getRuntimeEndpointGeneration();
     try {
+      if (action === 'retry' && bot.deletion) {
+        const pending = await deleteBot(bot.id);
+        if (!alive.current || getRuntimeEndpointGeneration() !== host) return;
+        if (!pending) forgetDeletedBot(bot.id);
+        refresh();
+        return;
+      }
       const updated = action === 'pin' ? await updateBot(bot.id, { pinned: !bot.pinnedAt })
         : action === 'archive' ? await archiveBot(bot.id) : await changeBotState(bot.id, action);
       if (!alive.current || getRuntimeEndpointGeneration() !== host) return;
@@ -693,7 +716,7 @@ const BotWorkspace: React.FC<{ committed: boolean }> = ({ committed }) => {
     } finally {
       if (alive.current) setActionBusy(null);
     }
-  }, [selectedId, focusTab]);
+  }, [selectedId, focusTab, forgetDeletedBot]);
 
   const revealConversation = React.useCallback(() => {
     setGroupId(null);
@@ -924,7 +947,8 @@ const BotWorkspace: React.FC<{ committed: boolean }> = ({ committed }) => {
       </DialogContent>
     </Dialog>
     {deleting ? <BotDeleteDialog key={deleting.id} bot={deleting} onClose={() => setDeleting(null)} onAccepted={(bot) => {
-      setBots((list) => list?.flatMap((item) => item.id === deleting.id ? bot ? [bot] : [] : [item]) ?? null);
+      if (!bot) forgetDeletedBot(deleting.id);
+      else setBots(list => list?.map(item => item.id === bot.id && item.revision <= bot.revision ? bot : item) ?? null);
       refresh();
     }} /> : null}
     {details ? <React.Suspense fallback={null}><BotDetailsDialog bot={details} onClose={() => { setDetails(null); refresh(); }} /></React.Suspense> : null}

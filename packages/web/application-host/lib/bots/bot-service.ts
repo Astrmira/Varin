@@ -573,26 +573,27 @@ export function createBotService(options: BotServiceOptions): BotService {
     }
   };
 
-  const remove: BotService['remove'] = async (botId) => {
-    const bot = await serialize(botId, async () => {
-      const current = await get(botId);
-      if (!current) return null;
-      if (current.deletion && !current.deletion.error) return current;
-      const state = current.activity?.state ?? 'awake';
-      if (state === 'sleeping' || state === 'waking') throw new HarnessServiceError('invalid-params', 'Finish the current Bot lifecycle operation before deleting it');
-      const timer = timers.get(botId);
-      if (timer) clearTimeout(timer);
-      timers.delete(botId);
-      const activity: BotActivity = state === 'asleep' ? current.activity!
-        : state === 'sleep-failed' && current.activity
-          ? { ...structuredClone(current.activity), state: 'sleeping', error: null }
-          : { state: 'sleeping', operationId: randomUUID(), planned: false, work: [], machines: [], error: null };
-      return write(botId, current.archived ? 'archived' : 'active', { activity, archiveRequested: false,
-        deletion: { operationId: current.deletion?.operationId ?? randomUUID(), error: null } });
-    });
-    if (bot) launch(botId);
+  const remove: BotService['remove'] = (botId) => serialize(botId, async () => {
+    const current = await get(botId);
+    if (!current) return null;
+    if (current.deletion && !current.deletion.error) {
+      if (!operations.has(botId) && !timers.has(botId)) launch(botId);
+      return current;
+    }
+    const state = current.activity?.state ?? 'awake';
+    if (state === 'sleeping' || state === 'waking') throw new HarnessServiceError('invalid-params', 'Finish the current Bot lifecycle operation before deleting it');
+    const timer = timers.get(botId);
+    if (timer) clearTimeout(timer);
+    timers.delete(botId);
+    const activity: BotActivity = state === 'asleep' ? current.activity!
+      : state === 'sleep-failed' && current.activity
+        ? { ...structuredClone(current.activity), state: 'sleeping', error: null }
+        : { state: 'sleeping', operationId: randomUUID(), planned: false, work: [], machines: [], error: null };
+    const bot = await write(botId, current.archived ? 'archived' : 'active', { activity, archiveRequested: false,
+      deletion: { operationId: current.deletion?.operationId ?? randomUUID(), error: null } });
+    launch(botId);
     return bot;
-  };
+  });
 
   const ensureEntry: BotService["ensureEntry"] = (botId) => serialize(botId, async () => {
     const bot = await get(botId);
@@ -675,6 +676,11 @@ export function createBotService(options: BotServiceOptions): BotService {
     },
     reconcile: async () => {
       for (const bot of await list()) {
+        if (bot.deletion) {
+          // Resume a failed attempt through the same gate publication as a manual retry.
+          await remove(bot.id).catch(error => options.onError?.(error));
+          continue;
+        }
         if (bot.activity?.state === 'waking' && !operations.has(bot.id)) {
           const activity = structuredClone(bot.activity);
           activity.readyToResume = false;

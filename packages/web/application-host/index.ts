@@ -1625,18 +1625,18 @@ async function startHost(options: StartWebUiServerOptions, resources: HostResour
       return botLifecycleRuntime;
     },
     onChange: (bot) => { publishVarinEvent({ type: 'varin:bot-changed', properties: { botId: bot.id } }); botPresence.schedule(); botGroupDelivery.botChanged?.(bot.id); },
-    onDeleted: (botId) => { publishVarinEvent({ type: 'varin:bot-changed', properties: { botId } }); botPresence.schedule(); },
+    onDeleted: (botId) => { publishVarinEvent({ type: 'varin:bot-changed', properties: { botId, deleted: true } }); botPresence.schedule(); },
     onOrganizationChange: () => { publishVarinEvent({ type: 'varin:bot-organization-changed', properties: {} }); },
     onAppearanceLibraryChange: () => { publishVarinEvent({ type: 'varin:bot-appearance-library-changed', properties: {} }); },
     removeData: createBotDataCleanup({
       dataDir: VARIN_DATA_DIR, hostId,
       deleteAgentScope: async bot => {
-        const gate = await botService.executionGate(bot.id);
-        if (!gate.activityOperationId) throw new Error('Bot deletion requires the original Sleep intent');
         const scope = await agentRuntime.botScope(bot.id);
         for (const thread of scope.threads) await agentRuntime.cancelTree({ kind: 'thread', thread_id: thread.thread_id });
         await collaboration.releaseCancelledThreads(new Set(scope.threads.map(thread => thread.thread_id)));
         for (const run of scope.runs) await agentRuntime.retireSourceGrants(run.runId);
+        const gate = await botService.executionGate(bot.id);
+        if (!gate.activityOperationId) throw new Error('Bot deletion requires the original Sleep intent');
         await kernelClient.agentRuntimeRequest('runtime.bot.scope.remove', { botId: bot.id, profileRevision: gate.profileRevision, activityOperationId: gate.activityOperationId });
       },
       releaseRemoteScope: (scopeId) => managedRemoteTargets.releaseScope(scopeId),

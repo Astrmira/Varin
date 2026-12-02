@@ -40,7 +40,12 @@ export const decodeBot = (value: unknown): BotSummary => {
   if (bot.pinnedAt !== undefined && !nullableString(bot.pinnedAt)) invalid();
   if (bot.archiveRequested !== undefined && typeof bot.archiveRequested !== 'boolean') invalid();
   if (bot.appearance !== undefined) parseBotAppearance(bot.appearance);
-  if (bot.deletion !== undefined) { const deletion = record(bot.deletion); string(deletion.operationId); if (!nullableString(deletion.error)) invalid(); }
+  if (bot.deletion !== undefined) {
+    const deletion = record(bot.deletion);
+    string(deletion.operationId);
+    if (!nullableString(deletion.error)) invalid();
+    if (deletion.reason !== undefined) string(deletion.reason);
+  }
   if (bot.activity !== undefined) {
     const activity = record(bot.activity);
     if (!['awake', 'sleeping', 'asleep', 'waking', 'sleep-failed', 'wake-failed'].includes(string(activity.state))
