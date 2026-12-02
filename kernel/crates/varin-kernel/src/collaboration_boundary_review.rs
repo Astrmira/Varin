@@ -5,8 +5,7 @@ use std::sync::{
     Mutex,
 };
 #[allow(dead_code)]
-#[path = "../../varin-runtime/tests/fixtures/child_dispatch.rs"]
-mod fixture;
+use crate::test_fixtures::child_dispatch as fixture;
 const HOST: &str = "review-host";
 const GENERATION: &str = "review-generation";
 const EPOCH: &str = "review-epoch";

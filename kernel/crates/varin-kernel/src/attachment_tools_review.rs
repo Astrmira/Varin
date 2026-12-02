@@ -3,8 +3,7 @@ use super::*;
 use std::sync::mpsc;
 use varin_runtime::execution::ToolOrigin;
 #[allow(dead_code)]
-#[path = "../../varin-runtime/tests/fixtures/child_dispatch.rs"]
-mod fixture;
+use crate::test_fixtures::child_dispatch as fixture;
 
 fn context() -> ToolExecutionContext {
     let origin = ToolOrigin::ModelStep {

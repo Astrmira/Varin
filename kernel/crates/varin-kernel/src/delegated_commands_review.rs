@@ -4,10 +4,8 @@ use super::*;
 use crate::run_assembly::{PreparedLaunch, RunAssembly, RunPreparation};
 use varin_runtime::execution::*;
 use varin_runtime::{RunState, SourceMode};
-#[path = "../../varin-runtime/tests/fixtures/input_admission.rs"]
-mod admission;
-#[path = "../../varin-runtime/tests/fixtures/child_dispatch.rs"]
-mod fixture;
+use crate::test_fixtures::input_admission as admission;
+use crate::test_fixtures::child_dispatch as fixture;
 use admission::InputAdmission;
 #[test]
 fn public_continuation_source_prepare_and_exact_run_assembly_share_one_execution_owner() {

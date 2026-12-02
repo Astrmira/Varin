@@ -7,8 +7,7 @@ use crate::storage::Storage;
 use std::path::Path;
 use std::time::{Duration, Instant};
 use varin_runtime::execution::*;
-#[path = "../../varin-runtime/tests/fixtures/child_dispatch.rs"]
-mod dispatch_fixture;
+use crate::test_fixtures::child_dispatch as dispatch_fixture;
 
 struct Generation {
     request: RequestSnapshot,

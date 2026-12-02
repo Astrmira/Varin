@@ -13,8 +13,7 @@ use std::time::{Duration, Instant};
 use varin_runtime::execution::*;
 use varin_runtime::{Effect, Outcome, RunState};
 
-#[path = "../../varin-runtime/tests/fixtures/input_admission.rs"]
-mod admission;
+use crate::test_fixtures::input_admission as admission;
 fn failure(error: impl std::fmt::Display) -> KernelError {
     KernelError::Operation(error.to_string())
 }

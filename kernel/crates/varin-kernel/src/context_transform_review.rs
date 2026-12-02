@@ -6,8 +6,7 @@ use crate::host_tools::ToolBridge;
 use crate::storage::Storage;
 use std::time::{Duration, Instant};
 use varin_runtime::execution::*;
-#[path = "../../varin-runtime/tests/fixtures/child_dispatch.rs"]
-mod dispatch_fixture;
+use crate::test_fixtures::child_dispatch as dispatch_fixture;
 
 const THREAD: &str = "thread:context-composition";
 const BRANCH: &str = "branch:context-composition";

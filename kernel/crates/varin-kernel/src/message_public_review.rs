@@ -1,7 +1,6 @@
 //! The generated trusted management DTO reaches the same message authority, always as User.
 use super::*;
-#[path = "../../varin-runtime/tests/fixtures/child_dispatch.rs"]
-mod fixture;
+use crate::test_fixtures::child_dispatch as fixture;
 #[test]
 fn public_send_list_get_keep_user_identity_and_never_admit_a_run() {
     let mut fixture = fixture::Fixture::new();

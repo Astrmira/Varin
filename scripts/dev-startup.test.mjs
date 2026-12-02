@@ -6,6 +6,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { setTimeout as delay } from 'node:timers/promises';
 import { test } from 'node:test';
+import { pathToFileURL } from 'node:url';
 
 const fixtures = `
 import fs from 'node:fs';
@@ -76,7 +77,7 @@ cp.spawn = (command, args, options) => command === 'bun'
 syncBuiltinESMExports();
 process.on('message', message => { if (message === 'stop') process.emit('SIGTERM'); });
 `);
-  const child = spawn(process.execPath, ['--import', hook, path.join(directory, 'scripts', `dev-web-${mode}.mjs`)], {
+  const child = spawn(process.execPath, ['--import', pathToFileURL(hook).href, path.join(directory, 'scripts', `dev-web-${mode}.mjs`)], {
     env: { ...process.env, DEV_TEST_LOG: log, DEV_TEST_PREPARE_GATE: prepareGate,
       DEV_TEST_BUILD_GATE: buildGate, DEV_TEST_PREPARED: path.join(directory, 'prepared'), DEV_TEST_FAIL: fail ? '1' : '0', DEV_TEST_BUILD_FAIL: buildFail ? '1' : '0', DEV_TEST_BUILD_EXIT_CODE: String(buildExitCode),
       DEV_TEST_DESCENDANT: descendant ? '1' : '0', DEV_TEST_LEAF: path.join(directory, 'leaf.mjs'), DEV_TEST_LEAF_PID: path.join(directory, 'leaf-pid'),

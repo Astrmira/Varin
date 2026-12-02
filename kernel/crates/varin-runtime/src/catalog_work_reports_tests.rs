@@ -1,9 +1,7 @@
 use super::*;
 use crate::execution::*;
-#[path = "../tests/fixtures/child_dispatch.rs"]
-mod child_fixture;
-#[path = "../tests/fixtures/input_admission.rs"]
-mod input_admission;
+use crate::test_fixtures::child_dispatch as child_fixture;
+use crate::test_fixtures::input_admission;
 use input_admission::InputAdmission;
 #[path = "../../varin-kernel/src/fixtures/query_schemas_v93.rs"]
 #[allow(dead_code)]

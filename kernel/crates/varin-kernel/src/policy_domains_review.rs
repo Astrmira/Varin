@@ -12,8 +12,7 @@ use varin_runtime::supervisor::{RunStart, RunSupervisor};
 use varin_runtime::{
     Catalog, Effect, HistorySource, OperationPhase, Outcome, RunState, SubmitInput,
 };
-#[path = "../../varin-runtime/tests/fixtures/input_admission.rs"]
-mod input_admission;
+use crate::test_fixtures::input_admission;
 use input_admission::InputAdmission;
 
 struct NoModel;

@@ -5,7 +5,7 @@ import path from 'node:path';
 
 // These are product/owner boundaries, not a second package dependency graph.
 // Unknown inputs deliberately select the complete qualification path.
-export const surfaces = ['code', 'frontend', 'native', 'rust', 'windows', 'macos',
+export const surfaces = ['code', 'frontend', 'browser', 'package_tests', 'native', 'rust', 'windows', 'macos',
   'production', 'container', 'toolbelt', 'android', 'security', 'full'];
 const empty = () => Object.fromEntries(surfaces.map(name => [name, false]));
 const all = () => Object.fromEntries(surfaces.map(name => [name, true]));
@@ -27,6 +27,7 @@ export function classifyChanges(files, { full = false, called = false, qualifica
     enable('code');
     if (file === '.github/dependabot.yml' || file === '.github/renovate.json'
       || /^\.github\/(?:ISSUE_TEMPLATE\/|(?:CODE_OF_CONDUCT|CONTRIBUTING|SECURITY|SUPPORT|pull_request_template)\.md$)/u.test(file)) continue;
+    if (file.startsWith('tests/browser/')) { enable('browser'); continue; }
     // A workspace manifest or lock can change native ABI/transitive dependencies.
     if (/(?:^|\/)package\.json$/u.test(file) || /^(?:bun\.lock|bun-patches\/|patches\/)/u.test(file)) {
       Object.assign(result, all()); continue;
@@ -38,10 +39,12 @@ export function classifyChanges(files, { full = false, called = false, qualifica
       enable('container', 'toolbelt'); continue;
     }
     if (/^packages\/web\/application-host\/(?:(?:resource|browser|computer)-node\.ts|lib\/(?:node-role-auth\.ts|browser\/(?!.*\.test\.ts$)|computer\/computer-node-role\.ts))/u.test(file)) {
-      enable('native', 'windows', 'macos', 'production', 'container'); continue;
+      enable('browser', 'native', 'windows', 'macos', 'production', 'container'); continue;
     }
     if (/^packages\/(?:ui\/|web\/(?:src\/|public\/|(?:index|mobile|mini-chat|companion)\.html$|vite\.config\.ts$|postcss\.config\.js$))/u.test(file)) {
-      enable('frontend'); continue;
+      enable('frontend');
+      if (!/\.test\.[cm]?[jt]sx?$/u.test(file)) enable('browser');
+      continue;
     }
     if (/^packages\/mobile\//u.test(file) || file.startsWith('.github/actions/android-setup/')) {
       enable('frontend', 'android'); continue;
@@ -59,11 +62,11 @@ export function classifyChanges(files, { full = false, called = false, qualifica
     }
     // Cargo discovers these integration leaves only for tests. Nested fixtures
     // can be compiled into other owners and retain the ordinary kernel scope.
-    if (/^kernel\/crates\/varin-runtime\/tests\/[^/]+\.rs$/u.test(file)) {
+    if (/^kernel\/crates\/varin-runtime\/tests\/(?:[^/]+|(?:execution|collaboration)\/[^/]+)\.rs$/u.test(file)) {
       enable('native', 'rust'); continue;
     }
     if (file.startsWith('kernel/') || file.startsWith('packages/workspace-driver/')) {
-      enable('native', 'rust', 'windows', 'macos', 'production', 'container');
+      enable('browser', 'native', 'rust', 'windows', 'macos', 'production', 'container');
       if (/(?:Cargo\.(?:toml|lock)|rust-toolchain\.toml)$/u.test(file)) enable('security');
       continue;
     }
@@ -73,12 +76,13 @@ export function classifyChanges(files, { full = false, called = false, qualifica
       const portableTest = file.endsWith('.test.ts') && !/\.(?:native|smoke)\.test\.ts$/u.test(file)
         && !file.endsWith('/lib/kernel/kernel-client.test.ts');
       if (!portableTest) enable('native', 'production');
+      if (file.startsWith('packages/web/application-host/') && !file.endsWith('.test.ts')) enable('browser');
       if (file === 'packages/web/application-host/lib/research/resources-system.ts') enable('container');
       if (hostPlatform.test(file) || file.startsWith('packages/web/cli/')) enable('windows', 'macos');
       continue;
     }
     if (/^packages\/(?:application-client|protocol|settings-store|script-runtime|extension-[^/]+)\//u.test(file)) {
-      enable('frontend', 'native', 'production');
+      enable('frontend', 'browser', 'native', 'production');
       if (!file.startsWith('packages/application-client/')) enable('windows', 'macos');
       continue;
     }
@@ -88,9 +92,16 @@ export function classifyChanges(files, { full = false, called = false, qualifica
     // Build/config/workflow inputs are intentionally not an optimistic allowlist.
     Object.assign(result, all());
   }
+  result.package_tests = result.code && !called;
   // The release caller validates its actual images after this source/native gate.
   // A reusable CI invocation never recursively calls the container workflow.
-  if (called) { result.container = false; result.toolbelt = false; }
+  if (called) {
+    result.container = false;
+    result.toolbelt = false;
+    // Image qualification can be called against historical sources. Its own
+    // artifact smoke remains the consumer of those sources' frontend builds.
+    result.browser = false;
+  }
   // Linux image publication owns Linux/native/production qualification. Desktop
   // and Android evidence remains mandatory in ordinary complete qualification.
   if (qualification === 'container') {
@@ -115,8 +126,11 @@ export function requiredJobs(scope) {
   if (surfaces.some(name => typeof scope[name] !== 'boolean')) throw new Error('Missing or invalid CI surface');
   return {
     'portable-source': true,
+    'package-tests': scope.package_tests,
     'production-preflight': scope.code,
-    'native-build': scope.native || scope.production,
+    'frontend-build': scope.browser || (scope.frontend && !scope.production),
+    'native-build': scope.native || scope.production || scope.browser,
+    'browser-tests': scope.browser,
     'linux-native': scope.native,
     'rust-workspace': scope.rust,
     'windows-runtime': scope.windows,

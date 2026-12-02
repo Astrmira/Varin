@@ -14,8 +14,7 @@ use varin_runtime::{
     execution::*,
     ExecutorOwner, RunState, SourceMode,
 };
-#[path = "../../varin-runtime/tests/fixtures/input_admission.rs"]
-mod admission;
+use crate::test_fixtures::input_admission as admission;
 use admission::InputAdmission;
 const HOST: &str = "child-process-host";
 const GENERATION: &str = "child-process-generation";

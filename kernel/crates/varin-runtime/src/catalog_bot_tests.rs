@@ -312,8 +312,7 @@ fn bot_readonly_invocation_needs_original_stop_evidence_and_late_refinement_is_i
     );
 }
 
-#[path = "../tests/fixtures/child_dispatch.rs"]
-mod child_fixture;
+use crate::test_fixtures::child_dispatch as child_fixture;
 #[test]
 fn bot_child_source_publication_obeys_derived_parent_gate() {
     let mut f = child_fixture::Fixture::new_in_bot("bot");

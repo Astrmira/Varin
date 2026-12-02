@@ -2,8 +2,7 @@ use super::*;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use varin_runtime::composition::tools::{ToolDeclaration, ToolDirectory};
 use varin_runtime::{RunState, SubmitInput};
-#[path = "../../varin-runtime/tests/fixtures/input_admission.rs"]
-mod admission;
+use crate::test_fixtures::input_admission as admission;
 use admission::InputAdmission;
 
 #[test]

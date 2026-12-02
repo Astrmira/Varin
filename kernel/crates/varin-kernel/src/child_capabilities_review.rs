@@ -29,8 +29,7 @@ fn bot_default_delegation_excludes_main_only_tools_and_still_resolves() {
     assert!(!tools.iter().any(|tool|tool.version.starts_with("bot-")));
     let root=fixture.root.clone();drop(selection);drop(fixture);std::fs::remove_dir_all(root).unwrap();
 }
-#[path = "../../varin-runtime/tests/fixtures/child_dispatch.rs"]
-mod fixture;
+use crate::test_fixtures::child_dispatch as fixture;
 
 #[test]
 fn available_metadata_is_the_actual_native_directory_and_classifies_real_source_handoffs() {

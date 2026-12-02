@@ -7,8 +7,7 @@ use std::sync::mpsc;
 use varin_runtime::catalog::{context::ContextProposal, resources::ContextResources};
 use varin_runtime::{Effect, ExecutorOwner, OperationPhase};
 #[allow(dead_code)]
-#[path = "../../varin-runtime/tests/fixtures/child_dispatch.rs"]
-mod dispatch;
+use crate::test_fixtures::child_dispatch as dispatch;
 
 struct Fixture {
     root: std::path::PathBuf,

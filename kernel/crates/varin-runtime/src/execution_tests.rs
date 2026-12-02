@@ -1,5 +1,4 @@
-#[path = "../tests/fixtures/content_collection.rs"]
-mod content_collection;
+use crate::test_fixtures::content_collection;
 use super::*;
 use crate::test_submission::InputAdmission;
 use crate::{Catalog, SubmitInput};

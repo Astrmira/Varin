@@ -7,8 +7,7 @@ use varin_runtime::catalog::collaboration::{ChildCodeResult, ChildSource, ChildT
 use varin_runtime::catalog::dispatch::ChildWorkMode;
 use varin_runtime::catalog::launches::{ExtensionToolBinding, HostToolBinding};
 use varin_runtime::execution::*;
-#[path = "../../varin-runtime/tests/fixtures/child_dispatch.rs"]
-mod child_fixture;
+use crate::test_fixtures::child_dispatch as child_fixture;
 pub(super) struct PreparedChild {
     pub runtime: Arc<RunSupervisor>,
     pub bridge: ToolBridge,

@@ -3,10 +3,8 @@ use super::*;
 use std::sync::mpsc;
 use std::time::Duration;
 use varin_runtime::execution::*;
-#[path = "../../varin-runtime/tests/fixtures/input_admission.rs"]
-mod admission;
-#[path = "../../varin-runtime/tests/fixtures/child_dispatch.rs"]
-mod fixture;
+use crate::test_fixtures::input_admission as admission;
+use crate::test_fixtures::child_dispatch as fixture;
 use admission::InputAdmission;
 
 fn assembly(runtime:Arc<RunSupervisor>)->(RunAssembly,mpsc::Receiver<Value>) {

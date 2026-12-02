@@ -17,8 +17,7 @@ use varin_runtime::catalog::{
 use varin_runtime::execution::*;
 use varin_runtime::supervisor::RunStart;
 use varin_runtime::{Effect, Outcome, RunState};
-#[path = "../../varin-runtime/tests/fixtures/input_admission.rs"]
-mod input_admission;
+use crate::test_fixtures::input_admission;
 use input_admission::InputAdmission;
 const HOST: &str = "managed-script-host";
 const GENERATION: &str = "managed-script-generation";
