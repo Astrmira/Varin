@@ -146,8 +146,9 @@ The repository does not ship another product's Firebase or Apple credentials.
 
 ## Generated assets
 
-Launcher, adaptive, and splash assets are generated from Varin's shared startup-cube mark. From the
-repository root, regenerate every product surface together:
+Launcher icons share Varin's desktop fold mark, palette and proportions. Android uses the platform's
+adaptive icon mask, and iOS receives an opaque full-bleed asset for its system mask. From the repository
+root, regenerate the launcher and splash assets together with desktop branding:
 
 ```sh
 bun run branding:generate
