@@ -44,6 +44,12 @@ UI and Application Host live in `packages/web`, and shared React UI lives in `pa
 - **Quit lifecycle**: Confirms background-work risk, then lets windows run `beforeunload` while the
   embedded Host is still live. `quit-lifecycle.ts` drains Host services and computer controls at
   `will-quit`; an unload veto cancels quit and keeps the Host/tray alive.
+- **Desktop updates**: The installed shell checks its GitHub update channel and uses that selection
+  for download and restart. A failed network check preserves the prior selection. Release packages built
+  with `--varin-unsigned-mac` offer a DMG for manual replacement. Signed macOS packages use Squirrel to
+  verify and prepare the ZIP before the app closes. An unsaved form can veto restart while the Host is
+  still live. In-app per-user Windows upgrades open directly to installation progress and relaunch
+  Varin on success.
 - **Local Host startup mode**: Controlled in Settings → Work connections → Connect to an Agent
   (`desktopLocalHostEnabled` in native `settings.json`, applied next launch; explicit restart drains
   lifecycle without installing a downloaded update). Frontend-only mode disables embedded local

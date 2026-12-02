@@ -137,6 +137,14 @@ Function VarinReadyCreate
   ${AndIf} ${UAC_IsAdmin}
     Abort
   ${EndIf}
+  ; In-app updates already confirmed this per-user installation. Keep the
+  ; interactive progress and retry pages, and the scope/elevation UI for all-user installs.
+  ${If} ${isUpdated}
+  ${AndIf} ${isForceRun}
+  ${AndIf} $VarinIsUpgrade == "1"
+  ${AndIf} $installMode != "all"
+    Abort
+  ${EndIf}
   !insertmacro VarinPageHeader "$(VarinOptions)" ""
   ShowWindow $VarinSubtitle ${SW_HIDE}
   ${NSD_CreateLabel} 0 61% 100% 8% "$(VarinInstallTitle)"
@@ -218,6 +226,12 @@ Function VarinReadyLeave
   ${EndIf}
 FunctionEnd
 Function VarinFinishCreate
+  ${If} ${isUpdated}
+  ${AndIf} ${isForceRun}
+    HideWindow
+    Call VarinFinishLeave
+    Abort
+  ${EndIf}
   nsDialogs::Create 1018
   Pop $VarinPage
   ${If} $VarinPage == error

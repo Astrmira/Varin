@@ -152,6 +152,8 @@ export type DesktopUpdateCheckResult = {
   version: string | null;
   body: string | null;
   date: string | null;
+  updateId?: string;
+  manualDownloadUrl?: string;
 };
 
 // ---------------------------------------------------------------------------
@@ -331,9 +333,8 @@ export type PreloadBootstrapPayload = PreloadBootstrapRemotePayload | PreloadBoo
 // ---------------------------------------------------------------------------
 
 export type DesktopUpdateProgressEvent =
-  | { event: 'Started'; data: { contentLength: number | null } }
-  | { event: 'Progress'; data: { chunkLength: number; downloaded: number; total: number } }
-  | { event: 'Finished'; data: Record<string, never> };
+  | { event: 'Progress'; data: { bytesPerSecond: number; downloaded: number; total: number } }
+  | { event: 'Installing'; data: Record<string, never> };
 
 export type DesktopTrayAction = { type: string } & Record<string, unknown>;
 
@@ -551,7 +552,8 @@ export interface VarinDesktopCommandMap {
 
   // --- update ---
   desktop_check_for_updates: { args: void; result: DesktopUpdateCheckResult };
-  desktop_download_and_install_update: { args: void; result: null };
+  desktop_download_and_install_update: { args: { updateId: string }; result: null };
+  desktop_apply_update: { args: { updateId: string }; result: null };
 
   // --- tray/notification ---
   desktop_get_notification_delivery: { args: void; result: DesktopNotificationDelivery };
@@ -692,6 +694,7 @@ export const VARIN_DESKTOP_COMMAND_CATALOG = {
   desktop_local_client_token_get: true,
   desktop_check_for_updates: true,
   desktop_download_and_install_update: true,
+  desktop_apply_update: true,
   desktop_notify: true,
   desktop_get_notification_delivery: true,
   desktop_set_notification_delivery: true,

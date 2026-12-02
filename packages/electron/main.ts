@@ -1,5 +1,6 @@
 import {
   app,
+  autoUpdater as nativeAutoUpdater,
   BrowserWindow,
   dialog,
   Menu,
@@ -39,7 +40,6 @@ import type { UpdateCheckResult } from 'electron-updater';
 import {
   type DesktopHostsConfig as DesktopHostsContract,
   type DesktopNotificationDelivery,
-  type DesktopUpdateProgressEvent,
   type VarinDesktopCommand,
   type VarinDesktopCommandResult,
   type VarinDesktopEvent,
@@ -64,7 +64,8 @@ import { createDesktopDeepLinks, DEEP_LINK_PROTOCOL, desktopDeepLinkArguments, p
 import { readLocalHostMode, writeLocalHostMode, restartDesktopNormally, type LocalHostModeContext } from './local-host-mode.js';
 import { nativeHostRequestInit, sanitizeRuntimeRequestHeaders } from './runtime-request-headers.js';
 import { assertUpdaterCapability } from './updater-capability.js';
-import { checkForDesktopUpdate, type DesktopPendingUpdate } from './updater-check.js';
+import { checkForDesktopUpdate, IncompatibleDesktopUpdateError, type DesktopPendingUpdate } from './updater-check.js';
+import { prepareMacUpdate } from './updater-install.js';
 import { resolveUpdaterChannel } from './updater-channel.js';
 import { resolveUpdaterFeed } from './updater-feed.js';
 import { updateWindowInitScript } from './window-init-script.js';
@@ -324,7 +325,6 @@ const LOCAL_DESKTOP_CLIENT_DEDUPE_KEY = 'desktop-local';
 // connecting to someone else's server).
 const REMOTE_DESKTOP_CLIENT_KIND = 'desktop';
 const ENV_OVERRIDE_HOST_ID = '__env';
-const CHANGELOG_URL = 'https://raw.githubusercontent.com/Astrmira/Varin/main/CHANGELOG.md';
 const GITHUB_BUG_REPORT_URL = 'https://github.com/Astrmira/Varin/issues/new';
 const GITHUB_FEATURE_REQUEST_URL = 'https://github.com/Astrmira/Varin/issues/new';
 const DISCORD_INVITE_URL = 'https://discord.gg/ZYRSdnwwKA';
@@ -485,7 +485,7 @@ const quitConfirmationMessage = () => {
   return `${nativeText('Quitting will stop background processes and may interrupt pending work.')}\n\n${reasons.join('\n')}`;
 };
 
-const shutdownBackgroundServices = async ({ allowDuringUpdate = false }: { allowDuringUpdate?: boolean } = {}): Promise<void> => {
+const shutdownBackgroundServices = async (): Promise<void> => {
   if (state.backgroundShutdownComplete) return;
   if (state.backgroundShutdownPromise) {
     await state.backgroundShutdownPromise;
@@ -495,9 +495,6 @@ const shutdownBackgroundServices = async ({ allowDuringUpdate = false }: { allow
   state.backgroundShutdownPromise = (async () => {
     try {
       setDesktopKeepAwakeActive(false);
-      if (!allowDuringUpdate && state.installingUpdate) {
-        return;
-      }
       const companion = BrowserWindow.getAllWindows().find((window: BrowserWindow) => !window.isDestroyed() && window.__varinLabel === 'companion');
       if (companion) await persistCompanionPlacement(companion);
       await companionPlacementWrite;
@@ -531,10 +528,9 @@ const shutdownSshSessions = async () => {
   await state.sshShutdownPromise;
 };
 
-const prepareForQuit = async ({ installingUpdate = false }: { installingUpdate?: boolean } = {}): Promise<void> => {
+const prepareForQuit = async (): Promise<void> => {
   state.quitRequested = true;
   state.quitConfirmed = true;
-  state.installingUpdate = installingUpdate;
   state.quitConfirmationPending = false;
 
   if (state.trayController) {
@@ -568,10 +564,6 @@ const prepareForQuit = async ({ installingUpdate = false }: { installingUpdate?:
 
   setDesktopKeepAwakeActive(false);
 
-  if (installingUpdate) {
-    state.backgroundShutdownComplete = true;
-    return;
-  }
 
   await shutdownBackgroundServices();
 };
@@ -616,10 +608,9 @@ const isConversationWindow = (window: BrowserWindow): boolean =>
   !window.isDestroyed() && !isCompanionAuxWindow(window);
 
 const requestQuitWhenNoProductWindows = () => {
-  if (process.platform === 'darwin' || state.trayEnabled && !state.quitRequested) return;
+  if (state.installingUpdate || process.platform === 'darwin' || state.trayEnabled && !state.quitRequested) return;
   if (BrowserWindow.getAllWindows().some(window => !desktopComputerFeedback?.ownsWindow(window.id) && !desktopComputerControls?.ownsWindow(window.id) && isConversationWindow(window))) return;
-  if (state.installingUpdate) app.quit();
-  else void requestQuitWithConfirmation();
+  void requestQuitWithConfirmation();
 };
 
 const requestQuitWithConfirmation = async () => {
@@ -1076,7 +1067,6 @@ const maybeShowNativeNotification = createDesktopNotifications({
   focusThread: (target, runtime) => focusMainWindowWithThread(target, runtime),
 });
 
-const mapUpdaterProgressEvent = (payload: DesktopUpdateProgressEvent): DesktopUpdateProgressEvent => payload;
 
 let startedLocalHostEnabled: boolean | null = null;
 const localHostModeContext = (): LocalHostModeContext => {
@@ -2738,25 +2728,85 @@ const compareSemver = (left: unknown, right: unknown): number => {
 // The native updater keeps one mutable download slot. Serialize its check and
 // download so a new, unadmitted manifest cannot replace it mid-operation.
 let updateActionRunning = false;
+let desktopUpdateCheck: ReturnType<typeof checkDesktopUpdate> | null = null;
+let manualMacUpdates = false;
 const withDesktopUpdater = async <T>(action: () => Promise<T>): Promise<T> => {
   if (state.installingUpdate || updateActionRunning) throw new Error('A desktop update action is already in progress');
   updateActionRunning = true;
   try { return await action(); } finally { updateActionRunning = false; }
 };
+
+function requirePendingUpdate(id: unknown) {
+  assertUpdaterCapability({ packaged: app.isPackaged, role: desktopRole });
+  const update = state.pendingUpdate;
+  if (manualMacUpdates || !update || typeof id !== 'string' || update.id !== id) {
+    throw new Error('Check for updates again to select an available installer.');
+  }
+  return update;
+}
+
+const checkDesktopUpdate = () => withDesktopUpdater(async () => {
+  assertUpdaterCapability({ packaged: app.isPackaged, role: desktopRole });
+  const currentVersion = APP_VERSION;
+  const result = await checkForDesktopUpdate({
+    autoUpdater,
+    currentVersion,
+    pendingUpdate: state.pendingUpdate,
+    target: { role: desktopRole, platform: process.platform, architecture: process.arch },
+    compareVersions: compareSemver,
+  }).catch((error: unknown) => {
+    // A rejected manifest may already have replaced electron-updater's slot.
+    // A transport failure leaves both the slot and our previous selection intact.
+    if (error instanceof IncompatibleDesktopUpdateError) state.pendingUpdate = null;
+    throw error;
+  });
+  const { available, updateInfo, nextVersion, pendingUpdate } = result;
+  if (pendingUpdate) pendingUpdate.id ??= globalThis.crypto.randomUUID();
+  state.pendingUpdate = manualMacUpdates ? null : pendingUpdate;
+  const notes = updateInfo?.releaseNotes;
+  const body = typeof notes === 'string' ? notes.trim()
+    : Array.isArray(notes) ? notes
+      .filter(note => typeof note?.version === 'string' && typeof note?.note === 'string' && note.note.trim())
+      .map(note => `## [${note.version}]\n\n${note.note.trim()}`).join('\n\n') : '';
+  const dmg = `Varin-${nextVersion}-mac-${process.arch}.dmg`;
+  const releaseUrl = `https://github.com/Astrmira/Varin/releases/tag/v${nextVersion}`;
+  const manualDownloadUrl = available && manualMacUpdates
+    ? Array.isArray(updateInfo?.files) && updateInfo.files.some(file => file.url === dmg)
+      ? `https://github.com/Astrmira/Varin/releases/download/v${nextVersion}/${dmg}` : releaseUrl
+    : null;
+  return {
+    available,
+    downloaded: state.pendingUpdate?.downloaded === true,
+    currentVersion,
+    version: available ? nextVersion : null,
+    body: available && body ? body : null,
+    date: available ? updateInfo?.releaseDate || null : null,
+    ...(state.pendingUpdate?.id ? { updateId: state.pendingUpdate.id } : {}),
+    ...(manualDownloadUrl ? { manualDownloadUrl } : {}),
+  };
+});
+
 const setupAutoUpdater = () => {
   if (!app.isPackaged) {
     return;
   }
   autoUpdater.autoDownload = false;
   autoUpdater.autoInstallOnAppQuit = false;
+  // The AppImage updater would otherwise launch the next process while this
+  // one still owns the single-instance lock and is draining the Host.
+  if (process.platform === 'linux') autoUpdater.autoRunAppAfterInstall = false;
   autoUpdater.allowPrerelease = false;
   autoUpdater.fullChangelog = true;
-  autoUpdater.disableWebInstaller = false;
+  autoUpdater.disableWebInstaller = true;
   autoUpdater.logger = log;
 
   const testBuild = typeof __VARIN_UPDATER_E2E_BUILD__ !== 'undefined'
     && __VARIN_UPDATER_E2E_BUILD__ === true;
   const feed = resolveUpdaterFeed({ testBuild });
+  if (process.platform === 'darwin') {
+    const metadata = JSON.parse(fs.readFileSync(path.join(app.getAppPath(), 'package.json'), 'utf8'));
+    manualMacUpdates = metadata.varinManualMacUpdates === true;
+  }
   const updaterChannel = feed.provider === 'github' || __VARIN_LIGHT_DESKTOP__
     ? resolveUpdaterChannel({ role: desktopRole, platform: process.platform, architecture: process.arch })
     : null;
@@ -2775,47 +2825,26 @@ const setupAutoUpdater = () => {
     const total = Number(progress.total || 0);
     const transferred = Number(progress.transferred || 0);
     setTaskbarProgress(total > 0 ? Math.max(0, Math.min(1, transferred / total)) : 0.01);
-    emitToAllWindows('varin:update-progress', mapUpdaterProgressEvent({
+    emitToAllWindows('varin:update-progress', {
       event: 'Progress',
       data: {
-        chunkLength: Math.max(0, Math.round(progress.bytesPerSecond || 0)),
+        bytesPerSecond: Math.max(0, Math.round(progress.bytesPerSecond || 0)),
         downloaded: Math.round(progress.transferred || 0),
         total: Math.round(progress.total || 0),
       },
-    }));
+    });
   });
 
   autoUpdater.on('update-downloaded', (info) => {
     log.info(`[electron] update-downloaded version=${info?.version || 'unknown'}`);
     setTaskbarProgress(-1);
-    if (state.pendingUpdate) {
-      state.pendingUpdate.downloaded = true;
-    }
   });
 
   autoUpdater.on('error', (err) => {
     setTaskbarProgress(-1);
     log.error('[electron] autoUpdater error', err);
+    quitLifecycle.failUpdate(err);
   });
-};
-
-const parseRelevantChangelogNotes = async (fromVersion: string, toVersion: string): Promise<string | null> => {
-  try {
-    const response = await fetch(CHANGELOG_URL, { signal: AbortSignal.timeout(10_000) });
-    if (!response.ok) return null;
-    const changelog = await response.text();
-    const sections = changelog.split(/^##\s+\[/m).slice(1);
-    const relevant: string[] = [];
-    for (const section of sections) {
-      const version = section.split(']')[0];
-      if (compareSemver(version, fromVersion) > 0 && compareSemver(version, toVersion) <= 0) {
-        relevant.push(`## [${section}`.trim());
-      }
-    }
-    return relevant.length > 0 ? relevant.join('\n\n') : null;
-  } catch {
-    return null;
-  }
 };
 
 const buildInstalledAppsCachePath = () => path.join(path.dirname(settingsFilePath()), INSTALLED_APPS_CACHE_FILE);
@@ -3462,84 +3491,57 @@ const handleInvoke = async (
       return { enabled, requiresRestart: true };
     }
 
-    case 'desktop_check_for_updates': return withDesktopUpdater(async () => {
-      assertUpdaterCapability({ packaged: app.isPackaged, role: desktopRole });
-      const currentVersion = APP_VERSION;
-      const previous = state.pendingUpdate;
-      state.pendingUpdate = null; // do not keep a stale installer paired with the next native slot
-      const { available, updateInfo, nextVersion, pendingUpdate } = await checkForDesktopUpdate({
-        autoUpdater,
-        currentVersion,
-        pendingUpdate: previous,
-        target: { role: desktopRole, platform: process.platform, architecture: process.arch },
-        compareVersions: compareSemver,
-      });
-      const body =
-        (typeof updateInfo?.releaseNotes === 'string' && updateInfo.releaseNotes.trim() ? updateInfo.releaseNotes : null) ||
-        await parseRelevantChangelogNotes(currentVersion, nextVersion);
-      state.pendingUpdate = pendingUpdate;
-      return {
-        available,
-        downloaded: pendingUpdate?.downloaded === true,
-        currentVersion,
-        version: available ? nextVersion : null,
-        body: body || null,
-        date:
-          (typeof updateInfo?.releaseDate === 'string' && updateInfo.releaseDate) ||
-          null,
-      };
-    });
+    case 'desktop_check_for_updates':
+      desktopUpdateCheck ??= checkDesktopUpdate().finally(() => { desktopUpdateCheck = null; });
+      return desktopUpdateCheck;
 
     case 'desktop_download_and_install_update': return withDesktopUpdater(async () => {
-      assertUpdaterCapability({ packaged: app.isPackaged, role: desktopRole });
-      if (!state.pendingUpdate) {
-        throw new Error('No pending update');
-      }
-      setTaskbarProgress(0.01);
-      emitToAllWindows('varin:update-progress', mapUpdaterProgressEvent({
-        event: 'Started',
-        data: {
-          contentLength: null,
-        },
-      }));
+      const update = requirePendingUpdate(args.updateId);
+      if (update.downloaded) return null;
+      let rejectDownload!: (error: Error) => void;
+      const downloadError = new Promise<never>((_, reject) => { rejectDownload = reject; });
+      autoUpdater.once('error', rejectDownload);
       try {
-        if (!state.pendingUpdate.electronUpdate) {
-          throw new Error('Electron updater metadata is not available for this build');
-        }
-        if (!state.pendingUpdate.downloaded) {
-          await new Promise<void>((resolve, reject) => {
-            let settled = false;
-            const cleanup = () => {
-              autoUpdater.off('update-downloaded', onDownloaded);
-              autoUpdater.off('error', onError);
-            };
-            const onDownloaded = (): void => {
-              if (settled) return;
-              settled = true;
-              cleanup();
-              resolve();
-            };
-            const onError = (error: Error): void => {
-              if (settled) return;
-              settled = true;
-              cleanup();
-              reject(error);
-            };
-            autoUpdater.on('update-downloaded', onDownloaded);
-            autoUpdater.on('error', onError);
-            Promise.resolve(autoUpdater.downloadUpdate()).catch((error: unknown) => {
-              onError(error instanceof Error ? error : new Error(String(error)));
-            });
-          });
-        }
-        emitToAllWindows('varin:update-progress', mapUpdaterProgressEvent({
-          event: 'Finished',
-          data: {},
-        }));
+        await Promise.race([autoUpdater.downloadUpdate(), downloadError]);
+        update.downloaded = true;
         return null;
       } finally {
+        autoUpdater.off('error', rejectDownload);
         setTaskbarProgress(-1);
       }
+    });
+
+    case 'desktop_apply_update': return withDesktopUpdater(async () => {
+      const update = requirePendingUpdate(args.updateId);
+      if (!update.downloaded) throw new Error('Download the update before restarting.');
+      if (process.platform === 'darwin' && !update.prepared) {
+        if (!app.isInApplicationsFolder()) {
+          throw new Error('Move Varin.app to Applications before restarting to update.');
+        }
+        await prepareMacUpdate(nativeAutoUpdater);
+        update.prepared = true;
+      }
+      emitToAllWindows('varin:update-progress', { event: 'Installing', data: {} });
+      log.info(`[electron] applying desktop update version=${update.version}`);
+      let appImage = process.platform === 'linux' ? process.env.APPIMAGE : undefined;
+      const appImageRenamed = (filename: string) => { appImage = filename; };
+      if (appImage) autoUpdater.on('appimage-filename-updated', appImageRenamed);
+      try {
+        await quitLifecycle.installUpdate(() => autoUpdater.quitAndInstall());
+        if (appImage) app.relaunch({ execPath: appImage, args: [] });
+      } catch (error) {
+        log.error('[electron] update handoff failed', error);
+        // The OS can reject the handoff after Electron has closed the renderer.
+        // In that case restore the window while the existing Host is still live.
+        if (!browserWindow || browserWindow.isDestroyed()) {
+          if (!state.mainWindow) await openMainWindow();
+          dialog.showErrorBox('Varin', error instanceof Error ? error.message : String(error));
+        }
+        throw error;
+      } finally {
+        autoUpdater.off('appimage-filename-updated', appImageRenamed);
+      }
+      return null;
     });
 
     case 'desktop_get_local_host_mode': {
@@ -3551,62 +3553,12 @@ const handleInvoke = async (
         ...(args.selectLocalOnRestart === undefined ? {} : { selectLocalOnRestart: args.selectLocalOnRestart as boolean }),
       }, localHostModeContext());
     }
+    case 'desktop_restart':
     case 'desktop_restart_without_update': {
+      if (state.installingUpdate || updateActionRunning) throw new Error('Wait for the current desktop update action before restarting');
       setImmediate(() => {
         void restartDesktopNormally({ prepare: prepareForQuit, relaunch: () => app.relaunch(), exit: () => app.exit(0) })
           .catch(error => log.error('[electron] ordinary restart failed', error));
-      });
-      return null;
-    }
-
-    case 'desktop_restart': {
-      if (updateActionRunning) throw new Error('Wait for the current desktop update action before restarting');
-      const applyUpdate = Boolean(state.pendingUpdate?.downloaded && app.isPackaged);
-      if (applyUpdate) assertUpdaterCapability({ packaged: app.isPackaged, role: desktopRole });
-      log.info(`[electron] desktop_restart applyUpdate=${applyUpdate} packaged=${app.isPackaged}`);
-      if (applyUpdate && process.platform === 'darwin' && typeof app.isInApplicationsFolder === 'function') {
-        try {
-          if (!app.isInApplicationsFolder()) {
-            throw new Error('Desktop update requires Varin.app to be installed in /Applications');
-          }
-        } catch (error) {
-          log.warn('[electron] desktop_restart blocked', error);
-          throw error;
-        }
-      }
-      if (applyUpdate) {
-        // Match the working updater pattern closely: only bypass the macOS
-        // hide-on-close / quit-confirmation guards, leave the rest of the
-        // updater-driven quit/install sequence alone.
-        state.quitRequested = true;
-        state.installingUpdate = true;
-        state.quitConfirmationPending = false;
-        if (state.mainWindow && !state.mainWindow.isDestroyed()) {
-          try {
-            debounceWindowStatePersist(state.mainWindow, true);
-          } catch {
-            /* best-effort window state persist; window may be destroyed during update quit */
-          }
-        }
-      }
-      // Defer so the IPC reply flushes before the app starts shutting down.
-      // Without this, quitAndInstall() can race with the renderer's pending
-      // invoke and the restart appears to do nothing from the UI side.
-      setImmediate(() => {
-        void (async () => {
-          try {
-            if (applyUpdate) {
-              await shutdownBackgroundServices({ allowDuringUpdate: true });
-              autoUpdater.quitAndInstall();
-            } else {
-              await prepareForQuit();
-              app.relaunch();
-              app.exit(0);
-            }
-          } catch (err) {
-            log.error('[electron] desktop_restart failed', err);
-          }
-        })();
       });
       return null;
     }

@@ -109,7 +109,8 @@ export const useMenuActions = (options: { enabled?: boolean } = {}) => {
   const checkUpdatesInFlightRef = React.useRef(false);
 
   const handleCheckForUpdates = React.useCallback(() => {
-    if (checkUpdatesInFlightRef.current) {
+    const { downloading, restarting } = useUpdateStore.getState();
+    if (checkUpdatesInFlightRef.current || downloading || restarting) {
       return;
     }
     checkUpdatesInFlightRef.current = true;
