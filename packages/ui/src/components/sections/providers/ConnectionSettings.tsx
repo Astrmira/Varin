@@ -36,9 +36,33 @@ export function ConnectionSettings({ draft, type, busy, secret, authorization, e
           <SettingsFieldRow controlClassName="w-full @xl:flex-1 @xl:max-w-xl" label={t('settings.models.authentication')}><Select value={draft.authentication.kind} disabled={busy} onValueChange={kind => { cancelAuthorization(); setSecret(''); edit({ authentication: kind === 'credential' ? { kind, reference: '' } : kind === 'environment' ? { kind, variable: type.defaultEnvironmentVariable ?? '' } : kind === 'anthropic-federation' ? { kind, identityTokenFile: '', organizationId: '', federationRuleId: '' } : { kind } as ConnectionAuthentication }); }}>
             <SelectTrigger size="settings" aria-label={t('settings.models.authentication')}><SelectValue /></SelectTrigger><SelectContent>{type.authentication.map(kind => <SelectItem key={kind} value={kind}>{t(`settings.models.auth.${kind}`)}</SelectItem>)}</SelectContent>
           </Select></SettingsFieldRow>
-          {draft.authentication.kind === 'credential' ? <SettingsFieldRow controlClassName="w-full @xl:flex-1 @xl:max-w-xl" label={t('settings.models.apiKey')}><Input type="password" aria-label={t('settings.models.apiKey')} autoComplete="off" value={secret} disabled={busy} placeholder={draft.authentication.reference ? t('settings.models.credentialSaved') : ''} onChange={event => { setSecret(event.target.value); }} /></SettingsFieldRow> : null}
+          {draft.authentication.kind === 'credential' ? (
+            <SettingsFieldRow controlClassName="w-full @xl:flex-1 @xl:max-w-xl" label={t('settings.models.apiKey')}>
+              <Input
+                type="password"
+                aria-label={t('settings.models.apiKey')}
+                autoComplete="off"
+                value={secret}
+                disabled={busy}
+                placeholder={draft.authentication.reference ? t('settings.models.credentialSaved') : ''}
+                className="grow basis-40"
+                onChange={event => setSecret(event.target.value)}
+              />
+              {draft.authentication.reference ? (
+                <Button
+                  type="button"
+                  size="sm"
+                  variant="ghost"
+                  className="ms-auto text-muted-foreground hover:text-destructive"
+                  disabled={busy || authorization?.status === 'pending'}
+                  onClick={onSignOut}
+                >
+                  {t('settings.models.removeCredential')}
+                </Button>
+              ) : null}
+            </SettingsFieldRow>
+          ) : null}
           {draft.authentication.kind === 'credential' && signInProviders.length ? <div className="flex flex-wrap gap-2">{signInProviders.map(provider => <Button key={provider.id} variant="outline" disabled={busy || authorization?.status === 'pending'} onClick={() => onSignIn(provider.id)}>{t('settings.mcp.signIn')} · {provider.name}</Button>)}</div> : null}
-          {draft.authentication.kind === 'credential' && draft.authentication.reference ? <Button size="sm" variant="ghost" disabled={busy || authorization?.status === 'pending'} onClick={onSignOut}>{t('settings.models.removeCredential')}</Button> : null}
           {authorization ? <AuthorizationPanel key={authorization.id} state={authorization} onReply={onAuthorizationReply} onCancel={onAuthorizationCancel} /> : null}
           {draft.authentication.kind === 'environment' ? <SettingsFieldRow controlClassName="w-full @xl:flex-1 @xl:max-w-xl" label={t('settings.models.environment')}><Input aria-label={t('settings.models.environment')} value={draft.authentication.variable} disabled={busy} onChange={event => edit({ authentication: { kind: 'environment', variable: event.target.value } })} /></SettingsFieldRow> : null}
           {draft.authentication.kind === 'google-adc' ? <SettingsFieldRow controlClassName="w-full @xl:flex-1 @xl:max-w-xl" label={t('settings.models.credentialFile')}><Input value={draft.authentication.file ?? ''} disabled={busy} onChange={event => edit({ authentication: event.target.value ? { kind: 'google-adc', file: event.target.value } : { kind: 'google-adc' } })} /></SettingsFieldRow> : null}
