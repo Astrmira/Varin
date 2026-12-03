@@ -11,7 +11,7 @@ vi.mock('@/components/sections/shared/ProjectTrustSettings', () => ({ ProjectTru
 vi.mock('@/lib/varinEvents', () => ({ subscribeVarinEvents: () => () => {} }));
 vi.mock('@/stores/useDirectoryStore', () => ({ useDirectoryStore: (select: (state: { currentDirectory: string }) => unknown) => select({ currentDirectory: '/project' }) }));
 vi.mock('@/stores/useUIStore', () => ({ useUIStore: { getState: () => ({ setSettingsPage: vi.fn(), setSettingsDialogOpen: vi.fn() }) } }));
-vi.mock('@/lib/i18n', () => ({ useI18n: () => ({ t: (key: string) => key }) }));
+vi.mock('@/lib/i18n', () => ({ useI18n: () => ({ t: (key: string) => key, locale: 'en' }) }));
 vi.mock('@/components/ui/button', () => ({ Button: ({ variant: _variant, size: _size, ...props }: React.ButtonHTMLAttributes<HTMLButtonElement> & { variant?: string; size?: string }) => <button {...props} /> }));
 vi.mock('../shared/SettingsPageLayout', () => ({ SettingsPageLayout: ({ children }: React.PropsWithChildren) => <div>{children}</div> }));
 vi.mock('../shared/SettingsSection', () => ({ SettingsSection: ({ children }: React.PropsWithChildren) => <div>{children}</div>, SettingsFieldRow: ({ children }: React.PropsWithChildren) => <div>{children}</div> }));
@@ -106,6 +106,27 @@ it('releases the original settings view before switching Hosts', async () => {
 
 
 const server = (patch: Partial<McpConfigurationServer> = {}): McpConfigurationServer => ({ name: 'test', source: '/user/mcp.json', enabled: true, exposure: 'codemode', status: 'connected', cachedToolCount: 0, connectedToolCount: 0, holdsConnection: false, canConnect: true, canSignIn: true, signInRequired: false, canSignOut: false, ...patch });
+
+it('opens the official catalog only when selected or linked to', async () => {
+  servers = [server()];
+  fixture.api.open.mockResolvedValueOnce({
+    ...snapshot('view:1'),
+    official: [{ id: 'github', name: 'GitHub', description: { en: 'GitHub repositories', zh: 'GitHub 仓库' },
+      docs: 'https://docs.github.com/', auth: 'key', existing: [] }],
+  } satisfies McpConfigurationSnapshot);
+
+  await act(async () => root.render(<McpConnectionsPage />));
+  expect(button('settings.mcp.useConnection')).toBeDefined();
+  expect(container.querySelector('[aria-label="settings.mcp.official.search"]')).toBeNull();
+  await act(async () => button('settings.mcp.official.title').click());
+  expect(container.querySelector('[aria-label="settings.mcp.official.search"]')).not.toBeNull();
+
+  await act(async () => useMcpSettingsTarget.setState({ target: {
+    host: fixture.host, directory: '/project', selection: { mode: 'catalog', name: 'github' },
+  } }));
+  expect(container.querySelector('input[name="key"]')).not.toBeNull();
+});
+
 it('acquires a shared connection before exposing reconnect and release-this-view actions', async () => {
   servers = [server()];
   fixture.api.command.mockImplementation(async (view: string, _name: string, command: string) => { servers = [server({ holdsConnection: command !== 'disconnect' })]; return snapshot(view); });

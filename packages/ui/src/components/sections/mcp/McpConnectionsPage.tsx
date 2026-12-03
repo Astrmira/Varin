@@ -79,8 +79,7 @@ export function McpConnectionsPage() {
     void opening.then(value => {
       if (controller.signal.aborted) { void api.close(value.view).catch(() => {}); return; }
       active.current = { view: value.view, signal: controller.signal }; setSnapshot(value); setPath(keepDraft ? retainedPath : value.servers[0]?.source ?? value.sources[0]?.path ?? '');
-      if (!keepDraft) setSelection(value.official?.length ? { mode: 'catalog' }
-        : value.servers[0] ? { mode: 'server', name: value.servers[0].name } : { mode: 'new' });
+      if (!keepDraft) setSelection(value.servers[0] ? { mode: 'server', name: value.servers[0].name } : { mode: 'new' });
     }, error => { if (!controller.signal.aborted) setError(error instanceof Error ? error.message : String(error)); });
     const stop = subscribeVarinEvents(event => {
       if (event.type !== 'settings-changed' || event.owner !== 'agent-settings' || !event.ids.includes('mcp')) return;
