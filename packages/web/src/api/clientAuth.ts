@@ -96,6 +96,7 @@ export const createWebClientAuthAPI = (): ClientAuthAPI => ({
       external: payload.external ?? null,
       ...(typeof payload.lanListening === 'boolean' ? { lanListening: payload.lanListening } : {}),
       relayAvailable: payload.relayAvailable === true,
+      ...(typeof payload.officialRelayEnabled === 'boolean' ? { officialRelayEnabled: payload.officialRelayEnabled } : {}),
     };
   },
 
@@ -118,6 +119,15 @@ export const createWebClientAuthAPI = (): ClientAuthAPI => ({
     });
     const payload = await jsonOrNull<{ client?: RemoteClientRecord; error?: string }>(response);
     if (!response.ok || !payload?.client) throw new Error(payload?.error || response.statusText || 'Failed to rename device');
+    return payload.client;
+  },
+
+  async setClientConnectionScope(id, scope) {
+    const response = await runtimeFetch(`/api/client-auth/clients/${encodeURIComponent(id)}/connection-access`, {
+      method: 'PATCH', headers: { 'Content-Type': 'application/json', Accept: 'application/json' }, body: JSON.stringify({ scope }),
+    });
+    const payload = await jsonOrNull<{ client?: RemoteClientRecord; error?: string }>(response);
+    if (!response.ok || !payload?.client) throw new Error(payload?.error || response.statusText || 'Failed to update connection scope');
     return payload.client;
   },
 

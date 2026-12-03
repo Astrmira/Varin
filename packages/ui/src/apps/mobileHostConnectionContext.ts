@@ -6,7 +6,7 @@ export const MobileHostConnectionContext = React.createContext<{
   state: MobileHostLinkState;
   latency?: number | undefined;
   name: string;
-  route: 'lan' | 'public' | 'relay' | 'direct';
+  route: 'lan' | 'public' | 'relay' | 'direct' | 'peer' | 'official';
   retry(): void;
   login(): void;
   manage(): void;

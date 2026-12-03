@@ -16,7 +16,7 @@ export function MobileHostConnectionStatus() {
   return <Popover.Root onOpenChange={open => { if (open) status.measure(); }}>
     <Popover.Trigger className={className}>
       <span aria-hidden className="size-1.5 rounded-full bg-[var(--status-success)]" />
-      {t('mobile.link.connected')}{status.latency === undefined ? '' : ` · ${status.latency} ms`}
+      {t(status.route === 'peer' || status.route === 'official' ? `mobile.link.route.${status.route}` : 'mobile.link.connected')}{status.latency === undefined ? '' : ` · ${status.latency} ms`}
     </Popover.Trigger>
     <Popover.Portal>
       <Popover.Positioner side="top" align="end" sideOffset={6} className="z-50">

@@ -6,10 +6,10 @@
 import { WebSocket } from 'ws';
 import type { RawData } from 'ws';
 
-import { RELAY_PROTOCOL_VERSION, RelayCloseCode, createHostHandshake } from './e2ee.js';
-import type { RelayFrameChannel } from './e2ee.js';
-import { createOutboundFrameBatcher, decodeFrameBatch, DEFAULT_BATCH_WINDOW_MS } from './tunnel-codec.js';
-import { createTunnelHost } from './tunnel-host.js';
+import { RELAY_PROTOCOL_VERSION } from './e2ee.js';
+import { DEFAULT_BATCH_WINDOW_MS } from './tunnel-codec.js';
+import { createRelayHostSession } from './host-session.js';
+import type { RelayRequest } from './tunnel-host.js';
 import type { RelayIdentity } from './identity.js';
 
 const BACKOFF_BASE_MS = 1000;
@@ -50,17 +50,16 @@ interface RelayHostOptions {
   logger?: Pick<Console, 'info' | 'warn'>;
   onStatus?: (status: RelayHostStatus) => void;
   relayUrl: string;
+  requireAdmission?: boolean | undefined;
+  onRequest?: ((request: RelayRequest, access: { admission: boolean; peerOnly: boolean; clientId?: string; admit: (clientId: string) => void }) => Promise<Response | undefined>) | undefined;
 }
 
-type TunnelHost = ReturnType<typeof createTunnelHost>;
-type FrameBatcher = ReturnType<typeof createOutboundFrameBatcher>;
-
 interface DataSocketEntry {
-  batcher: FrameBatcher | null;
+  session: ReturnType<typeof createRelayHostSession>;
+  clientId?: string;
   lastActivityAt: number;
   openTimer: ReturnType<typeof setTimeout> | null;
   socket: WebSocket;
-  tunnel: TunnelHost | null;
 }
 
 const rawDataBytes = (data: RawData): Uint8Array => {
@@ -88,7 +87,7 @@ const resolveBatchWindowMs = (option?: number): number => {
  *   logger?: Pick<Console, 'warn'>,
  * }} options
  */
-export const startRelayHost = ({ relayUrl, identity, localPort, getLocalPort, onStatus, logger = console, batchWindowMs, batch }: RelayHostOptions) => {
+export const startRelayHost = ({ relayUrl, identity, localPort, getLocalPort, onStatus, logger = console, batchWindowMs, batch, requireAdmission, onRequest }: RelayHostOptions) => {
   const resolveLocalPort = typeof getLocalPort === 'function' ? getLocalPort : () => localPort ?? 0;
   const localBatch = batch !== false;
   const resolvedBatchWindowMs = resolveBatchWindowMs(batchWindowMs);
@@ -99,6 +98,7 @@ export const startRelayHost = ({ relayUrl, identity, localPort, getLocalPort, on
   let controlSocket: WebSocket | null = null;
   let reconnectTimer: ReturnType<typeof setTimeout> | null = null;
   let consecutiveFailures = 0;
+  let admission = false;
   /** @type {Map<string, { socket: WebSocket, tunnel: ReturnType<typeof createTunnelHost> | null, openTimer: NodeJS.Timeout | null }>} */
   const dataSockets = new Map<string, DataSocketEntry>();
 
@@ -134,8 +134,7 @@ export const startRelayHost = ({ relayUrl, identity, localPort, getLocalPort, on
     if (!entry) return;
     dataSockets.delete(connectionId);
     if (entry.openTimer) clearTimeout(entry.openTimer);
-    entry.batcher?.dispose();
-    entry.tunnel?.close();
+    entry.session.close();
     try {
       if (entry.socket.readyState === WebSocket.OPEN || entry.socket.readyState === WebSocket.CONNECTING) {
         if (closeCode) entry.socket.close(closeCode, reason ?? '');
@@ -147,7 +146,7 @@ export const startRelayHost = ({ relayUrl, identity, localPort, getLocalPort, on
     emitStatus();
   };
 
-  const openDataSocket = (connectionId: string): void => {
+  const openDataSocket = (connectionId: string, peerOnly = false): void => {
     if (stopped || dataSockets.has(connectionId)) return;
 
     let socket: WebSocket;
@@ -158,103 +157,32 @@ export const startRelayHost = ({ relayUrl, identity, localPort, getLocalPort, on
       return;
     }
 
-    const entry: DataSocketEntry = { socket, tunnel: null, openTimer: null, batcher: null, lastActivityAt: Date.now() };
-    dataSockets.set(connectionId, entry);
-    entry.openTimer = setTimeout(() => {
-      logger.warn('[Relay] host-data socket open timeout');
-      teardownDataSocket(connectionId);
-    }, DATA_SOCKET_OPEN_TIMEOUT_MS);
-
-    const handshake = createHostHandshake(identity.hostEncPrivateKey, { batch: localBatch });
-    let channel: RelayFrameChannel | null = null;
-    let batchNegotiated = false;
-    // Serialize async message handling so encrypted frame order (and the
-    // strictly-increasing decrypt counter) is preserved.
-    let processing = Promise.resolve();
-    // Serialize encrypt+send so the per-direction IV counter reaches the wire in
-    // encryption order. One encrypt() == one WS message == one counter tick,
-    // whether it carries a batch or a lone frame.
-    let sendChain = Promise.resolve();
-    const sendEncryptedPlaintext = (plaintext: Uint8Array): void => {
-      sendChain = sendChain
-        .then(async () => {
-          if (dataSockets.get(connectionId) !== entry || socket.readyState !== WebSocket.OPEN || !channel) return;
-          const encrypted = await channel.encryptor.encrypt(plaintext);
-          await new Promise<void>((resolve, reject) => socket.send(encrypted, { binary: true }, error => error ? reject(error) : resolve()));
-        })
-        .catch((error) => {
-          logger.warn(`[Relay] host-data send failed: ${errorMessage(error)}`);
-        });
-    };
-
-    const failChannel = (closeCode: number, reason?: string): void => {
-      // connectionId + reason only — never payload contents.
-      logger.warn(`[Relay] data channel failed connectionId=${connectionId} reason=${reason ?? 'unknown'}`);
-      teardownDataSocket(connectionId, closeCode, reason);
-    };
-
-    const handleMessage = async (data: RawData, isBinary: boolean): Promise<void> => {
-      const current = dataSockets.get(connectionId);
-      if (current !== entry) return;
-      // Any inbound message (including the client's keepalive Ping) proves the
-      // client is alive; the idle sweeper reaps sockets this stops updating.
-      entry.lastActivityAt = Date.now();
-
-      if (!isBinary) {
-        const action = await handshake.handleText(data.toString('utf8'));
-        if (action.type === 'send-text') {
-          socket.send(action.text);
-        } else if (action.type === 'established') {
-          channel = action.channel;
-          batchNegotiated = action.batch === true;
-          entry.batcher = batchNegotiated
-            ? createOutboundFrameBatcher({ windowMs: resolvedBatchWindowMs, sendBatch: sendEncryptedPlaintext })
-            : null;
-          entry.tunnel = createTunnelHost({
-            connectionId,
-            getLocalPort: resolveLocalPort,
-            getBufferedAmount: () => socket.bufferedAmount,
-            sendFrame: (plaintextFrame) => {
-              if (dataSockets.get(connectionId) !== entry || socket.readyState !== WebSocket.OPEN) return;
-              if (entry.batcher) entry.batcher.enqueue(plaintextFrame);
-              else sendEncryptedPlaintext(plaintextFrame);
-              return sendChain;
-            },
-          });
-          if (action.replyText) socket.send(action.replyText);
-        } else if (action.type === 'fail') {
-          failChannel(action.closeCode, action.reason);
-        }
-        return;
-      }
-
-      if (!channel || !entry.tunnel) {
-        // Encrypted traffic before the handshake completed: fail closed.
-        failChannel(RelayCloseCode.ChannelFailure, 'binary frame before handshake');
-        return;
-      }
-      let plaintext;
-      try {
-        plaintext = await channel.decryptor.decrypt(rawDataBytes(data));
-      } catch {
-        failChannel(RelayCloseCode.ChannelFailure, 'frame decryption failed');
-        return;
-      }
-      try {
-        if (batchNegotiated) {
-          // One encrypted message may carry several tunnel frames; dispatch each
-          // in order through the same per-frame handling as legacy.
-          for (const frame of decodeFrameBatch(plaintext)) {
-            if (dataSockets.get(connectionId) !== entry) return;
-            await entry.tunnel.handleFrame(frame);
+    const session = createRelayHostSession({
+      connectionId, identity, getLocalPort: resolveLocalPort,
+      batch: localBatch, batchWindowMs: resolvedBatchWindowMs,
+      wire: {
+        buffered: () => socket.bufferedAmount,
+        send: data => new Promise<void>((resolve, reject) =>
+          socket.send(data, error => error ? reject(error) : resolve())),
+        fail: (code, reason) => teardownDataSocket(connectionId, code, reason),
+      },
+      handleRequest: onRequest ? request => onRequest(request, {
+        admission,
+        peerOnly,
+        ...(entry.clientId ? { clientId: entry.clientId } : {}),
+        admit: clientId => {
+          if (dataSockets.get(connectionId) !== entry) return;
+          entry.clientId = clientId;
+          if (admission && controlSocket?.readyState === WebSocket.OPEN) {
+            controlSocket.send(JSON.stringify({ type: 'admit', connectionId }));
           }
-        } else {
-          await entry.tunnel.handleFrame(plaintext);
-        }
-      } catch (error) {
-        logger.warn(`[Relay] tunnel frame handling failed: ${errorMessage(error)}`);
-      }
-    };
+        },
+      }) : undefined,
+      canOpenSocket: () => !peerOnly && (!admission || Boolean(entry.clientId)),
+    });
+    const entry: DataSocketEntry = { socket, session, openTimer: null, lastActivityAt: Date.now() };
+    dataSockets.set(connectionId, entry);
+    entry.openTimer = setTimeout(() => teardownDataSocket(connectionId), DATA_SOCKET_OPEN_TIMEOUT_MS);
 
     socket.on('open', () => {
       if (entry.openTimer) {
@@ -264,12 +192,9 @@ export const startRelayHost = ({ relayUrl, identity, localPort, getLocalPort, on
       emitStatus();
     });
     socket.on('message', (data, isBinary) => {
-      processing = processing
-        .then(() => handleMessage(data, isBinary))
-        .catch((error) => {
-          logger.warn(`[Relay] data socket message failed: ${errorMessage(error)}`);
-          failChannel(RelayCloseCode.ChannelFailure, 'internal error');
-        });
+      if (dataSockets.get(connectionId) !== entry) return;
+      entry.lastActivityAt = Date.now();
+      session.receive(isBinary ? rawDataBytes(data) : data.toString('utf8'));
     });
     socket.on('close', () => {
       teardownDataSocket(connectionId);
@@ -289,22 +214,30 @@ export const startRelayHost = ({ relayUrl, identity, localPort, getLocalPort, on
     }
     if (!message) return;
     if (message.type === 'sync' && Array.isArray(message.connectionIds)) {
+      admission = message.admission === 'host-v1';
+      if (requireAdmission && !admission) {
+        lastError = 'Relay does not support device admission';
+        controlSocket?.close(1002, lastError);
+        return;
+      }
+
       // The WebSocket `open` event only proves that the local transport completed
       // its upgrade. The relay's first sync is the authoritative registration
       // acknowledgement: only now may callers advertise the host as connected.
       consecutiveFailures = 0;
       setState('connected', null);
       const wanted = new Set<string>(message.connectionIds.filter((id): id is string => typeof id === 'string' && id.length > 0));
+      const peerIds = new Set(Array.isArray(message.peerConnectionIds) ? message.peerConnectionIds : []);
       for (const connectionId of [...dataSockets.keys()]) {
         if (!wanted.has(connectionId)) teardownDataSocket(connectionId);
       }
       for (const connectionId of wanted) {
-        openDataSocket(connectionId);
+        openDataSocket(connectionId, peerIds.has(connectionId));
       }
       return;
     }
     if (message.type === 'connected' && typeof message.connectionId === 'string') {
-      openDataSocket(message.connectionId);
+      openDataSocket(message.connectionId, message.purpose === 'peer');
       return;
     }
     if (message.type === 'disconnected' && typeof message.connectionId === 'string') {
@@ -429,6 +362,12 @@ export const startRelayHost = ({ relayUrl, identity, localPort, getLocalPort, on
 
   return {
     stop,
+    hasConnection: (id: string) => dataSockets.has(id),
+    revokeClient: (id: string) => {
+      for (const [connectionId, entry] of dataSockets) {
+        if (entry.clientId === id) teardownDataSocket(connectionId, 1008, 'Device authorization revoked');
+      }
+    },
     getStatus: () => ({ state, lastError, connectedClients: dataSockets.size }),
   };
 };

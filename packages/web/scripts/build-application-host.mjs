@@ -149,6 +149,12 @@ try {
     }
   };
   copyAssets(sourceDir, buildDir);
+  if (process.env.VARIN_OFFICIAL_RELAY_URL) {
+    fs.writeFileSync(path.join(buildDir, 'lib/relay/official-endpoint.json'), JSON.stringify({
+      url: process.env.VARIN_OFFICIAL_RELAY_URL,
+      stun: process.env.VARIN_OFFICIAL_RELAY_STUN_URL,
+    }));
+  }
   prepareTriviumMigrator(path.join(buildDir, 'lib/knowledge/native'));
   // The small browser extension is delivered by the Host settings page on every platform.
   fs.cpSync(path.join(repoRoot, 'packages/browser-connector/extension'), path.join(buildDir, 'browser-connector'), { recursive: true });

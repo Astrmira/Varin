@@ -3,6 +3,7 @@ import type { SettingsFileStore } from '@varin/settings-store';
 import type cryptoModule from 'node:crypto';
 import pathModule from 'node:path';
 import { createPrincipalStore, type PrincipalStore } from '../ui-auth/principals.js';
+import { readConnectionAccess, type ConnectionAccess } from './connection-access.js';
 
 const STORE_VERSION = 3;
 const PAIRING_ID_PREFIX = 'pair_';
@@ -30,6 +31,7 @@ interface PairingSession {
   secretHash: string;
   usedAt: string | null;
   usesRelay: boolean;
+  connectionAccess?: ConnectionAccess | undefined;
 }
 
 interface PairingStore extends Record<string, unknown> {
@@ -73,12 +75,14 @@ interface CreatePairingInput {
   createdByClientId?: unknown;
   label?: unknown;
   usesRelay?: unknown;
+  connectionAccess?: ConnectionAccess | undefined;
   /** Explicit null means retained until revoked; browser issuers must choose. */
   clientExpiresAt?: unknown;
   expiresAt?: unknown;
 }
 
 interface RedeemPairingInput {
+  requiredRelayUrl?: string | undefined;
   appVersion?: unknown;
   clientKind?: unknown;
   clientLabel?: unknown;
@@ -240,6 +244,7 @@ export const createClientPairingRuntime = ({
           allowedClientKinds,
           createdByClientId: normalizeOptionalString(session.createdByClientId),
           usesRelay: session.usesRelay === true,
+          connectionAccess: readConnectionAccess(session.connectionAccess),
         };
       });
     return { version: STORE_VERSION, sessions };
@@ -272,7 +277,7 @@ export const createClientPairingRuntime = ({
     });
   };
 
-  const createPairingSession = async ({ label, allowedClientKinds, createdByClientId, usesRelay, principalId, clientExpiresAt, expiresAt }: CreatePairingInput = {}) => {
+  const createPairingSession = async ({ label, allowedClientKinds, createdByClientId, usesRelay, connectionAccess, principalId, clientExpiresAt, expiresAt }: CreatePairingInput = {}) => {
     const kinds = normalizeAllowedClientKinds(allowedClientKinds);
     const invalidExpiry = () => Object.assign(new Error('Pairing expiration must be a future timestamp; use null explicitly for a persistent device'), { statusCode: 400 });
     if (kinds.includes('browser') && clientExpiresAt === undefined) throw invalidExpiry();
@@ -300,6 +305,7 @@ export const createClientPairingRuntime = ({
         allowedClientKinds: kinds,
         createdByClientId: normalizeOptionalString(createdByClientId),
         usesRelay: usesRelay === true,
+        ...(connectionAccess ? { connectionAccess } : {}),
       };
       store.sessions.push(session);
       return { result: { pairing: { ...publicSession(session), secret } } };
@@ -313,9 +319,10 @@ export const createClientPairingRuntime = ({
   };
 
   // Relay-transport demand from pairing: any still-redeemable relay session.
-  const hasActiveRelaySession = async () => {
+  const hasActiveRelaySession = async (relayUrl?: string) => {
     const store = await readStore();
-    return store.sessions.some((session) => session.usesRelay === true && isPendingSession(session));
+    return store.sessions.some((session) => session.usesRelay && isPendingSession(session)
+      && (!relayUrl || session.connectionAccess?.relayUrl === relayUrl));
   };
 
   const getPairingSession = async (id: unknown) => {
@@ -350,6 +357,7 @@ export const createClientPairingRuntime = ({
     deviceModel,
     appVersion,
     dedupeKey,
+    requiredRelayUrl,
   }: RedeemPairingInput = {}) => {
     const normalizedId = normalizeOptionalString(pairingId);
     const normalizedSecret = normalizeOptionalString(secret);
@@ -359,6 +367,7 @@ export const createClientPairingRuntime = ({
     return mutateStore(async (store) => {
       const session = store.sessions.find((entry) => entry.id === normalizedId);
       if (!session) throw redeemError();
+      if (requiredRelayUrl && session.connectionAccess?.relayUrl !== requiredRelayUrl) throw redeemError();
       if (session.cancelledAt || session.usedAt) throw redeemError();
       if (Date.parse(session.expiresAt) <= Date.now() || session.clientExpiresAt && Date.parse(session.clientExpiresAt) <= Date.now()) throw redeemError();
       if (!session.allowedClientKinds.includes(normalizedKind)) throw redeemError();
@@ -384,6 +393,7 @@ export const createClientPairingRuntime = ({
         deviceModel,
         appVersion,
         usesRelay: session.usesRelay === true,
+        ...(session.connectionAccess ? { connectionAccess: session.connectionAccess } : {}),
         ...(['desktop', 'browser'].includes(normalizedKind) ? { profile: 'full-control' } : {}),
       });
       session.usedAt = nowIso();

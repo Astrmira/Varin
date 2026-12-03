@@ -27,6 +27,10 @@
       "types": "./dist/thread-content.d.ts",
       "import": "./dist/thread-content.js"
     },
+    "./peer-link": {
+      "types": "./dist/peer-link.d.ts",
+      "import": "./dist/peer-link.js"
+    },
     "./settings-locales/*": {
       "types": "./dist/settings-locales/*.d.ts",
       "import": "./dist/settings-locales/*.js"

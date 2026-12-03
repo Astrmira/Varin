@@ -64,6 +64,13 @@ interface WsTunnelStream {
 
 type TunnelStream = HttpTunnelStream | WsTunnelStream;
 
+export type RelayRequest = {
+  connectionId: string;
+  path: string;
+  method: string;
+  init: RequestInit;
+};
+
 const asRecord = (value: unknown): Record<string, unknown> | null => (
   value && typeof value === 'object' && !Array.isArray(value) ? value as Record<string, unknown> : null
 );
@@ -160,11 +167,13 @@ const isWsClosePayload = (parsed: unknown): parsed is WsClosePayload => Boolean(
  *   bodyDeliveryTimeoutMs?: number,
  * }} deps
  */
-export const createTunnelHost = ({ connectionId, getLocalPort, sendFrame, getBufferedAmount, bodyDeliveryTimeoutMs = BODY_DELIVERY_TIMEOUT_MS }: {
+export const createTunnelHost = ({ connectionId, getLocalPort, sendFrame, getBufferedAmount, handleRequest, canOpenSocket, bodyDeliveryTimeoutMs = BODY_DELIVERY_TIMEOUT_MS }: {
   bodyDeliveryTimeoutMs?: number;
   connectionId: string;
   getBufferedAmount: () => number;
   getLocalPort: () => number;
+  handleRequest?: ((request: RelayRequest) => Promise<Response | undefined>) | undefined;
+  canOpenSocket?: (() => boolean) | undefined;
   sendFrame: (plaintextFrame: Uint8Array) => Promise<void> | void;
 }) => {
   /** @type {Map<number, { kind: 'http', abort: AbortController, body: { enqueue(payload: Uint8Array): void, close(): void, error(error: Error): void } | null, noBody: boolean } | { kind: 'ws', socket: WebSocket, opened: boolean }>} */
@@ -265,7 +274,7 @@ export const createTunnelHost = ({ connectionId, getLocalPort, sendFrame, getBuf
         signal: stream.abort.signal,
         ...(body ? { body, duplex: 'half' } : {}),
       };
-      response = await fetch(url, init);
+      response = await handleRequest?.({ connectionId, path: request.path, method, init }) ?? await fetch(url, init);
     } catch (error) {
       if (streams.get(streamId) === stream) {
         dropStream(streamId);
@@ -647,6 +656,7 @@ export const createTunnelHost = ({ connectionId, getLocalPort, sendFrame, getBuf
         abortLocalStream(frame.streamId, 'aborted by client');
         return;
       case TunnelFrameType.WsOpen:
+        if (canOpenSocket && !canOpenSocket()) { await sendAbort(frame.streamId, 'Device authorization required'); return; }
         handleWsOpen(frame.streamId, frame.payload);
         return;
       case TunnelFrameType.WsClose:

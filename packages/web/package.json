@@ -18,7 +18,8 @@
     }
   },
   "bin": {
-    "varin": "./bin/cli.js"
+    "varin": "./bin/cli.js",
+    "varin-relay": "./server/lib/relay/serve.js"
   },
   "imports": {
     "#application-host/*": "./server/*"
@@ -120,6 +121,7 @@
     "undici": "8.13.1",
     "web-push": "^3.6.7",
     "web-tree-sitter": "0.27.2",
+    "werift": "0.29.3",
     "ws": "^8.23.0",
     "yaml": "^2.9.1",
     "yazl": "^3.3.1"

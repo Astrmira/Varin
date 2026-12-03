@@ -5,6 +5,7 @@
 // (runtime-fetch retries, event-pipeline reconnect) recovers.
 // Spec: packages/web/application-host/lib/relay/DOCUMENTATION.md; contract in ./protocol.ts.
 
+import { isAllowedObservationRequest } from '@varin/application-client';
 import { createClientHandshake, type EstablishedChannelCrypto } from './handshake';
 import {
   RELAY_PROTOCOL_VERSION,
@@ -155,7 +156,7 @@ export interface RelayTunnelClientOptions {
   serverId: string;
   hostEncPubJwk: JsonWebKey;
   grant?: string;
-  /** Test hook: replaces native WebSocket construction with a fake wire. */
+  /** Alternate ordered wire, such as a negotiated WebRTC DataChannel. */
   createWireSocket?: (url: string) => TunnelWireSocket;
   helloRetryMs?: number;
   helloTimeoutMs?: number;
@@ -176,6 +177,7 @@ export interface RelayTunnelClient {
   getStatus(): RelayTunnelStatus;
   subscribeStatus(listener: (status: RelayTunnelStatus) => void): () => void;
   close(): void;
+  retire?(): Promise<void>;
 }
 
 const WS_CONNECTING = 0;
@@ -200,6 +202,7 @@ const RELAY_CLOSE_MESSAGES: Record<number, string> = {
 type StreamHandler = {
   handleFrame(frameType: number, payload: Uint8Array): void;
   fail(error: Error): void;
+  resumeElsewhere?(): void;
 };
 
 type ActiveChannel = {
@@ -243,6 +246,13 @@ export const createRelayTunnelClient = (options: RelayTunnelClientOptions): Rela
   // Plain listener set — status must not fan out through shared stores.
   const statusListeners = new Set<(next: RelayTunnelStatus) => void>();
   let activeChannel: ActiveChannel | null = null;
+  let onDrained: (() => void) | undefined;
+  let startingStreams = 0;
+  const checkDrained = () => {
+    if (onDrained && !startingStreams && !activeChannel?.streams.size) queueMicrotask(() => {
+      if (!startingStreams && !activeChannel?.streams.size) onDrained?.();
+    });
+  };
   let currentWire: TunnelWireSocket | null = null;
   let currentAttemptCleanup: (() => void) | null = null;
   let attemptGeneration = 0;
@@ -421,6 +431,7 @@ export const createRelayTunnelClient = (options: RelayTunnelClientOptions): Rela
       if (channel) {
         activeChannel = null;
         failChannelStreams(channel, new Error(`relay tunnel reset: ${error.message}`));
+        checkDrained();
       }
       rejectWaiters(error);
       try {
@@ -571,7 +582,7 @@ export const createRelayTunnelClient = (options: RelayTunnelClientOptions): Rela
     };
 
     wire.onopen = () => {
-      if (settled || generation !== attemptGeneration) return;
+      if (settled || generation !== attemptGeneration || helloInterval !== null) return;
       sendHello();
       helloInterval = setInterval(sendHello, helloRetryMs);
     };
@@ -658,6 +669,7 @@ export const createRelayTunnelClient = (options: RelayTunnelClientOptions): Rela
       helloDeadline = null;
       failAttemptLocal(new Error('relay handshake timeout'), true);
     }, helloTimeoutMs);
+    if (wire.readyState === WS_OPEN) wire.onopen();
 
     function failAttempt(gen: number, error: Error, asErrorState = false): void {
       if (gen !== attemptGeneration || closed) return;
@@ -696,10 +708,15 @@ export const createRelayTunnelClient = (options: RelayTunnelClientOptions): Rela
   };
 
   const tunnelFetch = async (input: string | URL | Request, init?: RequestInit): Promise<Response> => {
-    const request = await normalizeTunnelRequest(input, init);
+    startingStreams += 1;
+    let request: Awaited<ReturnType<typeof normalizeTunnelRequest>>;
+    let channel: ActiveChannel;
+    try {
+      request = await normalizeTunnelRequest(input, init);
+      if (request.signal?.aborted) throw abortError();
+      channel = await waitForChannel(request.signal);
+    } finally { startingStreams -= 1; checkDrained(); }
     const signal = request.signal;
-    if (signal?.aborted) throw abortError();
-    const channel = await waitForChannel(signal);
     const streamId = channel.nextStreamId();
 
     return await new Promise<Response>((resolve, reject) => {
@@ -716,6 +733,7 @@ export const createRelayTunnelClient = (options: RelayTunnelClientOptions): Rela
         resumeUpload?.();
         channel.streams.delete(streamId);
         channel.assembler.dropStream(streamId);
+        checkDrained();
         if (onAbort && signal) signal.removeEventListener('abort', onAbort);
       };
 
@@ -746,6 +764,9 @@ export const createRelayTunnelClient = (options: RelayTunnelClientOptions): Rela
       };
 
       channel.streams.set(streamId, {
+        ...(request.method === 'GET' && isAllowedObservationRequest(request.method, request.path) ? {
+          resumeElsewhere() { sendAbort('transport changed'); finishError(new Error('Observation transport changed')); },
+        } : {}),
         handleFrame(frameType, payload) {
           if (frameType === TunnelFrameType.HttpCredit) {
             const credit: unknown = JSON.parse(textDecoder.decode(payload));
@@ -941,6 +962,7 @@ export const createRelayTunnelClient = (options: RelayTunnelClientOptions): Rela
       if (channelRef) {
         channelRef.streams.delete(streamId);
         channelRef.assembler.dropStream(streamId);
+        checkDrained();
       }
       readyState = WS_CLOSED;
       if (errored) {
@@ -958,13 +980,14 @@ export const createRelayTunnelClient = (options: RelayTunnelClientOptions): Rela
     };
 
     void (async () => {
+      startingStreams += 1;
       let channel: ActiveChannel;
       try {
         channel = await waitForChannel();
       } catch (error) {
         settleClose(1006, toError(error).message, true);
         return;
-      }
+      } finally { startingStreams -= 1; checkDrained(); }
       if (finished) return;
       channelRef = channel;
       streamId = channel.nextStreamId();
@@ -1058,6 +1081,7 @@ export const createRelayTunnelClient = (options: RelayTunnelClientOptions): Rela
     }
     currentWire = null;
     setStatus({ state: 'idle' });
+    checkDrained();
   };
 
   void connect();
@@ -1073,5 +1097,12 @@ export const createRelayTunnelClient = (options: RelayTunnelClientOptions): Rela
       };
     },
     close,
+    retire() {
+      return new Promise<void>(resolve => {
+        onDrained = () => { onDrained = undefined; close(); resolve(); };
+        for (const stream of activeChannel?.streams.values() ?? []) stream.resumeElsewhere?.();
+        checkDrained();
+      });
+    },
   };
 };

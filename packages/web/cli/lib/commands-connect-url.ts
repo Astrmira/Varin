@@ -16,7 +16,7 @@ import { getInstanceFilePath, readInstanceOptions } from './cli-process.js';
 import { createRemoteClientAuthRuntime } from '#application-host/lib/client-auth/remote-clients.js';
 import { createClientPairingRuntime } from '#application-host/lib/client-auth/pairing.js';
 import { createRelayIdentityRuntime } from '#application-host/lib/relay/identity.js';
-import { relayUnavailableMessage, resolveRelayEndpoint } from '#application-host/lib/relay/endpoint.js';
+import { hasOfficialRelayConsent, relayUnavailableMessage, resolveRelayEndpoint } from '#application-host/lib/relay/endpoint.js';
 import { bytesToBase64Url } from '#application-host/lib/relay/e2ee.js';
 import { createSettingsFileStore } from '@varin/settings-store';
 import {
@@ -57,11 +57,13 @@ function createSettingsAccessors() {
 async function buildRelayPairingCandidate() {
   const accessors = createSettingsAccessors();
   const settings = await accessors.readSettingsFromDisk();
-  const enabled = recordOf(settings.privateRelay).enabled === true;
   const endpoint = resolveRelayEndpoint();
+  const official = endpoint.state === 'configured' && endpoint.official === true;
+  const enabled = official ? hasOfficialRelayConsent(settings) : recordOf(settings.privateRelay).enabled === true;
   if (endpoint.state !== 'configured') {
     return { enabled, unavailable: relayUnavailableMessage(endpoint), candidate: null };
   }
+  if (official && !enabled) return { enabled, unavailable: 'Enable the official relay in the Host’s remote access settings first.', candidate: null };
   const identityRuntime = createRelayIdentityRuntime({ crypto, ...accessors });
   const identity = await identityRuntime.getRelayIdentity();
   return {
@@ -70,6 +72,7 @@ async function buildRelayPairingCandidate() {
     candidate: {
       type: 'relay' as const,
       relayUrl: endpoint.url,
+      ...(official ? { relayKind: 'official' as const } : {}),
       serverId: identity.serverId,
       hostEncPubJwk: identity.hostEncPubJwk,
       priority: 30,
@@ -228,6 +231,10 @@ function createConnectUrlCommand({ serveCommand }: { serveCommand: ServeCommand 
     if (options.relay && relayEndpoint.state !== 'configured') {
       throw new TunnelCliError(relayUnavailableMessage(relayEndpoint), EXIT_CODE.AUTH_CONFIG_ERROR);
     }
+    if (options.relay && relayEndpoint.state === 'configured' && relayEndpoint.official
+      && !hasOfficialRelayConsent(await createSettingsAccessors().readSettingsFromDisk())) {
+      throw new TunnelCliError('Enable the official relay in the Host’s remote access settings first.', EXIT_CODE.AUTH_CONFIG_ERROR);
+    }
 
     const normalizedOptions = { ...options, port };
     const running = await discoverRunningInstances();
@@ -268,8 +275,9 @@ function createConnectUrlCommand({ serveCommand }: { serveCommand: ServeCommand 
     const pairingRuntime = createCliPairingRuntime();
     // Mark relay-carrying sessions like the server route does, so the host's
     // demand-driven relay lifecycle keeps the relay up while the link is pending.
-    const usesRelay = candidates.some((candidate) => candidate.type === 'relay');
-    const { pairing } = await pairingRuntime.createPairingSession({ label, usesRelay });
+    const authorizedRelay = includeRelay ? relay.candidate : null;
+    const { pairing } = await pairingRuntime.createPairingSession({ label, usesRelay: Boolean(authorizedRelay),
+      connectionAccess: { scope: 'auto', ...(authorizedRelay ? { relayUrl: authorizedRelay.relayUrl, peer: true } : {}) } });
     const connectUrl = encodePairingConnectUrl(buildPairingPayload({ pairing, label, candidates }));
 
     if (isJsonMode(options)) {

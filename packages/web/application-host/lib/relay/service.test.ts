@@ -15,6 +15,7 @@ const createService = (initial: Settings, endpoint: RelayEndpoint, demand = fals
     crypto,
     getLocalPort: () => 3000,
     hasRelayDemand: async () => demand,
+    canManageOfficial: async req => req.header('x-test-owner') === 'yes',
     logger,
     readSettingsFromDisk: async () => structuredClone(settings),
     resolveEndpoint: () => endpoint,
@@ -103,5 +104,22 @@ describe('relay service with an endpoint', () => {
     expect(candidate).toMatchObject({ type: 'relay', relayUrl: 'wss://relay.example.net/ws', priority: 30 });
     expect(candidate?.serverId).toBe(await on.service.getServerId());
     expect(await on.service.getStatus()).toMatchObject({ endpoint: 'configured', relayUrl: 'wss://relay.example.net/ws' });
+  });
+
+  it('never turns private relay state or a pairing request into official relay consent', async () => {
+    const { app, service, settings } = createService({ privateRelay: { enabled: true } },
+      { state: 'configured', official: true, url: 'wss://relay.example.net/ws' });
+    const owner = () => request(app).post('/api/varin/relay/enable').set('x-test-owner', 'yes');
+    expect(await service.pairingAvailability()).toEqual({ relayAvailable: false, officialRelayEnabled: false });
+    expect(await service.ensureEnabledForPairing()).toBeNull();
+    await owner().send({}).expect(400);
+    await request(app).post('/api/varin/relay/enable').send({ accepted: true }).expect(403);
+    expect(service.activity().running).toBe(false);
+    expect(settings().officialRelayEnabled).toBeUndefined();
+    await owner().send({ accepted: true }).expect(200);
+    expect(await service.pairingAvailability()).toEqual({ relayAvailable: true, officialRelayEnabled: true });
+    expect(service.activity().running).toBe(false);
+    await request(app).post('/api/varin/relay/disable').set('x-test-owner', 'yes').expect(200);
+    expect(await service.ensureEnabledForPairing()).toBeNull();
   });
 });

@@ -25,6 +25,7 @@ export type PairingDirectCandidate = {
 export type PairingRelayCandidate = {
   type: 'relay';
   relayUrl: string;
+  relayKind?: 'official' | undefined;
   serverId: string;
   hostEncPubJwk: JsonWebKey;
   // One-time relay-infrastructure authorization. Reserved: the v1 relay worker
@@ -197,6 +198,7 @@ const normalizePairingCandidate = (value: unknown): PairingEndpointCandidate | n
       relayUrl,
       serverId,
       hostEncPubJwk,
+      ...(record.relayKind === 'official' ? { relayKind: 'official' as const } : {}),
       ...(grant ? { grant } : {}),
       ...(priority === undefined ? {} : { priority }),
     };

@@ -87,6 +87,22 @@ describe('client auth pairing runtime', () => {
     })).rejects.toThrow('Invalid or expired pairing session');
   });
 
+  it('preserves the invitation scope when a device redeems or reconnects through a relay', async () => {
+    const { runtime, remoteClientAuthRuntime } = await makeRuntime();
+    const relayUrl = 'wss://relay.example.test/relay';
+    const { pairing: local } = await runtime.createPairingSession({ connectionAccess: { scope: 'lan' } });
+    await expect(runtime.redeemPairingSession({ pairingId: local.id, secret: local.secret, requiredRelayUrl: relayUrl }))
+      .rejects.toThrow('Invalid or expired pairing session');
+    expect(await runtime.hasActiveRelaySession(relayUrl)).toBe(false);
+
+    const connectionAccess = { scope: 'relay' as const, relayUrl };
+    const { pairing } = await runtime.createPairingSession({ usesRelay: true, connectionAccess });
+    expect(await runtime.hasActiveRelaySession(relayUrl)).toBe(true);
+    await runtime.redeemPairingSession({ pairingId: pairing.id, secret: pairing.secret, requiredRelayUrl: relayUrl });
+    expect(remoteClientAuthRuntime.createClient).toHaveBeenCalledOnce();
+    expect(remoteClientAuthRuntime.createClient).toHaveBeenCalledWith(expect.objectContaining({ connectionAccess }));
+  });
+
   it('rejects expired, cancelled, wrong-secret, and disallowed-kind redemption', async () => {
     const { runtime: expiredRuntime } = await makeRuntime({ ttlMs: -1000 });
     const expired = await expiredRuntime.createPairingSession();

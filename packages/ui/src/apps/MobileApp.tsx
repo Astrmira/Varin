@@ -53,7 +53,7 @@ import {
   useMobileConnection,
   type AutoConnectOutcome,
 } from './mobileConnections';
-import { isRelayModeActive } from '@/lib/relay/runtime-tunnel';
+import { getRuntimeTunnelRoute, isRelayModeActive, retryPeerTunnel, subscribeRuntimeTunnelRoute } from '@/lib/relay/runtime-tunnel';
 import { resultFromRawValue } from './mobileQrScan';
 import { MobileConnectionError, MobileServerForm } from './MobileConnectionForms';
 import { MobileConnectionWelcome } from './MobileConnectionWelcome';
@@ -773,17 +773,23 @@ export function MobileApp({ apis }: MobileAppProps) {
   }, []);
 
   const [linkState, setLinkState] = React.useState<MobileHostLinkState>('reconnecting');
+  const tunnelRoute = React.useSyncExternalStore(subscribeRuntimeTunnelRoute, getRuntimeTunnelRoute, () => null);
   const [latency, setLatency] = React.useState<number>();
   const [manageConnection, setManageConnection] = React.useState(false);
   const reconnect = React.useRef<Promise<void> | null>(null);
   const measureConnection = React.useCallback(async () => {
     const generation = getRuntimeEndpointGeneration();
+    const route = getRuntimeTunnelRoute();
     const started = performance.now();
     const response = await runtimeFetch('/auth/session', { cache: 'no-store', signal: AbortSignal.timeout(3_000) }).catch(() => null);
-    if (generation === getRuntimeEndpointGeneration() && response?.ok) {
+    if (generation === getRuntimeEndpointGeneration() && route === getRuntimeTunnelRoute() && response?.ok) {
       setLatency(Math.round(performance.now() - started));
     }
   }, []);
+  React.useEffect(() => {
+    setLatency(undefined);
+    if (isNativeMobileApp && tunnelRoute) void measureConnection();
+  }, [isNativeMobileApp, measureConnection, tunnelRoute]);
   const handleNativeResume = React.useCallback(() => {
     if (reconnect.current) return;
     const generation = getRuntimeEndpointGeneration();
@@ -801,6 +807,7 @@ export function MobileApp({ apis }: MobileAppProps) {
         return;
       }
       setLinkState('connected');
+      retryPeerTunnel();
       void measureConnection();
     };
     reconnect.current = operation().catch(() => {
@@ -1165,8 +1172,8 @@ export function MobileApp({ apis }: MobileAppProps) {
 
   const active = isNativeMobileApp ? findActiveConnection() : null;
   const direct = active?.candidates.find(candidate => candidate.kind === 'direct' && candidate.url === getRuntimeApiBaseUrl());
-  const route = isRelayModeActive() ? 'relay' : direct?.kind === 'direct'
-    ? direct.scope ?? 'direct' : 'direct';
+  const route = tunnelRoute ?? (direct?.kind === 'direct'
+    ? direct.scope ?? 'direct' : 'direct');
 
   return (
     <ErrorBoundary onError={dismissInitialSplash}>

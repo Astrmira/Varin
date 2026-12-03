@@ -93,6 +93,7 @@ export type MobileConnectionMode = 'direct' | 'relay';
 // the key coordinates in any debug output.
 export type MobileRelayConfig = {
   relayUrl: string;
+  relayKind?: 'official' | undefined;
   serverId: string;
   hostEncPubJwk: JsonWebKey;
 };
@@ -309,6 +310,7 @@ const parseRelayConfig = (value: unknown): MobileRelayConfig | null => {
   if (typeof key.x !== 'string' || !key.x || typeof key.y !== 'string' || !key.y) return null;
   return {
     relayUrl: record.relayUrl,
+    ...(record.relayKind === 'official' ? { relayKind: 'official' as const } : {}),
     serverId: record.serverId,
     hostEncPubJwk: { kty: 'EC', crv: 'P-256', x: key.x, y: key.y },
   };
@@ -552,9 +554,7 @@ const switchToRelayRuntime = (
   // as an instance switch).
   const apiBaseUrl = typeof window !== 'undefined' ? window.location.origin : '';
   const descriptor = {
-    relayUrl: relay.relayUrl,
-    serverId: relay.serverId,
-    hostEncPubJwk: relay.hostEncPubJwk,
+    ...relay,
     ...(grant ? { grant } : {}),
   };
   return switchRuntimeEndpointSafely({
@@ -643,7 +643,7 @@ const readConnections = (): MobileSavedConnection[] => {
 
 const serializeCandidate = (c: MobileTransportCandidate): unknown =>
   c.kind === 'relay'
-    ? { kind: 'relay', relay: { relayUrl: c.relay.relayUrl, serverId: c.relay.serverId, hostEncPubJwk: c.relay.hostEncPubJwk } }
+    ? { kind: 'relay', relay: c.relay }
     : { kind: 'direct', url: c.url, scope: c.scope };
 
 const writeConnections = (connections: MobileSavedConnection[]): void => {
@@ -997,7 +997,7 @@ const pairingCandidatesToMobile = (candidates: PairingEndpointCandidate[]): Mobi
     })
     .flatMap((c): MobileTransportCandidate[] => {
       if (c.type === 'relay') {
-        const relay = parseRelayConfig({ relayUrl: c.relayUrl, serverId: c.serverId, hostEncPubJwk: c.hostEncPubJwk });
+        const relay = parseRelayConfig(c);
         return relay ? [{ kind: 'relay', relay }] : [];
       }
       const url = normalizeConnectionUrl(c.url);
@@ -1132,10 +1132,8 @@ export const refreshActiveConnectionCandidates = async (): Promise<CandidateRefr
     return 'skipped';
   }
   const relay = relayCandidateOf(active);
-  if (!relay || !directCandidates(active).some(candidate => (candidate.scope === 'lan' || (!candidate.scope && !candidate.url.startsWith('https://'))))) {
-    logConnect('candidates:refresh-skip', { reason: 'no-refreshable-lan-candidates' });
-    return 'skipped';
-  }
+  const pinnedHost = active.serverId ?? relay?.serverId;
+  if (!pinnedHost) return 'skipped';
   candidateRefreshInFlight = true;
   const generation = getRuntimeEndpointGeneration();
   try {
@@ -1148,18 +1146,25 @@ export const refreshActiveConnectionCandidates = async (): Promise<CandidateRefr
       logConnect('candidates:refresh-skip', { reason: 'fetch-failed', status: response?.status ?? null });
       return 'skipped';
     }
-    const payload = await response.json().catch(() => null) as { serverId?: unknown; candidates?: unknown } | null;
+    const payload = await response.json().catch(() => null) as { serverId?: unknown; candidates?: unknown;
+      connectionScope?: string; authorizedRelayUrl?: string | null } | null;
     // Identity gate: the refresh must come from the server this device paired
     // with. Old servers (no serverId) are skipped rather than trusted blindly.
-    if (!payload || payload.serverId !== relay.serverId) {
+    if (!payload || payload.serverId !== pinnedHost) {
       logConnect('candidates:refresh-skip', { reason: 'server-id-mismatch' });
       return 'skipped';
     }
     const reported = Array.isArray(payload.candidates) ? payload.candidates : [];
     const lanUrls: string[] = [];
+    let reportedRelay: MobileRelayConfig | null = null;
     for (const entry of reported) {
       if (!entry || typeof entry !== 'object') continue;
       const record = entry as Record<string, unknown>;
+      if (record.type === 'relay') {
+        const learned = parseRelayConfig(record);
+        if (learned?.serverId === pinnedHost && learned.relayUrl === payload.authorizedRelayUrl) reportedRelay = learned;
+        continue;
+      }
       if (record.type !== 'lan' || typeof record.url !== 'string') continue;
       try {
         const url = normalizeConnectionUrl(record.url);
@@ -1171,16 +1176,18 @@ export const refreshActiveConnectionCandidates = async (): Promise<CandidateRefr
     // No LAN reported (loopback-only bind or interface-scan failure): keep the
     // existing candidates — deleting them on a possibly-transient empty answer
     // would be silent data loss; a stale entry only costs one fast probe.
-    if (lanUrls.length === 0) {
-      logConnect('candidates:refresh-skip', { reason: 'no-lan-reported' });
-      return 'skipped';
-    }
     const preservedPublic = directCandidates(active).filter(candidate => candidate.scope === 'public' || (!candidate.scope && candidate.url.startsWith('https://')));
+    const scope = payload.connectionScope;
+    if (!scope && !lanUrls.length) return 'skipped';
+    const direct = lanUrls.length ? lanUrls.map((url): MobileTransportCandidate => ({ kind: 'direct', url, scope: 'lan' }))
+      : directCandidates(active).filter(candidate => !preservedPublic.includes(candidate));
+    const reachableRelay = reportedRelay ?? (scope && relay?.relayUrl !== payload.authorizedRelayUrl ? null : relay);
     const next: MobileTransportCandidate[] = [
-      ...lanUrls.map((url): MobileTransportCandidate => ({ kind: 'direct', url, scope: 'lan' })),
-      ...preservedPublic,
-      { kind: 'relay', relay },
+      ...(scope === 'relay' || scope === 'public' ? [] : direct),
+      ...(scope === 'relay' || scope === 'lan' || scope === 'local' ? [] : preservedPublic),
+      ...(reachableRelay ? [{ kind: 'relay' as const, relay: reachableRelay }] : []),
     ];
+    if (!next.length) return 'skipped';
     const unchanged = JSON.stringify(active.candidates.map(serializeCandidate)) === JSON.stringify(next.map(serializeCandidate));
     if (unchanged) return 'unchanged';
     logConnect('candidates:refreshed', { lanCount: lanUrls.length });

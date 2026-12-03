@@ -1,3 +1,4 @@
+import { readConnectionAccess, type ConnectionAccess } from './connection-access.js';
 import { createSettingsFileStore } from '@varin/settings-store';
 import type { SettingsFileStore } from '@varin/settings-store';
 import type cryptoModule from 'node:crypto';
@@ -47,6 +48,7 @@ interface RemoteClientRecord {
   revokedAt: string | null;
   tokenHash: string;
   usesRelay: boolean;
+  connectionAccess?: ConnectionAccess | undefined;
 }
 
 interface RemoteClientStore extends Record<string, unknown> {
@@ -86,6 +88,7 @@ interface CreateClientInput {
   /** Trusted issuer already authenticated the old subject and is rotating its token. */
   reuseDedupeIdentity?: boolean;
   usesRelay?: unknown;
+  connectionAccess?: unknown;
 }
 
 interface RequestLike {
@@ -301,6 +304,7 @@ const createRuntime = ({
             capabilities: normalizeCapabilities(client.capabilities, profile),
             allowedDirectories: normalizeStringArray(client.allowedDirectories),
             usesRelay: client.usesRelay === true,
+            connectionAccess: readConnectionAccess(client.connectionAccess),
             lastTransport: client.lastTransport === 'relay' || client.lastTransport === 'direct' ? client.lastTransport : null,
             ...normalizeMetadata(client),
           };
@@ -400,6 +404,7 @@ const createRuntime = ({
     deviceModel: client.deviceModel,
     appVersion: client.appVersion,
     usesRelay: client.usesRelay === true,
+    ...(client.connectionAccess ? { connectionAccess: client.connectionAccess } : {}),
     lastTransport: client.lastTransport ?? null,
     };
   }
@@ -411,10 +416,12 @@ const createRuntime = ({
 
   // Relay demand includes both pairing-time intent and the authoritative fact
   // that a device has actually reached this host through the relay.
-  const hasActiveRelayClients = async () => {
+  const hasActiveRelayClients = async (relayUrl?: string) => {
     const store = await readStore();
     const now = Date.now();
     return store.clients.some((client) => {
+      if (client.connectionAccess && !client.connectionAccess.relayUrl) return false;
+      if (relayUrl && client.connectionAccess?.relayUrl !== relayUrl) return false;
       if (client.usesRelay !== true && client.lastTransport !== 'relay') return false;
       if (client.revokedAt) return false;
       const expires = Date.parse(client.expiresAt || '');
@@ -435,6 +442,7 @@ const createRuntime = ({
     deviceModel,
     appVersion,
     usesRelay,
+    connectionAccess,
     profile,
     capabilities,
     allowedDirectories,
@@ -470,6 +478,7 @@ const createRuntime = ({
         deviceModel: normalizeOptionalString(deviceModel),
         appVersion: normalizeOptionalString(appVersion),
         usesRelay: usesRelay === true,
+        connectionAccess: readConnectionAccess(connectionAccess),
         lastTransport: null,
       };
       if (normalizedDedupeKey) {
@@ -531,6 +540,16 @@ const createRuntime = ({
       return { result: { purged }, write: purged > 0 };
     });
   };
+
+  const updateConnectionAccess = (id: string, principalId: string | undefined, access: ConnectionAccess) => mutateStore(async store => {
+    const client = store.clients.find(item => item.id === id && (!principalId || item.principalId === principalId));
+    if (!client || client.revokedAt || client.clientKind !== 'mobile' && client.clientKind !== 'desktop') {
+      return { result: null, write: false };
+    }
+    client.connectionAccess = access;
+    client.usesRelay = Boolean(access.relayUrl);
+    return { result: publicClient(client) };
+  });
 
   const authenticateBearerToken = async (token: unknown, req?: RequestLike): Promise<AuthenticatedClient | null> => {
     if (closed || typeof token !== 'string' || !token.startsWith(TOKEN_PREFIX)) {
@@ -627,6 +646,7 @@ const createRuntime = ({
     purgeRevokedClients,
     recordAuditEvent,
     renameClient,
+    updateConnectionAccess,
     revokeClient,
   };
 };

@@ -18,6 +18,7 @@ export interface RelayRuntimeDescriptor {
   serverId: string;
   hostEncPubJwk: JsonWebKey;
   grant?: string;
+  relayKind?: 'official' | undefined;
 }
 
 /**

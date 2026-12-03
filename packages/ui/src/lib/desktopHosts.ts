@@ -62,7 +62,7 @@ const parseHostRelay = (value: unknown): DesktopHostRelay | null => {
   const serverId = readString(value, 'serverId') || readString(value, 'server_id');
   const jwk = value.hostEncPubJwk ?? value.host_enc_pub_jwk;
   if (!relayUrl || !serverId || !isRecord(jwk)) return null;
-  return { relayUrl, serverId, hostEncPubJwk: jwk as JsonWebKey };
+  return { relayUrl, serverId, hostEncPubJwk: jwk as JsonWebKey, ...(value.relayKind === 'official' ? { relayKind: 'official' as const } : {}) };
 };
 
 const desktopPlatformName = (): string | undefined => {
@@ -119,7 +119,7 @@ export const importDesktopHostPairing = async (
     }),
     payload.candidates.flatMap(candidate => {
       if (candidate.type !== 'relay' || (payload.serverId && candidate.serverId !== payload.serverId)) return [];
-      const relay = { relayUrl: candidate.relayUrl, serverId: candidate.serverId, hostEncPubJwk: candidate.hostEncPubJwk };
+      const relay = { relayUrl: candidate.relayUrl, serverId: candidate.serverId, hostEncPubJwk: candidate.hostEncPubJwk, relayKind: candidate.relayKind };
       return [{
         async run(signal: AbortSignal) {
           const tunnel = createRelayTunnelClient({ ...relay, ...(candidate.grant ? { grant: candidate.grant } : {}) });
@@ -157,7 +157,7 @@ export const importDesktopHostPairing = async (
     (candidate): candidate is Extract<PairingEndpointCandidate, { type: 'relay' }> => candidate.type === 'relay',
   );
   const relay = redeemed.relay || (relayCandidate
-    ? { relayUrl: relayCandidate.relayUrl, serverId: relayCandidate.serverId, hostEncPubJwk: relayCandidate.hostEncPubJwk }
+    ? { relayUrl: relayCandidate.relayUrl, serverId: relayCandidate.serverId, hostEncPubJwk: relayCandidate.hostEncPubJwk, relayKind: relayCandidate.relayKind }
     : undefined);
   const firstDirectUrl = payload.candidates
     .filter((candidate): candidate is Extract<PairingEndpointCandidate, { type: 'lan' | 'tunnel' }> => candidate.type !== 'relay')

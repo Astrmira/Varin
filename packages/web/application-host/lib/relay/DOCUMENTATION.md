@@ -10,8 +10,7 @@ Traffic is **end-to-end encrypted between the two endpoints** (client and host i
 
 This module (`packages/web/application-host/lib/relay/`) is the **host side**: it runs inside the Varin Web
 server, so it works for Electron desktop, headless server, and CLI installs alike. The **client side**
-lives in `packages/ui/src/lib/relay/`. The relay service is deployed separately and only brokers
-connections; the public code repository does not contain or implicitly trust that service.
+lives in `packages/ui/src/lib/relay/`. The standalone `varin-relay` process brokers connections. The two endpoints authenticate and encrypt the tunnel regardless of who operates the node.
 
 ## The three layers
 
@@ -27,8 +26,10 @@ Traffic is modeled as three stacked layers. The relay understands only Layer 1; 
 ## Entrypoints and structure
 
 Host side (`packages/web/application-host/lib/relay/`):
-- `endpoint.ts` — where the relay lives. Varin has no built-in relay and no default endpoint: the only source is the operator's `VARIN_RELAY_URL` (`ws://` or `wss://`), resolved as `configured`, `missing` or `invalid`. The host and the `varin connect-url` CLI both resolve it here, so a pairing link names the relay the host dials. Asking for the relay without a usable endpoint raises `RelayUnavailableError` (`relay_unconfigured` / `relay_invalid_url`).
-- `service.ts` — thin entrypoint: the stored enabled flag (`settings.privateRelay = { enabled }`; a relay URL left in settings by older builds is ignored and dropped on the next write), the management routes (`GET/POST /api/varin/relay/{status,enable,disable}`), a `getPairingCandidate()` accessor (the relay transport candidate folded into pairing-v2 links when enabled, consumed by the pairing-session route in `../platform/core-routes.ts`), and lifecycle wiring. `packages/web/application-host/index.ts` drives it from demand (`reconcile` on startup, after pairing/device changes and every minute). Without an endpoint it never dials: demand puts it in `unavailable` with the reason in `lastError`, `ensureEnabledForPairing` and `/relay/enable` refuse (an "Anywhere" link fails with 409 instead of going out without the relay), and `pairing/transports` reports `relayAvailable: false` so the UI greys out **Anywhere**. `/relay/enable` does not accept a `relayUrl`.
+- `endpoint.ts` resolves an operator's `VARIN_RELAY_URL` before an official endpoint provided by the build or deployment. The Host and `varin connect-url` use the same resolver.
+- `service.ts` keeps official relay consent in Host settings and follows pending invitations and device grants to start and stop the relay connection. Pairing scope and relay endpoint travel from the invitation to the issued device credential. `/relay/enable` checks the owner and the explicit consent field for the official node.
+- `node.ts` pairs sockets by signed Host identity and connection ID. The Host confirms admission over its authenticated control connection. A signaling-only connection can use reserved buffer capacity when the data route is busy. It carries only peer negotiation on the Host side.
+- `host-session.ts` owns the authenticated encryption handshake and multiplexed session on either a WebSocket or a WebRTC DataChannel. `peer-host.ts` loads the Node WebRTC implementation during authorized negotiation and binds the new channel to the same device and attempt.
 - `identity.ts` — the host's stable identity: the long-lived signing keypair (shared with the push relay, defines the routing id) plus a long-lived encryption keypair (the E2EE trust anchor). Reused across restarts; never rotated implicitly.
 - `signing-key.ts` — storage/derivation of the signing keypair and the routing id, shared with the notifications runtime.
 - `host-client.ts` — the long-lived connection manager: one outbound control connection to the relay, a per-client data connection for each connected device, reconnect/backoff, and the E2EE responder handshake per connection.
@@ -61,7 +62,7 @@ The host dispatcher restricts tunneled traffic to explicit path allowlists (one 
   authorization.
 - Clients carry their normal credential. HTTP and SSE requests authenticate with the client's bearer token (a header). **WebSocket upgrades cannot send headers**, so they authenticate with a short-lived URL-scoped token minted beforehand and passed as a query parameter. This asymmetry is important when adding new WebSocket features.
 - The host authenticates itself to the relay with a signed handshake using its long-lived signing key.
-- The relay is off until an operator configures `VARIN_RELAY_URL` and a device or pending link uses it; disabling it severs all relay reachability immediately.
+- The official relay requires owner consent before any registration, invitation or STUN request. The self-hosted relay starts on demand when configured. Operators can choose **Relay only** for a device to keep it off direct routes and skip ICE.
 
 ## End-to-end flow (overview)
 
@@ -72,6 +73,15 @@ The host dispatcher restricts tunneled traffic to explicit path allowlists (one 
 3. **Connect.** The client connects for a given routing id; the relay notifies the host over the control connection; the host opens a matching per-client data connection.
 4. **Handshake.** Over that connection pair, client and host run the E2EE handshake and derive a shared encrypted channel the relay cannot read.
 5. **Traffic.** All normal app traffic is multiplexed and encrypted through that channel. On the host, decrypted requests are dispatched to the local server over loopback with the actual loopback origin, so normal origin checks still apply without trusting client-supplied origin metadata; responses stream back encrypted. Reconnects re-establish a fresh channel and the app's existing retry machinery recovers.
+6. **Peer route.** A client whose pairing allows it exchanges ICE candidates over the authenticated relay tunnel. A fresh encrypted handshake and device confirmation on the DataChannel precede any route change. New requests use the peer route while in-flight work completes on the old tunnel. Resumable observations reconnect through their existing cursors. A network failure selects a fallback for subsequent requests without replaying outstanding mutations.
+
+## Deploying the relay
+
+Run `varin-relay` from the installed Web package, or `node packages/web/server/lib/relay/serve.js` after building the Host from source. The process does not load an Application Host or a kernel. It binds to `127.0.0.1:8090` by default (`HOST`, `PORT`). Proxy `/relay` with WebSocket upgrades and TLS, and keep the query string out of access logs because it carries signed registration parameters. A health probe can use `GET /health` on the local listener. `VARIN_RELAY_PATH` changes the WebSocket path on the relay. `VARIN_RELAY_BUFFER_BYTES` sizes the node-wide forwarding buffer when operating it under a known memory budget.
+
+Configure an Application Host with `VARIN_RELAY_URL=wss://relay.example.org/relay`. To allow peer connections, also set `VARIN_RELAY_STUN_URL=stun:relay.example.org:3478` and run a STUN binding service, for example coturn with `stun-only` and UDP 3478 reachable from both endpoints. The relay defaults to Host-verified admission. A separately trusted relay that has to serve older Host versions can use `VARIN_RELAY_LEGACY=1`, with no official service designation. [Coturn settings](https://github.com/coturn/coturn/blob/master/examples/etc/turnserver.conf)
+
+For the community service, provide `VARIN_OFFICIAL_RELAY_URL` and `VARIN_OFFICIAL_RELAY_STUN_URL` in the Host deployment or when building the Host artifact. The WebSocket URL must use `wss://`. Packages built without an official endpoint offer self-hosted access only. Operator-configured self-hosted endpoints still take precedence. Constrained-egress Hosts suppress the relay and peer capability.
 
 ## Candidate refresh (staying off the relay when direct works)
 

@@ -7,6 +7,7 @@ import { isDesktopLocalOriginActive, isDesktopShell, isWebRuntime } from '@/lib/
 import { isCapacitorApp } from '@/lib/platform';
 import { useDeploymentPolicy } from '@/hooks/useDeploymentPolicy';
 import { useI18n } from '@/lib/i18n';
+import { OfficialRelaySettings } from './OfficialRelaySettings';
 
 export function RemoteAccessPage() {
   const { t } = useI18n();
@@ -15,6 +16,7 @@ export function RemoteAccessPage() {
   return <RemoteInstancesPage view="access" intro={policy === undefined ? null : policy?.ingress?.mode === 'gateway'
     ? <p className="typography-meta text-muted-foreground">{t('settings.connections.managedAccess')}</p> : <>
     <Section>
+      <OfficialRelaySettings />
       {localDesktop ? <Disclosure label={t('settings.remoteAccess.lan')}>
         <div className="sk-pad"><DesktopNetworkSettings section="access" /></div>
       </Disclosure> : null}

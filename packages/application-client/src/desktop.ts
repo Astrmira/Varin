@@ -111,6 +111,7 @@ export type DesktopHostRelay = {
   relayUrl: string;
   serverId: string;
   hostEncPubJwk: JsonWebKey;
+  relayKind?: 'official' | undefined;
 };
 
 export type DesktopHost = {

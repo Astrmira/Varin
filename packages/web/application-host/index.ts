@@ -990,14 +990,25 @@ async function startHost(
   resources.own("dictationRuntime?.stop?.", () => dictationRuntime?.stop?.());
 
   const activePort = () => tunnelRuntimeContext?.getActivePort() || port;
+  const isDirectLocalAccessControl = (request: Request): boolean => {
+    if (getExternalIngress(request) || request.headers['x-varin-relay-connection']
+      || tunnelAuthController.classifyRequestScope(request) !== 'local' || !isLoopbackBindHost(request.socket.remoteAddress)) return false;
+    try { return isLoopbackBindHost(new URL(`http://${request.headers.host ?? ''}`).hostname); }
+    catch { return false; }
+  };
+  const canManageRelay = async (request: Request) => {
+    if (!await isRequestOriginAllowed(request)) return false;
+    const auth = await uiAuthController?.resolveRequestAuth(request, { allowUrlToken: false });
+    if (typeof auth?.principalId === 'string') return hostPrincipals().isOwner(auth.principalId);
+    return uiAuthController?.enabled === false && isDirectLocalAccessControl(request);
+  };
   const resolveDirectLanUrls = (req: Request): string[] => getLanHostAddresses(effectiveBindHost, req.socket.localAddress)
     .map(address => `http://${address.includes(':') ? `[${address}]` : address}:${activePort()}`);
-  // Anywhere pairing needs an operator-configured relay (VARIN_RELAY_URL); there is no built-in one.
-  const resolvePairingTransports = (req: Request) => ({
+  const resolvePairingTransports = async (req: Request) => ({
     local: `http://127.0.0.1:${activePort()}`,
     lan: resolveDirectLanUrls(req)[0] ?? null,
     lanListening: !isLoopbackBindHost(effectiveBindHost),
-    relayAvailable: resolveRelayEndpoint().state === 'configured',
+    ...(await relayServiceInstance?.pairingAvailability() ?? { relayAvailable: false }),
     external: (externalIngress ?? selfHosted.getIngress())?.enabled
       ? (externalIngress ?? selfHosted.getIngress())?.configuration.origin ?? null
       : null,
@@ -1045,6 +1056,10 @@ async function startHost(
         : relayServiceInstance.getPairingCandidate()
       : null,
     reconcileRelay: () => relayServiceInstance?.reconcile() ?? Promise.resolve(),
+    requiredRelayUrl: id => relayServiceInstance?.requiredRelayUrl(id),
+    getAccessibleRelayEndpoint: async () => relayServiceInstance?.accessibleEndpoint(),
+    onDeviceConnectionAccessChanged: id => relayServiceInstance?.revokeDevice(id),
+    canManageDeviceConnectionAccess: canManageRelay,
     getPairingTransports: resolvePairingTransports,
     getDirectCandidateUrls: resolveDirectLanUrls,
     getServerId: () => relayServiceInstance?.getServerId() ?? Promise.resolve(null),
@@ -3379,12 +3394,6 @@ async function startHost(
   // their owners and catalog observers have been assembled.
   memoryOrganizer.start();
 
-  const isDirectLocalAccessControl = (request: Request): boolean => {
-    if (getExternalIngress(request) || tunnelAuthController.classifyRequestScope(request) !== 'local'
-      || !isLoopbackBindHost(request.socket.remoteAddress)) return false;
-    try { return isLoopbackBindHost(new URL(`http://${request.headers.host ?? ''}`).hostname); }
-    catch { return false; }
-  };
   const authorizeExternalAccessControl = async (request: Request, operation: 'read' | 'write'): Promise<boolean> => {
     const auth = request.varinAuth;
     if (isShuttingDown || (auth?.principalId && !await hostPrincipals().isOwner(auth.principalId))) return false;
@@ -3439,18 +3448,21 @@ async function startHost(
     readSettingsFromDisk,
     updateSettingsOnDisk,
     getLocalPort: () => tunnelRuntimeContext.getActivePort(),
+    resolveEndpoint: () => constrainedEgress ? { state: 'missing' } : resolveRelayEndpoint(),
+    authenticateDevice: async token => (await remoteClientAuthRuntime.authenticateBearerToken(token))?.client,
+    canManageOfficial: canManageRelay,
     hostLock: createRelayHostLock({
       lockFilePath: path.join(VARIN_DATA_DIR, 'relay-host.lock'),
       fs,
       process,
     }),
-    hasRelayDemand: async () => {
+    hasRelayDemand: async (requiredRelayUrl) => {
       // A failed store read is unknown demand, not evidence that no device uses
       // the relay. Keep the current lifecycle state until both stores can be
       // read reliably; either affirmative result still wins immediately.
       const [pending, paired] = await Promise.allSettled([
-        clientPairingRuntime.hasActiveRelaySession(),
-        remoteClientAuthRuntime.hasActiveRelayClients(),
+        clientPairingRuntime.hasActiveRelaySession(requiredRelayUrl),
+        remoteClientAuthRuntime.hasActiveRelayClients(requiredRelayUrl),
       ]);
       if (pending.status === 'fulfilled' && pending.value) return true;
       if (paired.status === 'fulfilled' && paired.value) return true;
@@ -3459,7 +3471,8 @@ async function startHost(
       return false;
     },
   });
-  resources.own("relayService.stop", () => relayService.stop());
+  const unsubscribeRelayRevocation = remoteClientAuthRuntime.onClientRevoked(relayService.revokeDevice);
+  resources.own("relayService.stop", () => { unsubscribeRelayRevocation(); relayService.stop(); });
   if (!gatewayOnly) {
     relayServiceInstance = relayService;
     relayService.registerRoutes(app);
