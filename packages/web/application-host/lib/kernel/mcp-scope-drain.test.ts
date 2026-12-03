@@ -26,6 +26,7 @@ const ports = vi.hoisted(() => {
     readonly plan = plans.shift() ?? {};
     private opening?: Promise<typeof client>;
     constructor(readonly options: { entry: { name: string }; createTransport: (...args: unknown[]) => unknown }) { instances.push(this); }
+    get entry() { return this.options.entry; }
     get name() { return this.options.entry.name; }
     getClient() {
       return this.opening ??= (async () => {

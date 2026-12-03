@@ -15,7 +15,7 @@ const deferred = <T>() => { let resolve!: (value: T) => void; const promise = ne
 function createSettings(directory: string, options: McpAuthorityOptions = {}, mcpListing?: Parameters<typeof createMcpSettings>[0]['mcpListing']) {
   const authority = new McpAuthority(options); cleanup.push(() => authority.close());
   const scope: McpAuthorityScope = { resourceOwner: { kind: 'local' }, agentDir: directory, configCwd: directory, executionCwd: directory, environmentId: 'test', executionScope: 'global', projectTrusted: false, sessionId: 'settings' };
-  const settings = createMcpSettings({ authority, resolveScope: async () => scope, changed() {}, mcpListing }); cleanup.push(() => settings.close());
+  const settings = createMcpSettings({ authority, resolveScope: async () => scope, changed() {}, ...(mcpListing ? { mcpListing } : {}) }); cleanup.push(() => settings.close());
   return { authority, settings, scope, directory };
 }
 function fixture() {
@@ -34,7 +34,7 @@ test('an official key connection preserves manual configuration, binds the key t
   const tokens: (string | null)[] = [];
   const url = 'https://mcp.exa.ai/mcp';
   let listed = true;
-  let lookup: NonNullable<Parameters<typeof createMcpSettings>[0]['mcpListing']>;
+  const lookup = vi.fn<NonNullable<Parameters<typeof createMcpSettings>[0]['mcpListing']>>();
   const { authority, settings, directory, scope } = await configuredFixture({ fetch: async (url, init) => {
     expect(String(url)).toBe('https://mcp.exa.ai/mcp');
     if (init?.method === 'GET' || init?.method === 'DELETE') return new Response(null, { status: 405 });
@@ -48,12 +48,12 @@ test('an official key connection preserves manual configuration, binds the key t
       return reply({ content: [{ type: 'text', text: 'found' }] });
     }
     return new Response(null, { status: 202 });
-  } }, (catalog, id) => lookup(catalog, id));
+  } }, lookup);
   const discovery = new PluginDiscoveryService({ dataDir: directory, hostId: 'test', fetch: async () => Response.json({
     schemaVersion: 1, entries: [], mcp: listed ? [{ id: 'exa', name: 'Exa', description: { en: 'Search', zh: '搜索' }, docs: 'https://exa.ai/',
       url, auth: { kind: 'key', header: 'x-api-key' } }] : [],
   }) });
-  lookup = discovery.mcpListing.bind(discovery);
+  lookup.mockImplementation(discovery.mcpListing.bind(discovery));
   expect((await discovery.refresh()).mcp?.map(entry => entry.id)).toEqual(['exa']);
   const path = join(directory, 'mcp.json');
   await writeFile(path, '{\n// keep manual settings\n"mcpServers":{"manual-exa":{"url":"https://mcp.exa.ai/mcp","enabled":false}}\n}');
