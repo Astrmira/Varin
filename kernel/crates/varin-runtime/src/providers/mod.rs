@@ -306,7 +306,9 @@ impl ReqwestTransport {
                 })?,
             };
             let request_id = response.headers().get("x-request-id").or_else(|| response.headers().get("request-id")).or_else(|| response.headers().get("x-amzn-requestid"))
-                .and_then(|v| v.to_str().ok()).map(str::to_owned);
+                .and_then(|v| v.to_str().ok())
+                .filter(|id| !credentials.iter().any(|credential| id.contains(credential)))
+                .map(str::to_owned);
             if !response.status().is_success() {
                 let status = response.status().as_u16();
                 let retry_after_ms = response.headers().get("retry-after-ms").and_then(|v| v.to_str().ok()).and_then(|v| v.parse().ok())

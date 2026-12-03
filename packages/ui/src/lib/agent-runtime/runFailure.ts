@@ -16,8 +16,20 @@ const keys = new Map<string, I18nKey>([
   ['invalid_tool_arguments', 'harness.threads.failure.invalid_tool_arguments'],
 ]);
 
+const toolIdentityKeys = new Map<string, I18nKey>([
+  ['duplicate_tool_call_id', 'harness.threads.failure.duplicate_tool_call_id'],
+  ['duplicate_responses_stream_tool_call', 'harness.threads.failure.duplicate_responses_stream_tool_call'],
+  ['duplicate_responses_terminal_tool_call', 'harness.threads.failure.duplicate_responses_terminal_tool_call'],
+  ['conflicting_responses_tool_call', 'harness.threads.failure.conflicting_responses_tool_call'],
+]);
+
 export function runFailureMessage(failure: RunFailure, t: ReturnType<typeof useI18n>['t']): string {
-  const key = keys.get(failure.code);
-  if (!key) return failure.message;
-  return [failure.toolName, t(key)].filter(Boolean).join(' · ');
+  const identityKey = toolIdentityKeys.get(failure.code);
+  const key = identityKey ?? keys.get(failure.code);
+  return [
+    key && failure.toolName,
+    key ? t(key) : failure.message,
+    identityKey && failure.code,
+    failure.providerRequestId && t('harness.threads.failure.providerRequestId', { id: failure.providerRequestId }),
+  ].filter(Boolean).join(' · ');
 }

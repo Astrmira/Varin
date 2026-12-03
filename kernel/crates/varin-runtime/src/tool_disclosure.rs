@@ -183,6 +183,16 @@ pub fn deferred_roster(tools: &[ToolSchema], direct: Option<&[String]>) -> Optio
     Some(text)
 }
 
+pub(crate) fn tool_identity_diagnostic(code: &str) -> Option<&'static str> {
+    match code {
+        "duplicate_tool_call_id" => Some("The model response contains more than one tool call with the same call ID."),
+        "duplicate_responses_stream_tool_call" => Some("Separate Responses output_item.done items used the same tool call ID."),
+        "duplicate_responses_terminal_tool_call" => Some("The final Responses output contains more than one item with the same tool call ID."),
+        "conflicting_responses_tool_call" => Some("The final Responses output and its earlier output_item.done event disagree about a tool call."),
+        _ => None,
+    }
+}
+
 pub(crate) fn correction(failure: &ModelFailure, tools: &[ToolSchema], direct: Option<&[String]>) -> Option<String> {
     let name = failure.tool_name.as_deref().and_then(diagnostic_tool_name);
     let deferred_call = |name: &str| format!(
@@ -211,7 +221,7 @@ pub(crate) fn correction(failure: &ModelFailure, tools: &[ToolSchema], direct: O
         },
         "invalid_tool_arguments" => invalid_arguments.to_owned(),
         "invalid_tool_call" => "The tool call was incomplete or malformed.".to_owned(),
-        _ => return None,
+        code => tool_identity_diagnostic(code)?.to_owned(),
     };
     Some(format!("The response you gave at this point was not accepted, and none of its tool calls ran. {advice}"))
 }

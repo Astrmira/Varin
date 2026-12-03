@@ -66,13 +66,12 @@ pub(super) fn response_id_diagnostic(code: &str) -> Option<&'static str> {
 /// HTTP diagnostics are prepared by the model transport, including credential redaction.
 /// Other executor failures use owner-defined wording instead of arbitrary callback text.
 fn safe_run_failure(failure: &ExecutionError) -> ExecutionError {
-    if let Some(message) = response_id_diagnostic(&failure.code) {
-        return ExecutionError::new(&failure.code, message);
-    }
-    if failure.code.strip_prefix("http_").and_then(|status| status.parse::<u16>().ok()).is_some_and(|status| (400..=599).contains(&status)) {
-        return ExecutionError::new(&failure.code, &failure.message);
-    }
-    let (code, message) = match failure.code.as_str() {
+    let code = failure.code.as_str();
+    let tool_diagnostic = crate::tool_disclosure::tool_identity_diagnostic(code);
+    let diagnostic = tool_diagnostic.or_else(|| response_id_diagnostic(code));
+    let (code, message) = match code {
+        _ if let Some(message) = diagnostic => (code, message),
+        _ if code.strip_prefix("http_").and_then(|status| status.parse::<u16>().ok()).is_some_and(|status| (400..=599).contains(&status)) => (code, failure.message.as_str()),
         "context_candidate_capacity" => ("context_candidate_capacity", "The context summary and retained history do not fit the selected model's context budget. The original history remains unchanged."),
         "context_capacity" => ("context_capacity", "The context budget could not be prepared for the next model request."),
         "context_background_disabled" => ("context_background_disabled", "The selected context strategy requested background preparation while it is disabled."),
@@ -98,9 +97,24 @@ fn safe_run_failure(failure: &ExecutionError) -> ExecutionError {
         "catalog_input" | "catalog_input_content" | "catalog_commit" => (failure.code.as_str(), "The runtime could not read or commit the conversation's execution data."),
         _ => ("execution_failed", "Run execution failed."),
     };
-    let tool_name = matches!(code, "tool_not_declared" | "unknown_tool_schema" | "stale_tool_schema" | "invalid_tool_call" | "invalid_tool_arguments" | "provider_tool_rejected")
+    let tool_name = (tool_diagnostic.is_some() || matches!(code, "tool_not_declared" | "unknown_tool_schema" | "stale_tool_schema" | "invalid_tool_call" | "invalid_tool_arguments" | "provider_tool_rejected"))
         .then(|| failure.tool_name.as_deref().and_then(crate::tool_disclosure::diagnostic_tool_name)).flatten();
-    ExecutionError { code: code.into(), message: tool_name.as_ref().map(|name| format!("Tool `{name}`: {message}")).unwrap_or_else(|| message.into()), tool_name, details: None }
+    let message = if tool_diagnostic.is_some() {
+        format!("{message} No tools from this response were executed.")
+    } else {
+        message.into()
+    };
+    ExecutionError {
+        code: code.into(),
+        message: tool_name.as_ref().map(|name| format!("Tool `{name}`: {message}")).unwrap_or(message),
+        tool_name,
+        details: provider_request_id(failure).map(|id| json!({ "providerRequestId": id })),
+    }
+}
+
+fn provider_request_id(failure: &ExecutionError) -> Option<String> {
+    failure.details.as_ref()?.get("providerRequestId")?.as_str()
+        .and_then(crate::tool_disclosure::diagnostic_tool_name)
 }
 
 /// Shared by the live query and terminal child-report snapshot. Both read the same
@@ -113,7 +127,8 @@ pub(super) fn read_run_failure(database: &Connection, run: &Run) -> Result<Optio
     ).optional()?;
     failure.map(|(cursor, data)| {
         let failure = safe_run_failure(&serde_json::from_str::<ExecutionError>(&data)?);
-        Ok(RunFailure { run_id: run.id.clone(), cursor, code: failure.code, message: failure.message, tool_name: failure.tool_name })
+        Ok(RunFailure { run_id: run.id.clone(), cursor, provider_request_id: provider_request_id(&failure),
+            code: failure.code, message: failure.message, tool_name: failure.tool_name })
     }).transpose()
 }
 

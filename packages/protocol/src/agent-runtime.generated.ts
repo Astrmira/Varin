@@ -3069,6 +3069,7 @@ export interface RunFailure {
   code: string;
   message: string;
   toolName?: string | null;
+  providerRequestId?: string;
 }
 
 export interface Run {

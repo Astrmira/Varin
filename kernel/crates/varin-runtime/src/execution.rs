@@ -763,7 +763,12 @@ impl From<ExecutionError> for ModelFailure {
 }
 impl From<ModelFailure> for ExecutionError {
     fn from(error: ModelFailure) -> Self {
-        Self { code: error.code, message: error.message, tool_name: error.tool_name, details: None }
+        Self {
+            code: error.code,
+            message: error.message,
+            tool_name: error.tool_name,
+            details: error.provider_request_id.map(|id| serde_json::json!({ "providerRequestId": id })),
+        }
     }
 }
 
@@ -3630,10 +3635,18 @@ pub(crate) fn validate_model_items(
         }
         match &item.content {
             Content::ToolCall { call } => {
-                if call.call_id.is_empty() || !call_ids.insert(&call.call_id) {
-                    return Err(ExecutionError::new(
+                if call.call_id.is_empty() {
+                    return Err(crate::tool_disclosure::call_error(
                         "invalid_tool_call",
-                        "tool call identity is empty or duplicated",
+                        &call.name,
+                        "The tool call has no call ID.",
+                    ));
+                }
+                if !call_ids.insert(&call.call_id) {
+                    return Err(crate::tool_disclosure::call_error(
+                        "duplicate_tool_call_id",
+                        &call.name,
+                        crate::tool_disclosure::tool_identity_diagnostic("duplicate_tool_call_id").unwrap(),
                     ));
                 }
                 let schema = crate::tool_disclosure::model_tool_for(&snapshot.view.binding.tools, snapshot.view.binding.direct_tools.as_deref(), &call.name)?;

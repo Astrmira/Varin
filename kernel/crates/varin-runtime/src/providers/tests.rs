@@ -365,6 +365,46 @@ fn responses_fragmented_utf8_opaque_tool_and_usage_roundtrip() {
     assert_eq!(serialized["input"][0], reasoning);
     assert_eq!(serialized["input"][1], tool);
 }
+
+#[test]
+fn responses_rejects_conflicting_call_ids_without_completing_any_tools() {
+    let first = json!({"id":"item-1","type":"function_call","call_id":"call-1","name":"read","arguments":"{}"});
+    let other = json!({"id":"item-2","type":"function_call","call_id":"call-2","name":"read","arguments":"{}"});
+    let mut alias = other.clone();
+    alias["id"] = json!("item-final");
+    alias["call_id"] = first["call_id"].clone();
+    let mut changed = alias.clone();
+    changed["arguments"] = json!(r#"{"path":"private"}"#);
+
+    for (streamed, final_output, failure) in [
+        (vec![first.clone()], vec![alias.clone(), other], None),
+        (vec![first.clone(), alias.clone()], vec![], Some("duplicate_responses_stream_tool_call")),
+        (vec![first.clone()], vec![first.clone(), alias], Some("duplicate_responses_terminal_tool_call")),
+        (vec![first.clone()], vec![changed], Some("conflicting_responses_tool_call")),
+    ] {
+        let mut frames = streamed.into_iter()
+            .map(|item| json!({"type":"response.output_item.done","item":item}))
+            .collect::<Vec<_>>();
+        frames.push(json!({"type":"response.completed","response":{"output":final_output}}));
+        let provider = responses::ResponsesProvider::new(connection(frames, 17));
+        let (result, events) = generate(&provider, responses::FAMILY);
+        let calls: Vec<_> = events.into_iter().filter_map(|event| match event {
+            ProviderEvent::ItemCompleted { item } if matches!(item.content, Content::ToolCall { .. }) => Some(item.id),
+            _ => None,
+        }).collect();
+        if let Some(code) = failure {
+            let error = result.unwrap_err();
+            assert_eq!(error.code, code);
+            assert_eq!(error.tool_name.as_deref(), Some("read"));
+            assert!(!error.message.contains("private"));
+            assert!(calls.is_empty());
+        } else {
+            assert_eq!(result.unwrap(), FinishReason::ToolCalls);
+            assert_eq!(calls, ["item-final", "item-2"]);
+        }
+    }
+}
+
 #[test]
 fn contradictory_duplicate_responses_item_cannot_silently_change_continuation() {
     let original = json!({"id":"same","type":"reasoning","encrypted_content":"first"});

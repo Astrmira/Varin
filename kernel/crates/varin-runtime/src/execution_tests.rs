@@ -595,6 +595,7 @@ fn interrupted_partial_tool_arguments_never_execute_and_remain_nonzero_unknown_u
     let f = Fixture::new();
     let db = f.catalog();
     let input = input(&db);
+    let run_id = input.run_id.clone();
     let request = format!("{}:{}:1", input.run_id, input.owner_generation);
     let cancel = CancellationToken::default();
     let engine = engine(
@@ -610,6 +611,10 @@ fn interrupted_partial_tool_arguments_never_execute_and_remain_nonzero_unknown_u
     assert_eq!(step.state, crate::ModelStepState::Interrupted);
     assert_eq!(step.usage.unwrap()["measurement"], "missing");
     assert_eq!(db.lock().unwrap().history("main").unwrap().len(), 1);
+    drop(engine);
+    drop(db);
+    let failure = Catalog::open(&f.path).unwrap().run_failure(&run_id).unwrap().unwrap();
+    assert_eq!(failure.provider_request_id.as_deref(), Some("remote-request"));
 }
 
 #[test]
@@ -2096,6 +2101,13 @@ fn context_prefix_reuse_rehydrates_only_new_history_across_real_model_steps() {
                 json!([{ "id":"answer", "type":"message", "status":"completed", "role":"assistant",
                     "content":[{"type":"output_text","text":"done"}] }])
             };
+            if first {
+                let mut item = output[0].clone();
+                item["id"] = json!("streamed-call");
+                item["arguments"] = json!("{ }");
+                let frame = format!("data: {}\n\n", json!({"type":"response.output_item.done","item":item}));
+                assert!(!receive(frame.as_bytes())?);
+            }
             let frame = format!(
                 "data: {}\n\n",
                 json!({"type":"response.completed","response":{"output":output}})
@@ -2326,6 +2338,7 @@ fn context_prefix_reuse_rehydrates_only_new_history_across_real_model_steps() {
         // Use the actual registry lease and configured wrapper, not a lighter test serializer.
         let selected = crate::providers::registry::model_adapters().read().unwrap().select(&config).unwrap();
         let provider = selected.bind(&config, Connection::new("https://fixture.invalid", credentials.clone(), transport.clone())).unwrap();
+        let tools = Arc::new(Tools::default());
         let engine = ExecutionEngine {
             persistence: db.clone(),
             context_preparation: Arc::new(Preparation {
@@ -2335,12 +2348,13 @@ fn context_prefix_reuse_rehydrates_only_new_history_across_real_model_steps() {
                 views: views.clone(),
             }),
             provider,
-            tools: Arc::new(Tools::default()),
+            tools: tools.clone(),
             policy: Arc::new(DefaultAgentPolicy),
             progress,
         };
         let report = engine.run(input, CancellationToken::default()).unwrap();
         assert_eq!(report.state, RunState::Completed, "{:?}", report.failure);
+        assert_eq!(tools.calls.load(Ordering::SeqCst), 1);
         assert!(
             report
                 .history
@@ -2492,11 +2506,9 @@ fn context_prefix_reuse_rehydrates_only_new_history_across_real_model_steps() {
                     .iter()
                     .any(|part| part["image_url"] == "data:image/png;base64,aW1hZ2U6Zml4ZWQ=")))
         );
-        assert!(
-            second
-                .iter()
-                .any(|item| item["type"] == "function_call" && item["call_id"] == "call-1")
-        );
+        let calls: Vec<_> = second.iter().filter(|item| item["type"] == "function_call").collect();
+        assert_eq!(calls, [&json!({"id":"first-call","type":"function_call","status":"completed",
+            "call_id":"call-1","name":"read","arguments":"{}"})]);
         assert!(
             second
                 .iter()
