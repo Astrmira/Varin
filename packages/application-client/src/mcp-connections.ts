@@ -5,6 +5,7 @@ export interface AuthorizationState { id: string; status: 'pending' | 'completed
 export interface McpConfigurationSource { path: string; scope: 'global' | 'project' }
 export interface McpConfigurationServer {
   name: string; source: string; override?: string; enabled: boolean; exposure: string;
+  officialPreset?: string;
   /** Settings catalog only; cached declarations do not imply a live connection. */
   tools?: { name: string; description: string; inputSchema: Record<string, unknown> }[];
   toolsSource?: 'connection' | 'cache';
@@ -19,7 +20,29 @@ export interface McpConfigurationServer {
   /** The original MCP credential store contains a grant that can be removed. */
   canSignOut: boolean;
 }
-export interface McpConfigurationSnapshot { view: string; sources: McpConfigurationSource[]; servers: McpConfigurationServer[]; issues: string[] }
+export interface McpOfficialPreset {
+  id: string;
+  name: string;
+  description: { en: string; zh: string };
+  docs: string;
+  group?: string;
+  auth: 'key' | 'oauth' | 'client-oauth';
+  optionalWrite?: boolean;
+  existing: string[];
+}
+export interface McpOfficialSetup {
+  preset: string;
+  name?: string;
+  key?: string;
+  clientId?: string;
+  clientSecret?: string;
+  write?: boolean;
+  replaceKeyFor?: string;
+}
+export interface McpConfigurationSnapshot {
+  view: string; sources: McpConfigurationSource[]; servers: McpConfigurationServer[]; issues: string[];
+  official?: McpOfficialPreset[];
+}
 export interface McpConfigurationDocument { path: string; content: string; revision: string; exists: boolean }
 export function createMcpConnectionsHttpAPI(generation = getRuntimeEndpointGeneration()) {
   const post = async <T>(action: string, value: unknown, signal?: AbortSignal): Promise<T> => {
@@ -35,6 +58,10 @@ export function createMcpConnectionsHttpAPI(generation = getRuntimeEndpointGener
     read: (view: string, signal?: AbortSignal) => post<McpConfigurationSnapshot>('read', { view }, signal),
     readDocument: (view: string, path: string, signal?: AbortSignal) => post<McpConfigurationDocument>('document/read', { view, path }, signal),
     saveDocument: (view: string, path: string, content: string, expectedRevision: string, signal?: AbortSignal) => post<McpConfigurationDocument>('document/save', { view, path, content, expectedRevision }, signal),
+    installOfficial: (view: string, setup: McpOfficialSetup, signal?: AbortSignal) =>
+      post<{ name: string; snapshot: McpConfigurationSnapshot }>('official/install', { view, ...setup }, signal),
+    removeOfficial: (view: string, name: string, signal?: AbortSignal) =>
+      post<McpConfigurationSnapshot>('official/remove', { view, name }, signal),
     command: (view: string, name: string, command: 'connect' | 'reconnect' | 'disconnect' | 'sign-out', signal?: AbortSignal) => post<McpConfigurationSnapshot>('command', { view, name, command }, signal),
     signIn: (view: string, name: string, signal?: AbortSignal) => post<AuthorizationState>('authorization/start', { view, name }, signal),
     authorization: (view: string, id: string, signal?: AbortSignal) => post<AuthorizationState>('authorization/read', { view, id }, signal),

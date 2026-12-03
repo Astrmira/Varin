@@ -29,6 +29,58 @@ async function configuredFixture(options: McpAuthorityOptions = {}) {
   return createSettings(directory, options);
 }
 
+test('an official key connection preserves manual configuration, binds the key to its destination, and withdraws it on rotation and removal', async () => {
+  const tokens: (string | null)[] = [];
+  const { authority, settings, directory, scope } = await configuredFixture({ fetch: async (url, init) => {
+    expect(String(url)).toBe('https://mcp.exa.ai/mcp');
+    if (init?.method === 'GET' || init?.method === 'DELETE') return new Response(null, { status: 405 });
+    const request = JSON.parse(String(init?.body)), headers = new Headers(init?.headers);
+    const reply = (result: unknown) => Response.json({ jsonrpc: '2.0', id: request.id, result });
+    if (request.method === 'server/discover') return Response.json({ jsonrpc: '2.0', id: request.id, error: { code: -32601, message: 'Unsupported' } }, { status: 404 });
+    if (request.method === 'initialize') return reply({ protocolVersion: '2025-11-25', capabilities: { tools: {} }, serverInfo: { name: 'fixture', version: '1' } });
+    if (request.method === 'tools/list') return reply({ tools: [{ name: 'search', inputSchema: { type: 'object' } }] });
+    if (request.method === 'tools/call') {
+      tokens.push(headers.get('x-api-key'));
+      return reply({ content: [{ type: 'text', text: 'found' }] });
+    }
+    return new Response(null, { status: 202 });
+  } });
+  const path = join(directory, 'mcp.json');
+  await writeFile(path, '{\n// keep manual settings\n"mcpServers":{"manual-exa":{"url":"https://mcp.exa.ai/mcp","enabled":false}}\n}');
+  const opened = await settings.invoke('open', {}) as McpConfigurationSnapshot;
+  const view = opened.view;
+  expect(opened.official?.find(preset => preset.id === 'exa')?.existing).toEqual(['manual-exa']);
+  await expect(settings.invoke('official/install', { view, preset: 'exa', name: 'manual-exa', key: 'unused-key' }))
+    .rejects.toMatchObject({ code: 'mcp-name-in-use' });
+  const installed = await settings.invoke('official/install', { view, preset: 'exa', key: 'first-test-key' }) as { name: string; snapshot: McpConfigurationSnapshot };
+  expect(installed).toMatchObject({ name: 'exa', snapshot: { servers: [{ name: 'manual-exa' }, { name: 'exa', officialPreset: 'exa', canSignIn: false }] } });
+  expect(JSON.stringify(installed)).not.toContain('first-test-key');
+  const saved = await readFile(path, 'utf8');
+  expect(saved).toContain('// keep manual settings');
+  expect(saved).not.toContain('first-test-key');
+  const lease = await authority.acquire(scope, { servers: ['exa'] });
+  cleanup.push(() => lease.releaseAndDrain());
+  const [tool] = await lease.discover('exa', new AbortController().signal);
+  const invoke = () => lease.callTool(tool!.name, {}, { schemaVersion: tool!.schemaVersion, signal: new AbortController().signal });
+  await expect(invoke()).resolves.toMatchObject({ content: [{ text: 'found' }] });
+  await settings.invoke('official/install', { view, preset: 'exa', replaceKeyFor: 'exa', key: 'second-test-key' });
+  await expect(invoke()).rejects.toThrow();
+  expect(tokens).toEqual(['first-test-key']);
+  await expect(settings.invoke('command', { view, name: 'exa', command: 'connect' })).resolves.toMatchObject({
+    servers: [{ name: 'manual-exa' }, { name: 'exa', status: 'connected' }],
+  });
+  const rotated = await authority.acquire(scope, { servers: ['exa'] });
+  cleanup.push(() => rotated.releaseAndDrain());
+  const [current] = await rotated.discover('exa', new AbortController().signal);
+  const invokeRotated = () => rotated.callTool(current!.name, {}, { schemaVersion: current!.schemaVersion, signal: new AbortController().signal });
+  await expect(invokeRotated()).resolves.toMatchObject({ content: [{ text: 'found' }] });
+  expect(tokens).toEqual(['first-test-key', 'second-test-key']);
+  const remaining = await settings.invoke('official/remove', { view, name: 'exa' }) as McpConfigurationSnapshot;
+  await expect(invokeRotated()).rejects.toThrow();
+  expect(remaining.servers.map(server => server.name)).toEqual(['manual-exa']);
+  expect(await readFile(join(directory, 'mcp-auth.json'), 'utf8')).not.toMatch(/(?:first|second)-test-key/);
+});
+
 test('structured source patches retain hidden credentials and use the original document CAS', async () => {
   const { settings, directory } = await configuredFixture({ fetch: async () => { throw new Error('Unexpected patch test network'); } });
   const path = join(directory, 'mcp.json');

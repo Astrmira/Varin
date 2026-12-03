@@ -6,6 +6,7 @@ import {
 import { parseVarinSettingsPageContributionData, type JsonValue } from '@varin/extension-contract';
 import { WorkbenchSurfaceContributionHost } from '@/lib/extensions/workbench-registry';
 import type { VarinSettingsPageMountPropsV1 } from '@varin/extension-sdk';
+import { openMcpSettings } from '@/components/mcp/mcp-settings-navigation';
 import {
   createBuiltinSurfaceController,
   varinSurfaceRuntime,
@@ -17,6 +18,7 @@ import type { SettingsPageImplementation, SettingsPageMeta, SettingsPageRegistra
 
 export { varinSurfaceRuntime };
 
+const openMcpCatalog = (target: string) => openMcpSettings({ mode: 'catalog', name: target });
 let builtinSettingsController: BuiltinSurfaceController | null = null;
 
 export const registerBuiltinSettingsContributionSource = (source: {
@@ -64,7 +66,7 @@ const pageRegistration = (contribution: SurfaceContribution): SettingsPageRegist
     try { parsed = parseVarinSettingsPageContributionData(data); }
     catch { return null; } // Invalid v1 metadata rejects only this contribution; author diagnostics explain it.
     const render = (props: VarinSettingsPageMountPropsV1) => React.createElement(WorkbenchSurfaceContributionHost, {
-      contribution, props, isolatedProps: { region: props.region },
+      contribution, props: { ...props, openMcpCatalog }, isolatedProps: { region: props.region },
       fallback: React.createElement('div', { role: 'status' }, `${parsed.title} is not ready.`),
       className: 'h-full min-h-0 w-full min-w-0',
     });

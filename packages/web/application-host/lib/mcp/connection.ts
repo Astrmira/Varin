@@ -12,12 +12,14 @@ import { McpOAuthCredentialStore, mcpAuthProvider, mcpOAuthFetch, type McpOAuthS
 export { signInMcpServer, type McpSignInPrompt } from './auth.js';
 export type McpTransportFactory = (entry: McpServerEntry, cwd: string, authProvider: AuthProvider | undefined) => McpTransport;
 const environments = new WeakMap<McpServerEntry, Readonly<Record<string, string | undefined>>>();
+const storedHeaders = new WeakMap<McpServerEntry, Record<string, string>>();
 const resolveValue = (value: string, environment: Readonly<Record<string, string | undefined>> = process.env) => value.replace(/\$\{([A-Za-z_][A-Za-z0-9_]*)\}/g, (_match, name: string) => {
   const resolved = environment[name]; if (resolved === undefined) throw new Error(`MCP environment variable is missing: ${name}`); return resolved;
 });
 export const mcpOAuthUrl = (entry: McpServerEntry): string | undefined => {
   const config = entry.config;
-  return 'url' in config && !config.auth && !Object.keys(config.headers ?? {}).some(name => name.toLowerCase() === 'authorization') ? config.url : undefined;
+  return 'url' in config && !config.auth && config.credential?.kind !== 'key'
+    && !Object.keys(config.headers ?? {}).some(name => name.toLowerCase() === 'authorization') ? config.url : undefined;
 };
 function transportProblem(error: unknown) {
   // SDK negotiation can wrap transport errors. The challenge stays with the OAuth owner.
@@ -41,7 +43,9 @@ export function createDefaultTransport(entry: McpServerEntry, cwd: string, authP
   const resolveEnvironment = (value: string) => resolveValue(value, environments.get(entry) ?? process.env);
   if ('command' in config) return new StdioTransport({ command: resolveEnvironment(config.command), args: config.args?.map(resolveEnvironment) ?? [], cwd: config.cwd ? resolve(cwd, resolveEnvironment(config.cwd)) : cwd,
     ...(config.env ? { env: Object.fromEntries(Object.entries(config.env).map(([key, value]) => [key, resolveEnvironment(value)])) } : {}) });
-  return new StreamableHttpTransport(config.url, { ...(config.headers ? { headers: Object.fromEntries(Object.entries(config.headers).map(([key, value]) => [key, resolveEnvironment(value)])) } : {}),
+  const headers = new Headers(Object.fromEntries(Object.entries(config.headers ?? {}).map(([key, value]) => [key, resolveEnvironment(value)])));
+  for (const [key, value] of Object.entries(storedHeaders.get(entry) ?? {})) headers.set(key, value);
+  return new StreamableHttpTransport(config.url, { headers: Object.fromEntries(headers),
     ...(authProvider ? { authProvider } : {}), ...(fetchImpl ? { fetch: (url, init) => fetchImpl(url, init) } : {}) });
 }
 type Options = {
@@ -88,9 +92,18 @@ export class McpServerConnection {
   get oauthUrl(): string | undefined {
     return mcpOAuthUrl(this.entry);
   }
+  storedCredential() {
+    const { config, scope } = this.entry;
+    if (!('url' in config) || !config.credential) return undefined;
+    const credential = scope === 'global' && this.options.credentials.stored(config.credential.reference, this.name, config.url);
+    if (!credential || credential.kind !== config.credential.kind) throw new Error('The stored MCP credential is unavailable.');
+    return credential;
+  }
   oauthSettings(): McpOAuthSettings {
     const settings = 'url' in this.entry.config ? { ...this.entry.config.oauth } : {};
     if (settings.clientSecret !== undefined) settings.clientSecret = resolveValue(settings.clientSecret, this.environmentBindings);
+    const credential = this.storedCredential();
+    if (credential?.kind === 'oauth-client') settings.clientSecret = credential.value;
     return settings;
   }
   oauthFetch(): typeof globalThis.fetch {
@@ -113,6 +126,8 @@ export class McpServerConnection {
     let client: McpClient | undefined;
     try {
       const config = this.entry.config;
+      const stored = this.storedCredential();
+      if (stored?.kind === 'key') storedHeaders.set(this.entry, { [stored.header]: stored.value });
       const provider = 'url' in config ? config.auth?.provider : undefined;
       const authorization: AuthProvider | undefined = provider ? { token: () => this.options.providerToken?.(provider) ?? Promise.resolve(undefined) }
         : this.oauthUrl ? mcpAuthProvider(this.name, this.oauthUrl, this.options.credentials, this.oauthSettings(), this.oauthFetch()) : undefined;

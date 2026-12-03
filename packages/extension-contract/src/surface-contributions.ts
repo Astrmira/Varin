@@ -35,6 +35,8 @@ export interface VarinSettingsPageMountPropsV1 {
   region: 'content' | 'sidebar';
   /** A split page can dismiss its mobile sidebar after choosing an item. */
   onItemSelect?(): void;
+  /** Navigate to an official MCP preset or group. A later user action authorizes the connection. */
+  openMcpCatalog?(target: string): void;
 }
 
 /** Detached read-only presentation snapshots, never runtime owners or mutation APIs. Observing a result does not transfer execution authority. */

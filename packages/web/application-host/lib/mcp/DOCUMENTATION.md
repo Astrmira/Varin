@@ -117,6 +117,16 @@ describe tools; they cannot grant permission or prove that an effect is harmless
 
 ## Authentication, disconnect and recovery
 
+Settings offers an official catalog bundled from Varin-integrations. Installing a preset appends a
+regular Host connection through the existing revision-checked JSONC editor. Matching connections
+can be opened under their existing name. Manual and project sources share the same MCP authority.
+The selected provider supplies authorization and tool discovery through the standard connection path.
+
+Official API keys and optional OAuth client secrets are stored in the MCP credential file. The
+connection document carries an opaque reference tied to its exact name and URL. Rotation and
+removal withdraw the previous reference from retained MCP calls through the existing authority.
+Project configuration cannot attach a Host credential reference.
+
 `mcp-auth.json` stores MCP OAuth separately from model accounts using the shared atomic file store.
 Settings distinguishes an observed authentication challenge from an optional OAuth discovery attempt.
 Sign-out is offered only for tokens present in the original store, including expired grants; discovery

@@ -8,7 +8,12 @@ import { withConfigurationFileAccess } from '../configuration-file-access.js';
 export type McpExposure = 'direct' | 'codemode' | 'deferred' | 'hidden';
 interface McpConfigBase { enabled?: boolean; exposure?: McpExposure; toolExposure?: Record<string, McpExposure>; description?: string; timeout?: number; isolation?: 'shared' | 'session'; lifecycle?: { keepAlive?: boolean; idleTimeoutSeconds?: number } }
 export interface McpStdioServerConfig extends McpConfigBase { command: string; args?: string[]; env?: Record<string, string>; cwd?: string; type?: 'stdio' }
-export interface McpHttpServerConfig extends McpConfigBase { url: string; type?: 'http'; headers?: Record<string, string>; auth?: { provider: string }; oauth?: { clientId?: string; clientSecret?: string; callbackPort?: number; callbackUrl?: string; scope?: string } }
+export interface McpHttpServerConfig extends McpConfigBase {
+  url: string; type?: 'http'; headers?: Record<string, string>; auth?: { provider: string };
+  oauth?: { clientId?: string; clientSecret?: string; callbackPort?: number; callbackUrl?: string; scope?: string };
+  credential?: { reference: string; kind: 'key' | 'oauth-client' };
+  officialPreset?: string;
+}
 export type McpServerConfig = McpStdioServerConfig | McpHttpServerConfig;
 export interface McpServerEntry { name: string; config: McpServerConfig; source: string; scope?: 'global' | 'project' | 'extension'; override?: string; sourceVersion?: string }
 export interface LoadedMcpConfig { servers: McpServerEntry[]; errors: string[]; sources: string[]; autoEnableCodemode?: boolean; projectConfig?: string }
@@ -40,7 +45,7 @@ export function validateMcpServerConfig(name: string, input: unknown): McpServer
     || input.timeout !== undefined && (typeof input.timeout !== 'number' || !Number.isFinite(input.timeout) || input.timeout <= 0)
     || input.toolExposure !== undefined && (!object(input.toolExposure) || Object.values(input.toolExposure).some(value => !['direct', 'codemode', 'deferred', 'hidden'].includes(String(value))))) return 'Server policy is invalid';
   if (typeof input.command === 'string' && input.command.trim() && input.url === undefined) {
-    if (input.type !== undefined && input.type !== 'stdio' || ['headers', 'auth', 'oauth'].some(key => input[key] !== undefined)) return 'Server transport options are invalid';
+    if (input.type !== undefined && input.type !== 'stdio' || ['headers', 'auth', 'oauth', 'credential', 'officialPreset'].some(key => input[key] !== undefined)) return 'Server transport options are invalid';
     if (input.args !== undefined && (!Array.isArray(input.args) || input.args.some(arg => typeof arg !== 'string')) || input.env !== undefined && !strings(input.env) || input.cwd !== undefined && typeof input.cwd !== 'string') return 'Server command arguments, environment or cwd are invalid';
     return structuredClone(input) as unknown as McpStdioServerConfig;
   }
@@ -48,6 +53,10 @@ export function validateMcpServerConfig(name: string, input: unknown): McpServer
     if (input.type !== undefined && input.type !== 'http' || ['args', 'env', 'cwd'].some(key => input[key] !== undefined)) return 'Server transport options are invalid';
     try { const url = new URL(input.url); if (!['http:', 'https:'].includes(url.protocol)) return 'Server URL must use HTTP'; } catch { return 'Server URL is invalid'; }
     if (input.headers !== undefined && !strings(input.headers) || input.auth !== undefined && (!object(input.auth) || typeof input.auth.provider !== 'string' || !input.auth.provider.trim() || Object.keys(input.auth).some(key => key !== 'provider')) || input.oauth !== undefined && !object(input.oauth)) return 'Server authentication is invalid';
+    if (input.officialPreset !== undefined && (typeof input.officialPreset !== 'string' || !input.officialPreset.trim())) return 'MCP preset is invalid';
+    if (input.credential !== undefined && (!object(input.credential) || typeof input.credential.reference !== 'string' || !input.credential.reference.trim()
+      || !['key', 'oauth-client'].includes(String(input.credential.kind)) || Object.keys(input.credential).some(key => !['kind', 'reference'].includes(key))
+      || input.auth !== undefined || (input.credential.kind === 'key' && input.oauth !== undefined))) return 'MCP credential reference is invalid';
     if (object(input.oauth)) {
       const oauth = input.oauth;
       if (Object.keys(oauth).some(key => !['clientId', 'clientSecret', 'callbackPort', 'callbackUrl', 'scope'].includes(key))
@@ -103,7 +112,7 @@ async function readSource(accepted: Map<string, Source>, path: string, scope: 'g
   const servers: McpServerEntry[] = [];
   for (const [name, raw] of Object.entries(document.mcpServers ?? {})) {
     const config = validateMcpServerConfig(name, raw);
-    if (typeof config === 'string' || scope === 'project' && 'url' in config && config.auth) {
+    if (typeof config === 'string' || scope === 'project' && 'url' in config && (config.auth || config.credential)) {
       errors.push(`${name}: ${typeof config === 'string' ? config : 'Project configuration cannot select a user model account'}`);
       const previous = accepted.get(key)?.servers.find(entry => entry.name === name);
       if (previous) servers.push(previous);

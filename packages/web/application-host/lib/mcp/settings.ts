@@ -13,14 +13,17 @@ import { parse, type ParseError } from 'jsonc-parser';
 import { object, ModelConfigurationError } from '../models/configuration.js';
 import { waitWithSignal } from '../cancellation.js';
 import { patchMcpServerDocument, type McpServerPatch, type McpDocumentWriteReceipt } from './configuration-patch.js';
+import { createOfficialMcpInstaller, officialMcpCatalog, type OfficialMcpDefinition } from './official-catalog.js';
 
 interface View { cwd: string | undefined; spec: McpAuthorityScope; scopes: Set<string>; connections: Map<string, { scope: string; handle: string }>; flows: AuthorizationFlows; closed: boolean; unwatch?: () => void }
 export function createMcpSettings(options: {
   authority: McpAuthority;
   resolveScope(cwd: string | undefined, signal: AbortSignal): Promise<McpAuthorityScope>;
   changed(): void;
+  officialCatalog?: readonly OfficialMcpDefinition[];
 }) {
   const views = new Map<string, View>();
+  const official = createOfficialMcpInstaller(options.authority, options.officialCatalog ?? officialMcpCatalog);
   const requireView = (id: unknown) => { const view = typeof id === 'string' ? views.get(id) : undefined; if (!view) throw new ModelConfigurationError('mcp-view-unavailable', 'Reload MCP settings', 409); return view; };
   const config = (view: View) => options.authority.configuration(view.spec);
   const snapshot = async (id: string): Promise<McpConfigurationSnapshot> => {
@@ -29,7 +32,7 @@ export function createMcpSettings(options: {
     requireView(id);
     const loaded = config(view), readiness = await options.authority.inspect(view.spec);
     requireView(id);
-    return { view: id, issues: loaded.errors,
+    return { view: id, issues: loaded.errors, official: official.describe(loaded),
       sources: loaded.sources.map(path => ({ path, scope: path === loaded.projectConfig ? 'project' : 'global' })),
       servers: loaded.servers.map(entry => {
         const state = readiness.servers.find(server => server.name === entry.name)!;
@@ -37,13 +40,14 @@ export function createMcpSettings(options: {
         const current = retained && !state.credentialError ? options.authority.snapshot(retained.scope, retained.handle) : undefined;
         const signInRequired = state.status === 'needs-auth' || Object.values(state.directories ?? {}).includes('needs-auth');
         const oauthEligible = mcpOAuthUrl(entry) !== undefined;
+        const officialPreset = official.ownedPreset(entry, view.spec);
         const liveTools = current?.state === 'connected' && !current.error && state.directories?.tools === 'ready' ? current.tools : undefined;
         const tools = liveTools
           ? liveTools.map(tool => ({ name: tool.name, description: tool.description ?? '', inputSchema: tool.inputSchema }))
           : directory.filter(tool => tool.server === entry.name).map(tool => ({ name: tool.tool, description: tool.description, inputSchema: tool.inputSchema }));
         return { name: entry.name, source: entry.source, ...(entry.override ? { override: entry.override } : {}), enabled: entry.config.enabled !== false,
           exposure: entry.config.exposure ?? 'codemode', status: state.status, cachedToolCount: state.cachedToolCount, connectedToolCount: state.connectedToolCount,
-          tools, toolsSource: liveTools ? 'connection' : 'cache',
+          tools, toolsSource: liveTools ? 'connection' : 'cache', ...(officialPreset ? { officialPreset } : {}),
           holdsConnection: retained !== undefined, signInRequired,
           canConnect: entry.config.enabled !== false && !state.credentialError,
           canSignIn: oauthEligible && state.hasStoredOAuthGrant !== undefined && (!state.hasStoredOAuthGrant || signInRequired),
@@ -88,7 +92,8 @@ export function createMcpSettings(options: {
     for (const [name, definition] of Object.entries(document.mcpServers ?? {})) {
       const issue = validateMcpServerConfig(name, definition);
       if (typeof issue === 'string') throw new ModelConfigurationError('mcp-config-invalid', `${name}: ${issue}`);
-      if (input.path === config(view).projectConfig && 'url' in issue && issue.auth) throw new ModelConfigurationError('mcp-project-account', 'Project configuration cannot select a user model account');
+      if (input.path === config(view).projectConfig && 'url' in issue && (issue.auth || issue.credential))
+        throw new ModelConfigurationError('mcp-project-account', 'Project configuration cannot select Host credentials.');
     }
     const result: McpConfigurationDocument = { path: input.path as string, ...await file.update(input.content, input.expectedRevision) };
     try {
@@ -133,6 +138,22 @@ export function createMcpSettings(options: {
       // saveDocument revalidates the complete resulting definition and performs the real file CAS.
       return saveDocument({ view: input.view, path: input.path, expectedRevision: input.expectedRevision, content });
     },
+    'official/install': async input => {
+      const view = requireView(input.view);
+      const result = await official.install(view.spec, () => config(view), input);
+      await options.authority.reload(view.spec);
+      options.changed();
+      return { name: result.name, snapshot: await snapshot(input.view as string) };
+    },
+    'official/remove': async input => {
+      const view = requireView(input.view);
+      await official.remove(view.spec, input);
+      const retained = view.connections.get(input.name as string);
+      if (retained) { view.connections.delete(input.name as string); view.scopes.delete(retained.scope); options.authority.closeScope(retained.scope); }
+      await options.authority.reload(view.spec);
+      options.changed();
+      return snapshot(input.view as string);
+    },
     command: async (input, signal) => {
       const view = requireView(input.view);
       if (typeof input.name !== 'string') throw new ModelConfigurationError('invalid-params', 'Select an MCP server');
@@ -156,7 +177,11 @@ export function createMcpSettings(options: {
       const view = requireView(input.view);
       if (typeof input.name !== 'string') throw new ModelConfigurationError('invalid-params', 'Select an MCP server');
       const retained = await waitWithSignal(connect(view, input.name), signal);
-      return view.flows.start(prompt => options.authority.signIn(retained.scope, retained.handle, prompt));
+      const name = input.name;
+      return view.flows.start(async prompt => {
+        await options.authority.signIn(retained.scope, retained.handle, prompt);
+        if (!view.closed && !prompt.signal?.aborted) await connect(view, name);
+      });
     },
     'authorization/read': input => requireView(input.view).flows.read(input.id as string),
     'authorization/reply': input => { if (typeof input.redirect !== 'string') throw new ModelConfigurationError('invalid-params', 'Enter the authorization callback URL'); requireView(input.view).flows.reply(input.id as string, input.redirect); return {}; },

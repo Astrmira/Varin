@@ -5,7 +5,7 @@ import { useUIStore } from "@/stores/useUIStore";
 import { requestSettingsNavigation } from "@/lib/settings/drafts";
 
 type McpSettingsSelection = {
-  mode: "new" | "server";
+  mode: "new" | "server" | "catalog";
   name?: string;
   signIn?: boolean;
 };

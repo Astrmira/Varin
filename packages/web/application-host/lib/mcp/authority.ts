@@ -8,7 +8,7 @@ import type { ValidateFunction } from 'ajv';
 import { compileToolJsonSchema } from '../models/schema.js';
 import { applyEdits, modify } from 'jsonc-parser';
 import { createMcpToolName, getMcpToolExposure, McpConfigurations, validateMcpServerConfig, mcpEnvironmentBindings, mcpEnvironmentCurrent, type LoadedMcpConfig, type McpServerEntry } from './configuration.js';
-import { McpOAuthCredentialStore, mcpCredentialPath, type McpSignInPrompt } from './auth.js';
+import { McpOAuthCredentialStore, mcpCredentialPath, type McpSignInPrompt, type McpStoredCredential } from './auth.js';
 import type { McpServerConnection, McpTransportFactory, McpDirectoryKind, McpDirectoryState } from './connection.js';
 import * as runtime from './connection.js';
 import type { McpOwnerConfig, McpOwnerConnectionSnapshot, McpOwnerEntry, McpServerOwner, McpProvenance, SourceResourceOwner } from '@varin/protocol';
@@ -1521,8 +1521,8 @@ export class McpAuthority {
     try {
       const scope = this.#scope(opened.scope), entry = scope.entries.get(name);
       if (!entry) fail('mcp-server-not-configured');
-      if (!('url' in entry.config) || entry.config.auth) return false;
-      return await this.#signOutCredentials(scope.scope, name, entry.config.url);
+      const url = runtime.mcpOAuthUrl(entry);
+      return url ? await this.#signOutCredentials(scope.scope, name, url) : false;
     } finally { this.closeScope(opened.scope); }
   }
   async #signOutCredentials(scope: McpAuthorityScope, name: string, url: string) {
@@ -1532,6 +1532,20 @@ export class McpAuthority {
     for (const candidate of this.#pool.values()) if (candidate.scope.agentDir === scope.agentDir && candidate.entry.name === name
       && candidate.connection.oauthUrl === url) this.#revoke(candidate);
     this.#changed(scopeKey(scope), { kind: 'credentials' }); return removed;
+  }
+
+  async storeCredential(scope: McpAuthorityScope, name: string, url: string, value: McpStoredCredential) {
+    const store = this.#store(scope.agentDir);
+    await store.prepare();
+    return store.addStored(name, url, value);
+  }
+
+  async removeStoredCredential(scope: McpAuthorityScope, reference: string) {
+    await this.#store(scope.agentDir).removeStored(reference);
+  }
+
+  async removeOAuthGrant(scope: McpAuthorityScope, name: string, url: string) {
+    await this.#signOutCredentials(scope, name, url);
   }
 
   async updateConfig(scopeHandle: string, name: string, patch: ConfigPatch, projectOverride = false): Promise<void> {
@@ -1604,16 +1618,14 @@ export class McpAuthority {
         if (!definition) {
           const connection = scope.connections.get(name);
           const config = entry.config;
-          // Match the SDK's OAuth selection without constructing an unneeded deferred connection.
-          const oauthUrl = 'url' in config && !config.auth
-            && !Object.keys(config.headers ?? {}).some(header => header.toLowerCase() === 'authorization') ? config.url : undefined;
+          const oauthUrl = runtime.mcpOAuthUrl(entry);
           const provider = 'url' in config ? config.auth?.provider : undefined;
           if (provider && !this.#options.credentialScope) fail('mcp-provider-credential-authority-required');
           const providerGrant = connection ? Promise.resolve(connection.providerGrant)
             : provider ? this.#options.credentialScope!(scope.scope, provider).then(value => stable(value)) : Promise.resolve(undefined);
           void providerGrant.catch(() => undefined);
           definition = { environment: mcpEnvironmentBindings(entry), scope: scope.scope, entry: freeze(structuredClone(entry)), originalConnection: connection,
-            oauthUrl, oauthGrant: connection?.oauthGrant ?? (oauthUrl ? stable(this.#store(scope.scope.agentDir).binding(name, oauthUrl) ?? null) : 'none'),
+            oauthUrl, oauthGrant: connection?.oauthGrant ?? this.#credentialGrant(scope.scope, entry),
             provider, providerGrant, references: 0, revoked: undefined };
         }
         this.#assertRetainedDefinitionCurrent(definition);
@@ -1671,8 +1683,8 @@ export class McpAuthority {
     if (definition.originalConnection?.revoked) this.#revokeDefinition(definition, definition.originalConnection.revocationReason ?? 'mcp-owner-revoked');
     if (!mcpEnvironmentCurrent(definition.environment)) this.#revokeDefinition(definition, 'mcp-credential-revoked');
     if (definition.revoked) fail(definition.revoked);
-    const { scope, entry, oauthUrl } = definition;
-    if (oauthUrl && definition.oauthGrant !== stable(this.#store(scope.agentDir).binding(entry.name, oauthUrl) ?? null)) {
+    const { scope, entry } = definition;
+    if (definition.oauthGrant !== this.#credentialGrant(scope, entry)) {
       this.#revokeDefinition(definition, 'mcp-credential-revoked'); fail('mcp-credential-revoked');
     }
     if (entry.scope !== 'extension') {
@@ -1700,7 +1712,7 @@ export class McpAuthority {
       : Boolean(Object.keys(config.env ?? {}).length);
     // Keep configured source/transport semantics, excluding credential-bearing values. Inline
     // secrets bind an accepted source version; never hash their values or probe the disk here.
-    const transport = 'url' in config ? { ...publicEntry(entry).config, auth: config.auth,
+    const transport = 'url' in config ? { ...publicEntry(entry).config, auth: config.auth, credential: config.credential,
       oauth: config.oauth ? { ...config.oauth, clientSecret: config.oauth.clientSecret === undefined ? undefined : '[credential-source]' } : undefined }
       : { ...publicEntry(entry).config, args: config.args, cwd: config.cwd, environmentNames: Object.keys(config.env ?? {}).sort() };
     // Definition identity follows its real configuration source, independently of a
@@ -1725,7 +1737,13 @@ export class McpAuthority {
       const oauthUrl = runtime.mcpOAuthUrl(entry);
       let hasStoredOAuthGrant: boolean | undefined = false;
       let credentialError: string | undefined;
-      try { hasStoredOAuthGrant = oauthUrl !== undefined && this.#store(scope.scope.agentDir).tokens(entry.name, oauthUrl) !== undefined; }
+      try {
+        const store = this.#store(scope.scope.agentDir);
+        hasStoredOAuthGrant = oauthUrl !== undefined && store.tokens(entry.name, oauthUrl) !== undefined;
+        const config = entry.config;
+        if ('url' in config && config.credential && store.stored(config.credential.reference, entry.name, config.url)?.kind !== config.credential.kind)
+          credentialError = 'The stored MCP credential is unavailable. Update the connection in Settings.';
+      }
       catch { hasStoredOAuthGrant = undefined; credentialError = 'MCP credentials are unavailable. Check the MCP credential store.'; }
       return { name: entry.name, description: entry.config.description ?? '', resourceKey: this.#resourceKey(scope, entry),
         hasDirectTools: entry.config.exposure === 'direct' || Object.values(entry.config.toolExposure ?? {}).includes('direct'), exposure: entry.config.exposure ?? 'codemode',
@@ -1758,7 +1776,14 @@ export class McpAuthority {
     let store = this.#credentials.get(agentDir); if (!store) { store = new McpOAuthCredentialStore(agentDir); this.#credentials.set(agentDir, store); } return store;
   }
   #oauthGrant(scope: McpAuthorityScope, connection: McpServerConnection): string {
-    return connection.oauthUrl ? stable(this.#store(scope.agentDir).binding(connection.name, connection.oauthUrl) ?? null) : 'none';
+    return this.#credentialGrant(scope, connection.entry);
+  }
+  #credentialGrant(scope: McpAuthorityScope, entry: McpServerEntry): string {
+    const oauthUrl = runtime.mcpOAuthUrl(entry), store = this.#store(scope.agentDir), config = entry.config;
+    const oauth = oauthUrl ? stable(store.binding(entry.name, oauthUrl) ?? null) : 'none';
+    if (!('url' in config) || !config.credential) return oauth;
+    const reference = config.credential.reference;
+    return stable([oauth, store.stored(reference, entry.name, config.url)?.kind === config.credential.kind ? reference : null]);
   }
   #toolVersion(record: ConnectionRecord, tool: McpTool): string {
     // Persisted target versions bind the declaration AND opaque credential grant, never a token.
