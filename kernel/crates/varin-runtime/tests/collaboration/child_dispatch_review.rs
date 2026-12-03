@@ -23,8 +23,8 @@ fn bot_tool_presentation_belongs_to_the_admitted_conversation_not_its_task_famil
     assert_eq!(serde_json::from_value::<LaunchMetadata>(old).unwrap().tool_presentation(), Presentation::General);
     let child = f.accept();
     let (source, proposal, mut basis) = child_context(&child);
-    // Bot-owned workers retain their owner's personalization scope.
-    basis.mode = "bot".into();
+    // A dispatch from the Bot's own conversation inherits the main Agent role.
+    basis.thread_role = "main".into();
     let ready = f.db.prepare_child(&child.operation_id, source, proposal, basis).unwrap();
     let run_id = ready.receipt.unwrap().run_id;
     let root = f.root.clone();

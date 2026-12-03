@@ -62,6 +62,7 @@ beforeEach(() => {
   const { window, document } = parseHTML('<!doctype html><html><body></body></html>');
   Object.defineProperty(window, 'location', { value: new URL('http://127.0.0.1:5181'), configurable: true });
   vi.stubGlobal('window', window); vi.stubGlobal('document', document); vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true);
+  vi.stubGlobal('Element', window.Element);
   vi.stubGlobal('requestAnimationFrame', () => 1); vi.stubGlobal('cancelAnimationFrame', () => {});
   container = document.createElement('div'); document.body.append(container); root = createRoot(container);
 });
@@ -191,10 +192,11 @@ it.each(['http://192.168.5.2:57123', null])('copies the Host-reported LAN addres
 
   await act(async () => root.render(<RemoteInstancesPage view="access" />));
   await act(async () => button('settings.remoteInstances.clientAuth.actions.addDevice').click());
-  expect(container.querySelector('aside')?.textContent).toContain(`settings.remoteInstances.clientAuth.lan.${lan ? 'listening' : 'loopback'}`);
-  const form = container.querySelector('aside form')!;
-  await act(async () => form.dispatchEvent(new window.Event('submit', { bubbles: true, cancelable: true })));
-  expect(createPairingSession).toHaveBeenCalledWith(expect.objectContaining({ includeLanCandidates: Boolean(lan) }));
+  expect(container.querySelector('aside')?.textContent).toContain(`settings.remoteInstances.clientAuth.addDevice.summary.${lan ? 'lan' : 'local'}`);
+  expect(createPairingSession).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({
+    scope: lan ? 'auto' : 'local',
+    includeLanCandidates: Boolean(lan),
+  }));
 
   const copyAddress = button('settings.remoteInstances.clientAuth.actions.copyAddress');
   if (lan) {
@@ -204,7 +206,7 @@ it.each(['http://192.168.5.2:57123', null])('copies the Host-reported LAN addres
   } else {
     expect(copyAddress).toBeUndefined();
   }
-  await act(async () => button('settings.common.actions.copyAll').click());
+  await act(async () => button('settings.remoteInstances.clientAuth.actions.copyLink').click());
   expect(fixture.copy).toHaveBeenLastCalledWith(expect.stringMatching(/^varin:\/\/connect\?/));
 });
 

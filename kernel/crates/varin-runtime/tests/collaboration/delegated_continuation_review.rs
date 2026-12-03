@@ -38,8 +38,8 @@ fn first(f: &mut Fixture) -> ChildTask {
         source.mode = SourceMode::Materialized;
     }
     let (proposal, mut basis) = context(&child, "first-context");
-    if f.db.bot_for_thread(&child.child_thread_id).unwrap().is_some() {
-        basis.mode = "bot".into();
+    if f.db.direct_bot_for_thread(&child.parent_thread_id).unwrap().is_some() {
+        basis.thread_role = "main".into();
     }
     let prepared=f.db.prepare_child(&child.execution_id, source, proposal, basis).unwrap();
     let run_ref=f.db.execution_reference(&prepared.receipt.as_ref().unwrap().run_id).unwrap();
