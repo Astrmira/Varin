@@ -24,7 +24,14 @@ export function BotActivityBanner({ bot, busy, onAction }: { bot: BotSummary; bu
     {executionStatus}
     {bot.activity?.machines.filter(machine => machine.state === 'kept-running').map(machine => <p key={machine.machineId} className="text-muted-foreground">{machine.label} · {t('settings.bots.machine.kept-running')}</p>)}
   </div>;
-  if (state === 'awake' && !bot.archived) return null;
+  if (state === 'awake' && !bot.archived) {
+    if (!bot.activity?.work.some(work => work.resume && !work.resumed)) return null;
+    return <div className="flex items-center gap-2 border-b border-border px-4 py-3 typography-meta" role="status">
+      <Icon name="history" className="size-4" />
+      <span className="flex-1">{t('settings.bots.resumePending')}</span>
+      <Button size="sm" variant="outline" disabled={busy} onClick={() => onAction('retry')}>{t('settings.bots.resumePendingRetry')}</Button>
+    </div>;
+  }
   const label = bot.archived ? 'settings.bots.archived' : state === 'sleeping' ? 'settings.bots.sleeping'
     : state === 'waking' ? 'settings.bots.waking' : state === 'sleep-failed' ? 'settings.bots.sleepFailed'
       : state === 'wake-failed' ? 'settings.bots.wakeFailed' : 'settings.bots.asleep';

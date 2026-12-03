@@ -3515,6 +3515,7 @@ export interface DelegatedExecution {
   child_branch_id: string;
   project_id: string | null;
   trigger: DelegatedExecutionTrigger;
+  dispatch_thread_role?: 'main' | 'worker';
   input: unknown;
   configuration: unknown;
   selected_profile: ChildSelectedProfile;

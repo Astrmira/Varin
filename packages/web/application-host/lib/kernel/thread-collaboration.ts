@@ -791,16 +791,14 @@ export class ThreadCollaboration {
         const identity: ThreadIdentity = { runtime: 'agent', threadId: child.child_thread_id, branchId: child.child_branch_id };
         const checkpoint = child.trigger.kind !== 'dispatch' ? await runtime.context(child.child_branch_id, signal) : null;
         if (child.trigger.kind !== 'dispatch' && (!checkpoint || !prepareContext.forSource)) throw new Error('Continuation context provenance is unavailable');
-        const context = await waitWithSignal(checkpoint
-          ? prepareContext.forSource!(checkpoint, source, signal)
-          : (async () => {
-              // An Agent a Bot dispatches directly is an ordinary main Agent; only the Bot's own
-              // conversations use Bot context. Execution ownership still follows the ancestry.
-              const parentThread = await runtime.thread(child.parent_thread_id, signal);
-              const botDispatched = Boolean(parentThread.bot_id && !parentThread.parent_thread_id);
-              return prepareContext(identity, source, { mode: 'agent', threadRole: botDispatched ? 'main' : 'worker',
-                userFacing: botDispatched, projectId: child.project_id, childProfile: child.selected_profile }, signal);
-            })(), signal);
+        const prepare = () => {
+          if (checkpoint) return prepareContext.forSource!(checkpoint, source, signal);
+          const threadRole = child.dispatch_thread_role;
+          if (!threadRole) throw new Error('Dispatch context role is unavailable');
+          return prepareContext(identity, source, { mode: 'agent', threadRole,
+            projectId: child.project_id, childProfile: child.selected_profile }, signal);
+        };
+        const context = await waitWithSignal(prepare(), signal);
         let inputPreparation: InputResourcePreparation | undefined;
         if (child.trigger.kind === 'user_continuation' && !child.input_prepared) {
           const input = child.input as { text?: unknown } | string;

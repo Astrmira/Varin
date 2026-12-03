@@ -374,7 +374,6 @@ impl Catalog {
                 let old = self.operation(&work)?;
                 let previous = intent(&old)?;
                 if previous.mode == MemoryWorkMode::Automatic
-                    && !state(&old)?.consumed
                     && previous.claims.iter().any(|a| {
                         p.claims
                             .iter()
@@ -446,7 +445,7 @@ impl Catalog {
         Ok(id)
     }
     pub fn memory_work_ids(&self, scope: &str) -> Result<Vec<String>> {
-        let mut query = self.db.prepare("SELECT id FROM operations WHERE json_extract(body,'$.intent.kind')=?1 AND json_extract(body,'$.intent.scopeId')=?2 AND json_extract(body,'$.result.value.consumed')=0 ORDER BY rowid")?;
+        let mut query = self.db.prepare("SELECT id FROM operations WHERE json_extract(body,'$.intent.kind')=?1 AND json_extract(body,'$.intent.scopeId')=?2 AND json_extract(body,'$.result.value.consumed')=0 AND coalesce(json_extract(body,'$.result.value.consumerFailed'),0)=0 ORDER BY rowid")?;
         let rows = query
             .query_map(params![WORK_KIND, scope], |r| r.get(0))?
             .collect::<std::result::Result<_, _>>()?;
@@ -666,6 +665,7 @@ impl Catalog {
                     "UPDATE branches SET active_run=NULL WHERE id=?1",
                     [&run.branch_id],
                 )?;
+                tx.execute("DELETE FROM bot_run_holds WHERE run_id=?1", [&run.id])?;
                 for name in ["decision", "generation"] {
                     let key = stage(&work.id, name);
                     let mut op: Operation = record(&tx, "operations", &key)?;
@@ -690,6 +690,7 @@ impl Catalog {
                     "UPDATE branches SET active_run=NULL WHERE id=?1",
                     [&run.branch_id],
                 )?;
+                tx.execute("DELETE FROM bot_run_holds WHERE run_id=?1", [&run.id])?;
                 for name in ["decision", "generation"] {
                     let key = stage(&work.id, name);
                     let mut op: Operation = record(&tx, "operations", &key)?;

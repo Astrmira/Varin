@@ -61,7 +61,7 @@ fn an_existing_catalog_starts_with_inherited_models_and_keeps_each_choice_on_reo
         db.create_thread("thread", "main").unwrap();
         db.create_thread("other", "second").unwrap();
         crate::catalog::external::inputs::restore_legacy_layout(&db.db);
-        db.db.execute_batch("DROP TABLE thread_model_preferences; PRAGMA user_version=101").unwrap();
+        db.db.execute_batch("DROP TABLE extension_effect_rules; DROP TABLE thread_model_preferences; PRAGMA user_version=101").unwrap();
     }
     let mut db = fixture.open();
     assert!(db.inspect_thread("thread").unwrap().get("model_preference").is_none());

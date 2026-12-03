@@ -3184,6 +3184,8 @@ export const settingsDict = {
   'settings.bots.wake': "Wake",
   'settings.bots.sleepRetry': "Retry sleep",
   'settings.bots.wakeContinue': "Wake and continue",
+  'settings.bots.resumePending': "Some earlier tasks are still waiting to resume.",
+  'settings.bots.resumePendingRetry': "Check again",
   'settings.bots.sleeping': "Putting bot to sleep…",
   'settings.bots.waking': "Waking bot…",
   'settings.bots.asleep': "This bot is asleep",

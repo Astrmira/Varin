@@ -4,7 +4,7 @@ import { join } from "node:path";
 import { createHash, randomUUID } from "node:crypto";
 import { THINKING_LEVELS } from '@varin/protocol';
 import type { KernelClient, KernelScopedClient } from "../kernel/kernel-client.js";
-import type { BotExecutionGate, KernelRecordResult } from "../kernel/protocol.generated.js";
+import type { BotExecutionGate, BotScopeResume, KernelRecordResult } from "../kernel/protocol.generated.js";
 import { HarnessServiceError } from "../service-error.js";
 import { createBotOrganization } from './bot-organization.js';
 import { createBotAppearances } from './bot-appearances.js';
@@ -49,6 +49,7 @@ export interface BotLifecycleRuntime {
   stopScope(bot: BotSummary): Promise<BotActivity["execution"] | void>;
   machine(bot: BotSummary, machine: BotSleepMachine, waking: boolean): Promise<BotSleepMachine>;
   prepareWake(bot: BotSummary): Promise<void>;
+  resumeScope(bot: BotSummary): Promise<BotScopeResume>;
   resume(bot: BotSummary, work: BotSleepWork): Promise<void>;
   awakened(bot: BotSummary): Promise<void>;
 }
@@ -224,15 +225,12 @@ export function createBotService(options: BotServiceOptions): BotService {
     return record;
   };
 
-  const permitted = (bot: BotSummary): boolean => !bot.archived && !bot.deletion && (!bot.activity || bot.activity.state === "awake"
-    || (bot.activity.state === "waking" && bot.activity.readyToResume === true && operations.has(bot.id)));
+  const permitted = (bot: BotSummary): boolean =>
+    !bot.archived && !bot.deletion && (!bot.activity || bot.activity.state === "awake");
   const publishExecutionGate = async (record: KernelRecordResult): Promise<void> => {
     if (!options.publishExecutionGate) return;
     const bot = toSummary(record);
     if (!bot) throw new HarnessServiceError("failed", `Bot profile format is unsupported or malformed; its data has been preserved: ${record.recordId}`);
-    // A saved waking receipt cannot reopen this executor epoch. Reconciliation
-    // checkpoints readiness=false before the new lifecycle owner resumes its work.
-    if (bot.activity?.state === "waking" && bot.activity.readyToResume && !operations.has(bot.id)) return;
     await options.publishExecutionGate({ botId:bot.id, profileRevision:record.recordRevision,
       activityOperationId:bot.activity?.operationId ?? null, permitted:permitted(bot) });
   };
@@ -415,15 +413,38 @@ export function createBotService(options: BotServiceOptions): BotService {
         ? { deletion: { ...current.deletion, error: activity.error } } : {}),
     });
   });
+  const pendingResume = (work: BotSleepWork) => work.resume && !work.resumed;
+  const resumeWork = async (runtime: BotLifecycleRuntime, bot: BotSummary, activity: BotActivity) => {
+    const { blockedRunIds } = await runtime.resumeScope(bot);
+    const blocked = new Set(blockedRunIds);
+    let changed = false;
+    for (const work of activity.work) {
+      if (disposed) return;
+      if (!pendingResume(work) || blocked.has(work.runId)) continue;
+      try {
+        await runtime.resume(bot, work);
+        work.resumed = true;
+        changed = true;
+      } catch (error) {
+        options.onError?.(error);
+      }
+    }
+    if (changed) await checkpoint(bot.id, activity);
+  };
   const runLifecycle = async (botId: string): Promise<void> => {
     let bot = await get(botId);
     if (disposed || !bot) return;
     if (bot.deletion && bot.activity?.state === 'asleep') { await removeStoppedBot(bot); return; }
-    if (!bot.activity || !["sleeping", "waking"].includes(bot.activity.state)) return;
+    if (!bot.activity) return;
     const activity = structuredClone(bot.activity);
+    const runtime = options.lifecycle?.();
+    if (activity.state === "awake") {
+      if (runtime && permitted(bot) && activity.work.some(pendingResume)) await resumeWork(runtime, bot, activity);
+      return;
+    }
+    if (activity.state !== "sleeping" && activity.state !== "waking") return;
     const waking = activity.state === "waking";
     try {
-      const runtime = options.lifecycle?.();
       if (!runtime) throw new Error("Bot lifecycle runtime is unavailable");
       if (!waking && !activity.planned) {
         activity.work = await runtime.planWork(bot);
@@ -472,29 +493,26 @@ export function createBotService(options: BotServiceOptions): BotService {
         }
         return;
       }
-      if (waking) {
-        await runtime.prepareWake(bot);
-        activity.readyToResume = true;
-        bot = await checkpoint(botId, activity);
-        for (const work of [...activity.work.filter((item) => item.threadId), ...activity.work.filter((item) => !item.threadId)]) {
-          if (disposed) return;
-          if (!work.resume || work.resumed) continue;
-          await runtime.resume(bot, work);
-          work.resumed = true;
-          bot = await checkpoint(botId, activity);
-        }
-      }
+      if (waking) await runtime.prepareWake(bot);
       if (disposed) return;
       activity.state = waking ? "awake" : "asleep";
       activity.error = null;
+      if (waking) {
+        delete activity.readyToResume;
+        delete activity.execution;
+      }
       bot = await checkpoint(botId, activity);
-      if (waking) await runtime.awakened(bot);
-      else if (bot.deletion) await removeStoppedBot(bot);
+      if (!waking && bot.deletion) await removeStoppedBot(bot);
     } catch (error) {
       if (disposed) return;
       activity.state = waking ? "wake-failed" : "sleep-failed";
       activity.error = error instanceof Error ? error.message : String(error);
       await checkpoint(botId, activity);
+      return;
+    }
+    if (waking) {
+      await runtime!.awakened(bot);
+      await resumeWork(runtime!, bot, activity);
     }
   };
   const launch = (botId: string): void => {
@@ -681,11 +699,13 @@ export function createBotService(options: BotServiceOptions): BotService {
           await remove(bot.id).catch(error => options.onError?.(error));
           continue;
         }
-        if (bot.activity?.state === 'waking' && !operations.has(bot.id)) {
+        if (bot.activity && !operations.has(bot.id) && (bot.activity.state === 'waking'
+          || bot.activity.state === 'wake-failed' && bot.activity.readyToResume === true)) {
           const activity = structuredClone(bot.activity);
-          activity.readyToResume = false;
-          // A saved readiness receipt predates this Host restart. Reinspect the
-          // real guest before admitting any continuation in the new process.
+          activity.state = 'waking';
+          activity.error = null;
+          delete activity.readyToResume;
+          // Reinspect the guests when resuming an unfinished wake in a new Host.
           for (const machine of activity.machines) {
             if (machine.state === 'ready' || machine.state === 'starting') machine.state = 'stopped';
           }

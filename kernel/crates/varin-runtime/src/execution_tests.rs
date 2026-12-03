@@ -2830,7 +2830,7 @@ fn binding_preparation_control_case(graph: bool, sleeping: bool) {
         assert!(run.waiting_on.as_deref().unwrap().starts_with("execution-recovery:"));
         owner.publish_bot_gate(BotGate { bot_id: "bot".into(), profile_revision: 3,
             activity_operation_id: Some("original-sleep".into()), permitted: true }).unwrap();
-        let resumed = owner.resume_bot_scope(&BotSuspension { profile_revision: 3, ..suspension }).unwrap();
+        let resumed = owner.resume_bot_scope(&BotSuspension { profile_revision: 3, ..suspension }, &Default::default()).unwrap();
         assert_eq!(resumed.resumed_run_ids, vec![run_id]);
         assert!(resumed.blocked_run_ids.is_empty());
     }

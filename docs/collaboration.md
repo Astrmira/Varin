@@ -45,6 +45,8 @@ The lead agent coordinates goals, delegates focused work, and judges overall del
 
 ## File Sources, Isolation & Code Exchange
 
+Without a file source, a default native dispatch delegates source-independent tools. Explicitly selecting a tool that requires files calls for a source or a supported deferred file route.
+
 `workMode` is chosen per dispatch (independent of role/model/tools):
 
 | `workMode` | Behavior |

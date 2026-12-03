@@ -43,6 +43,7 @@ export interface BotActivity {
   operationId: string;
   planned: boolean;
   machinesPlanned?: boolean;
+  /** Read older profiles whose wake was interrupted after resource readiness. */
   readyToResume?: boolean;
   wakeAttempt?: number;
   work: BotSleepWork[];

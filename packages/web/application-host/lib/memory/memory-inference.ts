@@ -271,7 +271,8 @@ export function createMemoryInference(options: {
       const response = object(state(op).response);
       const provider = object(response.providerOutput);
       if (provider.finishReason !== 'stop' || typeof response.text !== 'string' || !response.text.trim())
-        fail('memory-work-failed', 'The original memory generation was incomplete. Its text and usage were retained.');
+        fail(work.mode === 'automatic' ? 'memory-work-invalid-output' : 'memory-work-failed',
+          'The original memory generation was incomplete. Its text and usage were retained.');
       return response.text as string;
     };
     // Read completed original output before consulting today's model selection or credential configuration.

@@ -60,7 +60,7 @@ fn bot_plan_fixture() -> Fixture {
         instruction_sources: vec![],
         memory_checkpoint: None,
     };
-    let basis = serde_json::from_value(json!({"mode":"bot","threadRole":"worker",
+    let basis = serde_json::from_value(json!({"mode":"agent","threadRole":"main",
         "revision":0,"configurationDigest":"bot-plan-child","memorySnapshot":{"revision":0,"memories":[]},
         "threadId":child.child_thread_id,"projectId":child.project_id,
         "originalSections":[{"name":"preamble","content":"Bot plan child"}],"instructionSources":[]})).unwrap();
@@ -917,10 +917,9 @@ fn bot_child_plan_keeps_actual_identity_and_source_permissions_for_both_origins(
             db.bot_for_thread(&f.run.thread_id).unwrap().as_deref(),
             Some("plan-bot")
         );
-        assert_eq!(
-            db.run_context_scope(&f.run.id).unwrap().unwrap().mode,
-            "bot"
-        );
+        let scope = db.run_context_scope(&f.run.id).unwrap().unwrap();
+        assert_eq!(scope.mode, "agent");
+        assert_eq!(scope.thread_role, "main");
         for q in owner.queries.iter().filter(|q| q["action"] == "mutate") {
             let operation = db
                 .operation(q["origin"]["operationId"].as_str().unwrap())

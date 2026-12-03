@@ -85,6 +85,10 @@ fn work_uses_its_own_run_and_exact_source_claim_without_a_conversation_or_goal()
         db.admit_inference_generation(&request, body).is_err(),
         "automatic generation requires original decision"
     );
+    change(&mut db, &id, &p.execution_owner, MemoryWorkAction::Reject).unwrap();
+    assert!(!db.memory_work_ids("bot:original").unwrap().contains(&id));
+    assert!(db.capture_memory_work(&id).unwrap().load().unwrap().consumer_failed);
+    admit(&mut db, &admission("retry-same-range", MemoryWorkMode::Automatic, 0));
 }
 #[test]
 fn recovery_is_read_only_until_explicit_claim_and_old_owner_is_fenced() {

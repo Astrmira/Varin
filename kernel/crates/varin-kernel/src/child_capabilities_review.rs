@@ -446,6 +446,16 @@ fn absent_source_defaults_derive_from_frozen_declarations_but_explicit_domain_to
             .unwrap();
     selected.catalog.native_capabilities = descriptors();
     let mut input = f.input.clone();
+    selected.frozen.allowed_delegation.push(get("process_spawn"));
+    input.tools = None;
+    input.work_mode = None;
+    let (_, tools) = crate::collaboration::resolve_selection(&selected, &input).unwrap();
+    assert!(tools.iter().any(|tool| tool.name == "wait_child"));
+    assert!(!tools.iter().any(|tool| tool.name == "process_spawn"));
+    input.tools = Some(vec!["process_spawn".into()]);
+    assert!(crate::collaboration::resolve_selection(&selected, &input)
+        .unwrap_err().message.contains("require a file source"));
+    selected.frozen.allowed_delegation.retain(|tool| tool.name != "process_spawn");
     for (id, member, mode) in [
         (
             "worker",

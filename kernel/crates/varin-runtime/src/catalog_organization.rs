@@ -2204,21 +2204,30 @@ impl Catalog {
             thread_id, branch_id, None, principal, placement, defaults,
         )
     }
+    /// A present request principal is exact, including public null. Only trusted
+    /// background callers may omit it to resolve the existing thread or Host owner.
     pub fn create_bot_thread_with_organization_defaults(
         &mut self,
         thread_id: &str,
         branch_id: &str,
         bot_id: &str,
-        principal: Option<&str>,
+        principal: Option<Option<&str>>,
         placement: Option<Placement>,
         defaults: Option<CreationDefaults>,
     ) -> Result<()> {
-        let principal = bot::creation_principal(&self.db, thread_id, principal)?;
+        let background_principal;
+        let principal = match principal {
+            Some(principal) => principal,
+            None => {
+                background_principal = bot::creation_principal(&self.db, thread_id, None)?;
+                background_principal.as_deref()
+            }
+        };
         self.create_thread_owned_with_defaults(
             thread_id,
             branch_id,
             Some(bot_id),
-            principal.as_deref(),
+            principal,
             placement,
             defaults,
         )

@@ -163,11 +163,9 @@ const takePrefix = (text: string, start: number, capacity: number): number => {
   return end - start;
 };
 
-/**
- * Model output that does not parse as the organizer envelope is a transport/
- * prompt failure — return null so the range marks `failed` and retries rather
- * than advancing the cursor over material that was never judged.
- */
+const invalidOrganizerOutput = (message: string) =>
+  new MemoryInferenceError("memory-work-invalid-output", message, "new_attempt");
+
 const parseProposals = (text: string): OrganizerProposal[] | null => {
   const trimmed = text.trim();
   const start = trimmed.indexOf("{");
@@ -612,6 +610,14 @@ export function createMemoryOrganizer(deps: MemoryOrganizerDeps) {
       await putProgress(store, unit.key, row.status === "prepared" ? "prepared" : "failed", { lastError });
     }
   };
+  const settlePreparationFailure = async (store: KnowledgeStore, work: MemoryWork<OrganizerRecipe>, error: unknown) => {
+    await recordWorkError(store, work.recipe.units, error, work.workId);
+    // Only a deterministically invalid result can release the original claims.
+    // The kernel still requires the original request's stop receipt.
+    if (error instanceof MemoryInferenceError && error.code === "memory-work-invalid-output") {
+      await deps.getInference().reject(work);
+    }
+  };
   const commitPrepared = async (store: KnowledgeStore, scopeId: string, preparedUnits: Array<{
     unit: OrganizerUnit;
     proposals: OrganizerPreparedProposal[];
@@ -708,19 +714,19 @@ export function createMemoryOrganizer(deps: MemoryOrganizerDeps) {
       work = generated.work;
       const narrated = parseProposals(generated.text);
       if (narrated === null)
-        throw new MemoryInferenceError("memory-work-failed", "Memory organizer output is not a parseable proposals envelope");
+        throw invalidOrganizerOutput("Memory organizer output is not a parseable proposals envelope");
       for (const unit of judged)
         await assertSourceCurrent(store, scopeId, unit, recipe.budget.unitChars);
       const byUnit = new Map<string, OrganizerPreparedProposal[]>();
       for (const proposal of narrated) {
         const unit = judged[Number(proposal.sources[0]!.source.slice(1))];
         if (!unit)
-          throw new Error("Memory organizer referenced an unknown source");
+          throw invalidOrganizerOutput("Memory organizer referenced an unknown source");
         if (!ownerFor(proposal.scope, scopeId))
-          throw new Error("Memory organizer referenced an unrelated owner scope");
+          throw invalidOrganizerOutput("Memory organizer referenced an unrelated owner scope");
         if (proposal.action !== "new" && (proposal.scope !== "bot"
           || !recipe.presented.some((item) => item.scope === 'bot' && item.id === proposal.target))) {
-          throw new Error("Memory organizer referenced a target outside its presented candidates");
+          throw invalidOrganizerOutput("Memory organizer referenced a target outside its presented candidates");
         }
         const list = byUnit.get(unit.key) ?? [];
         const target = proposal.target === undefined ? undefined
@@ -729,7 +735,7 @@ export function createMemoryOrganizer(deps: MemoryOrganizerDeps) {
         let assistantSource = false;
         const spans = proposal.sources.flatMap(citation => {
           const cited = judged[Number(citation.source.slice(1))];
-          if (!cited) throw new Error('Memory organizer referenced an unknown source');
+          if (!cited) throw invalidOrganizerOutput('Memory organizer referenced an unknown source');
           const matches = (cited.source.spans ?? []).flatMap((span, index) => {
             const raw = cited.source.runId ? cited.texts.at(-1)! : cited.texts[index]!;
             const text = raw.replace(/^\[[^\]]*\] /u, '');
@@ -739,10 +745,10 @@ export function createMemoryOrganizer(deps: MemoryOrganizerDeps) {
             assistantSource ||= raw.startsWith('[assistant] ');
             return [{ ...span, start: span.start + offset, end: span.start + offset + citation.quote.length }];
           });
-          if (matches.length !== 1) throw new Error('Memory organizer quote must identify one exact source passage');
+          if (matches.length !== 1) throw invalidOrganizerOutput('Memory organizer quote must identify one exact source passage');
           return matches;
         });
-        if (proposal.nature === 'instruction' && !userSource) throw new Error('Only a user passage can establish an instruction');
+        if (proposal.nature === 'instruction' && !userSource) throw invalidOrganizerOutput('Only a user passage can establish an instruction');
         if (assistantSource && (proposal.nature === 'preference' || proposal.nature === 'instruction')) continue;
         list.push({
           action: proposal.action,
@@ -814,7 +820,9 @@ export function createMemoryOrganizer(deps: MemoryOrganizerDeps) {
         return;
       if (!existingStore && deps.hasNativeSources && !await deps.hasNativeSources(scopeId)) return;
       const inference = deps.getInference();
-      const pending = (await inference.list<OrganizerRecipe & { kind?: string }>(scopeId)).filter(work => work.recipe.kind !== 'maintenance' && work.mode === "automatic" && !work.consumed);
+      const pendingWork = async () => (await inference.list<OrganizerRecipe & { kind?: string }>(scopeId))
+        .filter(work => work.recipe.kind !== "maintenance" && work.mode === "automatic" && !work.consumed && !work.consumerFailed);
+      const pending = await pendingWork();
       const store = existingStore ?? await deps.storeForScopeId(scopeId);
       if (!store)
         return;
@@ -823,14 +831,14 @@ export function createMemoryOrganizer(deps: MemoryOrganizerDeps) {
           await prepareWork(store, scopeId, work);
         }
         catch (error) {
-          await recordWorkError(store, work.recipe.units, error, work.workId);
+          await settlePreparationFailure(store, work, error);
           report(error);
         }
         if (disposed || suspendedScopes.has(scopeId))
           return;
       }
       // Reservations only affect their exact source revision/range, never another Bot/source.
-      const unresolved = (await inference.list<OrganizerRecipe & { kind?: string }>(scopeId)).filter(work => work.recipe.kind !== 'maintenance' && work.mode === "automatic" && !work.consumed);
+      const unresolved = await pendingWork();
       reservedSources.set(scopeId, unresolved.flatMap(work => work.recipe.units.flatMap(unit => unit.source.spans ?? [])));
       const binding = await modelForScope(settings, scopeId);
       if (!binding)
@@ -922,7 +930,7 @@ export function createMemoryOrganizer(deps: MemoryOrganizerDeps) {
         await prepareWork(store, scopeId, work);
       }
       catch (error) {
-        await recordWorkError(store, freshUnits, error, work.workId);
+        await settlePreparationFailure(store, work, error);
         throw error;
       }
       // One final metadata/coverage pass commits the frozen scan boundary after all its

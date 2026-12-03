@@ -266,7 +266,7 @@ fn reused_delegated_execution_reports_to_its_actual_requester_branch_not_origina
         key:"first-requester-context".into(),branch_id:child.child_branch_id.clone(),through_id:None,expected_revision:0,
         summary:String::new(),effective_system_prompt:"Frozen worker instructions".into(),instruction_sources:vec![],memory_checkpoint:None,
     };
-    let basis=serde_json::from_value(json!({"mode":"bot","threadRole":"worker","revision":1,"configurationDigest":"frozen-worker",
+    let basis=serde_json::from_value(json!({"mode":"agent","threadRole":"main","revision":1,"configurationDigest":"frozen-worker",
         "memorySnapshot":{"revision":0,"memories":[]},"threadId":child.child_thread_id,"projectId":child.project_id,
         "originalSections":[{"name":"system","content":"Frozen worker instructions"}],"instructionSources":[]})).unwrap();
     let child=f.db.prepare_child(&child.execution_id,source,proposal,basis).unwrap();

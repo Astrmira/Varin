@@ -297,6 +297,9 @@ mod tests;
 /// released layout. Production preflight must continue rejecting relabeled mixed schemas.
 #[cfg(test)]
 pub(crate) fn remove_read_views_for_legacy_fixture(db: &Connection) {
+    // Format 105 adds this projection of deferred operations. Relabelled
+    // fixtures for earlier formats have to rebuild it during the upgrade.
+    db.execute_batch("DROP TABLE IF EXISTS extension_effect_rules;").unwrap();
     let has_column = |table: &str, column: &str| -> bool {
         db.query_row("SELECT EXISTS(SELECT 1 FROM pragma_table_info(?1) WHERE name=?2)",
             params![table,column], |row| row.get(0)).unwrap()

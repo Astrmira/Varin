@@ -401,6 +401,23 @@ describe("memory organizer (BC2)", () => {
     expect(calls.filter(call => call.method === 'generate')).toHaveLength(1);
     expect(await store.listKnowledge({})).toEqual([]);
   });
+  it('rejects a completed generation with a missing quote and allows a new attempt for the same source', async () => {
+    const store = await setup();
+    organizeText = proposal('Text absent from the conversation');
+    const org = organizer(memory());
+    org.noteScope('bot:ws-1');
+    await settled(store);
+    const original = [...inferenceWorks.values()][0]!;
+    expect(original.consumerFailed).toBe(true);
+    expect(await store.listKnowledge({})).toEqual([]);
+
+    organizeText = proposal(materials[0]!.text);
+    org.retryScope('bot:ws-1');
+    await wait(async () => (await store.listKnowledge({ activeOnly: true })).length === 1);
+    const requests = calls.filter(call => call.method === 'generate');
+    expect(requests).toHaveLength(2);
+    expect(requests[1]!.params.workId).not.toBe(original.workId);
+  });
   it('does not publish stale proposals after a human memory change during generation', async () => {
     const store = await setup(); const service = memory();
     const target = (await service.remember(owner, { content: 'PostgreSQL catalog choice', trigger: 'PostgreSQL' })).item;

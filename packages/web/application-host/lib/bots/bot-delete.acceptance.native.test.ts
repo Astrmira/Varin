@@ -19,7 +19,8 @@ it('deletes Bot catalog and private resources through the release kernel without
   const adapter = new KernelStorageAdapter({ client, hostId: 'bot-delete', storageRoot: path.join(root, 'kernel'), resolveWorkspaceRoot: async () => dataDir });
   await mkdir(dataDir);
   const lifecycle: BotLifecycleRuntime = { planWork: async () => [], planMachines: async () => [], stop: async () => {},
-    stopScope: async () => {}, machine: async (_bot, machine) => machine, prepareWake: async () => {}, resume: async () => {}, awakened: async () => {} };
+    stopScope: async () => {}, machine: async (_bot, machine) => machine, prepareWake: async () => {},
+    resumeScope: async () => ({ resumedRunIds: [], blockedRunIds: [] }), resume: async () => {}, awakened: async () => {} };
   const service = createBotService({ client, hostId: 'bot-delete', dataDir, agent: { ensureEntry: async bot => bot.entry, recentSession: async () => null, model: async bot => bot.model, listWork: async () => [], listSessions: async () => [], createSession: async () => { throw new Error('No session in this fixture'); } }, lifecycle: () => lifecycle,
     publishExecutionGate: gate => client.agentRuntimeRequest('runtime.bot.gate.publish', gate),
     removeData: createBotDataCleanup({ dataDir, hostId: 'bot-delete', deleteAgentScope: async bot => {

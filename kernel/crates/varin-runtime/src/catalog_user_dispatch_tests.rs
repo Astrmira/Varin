@@ -166,7 +166,8 @@ pub(super) fn start_child(
         instruction_sources: vec![],
         memory_checkpoint: None,
     };
-    let basis=serde_json::from_value(json!({"mode":if db.bot_for_thread(&child.child_thread_id).unwrap().is_some(){"bot"}else{"agent"},"threadRole":"worker","revision":1,"configurationDigest":"original-worker","memorySnapshot":{"revision":0,"memories":[]},"threadId":child.child_thread_id,"projectId":null,"originalSections":[{"name":"system","content":"Frozen worker instructions"}],"instructionSources":[]})).unwrap();
+    let role=if db.direct_bot_for_thread(&child.parent_thread_id).unwrap().is_some(){"main"}else{"worker"};
+    let basis=serde_json::from_value(json!({"mode":"agent","threadRole":role,"revision":1,"configurationDigest":"original-worker","memorySnapshot":{"revision":0,"memories":[]},"threadId":child.child_thread_id,"projectId":null,"originalSections":[{"name":"system","content":"Frozen worker instructions"}],"instructionSources":[]})).unwrap();
     let prepared = db
         .capture_child_preparation(&child.execution_id, None, proposal, basis)
         .unwrap()

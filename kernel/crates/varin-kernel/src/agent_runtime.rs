@@ -2562,7 +2562,7 @@ fn dispatch(catalog: &mut Catalog, method: &str, params: Value) -> Result<Value,
     }
     if method == "runtime.bot.thread.create" {
         let p: BotThreadCreateParams = serde_json::from_value(params)?;
-        catalog.create_bot_thread_with_organization_defaults(&p.thread_id, &p.branch_id, &p.bot_id, p.principal_id.as_ref().and_then(|value| value.0.as_deref()), p.organization, p.creation_defaults).map_err(domain)?;
+        catalog.create_bot_thread_with_organization_defaults(&p.thread_id, &p.branch_id, &p.bot_id, p.principal_id.as_ref().map(|value| value.0.as_deref()), p.organization, p.creation_defaults).map_err(domain)?;
         return Ok(json!({"threadId":p.thread_id,"branchId":p.branch_id}));
     }
 

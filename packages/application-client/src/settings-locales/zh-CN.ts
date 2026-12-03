@@ -3191,6 +3191,8 @@ export const settingsDict = {
   'settings.bots.wake': "唤醒",
   'settings.bots.sleepRetry': "重试休眠",
   'settings.bots.wakeContinue': "唤醒并继续",
+  'settings.bots.resumePending': "部分旧任务仍在等待接续。",
+  'settings.bots.resumePendingRetry': "重新检查",
   'settings.bots.sleeping': "正在休眠…",
   'settings.bots.waking': "正在唤醒…",
   'settings.bots.asleep': "此 Bot 已休眠",

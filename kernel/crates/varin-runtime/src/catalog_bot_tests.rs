@@ -23,6 +23,28 @@ fn bot_submit(db: &mut Catalog) -> Receipt {
 }
 
 #[test]
+fn bot_session_creation_preserves_explicit_anonymous_and_background_identity() {
+    let f = Fixture::new();
+    let mut db = f.open();
+    db.publish_bot_gate(gate(1, true)).unwrap();
+    db.initialize_principals("usr_owner", false).unwrap();
+    for (thread, branch, principal) in [
+        ("anonymous", "anonymous-main", Some(None)),
+        ("private", "private-main", Some(Some("usr_signed_in"))),
+        ("background", "background-main", None),
+    ] {
+        db.create_bot_thread_with_organization_defaults(thread, branch, "bot", principal, None, None)
+            .unwrap();
+    }
+    assert_eq!(db.thread_principal("anonymous").unwrap(), None);
+    assert_eq!(db.thread_principal("private").unwrap().as_deref(), Some("usr_signed_in"));
+    assert_eq!(db.thread_principal("background").unwrap().as_deref(), Some("usr_owner"));
+    assert!(db.create_bot_thread_with_organization_defaults(
+        "private", "private-main", "bot", Some(None), None, None
+    ).is_err());
+}
+
+#[test]
 fn recent_bot_session_follows_durable_visible_activity() {
     let f = Fixture::new();
     let mut db = f.open();
@@ -125,7 +147,7 @@ fn bot_gate_reopen_preserves_original_wait_trigger_and_revalidates_epoch() {
     db.publish_bot_gate(gate(2, false)).unwrap();
     assert_eq!(record::<Wait>(&db.db, "waits", &wait.id).unwrap(), fired);
     db.publish_bot_gate(gate(3, true)).unwrap();
-    let resumed = db.resume_bot_scope(&suspension(3)).unwrap();
+    let resumed = db.resume_bot_scope(&suspension(3), &Default::default()).unwrap();
     assert_eq!(resumed.resumed_run_ids, vec![r.run_id.clone()]);
     assert_eq!(record::<Wait>(&db.db, "waits", &wait.id).unwrap(), fired);
     assert_eq!(db.pending_resumptions().unwrap(), vec![wait.id]);
@@ -161,7 +183,7 @@ fn bot_suspend_preserves_prepared_candidate_until_original_recovery_closes_it() 
     assert_eq!(db.model_step("model-1").unwrap(), before);
     assert!(!db.run(&r.run_id).unwrap().cancel_requested);
     db.publish_bot_gate(gate(3, true)).unwrap();
-    db.resume_bot_scope(&suspension(3)).unwrap();
+    db.resume_bot_scope(&suspension(3), &Default::default()).unwrap();
     let _ = db
         .prepare_recovered_execution(
             &r.run_id,
@@ -336,7 +358,10 @@ fn bot_child_source_publication_obeys_derived_parent_gate() {
         instruction_sources: vec![],
         memory_checkpoint: None,
     };
-    let basis:crate::catalog::personalization::PersonalizationBasis=serde_json::from_value(json!({"mode":"bot","threadRole":"worker","revision":0,"configurationDigest":"original","memorySnapshot":{"revision":0,"memories":[]},"threadId":child.child_thread_id,"projectId":child.project_id,"originalSections":[{"name":"preamble","content":"original child"}],"instructionSources":[]})).unwrap();
+    let basis:crate::catalog::personalization::PersonalizationBasis=serde_json::from_value(json!({"mode":"agent","threadRole":"main","revision":0,"configurationDigest":"original","memorySnapshot":{"revision":0,"memories":[]},"threadId":child.child_thread_id,"projectId":child.project_id,"originalSections":[{"name":"preamble","content":"original child"}],"instructionSources":[]})).unwrap();
+    let view = f.db.capture_delegated_execution(f.db.delegated_execution(&child.execution_id).unwrap())
+        .unwrap().load().unwrap();
+    assert_eq!(serde_json::to_value(view).unwrap()["dispatch_thread_role"], "main");
     f.db.publish_bot_gate(gate(2, false)).unwrap();
     assert!(matches!(
         f.db.prepare_child(
@@ -405,7 +430,7 @@ fn bot_wake_does_not_resume_original_manual_policy_pause() {
     db.suspend_bot_scope(suspension(2)).unwrap();
     db.park_bot_run(&r.run_id, epoch).unwrap();
     db.publish_bot_gate(gate(3, true)).unwrap();
-    db.resume_bot_scope(&suspension(3)).unwrap();
+    db.resume_bot_scope(&suspension(3), &Default::default()).unwrap();
     assert_eq!(record::<Wait>(&db.db, "waits", &wait_id).unwrap(), pause);
     assert!(!db.run_startable(&r.run_id).unwrap());
     assert_eq!(
@@ -666,7 +691,7 @@ fn bot_scope_delete_waits_for_dispatch_to_end_but_can_remove_an_interrupted_mode
     db.suspend_bot_scope(suspension(2)).unwrap();
     assert_eq!(db.model_step("model-1").unwrap().state, ModelStepState::Interrupted);
     db.publish_bot_gate(gate(3, true)).unwrap();
-    assert_eq!(db.resume_bot_scope(&suspension(3)).unwrap().blocked_run_ids, vec![input.run_id.clone()]);
+    assert_eq!(db.resume_bot_scope(&suspension(3), &Default::default()).unwrap().blocked_run_ids, vec![input.run_id.clone()]);
     db.publish_bot_gate(gate(4, false)).unwrap();
     db.cancel_tree(dispatch::TreeCancelTarget::Thread { thread_id: input.thread_id.clone() }).unwrap();
     db.remove_bot_scope(&suspension(4)).unwrap();

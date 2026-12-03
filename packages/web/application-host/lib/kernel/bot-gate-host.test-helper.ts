@@ -25,8 +25,12 @@ function bindEpoch(epoch:string) {
   delivery.epoch=epoch;delivery.started=true;delivery.transportFailed=false;
   delivery.handshakeResult={hostId:'web-domain-host',storageRoot,kernelEpoch:epoch} as KernelHandshakeResult;
 }
-async function waitState(state:string) {
-  for(let i=0;i<3000;i++){if((await bots.get(botId))?.activity?.state===state)return;await delay(5);}
+async function waitState(state:string, resumed = false) {
+  for (let i = 0; i < 3000; i++) {
+    const activity = (await bots.get(botId))?.activity;
+    if (activity?.state === state && (!resumed || activity.work.every(work => !work.resume || work.resumed))) return;
+    await delay(5);
+  }
   throw new Error(`Bot did not reach ${state}`);
 }
 async function handle(frame:Record<string,unknown>) {
@@ -53,7 +57,7 @@ async function handle(frame:Record<string,unknown>) {
     bots=createBotService({client:kernel,hostId:'web-domain-host',dataDir:String(frame.root),
       agent: { ...createBotSessions(() => runtime), model: async () => null, listWork: async () => [] },
       publishExecutionGate:gate=>kernel.agentRuntimeRequest<void,'runtime.bot.gate.publish'>('runtime.bot.gate.publish',gate),
-      lifecycle:()=>nativeLifecycle ?? ({planWork:async()=>[],planMachines:async()=>[],stop:async()=>{},stopScope:async()=>new Promise<void>(resolve=>{releaseStop=resolve;send({kind:'fixture-stop-entered'});}),machine:async(_bot,machine)=>machine,prepareWake:async()=>{},resume:async()=>{},awakened:async()=>{}}),
+      lifecycle:()=>nativeLifecycle ?? ({planWork:async()=>[],planMachines:async()=>[],stop:async()=>{},stopScope:async()=>new Promise<void>(resolve=>{releaseStop=resolve;send({kind:'fixture-stop-entered'});}),machine:async(_bot,machine)=>machine,prepareWake:async()=>{},resumeScope:async()=>({resumedRunIds:[],blockedRunIds:[]}),resume:async()=>{},awakened:async()=>{}}),
     });
     const bot=await bots.create({name:'Original Bot'});botId=bot.id;
     await bots.publishExecutionGates();
@@ -81,7 +85,7 @@ async function handle(frame:Record<string,unknown>) {
   }
   if(frame.kind==='fixture-sleep'){await bots.sleep(botId);if(frame.nativeWake){await waitState('asleep');send({kind:'fixture-asleep',bot:await bots.get(botId)});}return;}
   if(frame.kind==='fixture-release-stop'){assert(releaseStop);releaseStop();await waitState('asleep');send({kind:'fixture-asleep',bot:await bots.get(botId)});return;}
-  if(frame.kind==='fixture-wake'){await bots.wake(botId);await waitState('awake');send({kind:'fixture-awake',bot:await bots.get(botId),continuations,launchErrors});return;}
+  if(frame.kind==='fixture-wake'){await bots.wake(botId);await waitState('awake',true);send({kind:'fixture-awake',bot:await bots.get(botId),continuations,launchErrors});return;}
   if(frame.kind==='fixture-reset-epoch') {
     (kernel as unknown as {failAll(error:Error,terminate:boolean):void}).failAll(new Error('Original kernel epoch ended'),false);
     bindEpoch(String(frame.epoch));await bots.publishExecutionGates();send({kind:'fixture-republished',bot:await bots.get(botId)});return;
