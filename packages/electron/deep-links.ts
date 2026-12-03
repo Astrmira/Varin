@@ -80,7 +80,13 @@ export function parseConnectPairingDeepLinkPayload(
         const type = candidate.type === 'lan' || candidate.type === 'tunnel' || candidate.type === 'relay'
           ? candidate.type
           : null;
-        const candidateUrl = normalizeHostUrl(candidate.url || '');
+        const candidateUrl = type === 'relay' ? (() => {
+          if (typeof candidate.relayUrl !== 'string') return null;
+          try {
+            const relay = new URL(candidate.relayUrl);
+            return relay.protocol === 'wss:' || relay.protocol === 'ws:' ? relay.origin + relay.pathname : null;
+          } catch { return null; }
+        })() : normalizeHostUrl(candidate.url || '');
         if (!type || !candidateUrl) return [];
         const priority = typeof candidate.priority === 'number' && Number.isFinite(candidate.priority) ? candidate.priority : 100;
         return [{ type, url: candidateUrl, priority }];

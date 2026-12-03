@@ -1,5 +1,5 @@
 import { expect, test, vi } from 'vitest';
-import { createDesktopDeepLinks } from './deep-links.js';
+import { createDesktopDeepLinks, parseConnectPairingDeepLinkPayload } from './deep-links.js';
 
 test('desktop startup and notification links wait for the current navigation window', () => {
   let ready = false;
@@ -22,4 +22,14 @@ test('desktop startup and notification links wait for the current navigation win
   expect(dispatch).toHaveBeenLastCalledWith(expect.objectContaining({
     value: 'second', branchId: 'fork', runtimeConfig: { relayHostId: 'remote' },
   }));
+});
+
+test('a relay-only pairing link is eligible for the native confirmation', () => {
+  const payload = Buffer.from(JSON.stringify({
+    v: 2, pairingId: 'pair', secret: 'invite-secret', label: 'Home',
+    candidates: [{ type: 'relay', relayUrl: 'wss://node.example.test/relay?hint=opaque', priority: 30 }],
+  })).toString('base64url');
+  expect(parseConnectPairingDeepLinkPayload(`varin://connect?v=2&p=${payload}`, () => null)).toMatchObject({
+    label: 'Home', candidates: [{ type: 'relay', url: 'wss://node.example.test/relay' }],
+  });
 });

@@ -53,7 +53,7 @@ import {
   useMobileConnection,
   type AutoConnectOutcome,
 } from './mobileConnections';
-import { getRuntimeTunnelRoute, isRelayModeActive, retryPeerTunnel, subscribeRuntimeTunnelRoute } from '@/lib/relay/runtime-tunnel';
+import { getRuntimeTunnelRoute, isRelayModeActive, retryPeerTunnel, subscribeRelayFailover, subscribeRuntimeTunnelRoute } from '@/lib/relay/runtime-tunnel';
 import { resultFromRawValue } from './mobileQrScan';
 import { MobileConnectionError, MobileServerForm } from './MobileConnectionForms';
 import { MobileConnectionWelcome } from './MobileConnectionWelcome';
@@ -817,6 +817,7 @@ export function MobileApp({ apis }: MobileAppProps) {
 
   useNativeMobileChrome();
   useNativeMobileLifecycle(handleNativeResume);
+  React.useEffect(() => subscribeRelayFailover(handleNativeResume), [handleNativeResume]);
   React.useEffect(() => {
     if (!isNativeMobileApp) return;
     let disposed = false;

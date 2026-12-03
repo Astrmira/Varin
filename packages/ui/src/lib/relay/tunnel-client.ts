@@ -6,6 +6,7 @@
 // Spec: packages/web/application-host/lib/relay/DOCUMENTATION.md; contract in ./protocol.ts.
 
 import { isAllowedObservationRequest } from '@varin/application-client';
+import { RelayNodeCloseCode } from '@varin/application-client/relay-directory';
 import { createClientHandshake, type EstablishedChannelCrypto } from './handshake';
 import {
   RELAY_PROTOCOL_VERSION,
@@ -149,6 +150,14 @@ export type RelayTunnelState = 'idle' | 'connecting' | 'connected' | 'reconnecti
 export interface RelayTunnelStatus {
   state: RelayTunnelState;
   lastError?: string;
+  draining?: boolean;
+}
+
+export class RelayWireClosedError extends Error {
+  constructor(readonly code: number) {
+    super(RELAY_CLOSE_MESSAGES[code] ?? `relay socket closed (code ${code})`);
+    this.name = 'RelayWireClosedError';
+  }
 }
 
 export interface RelayTunnelClientOptions {
@@ -156,6 +165,7 @@ export interface RelayTunnelClientOptions {
   serverId: string;
   hostEncPubJwk: JsonWebKey;
   grant?: string;
+  nodeProtocol?: 2;
   /** Alternate ordered wire, such as a negotiated WebRTC DataChannel. */
   createWireSocket?: (url: string) => TunnelWireSocket;
   helloRetryMs?: number;
@@ -191,12 +201,16 @@ const TERMINAL_RELAY_CLOSE_CODES = new Set<number>([
   RelayCloseCode.AuthFailed,
   RelayCloseCode.DuplicateClient,
   RelayCloseCode.LimitExceeded,
+  ...Object.values(RelayNodeCloseCode),
 ]);
 
 const RELAY_CLOSE_MESSAGES: Record<number, string> = {
   [RelayCloseCode.AuthFailed]: 'relay authentication failed',
   [RelayCloseCode.DuplicateClient]: 'relay connection replaced by another client',
   [RelayCloseCode.LimitExceeded]: 'relay connection limit reached',
+  [RelayNodeCloseCode.NotRegistered]: 'Host not registered on this relay node',
+  [RelayNodeCloseCode.Draining]: 'relay node is draining',
+  [RelayNodeCloseCode.Capacity]: 'relay node is at capacity',
 };
 
 type StreamHandler = {
@@ -246,6 +260,7 @@ export const createRelayTunnelClient = (options: RelayTunnelClientOptions): Rela
   // Plain listener set — status must not fan out through shared stores.
   const statusListeners = new Set<(next: RelayTunnelStatus) => void>();
   let activeChannel: ActiveChannel | null = null;
+  let terminalError: Error | undefined;
   let onDrained: (() => void) | undefined;
   let startingStreams = 0;
   const checkDrained = () => {
@@ -262,7 +277,7 @@ export const createRelayTunnelClient = (options: RelayTunnelClientOptions): Rela
   let wakeListenersInstalled = false;
 
   const setStatus = (next: RelayTunnelStatus): void => {
-    if (status.state === next.state && status.lastError === next.lastError) return;
+    if (status.state === next.state && status.lastError === next.lastError && status.draining === next.draining) return;
     status = next;
     for (const listener of statusListeners) {
       try {
@@ -349,7 +364,7 @@ export const createRelayTunnelClient = (options: RelayTunnelClientOptions): Rela
 
   const buildRelayWsUrl = (): string => {
     const url = new URL(options.relayUrl);
-    url.searchParams.set('v', String(RELAY_PROTOCOL_VERSION));
+    url.searchParams.set('v', String(options.nodeProtocol ?? RELAY_PROTOCOL_VERSION));
     url.searchParams.set('role', 'client');
     url.searchParams.set('serverId', options.serverId);
     if (options.grant) url.searchParams.set('grant', options.grant);
@@ -430,7 +445,7 @@ export const createRelayTunnelClient = (options: RelayTunnelClientOptions): Rela
       cleanupTimers();
       if (channel) {
         activeChannel = null;
-        failChannelStreams(channel, new Error(`relay tunnel reset: ${error.message}`));
+        failChannelStreams(channel, error instanceof RelayWireClosedError ? error : new Error(`relay tunnel reset: ${error.message}`));
         checkDrained();
       }
       rejectWaiters(error);
@@ -445,6 +460,7 @@ export const createRelayTunnelClient = (options: RelayTunnelClientOptions): Rela
       // A permanent rejection (auth failed, duplicate, limit) won't resolve by
       // retrying — surface a terminal error instead of reconnecting forever.
       if (terminal) {
+        terminalError = error;
         setStatus({ state: 'error', lastError: error.message });
         return;
       }
@@ -591,6 +607,10 @@ export const createRelayTunnelClient = (options: RelayTunnelClientOptions): Rela
       if (settled || generation !== attemptGeneration) return;
       const data = event.data;
       if (typeof data === 'string') {
+        if (options.nodeProtocol === 2 && !options.createWireSocket && data === '{"type":"relay.draining"}') {
+          setStatus({ ...status, draining: true });
+          return;
+        }
         recvChain = recvChain
           .then(async () => {
             if (settled || generation !== attemptGeneration) return;
@@ -655,7 +675,7 @@ export const createRelayTunnelClient = (options: RelayTunnelClientOptions): Rela
     wire.onclose = (event) => {
       const terminal = TERMINAL_RELAY_CLOSE_CODES.has(event.code);
       failAttemptLocal(
-        new Error(RELAY_CLOSE_MESSAGES[event.code] ?? `relay socket closed (code ${event.code})`),
+        new RelayWireClosedError(event.code),
         terminal,
         terminal,
       );
@@ -682,6 +702,7 @@ export const createRelayTunnelClient = (options: RelayTunnelClientOptions): Rela
 
   const waitForChannel = (signal?: AbortSignal): Promise<ActiveChannel> => {
     if (closed) return Promise.reject(new Error('relay tunnel closed'));
+    if (terminalError) return Promise.reject(terminalError);
     if (signal?.aborted) return Promise.reject(abortError());
     if (activeChannel && !activeChannel.dead) return Promise.resolve(activeChannel);
     return new Promise<ActiveChannel>((resolve, reject) => {

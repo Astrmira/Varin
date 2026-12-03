@@ -11,14 +11,14 @@ export interface PeerDevice { id: string; expiresAt: string | null }
 
 type PeerAttempt = { id: string; device: PeerDevice; peer: RTCPeerConnection; controller: AbortController;
   timer?: NodeJS.Timeout; confirmed: boolean; lastActivityAt: number; candidates: PeerIceCandidate[]; complete: boolean;
+  notifyCandidates?: () => void;
   wire?: ReturnType<typeof createRelayHostSession> };
 
 const fail = (status: number, error: string) => Response.json({ error }, { status });
 
-export function createPeerHost({ getIdentity, getLocalPort, getStun, authenticate }: {
+export function createPeerHost({ getIdentity, getLocalPort, authenticate }: {
   getIdentity: () => Promise<RelayIdentity>;
   getLocalPort: () => number;
-  getStun: () => string | undefined;
   authenticate: (init: RequestInit) => Promise<PeerDevice | undefined>;
 }) {
   const attempts = new Map<string, PeerAttempt>();
@@ -81,7 +81,7 @@ export function createPeerHost({ getIdentity, getLocalPort, getStun, authenticat
     channel.error.subscribe(() => close(attempt));
   }
 
-  const offer = async (request: RelayRequest, device: PeerDevice) => {
+  const offer = async (request: RelayRequest, device: PeerDevice, stun: string) => {
     const body = await new Response(request.init.body).json().catch(() => null) as { sdp?: unknown } | null;
     const sdp = body?.sdp;
     if (typeof sdp !== 'string' || sdp.match(/^m=/gm)?.length !== 1 || !/^m=application .* (?:UDP\/DTLS\/SCTP|DTLS\/SCTP) /m.test(sdp)) {
@@ -96,7 +96,6 @@ export function createPeerHost({ getIdentity, getLocalPort, getStun, authenticat
     try {
       const [identity, { RTCPeerConnection }] = await Promise.all([getIdentity(), import('werift')]);
       if (controller.signal.aborted || request.init.signal?.aborted) return fail(409, 'Peer offer superseded');
-      const stun = getStun();
       const peer = new RTCPeerConnection({ iceServers: stun ? [{ urls: stun }] : [], iceUseIpv6: true });
       const created: PeerAttempt = {
         id: randomUUID(), device, peer, controller, confirmed: false, lastActivityAt: Date.now(), candidates: [], complete: false,
@@ -114,6 +113,7 @@ export function createPeerHost({ getIdentity, getLocalPort, getStun, authenticat
       peer.onIceCandidate.subscribe(candidate => {
         if (candidate) created.candidates.push(candidate.toJSON());
         else created.complete = true;
+        created.notifyCandidates?.();
       });
       peer.onDataChannel.subscribe(channel => attach(created, channel, identity));
       peer.connectionStateChange.subscribe(state => { if (state === 'failed' || state === 'closed') close(created); });
@@ -132,17 +132,17 @@ export function createPeerHost({ getIdentity, getLocalPort, getStun, authenticat
   };
 
   return {
-    async signal(request: RelayRequest, device: PeerDevice): Promise<Response> {
+    async signal(request: RelayRequest, device: PeerDevice, stun: string): Promise<Response> {
       if (request.path === PEER_PATH) {
-        if (request.method === 'GET') return Response.json({ stun: getStun() ?? null });
-        if (request.method === 'POST') return offer(request, device);
+        if (request.method === 'GET') return Response.json({ stun });
+        if (request.method === 'POST') return offer(request, device, stun);
       }
       const id = request.path.slice(PEER_PATH.length + 1);
       const attempt = attempts.get(id);
       if (!attempt || attempt.device.id !== device.id) return fail(404, 'Peer attempt expired');
       if (request.method === 'DELETE') { if (!attempt.confirmed) close(attempt); return new Response(null, { status: 204 }); }
       if (request.method !== 'POST') return fail(405, 'Method not allowed');
-      const body = await new Response(request.init.body).json().catch(() => null) as { candidates?: unknown } | null;
+      const body = await new Response(request.init.body).json().catch(() => null) as { candidates?: unknown; wait?: unknown } | null;
       if (!Array.isArray(body?.candidates)) return fail(400, 'Expected ICE candidates');
       try {
         for (const candidate of body.candidates as Array<PeerIceCandidate | null>) {
@@ -150,6 +150,22 @@ export function createPeerHost({ getIdentity, getLocalPort, getStun, authenticat
             sdpMLineIndex: candidate.sdpMLineIndex ?? null, usernameFragment: candidate.usernameFragment ?? null });
         }
       } catch { close(attempt); return fail(400, 'Invalid ICE candidate'); }
+      if (body.wait === true && !attempt.candidates.length && !attempt.complete) {
+        const signal = request.init.signal ? AbortSignal.any([request.init.signal, attempt.controller.signal]) : attempt.controller.signal;
+        await new Promise<void>(resolve => {
+          if (signal.aborted) { resolve(); return; }
+          const finish = () => {
+            clearTimeout(timer);
+            signal.removeEventListener('abort', finish);
+            if (attempt.notifyCandidates === finish) delete attempt.notifyCandidates;
+            resolve();
+          };
+          const timer = setTimeout(finish, 2000).unref();
+          attempt.notifyCandidates?.();
+          attempt.notifyCandidates = finish;
+          signal.addEventListener('abort', finish, { once: true });
+        });
+      }
       return Response.json({ candidates: attempt.candidates.splice(0), complete: attempt.complete });
     },
     revoke: (id: string) => closeDevice(id, true),

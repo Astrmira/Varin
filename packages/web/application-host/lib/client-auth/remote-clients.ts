@@ -1,4 +1,4 @@
-import { readConnectionAccess, type ConnectionAccess } from './connection-access.js';
+import { readConnectionAccess, relayAccessAllows, type ConnectionAccess, type RelayAccessRoute } from './connection-access.js';
 import { createSettingsFileStore } from '@varin/settings-store';
 import type { SettingsFileStore } from '@varin/settings-store';
 import type cryptoModule from 'node:crypto';
@@ -416,12 +416,12 @@ const createRuntime = ({
 
   // Relay demand includes both pairing-time intent and the authoritative fact
   // that a device has actually reached this host through the relay.
-  const hasActiveRelayClients = async (relayUrl?: string) => {
+  const hasActiveRelayClients = async (relay?: RelayAccessRoute) => {
     const store = await readStore();
     const now = Date.now();
     return store.clients.some((client) => {
-      if (client.connectionAccess && !client.connectionAccess.relayUrl) return false;
-      if (relayUrl && client.connectionAccess?.relayUrl !== relayUrl) return false;
+      if (client.connectionAccess && !client.connectionAccess.relayUrl && !client.connectionAccess.relayService) return false;
+      if (relay && !relayAccessAllows(client.connectionAccess, relay)) return false;
       if (client.usesRelay !== true && client.lastTransport !== 'relay') return false;
       if (client.revokedAt) return false;
       const expires = Date.parse(client.expiresAt || '');

@@ -354,6 +354,7 @@ describe('core-routes', () => {
     expect(dependencies.clientPairingRuntime.createPairingSession).toHaveBeenCalledWith({
       label: 'Pair phone',
       allowedClientKinds: ['mobile'],
+      connectionAccess: { scope: 'auto' },
       createdByClientId: null,
       principalId: 'owner',
       usesRelay: false,

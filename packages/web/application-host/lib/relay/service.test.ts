@@ -102,7 +102,7 @@ describe('relay service with an endpoint', () => {
     const on = createService({ privateRelay: { enabled: true } }, endpoint);
     const candidate = await on.service.getPairingCandidate();
     expect(candidate).toMatchObject({ type: 'relay', relayUrl: 'wss://relay.example.net/ws', priority: 30 });
-    expect(candidate?.serverId).toBe(await on.service.getServerId());
+    expect([candidate].flat()[0]?.serverId).toBe(await on.service.getServerId());
     expect(await on.service.getStatus()).toMatchObject({ endpoint: 'configured', relayUrl: 'wss://relay.example.net/ws' });
   });
 

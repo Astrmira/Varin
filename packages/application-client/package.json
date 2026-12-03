@@ -31,6 +31,10 @@
       "types": "./dist/peer-link.d.ts",
       "import": "./dist/peer-link.js"
     },
+    "./relay-directory": {
+      "types": "./dist/relay-directory.d.ts",
+      "import": "./dist/relay-directory.js"
+    },
     "./settings-locales/*": {
       "types": "./dist/settings-locales/*.d.ts",
       "import": "./dist/settings-locales/*.js"

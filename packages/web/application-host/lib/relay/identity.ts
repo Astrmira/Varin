@@ -29,7 +29,7 @@ export interface RelayIdentity {
   hostEncPrivateKey: webcrypto.CryptoKey;
   hostEncPubJwk: webcrypto.JsonWebKey;
   serverId: string;
-  signRelayAuth: (role: string, connectionId?: string | null) => { pk: string; sig: string; ts: number };
+  signRelayAuth: (role: string, connectionId?: string | null, challenge?: string) => { pk: string; sig: string; ts: number };
 }
 
 const isJwkPair = (value: unknown): value is StoredJwkPair => {
@@ -96,9 +96,11 @@ export const createRelayIdentityRuntime = (deps: {
 
     // Relay-layer auth for host-control / host-data upgrades. Signature payload
     // string is `${ts}.${serverId}.${role}.${connectionId ?? ""}` (spec Layer 1).
-    const signRelayAuth = (role: string, connectionId?: string | null) => {
+    const signRelayAuth = (role: string, connectionId?: string | null, challenge?: string) => {
       const ts = Date.now();
-      const sig = signRelayMessage({ crypto }, signing.privateKey, `${ts}.${serverId}.${role}.${connectionId ?? ''}`);
+      const message = challenge ? `varin-relay-node-v2.${challenge}.${serverId}.${role}.${connectionId ?? ''}`
+        : `${ts}.${serverId}.${role}.${connectionId ?? ''}`;
+      const sig = signRelayMessage({ crypto }, signing.privateKey, message);
       return { ts, sig, pk };
     };
 

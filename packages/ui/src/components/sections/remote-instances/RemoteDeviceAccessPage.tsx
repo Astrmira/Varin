@@ -440,7 +440,8 @@ export function RemoteDeviceAccessPage({ intro }: { intro?: React.ReactNode }) {
                       && <Btn kind="ghost" sm onClick={() => {
                         setRemoteClientError(null);
                         const scope = client.connectionAccess?.scope;
-                        setDeviceScope({ id: client.id, label: client.label, scope: scope === 'relay' ? 'relay' : client.connectionAccess?.relayUrl || client.usesRelay ? 'auto' : 'lan' });
+                        setDeviceScope({ id: client.id, label: client.label, scope: scope === 'relay' ? 'relay'
+                          : client.connectionAccess?.relayService || client.connectionAccess?.relayUrl || client.usesRelay ? 'auto' : 'lan' });
                       }}>{t('settings.remoteInstances.clientAuth.addDevice.range')}</Btn>}
                     {clientAuth?.renameClient && <Btn kind="ghost" sm onClick={() => setRename({ id: client.id, label: client.label })}>
                       {t('settings.common.actions.rename')}

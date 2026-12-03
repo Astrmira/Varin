@@ -5,7 +5,9 @@ description: 通过可用的端到端加密中继连接已配对设备。
 
 # Private Relay
 
-如果发行版提供公益节点，可在「设置 → 远程访问 → 公益中转」打开说明，勾选同意后启用。公益中转默认关闭，也可以在「添加设备」里启用。自建时可运行 `varin-relay`，再通过 `VARIN_RELAY_URL` 将 Host 指向该节点。
+如果发行版提供公益节点，可在「设置 → 远程访问 → 公益中转」打开说明，勾选同意后启用。公益中转默认关闭，也可以在「添加设备」里启用。
+
+自建节点通过 `bun scripts/build-relay.mjs` 或 `Dockerfile.relay` 构建。单节点在 Host 配置 `VARIN_RELAY_URL` 和 `VARIN_RELAY_NODE_PROTOCOL=2`，多节点使用 `VARIN_RELAY_DIRECTORY_URL`。设备在同一服务内换节点时沿用原配对。
 
 Varin Private Relay 让你已配对的设备可以从任何地方访问你的服务器 — 蜂窝网络、咖啡馆的 Wi-Fi、另一座城市 — 无需开放端口、搭建隧道，也不会把你的机器暴露到互联网上。服务器的中继端点配置完成且可用后，在[连接设备](/zh-cn/connect-devices/)中选择 **任何地方** 配对设备即可使用。
 

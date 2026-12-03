@@ -1,5 +1,5 @@
 import { PEER_CHANNEL_LABEL, PEER_NEGOTIATION_MS, PEER_PATH, receivePeerMessages, sendPeerMessage } from '@varin/application-client/peer-link';
-import { createRelayTunnelClient, type RelayTunnelClient, type TunnelWireSocket } from './tunnel-client';
+import { createRelayTunnelClient, RelayWireClosedError, type RelayTunnelClient, type TunnelWireSocket } from './tunnel-client';
 import type { RelayRuntimeDescriptor } from './runtime-tunnel';
 
 function peerWire(peer: RTCPeerConnection, channel: RTCDataChannel): TunnelWireSocket {
@@ -64,7 +64,7 @@ export async function tryPeerTunnel(relay: RelayTunnelClient, descriptor: RelayR
     let capability: { stun?: string };
     try { capability = await exchange(PEER_PATH); }
     catch (error) {
-      if (attemptSignal.aborted || !/\b1013\b/.test(String(error))) throw error;
+      if (attemptSignal.aborted || !(error instanceof RelayWireClosedError && error.code === 1013)) throw error;
       const url = new URL(descriptor.relayUrl);
       url.searchParams.set('purpose', 'peer');
       signaling = createRelayTunnelClient({ ...descriptor, relayUrl: url.toString() });
@@ -76,9 +76,11 @@ export async function tryPeerTunnel(relay: RelayTunnelClient, descriptor: RelayR
     const wire = peerWire(peer, dc);
     const local: Array<RTCIceCandidateInit | null> = [];
     let localComplete = false;
+    let notifyLocal: (() => void) | undefined;
     peer.onicecandidate = ({ candidate }) => {
       local.push(candidate?.toJSON() ?? null);
       if (!candidate) localComplete = true;
+      notifyLocal?.();
     };
     const offer = await peer.createOffer();
     await peer.setLocalDescription(offer);
@@ -91,11 +93,23 @@ export async function tryPeerTunnel(relay: RelayTunnelClient, descriptor: RelayR
     const gather = async (connection: RTCPeerConnection) => {
       let remoteComplete = false;
       while (!attemptSignal.aborted) {
-        const result = await exchange(path!, { candidates: local.splice(0) }) as { candidates: RTCIceCandidateInit[]; complete: boolean };
+        if (remoteComplete && !local.length) await new Promise<void>(resolve => {
+          const finish = () => {
+            attemptSignal.removeEventListener('abort', finish);
+            notifyLocal = undefined;
+            resolve();
+          };
+          if (attemptSignal.aborted) resolve();
+          else {
+            notifyLocal = finish;
+            attemptSignal.addEventListener('abort', finish, { once: true });
+          }
+        });
+        if (attemptSignal.aborted) return;
+        const result = await exchange(path!, { candidates: local.splice(0), wait: !remoteComplete }) as { candidates: RTCIceCandidateInit[]; complete: boolean };
         for (const candidate of result.candidates) await connection.addIceCandidate(candidate);
         if (result.complete && !remoteComplete) { await connection.addIceCandidate(); remoteComplete = true; }
         if (remoteComplete && localComplete && local.length === 0) return;
-        await new Promise<void>(resolve => setTimeout(resolve, 250));
       }
     };
     const gathering = gather(peer);

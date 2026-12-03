@@ -149,10 +149,14 @@ try {
     }
   };
   copyAssets(sourceDir, buildDir);
-  if (process.env.VARIN_OFFICIAL_RELAY_URL) {
+  if (process.env.VARIN_OFFICIAL_RELAY_URL || process.env.VARIN_OFFICIAL_RELAY_DIRECTORY_URL) {
     fs.writeFileSync(path.join(buildDir, 'lib/relay/official-endpoint.json'), JSON.stringify({
       url: process.env.VARIN_OFFICIAL_RELAY_URL,
       stun: process.env.VARIN_OFFICIAL_RELAY_STUN_URL,
+      directoryUrl: process.env.VARIN_OFFICIAL_RELAY_DIRECTORY_URL,
+      snapshot: process.env.VARIN_OFFICIAL_RELAY_SNAPSHOT_FILE
+        ? JSON.parse(fs.readFileSync(process.env.VARIN_OFFICIAL_RELAY_SNAPSHOT_FILE, 'utf8'))
+        : undefined,
     }));
   }
   prepareTriviumMigrator(path.join(buildDir, 'lib/knowledge/native'));

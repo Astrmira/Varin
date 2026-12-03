@@ -91,15 +91,29 @@ describe('client auth pairing runtime', () => {
     const { runtime, remoteClientAuthRuntime } = await makeRuntime();
     const relayUrl = 'wss://relay.example.test/relay';
     const { pairing: local } = await runtime.createPairingSession({ connectionAccess: { scope: 'lan' } });
-    await expect(runtime.redeemPairingSession({ pairingId: local.id, secret: local.secret, requiredRelayUrl: relayUrl }))
+    const requiredRelay = { service: { kind: 'official' as const }, url: relayUrl };
+    await expect(runtime.redeemPairingSession({ pairingId: local.id, secret: local.secret, requiredRelay }))
       .rejects.toThrow('Invalid or expired pairing session');
-    expect(await runtime.hasActiveRelaySession(relayUrl)).toBe(false);
+    expect(await runtime.hasActiveRelaySession(requiredRelay)).toBe(false);
 
     const connectionAccess = { scope: 'relay' as const, relayUrl };
     const { pairing } = await runtime.createPairingSession({ usesRelay: true, connectionAccess });
-    expect(await runtime.hasActiveRelaySession(relayUrl)).toBe(true);
-    await runtime.redeemPairingSession({ pairingId: pairing.id, secret: pairing.secret, requiredRelayUrl: relayUrl });
+    expect(await runtime.hasActiveRelaySession(requiredRelay)).toBe(true);
+    await runtime.redeemPairingSession({ pairingId: pairing.id, secret: pairing.secret, requiredRelay });
     expect(remoteClientAuthRuntime.createClient).toHaveBeenCalledOnce();
+    expect(remoteClientAuthRuntime.createClient).toHaveBeenCalledWith(expect.objectContaining({ connectionAccess }));
+  });
+
+  it('honors an official service grant on a replacement node without expanding it to a self-hosted service', async () => {
+    const { runtime, remoteClientAuthRuntime } = await makeRuntime();
+    const connectionAccess = { scope: 'auto' as const, relayService: { kind: 'official' as const }, peer: true };
+    const { pairing } = await runtime.createPairingSession({ usesRelay: true, connectionAccess });
+    const url = 'wss://replacement.example.test/relay';
+    const requiredRelay = { service: connectionAccess.relayService, url };
+    expect(await runtime.hasActiveRelaySession(requiredRelay)).toBe(true);
+    await expect(runtime.redeemPairingSession({ pairingId: pairing.id, secret: pairing.secret,
+      requiredRelay: { service: { kind: 'self-hosted', address: url }, url } })).rejects.toThrow('Invalid or expired pairing session');
+    await runtime.redeemPairingSession({ pairingId: pairing.id, secret: pairing.secret, requiredRelay });
     expect(remoteClientAuthRuntime.createClient).toHaveBeenCalledWith(expect.objectContaining({ connectionAccess }));
   });
 

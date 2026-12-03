@@ -93,7 +93,8 @@ export interface RemoteClientRecord {
   deviceModel?: string | null;
   appVersion?: string | null;
   usesRelay?: boolean;
-  connectionAccess?: { scope: 'auto' | 'lan' | 'local' | 'public' | 'relay'; relayUrl?: string; peer?: boolean };
+  connectionAccess?: { scope: 'auto' | 'lan' | 'local' | 'public' | 'relay';
+    relayService?: import('../relay-directory.js').RelayServiceBinding; relayUrl?: string; peer?: boolean };
   /** Transport that carried the device's most recent authenticated request. */
   lastTransport?: 'relay' | 'direct' | null;
 }

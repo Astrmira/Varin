@@ -3,7 +3,7 @@ import type { SettingsFileStore } from '@varin/settings-store';
 import type cryptoModule from 'node:crypto';
 import pathModule from 'node:path';
 import { createPrincipalStore, type PrincipalStore } from '../ui-auth/principals.js';
-import { readConnectionAccess, type ConnectionAccess } from './connection-access.js';
+import { readConnectionAccess, relayAccessAllows, type ConnectionAccess, type RelayAccessRoute } from './connection-access.js';
 
 const STORE_VERSION = 3;
 const PAIRING_ID_PREFIX = 'pair_';
@@ -82,7 +82,7 @@ interface CreatePairingInput {
 }
 
 interface RedeemPairingInput {
-  requiredRelayUrl?: string | undefined;
+  requiredRelay?: RelayAccessRoute | undefined;
   appVersion?: unknown;
   clientKind?: unknown;
   clientLabel?: unknown;
@@ -319,10 +319,10 @@ export const createClientPairingRuntime = ({
   };
 
   // Relay-transport demand from pairing: any still-redeemable relay session.
-  const hasActiveRelaySession = async (relayUrl?: string) => {
+  const hasActiveRelaySession = async (relay?: RelayAccessRoute) => {
     const store = await readStore();
     return store.sessions.some((session) => session.usesRelay && isPendingSession(session)
-      && (!relayUrl || session.connectionAccess?.relayUrl === relayUrl));
+      && (!relay || relayAccessAllows(session.connectionAccess, relay)));
   };
 
   const getPairingSession = async (id: unknown) => {
@@ -357,7 +357,7 @@ export const createClientPairingRuntime = ({
     deviceModel,
     appVersion,
     dedupeKey,
-    requiredRelayUrl,
+    requiredRelay,
   }: RedeemPairingInput = {}) => {
     const normalizedId = normalizeOptionalString(pairingId);
     const normalizedSecret = normalizeOptionalString(secret);
@@ -367,7 +367,7 @@ export const createClientPairingRuntime = ({
     return mutateStore(async (store) => {
       const session = store.sessions.find((entry) => entry.id === normalizedId);
       if (!session) throw redeemError();
-      if (requiredRelayUrl && session.connectionAccess?.relayUrl !== requiredRelayUrl) throw redeemError();
+      if (requiredRelay && !relayAccessAllows(session.connectionAccess, requiredRelay)) throw redeemError();
       if (session.cancelledAt || session.usedAt) throw redeemError();
       if (Date.parse(session.expiresAt) <= Date.now() || session.clientExpiresAt && Date.parse(session.clientExpiresAt) <= Date.now()) throw redeemError();
       if (!session.allowedClientKinds.includes(normalizedKind)) throw redeemError();

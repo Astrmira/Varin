@@ -1056,7 +1056,7 @@ async function startHost(
         : relayServiceInstance.getPairingCandidate()
       : null,
     reconcileRelay: () => relayServiceInstance?.reconcile() ?? Promise.resolve(),
-    requiredRelayUrl: id => relayServiceInstance?.requiredRelayUrl(id),
+    requiredRelay: id => relayServiceInstance?.requiredRelay(id),
     getAccessibleRelayEndpoint: async () => relayServiceInstance?.accessibleEndpoint(),
     onDeviceConnectionAccessChanged: id => relayServiceInstance?.revokeDevice(id),
     canManageDeviceConnectionAccess: canManageRelay,
@@ -3456,13 +3456,13 @@ async function startHost(
       fs,
       process,
     }),
-    hasRelayDemand: async (requiredRelayUrl) => {
+    hasRelayDemand: async (requiredRelay) => {
       // A failed store read is unknown demand, not evidence that no device uses
       // the relay. Keep the current lifecycle state until both stores can be
       // read reliably; either affirmative result still wins immediately.
       const [pending, paired] = await Promise.allSettled([
-        clientPairingRuntime.hasActiveRelaySession(requiredRelayUrl),
-        remoteClientAuthRuntime.hasActiveRelayClients(requiredRelayUrl),
+        clientPairingRuntime.hasActiveRelaySession(requiredRelay),
+        remoteClientAuthRuntime.hasActiveRelayClients(requiredRelay),
       ]);
       if (pending.status === 'fulfilled' && pending.value) return true;
       if (paired.status === 'fulfilled' && paired.value) return true;

@@ -18,8 +18,7 @@
     }
   },
   "bin": {
-    "varin": "./bin/cli.js",
-    "varin-relay": "./server/lib/relay/serve.js"
+    "varin": "./bin/cli.js"
   },
   "imports": {
     "#application-host/*": "./server/*"

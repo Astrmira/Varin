@@ -5,7 +5,8 @@ import { BROWSER_PAIRING_PATH, BROWSER_PAIRING_REDEEM_PATH, createBrowserPairing
 import { getExternalIngress } from './public-ingress.js';
 import { isRelayUnavailableError } from '../relay/endpoint.js';
 import { isLoopbackBindHost } from '../security/bind-host.js';
-import { readConnectionAccess, type ConnectionScope } from '../client-auth/connection-access.js';
+import { readRelayService } from '@varin/application-client/relay-directory';
+import { readConnectionAccess, relayAccessAllows, type ConnectionScope, type RelayAccessRoute } from '../client-auth/connection-access.js';
 
 type TunnelAuthController = ReturnType<typeof import('./tunnel-auth.js').createTunnelAuth>;
 type UiAuthController = ReturnType<typeof import('../ui-auth/ui-auth.js').createUiAuth>;
@@ -33,9 +34,9 @@ export interface AuthAccessDependencies {
   getExternalAccessOrigin?(): string | null;
   getDirectCandidateUrls?(request: Request): string[];
   getPairingTransports?(request: Request): unknown;
-  getRelayPairingCandidate?(options: { ensureEnabled: boolean }): Promise<Record<string, unknown> | null>;
-  requiredRelayUrl?(connectionId: unknown): string | undefined;
-  getAccessibleRelayEndpoint?(): Promise<string | undefined>;
+  getRelayPairingCandidate?(options: { ensureEnabled: boolean }): Promise<Record<string, unknown> | Record<string, unknown>[] | null>;
+  requiredRelay?(connectionId: unknown): RelayAccessRoute | undefined;
+  getAccessibleRelayEndpoint?(): Promise<RelayAccessRoute | undefined>;
   onDeviceConnectionAccessChanged?(id: string): void;
   canManageDeviceConnectionAccess?(req: Request): Promise<boolean>;
   getServerId?(): Promise<string | null>;
@@ -359,7 +360,7 @@ export const registerAuthAndAccessRoutes = (app: Express, rawDependencies: unkno
     // hostEncPubJwk, priority }) when the host relay is enabled, else null.
     // Injected lazily because the relay service is constructed after these routes.
     getRelayPairingCandidate = async () => null,
-    requiredRelayUrl = () => undefined,
+    requiredRelay = () => undefined,
     getAccessibleRelayEndpoint = async () => undefined,
     onDeviceConnectionAccessChanged = () => {},
     canManageDeviceConnectionAccess = async () => false,
@@ -662,9 +663,11 @@ export const registerAuthAndAccessRoutes = (app: Express, rawDependencies: unkno
     // is unreachable (relay carries a higher priority number).
     if (includeRelay !== false || scope === 'relay') {
       try {
-        const relayCandidate = await getRelayPairingCandidate({ ensureEnabled: includeRelay === true || scope === 'relay' });
-        if (relayCandidate && typeof relayCandidate.type === 'string' && typeof relayCandidate.priority === 'number') {
-          candidates.push(relayCandidate as Record<string, unknown> & { priority: number; type: string });
+        const relay = await getRelayPairingCandidate({ ensureEnabled: includeRelay === true || scope === 'relay' });
+        for (const candidate of [relay].flat()) {
+          if (candidate && typeof candidate.type === 'string' && typeof candidate.priority === 'number') {
+            candidates.push(candidate as Record<string, unknown> & { priority: number; type: string });
+          }
         }
       } catch (error) {
         // A link that asked for the relay must not silently go out without it.
@@ -914,10 +917,10 @@ export const registerAuthAndAccessRoutes = (app: Express, rawDependencies: unkno
       if (!await canManageDeviceConnectionAccess(req)) return res.status(403).json({ error: 'Host owner required' });
       const scope = req.body?.scope;
       if (scope !== 'auto' && scope !== 'lan' && scope !== 'relay') return res.status(400).json({ error: 'Unknown connection scope' });
-      const relayUrl = scope === 'lan' ? undefined : await getAccessibleRelayEndpoint();
-      if (scope !== 'lan' && !relayUrl) return res.status(409).json({ error: 'Enable a relay before allowing external access' });
+      const relay = scope === 'lan' ? undefined : await getAccessibleRelayEndpoint();
+      if (scope !== 'lan' && !relay) return res.status(409).json({ error: 'Enable a relay before allowing external access' });
       const client = await remoteClientAuthRuntime.updateConnectionAccess(req.params.id!, context.principalId,
-        { scope, ...(relayUrl ? { relayUrl, ...(scope === 'auto' ? { peer: true } : {}) } : {}) });
+        { scope, ...(relay ? { relayService: relay.service, ...(scope === 'auto' ? { peer: true } : {}) } : {}) });
       if (!client) return res.status(404).json({ error: 'Paired device not found' });
       res.json({ client });
       onDeviceConnectionAccessChanged(client.id);
@@ -989,7 +992,7 @@ export const registerAuthAndAccessRoutes = (app: Express, rawDependencies: unkno
         return res.status(409).json({ error: 'No address is available for the selected pairing scope' });
       }
       const usesRelay = candidates.some((candidate) => candidate.type === 'relay');
-      const relayUrl = candidates.find(candidate => candidate.type === 'relay')?.relayUrl;
+      const relay = candidates.find(candidate => candidate.type === 'relay');
       const scope = (req.body?.scope ?? (req.body?.includeDirect === false ? 'relay' : 'auto')) as ConnectionScope;
       const result = await clientPairingRuntime.createPairingSession({
         ...(authContext.principalId ? { principalId: authContext.principalId } : {}),
@@ -997,7 +1000,7 @@ export const registerAuthAndAccessRoutes = (app: Express, rawDependencies: unkno
         allowedClientKinds: req.body?.allowedClientKinds,
         createdByClientId: clientIdFromAuthContext(authContext),
         usesRelay,
-        connectionAccess: readConnectionAccess({ scope, relayUrl, peer: scope === 'auto' && usesRelay }),
+        connectionAccess: readConnectionAccess({ scope, relayService: relay?.relayService, relayUrl: relay?.relayUrl, peer: scope === 'auto' && usesRelay }),
       });
       void reconcileRelay();
       res.setHeader('Cache-Control', 'no-store');
@@ -1041,8 +1044,14 @@ export const registerAuthAndAccessRoutes = (app: Express, rawDependencies: unkno
         candidates.push({ type: 'tunnel', url: external, priority: 20 });
       }
       try {
-        const relayCandidate = await getRelayPairingCandidate({ ensureEnabled: false });
-        if (relayCandidate && (access ? relayCandidate.relayUrl === access.relayUrl : relayCandidate.relayKind !== 'official' && (client === null || client.usesRelay === true))) candidates.push(relayCandidate);
+        const relay = await getRelayPairingCandidate({ ensureEnabled: false });
+        for (const candidate of [relay].flat()) {
+          if (!candidate) continue;
+          const service = readRelayService(candidate.relayService);
+          if (access
+            ? (service && typeof candidate.relayUrl === 'string' ? relayAccessAllows(access, { service, url: candidate.relayUrl }) : candidate.relayUrl === access.relayUrl)
+            : candidate.relayKind !== 'official' && (client === null || client.usesRelay === true)) candidates.push(candidate);
+        }
       } catch {
         // Relay status failure must not break the direct-candidate refresh.
       }
@@ -1055,7 +1064,7 @@ export const registerAuthAndAccessRoutes = (app: Express, rawDependencies: unkno
       }
       res.setHeader('Cache-Control', 'no-store');
       res.json({ label: getServerLabel(), ...(serverId ? { serverId } : {}), candidates,
-        ...(access ? { connectionScope: access.scope, authorizedRelayUrl: access.relayUrl ?? null } : {}) });
+        ...(access ? { connectionScope: access.scope, authorizedRelayService: access.relayService ?? null, authorizedRelayUrl: access.relayUrl ?? null } : {}) });
     });
   });
 
@@ -1102,7 +1111,7 @@ export const registerAuthAndAccessRoutes = (app: Express, rawDependencies: unkno
       }
       if (req.body?.clientKind === 'browser') return res.status(400).json({ error: 'Use the same-origin browser pairing page' });
       const result = await clientPairingRuntime.redeemPairingSession({
-        requiredRelayUrl: requiredRelayUrl(req.headers['x-varin-relay-connection']),
+        requiredRelay: requiredRelay(req.headers['x-varin-relay-connection']),
         pairingId: req.body?.pairingId,
         secret: req.body?.secret,
         clientLabel: req.body?.clientLabel,

@@ -1,3 +1,6 @@
+import type { RelayRuntimeDescriptor } from '@varin/application-client';
+import { readRelayRouteMetadata } from '@varin/application-client/relay-directory';
+
 export type ClientConnectionPayload = {
   v: 1;
   serverUrl: string;
@@ -22,16 +25,8 @@ export type PairingDirectCandidate = {
   priority?: number;
 };
 
-export type PairingRelayCandidate = {
+export type PairingRelayCandidate = RelayRuntimeDescriptor & {
   type: 'relay';
-  relayUrl: string;
-  relayKind?: 'official' | undefined;
-  serverId: string;
-  hostEncPubJwk: JsonWebKey;
-  // One-time relay-infrastructure authorization. Reserved: the v1 relay worker
-  // ignores it (E2EE + the pairing secret are the actual gates). Plumbed for
-  // future relay-side per-device/traffic control. Never persisted.
-  grant?: string;
   priority?: number;
 };
 
@@ -198,6 +193,7 @@ const normalizePairingCandidate = (value: unknown): PairingEndpointCandidate | n
       relayUrl,
       serverId,
       hostEncPubJwk,
+      ...readRelayRouteMetadata(record),
       ...(record.relayKind === 'official' ? { relayKind: 'official' as const } : {}),
       ...(grant ? { grant } : {}),
       ...(priority === undefined ? {} : { priority }),

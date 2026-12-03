@@ -107,12 +107,7 @@ export type DesktopSshImportCandidate = {
 // Hosts DTO (previously in UI desktopHosts.ts)
 // ---------------------------------------------------------------------------
 
-export type DesktopHostRelay = {
-  relayUrl: string;
-  serverId: string;
-  hostEncPubJwk: JsonWebKey;
-  relayKind?: 'official' | undefined;
-};
+export type DesktopHostRelay = Omit<import('./transport/relay-provider.js').RelayRuntimeDescriptor, 'grant'>;
 
 export type DesktopHost = {
   id: string;
@@ -123,6 +118,8 @@ export type DesktopHost = {
   apiUrl?: string;
   /** Remote client bearer token for packaged-client API access. */
   clientToken?: string;
+  serverId?: string;
+  principalId?: string;
   /** Extra headers for desktop runtime API requests. */
   requestHeaders?: Record<string, string>;
   /** When set, this host is reached over the private relay tunnel. */
@@ -347,6 +344,7 @@ export type VarinDesktopEventMap = {
   'varin:open-thread': { directory: string | null; threadId: string; branchId: string; apiBaseUrl?: string | undefined; relayHostId?: string | undefined };
   'varin:open-draft-thread': { directory: string; projectId: string };
   'varin:plugin-install-link': { url: string };
+  'varin:connect-pairing-link': { url: string };
   'varin:window-resized': void;
   'varin:window-maximized-changed': { maximized: boolean };
   'varin:installed-apps-updated': DesktopInstalledApp[];
@@ -484,6 +482,7 @@ export interface VarinDesktopCommandMap {
     result: null;
   };
   desktop_new_window_for_host: { args: { hostId: string }; result: null };
+  desktop_switch_saved_host: { args: { hostId: string }; result: null };
   desktop_open_draft_mini_chat_window: {
     args: { directory?: string; projectId?: string };
     result: null;
@@ -654,6 +653,7 @@ export const VARIN_DESKTOP_COMMAND_CATALOG = {
   desktop_new_window: true,
   desktop_new_window_at_url: true,
   desktop_new_window_for_host: true,
+  desktop_switch_saved_host: true,
   desktop_open_draft_mini_chat_window: true,
   desktop_open_thread_mini_chat_window: true,
   desktop_get_launch_at_login: true,
@@ -727,6 +727,7 @@ export const VARIN_DESKTOP_EVENT_CATALOG = {
   'varin:open-thread': true,
   'varin:open-draft-thread': true,
   'varin:plugin-install-link': true,
+  'varin:connect-pairing-link': true,
   'varin:window-resized': true,
   'varin:window-maximized-changed': true,
   'varin:installed-apps-updated': true,
@@ -757,6 +758,7 @@ export const VARIN_REMOTE_SAFE_DESKTOP_COMMANDS = [
   'desktop_new_window',
   'desktop_new_window_at_url',
   'desktop_new_window_for_host',
+  'desktop_switch_saved_host',
   'desktop_set_window_title',
   'desktop_set_window_theme',
   'desktop_set_locale',

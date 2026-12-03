@@ -1,4 +1,5 @@
 import type { DesktopHost, DesktopHostRelay, DesktopHostsConfigInput } from '@varin/application-client';
+import { readRelayRouteMetadata } from '@varin/application-client/relay-directory';
 import type { createSettingsFileStore } from '@varin/settings-store';
 
 type SettingsStore = ReturnType<typeof createSettingsFileStore>;
@@ -27,7 +28,8 @@ export const normalizeConnectionHost = (value: unknown): DesktopHost => {
   const jwk = record(relayInput.hostEncPubJwk);
   const relay = relayUrl && serverId && typeof jwk.kty === 'string' && typeof jwk.crv === 'string' && typeof jwk.x === 'string'
     && ['ws:', 'wss:'].includes(new URL(relayUrl).protocol)
-    ? { relayUrl, serverId, hostEncPubJwk: jwk as DesktopHostRelay['hostEncPubJwk'] } : undefined;
+    ? { relayUrl, serverId, hostEncPubJwk: jwk as DesktopHostRelay['hostEncPubJwk'], ...readRelayRouteMetadata(relayInput),
+      ...(relayInput.relayKind === 'official' ? { relayKind: 'official' as const } : {}) } : undefined;
   const directUrl = httpUrl(input.url);
   if (!directUrl && !relay) throw new Error(`Connection ${id} has no valid transport`);
   const url = directUrl ?? `relay://${relay!.serverId}`;
@@ -41,6 +43,8 @@ export const normalizeConnectionHost = (value: unknown): DesktopHost => {
   return { id, url, label: text(input.label) || url,
     ...(directUrl ? { apiUrl: httpUrl(input.apiUrl) ?? directUrl } : {}),
     ...(text(input.clientToken) ? { clientToken: text(input.clientToken) } : {}),
+    ...(text(input.serverId) ? { serverId: text(input.serverId) } : {}),
+    ...(text(input.principalId) ? { principalId: text(input.principalId) } : {}),
     ...(Object.keys(requestHeaders).length ? { requestHeaders } : {}), ...(relay ? { relay } : {}) };
 };
 
