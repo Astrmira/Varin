@@ -1,6 +1,6 @@
 import { describe, expect, test } from 'vitest';
 import { buildDeepLink, parseDeepLink } from './deepLinks';
-describe('native external conversation links', () => {
+describe('external navigation links', () => {
   test('retains Host, Thread, and branch through encoded identifiers', () => {
     const intent = { type: 'thread' as const, threadId: 'thread:/a b', branchId: 'branch:review', hostKey: JSON.stringify(['https://a.test', 'server:a']), directory: '/home/a b' };
     expect(parseDeepLink(buildDeepLink(intent))).toEqual(intent);
@@ -16,5 +16,11 @@ describe('native external conversation links', () => {
     const local = new URL('varin://extensions/install');
     local.searchParams.set('source', JSON.stringify({ kind: 'local', specifier: '/private', display: 'Local' }));
     expect(parseDeepLink(local.href)).toBeNull();
+  });
+  test('desktop scheme and mobile Web open the same MCP listing by ID', () => {
+    const intent = { type: 'mcp-marketplace', id: 'context7' } as const;
+    expect(parseDeepLink(buildDeepLink(intent))).toEqual(intent);
+    expect(parseDeepLink('https://host.test/?varin-mcp=context7')).toEqual(intent);
+    expect(parseDeepLink('https://host.test/?varin-mcp=https://untrusted.test/')).toBeNull();
   });
 });

@@ -5,9 +5,10 @@ import { useUIStore } from "@/stores/useUIStore";
 import { requestSettingsNavigation } from "@/lib/settings/drafts";
 
 type McpSettingsSelection = {
-  mode: "new" | "server" | "catalog";
+  mode: "new" | "server";
   name?: string;
   signIn?: boolean;
+  connect?: boolean;
 };
 export const useMcpSettingsTarget = create<{
   target?: { host: number; directory: string; selection: McpSettingsSelection };

@@ -149,6 +149,7 @@ import { RunObservers } from './lib/kernel/run-observers.js';
 import { McpAuthority, McpCompositions, composeMcpAuthorityLeases, StdioTransport, type McpCompositionScope } from './lib/mcp/authority.js';
 import { createMcpProcessTransport } from './lib/kernel/mcp-process-transport.js';
 import { createMcpSettings } from './lib/mcp/settings.js';
+import { PluginDiscoveryService } from './lib/extensions/discovery.js';
 import { createMcpInteractionRuntime } from './lib/kernel/mcp-interaction-runtime.js';
 import { createMcpResourceRuntime } from './lib/kernel/mcp-resource-runtime.js';
 import { createMcpResourceRecovery } from './lib/kernel/mcp-resource-recovery.js';
@@ -1948,7 +1949,20 @@ async function startHost(
       environmentId: workspace ? `${hostId}:${workspace.workspaceId}` : `${hostId}:global`,
       executionScope: workspace ? 'workspace' : 'global', projectTrusted: !!workspace && await projectTrust.trusted(root), sessionId: 'mcp-settings' };
   };
-  const mcpSettings = createMcpSettings({ authority: mcpAuthority,
+  const pluginFetch: import('@varin/extension-host').ExtensionReleaseFetch = (url, init) => {
+    const { dispatcher: _dispatcher, ...request } = init ?? {};
+    return egressRuntime.fetch(url, request);
+  };
+  const pluginDiscovery = new PluginDiscoveryService({ dataDir: VARIN_DATA_DIR, hostId: (await extensionCatalog.snapshot()).hostId,
+    hostLabel: os.hostname(), catalog: extensionCatalog, deploymentSnapshot: pluginCatalogSnapshot, fetch: pluginFetch,
+    async mcpConnections() {
+      const scope = await resolveMcpSettingsScope(undefined, new AbortController().signal);
+      const opened = await mcpAuthority.open(scope);
+      try { return opened.config.servers.flatMap(({ name, config }) => 'url' in config && typeof config.url === 'string' ? [{ name, url: config.url }] : []); }
+      finally { mcpAuthority.closeScope(opened.scope); }
+    },
+  });
+  const mcpSettings = createMcpSettings({ authority: mcpAuthority, mcpListing: (catalog, id) => pluginDiscovery.mcpListing(catalog, id),
     resolveScope: resolveMcpSettingsScope,
     changed: () => {
       const revision = String(++mcpSettingsRevision);
@@ -3497,11 +3511,8 @@ async function startHost(
   await platformRoutesRuntime.registerRoutes(app, {
     onProjectGitDispatcher: dispatch => { projectGitDispatcher = dispatch; },
     onGitHubProjectReader: reader => { projectGitHubReader = reader; },
-    pluginCatalogSnapshot,
-    pluginFetch: (url, init) => {
-      const { dispatcher: _dispatcher, ...request } = init ?? {};
-      return egressRuntime.fetch(url, request);
-    },
+    pluginDiscovery,
+    pluginFetch,
     renderOffice: (bytes, format, signal, output = 'pdf') => officeRenderer.convert(bytes, format, output, signal),
     crypto,
     os,

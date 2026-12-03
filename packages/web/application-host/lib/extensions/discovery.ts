@@ -86,14 +86,16 @@ export class PluginDiscoveryService {
   readonly #now: () => Date;
   readonly #catalog: ApplicationExtensionCatalog | undefined;
   readonly #deploymentSnapshot: DiscoveryDocument | undefined;
+  readonly #mcpConnections: (() => Promise<{ name: string; url: string }[]>) | undefined;
   readonly #refreshes = new Map<string, Promise<void>>();
 
-  constructor(options: { dataDir: string; hostId: string; hostLabel?: string; catalog?: ApplicationExtensionCatalog; fetch?: ExtensionReleaseFetch; store?: SettingsFileStore; now?: () => Date; deploymentSnapshot?: unknown }) {
+  constructor(options: { dataDir: string; hostId: string; hostLabel?: string; catalog?: ApplicationExtensionCatalog; fetch?: ExtensionReleaseFetch; store?: SettingsFileStore; now?: () => Date; deploymentSnapshot?: unknown; mcpConnections?(): Promise<{ name: string; url: string }[]> }) {
     this.#hostId = options.hostId;
     this.#hostLabel = options.hostLabel;
     this.#fetch = options.fetch ?? fetch;
     this.#now = options.now ?? (() => new Date());
     this.#catalog = options.catalog;
+    this.#mcpConnections = options.mcpConnections;
     if (options.deploymentSnapshot !== undefined) {
       try { this.#deploymentSnapshot = parseDocument(options.deploymentSnapshot); }
       catch (error) { throw new Error('Invalid background.pluginCatalogSnapshot', { cause: error }); }
@@ -108,11 +110,29 @@ export class PluginDiscoveryService {
     });
   }
 
+  async #document() { return this.#deploymentSnapshot ?? parseDocument(await this.#store.read()); }
+
+  async mcpListing(catalog: unknown, id: unknown) {
+    const document = await this.#document();
+    if (typeof catalog !== 'string' || !document.sources.some(source => source.enabled && source.url === catalog)) return undefined;
+    return document.catalogs[catalog]?.document?.mcp?.find(entry => entry.id === id);
+  }
+
   async snapshot(): Promise<PluginDiscoverySnapshot> {
-    const document = this.#deploymentSnapshot ?? parseDocument(await this.#store.read());
+    const document = await this.#document();
     const installed = this.#catalog ? (await this.#catalog.store.read()).document.extensions : {};
     const sources: PluginCatalogState[] = [];
     const listings = new Map<string, PluginDiscoveryEntry>();
+    const connectionsByUrl = new Map<string, string[]>();
+    const normalize = (url: string) => new URL(url).href.replace(/\/$/, '');
+    if (document.sources.some(source => source.enabled && document.catalogs[source.url]?.document?.mcp?.length)) {
+      for (const { name, url } of await this.#mcpConnections?.() ?? []) {
+        const key = normalize(url), existing = connectionsByUrl.get(key);
+        if (existing) existing.push(name);
+        else connectionsByUrl.set(key, [name]);
+      }
+    }
+    const mcp: NonNullable<PluginDiscoverySnapshot['mcp']> = [];
     for (const source of document.sources) {
       const cached = document.catalogs[source.url];
       sources.push({
@@ -123,6 +143,11 @@ export class PluginDiscoveryService {
         ...(cached?.error ? { error: cached.error } : {}),
       });
       if (!source.enabled || !cached?.document) continue;
+      for (const { id, name, description, docs, group, groupName, plugin, auth, url } of cached.document.mcp ?? []) {
+        mcp.push({ id, name, description, docs, auth: auth.kind, catalog: source.url, url,
+          ...(group ? { group } : {}), ...(groupName ? { groupName } : {}), ...(plugin ? { plugin } : {}),
+          ...(auth.kind === 'client-oauth' && auth.write?.length ? { optionalWrite: true } : {}), existing: connectionsByUrl.get(normalize(url)) ?? [] });
+      }
       for (const entry of cached.document.entries) {
         // Presentation changes cannot make one catalog take over a different author's source.
         const identity = extensionSourceIdentity(entry.source);
@@ -133,7 +158,7 @@ export class PluginDiscoveryService {
           installed: !!installed[entry.id] && extensionSourceIdentity(installed[entry.id]!.source) === identity });
       }
     }
-    return { hostId: this.#hostId, ...(this.#hostLabel ? { hostLabel: this.#hostLabel } : {}), sources, entries: [...listings.values()] };
+    return { hostId: this.#hostId, ...(this.#hostLabel ? { hostLabel: this.#hostLabel } : {}), sources, entries: [...listings.values()], ...(mcp.length ? { mcp } : {}) };
   }
 
   /** Public navigation must still locate an installation when its directory has gone away. */

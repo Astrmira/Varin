@@ -10,6 +10,7 @@ import {
 } from '@/lib/agent-runtime/threadNavigation';
 import { useThreadStore } from '@/stores/useThreadStore';
 import { useUIStore } from '@/stores/useUIStore';
+import { openMarketplace } from '@/components/sections/extensions/marketplace-navigation';
 
 import { buildDeepLink, parseDeepLink, type DeepLinkIntent, type SessionsFilter, type ViewTarget } from './deepLinks';
 
@@ -44,10 +45,17 @@ let navigationSequence = 0;
 
 const execute = (intent: DeepLinkIntent): boolean => {
   switch (intent.type) {
+    case 'mcp-marketplace':
+      openMarketplace(intent.id);
+      return true;
     case 'plugin-install':
-      if (!handlers.openSettings) return false;
       publishPluginInstallIntent(intent);
-      handlers.openSettings('extensions');
+      if (handlers.openSettings) handlers.openSettings('extensions');
+      else {
+        const ui = useUIStore.getState();
+        ui.setSettingsPage('extensions');
+        ui.setSettingsDialogOpen(true);
+      }
       return true;
     case 'thread': {
       const sequence = navigationSequence;
@@ -121,11 +129,11 @@ export const applyDeepLinkIntent = (intent: DeepLinkIntent): void => {
 };
 
 /** Convenience: parse a raw `varin://…` URL and apply it. No-op for unrecognised URLs. */
-export const applyDeepLinkUrl = (raw: string | null | undefined): void => {
+export const applyDeepLinkUrl = (raw: string | null | undefined): boolean => {
   const intent = parseDeepLink(raw);
-  if (intent) {
-    applyDeepLinkIntent(intent);
-  }
+  if (!intent) return false;
+  applyDeepLinkIntent(intent);
+  return true;
 };
 
 export function resumeThreadLinkForActiveHost(): void {
@@ -192,7 +200,8 @@ export const useDeepLinkSource = (options: { ready: boolean; onConnectionLink?: 
         }
         cleanup.push(() => void handle.remove());
         const launch = await App.getLaunchUrl();
-        if (!disposed && launch?.url && /^varin:\/\/connect[?/]/i.test(launch.url)) accept(launch.url);
+        if (!disposed && launch?.url && (/^varin:\/\/connect[?/]/i.test(launch.url)
+          || parseDeepLink(launch.url)?.type === 'mcp-marketplace')) accept(launch.url);
       })
       .catch(() => undefined);
 

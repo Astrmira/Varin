@@ -8,14 +8,14 @@ import { Icon } from '@/components/icon/Icon';
 import { getProjectTrustGeneration, subscribeProjectTrustChanges } from '@/lib/projectTrust';
 import { json } from '@codemirror/lang-json';
 import { parse, type ParseError } from 'jsonc-parser';
-import { createMcpConnectionsHttpAPI, getRuntimeEndpointGeneration, subscribeRuntimeEndpointChanged, registerRuntimeEndpointSwitchBlocker, type McpConfigurationSnapshot, type McpConfigurationDocument, type McpOfficialSetup, type AuthorizationState } from '@varin/application-client';
+import { createMcpConnectionsHttpAPI, getRuntimeEndpointGeneration, subscribeRuntimeEndpointChanged, registerRuntimeEndpointSwitchBlocker, type McpConfigurationSnapshot, type McpConfigurationDocument, type AuthorizationState } from '@varin/application-client';
 import { VARIN_WORKBENCH_BOT_PROFILE_ID } from '@varin/extension-contract';
 import { Av, Catalog, CatalogGroup, CatalogItem, Dot, Loading, Note, ObjectHeader, useSettingsShell } from '../shared/kit';
 import { SettingsScopeLabel } from '../shared/SettingsScope';
 import { SettingsSection, SettingsFieldRow } from '../shared/SettingsSection';
 import { AuthorizationPanel } from '../shared/AuthorizationPanel';
 import { McpStructuredConfigEditor } from './McpStructuredConfigEditor';
-import { McpOfficialCatalog } from './McpOfficialCatalog';
+import { openMarketplace } from '../extensions/marketplace-navigation';
 import { Button } from '@/components/ui/button';
 import { CodeMirrorEditor } from '@/components/ui/CodeMirrorEditor';
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@/components/ui/select';
@@ -45,7 +45,7 @@ export function McpConnectionsPage() {
   const [path, setPath] = React.useState('');
   const [document, setDocument] = React.useState<McpConfigurationDocument | null>(null);
   const [draft, setDraft] = React.useState('');
-  const [selection, setSelection] = React.useState<{ mode: 'server' | 'new' | 'settings' | 'catalog'; name?: string }>({ mode: 'settings' });
+  const [selection, setSelection] = React.useState<{ mode: 'server' | 'new' | 'settings'; name?: string }>({ mode: 'settings' });
   const [authorization, setAuthorization] = React.useState<AuthorizationState | null>(null);
   const [error, setError] = React.useState('');
   const [busy, setBusy] = React.useState(false);
@@ -104,8 +104,7 @@ export function McpConnectionsPage() {
     } catch (error) { if (!current.signal.aborted && request === revision.current) setError(error instanceof Error ? error.message : String(error)); }
     finally { if (request === revision.current) setBusy(false); }
   }, [api, path]);
-  const inCatalog = selection.mode === 'catalog';
-  React.useEffect(() => { if (!inCatalog && !preservedDraft.current) void load(); }, [inCatalog, load, snapshot?.view]);
+  React.useEffect(() => { if (!preservedDraft.current) void load(); }, [load, snapshot?.view]);
   const run = React.useCallback(async (action: (current: NonNullable<typeof active.current>) => Promise<void>) => {
     const current = active.current; if (!current) return;
     setBusy(true); setError('');
@@ -129,7 +128,6 @@ export function McpConnectionsPage() {
     setSelection(next); setPath(nextPath); setCatalogStage('detail'); setRaw(false); setTab(next.mode === 'server' ? 'tools' : 'configuration'); setToolQuery('');
   });
   const selectedServer = selection.mode === 'server' ? snapshot?.servers.find(server => server.name === selection.name) : undefined;
-  const selectedPreset = snapshot?.official?.find(preset => preset.id === selectedServer?.officialPreset);
   const navigation = useMcpSettingsTarget(state => state.target);
   React.useEffect(() => {
     if (!snapshot || !navigation) return;
@@ -137,16 +135,20 @@ export function McpConnectionsPage() {
     const server = navigation.selection.mode === 'server' ? snapshot.servers.find(server => server.name === navigation.selection.name) : undefined;
     if (navigation.selection.mode === 'server' && !server) { useMcpSettingsTarget.setState({ target: undefined }); return; }
     const nextPath = server?.source ?? snapshot.sources[0]?.path ?? '';
-    const requested: typeof selection = navigation.selection.mode === 'catalog' && !snapshot.official?.length ? { mode: 'new' } : navigation.selection;
+    const requested: typeof selection = navigation.selection;
     setSelection(previous => previous.mode === requested.mode && previous.name === requested.name ? previous : requested);
     setPath(nextPath);
     setCatalogStage('detail'); setRaw(false); setTab(navigation.selection.mode === 'server' ? 'tools' : 'configuration');
-    if (navigation.selection.signIn && server) {
+    if ((navigation.selection.signIn || navigation.selection.connect) && server) {
       if (busy || document?.path !== nextPath) return;
       useMcpSettingsTarget.setState({ target: undefined });
       if (server.canSignIn && server.enabled) void run(current => signIn(current, server.name));
+      else if (navigation.selection.connect && server.canConnect) void run(async current => {
+        const next = await api.command(current.view, server.name, 'connect', current.signal);
+        if (active.current === current) setSnapshot(next);
+      });
     } else useMcpSettingsTarget.setState({ target: undefined });
-  }, [navigation, snapshot, host, cwd, busy, document?.path, run, signIn, setCatalogStage]);
+  }, [navigation, snapshot, host, cwd, busy, document?.path, run, signIn, setCatalogStage, api]);
   const save = () => !document ? Promise.resolve(false) : run(async current => {
     setSavingDocument(true);
     try {
@@ -158,25 +160,21 @@ export function McpConnectionsPage() {
       }
     } finally { if (active.current === current) setSavingDocument(false); }
   });
-  const install = (setup: McpOfficialSetup) => run(async current => {
-    const installed = await api.installOfficial(current.view, setup, current.signal);
+  const replaceKey = (name: string, key: string) => run(async current => {
+    const changed = await api.replaceKey(current.view, name, key, current.signal);
     if (active.current !== current) return;
-    const server = installed.snapshot.servers.find(entry => entry.name === installed.name);
-    if (!server) throw new Error(t('settings.mcp.official.noResults'));
-    setSnapshot(installed.snapshot); setSelection({ mode: 'server', name: server.name });
-    setCatalogStage('detail'); setTab('tools'); setPath(server.source); setEditingKey(false);
-    setAuthorization(null); authId.current = undefined;
-    if (server.canSignIn) await signIn(current, server.name);
-    else {
-      const next = await api.command(current.view, server.name, 'connect', current.signal);
-      if (active.current === current) setSnapshot(next);
-    }
+    setSnapshot(changed); setEditingKey(false);
+    const next = await api.command(current.view, name, 'connect', current.signal);
+    if (active.current === current) setSnapshot(next);
   });
   const remove = (name: string) => run(async current => {
     if (authId.current && authorization?.status === 'pending') await api.cancelAuthorization(current.view, authId.current);
     const next = await api.removeOfficial(current.view, name, current.signal);
     if (active.current === current) {
-      setSnapshot(next); setSelection({ mode: 'catalog' }); setRemoving(false); setAuthorization(null); authId.current = undefined;
+      const remaining = next.servers[0];
+      setSnapshot(next); setSelection(remaining ? { mode: 'server', name: remaining.name } : { mode: 'new' });
+      setPath(remaining?.source ?? next.sources[0]?.path ?? '');
+      setRemoving(false); setAuthorization(null); authId.current = undefined;
     }
   });
   const applyToConversation = () => conversation && run(async current => {
@@ -199,11 +197,8 @@ export function McpConnectionsPage() {
     scope={<SettingsScopeLabel kind="hostProject" />}
     filter={{ value: query, onChange: setQuery, placeholder: t('settings.mcp.search') }}
     headActions={snapshot ? <Button variant="ghost" size="sm" aria-label={t('settings.mcp.add')} disabled={busy} onClick={() => select({ mode: 'new' })}><Icon name="add" className="size-4" /></Button> : null}
-    detailKey={selection.mode === 'server' || selection.mode === 'catalog' ? selection.name ?? selection.mode : selection.mode}
+    detailKey={selection.mode === 'server' ? selection.name ?? selection.mode : selection.mode}
     items={snapshot ? <>
-        {!!snapshot.official?.length && <CatalogItem pinned selected={selection.mode === 'catalog'}
-          name={t('settings.mcp.official.title')} lead={avatar('plug-2')} opensDetail={false}
-          onSelect={() => select({ mode: 'catalog' })} />}
         <CatalogItem pinned selected={selection.mode === 'settings'} name={t('settings.mcp.files')} lead={avatar('file-text')}
           opensDetail={false} onSelect={() => select({ mode: 'settings' }, snapshot.sources[0]?.path ?? '')} />
         {(['global', 'project', 'unknown'] as const).map(scope => {
@@ -217,21 +212,16 @@ export function McpConnectionsPage() {
               onSelect={() => select({ mode: 'server', name: server.name }, server.source)} />)}
           </section> : null;
         })}
-        {!snapshot.servers.length ? <p className="py-4 typography-meta text-muted-foreground">{t('settings.mcp.empty')}</p> : null}
+        {!snapshot.servers.length ? <div className="py-4 space-y-2"><p className="typography-meta text-muted-foreground">{t('settings.mcp.empty')}</p>
+          <Button type="button" size="sm" variant="outline" onClick={() => openMarketplace()}>{t('settings.mcp.marketplace')}</Button></div> : null}
       </> : !error ? <Loading /> : <Note kind="err">{error}</Note>}
     detail={<>
       {error ? <Note kind="err">{error}</Note> : null}
       {snapshot?.issues.map((issue, index) => <Note key={index} kind="warn">{issue}</Note>)}
       {snapshot ? <>
-        <ObjectHeader avatar={avatar(selectedServer || selection.mode === 'catalog' ? 'plug-2' : 'file-text')}
-          title={selectedServer?.name ?? t(selection.mode === 'catalog' ? 'settings.mcp.official.title' : selection.mode === 'new' ? 'settings.mcp.add' : 'settings.mcp.files')}
+        <ObjectHeader avatar={avatar(selectedServer ? 'plug-2' : 'file-text')}
+          title={selectedServer?.name ?? t(selection.mode === 'new' ? 'settings.mcp.add' : 'settings.mcp.files')}
           sub={selectedServer ? <><Dot state={selectedServer.status === 'connected' ? 'ok' : selectedServer.signInRequired ? 'warn' : 'off'} />{text(`settings.mcp.status.${selectedServer.status}`)} · {t('settings.mcp.toolCounts', { cached: selectedServer.cachedToolCount, connected: selectedServer.connectedToolCount })}</> : undefined} />
-        {selection.mode === 'catalog' && snapshot.official ? <>
-          <p className="mb-4 typography-meta text-muted-foreground">{t('settings.mcp.official.description')}</p>
-          <McpOfficialCatalog presets={snapshot.official} target={selection.name} busy={busy}
-            onOpen={name => select({ mode: 'server', name }, snapshot.servers.find(server => server.name === name)?.source)}
-            onInstall={install} />
-        </> : null}
         {selectedServer ? <SettingsSection>
           <div className="sk-pad flex flex-wrap items-center gap-2">
             <Button size="sm" disabled={busy || !selectedServer.canConnect || selectedServer.status === 'connecting'} onClick={() => { void run(async current => { const next = await api.command(current.view, selectedServer.name, selectedServer.holdsConnection ? 'reconnect' : 'connect', current.signal); if (active.current === current) setSnapshot(next); }); }}>{t(selectedServer.status === 'connecting' ? 'settings.mcp.status.connecting' : selectedServer.holdsConnection ? 'settings.mcp.reconnect' : selectedServer.status === 'connected' ? 'settings.mcp.useConnection' : 'settings.mcp.connect')}</Button>
@@ -239,13 +229,13 @@ export function McpConnectionsPage() {
             {selectedServer.canSignIn ? <Button size="sm" variant="outline" disabled={busy || !selectedServer.enabled || selectedServer.status === 'connecting' || authorization?.status === 'pending'} onClick={() => { void run(current => signIn(current, selectedServer.name)); }}>{t(selectedServer.signInRequired ? 'settings.mcp.signIn' : 'settings.mcp.trySignIn')}</Button> : null}
             {selectedServer.canSignOut ? <Button size="sm" variant="ghost" disabled={busy} onClick={() => { void run(async current => { const next = await api.command(current.view, selectedServer.name, 'sign-out', current.signal); if (active.current === current) setSnapshot(next); }); }}>{t('settings.mcp.signOut')}</Button> : null}
             {selectedServer.status === 'connected' && conversation ? <Button size="sm" variant="outline" disabled={busy} onClick={() => { void applyToConversation(); }}>{t('settings.mcp.official.useHere')}</Button> : null}
-            {selectedPreset?.auth === 'key' ? <Button size="sm" variant="ghost" disabled={busy} onClick={() => { setEditingKey(!editingKey); setRemoving(false); }}>{t('settings.mcp.official.changeKey')}</Button> : null}
-            {selectedPreset ? <Button size="sm" variant="ghost" disabled={busy} onClick={() => { setRemoving(!removing); setEditingKey(false); }}>{t('settings.mcp.official.remove')}</Button> : null}
+            {selectedServer.canReplaceKey ? <Button size="sm" variant="ghost" disabled={busy} onClick={() => { setEditingKey(!editingKey); setRemoving(false); }}>{t('settings.mcp.official.changeKey')}</Button> : null}
+            {selectedServer.officialPreset ? <Button size="sm" variant="ghost" disabled={busy} onClick={() => { setRemoving(!removing); setEditingKey(false); }}>{t('settings.mcp.official.remove')}</Button> : null}
           </div>
-          {editingKey && selectedPreset ? <form className="sk-pad flex flex-wrap items-end gap-2" onSubmit={event => {
+          {editingKey && selectedServer.canReplaceKey ? <form className="sk-pad flex flex-wrap items-end gap-2" onSubmit={event => {
             event.preventDefault();
             const key = new FormData(event.currentTarget).get('key');
-            if (typeof key === 'string') void install({ preset: selectedPreset.id, replaceKeyFor: selectedServer.name, key });
+            if (typeof key === 'string') void replaceKey(selectedServer.name, key);
           }}>
             <label className="min-w-0 grow space-y-1"><span className="typography-ui-label">{t('settings.mcp.official.key')}</span><Input name="key" type="password" autoComplete="off" required disabled={busy} /></label>
             <Button type="submit" size="sm" disabled={busy}>{t('settings.mcp.connect')}</Button>
@@ -279,14 +269,14 @@ export function McpConnectionsPage() {
           {selectedServer.override ? <div className="py-4"><dt className="typography-ui-label">{t('settings.experience.overriddenSource')}</dt><dd className="mt-2 break-all font-mono typography-meta text-muted-foreground">{selectedServer.override}</dd></div> : null}
           <div className="py-4"><dt className="typography-ui-label">{t('settings.experience.toolsDirectory')}</dt><dd className="mt-2 typography-meta text-muted-foreground">{t('settings.mcp.toolCounts', { cached: selectedServer.cachedToolCount, connected: selectedServer.connectedToolCount })} · {selectedServer.exposure}</dd></div>
         </dl> : null}
-        <div hidden={selection.mode === 'catalog' || !!selectedServer && tab !== 'configuration'}>
+        <div hidden={!!selectedServer && tab !== 'configuration'}>
         <SettingsSection title={t(selection.mode === 'new' ? 'settings.mcp.add' : 'settings.mcp.configuration')}>
           <SettingsFieldRow label={text('settings.varin.mcp.config.source.label')}>
             <Select value={path} disabled={busy} onValueChange={value => select({ mode: selection.mode === 'new' ? 'new' : 'settings' }, value)}><SelectTrigger size="settings" aria-label={text('settings.varin.mcp.config.source.label')}><SelectValue /></SelectTrigger><SelectContent>{snapshot.sources.map(source => <SelectItem key={source.path} value={source.path}>{source.path}</SelectItem>)}</SelectContent></Select>
           </SettingsFieldRow>
           {document ? <>
             {!documentAllowed ? <p role="status" className="typography-meta text-muted-foreground">{t('settings.varin.mcp.config.untrusted')}</p> : null}
-            {valid && selection.mode !== 'catalog' ? <McpStructuredConfigEditor key={JSON.stringify([host, cwd, path, selection.mode, selection.name])} project={snapshot.sources.find(source => source.path === path)?.scope === 'project'} content={draft} mode={selection.mode} serverName={selection.name} disabled={busy || !documentAllowed} onChange={setDraft} /> : null}
+            {valid ? <McpStructuredConfigEditor key={JSON.stringify([host, cwd, path, selection.mode, selection.name])} project={snapshot.sources.find(source => source.path === path)?.scope === 'project'} content={draft} mode={selection.mode} serverName={selection.name} disabled={busy || !documentAllowed} onChange={setDraft} /> : null}
             <div className="mt-5 border-t border-border/60 pt-3"><Button variant="ghost" onClick={() => setRaw(value => !value)}>{text(raw ? 'settings.varin.mcp.config.raw.hide' : 'settings.varin.mcp.config.raw.show')}</Button></div>
             {raw || !valid ? <div className="mt-3 h-80 overflow-hidden rounded-md border border-border/60"><CodeMirrorEditor value={draft} onChange={setDraft} extensions={extensions} readOnly={busy || !documentAllowed} className="h-full" /></div> : null}
             <Button className="mt-3" size="sm" variant="ghost" disabled={busy} onClick={() => requestSettingsNavigation(() => { void load(); })}>{text('settings.varin.mcp.config.actions.reload')}</Button>

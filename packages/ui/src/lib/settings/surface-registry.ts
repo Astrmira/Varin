@@ -6,7 +6,7 @@ import {
 import { parseVarinSettingsPageContributionData, type JsonValue } from '@varin/extension-contract';
 import { WorkbenchSurfaceContributionHost } from '@/lib/extensions/workbench-registry';
 import type { VarinSettingsPageMountPropsV1 } from '@varin/extension-sdk';
-import { openMcpSettings } from '@/components/mcp/mcp-settings-navigation';
+import { openMarketplace } from '@/components/sections/extensions/marketplace-navigation';
 import {
   createBuiltinSurfaceController,
   varinSurfaceRuntime,
@@ -18,7 +18,7 @@ import type { SettingsPageImplementation, SettingsPageMeta, SettingsPageRegistra
 
 export { varinSurfaceRuntime };
 
-const openMcpCatalog = (target: string) => openMcpSettings({ mode: 'catalog', name: target });
+const openMcpCatalog = (target: string) => openMarketplace(target, true);
 let builtinSettingsController: BuiltinSurfaceController | null = null;
 
 export const registerBuiltinSettingsContributionSource = (source: {

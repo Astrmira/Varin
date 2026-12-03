@@ -117,10 +117,12 @@ describe tools; they cannot grant permission or prove that an effect is harmless
 
 ## Authentication, disconnect and recovery
 
-Settings offers an official catalog bundled from Varin-integrations. Installing a preset appends a
-regular Host connection through the existing revision-checked JSONC editor. Matching connections
-can be opened under their existing name. Manual and project sources share the same MCP authority.
-The selected provider supplies authorization and tool discovery through the standard connection path.
+Plugin discovery reads the shared Varin-plugins catalog. MCP listings authored in Varin-integrations
+install through the existing revision-checked JSONC editor. The Host resolves the listing and creates
+a regular connection. The MCP settings page manages it using its installed configuration, including
+key rotation and removal when a listing is offline or delisted. Manual and project sources share the
+same MCP authority. The selected provider supplies authorization and tool discovery through the
+standard connection path.
 
 Official API keys and optional OAuth client secrets are stored in the MCP credential file. The
 connection document carries an opaque reference tied to its exact name and URL. Rotation and

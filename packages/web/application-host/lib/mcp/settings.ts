@@ -2,6 +2,8 @@
 import { randomUUID } from 'node:crypto';
 import type { Express, RequestHandler } from 'express';
 import type { McpConfigurationSnapshot, McpConfigurationDocument } from '@varin/application-client';
+import type { VarinMcpListing } from '@varin/extension-contract';
+import { join } from 'node:path';
 import { McpAuthority, type McpAuthorityScope } from './authority.js';
 import { mcpOAuthUrl } from './connection.js';
 import { ConfigTextFileEditor } from './config-text-file-editor.js';
@@ -13,17 +15,17 @@ import { parse, type ParseError } from 'jsonc-parser';
 import { object, ModelConfigurationError } from '../models/configuration.js';
 import { waitWithSignal } from '../cancellation.js';
 import { patchMcpServerDocument, type McpServerPatch, type McpDocumentWriteReceipt } from './configuration-patch.js';
-import { createOfficialMcpInstaller, officialMcpCatalog, type OfficialMcpDefinition } from './official-catalog.js';
+import { createOfficialMcpInstaller } from './official-catalog.js';
 
 interface View { cwd: string | undefined; spec: McpAuthorityScope; scopes: Set<string>; connections: Map<string, { scope: string; handle: string }>; flows: AuthorizationFlows; closed: boolean; unwatch?: () => void }
 export function createMcpSettings(options: {
   authority: McpAuthority;
   resolveScope(cwd: string | undefined, signal: AbortSignal): Promise<McpAuthorityScope>;
   changed(): void;
-  officialCatalog?: readonly OfficialMcpDefinition[];
+  mcpListing?(catalog: unknown, id: unknown): Promise<VarinMcpListing | undefined>;
 }) {
   const views = new Map<string, View>();
-  const official = createOfficialMcpInstaller(options.authority, options.officialCatalog ?? officialMcpCatalog);
+  const official = createOfficialMcpInstaller(options.authority);
   const requireView = (id: unknown) => { const view = typeof id === 'string' ? views.get(id) : undefined; if (!view) throw new ModelConfigurationError('mcp-view-unavailable', 'Reload MCP settings', 409); return view; };
   const config = (view: View) => options.authority.configuration(view.spec);
   const snapshot = async (id: string): Promise<McpConfigurationSnapshot> => {
@@ -32,7 +34,7 @@ export function createMcpSettings(options: {
     requireView(id);
     const loaded = config(view), readiness = await options.authority.inspect(view.spec);
     requireView(id);
-    return { view: id, issues: loaded.errors, official: official.describe(loaded),
+    return { view: id, issues: loaded.errors,
       sources: loaded.sources.map(path => ({ path, scope: path === loaded.projectConfig ? 'project' : 'global' })),
       servers: loaded.servers.map(entry => {
         const state = readiness.servers.find(server => server.name === entry.name)!;
@@ -40,14 +42,16 @@ export function createMcpSettings(options: {
         const current = retained && !state.credentialError ? options.authority.snapshot(retained.scope, retained.handle) : undefined;
         const signInRequired = state.status === 'needs-auth' || Object.values(state.directories ?? {}).includes('needs-auth');
         const oauthEligible = mcpOAuthUrl(entry) !== undefined;
-        const officialPreset = official.ownedPreset(entry, view.spec);
+        const managed = entry.source === join(view.spec.agentDir, 'mcp.json') && 'url' in entry.config ? entry.config : undefined;
+        const officialPreset = managed?.officialPreset;
         const liveTools = current?.state === 'connected' && !current.error && state.directories?.tools === 'ready' ? current.tools : undefined;
         const tools = liveTools
           ? liveTools.map(tool => ({ name: tool.name, description: tool.description ?? '', inputSchema: tool.inputSchema }))
           : directory.filter(tool => tool.server === entry.name).map(tool => ({ name: tool.tool, description: tool.description, inputSchema: tool.inputSchema }));
         return { name: entry.name, source: entry.source, ...(entry.override ? { override: entry.override } : {}), enabled: entry.config.enabled !== false,
           exposure: entry.config.exposure ?? 'codemode', status: state.status, cachedToolCount: state.cachedToolCount, connectedToolCount: state.connectedToolCount,
-          tools, toolsSource: liveTools ? 'connection' : 'cache', ...(officialPreset ? { officialPreset } : {}),
+          tools, toolsSource: liveTools ? 'connection' : 'cache', ...(officialPreset ? { officialPreset,
+            ...(managed?.credential?.kind === 'key' && managed.credential.header ? { canReplaceKey: true } : {}) } : {}),
           holdsConnection: retained !== undefined, signInRequired,
           canConnect: entry.config.enabled !== false && !state.credentialError,
           canSignIn: oauthEligible && state.hasStoredOAuthGrant !== undefined && (!state.hasStoredOAuthGrant || signInRequired),
@@ -138,12 +142,26 @@ export function createMcpSettings(options: {
       // saveDocument revalidates the complete resulting definition and performs the real file CAS.
       return saveDocument({ view: input.view, path: input.path, expectedRevision: input.expectedRevision, content });
     },
-    'official/install': async input => {
+    'official/install': async (input, signal) => {
+      if (input.cwd !== undefined && typeof input.cwd !== 'string') throw new ModelConfigurationError('invalid-params', 'Invalid workspace');
+      const preset = await options.mcpListing?.(input.catalog, input.preset);
+      if (!preset || preset.url !== input.url) throw new ModelConfigurationError('mcp-preset-unavailable', 'This MCP listing changed. Refresh the marketplace and open it again.', 409);
+      const scope = await options.resolveScope(input.cwd as string | undefined, signal);
+      const opened = await options.authority.open(scope);
+      try {
+        signal.throwIfAborted();
+        const result = await official.install(scope, () => options.authority.configuration(scope), preset, input);
+        await options.authority.reload(scope);
+        options.changed();
+        return result;
+      } finally { options.authority.closeScope(opened.scope); }
+    },
+    'official/key': async input => {
       const view = requireView(input.view);
-      const result = await official.install(view.spec, () => config(view), input);
+      await official.replaceKey(view.spec, input);
       await options.authority.reload(view.spec);
       options.changed();
-      return { name: result.name, snapshot: await snapshot(input.view as string) };
+      return snapshot(input.view as string);
     },
     'official/remove': async input => {
       const view = requireView(input.view);
@@ -190,7 +208,7 @@ export function createMcpSettings(options: {
   const invoke = async (name: string, input: Record<string, unknown>, signal: AbortSignal = new AbortController().signal): Promise<unknown> => {
     const action = actions[name];
     if (!action) throw new ModelConfigurationError('invalid-params', 'Unknown MCP settings action');
-    if (name !== 'open' && name !== 'close') {
+    if (name !== 'open' && name !== 'close' && name !== 'official/install') {
       const view = requireView(input.view);
       const current = await options.resolveScope(view.cwd, signal);
       if (view.spec.projectTrusted && !current.projectTrusted) {

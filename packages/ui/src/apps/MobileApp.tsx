@@ -61,7 +61,8 @@ import { MobilePairingPage } from './MobilePairingPage';
 import { resetAppForRuntimeEndpointChange } from './runtimeEndpointReset';
 import { useAppFontEffects } from './useAppFontEffects';
 import { useFontsReady } from './useFontsReady';
-import { resumeThreadLinkForActiveHost, useDeepLinkSource } from './deepLinkNavigation';
+import { applyDeepLinkUrl, resumeThreadLinkForActiveHost, useDeepLinkSource } from './deepLinkNavigation';
+import { usePluginInstallLinks } from './pluginInstallNavigation';
 import { MobileHostConnectionStatus } from './MobileHostConnectionStatus';
 import { MobileHostConnectionContext, type MobileHostLinkState } from './mobileHostConnectionContext';
 import { useNativePushRegistration } from './useNativePushRegistration';
@@ -1020,7 +1021,8 @@ export function MobileApp({ apis }: MobileAppProps) {
   // cold-launch tap/open isn't lost on the connect/splash screen; intents stash until
   // the app is ready (connected + initialized) and shell handlers are registered.
   const [connectionLink, setConnectionLink] = React.useState<string | null>(null);
-  useDeepLinkSource({ ready: isNativeMobileApp && catalogLoaded, onConnectionLink: setConnectionLink });
+  useDeepLinkSource({ ready: catalogLoaded, onConnectionLink: setConnectionLink });
+  usePluginInstallLinks(!isNativeMobileApp && catalogLoaded, applyDeepLinkUrl);
   const incomingPairing = connectionLink ? resultFromRawValue(connectionLink) : null;
   const completeIncomingPairing = React.useCallback(() => setConnectionLink(null), []);
   const incomingConnection = useMobileConnection(completeIncomingPairing);

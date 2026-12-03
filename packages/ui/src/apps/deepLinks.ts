@@ -10,7 +10,7 @@
  * context — including, eventually, a tiny encoder shared with the native widget/extension.
  */
 
-import { parsePluginInstallLink, type PluginInstallIntent } from '@varin/application-client';
+import { parseMcpMarketplaceLink, parsePluginInstallLink, type PluginInstallIntent } from '@varin/application-client';
 
 export const DEEP_LINK_SCHEME = 'varin';
 
@@ -24,6 +24,7 @@ export type ViewTarget = 'files' | 'mcp' | 'instances' | 'update';
  */
 export type DeepLinkIntent =
   | ({ type: 'plugin-install' } & PluginInstallIntent)
+  | { type: 'mcp-marketplace'; id: string }
   | { type: 'thread'; threadId: string; branchId: string; hostKey: string; directory?: string }
   | { type: 'new-thread'; directory?: string; projectId?: string }
   | { type: 'sessions'; filter?: SessionsFilter }
@@ -62,6 +63,12 @@ export function parseDeepLink(raw: string | null | undefined): DeepLinkIntent | 
     return null;
   }
 
+  if (url.protocol === 'http:' || url.protocol === 'https:') {
+    const mcp = parseMcpMarketplaceLink(raw);
+    if (mcp) return { type: 'mcp-marketplace', id: mcp };
+    const plugin = parsePluginInstallLink(raw);
+    return plugin ? { type: 'plugin-install', ...plugin } : null;
+  }
   if (url.protocol !== `${DEEP_LINK_SCHEME}:`) {
     return null;
   }
@@ -73,6 +80,8 @@ export function parseDeepLink(raw: string | null | undefined): DeepLinkIntent | 
 
   switch (route) {
     case 'extensions': {
+      const mcp = parseMcpMarketplaceLink(raw);
+      if (mcp) return { type: 'mcp-marketplace', id: mcp };
       const intent = parsePluginInstallLink(raw);
       return intent ? { type: 'plugin-install', ...intent } : null;
     }
@@ -152,6 +161,8 @@ export function buildDeepLink(intent: DeepLinkIntent): string {
   };
 
   switch (intent.type) {
+    case 'mcp-marketplace':
+      return withQuery('extensions/install', { mcp: intent.id });
     case 'plugin-install':
       return withQuery('extensions/install', { source: JSON.stringify(intent.source), extensionId: intent.extensionId });
     case 'thread':

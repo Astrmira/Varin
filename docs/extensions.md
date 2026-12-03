@@ -40,7 +40,7 @@ Application Host owns extension installation and execution (embedded in Electron
 ## Plugin Center & Release Delivery
 
 - Settings → Plugins separates **Discover** and **Installed** (service routing, workbench composition, catalog sources, and diagnostics live under Advanced). Built-in extensions update with Varin releases and cannot be individually uninstalled.
-- **Public catalog**: Defaults to [Varin-plugins](https://github.com/Astrmira/Varin-plugins) `catalog/v1.json` (configurable HTTPS catalogs, ETag-cached). Catalog metadata is decoupled from installed Host records — a catalog outage or delisting never breaks installed plugins or rewrites update origins.
+- **Public catalog**: Defaults to [Varin-plugins](https://github.com/Astrmira/Varin-plugins) `catalog/v1.json` (configurable HTTPS catalogs, ETag-cached). It lists plugin packages and hosted MCP connections. Catalog metadata is decoupled from installed Host records, so outages and delisting do not change installed plugin update origins or MCP connection addresses.
 - **Release delivery** (`ExtensionReleaseManager`): Resolves GitHub Releases, npm registry tarballs (no npm CLI required), and local `.tgz` uploads (`package/` root, symlink/traversal rejected, streaming digest check). Preview pins an immutable artifact + manifest + capability diff; confirm installs that exact preview ID (initially disabled until reviewed & enabled). Deep links (`varin://extensions/install`) open preview only — never auto-install.
 
 ## Activation, Candidate Updates & Rollout

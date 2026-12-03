@@ -107,24 +107,14 @@ it('releases the original settings view before switching Hosts', async () => {
 
 const server = (patch: Partial<McpConfigurationServer> = {}): McpConfigurationServer => ({ name: 'test', source: '/user/mcp.json', enabled: true, exposure: 'codemode', status: 'connected', cachedToolCount: 0, connectedToolCount: 0, holdsConnection: false, canConnect: true, canSignIn: true, signInRequired: false, canSignOut: false, ...patch });
 
-it('opens the official catalog only when selected or linked to', async () => {
-  servers = [server()];
-  fixture.api.open.mockResolvedValueOnce({
-    ...snapshot('view:1'),
-    official: [{ id: 'github', name: 'GitHub', description: { en: 'GitHub repositories', zh: 'GitHub 仓库' },
-      docs: 'https://docs.github.com/', auth: 'key', existing: [] }],
-  } satisfies McpConfigurationSnapshot);
-
+it('opens and connects the server selected by the marketplace', async () => {
+  servers = [server({ canSignIn: false })];
+  fixture.api.command.mockResolvedValueOnce(snapshot('view:1'));
   await act(async () => root.render(<McpConnectionsPage />));
-  expect(button('settings.mcp.useConnection')).toBeDefined();
-  expect(container.querySelector('[aria-label="settings.mcp.official.search"]')).toBeNull();
-  await act(async () => button('settings.mcp.official.title').click());
-  expect(container.querySelector('[aria-label="settings.mcp.official.search"]')).not.toBeNull();
-
   await act(async () => useMcpSettingsTarget.setState({ target: {
-    host: fixture.host, directory: '/project', selection: { mode: 'catalog', name: 'github' },
+    host: fixture.host, directory: '/project', selection: { mode: 'server', name: 'test', connect: true },
   } }));
-  expect(container.querySelector('input[name="key"]')).not.toBeNull();
+  expect(fixture.api.command).toHaveBeenCalledWith('view:1', 'test', 'connect', expect.any(AbortSignal));
 });
 
 it('acquires a shared connection before exposing reconnect and release-this-view actions', async () => {

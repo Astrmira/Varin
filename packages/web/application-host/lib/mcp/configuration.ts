@@ -11,7 +11,7 @@ export interface McpStdioServerConfig extends McpConfigBase { command: string; a
 export interface McpHttpServerConfig extends McpConfigBase {
   url: string; type?: 'http'; headers?: Record<string, string>; auth?: { provider: string };
   oauth?: { clientId?: string; clientSecret?: string; callbackPort?: number; callbackUrl?: string; scope?: string };
-  credential?: { reference: string; kind: 'key' | 'oauth-client' };
+  credential?: { reference: string; kind: 'oauth-client' } | { reference: string; kind: 'key'; header?: string; prefix?: string };
   officialPreset?: string;
 }
 export type McpServerConfig = McpStdioServerConfig | McpHttpServerConfig;
@@ -55,7 +55,9 @@ export function validateMcpServerConfig(name: string, input: unknown): McpServer
     if (input.headers !== undefined && !strings(input.headers) || input.auth !== undefined && (!object(input.auth) || typeof input.auth.provider !== 'string' || !input.auth.provider.trim() || Object.keys(input.auth).some(key => key !== 'provider')) || input.oauth !== undefined && !object(input.oauth)) return 'Server authentication is invalid';
     if (input.officialPreset !== undefined && (typeof input.officialPreset !== 'string' || !input.officialPreset.trim())) return 'MCP preset is invalid';
     if (input.credential !== undefined && (!object(input.credential) || typeof input.credential.reference !== 'string' || !input.credential.reference.trim()
-      || !['key', 'oauth-client'].includes(String(input.credential.kind)) || Object.keys(input.credential).some(key => !['kind', 'reference'].includes(key))
+      || !['key', 'oauth-client'].includes(String(input.credential.kind)) || Object.keys(input.credential).some(key => !['kind', 'reference', 'header', 'prefix'].includes(key))
+      || (input.credential.header !== undefined || input.credential.prefix !== undefined) && (input.credential.kind !== 'key'
+        || typeof input.credential.header !== 'string' || input.credential.prefix !== undefined && typeof input.credential.prefix !== 'string')
       || input.auth !== undefined || (input.credential.kind === 'key' && input.oauth !== undefined))) return 'MCP credential reference is invalid';
     if (object(input.oauth)) {
       const oauth = input.oauth;
