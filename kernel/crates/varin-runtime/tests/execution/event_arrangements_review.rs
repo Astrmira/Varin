@@ -1148,8 +1148,8 @@ fn provider_echo_waits_for_original_send_receipt_and_new_revision_remains_new_wo
     let mut echo = incoming("echo", Some("sent"));
     echo.echo_of = Some(EventEcho {
         owner_host_id: None,
-        followup_id: "inbox".into(),
-        occurrence_id: occurrence.id,
+        followup_id: None,
+        occurrence_id: None,
         operation_id: Some("send".into()),
     });
     receive(&mut db, vec![echo], Some("a"), Some("b")).unwrap();
@@ -1163,11 +1163,20 @@ fn provider_echo_waits_for_original_send_receipt_and_new_revision_remains_new_wo
     )
     .unwrap();
     assert!(deliver(&mut db).is_empty());
+    let mut explicit_echo = incoming("explicit-echo", Some("sent-again"));
+    explicit_echo.echo_of = Some(EventEcho {
+        owner_host_id: None,
+        followup_id: Some("inbox".into()),
+        occurrence_id: Some(occurrence.id),
+        operation_id: Some("send".into()),
+    });
+    receive(&mut db, vec![explicit_echo], Some("b"), Some("c")).unwrap();
+    assert!(deliver(&mut db).is_empty());
     receive(
         &mut db,
         vec![incoming("request", Some("new-reply"))],
-        Some("b"),
         Some("c"),
+        Some("d"),
     )
     .unwrap();
     assert_eq!(deliver(&mut db).len(), 1);

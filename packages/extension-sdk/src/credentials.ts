@@ -7,6 +7,8 @@ export function credentials(client: VarinHostCapabilityClient, connectionId: str
     client.call(VARIN_CREDENTIALS_CAPABILITY, method, { connectionId, ...(expectedAccount === undefined ? {} : { expectedAccount }), ...fields }) as Promise<T>;
   return {
     put: (key: string) => call<VarinCredentialMetadata>('put', { key }),
+    /** Save a setting while keeping the account binding when the secret is unchanged. */
+    saveKey: (key: string) => call<VarinCredentialMetadata>('saveKey', { key }),
     inspect: () => call<VarinCredentialMetadata>('inspect'),
     resolve: (adapter?: VarinCredentialAdapter) => call<VarinCredentialValue>('resolve', adapter ? { adapter: adapter as unknown as JsonValue } : {}),
     remove: () => call<VarinCredentialMetadata>('remove'),

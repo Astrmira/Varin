@@ -17,6 +17,19 @@ function fixture() {
 }
 const oauth = { kind: 'oauth' as const, provider: 'plugin-service', accessToken: 'old', expiresAt: 0, accountId: 'account' };
 
+test('saving an unchanged plugin key keeps a pending account binding', async () => {
+  const service = fixture();
+  const value = { kind: 'api-key', key: 'original' } as const;
+  const original = await service.replace(value, 'connection', undefined);
+  const binding = await service.captureValue('connection');
+  const saved = await service.replace(value, 'connection', original.account, undefined, true);
+  expect(saved.account).toBe(original.account);
+  await expect(binding.resolve()).resolves.toMatchObject(original);
+  await service.replace({ ...value, key: 'changed' }, 'connection', original.account, undefined, true);
+  await expect(binding.resolve()).rejects.toMatchObject({ code: 'credential-scope-changed' });
+  binding.release();
+});
+
 test('scoped Host capture pins API-key identity and compare-and-swap rejects stale reconnect and disconnect', async () => {
   const service = fixture();
   await service.replace({ kind: 'api-key', key: 'first' }, 'connection', undefined);

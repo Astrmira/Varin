@@ -87,8 +87,10 @@ pub struct EventSourceSubscription {
 pub struct EventEcho {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub owner_host_id: Option<String>,
-    pub followup_id: String,
-    pub occurrence_id: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub followup_id: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub occurrence_id: Option<String>,
     pub operation_id: Option<String>,
 }
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
@@ -741,7 +743,11 @@ fn echo_disposition(
     let Some(echo) = &received.echo_of else {
         return Ok(EchoDisposition::New);
     };
-    if echo.owner_host_id.is_some() || echo.followup_id != d.id {
+    if echo.owner_host_id.is_some()
+        || echo.followup_id.is_some() != echo.occurrence_id.is_some()
+        || echo.followup_id.as_ref().is_some_and(|id| id != &d.id)
+        || received.object_id.is_none()
+    {
         return Ok(EchoDisposition::New);
     }
     let Some(operation_id) = &echo.operation_id else {
@@ -750,46 +756,31 @@ fn echo_disposition(
     let Some(op) = optional_record::<Operation>(db, "operations", operation_id)? else {
         return Ok(EchoDisposition::New);
     };
-    let Some(occurrence) =
-        optional_record::<Occurrence>(db, "followup_occurrences", &echo.occurrence_id)?
-    else {
-        return Ok(EchoDisposition::New);
-    };
-    let owner: Option<String> = db
-        .query_row(
-            "SELECT followup_id FROM followup_occurrences WHERE id=?1",
-            [&echo.occurrence_id],
-            |r| r.get(0),
-        )
-        .optional()?;
-    if owner.as_deref() != Some(d.id.as_str()) {
-        return Ok(EchoDisposition::New);
-    }
-    let row = occurrence
-        .input_id
-        .as_deref()
-        .map(|id| record::<QueuedInputMetadata>(db, "input_queue", id))
-        .transpose()?;
-    if !row.is_some_and(|row| {
-        row.state == InputState::Delivered && row.run_id.as_deref() == Some(op.run_id.as_str())
-    }) {
-        return Ok(EchoDisposition::New);
-    }
+    let mut query = db.prepare(
+        "SELECT occurrence.body FROM followup_occurrences occurrence
+         JOIN input_queue input ON input.id=occurrence.input_id
+         WHERE occurrence.followup_id=?1 AND input.run_id=?2 AND input.state='delivered'
+           AND (?3 IS NULL OR occurrence.id=?3)",
+    )?;
+    let occurrences = query.query_map(params![d.id, op.run_id, echo.occurrence_id], |row| {
+        row.get::<_, String>(0)
+    })?;
+    let source = source_key(&identity(db, d)?.expect("event source"))?;
     let mut same_object = false;
-    if let TriggerEvidence::PluginEvents { event_ids, .. } = &occurrence.evidence {
-        let source = source_key(&identity(db, d)?.expect("event source"))?;
-        for id in event_ids {
-            let (source_id, raw): (String, String) = db.query_row(
-                "SELECT source_id,body FROM followup_events WHERE id=?1",
-                [id],
-                |r| Ok((r.get(0)?, r.get(1)?)),
-            )?;
-            let original: ReceivedEvent = serde_json::from_str(&raw)?;
-            if source_id == source
-                && original.object_id.is_some()
-                && original.object_id == received.object_id
-            {
-                same_object = true;
+    'occurrences: for occurrence in occurrences {
+        let occurrence: Occurrence = serde_json::from_str(&occurrence?)?;
+        if let TriggerEvidence::PluginEvents { event_ids, .. } = &occurrence.evidence {
+            for id in event_ids {
+                let (source_id, raw): (String, String) = db.query_row(
+                    "SELECT source_id,body FROM followup_events WHERE id=?1",
+                    [id],
+                    |r| Ok((r.get(0)?, r.get(1)?)),
+                )?;
+                let original: ReceivedEvent = serde_json::from_str(&raw)?;
+                if source_id == source && original.object_id == received.object_id {
+                    same_object = true;
+                    break 'occurrences;
+                }
             }
         }
     }

@@ -2708,8 +2708,8 @@ export interface FollowupEventSourceSubscription {
 
 export interface FollowupEventEcho {
   ownerHostId?: string | null;
-  followupId: string;
-  occurrenceId: string;
+  followupId?: string | null;
+  occurrenceId?: string | null;
   operationId?: string | null;
 }
 

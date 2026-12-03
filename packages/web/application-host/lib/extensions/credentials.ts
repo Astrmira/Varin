@@ -125,7 +125,7 @@ export class PluginCredentialCapability {
     const receiver = context.invocation && this.#receivers.get(context.invocation);
     if (receiver === null || receiver && (!object(raw) || !['inspect', 'resolve'].includes(method)
       || raw.connectionId !== receiver.connectionId || raw.expectedAccount !== receiver.accountId)) throw invalid();
-    const fields: Record<string, string[]> = { put: ['key'], inspect: [], resolve: ['adapter'], remove: [], start: ['adapter'], read: ['id'], reply: ['id', 'redirect'], cancel: ['id'] };
+    const fields: Record<string, string[]> = { put: ['key'], saveKey: ['key'], inspect: [], resolve: ['adapter'], remove: [], start: ['adapter'], read: ['id'], reply: ['id', 'redirect'], cancel: ['id'] };
     if (!object(raw) || !Object.hasOwn(fields, method) || Object.keys(raw).some(key => key !== 'connectionId' && key !== 'expectedAccount' && !fields[method]!.includes(key))
       || typeof raw.connectionId !== 'string' || !raw.connectionId) throw invalid();
     const principalId = requirePluginPrincipal(context);
@@ -140,10 +140,10 @@ export class PluginCredentialCapability {
     if (raw.expectedAccount !== undefined && typeof raw.expectedAccount !== 'string') throw invalid();
     const expected = await this.credentials.identity(reference); assertCurrent();
     if (raw.expectedAccount !== undefined && raw.expectedAccount !== expected) throw new Error('The selected credential changed');
-    if (method === 'put') {
+    if (method === 'put' || method === 'saveKey') {
       if (typeof raw.key !== 'string' || !raw.key.trim()) throw invalid();
-      const record = await this.credentials.replace({ kind: 'api-key', key: raw.key }, reference, expected, assertCurrent); assertCurrent();
-      this.#changed(principalId, context.owner.extensionId, connectionId);
+      const record = await this.credentials.replace({ kind: 'api-key', key: raw.key }, reference, expected, assertCurrent, method === 'saveKey'); assertCurrent();
+      if (record.account !== expected) this.#changed(principalId, context.owner.extensionId, connectionId);
       return { connected: true, kind: 'api-key', account: record.account, generation: record.generation };
     }
     if (method === 'remove') { for (const attempt of this.#attempts.values()) if (attempt.scope === scope) attempt.cancel(); await this.credentials.removeIfCurrent(reference, expected); assertCurrent(); this.#changed(principalId, context.owner.extensionId, connectionId); return { connected: false }; }
