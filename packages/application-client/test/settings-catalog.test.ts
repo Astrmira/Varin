@@ -19,11 +19,10 @@ test('self, future defaults and project defaults retain distinct owner targets',
   assert.equal(project.actionRef, undefined);
 });
 
-test('legacy settings without a current execution consumer remain inspectable, not fake operating controls', () => {
+test('retired settings are absent and executable routes retain their permission authority', () => {
   for (const id of ['harness.context.compactionRecovery', 'harness.dispatch', 'harness.worktree',
     'projects.worktree', 'projects.worktree.setup.wait', 'chat.server-permission-auto-accept']) {
-    const entry = getSettingsCatalogEntry(id)!;
-    assert.equal(entry.writable, false, id); assert.equal(entry.apply, 'unsupported', id);
+    assert.equal(getSettingsCatalogEntry(id), null, id);
   }
   const documents = getSettingsCatalogEntry('harness.document-reading')!.fields!;
   assert.equal(documents.find(field => field.path.endsWith('ocrLanguage'))?.authority, undefined);

@@ -71,11 +71,6 @@ fn siblings(c: &Catalog) -> Vec<OrganizationObject> {
     objects.sort_by_key(|(order, _)| *order);
     objects.into_iter().map(|(_, o)| o).collect()
 }
-fn remove_for_legacy_fixture(db: &Connection) {
-    db.execute_batch(include_str!("../fixtures/catalog-pre-external-inputs.sql")).unwrap();
-    db.execute_batch(include_str!("../fixtures/catalog-pre-read-views.sql")).unwrap();
-    db.execute_batch("DROP TABLE organization_retired_containers;DROP TABLE organization_positions;DROP TABLE organization_containers;DROP TABLE organization_commands;DROP TABLE organization_spaces;").unwrap();
-}
 struct Fixture(std::path::PathBuf);
 impl Fixture {
     fn new() -> Self {
@@ -567,42 +562,6 @@ fn initialization_publishes_once_and_does_not_overwrite_user_organization() {
 }
 
 #[test]
-fn format_94_upgrade_keeps_original_assets_and_unknown_or_partial_layout_stays_untouched() {
-    let f = Fixture::new();
-    let mut c = f.open();
-    let current_format: i64 = raw(&f).pragma_query_value(None, "user_version", |r| r.get(0)).unwrap();
-    c.create_thread_with_principal("original", "main", Some("alice"))
-        .unwrap();
-    let original = c.inspect_thread("original").unwrap();
-    remove_for_legacy_fixture(&raw(&f));
-    raw(&f).pragma_update(None, "user_version", 94).unwrap();
-    drop(c);
-    let c = f.open();
-    assert_eq!(c.inspect_thread("original").unwrap(), original);
-    assert_eq!(
-        raw(&f)
-            .pragma_query_value(None, "user_version", |r| r.get::<_, i64>(0))
-            .unwrap(),
-        current_format
-    );
-    assert!(snap(&c).containers.is_empty());
-    drop(c);
-    let raw = Connection::open(f.0.join("conversation.sqlite")).unwrap();
-    raw.execute_batch("DROP TABLE organization_commands")
-        .unwrap();
-    let version: i64 = raw
-        .pragma_query_value(None, "user_version", |r| r.get(0))
-        .unwrap();
-    drop(raw);
-    let bytes = std::fs::read(f.0.join("conversation.sqlite")).unwrap();
-    assert!(Catalog::open(&f.0).is_err());
-    assert_eq!(
-        std::fs::read(f.0.join("conversation.sqlite")).unwrap(),
-        bytes
-    );
-    assert_eq!(version, current_format);
-}
-#[test]
 fn dissolved_container_identity_is_retired_and_cannot_retarget_a_stable_reference() {
     let f = Fixture::new();
     let mut c = f.open();
@@ -828,45 +787,6 @@ fn explicit_legacy_claim_transfers_navigation_once_without_first_read_claiming_p
     assert_eq!(c.thread_principal("later-public").unwrap(), None);
 }
 
-#[test]
-fn format_96_restores_readable_legacy_project_membership_without_reassigning_users_or_overwriting_moves() {
-    let f = Fixture::new();
-    let mut c = f.open();
-    c.initialize_principals("alice", false).unwrap();
-    c.create_thread("public", "public-main").unwrap();
-    c.create_thread_with_principal("own", "own-main", Some("alice")).unwrap();
-    c.create_thread_with_principal("foreign", "foreign-main", Some("bob")).unwrap();
-    c.initialize_organization(Some("alice"), OrganizationInitialization {
-        key: "initial-project-generation".into(), projects: vec![InitialProject { id: "project".into() }],
-        positions: vec![InitialPosition { conversation: native("own"), project_id: Some("project".into()) }],
-    }).unwrap();
-    let moved = move_command(&c, "keep-user-move", vec![OrganizationObject::Native { id: "own".into() }], None);
-    let receipt = c.organization_command(Some("alice"), moved.clone()).unwrap();
-    let original = c.inspect_thread("public").unwrap();
-    raw(&f).execute_batch(include_str!("../fixtures/catalog-pre-external-inputs.sql")).unwrap();
-    raw(&f).execute_batch(include_str!("../fixtures/catalog-pre-read-views.sql")).unwrap();
-    raw(&f).pragma_update(None, "user_version", 96).unwrap();
-    drop(c);
-    let mut c = f.open();
-    assert!(!c.organization_initialized(Some("alice")).unwrap());
-    assert_eq!(c.inspect_thread("public").unwrap(), original);
-    c.initialize_organization(Some("alice"), OrganizationInitialization {
-        key: "visible-project-generation".into(), projects: vec![InitialProject { id: "project".into() }],
-        positions: vec![InitialPosition { conversation: native("public"), project_id: Some("project".into()) }, InitialPosition { conversation: native("own"), project_id: Some("project".into()) }],
-    }).unwrap();
-    let restored = c.organization_conversation(Some("alice"), &native("public")).unwrap();
-    assert!(restored.position.container_id.is_some());
-    assert_eq!(c.organization_conversation(Some("alice"), &native("own")).unwrap().position.container_id, None);
-    assert_eq!(c.organization_receipt(Some("alice"), &moved).unwrap().unwrap().cursor, receipt.cursor);
-    assert_eq!(c.thread_principal("public").unwrap(), None);
-    assert!(c.organization_conversation(Some("alice"), &native("foreign")).is_err());
-    assert_eq!(c.organization_snapshot(Some("bob"), OrganizationQuery::default()).unwrap().conversations.len(), 2);
-    assert_eq!(c.organization_conversation(Some("bob"), &native("public")).unwrap().position.container_id, None);
-    drop(c);
-    let c = f.open();
-    assert!(c.organization_initialized(Some("alice")).unwrap());
-    assert_eq!(c.organization_conversation(Some("alice"), &native("public")).unwrap().position.container_id, restored.position.container_id);
-}
 
 use crate::fixtures::child_dispatch as child_fixture;
 fn public_group(c: &mut Catalog, id: &str) {
@@ -1636,78 +1556,6 @@ fn deeply_nested_real_dispatch_reports_its_immediate_parent_not_the_placement_an
     );
 }
 
-#[test]
-fn published_foundation_95_upgrades_positions_without_rewriting_creation_receipts() {
-    let f = Fixture::new();
-    let mut c = f.open();
-    let current_format: i64 = raw(&f).pragma_query_value(None, "user_version", |r| r.get(0)).unwrap();
-    group(&mut c, "group", None);
-    c.create_thread_with_placement(
-        "kept",
-        "kept-main",
-        Some("alice"),
-        Some(Placement {
-            container_id: Some("group".into()),
-        }),
-    )
-    .unwrap();
-    let thread = c.inspect_thread("kept").unwrap();
-    let position = c
-        .organization_conversation(Some("alice"), &native("kept"))
-        .unwrap()
-        .position;
-    let commands = raw(&f)
-        .prepare("SELECT scope,key,intent,receipt FROM organization_commands ORDER BY scope,key")
-        .unwrap()
-        .query_map([], |r| {
-            Ok((
-                r.get::<_, String>(0)?,
-                r.get::<_, String>(1)?,
-                r.get::<_, String>(2)?,
-                r.get::<_, String>(3)?,
-            ))
-        })
-        .unwrap()
-        .collect::<Result<Vec<_>, _>>()
-        .unwrap();
-    raw(&f).execute_batch(include_str!("../fixtures/catalog-pre-external-inputs.sql")).unwrap();
-    raw(&f).execute_batch(include_str!("../fixtures/catalog-pre-read-views.sql")).unwrap();
-    raw(&f)
-        .execute_batch(
-            "ALTER TABLE organization_positions DROP COLUMN is_explicit;PRAGMA user_version=95;",
-        )
-        .unwrap();
-    drop(c);
-    let c = f.open();
-    assert_eq!(c.inspect_thread("kept").unwrap(), thread);
-    assert_eq!(
-        c.organization_conversation(Some("alice"), &native("kept"))
-            .unwrap()
-            .position,
-        position
-    );
-    let current = raw(&f)
-        .prepare("SELECT scope,key,intent,receipt FROM organization_commands ORDER BY scope,key")
-        .unwrap()
-        .query_map([], |r| {
-            Ok((
-                r.get::<_, String>(0)?,
-                r.get::<_, String>(1)?,
-                r.get::<_, String>(2)?,
-                r.get::<_, String>(3)?,
-            ))
-        })
-        .unwrap()
-        .collect::<Result<Vec<_>, _>>()
-        .unwrap();
-    assert_eq!(commands, current);
-    assert_eq!(
-        raw(&f)
-            .pragma_query_value(None, "user_version", |r| r.get::<_, i64>(0))
-            .unwrap(),
-        current_format
-    );
-}
 #[test]
 fn bot_public_scope_and_entry_resolution_never_claim_foreign_sessions() {
     let f=Fixture::new(); let mut c=f.open();

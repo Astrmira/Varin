@@ -195,32 +195,6 @@ pub(crate) fn check_format(db: &Connection) -> Result<()> {
     super::event_files::validate_store(db)?;
     Ok(())
 }
-pub(crate) fn upgrade(tx: &Transaction<'_>) -> Result<()> {
-    // Preserve rowids (stable list order), original identities, receipts and occurrence edges.
-    tx.execute_batch("PRAGMA defer_foreign_keys=ON;
-        CREATE TABLE followups_current(id TEXT PRIMARY KEY,thread_id TEXT NOT NULL REFERENCES threads(id),source_run_id TEXT REFERENCES runs(id),body TEXT NOT NULL);
-        INSERT INTO followups_current(rowid,id,thread_id,source_run_id,body)
-          SELECT rowid,id,thread_id,source_run_id,json_set(body,'$.owner',json('{\"kind\":\"work\"}'),'$.name',NULL,'$.timing',json('{\"kind\":\"immediate\"}'),'$.event_after',0,'$.calendar_after',0,'$.principal_id',(SELECT principal_id FROM threads WHERE id=followups.thread_id)) FROM followups;
-        DROP TABLE followups;
-        ALTER TABLE followups_current RENAME TO followups;
-        CREATE INDEX followups_thread ON followups(thread_id);
-        CREATE INDEX followups_source ON followups(source_run_id);
-        CREATE INDEX followups_wait_state ON followups(json_extract(body,'$.wait.state'));")?;
-    // SQLite's deferred counter still remembers the replaced parent table. Verify the
-    // actual graph before clearing that counter; no missing edge may cross the commit.
-    let invalid: bool = tx.query_row(
-        "SELECT EXISTS(SELECT 1 FROM pragma_foreign_key_check)",
-        [],
-        |r| r.get(0),
-    )?;
-    if invalid {
-        return Err(RuntimeError::Invalid(
-            "follow-up upgrade changed a foreign key".into(),
-        ));
-    }
-    tx.execute_batch("PRAGMA defer_foreign_keys=OFF; UPDATE followup_occurrences SET body=json_set(body,'$.passive',json('false'),'$.cancelled',json('false'),'$.target',NULL,'$.user_input',json('false')); UPDATE input_queue SET body=json_set(body,'$.origin.user_input',json('false')) WHERE origin='followup'; CREATE INDEX followups_bot ON followups(json_extract(body,'$.owner.bot_id'));")?;
-    initialize(tx)
-}
 pub(super) fn source_key(identity: &EventSourceIdentity) -> Result<String> {
     encode(identity)
 }
@@ -2362,10 +2336,4 @@ pub(in crate::catalog) fn calendar_batch_projection(
         }
     }
     Ok(Some((result.1, result.2)))
-}
-
-#[cfg(test)]
-pub(in crate::catalog) fn restore_pre_arrangement_fixture(db: &Connection) -> Result<()> {
-    db.execute_batch(include_str!("../tests/fixtures/catalog-pre-arrangements.sql"))?;
-    Ok(())
 }

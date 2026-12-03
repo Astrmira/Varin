@@ -71,6 +71,17 @@ Operator checks required before `activate`:
 
 Mount restored scopes at their expected paths and boot the matching Varin release so native owners run normal crash recovery. Regression tests: `node --test scripts/cold-backup.test.mjs`.
 
+## Upgrade from a retired native format
+
+The offline preflight and Host startup identify native formats that need an intermediate release. Stop the original Host and keep a cold backup before opening a writable copy with the intermediate release.
+
+| Store and format | Intermediate release |
+| --- | --- |
+| Conversation Catalog 78–101 | [Varin 0.9.53](https://github.com/Astrmira/Varin/releases/tag/v0.9.53) upgrades the Catalog to 102. |
+| Kernel Storage 23 or 24 from development builds | [Varin 0.9.58](https://github.com/Astrmira/Varin/releases/tag/v0.9.58) upgrades Storage to 25. |
+
+Shut down the intermediate release normally before opening the upgraded data with the current Host. Catalog formats 102–104 and Storage format 22 can upgrade directly. The original backup remains the rollback copy.
+
 ## Knowledge stores after upgrading TriviumDB
 
 On first writable use the Host converts older knowledge stores with the bundled TriviumDB migrator. Allow space on the data volume for the temporary copy and verified output. The original checkpointed file group is retained. The active copy is `<name>.store/current/database.tdb` inside the same knowledge directory. Include the entire directory in backups. To roll back Varin, restore its pre-upgrade backup. If conversion is interrupted, reopen the same store with the same Host to resume it.

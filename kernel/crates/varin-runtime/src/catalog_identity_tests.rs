@@ -34,12 +34,6 @@ fn delete(c: &mut Catalog, thread: &str) -> Value {
     })
     .unwrap()
 }
-fn downgrade(c: &Catalog) {
-    followups::events::restore_pre_arrangement_fixture(&c.db).unwrap();
-    crate::catalog::upgrades::remove_read_views_for_legacy_fixture(&c.db);
-    crate::catalog::external::inputs::restore_legacy_layout(&c.db);
-    c.db.execute_batch("DROP TABLE thread_creations; DROP TABLE calendar_invocations; DROP TABLE calendar_legacy_manual_boundaries; DROP TABLE IF EXISTS organization_retired_containers;DROP TABLE IF EXISTS organization_positions;DROP TABLE IF EXISTS organization_containers;DROP TABLE IF EXISTS organization_commands;DROP TABLE IF EXISTS organization_spaces;PRAGMA user_version=87;").unwrap();
-}
 #[test]
 fn public_creation_replay_retains_owner_branch_and_receipt_after_collection() {
     for principal in [None, Some("alice")] {
@@ -158,7 +152,7 @@ fn legacy_collected_identity_stays_unknown_but_bot_navigation_can_recover() {
     delete(&mut c, "original");
     c.retire_deleted_threads(&[]).unwrap();
     c.db.execute("DELETE FROM bot_thread_bindings", []).unwrap();
-    downgrade(&c);
+    c.db.execute("UPDATE thread_creations SET identity_known=0,bot_id=NULL WHERE thread_id='original'", []).unwrap();
     drop(c);
     let mut c = f.open();
     gate(&mut c, true, 1);
@@ -303,53 +297,6 @@ fn explicit_bot_deletion_keeps_reserved_identity_without_pinning_execution() {
     f.open();
 }
 
-#[test]
-fn malformed_legacy_creation_is_rejected_without_committing_upgrade() {
-    let f = Fixture::new();
-    let mut c = f.open();
-    c.create_thread("one", "one-main").unwrap();
-    c.create_thread("two", "two-main").unwrap();
-    c.db.execute(
-        "UPDATE events SET data=?1 WHERE subject='one' AND kind='thread.created'",
-        [r#"{"branch_id":"two-main"}"#],
-    )
-    .unwrap();
-    downgrade(&c);
-    drop(c);
-    assert!(matches!(
-        Catalog::open(&f.0),
-        Err(RuntimeError::Upgrade { .. })
-    ));
-    let raw = Connection::open(f.0.join("conversation.sqlite")).unwrap();
-    assert_eq!(
-        raw.pragma_query_value(None, "user_version", |r| r.get::<_, i64>(0))
-            .unwrap(),
-        87
-    );
-    assert_eq!(
-        raw.query_row(
-            "SELECT count(*) FROM sqlite_master WHERE name='thread_creations'",
-            [],
-            |r| r.get::<_, i64>(0)
-        )
-        .unwrap(),
-        0
-    );
-    assert_eq!(
-        raw.query_row("SELECT count(*) FROM threads", [], |r| r.get::<_, i64>(0))
-            .unwrap(),
-        2
-    );
-}
-#[test]
-fn partial_new_identity_schema_under_legacy_marker_is_not_overwritten() {
-    let f = Fixture::new();
-    let c = f.open();
-    if 87 < 95 { crate::catalog::organization::remove_for_legacy_fixture(&c.db); }
-    c.db.pragma_update(None, "user_version", 87).unwrap();
-    drop(c);
-    assert!(matches!(Catalog::open(&f.0), Err(RuntimeError::Invalid(_))));
-}
 
 #[test]
 fn survivor_requires_the_same_complete_creation_authority_as_original() {

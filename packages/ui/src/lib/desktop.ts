@@ -85,7 +85,6 @@ export type DesktopSettings = {
   showReasoningTraces?: boolean;
   collapsibleThinkingBlocks?: boolean;
   showDeletionDialog?: boolean;
-  serverPermissionAutoAcceptEnabled?: boolean;
   nativeNotificationsEnabled?: boolean;
   notificationMode?: 'always' | 'hidden-only';
   notifyOnSubtasks?: boolean;
@@ -136,7 +135,6 @@ export type DesktopSettings = {
   smallModelOverride?: string; // format: "provider/model"
   defaultGitIdentityId?: string; // ''/undefined = unset, 'global' or profile id
   openInAppId?: string;
-  autoCreateWorktree?: boolean;
   followUpBehavior?: 'steer' | 'queue';
   botFollowUpBehavior?: 'steer' | 'queue';
   botTaskInactivityMinutes?: number;

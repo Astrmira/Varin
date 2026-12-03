@@ -624,7 +624,6 @@ interface UIStore {
   /** Appearance → interface motion. The OS reduced-motion setting can still lower `full`. */
   motionPreference: MotionPreference;
   showDeletionDialog: boolean;
-  serverPermissionAutoAcceptEnabled: boolean;
   autoDeleteEnabled: boolean;
   /** Global file-editor autosave. */
   autoSaveEnabled: boolean;
@@ -789,7 +788,6 @@ interface UIStore {
   setActivityRenderMode: (value: ActivityRenderMode) => void;
   setMotionPreference: (value: MotionPreference) => void;
   setShowDeletionDialog: (value: boolean) => void;
-  setServerPermissionAutoAcceptEnabled: (value: boolean) => void;
   setAutoDeleteEnabled: (value: boolean) => void;
   setAutoSaveEnabled: (value: boolean) => void;
   setAutoDeleteAfterDays: (days: number) => void;
@@ -955,7 +953,6 @@ export const useUIStore = create<UIStore>()(
         activityRenderMode: 'summary',
         motionPreference: 'full',
         showDeletionDialog: true,
-        serverPermissionAutoAcceptEnabled: false,
         autoDeleteEnabled: false,
         autoSaveEnabled: true,
         autoDeleteAfterDays: 30,
@@ -1736,10 +1733,6 @@ export const useUIStore = create<UIStore>()(
           set({ showDeletionDialog: value });
         },
 
-        setServerPermissionAutoAcceptEnabled: (value) => {
-          set({ serverPermissionAutoAcceptEnabled: value });
-        },
-
         setAutoDeleteEnabled: (value) => {
           set({ autoDeleteEnabled: value });
         },
@@ -2369,7 +2362,6 @@ export const useUIStore = create<UIStore>()(
           activityRenderMode: state.activityRenderMode,
           motionPreference: state.motionPreference,
           showDeletionDialog: state.showDeletionDialog,
-          serverPermissionAutoAcceptEnabled: state.serverPermissionAutoAcceptEnabled,
           autoDeleteEnabled: state.autoDeleteEnabled,
           autoDeleteAfterDays: state.autoDeleteAfterDays,
           sessionRetentionAction: state.sessionRetentionAction,

@@ -26,7 +26,6 @@ export const AGENT_PROFILE_CONFIG_SCHEMA: Schema = { oneOf: [
   object({ kind: { const: 'custom' }, key: string, agent: object({ ...profileOverrides, enabled: boolean, model,
     workFocus: { type: 'array', items: { enum: ['code', 'research'] } } }, ['name', 'description', 'instructions', 'enabled', 'workFocus']) }, ['kind', 'key', 'agent']),
 ] };
-const ratio = { type: 'number', minimum: 0, exclusiveMaximum: 1 };
 const fastBinding = object({ protocol: { const: 'typed-classifier' }, providerId: nonempty, modelId: nonempty, endpoint: nonempty }, ['protocol', 'providerId', 'modelId']);
 const pickerModels = { type: 'array', maxItems: 1024, items: object({ providerID: nonempty, modelID: nonempty }, ['providerID', 'modelID']) };
 const toggle = { enum: ['profile', 'on', 'off'] };
@@ -68,9 +67,6 @@ const schemas: Record<string, Schema> = {
   ] },
   'harness.documentReading': object({ doclingCommand: string, tesseractCommand: string, ocrLanguage: string }),
   'harness.web.domains': object({ allow: strings, block: strings }),
-  'harness.dispatch': object({ concurrency: positive, askBefore: record(boolean) }),
-  'harness.worktree': object({ setup: string, setupTimeoutMs: positive, copyIgnored: strings, shareDependencies: boolean, reclaimIdle: boolean,
-    budget: object({ maxBytes: positive, minFreeRatio: ratio }) }),
   'harness.knowledge': object({ eventRetentionDays: integer, autoOrganize: object({ user: boolean, bot: boolean }) }),
   retry: object({ enabled: boolean, maxRetries: integer, initialDelayMs: integer, maxDelayMs: integer,
     rules: { type: 'array', items: object({ field: { enum: ['status', 'code', 'message'] }, match: { enum: ['exact', 'contains', 'regex'] }, pattern: nonempty, action: { enum: ['retry', 'stop'] } }, ['field', 'match', 'pattern', 'action']) } }),

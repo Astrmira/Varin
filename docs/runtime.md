@@ -8,7 +8,7 @@ Authoritative schema & code: [kernel/protocol/schema.json](../kernel/protocol/sc
 
 - **Thread**: Durable conversation/work identity. **HistoryBranch**: Ancestor chain + head (only one active history committer per branch). **Run**: One admitted execution on a branch. **ModelStep**: One provider exchange. **ToolCall**: Model invocation. **Operation**: Real work whose lifetime (`call` / `Run` / `Thread` / `environment`) can outlive the tool return. **Source**: Resource view + Host owner.
 - **Durability**: `Catalog` uses an exclusive writer lock, SQLite WAL + `synchronous=NORMAL`, and short transactions. Content bytes flush to `ContentStore` before referencing metadata commits; publication leases guard in-flight objects against concurrent GC.
-- **Upgrades**: Handled transactionally on open in [catalog_upgrade.rs](../kernel/crates/varin-runtime/src/catalog_upgrade.rs); unknown/newer/corrupt stores fail closed read-only.
+- **Upgrades**: Conversation Catalog formats 102–104 upgrade to 105 transactionally. Formats 78–101 require [Varin 0.9.53 first](ops/cold-backup.md#upgrade-from-a-retired-native-format). The format check runs before opening a writer.
 - **Conversation organization**: Lives in Catalog partitioned by authenticated principal (containers, ordering, local revisions, retired dissolved IDs). Does not duplicate chat history, archive state, or Host Settings projects.
 
 ## Pluggable Run Drivers (`varin.agent.driver@1`)

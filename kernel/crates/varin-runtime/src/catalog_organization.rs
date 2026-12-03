@@ -287,30 +287,21 @@ pub struct OrganizationInitialization {
 }
 
 pub(super) fn initialize(db: &Connection) -> Result<()> {
-    initialize_95(db)?;
-    upgrade_95(db)
-}
-pub(super) fn upgrade_95(db: &Connection) -> Result<()> {
-    db.execute_batch("ALTER TABLE organization_positions ADD COLUMN is_explicit INTEGER NOT NULL DEFAULT 1 CHECK(is_explicit IN(0,1));")?;
-    Ok(())
-}
-/// Published foundation generation. Never reconstruct a different schema under its marker.
-pub(super) fn initialize_95(db: &Connection) -> Result<()> {
     db.execute_batch("CREATE TABLE organization_spaces(scope TEXT PRIMARY KEY,revision INTEGER NOT NULL DEFAULT 0,root_revision INTEGER NOT NULL DEFAULT 0,initialization TEXT);
         CREATE TABLE organization_retired_containers(scope TEXT NOT NULL,id TEXT NOT NULL,PRIMARY KEY(scope,id));
         CREATE TABLE organization_containers(scope TEXT NOT NULL,id TEXT NOT NULL,parent_id TEXT,sort_order INTEGER NOT NULL,body TEXT NOT NULL,PRIMARY KEY(scope,id));
         CREATE UNIQUE INDEX organization_project_identity ON organization_containers(scope,json_extract(body,'$.projectId')) WHERE json_extract(body,'$.kind')='project';
         CREATE INDEX organization_container_parent ON organization_containers(scope,parent_id,sort_order);
-        CREATE TABLE organization_positions(scope TEXT NOT NULL,kind TEXT NOT NULL,id TEXT NOT NULL,container_id TEXT,sort_order INTEGER NOT NULL,revision INTEGER NOT NULL,PRIMARY KEY(scope,kind,id));
+        CREATE TABLE organization_positions(scope TEXT NOT NULL,kind TEXT NOT NULL,id TEXT NOT NULL,container_id TEXT,sort_order INTEGER NOT NULL,revision INTEGER NOT NULL,is_explicit INTEGER NOT NULL DEFAULT 1 CHECK(is_explicit IN(0,1)),PRIMARY KEY(scope,kind,id));
         CREATE INDEX organization_position_parent ON organization_positions(scope,container_id,sort_order);
         CREATE TABLE organization_commands(scope TEXT NOT NULL,key TEXT NOT NULL,intent TEXT NOT NULL,receipt TEXT NOT NULL,PRIMARY KEY(scope,key));")?;
     Ok(())
 }
-pub(super) fn check_format(db: &Connection, version: i64) -> Result<()> {
+pub(super) fn check_format(db: &Connection) -> Result<()> {
     db.prepare("SELECT scope,revision,root_revision,initialization FROM organization_spaces")?;
     db.prepare("SELECT scope,id,parent_id,sort_order,body FROM organization_containers")?;
     db.prepare(
-        "SELECT scope,kind,id,container_id,sort_order,revision FROM organization_positions",
+        "SELECT scope,kind,id,container_id,sort_order,revision,is_explicit FROM organization_positions",
     )?;
     db.prepare("SELECT scope,key,intent,receipt FROM organization_commands")?;
     db.prepare("SELECT scope,id FROM organization_retired_containers")?;
@@ -346,20 +337,11 @@ pub(super) fn check_format(db: &Connection, version: i64) -> Result<()> {
             "organization indexes are missing; assets preserved".into(),
         ));
     }
-    let has_inheritance:bool=db.query_row("SELECT EXISTS(SELECT 1 FROM pragma_table_info('organization_positions') WHERE name='is_explicit')",[],|r|r.get(0))?;
-    if has_inheritance != (version >= 96) {
+    let invalid:bool=db.query_row("SELECT EXISTS(SELECT 1 FROM organization_positions WHERE is_explicit NOT IN(0,1) OR (is_explicit=0 AND container_id IS NOT NULL))",[],|r|r.get(0))?;
+    if invalid {
         return Err(RuntimeError::Invalid(
-            "organization inheritance schema does not match its published format; assets preserved"
-                .into(),
+            "invalid inherited organization position; assets preserved".into(),
         ));
-    }
-    if has_inheritance {
-        let invalid:bool=db.query_row("SELECT EXISTS(SELECT 1 FROM organization_positions WHERE is_explicit NOT IN(0,1) OR (is_explicit=0 AND container_id IS NOT NULL))",[],|r|r.get(0))?;
-        if invalid {
-            return Err(RuntimeError::Invalid(
-                "invalid inherited organization position; assets preserved".into(),
-            ));
-        }
     }
 
     let invalid:bool=db.query_row("SELECT EXISTS(SELECT 1 FROM organization_containers c LEFT JOIN organization_spaces s ON s.scope=c.scope WHERE s.scope IS NULL OR c.sort_order<0 OR NOT json_valid(c.body) OR c.id!=json_extract(c.body,'$.id') OR c.parent_id IS NOT json_extract(c.body,'$.parentId') OR c.sort_order!=json_extract(c.body,'$.order') OR json_extract(c.body,'$.revision')<1 OR (c.parent_id IS NOT NULL AND NOT EXISTS(SELECT 1 FROM organization_containers p WHERE p.scope=c.scope AND p.id=c.parent_id))) OR EXISTS(SELECT 1 FROM organization_positions p WHERE NOT EXISTS(SELECT 1 FROM organization_spaces s WHERE s.scope=p.scope) OR p.kind NOT IN('native','external') OR p.revision<1 OR p.sort_order<0 OR (p.container_id IS NOT NULL AND NOT EXISTS(SELECT 1 FROM organization_containers c WHERE c.scope=p.scope AND c.id=p.container_id)))",[],|r|r.get(0))?;
@@ -2280,20 +2262,6 @@ impl Catalog {
     }
 }
 
-pub(super) fn check_legacy_format(db: &Connection) -> Result<()> {
-    let present:bool=db.query_row("SELECT EXISTS(SELECT 1 FROM sqlite_master WHERE name IN('organization_spaces','organization_containers','organization_positions','organization_commands','organization_retired_containers'))",[],|r|r.get(0))?;
-    if present {
-        return Err(RuntimeError::Invalid(
-            "legacy Catalog contains newer organization schema; assets preserved".into(),
-        ));
-    }
-    Ok(())
-}
-#[cfg(test)]
-pub(crate) fn remove_for_legacy_fixture(db: &Connection) {
-    super::upgrades::remove_read_views_for_legacy_fixture(db);
-    db.execute_batch("DROP TABLE IF EXISTS organization_retired_containers;DROP TABLE IF EXISTS organization_positions;DROP TABLE IF EXISTS organization_containers;DROP TABLE IF EXISTS organization_commands;DROP TABLE IF EXISTS organization_spaces;").unwrap();
-}
 
 impl Catalog {
     pub fn organization_nearest_project(

@@ -194,20 +194,6 @@ export interface HarnessWebDomainPolicy {
   block: string[];
 }
 
-export interface HarnessWorktreeBudget {
-  maxBytes?: number;
-  minFreeRatio?: number;
-}
-
-export interface HarnessWorktreeSettings {
-  setup?: string;
-  setupTimeoutMs?: number;
-  copyIgnored?: string[];
-  shareDependencies?: boolean;
-  reclaimIdle?: boolean;
-  budget?: HarnessWorktreeBudget;
-}
-
 export interface HarnessContextSettings {
   /**
    * Background summary preparation for compaction. Default true. User-owned;
@@ -216,20 +202,8 @@ export interface HarnessContextSettings {
   backgroundPreparation: boolean;
   /** Fraction of usable input where preparation starts (0-1, default 0.75). */
   preparationWaterline: number;
-  compactionRecovery: CompactionRecoverySettings;
   messageTime: MessageTimeSettings;
 }
-
-export interface CompactionRecoverySettings {
-  enabled: boolean;
-  /** Silence after a streamed model update before treating the request as stalled. */
-  streamIdleMs: number;
-  /** Wait for the first model update or a non-streaming completion. */
-  responseWaitMs: number;
-  /** Fresh worker attempts after a confirmed stall; the frozen input is reused. */
-  maxRetries: number;
-}
-
 
 /** User-owned post-turn next-step picker. Disabled by default. */
 export interface HarnessNextStepSettings {
@@ -300,7 +274,6 @@ export function resolveHarnessNextStepSettings(value: unknown): HarnessNextStepS
 export interface HarnessContextSettingsInput {
   backgroundPreparation?: unknown;
   preparationWaterline?: unknown;
-  compactionRecovery?: unknown;
   messageTime?: unknown;
 }
 
@@ -315,7 +288,6 @@ export class HarnessSettingsValidationError extends Error {
 const DEFAULT_HARNESS_CONTEXT_SETTINGS: HarnessContextSettings = {
   backgroundPreparation: true,
   preparationWaterline: 0.75,
-  compactionRecovery: { enabled: true, streamIdleMs: 120_000, responseWaitMs: 300_000, maxRetries: 1 },
   messageTime: { enabled: true, timeZone: null },
 };
 
@@ -335,30 +307,6 @@ export function resolveMessageTimeSettings(value: unknown): MessageTimeSettings 
   return { enabled: input.enabled ?? true, timeZone };
 }
 
-export function resolveCompactionRecoverySettings(value: unknown): CompactionRecoverySettings {
-  if (value === undefined) return { ...DEFAULT_HARNESS_CONTEXT_SETTINGS.compactionRecovery };
-  if (typeof value !== "object" || value === null || Array.isArray(value)) {
-    throw new HarnessSettingsValidationError("harness.context.compactionRecovery must be an object");
-  }
-  const input = value as Record<string, unknown>;
-  if (input.enabled !== undefined && typeof input.enabled !== "boolean") {
-    throw new HarnessSettingsValidationError("harness.context.compactionRecovery.enabled must be a boolean");
-  }
-  const timer = (key: "streamIdleMs" | "responseWaitMs"): number => {
-    const setting = input[key] ?? DEFAULT_HARNESS_CONTEXT_SETTINGS.compactionRecovery[key];
-    if (!Number.isSafeInteger(setting) || Number(setting) < 1 || Number(setting) > 2_147_483_647) {
-      throw new HarnessSettingsValidationError(`harness.context.compactionRecovery.${key} must be a positive timer duration`);
-    }
-    return Number(setting);
-  };
-  const maxRetries = input.maxRetries ?? DEFAULT_HARNESS_CONTEXT_SETTINGS.compactionRecovery.maxRetries;
-  if (!Number.isSafeInteger(maxRetries) || Number(maxRetries) < 0) {
-    throw new HarnessSettingsValidationError("harness.context.compactionRecovery.maxRetries must be a non-negative integer");
-  }
-  return { enabled: input.enabled ?? DEFAULT_HARNESS_CONTEXT_SETTINGS.compactionRecovery.enabled,
-    streamIdleMs: timer("streamIdleMs"), responseWaitMs: timer("responseWaitMs"), maxRetries: Number(maxRetries) };
-}
-
 export function resolveHarnessContextSettings(
   context: unknown,
 ): HarnessContextSettings {
@@ -367,6 +315,7 @@ export function resolveHarnessContextSettings(
     throw new HarnessSettingsValidationError("harness.context must be an object");
   }
   const input = (context ?? {}) as HarnessContextSettingsInput;
+  // Old settings files can still carry the retired compaction timer object.
   if (Object.keys(input).some(key => !["backgroundPreparation", "preparationWaterline", "compactionRecovery", "messageTime"].includes(key))) {
     throw new HarnessSettingsValidationError("Unsupported harness.context setting");
   }
@@ -384,7 +333,6 @@ export function resolveHarnessContextSettings(
   return {
     backgroundPreparation: input.backgroundPreparation ?? DEFAULT_HARNESS_CONTEXT_SETTINGS.backgroundPreparation,
     preparationWaterline: input.preparationWaterline ?? DEFAULT_HARNESS_CONTEXT_SETTINGS.preparationWaterline,
-    compactionRecovery: resolveCompactionRecoverySettings(input.compactionRecovery),
     messageTime: resolveMessageTimeSettings(input.messageTime),
   };
 }
@@ -408,7 +356,6 @@ export interface HarnessSettings {
   codeRetrieval: HarnessCodeRetrievalSettings;
   /** User-owned optional selector for new native free delegations; disabled by default. */
   delegationModelSelection: HarnessDelegationModelSelectionSettings;
-  dispatch: { concurrency: number; askBefore: Partial<Record<string, boolean>> };
   knowledge: {
     eventRetentionDays: number;
     /**
@@ -440,7 +387,6 @@ export interface HarnessSettings {
    * `"off"`. User-owned; not a chat model slot (D-312).
    */
   fastDecision?: HarnessFastDecisionSettings;
-  worktree?: HarnessWorktreeSettings;
   web?: {
     render?: boolean;
     readingAssistance?: boolean;
@@ -480,21 +426,14 @@ export const DEFAULT_HARNESS_SETTINGS: HarnessSettings = {
   agents: {},
   codeRetrieval: { decision: "auto" },
   delegationModelSelection: { enabled: false },
-  dispatch: { concurrency: 12, askBefore: {} },
   knowledge: {
     eventRetentionDays: 30,
     autoOrganize: { user: true, bot: true },
   },
   context: { backgroundPreparation: true, preparationWaterline: 0.75,
-    compactionRecovery: { ...DEFAULT_HARNESS_CONTEXT_SETTINGS.compactionRecovery },
     messageTime: { ...DEFAULT_HARNESS_CONTEXT_SETTINGS.messageTime } },
   nextStep: { enabled: false },
   documentReading: { ...DEFAULT_HARNESS_DOCUMENT_READING_SETTINGS },
-  worktree: {
-    copyIgnored: [],
-    shareDependencies: false,
-    reclaimIdle: true,
-  },
   permissions: { mode: "normal", rules: [] },
 };
 
@@ -544,9 +483,12 @@ export const mergeHarnessWebDomainPolicy = (
   };
 };
 
+// File inputs may still contain the retired keys. Effective settings drop them.
+type SavedHarnessSettings = HarnessSettingsInput & { dispatch?: unknown; worktree?: unknown };
+
 export function mergeHarnessSettings(
-  user: HarnessSettingsInput,
-  workspace: HarnessSettingsInput,
+  user: SavedHarnessSettings,
+  workspace: SavedHarnessSettings,
 ): HarnessSettings {
   if ("memory" in user || "memory" in workspace) {
     throw new HarnessSettingsValidationError("Unsupported harness.memory settings; configure harness.context explicitly");
@@ -562,6 +504,8 @@ export function mergeHarnessSettings(
     codeRetrieval: userCodeRetrieval,
     computer: userComputer,
     images: userImages,
+    dispatch: _userDispatch,
+    worktree: _userWorktree,
     ...userRest
   } = user;
   const {
@@ -575,16 +519,10 @@ export function mergeHarnessSettings(
     codeRetrieval: _workspaceCodeRetrieval,
     computer: _workspaceComputer,
     images: _workspaceImages,
+    dispatch: _workspaceDispatch,
+    worktree: _workspaceWorktree,
     ...workspaceRest
   } = workspace;
-  const askBeforeKeys = new Set([
-    ...Object.keys(user.dispatch?.askBefore ?? {}),
-    ...Object.keys(workspace.dispatch?.askBefore ?? {}),
-  ]);
-  const askBefore = Object.fromEntries([...askBeforeKeys].map((key) => [
-    key,
-    user.dispatch?.askBefore?.[key] === true || workspace.dispatch?.askBefore?.[key] === true,
-  ]));
   const permissions = mergePolicies(
     {
       mode: user.permissions?.mode ?? DEFAULT_HARNESS_SETTINGS.permissions?.mode ?? "normal",
@@ -624,12 +562,6 @@ export function mergeHarnessSettings(
       try { return resolveHarnessCodeRetrievalSettings(userCodeRetrieval); }
       catch { return { decision: "source" as const }; }
     })(),
-    dispatch: {
-      ...DEFAULT_HARNESS_SETTINGS.dispatch,
-      ...user.dispatch,
-      ...workspace.dispatch,
-      askBefore,
-    },
     knowledge: {
       ...DEFAULT_HARNESS_SETTINGS.knowledge,
       ...user.knowledge,
@@ -689,19 +621,6 @@ export function mergeHarnessSettings(
     // The default Computer Use target is user-owned, like model selection.
     computer: {
       defaultDesktop: userComputer?.defaultDesktop ?? null,
-    },
-    worktree: {
-      ...DEFAULT_HARNESS_SETTINGS.worktree,
-      ...user.worktree,
-      ...workspace.worktree,
-      ...(user.worktree?.budget || workspace.worktree?.budget
-        ? {
-            budget: {
-              ...user.worktree?.budget,
-              ...workspace.worktree?.budget,
-            },
-          }
-        : {}),
     },
     permissions,
   };

@@ -73,6 +73,9 @@ own grant and clear its cookies. Clearing the browser's site data still
 requires pairing again.
 
 The local settings screen can generate the same browser pairing link or QR.
+When a Host opens a version 1 or 2 temporary pairing store, it replaces the old
+links. Generate a fresh link for a device that has yet to pair. Previously
+issued client credentials stay in the separate device registry.
 Do not route remote HTTP clients directly to the ordinary local listener as a
 substitute for this guarded backend. This mode does not provision a VPS or
 manage TLS certificates.

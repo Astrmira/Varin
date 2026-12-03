@@ -293,36 +293,6 @@ fn collection_does_not_reuse_retired_numbers() {
     assert_ne!(first, next);
 }
 #[test]
-fn previous_format_upgrades_metadata_without_rewriting_history() {
-    let root = Fixture::new();
-    let mut db = root.open();
-    db.create_thread("agent", "main").unwrap();
-    // Released generations contain shorter lowercase Agent codes. Preserve them,
-    // rather than rejecting or renaming a user's established public identity.
-    db.db
-        .execute(
-            "UPDATE threads SET agent_code='a78bc9' WHERE id='agent'",
-            [],
-        )
-        .unwrap();
-    let run = submit(&mut db, "legacy", "main");
-    let before = db.history("main").unwrap();
-    crate::catalog::upgrades::remove_read_views_for_legacy_fixture(&db.db);
-    crate::catalog::external::inputs::restore_legacy_layout(&db.db);
-    db.db.execute_batch("DROP TABLE model_reference_holders;DROP TABLE model_references;DROP TABLE model_reference_space;DROP TABLE model_execution_aliases;DROP TABLE model_executions;DROP TABLE model_agents;DROP TABLE model_bound_targets;ALTER TABLE external_items DROP COLUMN kind;ALTER TABLE external_items DROP COLUMN tool_status;DROP TABLE IF EXISTS organization_retired_containers;DROP TABLE IF EXISTS organization_positions;DROP TABLE IF EXISTS organization_containers;DROP TABLE IF EXISTS organization_commands;DROP TABLE IF EXISTS organization_spaces;PRAGMA user_version=89;").unwrap();
-    drop(db);
-    let db = root.open();
-    assert_eq!(db.history("main").unwrap(), before);
-    assert_eq!(
-        db.execution_reference(&run.run_id).unwrap().reference,
-        "a78bc9/1"
-    );
-    assert_eq!(
-        db.resolve_execution_reference("A78BC9/1").unwrap().sequence,
-        1
-    );
-}
-#[test]
 fn exact_run_stop_does_not_cancel_parallel_or_future_work() {
     let root = Fixture::new();
     let mut db = root.open();
@@ -455,21 +425,4 @@ fn pending_publication_holds_its_future_input_reference_until_original_admission
     assert!(db
         .resolve_model_reference(ReferenceKind::File, &reference)
         .is_err());
-}
-
-#[test]
-fn released_main_without_reference_tables_upgrades_and_existing_space_is_never_reallocated() {
-    for retained in [false,true] {
-        let root=Fixture::new();let mut db=root.open();db.create_thread("agent","main").unwrap();
-        let run=submit(&mut db,"main-generation","main");
-        let original=db.register_model_reference(ReferenceKind::File,"owner",&json!({"path":"kept"}),&run.run_id).unwrap();
-        let space=db.model_reference_space().unwrap();let history=db.history("main").unwrap();
-        if !retained {db.db.execute_batch("DROP TABLE model_reference_holders;DROP TABLE model_references;DROP TABLE model_reference_space;DROP TABLE model_execution_aliases;DROP TABLE model_executions;DROP TABLE model_agents;DROP TABLE model_bound_targets;ALTER TABLE external_items DROP COLUMN kind;ALTER TABLE external_items DROP COLUMN tool_status;").unwrap();}
-        crate::catalog::organization::remove_for_legacy_fixture(&db.db);
-        crate::catalog::external::inputs::restore_legacy_layout(&db.db);
-        db.db.pragma_update(None,"user_version",if retained {90}else{91}).unwrap();drop(db);
-        let db=root.open();assert_eq!(db.history("main").unwrap(),history);assert_eq!(db.execution_reference(&run.run_id).unwrap().sequence,1);
-        if retained {assert_eq!(db.model_reference_space().unwrap(),space);assert_eq!(db.resolve_model_reference(ReferenceKind::File,&original).unwrap().target["path"],"kept");}
-        assert_eq!(db.db.pragma_query_value(None,"user_version",|row|row.get::<_,i64>(0)).unwrap(),FORMAT);
-    }
 }

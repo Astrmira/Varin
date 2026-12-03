@@ -571,12 +571,6 @@ const applyDesktopUiPreferences = (settings: DesktopSettings) => applyAuthoritat
   if (typeof settings.showDeletionDialog === 'boolean' && settings.showDeletionDialog !== store.showDeletionDialog) {
     store.setShowDeletionDialog(settings.showDeletionDialog);
   }
-  if (
-    typeof settings.serverPermissionAutoAcceptEnabled === 'boolean'
-    && settings.serverPermissionAutoAcceptEnabled !== store.serverPermissionAutoAcceptEnabled
-  ) {
-    store.setServerPermissionAutoAcceptEnabled(settings.serverPermissionAutoAcceptEnabled);
-  }
   if (typeof settings.notifyOnSubtasks === 'boolean' && settings.notifyOnSubtasks !== store.notifyOnSubtasks) {
     store.setNotifyOnSubtasks(settings.notifyOnSubtasks);
   }
@@ -714,9 +708,6 @@ const applyDesktopUiPreferences = (settings: DesktopSettings) => applyAuthoritat
   }
   {
     const nextPreferences: Partial<PreferencesState> = {};
-    if (typeof settings.autoCreateWorktree === 'boolean' && settings.autoCreateWorktree !== preferences.settingsAutoCreateWorktree) {
-      nextPreferences.settingsAutoCreateWorktree = settings.autoCreateWorktree;
-    }
     if (typeof settings.gitmojiEnabled === 'boolean' && settings.gitmojiEnabled !== preferences.settingsGitmojiEnabled) {
       nextPreferences.settingsGitmojiEnabled = settings.gitmojiEnabled;
     }
@@ -981,9 +972,6 @@ const sanitizeWebSettings = (payload: unknown): DesktopSettings | null => {
   if (typeof candidate.smallModelOverride === 'string' && candidate.smallModelOverride.length > 0) {
     result.smallModelOverride = candidate.smallModelOverride;
   }
-  if (typeof candidate.autoCreateWorktree === 'boolean') {
-    result.autoCreateWorktree = candidate.autoCreateWorktree;
-  }
   if (typeof candidate.gitmojiEnabled === 'boolean') {
     result.gitmojiEnabled = candidate.gitmojiEnabled;
   }
@@ -996,9 +984,6 @@ const sanitizeWebSettings = (payload: unknown): DesktopSettings | null => {
   }
   if (typeof candidate.showDeletionDialog === 'boolean') {
     result.showDeletionDialog = candidate.showDeletionDialog;
-  }
-  if (typeof candidate.serverPermissionAutoAcceptEnabled === 'boolean') {
-    result.serverPermissionAutoAcceptEnabled = candidate.serverPermissionAutoAcceptEnabled;
   }
   if (typeof candidate.nativeNotificationsEnabled === 'boolean') {
     result.nativeNotificationsEnabled = candidate.nativeNotificationsEnabled;

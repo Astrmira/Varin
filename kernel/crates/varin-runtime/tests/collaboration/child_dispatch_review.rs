@@ -2289,28 +2289,18 @@ fn explicit_attachment_dispatch_commits_fixed_files_with_task_and_survives_resta
 }
 
 #[test]
-fn legacy_material_inheritance_is_converted_once_without_reinterpreting_new_prose() {
+fn catalog_upgrade_does_not_reinterpret_prose_as_a_material_reference() {
     let mut f=Fixture::new_in_project_with_inheritance(true,false);
     let child=f.accept();
     assert!(f.db.capture_material_retention(Some(&child.child_thread_id),&[], false).unwrap().load().unwrap().inheritances.is_empty());
     let root=f.root.clone();drop(f.db);
     let raw=rusqlite::Connection::open(root.join("conversation.sqlite")).unwrap();
-    // Reconstruct v84 without newer ownership/creation tables, not a current Catalog with an old label.
     raw.execute_batch(include_str!("../fixtures/catalog-pre-external-inputs.sql")).unwrap();
-    raw.execute_batch(include_str!("../fixtures/catalog-pre-arrangements.sql")).unwrap();
-    raw.execute_batch("DROP TABLE IF EXISTS organization_retired_containers; DROP TABLE IF EXISTS organization_positions; DROP TABLE IF EXISTS organization_containers; DROP TABLE IF EXISTS organization_commands; DROP TABLE IF EXISTS organization_spaces;").unwrap();
-    raw.execute_batch("DROP TABLE thread_creations; DROP TABLE calendar_invocations;
-        DROP TABLE calendar_legacy_manual_boundaries;
-        DROP INDEX thread_principals; ALTER TABLE threads DROP COLUMN principal_id;
-        DROP TABLE catalog_principal_owner; UPDATE runs SET body=json_remove(body,'$.principal_id');
-        DROP TABLE attachment_deliveries; PRAGMA user_version=84;").unwrap();drop(raw);
+    raw.pragma_update(None, "user_version", 103).unwrap();drop(raw);
     f.db=Catalog::open(&root).unwrap();
     let plan=f.db.capture_material_retention(Some(&child.child_thread_id),&[], false).unwrap().load().unwrap();
-    assert_eq!(plan.inheritances.len(),1);
-    assert_eq!(plan.inheritances[0].snapshot_ids,["snapshot-original"]);
+    assert!(plan.inheritances.is_empty());
     assert_eq!(f.db.child_task(&child.operation_id).unwrap().input_ref,child.input_ref);
-    drop(f.db);f.db=Catalog::open(&root).unwrap();
-    assert_eq!(f.db.capture_material_retention(Some(&child.child_thread_id),&[], false).unwrap().load().unwrap().inheritances[0].snapshot_ids,["snapshot-original"]);
     drop(f);std::fs::remove_dir_all(root).unwrap();
 }
 

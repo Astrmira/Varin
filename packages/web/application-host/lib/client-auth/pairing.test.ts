@@ -220,14 +220,19 @@ describe('client auth pairing runtime', () => {
     } finally { clock.mockRestore(); }
   });
 
-  it('upgrades legacy native pairing records without changing their allowed clients', async () => {
+  it.each([1, 2])('replaces temporary v%s links and allows a fresh pairing', async (version) => {
     const { runtime, createRuntime, storePath, remoteClientAuthRuntime } = await makeRuntime();
     const created = await runtime.createPairingSession();
     const legacy = JSON.parse(await fs.readFile(storePath, 'utf8'));
-    legacy.version = 2;
+    legacy.version = version;
     delete legacy.sessions[0].clientExpiresAt;
     await fs.writeFile(storePath, JSON.stringify(legacy));
-    await createRuntime().redeemPairingSession({ pairingId: created.pairing.id, secret: created.pairing.secret, clientKind: 'desktop' });
+    const current = createRuntime();
+    await expect(current.redeemPairingSession({ pairingId: created.pairing.id, secret: created.pairing.secret, clientKind: 'desktop' }))
+      .rejects.toThrow('Invalid or expired pairing session');
+    expect(remoteClientAuthRuntime.createClient).not.toHaveBeenCalled();
+    const next = await current.createPairingSession();
+    await current.redeemPairingSession({ pairingId: next.pairing.id, secret: next.pairing.secret, clientKind: 'desktop' });
     expect(remoteClientAuthRuntime.createClient).toHaveBeenCalledWith(expect.objectContaining({ clientKind: 'desktop', profile: 'full-control', expiresAt: null }));
     expect(JSON.parse(await fs.readFile(storePath, 'utf8')).version).toBe(3);
   });

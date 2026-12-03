@@ -125,23 +125,6 @@ pub(super) fn check_format(db: &Connection) -> Result<()> {
     }
     Ok(())
 }
-/// One-time replacement for the product directory's repeated auxiliary-work probes.
-pub(super) fn upgrade_hidden(tx: &Transaction<'_>) -> Result<()> {
-    tx.execute_batch("ALTER TABLE threads ADD COLUMN hidden_kind TEXT;
-        UPDATE threads SET hidden_kind=CASE
-        WHEN EXISTS(SELECT 1 FROM thread_creations c WHERE c.thread_id=threads.id AND c.domain='summary') THEN 'summary'
-        WHEN EXISTS(SELECT 1 FROM thread_creations c WHERE c.thread_id=threads.id AND c.domain='memory') THEN 'memory'
-        WHEN EXISTS(SELECT 1 FROM child_tasks c JOIN operations o ON o.id=c.id WHERE c.child_thread_id=threads.id AND json_extract(o.body,'$.executor')='code_retrieval') THEN 'code_retrieval'
-        WHEN EXISTS(SELECT 1 FROM branches b JOIN runs r ON r.branch_id=b.id JOIN context_jobs c ON c.run_id=r.id WHERE b.thread_id=threads.id) THEN 'context_job'
-        WHEN EXISTS(SELECT 1 FROM branches b JOIN runs r ON r.branch_id=b.id JOIN operations o ON o.run_id=r.id WHERE b.thread_id=threads.id AND json_extract(o.body,'$.intent.kind')='memory_work_v1') THEN 'memory'
-        END;")?;
-    Ok(())
-}
-pub(super) fn check_legacy_hidden_format(db: &Connection) -> Result<()> {
-    let present: bool = db.query_row("SELECT EXISTS(SELECT 1 FROM pragma_table_info('threads') WHERE name='hidden_kind')", [], |row|row.get(0))?;
-    if present { return Err(RuntimeError::Invalid("Legacy Catalog contains newer internal Thread classification; data was preserved".into())); }
-    Ok(())
-}
 pub(super) fn check_hidden_format(db: &Connection) -> Result<()> {
     db.prepare("SELECT hidden_kind FROM threads")?;
     let invalid: bool = db.query_row("SELECT EXISTS(SELECT 1 FROM threads WHERE hidden_kind IS NOT NULL AND hidden_kind NOT IN ('summary','memory','code_retrieval','context_job'))", [], |r| r.get(0))?;

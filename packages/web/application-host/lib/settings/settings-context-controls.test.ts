@@ -20,18 +20,16 @@ it('updates a context leaf through the real native owner without replacing messa
   const { owner, service, caller } = await fixture();
   const initial = await owner.snapshot();
   await owner.update({ scope: 'global', expectedRevision: initial.globalRevision, set: { harness: { context: {
-    backgroundPreparation: true, preparationWaterline: 0.8, messageTime: { enabled: true, timeZone: 'UTC' }, compactionRecovery: { enabled: false },
+    backgroundPreparation: true, preparationWaterline: 0.8, messageTime: { enabled: true, timeZone: 'UTC' }, compactionRecovery: { streamIdleMs: 0 },
   } } }, remove: [] });
   const before = await owner.snapshot();
   const changed = await service.update(caller, { id: 'harness.context', expectedRevision: before.globalRevision, set: { 'harness.context.backgroundPreparation': false } });
   expect(changed.status).toBe('applied');
   expect((await owner.snapshot()).global).toMatchObject({ harness: { context: {
-    backgroundPreparation: false, preparationWaterline: 0.8, messageTime: { enabled: true, timeZone: 'UTC' }, compactionRecovery: { enabled: false },
+    backgroundPreparation: false, preparationWaterline: 0.8, messageTime: { enabled: true, timeZone: 'UTC' }, compactionRecovery: { streamIdleMs: 0 },
   } } });
-  const read = await service.read(caller, { id: 'harness.context.compactionRecovery' });
-  expect(read.entry).toMatchObject({ writable: false, apply: 'unsupported' });
   const revision = (await owner.snapshot()).globalRevision;
-  await expect(service.update(caller, { id: 'harness.context.compactionRecovery', set: { 'harness.context.compactionRecovery.enabled': true } })).rejects.toThrow(/read-only/);
+  await expect(service.update(caller, { id: 'harness.context.compactionRecovery', set: { 'harness.context.compactionRecovery.enabled': true } })).rejects.toThrow(/unknown settings id/);
   expect((await owner.snapshot()).globalRevision).toBe(revision);
 });
 it('routes the project-default alias to the admitted trusted project, not legacy app metadata or global defaults', async () => {
@@ -65,6 +63,6 @@ it('edits OCR language without replacing executable routing and refuses retired 
   for (const [id, path, value] of [
     ['harness.dispatch', 'harness.dispatch', { concurrency: 1 }], ['harness.worktree', 'harness.worktree', { setup: 'echo ignored' }],
     ['chat.server-permission-auto-accept', 'serverPermissionAutoAcceptEnabled', true],
-  ] as const) await expect(service.update(caller, { id, set: { [path]: value } })).rejects.toThrow(/read-only/);
+  ] as const) await expect(service.update(caller, { id, set: { [path]: value } })).rejects.toThrow(/unknown settings id/);
   expect((await owner.snapshot()).globalRevision).toBe(unchanged);
 });

@@ -98,37 +98,6 @@ fn seed() -> (Fixture, Catalog, Receipt, String) {
     (root, db, run, reference)
 }
 
-fn index_rows(db: &Connection) -> BTreeMap<String, Vec<Vec<rusqlite::types::Value>>> {
-    let mut result = BTreeMap::new();
-    for table in TABLES {
-        let mut statement = db
-            .prepare(&format!("SELECT * FROM {table} ORDER BY rowid"))
-            .unwrap();
-        let columns = statement.column_count();
-        let rows = statement
-            .query_map([], |row| {
-                (0..columns)
-                    .map(|column| row.get(column))
-                    .collect::<rusqlite::Result<Vec<_>>>()
-            })
-            .unwrap()
-            .collect::<rusqlite::Result<Vec<_>>>()
-            .unwrap();
-        result.insert(table.to_owned(), rows);
-    }
-    let sequence: i64 = db
-        .query_row(
-            "SELECT seq FROM sqlite_sequence WHERE name='model_references'",
-            [],
-            |row| row.get(0),
-        )
-        .unwrap();
-    result.insert(
-        "reference_allocation_high_water".into(),
-        vec![vec![sequence.into()]],
-    );
-    result
-}
 
 fn marker(db: &Connection) -> i64 {
     db.pragma_query_value(None, "user_version", |row| row.get(0))
@@ -138,75 +107,7 @@ fn epoch(db: &Connection) -> i64 {
     db.query_row("SELECT epoch FROM runtime_meta", [], |row| row.get(0))
         .unwrap()
 }
-fn upgrade_events(db: &Connection) -> i64 {
-    db.query_row(
-        "SELECT count(*) FROM events WHERE kind='catalog.upgraded'",
-        [],
-        |row| row.get(0),
-    )
-    .unwrap()
-}
 
-#[test]
-fn supported_generations_include_both_published_catalog_92_layouts() {
-    for from in 78..=FORMAT {
-        assert!(upgrades::supports(from), "source {from}");
-    }
-    for from in [0, 77, FORMAT + 1] {
-        assert!(!upgrades::supports(from), "source {from}");
-    }
-    for (from, retained) in [(90, true), (91, false), (92, false), (92, true), (93, true)] {
-        let (root, db, run, reference) = seed();
-        let history = db.history("main").unwrap();
-        let space = db.model_reference_space().unwrap();
-        let execution = db.execution_reference(&run.run_id).unwrap();
-        let rows = retained.then(|| index_rows(&db.db));
-        if !retained {
-            db.db.execute_batch(DROP_INDEX).unwrap();
-            db.db.execute_batch(DROP_COLUMNS).unwrap();
-        }
-        if from < 95 { crate::catalog::organization::remove_for_legacy_fixture(&db.db); }
-        crate::catalog::external::inputs::restore_legacy_layout(&db.db);
-        db.db.pragma_update(None, "user_version", from).unwrap();
-        drop(db);
-        let bodies = root.bodies();
-        let db = root.open();
-        assert_eq!(marker(&db.db), FORMAT);
-        assert_eq!(db.history("main").unwrap(), history);
-        assert_eq!(root.bodies(), bodies);
-        assert_eq!(db.execution_reference(&run.run_id).unwrap(), execution);
-        assert_eq!(upgrade_events(&db.db), 1);
-        if let Some(rows) = rows {
-            assert_eq!(db.model_reference_space().unwrap(), space);
-            assert_eq!(index_rows(&db.db), rows);
-            assert_eq!(
-                db.resolve_model_reference(ReferenceKind::File, &reference)
-                    .unwrap()
-                    .target["path"],
-                "kept"
-            );
-            assert_eq!(
-                db.register_model_reference(
-                    ReferenceKind::File,
-                    "original-owner",
-                    &json!({"path":"next"}),
-                    &run.run_id
-                )
-                .unwrap(),
-                "file:38"
-            );
-        }
-        let space = db.model_reference_space().unwrap();
-        drop(db);
-        let db = root.open();
-        assert_eq!(db.model_reference_space().unwrap(), space);
-        assert_eq!(
-            upgrade_events(&db.db),
-            1,
-            "reopen must not repeat conversion"
-        );
-    }
-}
 
 #[test]
 fn catalog_partial_or_malformed_reference_indexes_are_read_only_rejections() {
@@ -247,98 +148,30 @@ fn catalog_partial_or_malformed_reference_indexes_are_read_only_rejections() {
         format!("{DROP_INDEX}{DROP_COLUMNS} CREATE INDEX model_reference_holder_lookup ON events(kind);"),
         format!("{DROP_INDEX}{DROP_COLUMNS} CREATE VIEW model_reference_holder_lookup AS SELECT 1;"),
     ]);
-    for version in [92, 93, FORMAT] {
-        for sql in &corruptions {
-            let (root, db, _, _) = seed();
-            db.db.execute_batch(sql).unwrap();
-            if version < 95 { crate::catalog::organization::remove_for_legacy_fixture(&db.db); }
-            db.db.pragma_update(None, "user_version", version).unwrap();
-            let original_epoch = epoch(&db.db);
-            drop(db);
-            let bytes = std::fs::read(root.0.join("conversation.sqlite")).unwrap();
-            let bodies = root.bodies();
-            assert!(
-                Catalog::open(&root.0).is_err(),
-                "Catalog {version} must reject {sql}"
-            );
-            assert_eq!(
-                std::fs::read(root.0.join("conversation.sqlite")).unwrap(),
-                bytes,
-                "Catalog {version} must not rewrite {sql}"
-            );
-            assert_eq!(root.bodies(), bodies);
-            let raw = root.raw();
-            assert_eq!(marker(&raw), version);
-            assert_eq!(epoch(&raw), original_epoch);
-            assert_eq!(upgrade_events(&raw), 0);
-        }
-    }
-}
-
-#[test]
-fn catalog_92_upgrade_failure_rolls_back_both_layouts_then_retries_once() {
-    for retained in [false, true] {
-        let (root, db, run, _) = seed();
-        let history = db.history("main").unwrap();
-        let rows = retained.then(|| index_rows(&db.db));
-        if !retained {
-            db.db.execute_batch(DROP_INDEX).unwrap();
-            db.db.execute_batch(DROP_COLUMNS).unwrap();
-        }
-        if 92 < 95 { crate::catalog::organization::remove_for_legacy_fixture(&db.db); }
-        crate::catalog::external::inputs::restore_legacy_layout(&db.db);
-        db.db.pragma_update(None, "user_version", 92).unwrap();
-        db.db.execute_batch("CREATE TRIGGER fail_reference_upgrade BEFORE INSERT ON events WHEN NEW.kind='catalog.upgraded' BEGIN SELECT RAISE(ABORT,'reference upgrade interrupted'); END;").unwrap();
+    for sql in &corruptions {
+        let (root, db, _, _) = seed();
+        db.db.execute_batch(sql).unwrap();
         let original_epoch = epoch(&db.db);
         drop(db);
+        let bytes = std::fs::read(root.0.join("conversation.sqlite")).unwrap();
         let bodies = root.bodies();
-        let error = Catalog::open(&root.0)
-            .err()
-            .expect("upgrade must roll back");
-        assert!(matches!(
-            error,
-            RuntimeError::Upgrade {
-                from: 92,
-                to: FORMAT,
-                ..
-            }
-        ));
-        assert!(error.to_string().contains("reference upgrade interrupted"));
+        assert!(Catalog::open(&root.0).is_err(), "Catalog must reject {sql}");
+        assert_eq!(std::fs::read(root.0.join("conversation.sqlite")).unwrap(), bytes);
+        assert_eq!(root.bodies(), bodies);
         let raw = root.raw();
-        assert_eq!(marker(&raw), 92);
+        assert_eq!(marker(&raw), FORMAT);
         assert_eq!(epoch(&raw), original_epoch);
-        assert_eq!(upgrade_events(&raw), 0);
-        assert_eq!(root.bodies(), bodies);
-        check_optional_format(&raw).unwrap();
-        if let Some(rows) = &rows {
-            assert_eq!(&index_rows(&raw), rows);
-        } else {
-            assert!(!existing_index(&raw).unwrap());
-            assert_eq!(external_index_columns(&raw).unwrap(), 0);
-        }
-        raw.execute_batch("DROP TRIGGER fail_reference_upgrade")
-            .unwrap();
-        drop(raw);
-        let db = root.open();
-        assert_eq!(marker(&db.db), FORMAT);
-        assert_eq!(epoch(&db.db), original_epoch + 1);
-        assert_eq!(upgrade_events(&db.db), 1);
-        assert_eq!(db.history("main").unwrap(), history);
-        assert_eq!(db.execution_reference(&run.run_id).unwrap().sequence, 1);
-        assert_eq!(root.bodies(), bodies);
-        if let Some(rows) = rows {
-            assert_eq!(index_rows(&db.db), rows);
-        }
+        assert_eq!(raw.query_row("SELECT count(*) FROM events WHERE kind='catalog.upgraded'",
+            [], |row| row.get::<_, i64>(0)).unwrap(), 0);
     }
 }
 
 #[test]
 fn current_or_newer_catalog_never_accepts_quote_only_reference_layout() {
-    for version in [93, FORMAT, FORMAT + 1] {
+    for version in [FORMAT, FORMAT + 1] {
         let (root, db, _, _) = seed();
         db.db.execute_batch(DROP_INDEX).unwrap();
         db.db.execute_batch(DROP_COLUMNS).unwrap();
-        if version < 95 { crate::catalog::organization::remove_for_legacy_fixture(&db.db); }
         db.db.pragma_update(None, "user_version", version).unwrap();
         drop(db);
         let bytes = std::fs::read(root.0.join("conversation.sqlite")).unwrap();
@@ -353,7 +186,7 @@ fn current_or_newer_catalog_never_accepts_quote_only_reference_layout() {
 
 #[test]
 fn empty_reference_indexes_preserve_valid_allocator_states_and_json_targets() {
-    for version in [92, 93, FORMAT] {
+    for version in [103, FORMAT] {
         for high_water in [None, Some(0), Some(37)] {
             let root = Fixture::new();
             let mut db = root.open();
@@ -381,7 +214,6 @@ fn empty_reference_indexes_preserve_valid_allocator_states_and_json_targets() {
             let target = json!(["fixed", 1, null]);
             db.freeze_model_target("original-operation", "projection", &original, &target)
                 .unwrap();
-            if version < 95 { crate::catalog::organization::remove_for_legacy_fixture(&db.db); }
             if version < FORMAT { crate::catalog::external::inputs::restore_legacy_layout(&db.db); }
             db.db.pragma_update(None, "user_version", version).unwrap();
             let space = db.model_reference_space().unwrap();

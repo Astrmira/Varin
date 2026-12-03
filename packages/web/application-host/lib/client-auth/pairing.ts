@@ -197,9 +197,12 @@ export const createClientPairingRuntime = ({
     defaultValue: emptyStore(),
   });
 
-  const normalizeStore = (value: unknown, legacyOwnerId: string): PairingStore => {
+  const normalizeStore = (value: unknown): PairingStore => {
     const payload = asRecord(value);
-    if (!payload || payload.version !== 1 && payload.version !== 2 && payload.version !== STORE_VERSION) {
+    // The old files contain temporary links. Issued device credentials live in
+    // the remote clients store and survive replacing these links.
+    if (payload?.version === 1 || payload?.version === 2) return emptyStore();
+    if (payload?.version !== STORE_VERSION) {
       throw new Error(`Unsupported pairing store version: ${String(payload?.version)}`);
     }
     if (!Array.isArray(payload.sessions)) {
@@ -215,14 +218,16 @@ export const createClientPairingRuntime = ({
           if (!id || !secretHash) {
             throw new Error('Pairing store contains an incomplete session');
           }
-          if (payload.version !== 1 && !normalizeOptionalString(session.principalId)) throw new Error('Pairing store has an unbound principal');
+          const principalId = normalizeOptionalString(session.principalId);
+          if (!principalId) throw new Error('Pairing store has an unbound principal');
           const clientExpiresAt = session.clientExpiresAt == null ? null : normalizeTimestamp(session.clientExpiresAt);
           if (session.clientExpiresAt != null && !clientExpiresAt) throw new Error('Pairing store has an invalid client expiration');
-          if (payload.version === STORE_VERSION && normalizeAllowedClientKinds(session.allowedClientKinds).includes('browser')
+          const allowedClientKinds = normalizeAllowedClientKinds(session.allowedClientKinds);
+          if (allowedClientKinds.includes('browser')
             && !Object.hasOwn(session, 'clientExpiresAt')) throw new Error('Browser pairing has no client expiration policy');
           return {
           id,
-          principalId: normalizeOptionalString(session.principalId) ?? legacyOwnerId,
+          principalId,
           secretHash,
           createdAt: typeof session.createdAt === 'string' ? session.createdAt : nowIso(),
           clientExpiresAt,
@@ -232,7 +237,7 @@ export const createClientPairingRuntime = ({
           clientId: normalizeOptionalString(session.clientId),
           label: normalizeStoredLabel(session.label),
           fingerprint: normalizeOptionalString(session.fingerprint) || generateFingerprint(),
-          allowedClientKinds: normalizeAllowedClientKinds(session.allowedClientKinds),
+          allowedClientKinds,
           createdByClientId: normalizeOptionalString(session.createdByClientId),
           usesRelay: session.usesRelay === true,
         };
@@ -243,7 +248,7 @@ export const createClientPairingRuntime = ({
   const readStore = async () => mutateStore(async store => ({ result: store }));
 
   const mutateStore = <Result>(mutator: (store: PairingStore) => Promise<PairingMutation<Result>>): Promise<Result> => pairingStore.transact(async (persisted) => {
-    const store = normalizeStore(persisted, await principals.ownerId());
+    const store = normalizeStore(persisted);
     const transaction = await mutator(store);
     return {
       document: store,

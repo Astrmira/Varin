@@ -44,6 +44,8 @@ pub enum RuntimeError {
     Invalid(String),
     #[error("unsupported catalog format {0}; user history was preserved")]
     Format(i64),
+    #[error("Catalog format {0} requires Varin 0.9.53 first. Open the data with 0.9.53, shut it down normally, then upgrade. User history was preserved.")]
+    CatalogRequiresBridge(i64),
     #[error("catalog upgrade {from} -> {to} failed: {source}; the upgrade was not committed, reopen to retry")]
     Upgrade {
         from: i64,
@@ -133,8 +135,12 @@ fn fence(run: &Run, epoch: u64) -> Result<()> {
 /// malformed stores may have committed WAL pages and must remain untouched on rejection.
 fn inspect_catalog_format(db: &Connection) -> Result<i64> {
     let version: i64 = db.pragma_query_value(None, "user_version", |r| r.get(0))?;
-    if version != 0 && !upgrades::supports(version) {
-        return Err(RuntimeError::Format(version));
+    if version != 0 && !(upgrades::OLDEST_DIRECT_FORMAT..=FORMAT).contains(&version) {
+        return Err(if (78..upgrades::OLDEST_DIRECT_FORMAT).contains(&version) {
+            RuntimeError::CatalogRequiresBridge(version)
+        } else {
+            RuntimeError::Format(version)
+        });
     }
     let existing: i64 = db.query_row(
         "SELECT count(*) FROM sqlite_master WHERE type='table' AND name NOT LIKE 'sqlite_%'",
@@ -181,6 +187,9 @@ pub fn format_preflight(root: &Path) -> Result<Value> {
     let db = open_checkpointed_database(&file)?;
     let version = match inspect_catalog_format(&db) {
         Ok(version) => version,
+        Err(error @ RuntimeError::CatalogRequiresBridge(version)) => return Ok(serde_json::json!({
+            "status":"unsupported", "current":version, "target":target, "reason":error.to_string(),
+        })),
         Err(RuntimeError::Format(version)) => return Ok(serde_json::json!({"status":"unsupported", "current":version, "target":target})),
         Err(error) => return Err(error),
     };
@@ -191,34 +200,37 @@ pub fn format_preflight(root: &Path) -> Result<Value> {
 fn check_catalog_schema(db: &Connection, version: i64) -> Result<()> {
     threads::check_format(db)?;
     if version >= 105 { extension_effect_rules::check_format(db)?; }
-    if version >= 102 { db.prepare("SELECT thread_id,model FROM thread_model_preferences")?; }
-    if version >= 101 { branch_workspace::check_format(db)?; }
-    if version >= 99 { event_scope::check_format(db)?; }
-    if version >= 98 { threads::check_hidden_format(db)?; }
-    else { threads::check_legacy_hidden_format(db)?; }
-    if version >= 95 { organization::check_format(db,version)?; } else { organization::check_legacy_format(db)?; }
-    if version >= 93 { model_references::check_format(db)?; }
-    else if version == 92 { model_references::check_optional_format(db)?; }
-    if version >= 87 { principals::check_format(db)?; }
-    else { principals::check_legacy_format(db)?; }
+    db.prepare("SELECT thread_id,model FROM thread_model_preferences")?;
+    branch_workspace::check_format(db)?;
+    event_scope::check_format(db)?;
+    threads::check_hidden_format(db)?;
+    organization::check_format(db)?;
+    model_references::check_format(db)?;
+    principals::check_format(db)?;
     db.prepare("SELECT id,thread_id,parent,run_id,body FROM history")?;
+    let missing_index: bool = db.query_row(
+        "SELECT EXISTS(SELECT 1 FROM history WHERE json_extract(body,'$.source') IN ('user','assistant') AND json_type(body,'$.content.history_text') IS NOT 'object')",
+        [],
+        |row| row.get(0),
+    )?;
+    if missing_index {
+        return Err(RuntimeError::Invalid(format!(
+            "Catalog {version} original history text index is missing or malformed; data was preserved"
+        )));
+    }
     db.prepare("SELECT id,run_id,node_id,state,body FROM model_steps")?;
     inputs::check_format(db)?;
     followups::check_format(db)?;
-    if version >= 89 { followups::events::check_format(db)?; }
+    followups::events::check_format(db)?;
     calendar::check_format(db)?;
-    if version >= 88 {
-        identity::check_format(db)?;
-        calendar::check_invocations_format(db)?;
-    } else { identity::check_legacy_format(db)?; }
-    upgrades::check_external_schema(db, version)?;
-    if version >= 80 {
-        usage_ledger::check_format(db)?;
-    }
-    upgrades::check_context_schema(db, version)?;
-    upgrades::check_history_indexes(db, version)?;
-    if version >= 84 { driver::check_format(db)?; }
-    if version >= 85 { attachments::check_format(db)?; }
+    identity::check_format(db)?;
+    calendar::check_invocations_format(db)?;
+    external::check_format(db)?;
+    if version >= 104 { external::inputs::check_format(db)?; }
+    usage_ledger::check_format(db)?;
+    context_observations::check_format(db)?;
+    driver::check_format(db)?;
+    attachments::check_format(db)?;
     goals::check_format(db)?;
     mcp_interactions::check_format(db)?;
     bot::check_format(db)?;
@@ -402,7 +414,7 @@ impl Catalog {
         db.pragma_update(None, "synchronous", "NORMAL")?;
         let content = crate::content::ContentStore::open(root.as_ref().join("content"))?;
         if version != 0 && version != FORMAT {
-            upgrades::apply(&mut db, version, &content)?;
+            upgrades::apply(&mut db, version)?;
         }
         let epoch = initialize_metadata(&mut db, if version == 0 { 0 } else { FORMAT }, &content)?;
         let mut this = Self {
