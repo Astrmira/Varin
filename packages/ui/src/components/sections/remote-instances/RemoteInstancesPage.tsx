@@ -940,6 +940,14 @@ const RemoteInstancesContent: React.FC<{ view: 'hosts' | 'resources'; intro?: Re
             />
           </div>
 
+          <label className="flex flex-col gap-1.5 py-1.5 md:flex-row md:items-center md:gap-8">
+            <span className="typography-ui-label text-foreground w-56 shrink-0">{t('mobile.connect.usernameOptional')}</span>
+            <Input className="h-7 md:max-w-sm" value={draft.auth.varinUsername ?? ''} autoComplete="username" autoCapitalize="none"
+              onChange={(event) => updateDraft(current => ({
+                ...current, auth: { ...current.auth, varinUsername: event.target.value },
+              }))} />
+          </label>
+
           <div className="flex flex-col gap-1.5 py-1.5 md:flex-row md:items-center md:gap-8">
             <span className="typography-ui-label text-foreground w-56 shrink-0">{t('settings.remoteInstances.page.field.uiPasswordOptional')}</span>
             <Input

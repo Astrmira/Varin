@@ -172,12 +172,22 @@ const BotWorkspace: React.FC<{ committed: boolean }> = ({ committed }) => {
   const [bots, setBots] = React.useState<BotSummary[] | null>(null);
   const groupScope = useThreadStore(state => state.hostKey);
   const groupChats = useBotGroupChats(committed && !settingsOpen, groupScope);
-  const [groupId, setGroupId] = React.useState<string | null>(null);
+  const groupSelectionKey = `varin.mobile.group.${groupScope}`;
+  const [groupId, setGroupId] = React.useState<string | null>(() => {
+    if (!isMobile) return null;
+    try { return window.localStorage.getItem(groupSelectionKey); } catch { return null; }
+  });
   const [groupPanel, setGroupPanel] = React.useState(true);
   const [groupPanelTarget, setGroupPanelTarget] = React.useState<HTMLDivElement | null>(null);
   const [creatingGroup, setCreatingGroup] = React.useState(false);
   const currentGroup = groupChats.groups.find(group => group.id === groupId);
-  React.useEffect(() => { setGroupId(null); setGroupPanel(true); setCreatingGroup(false); }, [groupScope]);
+  React.useEffect(() => {
+    if (!isMobile) return;
+    try {
+      if (groupId) window.localStorage.setItem(groupSelectionKey, groupId);
+      else window.localStorage.removeItem(groupSelectionKey);
+    } catch { /* Device storage may be unavailable. */ }
+  }, [groupId, groupSelectionKey, isMobile]);
   const organization = useBotOrganization(bots, committed && !settingsOpen);
   const [showArchived, setShowArchived] = React.useState(false);
   const [details, setDetails] = React.useState<{ id: string; name: string; tab: 'profile' | 'memory' } | null>(null);

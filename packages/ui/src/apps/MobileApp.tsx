@@ -1,8 +1,10 @@
 import React from 'react';
+import { Network } from '@capacitor/network';
 
 import { Icon } from '@/components/icon/Icon';
 import { MobileAppUpdateToast } from '@/components/update/MobileAppUpdateToast';
 import { Button } from '@/components/ui/button';
+import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from '@/components/ui/dialog';
 import { VarinLogo } from '@/components/ui/VarinLogo';
 import { MobileAgentWorkspace } from '@/workbenches/agent/MobileAgentWorkspace';
 import { ErrorBoundary } from '@/components/ui/ErrorBoundary';
@@ -25,7 +27,7 @@ import { useI18n } from '@/lib/i18n';
 import { isCapacitorApp as isCapacitorMobileApp } from '@/lib/platform';
 import { readStoredThemeState } from '@/lib/theme/themeStorage';
 import { runtimeFetch } from '@varin/application-client';
-import { getRuntimeApiBaseUrl, subscribeRuntimeEndpointChanged, switchRuntimeEndpointSafely } from '@varin/application-client';
+import { getRuntimeApiBaseUrl, getRuntimeEndpointGeneration, getThreadObservationBus, subscribeRuntimeEndpointChanged, switchRuntimeEndpointSafely } from '@varin/application-client';
 import { useMobileAppViewport } from '@/lib/mobileAppRuntime';
 import { cn } from '@/lib/utils';
 import { useFeatureFlagsStore } from '@/stores/useFeatureFlagsStore';
@@ -45,19 +47,23 @@ import {
   autoConnectLastInstance,
   connectionDisplayUrl,
   getAutoConnectTargetLabel,
+  findActiveConnection,
   isActiveRuntimeConnection,
   reprobeActiveConnection,
   useMobileConnection,
   type AutoConnectOutcome,
-  type MobilePairingProbeFailure,
 } from './mobileConnections';
 import { isRelayModeActive } from '@/lib/relay/runtime-tunnel';
-import { isQrScanSupported, parseConnectionPayload, scanConnectionQr } from './mobileQrScan';
-import { MobileQrConnectionLoading, MobileQrScannerOverlay } from './MobileQrScannerOverlay';
+import { resultFromRawValue } from './mobileQrScan';
+import { MobileConnectionError, MobileServerForm } from './MobileConnectionForms';
+import { MobileConnectionWelcome } from './MobileConnectionWelcome';
+import { MobilePairingPage } from './MobilePairingPage';
 import { resetAppForRuntimeEndpointChange } from './runtimeEndpointReset';
 import { useAppFontEffects } from './useAppFontEffects';
 import { useFontsReady } from './useFontsReady';
-import { useDeepLinkSource } from './deepLinkNavigation';
+import { resumeThreadLinkForActiveHost, useDeepLinkSource } from './deepLinkNavigation';
+import { MobileHostConnectionStatus } from './MobileHostConnectionStatus';
+import { MobileHostConnectionContext, type MobileHostLinkState } from './mobileHostConnectionContext';
 import { useNativePushRegistration } from './useNativePushRegistration';
 
 
@@ -97,31 +103,35 @@ const useNativeMobileChrome = (): void => {
       // on mount, once shortly after (startup race), and whenever the app re-activates.
       const platform = (window as typeof window & { Capacitor?: { getPlatform?: () => string } }).Capacitor?.getPlatform?.();
       const applyStatusBar = async () => {
+        const pairingScreen = root.hasAttribute('data-varin-pairing-screen');
         if (platform === 'android') {
           // Inset the WebView below the bar and paint it with the resolved theme background
           // (the splash colours the theme system persists). On Android 15+ edge-to-edge is
           // enforced and both calls are no-ops — there the app pads itself via the
           // Capacitor-injected --safe-area-inset-* CSS vars (see mobile.css, varin-platform-android).
-          const isDark = document.documentElement.classList.contains('dark');
+          const isDark = pairingScreen || root.classList.contains('dark');
           const storedTheme = readStoredThemeState();
           const themeBg = (isDark
             ? storedTheme?.splash.dark.background
             : storedTheme?.splash.light.background) || (isDark ? '#171515' : '#fffdf4');
           await StatusBar.setOverlaysWebView({ overlay: false }).catch(() => undefined);
-          await StatusBar.setBackgroundColor({ color: themeBg }).catch(() => undefined);
+          await StatusBar.setBackgroundColor({ color: pairingScreen ? '#141516' : themeBg }).catch(() => undefined);
           // Capacitor Style is named for the CONTENT: Style.Light = dark text (light bg),
           // Style.Dark = light text (dark bg). So dark theme → Style.Dark, light theme → Style.Light.
           await StatusBar.setStyle({ style: isDark ? Style.Dark : Style.Light }).catch(() => undefined);
           await StatusBar.show().catch(() => undefined);
           return;
         }
-        await StatusBar.setStyle({ style: Style.Default }).catch(() => undefined);
+        await StatusBar.setStyle({ style: pairingScreen ? Style.Dark : Style.Default }).catch(() => undefined);
         await StatusBar.setOverlaysWebView({ overlay: true }).catch(() => undefined);
         await StatusBar.show().catch(() => undefined);
       };
       await applyStatusBar();
       const retry = window.setTimeout(() => void applyStatusBar(), 400);
       cleanup.push(() => window.clearTimeout(retry));
+      const pairingObserver = new MutationObserver(() => void applyStatusBar());
+      pairingObserver.observe(root, { attributes: true, attributeFilter: ['data-varin-pairing-screen'] });
+      cleanup.push(() => pairingObserver.disconnect());
 
       const { App } = await import('@capacitor/app');
       const stateHandle = await App.addListener('appStateChange', ({ isActive }) => {
@@ -460,340 +470,32 @@ const mobileInputKeyboardProps = {
   spellCheck: false,
 } as const;
 
-
-function MobileConnectionError({ error, attempts = [], className }: {
-  error: string | null;
-  attempts?: MobilePairingProbeFailure[];
-  className?: string;
-}) {
-  const { t } = useI18n();
-  if (!error) return null;
-  return (
-    <div className={cn('w-full px-1 typography-small', className)}>
-      <p role="alert" className="text-[var(--status-error)]">{error}</p>
-      {attempts.length > 0 ? (
-        <details className="mt-2 text-left text-muted-foreground" open>
-          <summary className="cursor-pointer">{t('mobile.connect.probe.addresses')}</summary>
-          <ul className="mt-1 space-y-1 break-all">
-            {attempts.map((attempt) => (
-              <li key={attempt.url}>
-                <span className="font-mono">{attempt.url}</span>{' · '}
-                {attempt.kind === 'http' ? t('mobile.connect.probe.http', { status: attempt.status }) : t(`mobile.connect.probe.${attempt.kind}`)}
-              </li>
-            ))}
-          </ul>
-        </details>
-      ) : null}
-    </div>
-  );
-}
-
-const MobileConnectionWelcome: React.FC<{ onConnected: () => void }> = ({ onConnected }) => {
-  const { t } = useI18n();
-  const conn = useMobileConnection(onConnected);
-  const { connections, isBusy, isPasswordBusy, error, pairingFailures, pendingConnection } = conn;
-  const [serverUrl, setServerUrl] = React.useState('');
-  const [connectionName, setConnectionName] = React.useState('');
-  const [clientToken, setClientToken] = React.useState('');
-  const [isScanning, setIsScanning] = React.useState(false);
-  const [isCompletingScan, setIsCompletingScan] = React.useState(false);
-  const scanAbortRef = React.useRef<AbortController | null>(null);
-  const qrScanSupported = React.useMemo(() => isQrScanSupported(), []);
-  // QR pairing is the primary flow; the manual URL form stays collapsed unless
-  // scanning is unavailable (web build) or the user asks for it.
-  const [manualOpen, setManualOpen] = React.useState(() => !isQrScanSupported());
-  // Which saved connection is being connected to, for the per-row spinner.
-  const [connectingId, setConnectingId] = React.useState<string | null>(null);
-  const [password, setPassword] = React.useState('');
-
-  const handleSubmit = React.useCallback((event: React.FormEvent) => {
-    event.preventDefault();
-    void conn.connect({ url: serverUrl, clientToken, label: connectionName });
-  }, [clientToken, conn, connectionName, serverUrl]);
-
-  // Accept a pasted pairing link (varin://connect?...) in the URL field and
-  // split it back into the server URL + token.
-  const handleUrlChange = React.useCallback((value: string) => {
-    if (/^varin:\/\//i.test(value.trim())) {
-      const payload = parseConnectionPayload(value);
-      if (payload) {
-        if ('pairing' in payload) {
-          void conn.redeemPairingConnection(payload.pairing);
-          return;
-        }
-        setServerUrl(payload.url);
-        if (payload.label) setConnectionName(payload.label);
-        if (payload.clientToken) setClientToken(payload.clientToken);
-        return;
-      }
-    }
-    setServerUrl(value);
-  }, [conn]);
-
-  const handleScanQr = React.useCallback(async () => {
-    if (scanAbortRef.current || isBusy) return;
-    conn.setError(null);
-    setIsScanning(true);
-    const controller = new AbortController();
-    scanAbortRef.current = controller;
-    try {
-      const result = await scanConnectionQr({ signal: controller.signal });
-      if (scanAbortRef.current === controller) {
-        scanAbortRef.current = null;
-        setIsScanning(false);
-      }
-      switch (result.status) {
-        case 'ok':
-          setIsCompletingScan(true);
-          setServerUrl(result.url);
-          if (result.label) setConnectionName(result.label);
-          if (result.clientToken) setClientToken(result.clientToken);
-          await conn.connect({ url: result.url, clientToken: result.clientToken, label: result.label });
-          break;
-        case 'pairing':
-          setIsCompletingScan(true);
-          await conn.redeemPairingConnection(result.pairing);
-          break;
-        case 'permission-denied':
-          conn.setError(t('mobile.connect.scan.permissionDenied'));
-          break;
-        case 'invalid':
-          conn.setError(t('mobile.connect.scan.invalid'));
-          break;
-        case 'unsupported':
-          conn.setError(t('mobile.connect.scan.unsupported'));
-          break;
-        case 'failed':
-          conn.setError(t('mobile.connect.scan.failed'));
-          break;
-        case 'cancelled':
-        default:
-          break;
-      }
-    } finally {
-      setIsCompletingScan(false);
-      if (scanAbortRef.current === controller) {
-        scanAbortRef.current = null;
-        setIsScanning(false);
-      }
-    }
-  }, [conn, isBusy, t]);
-
-  React.useEffect(() => () => scanAbortRef.current?.abort(), []);
-
-  const handlePasswordSubmit = React.useCallback((event: React.FormEvent) => {
-    event.preventDefault();
-    void conn.submitPassword(password);
-  }, [conn, password]);
-
-  const cancelPassword = React.useCallback(() => {
-    setPassword('');
-    conn.cancelPassword();
-  }, [conn]);
-
-  return (
-    <>
-    {isScanning ? <MobileQrScannerOverlay onCancel={() => scanAbortRef.current?.abort()} /> : null}
-    {isCompletingScan ? <MobileQrConnectionLoading /> : null}
-    <main className="varin-keyboard-fill-screen flex min-h-dvh flex-col overflow-y-auto bg-background px-6 pb-[calc(var(--safe-area-inset-bottom,env(safe-area-inset-bottom,0px))+28px)] pt-[calc(var(--safe-area-inset-top,env(safe-area-inset-top,0px))+28px)] text-foreground">
-      <div className="m-auto flex w-full max-w-[360px] shrink-0 flex-col items-center gap-9 py-8">
-        <div className="flex flex-col items-center gap-5 text-center">
-          <VarinLogo width={72} height={72} className="size-[72px]" />
-          <h1 className="typography-h2 text-foreground">{t('mobile.connect.welcome.title')}</h1>
-        </div>
-
-        {pendingConnection ? (
-          <form className="flex w-full flex-col gap-3" onSubmit={handlePasswordSubmit}>
-            <div className="flex items-center gap-3 rounded-[18px] border border-border/70 bg-surface-elevated px-3.5 py-3">
-              <span className="flex size-9 shrink-0 items-center justify-center rounded-[12px] bg-interactive-hover text-foreground">
-                <Icon name="lock" className="size-[18px]" />
-              </span>
-              <div className="min-w-0 text-left">
-                <p className="truncate typography-ui-label text-foreground">{pendingConnection.label}</p>
-                <p className="truncate typography-small text-muted-foreground">
-                  {pendingConnection.candidates.some((c) => c.kind === 'direct') ? connectionDisplayUrl(pendingConnection) : t('mobile.connect.relay.badge')}
-                </p>
-              </div>
-            </div>
-            <input
-              {...mobileInputKeyboardProps}
-              value={password}
-              onChange={(event) => setPassword(event.target.value)}
-              placeholder={t('mobile.connect.password.placeholder')}
-              aria-label={t('mobile.connect.password.label')}
-              type="password"
-              autoFocus
-              className="h-12 w-full rounded-[16px] border border-border/70 bg-surface-elevated px-4 text-[16px] text-foreground outline-none transition-colors placeholder:text-muted-foreground focus:border-primary focus:ring-2 focus:ring-primary/20"
-            />
-            {error ? <p className="px-1 text-center typography-small text-[var(--status-error)]">{error}</p> : null}
-            <Button type="submit" size="lg" className="mt-1 h-12 w-full" disabled={isPasswordBusy || !password.trim()}>
-              {isPasswordBusy ? t('mobile.connect.connecting') : t('mobile.connect.unlockButton')}
-            </Button>
-            <Button
-              type="button"
-              variant="ghost"
-              size="sm"
-              className="w-full"
-              onClick={cancelPassword}
-            >
-              {t('mobile.connect.cancelPassword')}
-            </Button>
-          </form>
-        ) : (
-          <div className="flex w-full flex-col gap-6">
-            {/* Primary path: scan the pairing QR from "Add a device" on the server. */}
-            {qrScanSupported ? (
-              <div className="flex w-full flex-col gap-2">
-                <Button
-                  type="button"
-                  size="lg"
-                  className="h-12 w-full"
-                  onClick={() => void handleScanQr()}
-                  disabled={isScanning || isBusy}
-                >
-                  <Icon name="scan-2" className={cn('size-[18px]', isScanning && 'animate-pulse')} />
-                  {isBusy ? t('mobile.connect.connecting') : t('mobile.connect.scanQr')}
-                </Button>
-                <p className="px-2 text-center typography-small text-muted-foreground">
-                  {t('mobile.connect.welcome.scanHint')}
-                </p>
-              </div>
-            ) : null}
-
-            {!manualOpen ? <MobileConnectionError error={error} attempts={pairingFailures} className="text-center" /> : null}
-
-            {connections.length > 0 ? (
-              <section className="flex w-full flex-col gap-2.5">
-                <h2 className="text-center typography-micro uppercase tracking-[0.14em] text-muted-foreground">
-                  {t('mobile.connect.saved.title')}
-                </h2>
-                <div className="overflow-hidden rounded-[18px] border border-border/70 bg-surface-elevated">
-                  {connections.map((connection) => {
-                    const isConnectingRow = connectingId === connection.id;
-                    return (
-                      <button
-                        key={connection.id}
-                        type="button"
-                        disabled={isBusy}
-                        className="flex min-h-14 w-full items-center gap-3 border-b border-border/60 px-3.5 py-2.5 text-left last:border-b-0 hover:bg-interactive-hover focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-primary disabled:opacity-70"
-                        onClick={() => {
-                          setConnectingId(connection.id);
-                          void conn.connect({ id: connection.id, candidates: connection.candidates, clientToken: connection.clientToken, label: connection.label })
-                            .finally(() => setConnectingId(null));
-                        }}
-                      >
-                        <span className="flex size-9 shrink-0 items-center justify-center rounded-[12px] bg-interactive-hover text-foreground">
-                          <Icon name="server" className="size-[18px]" />
-                        </span>
-                        <span className="min-w-0 flex-1">
-                          <span className="block truncate typography-ui-label text-foreground">{connection.label}</span>
-                          <span className={cn('block truncate typography-small', isConnectingRow ? 'text-foreground' : 'text-muted-foreground')}>
-                            {isConnectingRow
-                              ? t('mobile.connect.connecting')
-                              : connection.candidates.some((c) => c.kind === 'direct') ? connectionDisplayUrl(connection) : t('mobile.connect.relay.badge')}
-                          </span>
-                        </span>
-                        {isConnectingRow
-                          ? <Icon name="loader-4" className="size-5 animate-spin text-muted-foreground" />
-                          : <Icon name="arrow-right-s" className="size-5 text-muted-foreground" />}
-                      </button>
-                    );
-                  })}
-                </div>
-              </section>
-            ) : null}
-
-            {/* Manual URL entry, collapsed by default — most people pair by QR. */}
-            <div className="flex w-full flex-col">
-              {qrScanSupported ? (
-                <button
-                  type="button"
-                  onClick={() => setManualOpen((value) => !value)}
-                  aria-expanded={manualOpen}
-                  className="mx-auto flex items-center gap-1 rounded-full px-2 py-1 typography-small text-muted-foreground transition-colors hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary"
-                >
-                  <span>{t('mobile.connect.manual.toggle')}</span>
-                  <Icon name="arrow-down-s" className={cn('size-4 transition-transform duration-(--motion-dur-snap) ease-snap', manualOpen && 'rotate-180')} />
-                </button>
-              ) : null}
-              <div
-                className="grid transition-[grid-template-rows] duration-(--motion-dur-glide) ease-glide"
-                style={{ gridTemplateRows: manualOpen ? '1fr' : '0fr' }}
-              >
-                <div className="min-h-0 overflow-hidden">
-                  <form className="flex w-full flex-col gap-3 pt-3" onSubmit={handleSubmit}>
-                    <input
-                      {...mobileInputKeyboardProps}
-                      value={serverUrl}
-                      onChange={(event) => handleUrlChange(event.target.value)}
-                      placeholder={t('mobile.connect.url.placeholder')}
-                      aria-label={t('mobile.connect.url.label')}
-                      type="url"
-                      inputMode="url"
-                      autoCapitalize="none"
-                      tabIndex={manualOpen ? undefined : -1}
-                      className="h-12 w-full rounded-[16px] border border-border/70 bg-surface-elevated px-4 text-center text-[16px] text-foreground outline-none transition-colors placeholder:text-muted-foreground focus:border-primary focus:ring-2 focus:ring-primary/20"
-                    />
-                    <input
-                      value={connectionName}
-                      onChange={(event) => setConnectionName(event.target.value)}
-                      placeholder={t('mobile.instances.label.placeholder')}
-                      aria-label={t('mobile.instances.label.label')}
-                      autoComplete="off"
-                      autoCapitalize="words"
-                      autoCorrect="off"
-                      spellCheck={false}
-                      tabIndex={manualOpen ? undefined : -1}
-                      className="h-12 w-full rounded-[16px] border border-border/70 bg-surface-elevated px-4 text-center text-[16px] text-foreground outline-none transition-colors placeholder:text-muted-foreground focus:border-primary focus:ring-2 focus:ring-primary/20"
-                    />
-                    <input
-                      {...mobileInputKeyboardProps}
-                      value={clientToken}
-                      onChange={(event) => setClientToken(event.target.value)}
-                      placeholder={t('mobile.connect.token.placeholder')}
-                      aria-label={t('mobile.connect.token.label')}
-                      tabIndex={manualOpen ? undefined : -1}
-                      autoCapitalize="none"
-                      className="h-12 w-full rounded-[16px] border border-border/70 bg-surface-elevated px-4 text-center text-[16px] text-foreground outline-none transition-colors placeholder:text-muted-foreground focus:border-primary focus:ring-2 focus:ring-primary/20"
-                    />
-                    <p className="px-1 text-center typography-micro text-muted-foreground">{t('mobile.connect.token.hint')}</p>
-                    <MobileConnectionError error={error} attempts={pairingFailures} className="text-center" />
-                    <Button type="submit" variant={qrScanSupported ? 'outline' : 'default'} size="lg" className="h-12 w-full" disabled={isBusy || isScanning || !serverUrl.trim()}>
-                      {isBusy ? t('mobile.connect.connecting') : t('mobile.connect.connectButton')}
-                    </Button>
-                  </form>
-                </div>
-              </div>
-            </div>
-          </div>
-        )}
-      </div>
-    </main>
-    </>
-  );
-};
-
 const MobileInstancesSurface: React.FC<{
   onConnect: () => void;
   onActiveConnectionDeleted: () => void;
-}> = ({ onActiveConnectionDeleted, onConnect }) => {
+  reauthorizeId?: string | undefined;
+}> = ({ onActiveConnectionDeleted, onConnect, reauthorizeId }) => {
   const { t } = useI18n();
   const conn = useMobileConnection(onConnect);
   const {
-    connections, isBusy, isPasswordBusy, error, pairingFailures, pendingConnection,
-    connect, submitPassword, cancelPassword, saveConnection, removeConnection, setError,
+    connections, isBusy, error, pairingFailures, pendingConnection,
+    connect, cancelPassword, saveConnection, removeConnection, setError,
   } = conn;
+  const reauthorizationOpened = React.useRef<string | undefined>(undefined);
+  React.useEffect(() => {
+    if (!reauthorizeId || reauthorizationOpened.current === reauthorizeId) return;
+    const active = connections.find(connection => connection.id === reauthorizeId);
+    if (!active) return;
+    reauthorizationOpened.current = reauthorizeId;
+    void connect({ id: active.id, candidates: active.candidates, label: active.label });
+  }, [connect, connections, reauthorizeId]);
   const [editingId, setEditingId] = React.useState<string | null>(null);
   const editingConnection = editingId ? connections.find((connection) => connection.id === editingId) ?? null : null;
   const [confirmingDeleteId, setConfirmingDeleteId] = React.useState<string | null>(null);
   const [url, setUrl] = React.useState('');
   const [label, setLabel] = React.useState('');
   const [clientToken, setClientToken] = React.useState('');
-  const [password, setPassword] = React.useState('');
-  const [isScanning, setIsScanning] = React.useState(false);
-  const [isCompletingScan, setIsCompletingScan] = React.useState(false);
-  const scanAbortRef = React.useRef<AbortController | null>(null);
-  const qrScanSupported = React.useMemo(() => isQrScanSupported(), []);
+  const [scanOpen, setScanOpen] = React.useState(false);
   // The manual add/edit form is hidden until asked for — the sheet leads with
   // the list of instances (with live status), not a wall of inputs.
   const [formOpen, setFormOpen] = React.useState(false);
@@ -823,68 +525,6 @@ const MobileInstancesSurface: React.FC<{
     });
   }, [clientToken, editingId, label, resetForm, saveConnection, url]);
 
-  // Scan a pairing QR into the add/edit form fields (does not change edit mode, so
-  // the form-reset effect doesn't wipe the scanned values). The user reviews + saves.
-  const handleScanInstance = React.useCallback(async () => {
-    if (scanAbortRef.current) return;
-    setError(null);
-    setIsScanning(true);
-    const controller = new AbortController();
-    scanAbortRef.current = controller;
-    try {
-      const result = await scanConnectionQr({ signal: controller.signal });
-      if (scanAbortRef.current === controller) {
-        scanAbortRef.current = null;
-        setIsScanning(false);
-      }
-      switch (result.status) {
-        case 'ok':
-          // Legacy token QR: prefill the manual form for review before saving.
-          setUrl(result.url);
-          if (result.label) setLabel(result.label);
-          if (result.clientToken) setClientToken(result.clientToken);
-          setFormOpen(true);
-          break;
-        case 'pairing':
-          setIsCompletingScan(true);
-          await conn.redeemPairingConnection(result.pairing);
-          break;
-        case 'permission-denied':
-          setError(t('mobile.connect.scan.permissionDenied'));
-          break;
-        case 'invalid':
-          setError(t('mobile.connect.scan.invalid'));
-          break;
-        case 'unsupported':
-          setError(t('mobile.connect.scan.unsupported'));
-          break;
-        case 'failed':
-          setError(t('mobile.connect.scan.failed'));
-          break;
-        case 'cancelled':
-        default:
-          break;
-      }
-    } finally {
-      setIsCompletingScan(false);
-      if (scanAbortRef.current === controller) {
-        scanAbortRef.current = null;
-        setIsScanning(false);
-      }
-    }
-  }, [conn, setError, t]);
-
-  React.useEffect(() => () => scanAbortRef.current?.abort(), []);
-
-  const handlePasswordSubmit = React.useCallback((event: React.FormEvent) => {
-    event.preventDefault();
-    void submitPassword(password);
-  }, [password, submitPassword]);
-
-  const cancelPasswordPrompt = React.useCallback(() => {
-    setPassword('');
-    cancelPassword();
-  }, [cancelPassword]);
 
   // Two-step delete (mirrors the session sheet): the trash icon arms the row, a
   // second tap on the destructive button confirms, the X disarms. No hover relied on.
@@ -908,49 +548,14 @@ const MobileInstancesSurface: React.FC<{
 
   const inputClass = 'h-12 w-full rounded-[16px] border border-border/70 bg-surface-elevated px-4 text-[16px] text-foreground outline-none transition-colors placeholder:text-muted-foreground focus:border-primary focus:ring-2 focus:ring-primary/20';
 
-  if (pendingConnection) {
-    return (
-      <div className="flex h-full flex-col overflow-hidden">
-        <form className="flex-1 overflow-y-auto px-5 py-4" onSubmit={handlePasswordSubmit}>
-          <div className="flex flex-col gap-3">
-            <div className="flex items-center gap-3 rounded-[18px] border border-border/70 bg-surface-elevated px-3.5 py-3">
-              <span className="flex size-9 shrink-0 items-center justify-center rounded-[12px] bg-interactive-hover text-foreground">
-                <Icon name="lock" className="size-[18px]" />
-              </span>
-              <div className="min-w-0">
-                <p className="truncate typography-ui-label text-foreground">{pendingConnection.label}</p>
-                <p className="truncate typography-small text-muted-foreground">
-                  {pendingConnection.candidates.some((c) => c.kind === 'direct') ? connectionDisplayUrl(pendingConnection) : t('mobile.connect.relay.badge')}
-                </p>
-              </div>
-            </div>
-            <input
-              {...mobileInputKeyboardProps}
-              value={password}
-              onChange={(event) => setPassword(event.target.value)}
-              placeholder={t('mobile.connect.password.placeholder')}
-              aria-label={t('mobile.connect.password.label')}
-              type="password"
-              autoFocus
-              className={inputClass}
-            />
-            {error ? <p className="px-1 typography-small text-[var(--status-error)]">{error}</p> : null}
-            <Button type="submit" size="lg" className="mt-1 h-12 w-full" disabled={isPasswordBusy || !password.trim()}>
-              {isPasswordBusy ? t('mobile.connect.connecting') : t('mobile.connect.unlockButton')}
-            </Button>
-            <Button type="button" variant="ghost" size="sm" className="w-full" onClick={cancelPasswordPrompt}>
-              {t('mobile.connect.cancelPassword')}
-            </Button>
-          </div>
-        </form>
-      </div>
-    );
+  if (pendingConnection && !scanOpen && !(formOpen && !editingConnection)) {
+    return <MobileServerForm key={pendingConnection.id} conn={conn} target={pendingConnection} onCancel={cancelPassword} />;
   }
 
   return (
     <>
-    {isScanning ? <MobileQrScannerOverlay onCancel={() => scanAbortRef.current?.abort()} /> : null}
-    {isCompletingScan ? <MobileQrConnectionLoading /> : null}
+    <MobilePairingPage open={scanOpen} conn={conn} onClose={() => setScanOpen(false)} />
+
     <div className="flex h-full flex-col overflow-hidden">
       <div className="flex-1 overflow-y-auto px-5 py-4">
         <div className="space-y-6">
@@ -1054,34 +659,22 @@ const MobileInstancesSurface: React.FC<{
             </p>
           )}
 
-          {/* Add actions: QR pairing is the primary path; the manual form stays
-              hidden until asked for (or until a row's edit button opens it). */}
           {!formOpen && !editingConnection ? (
             <div className="space-y-2">
-              {qrScanSupported ? (
-                <Button
-                  type="button"
-                  size="lg"
-                  className="h-12 w-full"
-                  onClick={() => void handleScanInstance()}
-                  disabled={isScanning}
-                >
-                  <Icon name="scan-2" className={cn('size-[18px]', isScanning && 'animate-pulse')} />
-                  {t('mobile.connect.scanQr')}
-                </Button>
-              ) : null}
-              <Button
-                type="button"
-                variant={qrScanSupported ? 'ghost' : 'outline'}
-                size="lg"
-                className="h-12 w-full"
-                onClick={() => { setError(null); setFormOpen(true); }}
-              >
-                <Icon name="add" className="size-[18px]" />
-                {t('mobile.instances.addManual')}
+              <Button type="button" size="lg" className="h-12 w-full"
+                disabled={isBusy} onClick={() => { setError(null); setScanOpen(true); }}>
+                <Icon name="qr-code" className="size-[18px]" />
+                {t('mobile.connect.scanQr')}
+              </Button>
+              <Button type="button" variant="outline" size="lg" className="h-12 w-full"
+                disabled={isBusy} onClick={() => { setError(null); setFormOpen(true); }}>
+                {t('mobile.connect.manual.toggle')}
               </Button>
               <MobileConnectionError error={error} attempts={pairingFailures} className="text-center" />
             </div>
+          ) : !editingConnection ? (
+            <MobileServerForm conn={conn} onCancel={() => { conn.cancelAttempt(); resetForm(); }}
+              onPair={() => { setError(null); setScanOpen(true); }} />
           ) : (
             <form className="space-y-3" onSubmit={saveInstance}>
               <div className="flex h-8 items-center justify-between gap-3 px-1">
@@ -1165,12 +758,12 @@ export function MobileApp({ apis }: MobileAppProps) {
   // splash so we don't flash the connect screen; 'done' means we either connected or
   // exhausted the attempt (then the connect screen shows).
   const [autoConnectPhase, setAutoConnectPhase] = React.useState<'pending' | 'attempting' | 'done'>('pending');
+  const manualConnection = React.useRef(false);
   const [hasLoadedCatalog, setHasLoadedCatalog] = React.useState(catalogLoaded);
   // The instance the splash says we are connecting to. Read once on mount —
   // auto-connect targets the most-recent saved connection from the same list.
   const autoConnectLabel = React.useMemo(() => getAutoConnectTargetLabel(), []);
   const isNativeMobileApp = React.useMemo(() => isCapacitorMobileApp(), []);
-  const nativeResumeValidationSeqRef = React.useRef(0);
 
   React.useEffect(() => {
     const onDisconnected = () => setConnectionEpoch((value) => value + 1);
@@ -1178,84 +771,55 @@ export function MobileApp({ apis }: MobileAppProps) {
     return () => window.removeEventListener(MOBILE_WORKSPACE_DISCONNECTED_EVENT, onDisconnected);
   }, []);
 
-  const handleNativeResume = React.useCallback(() => {
-    const apiBaseUrl = getRuntimeApiBaseUrl();
-    const validationSeq = nativeResumeValidationSeqRef.current + 1;
-    nativeResumeValidationSeqRef.current = validationSeq;
-
-    if (!apiBaseUrl) {
-      // Already disconnected — e.g. a previous re-probe ran mid network flux
-      // (Android Wi-Fi switch with no cellular fallback) and found nothing
-      // reachable. When a resume/online signal arrives, silently retry the last
-      // saved instance instead of dead-ending on the connect screen until the
-      // user restarts the app. Success fires runtime-endpoint-changed, which
-      // re-bootstraps everything.
-      void autoConnectLastInstance({ fast: false, skipIfConnected: true });
-      return;
+  const [linkState, setLinkState] = React.useState<MobileHostLinkState>('reconnecting');
+  const [latency, setLatency] = React.useState<number>();
+  const [manageConnection, setManageConnection] = React.useState(false);
+  const reconnect = React.useRef<Promise<void> | null>(null);
+  const measureConnection = React.useCallback(async () => {
+    const generation = getRuntimeEndpointGeneration();
+    const started = performance.now();
+    const response = await runtimeFetch('/auth/session', { cache: 'no-store', signal: AbortSignal.timeout(3_000) }).catch(() => null);
+    if (generation === getRuntimeEndpointGeneration() && response?.ok) {
+      setLatency(Math.round(performance.now() - started));
     }
-
-    // Re-probe the active device's transports on resume: the network may have
-    // changed while the app slept, so hot-switch LAN⇄relay if a better transport
-    // is now reachable — no re-pairing. A 'switched' outcome already fired the
-    // runtime-endpoint-changed subscription (which re-bootstraps the app), so we
-    // only refresh in place when the transport is 'unchanged'.
-    const refreshInPlace = () => {
-      void loadCatalog();
-      void refreshGitHubAuthStatus(apis.github, { force: true });
+  }, []);
+  const handleNativeResume = React.useCallback(() => {
+    if (reconnect.current) return;
+    const generation = getRuntimeEndpointGeneration();
+    const operation = async () => {
+      if (!getRuntimeApiBaseUrl()) {
+        await autoConnectLastInstance({ fast: false, skipIfConnected: true });
+        return;
+      }
+      setLinkState(prev => prev === 'offline' ? 'reconnecting' : prev);
+      const outcome = await reprobeActiveConnection({ fast: false });
+      if (generation !== getRuntimeEndpointGeneration()) return;
+      if (outcome === 'unreachable' || outcome === 'no-connection' || outcome === 'needs-login') {
+        setLatency(undefined);
+        setLinkState(outcome === 'needs-login' ? 'needs-login' : 'offline');
+        return;
+      }
+      setLinkState('connected');
+      void measureConnection();
     };
-    const disconnect = () => {
-      void switchRuntimeEndpointSafely({ apiBaseUrl: '', clientToken: null, runtimeKey: 'mobile-disconnected' })
-        .then(() => setConnectionEpoch((value) => value + 1))
-        .catch((error) => console.error('[Mobile] Failed to persist state before disconnect:', error));
-    };
-
-    void reprobeActiveConnection().then((outcome) => {
-      if (nativeResumeValidationSeqRef.current !== validationSeq) return;
-      if (outcome === 'no-connection') {
-        disconnect();
-        return;
-      }
-      if (outcome === 'needs-login') {
-        disconnect();
-        return;
-      }
-      if (outcome === 'unreachable') {
-        // Right after a resume or Wi-Fi switch the network is often still
-        // settling (on Android without a SIM there is NO connectivity at all for
-        // a few seconds), WireGuard can be re-handshaking, and relay TLS + WS +
-        // E2EE can still be warming. Retry on a widening ladder; the last pass
-        // uses the full connection budget before the app disconnects.
-        const retryDelaysMs = [4_000, 10_000];
-        const retryAt = (attempt: number) => {
-          window.setTimeout(() => {
-            if (nativeResumeValidationSeqRef.current !== validationSeq) return;
-            const lastAttempt = attempt === retryDelaysMs.length - 1;
-            void reprobeActiveConnection({ fast: !lastAttempt }).then((retry) => {
-              if (nativeResumeValidationSeqRef.current !== validationSeq) return;
-              if (retry === 'switched') return;
-              if (retry === 'unchanged') {
-                refreshInPlace();
-                return;
-              }
-              if (retry === 'needs-login' || lastAttempt) {
-                disconnect();
-                return;
-              }
-              retryAt(attempt + 1);
-            });
-          }, retryDelaysMs[attempt]);
-        };
-        retryAt(0);
-        return;
-      }
-      if (outcome === 'switched') return;
-
-      refreshInPlace();
-    });
-  }, [apis.github, loadCatalog, refreshGitHubAuthStatus]);
+    reconnect.current = operation().catch(() => {
+      if (generation === getRuntimeEndpointGeneration()) setLinkState('offline');
+    }).finally(() => { reconnect.current = null; });
+  }, [measureConnection]);
 
   useNativeMobileChrome();
   useNativeMobileLifecycle(handleNativeResume);
+  React.useEffect(() => {
+    if (!isNativeMobileApp) return;
+    let disposed = false;
+    const listener = Network.addListener('networkStatusChange', status => {
+      if (disposed || document.visibilityState !== 'visible') return;
+      if (!status.connected) { setLinkState('offline'); setLatency(undefined); }
+      else handleNativeResume();
+    });
+    void listener.catch(() => {});
+    return () => { disposed = true; void listener.then(handle => handle.remove()).catch(() => {}); };
+  }, [handleNativeResume, isNativeMobileApp]);
 
   useMobileAppViewport(true);
 
@@ -1275,8 +839,11 @@ export function MobileApp({ apis }: MobileAppProps) {
       window.clearTimeout(timer);
       timer = window.setTimeout(() => handleNativeResume(), 1500);
     };
+    const handleOffline = () => { setLatency(undefined); setLinkState('reconnecting'); handleNativeResume(); };
+    window.addEventListener('offline', handleOffline);
     window.addEventListener('online', handleOnline);
     return () => {
+      window.removeEventListener('offline', handleOffline);
       window.removeEventListener('online', handleOnline);
       window.clearTimeout(timer);
     };
@@ -1294,6 +861,8 @@ export function MobileApp({ apis }: MobileAppProps) {
   // swaps keep the shell mounted while the native runtime connection rebinds itself.
   React.useEffect(() => {
     return subscribeRuntimeEndpointChanged((detail) => {
+      setLatency(undefined);
+      setLinkState('reconnecting');
       // A LAN⇄relay swap for the same device keeps project/UI state while the
       // endpoint-aware Thread store drops its transport and reloads the catalog.
       const sameDevice = Boolean(detail.runtimeKey) && detail.runtimeKey === detail.previousRuntimeKey;
@@ -1302,6 +871,7 @@ export function MobileApp({ apis }: MobileAppProps) {
         setConnectionEpoch((epoch) => epoch + 1);
         return;
       }
+      setHasLoadedCatalog(false);
       resetAppForRuntimeEndpointChange(detail);
       setRuntimeEndpointEpoch((epoch) => epoch + 1);
       setConnectionEpoch((epoch) => epoch + 1);
@@ -1357,7 +927,10 @@ export function MobileApp({ apis }: MobileAppProps) {
   }, [isNativeMobileApp, loadCatalog, runtimeEndpointEpoch]);
 
   React.useEffect(() => {
-    if (catalogLoaded) setHasLoadedCatalog(true);
+    if (catalogLoaded) {
+      manualConnection.current = false;
+      setHasLoadedCatalog(true);
+    }
   }, [catalogLoaded]);
 
   React.useEffect(() => {
@@ -1411,6 +984,26 @@ export function MobileApp({ apis }: MobileAppProps) {
     return () => window.clearTimeout(timeout);
   }, [catalogLoaded, isNativeMobileApp, connectionEpoch, runtimeEndpointEpoch]);
 
+  React.useEffect(() => {
+    if (!isNativeMobileApp || !apis.threads || !getRuntimeApiBaseUrl()) return;
+    let lost = false;
+    return getThreadObservationBus(apis.threads).subscribe({ kinds: [] }, event => {
+      if (!('stream' in event) || event.stream !== 'resync') return;
+      if (event.reason === 'connection-lost' && !lost) {
+        lost = true;
+        setLatency(undefined);
+        setLinkState('reconnecting');
+        handleNativeResume();
+      }
+      if (event.reason === 'connection-ready' || event.reason === 'connection-restored') {
+        lost = false;
+        setLinkState('connected');
+        resumeThreadLinkForActiveHost();
+        void measureConnection();
+      }
+    });
+  }, [apis.threads, handleNativeResume, isNativeMobileApp, measureConnection, runtimeEndpointEpoch]);
+
   useAppFontEffects();
   usePushVisibilityBeacon({ enabled: true });
   useUpdatePolling();
@@ -1426,7 +1019,29 @@ export function MobileApp({ apis }: MobileAppProps) {
   // scheme (widgets, Live Activities, external links). Registered unconditionally so a
   // cold-launch tap/open isn't lost on the connect/splash screen; intents stash until
   // the app is ready (connected + initialized) and shell handlers are registered.
-  useDeepLinkSource({ ready: isNativeMobileApp && catalogLoaded });
+  const [connectionLink, setConnectionLink] = React.useState<string | null>(null);
+  useDeepLinkSource({ ready: isNativeMobileApp && catalogLoaded, onConnectionLink: setConnectionLink });
+  const incomingPairing = connectionLink ? resultFromRawValue(connectionLink) : null;
+  const completeIncomingPairing = React.useCallback(() => setConnectionLink(null), []);
+  const incomingConnection = useMobileConnection(completeIncomingPairing);
+  const pairingDialog = <Dialog open={Boolean(connectionLink)} onOpenChange={open => {
+    if (!open) { incomingConnection.cancelPairing(); incomingConnection.setError(null); setConnectionLink(null); }
+  }}>
+    <DialogContent>
+      <DialogHeader>
+        <DialogTitle>{t('mobile.connect.scanQr')}</DialogTitle>
+        <DialogDescription>{incomingPairing?.status === 'pairing'
+          ? t('mobile.connect.confirmDevice', { name: incomingPairing.pairing.label ?? 'Varin' })
+          : t(incomingPairing?.status === 'expired' ? 'mobile.connect.scan.expired' : 'mobile.connect.scan.invalid')}</DialogDescription>
+      </DialogHeader>
+      <MobileConnectionError error={incomingConnection.error} attempts={incomingConnection.pairingFailures} />
+      {incomingPairing?.status === 'pairing' && <DialogFooter>
+        <Button disabled={incomingConnection.isBusy} onClick={() => void incomingConnection.redeemPairingConnection(incomingPairing.pairing)}>
+          {t(incomingConnection.isBusy ? 'mobile.connect.connecting' : 'mobile.connect.connectButton')}
+        </Button>
+      </DialogFooter>}
+    </DialogContent>
+  </Dialog>;
   const fontsReady = useFontsReady();
 
   // A runtime switch resets the Thread catalog. During an in-flight reload after a
@@ -1465,13 +1080,14 @@ export function MobileApp({ apis }: MobileAppProps) {
   // UI then — regardless of what a stale isConnected flag claims (the store can
   // be poisoned by a bootstrap that ran against the webview's own origin).
   if (isNativeMobileApp && (!hasRuntimeEndpoint || (!catalogLoaded && !isReconnecting))) {
-    // A runtime endpoint is already selected (first connect or switching instances):
-    // show a loader while it re-bootstraps instead of flashing the onboarding screen.
-    if (hasRuntimeEndpoint) {
+    // Manual connections keep their own progress visible until the workbench
+    // is ready. A cold launch has no interactive page to keep around.
+    if (hasRuntimeEndpoint && (!manualConnection.current || showConnectionRecovery)) {
       return (
         <main className="flex min-h-dvh items-center justify-center bg-background px-6 text-center text-foreground">
           <div className="flex max-w-sm flex-col items-center gap-4">
             <VarinLogo width={120} height={120} isAnimated={!showConnectionRecovery} />
+            {pairingDialog}
             {showConnectionRecovery ? (
               <>
                 <div className="space-y-2">
@@ -1498,10 +1114,11 @@ export function MobileApp({ apis }: MobileAppProps) {
     // Cold-launch auto-connect is still resolving — hold the splash instead of
     // flashing the connect screen. Only show the connect screen once we've finished
     // (no saved instance, unreachable, or needs re-login).
-    if (autoConnectPhase !== 'done') {
+    if (!hasRuntimeEndpoint && autoConnectPhase !== 'done') {
       return (
         <main className="relative flex min-h-dvh items-center justify-center bg-background text-foreground">
           <VarinLogo width={120} height={120} isAnimated />
+          {pairingDialog}
           {/* Absolutely positioned below the (still perfectly centered) logo so
               the text never pushes it up. 50% + half the 120px logo + a gap. */}
           {autoConnectLabel ? (
@@ -1516,7 +1133,11 @@ export function MobileApp({ apis }: MobileAppProps) {
         </main>
       );
     }
-    return <MobileConnectionWelcome onConnected={() => setConnectionEpoch((value) => value + 1)} />;
+    return <>
+      <MobileConnectionWelcome opening={hasRuntimeEndpoint} incomingPairing={Boolean(connectionLink)}
+        onStart={() => { manualConnection.current = true; }} onConnected={() => setConnectionEpoch(value => value + 1)} />
+      {pairingDialog}
+    </>;
   }
 
   if (!catalogLoaded && !isReconnecting) {
@@ -1540,6 +1161,11 @@ export function MobileApp({ apis }: MobileAppProps) {
     );
   }
 
+  const active = isNativeMobileApp ? findActiveConnection() : null;
+  const direct = active?.candidates.find(candidate => candidate.kind === 'direct' && candidate.url === getRuntimeApiBaseUrl());
+  const route = isRelayModeActive() ? 'relay' : direct?.kind === 'direct'
+    ? direct.scope ?? 'direct' : 'direct';
+
   return (
     <ErrorBoundary onError={dismissInitialSplash}>
       <RuntimeAPIProvider apis={apis}>
@@ -1550,10 +1176,31 @@ export function MobileApp({ apis }: MobileAppProps) {
             <RunDebugCoordinator />
             <MobileAppUpdateToast />
             <WorkbenchProfileBridge />
-            <WorkbenchShellHost onReadyChange={handleWorkbenchReady} />
+            <MobileHostConnectionContext.Provider value={isNativeMobileApp && active ? {
+              state: linkState, latency, name: active.label, route,
+              retry: handleNativeResume, manage: () => setManageConnection(true), login: () => setManageConnection(true), measure: () => { void measureConnection(); },
+            } : null}>
+              <div className={cn('h-full', isNativeMobileApp && linkState === 'needs-login' && 'hidden')}>
+                <WorkbenchShellHost onReadyChange={handleWorkbenchReady} />
+              </div>
+              {isNativeMobileApp && linkState === 'needs-login' && (
+                <div className="grid min-h-dvh place-items-center"><MobileHostConnectionStatus /></div>
+              )}
+            </MobileHostConnectionContext.Provider>
+            <Dialog open={manageConnection} onOpenChange={setManageConnection}>
+              <DialogContent className="max-h-[85dvh] overflow-y-auto">
+                <DialogHeader><DialogTitle>{t('mobile.menu.instances')}</DialogTitle></DialogHeader>
+                {manageConnection && <MobileInstancesSurface reauthorizeId={linkState === 'needs-login' ? active?.id : undefined}
+                  onConnect={() => setManageConnection(false)} onActiveConnectionDeleted={() => {
+                    setManageConnection(false);
+                    void switchRuntimeEndpointSafely({ apiBaseUrl: '', clientToken: null, runtimeKey: 'mobile-disconnected' });
+                  }} />}
+              </DialogContent>
+            </Dialog>
             <WorkbenchTransitionOverlay />
             <Toaster position="top-center" offset="calc(var(--varin-safe-area-top, 0px) + 16px)" />
             <SearchCredentialDialog />
+            {pairingDialog}
           </div>
         </TooltipProvider>
       </RuntimeAPIProvider>

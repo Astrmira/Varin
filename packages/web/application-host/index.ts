@@ -764,6 +764,7 @@ async function startHost(
   const uiPassword = gatewayOnly ? null : typeof options.uiPassword === 'string'
     ? options.uiPassword
     : hostEnvironment.read('VARIN_UI_PASSWORD') ?? null;
+  const uiUsername = gatewayOnly ? null : hostEnvironment.read('VARIN_UI_USERNAME')?.trim() || null;
   if (
     isNetworkExposedBindHost(effectiveBindHost)
     && !gatewayOnly
@@ -881,7 +882,7 @@ async function startHost(
       res.setHeader('Access-Control-Allow-Origin', origin);
       res.setHeader('Access-Control-Allow-Credentials', 'true');
       res.setHeader('Access-Control-Allow-Methods', 'GET,POST,PUT,PATCH,DELETE,OPTIONS');
-      res.setHeader('Access-Control-Allow-Headers', 'Content-Type,Authorization,Accept,X-Requested-With,Cache-Control,X-Varin-Application-Token,X-Varin-Directory,X-Varin-Directory-Encoding,X-Varin-Archive-Name');
+      res.setHeader('Access-Control-Allow-Headers', 'Content-Type,Authorization,Accept,X-Requested-With,Cache-Control,Last-Event-ID,X-Varin-Application-Token,X-Varin-Directory,X-Varin-Directory-Encoding,X-Varin-Archive-Name');
       res.setHeader('Access-Control-Expose-Headers', 'x-next-cursor');
       res.setHeader('Vary', 'Origin');
       if (req.method === 'OPTIONS') return res.status(204).end();
@@ -996,6 +997,9 @@ async function startHost(
     lan: resolveDirectLanUrls(req)[0] ?? null,
     lanListening: !isLoopbackBindHost(effectiveBindHost),
     relayAvailable: resolveRelayEndpoint().state === 'configured',
+    external: (externalIngress ?? selfHosted.getIngress())?.enabled
+      ? (externalIngress ?? selfHosted.getIngress())?.configuration.origin ?? null
+      : null,
   });
 
   const allowLocalSpeech = deployment?.localInference?.speech !== false;
@@ -1027,6 +1031,7 @@ async function startHost(
     },
     verboseRequestLogs: isEnvFlagEnabled(process.env.VARIN_VERBOSE_REQUEST_LOGS),
     uiPassword,
+    uiUsername,
     gatewayOnly,
     ...(authenticateInboxReplay && { authenticateInboxReplay }),
     updatesEnabled: background?.updateChecks !== false,

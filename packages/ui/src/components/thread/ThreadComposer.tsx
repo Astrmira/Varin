@@ -16,6 +16,8 @@ import { ComposerEditor, type ComposerEditorHandle } from '@/components/chat/com
 import { ComposerDictation } from '@/components/dictation/ComposerDictation';
 import { ModelSelector } from '@/components/sections/agents/ModelSelector';
 import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuSeparator, DropdownMenuTrigger } from '@/components/ui/dropdown-menu';
+import { MobileHostConnectionStatus } from '@/apps/MobileHostConnectionStatus';
+import { MobileHostConnectionContext } from '@/apps/mobileHostConnectionContext';
 import { useI18n } from '@/lib/i18n';
 import { useUIStore } from '@/stores/useUIStore';
 import { cn } from '@/lib/utils';
@@ -54,7 +56,7 @@ const directoryPathKey = (path: string) => {
 };
 
 export function ThreadComposer({ editorRef, value, onChange, interactions, models, providerId, modelId, thinkingLevel, onModelChange,
-  modelDisabled, attachmentDisabled, imageDisabled, sendDisabled, pending, active, stopping = false, retrying, suggestion, suggestionError, onSuggestionDismiss, prepareSendMode,
+  modelDisabled, attachmentDisabled, imageDisabled, sendDisabled: sendUnavailable, pending, active, stopping = false, retrying, suggestion, suggestionError, onSuggestionDismiss, prepareSendMode,
   onFiles, onAttachImages, onAttachPdfs, onStop, onGoal, goalArmed, children, attachmentNames, imageReferences, skills, hasInput, onWorkspace, workspaceLabel, workspacePath, permissionWorkspacePath, identityKey, messageHistory: sentMessageHistory = [], placement = 'bottom', queue, onCompact, onOpenHistory, agentControls, backendControls, api, identity, source, references, commandActions, onReferenceSelect, backendCommands, referenceScope, pendingSource, directoryLocation, allowDirectoryImport = true, attachmentCandidates, backendIdentity, external, connectionStatus, groupDelivery }: {
   editorRef: React.Ref<ComposerEditorHandle>; value: string; onChange(value: string, references?: readonly ComposerReference[], interactions?: readonly InteractionRange[]): void;
   interactions?: readonly InteractionRange[];
@@ -84,6 +86,8 @@ export function ThreadComposer({ editorRef, value, onChange, interactions, model
   groupDelivery?: { control: React.ReactNode; members: readonly ComposerMenuItem[]; mentionLabel: string; placeholder: string };
 }) {
   const { t } = useI18n();
+  const hostLink = React.useContext(MobileHostConnectionContext);
+  const sendDisabled = sendUnavailable || Boolean(hostLink && hostLink.state !== 'connected');
   const markerDraft = useThreadDraftStore(state => identityKey ? state.drafts[identityKey] ?? EMPTY_THREAD_DRAFT : EMPTY_THREAD_DRAFT);
   const [markerPreviewId, setMarkerPreviewId] = React.useState<string>();
   const markerPreview = markerDraft.markerObjects?.find(object => object.id === markerPreviewId);
@@ -711,9 +715,9 @@ export function ThreadComposer({ editorRef, value, onChange, interactions, model
           </motion.div>
         </motion.div>
         </motion.div>
-        {(onWorkspace || connectionStatus) && <motion.div layout={reducedMotion ? false : 'position'} layoutDependency={isExpandedInput} transition={COMPOSER_LAYOUT_TRANSITION} className="flex min-w-0 items-center justify-between gap-2 px-1 pt-1" data-conversation-composer-status="true">
+        {(onWorkspace || connectionStatus || hostLink) && <motion.div layout={reducedMotion ? false : 'position'} layoutDependency={isExpandedInput} transition={COMPOSER_LAYOUT_TRANSITION} className="flex min-w-0 items-center justify-between gap-2 px-1 pt-1" data-conversation-composer-status="true">
           <div className="min-w-0">{onWorkspace && <button type="button" onClick={onWorkspace} className="flex max-w-full min-w-0 items-center gap-1 rounded-md px-1 py-1 typography-micro text-muted-foreground hover:bg-interactive-hover" title={workspaceLabel}><Icon name="folder" className="size-3.5 shrink-0" /><span className="truncate">{workspaceLabel}</span></button>}</div>
-          {connectionStatus}
+          <div className="flex items-center gap-1">{connectionStatus}{hostLink && <MobileHostConnectionStatus />}</div>
         </motion.div>}
       </div>
       {markerPreview && identityKey && <DraftMarkerPreview object={markerPreview} draftKey={identityKey} onClose={() => setMarkerPreview(undefined)} />}

@@ -1,6 +1,6 @@
 import { describe, expect, test, vi } from 'vitest';
 
-import { createMobilePasswordOperationTracker, establishLiveTransport, loadMobileConnections, migrateLegacyInlineTokenRecords, upsertMobileConnection, validateMobileConnectionSession, type MobileRelayConfig } from './mobileConnections';
+import { createMobilePasswordOperationTracker, establishLiveTransport, loadMobileConnections, migrateLegacyInlineTokenRecords, upsertMobileConnection, probeConnectionCandidates, type MobileRelayConfig } from './mobileConnections';
 
 const originalFetch = globalThis.fetch;
 const originalWindow = globalThis.window;
@@ -54,7 +54,7 @@ describe('LAN pairing', () => {
       });
       globalThis.fetch = http as typeof fetch;
       const result = await establishLiveTransport([slow, wrong, wifi].map(url => ({ kind: 'direct', url })), 'desktop-host');
-      expect(result.transport).toEqual({ kind: 'direct', url: wifi, source: 'browser-fetch' });
+      expect(result.transport).toEqual({ kind: 'direct', url: wifi, source: 'browser-fetch', serverId: 'desktop-host' });
       expect(http.mock.calls.map(([url]) => url)).toEqual([`${slow}/health`, `${wrong}/health`, `${wifi}/health`]);
       expect(http.mock.calls.every(([, init]) => !init?.headers && init?.redirect === 'error')).toBe(true);
     } finally {
@@ -99,6 +99,30 @@ describe('LAN pairing', () => {
       expect(await probe).toEqual({ transport: null, failures: [{ url, kind: 'timeout' }] });
     } finally {
       vi.useRealTimers();
+      restoreGlobals();
+    }
+  });
+
+  test('leaving server setup stops a pending probe before it can log in', async () => {
+    const url = 'http://192.168.1.20:57123';
+    let requestStarted!: () => void;
+    const started = new Promise<void>(resolve => { requestStarted = resolve; });
+    const cancellation = new AbortController();
+    try {
+      installTestWindow();
+      const http = vi.fn((_url: string, init?: RequestInit) => new Promise<Response>((_resolve, reject) => {
+        init?.signal?.addEventListener('abort', () => reject(init.signal?.reason), { once: true });
+        requestStarted();
+      }));
+      globalThis.fetch = http as typeof fetch;
+      const probe = probeConnectionCandidates([{ kind: 'direct', url }], undefined, { signal: cancellation.signal });
+      await started;
+      cancellation.abort();
+      expect(await probe).toEqual({ status: 'unreachable' });
+      expect(http.mock.calls.map(([path]) => path)).toEqual([`${url}/health`]);
+      expect(http.mock.calls[0]?.[1]?.signal?.aborted).toBe(true);
+    } finally {
+      cancellation.abort();
       restoreGlobals();
     }
   });
@@ -231,7 +255,7 @@ describe('mobile connection storage', () => {
   });
 });
 
-describe('validateMobileConnectionSession', () => {
+describe('probeConnectionCandidates', () => {
   test('accepts a reachable authenticated runtime', async () => {
     const fetchMock = vi.fn(async (input: RequestInfo | URL) => {
       const url = String(input);
@@ -243,8 +267,8 @@ describe('validateMobileConnectionSession', () => {
       installTestWindow();
       globalThis.fetch = fetchMock as typeof fetch;
 
-      const result = await validateMobileConnectionSession({ url: 'https://runtime.example', clientToken: 'token' });
-      expect(result).toBe(true);
+      const result = await probeConnectionCandidates([{ kind: 'direct', url: 'https://runtime.example' }], 'token');
+      expect(result.status).toBe('ok');
     } finally {
       restoreGlobals();
     }
@@ -255,8 +279,8 @@ describe('validateMobileConnectionSession', () => {
       installTestWindow();
       globalThis.fetch = vi.fn(async () => new Response(null, { status: 503 })) as typeof fetch;
 
-      const result = await validateMobileConnectionSession({ url: 'https://runtime.example', clientToken: 'token' });
-      expect(result).toBe(false);
+      const result = await probeConnectionCandidates([{ kind: 'direct', url: 'https://runtime.example' }], 'token');
+      expect(result.status).toBe('unreachable');
     } finally {
       restoreGlobals();
     }
@@ -272,8 +296,8 @@ describe('validateMobileConnectionSession', () => {
       installTestWindow();
       globalThis.fetch = fetchMock as typeof fetch;
 
-      const result = await validateMobileConnectionSession({ url: 'https://runtime.example', clientToken: 'expired' });
-      expect(result).toBe(false);
+      const result = await probeConnectionCandidates([{ kind: 'direct', url: 'https://runtime.example' }], 'expired');
+      expect(result.status).toBe('needs-login');
     } finally {
       restoreGlobals();
     }

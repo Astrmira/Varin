@@ -1,3 +1,4 @@
+import { isCapacitorApp } from '@/lib/platform';
 import { countUiWork } from '@/lib/performance-observation';
 import type { ThreadSummary } from '@varin/protocol';
 import { create } from 'zustand';
@@ -60,6 +61,27 @@ let inspectPending: Promise<void> | undefined;
 const dirtyThreads = new Set<string>();
 const selections = new Map<string, ThreadIdentity>();
 const draftSelections = new Map<string, string>();
+const savedSelectionKey = (host: string) => `varin.mobile.thread.${host}`;
+function saveThreadSelection(host: string, identity: ThreadIdentity | null) {
+  if (identity) selections.set(host, identity);
+  else selections.delete(host);
+  if (!isCapacitorApp()) return;
+  try {
+    if (identity) window.localStorage.setItem(savedSelectionKey(host), JSON.stringify(identity));
+    else window.localStorage.removeItem(savedSelectionKey(host));
+  } catch { /* Device storage may be unavailable. */ }
+}
+function restoreThreadSelection(host: string) {
+  const existing = selections.get(host);
+  if (existing || !isCapacitorApp()) return existing;
+  try {
+    const value = JSON.parse(window.localStorage.getItem(savedSelectionKey(host)) || 'null') as Partial<ThreadIdentity> | null;
+    if (value?.runtime === 'agent' && typeof value.threadId === 'string' && typeof value.branchId === 'string') {
+      return { runtime: 'agent' as const, threadId: value.threadId, branchId: value.branchId };
+    }
+  } catch { /* A missing or invalid saved selection opens the normal directory. */ }
+  return undefined;
+}
 const materializations = new Map<string, Promise<ThreadIdentity>>();
 const selectedBranches = new Map<string, string>();
 const mutationKeys = new Map<string, string>();
@@ -206,7 +228,7 @@ export const useThreadStore = create<ThreadNavigationState>((set, get) => ({
     // Catalog identity is authoritative; snapshot execution remains owned by ThreadProjection.
     const branchId = identity.branchId;
     selectedBranches.set(JSON.stringify([get().hostKey, target.threadId]), branchId);
-    selections.set(get().hostKey, identity); draftSelections.delete(get().hostKey); set({ selectedIdentity: identity, selectedDraftKey: null });
+    saveThreadSelection(get().hostKey, identity); draftSelections.delete(get().hostKey); set({ selectedIdentity: identity, selectedDraftKey: null });
     return identity;
   },
   openDraft(options) {
@@ -221,7 +243,7 @@ export const useThreadStore = create<ThreadNavigationState>((set, get) => ({
     const draft = useThreadDraftStore.getState().drafts[key];
     if (!draft || draft.identity || JSON.parse(key)[0] !== host) return false;
     navigation += 1;
-    selections.delete(host); draftSelections.set(host, key);
+    saveThreadSelection(host, null); draftSelections.set(host, key);
     set({ selectedIdentity: null, selectedDraftKey: key });
     return true;
   },
@@ -232,7 +254,7 @@ export const useThreadStore = create<ThreadNavigationState>((set, get) => ({
     if (draft.identity) {
       if (get().selectedDraftKey === draftKey) {
         navigation += 1;
-        selections.set(host, draft.identity); draftSelections.delete(host);
+        saveThreadSelection(host, draft.identity); draftSelections.delete(host);
         set({ selectedIdentity: draft.identity, selectedDraftKey: null });
       }
       return draft.identity;
@@ -261,7 +283,7 @@ export const useThreadStore = create<ThreadNavigationState>((set, get) => ({
       const selectCreated = () => {
         if (owner === binding && selectedNavigation === navigation && get().selectedDraftKey === draftKey) {
           navigation += 1;
-          selections.set(host, identity); draftSelections.delete(host);
+          saveThreadSelection(host, identity); draftSelections.delete(host);
           set({ selectedIdentity: identity, selectedDraftKey: null });
         }
       };
@@ -295,7 +317,7 @@ export const useThreadStore = create<ThreadNavigationState>((set, get) => ({
     await api.delete({ runtime: 'agent', threadId, expectedRevision: thread.revision, key });
     if (owner !== binding) return;
     mutationKeys.delete(fingerprint); deleted.add(threadId);
-    if (get().selectedIdentity?.threadId === threadId) selections.delete(get().hostKey);
+    if (get().selectedIdentity?.threadId === threadId) saveThreadSelection(get().hostKey, null);
     set(state => ({ threads: state.threads.filter(value => value.thread_id !== threadId), selectedIdentity: state.selectedIdentity?.threadId === threadId ? null : state.selectedIdentity }));
   },
   async deleteBranch(identity) {
@@ -337,18 +359,20 @@ export const useThreadStore = create<ThreadNavigationState>((set, get) => ({
 export function bindThreadStore(api: ThreadsAPI): () => void {
   let stopped = false;
   let stopObservation: (() => void) | undefined;
+  let observationCheckpoint: ReturnType<ReturnType<typeof getThreadObservationBus>['getCheckpoint']> | undefined;
   let retry: ReturnType<typeof setTimeout> | undefined;
-  const reset = () => {
+  const reset = (sameHost = false) => {
     deleted.clear(); deletedBranches.clear(); dirtyThreads.clear(); inspectPending = undefined;
     binding += 1; navigation += 1; catalogRequest += 1; catalogPending = undefined; catalogAgain = false;
     stopObservation?.(); stopObservation = undefined;
     if (retry) clearTimeout(retry); retry = undefined;
     boundAPI = api;
+    if (sameHost) return;
     const hostKey = threadHostKey();
     useThreadStore.setState({ hostKey, selectedIdentity: null, selectedDraftKey: draftSelections.get(hostKey) ?? null, threads: [], catalogLoaded: false, catalogLoading: false, catalogError: null });
   };
-  const start = () => {
-    reset(); const owner = binding;
+  const start = (sameHost = false) => {
+    reset(sameHost); const owner = binding;
     const current = () => !stopped && owner === binding;
     const refresh = async (full = false): Promise<void> => {
       if (!current()) return;
@@ -356,7 +380,7 @@ export function bindThreadStore(api: ThreadsAPI): () => void {
         if (full || !useThreadStore.getState().catalogLoaded) await useThreadStore.getState().loadCatalog();
         if (current() && dirtyThreads.size) await useThreadStore.getState().refreshThreads([]);
         if (!current()) return;
-        const restored = selections.get(threadHostKey());
+        const restored = restoreThreadSelection(threadHostKey());
         if (!useThreadStore.getState().selectedIdentity && !useThreadStore.getState().selectedDraftKey && restored)
           await useThreadStore.getState().selectThread(restored).catch(() => {});
       } catch (error) {
@@ -367,7 +391,10 @@ export function bindThreadStore(api: ThreadsAPI): () => void {
     };
     // Catalog summaries include branch/run state and visible activity. Metadata
     // unrelated to a Thread cannot invalidate this directory.
-    stopObservation = getThreadObservationBus(api).subscribe({ kinds: ['thread.*', 'branch.*', 'run.*', 'assistant.output', 'history.appended', 'permission.opened', 'question.opened'] }, event => {
+    const observation = getThreadObservationBus(api);
+    if (sameHost && observationCheckpoint) observation.resumeFrom(observationCheckpoint);
+    observationCheckpoint = undefined;
+    stopObservation = observation.subscribe({ kinds: ['thread.*', 'branch.*', 'run.*', 'assistant.output', 'history.appended', 'permission.opened', 'question.opened'] }, event => {
       if (!current()) return;
       if ('stream' in event) { if (event.stream === 'resync') void refresh(true); return; }
       if (!event.thread_id) return;
@@ -376,8 +403,14 @@ export function bindThreadStore(api: ThreadsAPI): () => void {
     });
     void refresh(true);
   };
-  const willChange = subscribeRuntimeEndpointWillChange(reset);
-  const changed = subscribeRuntimeEndpointChanged(start);
+  const sameHost = (detail?: { runtimeKey: string; previousRuntimeKey: string }) =>
+    isCapacitorApp() && detail?.runtimeKey !== undefined && detail.runtimeKey === detail.previousRuntimeKey;
+  const willChange = subscribeRuntimeEndpointWillChange(detail => {
+    const keep = sameHost(detail);
+    observationCheckpoint = keep ? getThreadObservationBus(api).getCheckpoint() : undefined;
+    reset(keep);
+  });
+  const changed = subscribeRuntimeEndpointChanged(detail => start(sameHost(detail)));
   const flushDrafts = registerRuntimeEndpointSwitchBlocker(flushDeferredSafeStorage);
   start();
   return () => {

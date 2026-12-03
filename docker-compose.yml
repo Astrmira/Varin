@@ -34,6 +34,7 @@ services:
       # Port publishing makes UI authentication mandatory. Generate a value,
       # for example: VARIN_UI_PASSWORD="$(openssl rand -base64 24)" docker compose up -d
       VARIN_UI_PASSWORD: ${VARIN_UI_PASSWORD:?Set VARIN_UI_PASSWORD before exposing Varin through Docker}
+      VARIN_UI_USERNAME: ${VARIN_UI_USERNAME:-}
       # Tunnel values stay runtime-only and are never Docker build arguments.
       VARIN_TUNNEL_PROVIDER: ${VARIN_TUNNEL_PROVIDER:-}
       VARIN_TUNNEL_MODE: ${VARIN_TUNNEL_MODE:-}

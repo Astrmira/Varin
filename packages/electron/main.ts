@@ -1351,7 +1351,8 @@ const extractCookieHeader = (response: Response): string => {
     .join('; ');
 };
 
-const loginRemoteAndIssueClientToken = async ({ url, password, trustDevice, requestHeaders }: {
+const loginRemoteAndIssueClientToken = async ({ url, username, password, trustDevice, requestHeaders }: {
+  username?: unknown;
   password: unknown;
   requestHeaders: unknown;
   trustDevice: boolean;
@@ -1370,7 +1371,7 @@ const loginRemoteAndIssueClientToken = async ({ url, password, trustDevice, requ
     ? { clientKind: LOCAL_DESKTOP_CLIENT_KIND, dedupeKey: LOCAL_DESKTOP_CLIENT_DEDUPE_KEY, ...desktopDeviceMetadata() }
     : { clientKind: REMOTE_DESKTOP_CLIENT_KIND, dedupeKey: `desktop:${await getOrCreateDesktopInstallId()}`, ...desktopDeviceMetadata() };
 
-  const loginUrl = new URL('/auth/session', `${baseUrl}/`);
+  const loginUrl = new URL('auth/session', `${baseUrl}/`);
   const loginResponse = await fetch(loginUrl, nativeHostRequestInit(loginUrl, {
     method: 'POST',
     signal: AbortSignal.timeout(10_000),
@@ -1381,6 +1382,7 @@ const loginRemoteAndIssueClientToken = async ({ url, password, trustDevice, requ
     },
     body: JSON.stringify({
       password: candidatePassword,
+      username,
       trustDevice: trustDevice === true,
       issueClientToken: true,
       clientLabel: 'Varin Desktop',
@@ -3411,6 +3413,7 @@ const handleInvoke = async (
       return loginRemoteAndIssueClientToken({
         url: args.url,
         password: args.password,
+        username: args.username,
         trustDevice: args.trustDevice === true,
         requestHeaders: args.requestHeaders || {},
       });

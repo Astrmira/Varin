@@ -19,10 +19,11 @@ Bot and Workbench share one mobile frame for the directory, conversation, detail
 ## Runtime model
 
 - The native app bundles the mobile UI only; the Application Host and native Agent runtime stay on the connected server.
-- On first launch in Capacitor, the app shows a connection screen for an existing Varin server.
+- The native welcome screen offers **Scan to connect** and **Connect to a server**. The scanner keeps the photo picker and paste action available when the camera is unavailable. A saved connection is restored on startup when reachable.
 - Connections are saved locally. Open a workbench conversation’s details and choose `Instances` from its menu to manage them.
 - The connection screen and `Instances` menu item are Capacitor-only. Hosted `mobile.html` in a normal browser keeps the regular web behavior.
-- Password-protected Varin servers can be unlocked from the mobile app. The app stores the issued client token with the saved connection.
+- **Server connection** accepts a server URL, an optional account name, and a password. A self-hosted server can set `VARIN_UI_USERNAME` alongside `VARIN_UI_PASSWORD`. For internet access use the server's HTTPS address. Pairing-only servers can be added by scanning, choosing a QR image, or pasting a pairing link.
+- Credentials issued by the Host are kept in the device's secure storage. A connection can use a local address, a public address, or an operator-configured encrypted relay. The status below the conversation composer shows the active connection and offers retry during an outage.
 - `varin://` connection and Thread/branch links open the native app on Android and iOS. Android declares a
   browsable intent filter; iOS declares the same scheme for the app and bundled widgets.
 - The Terminal workspace surface runs its PTY on the active Varin server over the shared authenticated runtime transport; it never opens a local shell on the phone or tablet. Closing the surface detaches the renderer while the server session remains available for reattachment. On touch devices, dragging scrolls the buffer while long-pressing and dragging selects terminal text.

@@ -51,14 +51,14 @@ describe('parseConnectionPayload', () => {
   });
 });
 
-describe('scanConnectionQr on Android', () => {
+describe('scanConnectionQr', () => {
   const originalWindow = globalThis.window;
 
   afterEach(() => {
     Object.defineProperty(globalThis, 'window', { configurable: true, value: originalWindow });
   });
 
-  test('uses the bundled scanner and cleans up after a result', async () => {
+  test.each(['android', 'ios'])('uses the in-page scanner on %s and cleans up after a result', async (platform) => {
     const listeners = new Map<string, (event: { barcodes?: Array<{ rawValue?: string }> }) => void>();
     let removeCalls = 0;
     let stopCalls = 0;
@@ -80,7 +80,7 @@ describe('scanConnectionQr on Android', () => {
     };
     Object.defineProperty(globalThis, 'window', {
       configurable: true,
-      value: { Capacitor: { getPlatform: () => 'android', Plugins: { BarcodeScanner: plugin } } },
+      value: { Capacitor: { getPlatform: () => platform, Plugins: { BarcodeScanner: plugin } } },
     });
 
     expect(await scanConnectionQr()).toEqual({ status: 'ok', url: 'https://varin.example' });
@@ -89,12 +89,19 @@ describe('scanConnectionQr on Android', () => {
     expect(removeCalls).toBe(2);
   });
 
-  test('stops the native scanner when cancelled', async () => {
-    let stopCalls = 0;
-    const stopScan = async () => { stopCalls += 1; };
+  test('stops a preview that finishes opening after the user leaves', async () => {
+    let previewInstalled = false;
+    let finishStartup!: () => void;
+    let beginStartup!: () => void;
+    const starting = new Promise<void>(resolve => { beginStartup = resolve; });
+    const showPreview = vi.fn();
+    const stopScan = vi.fn(async () => { previewInstalled = false; });
     const plugin = {
       requestPermissions: vi.fn(async () => ({ camera: 'granted' })),
-      startScan: vi.fn(async () => undefined),
+      startScan: vi.fn(() => new Promise<void>(resolve => {
+        beginStartup();
+        finishStartup = () => { previewInstalled = true; resolve(); };
+      })),
       stopScan,
       addListener: vi.fn(async () => ({ remove: vi.fn(() => undefined) })),
     };
@@ -103,11 +110,28 @@ describe('scanConnectionQr on Android', () => {
       value: { Capacitor: { getPlatform: () => 'android', Plugins: { BarcodeScanner: plugin } } },
     });
     const controller = new AbortController();
-    const result = scanConnectionQr({ signal: controller.signal });
-    await Promise.resolve();
+    const result = scanConnectionQr({ signal: controller.signal, onPreview: showPreview });
+    await starting;
     controller.abort();
+    finishStartup();
 
     expect(await result).toEqual({ status: 'cancelled' });
-    expect(stopCalls).toBe(1);
+    expect(stopScan).toHaveBeenCalledOnce();
+    expect(showPreview).not.toHaveBeenCalled();
+    expect(previewInstalled).toBe(false);
+  });
+
+  test('offers a fallback without asking for permission when a device has no camera', async () => {
+    const plugin = {
+      isSupported: vi.fn(async () => ({ supported: false })),
+      requestPermissions: vi.fn(), startScan: vi.fn(), stopScan: vi.fn(), addListener: vi.fn(),
+    };
+    Object.defineProperty(globalThis, 'window', {
+      configurable: true, value: { Capacitor: { Plugins: { BarcodeScanner: plugin } } },
+    });
+
+    expect(await scanConnectionQr()).toEqual({ status: 'unsupported' });
+    expect(plugin.requestPermissions).not.toHaveBeenCalled();
+    expect(plugin.startScan).not.toHaveBeenCalled();
   });
 });

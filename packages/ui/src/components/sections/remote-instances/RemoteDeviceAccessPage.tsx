@@ -7,10 +7,8 @@ import { Btn, Chip, Dot, Info, LeadIcon, Loading, Note, ObjectRow, Pad, Section 
 import { Icon } from '@/components/icon/Icon';
 import { toast } from '@/components/ui';
 import { Button } from '@/components/ui/button';
-import { Checkbox } from '@/components/ui/checkbox';
-import { Dialog, DialogContent, DialogDescription, DialogHeader, DialogTitle } from '@/components/ui/dialog';
 import { Input } from '@/components/ui/input';
-import { Radio } from '@/components/ui/radio';
+import { Dialog, DialogContent, DialogDescription, DialogHeader, DialogTitle } from '@/components/ui/dialog';
 import { useDeploymentPolicy } from '@/hooks/useDeploymentPolicy';
 import { useRuntimeAPIs } from '@/hooks/useRuntimeAPIs';
 import { copyTextToClipboard } from '@/lib/clipboard';
@@ -60,8 +58,11 @@ const isLoopbackUrl = (value: string): boolean => {
   }
 };
 
+type PairingScope = 'auto' | 'local' | 'lan' | 'public' | 'relay';
+
 type PairingTransportOptions = {
   localUrl: string | null;
+  publicUrl?: string | null | undefined;
   lanUrl: string | null;
   lanListening?: boolean;
   relayAvailable: boolean;
@@ -128,7 +129,8 @@ export function RemoteDeviceAccessPage({ intro }: { intro?: React.ReactNode }) {
   const [remoteClients, setRemoteClients] = React.useState<RemoteClientRecord[]>([]);
   const [pendingPairings, setPendingPairings] = React.useState<PendingPairingRecord[]>([]);
   const [remoteClientsLoading, setRemoteClientsLoading] = React.useState(false);
-  const [remoteClientLabel, setRemoteClientLabel] = React.useState('');
+  const [rename, setRename] = React.useState<{ id: string; label: string } | null>(null);
+  const [renaming, setRenaming] = React.useState(false);
   const [remoteClientError, setRemoteClientError] = React.useState<string | null>(null);
   const [pairingUrl, setPairingUrl] = React.useState<string | null>(null);
   // The pairing session shown in the QR dialog; used to auto-close the dialog
@@ -140,8 +142,10 @@ export function RemoteDeviceAccessPage({ intro }: { intro?: React.ReactNode }) {
   const [addDeviceOpen, setAddDeviceOpen] = React.useState(false);
   const [addDevicePhase, setAddDevicePhase] = React.useState<'configure' | 'result'>('configure');
   const [addDeviceCreating, setAddDeviceCreating] = React.useState(false);
-  const [addDeviceTransport, setAddDeviceTransport] = React.useState<'local' | 'lan' | 'relay'>('relay');
-  const [addDeviceFallback, setAddDeviceFallback] = React.useState(true);
+  const [addDeviceTransport, setAddDeviceTransport] = React.useState<PairingScope>('auto');
+  const [pairingExpiry, setPairingExpiry] = React.useState<string>();
+  const [pairingExpired, setPairingExpired] = React.useState(false);
+  const [pairingSummary, setPairingSummary] = React.useState<'' | 'lan' | 'public' | 'relay' | 'local' | 'lanRelay' | 'lanPublic' | 'publicRelay' | 'all'>('');
   const [transportOptions, setTransportOptions] = React.useState<PairingTransportOptions | null>(null);
   const revokedClientCount = React.useMemo(() => remoteClients.filter((client) => Boolean(client.revokedAt)).length, [remoteClients]);
 
@@ -167,29 +171,21 @@ export function RemoteDeviceAccessPage({ intro }: { intro?: React.ReactNode }) {
     }
   }, [clientAuth]);
 
-  // Auto-close the QR/link dialog once the device connects: the pairing session
-  // is single-use, so it leaving the pending list means it was redeemed (or
-  // expired/cancelled — the dialog is stale either way). Armed only after the
-  // pairing has been SEEN in the pending list — the result phase renders before
-  // the refreshed list arrives, and closing on that stale "absent" would blink
-  // the dialog shut immediately. Successful-fetch-only updates keep transient
-  // poll failures from faking the disappearance.
-  const pairingSeenPendingRef = React.useRef(false);
   React.useEffect(() => {
-    if (!addDeviceOpen || addDevicePhase !== 'result' || !createdPairingId) return;
-    if (pendingPairings.some((pending) => pending.id === createdPairingId)) {
-      pairingSeenPendingRef.current = true;
-      return;
+    if (!addDeviceOpen || !createdPairingId) return;
+    const paired = remoteClients.find(client => client.pairingId === createdPairingId);
+    if (paired) {
+      setAddDeviceOpen(false);
+      setCreatedPairingId(null);
+      toast.success(t('settings.remoteInstances.clientAuth.addDevice.connectedToast'), { description: paired.label });
     }
-    if (!pairingSeenPendingRef.current) return;
-    setCreatedPairingId(null);
-    setAddDeviceOpen(false);
-    // Celebrate only an actual redeem (a client minted from this pairing exists);
-    // an expired or cancelled session closes the stale dialog silently.
-    if (remoteClients.some((client) => client.pairingId === createdPairingId)) {
-      toast.success(t('settings.remoteInstances.clientAuth.addDevice.connectedToast'));
-    }
-  }, [addDeviceOpen, addDevicePhase, createdPairingId, pendingPairings, remoteClients, t]);
+  }, [addDeviceOpen, createdPairingId, remoteClients, t]);
+
+  React.useEffect(() => {
+    if (!addDeviceOpen || !pairingExpiry) return;
+    const timer = window.setTimeout(() => setPairingExpired(true), Math.max(0, Date.parse(pairingExpiry) - Date.now()));
+    return () => window.clearTimeout(timer);
+  }, [addDeviceOpen, pairingExpiry]);
 
   const cancelPendingPairing = React.useCallback(async (id: string) => {
     if (!clientAuth) return;
@@ -225,6 +221,7 @@ export function RemoteDeviceAccessPage({ intro }: { intro?: React.ReactNode }) {
         return {
           localUrl: transports.local,
           lanUrl: transports.lan,
+          publicUrl: transports.external,
           lanListening: transports.lanListening,
           relayAvailable: transports.relayAvailable,
           lanReportedByHost: true,
@@ -246,85 +243,73 @@ export function RemoteDeviceAccessPage({ intro }: { intro?: React.ReactNode }) {
     return { localUrl, lanUrl, relayAvailable: false };
   }, [clientAuth]);
 
-  const openAddDevice = React.useCallback(async () => {
-    setRemoteClientError(null);
-    setPairingUrl(null);
-    setPairingQrDataUrl(null);
-    setCreatedPairingId(null);
-    setTransportOptions(null);
-    setAddDevicePhase('configure');
-    setAddDeviceFallback(true);
-    setAddDeviceOpen(true);
-    const opts = await resolveTransportOptions();
-    setTransportOptions(opts);
-    // "Anywhere" (relay, with home-network preference) is the right default when
-    // the server has a relay; otherwise fall back to the narrower options.
-    setAddDeviceTransport(opts.relayAvailable ? 'relay' : opts.lanUrl ? 'lan' : 'local');
-  }, [resolveTransportOptions]);
-
-  const createPairingLink = React.useCallback(async () => {
-    if (!clientAuth?.createPairingSession || !transportOptions) return;
+  const createPairingLink = React.useCallback(async (options: PairingTransportOptions, scope: PairingScope, previous?: string | null) => {
+    if (!clientAuth) return;
     setRemoteClientError(null);
     setAddDeviceCreating(true);
     try {
-      const label = remoteClientLabel.trim() || undefined;
-      // Map the chosen transport (+ fallback) to the per-link candidate request.
-      let serverUrl: string | undefined;
-      let includeRelay: boolean;
-      let includeDirect = true;
-      if (addDeviceTransport === 'local') {
-        serverUrl = transportOptions.localUrl ?? undefined;
-        includeRelay = false;
-      } else if (addDeviceTransport === 'lan') {
-        serverUrl = transportOptions.lanUrl ?? undefined;
-        includeRelay = addDeviceFallback && transportOptions.relayAvailable;
-      } else if (addDeviceFallback && transportOptions.lanUrl) {
-        // Relay, but prefer the local network when available: carry both.
-        serverUrl = transportOptions.lanUrl;
-        includeRelay = true;
-      } else {
-        // Relay only.
-        includeDirect = false;
-        includeRelay = true;
-      }
+      const resolvedScope = scope === 'auto' && !options.lanUrl && !options.publicUrl && !options.relayAvailable
+        ? 'local' : scope;
+      const includeRelay = resolvedScope === 'relay' || (resolvedScope === 'auto' && options.relayAvailable);
+      const serverUrl = resolvedScope === 'public' ? options.publicUrl : resolvedScope === 'local'
+        ? options.localUrl : options.lanUrl ?? options.publicUrl;
       const { pairing, server } = await clientAuth.createPairingSession({
-        label,
         allowedClientKinds: ['mobile', 'desktop'],
-        serverUrl,
+        scope: resolvedScope,
+        serverUrl: serverUrl ?? undefined,
         includeRelay,
-        includeDirect,
-        includeLanCandidates: addDeviceTransport !== 'local' && includeDirect && Boolean(transportOptions.lanReportedByHost),
+        includeDirect: resolvedScope !== 'relay' && Boolean(serverUrl),
+        includeLanCandidates: (resolvedScope === 'auto' || resolvedScope === 'lan') && Boolean(options.lanReportedByHost && options.lanUrl),
       });
-      const payload = buildPairingConnectionPayload({
+      const candidates = server.candidates as PairingEndpointCandidate[];
+      const encoded = encodePairingConnectionPayload(buildPairingConnectionPayload({
         pairingId: pairing.id,
         secret: pairing.secret,
-        // The typed name (`label`) is the per-device label shown in THIS server's
-        // device list; it already went to createPairingSession above. The payload
-        // label is what the paired device names its connection by, which must be
-        // the issuing server's name (hostname), not the device's own name.
         label: server.label,
         serverId: server.serverId,
         fingerprint: pairing.fingerprint ?? undefined,
         expiresAt: pairing.expiresAt,
-        candidates: server.candidates as unknown as PairingEndpointCandidate[],
-      });
-      const encoded = encodePairingConnectionPayload(payload);
+        candidates,
+      }));
+      const lan = candidates.some(candidate => candidate.type === 'lan' && !isLoopbackUrl(candidate.url));
+      const relay = candidates.some(candidate => candidate.type === 'relay');
+      const publicDirect = candidates.some(candidate => candidate.type === 'tunnel');
+      const local = !lan && !relay && !publicDirect;
+      const qr = local ? null : await QRCode.toDataURL(encoded, { width: 1024, margin: 2, errorCorrectionLevel: 'L' });
+      if (previous && !pairingExpired) await clientAuth.cancelPairing(previous);
       setPairingUrl(encoded);
-      // Pairing payloads are dense (multiple transport candidates + the relay
-      // E2EE key), so render at high resolution with low error-correction.
-      setPairingQrDataUrl(await QRCode.toDataURL(encoded, { width: 1024, margin: 2, errorCorrectionLevel: 'L' }));
-      pairingSeenPendingRef.current = false;
+      setPairingQrDataUrl(qr);
       setCreatedPairingId(pairing.id);
+      setPairingExpiry(pairing.expiresAt);
+      setPairingExpired(false);
+      if (lan) setPairingSummary(relay ? (publicDirect ? 'all' : 'lanRelay') : (publicDirect ? 'lanPublic' : 'lan'));
+      else setPairingSummary(publicDirect ? (relay ? 'publicRelay' : 'public') : (relay ? 'relay' : 'local'));
       setAddDevicePhase('result');
-      // Loads the pending list including this pairing BEFORE the result phase
-      // polls it, so the auto-close effect sees "present -> gone" transitions.
       await loadRemoteClients({ silent: true });
     } catch (err) {
       setRemoteClientError(err instanceof Error ? err.message : String(err));
     } finally {
       setAddDeviceCreating(false);
     }
-  }, [clientAuth, transportOptions, addDeviceTransport, addDeviceFallback, remoteClientLabel, loadRemoteClients]);
+  }, [clientAuth, loadRemoteClients, pairingExpired]);
+
+  const openAddDevice = React.useCallback(async () => {
+    setPairingUrl(null);
+    setPairingQrDataUrl(null);
+    setCreatedPairingId(null);
+    setPairingExpiry(undefined);
+    setPairingExpired(false);
+    setPairingSummary('');
+    setRemoteClientError(null);
+    setTransportOptions(null);
+    setAddDeviceTransport('auto');
+    setAddDevicePhase('result');
+    setAddDeviceCreating(true);
+    setAddDeviceOpen(true);
+    const options = await resolveTransportOptions();
+    setTransportOptions(options);
+    await createPairingLink(options, 'auto');
+  }, [createPairingLink, resolveTransportOptions]);
 
   const revokeRemoteClient = React.useCallback(async (client: RemoteClientRecord) => {
     if (!clientAuth) return;
@@ -439,123 +424,108 @@ export function RemoteDeviceAccessPage({ intro }: { intro?: React.ReactNode }) {
                     <Dot state={isOnline ? 'ok' : 'off'} />
                     <span>{platform ? `${platform} · ${statusText}` : statusText}</span>
                   </span>}
-                  end={client.revokedAt ? null : <Btn kind="ghost-danger" sm onClick={() => void revokeRemoteClient(client)}>
-                    {t('settings.remoteInstances.clientAuth.actions.revoke')}
-                  </Btn>} />;
+                  end={client.revokedAt ? null : <div className="flex items-center gap-1">
+                    {clientAuth?.renameClient && <Btn kind="ghost" sm onClick={() => setRename({ id: client.id, label: client.label })}>
+                      {t('settings.common.actions.rename')}
+                    </Btn>}
+                    <Btn kind="ghost-danger" sm onClick={() => void revokeRemoteClient(client)}>
+                      {t('settings.remoteInstances.clientAuth.actions.revoke')}
+                    </Btn>
+                  </div>} />;
               })}
             </>
           )}
         </Section>
       )}
+      {rename && <Dialog open onOpenChange={open => { if (!open && !renaming) setRename(null); }}>
+        <DialogContent>
+          <DialogHeader><DialogTitle>{t('settings.common.actions.rename')}</DialogTitle></DialogHeader>
+          <form className="space-y-3" onSubmit={async event => {
+            event.preventDefault();
+            if (renaming || !rename.label.trim() || !clientAuth?.renameClient) return;
+            setRenaming(true);
+            setRemoteClientError(null);
+            try {
+              const updated = await clientAuth.renameClient(rename.id, rename.label);
+              setRemoteClients(clients => clients.map(client => client.id === updated.id ? updated : client));
+              setRename(null);
+            } catch (error) {
+              setRemoteClientError(error instanceof Error ? error.message : String(error));
+            } finally {
+              setRenaming(false);
+            }
+          }}>
+            <Input autoFocus value={rename.label} aria-label={t('settings.remoteInstances.clientAuth.field.labelPlaceholder')}
+              onChange={event => setRename({ ...rename, label: event.target.value })} />
+            {remoteClientError && <p role="alert" className="typography-meta text-[var(--status-error)]">{remoteClientError}</p>}
+            <Button type="submit" disabled={renaming || !rename.label.trim()}>{t('settings.common.actions.saveChanges')}</Button>
+          </form>
+        </DialogContent>
+      </Dialog>}
       {showPairing && <Dialog open={addDeviceOpen} onOpenChange={setAddDeviceOpen}>
         <DialogContent className={addDevicePhase === 'result' ? 'sm:max-w-lg' : 'sm:max-w-md'}>
           <DialogHeader>
             <DialogTitle>{addDevicePhase === 'result' ? t('settings.remoteInstances.clientAuth.qrDialogTitle') : t('settings.remoteInstances.clientAuth.actions.addDevice')}</DialogTitle>
-            {/* Configure phase: what this dialog will produce. Result phase: what
-                to do with the QR code that is now on screen. */}
-            <DialogDescription>{addDevicePhase === 'result' ? t('settings.remoteInstances.clientAuth.qrScanHint') : t('settings.remoteInstances.clientAuth.addDevice.subtitle')}</DialogDescription>
+            <DialogDescription>{pairingExpired
+              ? t('settings.remoteInstances.clientAuth.addDevice.expired')
+              : pairingSummary && addDevicePhase === 'result'
+                ? t(`settings.remoteInstances.clientAuth.addDevice.summary.${pairingSummary}`)
+                : t('settings.remoteInstances.clientAuth.addDevice.subtitle')}</DialogDescription>
           </DialogHeader>
-          {addDevicePhase === 'configure' ? (
-            <form className="space-y-4" onSubmit={(event) => { event.preventDefault(); void createPairingLink(); }}>
-              <Input
-                className="h-8"
-                value={remoteClientLabel}
-                onChange={(event) => setRemoteClientLabel(event.target.value)}
-                placeholder={t('settings.remoteInstances.clientAuth.field.labelPlaceholder')}
-                autoFocus
-              />
-              <div className="space-y-1.5">
-                <p className="typography-ui-label text-foreground">{t('settings.remoteInstances.clientAuth.addDevice.transportLabel')}</p>
-                {transportOptions?.lanListening !== undefined ? (
-                  <p className="typography-meta text-muted-foreground">{t(
-                    !transportOptions.lanListening
-                      ? 'settings.remoteInstances.clientAuth.lan.loopback'
-                      : transportOptions.lanUrl
-                        ? 'settings.remoteInstances.clientAuth.lan.listening'
-                        : 'settings.remoteInstances.clientAuth.lan.noAddress',
-                  )}</p>
-                ) : null}
-                {/* Ordered by how likely a first-time user is to want each option;
-                    "Anywhere" is the default. Every option explains its outcome in
-                    plain words — "relay" appears only inside the description. */}
-                <div role="radiogroup" aria-label={t('settings.remoteInstances.clientAuth.addDevice.transportLabel')} className="space-y-1.5">
+          {addDevicePhase === 'configure' && transportOptions ? (
+            <form className="space-y-4" onSubmit={event => {
+              event.preventDefault();
+              void createPairingLink(transportOptions, addDeviceTransport, createdPairingId);
+            }}>
+              <label className="block space-y-1">
+                <span className="typography-ui-label">{t('settings.remoteInstances.clientAuth.addDevice.range')}</span>
+                <select className="h-9 w-full rounded-md border border-border bg-background px-2"
+                  value={addDeviceTransport} onChange={event => setAddDeviceTransport(event.target.value as PairingScope)}>
                   {([
-                    {
-                      key: 'relay' as const,
-                      label: t('settings.remoteInstances.clientAuth.addDevice.transport.relay'),
-                      // Unavailable means the server has no relay endpoint; say how to get one.
-                      hint: transportOptions && !transportOptions.relayAvailable
-                        ? t('settings.remoteInstances.clientAuth.addDevice.transport.relayUnavailable')
-                        : t('settings.remoteInstances.clientAuth.addDevice.transport.relayHint'),
-                      available: Boolean(transportOptions?.relayAvailable),
-                    },
-                    { key: 'lan' as const, label: t('settings.remoteInstances.clientAuth.addDevice.transport.lan'), hint: t('settings.remoteInstances.clientAuth.addDevice.transport.lanHint'), available: Boolean(transportOptions?.lanUrl) },
-                    { key: 'local' as const, label: t('settings.remoteInstances.clientAuth.addDevice.transport.local'), hint: t('settings.remoteInstances.clientAuth.addDevice.transport.localHint'), available: Boolean(transportOptions?.localUrl) },
-                  ]).map((option) => {
-                    const selected = addDeviceTransport === option.key;
-                    return (
-                      <div
-                        key={option.key}
-                        className={cn('flex items-start gap-2 py-0.5', option.available ? 'cursor-pointer' : 'opacity-45')}
-                        onClick={() => { if (option.available) setAddDeviceTransport(option.key); }}
-                        role="presentation"
-                      >
-                        <Radio
-                          checked={selected}
-                          disabled={!option.available}
-                          onChange={() => setAddDeviceTransport(option.key)}
-                          ariaLabel={option.label}
-                          className="mt-0.5"
-                        />
-                        <div className="min-w-0">
-                          <p className={cn('typography-ui-label font-normal', selected ? 'text-foreground' : 'text-foreground/70')}>{option.label}</p>
-                          <p className="typography-meta text-muted-foreground">{option.hint}</p>
-                        </div>
-                      </div>
-                    );
-                  })}
-                </div>
-                {addDeviceTransport === 'lan' && transportOptions?.relayAvailable ? (
-                  <label className="flex w-fit cursor-pointer items-center gap-2 pt-1">
-                    <Checkbox checked={addDeviceFallback} onChange={setAddDeviceFallback} ariaLabel={t('settings.remoteInstances.clientAuth.addDevice.fallback.relay')} />
-                    <span className="typography-meta text-muted-foreground">{t('settings.remoteInstances.clientAuth.addDevice.fallback.relay')}</span>
-                  </label>
-                ) : null}
-                {addDeviceTransport === 'relay' && transportOptions?.lanUrl ? (
-                  <label className="flex w-fit cursor-pointer items-center gap-2 pt-1">
-                    <Checkbox checked={addDeviceFallback} onChange={setAddDeviceFallback} ariaLabel={t('settings.remoteInstances.clientAuth.addDevice.fallback.preferLocal')} />
-                    <span className="typography-meta text-muted-foreground">{t('settings.remoteInstances.clientAuth.addDevice.fallback.preferLocal')}</span>
-                  </label>
-                ) : null}
-              </div>
-              {remoteClientError ? <p className="typography-meta text-[var(--status-error)]">{remoteClientError}</p> : null}
+                    ['auto', true], ['local', transportOptions.localUrl], ['lan', transportOptions.lanUrl],
+                    ['public', transportOptions.publicUrl], ['relay', transportOptions.relayAvailable],
+                  ] as const).filter(([, available]) => available).map(([scope]) => (
+                    <option key={scope} value={scope}>{t(`settings.remoteInstances.clientAuth.addDevice.scope.${scope}`)}</option>
+                  ))}
+                </select>
+              </label>
               <div className="flex justify-end gap-2">
-                <Button type="button" variant="outline" size="xs" className="!font-normal" onClick={() => setAddDeviceOpen(false)} disabled={addDeviceCreating}>{t('settings.common.actions.cancel')}</Button>
-                <Button type="submit" size="xs" className="!font-normal" disabled={addDeviceCreating || !transportOptions}>{t('settings.remoteInstances.clientAuth.addDevice.create')}</Button>
+                <Button type="button" variant="outline" size="xs" disabled={addDeviceCreating}
+                  onClick={() => setAddDevicePhase('result')}>{t('settings.common.actions.cancel')}</Button>
+                <Button type="submit" size="xs" disabled={addDeviceCreating}>{t('settings.remoteInstances.clientAuth.addDevice.create')}</Button>
               </div>
             </form>
           ) : (
             <div className="space-y-3">
-              {pairingQrDataUrl ? (
+              {addDeviceCreating ? <p role="status" className="text-center typography-meta">{t('common.loading')}</p> : null}
+              {pairingQrDataUrl && !pairingExpired ? (
                 <div className="flex justify-center">
                   <img src={pairingQrDataUrl} alt={t('settings.remoteInstances.clientAuth.qrAlt')} className="w-full max-w-[420px] rounded-md bg-white p-4" />
                 </div>
               ) : null}
-              {pairingUrl ? (
-                <PairingCopyRow value={pairingUrl} copyLabel={t('settings.common.actions.copyAll')} />
+              {pairingUrl && !pairingExpired ? (
+                <PairingCopyRow value={pairingUrl} copyLabel={t('settings.remoteInstances.clientAuth.actions.copyLink')} />
               ) : null}
-              {transportOptions?.lanReportedByHost && transportOptions.lanUrl ? (
-                <PairingCopyRow
-                  value={transportOptions.lanUrl}
+              {transportOptions?.lanReportedByHost && transportOptions.lanUrl && (pairingSummary.startsWith('lan') || pairingSummary === 'all') && !pairingExpired ? (
+                <PairingCopyRow value={transportOptions.lanUrl}
                   label={t('settings.remoteInstances.clientAuth.field.lanAddress')}
-                  copyLabel={t('settings.remoteInstances.clientAuth.actions.copyAddress')}
-                />
+                  copyLabel={t('settings.remoteInstances.clientAuth.actions.copyAddress')} />
               ) : null}
-              <div className="flex justify-end">
-                <Button type="button" size="xs" className="!font-normal" onClick={() => setAddDeviceOpen(false)}>{t('settings.remoteInstances.clientAuth.addDevice.done')}</Button>
+              <div className="flex items-center justify-between gap-2">
+                <div className="flex items-center gap-2">
+                  {transportOptions && <Button variant="ghost" size="xs" disabled={addDeviceCreating}
+                    onClick={() => setAddDevicePhase('configure')}>{t('settings.remoteInstances.clientAuth.addDevice.range')}</Button>}
+                  {(pairingExpired || !pairingUrl) && transportOptions && !addDeviceCreating && (
+                    <Button variant="outline" size="xs" onClick={() => void createPairingLink(transportOptions, addDeviceTransport, createdPairingId)}>
+                      {t('settings.remoteInstances.clientAuth.addDevice.refresh')}
+                    </Button>
+                  )}
+                </div>
+                <Button type="button" size="xs" onClick={() => setAddDeviceOpen(false)}>{t('settings.remoteInstances.clientAuth.addDevice.done')}</Button>
               </div>
             </div>
           )}
+          {remoteClientError && <p role="alert" className="typography-meta text-[var(--status-error)]">{remoteClientError}</p>}
         </DialogContent>
       </Dialog>}
     </SettingsPageLayout>

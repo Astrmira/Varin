@@ -452,7 +452,7 @@ const createRuntime = ({
       const client = {
         id: priorDedupeClient?.id || generateId(),
         principalId: subject,
-        label: normalizeLabel(label),
+        label: priorDedupeClient?.label ?? normalizeLabel(label),
         tokenHash: hashToken(token),
         createdAt: priorDedupeClient?.createdAt || nowIso(),
         lastUsedAt: null,
@@ -485,6 +485,18 @@ const createRuntime = ({
       }
       store.clients.push(client);
       return { result: { client: publicClient(client), token } };
+    });
+  };
+
+  const renameClient = async (id: unknown, label: string, principalId?: string) => {
+    return mutateStore<{ client: PublicRemoteClient | null }>(async store => {
+      const client = store.clients.find(entry => entry.id === id && !entry.revokedAt
+        && (principalId === undefined || entry.principalId === principalId));
+      if (!client) return { result: { client: null }, write: false };
+      const normalized = normalizeLabel(label);
+      const write = client.label !== normalized;
+      client.label = normalized;
+      return { result: { client: publicClient(client) }, write };
     });
   };
 
@@ -614,6 +626,7 @@ const createRuntime = ({
     hasActiveRelayClients,
     purgeRevokedClients,
     recordAuditEvent,
+    renameClient,
     revokeClient,
   };
 };

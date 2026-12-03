@@ -605,13 +605,30 @@ export const registerAuthAndAccessRoutes = (app: Express, rawDependencies: unkno
   //   false → direct only, never relay;
   //   undefined → legacy: advertise relay only if it is already enabled.
   // `includeDirect === false` produces a relay-only link (no direct candidate).
-  const pairingServerCandidates = async (req: Request, { preferredServerUrl, includeRelay, includeDirect = true, includeLanCandidates = false }: {
+  const pairingServerCandidates = async (req: Request, { preferredServerUrl, includeRelay, includeDirect = true, includeLanCandidates = false, scope }: {
+    scope?: unknown;
     includeDirect?: boolean;
     includeLanCandidates?: boolean;
     includeRelay?: boolean;
     preferredServerUrl?: unknown;
   } = {}): Promise<Array<Record<string, unknown> & { priority: number; type: string }>> => {
     const candidates: Array<Record<string, unknown> & { priority: number; type: string }> = [];
+    if (scope === 'local') {
+      const url = normalizeCandidateUrl(preferredServerUrl);
+      if (url && isLoopbackCandidateUrl(url)) candidates.push({ type: 'lan', url, priority: 10 });
+      return candidates;
+    }
+    if (scope === 'lan') {
+      for (const url of getDirectCandidateUrls(req).map(normalizeCandidateUrl)) {
+        if (url && !isLoopbackCandidateUrl(url)) candidates.push({ type: 'lan', url, priority: 10 });
+      }
+      return candidates;
+    }
+    if (scope === 'public') {
+      const url = normalizeCandidateUrl(getExternalAccessOrigin());
+      if (url) candidates.push({ type: 'tunnel', url, priority: 10 });
+      return candidates;
+    }
     if (includeDirect) {
       const preferred = normalizeCandidateUrl(preferredServerUrl);
       const origin = normalizeCandidateUrl(requestOrigin(req));
@@ -867,6 +884,22 @@ export const registerAuthAndAccessRoutes = (app: Express, rawDependencies: unkno
     });
   });
 
+  app.patch('/api/client-auth/clients/:id', express.json({ limit: '64kb' }), async (req, res, next) => {
+    await runWithClientManagementAuth(req, res, next, async authContext => {
+      if (authContext.type === 'client') {
+        const acting = await clientRecordFromAuthContext(authContext);
+        if (acting?.clientKind !== 'desktop-local' && clientIdFromAuthContext(authContext) !== req.params?.id) {
+          return res.status(403).json({ error: 'Client tokens can only rename themselves' });
+        }
+      }
+      const label = typeof req.body?.label === 'string' ? req.body.label.trim() : '';
+      if (!label) return res.status(400).json({ error: 'Device name is required' });
+      const { client } = await remoteClientAuthRuntime.renameClient(req.params?.id, label, authContext.principalId);
+      if (!client) return res.status(404).json({ error: 'Client not found' });
+      return res.json({ client });
+    });
+  });
+
   app.delete('/api/client-auth/clients', async (req, res, next) => {
     await runWithClientManagementAuth(req, res, next, async (authContext) => {
       if (authContext.type === 'client') {
@@ -906,7 +939,7 @@ export const registerAuthAndAccessRoutes = (app: Express, rawDependencies: unkno
       }
       const includeLanCandidates = req.body?.includeLanCandidates === true && req.body?.includeDirect !== false;
       let serverId: string | null = null;
-      if (includeLanCandidates) {
+      if (includeLanCandidates || req.body?.scope) {
         try { serverId = await getServerId(); } catch { /* Report an unavailable identity below. */ }
         if (!serverId) return res.status(503).json({ error: 'Host identity is unavailable' });
       }
@@ -917,6 +950,7 @@ export const registerAuthAndAccessRoutes = (app: Express, rawDependencies: unkno
           includeRelay: typeof req.body?.includeRelay === 'boolean' ? req.body.includeRelay : undefined,
           includeDirect: req.body?.includeDirect !== false,
           includeLanCandidates,
+          scope: req.body?.scope,
         });
       } catch (error) {
         if (isRelayUnavailableError(error)) {
@@ -926,8 +960,8 @@ export const registerAuthAndAccessRoutes = (app: Express, rawDependencies: unkno
         res.status(503).json({ error: `The relay could not be prepared for this link: ${error instanceof Error && error.message ? error.message : 'unknown error'}` });
         return;
       }
-      if (includeLanCandidates && candidates.length === 0) {
-        return res.status(409).json({ error: 'No LAN address is available for pairing' });
+      if ((includeLanCandidates || req.body?.scope) && candidates.length === 0) {
+        return res.status(409).json({ error: 'No address is available for the selected pairing scope' });
       }
       const usesRelay = candidates.some((candidate) => candidate.type === 'relay');
       const result = await clientPairingRuntime.createPairingSession({

@@ -96,6 +96,12 @@ it('gates HTTP using its actual listener, not proxy metadata; stays fenced after
     assert.equal(admitted.headers['x-forwarded-proto'], 'https');
     assert.equal(getExternalIngress({ headers: { host: 'board.example.test' } }), undefined);
     assert.equal((await call(port, { method: 'POST', origin })).status, 200);
+    const packaged = await call(port, { method: 'POST', origin: 'capacitor://localhost',
+      extra: { Cookie: 'varin_ui_session=browser-session', Authorization: 'Bearer phone-device' } });
+    assert.equal(packaged.status, 200);
+    const deviceRequest = seen as IncomingMessage | undefined;
+    assert.equal(deviceRequest?.headers.cookie, undefined);
+    assert.equal(deviceRequest?.headers.authorization, 'Bearer phone-device');
     ingress.setEnabled(false);
     assert.equal((await call(port, { method: 'POST', origin })).status, 503);
   } finally { await ingress.close(); }

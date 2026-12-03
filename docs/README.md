@@ -16,6 +16,7 @@ For contributing and local setup, see [CONTRIBUTING.md](../.github/CONTRIBUTING.
 | Files, attachments, browser resources, sources & recovery | [resources.md](resources.md) |
 | Context preparation, retrieval, materials & knowledge | [retrieval.md](retrieval.md) |
 | Workbench shells, profiles, documents & editor chrome | [workbench.md](workbench.md) |
+| Proposed device pairing, self-hosted server login and mobile reconnection | [Mobile device connections design](design/mobile-device-connections.md) |
 | Office reading, Agent edits, conversion & review | [Office in the workbench](workbench.md#office-documents), [Office format owner](../packages/web/application-host/lib/office/DOCUMENTATION.md) |
 | Interactive chat content, HTML artifacts & quoting | [interactive-content.md](interactive-content.md) |
 | Extension contracts, plugin center & runtime composition | [extensions.md](extensions.md) |

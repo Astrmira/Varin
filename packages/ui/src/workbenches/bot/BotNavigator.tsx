@@ -5,6 +5,7 @@ import { listBotSessions } from '@/lib/bots';
 import React from 'react';
 import type { BotGroupSummary, BotSummary, ThreadIdentity } from '@varin/application-client';
 import { GroupFaces } from './BotGroupChat';
+import { MobileHostConnectionContext } from '@/apps/mobileHostConnectionContext';
 import { MobileBotInbox } from './MobileBotInbox';
 import { groupLabel } from './botGroupChatModel';
 import { Icon } from '@/components/icon/Icon';
@@ -78,6 +79,7 @@ export function BotNavigator({ bots, selectedId, sessions, current, figures, bus
   const list = React.useRef<HTMLDivElement>(null);
   const [query, setQuery] = React.useState('');
   const [searching, setSearching] = React.useState(false);
+  const hostLink = React.useContext(MobileHostConnectionContext);
   const [mobileBranches, setMobileBranches] = React.useState<string | null>(null);
   const [previewBot, setPreviewBot] = React.useState<string | null>(null);
   const [preview, setPreview] = React.useState<{ botId: string; scope: string; sessions?: BotSessionView[]; error?: string }>();
@@ -175,6 +177,8 @@ export function BotNavigator({ bots, selectedId, sessions, current, figures, bus
 
   return <nav className="flex h-full min-h-0 min-w-0 flex-col" aria-label={t('bot.sidebar.aria')}>
     {isMobile ? <header className="mobile-directory-toolbar"><WorkbenchProfileSwitcher /><span className="flex-1" />
+      {hostLink && <button type="button" className="mobile-page-action" onClick={hostLink.manage}
+        aria-label={t('mobile.menu.instances')} title={hostLink.name}><Icon name="server" className="size-5" /></button>}
       <button type="button" className="mobile-page-action" data-varin-settings-origin="open" aria-label={t('sessions.sidebar.footer.actions.settings')} onClick={onOpenSettings}><Icon name="settings-3" className="size-5" /></button>
       <button type="button" className="mobile-page-action" disabled={!organization.ready || organization.pending} aria-label={t('bot.groups.create')} onClick={() => setOrganizationDialog({ kind: 'create' })}><Icon name="folder-add" className="size-5" /></button>
       <button type="button" className="mobile-page-action disabled:opacity-50" disabled={!canStart || busy}

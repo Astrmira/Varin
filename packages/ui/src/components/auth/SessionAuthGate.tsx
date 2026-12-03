@@ -120,7 +120,7 @@ const readStoredTrustDevice = (): boolean => {
   return window.localStorage.getItem(TRUST_DEVICE_STORAGE_KEY) === 'true';
 };
 
-const submitPassword = async (password: string, trustDevice: boolean): Promise<Response> => {
+const submitPassword = async (password: string, trustDevice: boolean, username: string): Promise<Response> => {
   const issueClientToken = shouldIssueDesktopClientToken();
   const response = await runtimeFetch(STATUS_CHECK_ENDPOINT, {
     method: 'POST',
@@ -131,6 +131,7 @@ const submitPassword = async (password: string, trustDevice: boolean): Promise<R
     },
     body: JSON.stringify({
       password,
+      username,
       trustDevice,
       issueClientToken,
       clientLabel: 'Varin Desktop',
@@ -182,6 +183,7 @@ type DesktopPasswordLoginResult = {
 
 const issueDesktopClientTokenViaShell = async (
   password: string,
+  username: string,
   trustDevice: boolean,
   runtime: RuntimeIdentity,
   requestHeaders: Record<string, string>,
@@ -192,6 +194,7 @@ const issueDesktopClientTokenViaShell = async (
   const response = await invokeDesktop('desktop_remote_password_login', {
     url: runtime.apiBaseUrl,
     password,
+    username,
     trustDevice,
     requestHeaders,
   }).catch(() => null);
@@ -342,6 +345,8 @@ export const SessionAuthGate: React.FC<SessionAuthGateProps> = ({
   const showHostSwitcher = React.useMemo(() => isDesktopShell(), []);
   const [state, setState] = React.useState<GateState>('pending');
   const [password, setPassword] = React.useState('');
+  const [username, setUsername] = React.useState('');
+  const [usernameRequired, setUsernameRequired] = React.useState(false);
   const [isSubmitting, setIsSubmitting] = React.useState(false);
   const [errorMessage, setErrorMessage] = React.useState('');
   const [retryAfter, setRetryAfter] = React.useState<number | undefined>(undefined);
@@ -490,7 +495,7 @@ export const SessionAuthGate: React.FC<SessionAuthGateProps> = ({
         }
         if (response.status === 401) {
           browserDeviceRuntimeRef.current = null;
-          let data: { tunnelLocked?: boolean; clientAuthRequired?: boolean } = {};
+          let data: { tunnelLocked?: boolean; clientAuthRequired?: boolean; usernameRequired?: boolean } = {};
           try {
             data = JSON.parse(responseText);
           } catch {
@@ -498,6 +503,7 @@ export const SessionAuthGate: React.FC<SessionAuthGateProps> = ({
           }
           resetTransientRetry();
           setIsTunnelLocked(data.tunnelLocked === true);
+          setUsernameRequired(data.usernameRequired === true);
           setPasskeyStatus(latestPasskeyStatus);
           setState(data.clientAuthRequired === true && data.tunnelLocked !== true ? 'pairing-required' : 'locked');
           setRetryAfter(undefined);
@@ -686,7 +692,7 @@ export const SessionAuthGate: React.FC<SessionAuthGateProps> = ({
 
     try {
       if (shouldUseDesktopShellPasswordLogin()) {
-        const shellLogin = await issueDesktopClientTokenViaShell(password, trustDevice, runtime, requestHeaders);
+        const shellLogin = await issueDesktopClientTokenViaShell(password, username, trustDevice, runtime, requestHeaders);
         if (!isRuntimeIdentityActive(runtime)) return;
         if (shellLogin?.token) {
           setPassword('');
@@ -709,7 +715,7 @@ export const SessionAuthGate: React.FC<SessionAuthGateProps> = ({
         }
       }
 
-      const response = await submitPassword(password, trustDevice);
+      const response = await submitPassword(password, trustDevice, username);
       if (!isRuntimeIdentityActive(runtime)) return;
       if (response.ok) {
         const payload = await response.json().catch(() => null) as { clientToken?: unknown } | null;
@@ -721,7 +727,7 @@ export const SessionAuthGate: React.FC<SessionAuthGateProps> = ({
             ? payload.clientToken.trim()
             : '';
           if (!clientToken) {
-            const shellLogin = await issueDesktopClientTokenViaShell(password, trustDevice, runtime, requestHeaders);
+            const shellLogin = await issueDesktopClientTokenViaShell(password, username, trustDevice, runtime, requestHeaders);
             if (!isRuntimeIdentityActive(runtime)) return;
             clientToken = shellLogin?.token || await issueDesktopClientToken();
             if (!isRuntimeIdentityActive(runtime)) return;
@@ -776,7 +782,7 @@ export const SessionAuthGate: React.FC<SessionAuthGateProps> = ({
       if (!isRuntimeIdentityActive(runtime)) return;
       console.warn('Failed to submit UI password:', error);
       const shellLogin = shouldUseDesktopShellPasswordLogin()
-        ? await issueDesktopClientTokenViaShell(password, trustDevice, runtime, requestHeaders)
+        ? await issueDesktopClientTokenViaShell(password, username, trustDevice, runtime, requestHeaders)
         : null;
       if (!isRuntimeIdentityActive(runtime)) return;
       if (shellLogin?.token) {
@@ -806,7 +812,7 @@ export const SessionAuthGate: React.FC<SessionAuthGateProps> = ({
         setIsSubmitting(false);
       }
     }
-  }, [cancelActivePasskey, isPasskeyBusy, isSubmitting, isTunnelLocked, password, registerPasskeyForCurrentSession, supportsPasskeys, t, trustDevice]);
+  }, [cancelActivePasskey, isPasskeyBusy, isSubmitting, isTunnelLocked, password, registerPasskeyForCurrentSession, supportsPasskeys, t, trustDevice, username]);
 
   const handlePasskeyUnlock = React.useCallback(async () => {
     if (isSubmitting || !supportsPasskeys) {
@@ -961,6 +967,11 @@ export const SessionAuthGate: React.FC<SessionAuthGateProps> = ({
                     ? t('sessionAuth.actions.cancelPasskey')
                     : t('sessionAuth.actions.usePasskey')}</span>
                 </Button>
+              )}
+              {usernameRequired && (
+                <Input value={username} onChange={(event) => setUsername(event.target.value)}
+                  autoComplete="username" autoCapitalize="none" autoCorrect="off" required
+                  placeholder={t('sessionAuth.username')} aria-label={t('sessionAuth.username')} />
               )}
               <div className="flex items-center gap-2">
                 <div className="relative flex-1">

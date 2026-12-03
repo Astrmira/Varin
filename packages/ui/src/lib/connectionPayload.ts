@@ -205,7 +205,7 @@ const normalizePairingCandidate = (value: unknown): PairingEndpointCandidate | n
   return null;
 };
 
-const normalizePairingPayload = (value: unknown): PairingConnectionPayload | null => {
+const normalizePairingPayload = (value: unknown, allowExpired = false): PairingConnectionPayload | null => {
   if (!value || typeof value !== 'object') return null;
   const record = value as Record<string, unknown>;
   if (record.v !== 2) return null;
@@ -219,7 +219,7 @@ const normalizePairingPayload = (value: unknown): PairingConnectionPayload | nul
   const expiresAt = typeof record.expiresAt === 'string' && record.expiresAt.trim() ? record.expiresAt.trim() : undefined;
   if (expiresAt) {
     const expiresTime = Date.parse(expiresAt);
-    if (!Number.isFinite(expiresTime) || expiresTime <= Date.now()) return null;
+    if (!Number.isFinite(expiresTime) || (!allowExpired && expiresTime <= Date.now())) return null;
   }
   const label = typeof record.label === 'string' && record.label.trim() ? record.label.trim() : undefined;
   const fingerprint = typeof record.fingerprint === 'string' && record.fingerprint.trim() ? record.fingerprint.trim() : undefined;
@@ -256,7 +256,7 @@ export const encodePairingConnectionPayload = (payload: PairingConnectionPayload
   return `varin://connect?${params.toString()}`;
 };
 
-export const parsePairingConnectionPayload = (value: string): PairingConnectionPayload | null => {
+export const parsePairingConnectionPayload = (value: string, allowExpired = false): PairingConnectionPayload | null => {
   const trimmed = value.trim();
   if (!trimmed || trimmed.length > MAX_PAIRING_PAYLOAD_LENGTH) return null;
   try {
@@ -267,7 +267,7 @@ export const parsePairingConnectionPayload = (value: string): PairingConnectionP
     if (!encoded || encoded.length > MAX_PAIRING_PAYLOAD_LENGTH) return null;
     const decoded = base64UrlDecode(encoded);
     if (!decoded || decoded.length > MAX_PAIRING_PAYLOAD_LENGTH) return null;
-    return normalizePairingPayload(JSON.parse(decoded) as unknown);
+    return normalizePairingPayload(JSON.parse(decoded) as unknown, allowExpired);
   } catch {
     return null;
   }
@@ -276,7 +276,7 @@ export const parsePairingConnectionPayload = (value: string): PairingConnectionP
 // Old Android WebViews can mis-parse non-special schemes such as
 // `varin://connect`. This sibling reads the two query fields directly, then
 // delegates to the same payload normalization used by the URL-based parser.
-export const parsePairingConnectionPayloadString = (value: string): PairingConnectionPayload | null => {
+export const parsePairingConnectionPayloadString = (value: string, allowExpired = false): PairingConnectionPayload | null => {
   const trimmed = value.trim();
   if (!trimmed || trimmed.length > MAX_PAIRING_PAYLOAD_LENGTH) return null;
   const question = trimmed.indexOf('?');
@@ -295,7 +295,7 @@ export const parsePairingConnectionPayloadString = (value: string): PairingConne
   const decoded = base64UrlDecode(encoded);
   if (!decoded || decoded.length > MAX_PAIRING_PAYLOAD_LENGTH) return null;
   try {
-    return normalizePairingPayload(JSON.parse(decoded) as unknown);
+    return normalizePairingPayload(JSON.parse(decoded) as unknown, allowExpired);
   } catch {
     return null;
   }

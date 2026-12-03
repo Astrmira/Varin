@@ -1,4 +1,5 @@
 import { hasDesktopInvoke, invokeDesktop } from '@/lib/desktop';
+import { raceConnectionProbes } from './connection-race';
 import { hostConnectionRequest } from './hostConnections';
 import { createRelayTunnelClient } from '@/lib/relay/tunnel-client';
 import { parsePairingConnectionPayload, type PairingEndpointCandidate } from '@/lib/connectionPayload';
@@ -102,54 +103,55 @@ export const importDesktopHostPairing = async (
     return token || null;
   };
 
-  let redeemed: { directUrl?: string; relay?: DesktopHostRelay; token: string } | null = null;
-  const candidates = [...payload.candidates].sort(
-    (a, b) => (a.type === 'relay' ? 1 : 0) - (b.type === 'relay' ? 1 : 0),
+  type Candidate = { directUrl: string } | { relay: DesktopHostRelay; tunnel: ReturnType<typeof createRelayTunnelClient> };
+  const winner = await raceConnectionProbes<Candidate>(
+    payload.candidates.flatMap(candidate => {
+      if (candidate.type === 'relay') return [];
+      const directUrl = normalizeHostUrl(candidate.url);
+      if (!directUrl) return [];
+      return [{ async run(signal: AbortSignal) {
+        const health = await fetch(`${directUrl}/health`, {
+          redirect: 'error', signal: AbortSignal.any([signal, AbortSignal.timeout(3500)]),
+        });
+        const identity = health.ok ? await health.json().catch(() => null) as { serverId?: unknown } | null : null;
+        return identity && (!payload.serverId || identity.serverId === payload.serverId) ? { directUrl } : null;
+      } }];
+    }),
+    payload.candidates.flatMap(candidate => {
+      if (candidate.type !== 'relay' || (payload.serverId && candidate.serverId !== payload.serverId)) return [];
+      const relay = { relayUrl: candidate.relayUrl, serverId: candidate.serverId, hostEncPubJwk: candidate.hostEncPubJwk };
+      return [{
+        async run(signal: AbortSignal) {
+          const tunnel = createRelayTunnelClient({ ...relay, ...(candidate.grant ? { grant: candidate.grant } : {}) });
+          const close = () => tunnel.close();
+          const deadline = AbortSignal.any([signal, AbortSignal.timeout(15_000)]);
+          deadline.addEventListener('abort', close, { once: true });
+          let ready = false;
+          try {
+            const health = await tunnel.fetch('/health');
+            ready = health.ok && !deadline.aborted;
+            return ready ? { relay, tunnel } : null;
+          } finally {
+            deadline.removeEventListener('abort', close);
+            if (!ready) close();
+          }
+        },
+        release(connection: Candidate) { if ('tunnel' in connection) connection.tunnel.close(); },
+      }];
+    }),
   );
-  for (const candidate of candidates) {
-    if (candidate.type === 'relay') {
-      if (payload.serverId && candidate.serverId !== payload.serverId) continue;
-      const tunnel = createRelayTunnelClient({
-        relayUrl: candidate.relayUrl,
-        serverId: candidate.serverId,
-        hostEncPubJwk: candidate.hostEncPubJwk,
-        ...(candidate.grant ? { grant: candidate.grant } : {}),
-      });
-      try {
-        const token = await readToken(await tunnel.fetch('/api/client-auth/pairing/redeem', redeemInit));
-        if (token) {
-          redeemed = {
-            relay: { relayUrl: candidate.relayUrl, serverId: candidate.serverId, hostEncPubJwk: candidate.hostEncPubJwk },
-            token,
-          };
-          break;
-        }
-      } catch {
-        // Try the next advertised transport.
-      } finally {
-        tunnel.close();
-      }
-      continue;
-    }
-    const directUrl = normalizeHostUrl(candidate.url);
-    if (!directUrl) continue;
-    if (payload.serverId) {
-      const health = await fetch(`${directUrl}/health`, { redirect: 'error', signal: AbortSignal.timeout(3500) }).catch(() => null);
-      const identity = health?.ok ? await health.json().catch(() => null) as { serverId?: unknown } | null : null;
-      if (identity?.serverId !== payload.serverId) continue;
-    }
-    try {
-      const token = await readToken(await fetch(`${directUrl}/api/client-auth/pairing/redeem`, redeemInit));
-      if (token) {
-        redeemed = { directUrl, token };
-        break;
-      }
-    } catch {
-      // Try the next advertised transport.
-    }
-    if (payload.serverId) break;
+  if (!winner) throw new Error('pairing-redeem-failed');
+  let token: string | null;
+  try {
+    const init = { ...redeemInit, signal: AbortSignal.timeout(15_000) };
+    token = 'directUrl' in winner
+      ? await readToken(await fetch(`${winner.directUrl}/api/client-auth/pairing/redeem`, init))
+      : await readToken(await winner.tunnel.fetch('/api/client-auth/pairing/redeem', init));
+  } finally {
+    if ('tunnel' in winner) winner.tunnel.close();
   }
-  if (!redeemed) throw new Error('pairing-redeem-failed');
+  if (!token) throw new Error('pairing-redeem-failed');
+  const redeemed = 'directUrl' in winner ? { directUrl: winner.directUrl, token } : { relay: winner.relay, token };
 
   const relayCandidate = payload.candidates.find(
     (candidate): candidate is Extract<PairingEndpointCandidate, { type: 'relay' }> => candidate.type === 'relay',

@@ -59,6 +59,7 @@ export type DesktopSshInstance = {
   auth: {
     sshPassword?: DesktopSshStoredSecret;
     varinPassword?: DesktopSshStoredSecret;
+    varinUsername?: string;
   };
   portForwards: DesktopSshPortForward[];
 };
@@ -544,7 +545,7 @@ export interface VarinDesktopCommandMap {
     result: DesktopHostProbeResult;
   };
   desktop_remote_password_login: {
-    args: { url: string; password: string; trustDevice?: boolean; requestHeaders?: Record<string, unknown> };
+    args: { url: string; username?: string; password: string; trustDevice?: boolean; requestHeaders?: Record<string, unknown> };
     result: DesktopRemotePasswordLoginResult;
   };
   desktop_install_id_get: { args: void; result: string };
