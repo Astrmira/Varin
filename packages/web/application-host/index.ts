@@ -995,12 +995,22 @@ async function startHost(
     try { return isLoopbackBindHost(new URL(`http://${request.headers.host ?? ''}`).hostname); }
     catch { return false; }
   };
+  type ConnectionAuth = Awaited<ReturnType<UiAuthController['resolveRequestAuth']>> | Request['varinAuth'];
+  // Honor the desktop's password-issued UI device token as a local operator
+  // only on a direct connection to this Host.
+  const hasConnectionManagementAccess = (auth: ConnectionAuth, direct: boolean): boolean =>
+    hasHostConnectionAccess(auth, 'configuration')
+    || (direct && auth?.type === 'client' && Boolean(auth.principalId)
+      && auth.client?.clientKind === 'desktop-local' && auth.client.capabilities?.includes('ui:access') === true
+      && !auth.client.allowedDirectories?.length);
+
   const canManageRelay = async (request: Request) => {
     if ((request.method !== 'GET' || request.headers.origin) && !await isRequestOriginAllowed(request)) return false;
     const auth = await uiAuthController?.resolveRequestAuth(request, { allowUrlToken: false });
-    if (auth?.type === 'client' && !hasHostConnectionAccess(auth, 'configuration')) return false;
+    const direct = isDirectLocalAccessControl(request);
+    if (auth?.type === 'client' && !hasConnectionManagementAccess(auth, direct)) return false;
     if (typeof auth?.principalId === 'string') return hostPrincipals().isOwner(auth.principalId);
-    return uiAuthController?.enabled === false && isDirectLocalAccessControl(request);
+    return uiAuthController?.enabled === false && direct;
   };
   const resolveDirectLanUrls = (req: Request): string[] => getLanHostAddresses(effectiveBindHost, req.socket.localAddress)
     .map(address => `http://${address.includes(':') ? `[${address}]` : address}:${activePort()}`);
@@ -3396,9 +3406,10 @@ async function startHost(
   const authorizeExternalAccessControl = async (request: Request, operation: 'read' | 'write'): Promise<boolean> => {
     const auth = request.varinAuth;
     if (isShuttingDown || (auth?.principalId && !await hostPrincipals().isOwner(auth.principalId))) return false;
-    if (auth?.type === 'client' && !hasHostConnectionAccess(auth, 'configuration')) return false;
     const direct = isDirectLocalAccessControl(request);
-    if (operation === 'write') return (direct || hasHostConnectionAccess(auth, 'configuration')) && await isRequestOriginAllowed(request);
+    const canManage = hasConnectionManagementAccess(auth, direct);
+    if (auth?.type === 'client' && !canManage) return false;
+    if (operation === 'write') return (direct || canManage) && await isRequestOriginAllowed(request);
     return direct || Boolean(auth?.principalId);
   };
   registerExternalAccessRoutes(app, {

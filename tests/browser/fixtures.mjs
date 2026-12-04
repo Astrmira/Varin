@@ -51,7 +51,8 @@ async function stopHost(child) {
 
 export { expect };
 export const test = playwright.extend({
-  product: async ({}, use, info) => {
+  uiPassword: [null, { option: true }],
+  product: async ({ uiPassword }, use, info) => {
     const root = await mkdtemp(path.join(tmpdir(), 'varin-browser-'));
     const data = path.join(root, 'data');
     const workspace = path.join(root, 'workspace');
@@ -89,6 +90,7 @@ export const test = playwright.extend({
           VARIN_DATA_DIR: data,
           VARIN_WORKSPACE_ROOT: workspace,
           VARIN_WORKSPACE_LOCKDOWN: 'true',
+          ...(uiPassword && { VARIN_UI_PASSWORD: uiPassword }),
           VARIN_DIST_DIR: path.join(build, 'frontend'),
           VARIN_KERNEL_PATH: path.join(build, `kernel-${target}`, process.platform === 'win32' ? 'varin-kernel.exe' : 'varin-kernel'),
         },
