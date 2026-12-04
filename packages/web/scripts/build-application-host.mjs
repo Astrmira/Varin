@@ -149,16 +149,18 @@ try {
     }
   };
   copyAssets(sourceDir, buildDir);
-  if (process.env.VARIN_OFFICIAL_RELAY_URL || process.env.VARIN_OFFICIAL_RELAY_DIRECTORY_URL) {
-    fs.writeFileSync(path.join(buildDir, 'lib/relay/official-endpoint.json'), JSON.stringify({
+  // Resource-node builds copy the Host's runtime asset graph. An empty
+  // descriptor keeps that graph complete when there is no official endpoint.
+  const officialRelay = process.env.VARIN_OFFICIAL_RELAY_URL || process.env.VARIN_OFFICIAL_RELAY_DIRECTORY_URL
+    ? {
       url: process.env.VARIN_OFFICIAL_RELAY_URL,
       stun: process.env.VARIN_OFFICIAL_RELAY_STUN_URL,
       directoryUrl: process.env.VARIN_OFFICIAL_RELAY_DIRECTORY_URL,
       snapshot: process.env.VARIN_OFFICIAL_RELAY_SNAPSHOT_FILE
         ? JSON.parse(fs.readFileSync(process.env.VARIN_OFFICIAL_RELAY_SNAPSHOT_FILE, 'utf8'))
         : undefined,
-    }));
-  }
+    } : {};
+  fs.writeFileSync(path.join(buildDir, 'lib/relay/official-endpoint.json'), JSON.stringify(officialRelay));
   prepareTriviumMigrator(path.join(buildDir, 'lib/knowledge/native'));
   // The small browser extension is delivered by the Host settings page on every platform.
   fs.cpSync(path.join(repoRoot, 'packages/browser-connector/extension'), path.join(buildDir, 'browser-connector'), { recursive: true });
