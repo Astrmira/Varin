@@ -7,7 +7,7 @@ description: Connectez les appareils associés via un relais disponible chiffré
 
 Si votre version propose un relais communautaire, vous pouvez l’activer dans les paramètres d’accès à distance ou lors de l’ajout d’un appareil, après avoir accepté les conditions d’utilisation. Il est désactivé par défaut.
 
-Pour l’auto-hébergement, construisez le nœud avec `bun scripts/build-relay.mjs` ou `Dockerfile.relay`. Configurez `VARIN_RELAY_URL` avec `VARIN_RELAY_NODE_PROTOCOL=2` pour un seul nœud, ou `VARIN_RELAY_DIRECTORY_URL` pour plusieurs nœuds. L’association reste valable entre les nœuds d’un même service.
+Construisez le nœud avec `bun scripts/build-relay.mjs` ou `Dockerfile.relay`. Dans les paramètres d’accès à distance du Host, ajoutez l’adresse WSS du nœud ou le catalogue HTTPS et le code d’accès configuré. Les appareils associés peuvent changer de nœud.
 
 Le relais privé Varin (Private Relay) permet à vos appareils associés de joindre votre serveur depuis n’importe où — réseau cellulaire, Wi-Fi de café, autre ville — sans ouvrir de ports, sans configurer de tunnel et sans exposer votre machine à internet. Une fois le relais du serveur configuré et disponible, associez un appareil avec **Partout** dans [Connecter un appareil](/fr/connect-devices/) pour l’utiliser.
 

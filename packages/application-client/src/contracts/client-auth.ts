@@ -93,8 +93,7 @@ export interface RemoteClientRecord {
   deviceModel?: string | null;
   appVersion?: string | null;
   usesRelay?: boolean;
-  connectionAccess?: { scope: 'auto' | 'lan' | 'local' | 'public' | 'relay';
-    relayService?: import('../relay-directory.js').RelayServiceBinding; relayUrl?: string; peer?: boolean };
+  connectionAccess?: { scope: 'auto' | 'lan' | 'local' | 'public' | 'relay' };
   /** Transport that carried the device's most recent authenticated request. */
   lastTransport?: 'relay' | 'direct' | null;
 }
@@ -185,6 +184,6 @@ export interface ClientAuthAPI {
   cancelPairing(id: string): Promise<{ cancelled: boolean }>;
   // Direct transports the server can be reached on, for the create-device dialog.
   // LAN reflects the server's actual bind, independent of the UI origin.
-  // `relayAvailable` is false unless the server has a relay endpoint (VARIN_RELAY_URL).
-  getPairingTransports(): Promise<{ local: string | null; lan: string | null; lanListening?: boolean; external?: string | null; relayAvailable: boolean; officialRelayEnabled?: boolean }>;
+  // The Host reports the configured, enabled routes available for pairing.
+  getPairingTransports(): Promise<{ local: string | null; lan: string | null; lanListening?: boolean; external?: string | null; relayAvailable: boolean; relayEditable?: boolean; officialRelayEnabled?: boolean }>;
 }

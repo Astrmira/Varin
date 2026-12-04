@@ -5,22 +5,22 @@ import { WebSocket, WebSocketServer, type RawData } from 'ws';
 import { RelayNodeCloseCode } from '@varin/application-client/relay-directory';
 import { ENCRYPTED_FRAME_HEADER_BYTES, MAX_PLAINTEXT_FRAME_BYTES } from './e2ee.js';
 import { deriveServerId } from './signing-key.js';
+import { createRelayAdmission, registrationMessage, type RelayAdmissionRules } from './admission.js';
 
 const MAX_WIRE_MESSAGE = MAX_PLAINTEXT_FRAME_BYTES + ENCRYPTED_FRAME_HEADER_BYTES + 16;
 const ADMISSION_BYTES = 8 * MAX_WIRE_MESSAGE;
 const ADMISSION_MS = 30_000;
 const PING_INTERVAL_MS = 30_000;
-const RATE_INTERVAL_MS = 60_000;
 
-type Host = { control?: WebSocket; links: Map<string, Link>; draining: boolean; examined: number };
+type Host = { control?: WebSocket; links: Map<string, Link>; draining: boolean };
 type Direction = { source: WebSocket; target: WebSocket; queued: Frame[]; sending: boolean };
-type Frame = { direction: Direction; data: RawData; binary: boolean; bytes: number; signaling: boolean };
+type Frame = { direction: Direction; data: RawData; binary: boolean; bytes: number };
 type Link = {
-  client: WebSocket; data?: WebSocket; pendingData?: WebSocket; peerOnly: boolean; accepted: boolean; version: string;
+  client: WebSocket; data?: WebSocket; pendingData?: WebSocket; peerOnly: boolean; accepted: boolean;
   remaining: number; admissionTimer?: NodeJS.Timeout; clientDirection?: Direction; dataDirection?: Direction;
   openingFrame?: { data: RawData; bytes: number };
 };
-type Refusal = 'not_here' | 'draining' | 'capacity' | 'rate' | 'authentication' | 'admission_timeout' | 'admission_bytes';
+type Refusal = 'not_here' | 'draining' | 'capacity' | 'policy' | 'access_code' | 'authentication' | 'admission_timeout' | 'admission_bytes';
 
 function verifyHost(serverId: string, signature: unknown, publicKey: unknown, input: string): boolean {
   if (typeof publicKey !== 'string' || publicKey.length > 512 || typeof signature !== 'string' || signature.length !== 86) return false;
@@ -33,37 +33,26 @@ function verifyHost(serverId: string, signature: unknown, publicKey: unknown, in
 }
 
 export function attachRelayNode(server: Server, {
-  path = '/relay', requireAdmission = true, allowLegacyHost = false, maxBufferedBytes,
-  pendingPerHost = 32, upgradesPerMinute = 1200, registrationsPerMinute = 240,
-  drainMs = 120_000, bytesPerSecond, clientAddress = req => req.socket.remoteAddress ?? '',
+  path = '/relay', maxBufferedBytes, accessCodes, open, stun, drainMs = 120_000, rules,
 }: {
-  path?: string; requireAdmission?: boolean; allowLegacyHost?: boolean; maxBufferedBytes: number;
-  pendingPerHost?: number; upgradesPerMinute?: number; registrationsPerMinute?: number; drainMs?: number;
-  bytesPerSecond?: number; clientAddress?: (request: IncomingMessage) => string;
+  path?: string; maxBufferedBytes: number; drainMs?: number;
+  accessCodes?: string[]; open?: boolean; stun?: string; rules?: RelayAdmissionRules;
 }) {
-  for (const n of [maxBufferedBytes, pendingPerHost, upgradesPerMinute, registrationsPerMinute, drainMs, bytesPerSecond ?? 1]) {
-    if (!Number.isSafeInteger(n) || n <= 0) throw new Error('Invalid relay capacity configuration');
-  }
-  if (maxBufferedBytes < 2 * MAX_WIRE_MESSAGE) throw new Error('Invalid relay buffer budget');
+  if (!Number.isSafeInteger(maxBufferedBytes) || maxBufferedBytes < 2 * MAX_WIRE_MESSAGE
+    || !Number.isSafeInteger(drainMs) || drainMs <= 0) throw new Error('Invalid relay capacity configuration');
+  const admitHost = createRelayAdmission({ ...(accessCodes && { accessCodes }), ...(open !== undefined && { open }) });
   const wss = new WebSocketServer({ noServer: true, maxPayload: MAX_WIRE_MESSAGE, allowSynchronousEvents: false });
   const hosts = new Map<string, Host>();
   const live = new WeakSet<WebSocket>();
-  const rate = new Map<string, { interval: number; clients: number; hosts: number }>();
   const refusals: Partial<Record<Refusal, number>> = {};
-  const waiting = new Map<Host, Set<Direction>>();
-  const signalingBudget = Math.min(Math.floor(maxBufferedBytes / 2), 4 * ADMISSION_BYTES);
+  const waiting = new Set<Direction>();
+  // Each direction holds at most one read frame before pausing its socket.
   const maxLinks = Math.floor(maxBufferedBytes / (2 * MAX_WIRE_MESSAGE));
-  const maxPeerLinks = Math.max(1, Math.floor(signalingBudget / (2 * MAX_WIRE_MESSAGE)));
   let links = 0;
-  let peerLinks = 0;
-  let businessBytes = 0;
-  let signalingBytes = 0;
   let queuedBytes = 0;
+  let sendingBytes = 0;
   let forwardedBytes = 0;
-  let scheduled: NodeJS.Timeout | undefined;
-  let scheduledAt = 0;
-  let nextBusinessSend = 0;
-  let serviced = 0;
+  let scheduled: NodeJS.Immediate | undefined;
   let draining = false;
   let drainTimer: NodeJS.Timeout | undefined;
   let completeDrain: (() => void) | undefined;
@@ -80,105 +69,70 @@ export function attachRelayNode(server: Server, {
     socket.end(`HTTP/1.1 ${status}\r\nConnection: close\r\nContent-Length: 0\r\n\r\n`);
   };
 
-  function rejectClient(req: IncomingMessage, socket: Duplex, head: Buffer, version: string, reason: Refusal, code: number) {
+  function rejectClient(req: IncomingMessage, socket: Duplex, head: Buffer, reason: Refusal, code: number) {
     count(reason);
-    if (version !== '2') return rejectUpgrade(socket, '503 Service Unavailable');
     wss.handleUpgrade(req, socket, head, ws => {
       ws.on('error', () => ws.terminate());
       ws.close(code, reason);
     });
   }
 
-  function schedule(wait = 0) {
-    if (closed) return;
-    const at = Date.now() + wait;
-    if (scheduled) {
-      if (scheduledAt <= at) return;
-      clearTimeout(scheduled);
-    }
-    scheduledAt = at;
-    scheduled = setTimeout(pump, wait).unref();
+  function schedule() {
+    if (!closed && waiting.size && !scheduled) scheduled = setImmediate(pump).unref();
   }
 
   function pump() {
     scheduled = undefined;
-    const now = Date.now();
-    let nextDelay: number | undefined;
-    while (waiting.size) {
-      let candidate: { host: Host; frame: Frame } | undefined;
-      for (const [host, directions] of waiting) {
-        for (const direction of directions) {
-          const frame = direction.queued[0];
-          if (direction.sending || !frame) continue;
-          if (frame.signaling ? signalingBytes + frame.bytes > signalingBudget
-            : businessBytes + frame.bytes > maxBufferedBytes - signalingBudget) continue;
-          if (!frame.signaling && bytesPerSecond && nextBusinessSend > now) {
-            nextDelay = nextBusinessSend - now;
-            continue;
-          }
-          if (!candidate || (frame.signaling && !candidate.frame.signaling)
-            || frame.signaling === candidate.frame.signaling && host.examined < candidate.host.examined) candidate = { host, frame };
-        }
-      }
-      if (!candidate) break;
-      const { host, frame } = candidate;
-      const { direction, bytes, signaling } = frame;
+    for (const direction of waiting) {
+      const frame = direction.queued[0];
+      if (!frame || direction.sending) { waiting.delete(direction); continue; }
+      if (sendingBytes + frame.bytes > maxBufferedBytes) return;
+      waiting.delete(direction);
       direction.queued.shift();
-      queuedBytes -= bytes;
-      direction.sending = true;
-      if (signaling) signalingBytes += bytes;
-      else {
-        businessBytes += bytes;
-        serviced = Math.max(serviced, host.examined);
-        host.examined = serviced + bytes;
-        if (bytesPerSecond) nextBusinessSend = now + Math.ceil(bytes * 1000 / bytesPerSecond);
-      }
-      direction.target.send(frame.data, { binary: frame.binary }, error => {
-        direction.sending = false;
-        if (signaling) signalingBytes -= bytes;
-        else businessBytes -= bytes;
-        if (error) direction.source.terminate();
-        else {
-          forwardedBytes += bytes;
-          if (!direction.queued.length && direction.source.readyState === WebSocket.OPEN) direction.source.resume();
-        }
-        if (!direction.queued.length) unqueue(host, direction);
-        schedule();
-      });
+      queuedBytes -= frame.bytes;
+      send(frame);
     }
-    if (nextDelay !== undefined) schedule(nextDelay);
   }
 
-  function unqueue(host: Host, direction: Direction) {
-    const directions = waiting.get(host);
-    directions?.delete(direction);
-    if (!directions?.size) waiting.delete(host);
+  function send({ direction, data, binary, bytes }: Frame) {
+    direction.sending = true;
+    sendingBytes += bytes;
+    direction.target.send(data, { binary }, error => {
+      direction.sending = false;
+      sendingBytes -= bytes;
+      if (error) direction.source.terminate();
+      else {
+        forwardedBytes += bytes;
+        if (!direction.queued.length && direction.source.readyState === WebSocket.OPEN) direction.source.resume();
+      }
+      if (direction.queued.length) waiting.add(direction);
+      schedule();
+    });
   }
 
-  function forward(host: Host, link: Link, direction: Direction | undefined, data: RawData, binary: boolean) {
+  function forward(serverId: string, connectionId: string, link: Link, direction: Direction | undefined, data: RawData, binary: boolean) {
     if (!direction || direction.target.readyState !== WebSocket.OPEN) return;
     const bytes = Array.isArray(data) ? data.reduce((sum, part) => sum + part.length, 0) : data.byteLength;
-    const signaling = link.peerOnly || !link.accepted;
-    if (signaling && (link.remaining -= bytes) < 0) {
+    if ((link.peerOnly || !link.accepted) && (link.remaining -= bytes) < 0) {
       count('admission_bytes');
       link.client.close(4003, 'Pairing or device authorization required');
       return;
     }
+    if (rules?.frame?.({ serverId, connectionId, bytes, admitted: link.accepted, fromHost: direction === link.dataDirection }) === false) {
+      count('policy');
+      link.client.close(4003, 'Relay access refused');
+      return;
+    }
     direction.source.pause();
-    direction.queued.push({ direction, data, binary, bytes, signaling });
+    const frame = { direction, data, binary, bytes };
+    if (!waiting.size && !direction.sending && sendingBytes + bytes <= maxBufferedBytes) {
+      send(frame);
+      return;
+    }
+    direction.queued.push(frame);
     queuedBytes += bytes;
-    const directions = waiting.get(host) ?? new Set();
-    directions.add(direction);
-    waiting.set(host, directions);
-    if (!direction.sending) schedule();
-  }
-
-  function attemptRate(req: IncomingMessage, control: boolean) {
-    const address = clientAddress(req);
-    const interval = Math.floor(Date.now() / RATE_INTERVAL_MS);
-    let counter = rate.get(address);
-    if (counter?.interval !== interval) rate.set(address, counter = { interval, clients: 0, hosts: 0 });
-    return control ? ++counter.hosts <= registrationsPerMinute : ++counter.clients <= upgradesPerMinute;
+    if (!direction.sending) waiting.add(direction);
+    schedule();
   }
 
   function beginHostDrain(owner: Host) {
@@ -186,7 +140,7 @@ export function attachRelayNode(server: Server, {
     tell(owner.control, { type: 'draining' });
     for (const link of owner.links.values()) {
       if (!link.accepted || link.peerOnly) link.client.close(RelayNodeCloseCode.Draining, 'draining');
-      else if (link.version === '2') tell(link.client, { type: 'relay.draining' });
+      else tell(link.client, { type: 'relay.draining' });
     }
   }
 
@@ -201,36 +155,23 @@ export function attachRelayNode(server: Server, {
     if (url.pathname !== path) return rejectUpgrade(socket, '404 Not Found');
     const control = role === 'host-control' && !connectionId;
     const data = role === 'host-data' && !!connectionId;
-    if ((version !== '1' && version !== '2') || !/^[\w-]{43}$/.test(serverId) || (!control && !data && role !== 'client')) {
+    if (version !== '2') return rejectUpgrade(socket, '426 Upgrade Required');
+    if (!/^[\w-]{43}$/.test(serverId) || (!control && !data && role !== 'client')) {
       return rejectUpgrade(socket, '400 Bad Request');
     }
     const owner = hosts.get(serverId);
     const peerOnly = url.searchParams.get('purpose') === 'peer';
     if (role === 'client') {
-      if (!attemptRate(req, false)) { count('rate'); return rejectUpgrade(socket, '429 Too Many Requests'); }
-      if (draining || owner?.draining) return rejectClient(req, socket, head, version, 'draining', RelayNodeCloseCode.Draining);
-      if (!owner || owner.control?.readyState !== WebSocket.OPEN) return rejectClient(req, socket, head, version, 'not_here', RelayNodeCloseCode.NotRegistered);
-      const pending = [...owner.links.values()].filter(link => !link.accepted).length;
-      const full = peerOnly ? peerLinks >= maxPeerLinks : links - peerLinks >= maxLinks
-        || queuedBytes + businessBytes + signalingBytes >= maxBufferedBytes;
-      if (full || pending >= pendingPerHost) {
-        return rejectClient(req, socket, head, version, 'capacity', RelayNodeCloseCode.Capacity);
+      if (draining || owner?.draining) return rejectClient(req, socket, head, 'draining', RelayNodeCloseCode.Draining);
+      if (!owner || owner.control?.readyState !== WebSocket.OPEN) return rejectClient(req, socket, head, 'not_here', RelayNodeCloseCode.NotRegistered);
+      if (rules?.device?.({ serverId, request: req, signaling: peerOnly }) === false) return rejectClient(req, socket, head, 'policy', 4003);
+      if (links >= maxLinks || queuedBytes + sendingBytes >= maxBufferedBytes) {
+        return rejectClient(req, socket, head, 'capacity', RelayNodeCloseCode.Capacity);
       }
     }
-    if (control && (draining || !attemptRate(req, true))) {
-      count(draining ? 'draining' : 'rate');
-      return rejectUpgrade(socket, draining ? '503 Service Unavailable' : '429 Too Many Requests');
-    }
+    if (control && draining) return rejectUpgrade(socket, '503 Service Unavailable');
     const link = data ? owner?.links.get(connectionId) : undefined;
     if (data && (!link || link.data || link.pendingData || owner?.draining)) return rejectUpgrade(socket, '404 Not Found');
-    if (role !== 'client' && version === '1') {
-      const ts = Number(url.searchParams.get('ts'));
-      if (!allowLegacyHost || !Number.isSafeInteger(ts) || Math.abs(Date.now() - ts) > RATE_INTERVAL_MS
-        || !verifyHost(serverId, url.searchParams.get('sig'), url.searchParams.get('pk'), `${ts}.${serverId}.${role}.${connectionId}`)) {
-        count('authentication');
-        return rejectUpgrade(socket, '401 Unauthorized');
-      }
-    }
 
     wss.handleUpgrade(req, socket, head, ws => {
       ws.on('error', () => ws.terminate());
@@ -238,10 +179,9 @@ export function attachRelayNode(server: Server, {
       ws.on('pong', () => live.add(ws));
       if (role === 'client' && owner) {
         const id = crypto.randomUUID();
-        const next: Link = { client: ws, peerOnly, version, accepted: !requireAdmission && !peerOnly, remaining: ADMISSION_BYTES };
+        const next: Link = { client: ws, peerOnly, accepted: false, remaining: ADMISSION_BYTES };
         owner.links.set(id, next);
         links++;
-        if (peerOnly) peerLinks++;
         if (!next.accepted) {
           next.admissionTimer = setTimeout(() => {
             count('admission_timeout');
@@ -249,7 +189,7 @@ export function attachRelayNode(server: Server, {
           }, ADMISSION_MS).unref();
         }
         ws.on('message', (bytes, binary) => {
-          if (next.clientDirection) { forward(owner, next, next.clientDirection, bytes, binary); return; }
+          if (next.clientDirection) { forward(serverId, id, next, next.clientDirection, bytes, binary); return; }
           // Keep the first ClientHello while the Host is opening its data leg.
           // Its later retries do not add to the pre-admission queue.
           if (binary || next.openingFrame) return;
@@ -263,11 +203,10 @@ export function attachRelayNode(server: Server, {
           for (const direction of [next.clientDirection, next.dataDirection]) {
             if (!direction) continue;
             for (const frame of direction.queued.splice(0)) queuedBytes -= frame.bytes;
-            unqueue(owner, direction);
+            waiting.delete(direction);
           }
           owner.links.delete(id);
           links--;
-          if (peerOnly) peerLinks--;
           next.data?.close(1001, 'Client disconnected');
           next.pendingData?.terminate();
           tell(owner.control, { type: 'disconnected', connectionId: id });
@@ -281,7 +220,7 @@ export function attachRelayNode(server: Server, {
       const register = () => {
         if (control) {
           if (draining) return ws.close(RelayNodeCloseCode.Draining, 'draining');
-          const active = hosts.get(serverId) ?? { links: new Map<string, Link>(), draining: false, examined: serviced };
+          const active = hosts.get(serverId) ?? { links: new Map<string, Link>(), draining: false };
           hosts.set(serverId, active);
           const previous = active.control;
           active.control = ws;
@@ -289,7 +228,7 @@ export function attachRelayNode(server: Server, {
           previous?.close(4001, 'Control replaced');
           tell(ws, { type: 'sync', connectionIds: [...active.links.keys()],
             peerConnectionIds: [...active.links].filter(([, stream]) => stream.peerOnly).map(([id]) => id),
-            ...(requireAdmission ? { admission: 'host-v1' } : {}) });
+            admission: 'host-v1', ...(stun ? { stun } : {}) });
           ws.on('message', (raw, binary) => {
             if (binary || active.control !== ws) return;
             try {
@@ -316,18 +255,17 @@ export function attachRelayNode(server: Server, {
         link.data = ws;
         link.clientDirection = { source: link.client, target: ws, queued: [], sending: false };
         link.dataDirection = { source: ws, target: link.client, queued: [], sending: false };
-        if (version === '2') tell(ws, { type: 'registered' });
-        ws.on('message', (bytes, binary) => forward(owner, link, link.dataDirection, bytes, binary));
+        tell(ws, { type: 'registered' });
+        ws.on('message', (bytes, binary) => forward(serverId, connectionId, link, link.dataDirection, bytes, binary));
         ws.on('close', () => link.client.close(1001, 'Host disconnected'));
         if (link.openingFrame) {
           const { data: hello, bytes } = link.openingFrame;
           delete link.openingFrame;
           queuedBytes -= bytes;
-          forward(owner, link, link.clientDirection, hello, false);
+          forward(serverId, connectionId, link, link.clientDirection, hello, false);
         }
       };
 
-      if (version === '1') { register(); return; }
       if (link) link.pendingData = ws;
       const nonce = crypto.randomBytes(32).toString('base64url');
       const timer = setTimeout(() => ws.terminate(), ADMISSION_MS).unref();
@@ -339,8 +277,13 @@ export function attachRelayNode(server: Server, {
         clearTimeout(timer);
         if (link?.pendingData === ws) delete link.pendingData;
         try {
-          const auth = binary ? null : JSON.parse(raw.toString()) as { type?: string; pk?: string; sig?: string };
-          if (auth?.type === 'register' && verifyHost(serverId, auth.sig, auth.pk, `varin-relay-node-v2.${nonce}.${serverId}.${role}.${connectionId}`)) {
+          const auth = binary ? null : JSON.parse(raw.toString()) as { type?: string; pk?: string; sig?: string; proof?: string };
+          const message = registrationMessage(nonce, serverId, role, connectionId);
+          if (auth?.type === 'register' && verifyHost(serverId, auth.sig, auth.pk, message)) {
+            if (!admitHost(auth.proof, message)) { count('access_code'); ws.close(4003, 'access_code'); return; }
+            if (rules?.host?.({ serverId, request: req, role: control ? 'host-control' : 'host-data', connectionId }) === false) {
+              count('policy'); ws.close(4003, 'policy'); return;
+            }
             register();
             return;
           }
@@ -353,8 +296,6 @@ export function attachRelayNode(server: Server, {
   };
   server.on('upgrade', upgrade);
   const heartbeat = setInterval(() => {
-    const interval = Math.floor(Date.now() / RATE_INTERVAL_MS);
-    for (const [address, entry] of rate) if (entry.interval !== interval) rate.delete(address);
     for (const ws of wss.clients) {
       if (ws.isPaused) continue;
       if (!live.delete(ws)) ws.terminate();
@@ -366,7 +307,7 @@ export function attachRelayNode(server: Server, {
     if (closed) return;
     closed = true;
     clearInterval(heartbeat);
-    clearTimeout(scheduled);
+    clearImmediate(scheduled);
     clearTimeout(drainTimer);
     server.off('upgrade', upgrade);
     for (const socket of wss.clients) socket.terminate();
@@ -398,7 +339,7 @@ export function attachRelayNode(server: Server, {
       }
     }
     return { registeredHosts: online, sockets: wss.clients.size, connections: { admitted, pending, signaling },
-      bufferedBytes: queuedBytes + businessBytes + signalingBytes, forwardedBytes,
+      bufferedBytes: queuedBytes + sendingBytes, forwardedBytes,
       capacityRefusals: refusals.capacity ?? 0, refusals: { ...refusals }, draining };
   } });
 }

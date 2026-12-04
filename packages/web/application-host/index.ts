@@ -370,7 +370,6 @@ import { createPreviewProxyRuntime } from './lib/preview/proxy-runtime.js';
 import { attachRealtimeProxy } from './lib/realtime-proxy.js';
 import { attachObservations } from './lib/observations.js';
 import { createRelayService } from './lib/relay/service.js';
-import { resolveRelayEndpoint } from './lib/relay/endpoint.js';
 import { createRelayHostLock } from './lib/relay/host-lock.js';
 
 import { createScheduledTasksRuntime } from './lib/scheduled-tasks/runtime.js';
@@ -792,7 +791,9 @@ async function startHost(
   const publishVarinEvent = uiEvents.varinStream.publish;
   let isNativeThreadLive: (identity: { threadId: string; branchId: string }) => Promise<boolean> = async () => false;
   const clientSurfaceBridge = createClientSurfaceBridge({ writeSseEvent, isThreadLive: identity => isNativeThreadLive(identity) });
-  const remoteClientAuthRuntime = createRemoteClientAuthRuntime({ fsPromises, path, crypto, storePath: REMOTE_CLIENTS_FILE_PATH });
+  let relayServiceInstance: ReturnType<typeof createRelayService> | null = null;
+  const remoteClientAuthRuntime = createRemoteClientAuthRuntime({ fsPromises, path, crypto, storePath: REMOTE_CLIENTS_FILE_PATH,
+    isRelayConnection: id => relayServiceInstance?.isRelayConnection(id) === true });
   resources.own("remoteClientAuthRuntime.dispose", () => remoteClientAuthRuntime.dispose());
   const clientPairingRuntime = createClientPairingRuntime({ fsPromises, path, crypto, storePath: CLIENT_PAIRING_SESSIONS_FILE_PATH, remoteClientAuthRuntime });
   let botCalendarScopes: () => Promise<Array<{ id: string; path: string }>> = async () => [];
@@ -978,10 +979,8 @@ async function startHost(
   let externalIngressError: string | undefined;
   let ingressActivation = 0;
   const serverStartedAt = new Date().toISOString();
-  type RelayService = ReturnType<typeof createRelayService>;
   type TunnelRuntimeContext = ReturnType<typeof attachLegacyTunnel>;
   const tunnelAuthController = createTunnelAuth();
-  let relayServiceInstance: RelayService | null = null;
   let tunnelRuntimeContext: TunnelRuntimeContext | null = null;
   let kernelClient: KernelClient | null = null;
   let ready = false;
@@ -997,8 +996,9 @@ async function startHost(
     catch { return false; }
   };
   const canManageRelay = async (request: Request) => {
-    if (!await isRequestOriginAllowed(request)) return false;
+    if ((request.method !== 'GET' || request.headers.origin) && !await isRequestOriginAllowed(request)) return false;
     const auth = await uiAuthController?.resolveRequestAuth(request, { allowUrlToken: false });
+    if (auth?.type === 'client' && !hasHostConnectionAccess(auth, 'configuration')) return false;
     if (typeof auth?.principalId === 'string') return hostPrincipals().isOwner(auth.principalId);
     return uiAuthController?.enabled === false && isDirectLocalAccessControl(request);
   };
@@ -1053,11 +1053,10 @@ async function startHost(
     getRelayPairingCandidate: async (pairingOptions) => relayServiceInstance
       ? pairingOptions?.ensureEnabled
         ? relayServiceInstance.ensureEnabledForPairing()
-        : relayServiceInstance.getPairingCandidate()
+        : relayServiceInstance.getPairingCandidate(pairingOptions?.includeOffline)
       : null,
     reconcileRelay: () => relayServiceInstance?.reconcile() ?? Promise.resolve(),
-    requiredRelay: id => relayServiceInstance?.requiredRelay(id),
-    getAccessibleRelayEndpoint: async () => relayServiceInstance?.accessibleEndpoint(),
+    isRelayConnection: id => relayServiceInstance?.isRelayConnection(id) === true,
     onDeviceConnectionAccessChanged: id => relayServiceInstance?.revokeDevice(id),
     canManageDeviceConnectionAccess: canManageRelay,
     getPairingTransports: resolvePairingTransports,
@@ -3448,21 +3447,27 @@ async function startHost(
     readSettingsFromDisk,
     updateSettingsOnDisk,
     getLocalPort: () => tunnelRuntimeContext.getActivePort(),
-    resolveEndpoint: () => constrainedEgress ? { state: 'missing' } : resolveRelayEndpoint(),
+    credentials: serviceCredentials,
+    disabled: constrainedEgress || gatewayOnly,
+    deployment: deployment?.relay,
+    affectedDevices: async () => (await remoteClientAuthRuntime.listClients()).filter(client => !client.revokedAt
+      && (!client.expiresAt || Date.parse(client.expiresAt) > Date.now())
+      && (client.connectionAccess?.scope === 'relay' || client.connectionAccess?.scope === 'auto'))
+      .map(({ id, label }) => ({ id, label })),
     authenticateDevice: async token => (await remoteClientAuthRuntime.authenticateBearerToken(token))?.client,
-    canManageOfficial: canManageRelay,
+    canManage: canManageRelay,
     hostLock: createRelayHostLock({
       lockFilePath: path.join(VARIN_DATA_DIR, 'relay-host.lock'),
       fs,
       process,
     }),
-    hasRelayDemand: async (requiredRelay) => {
+    hasRelayDemand: async () => {
       // A failed store read is unknown demand, not evidence that no device uses
       // the relay. Keep the current lifecycle state until both stores can be
       // read reliably; either affirmative result still wins immediately.
       const [pending, paired] = await Promise.allSettled([
-        clientPairingRuntime.hasActiveRelaySession(requiredRelay),
-        remoteClientAuthRuntime.hasActiveRelayClients(requiredRelay),
+        clientPairingRuntime.hasActiveRelaySession(),
+        remoteClientAuthRuntime.hasActiveRelayClients(),
       ]);
       if (pending.status === 'fulfilled' && pending.value) return true;
       if (paired.status === 'fulfilled' && paired.value) return true;

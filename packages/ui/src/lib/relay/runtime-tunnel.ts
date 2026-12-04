@@ -18,6 +18,10 @@ let failover: AbortController | null = null;
 let tried: RelayTunnelClient | null = null;
 let removePeerListener: (() => void) | undefined;
 let removeRelayListener: (() => void) | undefined;
+let failoverRoutes: RelayRuntimeDescriptor[] | null = null;
+export function setRelayFailoverRoutes(routes: RelayRuntimeDescriptor[]) { failoverRoutes = routes; }
+export const getRuntimeRelayName = () => activeDescriptor?.entryName ?? null;
+export const getRuntimeRelayUrl = () => activeDescriptor?.relayUrl ?? null;
 const retiring = new Set<RelayTunnelClient>();
 const routeListeners = new Set<() => void>();
 const relayFailoverListeners = new Set<() => void>();
@@ -80,11 +84,15 @@ function scheduleUpgrade() { queueMicrotask(upgradeRoute); }
 function replaceRelay(tunnel: RelayTunnelClient) {
   const descriptor = activeDescriptor;
   const token = getRuntimeBearerTokenSync();
-  if (!descriptor?.directoryUrl || !token || failover) return false;
+  if (failover) return true;
+  if (!descriptor || !token) return false;
+  const { grant: _grant, ...saved } = descriptor;
+  const known = (failoverRoutes ?? [saved]).filter(route => route.serverId === saved.serverId
+    && route.hostEncPubJwk.x === saved.hostEncPubJwk.x && route.hostEncPubJwk.y === saved.hostEncPubJwk.y);
+  if (!known.some(route => route.directoryUrl || route.relayUrl !== descriptor.relayUrl)) return false;
   const attempt = new AbortController();
   failover = attempt;
-  const { grant: _grant, ...saved } = descriptor;
-  void probeRelayRoutes([saved], saved.serverId, attempt.signal, async (route, signal) => {
+  void probeRelayRoutes(known, saved.serverId, attempt.signal, async (route, signal) => {
     const candidate = createRelayTunnelClient(route);
     try {
       const response = await candidate.fetch('/auth/session', { headers: { Authorization: `Bearer ${token}` },
@@ -121,7 +129,6 @@ const descriptorsEqual = (a: RelayRuntimeDescriptor, b: RelayRuntimeDescriptor):
   a.relayUrl === b.relayUrl &&
   a.serverId === b.serverId &&
   a.relayKind === b.relayKind &&
-  a.nodeProtocol === b.nodeProtocol &&
   a.grant === b.grant &&
   JSON.stringify(a.hostEncPubJwk) === JSON.stringify(b.hostEncPubJwk);
 
@@ -132,9 +139,10 @@ export const getActiveRelayDescriptor = (): Omit<RelayRuntimeDescriptor, 'grant'
     relayUrl: activeDescriptor.relayUrl,
     serverId: activeDescriptor.serverId,
     ...(activeDescriptor.relayKind ? { relayKind: activeDescriptor.relayKind } : {}),
-    ...(activeDescriptor.nodeProtocol ? { nodeProtocol: activeDescriptor.nodeProtocol } : {}),
     ...(activeDescriptor.directoryUrl ? { directoryUrl: activeDescriptor.directoryUrl } : {}),
-    ...(activeDescriptor.relayService ? { relayService: { ...activeDescriptor.relayService } } : {}),
+    ...(activeDescriptor.entryId ? { entryId: activeDescriptor.entryId } : {}),
+    ...(activeDescriptor.entryName ? { entryName: activeDescriptor.entryName } : {}),
+    ...(activeDescriptor.entryOrder !== undefined ? { entryOrder: activeDescriptor.entryOrder } : {}),
     ...(activeDescriptor.region ? { region: activeDescriptor.region } : {}),
     ...(activeDescriptor.nodeId ? { nodeId: activeDescriptor.nodeId } : {}),
     hostEncPubJwk: { ...activeDescriptor.hostEncPubJwk },
@@ -214,5 +222,6 @@ export const deactivateRelayTunnel = (): void => {
   retiring.clear();
   activeTunnel = null;
   activeDescriptor = null;
+  failoverRoutes = null;
   routeChanged();
 };

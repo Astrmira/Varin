@@ -58,7 +58,7 @@ const sanitizeRequestHeaders = (headers: unknown): Record<string, string> | unde
 /** Display-only pseudo-URL for a relay host (never fetched). */
 export const relayHostDisplayUrl = (serverId: string): string => `relay://${serverId}`;
 
-const parseHostRelay = (value: unknown): DesktopHostRelay | null => {
+export const parseHostRelay = (value: unknown): DesktopHostRelay | null => {
   if (!isRecord(value)) return null;
   const relayUrl = readString(value, 'relayUrl') || readString(value, 'relay_url');
   const serverId = readString(value, 'serverId') || readString(value, 'server_id');
@@ -178,7 +178,8 @@ export const importDesktopHostPairing = async (
     clientToken: device.token,
     ...(payload.serverId ? { serverId: payload.serverId } : {}),
     ...(device.principalId ? { principalId: device.principalId } : {}),
-    ...(relay ? { relay } : {}),
+    ...(relay && { relay }),
+    ...(relays.length > 1 && { relayRoutes: relays.map(parseHostRelay).filter((route): route is DesktopHostRelay => Boolean(route)) }),
   };
   return {
     hostId,
@@ -316,6 +317,8 @@ const parseHost = (value: unknown): DesktopHost | null => {
   const principalId = readString(value, 'principalId');
   const requestHeaders = sanitizeRequestHeaders(value.requestHeaders);
   const relay = parseHostRelay(value.relay);
+  const relayRoutes = Array.isArray(value.relayRoutes) ? value.relayRoutes.map(parseHostRelay)
+    .filter((route): route is DesktopHostRelay => Boolean(route)) : [];
   if (!id || !label || !url) return null;
   return {
     id,
@@ -326,7 +329,7 @@ const parseHost = (value: unknown): DesktopHost | null => {
     ...(serverId ? { serverId } : {}),
     ...(principalId ? { principalId } : {}),
     ...(requestHeaders ? { requestHeaders } : {}),
-    ...(relay ? { relay } : {}),
+    ...(relay ? { relay } : {}), ...(relayRoutes.length && { relayRoutes }),
   };
 };
 
@@ -500,10 +503,11 @@ export const probeRelayDesktopHost = async (
   // With `keepTunnel`, an 'ok' probe RETURNS its live tunnel (the caller owns
   // it — typically adopting it as the runtime tunnel, skipping a second
   // WebSocket connect + E2EE handshake); every other outcome closes it.
-  options?: { keepTunnel?: boolean; clientToken?: string | null; requestHeaders?: Record<string, string> | null },
+  options?: { routes?: DesktopHostRelay[] | undefined; keepTunnel?: boolean; clientToken?: string | null; requestHeaders?: Record<string, string> | null },
 ): Promise<HostProbeResult & { tunnel?: ReturnType<typeof createRelayTunnelClient>; relay?: DesktopHostRelay }> => {
   let auth: HostProbeResult | undefined;
-  const result = await probeRelayRoutes([relay], relay.serverId, AbortSignal.timeout(3 * RELAY_PROBE_TIMEOUT_MS), async (route, signal) => {
+  const result = await probeRelayRoutes([...(options?.routes ?? []), relay].filter(route => route.serverId === relay.serverId
+    && route.hostEncPubJwk.x === relay.hostEncPubJwk.x && route.hostEncPubJwk.y === relay.hostEncPubJwk.y), relay.serverId, AbortSignal.timeout(3 * RELAY_PROBE_TIMEOUT_MS), async (route, signal) => {
     const tunnel = createRelayTunnelClient(route);
     const startedAt = Date.now();
     let keep = false;

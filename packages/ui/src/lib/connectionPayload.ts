@@ -1,5 +1,5 @@
 import type { RelayRuntimeDescriptor } from '@varin/application-client';
-import { readRelayRouteMetadata } from '@varin/application-client/relay-directory';
+import { expandPairingRoutes, packPairingRoutes, readRelayRouteMetadata } from '@varin/application-client/relay-directory';
 
 export type ClientConnectionPayload = {
   v: 1;
@@ -211,7 +211,7 @@ const normalizePairingPayload = (value: unknown, allowExpired = false): PairingC
   const secret = typeof record.secret === 'string' ? record.secret.trim() : '';
   if (!pairingId || !secret) return null;
   const candidates = Array.isArray(record.candidates)
-    ? record.candidates.map(normalizePairingCandidate).filter((candidate): candidate is PairingEndpointCandidate => Boolean(candidate))
+    ? expandPairingRoutes(record).map(normalizePairingCandidate).filter((candidate): candidate is PairingEndpointCandidate => Boolean(candidate))
     : [];
   if (candidates.length === 0) return null;
   const expiresAt = typeof record.expiresAt === 'string' && record.expiresAt.trim() ? record.expiresAt.trim() : undefined;
@@ -250,7 +250,7 @@ export const encodePairingConnectionPayload = (payload: PairingConnectionPayload
   if (!normalized) throw new Error('Invalid pairing connection payload');
   const params = new URLSearchParams();
   params.set('v', '2');
-  params.set('p', base64UrlEncode(JSON.stringify(normalized)));
+  params.set('p', base64UrlEncode(JSON.stringify(packPairingRoutes(normalized))));
   return `varin://connect?${params.toString()}`;
 };
 

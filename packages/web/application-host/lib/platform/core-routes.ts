@@ -3,10 +3,8 @@ import type expressModule from 'express';
 import type { VarinAuthenticatedClient, VarinRequestAuthContext } from '../client-auth/request-context.js';
 import { BROWSER_PAIRING_PATH, BROWSER_PAIRING_REDEEM_PATH, createBrowserPairingPage, buildBrowserPairingUrl } from '../client-auth/browser-pairing.js';
 import { getExternalIngress } from './public-ingress.js';
-import { isRelayUnavailableError } from '../relay/endpoint.js';
 import { isLoopbackBindHost } from '../security/bind-host.js';
-import { readRelayService } from '@varin/application-client/relay-directory';
-import { readConnectionAccess, relayAccessAllows, type ConnectionScope, type RelayAccessRoute } from '../client-auth/connection-access.js';
+import { allowsRelay, readConnectionAccess, type ConnectionScope } from '../client-auth/connection-access.js';
 
 type TunnelAuthController = ReturnType<typeof import('./tunnel-auth.js').createTunnelAuth>;
 type UiAuthController = ReturnType<typeof import('../ui-auth/ui-auth.js').createUiAuth>;
@@ -34,9 +32,8 @@ export interface AuthAccessDependencies {
   getExternalAccessOrigin?(): string | null;
   getDirectCandidateUrls?(request: Request): string[];
   getPairingTransports?(request: Request): unknown;
-  getRelayPairingCandidate?(options: { ensureEnabled: boolean }): Promise<Record<string, unknown> | Record<string, unknown>[] | null>;
-  requiredRelay?(connectionId: unknown): RelayAccessRoute | undefined;
-  getAccessibleRelayEndpoint?(): Promise<RelayAccessRoute | undefined>;
+  getRelayPairingCandidate?(options: { ensureEnabled: boolean; includeOffline?: boolean }): Promise<Record<string, unknown> | Record<string, unknown>[] | null>;
+  isRelayConnection?(connectionId: unknown): boolean;
   onDeviceConnectionAccessChanged?(id: string): void;
   canManageDeviceConnectionAccess?(req: Request): Promise<boolean>;
   getServerId?(): Promise<string | null>;
@@ -360,8 +357,7 @@ export const registerAuthAndAccessRoutes = (app: Express, rawDependencies: unkno
     // hostEncPubJwk, priority }) when the host relay is enabled, else null.
     // Injected lazily because the relay service is constructed after these routes.
     getRelayPairingCandidate = async () => null,
-    requiredRelay = () => undefined,
-    getAccessibleRelayEndpoint = async () => undefined,
+    isRelayConnection = () => false,
     onDeviceConnectionAccessChanged = () => {},
     canManageDeviceConnectionAccess = async () => false,
     // Re-evaluate the relay lifecycle after pairing/device changes.
@@ -670,9 +666,8 @@ export const registerAuthAndAccessRoutes = (app: Express, rawDependencies: unkno
           }
         }
       } catch (error) {
-        // A link that asked for the relay must not silently go out without it.
-        if (includeRelay === true) throw error;
-        // Otherwise a relay status failure must not break direct pairing.
+        // Direct fallback remains available when this is an automatic invitation.
+        if (scope === 'relay' || !includeDirect) throw error;
       }
     }
     return candidates;
@@ -917,10 +912,8 @@ export const registerAuthAndAccessRoutes = (app: Express, rawDependencies: unkno
       if (!await canManageDeviceConnectionAccess(req)) return res.status(403).json({ error: 'Host owner required' });
       const scope = req.body?.scope;
       if (scope !== 'auto' && scope !== 'lan' && scope !== 'relay') return res.status(400).json({ error: 'Unknown connection scope' });
-      const relay = scope === 'lan' ? undefined : await getAccessibleRelayEndpoint();
-      if (scope !== 'lan' && !relay) return res.status(409).json({ error: 'Enable a relay before allowing external access' });
       const client = await remoteClientAuthRuntime.updateConnectionAccess(req.params.id!, context.principalId,
-        { scope, ...(relay ? { relayService: relay.service, ...(scope === 'auto' ? { peer: true } : {}) } : {}) });
+        { scope });
       if (!client) return res.status(404).json({ error: 'Paired device not found' });
       res.json({ client });
       onDeviceConnectionAccessChanged(client.id);
@@ -981,26 +974,25 @@ export const registerAuthAndAccessRoutes = (app: Express, rawDependencies: unkno
           scope: req.body?.scope,
         });
       } catch (error) {
-        if (isRelayUnavailableError(error)) {
-          res.status(409).json({ error: error.message, code: error.code });
-          return;
-        }
         res.status(503).json({ error: `The relay could not be prepared for this link: ${error instanceof Error && error.message ? error.message : 'unknown error'}` });
         return;
       }
-      if ((includeLanCandidates || req.body?.scope) && candidates.length === 0) {
+      if ((includeLanCandidates || req.body?.scope || req.body?.includeDirect === false) && candidates.length === 0) {
         return res.status(409).json({ error: 'No address is available for the selected pairing scope' });
       }
       const usesRelay = candidates.some((candidate) => candidate.type === 'relay');
-      const relay = candidates.find(candidate => candidate.type === 'relay');
-      const scope = (req.body?.scope ?? (req.body?.includeDirect === false ? 'relay' : 'auto')) as ConnectionScope;
+      if (req.body?.requireRelay === true && !usesRelay) return res.status(409).json({ error: 'No relay node is available' });
+      const requested = req.body?.scope;
+      const scope: ConnectionScope = requested === 'local' || requested === 'lan' || requested === 'public' || requested === 'relay'
+        ? requested : req.body?.includeDirect === false ? 'relay'
+          : usesRelay ? 'auto' : candidates.some(candidate => candidate.type === 'tunnel') ? 'public' : 'lan';
       const result = await clientPairingRuntime.createPairingSession({
         ...(authContext.principalId ? { principalId: authContext.principalId } : {}),
         label: req.body?.label,
         allowedClientKinds: req.body?.allowedClientKinds,
         createdByClientId: clientIdFromAuthContext(authContext),
         usesRelay,
-        connectionAccess: readConnectionAccess({ scope, relayService: relay?.relayService, relayUrl: relay?.relayUrl, peer: scope === 'auto' && usesRelay }),
+        connectionAccess: { scope },
       });
       void reconcileRelay();
       res.setHeader('Cache-Control', 'no-store');
@@ -1043,17 +1035,13 @@ export const registerAuthAndAccessRoutes = (app: Express, rawDependencies: unkno
       if (external && (!access || access.scope === 'auto' || access.scope === 'public') && !candidates.some(candidate => 'url' in candidate && candidate.url === external)) {
         candidates.push({ type: 'tunnel', url: external, priority: 20 });
       }
-      try {
-        const relay = await getRelayPairingCandidate({ ensureEnabled: false });
-        for (const candidate of [relay].flat()) {
-          if (!candidate) continue;
-          const service = readRelayService(candidate.relayService);
-          if (access
-            ? (service && typeof candidate.relayUrl === 'string' ? relayAccessAllows(access, { service, url: candidate.relayUrl }) : candidate.relayUrl === access.relayUrl)
-            : candidate.relayKind !== 'official' && (client === null || client.usesRelay === true)) candidates.push(candidate);
+      if (!client || allowsRelay(access)) {
+        try {
+          const relay = await getRelayPairingCandidate({ ensureEnabled: false, includeOffline: true });
+          for (const candidate of [relay].flat()) if (candidate) candidates.push(candidate);
+        } catch {
+          // Relay status failure must not break the direct-candidate refresh.
         }
-      } catch {
-        // Relay status failure must not break the direct-candidate refresh.
       }
       let serverId = null;
       try {
@@ -1064,7 +1052,7 @@ export const registerAuthAndAccessRoutes = (app: Express, rawDependencies: unkno
       }
       res.setHeader('Cache-Control', 'no-store');
       res.json({ label: getServerLabel(), ...(serverId ? { serverId } : {}), candidates,
-        ...(access ? { connectionScope: access.scope, authorizedRelayService: access.relayService ?? null, authorizedRelayUrl: access.relayUrl ?? null } : {}) });
+        ...(access ? { connectionScope: access.scope } : {}) });
     });
   });
 
@@ -1111,7 +1099,7 @@ export const registerAuthAndAccessRoutes = (app: Express, rawDependencies: unkno
       }
       if (req.body?.clientKind === 'browser') return res.status(400).json({ error: 'Use the same-origin browser pairing page' });
       const result = await clientPairingRuntime.redeemPairingSession({
-        requiredRelay: requiredRelay(req.headers['x-varin-relay-connection']),
+        overRelay: isRelayConnection(req.headers['x-varin-relay-connection']),
         pairingId: req.body?.pairingId,
         secret: req.body?.secret,
         clientLabel: req.body?.clientLabel,

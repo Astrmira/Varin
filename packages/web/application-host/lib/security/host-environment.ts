@@ -2,13 +2,14 @@
 // children such as Git hooks, SDK subprocesses and shell commands.
 const serviceVariables = new Set([
   'VARIN_LOCAL_SUPERVISOR_LAUNCH_ID',
+  'VARIN_RELAY_NODES', 'VARIN_RELAY_ACCESS_CODE',
   'VARIN_UI_PASSWORD', 'VARIN_UI_USERNAME', 'VARIN_JWT_SECRET', 'VARIN_TUNNEL_TOKEN', 'NGROK_AUTHTOKEN',
   'VARIN_APNS_P8', 'VARIN_APNS_P8_PATH', 'VARIN_EXPO_ACCESS_TOKEN', 'EXPO_ACCESS_TOKEN',
 ]);
 
 export function isHostPrivateVariable(name: string): boolean {
   const key = process.platform === 'win32' ? name.toUpperCase() : name;
-  return serviceVariables.has(key) || /^VARIN_FRP_TOKEN(?:_[A-Z0-9_]+)?$/u.test(key);
+  return serviceVariables.has(key) || /^VARIN_RELAY_ACCESS_CODE_[A-Z0-9_]+$/u.test(key) || /^VARIN_FRP_TOKEN(?:_[A-Z0-9_]+)?$/u.test(key);
 }
 
 export function createHostEnvironment(env: NodeJS.ProcessEnv) {

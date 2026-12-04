@@ -12,6 +12,7 @@ import {
   signRelayMessage,
 } from './signing-key.js';
 import { exportPublicKeyJwk, generateEcdhKeyPair, importEcdhPrivateKey } from './e2ee.js';
+import { registrationMessage } from './admission.js';
 import type cryptoModule from 'node:crypto';
 import type { webcrypto } from 'node:crypto';
 
@@ -29,7 +30,7 @@ export interface RelayIdentity {
   hostEncPrivateKey: webcrypto.CryptoKey;
   hostEncPubJwk: webcrypto.JsonWebKey;
   serverId: string;
-  signRelayAuth: (role: string, connectionId?: string | null, challenge?: string) => { pk: string; sig: string; ts: number };
+  signRelayAuth: (role: string, connectionId: string | undefined, challenge: string) => { pk: string; sig: string };
 }
 
 const isJwkPair = (value: unknown): value is StoredJwkPair => {
@@ -94,15 +95,10 @@ export const createRelayIdentityRuntime = (deps: {
     const hostEncPrivateKey = await importEcdhPrivateKey(encryption.privateJwk);
     const pk = Buffer.from(canonicalPublicJwkString(signing.publicJwk), 'utf8').toString('base64url');
 
-    // Relay-layer auth for host-control / host-data upgrades. Signature payload
-    // string is `${ts}.${serverId}.${role}.${connectionId ?? ""}` (spec Layer 1).
-    const signRelayAuth = (role: string, connectionId?: string | null, challenge?: string) => {
-      const ts = Date.now();
-      const message = challenge ? `varin-relay-node-v2.${challenge}.${serverId}.${role}.${connectionId ?? ''}`
-        : `${ts}.${serverId}.${role}.${connectionId ?? ''}`;
-      const sig = signRelayMessage({ crypto }, signing.privateKey, message);
-      return { ts, sig, pk };
-    };
+    const signRelayAuth: RelayIdentity['signRelayAuth'] = (role, connectionId, challenge) => ({
+      sig: signRelayMessage({ crypto }, signing.privateKey, registrationMessage(challenge, serverId, role, connectionId)),
+      pk,
+    });
 
     cachedIdentity = {
       serverId,

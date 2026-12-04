@@ -53,7 +53,7 @@ import {
   useMobileConnection,
   type AutoConnectOutcome,
 } from './mobileConnections';
-import { getRuntimeTunnelRoute, isRelayModeActive, retryPeerTunnel, subscribeRelayFailover, subscribeRuntimeTunnelRoute } from '@/lib/relay/runtime-tunnel';
+import { getRuntimeRelayName, getRuntimeRelayUrl, getRuntimeTunnelRoute, isRelayModeActive, retryPeerTunnel, subscribeRelayFailover, subscribeRuntimeTunnelRoute } from '@/lib/relay/runtime-tunnel';
 import { resultFromRawValue } from './mobileQrScan';
 import { MobileConnectionError, MobileServerForm } from './MobileConnectionForms';
 import { MobileConnectionWelcome } from './MobileConnectionWelcome';
@@ -774,22 +774,25 @@ export function MobileApp({ apis }: MobileAppProps) {
 
   const [linkState, setLinkState] = React.useState<MobileHostLinkState>('reconnecting');
   const tunnelRoute = React.useSyncExternalStore(subscribeRuntimeTunnelRoute, getRuntimeTunnelRoute, () => null);
+  const relayName = React.useSyncExternalStore(subscribeRuntimeTunnelRoute, getRuntimeRelayName, () => null);
+  const relayUrl = React.useSyncExternalStore(subscribeRuntimeTunnelRoute, getRuntimeRelayUrl, () => null);
   const [latency, setLatency] = React.useState<number>();
   const [manageConnection, setManageConnection] = React.useState(false);
   const reconnect = React.useRef<Promise<void> | null>(null);
   const measureConnection = React.useCallback(async () => {
     const generation = getRuntimeEndpointGeneration();
     const route = getRuntimeTunnelRoute();
+    const node = getRuntimeRelayUrl();
     const started = performance.now();
     const response = await runtimeFetch('/auth/session', { cache: 'no-store', signal: AbortSignal.timeout(3_000) }).catch(() => null);
-    if (generation === getRuntimeEndpointGeneration() && route === getRuntimeTunnelRoute() && response?.ok) {
+    if (generation === getRuntimeEndpointGeneration() && route === getRuntimeTunnelRoute() && node === getRuntimeRelayUrl() && response?.ok) {
       setLatency(Math.round(performance.now() - started));
     }
   }, []);
   React.useEffect(() => {
     setLatency(undefined);
     if (isNativeMobileApp && tunnelRoute) void measureConnection();
-  }, [isNativeMobileApp, measureConnection, tunnelRoute]);
+  }, [isNativeMobileApp, measureConnection, relayUrl, tunnelRoute]);
   const handleNativeResume = React.useCallback(() => {
     if (reconnect.current) return;
     const generation = getRuntimeEndpointGeneration();
@@ -801,9 +804,9 @@ export function MobileApp({ apis }: MobileAppProps) {
       setLinkState(prev => prev === 'offline' ? 'reconnecting' : prev);
       const outcome = await reprobeActiveConnection({ fast: false });
       if (generation !== getRuntimeEndpointGeneration()) return;
-      if (outcome === 'unreachable' || outcome === 'no-connection' || outcome === 'needs-login') {
+      if (outcome === 'unreachable' || outcome === 'no-connection' || outcome === 'needs-login' || outcome === 'relay-capacity' || outcome === 'host-offline') {
         setLatency(undefined);
-        setLinkState(outcome === 'needs-login' ? 'needs-login' : 'offline');
+        setLinkState(outcome === 'unreachable' || outcome === 'no-connection' ? 'offline' : outcome);
         return;
       }
       setLinkState('connected');
@@ -1187,7 +1190,7 @@ export function MobileApp({ apis }: MobileAppProps) {
             <MobileAppUpdateToast />
             <WorkbenchProfileBridge />
             <MobileHostConnectionContext.Provider value={isNativeMobileApp && active ? {
-              state: linkState, latency, name: active.label, route,
+              state: linkState, latency, name: active.label, route, relayName,
               retry: handleNativeResume, manage: () => setManageConnection(true), login: () => setManageConnection(true), measure: () => { void measureConnection(); },
             } : null}>
               <div className={cn('h-full', isNativeMobileApp && linkState === 'needs-login' && 'hidden')}>

@@ -1,5 +1,6 @@
 import { isElectronShell } from '@/lib/desktop';
-import { desktopHostProbe, desktopHostsGet, desktopHostsSet, getDesktopHostApiUrl, normalizeHostUrl } from '@/lib/desktopHosts';
+import { desktopHostProbe, desktopHostsGet, desktopHostsSet, getDesktopHostApiUrl, normalizeHostUrl, parseHostRelay, probeRelayDesktopHost } from '@/lib/desktopHosts';
+import { adoptRelayTunnel, setRelayFailoverRoutes } from './relay/runtime-tunnel';
 import { runtimeFetch } from '@varin/application-client';
 import { getRuntimeKey, switchRuntimeEndpointSafely } from '@varin/application-client';
 
@@ -40,35 +41,41 @@ export const refreshDesktopHostCandidates = async (hostId: string): Promise<void
     const host = config?.hosts.find((entry) => entry.id === hostId);
     if (!config || !host?.relay) return;
     const currentApiUrl = host.apiUrl ? normalizeHostUrl(host.apiUrl) : null;
-    if (currentApiUrl && currentApiUrl.startsWith('https://')) return;
 
     const response = await runtimeFetch('/api/client-auth/connection/candidates').catch(() => null);
     if (!response?.ok) return;
-    const payload = await response.json().catch(() => null) as { serverId?: unknown; candidates?: unknown } | null;
+    const payload = await response.json().catch(() => null) as { serverId?: unknown; candidates?: unknown; connectionScope?: string } | null;
     // Identity gate: the refresh must come from the server this host entry is
     // pinned to; anything else (including old servers without serverId) is ignored.
     if (!payload || payload.serverId !== host.relay.serverId) return;
     const reported = Array.isArray(payload.candidates) ? payload.candidates : [];
     const lanUrls: string[] = [];
+    const relayRoutes: NonNullable<typeof host.relayRoutes> = [];
     for (const entry of reported) {
       if (!entry || typeof entry !== 'object') continue;
       const record = entry as Record<string, unknown>;
-      if (record.type !== 'lan' || typeof record.url !== 'string') continue;
+      if (record.type === 'relay') {
+        const route = parseHostRelay(record);
+        if (route?.serverId === host.relay.serverId && route.hostEncPubJwk.x === host.relay.hostEncPubJwk.x
+          && route.hostEncPubJwk.y === host.relay.hostEncPubJwk.y) relayRoutes.push(route);
+      }
+      if (record.type !== 'lan'  || typeof record.url !== 'string') continue;
       const url = normalizeHostUrl(record.url);
       if (url && !lanUrls.includes(url)) lanUrls.push(url);
     }
-    // Empty answer (loopback-only bind / scan failure) must not erase a stored
-    // address — a stale one only costs a fast failed probe on the next start.
-    if (lanUrls.length === 0) return;
-
-    const nextApiUrl = currentApiUrl && lanUrls.includes(currentApiUrl) ? currentApiUrl : lanUrls[0];
-    if (nextApiUrl !== currentApiUrl) {
+    if (getRuntimeKey() !== runtimeKey) return;
+    const learnedRoutes = payload.connectionScope ? relayRoutes : relayRoutes.length ? relayRoutes : host.relayRoutes ?? [host.relay];
+    setRelayFailoverRoutes(learnedRoutes);
+    const nextApiUrl = currentApiUrl?.startsWith('https://') || !lanUrls.length || currentApiUrl && lanUrls.includes(currentApiUrl) ? currentApiUrl : lanUrls[0];
+    if (nextApiUrl !== currentApiUrl || JSON.stringify(learnedRoutes) !== JSON.stringify(host.relayRoutes)) {
       await desktopHostsSet({
-        hosts: config.hosts.map((entry) => (entry.id === hostId ? { ...entry, apiUrl: nextApiUrl } : entry)),
+        hosts: config.hosts.map(entry => entry.id === hostId ? { ...entry, relayRoutes: learnedRoutes, relay: learnedRoutes[0] ?? host.relay!,
+          ...(nextApiUrl && { apiUrl: nextApiUrl }) } : entry),
         defaultHostId: config.defaultHostId,
         initialHostChoiceCompleted: config.initialHostChoiceCompleted,
       }).catch(() => undefined);
     }
+    if (!nextApiUrl || !lanUrls.length) return;
 
     // We are on the relay for this host (the refresh call itself proves the
     // tunnel works) — if the fresh direct address answers AND proves the same
@@ -128,19 +135,19 @@ export const restoreDesktopRelayRuntime = async (hostId: string): Promise<void> 
       runtimeKey,
     })
   );
-  const switchToRelay = () => (
-    switchRuntimeEndpointSafely({
+  const switchToRelay = async () => {
+    const probe = await probeRelayDesktopHost(host.relay!, { routes: host.relayRoutes, keepTunnel: true,
+      clientToken: host.clientToken || null, requestHeaders: host.requestHeaders || null });
+    const route = probe.relay ?? host.relay!;
+    await switchRuntimeEndpointSafely({
       apiBaseUrl: typeof window !== 'undefined' ? window.location.origin : '',
-      clientToken: host.clientToken || null,
-      runtimeKey,
-      relay: host.relay ?? undefined,
-    }).then(() => {
-    // On the relay because the stored direct address did not answer (yet) —
-    // ask the server for its current LAN address in the background and
-    // hot-switch back to direct if it simply moved (DHCP re-lease).
+      clientToken: host.clientToken || null, runtimeKey, relay: route,
+    }, { beforeCommit() {
+      if (probe.tunnel) adoptRelayTunnel(route, probe.tunnel);
+    } }).catch(error => { probe.tunnel?.close(); throw error; });
+    setRelayFailoverRoutes(host.relayRoutes ?? [route]);
     scheduleDesktopHostCandidateRefresh(host.id);
-    })
-  );
+  };
 
   const directUrl = host.apiUrl ? normalizeHostUrl(getDesktopHostApiUrl(host)) : null;
   if (!directUrl) {

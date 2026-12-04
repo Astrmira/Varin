@@ -9,7 +9,6 @@ import { isAllowedObservationRequest } from '@varin/application-client';
 import { RelayNodeCloseCode } from '@varin/application-client/relay-directory';
 import { createClientHandshake, type EstablishedChannelCrypto } from './handshake';
 import {
-  RELAY_PROTOCOL_VERSION,
   RelayCloseCode,
   MAX_TUNNEL_PAYLOAD_BYTES,
   TunnelFrameType,
@@ -165,7 +164,6 @@ export interface RelayTunnelClientOptions {
   serverId: string;
   hostEncPubJwk: JsonWebKey;
   grant?: string;
-  nodeProtocol?: 2;
   /** Alternate ordered wire, such as a negotiated WebRTC DataChannel. */
   createWireSocket?: (url: string) => TunnelWireSocket;
   helloRetryMs?: number;
@@ -364,7 +362,7 @@ export const createRelayTunnelClient = (options: RelayTunnelClientOptions): Rela
 
   const buildRelayWsUrl = (): string => {
     const url = new URL(options.relayUrl);
-    url.searchParams.set('v', String(options.nodeProtocol ?? RELAY_PROTOCOL_VERSION));
+    url.searchParams.set('v', '2');
     url.searchParams.set('role', 'client');
     url.searchParams.set('serverId', options.serverId);
     if (options.grant) url.searchParams.set('grant', options.grant);
@@ -607,7 +605,7 @@ export const createRelayTunnelClient = (options: RelayTunnelClientOptions): Rela
       if (settled || generation !== attemptGeneration) return;
       const data = event.data;
       if (typeof data === 'string') {
-        if (options.nodeProtocol === 2 && !options.createWireSocket && data === '{"type":"relay.draining"}') {
+        if (!options.createWireSocket && data === '{"type":"relay.draining"}') {
           setStatus({ ...status, draining: true });
           return;
         }

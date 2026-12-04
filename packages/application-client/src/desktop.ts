@@ -124,6 +124,7 @@ export type DesktopHost = {
   requestHeaders?: Record<string, string>;
   /** When set, this host is reached over the private relay tunnel. */
   relay?: DesktopHostRelay;
+  relayRoutes?: DesktopHostRelay[];
 };
 
 export type DesktopHostsConfig = {

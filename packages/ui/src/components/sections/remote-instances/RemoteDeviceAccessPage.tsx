@@ -19,6 +19,7 @@ import { useI18n } from '@/lib/i18n';
 import { formatDateTimeForPreference } from '@/lib/timeFormat';
 import { cn } from '@/lib/utils';
 import { useUIStore } from '@/stores/useUIStore';
+import { RelayNodeEditor } from '@/components/sections/devices/RelayNodesSettings';
 import { OfficialRelayConsentDialog } from '@/components/sections/devices/OfficialRelaySettings';
 
 const devicePlatformLabel = (platform?: string | null): string | null => {
@@ -67,6 +68,7 @@ type PairingTransportOptions = {
   lanUrl: string | null;
   lanListening?: boolean;
   relayAvailable: boolean;
+  relayEditable?: boolean;
   officialRelayEnabled?: boolean | undefined;
   // The legacy pairing fallback may use the current origin, including a tunnel.
   lanReportedByHost?: boolean;
@@ -150,7 +152,10 @@ export function RemoteDeviceAccessPage({ intro }: { intro?: React.ReactNode }) {
   const [pairingExpiry, setPairingExpiry] = React.useState<string>();
   const [pairingExpired, setPairingExpired] = React.useState(false);
   const [pairingSummary, setPairingSummary] = React.useState<'' | 'lan' | 'public' | 'relay' | 'local' | 'lanRelay' | 'lanPublic' | 'publicRelay' | 'all'>('');
+  const [relayNodeOpen, setRelayNodeOpen] = React.useState(false);
   const [relayConsentOpen, setRelayConsentOpen] = React.useState(false);
+  const relayMissingFromInvite = addDeviceTransport === 'auto' && Boolean(pairingUrl)
+    && ['local', 'lan', 'public', 'lanPublic'].includes(pairingSummary);
   const [pairingRenewed, setPairingRenewed] = React.useState(false);
   const [transportOptions, setTransportOptions] = React.useState<PairingTransportOptions | null>(null);
   const revokedClientCount = React.useMemo(() => remoteClients.filter((client) => Boolean(client.revokedAt)).length, [remoteClients]);
@@ -230,6 +235,7 @@ export function RemoteDeviceAccessPage({ intro }: { intro?: React.ReactNode }) {
           publicUrl: transports.external,
           lanListening: transports.lanListening,
           relayAvailable: transports.relayAvailable,
+          relayEditable: transports.relayEditable === true,
           officialRelayEnabled: transports.officialRelayEnabled,
           lanReportedByHost: true,
         };
@@ -440,8 +446,7 @@ export function RemoteDeviceAccessPage({ intro }: { intro?: React.ReactNode }) {
                       && <Btn kind="ghost" sm onClick={() => {
                         setRemoteClientError(null);
                         const scope = client.connectionAccess?.scope;
-                        setDeviceScope({ id: client.id, label: client.label, scope: scope === 'relay' ? 'relay'
-                          : client.connectionAccess?.relayService || client.connectionAccess?.relayUrl || client.usesRelay ? 'auto' : 'lan' });
+                        setDeviceScope({ id: client.id, label: client.label, scope: scope === 'relay' || scope === 'auto' ? scope : !scope && client.usesRelay ? 'relay' : 'lan' });
                       }}>{t('settings.remoteInstances.clientAuth.addDevice.range')}</Btn>}
                     {clientAuth?.renameClient && <Btn kind="ghost" sm onClick={() => setRename({ id: client.id, label: client.label })}>
                       {t('settings.common.actions.rename')}
@@ -554,11 +559,12 @@ export function RemoteDeviceAccessPage({ intro }: { intro?: React.ReactNode }) {
                 <PairingCopyRow value={pairingUrl} copyLabel={t('settings.remoteInstances.clientAuth.actions.copyLink')} />
               ) : null}
               {pairingRenewed && <p role="status" className="typography-meta text-muted-foreground">{t('settings.officialRelay.linkRenewed')}</p>}
-              {transportOptions?.officialRelayEnabled === false && <Button type="button" variant="outline" size="xs" disabled={addDeviceCreating}
+              {transportOptions?.relayEditable && (!transportOptions.relayAvailable || relayMissingFromInvite) && <Button type="button" variant="outline" size="xs"
+                onClick={() => setRelayNodeOpen(true)}>{t('settings.relayNodes.add')}</Button>}
+              {transportOptions?.officialRelayEnabled === false && (!transportOptions.relayAvailable || relayMissingFromInvite) && <Button type="button" variant="outline" size="xs" disabled={addDeviceCreating}
                 onClick={() => setRelayConsentOpen(true)}>{t('settings.officialRelay.enable')}</Button>}
-              {transportOptions?.officialRelayEnabled && addDeviceTransport === 'auto' && pairingUrl && !addDeviceCreating
-                && ['local', 'lan', 'public', 'lanPublic'].includes(pairingSummary)
-                && <p role="status" className="typography-meta text-muted-foreground">{t('settings.officialRelay.unavailable')}</p>}
+              {transportOptions?.relayAvailable && relayMissingFromInvite && !addDeviceCreating
+                && <p role="status" className="typography-meta text-muted-foreground">{t('settings.relayNodes.inviteFallback')}</p>}
               {transportOptions?.lanReportedByHost && transportOptions.lanUrl && (pairingSummary.startsWith('lan') || pairingSummary === 'all') && !pairingExpired ? (
                 <PairingCopyRow value={transportOptions.lanUrl}
                   label={t('settings.remoteInstances.clientAuth.field.lanAddress')}
@@ -581,6 +587,12 @@ export function RemoteDeviceAccessPage({ intro }: { intro?: React.ReactNode }) {
           {remoteClientError && <p role="alert" className="typography-meta text-[var(--status-error)]">{remoteClientError}</p>}
         </DialogContent>
       </Dialog>}
+      {relayNodeOpen && <RelayNodeEditor onClose={() => setRelayNodeOpen(false)} onSaved={() => {
+        if (!transportOptions) return;
+        const options = { ...transportOptions, relayAvailable: true };
+        setTransportOptions(options);
+        void createPairingLink(options, addDeviceTransport, createdPairingId);
+      }} />}
       {relayConsentOpen && <OfficialRelayConsentDialog onClose={() => setRelayConsentOpen(false)} onEnabled={() => {
         if (!transportOptions) return;
         const options = { ...transportOptions, officialRelayEnabled: true, relayAvailable: true };

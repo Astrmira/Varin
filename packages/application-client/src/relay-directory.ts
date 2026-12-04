@@ -1,5 +1,3 @@
-export type RelayServiceBinding = { kind: 'official' } | { kind: 'self-hosted'; address: string };
-
 export const RelayNodeCloseCode = {
   NotRegistered: 4100,
   Draining: 4101,
@@ -14,23 +12,65 @@ export interface RelayNodeAddress {
 }
 
 export interface RelayRouteMetadata {
-  relayService?: RelayServiceBinding;
+  entryId?: string;
+  entryName?: string;
+  entryOrder?: number;
   directoryUrl?: string;
   region?: string;
   nodeId?: string;
-  nodeProtocol?: 2;
+}
+
+type PairingRoute = { type: string; relayUrl?: string; serverId?: string; hostEncPubJwk?: JsonWebKey;
+  relayKind?: 'official'; grant?: string; priority?: number } & RelayRouteMetadata;
+
+/** The wire stores the Host anchor once. Individual runtime routes still carry
+ * it, so every transport authenticates independently of the selected entry. */
+export function packPairingRoutes<T extends { serverId?: string; candidates: PairingRoute[] }>(payload: T) {
+  const relays = payload.candidates.filter(route => route.type === 'relay');
+  const first = relays[0];
+  if (!first?.hostEncPubJwk || !first.serverId || relays.some(route => route.grant || route.serverId !== first.serverId
+    || route.hostEncPubJwk?.x !== first.hostEncPubJwk?.x || route.hostEncPubJwk?.y !== first.hostEncPubJwk?.y)) return payload;
+  const grouped = new Map<string, { id?: string; name?: string; order?: number; directory?: string;
+    region?: string; official?: true; nodes: [string, string?][] }>();
+  for (const route of relays) {
+    if (!route.relayUrl) continue;
+    const key = route.entryId ?? route.directoryUrl ?? route.relayUrl;
+    let entry = grouped.get(key);
+    if (!entry) {
+      entry = { nodes: [], ...(route.entryId && { id: route.entryId }), ...(route.entryName && { name: route.entryName }),
+        ...(route.entryOrder !== undefined && { order: route.entryOrder }), ...(route.directoryUrl && { directory: route.directoryUrl }),
+        ...(route.region && { region: route.region }), ...(route.relayKind === 'official' && { official: true }) };
+      grouped.set(key, entry);
+    }
+    entry.nodes.push(route.nodeId ? [route.relayUrl, route.nodeId] : [route.relayUrl]);
+  }
+  return { ...payload, serverId: first.serverId, hostEncPubJwk: first.hostEncPubJwk,
+    candidates: payload.candidates.filter(route => route.type !== 'relay'), relayEntries: [...grouped.values()] };
+}
+
+export function expandPairingRoutes(payload: Record<string, unknown>): unknown[] {
+  const candidates: unknown[] = Array.isArray(payload.candidates) ? payload.candidates : [];
+  if (!Array.isArray(payload.relayEntries)) return candidates;
+  return [...candidates, ...(payload.relayEntries as unknown[]).flatMap(value => {
+    if (!value || typeof value !== 'object' || !('nodes' in value) || !Array.isArray(value.nodes)) return [];
+    const { id, name, order, directory, region, official, nodes } = value as Record<string, unknown> & { nodes: unknown[] };
+    return nodes.flatMap(node => Array.isArray(node) && typeof node[0] === 'string' ? [{
+      type: 'relay', relayUrl: node[0], nodeId: node[1], priority: 30,
+      serverId: payload.serverId, hostEncPubJwk: payload.hostEncPubJwk,
+      entryId: id, entryName: name, entryOrder: order, directoryUrl: directory, region, ...(official === true && { relayKind: 'official' }),
+    }] : []);
+  })];
 }
 
 export function readRelayRouteMetadata(input: Record<string, unknown>): RelayRouteMetadata {
-  const relayService = readRelayService(input.relayService);
   const directoryUrl = relayDirectoryUrl(input.directoryUrl);
   return {
-    ...(relayService ? { relayService } : {}),
-    ...(directoryUrl && (relayService?.kind === 'official'
-      || relayService?.kind === 'self-hosted' && relayService.address === directoryUrl) ? { directoryUrl } : {}),
+    ...(directoryUrl && { directoryUrl }),
+    ...(typeof input.entryId === 'string' && input.entryId && { entryId: input.entryId }),
+    ...(typeof input.entryName === 'string' && input.entryName && { entryName: input.entryName }),
+    ...(typeof input.entryOrder === 'number' && Number.isSafeInteger(input.entryOrder) && { entryOrder: input.entryOrder }),
     ...(typeof input.region === 'string' && input.region ? { region: input.region } : {}),
     ...(typeof input.nodeId === 'string' && input.nodeId ? { nodeId: input.nodeId } : {}),
-    ...(input.nodeProtocol === 2 ? { nodeProtocol: 2 } : {}),
   };
 }
 
@@ -48,19 +88,6 @@ export function relayNodeUrl(value: unknown): string | undefined {
     const url = new URL(value);
     if ((url.protocol === 'wss:' || url.protocol === 'ws:') && !url.username && !url.password && !url.hash) return url.href;
   } catch { /* Invalid address. */ }
-}
-
-export function readRelayService(value: unknown): RelayServiceBinding | undefined {
-  if (!value || typeof value !== 'object' || !('kind' in value)) return;
-  if (value.kind === 'official') return { kind: 'official' };
-  if (value.kind !== 'self-hosted' || !('address' in value)) return;
-  const address = relayDirectoryUrl(value.address) ?? relayNodeUrl(value.address);
-  if (address) return { kind: 'self-hosted', address };
-}
-
-export function sameRelayService(left: RelayServiceBinding | undefined, right: RelayServiceBinding | undefined): boolean {
-  if (!left || !right || left.kind !== right.kind) return false;
-  return left.kind === 'official' || right.kind === 'self-hosted' && left.address === right.address;
 }
 
 export function readRelayDirectory(value: unknown): RelayNodeAddress[] | undefined {

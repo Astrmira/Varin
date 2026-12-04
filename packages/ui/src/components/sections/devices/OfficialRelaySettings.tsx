@@ -1,6 +1,6 @@
 import React from 'react';
 import { getRuntimeEndpointGeneration, runtimeFetch, subscribeRuntimeEndpointChanged, type RemoteClientRecord } from '@varin/application-client';
-import { relayNodeUrl } from '@varin/application-client/relay-directory';
+import { relaySettingsRequest } from './relay-settings-api';
 import { Button } from '@/components/ui/button';
 import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from '@/components/ui/dialog';
 import { Switch } from '@/components/ui/switch';
@@ -62,13 +62,12 @@ export function OfficialRelayConsentDialog({ onClose, onEnabled }: { onClose(): 
   </Dialog>;
 }
 
-export function OfficialRelaySettings() {
+export function OfficialRelaySettings({ onChange }: { onChange?(): void }) {
   const { t } = useI18n();
   const [enabled, setEnabled] = React.useState<boolean>();
   const [confirm, setConfirm] = React.useState(false);
   const [disabling, setDisabling] = React.useState(false);
   const [affected, setAffected] = React.useState<RemoteClientRecord[]>();
-  const [legacyUrl, setLegacyUrl] = React.useState<string>();
   const [saving, setSaving] = React.useState(false);
   const [error, setError] = React.useState('');
   const generation = React.useSyncExternalStore(subscribeRuntimeEndpointChanged, getRuntimeEndpointGeneration, getRuntimeEndpointGeneration);
@@ -83,7 +82,6 @@ export function OfficialRelaySettings() {
       const status = await response.json() as { official?: boolean; enabled?: boolean; relayUrl?: string };
       if (!controller.signal.aborted && status.official) {
         setEnabled(status.enabled === true);
-        setLegacyUrl(relayNodeUrl(status.relayUrl));
       }
     }).catch(() => {});
     return () => controller.abort();
@@ -96,17 +94,14 @@ export function OfficialRelaySettings() {
         setError('');
         setAffected(undefined);
         setDisabling(true);
-        void runtimeFetch('/api/client-auth/clients').then(async response => {
-          if (!response.ok) return;
-          const { clients } = await response.json() as { clients: RemoteClientRecord[] };
-          if (generation !== getRuntimeEndpointGeneration()) return;
-          setAffected(clients.filter(device => !device.revokedAt && (!device.expiresAt || Date.parse(device.expiresAt) > Date.now())
-            && (device.connectionAccess?.relayService?.kind === 'official'
-              || legacyUrl && relayNodeUrl(device.connectionAccess?.relayUrl) === legacyUrl)));
-        }).catch(() => {});
+        void relaySettingsRequest<{ devices: RemoteClientRecord[] }>('affected', { ids: ['official'] }).then(({ devices }) => {
+          if (generation === getRuntimeEndpointGeneration()) setAffected(devices);
+        }).catch(cause => {
+          if (generation === getRuntimeEndpointGeneration()) { setError(String(cause)); setDisabling(false); }
+        });
       }} />} />
     {error && <p role="alert" className="typography-meta text-[var(--status-error)]">{error}</p>}
-    {confirm && <OfficialRelayConsentDialog onClose={() => setConfirm(false)} onEnabled={() => setEnabled(true)} />}
+    {confirm && <OfficialRelayConsentDialog onClose={() => setConfirm(false)} onEnabled={() => { setEnabled(true); onChange?.(); }} />}
     {disabling && <Dialog open onOpenChange={open => { if (!open && !saving) setDisabling(false); }}>
       <DialogContent>
         <DialogHeader>
@@ -121,11 +116,11 @@ export function OfficialRelaySettings() {
         </ul>}
         <DialogFooter>
           <Button variant="outline" disabled={saving} onClick={() => setDisabling(false)}>{t('settings.common.actions.cancel')}</Button>
-          <Button disabled={saving} onClick={async () => {
+          <Button disabled={saving || affected === undefined} onClick={async () => {
             setSaving(true);
             try {
               await updateConsent(false);
-              if (generation === getRuntimeEndpointGeneration()) { setEnabled(false); setDisabling(false); }
+              if (generation === getRuntimeEndpointGeneration()) { setEnabled(false); setDisabling(false); onChange?.(); }
             } catch (cause) { setError(cause instanceof Error ? cause.message : String(cause)); setDisabling(false); }
             finally { setSaving(false); }
           }}>{t('settings.officialRelay.disable')}</Button>

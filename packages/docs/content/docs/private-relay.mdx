@@ -7,7 +7,7 @@ description: Connect paired devices through an available end-to-end encrypted re
 
 If your build provides a community node, open **Settings → Remote Access → Community relay**, read the usage notice and agree to enable it. The switch defaults to off. You can also enable it from **Add device**.
 
-For self-hosting, build the standalone node with `bun scripts/build-relay.mjs` or `Dockerfile.relay`. Use `VARIN_RELAY_URL` with `VARIN_RELAY_NODE_PROTOCOL=2` for one node, or `VARIN_RELAY_DIRECTORY_URL` for multiple nodes. The original pairing works across nodes in the same service.
+Build the standalone node with `bun scripts/build-relay.mjs` or `Dockerfile.relay`. On the Host, open **Settings → Remote access → Relay nodes** and add the node’s WSS URL or an HTTPS node directory. Enter the access code configured on the node. Paired devices can switch between the Host’s enabled nodes.
 
 The Varin Private Relay lets your paired devices reach your server from anywhere — cellular, a café network, another city — without opening ports, setting up a tunnel, or exposing your machine to the internet. Once the server’s relay endpoint is configured and available, pair a device with **Anywhere** in [Connect a Device](/connect-devices/) to use it.
 

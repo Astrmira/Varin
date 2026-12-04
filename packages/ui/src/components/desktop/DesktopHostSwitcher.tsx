@@ -45,7 +45,7 @@ import {
   type HostProbeResult,
 } from '@/lib/desktopHosts';
 import { scheduleDesktopHostCandidateRefresh } from '@/lib/desktopRelayRestore';
-import { adoptRelayTunnel, getActiveRelayTunnel } from '@/lib/relay/runtime-tunnel';
+import { adoptRelayTunnel, getActiveRelayTunnel, setRelayFailoverRoutes } from '@/lib/relay/runtime-tunnel';
 import { createRelayTunnelClient } from '@/lib/relay/tunnel-client';
 import { getRuntimeApiBaseUrl, subscribeRuntimeEndpointChanged, switchRuntimeEndpointSafely } from '@varin/application-client';
 import {
@@ -387,7 +387,7 @@ export function DesktopHostSwitcherDialog({
         hosts.map(async (h) => {
           const clientToken = h.id === LOCAL_HOST_ID ? localClientToken : (h.clientToken || '');
           const probeRelayLeg = async (): Promise<HostStatus> => {
-            const res = await probeRelayDesktopHost(h.relay!, { clientToken, requestHeaders: h.requestHeaders || null }).catch((): HostProbeResult => ({ status: 'unreachable', latencyMs: 0 }));
+            const res = await probeRelayDesktopHost(h.relay!, { routes: h.relayRoutes, clientToken, requestHeaders: h.requestHeaders || null }).catch((): HostProbeResult => ({ status: 'unreachable', latencyMs: 0 }));
             return { status: res.status, latencyMs: res.latencyMs,
               ...(res.status === 'ok' ? { via: 'relay' as const, ...('relay' in res ? { relay: res.relay as DesktopHost['relay'] } : {}) } : {}) };
           };
@@ -496,6 +496,7 @@ export function DesktopHostSwitcherDialog({
       }, () => {
         if (liveTunnel) adoptRelayTunnel(relay, liveTunnel);
       }).then(() => {
+        setRelayFailoverRoutes(host.relayRoutes ?? [relay]);
         // On the relay: learn the server's current LAN address in the background
         // and hot-switch back to direct if the stored one merely went stale.
         scheduleDesktopHostCandidateRefresh(host.id);
@@ -547,7 +548,7 @@ export function DesktopHostSwitcherDialog({
       }
       let relayProbeTunnel: ReturnType<typeof createRelayTunnelClient> | undefined;
       if (!transport && host.relay) {
-        const probe = await probeRelayDesktopHost(host.relay, { keepTunnel: true, clientToken: clientToken || null, requestHeaders: host.requestHeaders || null })
+        const probe = await probeRelayDesktopHost(host.relay, { routes: host.relayRoutes, keepTunnel: true, clientToken: clientToken || null, requestHeaders: host.requestHeaders || null })
           .catch((): HostProbeResult => ({ status: 'unreachable', latencyMs: 0 }));
         if (probe.status === 'ok') {
           finalStatus = { status: probe.status, latencyMs: probe.latencyMs, via: 'relay', ...('relay' in probe ? { relay: probe.relay as DesktopHost['relay'] } : {}) };

@@ -4,7 +4,6 @@ import * as zlib from 'node:zlib';
 import express from 'express';
 import request from 'supertest';
 import { createTunnelAuth } from './tunnel-auth.js';
-import { RelayUnavailableError } from '../relay/endpoint.js';
 import type { NextFunction, Request, Response } from 'express';
 import {
   registerAuthAndAccessRoutes,
@@ -354,7 +353,7 @@ describe('core-routes', () => {
     expect(dependencies.clientPairingRuntime.createPairingSession).toHaveBeenCalledWith({
       label: 'Pair phone',
       allowedClientKinds: ['mobile'],
-      connectionAccess: { scope: 'auto' },
+      connectionAccess: { scope: 'lan' },
       createdByClientId: null,
       principalId: 'owner',
       usesRelay: false,
@@ -476,42 +475,17 @@ describe('core-routes', () => {
     expect(response.body.server.candidates).toEqual([{ type: 'lan', url: 'http://runtime.example', priority: 10 }]);
   });
 
-  it('refuses an Anywhere link when the server has no relay endpoint, without creating a session', async () => {
+  it('uses the direct route when the relay is unavailable and refuses a relay-only link', async () => {
     const { app, dependencies } = createPairingRouteApp({
-      getRelayPairingCandidate: vi.fn(async () => { throw new RelayUnavailableError({ state: 'missing' }); }),
+      getRelayPairingCandidate: vi.fn(async () => []),
     });
-
-    const relayOnly = await request(app)
-      .post('/api/client-auth/pairing/sessions')
-      .set('Host', 'runtime.example')
-      .send({ label: 'Pair phone', includeRelay: true, includeDirect: false })
-      .expect(409);
-    expect(relayOnly.body).toEqual({
-      error: expect.stringContaining('VARIN_RELAY_URL'),
-      code: 'relay_unconfigured',
-    });
-
-    const withDirect = await request(app)
-      .post('/api/client-auth/pairing/sessions')
-      .set('Host', 'runtime.example')
-      .send({ label: 'Pair phone', includeRelay: true })
-      .expect(409);
-    expect(withDirect.body.code).toBe('relay_unconfigured');
+    await request(app).post('/api/client-auth/pairing/sessions').set('Host', 'runtime.example')
+      .send({ label: 'Pair phone', includeRelay: true, includeDirect: false }).expect(409);
     expect(dependencies.clientPairingRuntime.createPairingSession).not.toHaveBeenCalled();
-  });
-
-  it('fails an Anywhere link whose relay cannot be prepared instead of dropping the relay', async () => {
-    const { app, dependencies } = createPairingRouteApp({
-      getRelayPairingCandidate: vi.fn(async () => { throw new Error('identity unreadable'); }),
-    });
-
-    const response = await request(app)
-      .post('/api/client-auth/pairing/sessions')
-      .set('Host', 'runtime.example')
-      .send({ label: 'Pair phone', includeRelay: true })
-      .expect(503);
-    expect(response.body.error).toContain('identity unreadable');
-    expect(dependencies.clientPairingRuntime.createPairingSession).not.toHaveBeenCalled();
+    const response = await request(app).post('/api/client-auth/pairing/sessions').set('Host', 'runtime.example')
+      .send({ label: 'Pair phone', includeRelay: true }).expect(201);
+    expect(response.body.server.candidates).toEqual([{ type: 'lan', url: 'http://runtime.example', priority: 10 }]);
+    expect(dependencies.clientPairingRuntime.createPairingSession).toHaveBeenCalledWith(expect.objectContaining({ connectionAccess: { scope: 'lan' } }));
   });
 
   it('does not offer the relay transport unless the server reports one', async () => {

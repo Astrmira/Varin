@@ -9,7 +9,7 @@ import type { RelayRequest } from './tunnel-host.js';
 
 export interface PeerDevice { id: string; expiresAt: string | null }
 
-type PeerAttempt = { id: string; device: PeerDevice; peer: RTCPeerConnection; controller: AbortController;
+type PeerAttempt = { id: string; device: PeerDevice; source: string; peer: RTCPeerConnection; controller: AbortController;
   timer?: NodeJS.Timeout; confirmed: boolean; lastActivityAt: number; candidates: PeerIceCandidate[]; complete: boolean;
   notifyCandidates?: () => void;
   wire?: ReturnType<typeof createRelayHostSession> };
@@ -22,7 +22,7 @@ export function createPeerHost({ getIdentity, getLocalPort, authenticate }: {
   authenticate: (init: RequestInit) => Promise<PeerDevice | undefined>;
 }) {
   const attempts = new Map<string, PeerAttempt>();
-  const pending = new Map<string, AbortController>();
+  const pending = new Map<string, { source: string; controller: AbortController }>();
   let sweep: NodeJS.Timeout | undefined;
 
   function close(attempt: PeerAttempt) {
@@ -35,7 +35,7 @@ export function createPeerHost({ getIdentity, getLocalPort, authenticate }: {
   }
 
   function closeDevice(id: string, includeEstablished: boolean) {
-    pending.get(id)?.abort();
+    pending.get(id)?.controller.abort();
     pending.delete(id);
     for (const attempt of attempts.values()) {
       if (attempt.device.id === id && (includeEstablished || !attempt.confirmed)) close(attempt);
@@ -81,7 +81,7 @@ export function createPeerHost({ getIdentity, getLocalPort, authenticate }: {
     channel.error.subscribe(() => close(attempt));
   }
 
-  const offer = async (request: RelayRequest, device: PeerDevice, stun: string) => {
+  const offer = async (request: RelayRequest, device: PeerDevice, stun: string, source: string) => {
     const body = await new Response(request.init.body).json().catch(() => null) as { sdp?: unknown } | null;
     const sdp = body?.sdp;
     if (typeof sdp !== 'string' || sdp.match(/^m=/gm)?.length !== 1 || !/^m=application .* (?:UDP\/DTLS\/SCTP|DTLS\/SCTP) /m.test(sdp)) {
@@ -89,7 +89,7 @@ export function createPeerHost({ getIdentity, getLocalPort, authenticate }: {
     }
     closeDevice(device.id, false);
     const controller = new AbortController();
-    pending.set(device.id, controller);
+    pending.set(device.id, { source, controller });
     const onAbort = () => controller.abort();
     request.init.signal?.addEventListener('abort', onAbort, { once: true });
     let attempt: PeerAttempt | undefined;
@@ -98,7 +98,7 @@ export function createPeerHost({ getIdentity, getLocalPort, authenticate }: {
       if (controller.signal.aborted || request.init.signal?.aborted) return fail(409, 'Peer offer superseded');
       const peer = new RTCPeerConnection({ iceServers: stun ? [{ urls: stun }] : [], iceUseIpv6: true });
       const created: PeerAttempt = {
-        id: randomUUID(), device, peer, controller, confirmed: false, lastActivityAt: Date.now(), candidates: [], complete: false,
+        id: randomUUID(), device, source, peer, controller, confirmed: false, lastActivityAt: Date.now(), candidates: [], complete: false,
       };
       attempt = created;
       attempts.set(created.id, created);
@@ -127,19 +127,19 @@ export function createPeerHost({ getIdentity, getLocalPort, authenticate }: {
       return fail(400, 'Could not negotiate the peer connection');
     } finally {
       request.init.signal?.removeEventListener('abort', onAbort);
-      if (pending.get(device.id) === controller) pending.delete(device.id);
+      if (pending.get(device.id)?.controller === controller) pending.delete(device.id);
     }
   };
 
   return {
-    async signal(request: RelayRequest, device: PeerDevice, stun: string): Promise<Response> {
+    async signal(request: RelayRequest, device: PeerDevice, stun: string, source: string): Promise<Response> {
       if (request.path === PEER_PATH) {
         if (request.method === 'GET') return Response.json({ stun });
-        if (request.method === 'POST') return offer(request, device, stun);
+        if (request.method === 'POST') return offer(request, device, stun, source);
       }
       const id = request.path.slice(PEER_PATH.length + 1);
       const attempt = attempts.get(id);
-      if (!attempt || attempt.device.id !== device.id) return fail(404, 'Peer attempt expired');
+      if (!attempt || attempt.device.id !== device.id || attempt.source !== source) return fail(404, 'Peer attempt expired');
       if (request.method === 'DELETE') { if (!attempt.confirmed) close(attempt); return new Response(null, { status: 204 }); }
       if (request.method !== 'POST') return fail(405, 'Method not allowed');
       const body = await new Response(request.init.body).json().catch(() => null) as { candidates?: unknown; wait?: unknown } | null;
@@ -169,8 +169,14 @@ export function createPeerHost({ getIdentity, getLocalPort, authenticate }: {
       return Response.json({ candidates: attempt.candidates.splice(0), complete: attempt.complete });
     },
     revoke: (id: string) => closeDevice(id, true),
+    revokeSource(source: string) {
+      for (const [id, entry] of pending) {
+        if (entry.source === source) { pending.delete(id); entry.controller.abort(); }
+      }
+      for (const attempt of attempts.values()) if (attempt.source === source) close(attempt);
+    },
     stop() {
-      for (const controller of pending.values()) controller.abort();
+      for (const { controller } of pending.values()) controller.abort();
       pending.clear();
       for (const entry of attempts.values()) close(entry);
     },

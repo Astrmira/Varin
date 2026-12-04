@@ -1,4 +1,4 @@
-import { readConnectionAccess, relayAccessAllows, type ConnectionAccess, type RelayAccessRoute } from './connection-access.js';
+import { allowsRelay, readConnectionAccess, type ConnectionAccess } from './connection-access.js';
 import { createSettingsFileStore } from '@varin/settings-store';
 import type { SettingsFileStore } from '@varin/settings-store';
 import type cryptoModule from 'node:crypto';
@@ -63,6 +63,7 @@ interface RemoteClientRuntimeOptions {
   fsPromises: typeof fsPromisesModule;
   path: typeof pathModule;
   storePath: string;
+  isRelayConnection?: (id: unknown) => boolean;
 }
 
 interface ClientMutation<Result> {
@@ -255,6 +256,7 @@ const createRuntime = ({
   path,
   crypto,
   storePath,
+  isRelayConnection,
   clientStore: providedClientStore,
   principals = createPrincipalStore(path.join(path.dirname(storePath), 'ui-principals.json')),
 }: RemoteClientRuntimeOptions) => {
@@ -304,7 +306,7 @@ const createRuntime = ({
             capabilities: normalizeCapabilities(client.capabilities, profile),
             allowedDirectories: normalizeStringArray(client.allowedDirectories),
             usesRelay: client.usesRelay === true,
-            connectionAccess: readConnectionAccess(client.connectionAccess),
+            connectionAccess: readConnectionAccess(client.connectionAccess, client.usesRelay === true),
             lastTransport: client.lastTransport === 'relay' || client.lastTransport === 'direct' ? client.lastTransport : null,
             ...normalizeMetadata(client),
           };
@@ -334,7 +336,7 @@ const createRuntime = ({
     }));
   })();
   const readStore = async () => { await ready(); return snapshot; };
-  type Usage = { lastUsedAt: string; lastTransport: ClientTransport; usesRelay: boolean };
+  type Usage = { lastUsedAt: string; lastTransport: ClientTransport };
   const pendingUsage = new Map<string, Usage>();
   let mutation: Promise<unknown> = Promise.resolve();
   let flushTimer: ReturnType<typeof setTimeout> | undefined;
@@ -346,7 +348,7 @@ const createRuntime = ({
         const store = normalizeStore(persisted, await principals.ownerId());
         for (const client of store.clients) {
           const update = usage.get(client.tokenHash);
-          if (update && !client.revokedAt) Object.assign(client, update, { usesRelay: client.usesRelay || update.usesRelay });
+          if (update && !client.revokedAt) Object.assign(client, update);
         }
         const transaction = await mutator(store);
         return { document: store, result: { store, result: transaction.result },
@@ -359,7 +361,7 @@ const createRuntime = ({
       // memory and the next flush, without resurrecting revoked/rotated tokens.
       for (const [hash, update] of pendingUsage) {
         const client = byToken.get(hash);
-        if (client) Object.assign(client, update, { usesRelay: client.usesRelay || update.usesRelay });
+        if (client) Object.assign(client, update);
         else pendingUsage.delete(hash);
       }
       return committed.result;
@@ -416,13 +418,11 @@ const createRuntime = ({
 
   // Relay demand includes both pairing-time intent and the authoritative fact
   // that a device has actually reached this host through the relay.
-  const hasActiveRelayClients = async (relay?: RelayAccessRoute) => {
+  const hasActiveRelayClients = async () => {
     const store = await readStore();
     const now = Date.now();
     return store.clients.some((client) => {
-      if (client.connectionAccess && !client.connectionAccess.relayUrl && !client.connectionAccess.relayService) return false;
-      if (relay && !relayAccessAllows(client.connectionAccess, relay)) return false;
-      if (client.usesRelay !== true && client.lastTransport !== 'relay') return false;
+      if (!allowsRelay(client.connectionAccess)) return false;
       if (client.revokedAt) return false;
       const expires = Date.parse(client.expiresAt || '');
       return !Number.isFinite(expires) || expires > now;
@@ -547,7 +547,7 @@ const createRuntime = ({
       return { result: null, write: false };
     }
     client.connectionAccess = access;
-    client.usesRelay = Boolean(access.relayUrl);
+    client.usesRelay = allowsRelay(access);
     return { result: publicClient(client) };
   });
 
@@ -557,8 +557,9 @@ const createRuntime = ({
     }
     // Which transport carried this request: the relay tunnel proxy stamps every
     // forwarded request with x-varin-relay-connection; anything else is a
-    // direct (local/LAN/tunnel-URL) request. This also drives relay demand.
-    const transport = req?.headers?.['x-varin-relay-connection'] ? 'relay' : 'direct';
+    // direct (local/LAN/tunnel-URL) request. Usage does not change the grant.
+    const connectionId = req?.headers?.['x-varin-relay-connection'];
+    const transport = (isRelayConnection?.(connectionId) ?? Boolean(connectionId)) ? 'relay' : 'direct';
     await ready();
     const tokenHash = hashToken(token);
     let client = byToken.get(tokenHash);
@@ -566,13 +567,13 @@ const createRuntime = ({
     // A revocation may commit while principal initialization yields.
     client = byToken.get(tokenHash);
     if (!client || closed) return null;
+    if (req && isRelayConnection && client.connectionAccess?.scope === 'relay' && transport !== 'relay') return null;
     if (client.expiresAt && Date.parse(client.expiresAt) <= Date.now()) return null;
     const now = Date.now();
     const lastUsedAt = Date.parse(client.lastUsedAt || '');
-    if (transport === 'relay' && !client.usesRelay || !Number.isFinite(lastUsedAt)
+    if (!Number.isFinite(lastUsedAt)
       || now - lastUsedAt >= LAST_USED_WRITE_INTERVAL_MS || client.lastTransport !== transport) {
-      const usage: Usage = { lastUsedAt: new Date(now).toISOString(), lastTransport: transport,
-        usesRelay: client.usesRelay || transport === 'relay' };
+      const usage: Usage = { lastUsedAt: new Date(now).toISOString(), lastTransport: transport };
       Object.assign(client, usage);
       pendingUsage.set(tokenHash, usage);
       scheduleUsage();

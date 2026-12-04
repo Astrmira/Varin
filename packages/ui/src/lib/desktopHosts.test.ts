@@ -110,7 +110,7 @@ describe('importDesktopHostPairing', () => {
       pairingId: 'pair', secret: 'one-time-secret', serverId: 'pinned-host',
       candidates: [{ type: 'relay', relayUrl: 'wss://retired.invalid/relay', serverId: 'pinned-host',
         hostEncPubJwk: { kty: 'EC', crv: 'P-256', x: 'x', y: 'y' },
-        relayKind: 'official', relayService: { kind: 'official' }, directoryUrl, region: 'east', nodeProtocol: 2 }],
+        relayKind: 'official', directoryUrl, region: 'east' }],
     }));
     const directory = vi.spyOn(globalThis, 'fetch').mockResolvedValue(Response.json({
       version: 1, nodes: [{ id: 'permanent-id', region: 'east', url: updatedUrl }],
@@ -127,7 +127,7 @@ describe('importDesktopHostPairing', () => {
     try {
       const connected = await importDesktopHostPairing(link, []);
       expect(directory).toHaveBeenCalledWith(directoryUrl, expect.objectContaining({ credentials: 'omit' }));
-      expect(connected.hosts[0]?.relay).toMatchObject({ relayUrl: updatedUrl, directoryUrl, nodeProtocol: 2 });
+      expect(connected.hosts[0]?.relay).toMatchObject({ relayUrl: updatedUrl, directoryUrl });
       expect(redeem).toHaveBeenCalledOnce();
     } finally {
       directory.mockRestore();

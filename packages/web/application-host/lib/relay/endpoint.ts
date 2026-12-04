@@ -1,113 +1,128 @@
-// Shared by the Host and connect-url. A self-hosted endpoint takes precedence.
-// Official endpoints require a separate opt-in in the Host settings.
-
 import { readFileSync } from 'node:fs';
-import { readRelayDirectory, relayDirectoryUrl, relayNodeUrl, type RelayNodeAddress } from '@varin/application-client/relay-directory';
-import type { RelayAccessRoute } from '../client-auth/connection-access.js';
+import { createRelayDirectory, readRelayDirectory, relayDirectoryUrl, relayNodeUrl, type RelayNodeAddress } from '@varin/application-client/relay-directory';
+import { hostEnvironment } from '../security/host-environment.js';
 import type { RelayIdentity } from './identity.js';
 
-export const RELAY_URL_ENV = 'VARIN_RELAY_URL';
+export interface RelayEntry {
+  id: string;
+  address: string;
+  name?: string;
+  region?: string;
+  credentialRef?: string;
+}
+export interface ConfiguredRelay extends RelayEntry {
+  official?: true;
+  locked?: true;
+  enabled: boolean;
+  directory?: string;
+  snapshot: RelayNodeAddress[];
+  accessCode?: string;
+}
+export interface RelayDeploymentSettings {
+  readonly locked: boolean;
+  readonly nodes: ReadonlyArray<Omit<RelayEntry, 'id'> & { accessCodeEnv?: string }>;
+}
+export const OFFICIAL_RELAY_ID = 'official';
+export const relayCredential = (id: string) => 'relay-node:' + id;
+export const hasOfficialRelayConsent = (settings: Record<string, unknown>) => settings.officialRelayEnabled === true;
 
-export type ConfiguredRelay = { state: 'configured'; url: string; official?: true; stun?: string; nodeProtocol?: 2;
-  directory?: { url: string; snapshot: RelayNodeAddress[]; region?: string | undefined } };
-
-export type RelayEndpoint =
-  | ConfiguredRelay
-  | { state: 'missing' }
-  | { state: 'invalid' };
-
-export type RelayUnavailableCode = 'relay_unconfigured' | 'relay_invalid_url';
-
-export const hasOfficialRelayConsent = (settings: Record<string, unknown>): boolean => settings.officialRelayEnabled === true;
-
-let bundledEndpoint: { url?: string; stun?: string; directoryUrl?: string; snapshot?: unknown } | undefined;
-function readBundledEndpoint() {
-  if (bundledEndpoint) return bundledEndpoint;
-  try {
-    bundledEndpoint = JSON.parse(readFileSync(new URL('./official-endpoint.json', import.meta.url), 'utf8'));
-  } catch { bundledEndpoint = {}; }
-  return bundledEndpoint;
+export function parseRelayEntry(value: unknown): (Omit<RelayEntry, 'id'> & { accessCode?: string }) | undefined {
+  if (!value || typeof value !== 'object' || Array.isArray(value)) return;
+  const row = value as Record<string, unknown>;
+  const address = relayDirectoryUrl(row.address) ?? relayNodeUrl(row.address);
+  if (!address || !/^(https|wss):/.test(address) || new URL(address).search || row.accessCode !== undefined
+    && (typeof row.accessCode !== 'string' || /[,\r\n]/.test(row.accessCode))) return;
+  const name = typeof row.name === 'string' ? row.name.trim() : '';
+  const region = typeof row.region === 'string' && /^[a-z0-9][a-z0-9-]*$/.test(row.region) ? row.region : undefined;
+  return { address, ...(name && { name }), ...(region && { region }),
+    ...(typeof row.accessCode === 'string' && row.accessCode.trim() && { accessCode: row.accessCode.trim() }) };
 }
 
-export const isValidRelayUrl = (value: unknown): value is string => relayNodeUrl(value) !== undefined;
+export function savedRelayEntries(settings: Record<string, unknown>): RelayEntry[] {
+  if (!Array.isArray(settings.relayNodes)) return [];
+  return (settings.relayNodes as unknown[]).flatMap(value => {
+    const entry = parseRelayEntry(value);
+    const id = (value as Partial<RelayEntry> | null)?.id;
+    if (!entry || typeof id !== 'string' || !/^[\da-f-]{36}$/i.test(id)) return [];
+    const { accessCode: _, ...metadata } = entry;
+    const ref = (value as Partial<RelayEntry>).credentialRef;
+    return [{ ...metadata, id, ...(typeof ref === 'string' && ref.startsWith(relayCredential(id) + ':') && { credentialRef: ref }) }];
+  });
+}
 
-export const relayAccessRoute = (endpoint: ConfiguredRelay, url = endpoint.url): RelayAccessRoute =>
-  ({ url, service: endpoint.official ? { kind: 'official' } : { kind: 'self-hosted', address: endpoint.directory?.url ?? relayNodeUrl(endpoint.url)! } });
+export function relayListLocked(env = process.env, policy?: RelayDeploymentSettings) {
+  return policy?.locked === true || env.VARIN_RELAY_NODES_LOCKED === '1';
+}
 
-export function relayPairingCandidate(endpoint: ConfiguredRelay, identity: RelayIdentity, node?: RelayNodeAddress, region?: string) {
+let bundled: { url?: string; directoryUrl?: string; snapshot?: unknown } | undefined;
+function officialEndpoint(env: NodeJS.ProcessEnv) {
+  if (env === process.env && bundled === undefined) {
+    try { bundled = JSON.parse(readFileSync(new URL('./official-endpoint.json', import.meta.url), 'utf8')); }
+    catch { bundled = {}; }
+  }
+  const address = relayDirectoryUrl(env.VARIN_OFFICIAL_RELAY_DIRECTORY_URL ?? bundled?.directoryUrl)
+    ?? relayNodeUrl(env.VARIN_OFFICIAL_RELAY_URL ?? bundled?.url);
+  const snapshot = readRelayDirectory(bundled?.snapshot) ?? [];
+  const single = relayNodeUrl(env.VARIN_OFFICIAL_RELAY_URL ?? bundled?.url);
+  if (!snapshot.length && single?.startsWith('wss:')) snapshot.push({ id: 'fallback', region: 'default', url: single });
+  return { address, snapshot };
+}
+
+export function resolveRelayEntries(settings: Record<string, unknown>, readCode: (id: string) => string | undefined,
+  env = process.env, policy?: RelayDeploymentSettings): ConfiguredRelay[] {
+  const result: ConfiguredRelay[] = [];
+  const addresses = new Set<string>();
+  const official = officialEndpoint(env);
+  const push = (entry: RelayEntry, options: Partial<ConfiguredRelay> = {}) => {
+    if (addresses.has(entry.address) || entry.address === official.address && !options.official
+      || !options.official && official.snapshot.some(node => node.url === entry.address)) return;
+    addresses.add(entry.address);
+    const directory = relayDirectoryUrl(entry.address);
+    result.push({ ...entry, ...(directory && { directory }), snapshot: [], enabled: true, ...options });
+  };
+  policy?.nodes.forEach(({ accessCodeEnv, ...entry }, index) => {
+    const accessCode = accessCodeEnv && (env === process.env ? hostEnvironment.read(accessCodeEnv) : env[accessCodeEnv]);
+    push({ ...entry, id: 'policy-' + index }, { locked: true, ...(accessCode && { accessCode }) });
+  });
+  const raw = env === process.env ? hostEnvironment.read('VARIN_RELAY_NODES') : env.VARIN_RELAY_NODES;
+  const environmentCode = env === process.env ? hostEnvironment.read('VARIN_RELAY_ACCESS_CODE') : env.VARIN_RELAY_ACCESS_CODE;
+  if (raw) {
+    let rows: unknown;
+    try { rows = JSON.parse(raw); } catch { throw new Error('Invalid VARIN_RELAY_NODES'); }
+    if (!Array.isArray(rows) || rows.some(row => !parseRelayEntry(row))) throw new Error('Invalid VARIN_RELAY_NODES');
+    rows.forEach((row: unknown, index: number) => {
+      const { accessCode, ...entry } = parseRelayEntry(row)!;
+      push({ ...entry, id: 'preset-' + index }, { locked: true, ...(accessCode && { accessCode }) });
+    });
+  }
+  const envNode = relayNodeUrl(env.VARIN_RELAY_URL);
+  const envDirectory = relayDirectoryUrl(env.VARIN_RELAY_DIRECTORY_URL);
+  if (envDirectory || envNode) push({ id: 'environment', address: (envDirectory ?? envNode)!,
+    ...(env.VARIN_RELAY_REGION && { region: env.VARIN_RELAY_REGION }) }, { locked: true,
+    ...(environmentCode && { accessCode: environmentCode }) });
+  if (!relayListLocked(env, policy)) {
+    for (const entry of savedRelayEntries(settings)) {
+      const { credentialRef, ...metadata } = entry;
+      const accessCode = credentialRef && readCode(credentialRef);
+      push(metadata, accessCode ? { accessCode } : {});
+    }
+  }
+  if (official.address) push({ id: OFFICIAL_RELAY_ID, address: official.address }, {
+    official: true, locked: true, enabled: hasOfficialRelayConsent(settings), snapshot: official.snapshot,
+  });
+  return result;
+}
+
+export function readEntryNodes(entry: ConfiguredRelay, readDirectory: ReturnType<typeof createRelayDirectory>): Promise<RelayNodeAddress[]> {
+  return entry.directory ? readDirectory(entry.directory, entry.snapshot)
+    : Promise.resolve([{ id: 'single', region: 'default', url: entry.address } satisfies RelayNodeAddress]);
+}
+
+export function relayPairingCandidate(entry: ConfiguredRelay, identity: RelayIdentity, node: RelayNodeAddress, rank: number, region?: string) {
   return {
-    type: 'relay' as const,
-    relayUrl: node?.url ?? endpoint.url,
-    relayService: relayAccessRoute(endpoint).service,
-    ...(endpoint.nodeProtocol ? { nodeProtocol: endpoint.nodeProtocol } : {}),
-    ...(endpoint.directory && node ? { directoryUrl: endpoint.directory.url, region: region ?? node.region, nodeId: node.id } : {}),
-    ...(endpoint.official ? { relayKind: 'official' as const } : {}),
-    serverId: identity.serverId,
-    hostEncPubJwk: identity.hostEncPubJwk,
-    priority: 30,
+    type: 'relay' as const, relayUrl: node.url, serverId: identity.serverId, hostEncPubJwk: identity.hostEncPubJwk,
+    entryId: entry.id, entryName: entry.name ?? new URL(entry.address).hostname, entryOrder: rank,
+    ...(entry.directory && { directoryUrl: entry.directory, region: region ?? node.region, nodeId: node.id }),
+    ...(entry.official && { relayKind: 'official' as const }), priority: 30,
   };
 }
-
-export const resolveRelayEndpoint = (env: Record<string, string | undefined> = process.env): RelayEndpoint => {
-  const raw = env[RELAY_URL_ENV];
-  const custom = raw?.trim();
-  const bundled = env === process.env ? readBundledEndpoint() : undefined;
-  const official = (env.VARIN_OFFICIAL_RELAY_URL ?? bundled?.url)?.trim();
-  const officialDirectory = env.VARIN_OFFICIAL_RELAY_DIRECTORY_URL ?? bundled?.directoryUrl;
-  const customDirectory = env.VARIN_RELAY_DIRECTORY_URL;
-  const directory = customDirectory ?? (custom && relayNodeUrl(custom) !== relayNodeUrl(official) ? undefined : officialDirectory);
-  if (directory) {
-    const url = relayDirectoryUrl(directory);
-    if (!url) return { state: 'invalid' };
-    const isOfficial = !customDirectory || url === relayDirectoryUrl(officialDirectory);
-    const snapshot = isOfficial ? readRelayDirectory(bundled?.snapshot) ?? [] : [];
-    const single = relayNodeUrl(isOfficial ? official : custom);
-    const region = env.VARIN_RELAY_REGION?.trim() || undefined;
-    const stun = stunAddress(isOfficial ? env.VARIN_OFFICIAL_RELAY_STUN_URL ?? bundled?.stun : env.VARIN_RELAY_STUN_URL);
-    if (!snapshot.length && single?.startsWith('wss:')) snapshot.push({ id: 'fallback', region: region ?? 'default', url: single, ...(stun ? { stun } : {}) });
-    return { state: 'configured', url: snapshot[0]?.url ?? url, directory: { url, snapshot, region }, nodeProtocol: 2,
-      ...(isOfficial ? { official: true } : {}) };
-  }
-  if (custom && (!official || !isValidRelayUrl(official) || !isValidRelayUrl(custom) || new URL(custom).href !== new URL(official).href)) {
-    if (!isValidRelayUrl(custom)) return { state: 'invalid' };
-    const stun = stunAddress(env.VARIN_RELAY_STUN_URL);
-    return { state: 'configured', url: custom, ...(stun ? { stun } : {}), ...(env.VARIN_RELAY_NODE_PROTOCOL === '2' ? { nodeProtocol: 2 } : {}) };
-  }
-  if (!official) return { state: 'missing' };
-  if (!isValidRelayUrl(official) || new URL(official).protocol !== 'wss:') return { state: 'invalid' };
-  const stun = stunAddress(env.VARIN_OFFICIAL_RELAY_STUN_URL ?? bundled?.stun);
-  return { state: 'configured', url: official, official: true, nodeProtocol: 2, ...(stun ? { stun } : {}) };
-};
-
-function stunAddress(value: string | undefined): string | undefined {
-  const address = value?.trim();
-  return address && /^stun:(?:\[[0-9a-f:]+\]|[a-z0-9.-]+)(?::[0-9]+)?$/i.test(address) ? address : undefined;
-}
-
-const unavailableDetails = (endpoint: Exclude<RelayEndpoint, { state: 'configured' }>) => (
-  endpoint.state === 'missing'
-    ? { code: 'relay_unconfigured' as const, message: `The relay is not configured. Set ${RELAY_URL_ENV} on the server to a ws:// or wss:// relay endpoint.` }
-    : { code: 'relay_invalid_url' as const, message: `${RELAY_URL_ENV} is not a ws:// or wss:// URL, so the relay is unavailable.` }
-);
-
-export const relayUnavailableMessage = (endpoint: Exclude<RelayEndpoint, { state: 'configured' }>): string => (
-  unavailableDetails(endpoint).message
-);
-
-/** Thrown when something asks for the relay and no usable endpoint is configured. */
-export class RelayUnavailableError extends Error {
-  readonly code: RelayUnavailableCode;
-
-  constructor(endpoint: Exclude<RelayEndpoint, { state: 'configured' }>) {
-    const { code, message } = unavailableDetails(endpoint);
-    super(message);
-    this.name = 'RelayUnavailableError';
-    this.code = code;
-  }
-}
-
-export const isRelayUnavailableError = (error: unknown): error is RelayUnavailableError => (
-  error instanceof Error
-  && (error as { code?: unknown }).code !== undefined
-  && ((error as { code?: unknown }).code === 'relay_unconfigured' || (error as { code?: unknown }).code === 'relay_invalid_url')
-);

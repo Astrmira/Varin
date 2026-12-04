@@ -1,550 +1,466 @@
-// Private relay service: config persistence, lifecycle of the relay host
-// client, and the /api/varin/relay/* management routes.
-//
-// Official service consent is a Host preference. Socket lifetime follows demand.
-//
-// Cross-runtime parity note: relay host mode intentionally targets the web
-// server runtime only in v1 (Electron shares this server in-process). The VS
-// Code runtime does not host a relay; shared UI must treat these routes as
-// web-runtime capabilities.
-
 import express from 'express';
 import type cryptoModule from 'node:crypto';
 import type { Express, Request } from 'express';
 import { setTimeout as delay } from 'node:timers/promises';
 import { PEER_PATH } from '@varin/application-client/peer-link';
 import { createRelayDirectory, orderRelayNodes, RELAY_DIRECTORY_REFRESH_MS, type RelayNodeAddress } from '@varin/application-client/relay-directory';
-
-import { hasOfficialRelayConsent, relayAccessRoute, relayPairingCandidate, RelayUnavailableError, relayUnavailableMessage, resolveRelayEndpoint, type ConfiguredRelay, type RelayEndpoint } from './endpoint.js';
-import { createRelayIdentityRuntime } from './identity.js';
+import { OFFICIAL_RELAY_ID, parseRelayEntry, readEntryNodes, relayCredential, relayListLocked,
+  relayPairingCandidate, resolveRelayEntries, savedRelayEntries, type ConfiguredRelay, type RelayDeploymentSettings } from './endpoint.js';
+import { createRelayIdentityRuntime, type RelayIdentity } from './identity.js';
 import { startRelayHost } from './host-client.js';
 import { createPeerHost, type PeerDevice } from './peer-host.js';
-import { relayAccessAllows, type ConnectionAccess, type RelayAccessRoute } from '../client-auth/connection-access.js';
+import { probeRelayStun } from './stun.js';
+import { allowsRelay, type ConnectionAccess } from '../client-auth/connection-access.js';
 import type { createRelayHostLock } from './host-lock.js';
+import type { ServiceCredentialStore } from '../service-credentials/store.js';
 
-interface RelaySettings extends Record<string, unknown> {
-  privateRelay?: unknown;
-  relayEncryptionKey?: unknown;
-  relaySigningKey?: unknown;
-}
+const ROUTE = '/api/varin/relay';
+const message = (error: unknown) => error instanceof Error ? error.message : String(error);
+type Settings = Record<string, unknown>;
+type Client = ReturnType<typeof startRelayHost>;
+type Report = ReturnType<Client['getStatus']>;
+type Registration = { node: RelayNodeAddress; client: Client };
+type EntryState = {
+  config: ConfiguredRelay;
+  nodes: RelayNodeAddress[];
+  clients: Map<string, Registration>;
+  draining: Set<string>;
+  region?: string | undefined;
+  error?: string | undefined;
+  lastRegisteredAt?: string | undefined;
+};
 
-interface RelayConfig {
-  enabled: boolean;
-  consent: boolean;
-  endpoint: RelayEndpoint;
-}
-
-type RelayHostClient = ReturnType<typeof startRelayHost>;
-type RelayHostLock = ReturnType<typeof createRelayHostLock>;
-// `unavailable`: something wants the relay but no usable endpoint is configured.
-type RelayServiceState = 'connected' | 'connecting' | 'disabled' | 'reconnecting' | 'standby' | 'unavailable';
-
-interface RelayServiceStatus {
-  connectedClients: number;
-  lastError: string | null;
-  state: RelayServiceState;
-}
-
-const asRecord = (value: unknown): Record<string, unknown> | null => (
-  value && typeof value === 'object' && !Array.isArray(value) ? value as Record<string, unknown> : null
-);
-
-const errorMessage = (error: unknown, fallback: string): string => (
-  error instanceof Error && error.message ? error.message : fallback
-);
-
-/**
- * @param {{
- *   crypto: typeof import('node:crypto'),
- *   readSettingsFromDisk: () => Promise<object>,
- *   updateSettingsOnDisk: (mutator: (settings: object) => object) => Promise<object>,
- *   getLocalPort: () => number,
- *   logger?: Pick<Console, 'warn'>,
- * }} deps
- */
-export const createRelayService = ({
-  crypto,
-  readSettingsFromDisk,
-  updateSettingsOnDisk,
-  getLocalPort,
-  // Returns true when any paired device or pending pairing session uses the
-  // relay transport. The relay lifecycle is driven purely by this demand.
-  hasRelayDemand = async () => false,
-  // Per-machine claim (host-lock.js): all local instances share the same
-  // serverId, so only ONE process may run the relay host at a time or they
-  // evict each other at the relay worker ("Control replaced") and devices land
-  // on a random instance. Optional: without it, behavior is pre-lock.
-  hostLock = null,
-  // The relay endpoint, read on every use. Injectable for tests.
-  resolveEndpoint = () => resolveRelayEndpoint(),
-  authenticateDevice = async () => undefined,
-  canManageOfficial = async () => false,
-  logger = console,
+export function createRelayService({
+  crypto, readSettingsFromDisk, updateSettingsOnDisk, getLocalPort, credentials, hostLock, deployment, disabled = false,
+  hasRelayDemand, authenticateDevice, canManage, affectedDevices, logger = console,
 }: {
   crypto: typeof cryptoModule;
-  getLocalPort: () => number;
-  hasRelayDemand?: (requiredRelay?: RelayAccessRoute) => Promise<boolean>;
-  authenticateDevice?: (bearer: string) => Promise<(PeerDevice & { connectionAccess?: ConnectionAccess | undefined; usesRelay?: boolean }) | undefined>;
-  canManageOfficial?: (request: Request) => Promise<boolean>;
-  hostLock?: RelayHostLock | null;
-  logger?: Pick<Console, 'info' | 'warn'>;
-  readSettingsFromDisk: () => Promise<RelaySettings>;
-  resolveEndpoint?: () => RelayEndpoint;
-  updateSettingsOnDisk: (
-    mutator: (settings: RelaySettings) => RelaySettings,
-  ) => Promise<RelaySettings>;
-}) => {
+  getLocalPort(): number;
+  readSettingsFromDisk(): Promise<Settings>;
+  updateSettingsOnDisk(update: (settings: Settings) => Settings): Promise<Settings>;
+  credentials: ServiceCredentialStore;
+  hostLock?: ReturnType<typeof createRelayHostLock>;
+  disabled?: boolean;
+  deployment?: RelayDeploymentSettings | undefined;
+  hasRelayDemand(): Promise<boolean>;
+  authenticateDevice(token: string): Promise<(PeerDevice & { connectionAccess?: ConnectionAccess | undefined }) | undefined>;
+  canManage(req: Request): Promise<boolean>;
+  affectedDevices(): Promise<Array<{ id: string; label: string }>>;
+  logger?: Pick<Console, 'warn' | 'info'>;
+}) {
   const identityRuntime = createRelayIdentityRuntime({ crypto, readSettingsFromDisk, updateSettingsOnDisk });
-
-  const clients = new Map<string, { client: RelayHostClient; route: RelayAccessRoute; enforceScope: boolean }>();
   const readDirectory = createRelayDirectory();
+  const entries = new Map<string, EntryState>();
+  const verified = new Map<string, { url: string; region: string; stun?: boolean; status: Report }[]>();
+  let directoryTimer: NodeJS.Timeout | undefined;
   let rotation: Promise<void> | undefined;
-  let directoryTimer: ReturnType<typeof setInterval> | undefined;
-  let selectedRegion: string | undefined;
-  let latestNodes: RelayNodeAddress[] = [];
-  const drainingNodes = new Set<string>();
-  let relayGeneration = 0;
-  let pairingRequests = 0;
-  let reconciliationRequests = 0;
-  let status: RelayServiceStatus = { state: 'disabled', lastError: null, connectedClients: 0 };
-  // Re-checks the claim while enabled: a standby instance takes over when the
-  // claimant dies; a running host stands down when another process claims.
-  let claimWatchTimer: ReturnType<typeof setInterval> | null = null;
-  const CLAIM_WATCH_INTERVAL_MS = 30_000;
+  let revision = 0;
+  let pairing = 0;
+  let management = Promise.resolve();
+  let closed = false;
 
-  const readConfig = async (): Promise<RelayConfig> => {
-    const settings = await readSettingsFromDisk();
-    const stored = asRecord(settings.privateRelay);
-    const endpoint = resolveEndpoint();
-    const consent = hasOfficialRelayConsent(settings);
-    return { enabled: endpoint.state === 'configured' && endpoint.official ? consent : stored?.enabled === true, endpoint, consent };
-  };
+  function readCode(reference: string) {
+    return (credentials.read()[reference] as { key?: string } | undefined)?.key;
+  }
 
-  const readDevice = (init: RequestInit) => {
+  function regionPreferences(settings: Settings): Record<string, unknown> {
+    const stored = settings.relayPreferredRegions;
+    return stored && typeof stored === 'object' && !Array.isArray(stored) ? stored as Record<string, unknown> : {};
+  }
+
+  async function readConfig(settings?: Settings) {
+    return disabled ? [] : resolveRelayEntries(settings ?? await readSettingsFromDisk(), readCode, process.env, deployment);
+  }
+
+  async function readDevice(init: RequestInit) {
     const token = /^Bearer (\S+)$/i.exec(new Headers(init.headers).get('authorization') ?? '')?.[1];
-    return token ? authenticateDevice(token) : Promise.resolve(undefined);
-  };
-  const authorizedDevice = async (init: RequestInit) => {
-    const [device, config] = await Promise.all([readDevice(init), readConfig()]);
-    if (!device || config.endpoint.state !== 'configured' || (config.endpoint.official && !config.consent)) return;
-    return [...clients.values()].some(({ route }) => relayAccessAllows(device.connectionAccess, route)) ? device : undefined;
-  };
+    return token ? authenticateDevice(token) : undefined;
+  }
+
   const peer = createPeerHost({ getIdentity: identityRuntime.getRelayIdentity, getLocalPort,
-    authenticate: async init => {
-      const device = await authorizedDevice(init);
-      return device?.connectionAccess?.peer ? device : undefined;
-    } });
-
-  // Only the enabled flag is stored; the endpoint always comes from the environment.
-  const writeEnabled = async (enabled: boolean): Promise<void> => {
-    await updateSettingsOnDisk((settings) => ({ ...settings, privateRelay: { enabled } }));
-  };
-
-  const stopHostClient = (): void => {
-    relayGeneration += 1;
-    peer.stop();
-    clearInterval(directoryTimer);
-    directoryTimer = undefined;
-    for (const { client } of clients.values()) client.stop();
-    clients.clear();
-    latestNodes = [];
-    drainingNodes.clear();
-  };
-
-  const standbyStatus = (holderPid: number | null): RelayServiceStatus => ({
-    state: 'standby',
-    lastError: `relay host is owned by another local Varin process (pid ${holderPid})`,
-    connectedClients: 0,
+    async authenticate(init) {
+      const device = await readDevice(init);
+      return device?.connectionAccess?.scope === 'auto' ? device : undefined;
+    },
   });
 
-  // Paired devices or a pending link want the relay, but there is nowhere to
-  // connect. Said once per change, not on every reconcile tick.
-  const markUnavailable = (endpoint: Exclude<RelayEndpoint, { state: 'configured' }>): void => {
-    const message = relayUnavailableMessage(endpoint);
-    if (status.state !== 'unavailable' || status.lastError !== message) {
-      logger.warn(`[Relay] ${message}`);
-    }
-    status = { state: 'unavailable', lastError: message, connectedClients: 0 };
-  };
-
-  // Claim watcher, active while the relay is enabled:
-  //   - standby → claimant died → take over (start our host);
-  //   - running → another live process claimed → stand down (stop, standby).
-  // This back-off is what actually ends the mutual-eviction fight: the loser
-  // must STOP reconnecting, otherwise both keep replacing each other forever.
-  const ensureClaimWatch = (): void => {
-    if (!hostLock || claimWatchTimer) return;
-    claimWatchTimer = setInterval(() => {
-      void (async () => {
-        try {
-          if (clients.size) {
-            if (!hostLock.holdsClaim() && hostLock.liveClaimantPid() !== null) {
-              logger.warn('[Relay] host claim taken by another local instance — standing down');
-              const holder = hostLock.liveClaimantPid();
-              stopHostClient();
-              status = standbyStatus(holder);
-            }
-            return;
-          }
-          if (status.state === 'standby' && hostLock.tryClaim()) {
-            logger.warn('[Relay] host claim is free — taking over the relay host');
-            await startForConfig(await readConfig());
-          }
-        } catch (error) {
-          logger.warn(`[Relay] claim watch failed: ${errorMessage(error, 'unknown error')}`);
-        }
-      })();
-    }, CLAIM_WATCH_INTERVAL_MS);
-    if (typeof claimWatchTimer.unref === 'function') claimWatchTimer.unref();
-  };
-
-  const stopClaimWatch = (): void => {
-    if (!claimWatchTimer) return;
-    clearInterval(claimWatchTimer);
-    claimWatchTimer = null;
-  };
-
-  function start(endpoint: ConfiguredRelay, { claim = 'try' }: { claim?: 'force' | 'try' } = {}): Promise<void> {
-    if (rotation) return rotation;
-    rotation = rotate(endpoint, claim).finally(() => { rotation = undefined; });
-    return rotation;
+  function remove(id: string) {
+    const state = entries.get(id);
+    if (!state) return;
+    entries.delete(id);
+    peer.revokeSource(id);
+    for (const { client } of state.clients.values()) client.stop();
   }
 
-  async function rotate(endpoint: ConfiguredRelay, claim: 'force' | 'try') {
-    const generation = relayGeneration;
-    if (hostLock && (!clients.size || claim === 'force')) {
-      const claimed = claim === 'force' ? hostLock.forceClaim() : hostLock.tryClaim();
-      if (!claimed) {
-        status = standbyStatus(hostLock.liveClaimantPid());
-        ensureClaimWatch();
-        return;
+  function idle() {
+    revision++;
+    clearInterval(directoryTimer);
+    directoryTimer = undefined;
+    for (const id of entries.keys()) remove(id);
+    peer.stop();
+    hostLock?.release();
+  }
+
+  const ready = (state: EntryState) => Array.from(state.clients.values())
+    .filter(({ client }) => !client.isDraining() && client.getStatus().state === 'connected');
+
+  function maintain(state: EntryState, identity: RelayIdentity, reserved: Set<string>) {
+    if (entries.get(state.config.id) !== state) return;
+    const ordered = orderRelayNodes(state.nodes, identity.serverId, state.region);
+    const usable = ordered.filter(node => !reserved.has(node.url) && !state.draining.has(node.url) && !state.clients.get(node.url)?.client.isDraining());
+    const regional = usable.filter(node => node.region === state.region);
+    const byHealth = (nodes: RelayNodeAddress[]) => nodes.filter(node => state.clients.get(node.url)?.client.getStatus().state !== 'reconnecting');
+    const preferred = state.region ? byHealth(regional) : [];
+    const fallback = state.region ? byHealth(usable.filter(node => node.region !== state.region)) : [];
+    const desired = !state.config.directory ? usable.slice(0, 1)
+      : !state.region ? [...new Map([...usable].reverse().map(node => [node.region, node])).values()].reverse()
+      : [...new Set([...preferred, ...fallback, ...regional, ...usable])].slice(0, 2);
+    for (const node of desired) {
+      if (!state.clients.has(node.url)) register(state, node, identity);
+    }
+    const wanted = new Set(desired.map(node => node.url));
+    if (desired.some(node => state.clients.get(node.url)?.client.getStatus().state === 'connected')) {
+      for (const [url, { client }] of state.clients) {
+        if (wanted.has(url) || client.isDraining()) continue;
+        if (client.getStatus().state === 'connected') {
+          // Keep the old live route until a replacement can serve this entry.
+          const replacement = desired.some(node => state.clients.get(node.url)?.client.getStatus().state === 'connected'
+            && (node.region === state.region || !regional.length || preferred.length === 0));
+          if (replacement) client.drain();
+        } else {
+          state.clients.delete(url);
+          client.stop();
+        }
       }
     }
-    const identity = await identityRuntime.getRelayIdentity();
-    if (generation !== relayGeneration) return;
-    if (endpoint.official && !(await readConfig()).consent) return;
-
-    const directory = endpoint.directory;
-    const nodes = directory ? await readDirectory(directory.url, directory.snapshot)
-      : [{ id: 'single', region: 'default', url: endpoint.url, ...(endpoint.stun ? { stun: endpoint.stun } : {}) }];
-    if (generation !== relayGeneration) return;
-    if (directory && !selectedRegion) {
-      const settings = await readSettingsFromDisk();
-      selectedRegion = directory.region ?? (typeof settings.relayRegion === 'string' ? settings.relayRegion : undefined);
-      if (generation !== relayGeneration) return;
-    }
-    latestNodes = orderRelayNodes(nodes, identity.serverId, selectedRegion);
-    if (selectedRegion && !nodes.some(node => node.region === selectedRegion)) {
-      selectedRegion = undefined;
-    }
-    drainingNodes.clear();
-    ensureClaimWatch();
-    if (directory) {
-      directoryTimer ??= setInterval(() => {
-        void reconcile();
-      }, RELAY_DIRECTORY_REFRESH_MS).unref();
-    }
-    maintainRegistrations(endpoint, identity);
   }
 
-  function maintainRegistrations(endpoint: ConfiguredRelay, identity: Awaited<ReturnType<typeof identityRuntime.getRelayIdentity>>) {
-    const usable = latestNodes.filter(node => !drainingNodes.has(node.url) && !clients.get(node.url)?.client.isDraining());
-    // Standby registrations share the same Host identity. Their data sockets
-    // stay with the node that admitted them.
-    const desired = !endpoint.directory ? usable.slice(0, 1) : !selectedRegion
-      ? [...new Map([...usable].reverse().map(node => [node.region, node])).values()].reverse()
-      : [...usable].sort((left, right) =>
-        Number(clients.get(left.url)?.client.getStatus().state === 'reconnecting')
-        - Number(clients.get(right.url)?.client.getStatus().state === 'reconnecting')).slice(0, 2);
-    for (const node of desired) if (!clients.has(node.url)) registerNode(endpoint, node, identity);
-    if (!desired.some(node => clients.get(node.url)?.client.getStatus().state === 'connected')) return;
-    for (const [url, { client }] of clients) {
-      if (desired.some(node => node.url === url) || client.isDraining()) continue;
-      client.drain();
+  function maintainAll(identity: RelayIdentity) {
+    const reserved = new Set<string>();
+    for (const state of entries.values()) {
+      maintain(state, identity, reserved);
+      for (const url of state.clients.keys()) reserved.add(url);
     }
   }
 
-  function registerNode(endpoint: ConfiguredRelay, node: RelayNodeAddress, identity: Awaited<ReturnType<typeof identityRuntime.getRelayIdentity>>) {
-    const route = relayAccessRoute(endpoint, node.url);
-    const enforceScope = endpoint.official === true || endpoint.nodeProtocol === 2;
+  function register(state: EntryState, node: RelayNodeAddress, identity: RelayIdentity) {
+    let previousStatus: Report['state'] | undefined;
     const client = startRelayHost({
-      relayUrl: node.url,
-      protocol: endpoint.nodeProtocol ?? 1,
-      requireAdmission: enforceScope,
+      relayUrl: node.url, identity, getLocalPort, logger,
+      getAccessCode: () => state.config.accessCode,
       async onRequest(request, access) {
-        if (request.path === PEER_PATH || request.path.startsWith(`${PEER_PATH}/`)) {
+        if (entries.get(state.config.id) !== state) return Response.json({ error: 'Relay entry removed' }, { status: 403 });
+        if (request.path === PEER_PATH || request.path.startsWith(PEER_PATH + '/')) {
           const device = await readDevice(request.init);
-          if (!device?.connectionAccess?.peer || !node.stun || !relayAccessAllows(device.connectionAccess, route)) {
-            return Response.json({ error: 'Peer connection is unavailable' }, { status: 404 });
-          }
+          const stun = client.getStatus().stun ?? node.stun;
+          if (!stun || device?.connectionAccess?.scope !== 'auto') return Response.json({ error: 'Peer connection is unavailable' }, { status: 404 });
           access.admit(device.id);
-          return peer.signal(request, device, node.stun);
+          return peer.signal(request, device, stun, state.config.id);
         }
         if (access.peerOnly) return Response.json({ error: 'This connection only carries peer signaling' }, { status: 403 });
         if (access.clientId) return;
         const device = await readDevice(request.init);
-        if (device) {
-          if (device.connectionAccess ? relayAccessAllows(device.connectionAccess, route)
-            : !endpoint.official && (!enforceScope || !endpoint.directory && device.usesRelay === true)) {
-            access.admit(device.id);
-            return;
-          }
-          return Response.json({ error: 'Device is not authorized to use this relay' }, { status: 403 });
-        }
-        if (!access.admission) return;
+        if (device && allowsRelay(device.connectionAccess)) { access.admit(device.id); return; }
+        if (device) return Response.json({ error: 'Device is not authorized to use relay' }, { status: 403 });
         if ((request.method === 'GET' || request.method === 'HEAD') && ['/health', '/auth/session', '/api/version'].includes(request.path)) return;
         if (request.method === 'POST' && request.path === '/api/client-auth/pairing/redeem') return;
         return Response.json({ error: 'Device authorization required' }, { status: 403 });
       },
-      identity,
-      getLocalPort,
-      logger,
-      onStatus: (next) => {
-        status = next;
-        if (!endpoint.directory || next.state === 'disabled') return;
-        if (next.state === 'connected' && !selectedRegion && latestNodes.some(candidate => candidate.region === node.region)) {
-          selectedRegion = node.region;
-          latestNodes = orderRelayNodes(latestNodes, identity.serverId, selectedRegion);
-          void updateSettingsOnDisk(settings => ({ ...settings, relayRegion: node.region })).catch(() => {});
+      onStatus(report) {
+        if (report.lastRegisteredAt) state.lastRegisteredAt = report.lastRegisteredAt;
+        if (report.state === 'connected' && !state.region && state.config.directory) {
+          state.region = node.region;
+          if (!state.config.region) void updateSettingsOnDisk(settings => ({ ...settings,
+            relayPreferredRegions: { ...regionPreferences(settings), [state.config.id]: node.region },
+          })).catch(error => logger.warn('[Relay] Could not save preferred region: ' + message(error)));
         }
-        if (next.state === 'connected' || next.state === 'reconnecting') maintainRegistrations(endpoint, identity);
+        if (previousStatus === report.state) return;
+        previousStatus = report.state;
+        if (report.state === 'connected' || report.state === 'reconnecting') queueMicrotask(() => {
+          if (report.state === 'reconnecting' && hostLock?.liveClaimantPid() != null && !hostLock.holdsClaim()) {
+            if (entries.get(state.config.id) === state) idle();
+            return;
+          }
+          maintainAll(identity);
+        });
       },
       onDraining() {
-        drainingNodes.add(node.url);
-        maintainRegistrations(endpoint, identity);
+        state.draining.add(node.url);
+        queueMicrotask(() => maintainAll(identity));
       },
-      onDrained() { if (clients.get(node.url)?.client === client) clients.delete(node.url); },
+      onDrained() {
+        if (state.clients.get(node.url)?.client === client) state.clients.delete(node.url);
+      },
     });
-    clients.set(node.url, { client, route, enforceScope });
+    state.clients.set(node.url, { node, client });
   }
 
-  const stop = (): void => {
-    stopClaimWatch();
-    stopHostClient();
-    if (hostLock) hostLock.release();
-    status = { state: 'disabled', lastError: null, connectedClients: 0 };
-  };
-
-  // Start the host when the relay is wanted and has an endpoint; otherwise
-  // report why it cannot run instead of dialing anywhere.
-  const startForConfig = async (config: RelayConfig, options?: { claim?: 'force' | 'try' }): Promise<void> => {
-    if (config.endpoint.state !== 'configured') {
-      if (clients.size || claimWatchTimer) stop();
-      markUnavailable(config.endpoint);
+  async function refresh(force = false) {
+    const generation = revision;
+    const settings = await readSettingsFromDisk();
+    const config = (await readConfig(settings)).filter(entry => entry.enabled);
+    const preferences = regionPreferences(settings);
+    if (closed || generation !== revision) return;
+    for (const [id, state] of entries) {
+      if (!config.some(entry => entry.id === id && entry.address === state.config.address)) remove(id);
+    }
+    if (!config.length || !pairing && !await hasRelayDemand()) {
+      if (!pairing) idle();
       return;
     }
-    if (config.endpoint.official && !config.consent) return;
-    await start(config.endpoint, options);
-  };
-
-  const startIfEnabled = async (): Promise<void> => {
-    try {
-      const config = await readConfig();
-      if (!config.enabled) return;
-      if (config.endpoint.state === 'configured' && config.endpoint.official && !await hasRelayDemand(relayAccessRoute(config.endpoint))) return;
-      await startForConfig(config);
-    } catch (error) {
-      logger.warn(`[Relay] startup failed: ${errorMessage(error, 'unknown error')}`);
+    if (closed || generation !== revision) return;
+    const claimed = force ? hostLock?.forceClaim() : hostLock?.tryClaim();
+    if (claimed === false) {
+      for (const id of entries.keys()) remove(id);
+      return;
     }
-  };
-
-  // Drive the relay lifecycle from demand: run it when a device or pending
-  // session uses the relay, stop it when none remain. Called on startup and after
-  // pairing/device changes, so the operator never toggles it manually.
-  const reconcile = async (): Promise<void> => {
-    reconciliationRequests++;
-    try {
-      const config = await readConfig();
-      const official = config.endpoint.state === 'configured' && config.endpoint.official;
-      if (official && !config.consent) { if (clients.size || claimWatchTimer) stop(); return; }
-      const demand = pairingRequests > 0 || await hasRelayDemand(official && config.endpoint.state === 'configured' ? relayAccessRoute(config.endpoint) : undefined);
-      if (demand) {
-        if (!official && !config.enabled) await writeEnabled(true);
-        await startForConfig(config);
-      } else {
-        if (!official && config.enabled) await writeEnabled(false);
-        stop();
+    const identity = await identityRuntime.getRelayIdentity();
+    const resolved = await Promise.all(config.map(async entry => ({ entry, nodes: await readEntryNodes(entry, readDirectory) })));
+    if (closed || generation !== revision) return;
+    for (const { entry, nodes } of resolved) {
+      const state: EntryState = entries.get(entry.id) ?? { config: entry, nodes, clients: new Map(), draining: new Set() };
+      if (state.config.region !== entry.region || !state.region) {
+        const preferred = preferences[entry.id];
+        state.region = entry.region ?? (typeof preferred === 'string' ? preferred : undefined);
       }
-    } catch (error) {
-      logger.warn(`[Relay] reconcile failed: ${errorMessage(error, 'unknown error')}`);
-    } finally {
-      reconciliationRequests--;
+      state.config = entry;
+      state.nodes = nodes;
+      if (state.region && !nodes.some(node => node.region === state.region)) state.region = undefined;
+      state.error = nodes.length ? undefined : 'directory_invalid';
+      for (const url of state.draining) if (!state.clients.has(url)) state.draining.delete(url);
+      entries.set(entry.id, state);
     }
-  };
-
-  // Stable server identity (base64url SHA-256 of the canonical public signing
-  // JWK). Derived from a public key, so it is not a secret; clients use it to
-  // verify that a learned/probed address belongs to this server before trusting
-  // it. Independent of whether the relay host is currently enabled.
-  const getServerId = async (): Promise<string> => {
-    const identity = await identityRuntime.getRelayIdentity();
-    return identity.serverId;
-  };
-
-  const getStatus = async () => {
-    const config = await readConfig();
-    const identity = await identityRuntime.getRelayIdentity();
-    const registrations = [...clients.values()].map(({ client }) => client.getStatus());
-    const live = registrations.find(item => item.state === 'connected') ?? registrations[0] ?? status;
-    const endpoint = config.endpoint;
-    // Without a host client the service is off, standing by while another local
-    // process owns the machine's relay host claim, or unable to run at all.
-    const state: RelayServiceState = clients.size
-      ? live.state
-      : endpoint.state !== 'configured' && config.enabled
-        ? 'unavailable'
-        : status.state === 'standby' ? 'standby' : 'disabled';
-    const lastError = endpoint.state !== 'configured' ? relayUnavailableMessage(endpoint) : live.lastError;
-    return {
-      enabled: config.enabled,
-      state,
-      serverId: identity.serverId,
-      connectedClients: registrations.reduce((sum, item) => sum + item.connectedClients, 0),
-      endpoint: endpoint.state,
-      ...(endpoint.state === 'configured' && endpoint.official ? { official: true } : {}),
-      relayUrl: endpoint.state === 'configured' ? endpoint.url : null,
-      ...(lastError ? { lastError } : {}),
-    };
-  };
-
-  // Pairing candidate for the unified connection payload (pairing v2). Relay is
-  // just another transport: it carries the relay route + E2EE trust anchor, no
-  // embedded token — the client redeems the one-time pairing secret over the
-  // tunnel like any other candidate. Priority is high (tried after LAN/tunnel)
-  // since the relay path is the last-resort transport.
-  const buildPairingCandidate = async (endpoint: ConfiguredRelay, node?: RelayNodeAddress) => {
-    const identity = await identityRuntime.getRelayIdentity();
-    return relayPairingCandidate(endpoint, identity, node, selectedRegion);
-  };
-
-  // Null when the host relay is off or has no endpoint, so callers only
-  // advertise relay when it can actually be reached.
-  const getPairingCandidate = async () => {
-    const config = await readConfig();
-    if (!config.enabled || config.endpoint.state !== 'configured') return null;
-    return pairingCandidates(config.endpoint);
-  };
-
-  const readyNodes = () => latestNodes.filter(node => {
-    const client = clients.get(node.url)?.client;
-    return client?.getStatus().state === 'connected' && !client.isDraining();
-  });
-
-  async function pairingCandidates(endpoint: ConfiguredRelay) {
-    if (endpoint.directory) return await Promise.all(readyNodes().map(node => buildPairingCandidate(endpoint, node)));
-    if (endpoint.official && !readyNodes().length) return null;
-    return buildPairingCandidate(endpoint);
+    maintainAll(identity);
+    if (resolved.some(({ entry }) => entry.directory)) {
+      directoryTimer ??= setInterval(() => { void reconcile(); }, RELAY_DIRECTORY_REFRESH_MS).unref();
+    }
   }
 
-  // Enable the relay host on demand and return its pairing candidate. Creating a
-  // relay pairing link IS the demand signal, so the relay turns itself on here
-  // rather than requiring a separate manual toggle. Idempotent: a no-op when the
-  // relay is already enabled and running. Without an endpoint it refuses
-  // (RelayUnavailableError) and changes nothing.
-  const ensureEnabledForPairing = async () => {
+  async function reconcile(force = false) {
+    if (disabled || closed) return;
+    if (rotation) {
+      await rotation;
+      if (!force) return;
+    }
+    const running = refresh(force).catch(error => logger.warn('[Relay] ' + message(error)));
+    rotation = running;
+    try { await running; }
+    finally { if (rotation === running) rotation = undefined; }
+  }
+
+  async function getPairingCandidate(includeOffline = false) {
     const config = await readConfig();
-    if (config.endpoint.state !== 'configured') throw new RelayUnavailableError(config.endpoint);
-    if (config.endpoint.official && !config.consent) return null;
-    if (!config.endpoint.official && !config.enabled) await writeEnabled(true);
-    // Force-claim: creating a pairing link is explicit user intent — the
-    // instance the user is pairing against MUST be the one devices reach,
-    // even if another local process currently holds the machine's claim
-    // (its claim watcher sees the takeover and stands down).
-    pairingRequests += 1;
+    if (!entries.size) return [];
+    const identity = await identityRuntime.getRelayIdentity();
+    const identityId = identity.serverId;
+    const candidates = config.flatMap((item, order) => {
+      const state = entries.get(item.id);
+      if (!item.enabled || !state) return [];
+      const live = ready(state).map(({ node }) => node);
+      const planned = includeOffline && !live.length ? orderRelayNodes(state.nodes, identityId, state.region).slice(0, 2) : [];
+      return [...live, ...planned].map(node => ({ state, node, order }));
+    });
+    if (!candidates.length) return [];
+    return candidates.map(({ state, node, order }) => relayPairingCandidate(state.config, identity, node, order, state.region));
+  }
+
+  async function ensureEnabledForPairing() {
+    if (!(await readConfig()).some(entry => entry.enabled)) return [];
+    pairing++;
     try {
-      await start(config.endpoint, { claim: 'force' });
-      if (config.endpoint.official || config.endpoint.directory) {
-        const generation = relayGeneration;
-        for (const until = Date.now() + 5000; !readyNodes().length; ) {
-          if (generation !== relayGeneration || Date.now() >= until) return null;
-          await delay(50);
-        }
-        if (config.endpoint.official && !(await readConfig()).consent || generation !== relayGeneration) return null;
+      await reconcile(true);
+      for (const until = Date.now() + 5000; !closed && Date.now() < until;) {
+        const candidates = await getPairingCandidate();
+        const pending = [...entries.values()].some(state => !state.error && !ready(state).length
+          && [...state.clients.values()].some(({ client }) => !client.getStatus().refusal));
+        if (candidates.length && !pending) return candidates;
+        const reports = [...entries.values()].flatMap(state => [...state.clients.values()].map(({ client }) => client.getStatus()));
+        if (reports.length && reports.every(report => report.refusal === 'access_code' || report.refusal === 'protocol')) return [];
+        await delay(50);
       }
-      return pairingCandidates(config.endpoint);
-    } finally { pairingRequests -= 1; }
-  };
+      return getPairingCandidate();
+    } finally { pairing--; }
+  }
 
-  const registerRoutes = (app: Express): void => {
-    app.get('/api/varin/relay/status', async (_req, res) => {
+  const listRevision = (items: ReturnType<typeof savedRelayEntries>) => crypto.createHash('sha256').update(JSON.stringify(items)).digest('base64url');
+
+  async function getStatus() {
+    const settings = await readSettingsFromDisk();
+    const config = await readConfig(settings);
+    const preferences = regionPreferences(settings);
+    const official = config.find(item => item.official);
+    return {
+      revision: listRevision(savedRelayEntries(settings)),
+      official: Boolean(official), enabled: official?.enabled ?? false, editable: !disabled && !relayListLocked(process.env, deployment),
+      entries: config.map(item => {
+        const state = entries.get(item.id);
+        const probe = verified.get(item.id);
+        const reports = state?.clients.size ? [...state.clients.values()].map(({ client, node }) => ({ ...client.getStatus(), url: node.url })) : [];
+        return {
+          id: item.id, address: item.address, name: item.name, official: item.official, locked: item.locked,
+          enabled: item.enabled, hasAccessCode: Boolean(item.accessCode), directory: Boolean(item.directory),
+          preferredRegion: item.region, region: state?.region ?? item.region ?? preferences[item.id],
+          regions: [...new Set(state?.nodes.map(node => node.region) ?? probe?.map(node => node.region) ?? [])],
+          registered: state ? ready(state).length : 0, lastRegisteredAt: state?.lastRegisteredAt ?? probe?.find(result => result.status.lastRegisteredAt)?.status.lastRegisteredAt,
+          reports, ...(probe && { probe }), error: state?.error,
+        };
+      }),
+    };
+  }
+
+  async function verify(item: ConfiguredRelay) {
+    const nodes = await readEntryNodes(item, readDirectory);
+    if (!nodes.length) throw new Error('Relay directory is invalid or unreachable');
+    // A temporary identity checks the node without taking over a live Host registration.
+    let settings: Settings = {};
+    const identity = await createRelayIdentityRuntime({ crypto, readSettingsFromDisk: async () => settings,
+      updateSettingsOnDisk: async update => settings = update(settings),
+    }).getRelayIdentity();
+    const results = await Promise.all(nodes.map(async node => {
+      const client = startRelayHost({ relayUrl: node.url, identity, getLocalPort, getAccessCode: () => item.accessCode, logger });
+      let status: Report;
       try {
-        res.json(await getStatus());
-      } catch (error) {
-        res.status(500).json({ error: errorMessage(error, 'Failed to read relay status') });
-      }
-    });
+        for (const until = Date.now() + 5000; ; ) {
+          status = client.getStatus();
+          if (status.state === 'connected' || status.refusal || Date.now() >= until) break;
+          await delay(40);
+        }
+      } finally { client.stop(); }
+      const stun = status.stun ?? node.stun;
+      const result: Report = status.state === 'connected' || status.refusal ? status : { ...status, refusal: 'unreachable' };
+      return { url: node.url, region: node.region, status: result, ...(stun && { stun: await probeRelayStun(stun, AbortSignal.timeout(2500)) }) };
+    }));
+    verified.set(item.id, results);
+    return results;
+  }
 
-    app.post('/api/varin/relay/enable', express.json({ limit: '16kb' }), async (req, res) => {
+  function registerRoutes(app: Express) {
+    const route = (method: 'get' | 'post' | 'put', path: string, handler: (req: Request) => Promise<unknown>, mutate = false) => {
+      app[method](ROUTE + path, express.json(), async (req, res) => {
+        try {
+          if (disabled || !await canManage(req)) return res.status(403).json({ error: 'Host owner required' });
+          res.setHeader('Cache-Control', 'no-store');
+          if (!mutate) return res.json(await handler(req));
+          const previous = management;
+          const current = previous.then(() => handler(req));
+          management = current.then(() => {}, () => {});
+          return res.json(await current);
+        } catch (error) { return res.status(400).json({ error: message(error) }); }
+      });
+    };
+    const updateConsent = async (enabled: boolean) => {
+      if (!(await readConfig()).some(item => item.official)) throw new Error('The official relay is unavailable');
+      await updateSettingsOnDisk(settings => ({ ...settings, officialRelayEnabled: enabled }));
+      revision++;
+      if (!enabled) remove(OFFICIAL_RELAY_ID);
+      await reconcile(true);
+      return getStatus();
+    };
+    route('get', '/status', getStatus);
+    route('post', '/enable', req => {
+      if (req.body?.accepted !== true) throw new Error('Official relay consent is required');
+      return updateConsent(true);
+    }, true);
+    route('post', '/disable', () => updateConsent(false), true);
+    route('post', '/affected', async req => ({
+      devices: [...entries].some(([id, state]) => !req.body?.ids?.includes(id) && ready(state).length) ? [] : await affectedDevices(),
+    }));
+    route('post', '/code', async () => ({ code: crypto.randomBytes(24).toString('base64url') }));
+    route('get', '/export', async () => ({ version: 1, nodes: savedRelayEntries(await readSettingsFromDisk())
+      .map(({ id: _, credentialRef, ...entry }) => ({ ...entry, accessCode: credentialRef ? readCode(credentialRef) : undefined })) }));
+    route('post', '/official-region', async req => {
+      const entry = entries.get(OFFICIAL_RELAY_ID);
+      if (!entry) throw new Error('The official relay is unavailable');
+      const region = req.body?.region;
+      if (typeof region !== 'string' || region && !entry.nodes.some(node => node.region === region)) throw new Error('Unknown relay region');
+      await updateSettingsOnDisk(settings => ({ ...settings, relayPreferredRegions: {
+        ...regionPreferences(settings), [OFFICIAL_RELAY_ID]: region || null,
+      } }));
+      entry.region = region || undefined;
+      revision++;
+      await reconcile(true);
+      return getStatus();
+    }, true);
+    route('post', '/verify', async req => {
+      const item = (await readConfig()).find(entry => entry.id === req.body?.id && entry.enabled);
+      if (!item) throw new Error('Relay entry is unavailable');
+      return verify(item);
+    });
+    route('put', '/nodes', async req => {
+      if (relayListLocked(process.env, deployment)) throw new Error('Relay entries are managed by deployment settings');
+      const append = req.body?.version === 1;
+      if (!Array.isArray(req.body?.nodes)) throw new Error('Expected a relay node list');
+      const previous = savedRelayEntries(await readSettingsFromDisk());
+      if (!append && req.body?.expectedRevision !== listRevision(previous)) throw new Error('The relay list changed. Refresh it and try again.');
+      const presets = (await readConfig()).filter(item => item.locked);
+      const addresses = new Set(presets.map(item => item.address));
+      for (const item of presets) for (const node of item.snapshot) addresses.add(node.url);
+      const next = append ? [...previous] : [];
+      const newCredentials = new Map<string, string>();
+      const seen = new Set<string>();
+      const ids = new Set<string>();
+      for (const raw of req.body.nodes as Array<Record<string, unknown>>) {
+        const parsed = parseRelayEntry(raw);
+        if (!parsed || addresses.has(parsed.address) || seen.has(parsed.address)) throw new Error('Invalid or duplicate relay address');
+        seen.add(parsed.address);
+        const { accessCode, ...metadata } = parsed;
+        const existing = append ? previous.find(item => item.address === metadata.address) : previous.find(item => item.id === raw.id);
+        const id = existing?.id ?? crypto.randomUUID();
+        if (ids.has(id)) throw new Error('Duplicate relay entry');
+        ids.add(id);
+        const credentialRef = accessCode ? relayCredential(id) + ':' + crypto.randomUUID()
+          : raw.accessCode === '' ? undefined : existing?.credentialRef;
+        const row = { id, ...metadata, ...(credentialRef && { credentialRef }) };
+        const position = next.findIndex(item => item.id === id);
+        if (position >= 0) next[position] = row;
+        else next.push(row);
+        if (accessCode && credentialRef) newCredentials.set(credentialRef, accessCode);
+      }
       try {
-        if (req.body && Object.prototype.hasOwnProperty.call(req.body, 'relayUrl')) {
-          res.status(400).json({ error: 'The relay endpoint is set on the server with VARIN_RELAY_URL, not through this route.' });
-          return;
-        }
-        const current = await readConfig();
-        if (current.endpoint.state !== 'configured') {
-          const failure = new RelayUnavailableError(current.endpoint);
-          res.status(409).json({ error: failure.message, code: failure.code });
-          return;
-        }
-        if (current.endpoint.official) {
-          if (!await canManageOfficial(req)) return res.status(403).json({ error: 'Host owner required' });
-          if (req.body?.accepted !== true) return res.status(400).json({ error: 'Official relay consent is required' });
-          await updateSettingsOnDisk(settings => ({ ...settings, officialRelayEnabled: true }));
-          await reconcile();
-          return res.json(await getStatus());
-        }
-        await writeEnabled(true);
-        if (clients.size) stop();
-        // Explicit user action: take the machine's host claim like pairing does.
-        await start(current.endpoint, { claim: 'force' });
-        res.json(await getStatus());
+        for (const [reference, code] of newCredentials) await credentials.save(reference, { key: code });
+        await updateSettingsOnDisk(settings => {
+          const preferences = { ...regionPreferences(settings) };
+          for (const item of previous) {
+            const replacement = next.find(entry => entry.id === item.id);
+            if (!replacement || replacement.region !== item.region || replacement.address !== item.address) delete preferences[item.id];
+          }
+          return { ...settings, relayNodes: next, relayPreferredRegions: preferences };
+        });
       } catch (error) {
-        res.status(500).json({ error: errorMessage(error, 'Failed to enable relay') });
+        await Promise.allSettled(Array.from(newCredentials.keys(), reference => credentials.remove(reference)));
+        throw error;
       }
-    });
-
-    app.post('/api/varin/relay/disable', async (req, res) => {
-      try {
-        const endpoint = resolveEndpoint();
-        if (endpoint.state === 'configured' && endpoint.official) {
-          if (!await canManageOfficial(req)) return res.status(403).json({ error: 'Host owner required' });
-          await updateSettingsOnDisk(settings => ({ ...settings, officialRelayEnabled: false }));
-        } else await writeEnabled(false);
-        stop();
-        res.json(await getStatus());
-      } catch (error) {
-        res.status(500).json({ error: errorMessage(error, 'Failed to disable relay') });
+      revision++;
+      for (const item of previous) {
+        const replacement = next.find(entry => entry.id === item.id);
+        if (!replacement || replacement.address !== item.address) {
+          remove(item.id);
+          verified.delete(item.id);
+        }
+        if (item.credentialRef && replacement?.credentialRef !== item.credentialRef)
+          await credentials.remove(item.credentialRef).catch(error => logger.warn('[Relay] Could not retire old credential: ' + message(error)));
       }
-    });
-
-  };
+      await reconcile(true);
+      return getStatus();
+    }, true);
+  }
 
   return {
-    registerRoutes,
-    activity: () => ({ running: clients.size > 0 || directoryTimer !== undefined, reconciling: reconciliationRequests > 0 }),
-    startIfEnabled,
-    reconcile,
-    stop,
-    getStatus,
-    getServerId,
-    getPairingCandidate,
-    ensureEnabledForPairing,
-    requiredRelay: (connectionId: unknown) => {
-      if (typeof connectionId !== 'string') return;
-      return [...clients.values()].find(({ client, enforceScope }) => enforceScope && client.hasConnection(connectionId))?.route;
-    },
-    revokeDevice: (id: string) => {
-      for (const { client } of clients.values()) client.revokeClient(id);
+    registerRoutes, reconcile,
+    activity: () => ({ running: entries.size > 0, reconciling: Boolean(rotation) }),
+    stop: () => { closed = true; idle(); },
+    getPairingCandidate, ensureEnabledForPairing,
+    getServerId: async () => (await identityRuntime.getRelayIdentity()).serverId,
+    isRelayConnection: (id: unknown) => typeof id === 'string' && [...entries.values()].some(state =>
+      [...state.clients.values()].some(({ client }) => client.hasConnection(id))),
+    revokeDevice(id: string) {
+      for (const state of entries.values()) for (const { client } of state.clients.values()) client.revokeClient(id);
       peer.revoke(id);
     },
     pairingAvailability: async () => {
-      const { endpoint, consent } = await readConfig();
-      return { relayAvailable: endpoint.state === 'configured' && (!endpoint.official || consent),
-        ...(endpoint.state === 'configured' && endpoint.official ? { officialRelayEnabled: consent } : {}) };
-    },
-    accessibleEndpoint: async () => {
-      const { endpoint, consent } = await readConfig();
-      return endpoint.state === 'configured' && (!endpoint.official || consent) ? relayAccessRoute(endpoint) : undefined;
+      const items = await readConfig();
+      const official = items.find(item => item.official);
+      return { relayEditable: !disabled && !relayListLocked(process.env, deployment), relayAvailable: items.some(item => item.enabled), ...(official && { officialRelayEnabled: official.enabled }) };
     },
   };
-};
+}

@@ -27,7 +27,7 @@ Traffic is modeled as three stacked layers. The relay understands only Layer 1; 
 
 Host side (`packages/web/application-host/lib/relay/`):
 - `endpoint.ts` resolves a self-hosted URL or node directory before the official service. The Host and `varin connect-url` share the endpoint resolver.
-- `service.ts` starts relay registration when a pending invitation or device grant needs it. Invitations and issued device records bind the connection scope to the official service or a specific self-hosted service address. Official registration, directory requests and STUN require consent. The settings UI displays the affected devices before disconnecting the official service.
+- `service.ts` starts relay registration when a pending invitation or device grant needs it. Invitations and devices record the allowed connection scope. The Host owner manages the trusted node list separately. Official registration, directory requests and STUN require consent. The settings UI displays the affected devices before disconnecting the official service.
 - `node.ts` pairs sockets by Host identity and connection ID. The Host confirms admission over its authenticated control connection. When the forwarding budget fills, active sockets pause while queued frames drain. The scheduler shares usable throughput by Host and preserves a separate signaling budget.
 - `host-session.ts` owns the authenticated encryption handshake and multiplexed session on either a WebSocket or a WebRTC DataChannel. `peer-host.ts` loads the Node WebRTC implementation during authorized negotiation and binds the new channel to the same device and attempt.
 - `identity.ts` — the host's stable identity: the long-lived signing keypair (shared with the push relay, defines the routing id) plus a long-lived encryption keypair (the E2EE trust anchor). Reused across restarts; never rotated implicitly.
@@ -44,7 +44,7 @@ Client side (`packages/ui/src/lib/relay/`):
 - `tunnel-client.ts` — the client tunnel: exposes a `fetch()`-compatible and a WebSocket-compatible surface backed by the encrypted tunnel.
 - `tunnel-payloads.ts`, `runtime-tunnel.ts`, `runtime-socket.ts` — payload helpers, the active-tunnel singleton, and the shared "open a runtime WebSocket the right way" helper.
 
-Relay is a transport candidate inside the unified **pairing v2** payload (`packages/ui/src/lib/connectionPayload.ts`). A candidate carries the node URL, service binding, routing ID and Host encryption public key. Directory-backed candidates also carry the directory URL, preferred region and stable node ID. Clients keep one device credential and redeem a pairing secret once on the winning route. They use the pinned Host key to verify each new relay endpoint before sending credentials.
+Relay is a transport candidate inside the unified **pairing v2** payload (`packages/ui/src/lib/connectionPayload.ts`). The payload carries one Host routing ID and encryption public key, plus ordered entries with the currently registered node addresses. A directory entry also carries the directory URL, preferred region and node IDs. Clients keep one device credential and redeem a pairing secret once on the winning route. They use the pinned Host key to verify each new relay endpoint before sending credentials.
 
 ## What travels the tunnel
 
@@ -61,13 +61,13 @@ The host dispatcher restricts tunneled traffic to explicit path allowlists (one 
   exactly as it authenticates a direct remote client. The relay path grants reachability, not
   authorization.
 - Clients carry their normal credential. HTTP and SSE requests authenticate with the client's bearer token (a header). **WebSocket upgrades cannot send headers**, so they authenticate with a short-lived URL-scoped token minted beforehand and passed as a query parameter. This asymmetry is important when adding new WebSocket features.
-- In node protocol v2, each control or data socket receives a fresh challenge and proves ownership of the Host signing key. The signature binds that challenge to the Host, socket role and data connection ID. The node accepts one proof per socket. The encrypted endpoint handshake retains its own independent protocol version.
+- In node protocol v2, each control or data socket receives a fresh challenge and proves ownership of the Host signing key. The signature binds that challenge to the Host, socket role and data connection ID. The node accepts one proof per socket. A deployment with an access code also checks an HMAC over the same challenge. The encrypted endpoint handshake retains its own independent protocol version.
 - The official relay requires owner consent before any registration, invitation or STUN request. The self-hosted relay starts on demand when configured. Operators can choose **Relay only** for a device to keep it off direct routes and skip ICE.
 
 ## End-to-end flow (overview)
 
-1. **Pairing.** The host issues a pairing-v2 link (QR / deep link) carrying a one-time secret and a list of transport candidates. When the relay is enabled, one candidate is the relay transport (its endpoint, routing id, and encryption public key — the E2EE trust anchor). The client redeems the secret over the first reachable candidate; over the relay candidate it opens the E2EE tunnel first, then redeems through it, and stores the connection.
-2. **Presence.** The host maintains one control connection for a single URL or two for a directory-backed service when the directory has enough nodes. An unassigned Host picks the region of the first confirmed registration and stores it. Both clients and Hosts rank nodes using the Host ID and stable node IDs. Nodes with open data streams can finish draining during reassignment.
+1. **Pairing.** The host issues a pairing-v2 link (QR / deep link) carrying a one-time secret and a list of transport candidates. When nodes are reachable, the payload includes ordered relay entries and one Host encryption public key as the E2EE trust anchor. The client redeems the secret over the first reachable candidate; over the relay candidate it opens the E2EE tunnel first, then redeems through it, and stores the connection.
+2. **Presence.** Each active entry maintains one control connection for a single URL or up to two for a directory. An unassigned Host picks the region of the first confirmed registration and stores it. Both clients and Hosts rank nodes using the Host ID and stable node IDs. Nodes with open data streams can finish draining during reassignment.
    The host reports `connected` only after it receives the relay's initial `sync`; a local WebSocket
    `open` event alone does not prove that the relay has registered the control connection.
 3. **Connect.** The client connects for a given routing id; the relay notifies the host over the control connection; the host opens a matching per-client data connection.
@@ -77,43 +77,101 @@ The host dispatcher restricts tunneled traffic to explicit path allowlists (one 
 
 ## Deploying the relay
 
-Build the standalone package with `bun scripts/build-relay.mjs`. It outputs an installable package in `artifacts/relay-package` with the `varin-relay` command and the `ws` dependency. For containers, build with `docker build -f Dockerfile.relay -t varin-relay .`. The process binds to `127.0.0.1:8090` by default outside the image. Override with `HOST` and `PORT`.
+Build an installable package with `bun scripts/build-relay.mjs` or build an image with
+`docker build -f Dockerfile.relay -t varin-relay .`. The node listens on
+`127.0.0.1:8090` by default outside the image. One public WSS address must route to
+one process. Each process owns its live registrations and data connections.
 
-Give each node its own public WSS endpoint routed to one process. The active table is in memory, so a round-robin backend behind the same address can separate a client from its Host or send the data leg to the wrong process. With nginx, configure a TLS server and a dedicated log format without the query string:
+Configure `VARIN_RELAY_ACCESS_CODES` as a comma-separated list. The same list can
+cover several nodes and several Hosts. During rotation, first put both codes on
+the nodes, then replace the code on each Host, then remove the old code from the
+nodes. Roll the nodes separately so another node can carry traffic while one
+drains. Set `VARIN_RELAY_OPEN=1` to explicitly run without a code.
+
+Example Compose configuration with TLS terminated by a reverse proxy:
+
+```yaml
+services:
+  relay:
+    image: varin-relay
+    restart: unless-stopped
+    stop_grace_period: 130s
+    ports:
+      - "127.0.0.1:8090:8090"
+      - "3478:3478/udp"
+    environment:
+      VARIN_RELAY_ACCESS_CODES: ${RELAY_ACCESS_CODES:?set RELAY_ACCESS_CODES}
+      VARIN_RELAY_STUN_PORT: "3478"
+      VARIN_RELAY_STUN_URL: stun:relay.example.org:3478
+```
+
+STUN is optional. Omit the UDP mapping and both STUN variables for WebSocket-only
+operation. To advertise an external STUN service, set only
+`VARIN_RELAY_STUN_URL`. The node advertises it in the registration response.
+A directory can also publish a STUN address per node. The built-in UDP listener
+answers [STUN Binding requests](https://www.rfc-editor.org/rfc/rfc8489.html#section-12).
+
+Caddy upgrades WebSockets through its usual reverse proxy:
+
+```caddy
+relay.example.org {
+  reverse_proxy /relay 127.0.0.1:8090
+}
+```
+
+For nginx, forward the upgrade to the same local listener:
 
 ```nginx
 log_format varin_relay '$remote_addr $request_method $uri $status $bytes_sent';
-# In the TLS server block:
 location = /relay {
     proxy_pass http://127.0.0.1:8090;
     proxy_http_version 1.1;
     proxy_set_header Upgrade $http_upgrade;
     proxy_set_header Connection "upgrade";
-    proxy_set_header X-Real-IP $remote_addr;
     proxy_read_timeout 90s;
     access_log /var/log/nginx/varin-relay-access.log varin_relay;
 }
 ```
 
-When the relay can identify the proxy by IP, set `VARIN_RELAY_TRUST_PROXY_IP` to that exact address. It will use the proxy's overwritten `X-Real-IP` for rate accounting. Keep the listener private behind the proxy. Use its local `GET /health` for aggregate registrations, admitted/pending/signaling connections, forwarding bytes, current buffer use, and refusal counts. A collector can derive throughput from the forwarded-byte counter. Node settings `VARIN_RELAY_BUFFER_BYTES` and `VARIN_RELAY_BYTES_PER_SECOND` control memory and link pacing; the latter is optional. The control and client upgrade rate budgets and the pending limit can be tuned independently. SIGTERM drains current connections for up to `VARIN_RELAY_DRAIN_MS`; give the container at least that much stop grace.
+Use local `GET /health` for aggregate registrations, connections, buffer usage,
+forwarded bytes, and refusals. `VARIN_RELAY_BUFFER_BYTES` controls the forwarding
+budget. SIGTERM drains current connections for up to `VARIN_RELAY_DRAIN_MS`
+(default 120 seconds). A public operator can import `attachRelayNode` from
+`@varin/relay` and supply its own rules for Host registration, client connection,
+and encrypted frame forwarding.
 
-For a single v2 node set `VARIN_RELAY_URL=wss://relay.example.org/relay` and `VARIN_RELAY_NODE_PROTOCOL=2` on the Host. The existing single-URL configuration also supports older self-hosted nodes. A trusted standalone node with an older Host can opt into legacy mode using `VARIN_RELAY_LEGACY=1`.
+Under **Settings → Remote access → Relay nodes**, add a WSS address or an HTTPS
+directory, with the deployment access code where applicable. The Host keeps
+access codes in its service credential store and excludes them from pairing
+links and status responses. Import and export are owner-only. Imports update
+an existing entry at the same address and append other entries.
 
-For directory-backed routing, set `VARIN_RELAY_DIRECTORY_URL` (self-hosted) or `VARIN_OFFICIAL_RELAY_DIRECTORY_URL` (official) to a public HTTPS JSON document. A build can include `VARIN_OFFICIAL_RELAY_SNAPSHOT_FILE` as an offline bootstrap copy. Serve the public manifest with `Access-Control-Allow-Origin: *` so browser and App WebViews can read it without credentials. Publish changes at the same directory address and retain stable node IDs through address changes. The current runtime uses the most recently accepted version in memory and the invitation's candidates or packaged snapshot when the document is unreachable.
+For deployments, `VARIN_RELAY_URL` and `VARIN_RELAY_DIRECTORY_URL` provide
+a preset entry, with optional `VARIN_RELAY_ACCESS_CODE`. Alternatively,
+`VARIN_RELAY_NODES` is a JSON list of objects with `address` and optional
+`name`, `region` and `accessCode`. Set `VARIN_RELAY_NODES_LOCKED=1`
+to use deployment entries only. A deployment policy can also set
+`relay.locked` and `relay.nodes`; each entry may reference an access code through
+`accessCodeEnv`, using `VARIN_RELAY_ACCESS_CODE` or a suffixed variable such as
+`VARIN_RELAY_ACCESS_CODE_HOME`. A release can include an official directory
+and fallback snapshot. The Host enables that entry only with owner consent.
+
+Serve directories over HTTPS with `Access-Control-Allow-Origin: *` and stable
+node IDs. The same device authorization applies after a node address changes.
 
 ```json
 {
   "version": 1,
   "nodes": [
-    { "id": "east-1", "region": "east", "url": "wss://node-one.example.org/relay", "stun": "stun:stun.example.org:3478" },
-    { "id": "east-2", "region": "east", "url": "wss://node-two.example.org/relay", "stun": "stun:stun.example.org:3478" }
+    { "id": "east-1", "region": "east", "url": "wss://node-one.example.org/relay", "stun": "stun:node-one.example.org:3478" },
+    { "id": "east-2", "region": "east", "url": "wss://node-two.example.org/relay" }
   ]
 }
 ```
 
-For a single node, configure `VARIN_RELAY_STUN_URL` or `VARIN_OFFICIAL_RELAY_STUN_URL`. For directory-backed use, publish STUN per node in the document. On coturn enable `stun-only` and expose UDP `3478` to both endpoints. The directory and credentials for a live deployment belong with the operator. [Coturn settings](https://github.com/coturn/coturn/blob/master/examples/etc/turnserver.conf)
-
-In a Windows loopback run with Node and Chromium, three 4 MiB uploads echoed back to the browser yielded about 21 MiB/s over WSS and 6 MiB/s over the encrypted WebRTC route. The Node process, which hosted both the test HTTP service and the relay, consumed about 0.99 s and 5.09 s of CPU time respectively. Keep the Node WebRTC backend lazy-loaded and measure throughput, CPU and successful direct connections separately on public networks before choosing production defaults.
+Run the protocol suite against a node by setting `VARIN_RELAY_TEST_URL`
+(and `VARIN_RELAY_TEST_ACCESS_CODE` when required) and running
+`bun run --cwd packages/web test application-host/lib/relay/node.test.ts`.
 
 ## Candidate refresh (staying off the relay when direct works)
 

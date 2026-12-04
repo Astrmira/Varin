@@ -1,3 +1,4 @@
+import { expandPairingRoutes } from '@varin/application-client/relay-directory';
 import type { RendererRuntimeConfig } from './electron-runtime.js';
 import { recordOf } from './runtime-types.js';
 
@@ -74,8 +75,7 @@ export function parseConnectPairingDeepLinkPayload(
     const secret = typeof payload.secret === 'string' ? payload.secret.trim() : '';
     const serverId = typeof payload.serverId === 'string' ? payload.serverId.trim() : '';
     if (!pairingId || !secret) return null;
-    const candidates = Array.isArray(payload.candidates)
-      ? payload.candidates.flatMap<PairingCandidate>((rawCandidate) => {
+    const candidates = expandPairingRoutes(payload).flatMap<PairingCandidate>((rawCandidate) => {
         const candidate = recordOf(rawCandidate);
         const type = candidate.type === 'lan' || candidate.type === 'tunnel' || candidate.type === 'relay'
           ? candidate.type
@@ -90,8 +90,7 @@ export function parseConnectPairingDeepLinkPayload(
         if (!type || !candidateUrl) return [];
         const priority = typeof candidate.priority === 'number' && Number.isFinite(candidate.priority) ? candidate.priority : 100;
         return [{ type, url: candidateUrl, priority }];
-      })
-      : [];
+      });
     if (candidates.length === 0) return null;
     const expiresAt = typeof payload.expiresAt === 'string' ? payload.expiresAt.trim() : '';
     if (expiresAt) {

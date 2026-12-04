@@ -7,7 +7,7 @@ description: 透過可用的端到端加密中繼連線已配對裝置。
 
 若發行版提供公益節點，可在遠端存取設定或「新增裝置」中閱讀說明並同意啟用。公益中繼預設關閉。
 
-自架節點透過 `bun scripts/build-relay.mjs` 或 `Dockerfile.relay` 建置。單節點在 Host 設定 `VARIN_RELAY_URL` 和 `VARIN_RELAY_NODE_PROTOCOL=2`，多節點使用 `VARIN_RELAY_DIRECTORY_URL`。裝置在同一服務內換節點時沿用原配對。
+用 `bun scripts/build-relay.mjs` 或 `Dockerfile.relay` 建置節點。開啟 Host 的「設定 → 遠端存取 → 中轉節點」，填入節點的 WSS 位址或清單的 HTTPS 位址，以及節點設定的存取碼。裝置可以在 Host 啟用的節點之間切換。
 
 Varin Private Relay 讓你已配對的裝置可以從任何地方存取你的伺服器 — 行動網路、咖啡館的 Wi-Fi、另一座城市 — 無需開放埠、搭建隧道，也不會把你的機器暴露到網際網路上。伺服器的中繼端點設定完成且可用後，在[連線裝置](/zh-tw/connect-devices/)中選擇 **任何地方** 配對裝置即可使用。
 
