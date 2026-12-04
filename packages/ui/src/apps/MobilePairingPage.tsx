@@ -172,7 +172,7 @@ function PairingView({ open, opening, conn, onClose }: {
         </AnimatePresence>
       </div>
       {!connecting && <footer className="mobile-pairing-footer">
-        <MobileConnectionError error={conn.error} attempts={conn.pairingFailures} />
+        <MobileConnectionError error={conn.error} attempts={conn.connectionFailures} />
         {view === 'paste' ? <form className="mobile-pairing-paste" onSubmit={event => { event.preventDefault(); accept(resultFromRawValue(link), 'paste'); }}>
           <label htmlFor={paste}>{t('mobile.connect.scan.link')}</label>
           <Input id={paste} inputMode="url" enterKeyHint="go" placeholder="varin://…" autoFocus value={link}

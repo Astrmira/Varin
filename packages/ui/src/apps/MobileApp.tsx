@@ -52,10 +52,11 @@ import {
   reprobeActiveConnection,
   useMobileConnection,
   type AutoConnectOutcome,
+  type MobileConnectionAttemptFailure,
 } from './mobileConnections';
 import { getRuntimeRelayName, getRuntimeRelayUrl, getRuntimeTunnelRoute, isRelayModeActive, retryPeerTunnel, subscribeRelayFailover, subscribeRuntimeTunnelRoute } from '@/lib/relay/runtime-tunnel';
 import { resultFromRawValue } from './mobileQrScan';
-import { MobileConnectionError, MobileServerForm } from './MobileConnectionForms';
+import { MobileConnectionError, MobileServerAddressHint, MobileServerForm } from './MobileConnectionForms';
 import { MobileConnectionWelcome } from './MobileConnectionWelcome';
 import { MobilePairingPage } from './MobilePairingPage';
 import { resetAppForRuntimeEndpointChange } from './runtimeEndpointReset';
@@ -479,7 +480,7 @@ const MobileInstancesSurface: React.FC<{
   const { t } = useI18n();
   const conn = useMobileConnection(onConnect);
   const {
-    connections, isBusy, error, pairingFailures, pendingConnection,
+    connections, isBusy, error, connectionFailures, pendingConnection,
     connect, cancelPassword, saveConnection, removeConnection, setError,
   } = conn;
   const reauthorizationOpened = React.useRef<string | undefined>(undefined);
@@ -494,6 +495,7 @@ const MobileInstancesSurface: React.FC<{
   const editingConnection = editingId ? connections.find((connection) => connection.id === editingId) ?? null : null;
   const [confirmingDeleteId, setConfirmingDeleteId] = React.useState<string | null>(null);
   const [url, setUrl] = React.useState('');
+  const addressHintId = React.useId();
   const [label, setLabel] = React.useState('');
   const [clientToken, setClientToken] = React.useState('');
   const [scanOpen, setScanOpen] = React.useState(false);
@@ -550,7 +552,8 @@ const MobileInstancesSurface: React.FC<{
   const inputClass = 'h-12 w-full rounded-[16px] border border-border/70 bg-surface-elevated px-4 text-[16px] text-foreground outline-none transition-colors placeholder:text-muted-foreground focus:border-primary focus:ring-2 focus:ring-primary/20';
 
   if (pendingConnection && !scanOpen && !(formOpen && !editingConnection)) {
-    return <MobileServerForm key={pendingConnection.id} conn={conn} target={pendingConnection} onCancel={cancelPassword} />;
+    return <MobileServerForm key={pendingConnection.id} conn={conn} target={pendingConnection} onCancel={cancelPassword}
+      onPair={() => { cancelPassword(); setScanOpen(true); }} />;
   }
 
   return (
@@ -671,7 +674,7 @@ const MobileInstancesSurface: React.FC<{
                 disabled={isBusy} onClick={() => { setError(null); setFormOpen(true); }}>
                 {t('mobile.connect.manual.toggle')}
               </Button>
-              <MobileConnectionError error={error} attempts={pairingFailures} className="text-center" />
+              <MobileConnectionError error={error} attempts={connectionFailures} className="text-center" />
             </div>
           ) : !editingConnection ? (
             <MobileServerForm conn={conn} onCancel={() => { conn.cancelAttempt(); resetForm(); }}
@@ -693,12 +696,13 @@ const MobileInstancesSurface: React.FC<{
                   value={url}
                   onChange={(event) => setUrl(event.target.value)}
                   placeholder={t('mobile.connect.url.placeholder')}
-                  type="url"
                   inputMode="url"
+                  aria-describedby={addressHintId}
                   autoCapitalize="none"
                   className={inputClass}
                 />
               </label>
+              <MobileServerAddressHint id={addressHintId} address={url} className="px-1" />
               <label className="block space-y-1.5">
                 <span className="block px-1 typography-ui-label text-foreground">{t('mobile.instances.label.label')}</span>
                 <input
@@ -724,7 +728,7 @@ const MobileInstancesSurface: React.FC<{
                 />
                 <p className="px-1 typography-micro text-muted-foreground">{t('mobile.connect.token.hint')}</p>
               </label>
-              <MobileConnectionError error={error} attempts={pairingFailures} />
+              <MobileConnectionError error={error} attempts={connectionFailures} />
               <Button type="submit" size="lg" className="mt-1 h-12 w-full">
                 {editingConnection ? t('mobile.instances.saveEdit') : t('mobile.instances.saveNew')}
               </Button>
@@ -755,10 +759,8 @@ export function MobileApp({ apis }: MobileAppProps) {
   const [connectionEpoch, setConnectionEpoch] = React.useState(0);
   const [runtimeEndpointEpoch, setRuntimeEndpointEpoch] = React.useState(0);
   const [showConnectionRecovery, setShowConnectionRecovery] = React.useState(false);
-  // Cold-launch auto-connect to the last instance: 'pending'/'attempting' hold the
-  // splash so we don't flash the connect screen; 'done' means we either connected or
-  // exhausted the attempt (then the connect screen shows).
-  const [autoConnectPhase, setAutoConnectPhase] = React.useState<'pending' | 'attempting' | 'done'>('pending');
+  // Keep the splash until the first saved-connection attempt has an outcome.
+  const [startupConnection, setStartupConnection] = React.useState<AutoConnectOutcome | null>(null);
   const manualConnection = React.useRef(false);
   const [hasLoadedCatalog, setHasLoadedCatalog] = React.useState(catalogLoaded);
   // The instance the splash says we are connecting to. Read once on mount —
@@ -773,6 +775,7 @@ export function MobileApp({ apis }: MobileAppProps) {
   }, []);
 
   const [linkState, setLinkState] = React.useState<MobileHostLinkState>('reconnecting');
+  const [offlineAttempt, setOfflineAttempt] = React.useState<MobileConnectionAttemptFailure>();
   const tunnelRoute = React.useSyncExternalStore(subscribeRuntimeTunnelRoute, getRuntimeTunnelRoute, () => null);
   const relayName = React.useSyncExternalStore(subscribeRuntimeTunnelRoute, getRuntimeRelayName, () => null);
   const relayUrl = React.useSyncExternalStore(subscribeRuntimeTunnelRoute, getRuntimeRelayUrl, () => null);
@@ -802,12 +805,19 @@ export function MobileApp({ apis }: MobileAppProps) {
         return;
       }
       setLinkState(prev => prev === 'offline' ? 'reconnecting' : prev);
+      setOfflineAttempt(undefined);
       const outcome = await reprobeActiveConnection({ fast: false });
       if (generation !== getRuntimeEndpointGeneration()) return;
-      if (outcome === 'unreachable' || outcome === 'no-connection' || outcome === 'needs-login' || outcome === 'relay-capacity'
+      if (typeof outcome === 'object') {
+        setLatency(undefined);
+        setOfflineAttempt(outcome.failures?.[0]);
+        setLinkState('offline');
+        return;
+      }
+      if (outcome === 'no-connection' || outcome === 'needs-login' || outcome === 'relay-capacity'
         || outcome === 'relay-paused' || outcome === 'host-offline') {
         setLatency(undefined);
-        setLinkState(outcome === 'unreachable' || outcome === 'no-connection' ? 'offline' : outcome);
+        setLinkState(outcome === 'no-connection' ? 'offline' : outcome);
         return;
       }
       setLinkState('connected');
@@ -827,7 +837,7 @@ export function MobileApp({ apis }: MobileAppProps) {
     let disposed = false;
     const listener = Network.addListener('networkStatusChange', status => {
       if (disposed || document.visibilityState !== 'visible') return;
-      if (!status.connected) { setLinkState('offline'); setLatency(undefined); }
+      if (!status.connected) { setLinkState('offline'); setLatency(undefined); setOfflineAttempt(undefined); }
       else handleNativeResume();
     });
     void listener.catch(() => {});
@@ -899,11 +909,10 @@ export function MobileApp({ apis }: MobileAppProps) {
   // changed subscription above, which bumps the epochs and bootstraps the app.
   React.useEffect(() => {
     if (!isNativeMobileApp || catalogLoaded || getRuntimeApiBaseUrl()) {
-      setAutoConnectPhase('done');
+      setStartupConnection({ status: 'no-candidate' });
       return;
     }
     let cancelled = false;
-    setAutoConnectPhase('attempting');
     void (async () => {
       const outcome = await autoConnectLastInstance()
         .catch((): AutoConnectOutcome => ({ status: 'no-candidate' }));
@@ -911,9 +920,10 @@ export function MobileApp({ apis }: MobileAppProps) {
       // Release the splash after the fast decision. A transiently cold network
       // gets one full-budget background retry; a manual connection made during
       // that retry remains authoritative.
-      setAutoConnectPhase('done');
+      setStartupConnection(outcome);
       if (outcome.status === 'unreachable') {
-        void autoConnectLastInstance({ fast: false, skipIfConnected: true }).catch(() => null);
+        const retry = await autoConnectLastInstance({ fast: false, skipIfConnected: true }).catch(() => null);
+        if (!cancelled && !manualConnection.current && retry && retry.status !== 'no-candidate') setStartupConnection(retry);
       }
     })();
     return () => {
@@ -1048,7 +1058,7 @@ export function MobileApp({ apis }: MobileAppProps) {
           ? t('mobile.connect.confirmDevice', { name: incomingPairing.pairing.label ?? 'Varin' })
           : t(incomingPairing?.status === 'expired' ? 'mobile.connect.scan.expired' : 'mobile.connect.scan.invalid')}</DialogDescription>
       </DialogHeader>
-      <MobileConnectionError error={incomingConnection.error} attempts={incomingConnection.pairingFailures} />
+      <MobileConnectionError error={incomingConnection.error} attempts={incomingConnection.connectionFailures} />
       {incomingPairing?.status === 'pairing' && <DialogFooter>
         <Button disabled={incomingConnection.isBusy} onClick={() => void incomingConnection.redeemPairingConnection(incomingPairing.pairing)}>
           {t(incomingConnection.isBusy ? 'mobile.connect.connecting' : 'mobile.connect.connectButton')}
@@ -1128,7 +1138,7 @@ export function MobileApp({ apis }: MobileAppProps) {
     // Cold-launch auto-connect is still resolving — hold the splash instead of
     // flashing the connect screen. Only show the connect screen once we've finished
     // (no saved instance, unreachable, or needs re-login).
-    if (!hasRuntimeEndpoint && autoConnectPhase !== 'done') {
+    if (!hasRuntimeEndpoint && startupConnection === null) {
       return (
         <main className="relative flex min-h-dvh items-center justify-center bg-background text-foreground">
           <VarinLogo width={120} height={120} isAnimated />
@@ -1149,6 +1159,7 @@ export function MobileApp({ apis }: MobileAppProps) {
     }
     return <>
       <MobileConnectionWelcome opening={hasRuntimeEndpoint} incomingPairing={Boolean(connectionLink)}
+        startupConnection={startupConnection}
         onStart={() => { manualConnection.current = true; }} onConnected={() => setConnectionEpoch(value => value + 1)} />
       {pairingDialog}
     </>;
@@ -1191,7 +1202,7 @@ export function MobileApp({ apis }: MobileAppProps) {
             <MobileAppUpdateToast />
             <WorkbenchProfileBridge />
             <MobileHostConnectionContext.Provider value={isNativeMobileApp && active ? {
-              state: linkState, latency, name: active.label, route, relayName,
+              state: linkState, latency, name: active.label, route, relayName, offlineAttempt,
               retry: handleNativeResume, manage: () => setManageConnection(true), login: () => setManageConnection(true), measure: () => { void measureConnection(); },
             } : null}>
               <div className={cn('h-full', isNativeMobileApp && linkState === 'needs-login' && 'hidden')}>

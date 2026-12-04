@@ -10,9 +10,14 @@ export function MobileHostConnectionStatus() {
   const { t } = useI18n();
   if (!status) return null;
   const className = 'flex min-h-7 shrink-0 items-center gap-1 rounded-md px-2 typography-micro text-muted-foreground hover:bg-interactive-hover';
-  if (status.state !== 'connected') return <button type="button" className={className}
-    disabled={status.state === 'reconnecting'} onClick={status.state === 'needs-login' ? status.login : status.retry}
-    aria-live="polite">{t(`mobile.link.${status.state}`)}</button>;
+  const attempt = status.state === 'offline' ? status.offlineAttempt : undefined;
+  if (status.state !== 'connected') {
+    const reason = attempt?.kind === 'http' ? t('mobile.connect.probe.http', { status: attempt.status })
+      : attempt ? t(`mobile.connect.probe.${attempt.kind}`) : null;
+    return <button type="button" className={className}
+      disabled={status.state === 'reconnecting'} onClick={status.state === 'needs-login' ? status.login : status.retry}
+      aria-live="polite">{reason ? `${reason} · ${t('common.retry')}` : t(`mobile.link.${status.state}`)}</button>;
+  }
   return <Popover.Root onOpenChange={open => { if (open) status.measure(); }}>
     <Popover.Trigger className={className}>
       <span aria-hidden className="size-1.5 rounded-full bg-[var(--status-success)]" />

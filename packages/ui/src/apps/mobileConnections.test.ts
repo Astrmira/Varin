@@ -1,6 +1,7 @@
 import { describe, expect, test, vi } from 'vitest';
+import * as runtime from '@varin/application-client';
 
-import { createMobilePasswordOperationTracker, establishLiveTransport, loadMobileConnections, migrateLegacyInlineTokenRecords, upsertMobileConnection, probeConnectionCandidates, type MobileRelayConfig } from './mobileConnections';
+import { createMobilePasswordOperationTracker, establishLiveTransport, loadMobileConnections, migrateLegacyInlineTokenRecords, normalizeConnectionUrl, probeConnectionCandidates, refreshActiveConnectionCandidates, upsertMobileConnection, type MobileRelayConfig } from './mobileConnections';
 
 const originalFetch = globalThis.fetch;
 const originalWindow = globalThis.window;
@@ -170,7 +171,7 @@ describe('mobile connection storage', () => {
       const connections = await loadMobileConnections();
       expect(connections).toHaveLength(2);
       const home = connections.find((c) => c.id === 'a')!;
-      expect(home.candidates).toEqual([{ kind: 'direct', url: 'http://192.168.1.10:2606' }]);
+      expect(home.candidates).toEqual([{ kind: 'direct', url: 'http://192.168.1.10:2606', manual: true }]);
       expect(home.clientToken).toBe('tok-a');
     } finally {
       restoreGlobals();
@@ -259,7 +260,7 @@ describe('probeConnectionCandidates', () => {
   test('accepts a reachable authenticated runtime', async () => {
     const fetchMock = vi.fn(async (input: RequestInfo | URL) => {
       const url = String(input);
-      if (url.endsWith('/health')) return Response.json({ ok: true });
+      if (url.endsWith('/health')) return Response.json({ status: 'ok' });
       if (url.endsWith('/auth/session')) return Response.json({ authenticated: true, scope: 'client' });
       return new Response(null, { status: 404 });
     });
@@ -280,7 +281,10 @@ describe('probeConnectionCandidates', () => {
       globalThis.fetch = vi.fn(async () => new Response(null, { status: 503 })) as typeof fetch;
 
       const result = await probeConnectionCandidates([{ kind: 'direct', url: 'https://runtime.example' }], 'token');
-      expect(result.status).toBe('unreachable');
+      expect(result).toEqual({
+        status: 'unreachable',
+        failures: [{ url: 'https://runtime.example', kind: 'http', status: 503 }],
+      });
     } finally {
       restoreGlobals();
     }
@@ -289,7 +293,7 @@ describe('probeConnectionCandidates', () => {
   test('rejects invalid or unauthenticated sessions', async () => {
     const fetchMock = vi.fn(async (input: RequestInfo | URL) => {
       const url = String(input);
-      if (url.endsWith('/health')) return Response.json({ ok: true });
+      if (url.endsWith('/health')) return Response.json({ status: 'ok', serverId: 'test-host' });
       return Response.json({ authenticated: false }, { status: 401 });
     });
     try {
@@ -297,9 +301,82 @@ describe('probeConnectionCandidates', () => {
       globalThis.fetch = fetchMock as typeof fetch;
 
       const result = await probeConnectionCandidates([{ kind: 'direct', url: 'https://runtime.example' }], 'expired');
-      expect(result.status).toBe('needs-login');
+      expect(result).toMatchObject({ status: 'needs-login', passwordTransport: { serverId: 'test-host' } });
     } finally {
       restoreGlobals();
     }
   });
+
+  test('reports an unrelated address and an entrance that rejects app requests', async () => {
+    const url = 'http://203.0.113.10:8443';
+    try {
+      installTestWindow();
+      globalThis.fetch = vi.fn(async (input: RequestInfo | URL) => String(input).endsWith('/health')
+        ? new Response('<html>Proxy landing page</html>')
+        : new Response(null, { status: 403 })) as typeof fetch;
+      const candidates = [{ kind: 'direct' as const, url, manual: true as const }];
+      expect(await probeConnectionCandidates(candidates, undefined)).toEqual({ status: 'unreachable', failures: [{ url, kind: 'endpoint' }] });
+      expect(globalThis.fetch).toHaveBeenCalledTimes(1);
+
+      globalThis.fetch = vi.fn(async (input: RequestInfo | URL) => String(input).endsWith('/health')
+        ? Response.json({ status: 'ok', serverId: 'test-host' })
+        : new Response(null, { status: 403 })) as typeof fetch;
+      expect(await probeConnectionCandidates(candidates, undefined)).toEqual({
+        status: 'unreachable', failures: [{ url, kind: 'http', status: 403 }],
+      });
+      globalThis.fetch = vi.fn(async (input: RequestInfo | URL) => String(input).endsWith('/health')
+        ? Response.json({ status: 'ok', serverId: 'test-host' })
+        : Response.json({ authenticated: false, passwordLogin: false }, { status: 401 })) as typeof fetch;
+      expect(await probeConnectionCandidates(candidates, undefined)).toMatchObject({ status: 'needs-login', pairingRequired: true });
+    } finally {
+      restoreGlobals();
+    }
+  });
+});
+
+test('keeps a manually entered public HTTP address across refresh and tries the learned LAN routes as backups', async () => {
+  const publicUrl = 'http://203.0.113.10:8443';
+  const lanUrl = 'http://192.168.1.8:57123';
+  const serverId = 'test-host';
+  const runtimeKey = 'mobile:test-http';
+  const key = vi.spyOn(runtime, 'getRuntimeKey').mockReturnValue(runtimeKey);
+  const discovery = vi.spyOn(runtime, 'runtimeFetch').mockImplementation(async () =>
+    Response.json({ serverId, candidates: [{ type: 'lan', url: lanUrl }] }));
+  try {
+    installTestWindow();
+    expect(normalizeConnectionUrl(publicUrl)).toBe(publicUrl);
+    expect(normalizeConnectionUrl('http://[2001:db8::20]:8443')).toBe('http://[2001:db8::20]:8443');
+    expect(normalizeConnectionUrl('203.0.113.10:8443')).toBe('https://203.0.113.10:8443');
+    // A saved connection from before manual addresses were marked.
+    window.localStorage.setItem(STORAGE_KEY, JSON.stringify([{
+      id: 'fixture', label: 'Direct Host', runtimeKey, serverId, clientToken: 'device-token',
+      candidates: [{ kind: 'direct', url: publicUrl }],
+    }]));
+    expect(await refreshActiveConnectionCandidates()).toBe('updated');
+    const [saved] = await loadMobileConnections();
+    expect(saved).toMatchObject({
+      id: 'fixture', runtimeKey, serverId, clientToken: 'device-token',
+      candidates: [{ kind: 'direct', url: publicUrl, manual: true }, { kind: 'direct', url: lanUrl, scope: 'lan' }],
+    });
+    expect(await refreshActiveConnectionCandidates()).toBe('unchanged');
+
+    const online = vi.fn(async (input: RequestInfo | URL) => String(input).endsWith('/health')
+      ? Response.json({ status: 'ok', serverId }) : Response.json({ authenticated: true }));
+    globalThis.fetch = online as typeof fetch;
+    const connect = () => probeConnectionCandidates(saved!.candidates, saved!.clientToken, { serverId });
+    expect(await connect()).toMatchObject({ status: 'ok', transport: { url: publicUrl } });
+    expect(online.mock.calls.map(([input]) => input)).toEqual([`${publicUrl}/health`, `${publicUrl}/auth/session`]);
+
+    online.mockImplementation(async input => {
+      const url = String(input);
+      if (url.startsWith(publicUrl)) throw new Error('ECONNREFUSED');
+      return url.endsWith('/health') ? Response.json({ status: 'ok', serverId }) : Response.json({ authenticated: true });
+    });
+    expect(await connect()).toMatchObject({ status: 'ok', transport: { url: lanUrl } });
+    expect((await loadMobileConnections())[0]?.candidates[0]).toMatchObject({ url: publicUrl, manual: true });
+  } finally {
+    key.mockRestore();
+    discovery.mockRestore();
+    restoreGlobals();
+  }
 });
