@@ -6,6 +6,20 @@
   color: var(--foreground);
 }
 
+.mobile-workspace-splash {
+  --splash-background: var(--background);
+  --splash-stroke: var(--foreground);
+  --splash-face-fill: color-mix(in srgb, var(--splash-stroke) 15%, transparent);
+  --splash-cell-fill: color-mix(in srgb, var(--splash-stroke) 35%, transparent);
+  --splash-lattice-line: color-mix(in srgb, var(--splash-stroke) 22%, transparent);
+  --splash-cell-pulse: color-mix(in srgb, var(--splash-stroke) 7%, var(--splash-background));
+}
+
+.mobile-workspace-splash .varin-splash-status {
+  width: min(32ch, calc(100% - 2.5rem));
+  overflow-wrap: anywhere;
+}
+
 .mobile-connection-page {
   position: absolute;
   inset: 0;

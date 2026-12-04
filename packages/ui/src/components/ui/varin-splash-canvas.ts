@@ -354,6 +354,7 @@ export function mountSplashTileCanvas(
   // same elapsed timestamp in draw(). The CSS camera animation remains only as a no-JavaScript fallback.
   const splashElement = canvas.closest<HTMLElement>('.varin-splash');
   const cameraElement = canvas.parentElement?.querySelector<HTMLElement>('.varin-splash-camera') ?? null;
+  const fitShortEdge = splashElement?.getAttribute('data-fit-short-edge') === 'true';
   if (splashElement && cameraElement) {
     splashElement.setAttribute('data-varin-camera-owner', 'canvas');
   }
@@ -388,6 +389,7 @@ export function mountSplashTileCanvas(
     dpr: number;
     height: number;
     width: number;
+    zoom: number;
   }
   interface TileFrame {
     fillMix: number;
@@ -407,11 +409,14 @@ export function mountSplashTileCanvas(
   const measureViewport = (): Viewport => {
     const bounds = canvas.parentElement?.getBoundingClientRect();
     const view = canvas.ownerDocument.defaultView;
-    return {
-      dpr: Math.max(1, view?.devicePixelRatio || 1),
-      height: Math.max(1, Math.round(bounds?.height || view?.innerHeight || canvas.clientHeight || 1)),
-      width: Math.max(1, Math.round(bounds?.width || view?.innerWidth || canvas.clientWidth || 1)),
-    };
+    const height = Math.max(1, Math.round(bounds?.height || view?.innerHeight || canvas.clientHeight || 1));
+    const width = Math.max(1, Math.round(bounds?.width || view?.innerWidth || canvas.clientWidth || 1));
+    // Ease from a pulled-back phone view to the authored view on roomy screens.
+    // The short edge keeps the composition at the same scale after rotation.
+    const zoom = fitShortEdge ? Math.min(1, Math.sqrt(Math.min(width, height) / 1000)) : 1;
+    if (fitShortEdge) splashElement?.style.setProperty('--varin-splash-zoom', String(zoom));
+    else splashElement?.style.removeProperty('--varin-splash-zoom');
+    return { dpr: Math.max(1, view?.devicePixelRatio || 1), height, width, zoom };
   };
 
   const createWebGlRenderer = (): TileRenderer | null => {
@@ -452,6 +457,7 @@ uniform float uCellSize;
 uniform float uDistance;
 uniform float uSpin;
 uniform float uTilt;
+uniform float uZoom;
 out vec2 vUv;
 out float vOpacity;
 out float vFillMix;
@@ -497,7 +503,7 @@ void main() {
     // Preserve the projection denominator as homogeneous W. Besides landing at the same screen point,
     // this lets the rasterizer perspective-correct vUv across both triangles, avoiding a derivative seam
     // through the middle of each diamond.
-    vec2 projected = vec2(spunX, spunY * cos(uTilt));
+    vec2 projected = vec2(spunX, spunY * cos(uTilt)) * uZoom;
     vec2 homogeneousClip = (projected + uOrigin * perspectiveW) / uViewport * 2.0 - vec2(perspectiveW);
     gl_Position = vec4(homogeneousClip.x, -homogeneousClip.y, 0.0, perspectiveW);
     vOpacity = aOpacity;
@@ -590,6 +596,7 @@ void main() {
         spin: uniform('uSpin'),
         tilt: uniform('uTilt'),
         viewport: uniform('uViewport'),
+        zoom: uniform('uZoom'),
         elapsed: uniform('uElapsed'), kind: uniform('uKind'), reduced: uniform('uReduced'),
         release: uniform('uRelease'), delayScale: uniform('uDelayScale'), exit: uniform('uExit'),
         total: uniform('uTotal'), breatheShare: uniform('uBreatheShare'), seed: uniform('uSeed'),
@@ -662,6 +669,7 @@ void main() {
           canvas.height = Math.max(1, Math.round(viewport.height * renderScale));
           gl.viewport(0, 0, canvas.width, canvas.height);
           gl.uniform1f(uniforms.renderScale, renderScale);
+          gl.uniform1f(uniforms.zoom, viewport.zoom);
         },
       };
     } catch {
@@ -688,8 +696,8 @@ void main() {
       const perspectiveW = 1 - spunY * Math.sin(tilt) / options.camera.distancePx;
       if (perspectiveW <= 0.02) return null;
       return {
-        x: viewport.width / 2 + spunX / perspectiveW,
-        y: viewport.height * options.camera.originYPct / 100 + spunY * Math.cos(tilt) / perspectiveW,
+        x: viewport.width / 2 + viewport.zoom * spunX / perspectiveW,
+        y: viewport.height * options.camera.originYPct / 100 + viewport.zoom * spunY * Math.cos(tilt) / perspectiveW,
       };
     };
     return {
@@ -721,7 +729,7 @@ void main() {
           context.closePath();
           context.fill();
           context.strokeStyle = cssColor(line);
-          context.lineWidth = 1;
+          context.lineWidth = viewport.zoom;
           context.beginPath();
           context.moveTo(topRight.x, topRight.y);
           context.lineTo(bottomRight.x, bottomRight.y);
@@ -747,8 +755,8 @@ void main() {
     cameraTiltDeg: options.camera.tiltDeg,
     cellPx: options.cellPx,
     originYPct: options.camera.originYPct,
-    viewportHeight: viewport.height,
-    viewportWidth: viewport.width,
+    viewportHeight: viewport.height / viewport.zoom,
+    viewportWidth: viewport.width / viewport.zoom,
     visibleFarRisePx: options.camera.visibleFarRisePx,
   });
   let field = buildField();
@@ -950,7 +958,7 @@ void main() {
 export const splashGroundScript = (
   elementId: string,
   colors: Pick<SplashPlaneColors, 'background' | 'cell' | 'line'> = VARIN_SPLASH_COLORS,
-  animation: { breathe?: boolean } = {},
+  animation: { breathe?: boolean; fitOnTouch?: boolean } = {},
 ): string => {
   const playback = resolveSplashCanvasPlayback({
     leaving: false,
@@ -977,11 +985,14 @@ export const splashGroundScript = (
     reducedMotion: false,
     tempo: 'standard',
   });
+  const viewportFit = animation.fitOnTouch ? `var surface=new URLSearchParams(location.search).get('surface');
+if(splash&&!window.__VARIN_ELECTRON__&&surface!=='desktop'&&(surface==='mobile'||matchMedia('(any-pointer: coarse)').matches))splash.setAttribute('data-fit-short-edge','true');
+` : '';
   return `(function(){
 var ground=document.getElementById(${JSON.stringify(elementId)});
 if(!ground)return;
 var splash=ground.closest('.varin-splash');
-var horizon=ground.closest('.varin-splash-horizon');
+${viewportFit}var horizon=ground.closest('.varin-splash-horizon');
 if(!horizon)return;
 var canvas=document.createElement('canvas');
 canvas.className='varin-splash-ground-canvas';

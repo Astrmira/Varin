@@ -29,9 +29,8 @@ export const VARIN_SPLASH_STYLE_ELEMENT_ID = 'varin-splash-styles';
 /**
  * Cube edge in pixels, and therefore the floor's cell size, which is what registers the two.
  *
- * One value for every viewport, not a breakpoint pair. A floor cell is a size in the scene, so on a
- * narrow viewport the right answer is fewer cells on screen rather than smaller ones — and a fixed edge
- * is what lets every host use the same scene geometry without a breakpoint-specific logo.
+ * The edge is fixed in scene units. The viewport zoom applies after projection so the floor and cube
+ * keep the same footprint and perspective at every framing.
  */
 export const CUBE_EDGE_PX = 96;
 
@@ -292,8 +291,8 @@ export const splashWorkbenchTileDelays = (
  * lands there.
  */
 const CAMERA_STYLE = {
-  transform: `${CAMERA_DYNAMIC_FLOOR_TRANSFORM} scale(1)`,
-  flattenedTransform: `${CAMERA_FLAT_FLOOR_TRANSFORM} scale(1)`,
+  transform: `scale(var(--varin-splash-zoom, 1)) ${CAMERA_DYNAMIC_FLOOR_TRANSFORM}`,
+  flattenedTransform: `scale(var(--varin-splash-zoom, 1)) ${CAMERA_FLAT_FLOOR_TRANSFORM}`,
 } as const;
 
 const GROUND_STYLE = {
@@ -508,7 +507,7 @@ animation: varin-splash-contact-pulse 1.8s ease-in-out infinite;
 .varin-splash-status {
 position: absolute;
 left: 50%;
-top: calc(${SPLASH_GROUND_ORIGIN_Y_PCT}% + 52px);
+top: calc(${SPLASH_GROUND_ORIGIN_Y_PCT}% + 52px * var(--varin-splash-zoom, 1));
 translate: -50% 0;
 min-height: 1rem;
 max-width: 32ch;
@@ -624,7 +623,9 @@ animation-fill-mode: both;
     `rgba(0,0,0,0.46) calc(${floorMask} + ${GROUND_PERIPHERAL_FADE_END_PCT - GROUND_PERIPHERAL_FADE_START_PCT}%)`,
   ].join(', ');
   const vignette = `radial-gradient(ellipse 50% ${SPLASH_GROUND_ORIGIN_Y_PCT}% at 50% ${SPLASH_GROUND_ORIGIN_Y_PCT}%, ${falloff})`;
-  const hole = `radial-gradient(circle at 50% ${SPLASH_GROUND_ORIGIN_Y_PCT}%, rgba(0,0,0,0) var(--varin-splash-open, 0px), rgba(0,0,0,1) calc(var(--varin-splash-open, 0px) + ${REVEAL_EDGE_PX}px))`;
+  const hole = `radial-gradient(circle at 50% ${SPLASH_GROUND_ORIGIN_Y_PCT}%, rgba(0,0,0,0) calc(var(--varin-splash-open, 0px) * var(--varin-splash-zoom, 1)), rgba(0,0,0,1) calc((var(--varin-splash-open, 0px) + ${REVEAL_EDGE_PX}px) * var(--varin-splash-zoom, 1)))`;
+
+  const horizon = `linear-gradient(to bottom, rgba(0,0,0,0) calc(${SPLASH_GROUND_ORIGIN_Y_PCT}% - ${Math.round(VISUAL_GROUND_EDGE_RISE_PX)}px * var(--varin-splash-zoom, 1) - var(--varin-splash-horizon-lift, 0px)), rgba(0,0,0,1) calc(${SPLASH_GROUND_ORIGIN_Y_PCT}% - ${Math.round(VISUAL_GROUND_FADE_RISE_PX)}px * var(--varin-splash-zoom, 1) - var(--varin-splash-horizon-lift, 0px)))`;
 
   return `
 /* Keep the application's canvas opaque throughout compositor retirement. Once its theme is present,
@@ -744,8 +745,8 @@ mask-image: ${vignette};
 position: absolute;
 inset: 0;
 overflow: hidden;
--webkit-mask-image: linear-gradient(to bottom, rgba(0,0,0,0) calc(${SPLASH_GROUND_ORIGIN_Y_PCT}% - ${Math.round(VISUAL_GROUND_EDGE_RISE_PX)}px - var(--varin-splash-horizon-lift, 0px)), rgba(0,0,0,1) calc(${SPLASH_GROUND_ORIGIN_Y_PCT}% - ${Math.round(VISUAL_GROUND_FADE_RISE_PX)}px - var(--varin-splash-horizon-lift, 0px)));
-mask-image: linear-gradient(to bottom, rgba(0,0,0,0) calc(${SPLASH_GROUND_ORIGIN_Y_PCT}% - ${Math.round(VISUAL_GROUND_EDGE_RISE_PX)}px - var(--varin-splash-horizon-lift, 0px)), rgba(0,0,0,1) calc(${SPLASH_GROUND_ORIGIN_Y_PCT}% - ${Math.round(VISUAL_GROUND_FADE_RISE_PX)}px - var(--varin-splash-horizon-lift, 0px)));
+-webkit-mask-image: ${horizon};
+mask-image: ${horizon};
 }
 /* The adaptive Canvas owns the live tilt and writes it here in the same rAF that draws the floor. The
    fallback value is the authored idle camera, so the cube remains valid before the controller mounts. */

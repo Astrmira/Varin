@@ -584,8 +584,8 @@ to {
 position: absolute;
 inset: 0;
 background: var(--splash-background, var(--color-background, #151313));
--webkit-mask-image: radial-gradient(circle at 50% 56%, rgba(0,0,0,0) var(--varin-splash-open, 0px), rgba(0,0,0,1) calc(var(--varin-splash-open, 0px) + 64px));
-mask-image: radial-gradient(circle at 50% 56%, rgba(0,0,0,0) var(--varin-splash-open, 0px), rgba(0,0,0,1) calc(var(--varin-splash-open, 0px) + 64px));
+-webkit-mask-image: radial-gradient(circle at 50% 56%, rgba(0,0,0,0) calc(var(--varin-splash-open, 0px) * var(--varin-splash-zoom, 1)), rgba(0,0,0,1) calc((var(--varin-splash-open, 0px) + 64px) * var(--varin-splash-zoom, 1)));
+mask-image: radial-gradient(circle at 50% 56%, rgba(0,0,0,0) calc(var(--varin-splash-open, 0px) * var(--varin-splash-zoom, 1)), rgba(0,0,0,1) calc((var(--varin-splash-open, 0px) + 64px) * var(--varin-splash-zoom, 1)));
 }
 /* Boot only, which is also the default: the three hosts that paint before any module is evaluated set no
    mode, and boot is the only thing they cover. Workbench transitions use explicit phase rules above;
@@ -624,8 +624,8 @@ mask-image: radial-gradient(ellipse 50% 56% at 50% 56%, rgba(0,0,0,1) var(--vari
 position: absolute;
 inset: 0;
 overflow: hidden;
--webkit-mask-image: linear-gradient(to bottom, rgba(0,0,0,0) calc(56% - 726px - var(--varin-splash-horizon-lift, 0px)), rgba(0,0,0,1) calc(56% - 687px - var(--varin-splash-horizon-lift, 0px)));
-mask-image: linear-gradient(to bottom, rgba(0,0,0,0) calc(56% - 726px - var(--varin-splash-horizon-lift, 0px)), rgba(0,0,0,1) calc(56% - 687px - var(--varin-splash-horizon-lift, 0px)));
+-webkit-mask-image: linear-gradient(to bottom, rgba(0,0,0,0) calc(56% - 726px * var(--varin-splash-zoom, 1) - var(--varin-splash-horizon-lift, 0px)), rgba(0,0,0,1) calc(56% - 687px * var(--varin-splash-zoom, 1) - var(--varin-splash-horizon-lift, 0px)));
+mask-image: linear-gradient(to bottom, rgba(0,0,0,0) calc(56% - 726px * var(--varin-splash-zoom, 1) - var(--varin-splash-horizon-lift, 0px)), rgba(0,0,0,1) calc(56% - 687px * var(--varin-splash-zoom, 1) - var(--varin-splash-horizon-lift, 0px)));
 }
 /* The adaptive Canvas owns the live tilt and writes it here in the same rAF that draws the floor. The
    fallback value is the authored idle camera, so the cube remains valid before the controller mounts. */
@@ -635,13 +635,13 @@ left: 50%;
 top: 56%;
 transform-origin: 0 0;
 transform-style: preserve-3d;
-transform: perspective(1800px) rotateX(var(--varin-splash-camera-tilt, 58deg)) rotateZ(45deg) scale(1);
+transform: scale(var(--varin-splash-zoom, 1)) perspective(1800px) rotateX(var(--varin-splash-camera-tilt, 58deg)) rotateZ(45deg);
 }
 .varin-splash:not([data-mode='switch']):not([data-varin-camera-owner='canvas'])[data-leaving='true'] .varin-splash-camera {
 animation: varin-splash-camera-flatten 520ms 40ms cubic-bezier(0.4, 0, 0.2, 1) both;
 }
 @keyframes varin-splash-camera-flatten {
-to { transform: perspective(1800px) rotateX(0deg) rotateZ(45deg) scale(1); }
+to { transform: scale(var(--varin-splash-zoom, 1)) perspective(1800px) rotateX(0deg) rotateZ(45deg); }
 }
 /* The logical ground remains in the shared camera only as the cube's registered contact footprint. The
    adaptive tile field is a viewport Canvas beside this camera and performs the same projection itself. */
@@ -737,7 +737,7 @@ animation: varin-splash-contact-pulse 1.8s ease-in-out infinite;
 .varin-splash-status {
 position: absolute;
 left: 50%;
-top: calc(56% + 52px);
+top: calc(56% + 52px * var(--varin-splash-zoom, 1));
 translate: -50% 0;
 min-height: 1rem;
 max-width: 32ch;
@@ -1004,18 +1004,19 @@ animation-fill-mode: both;
 
     <script>
       // Fills the floor. Emitted by splashGroundScript() in
-      // packages/ui/src/components/ui/varin-splash-lattice.ts and asserted by the geometry test, so
+      // packages/ui/src/components/ui/varin-splash-canvas.ts, so
       // change that function rather than this block. Generated rather than hand-written because the
       // per-cell delays are what tie the floor's exit to the cube it radiates from, and a second
       // implementation of that in a string is exactly how the two drift apart.
       //
-      // The floor's extent is fixed and larger than any window, so there is nothing to measure and
-      // nothing to rebuild on resize: a wider window simply reveals more of the same grid.
+      // The renderer rebuilds the floor for the current viewport and shares the camera with the cube.
       /* SPLASH-JS-BEGIN */
 (function(){
 var ground=document.getElementById("initial-loading-ground");
 if(!ground)return;
 var splash=ground.closest('.varin-splash');
+var surface=new URLSearchParams(location.search).get('surface');
+if(splash&&!window.__VARIN_ELECTRON__&&surface!=='desktop'&&(surface==='mobile'||matchMedia('(any-pointer: coarse)').matches))splash.setAttribute('data-fit-short-edge','true');
 var horizon=ground.closest('.varin-splash-horizon');
 if(!horizon)return;
 var canvas=document.createElement('canvas');
@@ -1105,7 +1106,7 @@ var mount=(function mountSplashTileCanvas(canvas, options, buildTileField = buil
         high = candidate;
     }
     return cubicCoordinate(0, 1, (low + high) / 2);
-  }, splashElement = canvas.closest(".varin-splash"), cameraElement = canvas.parentElement?.querySelector(".varin-splash-camera") ?? null;
+  }, splashElement = canvas.closest(".varin-splash"), cameraElement = canvas.parentElement?.querySelector(".varin-splash-camera") ?? null, fitShortEdge = splashElement?.getAttribute("data-fit-short-edge") === "true";
   if (splashElement && cameraElement)
     splashElement.setAttribute("data-varin-camera-owner", "canvas");
   const colorProbe = canvas.ownerDocument.createElement("span");
@@ -1130,12 +1131,12 @@ var mount=(function mountSplashTileCanvas(canvas, options, buildTileField = buil
   }, background = rgba(options.colors.background), line = rgba(options.colors.line), pulse = rgba(options.colors.cell);
   colorProbe.remove();
   const measureViewport = () => {
-    const bounds = canvas.parentElement?.getBoundingClientRect(), view = canvas.ownerDocument.defaultView;
-    return {
-      dpr: Math.max(1, view?.devicePixelRatio || 1),
-      height: Math.max(1, Math.round(bounds?.height || view?.innerHeight || canvas.clientHeight || 1)),
-      width: Math.max(1, Math.round(bounds?.width || view?.innerWidth || canvas.clientWidth || 1))
-    };
+    const bounds = canvas.parentElement?.getBoundingClientRect(), view = canvas.ownerDocument.defaultView, height = Math.max(1, Math.round(bounds?.height || view?.innerHeight || canvas.clientHeight || 1)), width = Math.max(1, Math.round(bounds?.width || view?.innerWidth || canvas.clientWidth || 1)), zoom = fitShortEdge ? Math.min(1, Math.sqrt(Math.min(width, height) / 1000)) : 1;
+    if (fitShortEdge)
+      splashElement?.style.setProperty("--varin-splash-zoom", String(zoom));
+    else
+      splashElement?.style.removeProperty("--varin-splash-zoom");
+    return { dpr: Math.max(1, view?.devicePixelRatio || 1), height, width, zoom };
   }, createWebGlRenderer = () => {
     const gl = canvas.getContext("webgl2", {
       alpha: !0,
@@ -1174,6 +1175,7 @@ uniform float uCellSize;
 uniform float uDistance;
 uniform float uSpin;
 uniform float uTilt;
+uniform float uZoom;
 out vec2 vUv;
 out float vOpacity;
 out float vFillMix;
@@ -1219,7 +1221,7 @@ void main() {
     // Preserve the projection denominator as homogeneous W. Besides landing at the same screen point,
     // this lets the rasterizer perspective-correct vUv across both triangles, avoiding a derivative seam
     // through the middle of each diamond.
-    vec2 projected = vec2(spunX, spunY * cos(uTilt));
+    vec2 projected = vec2(spunX, spunY * cos(uTilt)) * uZoom;
     vec2 homogeneousClip = (projected + uOrigin * perspectiveW) / uViewport * 2.0 - vec2(perspectiveW);
     gl_Position = vec4(homogeneousClip.x, -homogeneousClip.y, 0.0, perspectiveW);
     vOpacity = aOpacity;
@@ -1309,6 +1311,7 @@ void main() {
         spin: uniform("uSpin"),
         tilt: uniform("uTilt"),
         viewport: uniform("uViewport"),
+        zoom: uniform("uZoom"),
         elapsed: uniform("uElapsed"),
         kind: uniform("uKind"),
         reduced: uniform("uReduced"),
@@ -1381,6 +1384,7 @@ void main() {
           canvas.height = Math.max(1, Math.round(viewport.height * renderScale));
           gl.viewport(0, 0, canvas.width, canvas.height);
           gl.uniform1f(uniforms.renderScale, renderScale);
+          gl.uniform1f(uniforms.zoom, viewport.zoom);
         }
       };
     } catch {
@@ -1396,8 +1400,8 @@ void main() {
       if (perspectiveW <= 0.02)
         return null;
       return {
-        x: viewport.width / 2 + spunX / perspectiveW,
-        y: viewport.height * options.camera.originYPct / 100 + spunY * Math.cos(tilt) / perspectiveW
+        x: viewport.width / 2 + viewport.zoom * spunX / perspectiveW,
+        y: viewport.height * options.camera.originYPct / 100 + viewport.zoom * spunY * Math.cos(tilt) / perspectiveW
       };
     };
     return {
@@ -1430,7 +1434,7 @@ void main() {
           context.closePath();
           context.fill();
           context.strokeStyle = cssColor(line);
-          context.lineWidth = 1;
+          context.lineWidth = viewport.zoom;
           context.beginPath();
           context.moveTo(topRight.x, topRight.y);
           context.lineTo(bottomRight.x, bottomRight.y);
@@ -1453,8 +1457,8 @@ void main() {
     cameraTiltDeg: options.camera.tiltDeg,
     cellPx: options.cellPx,
     originYPct: options.camera.originYPct,
-    viewportHeight: viewport.height,
-    viewportWidth: viewport.width,
+    viewportHeight: viewport.height / viewport.zoom,
+    viewportWidth: viewport.width / viewport.zoom,
     visibleFarRisePx: options.camera.visibleFarRisePx
   });
   let field = buildField(), frames = [], hasBreathingTiles = field.tiles.some((tile) => tile.breatheDelayMs !== null), renderer = createWebGlRenderer();

@@ -55,7 +55,10 @@ const createSplashCanvasHarness = (webgl?: WebGL2RenderingContext) => {
   const pendingFrames = new Map<number, FrameRequestCallback>();
   const cameraValues = new Map<string, string>();
   const splashAttributes = new Map<string, string>();
+  const splashValues = new Map<string, string>();
   const canvasAttributes = new Map<string, string>();
+  let viewport = { width: 640, height: 360 };
+  let onResize: (() => void) | undefined;
 
   const context = {
     globalAlpha: 1,
@@ -86,17 +89,21 @@ const createSplashCanvasHarness = (webgl?: WebGL2RenderingContext) => {
   };
   const cameraElement = { style: cameraStyle };
   const splashElement = {
+    style: {
+      setProperty: (name: string, value: string) => { splashValues.set(name, value); },
+      removeProperty: (name: string) => { splashValues.delete(name); },
+    },
     getAttribute: (name: string) => splashAttributes.get(name) ?? null,
     removeAttribute: (name: string) => { splashAttributes.delete(name); },
     setAttribute: (name: string, value: string) => { splashAttributes.set(name, value); },
   };
   const parentElement = {
     append: () => undefined,
-    getBoundingClientRect: () => ({ width: 640, height: 360 }),
+    getBoundingClientRect: () => viewport,
     querySelector: () => cameraElement,
   };
   const view = {
-    addEventListener: () => undefined,
+    addEventListener: (event: string, callback: () => void) => { if (event === 'resize') onResize = callback; },
     removeEventListener: () => undefined,
     innerHeight: 360,
     innerWidth: 640,
@@ -154,6 +161,8 @@ const createSplashCanvasHarness = (webgl?: WebGL2RenderingContext) => {
       for (const callback of callbacks) callback(now);
     },
     splashAttributes,
+    splashValues,
+    resize: (width: number, height: number) => { viewport = { width, height }; onResize?.(); },
   };
 };
 
@@ -194,6 +203,34 @@ describe('the floor covers the window it has to cover', () => {
       });
       expect(crosses.every((cross) => cross >= -1e-6)).toBe(true);
     }
+  });
+
+  test('compact framing keeps the cube and floor on the same scale across rotation', () => {
+    const harness = createSplashCanvasHarness();
+    harness.resize(320, 740);
+    harness.splashAttributes.set('data-fit-short-edge', 'true');
+    const build = vi.fn(buildAdaptiveSplashTiles);
+    const playback = resolveSplashCanvasPlayback({ mode: 'boot', reducedMotion: true, tempo: 'standard' });
+    const controller = mountSplashTileCanvas(harness.canvas, createSplashCanvasMountOptions({
+      breathe: false, direction: 'forward', mode: 'boot', playback,
+    }), build);
+
+    const zoom = Number(harness.splashValues.get('--varin-splash-zoom'));
+    expect(zoom).toBeGreaterThan(0);
+    expect(zoom).toBeLessThan(1);
+    expect(build.mock.lastCall?.[0].viewportWidth).toBeCloseTo(320 / zoom);
+    expect(build.mock.lastCall?.[0].viewportHeight).toBeCloseTo(740 / zoom);
+    expect(harness.canvas.width).toBe(320);
+
+    harness.resize(740, 320);
+    expect(Number(harness.splashValues.get('--varin-splash-zoom'))).toBe(zoom);
+    expect(build.mock.lastCall?.[0].viewportWidth).toBeCloseTo(740 / zoom);
+    expect(harness.canvas.width).toBe(740);
+
+    harness.resize(1024, 768);
+    expect(Number(harness.splashValues.get('--varin-splash-zoom'))).toBeGreaterThan(zoom);
+    harness.detach();
+    controller.dispose();
   });
 });
 

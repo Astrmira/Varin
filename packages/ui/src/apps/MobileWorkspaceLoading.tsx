@@ -3,6 +3,7 @@ import { usePresence } from 'motion/react';
 import { VarinSplash } from '@/components/ui/VarinSplash';
 import { SPLASH_EXIT_DURATION_MS, SPLASH_REDUCED_EXIT_DURATION_MS } from '@/components/ui/varin-splash-lattice';
 import { useMotionLevel } from '@/hooks/usePrefersReducedMotion';
+import './mobile-connection.css';
 
 export function MobileWorkspaceLoading({ status }: { status: string }) {
   const [present, safeToRemove] = usePresence();
@@ -21,7 +22,6 @@ export function MobileWorkspaceLoading({ status }: { status: string }) {
     transition: motionLevel === 'reduced' ? `opacity ${SPLASH_REDUCED_EXIT_DURATION_MS}ms ease` : undefined,
   }}>
     <VarinSplash mode="boot" label={status} status={status} announce={present} leaving={!present && fullMotion}
-      reducedMotion={!fullMotion}
-      className="[&_.varin-splash-status]:w-[min(32ch,calc(100%_-_2.5rem))] [&_.varin-splash-status]:[overflow-wrap:anywhere]" />
+      reducedMotion={!fullMotion} fitShortEdge className="mobile-workspace-splash" />
   </div>;
 }
