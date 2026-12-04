@@ -5,6 +5,7 @@
 
 import { WebSocket } from 'ws';
 import type { RawData } from 'ws';
+import { RelayNodeCloseCode, relayBusyDelay } from '@varin/application-client/relay-directory';
 
 import { accessProof, registrationMessage } from './admission.js';
 import { relayStunUrl } from './stun.js';
@@ -42,7 +43,7 @@ interface RelayHostStatus {
   state: RelayHostState;
   stun?: string | undefined;
   lastRegisteredAt?: string | undefined;
-  refusal?: 'access_code' | 'protocol' | 'unreachable' | undefined;
+  refusal?: 'access_code' | 'busy' | 'protocol' | 'unreachable' | undefined;
 }
 
 interface RelayHostOptions {
@@ -97,6 +98,7 @@ export const startRelayHost = ({ relayUrl, identity, localPort, getLocalPort, on
   let controlSocket: WebSocket | null = null;
   let reconnectTimer: ReturnType<typeof setTimeout> | null = null;
   let consecutiveFailures = 0;
+  let busyFailures = 0;
   let admission = false;
   let stun: string | undefined;
   let lastRegisteredAt: string | undefined;
@@ -285,6 +287,7 @@ export const startRelayHost = ({ relayUrl, identity, localPort, getLocalPort, on
       lastRegisteredAt = new Date().toISOString();
       refusal = undefined;
       consecutiveFailures = 0;
+      busyFailures = 0;
       setState('connected', null);
       const wanted = new Set<string>(message.connectionIds.filter((id): id is string => typeof id === 'string' && id.length > 0));
       const peerIds = new Set(Array.isArray(message.peerConnectionIds) ? message.peerConnectionIds : []);
@@ -307,8 +310,9 @@ export const startRelayHost = ({ relayUrl, identity, localPort, getLocalPort, on
 
   const scheduleReconnect = (): void => {
     if (stopped || draining || reconnectTimer) return;
-    const delay = Math.min(BACKOFF_BASE_MS * 2 ** consecutiveFailures, BACKOFF_CAP_MS);
-    consecutiveFailures += 1;
+    const busy = refusal === 'busy';
+    const backoff = Math.min(BACKOFF_BASE_MS * 2 ** (busy ? busyFailures++ : consecutiveFailures++), BACKOFF_CAP_MS);
+    const delay = busy ? relayBusyDelay(backoff) : backoff;
     setState('reconnecting');
     reconnectTimer = setTimeout(() => {
       reconnectTimer = null;
@@ -318,7 +322,7 @@ export const startRelayHost = ({ relayUrl, identity, localPort, getLocalPort, on
 
   function connectControl(): void {
     if (stopped || draining) return;
-    setState(consecutiveFailures === 0 ? 'connecting' : 'reconnecting');
+    setState(consecutiveFailures === 0 && busyFailures === 0 ? 'connecting' : 'reconnecting');
 
     let socket: WebSocket;
     try {
@@ -393,8 +397,16 @@ export const startRelayHost = ({ relayUrl, identity, localPort, getLocalPort, on
       if (controlSocket !== socket) return;
       controlSocket = null;
       const reason = reasonBuffer ? reasonBuffer.toString('utf8') : '';
-      if (code === 4003 && reason === 'access_code') { refusal = 'access_code'; lastError = 'Relay access code was refused'; }
-      else if (!refusal) refusal = 'unreachable';
+      if (code === RelayNodeCloseCode.Capacity) {
+        refusal = 'busy';
+        lastError = 'Relay node is busy';
+      } else if (code === 4003 && reason === 'access_code') {
+        refusal = 'access_code';
+        lastError = 'Relay access code was refused';
+      } else if (refusal !== 'protocol') {
+        refusal = 'unreachable';
+        if (busyFailures) lastError = 'Relay node connection failed';
+      }
       if (!lastError && code && code !== 1000) {
         lastError = `control socket closed (${code}${reason ? `: ${reason}` : ''})`;
       }
@@ -444,6 +456,7 @@ export const startRelayHost = ({ relayUrl, identity, localPort, getLocalPort, on
     clearTimeout(reconnectTimer ?? undefined);
     reconnectTimer = null;
     consecutiveFailures = 0;
+    busyFailures = 0;
     lastError = null;
     refusal = undefined;
     const socket = controlSocket;

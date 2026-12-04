@@ -1,3 +1,5 @@
+import type { OfficialRelayStatus } from '../relay-directory.js';
+
 export interface PushSubscribePayload {
   endpoint: string;
   keys: {
@@ -185,5 +187,5 @@ export interface ClientAuthAPI {
   // Direct transports the server can be reached on, for the create-device dialog.
   // LAN reflects the server's actual bind, independent of the UI origin.
   // The Host reports the configured, enabled routes available for pairing.
-  getPairingTransports(): Promise<{ local: string | null; lan: string | null; lanListening?: boolean; external?: string | null; relayAvailable: boolean; relayEditable?: boolean; officialRelayEnabled?: boolean }>;
+  getPairingTransports(): Promise<{ local: string | null; lan: string | null; lanListening?: boolean; external?: string | null; relayAvailable: boolean; relayEditable?: boolean; officialRelayEnabled?: boolean; officialRelayStatus?: OfficialRelayStatus }>;
 }

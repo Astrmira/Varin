@@ -11,6 +11,8 @@ Build the standalone node with `bun scripts/build-relay.mjs` or `Dockerfile.rela
 
 The Varin Private Relay lets your paired devices reach your server from anywhere — cellular, a café network, another city — without opening ports, setting up a tunnel, or exposing your machine to the internet. Once the server’s relay endpoint is configured and available, pair a device with **Anywhere** in [Connect a Device](/connect-devices/) to use it.
 
+Use `wss://` for a node address. The TLS certificate must be trusted by the connecting device and match the hostname or public IP in the URL.
+
 ## How it works
 
 Your server opens an outbound connection to the configured relay server and keeps it alive. When one of your devices is away from your network, it connects to the relay too, and the relay passes encrypted traffic between the two. Nothing on your machine listens for incoming connections from the internet.

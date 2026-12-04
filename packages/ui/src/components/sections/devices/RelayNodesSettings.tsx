@@ -8,7 +8,7 @@ import { ObjectRow } from '@/components/sections/shared/kit';
 import { useI18n } from '@/lib/i18n';
 import { relaySettingsRequest } from './relay-settings-api';
 
-type Report = { state: string; refusal?: 'access_code' | 'protocol' | 'unreachable'; lastRegisteredAt?: string };
+type Report = { state: string; refusal?: 'access_code' | 'busy' | 'protocol' | 'unreachable'; lastRegisteredAt?: string };
 type Probe = { url: string; region: string; status: Report; stun?: boolean };
 type Entry = { id: string; address: string; name?: string; region?: string; preferredRegion?: string; regions: string[]; enabled: boolean;
   locked?: boolean; official?: boolean; directory?: boolean; registered: number; reports: Report[]; probe?: Probe[];
@@ -141,7 +141,7 @@ export function RelayNodesSettings({ refreshKey }: { refreshKey?: number }) {
     if (generation === getRuntimeEndpointGeneration()) setStatus(next);
   };
   const describeReport = (report: Report | undefined) => t(report?.refusal === 'access_code' ? 'settings.relayNodes.codeRejected'
-    : report?.refusal === 'protocol' ? 'settings.relayNodes.protocol' : report?.state === 'connected'
+    : report?.refusal === 'busy' ? 'settings.relayNodes.busy' : report?.refusal === 'protocol' ? 'settings.relayNodes.protocol' : report?.state === 'connected'
       ? 'settings.relayNodes.reachable' : report?.refusal ? 'settings.relayNodes.unreachable' : 'settings.relayNodes.onDemand');
   return <>
     <ObjectRow title={t('settings.relayNodes.title')} description={t('settings.relayNodes.description')} end={status.editable && <Button variant="outline" size="sm" disabled={busy}

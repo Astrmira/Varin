@@ -4,11 +4,16 @@ import { createServer, type Server } from 'node:http';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import express from 'express';
+import { WebSocketServer } from 'ws';
+import { RelayNodeCloseCode, type OfficialRelayStatus } from '@varin/application-client/relay-directory';
 import { expect, test, vi } from 'vitest';
 import { parseDeploymentPolicy } from '../deployment/policy.js';
 import { createServiceCredentialStore } from '../service-credentials/store.js';
 import { attachRelayNode } from './node.js';
+import { readEntryDirectory } from './endpoint.js';
 import { createRelayService } from './service.js';
+
+vi.mock('./endpoint.js', { spy: true });
 
 async function listen(server: Server) {
   await new Promise<void>(resolve => server.listen(0, '127.0.0.1', resolve));
@@ -17,15 +22,40 @@ async function listen(server: Server) {
   return address.port;
 }
 
-test('consent adds the official route after private entries and disabling it keeps the private registration', async () => {
+test('the official route retries busy registration, pauses and resumes independently of a private node', async () => {
   const servers = [createServer(), createServer()];
-  const nodes = servers.map(server => attachRelayNode(server, { open: true, maxBufferedBytes: 1024 * 1024 }));
+  const privateNode = attachRelayNode(servers[0]!, { accessCodes: ['private-code'], maxBufferedBytes: 1024 * 1024 });
+  const officialNode = new WebSocketServer({ server: servers[1] });
+  let officialRegistrations = 0;
+  let busy = true;
+  officialNode.on('connection', socket => {
+    if (busy) {
+      socket.close(RelayNodeCloseCode.Capacity);
+      return;
+    }
+    socket.once('message', raw => {
+      const registration = JSON.parse(raw.toString());
+      expect(registration).toMatchObject({ type: 'register' });
+      expect(registration.proof).toBeUndefined();
+      officialRegistrations++;
+      socket.once('close', () => { officialRegistrations--; });
+      socket.send(JSON.stringify({ type: 'sync', connectionIds: [], admission: 'host-v1' }));
+    });
+    socket.send(JSON.stringify({ type: 'challenge', nonce: crypto.randomBytes(32).toString('base64url') }));
+  });
   const urls = await Promise.all(servers.map(async server => 'ws://127.0.0.1:' + await listen(server) + '/relay'));
   vi.stubEnv('VARIN_RELAY_URL', urls[0]);
+  vi.stubEnv('VARIN_RELAY_ACCESS_CODE', 'private-code');
   vi.stubEnv('VARIN_OFFICIAL_RELAY_URL', urls[1]);
   const directory = await mkdtemp(join(tmpdir(), 'varin-relay-test-'));
   let settings: Record<string, unknown> = {};
   let demand = false;
+  let paused = false;
+  const realEndpoint = await vi.importActual<typeof import('./endpoint.js')>('./endpoint.js');
+  vi.mocked(readEntryDirectory).mockImplementation(async (entry, readDirectory) => {
+    const directory = await realEndpoint.readEntryDirectory(entry, readDirectory);
+    return entry.official && paused ? { ...directory, paused: true, announcement: { 'zh-CN': '维护中' } } : directory;
+  });
   const options: Parameters<typeof createRelayService>[0] = {
     crypto, readSettingsFromDisk: async () => settings, updateSettingsOnDisk: async update => settings = update(settings),
     getLocalPort: () => 0, credentials: createServiceCredentialStore(directory), hasRelayDemand: async () => demand,
@@ -44,21 +74,36 @@ test('consent adds the official route after private entries and disabling it kee
     });
   try {
     await relay.reconcile();
-    expect(nodes.map(node => node.stats().registeredHosts)).toEqual([0, 0]);
+    expect([privateNode.stats().registeredHosts, officialRegistrations]).toEqual([0, 0]);
     demand = true;
     const initial = await relay.ensureEnabledForPairing();
     expect(initial.map(route => route.relayUrl)).toEqual([urls[0]]);
     expect((await request('enable', { accepted: true }, false)).status).toBe(403);
     expect((await request('enable', {})).status).toBe(400);
-    expect(nodes[1]?.stats().registeredHosts).toBe(0);
+    expect(officialRegistrations).toBe(0);
     expect((await request('enable', { accepted: true })).ok).toBe(true);
+    await expect.poll(async () => {
+      const status = await (await request('status')).json() as { officialRelayStatus?: OfficialRelayStatus };
+      return status.officialRelayStatus?.busy;
+    }, { interval: 20 }).toBe(true);
+    busy = false;
+    await expect.poll(() => officialRegistrations).toBe(1);
     const withOfficial = await relay.ensureEnabledForPairing();
     expect(withOfficial.map(route => route.relayUrl)).toEqual(urls);
+    paused = true;
+    await relay.reconcile();
+    expect(await relay.pairingAvailability()).toMatchObject({ relayAvailable: true,
+      officialRelayEnabled: true, officialRelayStatus: { paused: true, announcement: { 'zh-CN': '维护中' } } });
+    expect((await relay.ensureEnabledForPairing()).map(route => route.relayUrl)).toEqual([urls[0]]);
+    await expect.poll(() => officialRegistrations).toBe(0);
+    expect(privateNode.stats().registeredHosts).toBe(1);
+    paused = false;
+    expect((await relay.ensureEnabledForPairing()).map(route => route.relayUrl)).toEqual(urls);
     expect(await (await request('affected', { ids: ['official'] })).json()).toEqual({ devices: [] });
     expect((await request('disable', {})).ok).toBe(true);
     expect((await relay.getPairingCandidate()).map(route => route.relayUrl)).toEqual([urls[0]]);
-    await expect.poll(() => nodes[1]?.stats().registeredHosts).toBe(0);
-    expect(nodes[0]?.stats().registeredHosts).toBe(1);
+    await expect.poll(() => officialRegistrations).toBe(0);
+    expect(privateNode.stats().registeredHosts).toBe(1);
 
     const imported = { version: 1, nodes: [{ address: 'wss://custom.example.org/relay', name: 'Home', accessCode: 'secret-value' }] };
     demand = false;
@@ -78,12 +123,15 @@ test('consent adds the official route after private entries and disabling it kee
     try {
       expect(await restricted.pairingAvailability()).toEqual({ relayEditable: false, relayAvailable: true });
       expect((await restricted.ensureEnabledForPairing()).map(route => route.relayUrl)).toEqual([urls[0]]);
-      expect(nodes[1]?.stats().registeredHosts).toBe(0);
+      expect(officialRegistrations).toBe(0);
     } finally { restricted.stop(); }
   } finally {
+    vi.mocked(readEntryDirectory).mockRestore();
     vi.unstubAllEnvs();
     relay.stop();
-    for (const node of nodes) node();
+    privateNode();
+    for (const socket of officialNode.clients) socket.terminate();
+    officialNode.close();
     for (const server of [...servers, host]) { server.closeAllConnections(); server.close(); }
     await rm(directory, { recursive: true, force: true });
   }

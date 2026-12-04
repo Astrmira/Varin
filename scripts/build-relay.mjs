@@ -8,7 +8,7 @@ const sharedProtocol = join(root, 'packages/application-client/src/relay-directo
 const web = JSON.parse(await readFile(join(root, 'packages/web/package.json'), 'utf8'));
 await mkdir(outdir, { recursive: true });
 const result = await Bun.build({
-  entrypoints: ['serve', 'node'].map(entry => join(root, 'packages/web/application-host/lib/relay', entry + '.ts')),
+  entrypoints: [join(root, 'packages/web/application-host/lib/relay/serve.ts')],
   outdir,
   target: 'node',
   format: 'esm',
@@ -26,6 +26,6 @@ await copyFile(join(root, 'LICENSE'), join(outdir, 'LICENSE'));
 await chmod(join(outdir, 'serve.js'), 0o755);
 await writeFile(join(outdir, 'package.json'), JSON.stringify({
   name: '@varin/relay', version: web.version, license: web.license, type: 'module',
-  bin: { 'varin-relay': './serve.js' }, exports: './node.js', engines: web.engines,
+  bin: { 'varin-relay': './serve.js' }, engines: web.engines,
   dependencies: { ws: web.dependencies.ws },
 }, null, 2) + '\n');

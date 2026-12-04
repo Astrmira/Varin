@@ -5,7 +5,7 @@
 
 import { getRuntimeBearerTokenSync, type RelayRuntimeDescriptor } from '@varin/application-client';
 import { createRelayTunnelClient, type RelayTunnelClient } from './tunnel-client';
-import { probeRelayRoutes } from './route-probes';
+import { probeRelayRoutes, waitForRelayFallback } from './route-probes';
 
 export type { RelayRuntimeDescriptor } from '@varin/application-client';
 
@@ -92,7 +92,8 @@ function replaceRelay(tunnel: RelayTunnelClient) {
   if (!known.some(route => route.directoryUrl || route.relayUrl !== descriptor.relayUrl)) return false;
   const attempt = new AbortController();
   failover = attempt;
-  void probeRelayRoutes(known, saved.serverId, attempt.signal, async (route, signal) => {
+  const delay = tunnel.getStatus().unavailable === 'busy' ? waitForRelayFallback(attempt.signal) : Promise.resolve();
+  void delay.then(() => probeRelayRoutes(known, saved.serverId, attempt.signal, async (route, signal) => {
     const candidate = createRelayTunnelClient(route);
     try {
       const response = await candidate.fetch('/auth/session', { headers: { Authorization: `Bearer ${token}` },
@@ -102,7 +103,7 @@ function replaceRelay(tunnel: RelayTunnelClient) {
     } catch { /* The next node can serve this binding. */ }
     candidate.close();
     return null;
-  }, result => result.candidate.close(), descriptor.relayUrl).then(result => {
+  }, result => result.candidate.close(), descriptor.relayUrl)).then(result => {
     if (!result) {
       if (!attempt.signal.aborted && activeTunnel === tunnel) for (const listener of relayFailoverListeners) listener();
     } else if (!attempt.signal.aborted && activeTunnel === tunnel && token === getRuntimeBearerTokenSync()) {
@@ -115,12 +116,18 @@ function replaceRelay(tunnel: RelayTunnelClient) {
 function watchRelay(tunnel: RelayTunnelClient) {
   removeRelayListener?.();
   let wasConnected = tunnel.getStatus().state === 'connected';
+  let interrupted = false;
   removeRelayListener = tunnel.subscribeStatus(({ state, draining }) => {
     if (activeTunnel !== tunnel || peerTunnel) return;
     if (state === 'reconnecting' && wasConnected && !negotiation) tried = null;
-    if (state === 'connected' && !draining) { wasConnected = true; scheduleUpgrade(); }
-    if ((draining || state === 'reconnecting' || state === 'error') && !replaceRelay(tunnel)) {
-      for (const listener of relayFailoverListeners) listener();
+    if (state === 'connected' && !draining) {
+      wasConnected = true;
+      scheduleUpgrade();
+      if (interrupted) for (const listener of relayFailoverListeners) listener();
+      interrupted = false;
+    } else if (draining || state === 'reconnecting' || state === 'error') {
+      interrupted = true;
+      if (!replaceRelay(tunnel)) for (const listener of relayFailoverListeners) listener();
     }
   });
 }

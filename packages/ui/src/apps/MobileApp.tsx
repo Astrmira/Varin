@@ -804,7 +804,8 @@ export function MobileApp({ apis }: MobileAppProps) {
       setLinkState(prev => prev === 'offline' ? 'reconnecting' : prev);
       const outcome = await reprobeActiveConnection({ fast: false });
       if (generation !== getRuntimeEndpointGeneration()) return;
-      if (outcome === 'unreachable' || outcome === 'no-connection' || outcome === 'needs-login' || outcome === 'relay-capacity' || outcome === 'host-offline') {
+      if (outcome === 'unreachable' || outcome === 'no-connection' || outcome === 'needs-login' || outcome === 'relay-capacity'
+        || outcome === 'relay-paused' || outcome === 'host-offline') {
         setLatency(undefined);
         setLinkState(outcome === 'unreachable' || outcome === 'no-connection' ? 'offline' : outcome);
         return;

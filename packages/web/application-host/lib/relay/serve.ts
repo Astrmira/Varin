@@ -25,7 +25,6 @@ const reportStunFailure = (error: unknown) => {
 };
 const close = attachRelayNode(server, {
   path: process.env.VARIN_RELAY_PATH || '/relay',
-  open: process.env.VARIN_RELAY_OPEN === '1',
   accessCodes: (process.env.VARIN_RELAY_ACCESS_CODES ?? '').split(',').map(code => code.trim()).filter(Boolean),
   maxBufferedBytes,
   ...(stun && { stun: () => !stunPort || stunSocket ? stun : undefined }),

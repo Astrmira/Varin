@@ -6,7 +6,8 @@
 // Spec: packages/web/application-host/lib/relay/DOCUMENTATION.md; contract in ./protocol.ts.
 
 import { isAllowedObservationRequest } from '@varin/application-client';
-import { RelayNodeCloseCode } from '@varin/application-client/relay-directory';
+import { RELAY_DIRECTORY_REFRESH_MS, RelayNodeCloseCode, relayBusyDelay } from '@varin/application-client/relay-directory';
+import { readRelayDirectory } from './directory';
 import { createClientHandshake, type EstablishedChannelCrypto } from './handshake';
 import {
   RelayCloseCode,
@@ -150,6 +151,7 @@ export interface RelayTunnelStatus {
   state: RelayTunnelState;
   lastError?: string;
   draining?: boolean;
+  unavailable?: 'busy' | 'paused';
 }
 
 export class RelayWireClosedError extends Error {
@@ -164,6 +166,8 @@ export interface RelayTunnelClientOptions {
   serverId: string;
   hostEncPubJwk: JsonWebKey;
   grant?: string;
+  directoryUrl?: string;
+  relayKind?: 'official' | undefined;
   /** Alternate ordered wire, such as a negotiated WebRTC DataChannel. */
   createWireSocket?: (url: string) => TunnelWireSocket;
   helloRetryMs?: number;
@@ -199,7 +203,7 @@ const TERMINAL_RELAY_CLOSE_CODES = new Set<number>([
   RelayCloseCode.AuthFailed,
   RelayCloseCode.DuplicateClient,
   RelayCloseCode.LimitExceeded,
-  ...Object.values(RelayNodeCloseCode),
+  RelayNodeCloseCode.NotRegistered,
 ]);
 
 const RELAY_CLOSE_MESSAGES: Record<number, string> = {
@@ -210,6 +214,11 @@ const RELAY_CLOSE_MESSAGES: Record<number, string> = {
   [RelayNodeCloseCode.Draining]: 'relay node is draining',
   [RelayNodeCloseCode.Capacity]: 'relay node is at capacity',
 };
+
+function isRelayDrainingMessage(data: string): boolean {
+  try { return JSON.parse(data)?.type === 'relay.draining'; }
+  catch { return false; }
+}
 
 type StreamHandler = {
   handleFrame(frameType: number, payload: Uint8Array): void;
@@ -252,6 +261,7 @@ export const createRelayTunnelClient = (options: RelayTunnelClientOptions): Rela
   const hiddenOrOfflineMaxDelayMs = options.hiddenOrOfflineMaxDelayMs ?? 60_000;
 
   const createWire = options.createWireSocket ?? ((url: string) => wrapNativeWebSocket(new WebSocket(url)));
+  const officialDirectory = !options.createWireSocket && options.relayKind === 'official' ? options.directoryUrl : undefined;
 
   let closed = false;
   let status: RelayTunnelStatus = { state: 'idle' };
@@ -260,10 +270,11 @@ export const createRelayTunnelClient = (options: RelayTunnelClientOptions): Rela
   let activeChannel: ActiveChannel | null = null;
   let terminalError: Error | undefined;
   let onDrained: (() => void) | undefined;
+  let finishRemoteDrain: (() => void) | undefined;
   let startingStreams = 0;
   const checkDrained = () => {
-    if (onDrained && !startingStreams && !activeChannel?.streams.size) queueMicrotask(() => {
-      if (!startingStreams && !activeChannel?.streams.size) onDrained?.();
+    if ((onDrained || finishRemoteDrain) && !startingStreams && !activeChannel?.streams.size) queueMicrotask(() => {
+      if (!startingStreams && !activeChannel?.streams.size) (onDrained ?? finishRemoteDrain)?.();
     });
   };
   let currentWire: TunnelWireSocket | null = null;
@@ -275,7 +286,8 @@ export const createRelayTunnelClient = (options: RelayTunnelClientOptions): Rela
   let wakeListenersInstalled = false;
 
   const setStatus = (next: RelayTunnelStatus): void => {
-    if (status.state === next.state && status.lastError === next.lastError && status.draining === next.draining) return;
+    if (status.state === next.state && status.lastError === next.lastError && status.draining === next.draining
+      && status.unavailable === next.unavailable) return;
     status = next;
     for (const listener of statusListeners) {
       try {
@@ -351,7 +363,8 @@ export const createRelayTunnelClient = (options: RelayTunnelClientOptions): Rela
     // online/visibility events (interruptible wait below), so back off to the
     // long cap instead of probing a dead network.
     const cap = isOfflineOrHidden() ? hiddenOrOfflineMaxDelayMs : reconnectMaxDelayMs;
-    const delay = Math.min(cap, base);
+    const delay = status.unavailable === 'paused' ? RELAY_DIRECTORY_REFRESH_MS
+      : status.unavailable === 'busy' ? relayBusyDelay(Math.min(cap, base)) : Math.min(cap, base);
     addWakeListeners();
     reconnectTimer = setTimeout(() => {
       reconnectTimer = null;
@@ -369,11 +382,42 @@ export const createRelayTunnelClient = (options: RelayTunnelClientOptions): Rela
     return url.toString();
   };
 
+  const enterPaused = () => {
+    clearReconnectTimer();
+    terminalError = undefined;
+    rejectWaiters(new Error('The official relay is paused'));
+    setStatus({ state: 'reconnecting', unavailable: 'paused' });
+    scheduleReconnect();
+  };
+
   const connect = async (): Promise<void> => {
     if (closed) return;
     clearReconnectTimer();
     attemptGeneration += 1;
     const generation = attemptGeneration;
+    if (officialDirectory) {
+      const cached = readRelayDirectory.peek(officialDirectory);
+      const refreshed = readRelayDirectory(officialDirectory);
+      if (cached?.paused) {
+        enterPaused();
+        void refreshed.then(directory => {
+          if (!directory.paused && generation === attemptGeneration && !closed) void connect();
+        });
+        return;
+      }
+      void refreshed.then(directory => {
+        if (!directory.paused || generation !== attemptGeneration || closed || activeChannel) return;
+        // A completed channel finishes through the Host's normal drain path.
+        // A dial still waiting for a channel can stop immediately.
+        attemptGeneration += 1;
+        currentAttemptCleanup?.();
+        currentAttemptCleanup = null;
+        const wire = currentWire;
+        currentWire = null;
+        try { wire?.close(); } catch { /* The pending socket may already be closed. */ }
+        enterPaused();
+      });
+    }
     setStatus({ state: consecutiveFailures > 0 ? 'reconnecting' : 'connecting', lastError: status.lastError });
 
     let handshake;
@@ -440,6 +484,7 @@ export const createRelayTunnelClient = (options: RelayTunnelClientOptions): Rela
     function failAttemptLocal(error: Error, asErrorState = false, terminal = false): void {
       if (settled || generation !== attemptGeneration) return;
       settled = true;
+      finishRemoteDrain = undefined;
       cleanupTimers();
       if (channel) {
         activeChannel = null;
@@ -462,7 +507,8 @@ export const createRelayTunnelClient = (options: RelayTunnelClientOptions): Rela
         setStatus({ state: 'error', lastError: error.message });
         return;
       }
-      setStatus({ state: asErrorState ? 'error' : 'reconnecting', lastError: error.message });
+      const busy = error instanceof RelayWireClosedError && error.code === RelayNodeCloseCode.Capacity;
+      setStatus({ state: asErrorState ? 'error' : 'reconnecting', lastError: error.message, ...(busy && { unavailable: 'busy' }) });
       scheduleReconnect();
     }
 
@@ -605,8 +651,11 @@ export const createRelayTunnelClient = (options: RelayTunnelClientOptions): Rela
       if (settled || generation !== attemptGeneration) return;
       const data = event.data;
       if (typeof data === 'string') {
-        if (!options.createWireSocket && data === '{"type":"relay.draining"}') {
+        if (!options.createWireSocket && channel && isRelayDrainingMessage(data)) {
+          finishRemoteDrain = () => failAttemptLocal(new RelayWireClosedError(RelayNodeCloseCode.Draining));
           setStatus({ ...status, draining: true });
+          for (const stream of activeChannel?.streams.values() ?? []) stream.resumeElsewhere?.();
+          checkDrained();
           return;
         }
         recvChain = recvChain
@@ -701,6 +750,9 @@ export const createRelayTunnelClient = (options: RelayTunnelClientOptions): Rela
   const waitForChannel = (signal?: AbortSignal): Promise<ActiveChannel> => {
     if (closed) return Promise.reject(new Error('relay tunnel closed'));
     if (terminalError) return Promise.reject(terminalError);
+    if (status.unavailable === 'busy') return Promise.reject(new RelayWireClosedError(RelayNodeCloseCode.Capacity));
+    if (status.unavailable === 'paused') return Promise.reject(new Error('The official relay is paused'));
+    if (status.draining) return Promise.reject(new RelayWireClosedError(RelayNodeCloseCode.Draining));
     if (signal?.aborted) return Promise.reject(abortError());
     if (activeChannel && !activeChannel.dead) return Promise.resolve(activeChannel);
     return new Promise<ActiveChannel>((resolve, reject) => {
@@ -1086,6 +1138,7 @@ export const createRelayTunnelClient = (options: RelayTunnelClientOptions): Rela
     attemptGeneration += 1;
     clearReconnectTimer();
     removeWakeListeners();
+    finishRemoteDrain = undefined;
     currentAttemptCleanup?.();
     currentAttemptCleanup = null;
     const channel = activeChannel;

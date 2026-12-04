@@ -296,6 +296,32 @@ const track = (client: RelayTunnelClient): RelayTunnelClient => {
   return client;
 };
 
+test('the official tunnel opens its native socket while the directory is pending', async () => {
+  const host = await generateEcdhKeyPair();
+  const hostEncPubJwk = await exportPublicKeyJwk(host.publicKey);
+  let completeDirectory!: (response: Response) => void;
+  const directory = new Promise<Response>(done => { completeDirectory = done; });
+  const wire = new FakeEndpoint();
+  const dial = vi.fn(function () { return wire; });
+  vi.stubGlobal('fetch', () => directory);
+  vi.stubGlobal('WebSocket', dial);
+  const client = track(createRelayTunnelClient({ relayUrl: 'wss://slow-directory.example/relay',
+    directoryUrl: 'https://slow-directory.example/nodes', relayKind: 'official', serverId: 'host-id', hostEncPubJwk }));
+  try {
+    const result = client.fetch('/health', { signal: AbortSignal.timeout(3000) }).catch((error: unknown) => error);
+    await expect.poll(() => dial.mock.calls.length).toBe(1);
+    expect(wire.closed).toBe(false);
+    completeDirectory(Response.json({ version: 1, nodes: [], paused: true }));
+    expect(await result).toMatchObject({ message: 'The official relay is paused' });
+    expect(wire.closed).toBe(true);
+    expect(client.getStatus().unavailable).toBe('paused');
+  } finally {
+    client.close();
+    completeDirectory(Response.json({ version: 1, nodes: [] }));
+    vi.unstubAllGlobals();
+  }
+});
+
 describe('createRelayTunnelClient', () => {
   test('performs concurrent fetches over one tunnel', async () => {
     const { client } = await setupClient();

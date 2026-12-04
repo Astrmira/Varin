@@ -4,11 +4,26 @@ export const RelayNodeCloseCode = {
   Capacity: 1013,
 } as const;
 
+export const relayBusyDelay = (delayMs: number): number => delayMs * (0.5 + Math.random() * 0.5);
+
 export interface RelayNodeAddress {
   id: string;
   region: string;
   url: string;
   stun?: string;
+}
+
+export interface RelayServiceNotice {
+  paused?: true;
+  announcement?: Record<string, string>;
+}
+
+export interface RelayDirectory extends RelayServiceNotice {
+  nodes: RelayNodeAddress[];
+}
+
+export interface OfficialRelayStatus extends RelayServiceNotice {
+  busy?: true;
 }
 
 export interface RelayRouteMetadata {
@@ -90,11 +105,13 @@ export function relayNodeUrl(value: unknown): string | undefined {
   } catch { /* Invalid address. */ }
 }
 
-export function readRelayDirectory(value: unknown): RelayNodeAddress[] | undefined {
-  if (!value || typeof value !== 'object' || !('version' in value) || value.version !== 1 || !('nodes' in value) || !Array.isArray(value.nodes)) return;
+export function readRelayDirectory(value: unknown): RelayDirectory | undefined {
+  if (!value || typeof value !== 'object') return;
+  const { version, nodes: rows, paused, announcement } = value as Record<string, unknown>;
+  if (version !== 1 || !Array.isArray(rows) || paused !== undefined && typeof paused !== 'boolean') return;
   const nodes = new Map<string, RelayNodeAddress>();
   const addresses = new Set<string>();
-  for (const node of value.nodes as unknown[]) {
+  for (const node of rows as unknown[]) {
     if (!node || typeof node !== 'object' || !('id' in node) || !('region' in node) || !('url' in node)) return;
     const { id, region } = node;
     const url = relayNodeUrl(node.url);
@@ -104,29 +121,33 @@ export function readRelayDirectory(value: unknown): RelayNodeAddress[] | undefin
     nodes.set(id, { id, region, url, ...(stun ? { stun } : {}) });
     addresses.add(url);
   }
-  return [...nodes.values()];
+  const messages = announcement && typeof announcement === 'object' && !Array.isArray(announcement)
+    ? Object.fromEntries(Object.entries(announcement).filter((entry): entry is [string, string] => typeof entry[1] === 'string' && Boolean(entry[1].trim())))
+    : undefined;
+  return { nodes: [...nodes.values()], ...(paused && { paused: true }), ...(messages && { announcement: messages }) };
 }
 
 export const RELAY_DIRECTORY_REFRESH_MS = 5 * 60_000;
 
 export function createRelayDirectory() {
-  const entries = new Map<string, { nodes?: RelayNodeAddress[]; until: number; pending?: Promise<RelayNodeAddress[] | undefined> }>();
-  return (url: string, fallback: RelayNodeAddress[] = []): Promise<RelayNodeAddress[]> => {
+  const entries = new Map<string, { directory?: RelayDirectory; until: number; pending?: Promise<RelayDirectory | undefined> }>();
+  const read = (url: string, fallback: RelayDirectory = { nodes: [] }): Promise<RelayDirectory> => {
     const entry = entries.get(url) ?? { until: 0 };
     if (!entries.has(url)) entries.set(url, entry);
-    if (!entry.pending && Date.now() < entry.until) return Promise.resolve(entry.nodes ?? fallback);
+    if (!entry.pending && Date.now() < entry.until) return Promise.resolve(entry.directory ?? fallback);
     entry.pending ??= fetch(url, { credentials: 'omit', redirect: 'error', signal: AbortSignal.timeout(5000) })
       .then(async response => {
         if (!response.ok) return;
-        const nodes = readRelayDirectory(await response.json());
-        if (nodes) entry.nodes = nodes;
+        const directory = readRelayDirectory(await response.json());
+        if (directory) entry.directory = directory;
       }).catch(() => {}).then(() => {
         delete entry.pending;
         entry.until = Date.now() + RELAY_DIRECTORY_REFRESH_MS;
-        return entry.nodes;
+        return entry.directory;
       });
-    return entry.pending.then(nodes => nodes ?? fallback);
+    return entry.pending.then(directory => directory ?? fallback);
   };
+  return Object.assign(read, { peek: (url: string) => entries.get(url)?.directory });
 }
 
 /** Rendezvous hashing keeps the same order on both ends and minimizes reassignment. */

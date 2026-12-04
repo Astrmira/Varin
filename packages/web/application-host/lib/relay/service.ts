@@ -3,8 +3,8 @@ import type cryptoModule from 'node:crypto';
 import type { Express, Request } from 'express';
 import { setTimeout as delay } from 'node:timers/promises';
 import { PEER_PATH } from '@varin/application-client/peer-link';
-import { createRelayDirectory, orderRelayNodes, RELAY_DIRECTORY_REFRESH_MS, type RelayNodeAddress } from '@varin/application-client/relay-directory';
-import { OFFICIAL_RELAY_ID, parseRelayEntry, readEntryNodes, relayCredential, relayListLocked,
+import { createRelayDirectory, orderRelayNodes, RELAY_DIRECTORY_REFRESH_MS, type OfficialRelayStatus, type RelayNodeAddress } from '@varin/application-client/relay-directory';
+import { OFFICIAL_RELAY_ID, parseRelayEntry, readEntryDirectory, relayCredential, relayListLocked,
   relayPairingCandidate, resolveRelayEntries, savedRelayEntries, type ConfiguredRelay, type RelayDeploymentSettings } from './endpoint.js';
 import { createRelayIdentityRuntime, type RelayIdentity } from './identity.js';
 import { startRelayHost } from './host-client.js';
@@ -26,6 +26,7 @@ type EntryState = {
   nodes: RelayNodeAddress[];
   clients: Map<string, Registration>;
   draining: Set<string>;
+  paused?: boolean;
   region?: string | undefined;
   error?: string | undefined;
   lastRegisteredAt?: string | undefined;
@@ -107,15 +108,27 @@ export function createRelayService({
 
   function maintain(state: EntryState, identity: RelayIdentity, reserved: Set<string>) {
     if (entries.get(state.config.id) !== state) return;
+    if (state.paused) {
+      for (const { client } of state.clients.values()) client.drain();
+      return;
+    }
     const ordered = orderRelayNodes(state.nodes, identity.serverId, state.region);
     const usable = ordered.filter(node => !reserved.has(node.url) && !state.draining.has(node.url) && !state.clients.get(node.url)?.client.isDraining());
     const regional = usable.filter(node => node.region === state.region);
     const byHealth = (nodes: RelayNodeAddress[]) => nodes.filter(node => state.clients.get(node.url)?.client.getStatus().state !== 'reconnecting');
     const preferred = state.region ? byHealth(regional) : [];
     const fallback = state.region ? byHealth(usable.filter(node => node.region !== state.region)) : [];
-    const desired = !state.config.directory ? usable.slice(0, 1)
-      : !state.region ? [...new Map([...usable].reverse().map(node => [node.region, node])).values()].reverse()
-      : [...new Set([...preferred, ...fallback, ...regional, ...usable])].slice(0, 2);
+    let desired: RelayNodeAddress[];
+    if (!state.config.directory) desired = usable.slice(0, 1);
+    else if (!state.region) {
+      const regions = new Set<string>();
+      desired = [];
+      for (const node of [...byHealth(usable), ...usable]) {
+        if (regions.has(node.region)) continue;
+        regions.add(node.region);
+        desired.push(node);
+      }
+    } else desired = [...new Set([...preferred, ...fallback, ...regional, ...usable])].slice(0, 2);
     for (const node of desired) {
       if (!state.clients.has(node.url)) register(state, node, identity);
     }
@@ -190,7 +203,9 @@ export function createRelayService({
         queueMicrotask(() => maintainAll(identity));
       },
       onDrained() {
-        if (state.clients.get(node.url)?.client === client) state.clients.delete(node.url);
+        if (state.clients.get(node.url)?.client !== client) return;
+        state.clients.delete(node.url);
+        if (!state.paused) queueMicrotask(() => maintainAll(identity));
       },
     });
     state.clients.set(node.url, { node, client });
@@ -216,9 +231,10 @@ export function createRelayService({
       return;
     }
     const identity = await identityRuntime.getRelayIdentity();
-    const resolved = await Promise.all(config.map(async entry => ({ entry, nodes: await readEntryNodes(entry, readDirectory) })));
+    const resolved = await Promise.all(config.map(async entry => ({ entry, directory: await readEntryDirectory(entry, readDirectory) })));
     if (closed || generation !== revision) return;
-    for (const { entry, nodes } of resolved) {
+    for (const { entry, directory } of resolved) {
+      const { nodes } = directory;
       const state: EntryState = entries.get(entry.id) ?? { config: entry, nodes, clients: new Map(), draining: new Set() };
       if (state.config.region !== entry.region || !state.region) {
         const preferred = preferences[entry.id];
@@ -226,6 +242,7 @@ export function createRelayService({
       }
       state.config = entry;
       state.nodes = nodes;
+      state.paused = entry.official === true && directory.paused === true;
       if (state.region && !nodes.some(node => node.region === state.region)) state.region = undefined;
       state.error = nodes.length ? undefined : 'directory_invalid';
       for (const url of state.draining) if (!state.clients.has(url)) state.draining.delete(url);
@@ -256,7 +273,7 @@ export function createRelayService({
     const identityId = identity.serverId;
     const candidates = config.flatMap((item, order) => {
       const state = entries.get(item.id);
-      if (!item.enabled || !state) return [];
+      if (!item.enabled || !state || state.paused) return [];
       const live = ready(state).map(({ node }) => node);
       const planned = includeOffline && !live.length ? orderRelayNodes(state.nodes, identityId, state.region).slice(0, 2) : [];
       return [...live, ...planned].map(node => ({ state, node, order }));
@@ -270,6 +287,7 @@ export function createRelayService({
     pairing++;
     try {
       await reconcile(true);
+      if (![...entries.values()].some(state => !state.paused && state.clients.size)) return [];
       for (const until = Date.now() + 5000; !closed && Date.now() < until;) {
         const candidates = await getPairingCandidate();
         const pending = [...entries.values()].some(state => !state.error && !ready(state).length
@@ -285,14 +303,34 @@ export function createRelayService({
 
   const listRevision = (items: ReturnType<typeof savedRelayEntries>) => crypto.createHash('sha256').update(JSON.stringify(items)).digest('base64url');
 
+  async function officialStatus(official: ConfiguredRelay): Promise<OfficialRelayStatus> {
+    const directory = official.enabled ? await readEntryDirectory(official, readDirectory) : official.snapshot;
+    const state = entries.get(official.id);
+    const paused = directory?.paused === true;
+    if (state && Boolean(state.paused) !== paused) await reconcile();
+    const busy = state && !ready(state).length && [...state.clients.values()].some(({ client }) => client.getStatus().refusal === 'busy');
+    return { ...(directory?.announcement && { announcement: directory.announcement }),
+      ...(paused && { paused: true }), ...(!paused && busy && { busy: true }) };
+  }
+
+  async function transportAvailability(items: ConfiguredRelay[]) {
+    const official = items.find(item => item.official);
+    const status = official && await officialStatus(official);
+    return { relayEditable: !disabled && !relayListLocked(process.env, deployment),
+      relayAvailable: items.some(item => item.enabled && (!item.official || !status?.paused)),
+      ...(official && status && { officialRelayEnabled: official.enabled, officialRelayStatus: status }) };
+  }
+
   async function getStatus() {
     const settings = await readSettingsFromDisk();
     const config = await readConfig(settings);
     const preferences = regionPreferences(settings);
-    const official = config.find(item => item.official);
+    const availability = await transportAvailability(config);
     return {
       revision: listRevision(savedRelayEntries(settings)),
-      official: Boolean(official), enabled: official?.enabled ?? false, editable: !disabled && !relayListLocked(process.env, deployment),
+      official: availability.officialRelayEnabled !== undefined, enabled: availability.officialRelayEnabled ?? false,
+      editable: availability.relayEditable, relayAvailable: availability.relayAvailable,
+      ...(availability.officialRelayStatus && { officialRelayStatus: availability.officialRelayStatus }),
       entries: config.map(item => {
         const state = entries.get(item.id);
         const probe = verified.get(item.id)?.results;
@@ -312,7 +350,8 @@ export function createRelayService({
   async function verify(item: ConfiguredRelay, generation: number) {
     const probe: { results?: ProbeResult[] } = {};
     if (generation === revision) verified.set(item.id, probe);
-    const nodes = await readEntryNodes(item, readDirectory);
+    const { nodes, paused } = await readEntryDirectory(item, readDirectory);
+    if (item.official && paused) throw new Error('The official relay is paused');
     if (!nodes.length) throw new Error('Relay directory is invalid or unreachable');
     // A temporary identity checks the node without taking over a live Host registration.
     let settings: Settings = {};
@@ -398,7 +437,7 @@ export function createRelayService({
       if (!append && req.body?.expectedRevision !== listRevision(previous)) throw new Error('The relay list changed. Refresh it and try again.');
       const presets = (await readConfig()).filter(item => item.locked);
       const addresses = new Set(presets.map(item => item.address));
-      for (const item of presets) for (const node of item.snapshot) addresses.add(node.url);
+      for (const item of presets) for (const node of item.snapshot?.nodes ?? []) addresses.add(node.url);
       const next = append ? [...previous] : [];
       const newCredentials = new Map<string, string>();
       const seen = new Set<string>();
@@ -476,10 +515,6 @@ export function createRelayService({
       for (const state of entries.values()) for (const { client } of state.clients.values()) client.revokeClient(id);
       peer.revoke(id);
     },
-    pairingAvailability: async () => {
-      const items = await readConfig();
-      const official = items.find(item => item.official);
-      return { relayEditable: !disabled && !relayListLocked(process.env, deployment), relayAvailable: items.some(item => item.enabled), ...(official && { officialRelayEnabled: official.enabled }) };
-    },
+    pairingAvailability: async () => transportAvailability(await readConfig()),
   };
 }

@@ -96,6 +96,8 @@ export const createWebClientAuthAPI = (): ClientAuthAPI => ({
       external: payload.external ?? null,
       ...(typeof payload.lanListening === 'boolean' ? { lanListening: payload.lanListening } : {}),
       relayAvailable: payload.relayAvailable === true,
+      ...(typeof payload.relayEditable === 'boolean' && { relayEditable: payload.relayEditable }),
+      ...(payload.officialRelayStatus && { officialRelayStatus: payload.officialRelayStatus }),
       ...(typeof payload.officialRelayEnabled === 'boolean' ? { officialRelayEnabled: payload.officialRelayEnabled } : {}),
     };
   },

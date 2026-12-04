@@ -1,5 +1,6 @@
 import React from 'react';
 import { getRuntimeEndpointGeneration, runtimeFetch, subscribeRuntimeEndpointChanged, type RemoteClientRecord } from '@varin/application-client';
+import type { OfficialRelayStatus } from '@varin/application-client/relay-directory';
 import { relaySettingsRequest } from './relay-settings-api';
 import { Button } from '@/components/ui/button';
 import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from '@/components/ui/dialog';
@@ -7,7 +8,9 @@ import { Switch } from '@/components/ui/switch';
 import { ObjectRow } from '@/components/sections/shared/kit';
 import { useI18n } from '@/lib/i18n';
 
-async function updateConsent(enabled: boolean) {
+type Status = { official: boolean; enabled: boolean; relayAvailable: boolean; officialRelayStatus?: OfficialRelayStatus };
+
+async function updateConsent(enabled: boolean): Promise<Status> {
   const response = await runtimeFetch(`/api/varin/relay/${enabled ? 'enable' : 'disable'}`, {
     method: 'POST', headers: { 'Content-Type': 'application/json' }, body: enabled ? JSON.stringify({ accepted: true }) : '{}',
   });
@@ -15,10 +18,24 @@ async function updateConsent(enabled: boolean) {
     const error = await response.json().catch(() => null) as { error?: string } | null;
     throw new Error(error?.error || response.statusText);
   }
-  await response.body?.cancel();
+  return response.json();
 }
 
-export function OfficialRelayConsentDialog({ onClose, onEnabled }: { onClose(): void; onEnabled(): void }) {
+export function OfficialRelayNotice({ status }: { status?: OfficialRelayStatus | undefined }) {
+  const { t, locale } = useI18n();
+  if (!status) return null;
+  const messages = Object.entries(status.announcement ?? {});
+  const translated = (language: string) => messages.find(([key]) => key.toLowerCase() === language.toLowerCase())?.[1];
+  const message = translated(locale) ?? translated(locale.split('-')[0]!) ?? translated('en') ?? messages[0]?.[1];
+  if (!status.paused && !status.busy && !message) return null;
+  return <span role="status" className="block typography-meta text-muted-foreground">
+    {status.paused ? <span className="block">{t('settings.officialRelay.paused')}</span> : status.busy
+      ? <span className="block">{t('settings.officialRelay.busy')}</span> : null}
+    {message && <span className="block whitespace-pre-line [overflow-wrap:anywhere]">{message}</span>}
+  </span>;
+}
+
+export function OfficialRelayConsentDialog({ onClose, onEnabled }: { onClose(): void; onEnabled(status: Status): void }) {
   const { t } = useI18n();
   const [checked, setChecked] = React.useState(false);
   const [saving, setSaving] = React.useState(false);
@@ -41,8 +58,8 @@ export function OfficialRelayConsentDialog({ onClose, onEnabled }: { onClose(): 
         setSaving(true);
         setError('');
         try {
-          await updateConsent(true);
-          if (generation === getRuntimeEndpointGeneration()) onEnabled();
+          const status = await updateConsent(true);
+          if (generation === getRuntimeEndpointGeneration()) onEnabled(status);
           onClose();
         } catch (cause) {
           setError(cause instanceof Error ? cause.message : String(cause));
@@ -64,7 +81,7 @@ export function OfficialRelayConsentDialog({ onClose, onEnabled }: { onClose(): 
 
 export function OfficialRelaySettings({ onChange }: { onChange?(): void }) {
   const { t } = useI18n();
-  const [enabled, setEnabled] = React.useState<boolean>();
+  const [status, setStatus] = React.useState<Status>();
   const [confirm, setConfirm] = React.useState(false);
   const [disabling, setDisabling] = React.useState(false);
   const [affected, setAffected] = React.useState<RemoteClientRecord[]>();
@@ -73,23 +90,25 @@ export function OfficialRelaySettings({ onChange }: { onChange?(): void }) {
   const generation = React.useSyncExternalStore(subscribeRuntimeEndpointChanged, getRuntimeEndpointGeneration, getRuntimeEndpointGeneration);
   React.useEffect(() => {
     const controller = new AbortController();
-    setEnabled(undefined);
+    setStatus(undefined);
     setConfirm(false);
     setDisabling(false);
     setError('');
     void runtimeFetch('/api/varin/relay/status', { signal: controller.signal }).then(async response => {
       if (!response.ok) return;
-      const status = await response.json() as { official?: boolean; enabled?: boolean; relayUrl?: string };
+      const status = await response.json() as Status;
       if (!controller.signal.aborted && status.official) {
-        setEnabled(status.enabled === true);
+        setStatus(status);
       }
     }).catch(() => {});
     return () => controller.abort();
   }, [generation]);
-  if (enabled === undefined) return null;
+  if (!status) return null;
   return <>
-    <ObjectRow title={t('settings.officialRelay.title')} description={t('settings.officialRelay.description')}
-      end={<Switch checked={enabled} disabled={saving} aria-label={t('settings.officialRelay.title')} onCheckedChange={next => {
+    <ObjectRow title={t('settings.officialRelay.title')} description={<>
+      <span>{t('settings.officialRelay.description')}</span><OfficialRelayNotice status={status.officialRelayStatus} />
+    </>}
+      end={<Switch checked={status.enabled} disabled={saving} aria-label={t('settings.officialRelay.title')} onCheckedChange={next => {
         if (next) { setConfirm(true); return; }
         setError('');
         setAffected(undefined);
@@ -101,7 +120,7 @@ export function OfficialRelaySettings({ onChange }: { onChange?(): void }) {
         });
       }} />} />
     {error && <p role="alert" className="typography-meta text-[var(--status-error)]">{error}</p>}
-    {confirm && <OfficialRelayConsentDialog onClose={() => setConfirm(false)} onEnabled={() => { setEnabled(true); onChange?.(); }} />}
+    {confirm && <OfficialRelayConsentDialog onClose={() => setConfirm(false)} onEnabled={next => { setStatus(next); onChange?.(); }} />}
     {disabling && <Dialog open onOpenChange={open => { if (!open && !saving) setDisabling(false); }}>
       <DialogContent>
         <DialogHeader>
@@ -119,8 +138,8 @@ export function OfficialRelaySettings({ onChange }: { onChange?(): void }) {
           <Button disabled={saving || affected === undefined} onClick={async () => {
             setSaving(true);
             try {
-              await updateConsent(false);
-              if (generation === getRuntimeEndpointGeneration()) { setEnabled(false); setDisabling(false); onChange?.(); }
+              const next = await updateConsent(false);
+              if (generation === getRuntimeEndpointGeneration()) { setStatus(next); setDisabling(false); onChange?.(); }
             } catch (cause) { setError(cause instanceof Error ? cause.message : String(cause)); setDisabling(false); }
             finally { setSaving(false); }
           }}>{t('settings.officialRelay.disable')}</Button>

@@ -152,7 +152,7 @@ type MobileFetchResponse = {
   json: () => Promise<unknown>;
 };
 
-type RelayUnavailable = 'relay-capacity' | 'host-offline';
+type RelayUnavailable = 'relay-capacity' | 'relay-paused' | 'host-offline';
 function relayUnavailable(error: unknown): RelayUnavailable | undefined {
   if (!(error instanceof RelayWireClosedError)) return;
   if (error.code === RelayNodeCloseCode.Capacity) return 'relay-capacity';
@@ -520,9 +520,7 @@ const probeRelaySession = async (
   options?: { keepTunnel?: boolean; signal?: AbortSignal },
 ): Promise<RelayProbeResult> => {
   const tunnel = createRelayTunnelClient({
-    relayUrl: relay.relayUrl,
-    serverId: relay.serverId,
-    hostEncPubJwk: relay.hostEncPubJwk,
+    ...relay,
     ...(grant ? { grant } : {}),
   });
   const finish = (outcome: RelayProbeOutcome): RelayProbeResult => {
@@ -545,7 +543,7 @@ const probeRelaySession = async (
     }
     return finish('ok');
   } catch (error) {
-    return finish(relayUnavailable(error) ?? 'unreachable');
+    return finish(tunnel.getStatus().unavailable === 'paused' ? 'relay-paused' : relayUnavailable(error) ?? 'unreachable');
   }
 };
 
@@ -918,9 +916,9 @@ export const probeConnectionCandidates = async (
             options?.fast ? MOBILE_FAST_PROBE_TIMEOUT_MS : MOBILE_CONNECT_TIMEOUT_MS, { keepTunnel: true, signal: attemptSignal });
           if (outcome === 'ok') return { kind: 'relay', relay, tunnel };
           if (outcome === 'needs-login' || outcome === 'auth-failed') loginRequired ??= { status: 'needs-login' };
-          if (outcome === 'relay-capacity' || outcome === 'host-offline' && !reason) reason = outcome;
+          if (outcome === 'relay-capacity' || outcome === 'relay-paused' || outcome === 'host-offline' && !reason) reason = outcome;
           return null;
-        }, connection => { if (connection.kind === 'relay') connection.tunnel?.close(); }, skipUrl);
+        }, connection => { if (connection.kind === 'relay') connection.tunnel?.close(); }, skipUrl, () => { reason ??= 'relay-paused'; });
       },
       release(connection) { if (connection.kind === 'relay') connection.tunnel?.close(); },
     }] : [],
@@ -1061,7 +1059,8 @@ export const establishLiveTransport = async (
         tunnel.close();
         if (!attempt.aborted) failures.push({ url: relay.relayUrl, kind: 'network' });
         return null;
-      }, connection => { if (connection.kind === 'relay') connection.tunnel.close(); }),
+      }, connection => { if (connection.kind === 'relay') connection.tunnel.close(); }, undefined,
+      relay => { failures.push({ url: relay.relayUrl, kind: 'relay-paused' }); }),
       release(connection: LiveTransport) {
         if (connection.kind === 'relay') connection.tunnel.close();
       },

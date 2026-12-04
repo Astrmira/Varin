@@ -1,5 +1,5 @@
 import { readFileSync } from 'node:fs';
-import { createRelayDirectory, readRelayDirectory, relayDirectoryUrl, relayNodeUrl, type RelayNodeAddress } from '@varin/application-client/relay-directory';
+import { createRelayDirectory, readRelayDirectory, relayDirectoryUrl, relayNodeUrl, type RelayDirectory, type RelayNodeAddress } from '@varin/application-client/relay-directory';
 import { hostEnvironment } from '../security/host-environment.js';
 import type { RelayIdentity } from './identity.js';
 
@@ -15,7 +15,7 @@ export interface ConfiguredRelay extends RelayEntry {
   locked?: true;
   enabled: boolean;
   directory?: string;
-  snapshot: RelayNodeAddress[];
+  snapshot?: RelayDirectory;
   accessCode?: string;
 }
 export interface RelayDeploymentSettings {
@@ -63,9 +63,9 @@ function officialEndpoint(env: NodeJS.ProcessEnv) {
   }
   const address = relayDirectoryUrl(env.VARIN_OFFICIAL_RELAY_DIRECTORY_URL ?? bundled?.directoryUrl)
     ?? relayNodeUrl(env.VARIN_OFFICIAL_RELAY_URL ?? bundled?.url);
-  const snapshot = readRelayDirectory(bundled?.snapshot) ?? [];
+  const snapshot = readRelayDirectory(bundled?.snapshot) ?? { nodes: [] };
   const single = relayNodeUrl(env.VARIN_OFFICIAL_RELAY_URL ?? bundled?.url);
-  if (!snapshot.length && single?.startsWith('wss:')) snapshot.push({ id: 'fallback', region: 'default', url: single });
+  if (!snapshot.nodes.length && single?.startsWith('wss:')) snapshot.nodes.push({ id: 'fallback', region: 'default', url: single });
   return { address, snapshot };
 }
 
@@ -76,10 +76,10 @@ export function resolveRelayEntries(settings: Record<string, unknown>, readCode:
   const official = policy?.official === false ? undefined : officialEndpoint(env);
   const push = (entry: RelayEntry, options: Partial<ConfiguredRelay> = {}) => {
     if (addresses.has(entry.address) || !options.official && official
-      && (entry.address === official.address || official.snapshot.some(node => node.url === entry.address))) return;
+      && (entry.address === official.address || official.snapshot.nodes.some(node => node.url === entry.address))) return;
     addresses.add(entry.address);
     const directory = relayDirectoryUrl(entry.address);
-    result.push({ ...entry, ...(directory && { directory }), snapshot: [], enabled: true, ...options });
+    result.push({ ...entry, ...(directory && { directory }), enabled: true, ...options });
   };
   policy?.nodes.forEach(({ accessCodeEnv, ...entry }, index) => {
     const accessCode = accessCodeEnv && (env === process.env ? hostEnvironment.read(accessCodeEnv) : env[accessCodeEnv]);
@@ -114,9 +114,9 @@ export function resolveRelayEntries(settings: Record<string, unknown>, readCode:
   return result;
 }
 
-export function readEntryNodes(entry: ConfiguredRelay, readDirectory: ReturnType<typeof createRelayDirectory>): Promise<RelayNodeAddress[]> {
+export function readEntryDirectory(entry: ConfiguredRelay, readDirectory: ReturnType<typeof createRelayDirectory>): Promise<RelayDirectory> {
   return entry.directory ? readDirectory(entry.directory, entry.snapshot)
-    : Promise.resolve([{ id: 'single', region: 'default', url: entry.address } satisfies RelayNodeAddress]);
+    : Promise.resolve({ ...entry.snapshot, nodes: [{ id: 'single', region: 'default', url: entry.address }] });
 }
 
 export function relayPairingCandidate(entry: ConfiguredRelay, identity: RelayIdentity, node: RelayNodeAddress, rank: number, region?: string) {

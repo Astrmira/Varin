@@ -28,7 +28,7 @@ Traffic is modeled as three stacked layers. The relay understands only Layer 1; 
 Host side (`packages/web/application-host/lib/relay/`):
 - `endpoint.ts` resolves a self-hosted URL or node directory before the official service. The Host and `varin connect-url` share the endpoint resolver.
 - `service.ts` starts relay registration when a pending invitation or device grant needs it. Invitations and devices record the allowed connection scope. The Host owner manages the trusted node list separately. Official registration, directory requests and STUN require consent. The settings UI displays the affected devices before disconnecting the official service.
-- `node.ts` pairs sockets by Host identity and connection ID. The Host confirms admission over its authenticated control connection. When the forwarding budget fills, active sockets pause while queued frames drain. The scheduler shares usable throughput by Host and preserves a separate signaling budget.
+- `node.ts` pairs sockets by Host identity and connection ID. The Host confirms admission over its authenticated control connection. Forwarding preserves frame order and pauses reads as downstream writes back up. The node reserves room for the two directions of each link against its configured buffer budget.
 - `host-session.ts` owns the authenticated encryption handshake and multiplexed session on either a WebSocket or a WebRTC DataChannel. `peer-host.ts` loads the Node WebRTC implementation during authorized negotiation and binds the new channel to the same device and attempt.
 - `identity.ts` — the host's stable identity: the long-lived signing keypair (shared with the push relay, defines the routing id) plus a long-lived encryption keypair (the E2EE trust anchor). Reused across restarts; never rotated implicitly.
 - `signing-key.ts` — storage/derivation of the signing keypair and the routing id, shared with the notifications runtime.
@@ -75,6 +75,64 @@ The host dispatcher restricts tunneled traffic to explicit path allowlists (one 
 5. **Traffic.** All normal app traffic is multiplexed and encrypted through that channel. On the host, decrypted requests are dispatched to the local server over loopback with the actual loopback origin, so normal origin checks still apply without trusting client-supplied origin metadata; responses stream back encrypted. Reconnects re-establish a fresh channel and the app's existing retry machinery recovers.
 6. **Peer route.** A client whose pairing allows it exchanges ICE candidates over the authenticated relay tunnel. A fresh encrypted handshake and device confirmation on the DataChannel precede any route change. New requests use the peer route while in-flight work completes on the old tunnel. Resumable observations reconnect through their existing cursors. A network failure selects a fallback for subsequent requests without replaying outstanding mutations.
 
+## Node protocol v2
+
+Use a WebSocket upgrade at `/relay` (or the node's configured path). All roles supply
+`v=2`, `role` and `serverId` as query parameters. An unsupported version returns HTTP 426.
+`serverId` is the base64url SHA-256 digest of the UTF-8 JSON encoding of the P-256 public
+signing key in this compact form `{"crv":"P-256","kty":"EC","x":"…","y":"…"}`.
+It is distinct from the encryption key pinned by a paired device.
+
+| Role | Extra query fields | Purpose |
+| --- | --- | --- |
+| `host-control` | | Register a Host and receive connection events. |
+| `client` | `purpose=peer` for dedicated signaling, omitted for ordinary traffic | Open a link to the registered Host. |
+| `host-data` | `connectionId` from the node | Join the Host side of one link. |
+
+Every Host socket receives `{ "type": "challenge", "nonce": "…" }` as its first
+message. The nonce is 32 random bytes encoded as unpadded base64url. The Host responds
+with `{ "type": "register", "pk": "…", "sig": "…", "proof": "…" }`.
+`pk` is the base64url-encoded UTF-8 public signing JWK, and `sig` is the base64url
+ECDSA P-256/SHA-256 signature in IEEE P1363 format (64 bytes). The input to the signature is
+the UTF-8 text `varin-relay-node-v2.<nonce>.<serverId>.<role>.<connectionId>`.
+For `host-control`, the connection ID is empty and the final dot is present.
+`proof`, when sent, is the base64url HMAC-SHA256 of the same text keyed by the access code.
+The personal node requires `proof` on both Host roles. The node checks the key against
+`serverId` and consumes the challenge once. Devices authenticate end-to-end with the Host.
+
+| JSON message | Direction | Fields and behavior |
+| --- | --- | --- |
+| `sync` | Node → control | `admission: "host-v1"`, `connectionIds`, `peerConnectionIds`, optional `stun`. Confirms registration and lists existing links on reconnect. |
+| `connected` | Node → control | `connectionId`, optional `purpose: "peer"`. The Host opens the corresponding data socket. |
+| `registered` | Node → data | Confirms that the Host data socket joined the link. |
+| `disconnected` | Node → control | `connectionId`. The device link has closed. |
+| `admit` | Control → node | `connectionId`. Confirms device authorization and lifts ordinary pre-admission limits. |
+| `refuse` | Control → node | `connectionId`. Declines an unadmitted link for lack of capacity. |
+| `drain` | Control → node | Stops new links to this Host. |
+| `draining` | Node → control | The Host's registration is draining. |
+| `relay.draining` | Node → admitted client | The client should move new requests to another route while finishing active streams on this link. |
+
+Once joined, data and client WebSocket messages are forwarded in order with their
+text or binary type preserved. The maximum message size is 65,565 bytes (64 KiB plaintext,
+13 bytes of encryption header and a 16-byte authentication tag). A device link starts
+with 30 seconds and a combined 524,520-byte forwarding allowance across both directions.
+The node can hold the first text ClientHello while the Host data leg opens. An `admit`
+message clears the ordinary limits. A dedicated signaling link retains both limits.
+When the budget cannot accept another link, the personal node immediately returns `1013`.
+Existing links use downstream backpressure and continue forwarding as capacity becomes available.
+
+| Close code | Client meaning |
+| --- | --- |
+| `4100` | Host is absent from this node. Try another candidate. |
+| `4101` | This route is draining. Try another candidate. |
+| `1013` | Busy. Try another candidate with jitter and back off before retrying this node. |
+| `4003` | Host authentication failed (`authentication`), the access code was refused (`access_code`), or a device exceeded the admission limits. |
+| `4001` | A newly registered control socket replaced this one. |
+
+The message sizes, admission limits and control messages above apply to the relay hop.
+The encrypted endpoint handshake has its own protocol. Official deployments implement
+the same relay protocol independently and operate their own admission rules and monitoring.
+
 ## Deploying the relay
 
 Build an installable package with `bun scripts/build-relay.mjs` or build an image with
@@ -82,11 +140,11 @@ Build an installable package with `bun scripts/build-relay.mjs` or build an imag
 `127.0.0.1:8090` by default outside the image. One public WSS address must route to
 one process. Each process owns its live registrations and data connections.
 
-Configure `VARIN_RELAY_ACCESS_CODES` as a comma-separated list. The same list can
+Configure at least one code in `VARIN_RELAY_ACCESS_CODES`, a comma-separated list. The same list can
 cover several nodes and several Hosts. During rotation, first put both codes on
 the nodes, then replace the code on each Host, then remove the old code from the
 nodes. Roll the nodes separately so another node can carry traffic while one
-drains. Set `VARIN_RELAY_OPEN=1` to explicitly run without a code.
+drains.
 
 Example Compose configuration with TLS terminated by a reverse proxy:
 
@@ -139,9 +197,7 @@ location = /relay {
 Use local `GET /health` for aggregate registrations, connections, buffer usage,
 forwarded bytes, and refusals. `VARIN_RELAY_BUFFER_BYTES` controls the forwarding
 budget. SIGTERM drains current connections for up to `VARIN_RELAY_DRAIN_MS`
-(default 120 seconds). A public operator can import `attachRelayNode` from
-`@varin/relay` and supply its own rules for Host registration, client connection,
-and encrypted frame forwarding.
+(default 120 seconds).
 
 Under **Settings → Remote access → Relay nodes**, add a WSS address or an HTTPS
 directory, with the deployment access code where applicable. A `wss://` node needs
@@ -168,6 +224,8 @@ node IDs. The same device authorization applies after a node address changes.
 ```json
 {
   "version": 1,
+  "announcement": { "en": "Maintenance in progress", "zh-CN": "正在维护" },
+  "paused": true,
   "nodes": [
     { "id": "east-1", "region": "east", "url": "wss://node-one.example.org/relay", "stun": "stun:node-one.example.org:3478" },
     { "id": "east-2", "region": "east", "url": "wss://node-two.example.org/relay" }
@@ -175,13 +233,29 @@ node IDs. The same device authorization applies after a node address changes.
 }
 ```
 
-Run the protocol suite against a node by setting `VARIN_RELAY_TEST_URL`
-(and `VARIN_RELAY_TEST_ACCESS_CODE` when required) and running
-`bun run --cwd packages/web test application-host/lib/relay/node.test.ts`.
-The test uses a temporary Host identity to check absent registrations (`4100`)
-and Host-initiated draining (`4101`) while an in-flight response completes.
-To also check capacity refusals (`1013`), use a dedicated test node with
-`VARIN_RELAY_BUFFER_BYTES=262144` and set `VARIN_RELAY_TEST_CAPACITY=1` in the test environment.
+`announcement` and `paused` are optional. The announcement is plain text by locale,
+with English as the recommended fallback. Hosts and devices cache the directory as a unit.
+Devices dial known routes using cached state while refreshing the directory in the background.
+On a cold cache the first dial and directory request run in parallel. A pause learned during
+setup cancels that official dial. Connection attempts wait for the directory only when they
+need to discover additional nodes after exhausting the known routes.
+When the official directory declares `paused: true`, the Host drains its official registrations
+and devices skip that entry. They continue refreshing the directory to discover recovery.
+Other configured relay entries and direct connections remain available. Before consent, the UI
+can display the bundled announcement without fetching the official directory.
+
+### Black-box verification
+
+Build a standalone Node checker with `bun scripts/build-relay-check.mjs`. Run
+`node artifacts/relay-check/varin-relay-check.cjs wss://relay.example.org/relay`
+against a test deployment. Set `VARIN_RELAY_TEST_ACCESS_CODE` when the target requires a code.
+The checker uses a temporary Host identity and verifies signed registration, refusal of a
+stale challenge and an incorrect access code (when configured), an encrypted device request,
+the absent-Host signal and draining while a request completes. `--full` also checks the
+admission deadline, the byte boundary and ordered transfer through a paused receiver.
+Use `--capacity` with a dedicated node started with `VARIN_RELAY_BUFFER_BYTES=262144`
+to check the busy signal with one link occupied. The checker talks to the node over its
+public protocol and can be copied to a separate CI or probe host.
 
 ## Candidate refresh (staying off the relay when direct works)
 

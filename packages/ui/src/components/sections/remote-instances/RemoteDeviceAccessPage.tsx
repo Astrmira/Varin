@@ -1,6 +1,7 @@
 import React from 'react';
 import QRCode from 'qrcode';
 import { getRuntimeApiBaseUrl, getRuntimeEndpointGeneration, getRuntimeKey, switchRuntimeEndpointSafely, type PendingPairingRecord, type RemoteClientRecord } from '@varin/application-client';
+import type { OfficialRelayStatus } from '@varin/application-client/relay-directory';
 import { loadHostSettings } from '@/lib/persistence';
 import { SettingsPageLayout } from '@/components/sections/shared/SettingsPageLayout';
 import { Btn, Chip, Dot, Info, LeadIcon, Loading, Note, ObjectRow, Pad, Section } from '@/components/sections/shared/kit';
@@ -20,7 +21,7 @@ import { formatDateTimeForPreference } from '@/lib/timeFormat';
 import { cn } from '@/lib/utils';
 import { useUIStore } from '@/stores/useUIStore';
 import { RelayNodeEditor } from '@/components/sections/devices/RelayNodesSettings';
-import { OfficialRelayConsentDialog } from '@/components/sections/devices/OfficialRelaySettings';
+import { OfficialRelayConsentDialog, OfficialRelayNotice } from '@/components/sections/devices/OfficialRelaySettings';
 
 const devicePlatformLabel = (platform?: string | null): string | null => {
   switch ((platform || '').toLowerCase()) {
@@ -70,6 +71,7 @@ type PairingTransportOptions = {
   relayAvailable: boolean;
   relayEditable?: boolean;
   officialRelayEnabled?: boolean | undefined;
+  officialRelayStatus?: OfficialRelayStatus | undefined;
   // The legacy pairing fallback may use the current origin, including a tunnel.
   lanReportedByHost?: boolean;
 };
@@ -237,6 +239,7 @@ export function RemoteDeviceAccessPage({ intro }: { intro?: React.ReactNode }) {
           relayAvailable: transports.relayAvailable,
           relayEditable: transports.relayEditable === true,
           officialRelayEnabled: transports.officialRelayEnabled,
+          officialRelayStatus: transports.officialRelayStatus,
           lanReportedByHost: true,
         };
       } catch {
@@ -584,6 +587,7 @@ export function RemoteDeviceAccessPage({ intro }: { intro?: React.ReactNode }) {
               </div>
             </div>
           )}
+          <OfficialRelayNotice status={transportOptions?.officialRelayStatus} />
           {remoteClientError && <p role="alert" className="typography-meta text-[var(--status-error)]">{remoteClientError}</p>}
         </DialogContent>
       </Dialog>}
@@ -593,9 +597,10 @@ export function RemoteDeviceAccessPage({ intro }: { intro?: React.ReactNode }) {
         setTransportOptions(options);
         void createPairingLink(options, addDeviceTransport, createdPairingId);
       }} />}
-      {relayConsentOpen && <OfficialRelayConsentDialog onClose={() => setRelayConsentOpen(false)} onEnabled={() => {
+      {relayConsentOpen && <OfficialRelayConsentDialog onClose={() => setRelayConsentOpen(false)} onEnabled={status => {
         if (!transportOptions) return;
-        const options = { ...transportOptions, officialRelayEnabled: true, relayAvailable: true };
+        const options = { ...transportOptions, officialRelayEnabled: status.enabled,
+          officialRelayStatus: status.officialRelayStatus, relayAvailable: status.relayAvailable };
         setTransportOptions(options);
         setAddDeviceTransport('auto');
         void createPairingLink(options, 'auto', createdPairingId);

@@ -11,6 +11,8 @@ Construisez le nœud avec `bun scripts/build-relay.mjs` ou `Dockerfile.relay`. D
 
 Le relais privé Varin (Private Relay) permet à vos appareils associés de joindre votre serveur depuis n’importe où — réseau cellulaire, Wi-Fi de café, autre ville — sans ouvrir de ports, sans configurer de tunnel et sans exposer votre machine à internet. Une fois le relais du serveur configuré et disponible, associez un appareil avec **Partout** dans [Connecter un appareil](/fr/connect-devices/) pour l’utiliser.
 
+Utilisez une adresse `wss://` pour le nœud. Le certificat TLS doit être approuvé par l’appareil qui se connecte et correspondre au nom d’hôte ou à l’adresse IP publique de l’URL.
+
 ## Comment ça marche
 
 Votre serveur ouvre une connexion sortante vers le serveur de relais configuré et la maintient active. Quand l’un de vos appareils est hors de votre réseau, il se connecte lui aussi au relais, et le relais fait transiter le trafic chiffré entre les deux. Rien sur votre machine n’écoute de connexions entrantes depuis internet.

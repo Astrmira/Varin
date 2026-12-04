@@ -5,7 +5,7 @@ import { WebSocket, WebSocketServer, type RawData } from 'ws';
 import { RelayNodeCloseCode } from '@varin/application-client/relay-directory';
 import { ENCRYPTED_FRAME_HEADER_BYTES, MAX_PLAINTEXT_FRAME_BYTES } from './e2ee.js';
 import { deriveServerId } from './signing-key.js';
-import { createRelayAdmission, registrationMessage, type RelayAdmissionRules } from './admission.js';
+import { createRelayAdmission, registrationMessage } from './admission.js';
 
 const MAX_WIRE_MESSAGE = MAX_PLAINTEXT_FRAME_BYTES + ENCRYPTED_FRAME_HEADER_BYTES + 16;
 const ADMISSION_BYTES = 8 * MAX_WIRE_MESSAGE;
@@ -20,7 +20,7 @@ type Link = {
   remaining: number; admissionTimer?: NodeJS.Timeout; clientDirection?: Direction; dataDirection?: Direction;
   openingFrame?: { data: RawData; bytes: number };
 };
-type Refusal = 'not_here' | 'draining' | 'capacity' | 'policy' | 'access_code' | 'authentication' | 'admission_timeout' | 'admission_bytes';
+type Refusal = 'not_here' | 'draining' | 'capacity' | 'access_code' | 'authentication' | 'admission_timeout' | 'admission_bytes';
 
 function verifyHost(serverId: string, signature: unknown, publicKey: unknown, input: string): boolean {
   if (typeof publicKey !== 'string' || publicKey.length > 512 || typeof signature !== 'string' || signature.length !== 86) return false;
@@ -33,14 +33,14 @@ function verifyHost(serverId: string, signature: unknown, publicKey: unknown, in
 }
 
 export function attachRelayNode(server: Server, {
-  path = '/relay', maxBufferedBytes, accessCodes, open, stun, drainMs = 120_000, rules,
+  path = '/relay', maxBufferedBytes, accessCodes, stun, drainMs = 120_000,
 }: {
   path?: string; maxBufferedBytes: number; drainMs?: number;
-  accessCodes?: string[]; open?: boolean; stun?: string | (() => string | undefined); rules?: RelayAdmissionRules;
+  accessCodes: readonly string[]; stun?: string | (() => string | undefined);
 }) {
   if (!Number.isSafeInteger(maxBufferedBytes) || maxBufferedBytes < 2 * MAX_WIRE_MESSAGE
     || !Number.isSafeInteger(drainMs) || drainMs <= 0) throw new Error('Invalid relay capacity configuration');
-  const admitHost = createRelayAdmission({ ...(accessCodes && { accessCodes }), ...(open !== undefined && { open }) });
+  const admitHost = createRelayAdmission(accessCodes);
   const wss = new WebSocketServer({ noServer: true, maxPayload: MAX_WIRE_MESSAGE, allowSynchronousEvents: false });
   const hosts = new Map<string, Host>();
   const live = new WeakSet<WebSocket>();
@@ -110,17 +110,12 @@ export function attachRelayNode(server: Server, {
     });
   }
 
-  function forward(serverId: string, connectionId: string, link: Link, direction: Direction | undefined, data: RawData, binary: boolean) {
+  function forward(link: Link, direction: Direction | undefined, data: RawData, binary: boolean) {
     if (!direction || direction.target.readyState !== WebSocket.OPEN) return;
     const bytes = Array.isArray(data) ? data.reduce((sum, part) => sum + part.length, 0) : data.byteLength;
     if ((link.peerOnly || !link.accepted) && (link.remaining -= bytes) < 0) {
       count('admission_bytes');
       link.client.close(4003, 'Pairing or device authorization required');
-      return;
-    }
-    if (rules?.frame?.({ serverId, connectionId, bytes, admitted: link.accepted, fromHost: direction === link.dataDirection }) === false) {
-      count('policy');
-      link.client.close(4003, 'Relay access refused');
       return;
     }
     direction.source.pause();
@@ -164,12 +159,11 @@ export function attachRelayNode(server: Server, {
     if (role === 'client') {
       if (draining || owner?.draining) return rejectClient(req, socket, head, 'draining', RelayNodeCloseCode.Draining);
       if (!owner || owner.control?.readyState !== WebSocket.OPEN) return rejectClient(req, socket, head, 'not_here', RelayNodeCloseCode.NotRegistered);
-      if (rules?.device?.({ serverId, request: req, signaling: peerOnly }) === false) return rejectClient(req, socket, head, 'policy', 4003);
       if (links >= maxLinks || queuedBytes + sendingBytes >= maxBufferedBytes) {
         return rejectClient(req, socket, head, 'capacity', RelayNodeCloseCode.Capacity);
       }
     }
-    if (control && draining) return rejectUpgrade(socket, '503 Service Unavailable');
+    if (control && draining) return rejectClient(req, socket, head, 'draining', RelayNodeCloseCode.Draining);
     const link = data ? owner?.links.get(connectionId) : undefined;
     if (data && (!link || link.data || link.pendingData || owner?.draining)) return rejectUpgrade(socket, '404 Not Found');
 
@@ -189,7 +183,7 @@ export function attachRelayNode(server: Server, {
           }, ADMISSION_MS).unref();
         }
         ws.on('message', (bytes, binary) => {
-          if (next.clientDirection) { forward(serverId, id, next, next.clientDirection, bytes, binary); return; }
+          if (next.clientDirection) { forward(next, next.clientDirection, bytes, binary); return; }
           // Keep the first ClientHello while the Host is opening its data leg.
           // Its later retries do not add to the pre-admission queue.
           if (binary || next.openingFrame) return;
@@ -257,13 +251,13 @@ export function attachRelayNode(server: Server, {
         link.clientDirection = { source: link.client, target: ws, queued: [], sending: false };
         link.dataDirection = { source: ws, target: link.client, queued: [], sending: false };
         tell(ws, { type: 'registered' });
-        ws.on('message', (bytes, binary) => forward(serverId, connectionId, link, link.dataDirection, bytes, binary));
+        ws.on('message', (bytes, binary) => forward(link, link.dataDirection, bytes, binary));
         ws.on('close', () => link.client.close(1001, 'Host disconnected'));
         if (link.openingFrame) {
           const { data: hello, bytes } = link.openingFrame;
           delete link.openingFrame;
           queuedBytes -= bytes;
-          forward(serverId, connectionId, link, link.clientDirection, hello, false);
+          forward(link, link.clientDirection, hello, false);
         }
       };
 
@@ -282,9 +276,6 @@ export function attachRelayNode(server: Server, {
           const message = registrationMessage(nonce, serverId, role, connectionId);
           if (auth?.type === 'register' && verifyHost(serverId, auth.sig, auth.pk, message)) {
             if (!admitHost(auth.proof, message)) { count('access_code'); ws.close(4003, 'access_code'); return; }
-            if (rules?.host?.({ serverId, request: req, role: control ? 'host-control' : 'host-data', connectionId }) === false) {
-              count('policy'); ws.close(4003, 'policy'); return;
-            }
             register();
             return;
           }
