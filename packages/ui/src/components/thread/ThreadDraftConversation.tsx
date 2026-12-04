@@ -42,6 +42,7 @@ import { externalComposerKey, threadHostKey } from '@/stores/useThreadStore';
 import { EMPTY_THREAD_DRAFT, useThreadDraftStore, type DraftSourceSelection, type ThreadFirstSend } from '@/stores/useThreadDraftStore';
 import { useInlineCommentDraftStore } from '@/stores/useInlineCommentDraftStore';
 import { useUIStore } from '@/stores/useUIStore';
+import { useMobileAppActions } from '@/apps/mobileAppContext';
 import { useI18n } from '@/lib/i18n';
 import { formatDirectoryName } from '@/lib/utils';
 import { VarinLogo } from '@/components/ui/VarinLogo';
@@ -62,6 +63,8 @@ export function ThreadDraftConversation({ api, draftKey, handoff }: { api: Threa
   const externalSending = React.useRef(false);
   const [externalFailure, setExternalFailure] = React.useState<unknown>();
   const { t } = useI18n();
+  const mobileComposer = useUIStore(state => state.isMobile);
+  const openMobileDetail = useMobileAppActions()?.openConversationDetail;
   const snapshotPublisher = React.useRef({}).current;
   const draft = useThreadDraftStore(state => state.drafts[draftKey] ?? EMPTY_THREAD_DRAFT);
   const conversationBot = useConversationBot(draft.botId);
@@ -329,14 +332,14 @@ export function ThreadDraftConversation({ api, draftKey, handoff }: { api: Threa
             onReconnect={() => { void prepare(true).catch(() => {}); }} onCancel={() => { void preparation.cancel(); }}
             onAuthenticate={methodId => { setExternalFailure(undefined); void preparation.authenticate(methodId).catch(() => {}); }} /> : undefined}
           backendCommands={capabilities?.commands}
-          backendControls={draft.harnessId ? <HarnessSelector {...harnessSelector} value={draft.harnessId} disabled={locked} onChange={changeHarness} /> : undefined}
+          backendControls={draft.harnessId ? <HarnessSelector {...harnessSelector} value={draft.harnessId} compact={mobileComposer} disabled={locked} onChange={changeHarness} /> : undefined}
           models={models} providerId={model?.providerId ?? ''} modelId={model?.modelId ?? ''} thinkingLevel={model?.thinkingLevel ?? 'off'}
           onModelChange={(providerId, modelId, thinkingLevel) => setThreadComposerModel(api, draftKey, null, { providerId, modelId, thinkingLevel })}
           modelDisabled={locked} attachmentDisabled={locked || readingFiles} imageDisabled={draft.harnessId ? !capabilities?.images : acceptsImages === false}
           sendDisabled={sendDisabled} pending={sending} active={false} retrying={locked} hasInput={hasInput}
           onFiles={files => void addFiles(files)} onAttachImages={() => fileInput.current?.click()} onAttachPdfs={() => pdfInput.current?.click()}
           onGoal={() => { if (!locked) patch({ goalArmed: !draft.goalArmed }); }} goalArmed={draft.goalArmed}
-          onWorkspace={draft.botId ? undefined : () => setWorkspaceOpen(true)} workspaceLabel={draft.sourceSelection?.locationLabel ?? (!sourcePath && (draft.sourceDisabled || draft.harnessId) ? t('thread.composer.chatOnly') : workspaceLabel)}
+          onWorkspace={draft.botId ? undefined : () => { setWorkspaceOpen(true); openMobileDetail?.(t('harness.overview.workspace')); }} workspaceLabel={draft.sourceSelection?.locationLabel ?? (!sourcePath && (draft.sourceDisabled || draft.harnessId) ? t('thread.composer.chatOnly') : workspaceLabel)}
           workspacePath={!draft.sourceSelection || draft.sourceSelection.resourceOwner.kind === 'local' ? sourcePath : undefined}
           imageReferences={draftImageReferences(draft)} attachmentNames={draft.files?.map(item => item.filename) ?? []} skills={[]}>
           <div className="space-y-2 px-3 empty:hidden">
@@ -359,7 +362,7 @@ export function ThreadDraftConversation({ api, draftKey, handoff }: { api: Threa
     </div>
     {!firstMessage.message && <div className="min-h-6 flex-1" />}
     </div>
-    <WorkOverviewControl open={workspaceOpen} compactOpen={false} rows={[]} attention={false}
+    <WorkOverviewControl open={workspaceOpen} compactOpen={false} rows={[]} attention={false} hideMobileLauncher
       onOpenChange={setWorkspaceOpen} onCompactChange={() => {}} onSelect={() => {}}>
       {workspaceOpen && <div className="min-h-0 overflow-y-auto"><ThreadSourcePicker api={api} identity={null} initialPath={draft.workspacePath} draftSelection={draft.sourceSelection}
         onDraftSelection={sourceChanged} chatOnly={draft.sourceDisabled} onUseDefault={draft.harnessId || draft.botId ? undefined : () => { if (!externalSending.current) void preparation.change({ workspacePath: undefined, projectId: undefined, sourceSelection: undefined, sourceDisabled: false, preparedSource: null }); }} active={locked} launch={null} prepared={null} onPrepared={ignorePrepared} onPreparingChange={ignorePrepared}

@@ -15,6 +15,7 @@ import { HarnessIcon } from './HarnessIcon';
 type HarnessSelectorProps = {
   value?: string | null;
   harness?: ExternalHarness;
+  compact?: boolean;
   disabled?: boolean;
   onChange?(id: string | null): void;
   settings?: ExternalAgentSettings | null;
@@ -25,6 +26,7 @@ type HarnessSelectorProps = {
   onOpenChange?(open: boolean): void;
   sourceRemote?: boolean;
   onBrowseHistory?(id: string): void;
+  onDetails?(): void;
 };
 
 export function HarnessSelector(props: HarnessSelectorProps) {
@@ -47,8 +49,8 @@ function LocalHarnessSelector(props: HarnessSelectorProps) {
 }
 
 function HarnessSelectorContent({
-  value, harness, disabled, onChange, settings, discoveredAgentIds = settings?.discoveredAgentIds,
-  loading, error, onRetry, onOpenChange, sourceRemote, onBrowseHistory,
+  value, harness, compact, disabled, onChange, settings, discoveredAgentIds = settings?.discoveredAgentIds,
+  loading, error, onRetry, onOpenChange, sourceRemote, onBrowseHistory, onDetails,
 }: HarnessSelectorProps) {
   const { t } = useI18n();
   const [open, setOpen] = React.useState(false);
@@ -58,7 +60,7 @@ function HarnessSelectorContent({
     {value
       ? <HarnessIcon harness={agent?.harness ?? harness} configurationId={value} profileId={agent?.profileId} className="size-3.5" />
       : <VarinLogo decorative width={14} height={14} />}
-    <span className="min-w-0 truncate">{label}</span>
+    {!compact && <span className="min-w-0 truncate">{label}</span>}
   </>;
   const style = 'flex min-w-0 items-center gap-1.5 rounded-md px-2 py-1 typography-meta text-muted-foreground';
   if (!onChange) return <span className={style} title={label}>{content}</span>;
@@ -83,10 +85,10 @@ function HarnessSelectorContent({
 
   return (
     <Popover.Root open={open} onOpenChange={changeOpen}>
-      <Popover.Trigger type="button" disabled={disabled} aria-label={t('external.choose')} title={label}
-        className={`${style} hover:bg-interactive-hover hover:text-foreground data-[popup-open]:bg-interactive-hover`}>
+      <Popover.Trigger type="button" disabled={disabled} aria-label={compact ? `${t('external.choose')} · ${label}` : t('external.choose')} title={label}
+        className={compact ? 'composer-icon-trigger' : `${style} hover:bg-interactive-hover hover:text-foreground data-[popup-open]:bg-interactive-hover`}>
         {content}
-        <Icon name="arrow-down-s" className="size-3 shrink-0" />
+        {!compact && <Icon name="arrow-down-s" className="size-3 shrink-0" />}
       </Popover.Trigger>
       <Popover.Portal>
         <Popover.Positioner side="top" align="end" sideOffset={4} className="app-region-no-drag z-50">
@@ -121,6 +123,10 @@ function HarnessSelectorContent({
                 </div>}
               </CommandList>
             </Command>
+            {onDetails && <div className="shrink-0 border-t border-border/60 p-1">
+              <button type="button" className="flex w-full items-center gap-2 rounded-lg px-2 py-1.5 text-left typography-meta text-muted-foreground hover:bg-interactive-hover"
+                onClick={() => { changeOpen(false); onDetails(); }}><Icon name="information" className="size-4" />{t('external.details')}</button>
+            </div>}
             {onBrowseHistory && historyAgent && <div className="shrink-0 border-t border-border/60 p-1">
               <button type="button" className="flex w-full items-center gap-2 rounded-lg px-2 py-1.5 text-left typography-meta text-muted-foreground hover:bg-interactive-hover hover:text-foreground"
                 onClick={() => { changeOpen(false); onBrowseHistory(historyAgent.id); }}>

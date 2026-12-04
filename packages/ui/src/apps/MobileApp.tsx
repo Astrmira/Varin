@@ -156,7 +156,7 @@ const useNativeMobileChrome = (): void => {
       if (platform === 'android') {
         // Android resizes the WebView natively, so no inset/transform
         // choreography — but the UI still needs the open/closed signal:
-        // varin-keyboard-open drives CSS (draft starters, composer padding), and
+        // varin-keyboard-open hides the home-indicator inset and draft starters, and
         // the settled event gives the chat its one deterministic re-pin after
         // the native resize (the auto-follow idle gate ignores it otherwise).
         const willShowHandle = await Keyboard.addListener('keyboardWillShow', () => {
@@ -252,11 +252,10 @@ const useNativeMobileChrome = (): void => {
         keyboardOpen = true;
         keyboardHeight = info.keyboardHeight;
         if (!layoutApplied) {
-          // The shell's resolved padding-bottom while the keyboard is down IS the
-          // bottom safe padding it gives up when open — measure it so the slide
-          // distance lands the composer exactly where the final layout puts it.
-          const shell = document.querySelector('.varin-mobile-app-shell');
-          safeBottomPx = shell ? parseFloat(getComputedStyle(shell).paddingBottom) || 0 : 0;
+          // The chat page gives up its safe-area padding when the keyboard opens.
+          // Include it in the FLIP delta to match the settled layout.
+          const chatPage = document.querySelector('.mobile-chat-page:not([inert])');
+          safeBottomPx = chatPage ? parseFloat(getComputedStyle(chatPage).paddingBottom) || 0 : 0;
         }
         const slide = Math.max(0, keyboardHeight - safeBottomPx);
         root.classList.remove('varin-kb-hide');

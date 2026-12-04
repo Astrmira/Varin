@@ -6,7 +6,7 @@ import { useWorkspaceHarnessSettings } from '@/components/sections/harness/useHa
 import { useI18n } from '@/lib/i18n';
 import { cn } from '@/lib/utils';
 
-export function ThreadPermissionControl({ workspacePath, className, embedded }: { workspacePath?: string; className?: string; embedded?: boolean }) {
+export function ThreadPermissionControl({ workspacePath, className, embedded, compact }: { workspacePath?: string; className?: string; embedded?: boolean; compact?: boolean }) {
   const { t } = useI18n();
   const { harness, effectivePermissionMode, effectiveUnavailable, status, error, update, retry } = useWorkspaceHarnessSettings(workspacePath);
   const mode = harness?.permissions?.mode ?? 'normal';
@@ -28,7 +28,8 @@ export function ThreadPermissionControl({ workspacePath, className, embedded }: 
   </div>;
   return <DropdownMenu>
     <DropdownMenuTrigger asChild>
-      <button type="button" className={cn(className, error ? 'text-destructive' : effectivePermissionMode === 'bypass' && 'text-primary')}
+      <button type="button" className={cn(className, error ? 'text-destructive'
+        : compact ? (effectivePermissionMode ?? mode) !== 'normal' && 'text-primary bg-primary/10' : effectivePermissionMode === 'bypass' && 'text-primary')}
         aria-label={`${label}: ${effectiveLabel}`} title={error ?? `${label}: ${effectiveLabel}`} aria-busy={busy}>
         <Icon name={busy ? 'loader-4' : error ? 'error-warning' : effective?.effective === 'bypass' ? 'shield-check' : 'shield-user'}
           className={cn('size-4', busy && 'animate-spin')} />

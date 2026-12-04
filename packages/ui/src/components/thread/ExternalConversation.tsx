@@ -475,6 +475,7 @@ export function ExternalConversationView({ id, readOnly = false, turnId }: { id:
 function ExternalConversationSession({ id, host, readOnly, turnId }: { id: string; host: number; readOnly: boolean; turnId?: string }) {
   const { t } = useI18n();
   const followUpBehavior = useMessageQueueStore(state => state.followUpBehavior);
+  const mobileComposer = useUIStore(state => state.isMobile);
   const mobile = useMobilePages();
   const submitMode = React.useRef<'boundary' | 'next_run' | undefined>(undefined);
   const snapshotPublisher = React.useRef({}).current;
@@ -833,7 +834,14 @@ function ExternalConversationSession({ id, host, readOnly, turnId }: { id: strin
       </header>
     );
   };
-  const controls = <button type="button" title={t('external.details')} onClick={() => setDetails(true)}><HarnessSelector value={c.configurationId} harness={c.harness} /></button>;
+  const controls = mobileComposer ? <HarnessSelector compact value={c.configurationId} harness={c.harness}
+    onDetails={() => setDetails(true)} onChange={async next => {
+      if (next === c.configurationId) return;
+      try {
+        const draft = await startThreadFromNavigation({ directory: workOwner?.kind === 'managed_host' ? undefined : c.cwd });
+        if (host === getRuntimeEndpointGeneration()) useThreadDraftStore.getState().patch(draft, { harnessId: next });
+      } catch (cause) { if (isCurrent()) setError(cause instanceof Error ? cause.message : String(cause)); }
+    }} /> : <button type="button" title={t('external.details')} onClick={() => setDetails(true)}><HarnessSelector value={c.configurationId} harness={c.harness} /></button>;
   return (
     <section className="regular-chat-view relative flex h-full min-h-0 min-w-0 flex-col">
       <div ref={track} className="thread-conversation-layout relative flex min-h-0 min-w-0 flex-1">

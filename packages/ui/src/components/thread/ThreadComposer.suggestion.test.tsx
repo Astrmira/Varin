@@ -7,6 +7,7 @@ import type { ComposerReference } from '@/components/chat/composer/editor/refere
 import type { WorkbenchCommandRegistration, ComposerCommandAction } from '@/lib/commands/surface-command-types';
 import type { CommandInfo } from '@/components/chat/CommandAutocomplete';
 import { ThreadComposer } from './ThreadComposer';
+import { useUIStore } from '@/stores/useUIStore';
 
 const editor = vi.hoisted(() => ({ showMenus: false, props: undefined as React.ComponentProps<typeof import('@/components/chat/composer/editor/ComposerEditor').ComposerEditor> | undefined,
   selection: { start: 0, end: 0 }, menuKey: vi.fn(), registrations: [] as WorkbenchCommandRegistration[], commandProps: undefined as { onCommandSelect(command: CommandInfo, mode: 'confirm' | 'complete'): void; onClose(): void; additionalCommands: CommandInfo[]; children?: React.ReactNode } | undefined }));
@@ -66,21 +67,22 @@ beforeEach(() => {
 });
 afterEach(() => { act(() => root.unmount()); vi.unstubAllGlobals(); });
 
-function Harness({ initial = '', workspace = true, actions, identityKey = 'original', composerKey, backendIdentity, backendCommands, external, onDraftChange, active = false, stopping = false, onStop, prepareSendMode }: {
+function Harness({ initial = '', workspace = true, actions, identityKey = 'original', composerKey, backendIdentity, backendCommands, external, onDraftChange, active = false, stopping = false, onStop, prepareSendMode, suggestionError }: {
   stopping?: boolean; onStop?(): void;
   active?: boolean; prepareSendMode?: React.ComponentProps<typeof ThreadComposer>['prepareSendMode'];
   initial?: string; workspace?: boolean; actions?: Record<string, ComposerCommandAction | undefined>; identityKey?: string;
   external?: React.ComponentProps<typeof ThreadComposer>['external'];
   composerKey?: string; backendIdentity?: string; backendCommands?: React.ComponentProps<typeof ThreadComposer>['backendCommands'];
   onDraftChange?(value: string): void;
+  suggestionError?: string;
 }) {
   const [value, setValue] = React.useState(initial);
   const [references, setReferences] = React.useState<readonly ComposerReference[]>([]);
-  const [suggestion, setSuggestion] = React.useState<string | undefined>('好，继续完善吧');
+  const [suggestion, setSuggestion] = React.useState<string | undefined>(suggestionError ? undefined : '好，继续完善吧');
   return <form ref={form => { if (form) form.requestSubmit = () => { form.dispatchEvent(new window.Event('submit', { bubbles: true, cancelable: true })); }; }}
     onSubmit={event => { event.preventDefault(); sent.push(value); }}>
     <ThreadComposer key={composerKey} commandActions={actions} identityKey={identityKey} backendIdentity={backendIdentity} backendCommands={backendCommands} external={external} backendControls={external ? <span>External harness</span> : undefined}
-      editorRef={null} value={value} references={references} onChange={(next, nextReferences) => { setValue(next); setReferences(nextReferences ?? []); onDraftChange?.(next); }} suggestion={suggestion} onSuggestionDismiss={() => setSuggestion(undefined)}
+      editorRef={null} value={value} references={references} onChange={(next, nextReferences) => { setValue(next); setReferences(nextReferences ?? []); onDraftChange?.(next); }} suggestion={suggestion} suggestionError={suggestionError} onSuggestionDismiss={() => setSuggestion(undefined)}
       models={[]} providerId="provider" modelId="model" thinkingLevel="off" onModelChange={() => {}}
       modelDisabled={false} attachmentDisabled={false} imageDisabled={false} sendDisabled={false} pending={false} active={active} stopping={stopping} onStop={onStop} retrying={false} prepareSendMode={prepareSendMode}
       onFiles={() => {}} onAttachImages={() => {}} onAttachPdfs={() => {}}
@@ -118,6 +120,17 @@ it('omits the workspace action when the conversation does not offer project sele
   expect(container.querySelector('button[title="Project"]')).toBeNull();
   await act(async () => root.render(<Harness />));
   expect(container.querySelector('button[title="Project"]')).not.toBeNull();
+});
+
+it('only shows a mobile suggestion row when there is a suggestion to accept', async () => {
+  const previous = useUIStore.getState().isMobile;
+  useUIStore.getState().setIsMobile(true);
+  try {
+    await act(async () => root.render(<Harness suggestionError="next-step-model-unconfigured" />));
+    expect(container.querySelector('.conversation-composer-hints')).toBeNull();
+    await act(async () => root.render(<Harness key="available" />));
+    expect(container.querySelector('.conversation-composer-hints button')?.textContent).toBe('chat.suggestion.applyAria');
+  } finally { await act(async () => useUIStore.getState().setIsMobile(previous)); }
 });
 
 it('keeps the suggestion out of the draft until Tab accepts it', async () => {
