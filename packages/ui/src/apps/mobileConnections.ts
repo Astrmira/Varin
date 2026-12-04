@@ -202,14 +202,20 @@ type PairingRedeemResponse = {
 export const normalizeConnectionUrl = (value: string): string => {
   const trimmed = value.trim();
   if (!trimmed) return '';
-  if (/^[a-z][a-z\d+.-]*:\/\//i.test(trimmed) && !/^https?:\/\//i.test(trimmed)) throw new Error('Unsupported server URL scheme');
-  const host = trimmed.split('/')[0] ?? '';
-  const local = /^(localhost|[^.:[\]]+|.*\.local)(:\d+)?$/i.test(host)
-    || /^(127\.|10\.|192\.168\.|172\.(1[6-9]|2\d|3[01])\.)/.test(host)
-    || /^\[(::1|f[cd][0-9a-f]{2}:|fe80:)/i.test(host);
-  const withScheme = /^https?:\/\//i.test(trimmed) ? trimmed : `${local ? 'http' : 'https'}://${trimmed}`;
-  const url = new URL(withScheme);
+  const hasScheme = /^[a-z][a-z\d+.-]*:\/\//i.test(trimmed);
+  const authority = trimmed.split(/[/?#]/, 1)[0] ?? '';
+  // An unbracketed IPv6 literal is an address without a port.
+  const address = !hasScheme && !authority.startsWith('[') && authority.indexOf(':') !== authority.lastIndexOf(':')
+    ? `[${authority}]${trimmed.slice(authority.length)}`
+    : trimmed;
+  let url = new URL(hasScheme ? address : `https://${address}`);
+  if (url.protocol !== 'http:' && url.protocol !== 'https:') throw new Error('Unsupported server URL scheme');
   if (url.username || url.password) throw new Error('Credentials in server URL');
+  if (!hasScheme) {
+    const { hostname } = url;
+    const literalIp = hostname.startsWith('[') || /^(?:\d+\.){3}\d+$/.test(hostname);
+    if (literalIp || !hostname.includes('.') || hostname.endsWith('.local')) url = new URL(`http://${address}`);
+  }
   url.hash = '';
   url.search = '';
   url.pathname = url.pathname.replace(/\/+$/, '');

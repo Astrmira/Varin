@@ -46,10 +46,13 @@ export function MobileConnectionError({ error, attempts = [], className }: {
 
 export function MobileServerAddressHint({ id, address, className }: { id: string; address: string; className?: string }) {
   const { t } = useI18n();
-  let cleartext = false;
-  try { cleartext = normalizeConnectionUrl(address).startsWith('http://'); } catch { /* The form reports invalid addresses on submission. */ }
+  let hint: 'hint' | 'cleartext' | 'encrypted' = 'hint';
+  try {
+    const url = normalizeConnectionUrl(address);
+    if (url) hint = url.startsWith('http://') ? 'cleartext' : 'encrypted';
+  } catch { /* The form reports invalid addresses on submission. */ }
   return <p id={id} className={cn('typography-micro text-muted-foreground', className)}>
-    {t(cleartext ? 'mobile.connect.url.cleartext' : 'mobile.connect.url.hint')}
+    {t(`mobile.connect.url.${hint}`)}
   </p>;
 }
 

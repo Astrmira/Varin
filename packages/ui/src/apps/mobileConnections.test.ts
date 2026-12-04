@@ -40,6 +40,16 @@ const testRelay: MobileRelayConfig = {
   hostEncPubJwk: { kty: 'EC', crv: 'P-256', x: 'eHhY', y: 'eVlZ' },
 };
 
+test('defaults IP literals to HTTP and public domains to HTTPS while honoring explicit protocols', () => {
+  expect(normalizeConnectionUrl('203.0.113.10:8443')).toBe('http://203.0.113.10:8443');
+  expect(normalizeConnectionUrl('[2001:db8::20]:8443')).toBe('http://[2001:db8::20]:8443');
+  expect(normalizeConnectionUrl('2001:db8::20')).toBe('http://[2001:db8::20]');
+  expect(normalizeConnectionUrl('varin.example.com:80/proxy')).toBe('https://varin.example.com:80/proxy');
+  expect(normalizeConnectionUrl('workstation.local:2606')).toBe('http://workstation.local:2606');
+  expect(normalizeConnectionUrl('https://203.0.113.10:8443')).toBe('https://203.0.113.10:8443');
+  expect(normalizeConnectionUrl('http://varin.example.com:443')).toBe('http://varin.example.com:443');
+});
+
 describe('LAN pairing', () => {
   test('uses the reachable issuing Host while the first address is still waiting', async () => {
     const slow = 'http://172.24.0.1:57123';
@@ -344,9 +354,6 @@ test('keeps a manually entered public HTTP address across refresh and tries the 
     Response.json({ serverId, candidates: [{ type: 'lan', url: lanUrl }] }));
   try {
     installTestWindow();
-    expect(normalizeConnectionUrl(publicUrl)).toBe(publicUrl);
-    expect(normalizeConnectionUrl('http://[2001:db8::20]:8443')).toBe('http://[2001:db8::20]:8443');
-    expect(normalizeConnectionUrl('203.0.113.10:8443')).toBe('https://203.0.113.10:8443');
     // A saved connection from before manual addresses were marked.
     window.localStorage.setItem(STORAGE_KEY, JSON.stringify([{
       id: 'fixture', label: 'Direct Host', runtimeKey, serverId, clientToken: 'device-token',
