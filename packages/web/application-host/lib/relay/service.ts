@@ -19,6 +19,7 @@ const message = (error: unknown) => error instanceof Error ? error.message : Str
 type Settings = Record<string, unknown>;
 type Client = ReturnType<typeof startRelayHost>;
 type Report = ReturnType<Client['getStatus']>;
+type ProbeResult = { url: string; region: string; stun?: boolean; status: Report };
 type Registration = { node: RelayNodeAddress; client: Client };
 type EntryState = {
   config: ConfiguredRelay;
@@ -51,7 +52,7 @@ export function createRelayService({
   const identityRuntime = createRelayIdentityRuntime({ crypto, readSettingsFromDisk, updateSettingsOnDisk });
   const readDirectory = createRelayDirectory();
   const entries = new Map<string, EntryState>();
-  const verified = new Map<string, { url: string; region: string; stun?: boolean; status: Report }[]>();
+  const verified = new Map<string, { results?: ProbeResult[] }>();
   let directoryTimer: NodeJS.Timeout | undefined;
   let rotation: Promise<void> | undefined;
   let revision = 0;
@@ -294,7 +295,7 @@ export function createRelayService({
       official: Boolean(official), enabled: official?.enabled ?? false, editable: !disabled && !relayListLocked(process.env, deployment),
       entries: config.map(item => {
         const state = entries.get(item.id);
-        const probe = verified.get(item.id);
+        const probe = verified.get(item.id)?.results;
         const reports = state?.clients.size ? [...state.clients.values()].map(({ client, node }) => ({ ...client.getStatus(), url: node.url })) : [];
         return {
           id: item.id, address: item.address, name: item.name, official: item.official, locked: item.locked,
@@ -308,7 +309,9 @@ export function createRelayService({
     };
   }
 
-  async function verify(item: ConfiguredRelay) {
+  async function verify(item: ConfiguredRelay, generation: number) {
+    const probe: { results?: ProbeResult[] } = {};
+    if (generation === revision) verified.set(item.id, probe);
     const nodes = await readEntryNodes(item, readDirectory);
     if (!nodes.length) throw new Error('Relay directory is invalid or unreachable');
     // A temporary identity checks the node without taking over a live Host registration.
@@ -330,7 +333,7 @@ export function createRelayService({
       const result: Report = status.state === 'connected' || status.refusal ? status : { ...status, refusal: 'unreachable' };
       return { url: node.url, region: node.region, status: result, ...(stun && { stun: await probeRelayStun(stun, AbortSignal.timeout(2500)) }) };
     }));
-    verified.set(item.id, results);
+    probe.results = results;
     return results;
   }
 
@@ -382,9 +385,10 @@ export function createRelayService({
       return getStatus();
     }, true);
     route('post', '/verify', async req => {
+      const generation = revision;
       const item = (await readConfig()).find(entry => entry.id === req.body?.id && entry.enabled);
       if (!item) throw new Error('Relay entry is unavailable');
-      return verify(item);
+      return verify(item, generation);
     });
     route('put', '/nodes', async req => {
       if (relayListLocked(process.env, deployment)) throw new Error('Relay entries are managed by deployment settings');
@@ -431,14 +435,29 @@ export function createRelayService({
         throw error;
       }
       revision++;
+      const retiredCredentials: string[] = [];
       for (const item of previous) {
         const replacement = next.find(entry => entry.id === item.id);
-        if (!replacement || replacement.address !== item.address) {
+        const addressChanged = !replacement || replacement.address !== item.address;
+        const credentialChanged = replacement?.credentialRef !== item.credentialRef;
+        if (addressChanged || credentialChanged) verified.delete(item.id);
+        if (addressChanged) {
           remove(item.id);
-          verified.delete(item.id);
+        } else if (credentialChanged) {
+          const state = entries.get(item.id);
+          if (state) {
+            const accessCode = replacement.credentialRef ? newCredentials.get(replacement.credentialRef) : undefined;
+            if (state.config.accessCode !== accessCode) {
+              const { accessCode: _, ...config } = state.config;
+              state.config = { ...config, ...(accessCode && { accessCode }) };
+              for (const { client } of state.clients.values()) client.retryRegistration();
+            }
+          }
         }
-        if (item.credentialRef && replacement?.credentialRef !== item.credentialRef)
-          await credentials.remove(item.credentialRef).catch(error => logger.warn('[Relay] Could not retire old credential: ' + message(error)));
+        if (credentialChanged && item.credentialRef) retiredCredentials.push(item.credentialRef);
+      }
+      for (const reference of retiredCredentials) {
+        await credentials.remove(reference).catch(error => logger.warn('[Relay] Could not retire old credential: ' + message(error)));
       }
       await reconcile(true);
       return getStatus();

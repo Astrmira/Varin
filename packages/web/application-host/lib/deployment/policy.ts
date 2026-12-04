@@ -232,16 +232,21 @@ export function parseDeploymentPolicy(value: unknown): DeploymentPolicy {
   }
   let relay: RelayDeploymentSettings | undefined;
   if (input.relay !== undefined) {
-    const rule = fields(input.relay, 'relay', ['locked', 'nodes']);
+    const rule = fields(input.relay, 'relay', ['locked', 'nodes', 'official']);
     if (rule.locked !== undefined && typeof rule.locked !== 'boolean') throw new Error('relay.locked must be a boolean');
+    if (rule.official !== undefined && typeof rule.official !== 'boolean') throw new Error('relay.official must be a boolean');
     if (rule.nodes !== undefined && !Array.isArray(rule.nodes)) throw new Error('relay.nodes must be a list');
-    relay = { locked: rule.locked === true, nodes: (rule.nodes ?? []).map((value: unknown) => {
-      const row = fields(value, 'relay.nodes entry', ['address', 'name', 'region', 'accessCodeEnv']);
-      const entry = parseRelayEntry(row);
-      if (!entry || row.accessCodeEnv !== undefined && (typeof row.accessCodeEnv !== 'string'
-        || !/^VARIN_RELAY_ACCESS_CODE(?:_[A-Z0-9_]+)?$/.test(row.accessCodeEnv))) throw new Error('Invalid relay deployment entry');
-      return { ...entry, ...(typeof row.accessCodeEnv === 'string' && { accessCodeEnv: row.accessCodeEnv }) };
-    }) };
+    relay = {
+      locked: rule.locked === true,
+      ...(typeof rule.official === 'boolean' && { official: rule.official }),
+      nodes: (rule.nodes ?? []).map((value: unknown) => {
+        const row = fields(value, 'relay.nodes entry', ['address', 'name', 'region', 'accessCodeEnv']);
+        const entry = parseRelayEntry(row);
+        if (!entry || row.accessCodeEnv !== undefined && (typeof row.accessCodeEnv !== 'string'
+          || !/^VARIN_RELAY_ACCESS_CODE(?:_[A-Z0-9_]+)?$/.test(row.accessCodeEnv))) throw new Error('Invalid relay deployment entry');
+        return { ...entry, ...(typeof row.accessCodeEnv === 'string' && { accessCodeEnv: row.accessCodeEnv }) };
+      }),
+    };
   }
   return { version: 1, ...(relay && { relay }), ...(connections && { connections }), ...(modelCredentials && { modelCredentials }), ...(egress && { egress }), ...(background && { background }),
     ...(mcp && { mcp }), ...(localInference && { localInference }), ...(extensions && { extensions }), ...(externalAgents && { externalAgents }),

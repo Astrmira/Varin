@@ -114,6 +114,8 @@ the operator addresses or file paths.
   Both default to disabled with restricted egress, gateway ingress, or managed-only execution.
   Restricted egress uses provider-managed Nodes because saved-Host and SSH tunnels carry
   arbitrary protocols. Saved connections remain on disk.
+- `relay.official: false` disables the bundled official relay for deployments that use relay.
+  Configure your own nodes in `relay.nodes` and use `relay.locked` to manage whether users can add entries.
 - `mcp.transports` controls MCP HTTP and stdio. `stdioPlacement: "managed"` requires a managed
   resource for stdio. `stdioPlacement: "any"` also allows local execution.
 - `extensions.sources` restricts third-party package sources, `realms` controls

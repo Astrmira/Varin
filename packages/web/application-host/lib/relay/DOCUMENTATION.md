@@ -110,6 +110,9 @@ operation. To advertise an external STUN service, set only
 `VARIN_RELAY_STUN_URL`. The node advertises it in the registration response.
 A directory can also publish a STUN address per node. The built-in UDP listener
 answers [STUN Binding requests](https://www.rfc-editor.org/rfc/rfc8489.html#section-12).
+It uses IPv4 alone when IPv6 is unavailable. If the UDP listener fails, the
+node logs the error and continues serving WebSockets without advertising the
+built-in STUN service in new registrations.
 
 Caddy upgrades WebSockets through its usual reverse proxy:
 
@@ -141,7 +144,8 @@ budget. SIGTERM drains current connections for up to `VARIN_RELAY_DRAIN_MS`
 and encrypted frame forwarding.
 
 Under **Settings → Remote access → Relay nodes**, add a WSS address or an HTTPS
-directory, with the deployment access code where applicable. The Host keeps
+directory, with the deployment access code where applicable. A `wss://` node needs
+a trusted TLS certificate matching the hostname or public IP in its address. The Host keeps
 access codes in its service credential store and excludes them from pairing
 links and status responses. Import and export are owner-only. Imports update
 an existing entry at the same address and append other entries.
@@ -150,11 +154,13 @@ For deployments, `VARIN_RELAY_URL` and `VARIN_RELAY_DIRECTORY_URL` provide
 a preset entry, with optional `VARIN_RELAY_ACCESS_CODE`. Alternatively,
 `VARIN_RELAY_NODES` is a JSON list of objects with `address` and optional
 `name`, `region` and `accessCode`. Set `VARIN_RELAY_NODES_LOCKED=1`
-to use deployment entries only. A deployment policy can also set
+to disable user-managed entries. A deployment policy can also set
 `relay.locked` and `relay.nodes`; each entry may reference an access code through
 `accessCodeEnv`, using `VARIN_RELAY_ACCESS_CODE` or a suffixed variable such as
 `VARIN_RELAY_ACCESS_CODE_HOME`. A release can include an official directory
 and fallback snapshot. The Host enables that entry only with owner consent.
+Set `relay.official` to `false` to hide the official entry and exclude it from
+registrations and pairing candidates. `relay.locked` controls user-managed entries independently.
 
 Serve directories over HTTPS with `Access-Control-Allow-Origin: *` and stable
 node IDs. The same device authorization applies after a node address changes.
@@ -172,6 +178,10 @@ node IDs. The same device authorization applies after a node address changes.
 Run the protocol suite against a node by setting `VARIN_RELAY_TEST_URL`
 (and `VARIN_RELAY_TEST_ACCESS_CODE` when required) and running
 `bun run --cwd packages/web test application-host/lib/relay/node.test.ts`.
+The test uses a temporary Host identity to check absent registrations (`4100`)
+and Host-initiated draining (`4101`) while an in-flight response completes.
+To also check capacity refusals (`1013`), use a dedicated test node with
+`VARIN_RELAY_BUFFER_BYTES=262144` and set `VARIN_RELAY_TEST_CAPACITY=1` in the test environment.
 
 ## Candidate refresh (staying off the relay when direct works)
 

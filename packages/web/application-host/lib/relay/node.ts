@@ -36,7 +36,7 @@ export function attachRelayNode(server: Server, {
   path = '/relay', maxBufferedBytes, accessCodes, open, stun, drainMs = 120_000, rules,
 }: {
   path?: string; maxBufferedBytes: number; drainMs?: number;
-  accessCodes?: string[]; open?: boolean; stun?: string; rules?: RelayAdmissionRules;
+  accessCodes?: string[]; open?: boolean; stun?: string | (() => string | undefined); rules?: RelayAdmissionRules;
 }) {
   if (!Number.isSafeInteger(maxBufferedBytes) || maxBufferedBytes < 2 * MAX_WIRE_MESSAGE
     || !Number.isSafeInteger(drainMs) || drainMs <= 0) throw new Error('Invalid relay capacity configuration');
@@ -226,9 +226,10 @@ export function attachRelayNode(server: Server, {
           active.control = ws;
           active.draining = false;
           previous?.close(4001, 'Control replaced');
+          const stunAddress = typeof stun === 'function' ? stun() : stun;
           tell(ws, { type: 'sync', connectionIds: [...active.links.keys()],
             peerConnectionIds: [...active.links].filter(([, stream]) => stream.peerOnly).map(([id]) => id),
-            admission: 'host-v1', ...(stun ? { stun } : {}) });
+            admission: 'host-v1', ...(stunAddress && { stun: stunAddress }) });
           ws.on('message', (raw, binary) => {
             if (binary || active.control !== ws) return;
             try {

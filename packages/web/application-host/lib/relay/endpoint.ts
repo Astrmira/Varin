@@ -20,6 +20,7 @@ export interface ConfiguredRelay extends RelayEntry {
 }
 export interface RelayDeploymentSettings {
   readonly locked: boolean;
+  readonly official?: boolean;
   readonly nodes: ReadonlyArray<Omit<RelayEntry, 'id'> & { accessCodeEnv?: string }>;
 }
 export const OFFICIAL_RELAY_ID = 'official';
@@ -72,10 +73,10 @@ export function resolveRelayEntries(settings: Record<string, unknown>, readCode:
   env = process.env, policy?: RelayDeploymentSettings): ConfiguredRelay[] {
   const result: ConfiguredRelay[] = [];
   const addresses = new Set<string>();
-  const official = officialEndpoint(env);
+  const official = policy?.official === false ? undefined : officialEndpoint(env);
   const push = (entry: RelayEntry, options: Partial<ConfiguredRelay> = {}) => {
-    if (addresses.has(entry.address) || entry.address === official.address && !options.official
-      || !options.official && official.snapshot.some(node => node.url === entry.address)) return;
+    if (addresses.has(entry.address) || !options.official && official
+      && (entry.address === official.address || official.snapshot.some(node => node.url === entry.address))) return;
     addresses.add(entry.address);
     const directory = relayDirectoryUrl(entry.address);
     result.push({ ...entry, ...(directory && { directory }), snapshot: [], enabled: true, ...options });
@@ -107,7 +108,7 @@ export function resolveRelayEntries(settings: Record<string, unknown>, readCode:
       push(metadata, accessCode ? { accessCode } : {});
     }
   }
-  if (official.address) push({ id: OFFICIAL_RELAY_ID, address: official.address }, {
+  if (official?.address) push({ id: OFFICIAL_RELAY_ID, address: official.address }, {
     official: true, locked: true, enabled: hasOfficialRelayConsent(settings), snapshot: official.snapshot,
   });
   return result;

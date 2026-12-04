@@ -5,6 +5,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import express from 'express';
 import { expect, test, vi } from 'vitest';
+import { parseDeploymentPolicy } from '../deployment/policy.js';
 import { createServiceCredentialStore } from '../service-credentials/store.js';
 import { attachRelayNode } from './node.js';
 import { createRelayService } from './service.js';
@@ -25,12 +26,13 @@ test('consent adds the official route after private entries and disabling it kee
   const directory = await mkdtemp(join(tmpdir(), 'varin-relay-test-'));
   let settings: Record<string, unknown> = {};
   let demand = false;
-  const relay = createRelayService({
+  const options: Parameters<typeof createRelayService>[0] = {
     crypto, readSettingsFromDisk: async () => settings, updateSettingsOnDisk: async update => settings = update(settings),
     getLocalPort: () => 0, credentials: createServiceCredentialStore(directory), hasRelayDemand: async () => demand,
     async canManage(req) { return req.headers.authorization === 'Bearer local-owner'; },
     async authenticateDevice() { return undefined; }, async affectedDevices() { return [{ id: 'device', label: 'Phone' }]; },
-  });
+  };
+  const relay = createRelayService(options);
   const app = express();
   relay.registerRoutes(app);
   const host = createServer(app);
@@ -66,6 +68,18 @@ test('consent adds the official route after private entries and disabling it kee
     expect(JSON.stringify(settings)).not.toContain('secret-value');
     expect(await (await request('export')).json()).toEqual(imported);
     expect((await request('export', undefined, false)).status).toBe(403);
+
+    relay.stop();
+    settings = { ...settings, officialRelayEnabled: true };
+    demand = true;
+    const restricted = createRelayService({ ...options, deployment: parseDeploymentPolicy({
+      version: 1, relay: { official: false, locked: true },
+    }).relay });
+    try {
+      expect(await restricted.pairingAvailability()).toEqual({ relayEditable: false, relayAvailable: true });
+      expect((await restricted.ensureEnabledForPairing()).map(route => route.relayUrl)).toEqual([urls[0]]);
+      expect(nodes[1]?.stats().registeredHosts).toBe(0);
+    } finally { restricted.stop(); }
   } finally {
     vi.unstubAllEnvs();
     relay.stop();

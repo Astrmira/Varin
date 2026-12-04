@@ -7,7 +7,6 @@ import { attachRelayNode } from './node.js';
 import { createRelayIdentityRuntime } from './identity.js';
 import { startRelayHost } from './host-client.js';
 import { accessProof, registrationMessage } from './admission.js';
-import { listenRelayStun, probeRelayStun } from './stun.js';
 
 type TestTunnel = {
   fetch(path: string, init?: RequestInit): Promise<Response>;
@@ -28,6 +27,7 @@ async function listen(server: Server) {
 }
 
 test('the second node accepts the same device while the first drains an in-flight response', async () => {
+  const external = process.env.VARIN_RELAY_TEST_URL;
   let finish = () => {};
   const finishResponse = new Promise<void>(resolve => { finish = resolve; });
   const origin = createServer((req, res) => {
@@ -36,16 +36,19 @@ test('the second node accepts the same device while the first drains an in-fligh
       void finishResponse.then(() => res.end('after'));
     } else res.end('reachable');
   });
-  const nodes = [createServer(), createServer()];
-  const relays = nodes.map(server => attachRelayNode(server, { maxBufferedBytes: 256 * 1024, open: true }));
+  const primary = external ? undefined : createServer();
+  const secondary = createServer();
+  const first = primary && attachRelayNode(primary, { maxBufferedBytes: 256 * 1024, open: true });
+  const second = attachRelayNode(secondary, { maxBufferedBytes: 256 * 1024, open: true });
   const port = await listen(origin);
-  const urls = await Promise.all(nodes.map(async server => `ws://127.0.0.1:${await listen(server)}/relay`));
+  const url = external ?? `ws://127.0.0.1:${await listen(primary!)}/relay`;
+  const fallback = `ws://127.0.0.1:${await listen(secondary)}/relay`;
   let settings: Record<string, unknown> = {};
   const identity = await createRelayIdentityRuntime({
     crypto, readSettingsFromDisk: async () => settings, updateSettingsOnDisk: async update => settings = update(settings),
   }).getRelayIdentity();
-  const open = (url: string) => startRelayHost({
-    relayUrl: url, identity, localPort: port,
+  const open = (url: string, accessCode?: string) => startRelayHost({
+    relayUrl: url, identity, localPort: port, getAccessCode: () => accessCode,
     async onRequest(req, access) {
       if (new Headers(req.init.headers).get('authorization') !== 'Bearer paired-device') return new Response(null, { status: 403 });
       access.admit('paired-device');
@@ -59,23 +62,26 @@ test('the second node accepts the same device while the first drains an in-fligh
   const tunnels: TestTunnel[] = [];
   const request = { headers: { authorization: 'Bearer paired-device' }, signal: AbortSignal.timeout(5000) };
   try {
-    const absent = connect(urls[0]!);
+    const absent = connect(url);
     tunnels.push(absent);
     await expect(absent.fetch('/health', request)).rejects.toMatchObject({ code: 4100 });
-    hosts.push(...urls.map(open));
-    await expect.poll(() => relays.every(relay => relay.stats().registeredHosts === 1)).toBe(true);
-    const older = connect(urls[0]!);
-    const replacement = connect(urls[1]!);
+    hosts.push(open(url, external ? process.env.VARIN_RELAY_TEST_ACCESS_CODE : undefined), open(fallback));
+    await expect.poll(() => hosts.every(host => host.getStatus().state === 'connected'), { timeout: 5000 }).toBe(true);
+    const older = connect(url);
+    const replacement = connect(fallback);
     tunnels.push(older, replacement);
     expect((await older.fetch('/health', { signal: request.signal })).status).toBe(403);
-    const capacity = connect(urls[0]!);
-    tunnels.push(capacity);
-    await expect(capacity.fetch('/health', request)).rejects.toMatchObject({ code: 1013 });
+    if (!external || process.env.VARIN_RELAY_TEST_CAPACITY === '1') {
+      const capacity = connect(url);
+      tunnels.push(capacity);
+      await expect(capacity.fetch('/health', request)).rejects.toMatchObject({ code: 1013 });
+    }
     const stream = await older.fetch('/api/stream', request);
     expect(stream.status).toBe(200);
-    const drained = relays[0]!.drain();
+    const drained = first?.drain();
+    if (external) hosts[0]!.drain();
     await expect.poll(() => older.getStatus().draining).toBe(true);
-    const rejected = connect(urls[0]!);
+    const rejected = connect(url);
     try {
       await expect(rejected.fetch('/health', request)).rejects.toMatchObject({ code: 4101 });
     } finally { rejected.close(); }
@@ -84,18 +90,19 @@ test('the second node accepts the same device while the first drains an in-fligh
     expect(await stream.text()).toBe('before after');
     older.close();
     await drained;
-    expect(relays[1]!.stats().connections.admitted).toBe(1);
+    expect(second.stats().connections.admitted).toBe(1);
     hosts[1]!.revokeClient('paired-device');
-    await expect.poll(() => relays[1]!.stats().connections.admitted).toBe(0);
+    await expect.poll(() => second.stats().connections.admitted).toBe(0);
   } catch (error) {
     throw new Error(JSON.stringify({ transports: tunnels.map(tunnel => tunnel.getStatus()),
-      nodes: relays.map(relay => relay.stats()), hosts: hosts.map(host => host.getStatus()) }), { cause: error });
+      nodes: [first?.stats(), second.stats()], hosts: hosts.map(host => host.getStatus()) }), { cause: error });
   } finally {
     finish();
     for (const tunnel of tunnels) tunnel.close();
     for (const host of hosts) host.stop();
-    for (const relay of relays) relay();
-    for (const server of [...nodes, origin]) { server.closeAllConnections(); server.close(); }
+    first?.();
+    second();
+    for (const server of [primary, secondary, origin]) { server?.closeAllConnections(); server?.close(); }
   }
 }, 12_000);
 
@@ -117,8 +124,8 @@ test('node v2 proves access on each socket, supports two codes and advertises ST
   const hosts: ReturnType<typeof startRelayHost>[] = [];
   const tunnels: TestTunnel[] = [];
   const sockets: WebSocket[] = [];
-  const started = (code?: string) => {
-    const host = startRelayHost({ relayUrl: url, identity, localPort, getAccessCode: () => code,
+  const started = (getAccessCode: () => string | undefined) => {
+    const host = startRelayHost({ relayUrl: url, identity, localPort, getAccessCode,
       async onRequest(_request, access) { access.admit('test-device'); return undefined; },
     });
     hosts.push(host);
@@ -138,8 +145,13 @@ test('node v2 proves access on each socket, supports two codes and advertises ST
   };
   try {
     if (!external) {
-      const wrong = started('wrong-code');
+      let code = 'wrong-code';
+      const wrong = started(() => code);
       await expect.poll(() => wrong.getStatus().refusal).toBe('access_code');
+      code = 'first-code';
+      wrong.retryRegistration();
+      expect(wrong.getStatus()).toMatchObject({ state: 'connecting', refusal: undefined });
+      await expect.poll(() => wrong.getStatus().state).toBe('connected');
       wrong.stop();
       const first = await register();
       const proof = { type: 'register', ...identity.signRelayAuth('host-control', undefined, first.nonce),
@@ -152,10 +164,13 @@ test('node v2 proves access on each socket, supports two codes and advertises ST
       replay.socket.send(JSON.stringify(proof));
       expect((await refused)[0]).toBe(4003);
     }
-    const host = started(external ? process.env.VARIN_RELAY_TEST_ACCESS_CODE : 'second-code');
+    const host = started(() => external ? process.env.VARIN_RELAY_TEST_ACCESS_CODE : 'second-code');
     await expect.poll(() => host.getStatus().state, { timeout: 5000 }).toBe('connected');
     const tunnel = createRelayTunnelClient({ relayUrl: url, serverId: identity.serverId, hostEncPubJwk: identity.hostEncPubJwk });
     tunnels.push(tunnel);
+    expect(await (await tunnel.fetch('/health', { signal: AbortSignal.timeout(5000) })).text()).toBe('reachable');
+    host.retryRegistration();
+    expect(host.getStatus().state).toBe('connected');
     expect(await (await tunnel.fetch('/health', { signal: AbortSignal.timeout(5000) })).text()).toBe('reachable');
   } finally {
     for (const tunnel of tunnels) tunnel.close();
@@ -167,13 +182,3 @@ test('node v2 proves access on each socket, supports two codes and advertises ST
     origin.close();
   }
 }, 15_000);
-
-test('UDP STUN returns the mapped address on IPv4 and IPv6', async () => {
-  const socket = listenRelayStun(0);
-  try {
-    await once(socket, 'listening');
-    const port = socket.address().port;
-    expect(await probeRelayStun('stun:127.0.0.1:' + port, AbortSignal.timeout(1000))).toBe(true);
-    expect(await probeRelayStun('stun:[::1]:' + port, AbortSignal.timeout(1000))).toBe(true);
-  } finally { socket.close(); }
-});

@@ -439,11 +439,25 @@ export const startRelayHost = ({ relayUrl, identity, localPort, getLocalPort, on
     setState('disabled');
   };
 
+  function retryRegistration() {
+    if (stopped || draining || state === 'connected') return;
+    clearTimeout(reconnectTimer ?? undefined);
+    reconnectTimer = null;
+    consecutiveFailures = 0;
+    lastError = null;
+    refusal = undefined;
+    const socket = controlSocket;
+    controlSocket = null;
+    socket?.terminate();
+    connectControl();
+  }
+
   connectControl();
 
   return {
     stop,
     drain,
+    retryRegistration,
     isDraining: () => draining,
     hasConnection: (id: string) => dataSockets.has(id),
     revokeClient: (id: string) => {
