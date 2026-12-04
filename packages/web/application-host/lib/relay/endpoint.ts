@@ -24,6 +24,7 @@ export interface RelayDeploymentSettings {
   readonly nodes: ReadonlyArray<Omit<RelayEntry, 'id'> & { accessCodeEnv?: string }>;
 }
 export const OFFICIAL_RELAY_ID = 'official';
+const DEFAULT_OFFICIAL_RELAY_DIRECTORY = 'https://relay.varin.dev/directory.json';
 export const relayCredential = (id: string) => 'relay-node:' + id;
 export const hasOfficialRelayConsent = (settings: Record<string, unknown>) => settings.officialRelayEnabled === true;
 
@@ -61,10 +62,12 @@ function officialEndpoint(env: NodeJS.ProcessEnv) {
     try { bundled = JSON.parse(readFileSync(new URL('./official-endpoint.json', import.meta.url), 'utf8')); }
     catch { bundled = {}; }
   }
-  const address = relayDirectoryUrl(env.VARIN_OFFICIAL_RELAY_DIRECTORY_URL ?? bundled?.directoryUrl)
-    ?? relayNodeUrl(env.VARIN_OFFICIAL_RELAY_URL ?? bundled?.url);
+  const directory = env.VARIN_OFFICIAL_RELAY_DIRECTORY_URL ?? bundled?.directoryUrl;
+  const node = env.VARIN_OFFICIAL_RELAY_URL ?? bundled?.url;
+  const single = relayNodeUrl(node);
+  const address = relayDirectoryUrl(directory) ?? single
+    ?? (directory === undefined && node === undefined ? DEFAULT_OFFICIAL_RELAY_DIRECTORY : undefined);
   const snapshot = readRelayDirectory(bundled?.snapshot) ?? { nodes: [] };
-  const single = relayNodeUrl(env.VARIN_OFFICIAL_RELAY_URL ?? bundled?.url);
   if (!snapshot.nodes.length && single?.startsWith('wss:')) snapshot.nodes.push({ id: 'fallback', region: 'default', url: single });
   return { address, snapshot };
 }

@@ -213,8 +213,11 @@ a preset entry, with optional `VARIN_RELAY_ACCESS_CODE`. Alternatively,
 to disable user-managed entries. A deployment policy can also set
 `relay.locked` and `relay.nodes`; each entry may reference an access code through
 `accessCodeEnv`, using `VARIN_RELAY_ACCESS_CODE` or a suffixed variable such as
-`VARIN_RELAY_ACCESS_CODE_HOME`. A release can include an official directory
-and fallback snapshot. The Host enables that entry only with owner consent.
+`VARIN_RELAY_ACCESS_CODE_HOME`. The official entry uses
+`https://relay.varin.dev/directory.json` by default. A deployment can override it
+with `VARIN_OFFICIAL_RELAY_DIRECTORY_URL` or a single `VARIN_OFFICIAL_RELAY_URL`.
+A release can also include a fallback snapshot. The Host enables the official
+entry only with owner consent.
 Set `relay.official` to `false` to hide the official entry and exclude it from
 registrations and pairing candidates. `relay.locked` controls user-managed entries independently.
 
