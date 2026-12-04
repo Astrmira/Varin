@@ -29,7 +29,7 @@ export const VarinLogo: React.FC<VarinLogoProps> = ({
       {VARIN_MARK_PATHS.map((path, index) => {
         const opacity = index === 0 || compact ? 1 : VARIN_MARK_SECONDARY_OPACITY;
         const travel = index === 0 ? -5 : 5;
-        return <motion.path key={path} d={path} initial={false}
+        return <motion.path key={path} d={path} initial={working ? { x: 0, y: 0, opacity } : false}
           animate={working ? { x: [0, travel, 0], y: [0, travel, 0], opacity: [opacity, 1, opacity] }
             : { x: 0, y: 0, opacity }}
           transition={reducedMotion ? { duration: 0 } : working
