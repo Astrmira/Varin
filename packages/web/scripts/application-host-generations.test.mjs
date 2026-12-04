@@ -7,12 +7,15 @@ import path from 'node:path';
 import { setTimeout } from 'node:timers/promises';
 import { test } from 'vitest';
 
-const wait = async (predicate) => {
+const wait = async (predicate, ...launchers) => {
   for (let attempt = 0; attempt < 200; attempt++) {
     if (predicate()) return;
+    for (const { child, log } of launchers) {
+      if (child.exitCode !== null || child.signalCode !== null) assert.fail(`Host launcher exited before publishing:\n${log()}`);
+    }
     await setTimeout(25);
   }
-  assert.fail('Timed out waiting for fixture output');
+  assert.fail(`Timed out waiting for fixture output:\n${launchers.map(launcher => launcher.log()).join('\n')}`);
 };
 
 test('real dev/build launchers use the correct owner while reclaiming an exited Host', async () => {
@@ -64,7 +67,7 @@ test('real dev/build launchers use the correct owner while reclaiming an exited 
     write('packages/web/allow-build', 'ready');
     const old = run('run-application-host-dev.mjs');
     const oldGeneration = path.join(web, `.application-host-dev-${old.child.pid}`);
-    await wait(() => existsSync(path.join(oldGeneration, 'index.js')));
+    await wait(() => existsSync(path.join(oldGeneration, 'index.js')), old);
     old.child.kill('SIGKILL');
     await old.finished;
     assert.ok(existsSync(oldGeneration), 'killed Hosts leave a generation to reclaim');
@@ -74,7 +77,7 @@ test('real dev/build launchers use the correct owner while reclaiming an exited 
     const one = run('build-application-host.mjs', ['--output', path.join(web, 'out-one')]);
     const two = run('build-application-host.mjs', ['--output', path.join(web, 'out-two')]);
     const watchGeneration = path.join(web, `.application-host-dev-${watch.child.pid}`);
-    await wait(() => readdirSync(web).filter(name => name.startsWith('.application-host-staging-')).length === 3);
+    await wait(() => readdirSync(web).filter(name => name.startsWith('.application-host-staging-')).length === 3, watch, one, two);
     assert.ok(!existsSync(watchGeneration), 'partial staging must not appear at the Host-owned path');
     assert.ok(!existsSync(oldGeneration), 'the abandoned generation is reclaimed');
     for (const building of [one, two]) {
@@ -82,9 +85,10 @@ test('real dev/build launchers use the correct owner while reclaiming an exited 
     }
     write('packages/web/allow-build', 'ready');
     for (const building of [one, two]) assert.equal((await building.finished)[0], 0, building.log());
-    await wait(() => existsSync(path.join(watchGeneration, 'index.js')));
+    await wait(() => existsSync(path.join(watchGeneration, 'index.js')), watch);
     assert.ok(existsSync(path.join(web, 'out-one', 'index.js')));
     assert.ok(existsSync(path.join(web, 'out-two', 'index.js')));
+    assert.ok(existsSync(path.join(web, 'out-one', 'lib/relay/official-endpoint.json')));
     assert.ok(existsSync(path.join(web, 'out-one', 'computer-driver', 'office_candidate.py')));
     const clean = run('build-application-host.mjs', ['--clean']);
     assert.equal((await clean.finished)[0], 0, clean.log());

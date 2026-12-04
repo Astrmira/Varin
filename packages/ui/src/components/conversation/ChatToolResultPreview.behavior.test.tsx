@@ -2,7 +2,7 @@ import React, { act } from 'react';
 import { createRoot, type Root } from 'react-dom/client';
 import { parseHTML } from 'linkedom';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
-import type { ThreadHistoryItem, ThreadSnapshot } from '@varin/application-client';
+import type { ThreadHistoryItem, ThreadSnapshot, ThreadsAPI } from '@varin/application-client';
 import type { JsonValue, Outcome, Operation } from '@varin/protocol';
 import { dict } from '@/lib/i18n/messages/en';
 import { useUIStore } from '@/stores/useUIStore';
@@ -103,7 +103,7 @@ async function render(data: JsonValue, outcome?: Outcome, name?: string, args?: 
   return container.querySelector<HTMLElement>('section[aria-label="File contents: audit-note.txt"]');
 }
 
-it.each(['live', 'dialogue', 'sorted'] as const)('shows image receipts outside folded activity and reads original media on expansion in %s mode', async mode => {
+it.each(['live', 'dialogue', 'sorted'] as const)('shows image receipts and loads originals only when opened in %s mode', async mode => {
   useUIStore.setState({ chatRenderMode: mode });
   const media = { media_type: 'image/png', source: { kind: 'operation', operation_id: 'capture' }, content_ref: { content_object: 'sha256-image' } } as const;
   const items = history({}, 'succeeded', 'script_run', { script: 'emitImage(image)' });
@@ -117,12 +117,14 @@ it.each(['live', 'dialogue', 'sorted'] as const)('shows image receipts outside f
   if (receipt?.type !== 'message' || receipt.message.role !== 'toolResult') throw new Error('Missing receipt');
   expect(viewedImages('script_run', receipt.message)).toHaveLength(2);
   expect(viewedImages('image_generate', receipt.message)).toEqual([]);
-  const mediaRead = vi.fn(async (input: { partIndex: number; chunkIndex: number }) => ({ media,
-    partIndex: input.partIndex, chunkIndex: input.chunkIndex, chunkCount: 1, totalBytes: 3, bytesBase64: 'AQID' }));
+  const mediaContent = vi.fn<NonNullable<ThreadsAPI['mediaContent']>>(async input => new Blob([Uint8Array.of(1, 2, 3)], {
+    type: input.representation === 'preview' ? 'image/webp' : 'application/octet-stream',
+  }));
+  const mediaRead = vi.fn();
   vi.spyOn(URL, 'createObjectURL').mockReturnValue('blob:observed-image');
   vi.spyOn(URL, 'revokeObjectURL').mockImplementation(() => {});
   const presentation: ConversationPresentation = { identity: { runtime: 'agent', threadId: 'thread:audit', branchId: 'branch:audit' },
-    head: 'history:result', toolExecutions: projected.toolExecutions, api: { mediaRead } as unknown as ConversationPresentation['api'], quote() {},
+    head: 'history:result', toolExecutions: projected.toolExecutions, api: { mediaContent, mediaRead } as unknown as ConversationPresentation['api'], quote() {},
     openFile: async () => { throw new Error('Not a file navigation'); },
     fileTarget: async () => { throw new Error('Not a file navigation'); } };
   await act(async () => root.render(<ConversationContext.Provider value={presentation}>
@@ -131,11 +133,16 @@ it.each(['live', 'dialogue', 'sorted'] as const)('shows image receipts outside f
   const row = container.querySelector<HTMLDetailsElement>('.tool-viewed-images')!;
   expect(row.querySelector('summary')?.textContent).toContain('Images viewed: 2');
   expect(row.open).toBeFalsy(); expect(container.querySelector('img')).toBeNull();
-  expect(mediaRead).not.toHaveBeenCalled();
+  expect(mediaContent).not.toHaveBeenCalled();
   await act(async () => { row.open = true; row.dispatchEvent(new window.Event('toggle')); });
   expect(container.querySelectorAll('.tool-viewed-image img')).toHaveLength(2);
-  expect(mediaRead.mock.calls.map(([input]) => input)).toEqual([1, 3].map(partIndex => ({ ...presentation.identity,
-    holder: { kind: 'history', itemId: 'history:result' }, partIndex, chunkIndex: 0, expectedContentRef: 'sha256-image' })));
+  const request = (partIndex: number, representation: 'preview' | 'original') => ({ ...presentation.identity,
+    holder: { kind: 'history', itemId: 'history:result' }, partIndex, representation, expectedContentRef: 'sha256-image' });
+  expect(mediaContent.mock.calls.map(([input]) => input)).toEqual([request(1, 'preview'), request(3, 'preview')]);
+  await act(async () => container.querySelector<HTMLButtonElement>('.tool-viewed-image')!.click());
+  expect(mediaContent).toHaveBeenCalledTimes(3);
+  expect(mediaContent).toHaveBeenLastCalledWith(request(1, 'original'), expect.any(AbortSignal));
+  expect(mediaRead).not.toHaveBeenCalled();
   expect(row.querySelector('[data-conversation-tool-disclosure^="image-details:"]')).not.toBeNull();
   expect(container.textContent).not.toContain('emitImage(image)');
 });
