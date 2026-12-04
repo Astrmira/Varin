@@ -9,7 +9,7 @@ import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, D
 import { VarinLogo } from '@/components/ui/VarinLogo';
 import { MobileAgentWorkspace } from '@/workbenches/agent/MobileAgentWorkspace';
 import { ErrorBoundary } from '@/components/ui/ErrorBoundary';
-import { dismissInitialSplash, setInitialSplashStatus } from '@/lib/splash';
+import { dismissInitialSplash, isInitialSplashCovering, setInitialSplashStatus } from '@/lib/splash';
 import { WorkbenchTransitionOverlay } from '@/components/ui/WorkbenchTransitionOverlay';
 import { RuntimeAPIProvider } from '@/contexts/RuntimeAPIProvider';
 import { AgentEditorCoordinator } from '@/components/workbench/AgentEditorCoordinator';
@@ -43,7 +43,6 @@ import { WorkbenchProfileBridge } from '@/lib/extensions/workbench-registry';
 import { WorkbenchShellHost } from '@/lib/extensions/workbench-shell-host';
 import { startVarinExtensionCatalog } from '@/lib/extensions/catalog-store';
 import { MOBILE_WORKSPACE_DISCONNECTED_EVENT } from '@/workbenches/agent/AgentWorkspaceShell';
-import { BusyDots } from '@/components/chat/message/parts/BusyDots';
 import {
   autoConnectLastInstance,
   connectionDisplayUrl,
@@ -1078,159 +1077,99 @@ export function MobileApp({ apis }: MobileAppProps) {
   const handleWorkbenchReady = React.useCallback((ready: boolean) => {
     if (!ready || runtimeKey !== getRuntimeKey()) return;
     setHasPaintedWorkbench(true);
-    dismissInitialSplash();
   }, [runtimeKey]);
-  React.useEffect(() => {
-    if (!fontsReady) return;
-    // A recovery/connect screen is usable UI too. Normal startup waits for the
-    // actual Shell paint; it must not leave index.html's cover above mobile UI.
-    if ((isNativeMobileApp && !hasRuntimeEndpoint) || (!catalogLoaded && !isReconnecting && showConnectionRecovery)) {
-      dismissInitialSplash();
-    } else {
-      setInitialSplashStatus(t(catalogLoaded ? 'splash.status.preparingWorkspace' : 'splash.status.connectingRuntime'));
-    }
-  }, [fontsReady, hasRuntimeEndpoint, isNativeMobileApp, catalogLoaded, isReconnecting, showConnectionRecovery, t]);
-
-  // Hold a logo splash until the UI web font is loaded, so the first UI the user sees
-  // already uses the real font instead of flashing the fallback and reflowing (FOUT).
-  if (!fontsReady) {
-    return (
-      <main className="flex min-h-dvh items-center justify-center bg-background text-foreground">
-        <VarinLogo width={120} height={120} isAnimated />
-      </main>
-    );
-  }
-
-  // No runtime endpoint on native = explicitly disconnected (last instance
-  // deleted, revoked token, unreachable). The connect screen is the only valid
-  // UI then — regardless of what a stale isConnected flag claims (the store can
-  // be poisoned by a bootstrap that ran against the webview's own origin).
-  if (isNativeMobileApp && (!hasRuntimeEndpoint || (!catalogLoaded && !isReconnecting))) {
-    // Manual connections keep their own progress visible until the workbench
-    // starts opening. A cold launch has no interactive page to keep around.
-    if (hasRuntimeEndpoint && (!manualConnection.current || showConnectionRecovery)) {
-      if (!showConnectionRecovery) {
-        return <main className="relative min-h-dvh">
-          <MobileWorkspaceLoading status={t('splash.status.connectingRuntime')} device={findActiveConnection()?.label} />
-          {pairingDialog}
-        </main>;
-      }
-      return (
-        <main className="flex min-h-dvh items-center justify-center bg-background px-6 text-center text-foreground">
-          <div className="flex max-w-sm flex-col items-center gap-4">
-            <VarinLogo width={120} height={120} />
-            {pairingDialog}
-            <div className="space-y-2">
-              <h1 className="typography-h3 text-foreground">{t('sessionAuth.error.networkTitle')}</h1>
-              <p className="typography-body text-muted-foreground">{t('sessionAuth.error.networkDescription')}</p>
-            </div>
-            <Button type="button" variant="outline" onClick={() => {
-              void switchRuntimeEndpointSafely({ apiBaseUrl: '', clientToken: null, runtimeKey: 'mobile-disconnected' })
-                .then(() => setConnectionEpoch((value) => value + 1))
-                .catch((error) => console.error('[Mobile] Failed to persist state before disconnect:', error));
-            }}>{t('mobile.connect.cancelPassword')}</Button>
-          </div>
-        </main>
-      );
-    }
-    // Cold-launch auto-connect is still resolving — hold the splash instead of
-    // flashing the connect screen. Only show the connect screen once we've finished
-    // (no saved instance, unreachable, or needs re-login).
-    if (!hasRuntimeEndpoint && startupConnection === null) {
-      return (
-        <main className="relative flex min-h-dvh items-center justify-center bg-background text-foreground">
-          <VarinLogo width={120} height={120} isAnimated />
-          {pairingDialog}
-          {/* Absolutely positioned below the (still perfectly centered) logo so
-              the text never pushes it up. 50% + half the 120px logo + a gap. */}
-          {autoConnectLabel ? (
-            <div className="absolute inset-x-0 top-[calc(50%+84px)] flex flex-col items-center gap-0.5 px-6 text-center">
-              <p className="typography-small text-muted-foreground">{t('mobile.connect.splash.connectingTo')}</p>
-              <p className="typography-small text-foreground">
-                {autoConnectLabel}
-                <BusyDots />
-              </p>
-            </div>
-          ) : null}
-        </main>
-      );
-    }
-    return <>
-      <MobileConnectionWelcome opening={hasRuntimeEndpoint} incomingPairing={Boolean(connectionLink)}
-        startupConnection={startupConnection}
-        onStart={() => { manualConnection.current = true; }} onConnected={() => setConnectionEpoch(value => value + 1)} />
-      {pairingDialog}
-    </>;
-  }
-
-  if (!catalogLoaded && !isReconnecting) {
-    // Browser: the initial connect takes a beat — hold the logo splash instead
-    // of flashing the unreachable-server error while it resolves. The error
-    // only shows once the recovery delay has expired (genuinely unreachable).
-    if (!showConnectionRecovery) {
-      return (
-        <main className="relative min-h-dvh">
-          <MobileWorkspaceLoading status={t('splash.status.connectingRuntime')} />
-        </main>
-      );
-    }
-    return (
-      <main className="flex min-h-dvh items-center justify-center bg-background px-6 text-center text-foreground">
-        <div className="max-w-sm space-y-3">
-          <h1 className="typography-h3 text-foreground">{t('sessionAuth.error.networkTitle')}</h1>
-          <p className="typography-body text-muted-foreground">{t('sessionAuth.error.networkDescription')}</p>
-        </div>
-      </main>
-    );
-  }
-
+  const waitingForCatalog = !catalogLoaded && !isReconnecting;
+  const hasHost = !isNativeMobileApp || hasRuntimeEndpoint;
+  const waitingForSavedConnection = !hasHost && startupConnection === null && !connectionLink;
+  const showRecovery = hasHost && waitingForCatalog && showConnectionRecovery;
+  const showConnectionForm = isNativeMobileApp && !waitingForSavedConnection
+    && (!hasHost || (waitingForCatalog && manualConnection.current && !showRecovery));
+  const showWorkbench = hasHost && !waitingForCatalog;
+  const needsLogin = showWorkbench && isNativeMobileApp && linkState === 'needs-login';
+  const showSplash = !fontsReady || (!showRecovery && !showConnectionForm && !needsLogin
+    && (!showWorkbench || !hasPaintedWorkbench));
   const active = isNativeMobileApp ? findActiveConnection() : null;
+  const loadingStatus = waitingForSavedConnection && autoConnectLabel
+    ? `${t('mobile.connect.splash.connectingTo')} ${autoConnectLabel}`
+    : [t(showWorkbench ? 'splash.status.preparingWorkspace' : 'splash.status.connectingRuntime'), active?.label]
+      .filter(Boolean).join(' · ');
+  // Cold startup already has the same scene in index.html. Keep that single
+  // scene through auto-connect and reveal it only once interactive UI exists.
+  React.useEffect(() => {
+    if (showSplash) setInitialSplashStatus(loadingStatus);
+    else dismissInitialSplash();
+  }, [showSplash, loadingStatus]);
+
   const direct = active?.candidates.find(candidate => candidate.kind === 'direct' && candidate.url === getRuntimeApiBaseUrl());
   const route = tunnelRoute ?? (direct?.kind === 'direct'
     ? direct.scope ?? 'direct' : 'direct');
 
-  return (
-    <ErrorBoundary onError={dismissInitialSplash}>
-      <RuntimeAPIProvider apis={apis}>
-        <TooltipProvider>
-          <div className="relative isolate h-full bg-background text-foreground">
+  let content: React.ReactNode = null;
+  if (fontsReady && showConnectionForm) {
+    content = <MobileConnectionWelcome opening={hasRuntimeEndpoint} incomingPairing={Boolean(connectionLink)}
+      startupConnection={startupConnection} onStart={() => { manualConnection.current = true; }}
+      onConnected={() => setConnectionEpoch(value => value + 1)} />;
+  } else if (fontsReady && showRecovery) {
+    content = <main className="flex min-h-dvh items-center justify-center bg-background px-6 text-center text-foreground">
+      <div className="flex max-w-sm flex-col items-center gap-4">
+        {isNativeMobileApp && <VarinLogo width={120} height={120} />}
+        <div className="space-y-2">
+          <h1 className="typography-h3 text-foreground">{t('sessionAuth.error.networkTitle')}</h1>
+          <p className="typography-body text-muted-foreground">{t('sessionAuth.error.networkDescription')}</p>
+        </div>
+        {isNativeMobileApp && <Button type="button" variant="outline" onClick={() => {
+          void switchRuntimeEndpointSafely({ apiBaseUrl: '', clientToken: null, runtimeKey: 'mobile-disconnected' })
+            .then(() => setConnectionEpoch((value) => value + 1))
+            .catch((error) => console.error('[Mobile] Failed to persist state before disconnect:', error));
+        }}>{t('mobile.connect.cancelPassword')}</Button>}
+      </div>
+    </main>;
+  } else if (fontsReady && showWorkbench) {
+    content = (
+      <ErrorBoundary onError={() => handleWorkbenchReady(true)}>
+        <RuntimeAPIProvider apis={apis}>
+          <TooltipProvider>
+            <div className="h-full bg-background text-foreground">
 
-            <AgentEditorCoordinator />
-            <RunDebugCoordinator />
-            <MobileAppUpdateToast />
-            <WorkbenchProfileBridge />
-            <MobileHostConnectionContext.Provider value={isNativeMobileApp && active ? {
-              state: linkState, latency, name: active.label, route, relayName, offlineAttempt,
-              retry: handleNativeResume, manage: () => setManageConnection(true), login: () => setManageConnection(true), measure: () => { void measureConnection(); },
-            } : null}>
-              <div className={cn('h-full', isNativeMobileApp && linkState === 'needs-login' && 'hidden')} inert={!hasPaintedWorkbench}>
-                <WorkbenchShellHost onReadyChange={handleWorkbenchReady} />
-              </div>
-              {isNativeMobileApp && linkState === 'needs-login' && (
-                <div className="grid min-h-dvh place-items-center"><MobileHostConnectionStatus /></div>
-              )}
-            </MobileHostConnectionContext.Provider>
-            <AnimatePresence>
-              {!hasPaintedWorkbench && linkState !== 'needs-login' && <MobileWorkspaceLoading
-                status={t('splash.status.preparingWorkspace')} device={active?.label} />}
-            </AnimatePresence>
-            <Dialog open={manageConnection} onOpenChange={setManageConnection}>
-              <DialogContent className="max-h-[85dvh] overflow-y-auto">
-                <DialogHeader><DialogTitle>{t('mobile.menu.instances')}</DialogTitle></DialogHeader>
-                {manageConnection && <MobileInstancesSurface reauthorizeId={linkState === 'needs-login' ? active?.id : undefined}
-                  onConnect={() => setManageConnection(false)} onActiveConnectionDeleted={() => {
-                    setManageConnection(false);
-                    void switchRuntimeEndpointSafely({ apiBaseUrl: '', clientToken: null, runtimeKey: 'mobile-disconnected' });
-                  }} />}
-              </DialogContent>
-            </Dialog>
-            <WorkbenchTransitionOverlay />
-            <Toaster position="top-center" offset="calc(var(--varin-safe-area-top, 0px) + 16px)" />
-            <SearchCredentialDialog />
-            {pairingDialog}
-          </div>
-        </TooltipProvider>
-      </RuntimeAPIProvider>
-    </ErrorBoundary>
-  );
+              <AgentEditorCoordinator />
+              <RunDebugCoordinator />
+              <MobileAppUpdateToast />
+              <WorkbenchProfileBridge />
+              <MobileHostConnectionContext.Provider value={isNativeMobileApp && active ? {
+                state: linkState, latency, name: active.label, route, relayName, offlineAttempt,
+                retry: handleNativeResume, manage: () => setManageConnection(true), login: () => setManageConnection(true), measure: () => { void measureConnection(); },
+              } : null}>
+                <div className={cn('h-full', needsLogin && 'hidden')} inert={!hasPaintedWorkbench}>
+                  <WorkbenchShellHost onReadyChange={handleWorkbenchReady} />
+                </div>
+                {needsLogin && (
+                  <div className="grid min-h-dvh place-items-center"><MobileHostConnectionStatus /></div>
+                )}
+              </MobileHostConnectionContext.Provider>
+              <Dialog open={manageConnection} onOpenChange={setManageConnection}>
+                <DialogContent className="max-h-[85dvh] overflow-y-auto">
+                  <DialogHeader><DialogTitle>{t('mobile.menu.instances')}</DialogTitle></DialogHeader>
+                  {manageConnection && <MobileInstancesSurface reauthorizeId={linkState === 'needs-login' ? active?.id : undefined}
+                    onConnect={() => setManageConnection(false)} onActiveConnectionDeleted={() => {
+                      setManageConnection(false);
+                      void switchRuntimeEndpointSafely({ apiBaseUrl: '', clientToken: null, runtimeKey: 'mobile-disconnected' });
+                    }} />}
+                </DialogContent>
+              </Dialog>
+              <WorkbenchTransitionOverlay />
+              <Toaster position="top-center" offset="calc(var(--varin-safe-area-top, 0px) + 16px)" />
+              <SearchCredentialDialog />
+            </div>
+          </TooltipProvider>
+        </RuntimeAPIProvider>
+      </ErrorBoundary>
+    );
+  }
+  return <>
+    {content}
+    <AnimatePresence>
+      {showSplash && !isInitialSplashCovering() && <MobileWorkspaceLoading status={loadingStatus} />}
+    </AnimatePresence>
+    {fontsReady && pairingDialog}
+  </>;
 }
