@@ -4,16 +4,17 @@ import { getRuntimeEndpointGeneration, subscribeRuntimeEndpointChanged } from '@
 import { Button } from '@/components/ui/button';
 import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from '@/components/ui/dialog';
 import { Input } from '@/components/ui/input';
-import { ObjectRow } from '@/components/sections/shared/kit';
+import { After, Btn, Dot, Loading, Note, ObjectRow, Section } from '@/components/sections/shared/kit';
 import { useI18n } from '@/lib/i18n';
-import { relaySettingsRequest } from './relay-settings-api';
+import { relaySettingsRequest, type RelayEntry as Entry, type RelaySettingsStatus as Status } from './relay-settings-api';
 
-type Report = { state: string; refusal?: 'access_code' | 'busy' | 'protocol' | 'unreachable'; lastRegisteredAt?: string };
-type Probe = { url: string; region: string; status: Report; stun?: boolean };
-type Entry = { id: string; address: string; name?: string; region?: string; preferredRegion?: string; regions: string[]; enabled: boolean;
-  locked?: boolean; official?: boolean; directory?: boolean; registered: number; reports: Report[]; probe?: Probe[];
-  hasAccessCode: boolean; lastRegisteredAt?: string; error?: string };
-type Status = { editable: boolean; revision: string; entries: Entry[] };
+import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuSeparator, DropdownMenuTrigger } from '@/components/ui/dropdown-menu';
+import { OfficialRelayRow } from './OfficialRelaySettings';
+
+export function RelayOrder({ order, disabled }: { order: number; disabled?: boolean }) {
+  return <span className={`sk-lead-ic remote-access-order${disabled ? ' opacity-50' : ''}`} aria-hidden>{order}</span>;
+}
+
 type Row = { id?: string | undefined; address: string; name?: string | undefined; region?: string | undefined; accessCode?: string | undefined };
 type Device = { id: string; label: string };
 
@@ -123,8 +124,10 @@ export function RelayNodesSettings({ refreshKey }: { refreshKey?: number }) {
   }, [generation]);
   React.useEffect(() => {
     setStatus(undefined); setEditing(undefined); setTransfer(undefined); setRemoving(undefined); setError('');
+  }, [generation]);
+  React.useEffect(() => {
     const controller = new AbortController();
-    void fetchStatus(controller.signal).catch(() => {});
+    void fetchStatus(controller.signal).catch(cause => { if (!controller.signal.aborted) setError(String(cause)); });
     return () => controller.abort();
   }, [fetchStatus, refreshKey]);
   const run = async (job: () => Promise<void>) => {
@@ -133,74 +136,90 @@ export function RelayNodesSettings({ refreshKey }: { refreshKey?: number }) {
     catch (cause) { if (generation === getRuntimeEndpointGeneration()) setError(cause instanceof Error ? cause.message : String(cause)); }
     finally { if (generation === getRuntimeEndpointGeneration()) setBusy(false); }
   };
-  if (!status) return null;
+  if (!status) return <Section title={t('settings.remoteAccess.relay')}>
+    {error ? <Note kind="err" inPanel actions={<Btn sm busy={busy} onClick={() => void run(fetchStatus)}>{t('settings.varin.externalAccess.refresh')}</Btn>}>{error}</Note> : <Loading />}
+  </Section>;
   const rows = editableRows(status);
   const entries = status.entries.filter(entry => !entry.official);
   const save = async (nodes: Row[]) => {
     const next = await relaySettingsRequest<Status>('nodes', { nodes, expectedRevision: status.revision }, 'PUT');
     if (generation === getRuntimeEndpointGeneration()) setStatus(next);
   };
-  const describeReport = (report: Report | undefined) => t(report?.refusal === 'access_code' ? 'settings.relayNodes.codeRejected'
+  const describeReport = (report: Entry['reports'][number] | undefined) => t(report?.refusal === 'access_code' ? 'settings.relayNodes.codeRejected'
     : report?.refusal === 'busy' ? 'settings.relayNodes.busy' : report?.refusal === 'protocol' ? 'settings.relayNodes.protocol' : report?.state === 'connected'
       ? 'settings.relayNodes.reachable' : report?.refusal ? 'settings.relayNodes.unreachable' : 'settings.relayNodes.onDemand');
+  const official = status.entries.find(entry => entry.official);
   return <>
-    <ObjectRow title={t('settings.relayNodes.title')} description={t('settings.relayNodes.description')} end={status.editable && <Button variant="outline" size="sm" disabled={busy}
-      onClick={() => setEditing('add')}><Icon name="add" className="size-3.5" />{t('settings.relayNodes.add')}</Button>} />
-    {entries.map(entry => {
-      const index = rows.findIndex(row => row.id === entry.id);
-      const move = (offset: number) => void run(async () => {
-        const reordered = [...rows];
-        const [row] = reordered.splice(index, 1);
-        if (!row) return;
-        reordered.splice(index + offset, 0, row);
-        await save(reordered);
-      });
-      return <ObjectRow key={entry.id} title={entry.name || new URL(entry.address).hostname}
-        description={<>
-          <span className="block break-all">{entry.address}</span>
-          <span className="block">{entry.error ? t('settings.relayNodes.invalidDirectory') : entry.registered
-            ? t('settings.relayNodes.registered', { count: String(entry.registered) }) : describeReport(entry.reports.find(report => report.refusal) ?? entry.probe?.[0]?.status)}
-            {entry.region && ' · ' + entry.region}{entry.lastRegisteredAt && ' · ' + new Date(entry.lastRegisteredAt).toLocaleString()}</span>
-          {entry.probe?.map(probe => <span key={probe.url} className="block break-all">{new URL(probe.url).hostname} · {describeReport(probe.status)}
-            {probe.stun !== undefined && ' · STUN ' + t(probe.stun ? 'settings.relayNodes.reachable' : 'settings.relayNodes.unreachable')}</span>)}
-        </>}
-        end={<div className="flex flex-wrap items-center justify-end gap-1">
-          <Button size="sm" variant="ghost" disabled={busy} onClick={() => void run(async () => {
-            await relaySettingsRequest('verify', { id: entry.id });
-            await fetchStatus();
-          })}>{t('settings.relayNodes.verify')}</Button>
-          {index >= 0 && <>
-            {rows.length > 1 && <>
-              <Button size="icon" variant="ghost" aria-label={t('settings.relayNodes.moveUp')} disabled={busy || index < 1} onClick={() => move(-1)}><Icon name="arrow-up" className="size-3.5" /></Button>
-              <Button size="icon" variant="ghost" aria-label={t('settings.relayNodes.moveDown')} disabled={busy || index >= rows.length - 1} onClick={() => move(1)}><Icon name="arrow-down" className="size-3.5" /></Button>
+    <Section title={t('settings.remoteAccess.relay')} description={t('settings.remoteAccess.relayHelp')}
+      after={!entries.length && official && status.editable ? <After>{t('settings.remoteAccess.customRelayFirst')}</After> : null}
+      actions={<>
+        {status.editable && <Btn sm icon="add" disabled={busy} onClick={() => setEditing('add')}>{t('settings.relayNodes.add')}</Btn>}
+        <DropdownMenu>
+          <DropdownMenuTrigger asChild><Btn sm kind="ghost" icon="more" aria-label={t('settings.remoteAccess.actionsFor', { name: t('settings.remoteAccess.relay') })} /></DropdownMenuTrigger>
+          <DropdownMenuContent align="end">
+            <DropdownMenuItem disabled={busy} onSelect={() => void run(fetchStatus)}>{t('settings.varin.externalAccess.refresh')}</DropdownMenuItem>
+            {status.editable && <>
+              <DropdownMenuSeparator />
+              <DropdownMenuItem disabled={busy} onSelect={() => { setError(''); setTransfer({ mode: 'import', text: '' }); }}>{t('settings.relayNodes.import')}</DropdownMenuItem>
+              <DropdownMenuItem disabled={busy || !rows.length} onSelect={() => void run(async () => {
+                const exported = await relaySettingsRequest('export');
+                if (generation === getRuntimeEndpointGeneration()) setTransfer({ mode: 'export', text: JSON.stringify(exported, null, 2) });
+              })}>{t('settings.relayNodes.export')}</DropdownMenuItem>
             </>}
-            <Button size="sm" variant="ghost" disabled={busy} onClick={() => setEditing(entry)}>{t('settings.relayNodes.edit')}</Button>
-            <Button size="sm" variant="ghost" disabled={busy} onClick={() => void run(async () => {
-              const { devices } = await relaySettingsRequest<{ devices: Device[] }>('affected', { ids: [entry.id] });
-              if (generation === getRuntimeEndpointGeneration()) setRemoving({ entry, devices });
-            })}>{t('settings.relayNodes.remove')}</Button>
+          </DropdownMenuContent>
+        </DropdownMenu>
+      </>}>
+      {entries.map((entry, order) => {
+        const index = rows.findIndex(row => row.id === entry.id);
+        const move = (offset: number) => void run(async () => {
+          const reordered = [...rows];
+          const [row] = reordered.splice(index, 1);
+          if (!row) return;
+          reordered.splice(index + offset, 0, row);
+          await save(reordered);
+        });
+        const report = entry.reports.find(report => report.refusal) ?? entry.probe?.[0]?.status;
+        const hostname = new URL(entry.address).host;
+        const title = entry.name || hostname;
+        return <ObjectRow key={entry.id} className="remote-access-row" lead={<RelayOrder order={order + 1} />} title={title}
+          description={<>
+            <span className="remote-access-status"><Dot state={entry.registered ? 'ok' : entry.error || report?.refusal
+              ? report?.refusal === 'busy' ? 'warn' : 'err' : report?.state === 'connected' ? 'ok' : 'idle'} />
+              {entry.error ? t('settings.relayNodes.invalidDirectory') : entry.registered
+                ? t('settings.relayNodes.registered', { count: String(entry.registered) }) : describeReport(report)}
+              {entry.region && <> · {entry.region}</>}
+              {title !== hostname && <> · <code className="sk-mono" title={entry.address}>{hostname}</code></>}
+              {!entry.registered && entry.lastRegisteredAt && <> · {t('settings.remoteAccess.lastRegistration', { time: new Date(entry.lastRegisteredAt).toLocaleString() })}</>}
+            </span>
+            {entry.probe?.map(probe => <span key={probe.url} className="block">{new URL(probe.url).host} · {describeReport(probe.status)}
+              {probe.stun !== undefined && ' · STUN ' + t(probe.stun ? 'settings.relayNodes.reachable' : 'settings.relayNodes.unreachable')}</span>)}
           </>}
-        </div>} />;
-    })}
-    {status.entries.filter(entry => entry.official && entry.enabled && entry.directory && entry.regions.length > 0).map(entry =>
-      <ObjectRow key={entry.id} title={t('settings.officialRelay.title')} description={t('settings.relayNodes.region')}
-        end={<select aria-label={t('settings.relayNodes.region')} className="rounded-md border bg-background px-2 py-1" value={entry.region ?? ''}
-          onChange={event => { const region = event.target.value; void run(async () => {
-            const next = await relaySettingsRequest<Status>('official-region', { region });
-            if (generation === getRuntimeEndpointGeneration()) setStatus(next);
-          }); }}>
-          <option value="">{t('settings.relayNodes.automatic')}</option>
-          {entry.regions.map(region => <option key={region}>{region}</option>)}
-        </select>} />
-    )}
-    {status.editable && <div className="flex gap-2 px-3 py-2">
-      <Button size="sm" variant="ghost" disabled={busy} onClick={() => setTransfer({ mode: 'import', text: '' })}>{t('settings.relayNodes.import')}</Button>
-      {rows.length > 0 && <Button size="sm" variant="ghost" disabled={busy} onClick={() => void run(async () => {
-        const exported = await relaySettingsRequest('export');
-        if (generation === getRuntimeEndpointGeneration()) setTransfer({ mode: 'export', text: JSON.stringify(exported, null, 2) });
-      })}>{t('settings.relayNodes.export')}</Button>}
-    </div>}
-    {error && <p role="alert" className="typography-meta text-[var(--status-error)]">{error}</p>}
+          end={<DropdownMenu>
+            <DropdownMenuTrigger asChild><Btn sm kind="ghost" icon="more" aria-label={t('settings.remoteAccess.actionsFor', { name: title })} /></DropdownMenuTrigger>
+            <DropdownMenuContent align="end">
+              <DropdownMenuItem disabled={busy || !entry.enabled} onSelect={() => void run(async () => {
+                await relaySettingsRequest('verify', { id: entry.id });
+                await fetchStatus();
+              })}>{t('settings.relayNodes.verify')}</DropdownMenuItem>
+              {index >= 0 && <>
+                <DropdownMenuItem disabled={busy} onSelect={() => setEditing(entry)}>{t('settings.relayNodes.edit')}</DropdownMenuItem>
+                {rows.length > 1 && <>
+                  <DropdownMenuItem disabled={busy || index < 1} onSelect={() => move(-1)}>{t('settings.relayNodes.moveUp')}</DropdownMenuItem>
+                  <DropdownMenuItem disabled={busy || index >= rows.length - 1} onSelect={() => move(1)}>{t('settings.relayNodes.moveDown')}</DropdownMenuItem>
+                </>}
+                <DropdownMenuSeparator />
+                <DropdownMenuItem variant="destructive" disabled={busy} onSelect={() => void run(async () => {
+                  const { devices } = await relaySettingsRequest<{ devices: Device[] }>('affected', { ids: [entry.id] });
+                  if (generation === getRuntimeEndpointGeneration()) setRemoving({ entry, devices });
+                })}>{t('settings.relayNodes.remove')}</DropdownMenuItem>
+              </>}
+            </DropdownMenuContent>
+          </DropdownMenu>} />;
+      })}
+      {official && <OfficialRelayRow status={status} entry={official}
+        lead={<RelayOrder order={entries.length + 1} disabled={!official.enabled} />} onChange={setStatus} />}
+      {error && !transfer && !removing && <Note kind="err" inPanel>{error}</Note>}
+    </Section>
     {editing && <RelayNodeEditor entry={editing === 'add' ? undefined : editing} onClose={() => setEditing(undefined)} onSaved={() => void run(fetchStatus)} onVerified={() => void run(fetchStatus)} />}
     {removing && <Dialog open onOpenChange={open => { if (!open && !busy) setRemoving(undefined); }}><DialogContent>
       <DialogHeader><DialogTitle>{t('settings.relayNodes.remove')}</DialogTitle>
@@ -208,7 +227,7 @@ export function RelayNodesSettings({ refreshKey }: { refreshKey?: number }) {
       {removing.devices.map(device => <p key={device.id} className="typography-meta">{device.label}</p>)}
       {error && <p role="alert">{error}</p>}
       <DialogFooter><Button variant="outline" disabled={busy} onClick={() => setRemoving(undefined)}>{t('settings.common.actions.cancel')}</Button>
-        <Button disabled={busy} onClick={() => void run(async () => {
+        <Button variant="destructive" disabled={busy} onClick={() => void run(async () => {
           await save(rows.filter(row => row.id !== removing.entry.id)); setRemoving(undefined);
         })}>{t('settings.relayNodes.remove')}</Button></DialogFooter>
     </DialogContent></Dialog>}
@@ -219,7 +238,7 @@ export function RelayNodesSettings({ refreshKey }: { refreshKey?: number }) {
         readOnly={transfer.mode === 'export'} onChange={event => setTransfer({ ...transfer, text: event.target.value })} />
       {error && <p role="alert">{error}</p>}
       <DialogFooter>
-        {transfer.mode === 'export' ? <Button onClick={() => void navigator.clipboard.writeText(transfer.text)}>{t('settings.relayNodes.copy')}</Button>
+        {transfer.mode === 'export' ? <Button onClick={() => void run(async () => { await navigator.clipboard.writeText(transfer.text); setTransfer(undefined); })}>{t('settings.relayNodes.copy')}</Button>
           : <Button disabled={busy || !transfer.text.trim()} onClick={() => void run(async () => {
             const data = JSON.parse(transfer.text);
             if (data?.version !== 1 || !Array.isArray(data.nodes)) throw new Error(t('settings.relayNodes.invalidExport'));

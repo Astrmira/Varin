@@ -8,7 +8,8 @@ The user or their separately instructed agent configures the VPS, frps, DNS, fir
 independently. Varin connects to existing services; it does not provide VPS deployment, SSH deployment
 inspection/preview, deployment plans/receipts, certificate management or remote uninstall.
 
-Use **Settings → External Access → Get deployment files** for the downloadable
+Use **Settings → Remote access → Public addresses → Self-hosted HTTPS access → Configure**
+and choose **Get deployment files** for the downloadable
 [Varin FRP + HTTPS kit](../../deploy/external-access/README.md) and existing-service snippets.
 The archive contains only distributable templates; it never includes your Host settings or secrets.
 
@@ -23,8 +24,9 @@ The archive contains only distributable templates; it never includes your Host s
 ## Dedicated external HTTP backend
 
 For a self-managed TLS proxy on the same machine (or a trusted private link),
-open **Settings → External Access** for the selected Host and save an HTTPS origin
-and a fixed IP address and port for the guarded HTTP listener. Saving does not
+open **Configure** on the **Self-hosted HTTPS access** row for the selected Host.
+Save an HTTPS origin and, under **Advanced settings**, a fixed IP address and
+port for the guarded HTTP listener. Saving does not
 restart an existing listener; **Enable** starts it and **Apply saved configuration** applies changes
 to an enabled entry. A failed replacement attempts to restore the previous
 running listener without overwriting the saved draft. **Disable** is persisted
@@ -82,7 +84,7 @@ manage TLS certificates.
 
 ## Existing FRP (operator-managed)
 
-**Settings → External Access** or the local management API can save an FRP
+**Advanced settings** in **Self-hosted HTTPS access** or the local management API can save an FRP
 entry pointing to a separately configured frps server. On supported Linux/macOS Hosts, Varin can
 select an existing `frpc` binary via absolute `VARIN_FRPC_PATH` or an absolute directory on `PATH`.
 You can also explicitly download Varin's pinned, checksummed component into the Host's own data directory.

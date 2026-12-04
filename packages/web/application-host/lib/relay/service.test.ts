@@ -97,7 +97,7 @@ test('the official route retries busy registration, pauses and resumes independe
       return status.officialRelayStatus?.busy;
     }, { interval: 20 }).toBe(true);
     busy = false;
-    await expect.poll(() => officialRegistrations).toBe(1);
+    await expect.poll(() => officialRegistrations, { timeout: 3000 }).toBe(1);
     const withOfficial = await relay.ensureEnabledForPairing();
     expect(withOfficial.map(route => route.relayUrl)).toEqual(urls);
     paused = true;

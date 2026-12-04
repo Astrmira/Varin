@@ -53,6 +53,20 @@ export const isLoopbackBindHost = (host: unknown): boolean => {
 
 export const isNetworkExposedBindHost = (host: unknown): boolean => !isLoopbackBindHost(host);
 
+const localNetwork = new net.BlockList();
+localNetwork.addSubnet('10.0.0.0', 8);
+localNetwork.addSubnet('172.16.0.0', 12);
+localNetwork.addSubnet('192.168.0.0', 16);
+localNetwork.addSubnet('169.254.0.0', 16);
+localNetwork.addSubnet('fc00::', 7, 'ipv6');
+localNetwork.addSubnet('fe80::', 10, 'ipv6');
+
+export function isLocalNetworkAddress(host: unknown): boolean {
+  const address = normalizeIpv4MappedAddress(host);
+  const family = net.isIP(address);
+  return family !== 0 && localNetwork.check(address, family === 6 ? 'ipv6' : 'ipv4');
+}
+
 export const getInvalidBindHostErrorMessage = (host: unknown): string =>
   `Invalid Varin bind host: ${JSON.stringify(host)}. Use a hostname or IP address without a URL scheme, port, or path.`;
 

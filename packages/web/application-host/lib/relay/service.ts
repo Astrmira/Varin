@@ -13,6 +13,7 @@ import { probeRelayStun } from './stun.js';
 import { allowsRelay, type ConnectionAccess } from '../client-auth/connection-access.js';
 import type { createRelayHostLock } from './host-lock.js';
 import type { ServiceCredentialStore } from '../service-credentials/store.js';
+import type { RemoteClientConnectionRoute } from '@varin/application-client';
 
 const ROUTE = '/api/varin/relay';
 const message = (error: unknown) => error instanceof Error ? error.message : String(error);
@@ -333,12 +334,15 @@ export function createRelayService({
       ...(availability.officialRelayStatus && { officialRelayStatus: availability.officialRelayStatus }),
       entries: config.map(item => {
         const state = entries.get(item.id);
+        const storedRegion = preferences[item.id];
+        const selectedRegion = typeof storedRegion === 'string' ? storedRegion : undefined;
         const probe = verified.get(item.id)?.results;
         const reports = state?.clients.size ? [...state.clients.values()].map(({ client, node }) => ({ ...client.getStatus(), url: node.url })) : [];
         return {
           id: item.id, address: item.address, name: item.name, official: item.official, locked: item.locked,
           enabled: item.enabled, hasAccessCode: Boolean(item.accessCode), directory: Boolean(item.directory),
-          preferredRegion: item.region, region: state?.region ?? item.region ?? preferences[item.id],
+          preferredRegion: item.official ? selectedRegion : item.region,
+          region: state?.region ?? item.region ?? selectedRegion,
           regions: [...new Set(state?.nodes.map(node => node.region) ?? probe?.map(node => node.region) ?? [])],
           registered: state ? ready(state).length : 0, lastRegisteredAt: state?.lastRegisteredAt ?? probe?.find(result => result.status.lastRegisteredAt)?.status.lastRegisteredAt,
           reports, ...(probe && { probe }), error: state?.error,
@@ -503,14 +507,21 @@ export function createRelayService({
     }, true);
   }
 
+  const relayEntryForConnection = (id: unknown) => typeof id === 'string' ? [...entries.values()].find(state =>
+    [...state.clients.values()].some(({ client }) => client.hasConnection(id))) : undefined;
   return {
     registerRoutes, reconcile,
     activity: () => ({ running: entries.size > 0, reconciling: Boolean(rotation) }),
     stop: () => { closed = true; idle(); },
     getPairingCandidate, ensureEnabledForPairing,
     getServerId: async () => (await identityRuntime.getRelayIdentity()).serverId,
-    isRelayConnection: (id: unknown) => typeof id === 'string' && [...entries.values()].some(state =>
-      [...state.clients.values()].some(({ client }) => client.hasConnection(id))),
+    isRelayConnection: (id: unknown) => Boolean(relayEntryForConnection(id)),
+    connectionRoute(id: unknown): RemoteClientConnectionRoute | undefined {
+      const entry = relayEntryForConnection(id)?.config;
+      if (entry?.official) return { kind: 'official' };
+      if (entry) return { kind: 'relay', name: entry.name ?? new URL(entry.address).host };
+      if (typeof id === 'string' && peer.hasConnection(id)) return { kind: 'peer' };
+    },
     revokeDevice(id: string) {
       for (const state of entries.values()) for (const { client } of state.clients.values()) client.revokeClient(id);
       peer.revoke(id);

@@ -20,6 +20,8 @@ import { useUIStore, type TimeFormatPreference } from '@/stores/useUIStore';
 import { SettingsSection, SettingsGroupTitle, SETTINGS_SELECT_SIZE, SETTINGS_FIELD_LABEL_CLASS, SETTINGS_CALLOUT_TITLE_CLASS } from '@/components/sections/shared/SettingsSection';
 import { SettingsInfoHint } from '@/components/sections/shared/SettingsInfoHint';
 import { ExternalAccessSettings } from './ExternalAccessSettings';
+import { Btn, Dot } from '@/components/sections/shared/kit';
+import { AccessSettingsRow, type AccessSettingsExpansion } from './AccessSettingsRow';
 
 type TunnelState =
   | 'checking'
@@ -349,14 +351,14 @@ const createPresetId = (): string => {
   return `${Date.now()}-${Math.random().toString(36).slice(2, 10)}`;
 };
 
-export const TunnelSettings: React.FC<{ only?: 'provider' | 'self-hosted' }> = ({ only }) => {
+export const TunnelSettings: React.FC<{ only?: 'provider' | 'self-hosted'; expansion?: AccessSettingsExpansion }> = ({ only, expansion }) => {
   const host = React.useSyncExternalStore(subscribeRuntimeEndpointChanged, getRuntimeEndpointGeneration, getRuntimeEndpointGeneration);
   const { t } = useI18n();
   const policy = useDeploymentPolicy();
   if (policy === undefined) return null;
   if (policy?.ingress?.mode === 'gateway') return <p className="typography-meta text-muted-foreground">{t('settings.connections.managedAccess')}</p>;
-  if (only === 'provider') return <LegacyTunnelSettings key={host} />;
-  if (only === 'self-hosted') return <ExternalAccessSettings key={host} />;
+  if (only === 'provider') return <LegacyTunnelSettings key={host} expansion={expansion} />;
+  if (only === 'self-hosted') return <ExternalAccessSettings key={host} expansion={expansion} />;
   return <TunnelSettingsPanel key={host} />;
 };
 
@@ -384,7 +386,7 @@ const TunnelSettingsPanel: React.FC = () => {
   </div>;
 };
 
-const LegacyTunnelSettings: React.FC = () => {
+const LegacyTunnelSettings: React.FC<{ expansion?: AccessSettingsExpansion }> = ({ expansion }) => {
   const { t } = useI18n();
   const timeFormatPreference = useUIStore((state) => state.timeFormatPreference);
   const tUnsafe = React.useCallback((key: string) => t(key as Parameters<typeof t>[0]), [t]);
@@ -1268,7 +1270,7 @@ const LegacyTunnelSettings: React.FC = () => {
 
   const primaryCtaClass = 'gap-2 border-[var(--primary-base)] bg-[var(--primary-base)] text-[var(--primary-foreground)] hover:bg-[var(--primary-hover)] hover:text-[var(--primary-foreground)]';
 
-  if (state === 'checking') {
+  if (state === 'checking' && !expansion) {
     return (
       <div className="flex items-center justify-center py-12">
         <span className="h-1.5 w-1.5 rounded-full bg-current animate-busy-pulse" aria-label={t('settings.varin.tunnel.state.loading')} />
@@ -1276,18 +1278,7 @@ const LegacyTunnelSettings: React.FC = () => {
     );
   }
 
-  return (
-    <SettingsSection
-      title={t('settings.varin.externalAccess.legacyTitle')}
-      info={(
-        <div className="space-y-1">
-          <p>{t('settings.varin.tunnel.description')}</p>
-          <p>{t('settings.varin.tunnel.note.serverSideEnforced')}</p>
-          <p>{t('settings.varin.tunnel.note.connectLinksOneTime')}</p>
-        </div>
-      )}
-      divider
-    >
+  const content = (
       <div className="space-y-6">
       {renderedSessionRecords.length > 0 && (
         <section className="space-y-2 px-2 pb-2 pt-0">
@@ -1838,7 +1829,7 @@ const LegacyTunnelSettings: React.FC = () => {
                 </div>
               )}
 
-              <Button size="sm"
+              {(!expansion || willReplaceActiveTunnel) && <Button size="sm"
                 variant="outline"
                 onClick={handleStart}
                 disabled={
@@ -1852,7 +1843,7 @@ const LegacyTunnelSettings: React.FC = () => {
                 {state === 'starting'
                   ? <><Icon name="loader-4" className="size-3.5 animate-spin" /> {t('settings.varin.tunnel.actions.startingTunnel')}</>
                   : t('settings.varin.tunnel.actions.startTunnel')}
-              </Button>
+              </Button>}
             </div>
           )}
 
@@ -1916,7 +1907,7 @@ const LegacyTunnelSettings: React.FC = () => {
                 {t('settings.varin.tunnel.actions.newConnectLink')}
               </Button>
 
-              <Button size="sm"
+              {!expansion && <Button size="sm"
                 variant="ghost"
                 onClick={handleStop}
                 disabled={state === 'stopping' || isSavingMode}
@@ -1925,7 +1916,7 @@ const LegacyTunnelSettings: React.FC = () => {
                 {state === 'stopping'
                   ? <><Icon name="loader-4" className="size-3.5 animate-spin" /> {t('settings.varin.tunnel.actions.stopping')}</>
                   : t('settings.varin.tunnel.actions.stopTunnel')}
-              </Button>
+              </Button>}
             </div>
           </div>
         </section>
@@ -1938,6 +1929,32 @@ const LegacyTunnelSettings: React.FC = () => {
         </section>
       )}
       </div>
-    </SettingsSection>
   );
+  const title = t('settings.varin.externalAccess.legacyTitle');
+  if (expansion) {
+    const running = Boolean(tunnelInfo && (state === 'active' || state === 'stopping'));
+    const waiting = state === 'checking' || state === 'starting' || state === 'stopping';
+    const description = state === 'checking' ? t('common.loading')
+      : <span className="remote-access-status"><Dot state={state === 'error' ? 'err' : waiting ? 'warn' : running ? 'ok' : 'off'} />
+        {t(state === 'starting' ? 'settings.varin.tunnel.actions.startingTunnel'
+          : state === 'stopping' ? 'settings.varin.tunnel.actions.stopping'
+            : state === 'error' ? 'settings.remoteAccess.tunnelFailed'
+              : state === 'not-available' ? 'settings.remoteAccess.tunnelUnavailable'
+                : running ? 'settings.varin.tunnel.state.tunnelReady' : 'settings.remoteAccess.tunnelIdle')}
+        {running && tunnelInfo && <> · <code className="sk-mono">{tunnelInfo.url}</code></>}
+      </span>;
+    return <AccessSettingsRow expansion={expansion} title={title} icon="cloud" description={description} actions={
+      state !== 'not-available' && state !== 'checking' && <Btn sm busy={waiting}
+        disabled={waiting || isSavingMode || (!running && ((tunnelMode === 'managed-remote' && !selectedPreset)
+          || (tunnelMode === 'managed-local' && isManagedLocalConfigPathInvalid)))}
+        onClick={running ? handleStop : handleStart}>
+        {t(running ? 'settings.varin.tunnel.actions.stopTunnel' : 'settings.varin.tunnel.actions.startTunnel')}
+      </Btn>
+    }>{state === 'checking' ? <p role="status">{t('common.loading')}</p> : content}</AccessSettingsRow>;
+  }
+  return <SettingsSection title={title} divider info={<div className="space-y-1">
+    <p>{t('settings.varin.tunnel.description')}</p>
+    <p>{t('settings.varin.tunnel.note.serverSideEnforced')}</p>
+    <p>{t('settings.varin.tunnel.note.connectLinksOneTime')}</p>
+  </div>}>{content}</SettingsSection>;
 };

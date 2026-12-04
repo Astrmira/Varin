@@ -169,6 +169,7 @@ export function createPeerHost({ getIdentity, getLocalPort, authenticate }: {
       return Response.json({ candidates: attempt.candidates.splice(0), complete: attempt.complete });
     },
     revoke: (id: string) => closeDevice(id, true),
+    hasConnection: (id: string) => attempts.get(id)?.confirmed === true,
     revokeSource(source: string) {
       for (const [id, entry] of pending) {
         if (entry.source === source) { pending.delete(id); entry.controller.abort(); }

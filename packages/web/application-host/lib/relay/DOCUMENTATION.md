@@ -199,11 +199,13 @@ forwarded bytes, and refusals. `VARIN_RELAY_BUFFER_BYTES` controls the forwardin
 budget. SIGTERM drains current connections for up to `VARIN_RELAY_DRAIN_MS`
 (default 120 seconds).
 
-Under **Settings → Remote access → Relay nodes**, add a WSS address or an HTTPS
-directory, with the deployment access code where applicable. A `wss://` node needs
+Under **Settings → Remote access → Relay**, choose **Add node** to enter a WSS
+address or an HTTPS directory, with the deployment access code where applicable.
+The node list shows the attempt order, with the community relay last. Use a
+node's menu to verify, edit, reorder, or remove it. A `wss://` node needs
 a trusted TLS certificate matching the hostname or public IP in its address. The Host keeps
 access codes in its service credential store and excludes them from pairing
-links and status responses. Import and export are owner-only. Imports update
+links and status responses. Import and export are in the section menu and require ownership. Imports update
 an existing entry at the same address and append other entries.
 
 For deployments, `VARIN_RELAY_URL` and `VARIN_RELAY_DIRECTORY_URL` provide

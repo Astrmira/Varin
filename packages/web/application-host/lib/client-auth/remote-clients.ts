@@ -5,6 +5,7 @@ import type cryptoModule from 'node:crypto';
 import type fsPromisesModule from 'node:fs/promises';
 import type pathModule from 'node:path';
 import { createPrincipalStore, type PrincipalStore } from '../ui-auth/principals.js';
+import type { RemoteClientConnectionRoute } from '@varin/application-client';
 
 const STORE_VERSION = 3;
 const TOKEN_PREFIX = 'varin_client_';
@@ -42,6 +43,7 @@ interface RemoteClientRecord {
   id: string;
   label: string;
   lastTransport: ClientTransport | null;
+  lastRoute?: RemoteClientConnectionRoute | undefined;
   lastUsedAt: string | null;
   pairingId: string | null;
   profile: string;
@@ -64,6 +66,7 @@ interface RemoteClientRuntimeOptions {
   path: typeof pathModule;
   storePath: string;
   isRelayConnection?: (id: unknown) => boolean;
+  connectionRoute?: (request: RequestLike) => RemoteClientConnectionRoute;
 }
 
 interface ClientMutation<Result> {
@@ -94,6 +97,7 @@ interface CreateClientInput {
 
 interface RequestLike {
   headers?: Record<string, string | string[] | undefined>;
+  socket?: { remoteAddress?: string | undefined };
 }
 
 type PublicRemoteClient = Omit<RemoteClientRecord, 'dedupeKey' | 'tokenHash'>;
@@ -109,6 +113,15 @@ interface AuthenticatedClient {
 const asRecord = (value: unknown): Record<string, unknown> | null => (
   value && typeof value === 'object' && !Array.isArray(value) ? value as Record<string, unknown> : null
 );
+
+function readConnectionRoute(value: unknown): RemoteClientConnectionRoute | undefined {
+  const route = asRecord(value);
+  const kind = route?.kind;
+  if (kind === 'relay') return { kind, ...(typeof route?.name === 'string' && { name: route.name }) };
+  if (kind === 'direct' || kind === 'local' || kind === 'lan' || kind === 'public' || kind === 'peer' || kind === 'official') return { kind };
+}
+
+const routeName = (route?: RemoteClientConnectionRoute) => route?.kind === 'relay' ? route.name : undefined;
 
 export const FULL_CONTROL_CAPABILITIES = Object.freeze([
   'instance:read',
@@ -257,6 +270,7 @@ const createRuntime = ({
   crypto,
   storePath,
   isRelayConnection,
+  connectionRoute,
   clientStore: providedClientStore,
   principals = createPrincipalStore(path.join(path.dirname(storePath), 'ui-principals.json')),
 }: RemoteClientRuntimeOptions) => {
@@ -308,6 +322,7 @@ const createRuntime = ({
             usesRelay: client.usesRelay === true,
             connectionAccess: readConnectionAccess(client.connectionAccess, client.usesRelay === true),
             lastTransport: client.lastTransport === 'relay' || client.lastTransport === 'direct' ? client.lastTransport : null,
+            lastRoute: readConnectionRoute(client.lastRoute),
             ...normalizeMetadata(client),
           };
         });
@@ -336,7 +351,7 @@ const createRuntime = ({
     }));
   })();
   const readStore = async () => { await ready(); return snapshot; };
-  type Usage = { lastUsedAt: string; lastTransport: ClientTransport };
+  type Usage = { lastUsedAt: string; lastTransport: ClientTransport; lastRoute?: RemoteClientConnectionRoute | undefined };
   const pendingUsage = new Map<string, Usage>();
   let mutation: Promise<unknown> = Promise.resolve();
   let flushTimer: ReturnType<typeof setTimeout> | undefined;
@@ -408,6 +423,7 @@ const createRuntime = ({
     usesRelay: client.usesRelay === true,
     ...(client.connectionAccess ? { connectionAccess: client.connectionAccess } : {}),
     lastTransport: client.lastTransport ?? null,
+      ...(client.lastRoute && { lastRoute: client.lastRoute }),
     };
   }
 
@@ -569,14 +585,17 @@ const createRuntime = ({
     if (!client || closed) return null;
     if (req && isRelayConnection && client.connectionAccess?.scope === 'relay' && transport !== 'relay') return null;
     if (client.expiresAt && Date.parse(client.expiresAt) <= Date.now()) return null;
-    const now = Date.now();
-    const lastUsedAt = Date.parse(client.lastUsedAt || '');
-    if (!Number.isFinite(lastUsedAt)
-      || now - lastUsedAt >= LAST_USED_WRITE_INTERVAL_MS || client.lastTransport !== transport) {
-      const usage: Usage = { lastUsedAt: new Date(now).toISOString(), lastTransport: transport };
-      Object.assign(client, usage);
-      pendingUsage.set(tokenHash, usage);
-      scheduleUsage();
+    if (req) {
+      const now = Date.now();
+      const lastUsedAt = Date.parse(client.lastUsedAt || '');
+      const lastRoute = connectionRoute?.(req);
+      if (!Number.isFinite(lastUsedAt) || now - lastUsedAt >= LAST_USED_WRITE_INTERVAL_MS
+        || client.lastTransport !== transport || client.lastRoute?.kind !== lastRoute?.kind || routeName(client.lastRoute) !== routeName(lastRoute)) {
+        const usage: Usage = { lastUsedAt: new Date(now).toISOString(), lastTransport: transport, lastRoute };
+        Object.assign(client, usage);
+        pendingUsage.set(tokenHash, usage);
+        scheduleUsage();
+      }
     }
     return { ok: true, principalId: client.principalId, clientId: client.id, sessionToken: client.id, client: publicClient(client) };
   };

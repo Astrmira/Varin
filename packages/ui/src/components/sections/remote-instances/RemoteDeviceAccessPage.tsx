@@ -9,7 +9,9 @@ import { Icon } from '@/components/icon/Icon';
 import { toast } from '@/components/ui';
 import { Button } from '@/components/ui/button';
 import { Input } from '@/components/ui/input';
-import { Dialog, DialogContent, DialogDescription, DialogHeader, DialogTitle } from '@/components/ui/dialog';
+import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@/components/ui/select';
+import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from '@/components/ui/dialog';
+import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuSeparator, DropdownMenuTrigger } from '@/components/ui/dropdown-menu';
 import { useDeploymentPolicy } from '@/hooks/useDeploymentPolicy';
 import { useRuntimeAPIs } from '@/hooks/useRuntimeAPIs';
 import { copyTextToClipboard } from '@/lib/clipboard';
@@ -125,7 +127,7 @@ const resolvePairingServerUrl = async (): Promise<string> => {
   return `http://${address}:${port}`;
 };
 
-export function RemoteDeviceAccessPage({ intro }: { intro?: React.ReactNode }) {
+export function RemoteDeviceAccessPage({ intro, onRelayChange }: { intro?: React.ReactNode; onRelayChange?: () => void }) {
   const { t } = useI18n();
   const timeFormatPreference = useUIStore(state => state.timeFormatPreference);
   const { clientAuth } = useRuntimeAPIs();
@@ -137,18 +139,17 @@ export function RemoteDeviceAccessPage({ intro }: { intro?: React.ReactNode }) {
   const [remoteClientsLoading, setRemoteClientsLoading] = React.useState(false);
   const [rename, setRename] = React.useState<{ id: string; label: string } | null>(null);
   const [renaming, setRenaming] = React.useState(false);
-  const [deviceScope, setDeviceScope] = React.useState<{ id: string; label: string; scope: 'auto' | 'lan' | 'relay' }>();
+  const [deviceScope, setDeviceScope] = React.useState<{ id: string; label: string; scope: 'auto' | 'lan' | 'relay' | null; current: PairingScope }>();
   const [savingScope, setSavingScope] = React.useState(false);
+  const [revoke, setRevoke] = React.useState<RemoteClientRecord>();
+  const [revoking, setRevoking] = React.useState(false);
   const [remoteClientError, setRemoteClientError] = React.useState<string | null>(null);
   const [pairingUrl, setPairingUrl] = React.useState<string | null>(null);
   // The pairing session shown in the QR dialog; used to auto-close the dialog
   // once the device redeems it (the pairing leaves the pending list).
   const [createdPairingId, setCreatedPairingId] = React.useState<string | null>(null);
   const [pairingQrDataUrl, setPairingQrDataUrl] = React.useState<string | null>(null);
-  // "Add a device" dialog: a configure phase (name + transport + fallback) then a
-  // result phase (QR + link). The QR only ever shows inside this dialog.
   const [addDeviceOpen, setAddDeviceOpen] = React.useState(false);
-  const [addDevicePhase, setAddDevicePhase] = React.useState<'configure' | 'result'>('configure');
   const [addDeviceCreating, setAddDeviceCreating] = React.useState(false);
   const [addDeviceTransport, setAddDeviceTransport] = React.useState<PairingScope>('auto');
   const [pairingExpiry, setPairingExpiry] = React.useState<string>();
@@ -261,6 +262,8 @@ export function RemoteDeviceAccessPage({ intro }: { intro?: React.ReactNode }) {
 
   const createPairingLink = React.useCallback(async (options: PairingTransportOptions, scope: PairingScope, previous?: string | null) => {
     if (!clientAuth) return;
+    const generation = getRuntimeEndpointGeneration();
+    let unusedInvite: string | undefined;
     setRemoteClientError(null);
     setAddDeviceCreating(true);
     try {
@@ -277,6 +280,8 @@ export function RemoteDeviceAccessPage({ intro }: { intro?: React.ReactNode }) {
         includeDirect: resolvedScope !== 'relay' && Boolean(serverUrl),
         includeLanCandidates: (resolvedScope === 'auto' || resolvedScope === 'lan') && Boolean(options.lanReportedByHost && options.lanUrl),
       });
+      unusedInvite = pairing.id;
+      if (generation !== getRuntimeEndpointGeneration()) return;
       const candidates = server.candidates as PairingEndpointCandidate[];
       const encoded = encodePairingConnectionPayload(buildPairingConnectionPayload({
         pairingId: pairing.id,
@@ -292,10 +297,12 @@ export function RemoteDeviceAccessPage({ intro }: { intro?: React.ReactNode }) {
       const publicDirect = candidates.some(candidate => candidate.type === 'tunnel');
       const local = !lan && !relay && !publicDirect;
       const qr = local ? null : await QRCode.toDataURL(encoded, { width: 1024, margin: 2, errorCorrectionLevel: 'L' });
+      if (generation !== getRuntimeEndpointGeneration()) return;
       if (previous && !pairingExpired) {
         await clientAuth.cancelPairing(previous);
         setPairingRenewed(true);
       }
+      unusedInvite = undefined;
       setPairingUrl(encoded);
       setPairingQrDataUrl(qr);
       setCreatedPairingId(pairing.id);
@@ -303,10 +310,13 @@ export function RemoteDeviceAccessPage({ intro }: { intro?: React.ReactNode }) {
       setPairingExpired(false);
       if (lan) setPairingSummary(relay ? (publicDirect ? 'all' : 'lanRelay') : (publicDirect ? 'lanPublic' : 'lan'));
       else setPairingSummary(publicDirect ? (relay ? 'publicRelay' : 'public') : (relay ? 'relay' : 'local'));
-      setAddDevicePhase('result');
+      setAddDeviceTransport(scope);
       await loadRemoteClients({ silent: true });
     } catch (err) {
-      setRemoteClientError(err instanceof Error ? err.message : String(err));
+      if (generation === getRuntimeEndpointGeneration()) {
+        if (unusedInvite) void clientAuth.cancelPairing(unusedInvite).catch(() => {});
+        setRemoteClientError(err instanceof Error ? err.message : String(err));
+      }
     } finally {
       setAddDeviceCreating(false);
     }
@@ -323,7 +333,6 @@ export function RemoteDeviceAccessPage({ intro }: { intro?: React.ReactNode }) {
     setRemoteClientError(null);
     setTransportOptions(null);
     setAddDeviceTransport('auto');
-    setAddDevicePhase('result');
     setAddDeviceCreating(true);
     setAddDeviceOpen(true);
     const options = await resolveTransportOptions();
@@ -334,6 +343,7 @@ export function RemoteDeviceAccessPage({ intro }: { intro?: React.ReactNode }) {
   const revokeRemoteClient = React.useCallback(async (client: RemoteClientRecord) => {
     if (!clientAuth) return;
     const isLocalDesktopClient = isLocalHost && client.clientKind === 'desktop-local';
+    setRevoking(true);
     const generation = getRuntimeEndpointGeneration();
     const apiBaseUrl = getRuntimeApiBaseUrl();
     setRemoteClientError(null);
@@ -353,14 +363,16 @@ export function RemoteDeviceAccessPage({ intro }: { intro?: React.ReactNode }) {
           ? { ...entry, revokedAt: new Date().toISOString() }
           : entry));
         if (generation === getRuntimeEndpointGeneration()) {
+          setRevoke(undefined);
           await switchRuntimeEndpointSafely({ apiBaseUrl, clientToken: null, runtimeKey: 'local' });
         }
         return;
       }
+      setRevoke(undefined);
       await loadRemoteClients();
     } catch (err) {
       setRemoteClientError(err instanceof Error ? err.message : String(err));
-    }
+    } finally { setRevoking(false); }
   }, [clientAuth, isLocalHost, loadRemoteClients]);
 
   const purgeRevokedRemoteClients = React.useCallback(async () => {
@@ -379,7 +391,7 @@ export function RemoteDeviceAccessPage({ intro }: { intro?: React.ReactNode }) {
       {intro}
       {clientAuth && (
         <Section
-          title={t('settings.remoteInstances.clientAuth.title')}
+          title={t('settings.remoteAccess.devices')}
           titleAccessory={<Info>{t('settings.remoteInstances.clientAuth.description')}</Info>}
           item="remote-instances.client-auth"
           actions={<>
@@ -417,47 +429,49 @@ export function RemoteDeviceAccessPage({ intro }: { intro?: React.ReactNode }) {
                 const lastUsedMs = client.lastUsedAt ? Date.parse(client.lastUsedAt) : Number.NaN;
                 const isOnline = !client.revokedAt
                   && (isLocalDesktopClient || (Number.isFinite(lastUsedMs) && Date.now() - lastUsedMs < 90_000));
-                const statusText = client.revokedAt
-                  ? t('settings.remoteInstances.clientAuth.state.revoked')
-                  : isOnline
-                    ? (client.lastTransport === 'relay' && !isLocalDesktopClient
-                      ? t('settings.remoteInstances.clientAuth.state.connectedRelay')
-                      : t('settings.remoteInstances.clientAuth.state.connectedDirect'))
-                    : Number.isFinite(lastUsedMs)
-                      ? t('settings.remoteInstances.clientAuth.lastUsed', {
-                          date: formatDateTimeForPreference(lastUsedMs, timeFormatPreference, {
-                            month: 'short',
-                            day: 'numeric',
-                            hour: 'numeric',
-                            minute: '2-digit',
-                          }),
-                        })
-                      : t('settings.remoteInstances.clientAuth.neverUsed');
+                const route = client.lastRoute;
+                const kind = isLocalDesktopClient ? 'local' : route?.kind ?? (client.lastTransport === 'relay' ? 'relay' : 'direct');
+                const scope = client.connectionAccess?.scope ?? (client.usesRelay ? 'relay' : 'auto');
+                const canEditScope = showPairing && clientAuth.setClientConnectionScope && (client.clientKind === 'mobile' || client.clientKind === 'desktop');
+                const statusText = client.revokedAt ? t('settings.remoteInstances.clientAuth.state.revoked')
+                  : isOnline ? kind === 'relay' && route?.kind === 'relay' && route.name
+                    ? t('settings.remoteAccess.route.namedRelay', { name: route.name })
+                    : t(`settings.remoteAccess.route.${kind}`)
+                  : Number.isFinite(lastUsedMs)
+                    ? t('settings.remoteInstances.clientAuth.lastUsed', {
+                      date: formatDateTimeForPreference(lastUsedMs, timeFormatPreference, {
+                        month: 'short', day: 'numeric', hour: 'numeric', minute: '2-digit',
+                      }),
+                    })
+                    : t('settings.remoteInstances.clientAuth.neverUsed');
                 const platform = devicePlatformLabel(client.devicePlatform);
                 const icon = client.clientKind === 'mobile' ? 'smartphone' : client.clientKind === 'browser' ? 'global' : 'computer';
-                return <ObjectRow key={client.id} item={`client-access:${client.id}`} lead={<LeadIcon name={icon} />}
+                return <ObjectRow key={client.id} className="remote-access-row" item={`client-access:${client.id}`} lead={<LeadIcon name={icon} />}
                   title={<>
                     <span className="min-w-0">{client.label}</span>
                     {isLocalDesktopClient ? <Chip tiny>{t('settings.remoteInstances.clientAuth.state.thisDevice')}</Chip> : null}
+                    {scope !== 'auto' && <Chip tiny>{t(`settings.remoteInstances.clientAuth.addDevice.scope.${scope}`)}</Chip>}
                   </>}
                   description={<span className="inline-flex flex-wrap items-center gap-x-2">
                     <Dot state={isOnline ? 'ok' : 'off'} />
                     <span>{platform ? `${platform} · ${statusText}` : statusText}</span>
                   </span>}
-                  end={client.revokedAt ? null : <div className="flex items-center gap-1">
-                    {showPairing && clientAuth?.setClientConnectionScope && (client.clientKind === 'mobile' || client.clientKind === 'desktop')
-                      && <Btn kind="ghost" sm onClick={() => {
+                  end={client.revokedAt ? null : <DropdownMenu>
+                    <DropdownMenuTrigger asChild><Btn kind="ghost" sm icon="more" aria-label={t('settings.remoteAccess.actionsFor', { name: client.label })} /></DropdownMenuTrigger>
+                    <DropdownMenuContent align="end">
+                      {clientAuth.renameClient && <DropdownMenuItem onSelect={() => {
+                        setRemoteClientError(null); setRename({ id: client.id, label: client.label });
+                      }}>{t('settings.common.actions.rename')}</DropdownMenuItem>}
+                      {canEditScope && <DropdownMenuItem onSelect={() => {
                         setRemoteClientError(null);
-                        const scope = client.connectionAccess?.scope;
-                        setDeviceScope({ id: client.id, label: client.label, scope: scope === 'relay' || scope === 'auto' ? scope : !scope && client.usesRelay ? 'relay' : 'lan' });
-                      }}>{t('settings.remoteInstances.clientAuth.addDevice.range')}</Btn>}
-                    {clientAuth?.renameClient && <Btn kind="ghost" sm onClick={() => setRename({ id: client.id, label: client.label })}>
-                      {t('settings.common.actions.rename')}
-                    </Btn>}
-                    <Btn kind="ghost-danger" sm onClick={() => void revokeRemoteClient(client)}>
-                      {t('settings.remoteInstances.clientAuth.actions.revoke')}
-                    </Btn>
-                  </div>} />;
+                        setDeviceScope({ id: client.id, label: client.label, current: scope, scope: scope === 'local' || scope === 'public' ? null : scope });
+                      }}>{t('settings.remoteAccess.changeScope')}</DropdownMenuItem>}
+                      {(clientAuth.renameClient || canEditScope) && <DropdownMenuSeparator />}
+                      <DropdownMenuItem variant="destructive" onSelect={() => { setRemoteClientError(null); setRevoke(client); }}>
+                        {t('settings.remoteInstances.clientAuth.actions.revoke')}
+                      </DropdownMenuItem>
+                    </DropdownMenuContent>
+                  </DropdownMenu>} />;
               })}
             </>
           )}
@@ -471,7 +485,7 @@ export function RemoteDeviceAccessPage({ intro }: { intro?: React.ReactNode }) {
           </DialogHeader>
           <form className="space-y-3" onSubmit={async event => {
             event.preventDefault();
-            if (savingScope || !clientAuth?.setClientConnectionScope) return;
+            if (savingScope || !deviceScope.scope || !clientAuth?.setClientConnectionScope) return;
             const generation = getRuntimeEndpointGeneration();
             setSavingScope(true);
             setRemoteClientError(null);
@@ -482,13 +496,23 @@ export function RemoteDeviceAccessPage({ intro }: { intro?: React.ReactNode }) {
             } catch (cause) { setRemoteClientError(cause instanceof Error ? cause.message : String(cause)); }
             finally { setSavingScope(false); }
           }}>
-            <select aria-label={t('settings.remoteInstances.clientAuth.addDevice.range')}
-              className="h-9 w-full rounded-md border border-border bg-background px-2"
-              value={deviceScope.scope} onChange={event => setDeviceScope({ ...deviceScope, scope: event.target.value as 'auto' | 'lan' | 'relay' })}>
-              {(['auto', 'lan', 'relay'] as const).map(scope => <option key={scope} value={scope}>{t(`settings.remoteInstances.clientAuth.addDevice.scope.${scope}`)}</option>)}
-            </select>
+            {deviceScope.scope === null && <p className="typography-meta text-muted-foreground">
+              {t(`settings.remoteInstances.clientAuth.addDevice.scope.${deviceScope.current}`)}
+            </p>}
+            <fieldset className="grid gap-1" disabled={savingScope}>
+              <legend className="sr-only">{t('settings.remoteInstances.clientAuth.addDevice.range')}</legend>
+              {(['auto', 'lan', 'relay'] as const).map(scope => <label key={scope} className="flex cursor-pointer items-start gap-3 rounded-lg p-2 hover:bg-[var(--interactive-hover)]">
+                <input type="radio" name="device-scope" checked={deviceScope.scope === scope} className="mt-1 accent-primary"
+                  onChange={() => setDeviceScope({ ...deviceScope, scope })} />
+                <span><span className="block typography-ui-label">{t(`settings.remoteInstances.clientAuth.addDevice.scope.${scope}`)}</span>
+                  <span className="block typography-meta text-muted-foreground">{t(`settings.remoteAccess.scopeHelp.${scope}`)}</span></span>
+              </label>)}
+            </fieldset>
             {remoteClientError && <p role="alert" className="typography-meta text-[var(--status-error)]">{remoteClientError}</p>}
-            <div className="flex justify-end"><Button type="submit" disabled={savingScope}>{t('settings.common.actions.saveChanges')}</Button></div>
+            <DialogFooter>
+              <Button type="button" variant="outline" disabled={savingScope} onClick={() => setDeviceScope(undefined)}>{t('settings.common.actions.cancel')}</Button>
+              <Button type="submit" disabled={savingScope || !deviceScope.scope || deviceScope.scope === deviceScope.current}>{t('settings.common.actions.saveChanges')}</Button>
+            </DialogFooter>
           </form>
         </DialogContent>
       </Dialog>}
@@ -517,55 +541,60 @@ export function RemoteDeviceAccessPage({ intro }: { intro?: React.ReactNode }) {
           </form>
         </DialogContent>
       </Dialog>}
-      {showPairing && <Dialog open={addDeviceOpen} onOpenChange={setAddDeviceOpen}>
-        <DialogContent className={addDevicePhase === 'result' ? 'sm:max-w-lg' : 'sm:max-w-md'}>
+      {revoke && <Dialog open onOpenChange={open => { if (!open && !revoking) setRevoke(undefined); }}>
+        <DialogContent className="sk-layer">
           <DialogHeader>
-            <DialogTitle>{addDevicePhase === 'result' ? t('settings.remoteInstances.clientAuth.qrDialogTitle') : t('settings.remoteInstances.clientAuth.actions.addDevice')}</DialogTitle>
+            <DialogTitle>{t('settings.remoteAccess.revokeDevice', { name: revoke.label })}</DialogTitle>
+            <DialogDescription>{t('settings.remoteAccess.revokeHelp')}</DialogDescription>
+          </DialogHeader>
+          {remoteClientError && <Note kind="err">{remoteClientError}</Note>}
+          <DialogFooter>
+            <Button variant="outline" disabled={revoking} onClick={() => setRevoke(undefined)}>{t('settings.common.actions.cancel')}</Button>
+            <Button variant="destructive" disabled={revoking} onClick={() => void revokeRemoteClient(revoke)}>{t('settings.remoteInstances.clientAuth.actions.revoke')}</Button>
+          </DialogFooter>
+        </DialogContent>
+      </Dialog>}
+      {showPairing && <Dialog open={addDeviceOpen} onOpenChange={setAddDeviceOpen}>
+        <DialogContent className="sk-layer sm:max-w-md">
+          <DialogHeader>
+            <DialogTitle>{t('settings.remoteInstances.clientAuth.actions.addDevice')}</DialogTitle>
             <DialogDescription>{pairingExpired
               ? t('settings.remoteInstances.clientAuth.addDevice.expired')
-              : pairingSummary && addDevicePhase === 'result'
-                ? t(`settings.remoteInstances.clientAuth.addDevice.summary.${pairingSummary}`)
+              : pairingSummary ? t(`settings.remoteInstances.clientAuth.addDevice.summary.${pairingSummary}`)
                 : t('settings.remoteInstances.clientAuth.addDevice.subtitle')}</DialogDescription>
           </DialogHeader>
-          {addDevicePhase === 'configure' && transportOptions ? (
-            <form className="space-y-4" onSubmit={event => {
-              event.preventDefault();
-              void createPairingLink(transportOptions, addDeviceTransport, createdPairingId);
-            }}>
-              <label className="block space-y-1">
-                <span className="typography-ui-label">{t('settings.remoteInstances.clientAuth.addDevice.range')}</span>
-                <select className="h-9 w-full rounded-md border border-border bg-background px-2"
-                  value={addDeviceTransport} onChange={event => setAddDeviceTransport(event.target.value as PairingScope)}>
-                  {([
-                    ['auto', true], ['local', transportOptions.localUrl], ['lan', transportOptions.lanUrl],
-                    ['public', transportOptions.publicUrl], ['relay', transportOptions.relayAvailable],
-                  ] as const).filter(([, available]) => available).map(([scope]) => (
-                    <option key={scope} value={scope}>{t(`settings.remoteInstances.clientAuth.addDevice.scope.${scope}`)}</option>
-                  ))}
-                </select>
-              </label>
-              <div className="flex justify-end gap-2">
-                <Button type="button" variant="outline" size="xs" disabled={addDeviceCreating}
-                  onClick={() => setAddDevicePhase('result')}>{t('settings.common.actions.cancel')}</Button>
-                <Button type="submit" size="xs" disabled={addDeviceCreating}>{t('settings.remoteInstances.clientAuth.addDevice.create')}</Button>
-              </div>
-            </form>
-          ) : (
             <div className="space-y-3">
               {addDeviceCreating ? <p role="status" className="text-center typography-meta">{t('common.loading')}</p> : null}
-              {pairingQrDataUrl && !pairingExpired ? (
+              {pairingQrDataUrl && !pairingExpired && !addDeviceCreating ? (
                 <div className="flex justify-center">
-                  <img src={pairingQrDataUrl} alt={t('settings.remoteInstances.clientAuth.qrAlt')} className="w-full max-w-[420px] rounded-md bg-white p-4" />
+                  <img src={pairingQrDataUrl} alt={t('settings.remoteInstances.clientAuth.qrAlt')} className="aspect-square w-full max-w-[220px] rounded-lg bg-white p-2.5" />
                 </div>
               ) : null}
-              {pairingUrl && !pairingExpired ? (
+              {pairingUrl && !pairingExpired && !addDeviceCreating ? (
                 <PairingCopyRow value={pairingUrl} copyLabel={t('settings.remoteInstances.clientAuth.actions.copyLink')} />
               ) : null}
               {pairingRenewed && <p role="status" className="typography-meta text-muted-foreground">{t('settings.officialRelay.linkRenewed')}</p>}
-              {transportOptions?.relayEditable && (!transportOptions.relayAvailable || relayMissingFromInvite) && <Button type="button" variant="outline" size="xs"
-                onClick={() => setRelayNodeOpen(true)}>{t('settings.relayNodes.add')}</Button>}
-              {transportOptions?.officialRelayEnabled === false && (!transportOptions.relayAvailable || relayMissingFromInvite) && <Button type="button" variant="outline" size="xs" disabled={addDeviceCreating}
-                onClick={() => setRelayConsentOpen(true)}>{t('settings.officialRelay.enable')}</Button>}
+              {transportOptions && <div className="flex items-center justify-between gap-3">
+                <span className="typography-ui-label">{t('settings.remoteAccess.scope')}</span>
+                <Select value={addDeviceTransport} disabled={addDeviceCreating}
+                  onValueChange={scope => void createPairingLink(transportOptions, scope, createdPairingId)}>
+                  <SelectTrigger aria-label={t('settings.remoteAccess.scope')}><SelectValue /></SelectTrigger>
+                  <SelectContent align="end">
+                    {([
+                      ['auto', true], ['local', transportOptions.localUrl], ['lan', transportOptions.lanUrl],
+                      ['public', transportOptions.publicUrl], ['relay', transportOptions.relayAvailable],
+                    ] as const).map(([value, available]) => available && <SelectItem key={value} value={value}>
+                      {t(`settings.remoteInstances.clientAuth.addDevice.scope.${value}`)}
+                    </SelectItem>)}
+                  </SelectContent>
+                </Select>
+              </div>}
+              {transportOptions && !transportOptions.publicUrl && (!transportOptions.relayAvailable || relayMissingFromInvite)
+                && (transportOptions.relayEditable || transportOptions.officialRelayEnabled === false)
+                && <Note kind="warn" actions={<>
+                  {transportOptions.officialRelayEnabled === false && <Btn sm disabled={addDeviceCreating} onClick={() => setRelayConsentOpen(true)}>{t('settings.officialRelay.enable')}</Btn>}
+                  {transportOptions.relayEditable && <Btn sm disabled={addDeviceCreating} onClick={() => setRelayNodeOpen(true)}>{t('settings.relayNodes.add')}</Btn>}
+                </>}>{t(transportOptions.lanUrl ? 'settings.remoteAccess.pairLanOnly' : 'settings.remoteAccess.pairLocalOnly')}</Note>}
               {transportOptions?.relayAvailable && relayMissingFromInvite && !addDeviceCreating
                 && <p role="status" className="typography-meta text-muted-foreground">{t('settings.relayNodes.inviteFallback')}</p>}
               {transportOptions?.lanReportedByHost && transportOptions.lanUrl && (pairingSummary.startsWith('lan') || pairingSummary === 'all') && !pairingExpired ? (
@@ -575,8 +604,6 @@ export function RemoteDeviceAccessPage({ intro }: { intro?: React.ReactNode }) {
               ) : null}
               <div className="flex items-center justify-between gap-2">
                 <div className="flex items-center gap-2">
-                  {transportOptions && <Button variant="ghost" size="xs" disabled={addDeviceCreating}
-                    onClick={() => setAddDevicePhase('configure')}>{t('settings.remoteInstances.clientAuth.addDevice.range')}</Button>}
                   {(pairingExpired || !pairingUrl) && transportOptions && !addDeviceCreating && (
                     <Button variant="outline" size="xs" onClick={() => void createPairingLink(transportOptions, addDeviceTransport, createdPairingId)}>
                       {t('settings.remoteInstances.clientAuth.addDevice.refresh')}
@@ -586,25 +613,24 @@ export function RemoteDeviceAccessPage({ intro }: { intro?: React.ReactNode }) {
                 <Button type="button" size="xs" onClick={() => setAddDeviceOpen(false)}>{t('settings.remoteInstances.clientAuth.addDevice.done')}</Button>
               </div>
             </div>
-          )}
           <OfficialRelayNotice status={transportOptions?.officialRelayStatus} />
           {remoteClientError && <p role="alert" className="typography-meta text-[var(--status-error)]">{remoteClientError}</p>}
         </DialogContent>
+        {relayNodeOpen && <RelayNodeEditor onClose={() => setRelayNodeOpen(false)} onSaved={async () => {
+          onRelayChange?.();
+          const options = await resolveTransportOptions();
+          setTransportOptions(options);
+          await createPairingLink(options, addDeviceTransport, createdPairingId);
+        }} />}
+        {relayConsentOpen && <OfficialRelayConsentDialog onClose={() => setRelayConsentOpen(false)} onEnabled={status => {
+          onRelayChange?.();
+          if (!transportOptions) return;
+          const options = { ...transportOptions, officialRelayEnabled: status.enabled,
+            officialRelayStatus: status.officialRelayStatus, relayAvailable: status.relayAvailable };
+          setTransportOptions(options);
+          void createPairingLink(options, 'auto', createdPairingId);
+        }} />}
       </Dialog>}
-      {relayNodeOpen && <RelayNodeEditor onClose={() => setRelayNodeOpen(false)} onSaved={() => {
-        if (!transportOptions) return;
-        const options = { ...transportOptions, relayAvailable: true };
-        setTransportOptions(options);
-        void createPairingLink(options, addDeviceTransport, createdPairingId);
-      }} />}
-      {relayConsentOpen && <OfficialRelayConsentDialog onClose={() => setRelayConsentOpen(false)} onEnabled={status => {
-        if (!transportOptions) return;
-        const options = { ...transportOptions, officialRelayEnabled: status.enabled,
-          officialRelayStatus: status.officialRelayStatus, relayAvailable: status.relayAvailable };
-        setTransportOptions(options);
-        setAddDeviceTransport('auto');
-        void createPairingLink(options, 'auto', createdPairingId);
-      }} />}
     </SettingsPageLayout>
   );
 }

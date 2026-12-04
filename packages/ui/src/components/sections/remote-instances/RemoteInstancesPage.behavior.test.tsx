@@ -42,6 +42,14 @@ vi.mock('@/components/ui/button', () => ({ Button: ({ size: _size, variant: _var
 vi.mock('@/components/ui/input', () => ({ Input: (props: React.InputHTMLAttributes<HTMLInputElement>) => <input {...props} /> }));
 vi.mock('@/components/ui/dialog', () => ({ Dialog: ({ open, children }: React.PropsWithChildren<{ open: boolean }>) => open ? <aside>{children}</aside> : null,
   DialogContent: ({ children }: React.PropsWithChildren) => <div>{children}</div>, DialogHeader: ({ children }: React.PropsWithChildren) => <div>{children}</div>, DialogTitle: ({ children }: React.PropsWithChildren) => <h2>{children}</h2>, DialogDescription: ({ children }: React.PropsWithChildren) => <p>{children}</p>,
+  DialogFooter: ({ children }: React.PropsWithChildren) => <footer>{children}</footer>,
+}));
+vi.mock('@/components/ui/dropdown-menu', () => ({
+  DropdownMenu: ({ children }: React.PropsWithChildren) => <div>{children}</div>,
+  DropdownMenuTrigger: ({ children }: React.PropsWithChildren) => <>{children}</>,
+  DropdownMenuContent: ({ children }: React.PropsWithChildren) => <div>{children}</div>,
+  DropdownMenuItem: ({ children, onSelect }: React.PropsWithChildren<{ onSelect(): void }>) => <button onClick={onSelect}>{children}</button>,
+  DropdownMenuSeparator: () => <hr />,
 }));
 import { RemoteInstancesPage } from './RemoteInstancesPage';
 import { SshConnectionLogs } from './SshConnectionLogs';
@@ -63,6 +71,7 @@ beforeEach(() => {
   Object.defineProperty(window, 'location', { value: new URL('http://127.0.0.1:5181'), configurable: true });
   vi.stubGlobal('window', window); vi.stubGlobal('document', document); vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true);
   vi.stubGlobal('Element', window.Element);
+  vi.stubGlobal('HTMLElement', window.HTMLElement);
   vi.stubGlobal('requestAnimationFrame', () => 1); vi.stubGlobal('cancelAnimationFrame', () => {});
   container = document.createElement('div'); document.body.append(container); root = createRoot(container);
 });
@@ -222,6 +231,8 @@ it('revokes the selected Hostâ€™s desktop client without clearing this desktopâ€
   await act(async () => root.render(<RemoteInstancesPage view="access" />));
   expect(container.textContent).not.toContain('settings.remoteInstances.clientAuth.state.thisDevice');
   await act(async () => button('settings.remoteInstances.clientAuth.actions.revoke').click());
+  expect(revokeClient).not.toHaveBeenCalled();
+  await act(async () => container.querySelector<HTMLButtonElement>('aside footer button:last-child')!.click());
   expect(revokeClient).toHaveBeenCalledWith('remote-desktop');
   expect(container.textContent).not.toContain('Client IPC must not be used');
 });

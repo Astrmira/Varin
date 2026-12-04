@@ -76,6 +76,10 @@ export interface MobileAPI {
   sendTestPush(deviceId: string): Promise<MobileTestPushResult | null>;
 }
 
+export type RemoteClientConnectionRoute =
+  | { kind: 'local' | 'lan' | 'public' | 'peer' | 'official' | 'direct' }
+  | { kind: 'relay'; name?: string };
+
 export interface RemoteClientRecord {
   id: string;
   label: string;
@@ -98,6 +102,7 @@ export interface RemoteClientRecord {
   connectionAccess?: { scope: 'auto' | 'lan' | 'local' | 'public' | 'relay' };
   /** Transport that carried the device's most recent authenticated request. */
   lastTransport?: 'relay' | 'direct' | null;
+  lastRoute?: RemoteClientConnectionRoute;
 }
 
 // A pairing link that has been created but not yet redeemed by a device.

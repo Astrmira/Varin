@@ -339,7 +339,7 @@ import { createCloudflareTunnelProvider } from './lib/tunnels/providers/cloudfla
 import { createNgrokTunnelProvider } from './lib/tunnels/providers/ngrok.js';
 import { TUNNEL_MODE_MANAGED_LOCAL, TUNNEL_MODE_MANAGED_REMOTE, TUNNEL_MODE_QUICK, TUNNEL_PROVIDER_CLOUDFLARE, TunnelServiceError, normalizeOptionalPath, normalizeTunnelMode, normalizeTunnelProvider, normalizeTunnelStartRequest } from './lib/tunnels/types.js';
 import { createRequestSecurityRuntime } from './lib/security/request-security.js';
-import { getInvalidBindHostErrorMessage, getUnauthenticatedLanErrorMessage, isLoopbackBindHost, isNetworkExposedBindHost, isUnsafeUnauthenticatedLanAllowed, normalizeBindHost } from './lib/security/bind-host.js';
+import { getInvalidBindHostErrorMessage, getUnauthenticatedLanErrorMessage, isLocalNetworkAddress, isLoopbackBindHost, isNetworkExposedBindHost, isUnsafeUnauthenticatedLanAllowed, normalizeBindHost } from './lib/security/bind-host.js';
 import { getLanHostAddresses } from './lib/platform/lan-addresses.js';
 import { registerTtsRoutes } from './lib/tts/routes.js';
 import { detectSayTtsCapability } from './lib/tts/capability-runtime.js';
@@ -793,7 +793,17 @@ async function startHost(
   const clientSurfaceBridge = createClientSurfaceBridge({ writeSseEvent, isThreadLive: identity => isNativeThreadLive(identity) });
   let relayServiceInstance: ReturnType<typeof createRelayService> | null = null;
   const remoteClientAuthRuntime = createRemoteClientAuthRuntime({ fsPromises, path, crypto, storePath: REMOTE_CLIENTS_FILE_PATH,
-    isRelayConnection: id => relayServiceInstance?.isRelayConnection(id) === true });
+    isRelayConnection: id => relayServiceInstance?.isRelayConnection(id) === true,
+    connectionRoute(request) {
+      const relay = relayServiceInstance?.connectionRoute(request.headers?.['x-varin-relay-connection']);
+      if (relay) return relay;
+      if (getExternalIngress(request) || request.headers && tunnelAuthController.classifyRequestScope({ headers: request.headers, socket: request.socket }) === 'tunnel') {
+        return { kind: 'public' };
+      }
+      if (isLocalNetworkAddress(request.socket?.remoteAddress)) return { kind: 'lan' };
+      return { kind: 'direct' };
+    },
+  });
   resources.own("remoteClientAuthRuntime.dispose", () => remoteClientAuthRuntime.dispose());
   const clientPairingRuntime = createClientPairingRuntime({ fsPromises, path, crypto, storePath: CLIENT_PAIRING_SESSIONS_FILE_PATH, remoteClientAuthRuntime });
   let botCalendarScopes: () => Promise<Array<{ id: string; path: string }>> = async () => [];
