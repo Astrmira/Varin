@@ -176,6 +176,7 @@ fn dispatch_read(
                     &p.branch_id,
                     limit,
                     p.after_head_id.as_deref(),
+                    p.refresh_history_presentations.unwrap_or_default(),
                     &cancel,
                 )
                 .map_err(domain)?;

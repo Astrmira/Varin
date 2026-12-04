@@ -108,6 +108,10 @@ export function createThreadsHttpAPI(): ThreadsAPI {
       },
     },
     attachments: {
+      preview(identity, { ref }, signal) {
+        const query = new URLSearchParams({ ...identity, ref });
+        return attachmentRequest(`preview?${query}`, { method: 'GET' }, response => response.blob(), signal);
+      },
       upload: (identity, request, signal) => {
         const query = new URLSearchParams({ ...identity, key: request.key, filename: request.filename, mimeType: request.mimeType, byteLength: String(request.data.size) });
         return attachmentRequest(`upload?${query}`, { method: 'POST', headers: { 'Content-Type': 'application/octet-stream', Accept: 'application/json' }, body: request.data }, response => response.json(), signal);
@@ -255,6 +259,27 @@ export function createThreadsHttpAPI(): ThreadsAPI {
     cancelInput: (inputId, expectedRevision) => post('input/cancel', { inputId, expectedRevision }),
     sendInputNow: (inputId, expectedRevision, expectedRunId) => post('input/send-now', { inputId, expectedRevision, expectedRunId }),
     mediaRead: (input, signal) => post('media/read', input, signal),
+    async mediaContent(input, signal) {
+      const owner = getActiveHostSession().controller.signal;
+      const operation = signal ? AbortSignal.any([owner, signal]) : owner;
+      const response = await runtimeFetch('/api/threads/media/content', {
+        method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(input), signal: operation,
+      });
+      operation.throwIfAborted();
+      if (!response.ok) {
+        const error = await response.json().catch(() => undefined);
+        if ((response.status === 404 && !error?.code) || error?.code === 'media-preview-unavailable') return null;
+        return decodeResult<never>(response.status, error);
+      }
+      const expectedType = input.representation === 'preview' ? 'image/webp' : 'application/octet-stream';
+      if (response.headers.get('content-type')?.split(';', 1)[0] !== expectedType) {
+        await response.body?.cancel();
+        return null;
+      }
+      const blob = await response.blob();
+      operation.throwIfAborted();
+      return blob;
+    },
     historyPage: (identity, cursor, signal) => post('history/page', { ...identity, ...cursor }, signal),
     historyRuns: (identity, cursor, signal) => post('history/runs', { ...identity, ...cursor }, signal),
     historyRunPreview: (identity, cursor, signal) => post('history/run-preview', { ...identity, ...cursor }, signal),

@@ -3871,6 +3871,7 @@ export interface ThreadViewParams {
   branchId: string;
   historyLimit: number;
   afterHeadId?: string;
+  refreshHistoryPresentations?: boolean;
 }
 
 export interface ThreadInspectManyParams {

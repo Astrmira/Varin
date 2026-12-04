@@ -279,7 +279,7 @@ function evidenceLabel(evidence: FollowupLeafEvidence): string {
   if (evidence.kind === 'job_stopped') return `${evidence.binding.domain} · ${jobSubjectLabel(evidence.binding.subject)} · ${evidence.outcome} · effect ${evidence.effect} · receipt ${evidence.receipt_identity}`;
   return `Process stop · receipt ${evidence.receipt_identity} · epoch ${evidence.receipt_epoch}`;
 }
-function OccurrenceView({ occurrence, family, mediaRead, identity, target = identity, definitionExternalId, api, followupId }: { api: ThreadFollowupsAPI; followupId: string; occurrence: FollowupOccurrence; family?: ThreadFamilyAPI; mediaRead: ThreadsAPI['mediaRead']; identity: ThreadIdentity; target?: ThreadIdentity; definitionExternalId?: string | null }) {
+function OccurrenceView({ occurrence, family, mediaRead, mediaContent, identity, target = identity, definitionExternalId, api, followupId }: { api: ThreadFollowupsAPI; followupId: string; occurrence: FollowupOccurrence; family?: ThreadFamilyAPI; mediaRead: ThreadsAPI['mediaRead']; mediaContent?: ThreadsAPI['mediaContent']; identity: ThreadIdentity; target?: ThreadIdentity; definitionExternalId?: string | null }) {
   const { t } = useI18n();
   const [navigationError, setNavigationError] = React.useState('');
   const [readingRun, setReadingRun] = React.useState(false);
@@ -314,11 +314,11 @@ function OccurrenceView({ occurrence, family, mediaRead, identity, target = iden
     </>}
     {!externalId && family && delivery?.run_id && <>
       <Button size="sm" variant="ghost" aria-expanded={readingRun} onClick={() => setReadingRun(value => !value)}>{event ? t(readingRun ? 'arrangements.hideRun' : 'arrangements.viewRun') : readingRun ? 'Hide occurrence Run' : 'Read occurrence Run'}</Button>
-      {readingRun && <ThreadRunHistory api={family} mediaRead={mediaRead} identity={receiving} runId={delivery.run_id} />}
+      {readingRun && <ThreadRunHistory api={family} mediaRead={mediaRead} mediaContent={mediaContent} identity={receiving} runId={delivery.run_id} />}
     </>}
   </div>;
 }
-export function FollowupOccurrences({ api, family, mediaRead, identity, item }: { api: ThreadFollowupsAPI; family?: ThreadFamilyAPI; mediaRead: ThreadsAPI['mediaRead']; identity: ThreadIdentity; item: Followup }) {
+export function FollowupOccurrences({ api, family, mediaRead, mediaContent, identity, item }: { api: ThreadFollowupsAPI; family?: ThreadFamilyAPI; mediaRead: ThreadsAPI['mediaRead']; mediaContent?: ThreadsAPI['mediaContent']; identity: ThreadIdentity; item: Followup }) {
   const { t } = useI18n();
   const event = item.trigger.kind === 'plugin_event';
   const [open, setOpen] = React.useState(false);
@@ -345,7 +345,7 @@ export function FollowupOccurrences({ api, family, mediaRead, identity, item }: 
       {page && <>
         <p className="text-xs text-muted-foreground">{event ? t('arrangements.historySaved') : 'This is a saved page. Refresh to read current delivery states.'}</p>
         {page.occurrences.length === 0 && <p>{event ? t('arrangements.historyEmpty') : 'No occurrences in this page.'}</p>}
-        {page.occurrences.map(occurrence => <div key={occurrence.id} className="rounded border p-2"><OccurrenceView occurrence={occurrence} identity={identity} target={{ runtime: 'agent', threadId: item.thread_id, branchId: item.branch_id }} definitionExternalId={item.external_conversation_id} family={family} mediaRead={mediaRead} api={api} followupId={item.id} /></div>)}
+        {page.occurrences.map(occurrence => <div key={occurrence.id} className="rounded border p-2"><OccurrenceView occurrence={occurrence} identity={identity} target={{ runtime: 'agent', threadId: item.thread_id, branchId: item.branch_id }} definitionExternalId={item.external_conversation_id} family={family} mediaRead={mediaRead} mediaContent={mediaContent} api={api} followupId={item.id} /></div>)}
         {page.nextCursor !== null && <Button size="sm" variant="outline" disabled={loading} onClick={() => setRequest(value => ({ after: page.nextCursor!, previous: [...value.previous, value.after], revision: value.revision + 1 }))}>{event ? t('arrangements.historyNext') : 'Next occurrence page'}</Button>}
       </>}
       {request.previous.length > 0 && <Button size="sm" variant="ghost" disabled={loading} onClick={() => setRequest(value => ({ after: value.previous.at(-1), previous: value.previous.slice(0, -1), revision: value.revision + 1 }))}>{event ? t('arrangements.historyPrevious') : 'Previous occurrence page'}</Button>}
@@ -355,8 +355,8 @@ export function FollowupOccurrences({ api, family, mediaRead, identity, item }: 
 }
 
 /** Original definitions and delivery facts; no client timer or execution queue. */
-export function ThreadFollowups({ api, botId, family, mediaRead, research, identity, run, operations, followups, pending, act, cancelObservation, createOpen, onCreateOpenChange, onContentChange, focusId, focusToken, visibleArrangementIds, fixedDestination }: {
-  api: ThreadFollowupsAPI; botId?: string | null; family?: ThreadFamilyAPI; mediaRead: ThreadsAPI['mediaRead']; research?: ThreadResearchAPI; identity: ThreadIdentity; run?: Run; operations: Operation[]; followups: Followup[];
+export function ThreadFollowups({ api, botId, family, mediaRead, mediaContent, research, identity, run, operations, followups, pending, act, cancelObservation, createOpen, onCreateOpenChange, onContentChange, focusId, focusToken, visibleArrangementIds, fixedDestination }: {
+  api: ThreadFollowupsAPI; botId?: string | null; family?: ThreadFamilyAPI; mediaRead: ThreadsAPI['mediaRead']; mediaContent?: ThreadsAPI['mediaContent']; research?: ThreadResearchAPI; identity: ThreadIdentity; run?: Run; operations: Operation[]; followups: Followup[];
   focusId?: string; focusToken?: number; visibleArrangementIds?: Set<string>;
   fixedDestination?: string;
   createOpen?: boolean; onCreateOpenChange?(open: boolean): void;
@@ -518,7 +518,7 @@ export function ThreadFollowups({ api, botId, family, mediaRead, research, ident
       <Button variant="ghost" size="sm" disabled={pending} onClick={() => void discardRegistration(item)}>Cancel unconfirmed registration</Button>
     </div>)}
     <ThreadEventArrangements focusId={focusId} focusToken={focusToken} visibleArrangementIds={visibleArrangementIds} createOpen={createOpen} onCreateOpenChange={onCreateOpenChange} api={api} identity={identity} botId={botId} followups={followups} pending={pending} act={act} fixedDestination={fixedDestination}
-      records={item => <FollowupOccurrences api={api} family={family} mediaRead={mediaRead} identity={identity} item={item} />} />
+      records={item => <FollowupOccurrences api={api} family={family} mediaRead={mediaRead} mediaContent={mediaContent} identity={identity} item={item} />} />
     {pastCount > 0 && <Button variant="ghost" size="sm" aria-expanded={showPast} onClick={() => setShowPast(value => !value)}>
       <Icon name={showPast ? 'arrow-up-s' : 'arrow-down-s'} className="mr-1 size-3.5" />{t(showPast ? 'followups.hideHistory' : 'followups.history', { count: pastCount })}
     </Button>}
@@ -533,7 +533,7 @@ export function ThreadFollowups({ api, botId, family, mediaRead, research, ident
         {item.exhausted && !ended && <p className="text-muted-foreground">{t('followups.observationEnded')}</p>}
         <FollowupInstruction api={api} identity={identity} item={item} preview />
         <details className="space-y-2 text-muted-foreground"><summary className="cursor-pointer py-1">{t('followups.records')}</summary>
-        {item.occurrence ? <div aria-label="Latest follow-up occurrence"><p className="text-xs text-muted-foreground">{t('followups.records')}</p><OccurrenceView key={item.occurrence.id} occurrence={item.occurrence} identity={identity} family={family} mediaRead={mediaRead} api={api} followupId={item.id} /></div> : <p>{t(item.exhausted ? 'followups.ended' : 'followups.waiting')}</p>}
+        {item.occurrence ? <div aria-label="Latest follow-up occurrence"><p className="text-xs text-muted-foreground">{t('followups.records')}</p><OccurrenceView key={item.occurrence.id} occurrence={item.occurrence} identity={identity} family={family} mediaRead={mediaRead} mediaContent={mediaContent} api={api} followupId={item.id} /></div> : <p>{t(item.exhausted ? 'followups.ended' : 'followups.waiting')}</p>}
         <details className="text-xs text-muted-foreground"><summary className="cursor-pointer">{t('followups.details')}</summary>
         <p>{triggerLabel(item)}</p>
         {(item.trigger.kind === 'any' || item.trigger.kind === 'all') && <ul className="space-y-1 text-xs text-muted-foreground">
@@ -562,7 +562,7 @@ export function ThreadFollowups({ api, botId, family, mediaRead, research, ident
             {state.metric.status !== 'available' && <p>{metricRecoveryHint(state.metric.failure_code)}</p>}
           </div>;
         })}
-        <FollowupOccurrences api={api} family={family} mediaRead={mediaRead} identity={identity} item={item} />
+        <FollowupOccurrences api={api} family={family} mediaRead={mediaRead} mediaContent={mediaContent} identity={identity} item={item} />
         {item.observation && <div className="text-xs text-muted-foreground">Original Agent observation · {item.observation.state === 'exhausted' ? 'ended without triggering' : item.observation.state} · {item.observation.delivered ? 'result delivered' : item.observation.delivery_pending ? 'result awaiting delivery' : 'no result pending delivery'}{item.repeat === 'each' && ' · observes only the first occurrence; ending this observation does not withdraw repeating authorization'}
           {item.observation.state === 'waiting' && item.observation.delivery_pending && <Button variant="ghost" size="sm" disabled={pending} onClick={() => void cancelObservation(item.observation!.operation_id)}>End follow-up observation</Button>}
         </div>}

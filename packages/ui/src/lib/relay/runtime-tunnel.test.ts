@@ -1,8 +1,11 @@
 import { expect, test, vi } from 'vitest';
-import { activateRelayTunnel, deactivateRelayTunnel } from '@varin/application-client';
-import { adoptRelayTunnel, getActiveRelayDescriptor, getActiveRelayTunnel } from './runtime-tunnel';
+import { activateRelayTunnel, clearRuntimeAuthCredentialProvider, deactivateRelayTunnel, setRuntimeBearerToken } from '@varin/application-client';
+import { adoptRelayTunnel, getActiveRelayDescriptor, getActiveRelayTunnel, getRuntimeTunnelRoute } from './runtime-tunnel';
 import { registerRelayTransport } from './register-transport';
 import type { RelayTunnelClient } from './tunnel-client';
+import { tryPeerTunnel } from './peer-client';
+
+vi.mock('./peer-client', () => ({ tryPeerTunnel: vi.fn() }));
 
 test('the registered UI relay lifecycle exposes a detached public descriptor, never its one-time grant', () => {
   const descriptor = {
@@ -59,5 +62,44 @@ test('new requests use the replacement node while a request on the old node fini
   } finally {
     finishTransfer();
     deactivateRelayTunnel();
+  }
+});
+
+test('a transient peer failure waits for foreground before retrying and a successful upgrade retires the relay', async () => {
+  vi.useFakeTimers();
+  const page = Object.assign(new EventTarget(), { visibilityState: 'visible' });
+  vi.stubGlobal('document', page);
+  vi.stubGlobal('window', new EventTarget());
+  vi.stubGlobal('RTCPeerConnection', class {});
+  setRuntimeBearerToken('fixture-device');
+  const connection = () => ({
+    fetch: vi.fn(), openWebSocket: vi.fn(), getStatus: () => ({ state: 'connected' as const }),
+    subscribeStatus: () => () => {}, close: vi.fn(), retire: vi.fn(async () => {}),
+  });
+  const relay = connection(), peer = connection();
+  const attempt = vi.mocked(tryPeerTunnel);
+  attempt.mockResolvedValueOnce({ kind: 'retry' }).mockResolvedValueOnce({ kind: 'connected', tunnel: peer, route: 'peer' });
+  try {
+    adoptRelayTunnel({ relayUrl: 'wss://fixture.test/relay', serverId: 'fixture',
+      hostEncPubJwk: { kty: 'EC', crv: 'P-256', x: 'x', y: 'y' } }, relay);
+    await vi.advanceTimersByTimeAsync(0);
+    await vi.dynamicImportSettled();
+    expect(attempt).toHaveBeenCalledTimes(1);
+    expect(getActiveRelayTunnel()).toBe(relay);
+    page.visibilityState = 'hidden';
+    await vi.advanceTimersByTimeAsync(60_000);
+    expect(attempt).toHaveBeenCalledTimes(1);
+    page.visibilityState = 'visible';
+    page.dispatchEvent(new Event('visibilitychange'));
+    await vi.dynamicImportSettled();
+    expect(getActiveRelayTunnel()).toBe(peer);
+    expect(getRuntimeTunnelRoute()).toBe('peer');
+    expect(relay.retire).toHaveBeenCalledOnce();
+  } finally {
+    deactivateRelayTunnel();
+    clearRuntimeAuthCredentialProvider();
+    attempt.mockReset();
+    vi.unstubAllGlobals();
+    vi.useRealTimers();
   }
 });

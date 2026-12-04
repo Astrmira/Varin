@@ -4060,6 +4060,7 @@ pub(crate) struct ThreadViewParams {
     pub(crate) branch_id: String,
     pub(crate) history_limit: i64,
     pub(crate) after_head_id: Option<String>,
+    pub(crate) refresh_history_presentations: Option<bool>,
 }
 
 #[derive(Clone, Debug, Deserialize)]

@@ -142,6 +142,33 @@ async function startProjection(snapshot: ThreadsAPI['snapshot']) {
   return { projection, listener, progress, parts, report, publish, tools, toolProgress, activity };
 }
 
+it('updates retained usage across settlement and reconnect without reading the same history bodies', async () => {
+  const view = snapshotView();
+  view.historyPresentations = {};
+  view.historyPage.head = 'answer';
+  view.history = [{ id: 'answer', thread_id: identity.threadId, run_id: 'run', parent: null, source: 'assistant',
+    content: { text: 'Existing answer' }, provider: null }];
+  const receipt = { requestId: 'request', providerFamily: 'fixture', modelId: 'fixture',
+    usage: { measurement: 'actual' as const, inputTokens: 9, outputTokens: 16 } };
+  const snapshot = vi.fn<ThreadsAPI['snapshot']>().mockResolvedValueOnce(view)
+    .mockResolvedValue({ ...view, history: [], historyPage: { ...view.historyPage, afterHeadId: 'answer' },
+      historyPresentations: { answer: receipt } });
+  const h = await startProjection(snapshot);
+  try {
+    h.listener({ cursor: 7, thread_id: identity.threadId, branch_id: identity.branchId, subject: 'run', revision: 2, kind: 'inference.settled', data: {} });
+    await vi.advanceTimersByTimeAsync(0);
+    expect(snapshot).toHaveBeenLastCalledWith(identity, expect.any(AbortSignal), { afterHeadId: 'answer', refreshHistoryPresentations: true });
+    expect(h.publish.mock.lastCall?.[0].history).toEqual([{ ...view.history[0], modelRequest: receipt }]);
+    h.listener({ stream: 'resync', cursor: 7, reason: 'connection-lost' });
+    await vi.advanceTimersByTimeAsync(0);
+    expect(snapshot).toHaveBeenCalledTimes(2);
+    h.listener({ stream: 'resync', cursor: 7, reason: 'connection-restored' });
+    await vi.advanceTimersByTimeAsync(0);
+    expect(snapshot).toHaveBeenLastCalledWith(identity, expect.any(AbortSignal), { afterHeadId: 'answer', refreshHistoryPresentations: true });
+    expect(h.publish.mock.lastCall?.[0].history[0].content).toBe(view.history[0]!.content);
+  } finally { h.projection.close(); }
+});
+
 it('uses execution-side generation timing and clears it when a new request starts', async () => {
   const h = await startProjection(async () => snapshotView());
   const frame = delta(1, 'Hello');

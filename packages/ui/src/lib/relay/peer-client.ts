@@ -43,8 +43,11 @@ async function peerRoute(peer: RTCPeerConnection): Promise<'peer' | 'direct'> {
   return candidateTypes.some(type => type === 'srflx' || type === 'prflx') ? 'peer' : 'direct';
 }
 
-export async function tryPeerTunnel(relay: RelayTunnelClient, descriptor: RelayRuntimeDescriptor, token: string, signal: AbortSignal): Promise<{ tunnel: RelayTunnelClient; route: 'peer' | 'direct' } | null> {
-  if (typeof RTCPeerConnection === 'undefined' || !token) return null;
+type PeerAttempt = { kind: 'connected'; tunnel: RelayTunnelClient; route: 'peer' | 'direct' }
+  | { kind: 'retry' } | { kind: 'unavailable' };
+
+export async function tryPeerTunnel(relay: RelayTunnelClient, descriptor: RelayRuntimeDescriptor, token: string, signal: AbortSignal): Promise<PeerAttempt> {
+  if (typeof RTCPeerConnection === 'undefined' || !token) return { kind: 'unavailable' };
   const end = new AbortController();
   const timeout = setTimeout(() => end.abort(), PEER_NEGOTIATION_MS);
   const attemptSignal = AbortSignal.any([signal, end.signal]);
@@ -53,6 +56,10 @@ export async function tryPeerTunnel(relay: RelayTunnelClient, descriptor: RelayR
   const exchange = async (path: string, body?: object) => {
     const response = await signaling.fetch(path, { headers, signal: attemptSignal,
       ...(body ? { method: 'POST', body: JSON.stringify(body) } : {}) });
+    if (path === PEER_PATH && !body && [401, 403, 404].includes(response.status)) {
+      await response.body?.cancel();
+      return null;
+    }
     if (!response.ok) throw new Error(`Peer negotiation unavailable (${response.status})`);
     return response.json();
   };
@@ -61,7 +68,7 @@ export async function tryPeerTunnel(relay: RelayTunnelClient, descriptor: RelayR
   let path: string | undefined;
   let connected = false;
   try {
-    let capability: { stun?: string };
+    let capability: { stun?: string } | null;
     try { capability = await exchange(PEER_PATH); }
     catch (error) {
       if (attemptSignal.aborted || !(error instanceof RelayWireClosedError && error.code === 1013)) throw error;
@@ -70,7 +77,7 @@ export async function tryPeerTunnel(relay: RelayTunnelClient, descriptor: RelayR
       signaling = createRelayTunnelClient({ ...descriptor, relayUrl: url.toString() });
       capability = await exchange(PEER_PATH);
     }
-    if (!capability.stun) return null;
+    if (!capability?.stun) return { kind: 'unavailable' };
     peer = new RTCPeerConnection({ iceServers: [{ urls: capability.stun }] });
     const dc = peer.createDataChannel(PEER_CHANNEL_LABEL, { ordered: true });
     const wire = peerWire(peer, dc);
@@ -122,12 +129,12 @@ export async function tryPeerTunnel(relay: RelayTunnelClient, descriptor: RelayR
     } });
     tunnel = provingTunnel;
     const confirmation = await tunnel.fetch(`${path}/confirm`, { method: 'POST', headers, signal: attemptSignal });
-    if (!confirmation.ok) return null;
+    if (!confirmation.ok) return { kind: 'retry' };
     const proof = await confirmation.json() as { serverId?: string; attempt?: string };
-    if (proof.serverId !== descriptor.serverId || proof.attempt !== answer.attempt || attemptSignal.aborted) return null;
+    if (proof.serverId !== descriptor.serverId || proof.attempt !== answer.attempt || attemptSignal.aborted) return { kind: 'retry' };
     connected = true;
-    return { tunnel, route: await peerRoute(peer) };
-  } catch { return null; }
+    return { kind: 'connected', tunnel, route: await peerRoute(peer) };
+  } catch { return { kind: 'retry' }; }
   finally {
     clearTimeout(timeout);
     end.abort();

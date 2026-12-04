@@ -794,6 +794,7 @@ export const createRelayTunnelClient = (options: RelayTunnelClientOptions): Rela
       let responseDelivered = false;
       let finished = false;
       let bodyController: ReadableStreamDefaultController<Uint8Array> | null = null;
+      const acceptGzip = typeof DecompressionStream === 'function';
       let responseCredit = RESPONSE_WINDOW_BYTES;
       let flowControl = false;
       let uploadCredit = channel.httpFlowControl ? 0 : Infinity;
@@ -853,13 +854,14 @@ export const createRelayTunnelClient = (options: RelayTunnelClientOptions): Rela
             let head;
             try {
               head = decodeJsonPayload(payload, isHttpResponsePayload);
+              if (head.bodyEncoding && !acceptGzip) throw new Error('Unexpected response encoding');
             } catch (error) {
               sendAbort('malformed response head');
               finishError(toError(error));
               return;
             }
             flowControl = head.flowControl === true;
-            const nullBody = head.status === 204 || head.status === 205 || head.status === 304;
+            const nullBody = request.method === 'HEAD' || head.status === 204 || head.status === 205 || head.status === 304;
             let body: ReadableStream<Uint8Array> | null = null;
             if (!nullBody) {
               body = new ReadableStream<Uint8Array>({
@@ -883,7 +885,9 @@ export const createRelayTunnelClient = (options: RelayTunnelClientOptions): Rela
               }, { highWaterMark: RESPONSE_WINDOW_BYTES, size: bytes => bytes.byteLength });
             }
             responseDelivered = true;
-            resolve(new Response(body, { status: head.status, headers: head.headers }));
+            resolve(new Response(body && head.bodyEncoding
+              ? (body as ReadableStream<BufferSource>).pipeThrough(new DecompressionStream(head.bodyEncoding)) : body,
+              { status: head.status, headers: head.headers }));
             if (nullBody) {
               finished = true;
               cleanupStream();
@@ -935,6 +939,7 @@ export const createRelayTunnelClient = (options: RelayTunnelClientOptions): Rela
       const head: TunnelHttpRequestPayload = {
         responseWindow: RESPONSE_WINDOW_BYTES,
         requestFlowControl: channel.httpFlowControl,
+        ...(acceptGzip ? { acceptGzip: true } : {}),
         method: request.method,
         path: request.path,
         query: request.query,

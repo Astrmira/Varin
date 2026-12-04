@@ -289,11 +289,22 @@ stream while other requests continue. Uploads also await the encryption send cha
 The first data frame of each stream is sent immediately. Subsequent frames coalesce within the event
 loop by default; WebSocket input never waits for an operator-configured HTTP batching delay.
 
+A client with a streaming gzip decoder advertises `acceptGzip` on each HTTP request. The Host can
+mark a successful JSON or finite plain-text response with `bodyEncoding: "gzip"` and compress its
+body before encryption. Credits track bytes on the tunnel. The client decodes the body before
+exposing the response to the application. SSE, partial responses, and authentication responses use
+ordinary frames. Either endpoint can omit the optional field when talking to an older build.
+
 The E2EE and framing logic exists twice: TypeScript in `packages/ui/src/lib/relay/` (the client and normative reference) and a separate TypeScript implementation in this Host module. They **must stay byte-compatible** — a client encrypted by one must decrypt on the other. A cross-compatibility test (`cross-compat.test.ts`) imports the TS modules directly and exercises a full client ↔ Host exchange. Any change to the wire format, frame codec, handshake, or batching must update both sides and keep that test green.
 
 ## Runtime integration (client)
 
 Relay mode plugs into the existing client transport layer rather than a parallel path: `runtime-switch` activates the tunnel singleton, `runtime-fetch` routes runtime requests through it, `runtime-url`/`runtime-socket` yield tunnel-backed URLs and sockets, and `runtime-auth` mints the URL-scoped token through the tunnel. Direct-URL connections and the Electron realtime-proxy path are unaffected.
+
+The active relay keeps serving requests during peer negotiation. Transient peer failures schedule
+another attempt with backoff while the client is online and visible. The Host's capability check
+decides which pairings may use peer negotiation. After an upgrade, pending requests can finish on
+their original tunnel and resumable observations reconnect through their existing cursor.
 
 ### Adding a realtime endpoint
 

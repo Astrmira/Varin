@@ -15,7 +15,9 @@ let peerTunnel: RelayTunnelClient | null = null;
 let peerRoute: 'peer' | 'direct' | null = null;
 let negotiation: AbortController | null = null;
 let failover: AbortController | null = null;
-let tried: RelayTunnelClient | null = null;
+let unavailableFor: string | null = null;
+let peerRetryDelay = 0;
+let peerRetryTimer: ReturnType<typeof setTimeout> | undefined;
 let removePeerListener: (() => void) | undefined;
 let removeRelayListener: (() => void) | undefined;
 let failoverRoutes: RelayRuntimeDescriptor[] | null = null;
@@ -43,18 +45,44 @@ function drainTunnel(tunnel: RelayTunnelClient) {
   void tunnel.retire().finally(() => retiring.delete(tunnel));
 }
 
+function deferPeerUpgrade() {
+  peerRetryDelay = Math.min(peerRetryDelay ? peerRetryDelay * 2 : 20_000, 5 * 60_000);
+  peerRetryTimer = setTimeout(() => {
+    peerRetryTimer = undefined;
+    upgradeRoute();
+  }, peerRetryDelay);
+}
+
+function clearPeerRetry() {
+  clearTimeout(peerRetryTimer);
+  peerRetryTimer = undefined;
+  peerRetryDelay = 0;
+}
+
 function upgradeRoute() {
   const relay = activeTunnel;
   const descriptor = activeDescriptor;
   const token = getRuntimeBearerTokenSync();
-  if (!token || !relay || !descriptor || peerTunnel || negotiation || tried === relay || typeof RTCPeerConnection === 'undefined') return;
+  if (!token || !relay || !descriptor || peerTunnel || negotiation || peerRetryTimer || unavailableFor === token
+    || typeof RTCPeerConnection === 'undefined' || globalThis.document?.visibilityState === 'hidden' || globalThis.navigator?.onLine === false) return;
+  const status = relay.getStatus();
+  if (status.draining || status.state !== 'connected' && status.unavailable !== 'busy') return;
   const run = new AbortController();
   negotiation = run;
-  tried = relay;
   void import('./peer-client').then(({ tryPeerTunnel }) => tryPeerTunnel(relay, descriptor, token, run.signal)).then(result => {
-    if (!result) return;
+    if (result.kind !== 'connected') {
+      if (!run.signal.aborted && activeTunnel === relay) {
+        if (result.kind === 'unavailable') unavailableFor = token;
+        else deferPeerUpgrade();
+      }
+      return;
+    }
     const { tunnel: candidate, route } = result;
-    if (run.signal.aborted || activeTunnel !== relay || candidate.getStatus().state !== 'connected') { candidate.close(); return; }
+    if (run.signal.aborted || activeTunnel !== relay || token !== getRuntimeBearerTokenSync() || candidate.getStatus().state !== 'connected') {
+      candidate.close();
+      if (!run.signal.aborted && activeTunnel === relay) deferPeerUpgrade();
+      return;
+    }
     activeTunnel = peerTunnel = candidate;
     peerRoute = route;
     removePeerListener = candidate.subscribeStatus(({ state }) => {
@@ -63,23 +91,32 @@ function upgradeRoute() {
       peerTunnel = null;
       peerRoute = null;
       activeTunnel = createRelayTunnelClient(descriptor);
-      tried = activeTunnel; // Network change or explicit retry starts the next negotiation.
+      deferPeerUpgrade();
       watchRelay(activeTunnel);
       candidate.close();
       routeChanged();
     });
+    clearPeerRetry();
     drainTunnel(relay);
     routeChanged();
-  }, () => {}).finally(() => { if (negotiation === run) negotiation = null; });
+  }, () => {
+    if (!run.signal.aborted && activeTunnel === relay) deferPeerUpgrade();
+  }).finally(() => { if (negotiation === run) negotiation = null; });
 }
 
 export function retryPeerTunnel() {
   if (negotiation || peerTunnel) return;
-  tried = null;
+  unavailableFor = null;
+  clearPeerRetry();
   upgradeRoute();
 }
 
 function scheduleUpgrade() { queueMicrotask(upgradeRoute); }
+function watchPeerNetwork() {
+  if (typeof window === 'undefined') return;
+  window.addEventListener('online', retryPeerTunnel);
+  document.addEventListener('visibilitychange', upgradeRoute);
+}
 
 function replaceRelay(tunnel: RelayTunnelClient) {
   const descriptor = activeDescriptor;
@@ -115,18 +152,16 @@ function replaceRelay(tunnel: RelayTunnelClient) {
 
 function watchRelay(tunnel: RelayTunnelClient) {
   removeRelayListener?.();
-  let wasConnected = tunnel.getStatus().state === 'connected';
   let interrupted = false;
   removeRelayListener = tunnel.subscribeStatus(({ state, draining }) => {
     if (activeTunnel !== tunnel || peerTunnel) return;
-    if (state === 'reconnecting' && wasConnected && !negotiation) tried = null;
     if (state === 'connected' && !draining) {
-      wasConnected = true;
       scheduleUpgrade();
       if (interrupted) for (const listener of relayFailoverListeners) listener();
       interrupted = false;
     } else if (draining || state === 'reconnecting' || state === 'error') {
       interrupted = true;
+      if (!draining) scheduleUpgrade();
       if (!replaceRelay(tunnel)) for (const listener of relayFailoverListeners) listener();
     }
   });
@@ -172,7 +207,7 @@ export const activateRelayTunnel = (descriptor: RelayRuntimeDescriptor): RelayTu
   activeDescriptor = descriptor;
   activeTunnel = createRelayTunnelClient(descriptor);
   watchRelay(activeTunnel);
-  if (typeof window !== 'undefined') window.addEventListener('online', retryPeerTunnel);
+  watchPeerNetwork();
   scheduleUpgrade();
   routeChanged();
   return activeTunnel;
@@ -198,7 +233,8 @@ export const adoptRelayTunnel = (descriptor: RelayRuntimeDescriptor, client: Rel
     removeRelayListener = undefined;
     peerTunnel = null;
     peerRoute = null;
-    tried = null;
+    unavailableFor = null;
+    clearPeerRetry();
     const previous = activeTunnel;
     activeTunnel = client;
     drainTunnel(previous);
@@ -206,13 +242,16 @@ export const adoptRelayTunnel = (descriptor: RelayRuntimeDescriptor, client: Rel
   activeDescriptor = descriptor;
   activeTunnel = client;
   watchRelay(activeTunnel);
-  if (typeof window !== 'undefined') window.addEventListener('online', retryPeerTunnel);
+  watchPeerNetwork();
   scheduleUpgrade();
   routeChanged();
 };
 
 export const deactivateRelayTunnel = (): void => {
-  if (typeof window !== 'undefined') window.removeEventListener('online', retryPeerTunnel);
+  if (typeof window !== 'undefined') {
+    window.removeEventListener('online', retryPeerTunnel);
+    document.removeEventListener('visibilitychange', upgradeRoute);
+  }
   negotiation?.abort();
   negotiation = null;
   failover?.abort();
@@ -223,7 +262,8 @@ export const deactivateRelayTunnel = (): void => {
   removeRelayListener = undefined;
   peerTunnel = null;
   peerRoute = null;
-  tried = null;
+  unavailableFor = null;
+  clearPeerRetry();
   activeTunnel?.close();
   for (const tunnel of retiring) tunnel.close();
   retiring.clear();

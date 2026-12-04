@@ -23,6 +23,7 @@ import {
 interface HttpRequestPayload {
   responseWindow?: number;
   requestFlowControl?: boolean;
+  acceptGzip?: boolean;
   hasBody?: boolean;
   headers: Record<string, string>;
   method: string;
@@ -121,6 +122,15 @@ const STRIPPED_RESPONSE_HEADERS = new Set([
   'content-length',
   'content-encoding',
 ]);
+
+function canCompressResponse(path: string, response: Response): boolean {
+  if (!path.startsWith('/api/') || path.startsWith('/api/client-auth/') || !response.ok
+    || response.status === 206 || /\bno-transform\b/i.test(response.headers.get('cache-control') ?? '')) return false;
+  const type = response.headers.get('content-type')?.split(';', 1)[0]?.toLowerCase();
+  const length = response.headers.get('content-length');
+  if (length !== null && Number(length) < 1024) return false;
+  return type === 'application/json' || Boolean(type?.endsWith('+json')) || type === 'text/plain' && length !== null;
+}
 
 // v1 backpressure rule: pause reading the loopback source while the outbound
 // relay socket has more than this buffered.
@@ -268,9 +278,11 @@ export const createTunnelHost = ({ connectionId, getLocalPort, sendFrame, getBuf
   ): Promise<void> => {
     let response: Response;
     try {
+      const headers = buildRequestHeaders(request.headers, loopbackOrigin);
+      if (request.acceptGzip === true) headers['accept-encoding'] = 'identity';
       const init: RequestInit & { duplex?: 'half' } = {
         method,
-        headers: buildRequestHeaders(request.headers, loopbackOrigin),
+        headers,
         signal: stream.abort.signal,
         ...(body ? { body, duplex: 'half' } : {}),
       };
@@ -288,12 +300,15 @@ export const createTunnelHost = ({ connectionId, getLocalPort, sendFrame, getBuf
       if (STRIPPED_RESPONSE_HEADERS.has(name)) continue;
       responseHeaders[name] = value;
     }
+    const gzip = response.body !== null && request.acceptGzip === true && canCompressResponse(request.path, response);
     await sendJson(TunnelFrameType.HttpResponse, streamId, { status: response.status, headers: responseHeaders,
+      ...(gzip ? { bodyEncoding: 'gzip' } : {}),
       ...(stream.responseCredit === undefined ? {} : { flowControl: true }) });
 
     try {
-      if (response.body) {
-        for await (const chunk of response.body) {
+      const responseBody = gzip ? response.body?.pipeThrough(new CompressionStream('gzip'), { signal: stream.abort.signal }) : response.body;
+      if (responseBody) {
+        for await (const chunk of responseBody) {
           if (closed || stream.abort.signal.aborted) return;
           const bytes = chunk instanceof Uint8Array ? chunk : new Uint8Array(chunk);
           let offset = 0;

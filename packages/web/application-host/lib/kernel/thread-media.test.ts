@@ -1,4 +1,6 @@
 import { EventEmitter } from 'node:events';
+import { readFile } from 'node:fs/promises';
+import express from 'express';
 import type { Express, Request, RequestHandler, Response as ExpressResponse } from 'express';
 import { afterEach, expect, it, vi } from 'vitest';
 import { createThreadsHttpAPI, readThreadMedia, type ThreadIdentity } from '@varin/application-client';
@@ -19,6 +21,7 @@ const selection = { ...identity, holder, partIndex: 1, chunkIndex: 0, expectedCo
  * Only the final private RPC is controlled; this does not establish product socket transport
  * or duplicate Catalog's membership/epoch/content-integrity tests. */
 function fixture() {
+  let original: Buffer = Buffer.from([1, 2, 3]);
   let failure = false;
   let foreignChild = false;
   let beforeRead: ((signal: AbortSignal | undefined, method: string) => void) | undefined;
@@ -40,7 +43,10 @@ function fixture() {
     }
     expect(method).toBe('runtime.output.media.read');
     if (failure) throw new KernelClientError({ code: 'operation-error', message: 'operation error: conflict: original media identity changed' });
-    return { media, partIndex: Number(params.partIndex), chunkIndex: Number(params.chunkIndex), chunkCount: 1, totalBytes: 3, bytesBase64: 'AQID' } satisfies MediaReadChunk;
+    const chunkIndex = Number(params.chunkIndex);
+    const from = chunkIndex * 1024;
+    return { media, partIndex: Number(params.partIndex), chunkIndex, chunkCount: Math.ceil(original.length / 1024),
+      totalBytes: original.length, bytesBase64: original.subarray(from, from + 1024).toString('base64') } satisfies MediaReadChunk;
   });
   const runtime = new AgentRuntimeClient({ subscribeExit() {}, onToolReleased() {}, cancelRunPreparation() {}, unregisterCredentialOwner() {}, unregisterToolOwners() {}, releaseRunPolicyOwners() {}, releaseRunDriverOwner() {}, isRunDriverInvoking() { return false; }, agentRuntimeRequest: requests } as unknown as KernelClient);
   const adapter = new ThreadAdapter(runtime, { resolveModel: vi.fn(), rebindModel: vi.fn() }, vi.fn(), vi.fn());
@@ -71,10 +77,51 @@ function fixture() {
     });
     return Response.json(output ?? {}, { status });
   };
-  vi.stubGlobal('fetch', (url: string, init: RequestInit) => request(new URL(url, 'http://fixture.invalid').pathname, JSON.parse(String(init.body))));
-  return { api: createThreadsHttpAPI(), requests, request, fail: () => { failure = true; }, foreign: () => { foreignChild = true; }, before: (hook: typeof beforeRead) => { beforeRead = hook; } };
+  vi.stubGlobal('fetch', (url: string, init: RequestInit) => {
+    const path = new URL(url, 'http://fixture.invalid').pathname;
+    return path === '/api/threads/media/content' ? new Response(null, { status: 404 }) : request(path, JSON.parse(String(init.body)));
+  });
+  return { api: createThreadsHttpAPI(), adapter, requireAuth, requests, request,
+    setOriginal: (bytes: Buffer) => { original = bytes; },
+    fail: () => { failure = true; }, foreign: () => { foreignChild = true; }, before: (hook: typeof beforeRead) => { beforeRead = hook; } };
 }
 afterEach(() => vi.unstubAllGlobals());
+
+it('reads a small preview and streams the same authorized multipart original as binary', async () => {
+  const fetchHttp = globalThis.fetch;
+  const fixtureImage = await readFile(new URL('../../../../../.github/readme/assets/conversation-reading-en.png', import.meta.url));
+  const f = fixture();
+  f.setOriginal(fixtureImage);
+  const app = express();
+  app.use(express.json());
+  registerThreadRoutes(app, f.adapter, f.requireAuth);
+  const server = await new Promise<ReturnType<typeof app.listen>>(resolve => {
+    const listener = app.listen(0, '127.0.0.1', () => resolve(listener));
+  });
+  try {
+    const address = server.address();
+    if (!address || typeof address === 'string') throw new Error('Expected loopback port');
+    const endpoint = `http://127.0.0.1:${address.port}/api/threads/media/content`;
+    const { chunkIndex: _unused, ...input } = selection;
+    const read = (representation: string, authorization?: string) => fetchHttp(endpoint, {
+      method: 'POST', headers: { 'Content-Type': 'application/json', ...(authorization && { authorization }) },
+      body: JSON.stringify({ ...input, representation }),
+    });
+    expect((await read('preview')).status).toBe(401);
+    expect(f.requests).not.toHaveBeenCalled();
+    const preview = await read('preview', 'host-session');
+    expect(preview.headers.get('content-type')).toBe('image/webp');
+    expect((await preview.arrayBuffer()).byteLength).toBeLessThan(fixtureImage.length);
+    f.requests.mockClear();
+    const original = await read('original', 'host-session');
+    expect(original.headers.get('content-type')).toBe('application/octet-stream');
+    expect(Buffer.from(await original.arrayBuffer())).toEqual(fixtureImage);
+    expect(f.requests.mock.calls.filter(([method]) => method === 'runtime.thread.inspect')).toHaveLength(1);
+  } finally {
+    server.closeAllConnections();
+    await new Promise<void>(resolve => server.close(() => resolve()));
+  }
+});
 
 it('routes each original media holder unchanged through the authenticated public client and real Host owners', async () => {
   const f = fixture();
