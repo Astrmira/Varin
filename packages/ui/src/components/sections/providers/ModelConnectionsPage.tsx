@@ -325,15 +325,18 @@ function ModelConnectionsEditor({ host }: { host: number }) {
   const selectedModel = modelDetail && modelDetail.channelId === savedChannel?.id
     ? models.find(model => model.id === modelDetail.modelId) : undefined;
   const activeDetail = selectedModel ? modelDetail : null;
+  const wizardLabels = ['settings.models.chooseProvider', 'settings.models.connection', 'settings.models.chooseModels'] as const;
   const returnToModels = React.useCallback(() => {
     const focused = document.activeElement;
     if (focused instanceof HTMLElement && modelView.current?.contains(focused)) focused.blur();
     setModelDetail(null);
   }, []);
   const registerCatalogBack = shell.registerCatalogBack;
+  const mobileWizardBack = Boolean(shell.mobileLayout) && step === 2;
   React.useLayoutEffect(() => {
     if (activeDetail) return registerCatalogBack?.(returnToModels);
-  }, [activeDetail, registerCatalogBack, returnToModels]);
+    if (mobileWizardBack) return registerCatalogBack?.(() => setStep(1));
+  }, [activeDetail, mobileWizardBack, registerCatalogBack, returnToModels]);
   React.useLayoutEffect(() => {
     const previous = previousModelDetail.current;
     previousModelDetail.current = activeDetail;
@@ -341,7 +344,8 @@ function ModelConnectionsEditor({ host }: { host: number }) {
     if (activeDetail) {
       if (scroller) scroller.scrollTop = 0;
       serviceView.current?.removeAttribute('data-model-return');
-      modelView.current?.querySelector<HTMLElement>('[data-model-title]')?.focus({ preventScroll: true });
+      const title = modelView.current?.querySelector<HTMLElement>('[data-model-title]') ?? modelView.current?.closest('main')?.querySelector<HTMLElement>('.sk-mt');
+      title?.focus({ preventScroll: true });
       return;
     }
     if (!previous || previous.channelId !== selectedId) return;
@@ -362,6 +366,11 @@ function ModelConnectionsEditor({ host }: { host: number }) {
     setModelDetail({ channelId: savedChannel.id, modelId, scrollTop: scroller?.scrollTop });
   };
   const connectionValid = !invalidFields.size && Boolean(draft?.name.trim()) && authorization?.status !== 'pending';
+  const dockConnectionActions = Boolean(shell.mobileLayout && preview && type && step === null && !retrySelected);
+  const connectionActions = (placement: 'page' | 'inline') => <SettingsActionBar placement={placement} dirty={dirty} saving={activity === 'save'}
+    onSave={step === null ? () => save() : undefined}
+    onCancel={() => { if (savedChannel && step === null) choose(savedChannel); else { close(); shell.setCatalogStage('list'); } }}
+    saveDisabled={working || !connectionValid || step !== null} saveLabel={t('settings.models.save')} />;
   const connectionControls = preview && type && <ConnectionSettings draft={preview} type={type} busy={working} secret={secret} authorization={authorization} edit={edit} editConnection={editConnection} validity={validity}
     setSecret={value => { invalidateConnection(); setSecret(value); }} cancelAuthorization={cancelAuthorization} onSignIn={signIn}
     onSignOut={() => { void run('other', async () => { if (preview.authentication.kind === 'credential') await api.removeCredential(preview.authentication.reference); if (alive.current) edit({ authentication: { kind: 'credential', reference: '' } }); }); }}
@@ -384,7 +393,11 @@ function ModelConnectionsEditor({ host }: { host: number }) {
       return false;
     }
   };
-  return <Catalog title={t('settings.models.title')} description={t('settings.models.description')} scope={<SettingsScopeLabel kind="host" />}
+  const serviceTitle = (shell.mobileLayout && step === null ? savedChannel?.name : preview?.name) || type?.name || '';
+  const detailTitle = activeDetail && selectedModel ? selectedModel.name || selectedModel.id
+    : retrySelected ? t('settings.retry.title') : step !== null ? t(wizardLabels[step]) : serviceTitle || undefined;
+  return <Catalog title={t('settings.models.title')} detailTitle={detailTitle} description={t('settings.models.description')} scope={<SettingsScopeLabel kind="host" />}
+    dock={dockConnectionActions ? <div hidden={Boolean(activeDetail)}>{connectionActions('page')}</div> : undefined}
     filter={{ value: query, onChange: setQuery, placeholder: t('settings.models.filterServices') }}
     headActions={snapshot && <>
       <Button variant="ghost" size="icon" aria-label={t('settings.models.addChannel')} onClick={begin}><Icon name="add" className="size-4" /></Button>
@@ -418,25 +431,25 @@ function ModelConnectionsEditor({ host }: { host: number }) {
       {retrySelected ? <><ObjectHeader avatar={<Av><Icon name="refresh" className="size-4" /></Av>} title={t('settings.retry.title')} sub={t('settings.retry.description')} />
         {settings ? <RetrySettings value={settings.global.retry} disabled={false} api={api} onSave={saveRetry} standalone /> : !error ? <Loading /> : null}
       </> : snapshot && <>
-        {step !== null ? <div className="mb-6 flex items-center gap-3 typography-micro text-muted-foreground">{(['settings.models.chooseProvider', 'settings.models.connection', 'settings.models.chooseModels'] as const).map((key, index) => <React.Fragment key={key}>{index ? <Icon name="arrow-right-s" className="size-3" /> : null}<span aria-current={step === index ? 'step' : undefined} className={step === index ? 'text-foreground' : undefined}>{index + 1} · {t(key)}</span></React.Fragment>)}</div> : null}
+        {step !== null && !shell.mobileLayout ? <div className="mb-6 flex items-center gap-3 typography-micro text-muted-foreground">{wizardLabels.map((key, index) => <React.Fragment key={key}>{index ? <Icon name="arrow-right-s" className="size-3" /> : null}<span aria-current={step === index ? 'step' : undefined} className={step === index ? 'text-foreground' : undefined}>{index + 1} · {t(key)}</span></React.Fragment>)}</div> : null}
         {step === 0 ? <>
           <Input aria-label={t('settings.models.filterProviders')} placeholder={t('settings.models.filterProviders')} value={providerQuery} onChange={event => setProviderQuery(event.target.value)} className="mb-5" />
           <div className="grid gap-3 @xl:grid-cols-2">{snapshot.types.filter(type => `${type.name} ${type.id}`.toLowerCase().includes(providerQuery.toLowerCase())).map(type => <button key={type.id} type="button" onClick={() => selectType(type.id)} className="flex items-center gap-3 rounded-xl border border-border/60 p-4 text-left transition-colors hover:bg-interactive-hover"><ProviderLogo providerId={type.id} className="size-6 shrink-0" /><span className="min-w-0 flex-1"><span className="block typography-ui-label">{type.name}</span><span className="mt-1 block truncate typography-micro text-muted-foreground" title={type.defaultBaseUrl}>{type.defaultBaseUrl ? providerEndpoint(type.defaultBaseUrl) : t('settings.models.customEndpoint')}</span>{accountSignInProviders(type).length ? <span className="mt-2 inline-block rounded bg-muted px-1.5 py-0.5 typography-micro text-muted-foreground">{t('settings.models.accountSignIn')}</span> : null}</span></button>)}</div>
         </> : null}
         {preview && type && step !== 0 ? <div ref={serviceView} hidden={Boolean(activeDetail)} key={`${preview.id}:${editorGeneration}`}>
-          <ObjectHeader avatar={<Av><ProviderLogo providerId={type.id} className="size-6" /></Av>} title={preview.name || type.name} sub={type.name}
+          <ObjectHeader avatar={<Av><ProviderLogo providerId={type.id} className="size-6" /></Av>} title={serviceTitle} sub={type.name}
             actions={step === null ? <><Switch aria-label={t('settings.models.enabled')} checked={channel!.enabled} onCheckedChange={enabled => { void mutateChannel(channel => ({ ...channel, enabled })); }} /><DropdownMenu><DropdownMenuTrigger render={<Button variant="ghost" size="icon" aria-label={t('settings.models.serviceActions')} />}><Icon name="more" className="size-4" /></DropdownMenuTrigger><DropdownMenuContent align="end"><DropdownMenuItem onClick={remove}>{t('settings.models.removeService')}</DropdownMenuItem></DropdownMenuContent></DropdownMenu></> : null} />
-          <div hidden={step === 2}><Section title={t('settings.models.connection')} description={t('settings.models.connectionDraft')}>
-            <div className="sk-pad">{connectionControls}</div>
+          <div hidden={step === 2}><Section title={t('settings.models.connection')} description={t('settings.models.connectionDraft')} raw={Boolean(shell.mobileLayout)}>
+            <div className={shell.mobileLayout ? undefined : 'sk-pad'}>{connectionControls}</div>
             <div className="sk-pad flex flex-wrap items-center gap-3"><Button variant="outline" disabled={working || !connectionValid} aria-busy={activity === 'test'} onClick={() => { if (step === 1 && !type.discovery) setStep(2); else void testConnection().then(ok => { if (ok && step === 1) setStep(2); }); }}><Icon name={activity === 'test' ? 'loader-4' : 'play'} className={cn('size-3.5', activity === 'test' && 'animate-spin')} />{t(step === 1 ? type.discovery ? 'settings.models.connectAndDiscover' : 'settings.models.chooseModels' : 'settings.models.testConnection')}</Button>
               {step === 1 ? <Button variant="ghost" disabled={working || !connectionValid} onClick={() => setStep(2)}>{t('settings.models.skipValidation')}</Button> : null}
               {connectionResult ? <span role="status" className="typography-micro text-muted-foreground">{connectionResult}</span> : null}
             </div>
             {connectionFailure ? <Note kind="err" inPanel>{connectionFailure}</Note> : null}
-            <SettingsActionBar placement="inline" dirty={dirty} saving={activity === 'save'} onSave={step === null ? () => save() : undefined} onCancel={() => { if (savedChannel && step === null) choose(savedChannel); else { close(); shell.setCatalogStage('list'); } }} saveDisabled={working || !connectionValid || step !== null} saveLabel={t('settings.models.save')} />
+            {!dockConnectionActions && connectionActions('inline')}
           </Section></div>
           {step === 2 && connectionFailure ? <Note kind="err">{connectionFailure}</Note> : null}
-          {step === 2 ? <><Button variant="ghost" size="sm" className="mb-4" disabled={working} onClick={() => setStep(1)}><Icon name="arrow-left-s" className="size-4" />{t('settings.models.connection')}</Button><ModelPicker available={modelCandidates(type, candidates)} initialIds={type.defaultModelIds} busy={working || saving} allowEmpty confirmLabel={t('settings.models.addChannel')} onConfirm={entries => { void save(entries); }} /></> : null}
+          {step === 2 ? <>{!shell.mobileLayout && <Button variant="ghost" size="sm" className="mb-4" disabled={working} onClick={() => setStep(1)}><Icon name="arrow-left-s" className="size-4" />{t('settings.models.connection')}</Button>}<ModelPicker available={modelCandidates(type, candidates)} initialIds={type.defaultModelIds} busy={working || saving} allowEmpty confirmLabel={t('settings.models.addChannel')} onConfirm={entries => { void save(entries); }} /></> : null}
           {step === null ? <>
             <ModelSelection active={!activeDetail} models={models} type={type} candidates={candidates} busy={working || saving} discovering={activity === 'discover'} discovery={modelDiscovery} usages={usages} onConfigure={openModel}
               onToggle={(id, enabled) => { void mutateModels(models => models.map(model => model.id === id ? { ...model, enabled } : model)); }}

@@ -1,14 +1,22 @@
 /* Settings shell context: layout mode, catalog list/detail stage on narrow screens, and navigation between pages. */
 import React from 'react';
+import type { I18nKey } from '@/lib/i18n';
 import type { RecentPointer } from '@/lib/motion/pointer';
 
 export type SettingsLayout = 'desktop' | 'narrow' | 'phone';
 export type CatalogStage = 'list' | 'detail';
+export type MobileSettingsLayout = 'phone' | 'tablet';
 
 export interface SettingsShellValue {
   layout: SettingsLayout;
+  mobileLayout?: MobileSettingsLayout;
+  headerTitle?: string;
+  panel?: string;
+  panelTarget?: HTMLElement | null;
+  openPanel?(id: string, titleKey: I18nKey, trigger: HTMLButtonElement): void;
   catalogStage: CatalogStage;
   setCatalogStage(stage: CatalogStage): void;
+  setCatalogTitle?(title: string | undefined): void;
   /** Let a catalog detail return to its parent before the shell returns to the catalog list. */
   registerCatalogBack?(back: () => void): () => void;
   /** Open another settings page; `item` scrolls to and highlights a [data-settings-item]. `select` is passed to catalog pages. */

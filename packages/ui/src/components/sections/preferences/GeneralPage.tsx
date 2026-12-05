@@ -9,13 +9,15 @@ import { usePwaDetection } from '@/hooks/usePwaDetection';
 import { DEFAULT_PWA_INSTALL_NAME, usePwaInstallPreferences } from '@/hooks/usePwaInstallPreferences';
 import { supportsMobileKeyboardResizeContent, type MobileKeyboardMode } from '@/lib/mobileKeyboardMode';
 import { getStoredMobileLayoutPreference, setStoredMobileLayoutPreference, type MobileLayoutPreference } from '@/lib/mobileLayoutPreference';
-import { After, Btn, Chip, CommitField, Page, Row, Section, Seg, Select, Sw, UnitBar } from '@/components/sections/shared/kit';
+import { After, Btn, Chip, CommitField, Page, Row, Section, Seg, Select, Sw, UnitBar, useSettingsShell } from '@/components/sections/shared/kit';
+import { MobileSettingChoice } from '@/components/sections/shared/MobileSettingChoice';
 import { SettingsScopeLabel } from '@/components/sections/shared/SettingsScope';
 import { useDesktopNetwork } from '@/components/sections/varin/useDesktopNetwork';
 
 /** 通用: language and time formats, how the app starts and how it is installed. */
 export function GeneralPage() {
   const { t, locale, locales, setLocale, label } = useI18n();
+  const { mobileLayout: mobileSettings } = useSettingsShell();
   const { isMobile } = useDeviceInfo();
   const { browserTab } = usePwaDetection();
   const timeFormat = useUIStore(state => state.timeFormatPreference);
@@ -36,21 +38,32 @@ export function GeneralPage() {
 
   const desktopTag = <Chip tiny>{t('settings.kit.desktopOnly')}</Chip>;
   const startup = desktop.isLocalDesktop && (desktop.launchAtLoginSupported || desktop.minimizeToTraySupported || desktop.isMacDesktop);
+  const languageKey = 'settings.appearance.language.label';
+  const clockKey = 'settings.varin.visual.field.timeFormat';
+  const weekKey = 'settings.general.weekStart';
+  const languages = locales.map(value => ({ value, label: label(value), text: label(value) }));
+  const clocks = [{ value: 'auto', label: t('settings.kit.auto') }, { value: '24h', label: t('settings.general.clock24') }, { value: '12h', label: t('settings.general.clock12') }] as const;
+  const weeks = [{ value: 'auto', label: t('settings.kit.auto') }, { value: 'monday', label: t('settings.varin.visual.option.weekStart.monday.label') }, { value: 'sunday', label: t('settings.varin.visual.option.weekStart.sunday.label') }] as const;
+  const changeLanguage = (value: Locale) => { setLocale(value); reportSettingsSaveState(readStoredLocale() === value ? 'saved' : 'error'); };
+  const changeClock = (value: typeof timeFormat) => { setTimeFormat(value); void updateDesktopSettings({ timeFormatPreference: value }); };
+  const changeWeek = (value: typeof weekStart) => { setWeekStart(value); void updateDesktopSettings({ weekStartPreference: value }); };
   return <Page title={t('settings.page.general.title')} description={t('settings.general.description')} scope={<SettingsScopeLabel kind="mixed" />}>
     <Section title={t('settings.general.region')} after={<After>{t('settings.general.regionScope')}</After>}>
-      <Row label={t('settings.appearance.language.label')} item="appearance.language">
-        <Select value={locale} label={t('settings.appearance.language.select')}
-          options={locales.map(value => ({ value, label: label(value), text: label(value) }))}
-          onChange={(value) => { setLocale(value as Locale); reportSettingsSaveState(readStoredLocale() === value ? 'saved' : 'error'); }} />
-      </Row>
-      <Row label={t('settings.varin.visual.field.timeFormat')} item="appearance.time-format">
-        <Seg value={timeFormat} label={t('settings.varin.visual.field.timeFormat')} onChange={(value) => { setTimeFormat(value); void updateDesktopSettings({ timeFormatPreference: value }); }}
-          options={[{ value: 'auto', label: t('settings.kit.auto') }, { value: '24h', label: t('settings.general.clock24') }, { value: '12h', label: t('settings.general.clock12') }]} />
-      </Row>
-      <Row label={t('settings.general.weekStart')} item="appearance.week-start">
-        <Seg value={weekStart} label={t('settings.general.weekStart')} onChange={(value) => { setWeekStart(value); void updateDesktopSettings({ weekStartPreference: value }); }}
-          options={[{ value: 'auto', label: t('settings.kit.auto') }, { value: 'monday', label: t('settings.varin.visual.option.weekStart.monday.label') }, { value: 'sunday', label: t('settings.varin.visual.option.weekStart.sunday.label') }]} />
-      </Row>
+      {mobileSettings ? <>
+        <MobileSettingChoice id="appearance.language" titleKey={languageKey} value={locale} options={languages} onChange={changeLanguage} />
+        <MobileSettingChoice id="appearance.time-format" titleKey={clockKey} value={timeFormat} options={clocks} onChange={changeClock} />
+        <MobileSettingChoice id="appearance.week-start" titleKey={weekKey} value={weekStart} options={weeks} onChange={changeWeek} />
+      </> : <>
+        <Row label={t(languageKey)} item="appearance.language">
+          <Select value={locale} label={t('settings.appearance.language.select')} options={languages} onChange={value => changeLanguage(value as Locale)} />
+        </Row>
+        <Row label={t(clockKey)} item="appearance.time-format">
+          <Seg value={timeFormat} label={t(clockKey)} onChange={changeClock} options={clocks} />
+        </Row>
+        <Row label={t(weekKey)} item="appearance.week-start">
+          <Seg value={weekStart} label={t(weekKey)} onChange={changeWeek} options={weeks} />
+        </Row>
+      </>}
     </Section>
 
     {startup ? <Section title={t('settings.general.startup')}>

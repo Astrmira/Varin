@@ -1,6 +1,5 @@
 import React from 'react';
 import { useMobileLayoutInfo, useMobileLayoutRootAttributes } from '@/lib/mobileLayoutTier';
-import { activationPoint } from '@/lib/motion/pointer';
 import { Icon } from '@/components/icon/Icon';
 import { useWorkbenchShellActive } from '@/lib/workbench/shell-activity';
 import { useI18n } from '@/lib/i18n';
@@ -40,6 +39,10 @@ export function MobileWorkspaceFrame({ scope, conversationKey, identity, directo
   const settings = useSettingsTransition(active, 'page');
   const schedulePageOpen = useUIStore(state => state.isScheduledTasksDialogOpen && Boolean(state.scheduledTasksConversation?.botPage));
   const settingsBack = React.useRef<(() => void) | null>(null);
+  const backFromSettings = () => {
+    if (settingsBack.current) settingsBack.current();
+    else requestSettingsNavigation(() => settings.close());
+  };
   const host = useThreadStore(s => s.hostKey);
   const { page, navigate } = useMobilePageNavigation(JSON.stringify([host, scope]), active && !settings.open, conversationKey);
   const list = page.kind === 'directory';
@@ -57,7 +60,7 @@ export function MobileWorkspaceFrame({ scope, conversationKey, identity, directo
     lastFocus.current = detailFocus;
   }, [detailFocus, setPanel, active]);
   useNativeAndroidBackButton(active, () => {
-    if (settings.open) { if (settingsBack.current) settingsBack.current(); else requestSettingsNavigation(() => settings.close()); return true; }
+    if (settings.open) { backFromSettings(); return true; }
     if (beforeBack?.()) return true;
     const ui = useUIStore.getState();
     if (ui.isScheduledTasksDialogOpen || ui.isArchivePageOpen || ui.worktreesPageProjectId || ui.isMultiRunLauncherOpen) { ui.closeMainSurfaces(); return true; }
@@ -89,10 +92,8 @@ export function MobileWorkspaceFrame({ scope, conversationKey, identity, directo
       <ErrorBoundary><MobileTaskSurfaces group={scheduledGroup} /></ErrorBoundary>
     </div>
     {settings.open && <div className="mobile-workspace-settings">
-      {wide && <button className="mobile-page-action" aria-label={t('settings.view.actions.closeSettings')} data-varin-settings-origin="return"
-        onClick={event => { const point = activationPoint(event); requestSettingsNavigation(() => settings.close(point)); }}><Icon name="arrow-left" className="size-5" /></button>}
       <div className="min-h-0 flex-1"><ErrorBoundary><WorkbenchReplacement target={WORKBENCH_REPLACEMENT_TARGETS.settings}
-      fallback={<React.Suspense fallback={null}><SettingsView forceMobile={!wide} initialMobileStage={initialSettingsStage} backActionRef={settingsBack}
+      fallback={<React.Suspense fallback={null}><SettingsView mobileLayout={wide ? 'tablet' : 'phone'} initialMobileStage={initialSettingsStage} backActionRef={settingsBack}
         onClose={settings.close} /></React.Suspense>} /></ErrorBoundary></div></div>}
     {settings.layer}
   </div></MobilePageContext.Provider>;

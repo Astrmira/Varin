@@ -5,7 +5,7 @@ import { useI18n } from '@/lib/i18n';
 import { useMotionLevel } from '@/hooks/usePrefersReducedMotion';
 import './mobile-conversation.css';
 import { MobilePaneDivider } from './MobilePaneDivider';
-import { shouldCommitSwipe, SWIPE_DECIDE_PX, SWIPE_MAX_OFF_AXIS_RATIO } from '@/apps/edgeSwipe';
+import { useMobileEdgeBack } from './useMobileEdgeBack';
 
 export function MobileBackButton({ onClick, label }: { onClick(): void; label?: string }) {
   const { t } = useI18n();
@@ -18,27 +18,9 @@ function DetailPage({ title, close, actions, children, sideBySide }: { title: st
   const level = useMotionLevel();
   const present = useIsPresent();
   const back = React.useRef<HTMLDivElement>(null);
-  const swipe = React.useRef<{ id: number; x: number; y: number; time: number; toward: 1 | -1 } | undefined>(undefined);
+  const swipe = useMobileEdgeBack(!sideBySide && present, close);
   React.useLayoutEffect(() => { back.current?.querySelector('button')?.focus({ preventScroll: true }); }, []);
-  return <motion.section className="mobile-detail-page" aria-label={title} inert={!present}
-    onTouchStart={event => {
-      swipe.current = undefined;
-      if (sideBySide || event.touches.length !== 1 || (event.target as Element).closest('[contenteditable], [role="slider"], input, textarea')) return;
-      const touch = event.touches[0]!;
-      const edge = event.currentTarget.getBoundingClientRect();
-      const toward = touch.clientX - edge.left <= 32 ? 1 : edge.right - touch.clientX <= 32 ? -1 : undefined;
-      if (toward) swipe.current = { id: touch.identifier, x: touch.clientX, y: touch.clientY, time: event.timeStamp, toward };
-    }}
-    onTouchCancel={() => { swipe.current = undefined; }}
-    onTouchEnd={event => {
-      const start = swipe.current;
-      swipe.current = undefined;
-      const touch = Array.from(event.changedTouches).find(item => item.identifier === start?.id);
-      if (!start || !touch || event.touches.length) return;
-      const dx = touch.clientX - start.x;
-      if (Math.abs(dx) < SWIPE_DECIDE_PX || Math.abs(touch.clientY - start.y) > Math.abs(dx) * SWIPE_MAX_OFF_AXIS_RATIO) return;
-      if (shouldCommitSwipe({ dx, velocity: dx / Math.max(1, event.timeStamp - start.time), width: event.currentTarget.clientWidth, toward: start.toward, canSwitch: true })) close();
-    }}
+  return <motion.section className="mobile-detail-page" aria-label={title} inert={!present} {...swipe}
     initial={{ opacity: 0, y: level === 'full' ? 18 : 0 }} animate={{ opacity: 1, y: 0 }}
     exit={{ opacity: 0, y: level === 'full' ? 18 : 0 }} transition={{ duration: level === 'off' ? 0 : .2, ease: 'easeOut' }}>
     <div ref={back} className="mobile-detail-heading"><MobileBackButton onClick={close} /><strong className="min-w-0 flex-1 truncate">{title}</strong>{actions}</div>

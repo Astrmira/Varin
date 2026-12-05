@@ -21,6 +21,7 @@ import { Toaster } from '@/components/ui/sonner';
 import { SearchCredentialDialog } from '@/components/sections/harness/SearchCredentialDialog';
 import { usePushVisibilityBeacon } from '@/hooks/usePushVisibilityBeacon';
 import { useRouter } from '@/hooks/useRouter';
+import { MobileSettingsBackContext, type MobileSettingsStepBack } from '@/lib/settings/mobile-back';
 import { useUpdatePolling } from '@/hooks/useUpdatePolling';
 import { useWindowTitle } from '@/hooks/useWindowTitle';
 import type { RuntimeAPIs } from '@varin/application-client';
@@ -1033,7 +1034,9 @@ export function MobileApp({ apis }: MobileAppProps) {
   usePushVisibilityBeacon({ enabled: true });
   useUpdatePolling();
   useWindowTitle();
-  useRouter();
+  const mobileSettingsBack = React.useRef<MobileSettingsStepBack | null>(null);
+  const settingsStepBack = React.useCallback<MobileSettingsStepBack>(restoreVisit => mobileSettingsBack.current?.(restoreVisit) ?? false, []);
+  useRouter({ settingsStepBack });
   // APNs is the only notification channel on the native app (background-capable,
   // focus-suppressed server-side via the visibility beacon). Local notifications are
   // intentionally disabled — they can't tell foreground from background in a WKWebView
@@ -1166,7 +1169,7 @@ export function MobileApp({ apis }: MobileAppProps) {
     );
   }
   return <>
-    {content}
+    <MobileSettingsBackContext.Provider value={mobileSettingsBack}>{content}</MobileSettingsBackContext.Provider>
     <AnimatePresence>
       {showSplash && !isInitialSplashCovering() && <MobileWorkspaceLoading status={loadingStatus} />}
     </AnimatePresence>

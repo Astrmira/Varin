@@ -77,8 +77,10 @@ const momentOf = (event: BotStageEvent, nameOf: (key: string) => string): BotTea
   return null;
 };
 
-const openSettings = (event: React.MouseEvent<HTMLButtonElement>) => {
-  useUIStore.getState().setSettingsDialogOpen(true, activationPoint(event));
+const openSettings = (event: React.MouseEvent<HTMLButtonElement>, mobile: boolean) => {
+  const ui = useUIStore.getState();
+  if (mobile) ui.setSettingsPage('home');
+  ui.setSettingsDialogOpen(true, activationPoint(event));
 };
 
 function openBotProfile(botId: string, origin?: RecentPointer) {
@@ -892,7 +894,7 @@ const BotWorkspace: React.FC<{ committed: boolean }> = ({ committed }) => {
     onNewSession={bot => { void newSession(bot); }} onConversationNavigate={() => { cancelOpening(); revealConversation(); }}
     onSessionAction={(session, identity, action) => { void sessionAction(session, identity, action); }}
     onBotAction={(bot, action) => { void mutateBot(bot, action); }} onCreateBot={openCreateDialog}
-    onToggleArchived={() => setShowArchived(value => !value)} onRefresh={refresh} onOpenSettings={openSettings} />;
+    onToggleArchived={() => setShowArchived(value => !value)} onRefresh={refresh} onOpenSettings={event => openSettings(event, isMobile)} />;
 
   const conversation = (active: boolean) => currentGroup
     ? <BotGroupChat key={currentGroup.id} group={currentGroup} bots={bots ?? []} api={threads} sequence={groupChats.sequence}

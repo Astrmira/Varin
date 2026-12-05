@@ -98,7 +98,7 @@ export function MobileAgentWorkspace({ instances }: { instances(close: () => voi
   }, [openExtra]);
   const openSettings = React.useCallback((section?: string) => {
     const ui = useUIStore.getState();
-    if (section) ui.setSettingsPage(section as Parameters<typeof ui.setSettingsPage>[0]);
+    ui.setSettingsPage(section ?? 'home');
     setSettingsStage(section ? 'page-content' : 'nav'); ui.setSettingsDialogOpen(true);
   }, []);
   const closeDetail = React.useCallback(() => { useUIStore.getState().closeContextPanel(key); }, [key]);
