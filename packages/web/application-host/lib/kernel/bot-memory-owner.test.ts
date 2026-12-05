@@ -7,7 +7,7 @@ import { createKnowledgeContextRuntime } from '../knowledge/context-runtime.js';
 import { createMemoryService } from '../memory/memory-service.js';
 import { createBotHistory } from '../memory/bot-history.js';
 import { createBotMemoryOwner } from './bot-memory-owner.js';
-import { createMemoryOwner, type MemoryQuery } from './memory-owner.js';
+import type { MemoryQuery } from './memory-owner.js';
 import { MemoryBridge, type PrivateMemoryResponse } from './memory-bridge.js';
 import { sourceRevision } from '../memory/memory-sources.js';
 

@@ -1,6 +1,6 @@
 {
   "name": "varin-monorepo",
-  "version": "0.9.58",
+  "version": "0.9.60",
   "description": "The open-source agent harness, ready out of the box: tools, context, durable execution, permissions and recovery for code, research and office work.",
   "private": true,
   "type": "module",
@@ -148,7 +148,7 @@
     "body-parser": "2.4.0",
     "browserslist": "4.28.7",
     "builder-util-runtime": "9.7.0",
-    "cross-spawn": "7.1.0",
+    "cross-spawn": "7.1.1",
     "dompurify": "3.5.0",
     "esbuild": "0.28.2",
     "fast-uri": "3.1.9",

@@ -36,6 +36,7 @@ test('a dense device pairing code scans at both sizes and enlarging keeps the sa
   await page.goto(`${product.url}/?settings=remote-access`);
   const addDevice = page.getByRole('button', { name: 'Add a device', exact: true });
   await expect(addDevice).toBeVisible();
+  await expect(page.locator('.varin-splash:visible')).toHaveCount(0);
   await expect(page.locator('.workbench-settings-lattice:visible')).toHaveCount(0);
   await addDevice.click();
   const invite = page.getByRole('dialog', { name: 'Add a device' });

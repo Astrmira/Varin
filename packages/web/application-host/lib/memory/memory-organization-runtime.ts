@@ -6,7 +6,7 @@ import type { KnowledgeRecallItem } from "../knowledge/recall-material.js";
 import type { KnowledgeVectorRuntime, MemoryRecallSource } from "../knowledge/vectors/index.js";
 import type { MemoryInference } from "./memory-inference.js";
 import type { BotHistory } from "./bot-history.js";
-import { currentMemorySettings, type ConversationMemorySettings, type ConversationMemoryPolicy, type MemoryTarget } from "./bot-memory-metadata.js";
+import type { ConversationMemorySettings, ConversationMemoryPolicy, MemoryTarget } from "./bot-memory-metadata.js";
 import { findParagraphWork, finishParagraphWork, memoryTokens, organizeParagraph, paragraphCapacity, type DestinationScope, type ParagraphInput } from "./organize-paragraph.js";
 import { memoryCandidates, memoryKey } from "./memory-candidates.js";
 

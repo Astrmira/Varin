@@ -15,10 +15,10 @@ Bot 派出去的 Agent 仍是普通 Agent，不读写 Bot 记忆。它需要的�
 
 | 环节 | 现在的做法 | 问题 |
 | --- | --- | --- |
-| 生成 | 后台整理器每 10 分钟扫描各 Bot 的新历史，按分支游标切片。配置了决策模型时先筛片段，再由生成模型对片段输出提议 JSON，每条要求精确引文；引文对不上，整批作废重试。[整理器](../../packages/web/application-host/lib/memory/memory-organizer.ts) | 模型看到的是片段而不是来龙去脉，产出零碎，也看不出某句话后来被推翻。精确引文和 UTF-16 区间校验成本高、易碎。要和已有记忆比较，得另行检索。 |
+| 生成 | 后台整理器每 10 分钟扫描各 Bot 的新历史，按分支游标切片。配置了决策模型时先筛片段，再由生成模型对片段输出提议 JSON，每条要求精确引文；引文对不上，整批作废重试。[整理器](https://github.com/Astrmira/Varin/blob/v0.9.58/packages/web/application-host/lib/memory/memory-organizer.ts) | 模型看到的是片段而不是来龙去脉，产出零碎，也看不出某句话后来被推翻。精确引文和 UTF-16 区间校验成本高、易碎。要和已有记忆比较，得另行检索。 |
 | 结构 | 一张平表：内容 + trigger + nature（五种预设类型），来源记为 UTF-16 区间，另有补充 / 替代链、概览、归档和遗忘标记。 | nature 是预设分类，存法和召回方式却都一样。trigger 和内容拼成一个向量（[`vectors/identity.ts`](../../packages/web/application-host/lib/knowledge/vectors/identity.ts)），适用情境的信号被内容冲淡。 |
-| 维护 | 维护模型直接给出 `retire` 列表，并负责合并、拆分、改写。[维护](../../packages/web/application-host/lib/memory/memory-maintenance.ts) | 模型被训练得回避删除：条目只增不减，合并时把新旧说法并列堆进去，越来越长、越来越含糊。没有任何健康信号。 |
-| 召回 | 每轮把最近历史拼成一段，加上目标、事项和项目线索，混合检索取前 5 条；关联会话的条目置顶，再由决策模型剔除。[召回](../../packages/web/application-host/lib/memory/memory-recall.ts) · [Bot 记忆所有者](../../packages/web/application-host/lib/kernel/bot-memory-owner.ts) | 查询信号被稀释，召回上限被相似度锁死。决策模型只在 5 条里做减法，失败时静默放行。 |
+| 维护 | 维护模型直接给出 `retire` 列表，并负责合并、拆分、改写。[维护](https://github.com/Astrmira/Varin/blob/v0.9.58/packages/web/application-host/lib/memory/memory-maintenance.ts) | 模型被训练得回避删除：条目只增不减，合并时把新旧说法并列堆进去，越来越长、越来越含糊。没有任何健康信号。 |
+| 召回 | 每轮把最近历史拼成一段，加上目标、事项和项目线索，混合检索取前 5 条；关联会话的条目置顶，再由决策模型剔除。[召回](https://github.com/Astrmira/Varin/blob/v0.9.58/packages/web/application-host/lib/memory/memory-recall.ts) · [Bot 记忆所有者](../../packages/web/application-host/lib/kernel/bot-memory-owner.ts) | 查询信号被稀释，召回上限被相似度锁死。决策模型只在 5 条里做减法，失败时静默放行。 |
 | 工具 | Bot 的 `memory` 工具有 11 个动作，修改要回传 `expected:{content,trigger,status,invalidAt}`。[工具定义](../../kernel/crates/varin-kernel/src/memory.rs) | 模型负担重。archive、forget、correct、supplement、rewrite、overview 之间的区别，人也难分清。 |
 | 会话 | 一个 Bot 的所有会话共用一份记忆。 | 无法把某个会话和共同记忆隔开。 |
 

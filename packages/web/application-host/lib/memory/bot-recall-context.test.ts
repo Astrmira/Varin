@@ -27,16 +27,17 @@ it('uses incoming work to select its matter and project without pinning unrelate
   expect((await prepare({ threadId: 'bot', query: 'Good, continue.', work: [{ threadId: 'release' }] })).revision).not.toEqual(result.revision);
 });
 
-it('invalidates a same-text recall when original matter associations change', async () => {
+it('reuses recall within a turn and picks up changed matter associations on the next turn', async () => {
   let revision = 'first';
   const recalled = vi.fn(async (_input: Record<string, unknown>) => []);
   const context = createKnowledgeContextRuntime({ getStore: async () => ({ knowledgeRevision: () => 'same' }) as never,
     recallContextForThread: async ({ query }) => ({ query, revision, associated: { threadIds: [revision] } }), recallForThread: recalled });
-  const request = { threadId: 'bot', scopeId: 'bot:owner', query: 'continue' };
-  await context.knowledgeForThread(request); await context.knowledgeForThread(request);
-  expect(recalled).toHaveBeenCalledTimes(1);
+  const request = { threadId: 'bot', scopeId: 'bot:owner', query: 'continue', turn: '1' };
+  await context.knowledgeForThread(request);
   revision = 'changed';
   await context.knowledgeForThread(request);
+  expect(recalled).toHaveBeenCalledTimes(1);
+  await context.knowledgeForThread({ ...request, turn: '2' });
   expect(recalled).toHaveBeenCalledTimes(2);
   expect(recalled.mock.calls.at(-1)?.[0]).toMatchObject({ associated: { threadIds: ['changed'] } });
   await context.dispose();

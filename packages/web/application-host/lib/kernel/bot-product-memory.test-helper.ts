@@ -12,7 +12,7 @@ import type { KernelClient } from './kernel-client.js';
 import { createThreadContext, type ContextPreparer } from './thread-context.js';
 import { resourceScopeFixture } from './resource-scope.test-helper.js';
 import type { BotService } from '../bots/bot-service.js';
-export async function installProductMemory(root: string, kernel: KernelClient, runtime: AgentRuntimeClient, bots: BotService): Promise<{
+export async function installProductMemory(root: string, kernel: KernelClient, runtime: AgentRuntimeClient, bots: BotService, botId: string): Promise<{
     close(): Promise<void>;
     context: ContextPreparer;
 }> {
@@ -57,6 +57,7 @@ export async function installProductMemory(root: string, kernel: KernelClient, r
         query: async query => { assert.equal(query.action, 'prepare'); return { status: 'ready' }; },
         close() {},
     });
+    await memory.remember({ scope: 'bot', ownerId: botId }, { content: 'ORIGINAL recovery evidence', trigger: 'recovery evidence', source: { kind: 'user-extracted' } });
     // An independent actual Bot store contains a tempting row. It must never enter this Bot's request.
     await memory.remember({ scope: 'bot', ownerId: 'unrelated-bot' }, { content: 'OTHER_BOT_SECRET', trigger: 'recovery evidence', source: { kind: 'user-extracted' } });
     assert(await store(botScopeId('unrelated-bot')));

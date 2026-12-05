@@ -18,7 +18,7 @@ import { BotOverviewPane } from './BotOverviewPane';
 import { BotActivityPane } from './BotActivityPane';
 import { BotMemoryPane } from './BotMemoryPane';
 import { BotSchedulePane } from './BotSchedulePane';
-import { BotMemorySettingsFields, DEFAULT_BOT_MEMORY_SETTINGS } from './BotMemorySettings';
+import { BotMemorySettingsFields } from './BotMemorySettings';
 import { Dialog, DialogContent, DialogFooter, DialogHeader, DialogTitle } from '@/components/ui/dialog';
 import { Button } from '@/components/ui/button';
 
@@ -26,6 +26,7 @@ const TAB_LABEL: Record<BotPanelTab, I18nKey> = { overview: 'bot.tab.overview', 
 const TAB_ICON: Record<BotPanelTab, IconName> = { overview: 'list-unordered', activity: 'history', memory: 'bot-memory', schedule: 'calendar-schedule' };
 const PANE: Record<BotPanelTab, React.FC> = { overview: BotOverviewPane, activity: BotActivityPane, memory: BotMemoryPane, schedule: BotSchedulePane };
 const EXIT_MS = 110;
+const DEFAULT_BOT_MEMORY_SETTINGS = { recallShared: true, writeShared: true };
 
 /** Bot area: figure, name and one state line. It only changes with the Bot (§5.1). */
 function BotStage() {

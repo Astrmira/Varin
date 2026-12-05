@@ -4,8 +4,6 @@ import { useI18n } from "@/lib/i18n";
 import { Switch } from "@/components/ui/switch";
 import { readBotConversationMemory, updateBotConversationMemory } from "@/lib/bots";
 
-export const DEFAULT_BOT_MEMORY_SETTINGS: BotConversationMemorySettings = { recallShared: true, writeShared: true };
-
 export function BotMemorySettingsFields({ value, disabled, onChange }: {
   value: BotConversationMemorySettings;
   disabled?: boolean;
