@@ -5,10 +5,15 @@ import { test, expect } from './fixtures.mjs';
 const requireUi = createRequire(new URL('../../packages/ui/package.json', import.meta.url));
 const decodeQr = requireUi('jsqr');
 
-async function scan(locator) {
-  const screenshot = await locator.screenshot({ animations: 'disabled' });
+// The test supplies pairing responses and captures settled pixels.
+test.use({ serviceWorkers: 'block', reducedMotion: 'reduce' });
+
+async function scan(page, locator) {
+  await expect(locator).toBeInViewport({ ratio: 1 });
+  const bounds = await locator.boundingBox();
+  const screenshot = await page.screenshot({ clip: bounds });
   const { data, info } = await sharp(screenshot).ensureAlpha().raw().toBuffer({ resolveWithObject: true });
-  return decodeQr(new Uint8ClampedArray(data), info.width, info.height)?.data;
+  return { link: decodeQr(new Uint8ClampedArray(data), info.width, info.height)?.data, width: bounds.width };
 }
 
 test('a dense device pairing code scans at both sizes and enlarging keeps the same invitation', async ({ page, product }) => {
@@ -42,22 +47,19 @@ test('a dense device pairing code scans at both sizes and enlarging keeps the sa
   const invite = page.getByRole('dialog', { name: 'Add a device' });
   const enlarge = invite.getByRole('button', { name: 'Enlarge QR code' });
   const preview = enlarge.locator('img');
-  const link = await scan(preview);
+  const { link, width: previewSize } = await scan(page, preview);
   expect(link?.startsWith('varin://connect?v=2&p=')).toBe(true);
   const payload = JSON.parse(Buffer.from(new URL(link).searchParams.get('p'), 'base64url'));
   expect(payload.pairingId).toBe(pairing.id);
-  const previewSize = (await preview.boundingBox()).width;
-
   await enlarge.click();
   const zoom = page.getByRole('dialog', { name: 'Varin connection QR code' });
   const image = zoom.getByRole('img', { name: 'Varin connection QR code' });
-  await expect(image).toBeInViewport({ ratio: 1 });
-  expect((await image.boundingBox()).width).toBeGreaterThan(previewSize * 1.5);
-  expect(await scan(image)).toBe(link);
+  const enlarged = await scan(page, image);
+  expect(enlarged.width).toBeGreaterThan(previewSize * 1.5);
+  expect(enlarged.link).toBe(link);
 
   await page.setViewportSize({ width: 900, height: 430 });
-  await expect(image).toBeInViewport({ ratio: 1 });
-  expect(await scan(image)).toBe(link);
+  expect((await scan(page, image)).link).toBe(link);
   await page.keyboard.press('Escape');
   await expect(zoom).toBeHidden();
   await expect(enlarge).toBeFocused();
