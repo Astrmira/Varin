@@ -369,7 +369,7 @@
         "simple-git": "^4.1.0",
         "ssf": "^0.11.2",
         "tar": "^8.0.5",
-        "triviumdb": "0.9.3",
+        "triviumdb": "0.9.4",
         "turndown": "7.2.5",
         "undici": "8.13.1",
         "web-push": "^3.6.7",
@@ -3100,7 +3100,7 @@
 
     "trim-lines": ["trim-lines@3.0.1", "", {}, "sha512-kRj8B+YHZCc9kQYdWfJB2/oUl9rA99qbowYYBtr4ui4mZyAQ2JpvVBd/6U2YloATfqBhBTSMhTpgBHtU0Mf3Rg=="],
 
-    "triviumdb": ["triviumdb@0.9.3", "", {}, "sha512-FvUo/pLzc4UetJY4JxRiLSyC4cegTXiMMB8pH5JQNTRWEr0ontRdavB706tWfhjLE6w7kiSsgXEvwgO7jlc+4w=="],
+    "triviumdb": ["triviumdb@0.9.4", "", {}, "sha512-wwB9EsyemueeNc77kLZv8v9wZlALd2t0L2TBvowGw5nPxUGR7XsgnftTjhl3/blV3FpXLwZi0THGoTm5BNFTjg=="],
 
     "truncate-utf8-bytes": ["truncate-utf8-bytes@1.0.2", "", { "dependencies": { "utf8-byte-length": "^1.0.1" } }, "sha512-95Pu1QXQvruGEhv62XCMO3Mm90GscOCClvrIUwCM0PYOXK3kaF3l3sIHxx71ThJfcbM2O5Au6SO3AWCSEfW4mQ=="],
 
