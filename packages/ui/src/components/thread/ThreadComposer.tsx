@@ -642,7 +642,7 @@ export function ThreadComposer({ editorRef, value, onChange, interactions, model
               </DropdownMenu>
               {external && <ExternalModeControls key={backendIdentity} options={external} compact={compactToolbar} />}
               {nativeControls && <ThreadPermissionControl workspacePath={permissionWorkspacePath} className={footerIconButtonClass} compact={compactToolbar} />}
-              {nativeControls && goalEnabled && onGoal && <button type="button" className={cn(footerIconButtonClass, goalArmed && 'text-primary bg-primary/10')} onClick={onGoal} aria-pressed={Boolean(goalArmed)} aria-label={t('chat.draftPresets.craftGoal.label')}><Icon name="target" className="size-4" /></button>}
+              {nativeControls && goalEnabled && onGoal && <button type="button" className={cn(footerIconButtonClass, goalArmed && 'text-primary composer-icon-tint')} onClick={onGoal} aria-pressed={Boolean(goalArmed)} aria-label={t('chat.draftPresets.craftGoal.label')}><Icon name="target" className="size-4" /></button>}
 
               {!compactToolbar && <WorkbenchContributionSlot kind="composer-action" slot={VARIN_CONVERSATION_SLOTS.composerLeading} props={{ identityKey, workspacePath, text: value, onChange, onSend: submit }} />}
             </div>

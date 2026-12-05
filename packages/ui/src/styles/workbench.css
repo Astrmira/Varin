@@ -195,6 +195,18 @@
 .composer-icon-trigger { display: inline-grid; place-items: center; flex: none; width: 32px; height: 32px; border-radius: var(--radius-md); }
 .composer-icon-trigger:is(:hover,[data-popup-open]) { background: var(--interactive-hover); }
 .composer-icon-trigger:disabled { opacity: .4; }
+/* Older WebViews render the generated translucent color utility as opaque. */
+.composer-icon-tint { position: relative; isolation: isolate; }
+.composer-icon-tint::before {
+  content: "";
+  position: absolute;
+  inset: 0;
+  z-index: -1;
+  border-radius: inherit;
+  background: var(--primary);
+  opacity: .1;
+  pointer-events: none;
+}
 @container composer (max-width: 295px) {
   .conversation-composer-footer[data-mobile-model-toolbar] { overflow-x: auto; scrollbar-width: none; }
 }

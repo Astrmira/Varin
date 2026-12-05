@@ -121,7 +121,7 @@ function OptionChip({ options, kind, label, icon, compact }: { options: External
   return <DropdownMenu open={open} onOpenChange={next => { setOpen(next); if (next) options.onInteract('menu'); }}>
     <DropdownMenuTrigger asChild><button type="button" disabled={options.disabled} aria-label={compact ? `${label} · ${name}` : label} title={`${label}: ${name}`}
       className={cn(compact ? 'composer-icon-trigger' : 'flex min-w-0 items-center gap-1.5 rounded-md px-2 py-1 typography-meta hover:bg-interactive-hover',
-        compact && kind === 'mode' && selected && selected !== current ? 'bg-primary/10 text-primary' : selected ? 'text-foreground' : 'text-muted-foreground')}>
+        compact && kind === 'mode' && selected && selected !== current ? 'composer-icon-tint text-primary' : selected ? 'text-foreground' : 'text-muted-foreground')}>
       {kind === 'model' ? <ModelLogo modelId={value} displayName={value ? name : undefined} className="size-3.5" />
         : icon && <Icon name={icon} className="size-3.5 shrink-0" />}
       {!compact && <><span className="max-w-40 truncate">{name}</span>{options.source === 'cached' && <span className="text-muted-foreground/65">{t('external.previousCapabilities')}</span>}</>}

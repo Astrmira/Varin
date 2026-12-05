@@ -29,7 +29,7 @@ export function ThreadPermissionControl({ workspacePath, className, embedded, co
   return <DropdownMenu>
     <DropdownMenuTrigger asChild>
       <button type="button" className={cn(className, error ? 'text-destructive'
-        : compact ? (effectivePermissionMode ?? mode) !== 'normal' && 'text-primary bg-primary/10' : effectivePermissionMode === 'bypass' && 'text-primary')}
+        : compact ? (effectivePermissionMode ?? mode) !== 'normal' && 'text-primary composer-icon-tint' : effectivePermissionMode === 'bypass' && 'text-primary')}
         aria-label={`${label}: ${effectiveLabel}`} title={error ?? `${label}: ${effectiveLabel}`} aria-busy={busy}>
         <Icon name={busy ? 'loader-4' : error ? 'error-warning' : effective?.effective === 'bypass' ? 'shield-check' : 'shield-user'}
           className={cn('size-4', busy && 'animate-spin')} />
