@@ -1,0 +1,267 @@
+diff --git a/android/src/main/java/io/capawesome/capacitorjs/plugins/mlkit/barcodescanning/BarcodeScanner.java b/android/src/main/java/io/capawesome/capacitorjs/plugins/mlkit/barcodescanning/BarcodeScanner.java
+index c8d906a..bdcc594 100644
+--- a/android/src/main/java/io/capawesome/capacitorjs/plugins/mlkit/barcodescanning/BarcodeScanner.java
++++ b/android/src/main/java/io/capawesome/capacitorjs/plugins/mlkit/barcodescanning/BarcodeScanner.java
+@@ -24,6 +24,7 @@ import androidx.annotation.Nullable;
+ import androidx.camera.core.Camera;
+ import androidx.camera.core.CameraControl;
+ import androidx.camera.core.CameraSelector;
++import androidx.camera.core.FocusMeteringAction;
+ import androidx.camera.core.ImageAnalysis;
+ import androidx.camera.core.ImageProxy;
+ import androidx.camera.core.Preview;
+@@ -201,7 +202,30 @@ public class BarcodeScanner implements ImageAnalysis.Analyzer {
+             })
+             .addOnFailureListener(exception -> {
+                 callback.error(exception);
+-            });
++            })
++            .addOnCompleteListener(task -> barcodeScannerInstance.close());
++    }
++
++    /** Receives a WebView-relative point on the UI thread. The preview applies its own crop and rotation. */
++    public boolean focusAt(float x, float y) {
++        if (camera == null || previewView == null || previewView.getWidth() == 0 || previewView.getHeight() == 0) {
++            return false;
++        }
++        WebView webView = plugin.getBridge().getWebView();
++        int[] webOrigin = new int[2];
++        int[] previewOrigin = new int[2];
++        webView.getLocationInWindow(webOrigin);
++        previewView.getLocationInWindow(previewOrigin);
++        FocusMeteringAction action = new FocusMeteringAction.Builder(
++            previewView.getMeteringPointFactory().createPoint(
++                x * webView.getWidth() + webOrigin[0] - previewOrigin[0],
++                y * webView.getHeight() + webOrigin[1] - previewOrigin[1]
++            ),
++            FocusMeteringAction.FLAG_AF
++        ).build();
++        if (!camera.getCameraInfo().isFocusMeteringSupported(action)) return false;
++        camera.getCameraControl().startFocusAndMetering(action);
++        return true;
+     }
+ 
+     public void scan(ScanSettings scanSettings, PluginCall call) {
+diff --git a/android/src/main/java/io/capawesome/capacitorjs/plugins/mlkit/barcodescanning/BarcodeScannerPlugin.java b/android/src/main/java/io/capawesome/capacitorjs/plugins/mlkit/barcodescanning/BarcodeScannerPlugin.java
+index 23c667d..c8f75cf 100644
+--- a/android/src/main/java/io/capawesome/capacitorjs/plugins/mlkit/barcodescanning/BarcodeScannerPlugin.java
++++ b/android/src/main/java/io/capawesome/capacitorjs/plugins/mlkit/barcodescanning/BarcodeScannerPlugin.java
+@@ -7,6 +7,8 @@ import android.Manifest;
+ import android.app.Activity;
+ import android.content.Intent;
+ import android.graphics.Point;
++import android.net.Uri;
++import android.util.Base64;
+ import android.util.DisplayMetrics;
+ import android.util.Size;
+ import androidx.activity.result.ActivityResult;
+@@ -28,6 +30,8 @@ import io.capawesome.capacitorjs.plugins.mlkit.barcodescanning.classes.options.S
+ import io.capawesome.capacitorjs.plugins.mlkit.barcodescanning.classes.results.GetMaxZoomRatioResult;
+ import io.capawesome.capacitorjs.plugins.mlkit.barcodescanning.classes.results.GetMinZoomRatioResult;
+ import io.capawesome.capacitorjs.plugins.mlkit.barcodescanning.classes.results.GetZoomRatioResult;
++import java.io.File;
++import java.io.FileOutputStream;
+ import java.util.List;
+ 
+ @CapacitorPlugin(
+@@ -125,14 +129,54 @@ public class BarcodeScannerPlugin extends Plugin {
+     }
+ 
+     @PluginMethod
+-    public void readBarcodesFromImage(PluginCall call) {
++    public void focusAt(PluginCall call) {
++        Float x = call.getFloat("x");
++        Float y = call.getFloat("y");
++        if (x == null || y == null || !(x >= 0 && x <= 1 && y >= 0 && y <= 1)) {
++            call.reject("A normalized focus point is required.");
++            return;
++        }
++        getActivity().runOnUiThread(() -> {
++            JSObject result = new JSObject();
++            result.put("focused", implementation.focusAt(x, y));
++            call.resolve(result);
++        });
++    }
++
++    @PluginMethod
++    public void readBarcodesFromImageData(PluginCall call) {
++        String data = call.getString("data");
++        if (data == null) {
++            call.reject(ERROR_LOAD_IMAGE_FAILED);
++            return;
++        }
++        File image = null;
+         try {
+-            String path = call.getString("path");
+-            if (path == null) {
+-                call.reject(ERROR_PATH_MISSING);
+-                return;
++            image = File.createTempFile("varin-qr-", ".img", getContext().getCacheDir());
++            try (FileOutputStream stream = new FileOutputStream(image)) {
++                stream.write(Base64.decode(data, Base64.DEFAULT));
+             }
++            // InputImage reads the file and its EXIF orientation synchronously.
++            readBarcodesFromPath(call, Uri.fromFile(image).toString());
++        } catch (Exception exception) {
++            call.reject(ERROR_LOAD_IMAGE_FAILED);
++        } finally {
++            if (image != null) image.delete();
++        }
++    }
+ 
++    @PluginMethod
++    public void readBarcodesFromImage(PluginCall call) {
++        String path = call.getString("path");
++        if (path == null) {
++            call.reject(ERROR_PATH_MISSING);
++            return;
++        }
++        readBarcodesFromPath(call, path);
++    }
++
++    private void readBarcodesFromPath(PluginCall call, String path) {
++        try {
+             List<String> formatsOption = call.getArray("formats", new JSArray()).toList();
+             int[] formats = BarcodeScannerHelper.convertStringsToBarcodeScannerFormats(formatsOption.toArray(new String[0]));
+ 
+diff --git a/ios/Plugin/BarcodeScanner.swift b/ios/Plugin/BarcodeScanner.swift
+index 6a2fd21..b927d4b 100644
+--- a/ios/Plugin/BarcodeScanner.swift
++++ b/ios/Plugin/BarcodeScanner.swift
+@@ -65,13 +65,9 @@ typealias MLKitBarcodeScanner = MLKitBarcodeScanning.BarcodeScanner
+         self.barcodeRawValueVotes.removeAll()
+     }
+ 
+-    @objc public func readBarcodesFromImage(imageUrl: URL, settings: ScanSettings, completion: @escaping ([Barcode]?, String?) -> Void) {
+-        let image = UIImage.init(contentsOfFile: imageUrl.path)
+-        guard let image = image else {
+-            completion(nil, plugin.errorInvalidImage)
+-            return
+-        }
++    func readBarcodesFromImage(image: UIImage, settings: ScanSettings, completion: @escaping ([Barcode]?, String?) -> Void) {
+         let visionImage = VisionImage(image: image)
++        visionImage.orientation = image.imageOrientation
+         let barcodeScannerInstance = MLKitBarcodeScanner.barcodeScanner(options: BarcodeScannerOptions(formats: BarcodeFormat(settings.formats)))
+         barcodeScannerInstance.process(visionImage) { features, error in
+             if let error = error {
+@@ -83,6 +79,12 @@ typealias MLKitBarcodeScanner = MLKitBarcodeScanning.BarcodeScanner
+         }
+     }
+ 
++    func focusAt(x: CGFloat, y: CGFloat) throws -> Bool {
++        guard let webView = plugin.webView, let cameraView = cameraView else { return false }
++        let point = CGPoint(x: webView.bounds.minX + x * webView.bounds.width, y: webView.bounds.minY + y * webView.bounds.height)
++        return try cameraView.focus(at: webView.convert(point, to: cameraView))
++    }
++
+     public func scan(settings: ScanSettings, completion: @escaping (([Barcode]?, AVCaptureVideoOrientation?, String?) -> Void)) {
+         self.stopScan()
+ 
+diff --git a/ios/Plugin/BarcodeScannerPlugin.m b/ios/Plugin/BarcodeScannerPlugin.m
+index 5c5a1e1..bd90a85 100644
+--- a/ios/Plugin/BarcodeScannerPlugin.m
++++ b/ios/Plugin/BarcodeScannerPlugin.m
+@@ -7,6 +7,8 @@ CAP_PLUGIN(BarcodeScannerPlugin, "BarcodeScanner",
+            CAP_PLUGIN_METHOD(startScan, CAPPluginReturnPromise);
+            CAP_PLUGIN_METHOD(stopScan, CAPPluginReturnPromise);
+            CAP_PLUGIN_METHOD(readBarcodesFromImage, CAPPluginReturnPromise);
++           CAP_PLUGIN_METHOD(readBarcodesFromImageData, CAPPluginReturnPromise);
++           CAP_PLUGIN_METHOD(focusAt, CAPPluginReturnPromise);
+            CAP_PLUGIN_METHOD(scan, CAPPluginReturnPromise);
+            CAP_PLUGIN_METHOD(isSupported, CAPPluginReturnPromise);
+            CAP_PLUGIN_METHOD(enableTorch, CAPPluginReturnPromise);
+diff --git a/ios/Plugin/BarcodeScannerPlugin.swift b/ios/Plugin/BarcodeScannerPlugin.swift
+index 4a4e7fd..bf1e9f6 100644
+--- a/ios/Plugin/BarcodeScannerPlugin.swift
++++ b/ios/Plugin/BarcodeScannerPlugin.swift
+@@ -5,6 +5,7 @@ import Foundation
+ import Capacitor
+ import AVFoundation
+ import MLKitBarcodeScanning
++import UIKit
+ 
+ /**
+  * Please read the Capacitor iOS Plugin Development Guide
+@@ -69,8 +70,6 @@ public class BarcodeScannerPlugin: CAPPlugin {
+     }
+ 
+     @objc func readBarcodesFromImage(_ call: CAPPluginCall) {
+-        let formatsOption = call.getArray("formats") as? [String]
+-        let formats = BarcodeScannerHelper.convertStringsToBarcodeScannerFormats(formatsOption ?? [])
+         guard let path = call.getString("path") else {
+             call.reject(errorPathMissing)
+             return
+@@ -79,11 +78,24 @@ public class BarcodeScannerPlugin: CAPPlugin {
+             call.reject(errorFileNotExist)
+             return
+         }
++        readImage(call, image: UIImage(contentsOfFile: url.path))
++    }
+ 
++    @objc func readBarcodesFromImageData(_ call: CAPPluginCall) {
++        let image = call.getString("data").flatMap { Data(base64Encoded: $0) }.flatMap { UIImage(data: $0) }
++        readImage(call, image: image)
++    }
++
++    private func readImage(_ call: CAPPluginCall, image: UIImage?) {
++        guard let image = image else {
++            call.reject(errorInvalidImage)
++            return
++        }
++        let formats = call.getArray("formats") as? [String] ?? []
+         let settings = ScanSettings()
+-        settings.formats = formats
++        settings.formats = BarcodeScannerHelper.convertStringsToBarcodeScannerFormats(formats)
+ 
+-        implementation?.readBarcodesFromImage(imageUrl: url, settings: settings, completion: { barcodes, errorMessage in
++        implementation?.readBarcodesFromImage(image: image, settings: settings, completion: { barcodes, errorMessage in
+             if let errorMessage = errorMessage {
+                 call.reject(errorMessage)
+                 return
+@@ -98,6 +110,22 @@ public class BarcodeScannerPlugin: CAPPlugin {
+         })
+     }
+ 
++    @objc func focusAt(_ call: CAPPluginCall) {
++        guard let x = call.getDouble("x"), let y = call.getDouble("y"),
++              (0...1).contains(x), (0...1).contains(y) else {
++            call.reject("A normalized focus point is required.")
++            return
++        }
++        DispatchQueue.main.async {
++            do {
++                let focused = try self.implementation?.focusAt(x: CGFloat(x), y: CGFloat(y)) ?? false
++                call.resolve(["focused": focused])
++            } catch {
++                call.resolve(["focused": false])
++            }
++        }
++    }
++
+     @objc func scan(_ call: CAPPluginCall) {
+         let formatsOption = call.getArray("formats") as? [String]
+         let formats = BarcodeScannerHelper.convertStringsToBarcodeScannerFormats(formatsOption ?? [])
+diff --git a/ios/Plugin/BarcodeScannerView.swift b/ios/Plugin/BarcodeScannerView.swift
+index da99803..061ebfb 100644
+--- a/ios/Plugin/BarcodeScannerView.swift
++++ b/ios/Plugin/BarcodeScannerView.swift
+@@ -227,6 +227,19 @@ public protocol BarcodeScannerViewDelegate {
+         return self.captureDevice
+     }
+ 
++    func focus(at point: CGPoint) throws -> Bool {
++        guard let device = captureDevice, let preview = videoPreviewLayer,
++              device.isFocusPointOfInterestSupported else { return false }
++        let mode: AVCaptureDevice.FocusMode = device.isFocusModeSupported(.autoFocus) ? .autoFocus : .continuousAutoFocus
++        guard device.isFocusModeSupported(mode) else { return false }
++        let focusPoint = preview.captureDevicePointConverted(fromLayerPoint: point)
++        try device.lockForConfiguration()
++        defer { device.unlockForConfiguration() }
++        device.focusPointOfInterest = focusPoint
++        device.focusMode = mode
++        return true
++    }
++
+     private func configureCaptureDevice(_ device: AVCaptureDevice) {
+         do {
+             try device.lockForConfiguration()

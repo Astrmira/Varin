@@ -426,6 +426,7 @@
     "picomatch@4.0.7": "bun-patches/picomatch@4.0.7.patch",
     "glob@11.1.0": "bun-patches/glob@11.1.0.patch",
     "node-gyp@12.4.0": "bun-patches/node-gyp@12.4.0.patch",
+    "@capacitor-mlkit/barcode-scanning@8.2.2": "bun-patches/@capacitor-mlkit%2Fbarcode-scanning@8.2.2.patch",
     "sprintf-js@1.1.3": "bun-patches/sprintf-js@1.1.3.patch",
     "minimatch@10.2.6": "bun-patches/minimatch@10.2.6.patch",
     "ghostty-web@0.4.0": "bun-patches/ghostty-web+0.4.0.patch",

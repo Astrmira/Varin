@@ -25,6 +25,7 @@ export type QrScanResult =
   | { status: 'cancelled' }
   | { status: 'unsupported' }
   | { status: 'permission-denied' }
+  | { status: 'not-found' }
   | { status: 'invalid' }
   | { status: 'expired' }
   | { status: 'failed' };
@@ -36,8 +37,10 @@ type ListenerHandle = { remove: () => void | Promise<void> };
 type BarcodeScannerPlugin = {
   isSupported?: () => Promise<{ supported: boolean }>;
   requestPermissions?: () => Promise<{ camera?: string } | undefined>;
-  startScan: (options: { formats: string[] }) => Promise<void>;
+  startScan: (options: { formats: string[]; resolution: number }) => Promise<void>;
   stopScan: () => Promise<void>;
+  focusAt?: (point: { x: number; y: number }) => Promise<{ focused: boolean }>;
+  readBarcodesFromImageData?: (options: { data: string; formats: string[] }) => Promise<{ barcodes: ScannedBarcode[] }>;
   addListener: (
     event: 'barcodesScanned' | 'scanError',
     cb: (info: { barcodes?: ScannedBarcode[]; message?: string }) => void,
@@ -78,7 +81,45 @@ export const resultFromRawValue = (raw: string): QrScanResult => {
   return { status: 'ok', ...payload };
 };
 
+function resultFromBarcodes(barcodes: readonly ScannedBarcode[]): QrScanResult {
+  let miss: QrScanResult = { status: 'not-found' };
+  let address: QrScanResult | undefined;
+  for (const barcode of barcodes) {
+    const raw = barcode.rawValue?.trim() || barcode.displayValue?.trim();
+    if (!raw) continue;
+    const result = resultFromRawValue(raw);
+    if (result.status === 'pairing') return result;
+    if (result.status === 'ok') address ??= result;
+    else if (result.status === 'expired' || miss.status === 'not-found') miss = result;
+  }
+  return miss.status === 'expired' ? miss : address ?? miss;
+}
+
+function readImageData(file: File): Promise<string> {
+  return new Promise((resolve, reject) => {
+    const reader = new FileReader();
+    reader.onload = () => {
+      const url = typeof reader.result === 'string' ? reader.result : '';
+      const comma = url.indexOf(',');
+      if (comma < 0) reject(new Error('Unable to read pairing image'));
+      else resolve(url.slice(comma + 1));
+    };
+    reader.onerror = () => reject(reader.error);
+    reader.readAsDataURL(file);
+  });
+}
+
 export async function scanConnectionImage(file: File): Promise<QrScanResult> {
+  const plugin = getScannerPlugin();
+  if (plugin?.readBarcodesFromImageData) {
+    try {
+      const data = await readImageData(file);
+      const { barcodes } = await plugin.readBarcodesFromImageData({ data, formats: ['QR_CODE'] });
+      return resultFromBarcodes(barcodes);
+    } catch {
+      return { status: 'failed' };
+    }
+  }
   const url = URL.createObjectURL(file);
   try {
     const image = new Image();
@@ -93,7 +134,7 @@ export async function scanConnectionImage(file: File): Promise<QrScanResult> {
     const { data } = context.getImageData(0, 0, canvas.width, canvas.height);
     const { default: decode } = await import('jsqr');
     const code = decode(data, canvas.width, canvas.height);
-    return code ? resultFromRawValue(code.data) : { status: 'invalid' };
+    return code ? resultFromRawValue(code.data) : { status: 'not-found' };
   } catch {
     return { status: 'failed' };
   } finally {
@@ -131,9 +172,8 @@ const runCameraScan = async (
   try {
     const listenerResults = await Promise.allSettled([
       Promise.resolve(plugin.addListener('barcodesScanned', ({ barcodes }) => {
-        const barcode = barcodes?.[0];
-        const raw = (barcode?.rawValue ?? barcode?.displayValue ?? '').trim();
-        if (raw) finish(resultFromRawValue(raw));
+        const scanResult = resultFromBarcodes(barcodes ?? []);
+        if (scanResult.status !== 'not-found') finish(scanResult);
       })).then((handle) => { barcodeListener = handle; }),
       Promise.resolve(plugin.addListener('scanError', () => finish({ status: 'failed' })))
         .then((handle) => { errorListener = handle; }),
@@ -142,7 +182,8 @@ const runCameraScan = async (
     if (listenerResults.some(({ status }) => status === 'rejected')) {
       finish({ status: 'failed' });
     } else if (!settled) {
-      starting = plugin.startScan({ formats: ['QR_CODE'] }).then(() => {
+      // The native scanner's 1080p preset preserves more modules on dense connection codes.
+      starting = plugin.startScan({ formats: ['QR_CODE'], resolution: 2 }).then(() => {
         if (!settled) onPreview?.();
       }).catch(() => finish({ status: 'failed' }));
     }
@@ -160,6 +201,17 @@ const runCameraScan = async (
 };
 
 let cameraSession: { controller: AbortController; result: Promise<QrScanResult> } | undefined;
+
+export async function focusConnectionCamera(x: number, y: number): Promise<boolean> {
+  try {
+    const session = cameraSession;
+    if (!session || session.controller.signal.aborted) return false;
+    const result = await getScannerPlugin()?.focusAt?.({ x, y });
+    return result?.focused === true && cameraSession === session && !session.controller.signal.aborted;
+  } catch {
+    return false;
+  }
+}
 
 export function scanConnectionQr(options?: { signal?: AbortSignal; onPreview?: () => void }): Promise<QrScanResult> {
   const plugin = getScannerPlugin();
