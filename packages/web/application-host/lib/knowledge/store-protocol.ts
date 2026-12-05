@@ -11,14 +11,14 @@ export type StoreMethod = DirectStoreMethod | keyof AssociationRefreshPort | key
 // Exhaustive at compile time, and a runtime allowlist on the private child pipe.
 export const STORE_METHODS: Record<DirectStoreMethod, true> = {
   putEvent: true, listEvents: true,
-  getOrganizerProgress: true, putOrganizerProgress: true,
-  listOrganizerProgress: true, putKnowledge: true,
+  getOrganizerProgress: true,
+  listOrganizerProgress: true, clearLegacyMemoryScheduling: true, putKnowledge: true,
   readPlanCandidate: true, readPlan: true, mutatePlan: true, readPlanMutation: true, capturePlanFork: true,
   readKnowledgeMutation: true, createKnowledgeIfAbsent: true, updateSuggestedKnowledge: true,
-  maintainKnowledge: true, noteMemoryMaintenance: true,
   organizeMemory: true, listMemoryOrganizations: true, oldestMemoryReviews: true, rescheduleMemoryReview: true,
+  advanceMemoryCursor: true, releaseOrganizationReceipt: true, listMemoryConflicts: true, dismissMemoryConflict: true,
   recordMemoryRecall: true, memoryRecallLog: true, clearMemoryRecallLog: true,
-  releaseMaintenanceReceipt: true, clearKnowledgeHistory: true,
+  clearKnowledgeHistory: true,
   updateAcceptedKnowledge: true, supersedeKnowledge: true,
   retireKnowledge: true, getKnowledge: true,
   listKnowledge: true, getSupersedeChain: true, acceptKnowledge: true,

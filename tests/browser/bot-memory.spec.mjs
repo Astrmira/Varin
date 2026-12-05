@@ -1,6 +1,6 @@
 import { test, expect } from './fixtures.mjs';
 
-test('a Bot conversation keeps its own recall and write settings from the draft through reload', async ({ page, product }) => {
+test('Bot memory keeps private originals isolated and resolves a protected conflict from the memory page', async ({ page, product }) => {
   const primary = await page.request.post(`${product.url}/api/harness/bots/primary`);
   expect(primary.ok()).toBeTruthy();
   const { bot } = await primary.json();
@@ -13,12 +13,17 @@ test('a Bot conversation keeps its own recall and write settings from the draft 
   const existing = new Set((await sessions()).map(session => session.identity.threadId));
   const input = 'Use printed receipts during this fixture trip.';
   const reply = () => page.locator('.conversation-timeline-surface').getByText('I will use printed receipts for this trip.', { exact: true });
-  const respond = (message, replyText, understanding) => product.provider.respond(message, ({ input: request, event }) => {
+  const organizationCalls = new Map();
+  const respond = (message, replyText, understanding, userUnderstanding) => product.provider.respond(message, ({ input: request, event }) => {
     const organization = request.messages.some(message => String(message.content).includes('updating the Bot'));
     const body = organization && JSON.parse(request.messages.findLast(message => message.role === 'user').content);
+    if (organization) organizationCalls.set(message, [...(organizationCalls.get(message) ?? []), body]);
     event({ content: organization ? JSON.stringify({
       labels: Object.fromEntries(body.understanding.map(row => [row.id, 'holds'])),
-      revised: [], merged: [], new: understanding ? [{ owner: 'bot', text: understanding, trigger: 'fixture trip expenses' }] : [],
+      revised: [], merged: [], new: [
+        ...(understanding ? [{ owner: 'bot', text: understanding, trigger: 'fixture trip expenses' }] : []),
+        ...(userUnderstanding ? [{ owner: 'user', text: userUnderstanding, trigger: 'personal travel expenses' }] : []),
+      ],
     }) : replyText });
   });
   const privateMemory = 'The current trip uses printed receipts.';
@@ -89,7 +94,8 @@ test('a Bot conversation keeps its own recall and write settings from the draft 
 
   const sharedInput = 'Separate note about the policy for reimbursing train rides.';
   const sharedMemory = 'Train ticket fares may be reimbursed.';
-  respond(sharedInput, 'Train fares are covered.', sharedMemory);
+  const userMemory = 'The user submits travel expenses after getting home.';
+  respond(sharedInput, 'Train fares are covered.', sharedMemory, userMemory);
   await page.locator('.cm-content[contenteditable=true]').fill(sharedInput);
   await page.getByRole('button', { name: 'Send message', exact: true }).click();
   await expect(page.locator('.conversation-timeline-surface').getByText(/^(Train fares are covered\.|Browser regression)$/)).toBeVisible();
@@ -102,5 +108,49 @@ test('a Bot conversation keeps its own recall and write settings from the draft 
   await expect(page.locator('.conversation-timeline-surface').getByText(/^(The final fixture conversation is open\.|Browser regression)$/)).toBeVisible();
   await expect.poll(async () => (await records('')).map(item => item.content), { timeout: 25_000 }).toContain(sharedMemory);
   await expect.poll(async () => (await records(sessionScope)).map(item => item.content), { timeout: 25_000 }).toContain(sharedMemory);
+  await expect.poll(async () => (await records('?scope=user')).map(item => item.content), { timeout: 25_000 }).toContain(userMemory);
   expect((await records('')).map(item => item.content)).not.toContain(privateMemory);
+  expect(organizationCalls.get(sharedInput)).toHaveLength(1);
+  expect(JSON.stringify(organizationCalls.get(sharedInput))).not.toContain(privateMemory);
+
+  const original = (await records('')).find(item => item.content === sharedMemory);
+  const protectedText = 'All train ticket fares can be reimbursed.';
+  const revisedText = 'Only train fares backed by an original ticket can be reimbursed.';
+  const edit = await page.request.post(`${path}/memory/${original.id}`, {
+    data: { action: 'correct', content: protectedText, revision: original.revision },
+  });
+  expect(edit.ok()).toBeTruthy();
+  const correction = 'Rail reimbursement now requires the original train ticket.';
+  product.provider.respond(correction, ({ input: request, event }) => {
+    const organization = request.messages.some(message => String(message.content).includes('updating the Bot'));
+    if (!organization) { event({ content: 'I will require a ticket.' }); return; }
+    const body = JSON.parse(request.messages.findLast(message => message.role === 'user').content);
+    const row = body.understanding.find(item => item.text === protectedText);
+    event({ content: JSON.stringify({
+      labels: Object.fromEntries(body.understanding.map(item => [item.id, item === row ? 'revise' : 'holds'])),
+      revised: row ? [{ id: row.id, text: revisedText, trigger: 'train reimbursement' }] : [],
+      merged: [], new: [],
+    }) });
+  });
+  await revealSessions();
+  await row.click();
+  await expect(reply()).toBeVisible();
+  await page.locator('.cm-content[contenteditable=true]').fill(correction);
+  await page.getByRole('button', { name: 'Send message', exact: true }).click();
+  await expect(page.locator('.conversation-timeline-surface').getByText(correction, { exact: true })).toBeVisible();
+  await menu.click();
+  await page.getByRole('menuitem', { name: 'New conversation', exact: true }).click();
+  const finalInput = 'Open a final fixture conversation after the reimbursement correction.';
+  respond(finalInput, 'The correction can now be organized.');
+  await page.locator('.cm-content[contenteditable=true]').fill(finalInput);
+  await page.getByRole('button', { name: 'Send message', exact: true }).click();
+  await expect(page.locator('.conversation-timeline-surface').getByText(/^(The correction can now be organized\.|Browser regression)$/)).toBeVisible();
+  await expect.poll(async () => (await records('')).find(item => item.content === protectedText)?.conflict?.proposal?.text,
+    { timeout: 25_000 }).toBe(revisedText);
+  await page.getByRole('tab', { name: 'Memory', exact: true }).click();
+  const protectedEntry = page.locator('.bot-memory').filter({ hasText: protectedText });
+  await protectedEntry.getByRole('button').first().click();
+  await expect(protectedEntry.getByRole('button', { name: 'Original conversation for this conflict' })).toBeVisible();
+  await protectedEntry.getByRole('button', { name: 'Use the conversation’s understanding' }).click();
+  await expect.poll(async () => (await records('')).find(item => item.content === revisedText)).toMatchObject({ origin: 'user' });
 });

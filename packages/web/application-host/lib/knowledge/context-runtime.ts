@@ -85,7 +85,6 @@ export function createKnowledgeContextRuntime(options: KnowledgeContextRuntimeOp
     }
     const key = JSON.stringify([request.turn ?? request.query, settings]);
     let selected = turns.get(branchId);
-    const fromCache = selected?.key === key;
     if (selected?.key !== key) {
       const query = request.query.trim();
       let recalled: RecallResult[] = [];
@@ -107,10 +106,10 @@ export function createKnowledgeContextRuntime(options: KnowledgeContextRuntimeOp
     }
     const removed = new Set(observed.changes.knowledgeInvalidations?.map(row => `${row.scope}:${row.id}`));
     const unsent = selected.material.filter(row => !removed.has(`${row.scope}:${row.id}`) && !knownKeys.has(`${row.scope}:${row.id}`));
-    const knowledge = fromCache ? (await wait(Promise.all(unsent.map(async row => {
+    const knowledge = (await wait(Promise.all(unsent.map(async row => {
       const current = row.scope ? await perScope.get(row.scope)?.getKnowledge(row.id) : undefined;
-      return current?.status === "accepted" && current.invalidAt === undefined && current.content === row.title ? row : null;
-    })))).filter((row): row is KnowledgeRecallItem => row !== null) : unsent;
+      return current?.status === "accepted" && current.invalidAt === undefined && current.content === row.title && current.trigger === row.trigger ? row : null;
+    })))).filter((row): row is KnowledgeRecallItem => row !== null);
     return { knowledge, ...observed.changes };
   }
   return { knowledgeForThread, dispose: async () => { turns.clear(); checked.clear(); } };

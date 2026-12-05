@@ -103,7 +103,7 @@ export function createMemoryInference(options: {
     const document = object(await settings());
     const harness = object(document.harness);
     const kind = object(work.recipe).kind;
-    if (kind !== "memory-recall" && kind !== "memory-forget" && object(object(harness.models).memoryOrganizer).enabled === false)
+    if (kind !== "memory-forget" && object(object(harness.models).memoryOrganizer).enabled === false)
       fail('memory-organizer-disabled', 'The memory organizer model is disabled.');
     if (work.mode === 'automatic' && object(object(harness.knowledge).autoOrganize).bot === false
         && object(object(harness.knowledge).autoOrganize).user === false)
@@ -494,6 +494,10 @@ export function createMemoryInference(options: {
       if (collect) await options.kernel.agentRuntimeRequest('runtime.content.collect', {});
     },
     settings, bind, admit, find, read, list, decide, generate, finish, reject, describeDecision,
+    captureDecision: options.decision.captureDecision,
+    async noDecision<R>(work: MemoryWork<R>) {
+      return work.decision === null ? update(await claim(work, true), "decision", []) : work;
+    },
     async settleLegacyWork(scopeId: string, committed: ReadonlySet<string>) {
       for (const work of await list(scopeId)) {
         if (work.mode !== "automatic" || work.workId.startsWith("memory-work:paragraph:")) continue;

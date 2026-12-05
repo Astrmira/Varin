@@ -23,10 +23,10 @@ export function createBotSessions(getRuntime: () => Pick<AgentRuntimeClient, 'bo
     });
   }
 
-  async function createSession(bot: BotSummary, identity: ThreadIdentity, organization?: ConversationOrganizationPlacement): Promise<BotSession> {
+  async function createSession(bot: BotSummary, identity: ThreadIdentity, organization?: ConversationOrganizationPlacement, memory?: import('@varin/application-client').BotConversationMemorySettings): Promise<BotSession> {
     const runtime = getRuntime();
     const defaults = organization && prepareOrganization ? await prepareOrganization(identity, organization) : undefined;
-    await runtime.createBotThread(bot.id, identity.threadId, identity.branchId, undefined, organization, currentRequestPrincipal(), defaults ?? undefined);
+    await runtime.createBotThread(bot.id, identity.threadId, identity.branchId, undefined, organization, currentRequestPrincipal(), defaults ?? undefined, ...(memory ? [memory] as const : []));
     const thread = await runtime.thread(identity.threadId);
     return { identity: { runtime: 'agent', threadId: thread.thread_id, branchId: thread.main_branch_id }, thread, primary: false };
   }

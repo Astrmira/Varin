@@ -278,6 +278,7 @@ fn initialize_metadata(
         context_jobs::initialize_new(&tx)?;
     }
     inbox::initialize(&tx)?;
+    bot_memory::initialize(&tx)?;
     tx.execute_batch("CREATE TABLE IF NOT EXISTS resource_occupancy (operation_id TEXT PRIMARY KEY REFERENCES operations(id), claims TEXT NOT NULL)")?;
     inputs::initialize(&tx)?;
     crate::content::initialize(&tx, content)?;
@@ -2137,6 +2138,8 @@ pub mod forks;
 
 #[path = "catalog_memory_work.rs"]
 pub mod memory_work;
+#[path = "catalog_bot_memory.rs"]
+pub mod bot_memory;
 
 #[path = "catalog_bot.rs"]
 pub mod bot;

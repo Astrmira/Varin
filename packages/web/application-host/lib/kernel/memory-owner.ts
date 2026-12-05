@@ -22,7 +22,7 @@ export interface MemoryQuery {
     ids?: number[]; key?: string; reason?: string;
     inputs?: Array<{ id: number; revision: string }>;
     retire?: number[];
-    outputs?: import('../knowledge/store.js').KnowledgeMaintenanceInput['outputs'];
+    outputs?: unknown[];
   };
   checkpoint?: ContextCheckpoint;
 }

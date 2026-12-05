@@ -218,13 +218,18 @@ export const sharedUserMemory = {
   report: async (signal?: AbortSignal) => await request('/api/bot-memory/user/organization', 'GET', undefined, signal) as unknown as import('./bots.js').BotMemoryReport,
   forgetPreview: async (id: number) => await request(`/api/bot-memory/user/${id}/forget-preview`, 'POST') as unknown as import('./bots.js').BotMemoryForgetPreview,
   history: async (id: number) => array((await request(`/api/bot-memory/user/${id}/history`, 'GET')).items, memoryItem),
-  restore: async (item: BotMemoryItem) => { await request(`/api/bot-memory/user/${item.id}`, 'POST', {
-    action: 'restore', revision: item.revision, previousId: item.id, previousRevision: item.revision,
+  restore: async (item: BotMemoryItem, previous = item) => { await request(`/api/bot-memory/user/${item.id}`, 'POST', {
+    action: 'restore', revision: item.revision, previousId: previous.id, previousRevision: previous.revision,
   }); },
   archive: async (item: BotMemoryItem) => { await request(`/api/bot-memory/user/${item.id}`, 'POST', { action: 'archive', revision: item.revision }); },
   edit: async (item: BotMemoryItem, content: string | null, messageIds?: string[]) => {
     await request('/api/bot-memory/user/' + item.id, 'POST', {
       action: content === null ? 'forget' : 'correct', revision: item.revision, content, messageIds,
+    });
+  },
+  resolveConflict: async (item: BotMemoryItem, action: 'accept' | 'keep') => {
+    await request(`/api/bot-memory/user/${item.id}`, 'POST', {
+      action: action === 'accept' ? 'acceptConflict' : 'keepConflict', revision: item.revision, conflictAt: item.conflict?.at,
     });
   },
 };
@@ -299,6 +304,9 @@ export function createBotsHttpAPI(): BotsAPI {
       setMemory: async (id, threadId, settings) => await request(`${path(id)}/sessions/${encodeURIComponent(threadId)}/memory-settings`, 'POST', settings) as unknown as import('./bots.js').BotConversationMemorySettings,
     },
     memory: {
+      resolveConflict: async (id, item, action, owner) => { await request(`${path(id)}/memory/${item.id}${memoryQuery(owner)}`, 'POST', {
+        action: action === 'accept' ? 'acceptConflict' : 'keepConflict', revision: item.revision, conflictAt: item.conflict?.at,
+      }); },
       clearHistory: async (id, ids, owner) => { await request(`${path(id)}/memory/history/clear${memoryQuery(owner)}`, 'POST', { ids }); },
       restore: async (id, current, previous, owner) => { await request(`${path(id)}/memory/${current.id}${memoryQuery(owner)}`, 'POST', { action: 'restore', previousId: previous.id, previousRevision: previous.revision, revision: current.revision }); },
       list: async (id, signal, includeInactive, owner) => array((await request(`${path(id)}/memory${memoryQuery(owner, includeInactive)}`, 'GET', undefined, signal)).items, memoryItem),

@@ -1,12 +1,10 @@
 import React from 'react';
-import { getRuntimeEndpointGeneration, type BotMemoryOwner, type BotMemoryItem, type BotMemoryReport, type BotMemoryForgetPreview } from '@varin/application-client';
+import { getRuntimeEndpointGeneration, type BotMemoryOwner, type BotMemoryItem, type BotMemoryReport } from '@varin/application-client';
 import type { MemorySourceExcerpt } from '@varin/protocol';
 import { Icon } from '@/components/icon/Icon';
-import { Textarea } from '@/components/ui/textarea';
-import { Button } from '@/components/ui/button';
-import { getCurrentIntlLocale, useI18n } from '@/lib/i18n';
+import { useI18n } from '@/lib/i18n';
 import { documentMotionLevel } from '@/lib/motion/preference';
-import { listBotMemory, readBotMemoryHistory, readBotMemorySource, updateBotMemory, readBotMemoryReport, readBotForgetPreview, restoreBotMemory, clearBotMemoryHistory } from '@/lib/bots';
+import { listBotMemory, readBotMemoryHistory, readBotMemorySource, updateBotMemory, readBotMemoryReport, readBotForgetPreview, restoreBotMemory, clearBotMemoryHistory, resolveBotMemoryConflict } from '@/lib/bots';
 import { memoryFocusId, memoryFocusTarget } from '@/components/conversation/memoryNavigation';
 import { subscribeVarinEvents } from '@/lib/varinEvents';
 import { springTiming } from '@/lib/motion/tokens';
@@ -18,10 +16,11 @@ import { useFlash, useScrollIntoFocus } from './botFocus';
 import type { BotRead } from './useBotFacts';
 
 import { BotMemorySettings } from './BotMemorySettings';
-import { ForgetMessageSelection, MemoryOrganizationReport } from './MemoryOrganizationReport';
+import { MemoryOrganizationReport } from './MemoryOrganizationReport';
 import { useConversationTreeStore } from '@/stores/useConversationTreeStore';
 import { threadComposerKey, threadHostKey } from '@/stores/useThreadStore';
 import type { BotMemoryParagraph } from '@varin/application-client';
+import { BotMemoryEntry, type BotMemoryEntryActions } from '@/components/conversation/BotMemoryEntry';
 
 const message = (cause: unknown) => cause instanceof Error ? cause.message : String(cause);
 function openParagraph(model: ReturnType<typeof useBotPanel>, pointer: BotMemoryParagraph) {
@@ -31,136 +30,58 @@ function openParagraph(model: ReturnType<typeof useBotPanel>, pointer: BotMemory
   if (model.sessions.some(session => session.identity.threadId === pointer.threadId)) model.openSession(target);
   else model.openWork(target);
 }
-type Detail = { sources: BotRead<MemorySourceExcerpt[]>; history: BotRead<BotMemoryItem[]> };
-
-function MemoryItem({ item, owner, open, conflicted, onToggle, onChanged, onForgotten }: {
+function MemoryItem({ item, owner, open, onToggle, onChanged, onForgotten }: {
   item: BotMemoryItem;
   owner: BotMemoryOwner;
   open: boolean;
-  conflicted: boolean;
   onToggle(): void;
   onChanged(): void;
   onForgotten(): void;
 }) {
   const { t } = useI18n();
   const model = useBotPanel();
-  const locale = getCurrentIntlLocale();
-  const [detail, setDetail] = React.useState<Detail | null>(null);
-  const [editing, setEditing] = React.useState(false);
-  const [draft, setDraft] = React.useState(item.content);
-  const [confirming, setConfirming] = React.useState(false);
-  const [preview, setPreview] = React.useState<BotMemoryForgetPreview>();
-  const [selectedMessages, setSelectedMessages] = React.useState<string[]>([]);
-  const [busy, setBusy] = React.useState(false);
-  const [error, setError] = React.useState<string | null>(null);
+  const botId = model.bot.id;
+  const [sources, setSources] = React.useState<BotRead<MemorySourceExcerpt[]>>();
   const [leaving, setLeaving] = React.useState(false);
   const focused = model.focus?.tab === 'memory' && model.focus.id === memoryFocusId(owner, item.id);
   const flash = useFlash(focused, model.focus?.token);
   const ref = React.useRef<HTMLElement>(null);
   useScrollIntoFocus(ref, focused, model.focus?.token);
-
+  const actions = React.useMemo<BotMemoryEntryActions>(() => ({
+    history: signal => readBotMemoryHistory(botId, item.id, signal, owner),
+    preview: () => readBotForgetPreview(botId, item.id, owner),
+    update: (action, content, messages) => updateBotMemory(botId, item, action, content, owner, messages),
+    restore: previous => restoreBotMemory(botId, item, previous, owner),
+    resolve: action => resolveBotMemoryConflict(botId, item, action, owner),
+    clearHistory: id => clearBotMemoryHistory(botId, [id], owner),
+  }), [botId, item, owner]);
   React.useEffect(() => {
-    if (!open) return undefined;
+    if (!open || item.paragraphs?.length) return;
     const controller = new AbortController();
     const host = getRuntimeEndpointGeneration();
-    setDetail({ sources: { status: 'loading', value: null }, history: { status: 'loading', value: null } });
-    const settle = <K extends keyof Detail>(key: K, read: Detail[K]) => {
-      if (!controller.signal.aborted && host === getRuntimeEndpointGeneration()) setDetail(current => current ? { ...current, [key]: read } : current);
-    };
-    void (item.paragraphs?.length ? Promise.resolve([]) : readBotMemorySource(model.bot.id, item.id, controller.signal, owner)).then(value => settle('sources', { status: 'ready', value }), cause => settle('sources', { status: 'failed', value: null, error: message(cause) }));
-    void readBotMemoryHistory(model.bot.id, item.id, controller.signal, owner).then(value => settle('history', { status: 'ready', value }), cause => settle('history', { status: 'failed', value: null, error: message(cause) }));
+    const current = () => !controller.signal.aborted && host === getRuntimeEndpointGeneration();
+    setSources({ status: 'loading', value: null });
+    void readBotMemorySource(botId, item.id, controller.signal, owner).then(value => {
+      if (current()) setSources({ status: 'ready', value });
+    }, cause => { if (current()) setSources({ status: 'failed', value: null, error: message(cause) }); });
     return () => controller.abort();
-  }, [open, model.bot.id, item.id, item.revision, owner]);
-  React.useEffect(() => { if (!open) { setEditing(false); setConfirming(false); setError(null); } }, [open]);
-
-  const act = async (operation: () => Promise<void>) => {
-    setBusy(true); setError(null);
-    try { await operation(); } catch (cause) { setError(message(cause)); } finally { setBusy(false); }
-  };
-  const forget = () => act(async () => {
-    await updateBotMemory(model.bot.id, item, 'forget', undefined, owner, preview ? selectedMessages : undefined);
+  }, [open, botId, item.id, item.revision, item.paragraphs?.length, owner]);
+  const changed = (action?: 'forget') => {
+    if (action !== 'forget') { onChanged(); return; }
     setLeaving(true);
-    const glide = springTiming('glide');
-    setTimeout(onForgotten, documentMotionLevel() === 'full' ? glide.duration : 0);
-  });
-  const sessionOf = (threadId: string) => model.sessions.find(session => session.identity.threadId === threadId);
-
-  return <article ref={ref} className={`bot-memory ${flash ?? ''}`} data-open={open} data-inactive={item.inactive || undefined} data-leaving={leaving || undefined}>
-    <div>
-      {editing ? <div className="space-y-2">
-        <Textarea value={draft} onChange={event => setDraft(event.target.value)} rows={4} aria-label={t('bot.memory.edit')} autoFocus />
-        <div className="flex gap-1.5">
-          <Button size="sm" disabled={busy || !draft.trim() || draft === item.content} onClick={() => { void act(async () => { await updateBotMemory(model.bot.id, item, 'correct', draft, owner); setEditing(false); onChanged(); }); }}>{t('settings.bots.save')}</Button>
-          <Button size="sm" variant="ghost" disabled={busy} onClick={() => { setEditing(false); setDraft(item.content); }}>{t('settings.common.actions.cancel')}</Button>
-        </div>
-      </div> : <button type="button" className="flex w-full flex-col gap-1.5 text-left" aria-expanded={open} onClick={onToggle}>
-        <p className="m-0 whitespace-pre-wrap break-words text-[13.5px] leading-relaxed">{item.content}</p>
-        <span className="bot-memory-meta">
-          <span>{new Intl.DateTimeFormat(locale, { year: 'numeric', month: 'short', day: 'numeric' }).format(item.revisedAt ?? item.formedAt ?? item.createdAt)}</span>
-          <span>· {item.origin === 'user' ? t('bot.memory.userEdited') : memorySourceLabel(item.sourceKind, t)}</span>
-          {item.inactive ? <span className="bot-tag">{t('bot.memory.obsolete')}</span> : null}
-          {conflicted && <span className="bot-tag">{t('bot.memory.organization.conflict')}</span>}
-        </span>
-      </button>}
-      <div className="bot-fold" data-open={open && !editing}>
-        <div>
-          <div className="flex flex-col gap-2.5 pt-2.5">
-            {item.maintenanceReason ? <p className="m-0 text-[12px] text-muted-foreground">{item.maintenanceReason}</p> : null}
-            {detail?.sources.status === 'loading' ? <p role="status" className="typography-meta text-muted-foreground">{t('common.loading')}</p> : null}
-            {detail?.sources.status === 'failed' ? <p role="alert" className="typography-meta text-destructive">{detail.sources.error}</p> : null}
-            {detail?.sources.status === 'ready' && detail.sources.value.length === 0 && !item.paragraphs?.length ? <p className="typography-meta text-muted-foreground">{t('settings.bots.memory.noSource')}</p> : null}
-            {detail?.sources.status === 'ready' && detail.sources.value.length ? <>
-              <span className="text-[12px] text-muted-foreground">{t('bot.memory.sources')}</span>
-              {detail.sources.value.map((source, index) => {
-                const session = sessionOf(source.span.threadId);
-                const target = { runtime: 'agent' as const, threadId: source.span.threadId, branchId: source.span.branchId };
-                return <div key={`${source.span.id}:${index}`} className="bot-source">
-                  <span className="flex items-center gap-1.5 text-[12px] text-muted-foreground">
-                    <span className="min-w-0 truncate">{session ? model.sessionTitle(session.identity.threadId) : source.span.threadId}</span>
-                    {source.status !== 'unavailable' ? <button type="button" className="ml-auto shrink-0 text-[12px] text-primary hover:underline" onClick={() => session ? model.openSession(target) : model.openWork(target)}>{t('bot.memory.openSource')}</button> : null}
-                  </span>
-                  {source.status === 'available' && source.text ? <q className="text-[13px] leading-relaxed text-muted-foreground">{source.text}</q> : null}
-                  {source.status === 'changed' ? <span className="text-[12.5px] text-muted-foreground">{t('bot.memory.sourceChanged')}</span> : null}
-                  {source.status === 'unavailable' ? <span className="text-[12.5px] text-muted-foreground">{t('settings.bots.memory.sourceUnavailable')}</span> : null}
-                </div>;
-              })}
-            </> : null}
-            {item.paragraphs?.map(pointer => <button type="button" key={`${pointer.branchId}:${pointer.firstId}`}
-              className="self-start text-sm text-primary hover:underline" onClick={() => openParagraph(model, pointer)}>{t('bot.memory.openSource')}</button>)}
-            {detail?.history.status === 'ready' && detail.history.value.length > 1 ? <div className="space-y-1">
-              <span className="text-[12px] text-muted-foreground">{t('settings.bots.memory.history')}</span>
-              {detail.history.value.filter(row => row.id !== item.id).map(row => <p key={row.id} className="m-0 border-l-2 border-border pl-2.5 text-[12px] text-muted-foreground">
-                <time dateTime={new Date(row.createdAt).toISOString()}>{new Intl.DateTimeFormat(locale, { month: 'short', day: 'numeric' }).format(row.createdAt)}</time> · {row.content}
-                {!item.inactive && row.inactive ? <button type="button" className="ml-2 text-primary hover:underline" disabled={busy} onClick={() => { void act(async () => { await restoreBotMemory(model.bot.id, item, row, owner); onChanged(); }); }}>{t('bot.memory.restore')}</button> : null}
-                {row.inactive ? <button type="button" className="ml-2 hover:text-foreground" disabled={busy} onClick={() => { void act(async () => { await clearBotMemoryHistory(model.bot.id, [row.id], owner); setDetail(current => current?.history.status === 'ready' ? { ...current, history: { status: 'ready', value: current.history.value.filter(value => value.id !== row.id) } } : current); onChanged(); }); }}>{t('bot.memory.clearHistory')}</button> : null}
-              </p>)}
-            </div> : null}
-            {detail?.history.status === 'failed' ? <p role="alert" className="typography-meta text-destructive">{detail.history.error}</p> : null}
-            {error ? <p role="alert" className="typography-meta text-destructive">{error}</p> : null}
-            {confirming ? <div className="space-y-2">
-              <p className="m-0 text-[12.5px] leading-relaxed text-muted-foreground">{t('bot.memory.forgetConfirm')}</p>
-              {preview && <ForgetMessageSelection preview={preview} selected={selectedMessages} onChange={setSelectedMessages} />}
-              <div className="flex gap-1.5">
-                <Button size="sm" variant="destructive" disabled={busy || !!item.paragraphs?.length && !preview} onClick={() => { void forget(); }}>{t('bot.memory.forgetConfirmAction')}</Button>
-                <Button size="sm" variant="ghost" disabled={busy} onClick={() => setConfirming(false)}>{t('settings.common.actions.cancel')}</Button>
-              </div>
-            </div> : <div className="flex flex-wrap gap-1.5">
-              {!item.inactive ? <Button size="sm" variant="outline" disabled={busy} onClick={() => { setDraft(item.content); setEditing(true); }}><Icon name="edit" className="size-3.5" />{t('bot.memory.edit')}</Button> : null}
-              {item.inactive ? <Button size="sm" variant="outline" disabled={busy} onClick={() => { void act(async () => { await restoreBotMemory(model.bot.id, item, item, owner); onChanged(); }); }}>{t('bot.memory.restore')}</Button> : null}
-              {!item.inactive ? <Button size="sm" variant="outline" disabled={busy} onClick={() => { void act(async () => { await updateBotMemory(model.bot.id, item, 'archive', undefined, owner); onChanged(); }); }}>{t('bot.memory.obsolete')}</Button> : null}
-              <Button size="sm" variant="outline" className="text-destructive" disabled={busy} onClick={() => {
-                setPreview(undefined); setConfirming(true);
-                void act(async () => {
-                  const value = await readBotForgetPreview(model.bot.id, item.id, owner);
-                  if (value && value.revision !== item.revision) throw new Error(t('bot.memory.changed'));
-                  setPreview(value); setSelectedMessages(value?.selected ?? []);
-                });
-              }}>{t('bot.memory.forget')}</Button>
-            </div>}
-          </div>
-        </div>
-      </div>
-    </div>
+    setTimeout(onForgotten, documentMotionLevel() === 'full' ? springTiming('glide').duration : 0);
+  };
+  return <article ref={ref} className={'bot-memory ' + (flash ?? '')} data-open={open} data-inactive={item.inactive || undefined} data-leaving={leaving || undefined}>
+    <BotMemoryEntry item={item} actions={actions} open={open} toggle={onToggle} changed={changed}
+      label={memorySourceLabel(item.sourceKind, t)} openParagraph={pointer => openParagraph(model, pointer)}
+      source={sources?.status === 'failed' ? <p role="alert">{sources.error}</p> : sources?.status === 'ready' && sources.value.map((source, index) =>
+        <div className="bot-source" key={source.span.id + ':' + index}>
+          <button type="button" className="text-primary hover:underline" disabled={source.status === 'unavailable'} onClick={() =>
+            openParagraph(model, { ...source.span, firstId: source.span.id, lastId: source.span.id })}>{t('bot.memory.openSource')}</button>
+          {source.status === 'available' && source.text && <q className="text-muted-foreground">{source.text}</q>}
+          {source.status === 'changed' && <span>{t('bot.memory.sourceChanged')}</span>}
+          {source.status === 'unavailable' && <span>{t('settings.bots.memory.sourceUnavailable')}</span>}
+        </div>)} />
   </article>;
 }
 
@@ -219,7 +140,7 @@ function MemoryList({ owner }: { owner: BotMemoryOwner }) {
     const controller = new AbortController();
     const host = getRuntimeEndpointGeneration();
     setRead(current => ({ status: 'loading', value: current.value }));
-    void listBotMemory(botId, controller.signal, scope === 'all' || addressed !== undefined, owner).then(value => {
+    void listBotMemory(botId, controller.signal, scope === 'archived' || addressed !== undefined, owner).then(value => {
       if (!controller.signal.aborted && host === getRuntimeEndpointGeneration()) setRead({ status: 'ready', value });
     }, cause => {
       if (!controller.signal.aborted && host === getRuntimeEndpointGeneration()) setRead(current => ({ status: 'failed', value: current.value, error: message(cause) }));
@@ -230,7 +151,7 @@ function MemoryList({ owner }: { owner: BotMemoryOwner }) {
     if (addressed !== undefined) { setOpenId(addressed); setSearch(''); }
   }, [addressed, model.focus?.token]);
   const query = search.trim().toLocaleLowerCase();
-  const items = (read.value ?? []).filter(item => (scope === 'all' ? item.inactive : !item.inactive) || item.id === addressed).filter(item => !query || `${item.content} ${item.trigger}`.toLocaleLowerCase().includes(query))
+  const items = (read.value ?? []).filter(item => (scope === 'archived' ? item.inactive : !item.inactive) || item.id === addressed).filter(item => !query || `${item.content} ${item.trigger}`.toLocaleLowerCase().includes(query))
     .sort((a, b) => Number(Boolean(a.inactive)) - Number(Boolean(b.inactive)) || b.createdAt - a.createdAt);
   const changed = () => { refresh(); model.facts.refreshMemory(); };
   return <>
@@ -241,7 +162,7 @@ function MemoryList({ owner }: { owner: BotMemoryOwner }) {
     </label>
     <div className="bot-pane-bar">
       <BotSegment label={t('bot.tab.memory')} value={scope} onChange={setScope}
-        options={[{ value: 'current', label: t('bot.memory.current') }, { value: 'all', label: t('bot.memory.archived') }]} />
+        options={[{ value: 'current', label: t('bot.memory.current') }, { value: 'archived', label: t('bot.memory.archived') }]} />
     </div>
     {report && <MemoryOrganizationReport report={report} openParagraph={pointer => openParagraph(model, pointer)} />}
     {read.status === 'failed' ? <div role="alert" className="mx-2 my-2 flex gap-2 typography-meta text-destructive">
@@ -253,7 +174,6 @@ function MemoryList({ owner }: { owner: BotMemoryOwner }) {
     {read.value && read.value.length > 0 && !items.length ? <p className="px-4 py-7 text-center text-[13px] text-muted-foreground">{t('bot.memory.noMatch')}</p> : null}
     <div className="relative mt-1">
       {items.map(item => <MemoryItem key={`${item.id}:${item.revision}`} item={item} owner={owner} open={openId === item.id}
-        conflicted={!item.inactive && (report?.records.some(row => row.conflicts.includes(item.id)) ?? false)}
         onToggle={() => setOpenId(current => current === item.id ? null : item.id)}
         onChanged={changed}
         onForgotten={() => { setRead(current => current.value ? { ...current, value: current.value.filter(value => value.id !== item.id) } as BotRead<BotMemoryItem[]> : current); changed(); }} />)}

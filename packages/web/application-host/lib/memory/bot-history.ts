@@ -5,6 +5,7 @@ import type { AgentRuntimeClient } from '../kernel/agent-runtime-client.js';
 import { KnowledgeMutationError } from '../knowledge/store.js';
 import { sourceRevision } from './memory-sources.js';
 import type { BotRecallWork } from './bot-recall-context.js';
+import type { ConversationMemoryPolicy, ConversationMemorySettings } from './bot-memory-metadata.js';
 export interface HistoryMemoryMaterial {
     /** Canonical source of an attributed incoming work update; the actual item remains the read witness. */
     originalId?: string;
@@ -15,12 +16,7 @@ export interface HistoryMemoryMaterial {
     text: string;
     role: string;
 }
-export interface HistoryMemoryBatch {
-    materials: HistoryMemoryMaterial[];
-    heads: Record<string, string>;
-    hasMore?: boolean;
-}
-export type SharedMemoryBoundary = { key: string; heads: Array<{ branchId: string; head: string }> };
+type Reference = Awaited<ReturnType<AgentRuntimeClient['historyPage']>>['items'][number];
 
 export function createBotHistory(runtime: AgentRuntimeClient) {
     const owner = async (identity: ThreadIdentity, signal?: AbortSignal): Promise<string> => {
@@ -43,32 +39,6 @@ export function createBotHistory(runtime: AgentRuntimeClient) {
             ? { threadId: data.source?.sourceThreadId, branchId: data.source?.sourceBranchId, matterId: data.source?.matterId }
             : data?.kind === 'child_report' ? { threadId: data.senderThreadId } : undefined;
         return { span: { ...span, revision: sourceRevision(text) }, text, role: item.source, ...(originalId?{originalId}:{}), ...(work ? { work } : {}) };
-    };
-    const branch = async (identity: ThreadIdentity, headId?: string, signal?: AbortSignal,
-        afterId?: string, conversationOnly = false, sourceBotId?: string): Promise<HistoryMemoryMaterial[]> => {
-        const botId = sourceBotId ?? await owner(identity, signal);
-        const result: HistoryMemoryMaterial[] = [];
-        let before: string | undefined;
-        let head = headId;
-        do {
-            const page = await runtime.historyPage({ branchId: identity.branchId, limit: 100, ...(head ? { headId: head } : {}),
-                ...(before ? { beforeId: before } : {}), ...(afterId ? { afterId } : {}) }, signal);
-            if (afterId && page.boundary_reset) return [];
-            head = page.head ?? undefined;
-            if (!head)
-                return [];
-            const block: HistoryMemoryMaterial[] = [];
-            for (const reference of page.items) {
-                if (conversationOnly && reference.source !== 'user' && reference.source !== 'assistant') continue;
-                const source = await read(botId, { kind: 'history-item', id: reference.id, threadId: reference.thread_id,
-                    branchId: identity.branchId, headId: head, revision: '', start: 0, end: 1 }, signal);
-                if (source.text)
-                    block.push({ ...source, span: { ...source.span, end: source.text.length } });
-            }
-            result.unshift(...block);
-            before = page.previous ?? undefined;
-        } while (before);
-        return result;
     };
     const recent = async (identity: ThreadIdentity, signal?: AbortSignal): Promise<HistoryMemoryMaterial[]> => {
         const botId = await owner(identity, signal);
@@ -98,88 +68,63 @@ export function createBotHistory(runtime: AgentRuntimeClient) {
         } while (before);
         return [...found.values()].reverse();
     };
-    const sourceScope = async (botId: string, signal?: AbortSignal) => {
-        const scope = await runtime.botScope(botId, signal, true);
-        const followed = (await runtime.botMatters(botId, signal)).filter(matter => !matter.archived)
-            .flatMap(matter => matter.threads.filter(link => link.memory));
-        const owned = new Set(scope.threads.map(thread => thread.thread_id));
-        for (const threadId of new Set(followed.map(link => link.threadId))) {
-            if (owned.has(threadId)) continue;
-            const thread = await runtime.thread(threadId, signal).catch(error => {
-                if (error && typeof error === 'object' && 'code' in error && error.code === 'not-found') return null;
-                throw error;
-            });
-            if (!thread || thread.deleted_at_ms !== null) continue;
-            scope.threads.push({ ...thread, branches: thread.branches.filter(branch => followed.some(link => link.threadId === threadId && link.branchId === branch.branch_id)) });
-        }
-        return scope;
-    };
-    const hasSources = async (botId: string, signal?: AbortSignal) => {
-        for (const thread of (await sourceScope(botId, signal)).threads) for (const branch of thread.branches) {
-            if (!branch.head) continue;
-            let before: string | undefined;
-            do {
-                const page = await runtime.historyPage({ branchId: branch.branch_id, headId: branch.head, limit: 100, ...(before ? { beforeId: before } : {}) }, signal);
-                if (page.items.some(item => item.source === 'user' || item.source === 'assistant')) return true;
-                before = page.previous ?? undefined;
-            } while (before);
-        }
-        return false;
-    };
-    // Retain the current immutable batch while its source ranges settle. A cursor,
-    // source witness or model-budget change replaces it, including across Bot switches.
-    let cachedBatch: { key: string; batch: HistoryMemoryBatch } | undefined;
-    const botBatch = async (botId: string, afterHeads: Readonly<Record<string, string>> = {}, signal?: AbortSignal,
-        sourceChars = Number.POSITIVE_INFINITY): Promise<HistoryMemoryBatch> => {
-        const scope = await sourceScope(botId, signal);
-        const cacheKey = JSON.stringify([botId, afterHeads, sourceChars, scope.threads.map(thread => [thread.thread_id, thread.branches.map(branch => [branch.branch_id, branch.head])])]);
-        if (Number.isFinite(sourceChars) && cachedBatch?.key === cacheKey) return cachedBatch.batch;
-        const sources = new Map<string, HistoryMemoryMaterial>();
-        const heads: Record<string, string> = {};
-        let chars = 0;
-        let hasMore = false;
-        for (const thread of scope.threads)
-            for (const witness of thread.branches) {
-                if (!witness.head)
-                    continue;
-                if (afterHeads[witness.branch_id] === witness.head) { heads[witness.branch_id] = witness.head; continue; }
-                if (chars >= sourceChars) { hasMore = true; continue; }
-                // Enumerate only metadata since the durable boundary, then hydrate oldest
-                // first. The model's actual budget bounds body reads, not a fixed message count.
-                const references: Awaited<ReturnType<AgentRuntimeClient['historyPage']>>['items'] = [];
-                let before: string | undefined;
-                do {
-                    const page = await runtime.historyPage({ branchId: witness.branch_id, headId: witness.head, limit: 100,
-                        ...(before ? { beforeId: before } : {}),
-                        ...(afterHeads[witness.branch_id] ? { afterId: afterHeads[witness.branch_id] } : {}) }, signal);
-                    references.unshift(...page.items);
-                    before = page.previous ?? undefined;
-                } while (before);
-                for (const reference of references) {
-                    if (chars >= sourceChars) { hasMore = true; break; }
-                    if (reference.source === 'user' || reference.source === 'assistant') {
-                        const material = await read(botId, { kind: 'history-item', id: reference.id, threadId: reference.thread_id,
-                            branchId: witness.branch_id, headId: witness.head, revision: '', start: 0, end: 1 }, signal);
-                        if (material.text) {
-                            sources.set(JSON.stringify([material.span.threadId, material.span.id]), { ...material, span: { ...material.span, end: material.text.length } });
-                            chars += material.text.length;
-                        }
-                    }
-                    heads[witness.branch_id] = reference.id;
-                }
-            }
-        const batch = { materials: [...sources.values()], heads, hasMore };
-        cachedBatch = Number.isFinite(sourceChars) ? { key: cacheKey, batch } : undefined;
-        return batch;
-    };
-    const bot = async (botId: string, signal?: AbortSignal) => (await botBatch(botId, {}, signal)).materials;
     const message = async (botId: string, identity: { threadId: string; branchId: string }, headId: string, itemId: string, signal?: AbortSignal) => {
         const principalId = currentRequestPrincipal();
         const item = await runtime.botHistory({ botId, ...identity, headId, itemId, ...(principalId === undefined ? {} : { principalId }) }, signal);
         return { id: itemId, role: item.source, text: threadMemorySourceText(item) };
     };
-    const paragraph = async (botId: string, identity: { threadId: string; branchId: string }, head: string, after?: string,
-        signal?: AbortSignal, sharedBoundary?: SharedMemoryBoundary) => {
+    async function references(branchId: string, headId: string, signal?: AbortSignal, afterId?: string): Promise<Reference[]> {
+        let beforeId: string | undefined;
+        const pages: Reference[][] = [];
+        do {
+            const page = await runtime.historyPage({ branchId, headId, limit: 256,
+                ...(beforeId ? { beforeId } : {}), ...(afterId ? { afterId } : {}) }, signal);
+            if (afterId && page.boundary_reset) return [];
+            pages.push(page.items);
+            beforeId = page.previous ?? undefined;
+        } while (beforeId);
+        return pages.reverse().flat();
+    }
+    async function organizationReferences(branchId: string, head: string, after: string | null, policy: ConversationMemoryPolicy, signal?: AbortSignal) {
+        if (!policy.changes.length)
+            return (await references(branchId, head, signal, after ?? undefined)).map(item => ({ item, settings: policy.initial }));
+        const items = await references(branchId, head, signal);
+        const positions = new Map(items.map((item, index) => [item.id, index]));
+        if (after && !positions.has(after)) return [];
+        const boundaries = new Map<number, ConversationMemorySettings>();
+        for (const change of policy.changes) {
+            const direct = change.heads[branchId];
+            let through = direct ? positions.get(direct) : undefined;
+            if (through === undefined) {
+                // A fork can share the originals of a saved boundary without
+                // containing that branch's head. Compare their immutable IDs.
+                let furthest = -1;
+                for (const [other, anchor] of Object.entries(change.heads)) {
+                    const ancestry = await references(other, anchor, signal);
+                    for (const ref of ancestry) furthest = Math.max(furthest, positions.get(ref.id) ?? -1);
+                }
+                through = furthest;
+            }
+            boundaries.set(through + 1, change.settings);
+        }
+        let settings = policy.initial;
+        const start = after ? positions.get(after)! + 1 : 0;
+        return items.flatMap((item, index) => {
+            settings = boundaries.get(index) ?? settings;
+            return index >= start ? [{ item, settings }] : [];
+        });
+    }
+    async function readBatch(botId: string, identity: { threadId: string; branchId: string }, headId: string, items: Reference[], signal?: AbortSignal) {
+        const itemIds = items.filter(item => item.thread_id === identity.threadId && item.source !== "tool" && item.source !== "compaction").map(item => item.id);
+        if (!itemIds.length) return [];
+        const principalId = currentRequestPrincipal();
+        const bodies = await runtime.botHistoryBatch({
+            botId, threadId: identity.threadId, branchId: identity.branchId, headId, itemId: itemIds[0]!, itemIds,
+            ...(principalId === undefined ? {} : { principalId }) }, signal);
+        return bodies.map(item => ({ id: item.id, role: item.source, text: threadMemorySourceText(item) }));
+    }
+    const paragraph = async (botId: string, identity: { threadId: string; branchId: string; firstId?: string }, head: string, after?: string,
+        signal?: AbortSignal) => {
         let before: string | undefined;
         const pages: Array<Awaited<ReturnType<AgentRuntimeClient["historyPage"]>>["items"]> = [];
         do {
@@ -190,32 +135,13 @@ export function createBotHistory(runtime: AgentRuntimeClient) {
             before = page.previous ?? undefined;
         } while (before);
         const items = pages.flat();
-        let start = 0;
-        if (sharedBoundary && items.length) {
-            const positions = new Map(items.map((item, index) => [item.id, index]));
-            for (const anchor of sharedBoundary.heads) {
-                let matched = positions.get(anchor.head);
-                let cursor: string | undefined;
-                // On a fork, its old ancestry is shared with one of the saved
-                // heads. Walk references only, stopping at the first overlap.
-                while (matched === undefined && anchor.head !== after) {
-                    const page = await runtime.historyPage({ branchId: anchor.branchId, headId: anchor.head, limit: 100,
-                        ...(cursor ? { beforeId: cursor } : {}) }, signal);
-                    matched = [...page.items].reverse().map(item => positions.get(item.id)).find(index => index !== undefined);
-                    cursor = page.previous ?? undefined;
-                    if (!cursor || page.items.some(item => item.id === after)) break;
-                }
-                if (matched !== undefined) start = Math.max(start, matched + 1);
-            }
-        }
+        const start = identity.firstId ? items.findIndex(item => item.id === identity.firstId) : 0;
+        if (start < 0) throw new KnowledgeMutationError("not-found", "The original memory paragraph is unavailable");
         const materials: Array<Awaited<ReturnType<typeof message>>> = [];
-        for (const item of items.slice(start)) {
-            if (item.source === "tool" || item.source === "compaction") continue;
-            const current = await message(botId, { threadId: item.thread_id, branchId: identity.branchId }, head, item.id, signal);
-            if (current.text) materials.push(current);
-        }
+        for (let offset = start; offset < items.length; offset += 32)
+            materials.push(...(await readBatch(botId, identity, head, items.slice(offset, offset + 32), signal)).filter(row => row.text));
         return materials;
     };
-    return { owner, read, branch, recent, message, paragraph, bot, botBatch, hasSources };
+    return { owner, read, recent, message, paragraph, organizationReferences, readBatch };
 }
 export type BotHistory = ReturnType<typeof createBotHistory>;

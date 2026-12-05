@@ -48,7 +48,7 @@ import { createFileRecoveryService } from './lib/recovery/file-recovery-service.
 import { createManagedRecoveryCoordinator, type ManagedRecoveryPort } from './lib/recovery/managed-recovery-coordinator.js';
 import { createManagedScheduleOwner, createManagedScheduleReconciler } from './lib/kernel/managed-schedule-service.js';
 import { createBotMemoryOwner } from './lib/kernel/bot-memory-owner.js';
-import { createBotHistory, type SharedMemoryBoundary } from './lib/memory/bot-history.js';
+import { createBotHistory } from './lib/memory/bot-history.js';
 import { createBotRecallContext } from './lib/memory/bot-recall-context.js';
 import { normalizePathIdentity } from './lib/workspace/path-safety.js';
 import { createThreadMemory } from './lib/memory/thread-memory.js';
@@ -235,7 +235,8 @@ import { createKnowledgeVectorRuntime } from './lib/knowledge/vectors/index.js';
 import type { KnowledgeVectorRuntime, MemoryRecallSource } from './lib/knowledge/vectors/index.js';
 import { BOT_MEMORY_BATCH, createBotRecall } from './lib/memory/bot-recall.js';
 import { locateForgottenMessages } from './lib/memory/forget-memory.js';
-import { createMemoryOrganizationRuntime, type ConversationMemorySettings } from './lib/memory/memory-organization-runtime.js';
+import { createMemoryOrganizationRuntime } from './lib/memory/memory-organization-runtime.js';
+import { createBotMemoryMetadata } from './lib/memory/bot-memory-metadata.js';
 
 import { createHostKnowledgeStores } from './lib/knowledge/host-stores.js';
 
@@ -1602,36 +1603,9 @@ async function startHost(
     onPlanChanged: change => publishNotificationEvent({ type: 'varin:plan-changed', properties: { ...change } }),
   });
   const getKnowledgeStoreForScope = knowledgeStores.get;
-  type BotConversationMemoryPolicy = ConversationMemorySettings & { sharedBoundary?: SharedMemoryBoundary };
-  const readBotConversationMemoryPolicy = async (threadId: string): Promise<BotConversationMemoryPolicy> => {
-    const store = await knowledgeStores.getIfPresent(threadScopeId(threadId));
-    const record = await store?.getOrganizerProgress('conversation-memory-settings');
-    return record?.sourceKey ? JSON.parse(record.sourceKey) : { recallShared: true, writeShared: true };
-  };
-  const readBotConversationMemory = async (threadId: string): Promise<ConversationMemorySettings> => {
-    const { recallShared, writeShared } = await readBotConversationMemoryPolicy(threadId);
-    return { recallShared, writeShared };
-  };
-  const conversationMemoryWrites = new Map<string, Promise<void>>();
-  const writeBotConversationMemory = async (threadId: string, value: ConversationMemorySettings) => {
-    const previous = conversationMemoryWrites.get(threadId);
-    const write = (previous?.catch(() => {}) ?? Promise.resolve()).then(async () => {
-      const current = await readBotConversationMemoryPolicy(threadId);
-      let sharedBoundary = current.sharedBoundary;
-      if (!current.writeShared && value.writeShared) {
-        const { branches } = await agentRuntime.thread(threadId);
-        const heads = branches.flatMap(({ branch_id, head }) => head ? [{ branchId: branch_id, head }] : []);
-        sharedBoundary = { key: JSON.stringify(heads), heads };
-      }
-      const store = await getKnowledgeStoreForScope(threadScopeId(threadId));
-      if (!store) throw new Error('Conversation memory store is unavailable');
-      await store.putOrganizerProgress({ key: 'conversation-memory-settings', status: 'formed',
-        updatedAt: Date.now(), sourceKey: JSON.stringify({ ...value, sharedBoundary }) });
-    });
-    conversationMemoryWrites.set(threadId, write);
-    try { await write; }
-    finally { if (conversationMemoryWrites.get(threadId) === write) conversationMemoryWrites.delete(threadId); }
-  };
+  const botMemoryMetadata = createBotMemoryMetadata({ botMemoryPolicy: input => agentRuntime.botMemoryPolicy(input) }, knowledgeStores.getIfPresent);
+  const readBotConversationMemory = botMemoryMetadata.read;
+  const writeBotConversationMemory = botMemoryMetadata.write;
 
   const getUserKnowledgeStore = () => knowledgeStores.get('user');
   resources.own('knowledge.stores.close', knowledgeStores.close);
@@ -2329,14 +2303,11 @@ async function startHost(
     if (settings.models.memoryOrganizer?.enabled === false) return null;
     return resolveHarnessModelSlot('memoryOrganizer', settings.models, null) ?? bot.model ?? await botAgentModel(bot);
   };
-  const botRecall = createBotRecall({ inference: () => memoryInference, model: async scopeId => {
-    const bot = await botService.get(botIdFromScopeId(scopeId));
-    return bot ? bot.model ?? await botAgentModel(bot) : null;
-  } });
+  const botRecall = createBotRecall({ capture: () => semanticInference.captureDecision('memory-recall') });
   const memoryOrganization = createMemoryOrganizationRuntime({
     runtime: agentRuntime, history: botHistory, inference: () => memoryInference, store: getKnowledgeStoreForScope,
     savedStore: knowledgeStores.getIfPresent, botIds: async () => (await botService.list()).map(bot => bot.id),
-    vectors: () => knowledgeVectors, settings: readBotConversationMemoryPolicy,
+    vectors: () => knowledgeVectors, policy: botMemoryMetadata.readPolicy,
     exclusions: async target => {
       const rows = (await Promise.all([
         memoryService.exclusions({ scope: 'bot', ownerId: target.botId }),
@@ -3005,10 +2976,7 @@ async function startHost(
     memoryParagraphs: async item => (await Promise.all((item.source?.paragraphs ?? []).map(async pointer => {
       const thread = await agentRuntime.thread(pointer.threadId);
       if (!thread.bot_id) throw new Error('The original Bot conversation is unavailable');
-      const rows = await botHistory.paragraph(thread.bot_id, pointer, pointer.lastId);
-      const from = rows.findIndex(message => message.id === pointer.firstId);
-      if (from < 0) throw new Error('The original memory paragraph is unavailable');
-      return rows.slice(from);
+      return botHistory.paragraph(thread.bot_id, pointer, pointer.lastId);
     }))).flat(),
     locateForgetting: async (item, messages, botId) => {
       if (!messages.length) return [];
@@ -3016,10 +2984,10 @@ async function startHost(
       const sourceBot = botId ?? (pointer ? (await agentRuntime.thread(pointer.threadId)).bot_id : null);
       if (!sourceBot) throw new Error('The original Bot model is unavailable');
       const scopeId = botScopeId(sourceBot);
-      const bot = await botService.get(sourceBot);
-      const model = await memoryModel(scopeId) ?? (bot ? bot.model ?? await botAgentModel(bot) : null);
-      if (!model) throw new Error('Configure a memory organizer model to locate the original messages');
-      return locateForgottenMessages({ item, messages, scopeId, model, inference: memoryInference });
+      return locateForgottenMessages({ item, messages, scopeId, inference: memoryInference, model: async () => {
+        const bot = await botService.get(sourceBot);
+        return await memoryModel(scopeId) ?? (bot ? bot.model ?? await botAgentModel(bot) : null);
+      } });
     },
     computers: computerService,
     ...(uiAuthController ? { requireAuth: uiAuthController.requireAuth } : {}),

@@ -2561,9 +2561,30 @@ fn dispatch(catalog: &mut Catalog, method: &str, params: Value) -> Result<Value,
         )?);
     }
     if method == "runtime.bot.thread.create" {
+        let memory = params.get("memory").cloned().map(serde_json::from_value).transpose()?;
         let p: BotThreadCreateParams = serde_json::from_value(params)?;
-        catalog.create_bot_thread_with_organization_defaults(&p.thread_id, &p.branch_id, &p.bot_id, p.principal_id.as_ref().map(|value| value.0.as_deref()), p.organization, p.creation_defaults).map_err(domain)?;
+        catalog.create_bot_thread_with_memory(&p.thread_id, &p.branch_id, &p.bot_id, p.principal_id.as_ref().map(|value| value.0.as_deref()), p.organization, p.creation_defaults, memory).map_err(domain)?;
         return Ok(json!({"threadId":p.thread_id,"branchId":p.branch_id}));
+    }
+    if method == "runtime.bot.memory.policy" {
+        let thread = params["threadId"].as_str().ok_or_else(|| KernelError::Protocol("Bot memory metadata requires a Thread".into()))?;
+        let settings = params.get("settings").cloned().map(serde_json::from_value).transpose()?;
+        let imported = params.get("imported").cloned().map(serde_json::from_value).transpose()?;
+        return if settings.is_some() || imported.is_some() {
+            Ok(serde_json::to_value(catalog.set_bot_memory_policy(thread, settings, imported).map_err(domain)?)?)
+        } else {
+            Ok(serde_json::to_value(catalog.bot_memory_policy(thread).map_err(domain)?)?)
+        };
+    }
+    if method == "runtime.bot.memory.schedule" {
+        let branch = params["branchId"].as_str();
+        let review = params["reviewedAt"].as_u64();
+        if branch.is_some() || review.is_some() {
+            catalog.update_bot_memory_schedule(branch, params["activityAt"].as_u64(),
+                params["target"].as_str(), params["completed"].as_str(), review).map_err(domain)?;
+            return Ok(Value::Null);
+        }
+        return catalog.bot_memory_schedule().map_err(domain);
     }
 
     if method == "runtime.plan.contains" {

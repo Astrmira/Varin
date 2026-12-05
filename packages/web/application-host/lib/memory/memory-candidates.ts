@@ -91,13 +91,18 @@ export async function currentRecallResults(
   signal?.throwIfAborted();
   const current = await Promise.all(candidates.map(candidate => byScope.get(candidate.row.scope)?.getKnowledge(candidate.row.id)));
   signal?.throwIfAborted();
-  return candidates.flatMap((candidate, index) => {
+  return recallResults(candidates.filter((candidate, index) => {
     const row = current[index];
-    if (!row || row.invalidAt !== undefined || row.status !== "accepted"
-      || row.content !== candidate.row.content || row.trigger !== candidate.row.trigger) return [];
-    const { id, ...payload } = row;
-    return [{ node: { id, type: "knowledge", payload: { ...payload, type: "knowledge" } }, score: candidate.score,
+    return !!row && row.invalidAt === undefined && row.status === "accepted"
+      && row.content === candidate.row.content && row.trigger === candidate.row.trigger;
+  }));
+}
+
+export function recallResults(candidates: MemoryCandidate[]): RecallResult[] {
+  return candidates.map(candidate => {
+    const { id, ...payload } = candidate.row;
+    return { node: { id, type: "knowledge", payload: { ...payload, type: "knowledge" } }, score: candidate.score,
       via: candidate.paths.has("associated") ? "associated" : [...candidate.paths].some(path =>
-        path.startsWith("content:") || path.startsWith("trigger:")) ? "vector" : "text" }];
+        path.startsWith("content:") || path.startsWith("trigger:")) ? "vector" : "text" };
   });
 }

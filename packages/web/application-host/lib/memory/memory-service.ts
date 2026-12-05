@@ -7,7 +7,6 @@ import type {
   KnowledgeStatus,
   KnowledgeStore,
   KnowledgeSupersedeChain,
-  KnowledgeMaintenanceInput,
   MemoryNature,
   NodeId,
   RecallResult,
@@ -178,7 +177,7 @@ export function createMemoryService(deps: MemoryServiceDeps) {
   const correct = async (
     owner: MemoryOwner,
     id: NodeId,
-    patch: { content: string; trigger?: string; nature?: MemoryNature; source?: KnowledgeSource; expected?: KnowledgeExpectedRevision; restoreRetired?: boolean },
+    patch: { content: string; trigger?: string; nature?: MemoryNature; source?: KnowledgeSource; expected?: KnowledgeExpectedRevision; restoreRetired?: boolean; expectedConflict?: number },
     origin?: KnowledgeMutationOrigin,
   ): Promise<{ id: NodeId; previous: Knowledge }> => {
     const store = await storeFor(owner);
@@ -195,7 +194,7 @@ export function createMemoryService(deps: MemoryServiceDeps) {
         formedAt: previous.memory?.formedAt ?? previous.createdAt, revisedAt: at, reviewedAt: at,
         ...(patch.restoreRetired ? { restoredAt: at } : {}) } } : {}),
       ...(source ? { source } : {}),
-    }, owner.scope, patch.expected, origin, patch.restoreRetired);
+    }, owner.scope, patch.expected, origin, patch.restoreRetired, patch.expectedConflict);
     notify(owner, [result.id, id]);
     return result;
   };
@@ -265,19 +264,10 @@ export function createMemoryService(deps: MemoryServiceDeps) {
   };
 
   return {
-    /** Trusted organizer access to the existing writer; never creates a second store. */
-    maintenanceStore: storeFor,
-    releaseMaintenanceReceipt: async (owner: MemoryOwner, origin: KnowledgeMutationOrigin) => (await storeFor(owner)).releaseMaintenanceReceipt(origin),
     clearHistory: async (owner: MemoryOwner, ids: readonly number[]) => {
       const store = await storeFor(owner);
       const result = await store.clearKnowledgeHistory(owner.scope, ids);
       if (result.cleared) await store.compact();
-      return result;
-    },
-    maintain: async (owner: MemoryOwner, input: Omit<KnowledgeMaintenanceInput, 'scope'>, origin: KnowledgeMutationOrigin) => {
-      const store = await storeFor(owner);
-      const result = await store.maintainKnowledge({ ...input, scope: owner.scope }, origin);
-      if (!result.unchanged) notify(owner, [...result.created, ...result.retired]);
       return result;
     },
     exclusions: async (owner: MemoryOwner): Promise<Knowledge[]> => {
@@ -295,10 +285,10 @@ export function createMemoryService(deps: MemoryServiceDeps) {
     remember,
     correct,
     forget,
-    archive: async (owner: MemoryOwner, id: NodeId, expected?: KnowledgeExpectedRevision, origin?: KnowledgeMutationOrigin) => {
+    archive: async (owner: MemoryOwner, id: NodeId, expected?: KnowledgeExpectedRevision, origin?: KnowledgeMutationOrigin, conflictAt?: number) => {
       const store = await storeFor(owner);
       await requireRow(store, owner, id);
-      await store.retireKnowledge(id, owner.scope, expected, origin, 'archive');
+      await store.retireKnowledge(id, owner.scope, expected, origin, 'archive', undefined, conflictAt);
       notify(owner, [id]);
     },
     get,
@@ -306,6 +296,20 @@ export function createMemoryService(deps: MemoryServiceDeps) {
     search,
     readSource,
     organizations: async (owner: MemoryOwner) => (await storeFor(owner)).listMemoryOrganizations(),
+    conflicts: async (owner: MemoryOwner) => (await storeFor(owner)).listMemoryConflicts(),
+    async resolveConflict(owner: MemoryOwner, item: Knowledge, at: number, action: 'accept' | 'keep') {
+      const store = await storeFor(owner);
+      if (action === 'keep') { await store.dismissMemoryConflict(item.id, at); return; }
+      const conflict = (await store.listMemoryConflicts()).find(row => row.id === item.id && row.at === at);
+      if (!conflict) throw new KnowledgeMutationError('conflict', 'This memory conflict changed');
+      const expected = { content: item.content, trigger: item.trigger, status: item.status, invalidAt: item.invalidAt ?? null };
+      if (conflict.proposal) await correct(owner, item.id, { content: conflict.proposal.text, trigger: conflict.proposal.trigger,
+        source: { kind: 'user-correction', paragraphs: [conflict.paragraph] }, expected, expectedConflict: at });
+      else {
+        await store.retireKnowledge(item.id, owner.scope, expected, undefined, 'archive', undefined, at);
+        notify(owner, [item.id]);
+      }
+    },
     revision: async (owner: MemoryOwner) => (await storeFor(owner)).knowledgeRevision(),
     ownerForThread: deps.ownerForThread,
     mutationReceipt: async (owner: MemoryOwner, origin: KnowledgeMutationOrigin) => (await storeFor(owner)).readKnowledgeMutation(origin),

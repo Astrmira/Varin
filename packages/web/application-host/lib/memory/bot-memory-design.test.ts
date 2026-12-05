@@ -8,6 +8,9 @@ import { createKnowledgeContextRuntime } from "../knowledge/context-runtime.js";
 import { memoryCandidates } from "./memory-candidates.js";
 import { parseOrganization } from "./organization-result.js";
 import { createBotHistory } from "./bot-history.js";
+import { decisionBatchSize } from "./bot-recall.js";
+import { createMemoryService } from "./memory-service.js";
+import { createBotMemoryMetadata, type ConversationMemoryPolicy } from "./bot-memory-metadata.js";
 
 const directories: string[] = [];
 function temp() {
@@ -59,24 +62,24 @@ describe("Bot memory paragraphs", () => {
     } finally { await upgraded.close(); }
   });
 
-  it("commits relationship changes, pointers, cursor and replayable receipt together", async () => {
+  it("keeps scoped changes replayable until the shared Bot cursor is committed", async () => {
     const db = await openKnowledgeStoreEngine({ hostId: "host", workspaceId: "bot", scope: "bot", dataDir: temp(), embedding: null });
     try {
       const make = (content: string) => db.createKnowledgeIfAbsent({ scope: "bot", status: "accepted", content, trigger: "booking" });
       const original = (await make("Reserve a window seat")).knowledge;
       const conflicting = (await make("Book only with travel credits")).knowledge;
       const expected = (content: string) => ({ content, trigger: "booking", status: "accepted" as const, invalidAt: null });
-      const change = { scope: "bot" as const, paragraph, cursor: { expected: null },
+      const change = { scope: "bot" as const, paragraph,
         inputs: [original, conflicting].map(row => ({ id: row.id, expected: expected(row.content) })),
         archived: [conflicting.id], reviewed: [], conflicts: [],
         outputs: [{ text: "Reserve an aisle seat", trigger: "booking", previous: [original.id] }],
         rejected: 0, decision: "unconfigured" as const };
-      await expect(db.organizeMemory({ ...change, inputs: [{ id: original.id, expected: expected("stale") }] },
-        { id: "bad", intent: "stale revision" })).rejects.toMatchObject({ code: "conflict" });
       expect(await db.getOrganizerProgress("history-cursor:branch-1")).toBeNull();
       const origin = { id: "memory-work:organization", intent: JSON.stringify(change) };
       const result = await db.organizeMemory(change, origin);
       expect(await db.organizeMemory(change, origin)).toEqual(result);
+      expect(await db.getOrganizerProgress("history-cursor:branch-1")).toBeNull();
+      await db.advanceMemoryCursor({ branchId: paragraph.branchId, expected: null, head: paragraph.lastId, workId: origin.id, recallKeys: [] });
       expect((await db.listKnowledge({ activeOnly: true })).map(row => row.content)).toEqual(["Reserve an aisle seat"]);
       expect((await db.getKnowledge(result.revised[0]!))?.source?.paragraphs).toEqual([paragraph]);
       expect((await db.getOrganizerProgress("history-cursor:branch-1"))?.workId).toBe(origin.id);
@@ -84,17 +87,42 @@ describe("Bot memory paragraphs", () => {
     } finally { await db.close(); }
   });
 
-  it("requires a relationship for every input and a body only for the items that change", () => {
+  it("settles usable model output and counts unusable labels and bodies", () => {
     const json = (labels: unknown, revised: unknown[] = [], merged: unknown[] = []) => JSON.stringify({ labels, revised, merged, new: [] });
-    expect(() => parseOrganization(json({ 1: "holds" }), [1, 2])).toThrow();
-    expect(() => parseOrganization(json({ 1: "holds" }, [{ id: 1, text: "unnecessary", trigger: "" }]), [1])).toThrow();
-    expect(() => parseOrganization(json({ 1: "same:2", 2: "same:1" }), [1, 2])).toThrow();
+    const malformed = parseOrganization(json({ 1: "same:2", 2: "same:1", 3: "revise", 4: "overturned", 5: "same:4", 6: "same:99" },
+      [{ id: 7, text: "unnecessary", trigger: "" }]), [1, 2, 3, 4, 5, 6]);
+    expect([...malformed.labels.values()]).toEqual(["holds", "holds", "holds", "overturned", "overturned", "holds"]);
+    expect(malformed.rejected).toBe(6);
+    expect(() => parseOrganization("{", [1])).toThrow(SyntaxError);
     const value = parseOrganization(json({ 1: "holds", 2: "same:1", 3: "overturned" }, [],
       [{ ids: [1, 2], text: "Use offline signing", trigger: "Android release" }]), [1, 2, 3]);
     expect(value.merged[0]?.ids).toEqual([1, 2]);
   });
 
-  it("starts shared organization beyond the private history, including on a later fork", async () => {
+  it("keeps or accepts a pending user conflict independently of organization reports", async () => {
+    const store = await openKnowledgeStoreEngine({ hostId: "host", workspaceId: "bot", scope: "bot", dataDir: temp(), embedding: null });
+    try {
+      const owner = { scope: "bot" as const, ownerId: "bot" };
+      const memory = createMemoryService({ storeForScopeId: async () => store, userStore: async () => null, ownerForThread: async () => owner });
+      const { item } = await memory.remember(owner, { content: "Public transport only", source: { kind: "user-correction" } });
+      const add = (key: string) => store.organizeMemory({
+        scope: "bot", paragraph, inputs: [{ id: item.id, expected: { content: item.content, trigger: item.trigger } }],
+        reviewed: [], archived: [], conflicts: [item.id], pendingConflicts: [{ id: item.id, proposal: { text: "Taxi is allowed for early trains", trigger: "travel" } }],
+        outputs: [], rejected: 0, decision: "unconfigured",
+      }, { id: key, intent: key });
+      await add("kept");
+      await memory.resolveConflict(owner, item, (await memory.conflicts(owner))[0]!.at, "keep");
+      expect(await memory.conflicts(owner)).toEqual([]);
+      expect(await memory.organizations(owner)).toMatchObject([{ conflicts: [item.id] }]);
+      await add("accepted");
+      await memory.resolveConflict(owner, item, (await memory.conflicts(owner))[0]!.at, "accept");
+      expect(await memory.conflicts(owner)).toEqual([]);
+      const active = await memory.list(owner, { activeOnly: true });
+      expect(active).toMatchObject([{ content: "Taxi is allowed for early trains", memory: { origin: "user" }, source: { paragraphs: [paragraph] } }]);
+    } finally { await store.close(); }
+  });
+
+  it("carries the historical write policy through a split, including on a later fork", async () => {
     const branches = { original: ["public", "private", "reopen", "new"], fork: ["public", "private", "fork-new"] };
     const runtime = {
       async historyPage({ branchId, headId, afterId }: { branchId: keyof typeof branches; headId: string; afterId?: string }) {
@@ -107,12 +135,42 @@ describe("Bot memory paragraphs", () => {
       async botHistory({ itemId }: { itemId: string }) { return { source: "user", content: itemId }; },
     };
     const history = createBotHistory(runtime as never);
-    const boundary = { key: "private-history", heads: [{ branchId: "original", head: "reopen" }] };
-    const read = (branchId: string, head: string, after?: string) => history.paragraph("bot", { threadId: "thread", branchId },
-      head, after, undefined, boundary).then(messages => messages.map(message => message.id));
-    expect(await read("original", "private", "public")).toEqual([]);
-    expect(await read("original", "new", "public")).toEqual(["new"]);
-    expect(await read("fork", "fork-new")).toEqual(["fork-new"]);
+    const shared = { recallShared: true, writeShared: true };
+    const policy = { initial: shared, changes: [
+      { heads: { original: "public" }, settings: { recallShared: false, writeShared: false } },
+      { heads: { original: "reopen" }, settings: shared },
+    ] };
+    const read = (branchId: string, head: string, after = "public") => history.organizationReferences(branchId, head, after, policy)
+      .then(rows => rows.map(row => [row.item.id, row.settings.writeShared]));
+    expect(await read("original", "private")).toEqual([["private", false]]);
+    expect(await read("original", "new")).toEqual([["private", false], ["reopen", false], ["new", true]]);
+    expect(await read("fork", "fork-new")).toEqual([["private", false], ["fork-new", true]]);
+  });
+
+  it("imports legacy isolation without opening a new knowledge store", async () => {
+    const old = { recallShared: false, writeShared: true,
+      sharedBoundary: { heads: [{ branchId: "branch", head: "reopened" }] } };
+    const reads: string[] = [];
+    const metadata = createBotMemoryMetadata({
+      async botMemoryPolicy(input) {
+        if (input.imported) return input.imported as ConversationMemoryPolicy;
+        return null;
+      },
+    }, async id => {
+      reads.push(id);
+      return { getOrganizerProgress: async () => ({ sourceKey: JSON.stringify(old) }) } as never;
+    });
+    expect(await metadata.readPolicy("thread")).toEqual({
+      initial: { recallShared: false, writeShared: false },
+      changes: [{ heads: { branch: "reopened" }, settings: { recallShared: false, writeShared: true } }],
+    });
+    expect(reads).toEqual(["thread:thread"]);
+  });
+
+  it("learns fixed classifier overhead instead of getting stuck with one item", () => {
+    expect(decisionBatchSize([{ size: 1, elapsed: 150 }], 20, 250)).toBe(2);
+    expect(decisionBatchSize([{ size: 1, elapsed: 150 }, { size: 2, elapsed: 160 }], 20, 250)).toBe(3);
+    expect(decisionBatchSize([{ size: 1, elapsed: 110 }, { size: 5, elapsed: 310 }], 20, 250)).toBe(3);
   });
 
   it("uses both explicit query and work association without dropping older matches", async () => {

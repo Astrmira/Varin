@@ -34,6 +34,11 @@ export const updateBotConversationMemory = async (id: string, threadId: string, 
   return update(id, threadId, settings);
 };
 export const restoreBotMemory = (id: string, current: BotMemoryItem, previous: BotMemoryItem, owner?: BotMemoryOwner) => { const action = api().memory.restore; if (!action) throw new Error('Memory restore unavailable'); return action(id, current, previous, owner); };
+export const resolveBotMemoryConflict = (id: string, item: BotMemoryItem, resolution: 'accept' | 'keep', owner?: BotMemoryOwner) => {
+  const action = api().memory.resolveConflict;
+  if (!action) throw new Error('Memory conflict resolution unavailable');
+  return action(id, item, resolution, owner);
+};
 export const clearBotMemoryHistory = (id: string, ids: number[], owner?: BotMemoryOwner) => { const action = api().memory.clearHistory; if (!action) throw new Error('Memory history cleanup unavailable'); return action(id, ids, owner); };
 export const ensureBotEntry = (id: string, signal?: AbortSignal) => api().entry(id, signal);
 export const listBotWork = (id: string, signal?: AbortSignal) => api().work(id, signal);

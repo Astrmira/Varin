@@ -9,7 +9,7 @@ import type { ComputerService } from "../computer/computer-service.js";
 import { botScopeId } from "../knowledge/owner-scope.js";
 import { createHash } from "node:crypto";
 import type { MemoryService } from "../memory/memory-service.js";
-import { KnowledgeMutationError, type Knowledge } from "../knowledge/store.js";
+import { KnowledgeMutationError, type Knowledge, type MemoryConflict } from "../knowledge/store.js";
 import type { AgentRuntimeClient } from '../kernel/agent-runtime-client.js';
 import { projectBotPresence, populateNeedPreviews } from './bot-presence.js';
 import { BotOrganizationConflict } from './bot-organization.js';
@@ -265,11 +265,10 @@ export function registerBotRoutes(app: Express, { bots, computers, memory, work,
     if (!Number.isSafeInteger(id) || id < 0) throw new HarnessServiceError("invalid-params", "Invalid memory id");
     return id;
   };
-  const memoryItem = (item: Knowledge) => ({ id: item.id, content: item.content, trigger: item.trigger,
+  const memoryItem = (item: Knowledge, conflict?: MemoryConflict) => ({ id: item.id, content: item.content, trigger: item.trigger,
     createdAt: item.createdAt, sourceKind: item.source?.kind ?? null, revision: memoryRevision(item), inactive: item.invalidAt !== undefined,
     origin: item.memory?.origin ?? 'model', formedAt: item.memory?.formedAt ?? item.createdAt, revisedAt: item.memory?.revisedAt,
-    paragraphs: item.source?.paragraphs ?? [],
-    ...(item.maintenanceReason ? { maintenanceReason: item.maintenanceReason } : {}), ...(item.overview ? { overview: true } : {}) });
+    paragraphs: item.source?.paragraphs ?? [], ...(conflict ? { conflict } : {}) });
   app.post('/api/harness/bots/:botId/memory/history/clear', requireAuth, async (request, response) => {
     try {
       const owner = await memoryOwner(request);
@@ -282,8 +281,11 @@ export function registerBotRoutes(app: Express, { bots, computers, memory, work,
     response.setHeader("Cache-Control", "no-store");
     try {
       const owner = await memoryOwner(request);
-      const items = await memory!.list(owner, { activeOnly: request.query.includeInactive !== 'true' });
-      response.json({ items: items.filter(item => item.forgottenAt === undefined).map(memoryItem) });
+      const [items, pending] = await Promise.all([
+        memory!.list(owner, { activeOnly: request.query.includeInactive !== 'true' }), memory!.conflicts(owner),
+      ]);
+      const conflicts = new Map(pending.map(conflict => [conflict.id, conflict]));
+      response.json({ items: items.filter(item => item.forgottenAt === undefined).map(item => memoryItem(item, conflicts.get(item.id))) });
     } catch (error) { sendError(response, error, "Unable to read Bot memory"); }
   };
   app.get('/api/harness/bots/:botId/memory', requireAuth, listMemory);
@@ -333,7 +335,7 @@ export function registerBotRoutes(app: Express, { bots, computers, memory, work,
     response.setHeader('Cache-Control', 'no-store');
     try {
       const { item, chain } = await memory!.get(await memoryOwner(request), memoryId(request));
-      response.json({ items: (chain?.chain ?? [item]).filter(row => row.forgottenAt === undefined && !row.historyCleared).map(memoryItem) });
+      response.json({ items: (chain?.chain ?? [item]).filter(row => row.forgottenAt === undefined && !row.historyCleared).map(row => memoryItem(row)) });
     } catch (error) { sendError(response, error, 'Unable to read memory history'); }
   };
   app.get('/api/harness/bots/:botId/memory/:memoryId/history', requireAuth, readMemoryHistory);
@@ -377,6 +379,10 @@ export function registerBotRoutes(app: Express, { bots, computers, memory, work,
           source: { kind: 'user-correction', ...(previous.source?.paragraphs ? { paragraphs: previous.source.paragraphs } : {}) }, expected, restoreRetired: item.invalidAt !== undefined });
       }
       else if (request.body?.action === 'archive') await memory!.archive(owner, id, expected);
+      else if (request.body?.action === 'acceptConflict' || request.body?.action === 'keepConflict') {
+        if (!Number.isSafeInteger(request.body.conflictAt)) throw new HarnessServiceError('invalid-params', 'A memory conflict is required');
+        await memory!.resolveConflict(owner, item, request.body.conflictAt, request.body.action === 'acceptConflict' ? 'accept' : 'keep');
+      }
       else if (request.body?.action === "correct" && typeof request.body.content === "string" && request.body.content.trim()) {
         await memory!.correct(owner, id, { content: request.body.content.trim(), trigger: item.trigger,
           source: { kind: "user-correction" }, expected });
@@ -428,15 +434,14 @@ export function registerBotRoutes(app: Express, { bots, computers, memory, work,
       const body = request.body ?? {};
       if (typeof body !== 'object' || Array.isArray(body) || Object.keys(body).some(key => !['key', 'organization', 'memory'].includes(key))) throw new HarnessServiceError('invalid-params', 'Unexpected Bot session creation field');
       if (body.key !== undefined && (typeof body.key !== 'string' || !body.key.trim())) throw new HarnessServiceError('invalid-params', 'A non-empty creation key is required');
-      const options = body.key === undefined && body.organization === undefined ? undefined : {
+      if (body.memory !== undefined && (typeof body.memory?.recallShared !== 'boolean' || typeof body.memory?.writeShared !== 'boolean'))
+        throw new HarnessServiceError('invalid-params', 'Two memory settings are required');
+      const options = body.key === undefined && body.organization === undefined && body.memory === undefined ? undefined : {
         ...(body.key === undefined ? {} : { key: body.key }),
         ...(body.organization === undefined ? {} : { organization: parseConversationOrganizationPlacement(body.organization) }),
+        ...(body.memory === undefined ? {} : { memory: { recallShared: body.memory.recallShared, writeShared: body.memory.writeShared } }),
       };
-      if (body.memory !== undefined && (!conversationMemory || typeof body.memory?.recallShared !== 'boolean' || typeof body.memory?.writeShared !== 'boolean'))
-        throw new HarnessServiceError('invalid-params', 'Two memory settings are required');
       const session = await (options ? bots.createSession(botIdOf(request), options) : bots.createSession(botIdOf(request)));
-      if (body.memory !== undefined) await conversationMemory!.write(session.identity.threadId,
-        { recallShared: body.memory.recallShared, writeShared: body.memory.writeShared });
       response.json({ session });
     } catch (error) {
       sendError(response, error, "Unable to start a Bot conversation");

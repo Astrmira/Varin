@@ -5,65 +5,116 @@ export interface OrganizationResult {
   revised: Array<Statement & { id: number }>;
   merged: Array<Statement & { ids: number[] }>;
   new: Array<Statement & { owner: "user" | "bot" }>;
+  rejected: number;
 }
 
-const invalid = (): never => { throw new Error("The memory model returned an incomplete or inconsistent organization result"); };
+const object = (value: unknown): Record<string, unknown> =>
+  value && typeof value === "object" && !Array.isArray(value) ? value as Record<string, unknown> : {};
+const list = (value: unknown): unknown[] => Array.isArray(value) ? value : [];
+const statement = (row: Record<string, unknown>): Statement | undefined =>
+  typeof row.text === "string" && row.text.trim() && typeof row.trigger === "string"
+    ? { text: row.text.trim(), trigger: row.trigger.trim() } : undefined;
+
+function rootOf(labels: ReadonlyMap<number, Relation>, id: number) {
+  const seen = new Set<number>();
+  while (!seen.has(id)) {
+    seen.add(id);
+    const label = labels.get(id);
+    if (!label) return undefined;
+    if (!label.startsWith("same:")) return { id, label };
+    id = Number(label.slice(5));
+  }
+  return undefined;
+}
 
 export function relatedGroups(labels: ReadonlyMap<number, Relation>): number[][] {
   const groups = new Map<number, number[]>();
   for (const [id, relation] of labels) {
     if (!relation.startsWith("same:")) continue;
-    const seen = new Set([id]);
-    let target = Number(relation.slice(5));
-    for (;;) {
-      const next = labels.get(target);
-      if (!next || seen.has(target)) throw new Error("Memory relationships must point to an existing understanding without a cycle");
-      seen.add(target);
-      if (!next.startsWith("same:")) {
-        if (next !== "holds" && next !== "revise") invalid();
-        const group = groups.get(target) ?? [target];
-        groups.set(target, [...group, id]);
-        break;
-      }
-      const following = Number(next.slice(5));
-      if (seen.has(following)) invalid();
-      target = following;
-    }
+    const root = rootOf(labels, id);
+    if (!root || root.label === "overturned") continue;
+    const group = groups.get(root.id) ?? [root.id];
+    group.push(id);
+    groups.set(root.id, group);
   }
   return [...groups.values()];
 }
 
-export function parseOrganization(text: string, ids: number[], known?: Map<number, Relation>): OrganizationResult {
-  let value;
-  try { value = JSON.parse(text); }
-  catch { return invalid(); }
-  if (!value || typeof value !== "object" || !Array.isArray(value.revised) || !Array.isArray(value.merged) || !Array.isArray(value.new)) invalid();
-  const labels = known ?? new Map(Object.entries(value.labels ?? {}).map(([id, relation]) => [Number(id), relation as Relation]));
-  if (labels.size !== ids.length || ids.some(id => {
-    const relation = labels.get(id);
-    return !relation || !/^(holds|revise|overturned|same:[1-9]\d*)$/.test(relation);
-  })) invalid();
+/** A well-formed JSON reply can still settle the parts it explained. */
+export function parseOrganization(text: string, ids: number[], known?: ReadonlyMap<number, Relation>): OrganizationResult {
+  const decoded: unknown = JSON.parse(text);
+  const value = object(decoded);
+  let rejected = decoded === value ? 0 : 1;
+  rejected += ["revised", "merged", "new"].filter(key => key in value && !Array.isArray(value[key])).length;
+  const supplied = new Map<number, unknown>();
+  if (!known) for (const [key, label] of Object.entries(object(value.labels))) {
+    const id = Number(key);
+    if (!Number.isSafeInteger(id) || String(id) !== key) { rejected++; continue; }
+    supplied.set(id, label);
+  }
+  const provided = known ?? supplied;
+  const validIds = new Set(ids);
+  rejected += [...provided.keys()].filter(id => !validIds.has(id)).length;
+  const labels = new Map<number, Relation>();
+  for (const id of validIds) {
+    const value = provided.get(id);
+    if (typeof value === "string" && /^(holds|revise|overturned|same:[1-9]\d*)$/.test(value)) labels.set(id, value as Relation);
+    else { rejected++; labels.set(id, "holds"); }
+  }
+  const declared = new Map(labels);
+  for (const [id, label] of declared) {
+    if (!label.startsWith("same:")) continue;
+    const root = rootOf(declared, id);
+    if (!root || root.label === "overturned") {
+      rejected++;
+      labels.set(id, root ? "overturned" : "holds");
+    } else labels.set(id, `same:${root.id}`);
+  }
   const groups = relatedGroups(labels);
-  const statement = (row: Statement) => {
-    if (!row || typeof row.text !== "string" || !row.text.trim() || typeof row.trigger !== "string") invalid();
-  };
-  const groupedIds = new Set(groups.flat());
-  const revisions = new Set(ids.filter(id => labels.get(id) === "revise" && !groupedIds.has(id)));
-  for (const row of value.revised) {
-    statement(row);
-    if (!revisions.delete(row.id)) invalid();
+  const revised = new Map<number, Statement & { id: number }>();
+  const merges = new Map<string, Statement & { ids: number[] }>();
+  const groupKey = (ids: number[]) => ids.slice().sort((a, b) => a - b).join(",");
+  const expected = new Map(groups.map(ids => [groupKey(ids), ids]));
+  for (const input of list(value.merged)) {
+    const row = object(input);
+    const body = statement(row);
+    const ids = list(row.ids);
+    const members = [...new Set(ids.filter((id): id is number => typeof id === "number" && validIds.has(id)))];
+    rejected += ids.length - members.length;
+    const key = groupKey(members);
+    const group = expected.get(key);
+    if (!body || !group || merges.has(key)) { rejected++; continue; }
+    merges.set(key, { ...body, ids: group });
   }
-  if (revisions.size || groups.length !== value.merged.length) invalid();
-  for (const row of value.merged) {
-    statement(row);
-    if (!Array.isArray(row.ids) || new Set(row.ids).size !== row.ids.length) invalid();
-    const index = groups.findIndex(group => group.length === row.ids.length && group.every(id => row.ids.includes(id)));
-    if (index < 0) invalid();
-    groups.splice(index, 1);
+  for (const [key, group] of expected) {
+    if (merges.has(key)) continue;
+    rejected++;
+    for (const id of group.slice(1)) labels.set(id, "holds");
   }
-  for (const row of value.new) {
-    statement(row);
-    if (row.owner !== "user" && row.owner !== "bot") invalid();
+  const mergedIds = new Set([...merges.values()].flatMap(row => row.ids));
+  for (const input of list(value.revised)) {
+    const row = object(input);
+    const body = statement(row);
+    if (!body || typeof row.id !== "number" || labels.get(row.id) !== "revise" || mergedIds.has(row.id) || revised.has(row.id)) {
+      rejected++;
+      continue;
+    }
+    revised.set(row.id, { ...body, id: row.id });
   }
-  return { labels, revised: value.revised, merged: value.merged, new: value.new };
+  for (const [id, label] of labels) {
+    if (label === "revise" && !mergedIds.has(id) && !revised.has(id)) {
+      labels.set(id, "holds");
+      rejected++;
+    }
+  }
+  const added: OrganizationResult["new"] = [];
+  const distinct = new Set<string>();
+  for (const input of list(value.new)) {
+    const row = object(input);
+    const body = statement(row);
+    if (!body || (row.owner !== "bot" && row.owner !== "user") || distinct.has(body.text.toLowerCase())) { rejected++; continue; }
+    distinct.add(body.text.toLowerCase());
+    added.push({ ...body, owner: row.owner });
+  }
+  return { labels, revised: [...revised.values()], merged: [...merges.values()], new: added, rejected };
 }

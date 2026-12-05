@@ -883,6 +883,7 @@ pub(crate) struct BotHistoryReadParams {
     pub(crate) branch_id: String,
     pub(crate) head_id: String,
     pub(crate) item_id: String,
+    pub(crate) item_ids: Option<Vec<String>>,
 }
 
 #[derive(Clone, Debug, Deserialize)]
@@ -907,6 +908,24 @@ pub(crate) struct BotExecutionGate {
 
 #[derive(Clone, Debug, Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub(crate) struct BotMemoryPolicyParams {
+    pub(crate) thread_id: String,
+    pub(crate) settings: Option<BotMemorySettings>,
+    pub(crate) imported: Option<Value>,
+}
+
+#[derive(Clone, Debug, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub(crate) struct BotMemoryScheduleParams {
+    pub(crate) branch_id: Option<String>,
+    pub(crate) activity_at: Option<i64>,
+    pub(crate) target: Option<String>,
+    pub(crate) completed: Option<String>,
+    pub(crate) reviewed_at: Option<i64>,
+}
+
+#[derive(Clone, Debug, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub(crate) struct BotThreadCreateParams {
     pub(crate) bot_id: String,
     pub(crate) thread_id: String,
@@ -915,6 +934,7 @@ pub(crate) struct BotThreadCreateParams {
     #[serde(default, deserialize_with = "present_nullable")]
     pub(crate) principal_id: Option<RequiredNullable<String>>,
     pub(crate) creation_defaults: Option<varin_runtime::catalog::organization::CreationDefaults>,
+    pub(crate) memory: Option<BotMemorySettings>,
 }
 
 #[derive(Clone, Debug, Deserialize)]
@@ -4397,6 +4417,13 @@ pub(crate) struct ModelAdapterContribution {
 
 #[derive(Clone, Debug, Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub(crate) struct BotMemorySettings {
+    pub(crate) recall_shared: bool,
+    pub(crate) write_shared: bool,
+}
+
+#[derive(Clone, Debug, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub(crate) struct ModelSessionConfiguration {
     pub(crate) retry: Option<Value>,
     pub(crate) tokenizer: Option<varin_runtime::token_count::TokenizerBinding>,
@@ -5131,6 +5158,12 @@ pub(crate) fn validate_generated_method_params(method: &str, params: &Value) -> 
             .map(|_| ())
             .map_err(|error| error.to_string()),
         "runtime.bot.gate.publish" => BotExecutionGate::deserialize(params)
+            .map(|_| ())
+            .map_err(|error| error.to_string()),
+        "runtime.bot.memory.policy" => BotMemoryPolicyParams::deserialize(params)
+            .map(|_| ())
+            .map_err(|error| error.to_string()),
+        "runtime.bot.memory.schedule" => BotMemoryScheduleParams::deserialize(params)
             .map(|_| ())
             .map_err(|error| error.to_string()),
         "runtime.bot.thread.create" => BotThreadCreateParams::deserialize(params)

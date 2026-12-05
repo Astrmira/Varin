@@ -54,20 +54,28 @@ export interface MemoryRevision {
   revisedAt?: number;
   restoredAt?: number;
   reviewedAt: number;
+  /** The session copy was formed from a paragraph also eligible for shared writes. */
+  sharedEvidence?: true;
 }
 
 export interface MemoryOrganization {
   scope: Exclude<KnowledgeScope, "workspace">;
   paragraph: MemoryParagraph;
-  cursor?: { expected: string | null; sharedBoundary?: string };
   inputs: Array<{ id: NodeId; expected: KnowledgeExpectedRevision }>;
   reviewed: NodeId[];
   archived: NodeId[];
   conflicts: NodeId[];
-  reconsider?: NodeId[];
+  pendingConflicts?: Array<{ id: NodeId; proposal?: { text: string; trigger: string } }>;
+  sharedEvidence?: true;
   outputs: Array<{ text: string; trigger: string; previous: NodeId[] }>;
   rejected: number;
   decision: "ready" | "unconfigured" | "disabled" | "failed";
+}
+export interface MemoryConflict {
+  id: NodeId;
+  at: number;
+  paragraph: MemoryParagraph;
+  proposal?: { text: string; trigger: string };
 }
 
 export interface MemoryOrganizationRecord {
@@ -78,7 +86,6 @@ export interface MemoryOrganizationRecord {
   merged: NodeId[];
   archived: NodeId[];
   conflicts: NodeId[];
-  reconsider?: NodeId[];
   rejected: number;
   active: number;
   decision: MemoryOrganization["decision"];
@@ -160,8 +167,6 @@ export interface Knowledge {
   forgottenAt?: number;
   recallCount: number;
   recalledAt?: number;
-  overview?: boolean;
-  maintenanceReason?: string;
   historyCleared?: boolean;
 }
 
@@ -209,63 +214,16 @@ export type OrganizerProgressStatus =
   | "reviewed-empty"
   | "failed";
 
-/**
- * A memory proposal durably stored between prepare and commit. Proposals
- * carry no batch-local source index — attribution lives on the progress row's
- * `key`, which names the source range the proposal was distilled from.
- */
-export interface OrganizerPreparedProposal {
-  action: "new" | "supplement" | "correct";
-  scope: "user" | "bot";
-  nature?: string;
-  content: string;
-  spans?: import("@varin/protocol").MemorySourceSpan[];
-  trigger?: string;
-  target?: number;
-  /** Revision of the target actually shown to the model, retained for replay. */
-  expectedTarget?: KnowledgeExpectedRevision;
-}
-
 export interface OrganizerProgress {
   key: string;
-  sharedBoundary?: string;
+  reconsider?: Array<{ scope: KnowledgeScope; id: NodeId }>;
   /** Original Catalog execution; immutable batch body lives only in ContentStore. */
   workId?: string;
   status: OrganizerProgressStatus;
-  /**
-   * Content fingerprint of the covered source range. Coverage only counts
-   * when the row is terminal (`formed`/`reviewed-empty`) AND the fingerprint
-   * matches the range's current content — a changed source reopens coverage.
-   */
+  /** Last covered HistoryItem, or legacy source identity during upgrade. */
   sourceKey?: string;
-  /** Reviewed ranges from original native Thread history. */
-  coveredSources?: import("@varin/protocol").MemorySourceSpan[];
-  /** Knowledge ids this source produced, for audit and late-result checks. */
-  produced?: number[];
-  /**
-   * `prepared` rows hold their proposals here so a crash between prepare and
-   * commit replays exactly these proposals instead of re-narrating divergent
-   * ones. Cleared when the row reaches a terminal status.
-   */
-  proposals?: OrganizerPreparedProposal[];
-  /** Source identity frozen alongside proposals for crash reconciliation. */
-  preparedSource?: KnowledgeSource;
   updatedAt: number;
-  lastError?: string;
-  maintenance?: { ids: number[]; reason: string; mode: 'automatic' | 'selection'; query?: string; cancelled?: boolean; sessionOwner?: string; userCorrectionId?: number };
 }
-
-export interface KnowledgeMaintenanceInput {
-  scope: KnowledgeScope;
-  /** Exact input revisions read by the author; unrelated edits do not invalidate this group. */
-  inputs: Array<{ id: NodeId; expected: KnowledgeExpectedRevision }>;
-  retire: NodeId[];
-  outputs: Array<{ content: string; trigger?: string; nature?: MemoryNature; sources: NodeId[]; overview?: boolean }>;
-  reason: string;
-  /** The original durable maintenance job, settled atomically with its result. */
-  progress?: { key: string; sourceKey: string };
-}
-export interface KnowledgeMaintenanceResult { created: NodeId[]; retired: NodeId[]; unchanged: boolean }
 
 export interface RecallResult {
   node: KnowledgeOrEvent;
@@ -473,7 +431,7 @@ export interface KnowledgeMutationOrigin { id: string; intent: string }
 export interface KnowledgeMutationReceipt {
   origin: KnowledgeMutationOrigin;
   action: 'remember' | 'correct' | 'forget' | 'archive' | 'maintain' | 'organize';
-  result: KnowledgeCreateIfAbsentResult | { id: NodeId; previous: Knowledge } | KnowledgeMaintenanceResult | MemoryOrganizationRecord | null;
+  result: KnowledgeCreateIfAbsentResult | { id: NodeId; previous: Knowledge } | MemoryOrganizationRecord | null;
   changes: Knowledge[];
 }
 
@@ -486,9 +444,9 @@ export interface KnowledgeStore {
   /** Read one organizer coverage row, or null when the source is untouched. */
   getOrganizerProgress(key: string): Promise<OrganizerProgress | null>;
   /** Upsert one organizer coverage row by key. */
-  putOrganizerProgress(progress: OrganizerProgress): Promise<void>;
   /** All organizer coverage rows in this store (reconcile/status surface). */
   listOrganizerProgress(): Promise<OrganizerProgress[]>;
+  clearLegacyMemoryScheduling(): Promise<void>;
   /** Native plans have real Thread/branch keys, never Pi session aliases. */
   readPlanCandidate(view: PlanView, ref?: string | null): Promise<PlanCandidate>;
   readPlan(view: PlanView, selection: PlanSelection): Promise<PlanSnapshot | null>;
@@ -501,17 +459,18 @@ export interface KnowledgeStore {
    * already exists in this scope, including dismissed and retired history.
    */
   readKnowledgeMutation(origin: KnowledgeMutationOrigin): Promise<KnowledgeMutationReceipt | null>;
-  maintainKnowledge(input: KnowledgeMaintenanceInput, origin: KnowledgeMutationOrigin): Promise<KnowledgeMaintenanceResult>;
   organizeMemory(input: MemoryOrganization, origin: KnowledgeMutationOrigin): Promise<MemoryOrganizationRecord>;
+  advanceMemoryCursor(input: { branchId: string; expected: string | null; head: string; workId?: string; reconsider?: OrganizerProgress["reconsider"]; recallKeys: string[] }): Promise<void>;
+  releaseOrganizationReceipt(workId: string): Promise<void>;
   listMemoryOrganizations(): Promise<MemoryOrganizationRecord[]>;
+  listMemoryConflicts(): Promise<MemoryConflict[]>;
+  dismissMemoryConflict(id: NodeId, at: number): Promise<void>;
   oldestMemoryReviews(before: number, count: number): Promise<Knowledge[]>;
   rescheduleMemoryReview(id: NodeId, before: number): Promise<void>;
   recordMemoryRecall(log: MemoryRecallLog): Promise<void>;
   memoryRecallLog(branchId: string): Promise<MemoryRecallLog[]>;
   clearMemoryRecallLog(keys: string[]): Promise<void>;
   /** Record only changed identities, coalescing one automatic job per seed. */
-  noteMemoryMaintenance(ids: readonly NodeId[]): Promise<void>;
-  releaseMaintenanceReceipt(origin: KnowledgeMutationOrigin): Promise<void>;
   clearKnowledgeHistory(scope: KnowledgeScope, ids: readonly NodeId[]): Promise<{ cleared: number }>;
   createKnowledgeIfAbsent(k: KnowledgeInput, options?: { expectedRevision?: string; explicit?: boolean; origin?: KnowledgeMutationOrigin }): Promise<KnowledgeCreateIfAbsentResult>;
   updateSuggestedKnowledge(
@@ -539,6 +498,7 @@ export interface KnowledgeStore {
     expected?: KnowledgeExpectedRevision,
     origin?: KnowledgeMutationOrigin,
     restoreRetired?: boolean,
+    expectedConflict?: number,
   ): Promise<{ id: NodeId; previous: Knowledge }>;
   /**
    * Hide one knowledge row from current-effective queries by setting `invalidAt`.
@@ -551,6 +511,7 @@ export interface KnowledgeStore {
     origin?: KnowledgeMutationOrigin,
     mode?: 'forget' | 'archive',
     excludedItems?: string[],
+    expectedConflict?: number,
   ): Promise<void>;
   getKnowledge(id: NodeId): Promise<Knowledge | null>;
   listKnowledge(filter: { scope?: KnowledgeScope; status?: KnowledgeStatus; activeOnly?: boolean }): Promise<Knowledge[]>;

@@ -343,13 +343,25 @@ export function createKnowledgeVectorRuntime(options: {
   ): Promise<void> => {
     const expected = new Map(accepted.flatMap(item => (["content", "trigger"] as const).flatMap(field => {
       const document = documentFor(item, field);
-      return document ? [[document.id, document.revision] as const] : [];
+      return document ? [[document.id, { item, field, revision: document.revision }] as const] : [];
     })));
-    for (const published of await store.listDocumentStates()) {
-      if (expected.get(published.documentId) !== published.revision)
-        await store.removeDocument(published.documentId);
+    const published = new Map((await store.listDocumentStates()).map(row => [row.documentId, row]));
+    for (const documentId of published.keys()) if (!expected.has(documentId)) await store.removeDocument(documentId);
+    const tokens = new Map<NodeId, number>();
+    const publications = [];
+    for (const [documentId, { item, field, revision }] of expected) {
+      const current = published.get(documentId);
+      if (current?.revision === revision && current.recipeId === store.recipeId) continue;
+      let publishToken = tokens.get(item.id);
+      if (publishToken === undefined) {
+        publishToken = nextToken(registration.scope, registration.scopeId, item.id);
+        tokens.set(item.id, publishToken);
+      }
+      publications.push({ id: item.id, documentId, revision, publishToken, chunks: await chunksFor(item, embedder, field) });
     }
-    for (const item of accepted) await publishKnowledge(registration, store, item, embedder);
+    const active = publications.filter(row => !registration.dirtyIds.has(row.id)
+      && currentToken(registration.scope, registration.scopeId, row.id) === row.publishToken);
+    if (active.length) await store.publishDocuments(active.map(({ id: _id, ...row }) => row), scopeSignal(registration.scope, registration.scopeId));
   };
 
   const reconcileRegistration = async (registration: Registration): Promise<void> => {

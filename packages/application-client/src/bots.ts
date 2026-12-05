@@ -190,8 +190,7 @@ export interface BotMemoryItem {
   revisedAt?: number;
   paragraphs?: BotMemoryParagraph[];
   inactive?: boolean;
-  maintenanceReason?: string;
-  overview?: boolean;
+  conflict?: { at: number; paragraph: BotMemoryParagraph; proposal?: { text: string; trigger: string } };
 }
 /** Framework-neutral product boundary. All navigation uses the returned tagged identity. */
 export interface BotsAPI {
@@ -231,5 +230,6 @@ export interface BotsAPI {
     forgetPreview?(botId: string, id: number, owner?: BotMemoryOwner, signal?: AbortSignal): Promise<BotMemoryForgetPreview>;
     restore?(botId: string, current: BotMemoryItem, previous: BotMemoryItem, owner?: BotMemoryOwner): Promise<void>;
     clearHistory?(botId: string, ids: number[], owner?: BotMemoryOwner): Promise<void>;
+    resolveConflict?(botId: string, item: BotMemoryItem, action: 'accept' | 'keep', owner?: BotMemoryOwner): Promise<void>;
   };
 }
