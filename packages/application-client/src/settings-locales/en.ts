@@ -1388,6 +1388,7 @@ export const settingsDict = {
   'settings.remoteInstances.clientAuth.actions.revoke': 'Revoke',
   'settings.remoteInstances.clientAuth.actions.clearRevoked': 'Clear revoked',
   'settings.remoteInstances.clientAuth.qrAlt': 'Varin connection QR code',
+  'settings.remoteInstances.clientAuth.enlargeQr': 'Enlarge QR code',
   'settings.remoteInstances.clientAuth.qrEnlarge': 'Enlarge QR code',
   'settings.remoteInstances.clientAuth.qrScanHint': 'Scan this with the Varin app on your other device. It is single-use and expires.',
   'settings.remoteInstances.clientAuth.qrDialogTitle': 'Scan to connect',

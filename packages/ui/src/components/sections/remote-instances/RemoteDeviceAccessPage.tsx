@@ -10,7 +10,7 @@ import { toast } from '@/components/ui';
 import { Button } from '@/components/ui/button';
 import { Input } from '@/components/ui/input';
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@/components/ui/select';
-import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from '@/components/ui/dialog';
+import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle, DialogTrigger } from '@/components/ui/dialog';
 import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuSeparator, DropdownMenuTrigger } from '@/components/ui/dropdown-menu';
 import { useDeploymentPolicy } from '@/hooks/useDeploymentPolicy';
 import { useRuntimeAPIs } from '@/hooks/useRuntimeAPIs';
@@ -77,6 +77,56 @@ type PairingTransportOptions = {
   // The legacy pairing fallback may use the current origin, including a tunnel.
   lanReportedByHost?: boolean;
 };
+
+function PairingQrImage({ src, alt, enlarged }: { src: string; alt: string; enlarged?: boolean }) {
+  const frameRef = React.useRef<HTMLSpanElement>(null);
+  const imageRef = React.useRef<HTMLImageElement>(null);
+  React.useLayoutEffect(() => {
+    const frame = frameRef.current;
+    const image = imageRef.current;
+    if (!frame || !image) return;
+    // The source has one pixel per QR module. Keep modules an integer number of screen pixels wide.
+    const resize = () => {
+      if (!image.naturalWidth) return;
+      const ratio = window.devicePixelRatio || 1;
+      const scale = Math.floor(frame.clientWidth * ratio / image.naturalWidth);
+      image.style.width = scale > 0 ? `${image.naturalWidth * scale / ratio}px` : '100%';
+    };
+    const observer = new ResizeObserver(resize);
+    observer.observe(frame);
+    image.addEventListener('load', resize);
+    window.addEventListener('resize', resize);
+    resize();
+    return () => {
+      observer.disconnect();
+      image.removeEventListener('load', resize);
+      window.removeEventListener('resize', resize);
+    };
+  }, [src]);
+  return <span ref={frameRef} className="mx-auto block w-full" style={enlarged ? { width: 'min(100%, 640px, calc(100dvh - 7rem))' } : undefined}>
+    <img ref={imageRef} src={src} alt={alt} className="mx-auto block aspect-square w-full rounded-md bg-white [image-rendering:pixelated]" />
+  </span>;
+}
+
+function PairingQrCode({ src }: { src: string }) {
+  const { t } = useI18n();
+  const title = t('settings.remoteInstances.clientAuth.qrAlt');
+  const enlarge = t('settings.remoteInstances.clientAuth.enlargeQr');
+  return (
+    <Dialog>
+      <DialogTrigger aria-label={enlarge} className="mx-auto flex w-full max-w-[380px] cursor-zoom-in flex-col items-center gap-2 rounded-md text-muted-foreground hover:text-foreground">
+        <PairingQrImage src={src} alt="" />
+        <span className="inline-flex items-center gap-1.5 typography-meta">
+          <Icon name="fullscreen" className="size-4" />{enlarge}
+        </span>
+      </DialogTrigger>
+      <DialogContent className="sk-layer max-w-[688px] p-3 sm:p-6">
+        <DialogHeader className="pr-7"><DialogTitle>{title}</DialogTitle></DialogHeader>
+        <PairingQrImage src={src} alt={title} enlarged />
+      </DialogContent>
+    </Dialog>
+  );
+}
 
 function PairingCopyRow({ value, copyLabel, label }: { value: string; copyLabel: string; label?: string }) {
   const { t } = useI18n();
@@ -296,7 +346,8 @@ export function RemoteDeviceAccessPage({ intro, onRelayChange }: { intro?: React
       const relay = candidates.some(candidate => candidate.type === 'relay');
       const publicDirect = candidates.some(candidate => candidate.type === 'tunnel');
       const local = !lan && !relay && !publicDirect;
-      const qr = local ? null : await QRCode.toDataURL(encoded, { width: 1024, margin: 2, errorCorrectionLevel: 'L' });
+      // Preserve the four-module quiet zone in the shared bitmap.
+      const qr = local ? null : await QRCode.toDataURL(encoded, { scale: 1, margin: 4, errorCorrectionLevel: 'L' });
       if (generation !== getRuntimeEndpointGeneration()) return;
       if (previous && !pairingExpired) {
         await clientAuth.cancelPairing(previous);
@@ -566,9 +617,7 @@ export function RemoteDeviceAccessPage({ intro, onRelayChange }: { intro?: React
             <div className="space-y-3">
               {addDeviceCreating ? <p role="status" className="text-center typography-meta">{t('common.loading')}</p> : null}
               {pairingQrDataUrl && !pairingExpired && !addDeviceCreating ? (
-                <div className="flex justify-center">
-                  <img src={pairingQrDataUrl} alt={t('settings.remoteInstances.clientAuth.qrAlt')} className="aspect-square w-full max-w-[220px] rounded-lg bg-white p-2.5" />
-                </div>
+                <PairingQrCode src={pairingQrDataUrl} />
               ) : null}
               {pairingUrl && !pairingExpired && !addDeviceCreating ? (
                 <PairingCopyRow value={pairingUrl} copyLabel={t('settings.remoteInstances.clientAuth.actions.copyLink')} />

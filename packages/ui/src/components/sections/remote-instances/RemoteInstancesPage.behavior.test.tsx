@@ -40,7 +40,8 @@ vi.mock('@/components/sections/shared/SettingsSection', () => ({ SettingsSection
 vi.mock('@/components/sections/shared/SettingsInfoHint', () => ({ SettingsInfoHint: () => null }));
 vi.mock('@/components/ui/button', () => ({ Button: ({ size: _size, variant: _variant, ...props }: React.ButtonHTMLAttributes<HTMLButtonElement> & { size?: string; variant?: string }) => <button {...props} /> }));
 vi.mock('@/components/ui/input', () => ({ Input: (props: React.InputHTMLAttributes<HTMLInputElement>) => <input {...props} /> }));
-vi.mock('@/components/ui/dialog', () => ({ Dialog: ({ open, children }: React.PropsWithChildren<{ open: boolean }>) => open ? <aside>{children}</aside> : null,
+vi.mock('@/components/ui/dialog', () => ({ Dialog: ({ open, children }: React.PropsWithChildren<{ open?: boolean }>) => open === undefined ? children : open ? <aside>{children}</aside> : null,
+  DialogTrigger: (props: React.ButtonHTMLAttributes<HTMLButtonElement>) => <button {...props} />,
   DialogContent: ({ children }: React.PropsWithChildren) => <div>{children}</div>, DialogHeader: ({ children }: React.PropsWithChildren) => <div>{children}</div>, DialogTitle: ({ children }: React.PropsWithChildren) => <h2>{children}</h2>, DialogDescription: ({ children }: React.PropsWithChildren) => <p>{children}</p>,
   DialogFooter: ({ children }: React.PropsWithChildren) => <footer>{children}</footer>,
 }));
@@ -72,6 +73,7 @@ beforeEach(() => {
   vi.stubGlobal('window', window); vi.stubGlobal('document', document); vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true);
   vi.stubGlobal('Element', window.Element);
   vi.stubGlobal('HTMLElement', window.HTMLElement);
+  vi.stubGlobal('ResizeObserver', class { observe() {} disconnect() {} });
   vi.stubGlobal('requestAnimationFrame', () => 1); vi.stubGlobal('cancelAnimationFrame', () => {});
   container = document.createElement('div'); document.body.append(container); root = createRoot(container);
 });

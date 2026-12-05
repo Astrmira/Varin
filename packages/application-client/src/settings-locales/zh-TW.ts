@@ -1088,6 +1088,7 @@ export const settingsDict = {
   'settings.remoteInstances.clientAuth.actions.revoke': '撤銷',
   'settings.remoteInstances.clientAuth.actions.clearRevoked': '清除已撤銷',
   'settings.remoteInstances.clientAuth.qrAlt': '配對 QR code',
+  'settings.remoteInstances.clientAuth.enlargeQr': '放大配對 QR Code',
   'settings.remoteInstances.clientAuth.qrEnlarge': '放大 QR code',
   'settings.remoteInstances.clientAuth.qrScanHint': '用另一台裝置上的 Varin 應用程式掃描。一次性使用且會過期。',
   'settings.remoteInstances.clientAuth.qrDialogTitle': '掃碼連線',
