@@ -54,8 +54,7 @@ export function PermissionsSettings({ harness, update, onSaveRules, saving, erro
   const judge = resolveHarnessModelSlot('permissionJudge', harness.models, null);
   const icons = { normal: 'question', smart: 'shield-user', bypass: 'shield-check' } as const;
   return <>
-    <Section title={t('settings.page.harness.permissions.mode.label')} item="harness.permissions.mode" className="settings-permission-modes" raw
-      after={<Note>{t('settings.permissions.ownerScope')}</Note>}>
+    <Section title={t('settings.page.harness.permissions.mode.label')} item="harness.permissions.mode" className="settings-permission-modes" raw>
       <OptionCards<PermissionMode> label={t('settings.page.harness.permissions.mode.label')} value={permissionMode.configured}
         options={SUPPORTED_PERMISSION_MODES.map(mode => ({ value: mode, icon: icons[mode],
           label: t(`settings.page.harness.permissions.mode.${mode}`), description: t(`settings.permissionx.${mode}`) }))}

@@ -19,7 +19,6 @@ export function ThreadPermissionControl({ workspacePath, className, embedded, co
 
   if (embedded) return <div className="space-y-3 typography-ui-label">
     <p>{label} · {t('settings.common.scope.global')}</p>
-    <p className="typography-meta text-muted-foreground">{t('settings.permissions.ownerScope')}</p>
     {SUPPORTED_PERMISSION_MODES.map(value => <button type="button" key={value} disabled={!harness || busy} className="flex w-full justify-between rounded px-2 py-2 hover:bg-interactive-hover"
       onClick={() => void update({ permissions: { mode: value } })}>{t(`settings.page.harness.permissions.mode.${value}`)}{value === mode && '✓'}</button>)}
     <p className="typography-meta text-muted-foreground">{effectiveLabel}</p>
@@ -46,7 +45,6 @@ export function ThreadPermissionControl({ workspacePath, className, embedded, co
           {t('settings.permissions.savedUnavailable', { mode })}
         </DropdownMenuRadioItem>}
       </DropdownMenuRadioGroup>
-      <p className="px-2 py-2 typography-micro text-muted-foreground">{t('settings.permissions.ownerScope')}</p>
       {smartWithoutModel ? <p className="px-2 py-2 typography-micro text-muted-foreground">{t('settings.permissionx.noModel')}</p> : null}
       {effectiveUnavailable && <div role="status" className="px-2 py-2 typography-micro text-muted-foreground">
         <p>{effectiveUnavailable}</p><button type="button" className="mt-2 underline" onClick={() => void retry()}>{t('settings.harness.retry')}</button>
