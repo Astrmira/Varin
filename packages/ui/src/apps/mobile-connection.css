@@ -9,10 +9,25 @@
 .mobile-workspace-splash {
   --splash-background: var(--background);
   --splash-stroke: var(--foreground);
-  --splash-face-fill: color-mix(in srgb, var(--splash-stroke) 15%, transparent);
-  --splash-cell-fill: color-mix(in srgb, var(--splash-stroke) 35%, transparent);
-  --splash-lattice-line: color-mix(in srgb, var(--splash-stroke) 22%, transparent);
-  --splash-cell-pulse: color-mix(in srgb, var(--splash-stroke) 7%, var(--splash-background));
+  --splash-ink-rgb: 0, 0, 0;
+  --splash-face-fill: rgba(var(--splash-ink-rgb), 0.15);
+  --splash-cell-fill: rgba(var(--splash-ink-rgb), 0.35);
+  --splash-lattice-line: rgba(var(--splash-ink-rgb), 0.22);
+  --splash-cell-pulse: #eeeeee;
+}
+.dark .mobile-workspace-splash {
+  --splash-ink-rgb: 255, 255, 255;
+  --splash-cell-pulse: #272727;
+}
+
+/* An unsupported color-mix still becomes the custom property's value and invalidates its consumers. */
+@supports (color: color-mix(in srgb, white 22%, transparent)) {
+  .mobile-workspace-splash, .dark .mobile-workspace-splash {
+    --splash-face-fill: color-mix(in srgb, var(--splash-stroke) 15%, transparent);
+    --splash-cell-fill: color-mix(in srgb, var(--splash-stroke) 35%, transparent);
+    --splash-lattice-line: color-mix(in srgb, var(--splash-stroke) 22%, transparent);
+    --splash-cell-pulse: color-mix(in srgb, var(--splash-stroke) 7%, var(--splash-background));
+  }
 }
 
 .mobile-workspace-splash .varin-splash-status {
