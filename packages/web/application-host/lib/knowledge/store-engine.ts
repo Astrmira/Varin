@@ -50,6 +50,9 @@ import {
   type KnowledgeMutationOrigin,
   type KnowledgeMutationReceipt,
   type KnowledgeMaintenanceResult,
+  type MemoryOrganizationRecord,
+  type MemoryParagraph,
+  type MemoryRevision,
   type OrganizerProgress,
   type OrganizerProgressStatus,
   type OrganizerPreparedProposal,
@@ -216,6 +219,7 @@ export async function openKnowledgeStoreEngine(deps: KnowledgeStoreEngineOptions
     db.createIndex("caller");
     db.createNgramIndex("pathLower");
     db.createNgramIndex('memoryText');
+    if (recallScope !== "workspace") db.createOrderedIndex("memoryReviewAt");
     db.createIndex("hasAssociationCandidates");
 
     const placeholderVec = zeroVector(dim);
@@ -283,6 +287,8 @@ export async function openKnowledgeStoreEngine(deps: KnowledgeStoreEngineOptions
         ...(pick("runId") ? { runId: pick("runId")! } : {}),
         ...(pick("entryId") ? { entryId: pick("entryId")! } : {}),
         ...(Array.isArray(source["spans"]) ? { spans: parseSourceSpans(source["spans"]) } : {}),
+        ...(Array.isArray(source["paragraphs"]) ? { paragraphs: source["paragraphs"] as MemoryParagraph[] } : {}),
+        ...(Array.isArray(source["excludedItems"]) ? { excludedItems: source["excludedItems"] as string[] } : {}),
         ...(Array.isArray(source['memories']) ? { memories: source['memories'].map(value => {
           const dependency = value as Record<string, unknown> | null;
           if (!dependency || !Number.isSafeInteger(dependency['id']) || Number(dependency['id']) < 0 || typeof dependency['revision'] !== 'string')
@@ -307,6 +313,7 @@ export async function openKnowledgeStoreEngine(deps: KnowledgeStoreEngineOptions
         ...(typeof nature === "string" && (MEMORY_NATURES as readonly string[]).includes(nature)
           ? { nature: nature as MemoryNature } : {}),
         ...(source ? { source } : {}),
+        ...(p["memory"] ? { memory: p["memory"] as MemoryRevision } : {}),
         ...(supplements !== undefined ? { supplements } : {}),
         createdAt: p["createdAt"] as number,
         ...(invalidAt !== undefined ? { invalidAt } : {}),
@@ -334,6 +341,7 @@ export async function openKnowledgeStoreEngine(deps: KnowledgeStoreEngineOptions
       memoryText: `${k.content} ${k.trigger}`.toLowerCase(),
       ...(k.nature ? { nature: k.nature } : {}),
       ...(k.source ? { source: k.source } : {}),
+      ...(k.memory ? { memory: k.memory, ...(k.status === "accepted" ? { memoryReviewAt: k.memory.reviewedAt } : {}) } : {}),
       createdAt: now,
       recallCount: 0,
       });
@@ -430,6 +438,7 @@ export async function openKnowledgeStoreEngine(deps: KnowledgeStoreEngineOptions
         key: p["key"],
         status: status as OrganizerProgressStatus,
         ...(typeof p["workId"] === "string" ? { workId: p["workId"] } : {}),
+        ...(typeof p["sharedBoundary"] === "string" ? { sharedBoundary: p["sharedBoundary"] } : {}),
         ...(Array.isArray(p["coveredSources"]) ? { coveredSources: parseSourceSpans(p["coveredSources"]) } : {}),
         ...(typeof p["sourceKey"] === "string" && p["sourceKey"] ? { sourceKey: p["sourceKey"] as string } : {}),
         ...(Array.isArray(produced) && produced.every(Number.isSafeInteger) ? { produced: produced as number[] } : {}),
@@ -806,6 +815,36 @@ export async function openKnowledgeStoreEngine(deps: KnowledgeStoreEngineOptions
       const payload = { type: 'organizer', dedupeKey: progress.key, ...progress };
       return existing ? { type: 'updatePayload', id: existing.id, payload } : { type: 'insert', vector: placeholderVec, payload };
     };
+    const memoryFormats = recallScope !== "workspace" ? lookup({ type: "memory_format" }) : [];
+    if (memoryFormats.some(row => row.payload["key"] !== "paragraphs-v1")) throw new Error("This memory store uses a newer format");
+    if (recallScope !== "workspace" && !memoryFormats.length) {
+      const operations: TransactionOperation[] = [];
+      for (const row of lookup({ type: "knowledge", scope: recallScope })) {
+        const current = knowledgeFromPayload(row.id, row.payload)!;
+        const source = current.source;
+        const paragraphs = new Map<string, MemoryParagraph>();
+        for (const span of source?.spans ?? []) {
+          if (span.kind !== "history-item") continue;
+          const key = JSON.stringify([span.threadId, span.branchId]);
+          const pointer = paragraphs.get(key);
+          if (pointer) pointer.lastId = span.id;
+          else paragraphs.set(key, { threadId: span.threadId, branchId: span.branchId, firstId: span.id, lastId: span.id });
+        }
+        const { nature: _nature, overview: _overview, ...payload } = row.payload;
+        const origin = source?.kind === "user-correction" || source?.kind === "user-extracted" ? "user" : "model";
+        operations.push({ type: "updatePayload", id: row.id, payload: {
+          ...payload,
+          status: "accepted",
+          ...(current.status !== "accepted" ? { invalidAt: current.invalidAt ?? current.createdAt } : {}),
+          ...(source ? { source: { ...source, ...(paragraphs.size ? { paragraphs: [...paragraphs.values()] } : {}) } } : {}),
+          memory: current.memory ?? { origin, formedAt: current.createdAt, reviewedAt: current.createdAt },
+          ...(current.status === "accepted" && current.invalidAt === undefined ? { memoryReviewAt: current.memory?.reviewedAt ?? current.createdAt } : {}),
+        } });
+      }
+      operations.push({ type: "insert", vector: placeholderVec, payload: { type: "memory_format", key: "paragraphs-v1" } });
+      if (operations.length > 1) commitMemory(operations);
+      else { db.commitTransaction(operations); persistence.commit(); }
+    }
     const store: KnowledgeStore = {
       ...conversationPlans,
       dim,
@@ -1074,6 +1113,124 @@ export async function openKnowledgeStoreEngine(deps: KnowledgeStoreEngineOptions
           return result;
         });
       },
+      async listMemoryOrganizations() {
+        return lookup({ type: "memory_organization" })
+          .map(row => row.payload["record"] as MemoryOrganizationRecord)
+          .sort((left, right) => right.at - left.at);
+      },
+      async oldestMemoryReviews(before, count) {
+        if (recallScope === "workspace" || !Number.isSafeInteger(before) || !Number.isSafeInteger(count) || count < 1) return [];
+        const rows = db.tql(`FIND {memoryReviewAt: {$lte: ${before}}} RETURN * ORDER BY memoryReviewAt ASC LIMIT ${count}`) as Array<{
+          _: { id: string; payload: Record<string, unknown> };
+        }>;
+        return rows.flatMap(({ _: row }) => {
+          const item = knowledgeFromPayload(Number(row.id), row.payload);
+          return item?.status === "accepted" && item.invalidAt === undefined ? [item] : [];
+        });
+      },
+      async rescheduleMemoryReview(id, before) {
+        await enqueueWrite(() => {
+          const payload = db.getPayload(id) as Record<string, unknown> | null;
+          if (typeof payload?.["memoryReviewAt"] !== "number" || payload["memoryReviewAt"] > before || payload["invalidAt"] !== undefined) return;
+          db.patchPayload(id, { $set: { memoryReviewAt: Date.now() } });
+          persistence.commit();
+        });
+      },
+      async recordMemoryRecall(log) {
+        await enqueueWrite(() => {
+          const current = lookup({ type: "memory_recall", key: log.key })[0];
+          const previous = (current?.payload["log"] as typeof log | undefined)?.rows ?? [];
+          const rows = [...new Map([...previous, ...log.rows].map(row => [`${row.scope}:${row.id}`, row])).values()];
+          const payload = { type: "memory_recall", key: log.key, sessionId: log.branchId, log: { ...log, rows } };
+          if (current) db.updatePayload(current.id, payload);
+          else db.insert(placeholderVec, payload);
+          persistence.commit();
+        });
+      },
+      async memoryRecallLog(branchId) {
+        return lookup({ type: "memory_recall", sessionId: branchId }).map(row => row.payload["log"] as import("./store-contract.js").MemoryRecallLog);
+      },
+      async clearMemoryRecallLog(keys) {
+        await enqueueWrite(() => {
+          const rows = keys.flatMap(key => lookup({ type: "memory_recall", key }));
+          if (!rows.length) return;
+          db.commitTransaction(rows.map(row => ({ type: "delete", id: row.id })));
+          persistence.commit();
+        });
+      },
+      async organizeMemory(input, origin) {
+        return enqueueWrite(() => {
+          const prior = mutationReceipt(origin);
+          if (prior) {
+            if (prior.action !== "organize") throw new KnowledgeMutationError("conflict", "Memory mutation action changed");
+            return prior.result as MemoryOrganizationRecord;
+          }
+          if (recallScope !== input.scope) throw new KnowledgeMutationError("invalid", "Organization requires its own memory store");
+          const key = `history-cursor:${input.paragraph.branchId}`;
+          const cursor = lookup({ type: "organizer", key })[0]?.payload["sourceKey"] ?? null;
+          if (input.cursor && cursor !== input.cursor.expected)
+            throw new KnowledgeMutationError("conflict", "Memory cursor advanced while organizing");
+          const active = lookup({ type: "knowledge", scope: input.scope, status: "accepted" })
+            .filter(row => row.payload["invalidAt"] === undefined);
+          const inputs = new Map(input.inputs.map(({ id, expected }) => {
+            const row = db.getPayload(id) as Record<string, unknown> | null;
+            if (!row || row["scope"] !== input.scope || row["invalidAt"] !== undefined || !matchesExpectedRevision(row, expected))
+              throw new KnowledgeMutationError("conflict", `Memory ${id} changed while organizing`);
+            return [id, row] as const;
+          }));
+          const at = Date.now();
+          const archived = new Set([...input.archived, ...input.outputs.flatMap(output => output.previous)]);
+          const changed = new Map<NodeId, Knowledge>();
+          const operations: TransactionOperation[] = [];
+          const update = (id: NodeId, payload: Record<string, unknown>) => {
+            operations.push({ type: "updatePayload", id, payload });
+            changed.set(id, knowledgeFromPayload(id, payload)!);
+          };
+          for (const id of new Set([...input.reviewed, ...archived])) {
+            const row = inputs.get(id);
+            if (!row) throw new KnowledgeMutationError("invalid", "Organization referenced a missing input");
+            const memory = knowledgeFromPayload(id, row)!.memory ?? { origin: "model", formedAt: row["createdAt"] };
+            const { memoryReviewAt: _reviewAt, ...base } = row;
+            const payload = { ...base, memory: { ...memory, reviewedAt: at },
+              ...(archived.has(id) ? { invalidAt: at } : { memoryReviewAt: at }) };
+            if (archived.has(id)) update(id, payload);
+            else operations.push({ type: "updatePayload", id, payload });
+          }
+          const record: MemoryOrganizationRecord = {
+            at, paragraph: input.paragraph, added: [], revised: [], merged: [], archived: input.archived,
+            conflicts: input.conflicts, rejected: input.rejected, active: active.length - archived.size + input.outputs.length, decision: input.decision,
+            ...(input.reconsider?.length ? { reconsider: input.reconsider } : {}),
+          };
+          let nextId = nextKnowledgeId();
+          for (const output of input.outputs) {
+            const predecessors = output.previous.map(id => {
+              const previous = knowledgeFromPayload(id, inputs.get(id)!)!;
+              return { id, revision: memoryVersion(previous) };
+            });
+            const id = nextId++;
+            const formedAt = predecessors.length ? Math.min(...output.previous.map(parent => {
+              const previous = knowledgeFromPayload(parent, inputs.get(parent)!)!;
+              return previous.memory?.formedAt ?? previous.createdAt;
+            })) : at;
+            const payload = knowledgeInsertPayload({
+              scope: input.scope, status: "accepted", content: output.text, trigger: output.trigger,
+              memory: { origin: "model", formedAt, reviewedAt: at, ...(predecessors.length ? { revisedAt: at } : {}) },
+              source: { kind: "memory-organizer", threadId: input.paragraph.threadId, paragraphs: [input.paragraph], predecessors },
+            }, at);
+            operations.push({ type: "insertWithId", id, vector: placeholderVec, payload });
+            for (const predecessor of predecessors)
+              operations.push({ type: "link", src: id, dst: predecessor.id, label: "supersedes", weight: 1 });
+            changed.set(id, knowledgeFromPayload(id, payload)!);
+            (predecessors.length > 1 ? record.merged : predecessors.length ? record.revised : record.added).push(id);
+          }
+          if (input.cursor) operations.push(progressOperation({ key, ...(origin.id.startsWith("memory-work:") ? { workId: origin.id } : {}), sourceKey: input.paragraph.lastId, updatedAt: at,
+            ...(input.cursor.sharedBoundary ? { sharedBoundary: input.cursor.sharedBoundary } : {}),
+            status: changed.size ? "formed" : "reviewed-empty" }));
+          operations.push({ type: "insert", vector: placeholderVec, payload: { type: "memory_organization", record } });
+          commitKnowledge(operations, [...changed.values()], origin, "organize", record);
+          return record;
+        });
+      },
       async createKnowledgeIfAbsent(k, options) {
         return enqueueWrite(() => {
           const prior = options?.origin && mutationReceipt(options.origin);
@@ -1255,8 +1412,10 @@ export async function openKnowledgeStoreEngine(deps: KnowledgeStoreEngineOptions
           if (!previous) throw new KnowledgeMutationError("invalid", `Invalid knowledge row: ${id}`);
           assertSupplementsTarget(input.supplements ?? previous.supplements, scope);
           const now = Date.now();
-          const inheritedNature = input.nature ?? previous.nature;
-          const inheritedSource = input.source ?? previous.source;
+          const inheritedNature = scope === "workspace" ? input.nature ?? previous.nature : undefined;
+          const inheritedSource = input.source && scope !== "workspace" ? {
+            ...input.source, predecessors: [{ id, revision: memoryVersion(previous) }],
+          } : input.source ?? previous.source;
           const dependents = dependentChanges(id, now);
           if (inheritedSource?.memories?.some(source => source.id === id || dependents.rows.some(row => row.id === source.id))) {
             throw new KnowledgeMutationError('conflict', 'Correction sources include the memory or dependent accounts this change retires; cite an independent current source');
@@ -1271,7 +1430,8 @@ export async function openKnowledgeStoreEngine(deps: KnowledgeStoreEngineOptions
             ...(inheritedSource ? { source: inheritedSource } : {}),
           }, now);
           const nextId = nextKnowledgeId();
-          const retired = { ...payload, invalidAt: now };
+          const { memoryReviewAt: _reviewAt, ...predecessor } = payload;
+          const retired = { ...predecessor, invalidAt: now };
           const supplements = input.supplements ?? previous.supplements;
           commitKnowledge([{ type: 'insertWithId', id: nextId, vector: placeholderVec, payload: nextPayload },
             { type: 'updatePayload', id, payload: retired }, { type: 'link', src: nextId, dst: id, label: 'supersedes', weight: 1 },
@@ -1281,7 +1441,7 @@ export async function openKnowledgeStoreEngine(deps: KnowledgeStoreEngineOptions
         });
       },
 
-      async retireKnowledge(id, expectedScope, expected, origin, mode = 'forget'): Promise<void> {
+      async retireKnowledge(id, expectedScope, expected, origin, mode = 'forget', excludedItems): Promise<void> {
         return enqueueWrite(() => {
           const prior = origin && mutationReceipt(origin);
           if (prior) {
@@ -1304,8 +1464,10 @@ export async function openKnowledgeStoreEngine(deps: KnowledgeStoreEngineOptions
             }
           }
           const at = Date.now();
-          const retired = mode === 'forget' ? payload['forgottenAt'] !== undefined ? payload : { ...payload, invalidAt: payload['invalidAt'] ?? at, forgottenAt: at }
-            : payload['invalidAt'] !== undefined ? payload : { ...payload, invalidAt: at };
+          const { memoryReviewAt: _reviewAt, ...archived } = payload;
+          const retired = mode === 'forget' ? payload['forgottenAt'] !== undefined ? payload : { ...archived, invalidAt: payload['invalidAt'] ?? at, forgottenAt: at,
+            ...(excludedItems ? { source: { ...knowledgeSourceFromPayload(payload["source"]), excludedItems } } : {}) }
+            : payload['invalidAt'] !== undefined ? payload : { ...archived, invalidAt: at };
           const dependents = dependentChanges(id, at, mode === 'forget');
           commitKnowledge([...(retired === payload ? [] : [{ type: 'updatePayload' as const, id, payload: retired }]), ...dependents.operations],
             [...(retired === payload ? [] : [knowledgeFromPayload(id, retired)!]), ...dependents.rows], origin, mode);

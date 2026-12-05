@@ -562,6 +562,22 @@ fn bot_forgotten_source_filters_unicode_and_attributed_work_updates_without_chan
 }
 
 #[test]
+fn bot_forgotten_message_is_excluded_from_original_reads() {
+    let state: memory::MemoryState = serde_json::from_value(json!({
+        "revision":1,"memories":[],"noteRevisions":{},"botKnowledge":{
+            "botId":"bot","threadId":"thread","items":[],"corrections":[],"invalidations":[],
+            "exclusions":[{"id":1,"scope":"bot","sources":[],"messageIds":["selected"]}]
+        }
+    })).unwrap();
+    let mut original = json!({"userText":"The projection must omit this."});
+    super::memory_exclusion::history_body(Some(&state), "selected", &mut original).unwrap();
+    assert_eq!(original, json!({"kind":"forgotten_memory_source"}));
+    let mut adjacent = json!({"userText":"This original stays readable."});
+    super::memory_exclusion::history_body(Some(&state), "adjacent", &mut adjacent).unwrap();
+    assert_eq!(adjacent["userText"], "This original stays readable.");
+}
+
+#[test]
 fn bot_cold_followed_work_survives_reopen_and_admits_original_environment_input_once() {
     use super::bot_work::{BotMatter,MatterThread,MatterUpdate};
     let fixture = Fixture::new(); let mut db = fixture.open();

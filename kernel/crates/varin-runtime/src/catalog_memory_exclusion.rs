@@ -16,6 +16,7 @@ pub(super) fn requires_rebuild(
         .iter()
         .any(|row| baseline.is_none_or(|old| !old.exclusions.contains(row)));
     changed_sources
+        || current.isolated && baseline.is_some_and(|old| !old.isolated)
         || baseline.is_some_and(|old| {
             old.items.iter().any(|row| {
                 current
@@ -33,7 +34,7 @@ pub(super) fn filter<M: Clone + Serialize>(
     let Some(knowledge) = state.and_then(|state| state.bot_knowledge.as_ref()) else {
         return Ok(());
     };
-    if knowledge.exclusions.is_empty() {
+    if knowledge.exclusions.is_empty() && !knowledge.isolated {
         return Ok(());
     }
     let opaque_cut = knowledge.redacted_through.as_ref().and_then(|head| {
@@ -57,6 +58,7 @@ pub(super) fn filter<M: Clone + Serialize>(
                         if contains_excluded_row(
                             &serde_json::to_value(content).ok()?,
                             &knowledge.exclusions,
+                            knowledge.isolated,
                         ) =>
                     {
                         Some(result.call_id.clone())
@@ -94,10 +96,23 @@ pub(super) fn filter<M: Clone + Serialize>(
                 })
             })
             .collect::<Vec<_>>();
-        if !ranges.is_empty() {
+        let whole_item = knowledge.exclusions.iter().any(|row| {
+            row["messageIds"].as_array().into_iter().flatten().any(|source| {
+                source.as_str().is_some_and(|id| {
+                    item.id == id || item.id.starts_with(&format!("{id}:part:")) || source_id == Some(id)
+                })
+            })
+        });
+        if whole_item || !ranges.is_empty() {
             let item = std::sync::Arc::make_mut(item);
+            if whole_item {
+                item.opaque = None;
+                if matches!(item.content, Content::Media { .. } | Content::ReasoningSummary { .. } | Content::ProviderOnly) {
+                    item.content = Content::Text { text: String::new() };
+                }
+            }
             match &mut item.content {
-                Content::Text { text } => *text = remove_ranges(text, &ranges)?,
+                Content::Text { text } => *text = if whole_item { String::new() } else { remove_ranges(text, &ranges)? },
                 Content::Output { output } => {
                     let text = output
                         .parts
@@ -108,7 +123,7 @@ pub(super) fn filter<M: Clone + Serialize>(
                         })
                         .collect::<Vec<_>>()
                         .join("\n");
-                    let mut filtered = Some(remove_ranges(&text, &ranges)?);
+                    let mut filtered = Some(if whole_item { String::new() } else { remove_ranges(&text, &ranges)? });
                     for part in &mut output.parts {
                         if let crate::output::OutputPart::Text { text } = part {
                             *text = filtered.take().unwrap_or_default();
@@ -121,7 +136,7 @@ pub(super) fn filter<M: Clone + Serialize>(
         // Preserve tool pairing and the fact of the original operation, without carrying
         // its retired memory payload into another provider request.
         if let Content::Output { output } = &item.content {
-            if contains_excluded_row(&output.data, &knowledge.exclusions) {
+            if whole_item || contains_excluded_row(&output.data, &knowledge.exclusions, knowledge.isolated) {
                 if let Content::Output { output } = &mut std::sync::Arc::make_mut(item).content {
                     *output = crate::output::OutputBody {
                         model_data: None,
@@ -135,7 +150,7 @@ pub(super) fn filter<M: Clone + Serialize>(
             {
                 if let ToolCompletion::Result { content, .. } = &result.completion {
                     let text = serde_json::to_value(content)?;
-                    if contains_excluded_row(&text, &knowledge.exclusions) {
+                    if contains_excluded_row(&text, &knowledge.exclusions, knowledge.isolated) {
                         let item = std::sync::Arc::make_mut(item);
                         if let Content::ToolResult { result } = &mut item.content {
                             if let ToolCompletion::Result { content, .. } = &mut result.completion {
@@ -267,6 +282,13 @@ pub(super) fn history_body(
     id: &str,
     body: &mut Value,
 ) -> Result<()> {
+    if state.and_then(|state| state.bot_knowledge.as_ref()).is_some_and(|knowledge| {
+        knowledge.exclusions.iter().any(|row| row["messageIds"].as_array()
+            .is_some_and(|items| items.iter().any(|item| item == id)))
+    }) {
+        *body = json!({"kind":"forgotten_memory_source"});
+        return Ok(());
+    }
     if let Ok(item) = serde_json::from_value::<
         crate::execution::ConversationItem<crate::output::StoredMedia>,
     >(body.clone())
@@ -302,26 +324,27 @@ pub(super) fn history_body(
     Ok(())
 }
 
-fn contains_excluded_row(value: &Value, exclusions: &[Value]) -> bool {
+fn contains_excluded_row(value: &Value, exclusions: &[Value], isolated: bool) -> bool {
     match value {
         Value::Object(object) => {
-            exclusions.iter().any(|row| {
+            (isolated && matches!(object.get("scope").and_then(Value::as_str), Some("bot" | "user")) && object.contains_key("id"))
+            || exclusions.iter().any(|row| {
                 object.get("id") == row.get("id") && object.get("scope") == row.get("scope")
                     || object.get("id").and_then(Value::as_str).is_some_and(|id| {
                         (object.contains_key("body")
                             || object.contains_key("content")
                             || object.contains_key("text"))
-                            && row["sources"].as_array().is_some_and(|sources| {
+                            && (row["sources"].as_array().is_some_and(|sources| {
                                 sources.iter().any(|source| source["id"] == id)
-                            })
+                            }) || row["messageIds"].as_array().is_some_and(|items| items.iter().any(|item| item == id)))
                     })
             }) || object
                 .values()
-                .any(|part| contains_excluded_row(part, exclusions))
+                .any(|part| contains_excluded_row(part, exclusions, isolated))
         }
         Value::Array(parts) => parts
             .iter()
-            .any(|part| contains_excluded_row(part, exclusions)),
+            .any(|part| contains_excluded_row(part, exclusions, isolated)),
         _ => false,
     }
 }

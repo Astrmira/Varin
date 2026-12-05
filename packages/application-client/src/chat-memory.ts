@@ -42,14 +42,11 @@ export interface ChatMemoryReceipt {
 /** Original runtime history; item IDs are never interpreted as Pi entry IDs. */
 export interface ThreadMemoryPassage {
   itemId: string;
-  start: number;
-  text: string;
-  revision?: string;
+  text?: string;
 }
 export interface ThreadMemoryDraft {
   content: string;
   trigger: string;
-  nature?: ChatMemoryNature;
   sources: ThreadMemoryPassage[];
 }
 export interface ThreadMemorySelection extends ThreadIdentity {
@@ -57,8 +54,8 @@ export interface ThreadMemorySelection extends ThreadIdentity {
 }
 export interface ThreadMemoryAPI {
   preview(input: ThreadMemorySelection & { requestKey: string; retryOf?: string; sources: ThreadMemoryPassage[] }, signal?: AbortSignal): Promise<{ owner: ChatMemoryOwner; requestKey: string; drafts: ThreadMemoryDraft[] }>;
-  save(input: ThreadMemorySelection & { target: 'owner' | 'user'; expectedOwner: ChatMemoryOwner; draft: ThreadMemoryDraft }): Promise<ChatMemoryReceipt>;
-  undo(input: ThreadMemorySelection & { target: 'owner' | 'user'; expectedOwner: ChatMemoryOwner; id: number; expected: { content: string; trigger: string; status: 'accepted'; invalidAt: number | null } }): Promise<{ undone: true }>;
+  save(input: ThreadMemorySelection & { target: 'owner' | 'user'; expectedOwner: ChatMemoryOwner; draft: ThreadMemoryDraft }): Promise<ChatMemoryReceipt & { sessionCopy?: ChatMemoryReceipt }>;
+  undo(input: ThreadMemorySelection & { receipts: Array<Pick<ChatMemoryReceipt, 'owner' | 'item'>> }): Promise<{ undone: true }>;
 }
 
 /** Canonical original UTF-16 text used by both selection presentation and source validation. */

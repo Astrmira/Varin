@@ -35,6 +35,55 @@ export interface StoredEvent extends EventInput {
 export type KnowledgeScope = "workspace" | "user" | "session" | "bot";
 export type KnowledgeStatus = "suggested" | "accepted" | "dismissed";
 
+export interface MemoryParagraph {
+  threadId: string;
+  branchId: string;
+  firstId: string;
+  lastId: string;
+}
+export interface MemoryRecallLog {
+  key: string;
+  branchId: string;
+  inputId: string;
+  rows: Array<{ scope: KnowledgeScope; id: NodeId; revision?: number }>;
+}
+
+export interface MemoryRevision {
+  origin: "user" | "model";
+  formedAt: number;
+  revisedAt?: number;
+  restoredAt?: number;
+  reviewedAt: number;
+}
+
+export interface MemoryOrganization {
+  scope: Exclude<KnowledgeScope, "workspace">;
+  paragraph: MemoryParagraph;
+  cursor?: { expected: string | null; sharedBoundary?: string };
+  inputs: Array<{ id: NodeId; expected: KnowledgeExpectedRevision }>;
+  reviewed: NodeId[];
+  archived: NodeId[];
+  conflicts: NodeId[];
+  reconsider?: NodeId[];
+  outputs: Array<{ text: string; trigger: string; previous: NodeId[] }>;
+  rejected: number;
+  decision: "ready" | "unconfigured" | "disabled" | "failed";
+}
+
+export interface MemoryOrganizationRecord {
+  at: number;
+  paragraph: MemoryParagraph;
+  added: NodeId[];
+  revised: NodeId[];
+  merged: NodeId[];
+  archived: NodeId[];
+  conflicts: NodeId[];
+  reconsider?: NodeId[];
+  rejected: number;
+  active: number;
+  decision: MemoryOrganization["decision"];
+}
+
 /**
  * What kind of durable claim a knowledge row carries (BC1). `experience` is an
  * observed episode; `decision`/`preference`/`judgment` are agent- or
@@ -61,6 +110,8 @@ export interface KnowledgeSource {
   runId?: string;
   entryId?: string;
   spans?: import("@varin/protocol").MemorySourceSpan[];
+  paragraphs?: MemoryParagraph[];
+  excludedItems?: string[];
   /** Immutable rows used to derive this account, in this same owner store. */
   memories?: Array<{ id: NodeId; revision: string }>;
   /** Historical inputs of a rewrite, not live dependencies. Forgetting still follows these. */
@@ -84,6 +135,7 @@ export interface KnowledgeInput {
   trigger: string;
   nature?: MemoryNature;
   source?: KnowledgeSource;
+  memory?: MemoryRevision;
   /**
    * `supplements` records a `supplements` edge to an existing memory in the
    * same scope — the organizer's "refine an existing memory" relation. The
@@ -100,6 +152,7 @@ export interface Knowledge {
   trigger: string;
   nature?: MemoryNature;
   source?: KnowledgeSource;
+  memory?: MemoryRevision;
   /** Existing memory this row refines (`supplements` edge target), if any. */
   supplements?: NodeId;
   createdAt: number;
@@ -175,6 +228,7 @@ export interface OrganizerPreparedProposal {
 
 export interface OrganizerProgress {
   key: string;
+  sharedBoundary?: string;
   /** Original Catalog execution; immutable batch body lives only in ContentStore. */
   workId?: string;
   status: OrganizerProgressStatus;
@@ -418,8 +472,8 @@ export const terminalCommandDedupeKey = (sessionId: string, commandId: string): 
 export interface KnowledgeMutationOrigin { id: string; intent: string }
 export interface KnowledgeMutationReceipt {
   origin: KnowledgeMutationOrigin;
-  action: 'remember' | 'correct' | 'forget' | 'archive' | 'maintain';
-  result: KnowledgeCreateIfAbsentResult | { id: NodeId; previous: Knowledge } | KnowledgeMaintenanceResult | null;
+  action: 'remember' | 'correct' | 'forget' | 'archive' | 'maintain' | 'organize';
+  result: KnowledgeCreateIfAbsentResult | { id: NodeId; previous: Knowledge } | KnowledgeMaintenanceResult | MemoryOrganizationRecord | null;
   changes: Knowledge[];
 }
 
@@ -448,6 +502,13 @@ export interface KnowledgeStore {
    */
   readKnowledgeMutation(origin: KnowledgeMutationOrigin): Promise<KnowledgeMutationReceipt | null>;
   maintainKnowledge(input: KnowledgeMaintenanceInput, origin: KnowledgeMutationOrigin): Promise<KnowledgeMaintenanceResult>;
+  organizeMemory(input: MemoryOrganization, origin: KnowledgeMutationOrigin): Promise<MemoryOrganizationRecord>;
+  listMemoryOrganizations(): Promise<MemoryOrganizationRecord[]>;
+  oldestMemoryReviews(before: number, count: number): Promise<Knowledge[]>;
+  rescheduleMemoryReview(id: NodeId, before: number): Promise<void>;
+  recordMemoryRecall(log: MemoryRecallLog): Promise<void>;
+  memoryRecallLog(branchId: string): Promise<MemoryRecallLog[]>;
+  clearMemoryRecallLog(keys: string[]): Promise<void>;
   /** Record only changed identities, coalescing one automatic job per seed. */
   noteMemoryMaintenance(ids: readonly NodeId[]): Promise<void>;
   releaseMaintenanceReceipt(origin: KnowledgeMutationOrigin): Promise<void>;
@@ -489,6 +550,7 @@ export interface KnowledgeStore {
     expected?: KnowledgeExpectedRevision,
     origin?: KnowledgeMutationOrigin,
     mode?: 'forget' | 'archive',
+    excludedItems?: string[],
   ): Promise<void>;
   getKnowledge(id: NodeId): Promise<Knowledge | null>;
   listKnowledge(filter: { scope?: KnowledgeScope; status?: KnowledgeStatus; activeOnly?: boolean }): Promise<Knowledge[]>;

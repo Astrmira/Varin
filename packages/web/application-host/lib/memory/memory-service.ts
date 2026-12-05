@@ -156,12 +156,17 @@ export function createMemoryService(deps: MemoryServiceDeps) {
     const content = input.content.trim();
     if (!content) throw new KnowledgeMutationError("invalid", "Memory content is required");
     const source = input.source;
+    const at = Date.now();
     const result = await store.createKnowledgeIfAbsent({
       scope: owner.scope,
       status: input.commit ?? "accepted",
       content,
       trigger: input.trigger?.trim() ?? "",
-      ...(input.nature ? { nature: input.nature } : {}),
+      ...(owner.scope === "workspace" && input.nature ? { nature: input.nature } : {}),
+      ...(owner.scope !== "workspace" ? { memory: {
+        origin: source?.kind === "user-extracted" || source?.kind === "user-correction" ? "user" as const : "model" as const,
+        formedAt: at, reviewedAt: at,
+      } } : {}),
       ...(source ? { source } : {}),
       ...(input.supplements !== undefined ? { supplements: input.supplements } : {}),
     }, { explicit: input.source?.kind !== "memory-organizer", ...(origin ? { origin } : {}), ...(input.expectedRevision !== undefined ? { expectedRevision: input.expectedRevision } : {}) });
@@ -178,12 +183,17 @@ export function createMemoryService(deps: MemoryServiceDeps) {
   ): Promise<{ id: NodeId; previous: Knowledge }> => {
     const store = await storeFor(owner);
     const source = patch.source;
+    const previous = owner.scope === "workspace" ? null : await store.getKnowledge(id);
+    const at = Date.now();
     const result = await store.supersedeKnowledge(id, {
       scope: owner.scope,
       status: "accepted",
       content: patch.content,
       trigger: patch.trigger?.trim() ?? "",
-      ...(patch.nature ? { nature: patch.nature } : {}),
+      ...(owner.scope === "workspace" && patch.nature ? { nature: patch.nature } : {}),
+      ...(previous ? { memory: { origin: source?.kind === "user-correction" ? "user" as const : "model" as const,
+        formedAt: previous.memory?.formedAt ?? previous.createdAt, revisedAt: at, reviewedAt: at,
+        ...(patch.restoreRetired ? { restoredAt: at } : {}) } } : {}),
       ...(source ? { source } : {}),
     }, owner.scope, patch.expected, origin, patch.restoreRetired);
     notify(owner, [result.id, id]);
@@ -196,10 +206,11 @@ export function createMemoryService(deps: MemoryServiceDeps) {
     id: NodeId,
     expected?: KnowledgeExpectedRevision,
     origin?: KnowledgeMutationOrigin,
+    excludedItems?: string[],
   ): Promise<void> => {
     const store = await storeFor(owner);
     await requireRow(store, owner, id);
-    await store.retireKnowledge(id, owner.scope, expected, origin);
+    await store.retireKnowledge(id, owner.scope, expected, origin, "forget", excludedItems);
     notify(owner, [id]);
   };
 
@@ -294,6 +305,7 @@ export function createMemoryService(deps: MemoryServiceDeps) {
     list,
     search,
     readSource,
+    organizations: async (owner: MemoryOwner) => (await storeFor(owner)).listMemoryOrganizations(),
     revision: async (owner: MemoryOwner) => (await storeFor(owner)).knowledgeRevision(),
     ownerForThread: deps.ownerForThread,
     mutationReceipt: async (owner: MemoryOwner, origin: KnowledgeMutationOrigin) => (await storeFor(owner)).readKnowledgeMutation(origin),

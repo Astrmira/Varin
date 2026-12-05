@@ -3,7 +3,7 @@ import { sourceIdentity } from './memory-sources.js';
 import { randomUUID } from 'node:crypto';
 import { isDeepStrictEqual } from 'node:util';
 import { restoreClassifierResult } from '../models/classifier.js';
-import type { ModelSelection, HarnessFastDecisionParams, HarnessFastDecisionPurposeStatus, MemorySourceSpan } from '@varin/protocol';
+import type { ModelSelection, HarnessFastDecisionParams, HarnessFastDecisionPurposeStatus, HarnessFastDecisionResult, MemorySourceSpan } from '@varin/protocol';
 import type { SelectedModel } from '../kernel/model-authority.js';
 import type { KernelClient } from '../kernel/kernel-client.js';
 import type { AgentRuntimeClient } from '../kernel/agent-runtime-client.js';
@@ -95,16 +95,18 @@ export function createMemoryInference(options: {
     notify();
   })];
   const settings = () => options.authority.readGlobalInferenceSettings();
-  async function guard(work: Pick<MemoryWork, 'scopeId' | 'mode'>, signal?: AbortSignal) {
+  async function guard(work: Pick<MemoryWork, 'scopeId' | 'mode'> & { recipe?: unknown }, signal?: AbortSignal) {
     signal?.throwIfAborted();
     await options.validateScope(work.scopeId);
     if (closed || suspended.has(work.scopeId) || !await options.canExecuteScope(work.scopeId))
       fail('memory-work-suspended', 'Bot memory work is suspended. Wake the Bot before continuing.');
     const document = object(await settings());
     const harness = object(document.harness);
-    if (object(object(harness.models).memoryOrganizer).enabled === false)
+    const kind = object(work.recipe).kind;
+    if (kind !== "memory-recall" && kind !== "memory-forget" && object(object(harness.models).memoryOrganizer).enabled === false)
       fail('memory-organizer-disabled', 'The memory organizer model is disabled.');
-    if (work.mode === 'automatic' && object(object(harness.knowledge).autoOrganize).bot === false)
+    if (work.mode === 'automatic' && object(object(harness.knowledge).autoOrganize).bot === false
+        && object(object(harness.knowledge).autoOrganize).user === false)
       fail('memory-organizer-disabled', 'Automatic Bot memory organization is disabled.');
     signal?.throwIfAborted();
   }
@@ -181,20 +183,26 @@ export function createMemoryInference(options: {
     }
     return read<R>(workId);
   }
-  async function describeDecision(): Promise<HarnessFastDecisionPurposeStatus> {
-    const captured = await options.decision.captureDecision('memory-organization');
+  async function describeDecision(purpose: "memory-organization" | "memory-recall" = "memory-organization"): Promise<HarnessFastDecisionPurposeStatus> {
+    const captured = await options.decision.captureDecision(purpose);
     if (captured.status !== 'ready')
       return captured;
     const result = { status: 'ready' as const, binding: captured.lease.binding };
     captured.lease.release();
     return result;
   }
-  async function decide<R>(work: MemoryWork<R>, input: Omit<HarnessFastDecisionParams, 'batchId' | 'configurationId' | 'providerId' | 'modelId' | 'protocol'>, expected: HarnessFastDecisionPurposeStatus | null): Promise<MemoryWork<R>> {
+  async function decide<R>(work: MemoryWork<R>, input: Omit<HarnessFastDecisionParams, 'batchId' | 'configurationId' | 'providerId' | 'modelId' | 'protocol'>, expected: HarnessFastDecisionPurposeStatus | null,
+    project?: (result: Pick<HarnessFastDecisionResult, "answers" | "missing">) => number[]): Promise<MemoryWork<R>> {
     if (work.decision !== null)
       return work;
     work = await claim(work, true);
     await guard(work);
-    const all = input.materials.map((_, index) => index);
+    const all = project ? [] : input.materials.map((_, index) => index);
+    const selected = (result: Pick<HarnessFastDecisionResult, "answers" | "missing">) => {
+      if (project) return project(result);
+      const answers = new Map(result.answers.filter(answer => answer.kind === 'judge').map(answer => [answer.id, answer.value]));
+      return all.filter(index => result.missing.includes(`u${index}`) || !answers.has(`u${index}`) || answers.get(`u${index}`)! >= 0.5);
+    };
     const previous = work.inference.filter(op => object(op.intent).parentOperationId === `${work.workId}:decision`);
     // A failed/lost advisory result keeps the sources. It never replays a paid classifier.
     if (previous.length) {
@@ -223,8 +231,7 @@ export function createMemoryInference(options: {
             };
           })
         });
-        const answers = new Map(result.answers.filter(answer => answer.kind === 'judge').map(answer => [answer.id, answer.value]));
-        return update(work, 'decision', all.filter(index => result.missing.includes(`u${index}`) || !answers.has(`u${index}`) || answers.get(`u${index}`)! >= 0.5));
+        return update(work, 'decision', selected(result));
       }
       catch {
         return update(work, 'decision', all);
@@ -232,7 +239,8 @@ export function createMemoryInference(options: {
     }
     if (expected?.status !== 'ready')
       return update(work, 'decision', all);
-    const capture = await options.decision.captureDecision('memory-organization');
+    if (input.purpose !== "memory-organization" && input.purpose !== "memory-recall") throw new Error("Invalid memory decision purpose");
+    const capture = await options.decision.captureDecision(input.purpose);
     if (capture.status !== 'ready')
       return update(work, 'decision', all);
     const lease = capture.lease;
@@ -243,8 +251,7 @@ export function createMemoryInference(options: {
     try {
       if (isDeepStrictEqual(lease.binding, expected.binding)) {
         const result = await lease.run({ operationId: `${work.workId}:decision`, executorOwner: owner }, controller.signal, session => session.decide(input, () => guard(work, controller.signal)));
-        const answers = new Map(result.answers.filter(answer => answer.kind === 'judge').map(answer => [answer.id, answer.value]));
-        keep = all.filter(index => result.missing.includes(`u${index}`) || !answers.has(`u${index}`) || answers.get(`u${index}`)! >= 0.5);
+        keep = selected(result);
       }
     }
     catch { /* advisory failure keeps every source, after the original request owner has drained */
@@ -487,6 +494,13 @@ export function createMemoryInference(options: {
       if (collect) await options.kernel.agentRuntimeRequest('runtime.content.collect', {});
     },
     settings, bind, admit, find, read, list, decide, generate, finish, reject, describeDecision,
+    async settleLegacyWork(scopeId: string, committed: ReadonlySet<string>) {
+      for (const work of await list(scopeId)) {
+        if (work.mode !== "automatic" || work.workId.startsWith("memory-work:paragraph:")) continue;
+        if (committed.has(work.workId)) await finish(work);
+        else if (work.inference.every(operation => stopped(operation) && noTransport(operation))) await reject(work);
+      }
+    },
     model: (selection: ModelSelection) => options.authority.selectedModel(selection.providerId, selection.modelId),
     suspendScope, resumeScope(scope: string) {
       suspended.delete(scope);

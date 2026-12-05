@@ -70,117 +70,57 @@ pub(crate) fn delegated_schema(tool: &ToolSchema) -> Option<ToolSchema> {
 }
 pub(crate) fn bot_schema(mutations: bool) -> ToolSchema {
     use varin_runtime::tool_documentation::{ToolDisclosure, ToolDocumentationOperation};
-    let mut ops = vec![
-        ToolDocumentationOperation {
-            name: "recall".into(),
-            description: "Search or inspect memories ({action:'recall'|'search', query?, scope?:'bot'|'user'|'session', k?}) or read one entry and its revision/sources ({action:'get', id, scope?, includeSource?}).".into(),
-            paths: vec![],
-        },
-    ];
-    if mutations {
-        ops.extend([
-            ToolDocumentationOperation {
-                name: "remember".into(),
-                description: "Save or update a memory ({action:'remember'|'correct', id?, expected?, scope?, content, trigger?, nature?:'experience'|'decision'|'preference'|'judgment'|'instruction', sources?:[{itemId, quote}], derivedFrom?:[{id, revision}]}). nature='instruction' requires user-authored source quotes.".into(),
-                paths: vec![],
-            },
-            ToolDocumentationOperation {
-                name: "archive_forget".into(),
-                description: "Archive removes a memory from active recall while keeping history ({action:'archive', id, expected}); forget also excludes its cited source passages from future model context ({action:'forget', id, expected}).".into(),
-                paths: vec![],
-            },
-            ToolDocumentationOperation {
-                name: "rewrite".into(),
-                description: "Atomically merge, split, or summarize same-scope memories ({action:'rewrite', inputs:[{id, revision}], retire:[id...], outputs:[{content, trigger?, sources:[id...], overview?}], reason?}), or run background maintenance ({action:'organize'|'maintenance_status'|'maintenance_cancel', ids?, key?, reason?}).".into(),
-                paths: vec![],
-            },
-        ]);
-    }
-    ToolSchema { requirements: None, description: "Search, recall, or maintain durable Bot, shared user, or session memories. Writes commit immediately; correct/forget/archive require expected values from get, and forget also excludes cited source passages from future model context. Inspect citation, rewrite, and maintenance fields via tool_describe({\"name\":\"memory\"}).".into(), output_schema: None, metadata: Some(ToolMetadata {
-        disclosure: Some(ToolDisclosure {
-            summary: "Recall, save, correct, archive, forget, or reorganize Bot and user memories.".into(),
-            aliases: vec!["knowledge".into(), "remember".into(), "记忆".into()],
-            namespace: Some("memory".into()),
-            operations: ops,
+    ToolSchema {
+        requirements: None,
+        description: "Find durable understandings and their original conversation references.".into(),
+        output_schema: None,
+        metadata: Some(ToolMetadata {
+            disclosure: Some(ToolDisclosure {
+                summary: "Search Bot memory and read its original references.".into(),
+                aliases: vec!["knowledge".into(), "记忆".into()],
+                namespace: Some("memory".into()),
+                operations: vec![
+                    ToolDocumentationOperation {
+                        name: "search".into(), description: "Search by meaning or exact terms.".into(), paths: vec![],
+                    },
+                    ToolDocumentationOperation {
+                        name: "get".into(), description: "Read one understanding, its previous versions and original paragraph pointers. Use read_thread to open the original conversation.".into(), paths: vec![],
+                    },
+                ],
+            }),
+            always_declared: false,
+            service_id: "kernel.memory".into(),
+            service_version: 3,
+            completion: RegisteredToolCompletion::Result,
+            lifetime: None,
+            operation: ToolOperation::Read,
+            examples: None,
+            source: None,
         }),
-        always_declared: false,
-        service_id: "kernel.memory".into(),
-        service_version: 2,
-        completion: RegisteredToolCompletion::Result,
-        lifetime: None,
-        operation: if mutations { ToolOperation::Effect } else { ToolOperation::Read },
-        examples: None,
-        source: None,
-    }),
-        name: TOOL.into(), version: if mutations { "bot-2" } else { "bot-2-read" }.into(),
+        name: TOOL.into(),
+        // The suffix still tells delegation how to bind the ordinary Agent's own notes.
+        version: if mutations { "bot-3" } else { "bot-3-read" }.into(),
         schema: json!({"type":"object","properties":{
-            "action":{"type":"string","enum":if mutations { vec!["get","search","recall","remember","correct","forget","archive","rewrite","organize","maintenance_status","maintenance_cancel"] } else { vec!["get","search","recall","maintenance_status"] }},
-            "ids":{"type":"array","items":{"type":"integer","minimum":1}},
-            "key":{"type":"string"},
-            "reason":{"type":"string"},
-            "inputs":{"type":"array","items":{"type":"object","properties":{"id":{"type":"integer","minimum":1},"revision":{"type":"string"}},"required":["id","revision"],"additionalProperties":false}},
-            "retire":{"type":"array","items":{"type":"integer","minimum":1}},
-            "outputs":{"type":"array","items":{"type":"object","properties":{"content":{"type":"string"},"trigger":{"type":"string"},"sources":{"type":"array","items":{"type":"integer","minimum":1}},"overview":{"type":"boolean"}},"required":["content","sources"],"additionalProperties":false}},
-            "scope":{"type":"string","enum":["bot","user","session"]},"id":{"type":"integer","minimum":1},
-            "content":{"type":"string"},"trigger":{"type":"string"},"nature":{"type":"string","enum":["experience","decision","preference","judgment","instruction"]},
-            "sourceText":{"type":"string"},"sourceItemId":{"type":"string"},"includeSource":{"type":"boolean"},
-            "sources":{"type":"array","items":{"type":"object","properties":{"itemId":{"type":"string"},"quote":{"type":"string"}},"required":["itemId","quote"],"additionalProperties":false}},
-            "derivedFrom":{"type":"array","items":{"type":"object","properties":{"id":{"type":"integer","minimum":1},"revision":{"type":"string"}},"required":["id","revision"],"additionalProperties":false}},
-            "query":{"type":"string"},"k":{"type":"integer","minimum":1},
-            "expected":{"type":"object","properties":{"content":{"type":"string"},"trigger":{"type":"string"},"status":{"type":"string","enum":["suggested","accepted","dismissed"]},"invalidAt":{"type":["number","null"]}},"required":["content","trigger","status","invalidAt"],"additionalProperties":false}
-        },"required":["action"],"additionalProperties":false}) }
-}
-fn bot_action(call: &ToolCall, mutations: bool) -> Result<bool, ExecutionError> {
-    let value = call
-        .arguments
-        .as_object()
-        .ok_or_else(|| error("Bot memory arguments must be an object"))?;
-    let action = value
-        .get("action")
-        .and_then(Value::as_str)
-        .ok_or_else(|| error("Bot memory action missing"))?;
-    let read = matches!(action, "get" | "search" | "recall" | "maintenance_status");
-    if !read && (!mutations || !matches!(action, "remember" | "correct" | "forget" | "archive" | "rewrite" | "organize" | "maintenance_cancel")) {
-        return Err(error("invalid or ungranted Bot memory action"));
+            "action":{"type":"string","enum":["get","search"]},
+            "scope":{"type":"string","enum":["bot","user","session"]},
+            "id":{"type":"integer","minimum":1},
+            "query":{"type":"string","minLength":1},
+            "k":{"type":"integer","minimum":1}
+        },"required":["action"],"additionalProperties":false}),
     }
-    if value.keys().any(|key| {
-        ![
-            "action",
-            "scope",
-            "id",
-            "content",
-            "trigger",
-            "nature",
-            "sourceText",
-            "sourceItemId",
-            "sources",
-            "derivedFrom",
-            "includeSource",
-            "query",
-            "k",
-            "expected",
-            "ids", "key", "reason", "inputs", "retire", "outputs",
-        ]
-        .contains(&key.as_str())
-    }) || value
-        .get("scope")
-        .is_some_and(|scope| !matches!(scope.as_str(), Some("bot" | "user" | "session")))
-        || (matches!(action, "get" | "correct" | "forget" | "archive")
-            && value
-                .get("id")
-                .and_then(Value::as_u64)
-                .is_none_or(|id| id == 0))
-        || (matches!(action, "remember" | "correct")
-            && value
-                .get("content")
-                .and_then(Value::as_str)
-                .is_none_or(|text| text.trim().is_empty()))
-        || (matches!(action, "correct" | "forget" | "archive")
-            && !value.get("expected").is_some_and(Value::is_object))
+}
+fn bot_action(call: &ToolCall, _mutations: bool) -> Result<bool, ExecutionError> {
+    let value = call.arguments.as_object().ok_or_else(|| error("Bot memory arguments must be an object"))?;
+    if value.keys().any(|key| !["action", "scope", "id", "query", "k"].contains(&key.as_str()))
+        || value.get("scope").is_some_and(|scope| !matches!(scope.as_str(), Some("bot" | "user" | "session")))
     {
         return Err(error("invalid Bot memory arguments"));
     }
-    Ok(read)
+    match value.get("action").and_then(Value::as_str) {
+        Some("get") if value.get("id").and_then(Value::as_u64).is_some_and(|id| id > 0) => Ok(true),
+        Some("search") if value.get("query").and_then(Value::as_str).is_some_and(|query| !query.trim().is_empty()) => Ok(true),
+        _ => Err(error("Bot memory requires a search query or an understanding ID")),
+    }
 }
 fn scope(
     catalog: &Arc<Mutex<Catalog>>,
@@ -274,7 +214,7 @@ pub(crate) fn configure_context(
     catalog: Arc<Mutex<Catalog>>,
     bridge: OwnerChannel,
 ) -> varin_runtime::supervisor::RunStart {
-    start.context_preparation = Arc::new(Prepare { catalog, bridge });
+    start.context_preparation = Arc::new(Prepare { catalog, bridge, bot_input: Mutex::new(BotInput::default()) });
     start
 }
 struct MemoryTools {
@@ -441,6 +381,40 @@ struct Prepared {
 struct Prepare {
     catalog: Arc<Mutex<Catalog>>,
     bridge: OwnerChannel,
+    bot_input: Mutex<BotInput>,
+}
+#[derive(Default)]
+struct BotInput {
+    head: Option<String>,
+    input: Option<String>,
+}
+impl Prepare {
+    fn bot_input(&self, branch: &str, cancel: &CancellationToken) -> Result<Option<String>, ExecutionError> {
+        use varin_runtime::types::HistorySource;
+        let mut state = self.bot_input.lock().map_err(error)?;
+        let mut before = None;
+        let mut head = None;
+        let mut input = state.input.clone();
+        loop {
+            let read = self.catalog.lock().map_err(error)?.capture_history_page(branch).map_err(error)?;
+            let page = read.load_since(head.as_deref(), before.as_deref(), state.head.as_deref(), 32, &|| cancel.is_cancelled()).map_err(error)?;
+            if before.is_none() {
+                head = page.head;
+            }
+            if let Some(item) = page.items.iter().rev().find(|item| matches!(item.source, HistorySource::User | HistorySource::Agent | HistorySource::Environment)) {
+                input = Some(item.id.clone());
+                break;
+            }
+            if page.boundary_reset {
+                input = None;
+            }
+            before = page.previous;
+            if before.is_none() { break; }
+        }
+        state.head = head;
+        state.input = input.clone();
+        Ok(input)
+    }
 }
 impl ContextPreparation for Prepare {
     fn prepare(
@@ -483,7 +457,11 @@ impl ContextPreparation for Prepare {
                 .map(|read| read.load())
                 .transpose()
                 .map_err(error)?;
-            let reply = self.bridge.query(json!({"action":"synchronize","runId":run_id,"scope":scope(&self.catalog,run_id,&admitted)?,"checkpoint":checkpoint,"previousState":previous_state}), cancel)?;
+            let mut query = json!({"action":"synchronize","runId":run_id,"scope":scope(&self.catalog,run_id,&admitted)?,"checkpoint":checkpoint,"previousState":previous_state});
+            if admitted.mode == "bot" {
+                query["recallInputHint"] = json!(self.bot_input(&checkpoint.proposal.branch_id, cancel)?);
+            }
+            let reply = self.bridge.query(query, cancel)?;
             if reply["status"] != "ready" {
                 return Err(error(
                     reply["message"]

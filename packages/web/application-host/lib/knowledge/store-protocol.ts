@@ -16,6 +16,8 @@ export const STORE_METHODS: Record<DirectStoreMethod, true> = {
   readPlanCandidate: true, readPlan: true, mutatePlan: true, readPlanMutation: true, capturePlanFork: true,
   readKnowledgeMutation: true, createKnowledgeIfAbsent: true, updateSuggestedKnowledge: true,
   maintainKnowledge: true, noteMemoryMaintenance: true,
+  organizeMemory: true, listMemoryOrganizations: true, oldestMemoryReviews: true, rescheduleMemoryReview: true,
+  recordMemoryRecall: true, memoryRecallLog: true, clearMemoryRecallLog: true,
   releaseMaintenanceReceipt: true, clearKnowledgeHistory: true,
   updateAcceptedKnowledge: true, supersedeKnowledge: true,
   retireKnowledge: true, getKnowledge: true,

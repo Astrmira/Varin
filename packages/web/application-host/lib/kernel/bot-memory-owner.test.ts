@@ -10,24 +10,22 @@ import { createBotMemoryOwner } from './bot-memory-owner.js';
 import { createMemoryOwner, type MemoryQuery } from './memory-owner.js';
 import { MemoryBridge, type PrivateMemoryResponse } from './memory-bridge.js';
 import { sourceRevision } from '../memory/memory-sources.js';
-import { memoryVersion } from '../memory/memory-maintenance-state.js';
 
-it('routes a joint rewrite through the original Bot owner and returns the same committed receipt', async () => {
-    const dataDir = await mkdtemp(join(tmpdir(), 'varin-bot-rewrite-'));
+it('rejects model writes and fences explicit reads by conversation memory settings', async () => {
+    const dataDir = await mkdtemp(join(tmpdir(), 'varin-bot-read-'));
     const store = await openWorkspaceKnowledge({ dataDir, hostId: 'fixture', workspaceId: 'bot', scope: 'bot', embedding: null });
     try {
         const target = { scope: 'bot' as const, ownerId: 'bot' };
         const memory = createMemoryService({ storeForScopeId: async () => store, userStore: async () => null, ownerForThread: async () => target });
-        const a = (await memory.remember(target, { content: 'Blue accents' })).item;
-        const b = (await memory.remember(target, { content: 'Neutral surfaces' })).item;
+        const item = (await memory.remember(target, { content: 'Blue accents' })).item;
         const owner = createBotMemoryOwner({ memory, runtime: { run: async () => ({ id: 'run', thread_id: 'thread', branch_id: 'branch' }), thread: async () => ({ bot_id: 'bot' }) } as never,
-            history: {} as never, prepareContext: {} as never, knowledge: async () => ({ knowledge: [] }) as never });
-        const query: MemoryQuery = { action: 'tool', runId: 'run', origin: 'rewrite', scope: { botId: 'bot', mode: 'bot', threadId: 'thread', projectId: null },
-            arguments: { action: 'rewrite', inputs: [a, b].map(row => ({ id: row.id, revision: memoryVersion(row) })), retire: [a.id, b.id], outputs: [{ content: 'Blue accents on neutral surfaces', sources: [a.id, b.id] }] } };
-        const result = await owner(query, new AbortController().signal);
-        expect(result.status).toBe('ready');
-        expect(await owner(query, AbortSignal.abort())).toEqual(result);
-        expect((await memory.list(target, { activeOnly: true })).map(row => row.content)).toEqual(['Blue accents on neutral surfaces']);
+            settings: async () => ({ recallShared: false, writeShared: true }),
+            history: {} as never, prepareContext: {} as never, knowledge: async () => ({ knowledge: [] }) });
+        const query = { action: 'tool' as const, runId: 'run', scope: { botId: 'bot', mode: 'bot' as const, threadId: 'thread', projectId: null } };
+        const signal = new AbortController().signal;
+        expect(await owner({ ...query, arguments: { action: 'get', scope: 'bot', id: item.id } }, signal)).toMatchObject({ status: 'rejected' });
+        expect(await owner({ ...query, arguments: { action: 'remember', content: 'Unwanted write' } }, signal)).toMatchObject({ status: 'rejected' });
+        expect((await memory.list(target, { activeOnly: true })).map(row => row.content)).toEqual(['Blue accents']);
     } finally { await store.close(); await rm(dataDir, { recursive: true, force: true }); }
 });
 it('captures real Knowledge correction then forgetting at the Bot request-material owner', async () => {
@@ -38,7 +36,7 @@ it('captures real Knowledge correction then forgetting at the Bot request-materi
         const memory = createMemoryService({ storeForScopeId: async () => store, userStore: async () => null,
             ownerForThread: async () => memoryOwner, associationForThread: async (threadId) => ({ threadIds: [threadId] }) });
         const knowledge = createKnowledgeContextRuntime({ getStore: async () => store,
-            recallForThread: async ({ query, threadId }) => memory.search(memoryOwner, query, 8, { threadId }) });
+            recallForThread: async ({ input, threadId }) => memory.search(memoryOwner, input, 8, { threadId }) });
         const runtime = { run: async () => ({ id: 'run', thread_id: 'thread', branch_id: 'main' }), thread: async () => ({ bot_id: 'test-bot' }), historyPage: async () => ({ head: 'latest-original' }) };
         const originalText='Continue. FORGOTTEN_CORRECTION_BODY';
         const originalSource={kind:'history-item' as const,id:'original-user',threadId:'thread:worker',branchId:'worker-main',headId:'original-user',revision:sourceRevision(originalText),start:10,end:originalText.length};
@@ -82,55 +80,51 @@ it('captures real Knowledge correction then forgetting at the Bot request-materi
         await rm(dataDir, { recursive: true, force: true });
     }
 });
-it('reads a committed original receipt with an aborted caller but aborts a not-yet-dispatched forget', async () => {
+it('reads a previously committed mutation receipt without replaying the original Bot tool', async () => {
     const dataDir = await mkdtemp(join(tmpdir(), 'varin-bot-receipt-review-'));
     const store = await openWorkspaceKnowledge({ dataDir, hostId: 'fixture', workspaceId: 'bot', scope: 'bot', embedding: null });
-    let release!: () => void;
     try {
         const target = { scope: 'bot' as const, ownerId: 'bot' };
         const memory = createMemoryService({ storeForScopeId: async () => store, userStore: async () => null, ownerForThread: async () => target });
         const text = 'Preserve the original signed deployment decision.';
-        const runtime = { run: async (_id: string, signal?: AbortSignal) => { signal?.throwIfAborted(); return { id: 'run', thread_id: 'thread:bot', branch_id: 'branch', state: 'waiting' }; }, thread: async (_id: string, signal?: AbortSignal) => { signal?.throwIfAborted(); return { bot_id: 'bot' }; } };
-        const history = { recent: async () => [{ role: 'user', text, span: { kind: 'history-item', id: 'user', threadId: 'thread:bot', branchId: 'branch', headId: 'user', revision: sourceRevision(text), start: 0, end: text.length } }] };
-        const prepareContext = {} as never;
-        let enter!: () => void;
-        const entered = new Promise<void>(resolve => { enter = resolve; });
-        const held = new Promise<void>(resolve => { release = resolve; });
-        const mutationReceipt = memory.mutationReceipt.bind(memory);
-        const owner = createMemoryOwner({ personalization: {} as never, prepareContext,
-            bot: createBotMemoryOwner({ runtime: runtime as never, history: history as never, prepareContext, knowledge: async () => { throw new Error('No recall'); }, memory: { ...memory, mutationReceipt: async (scope, origin) => {
-                        const result = await mutationReceipt(scope, origin);
-                        if (origin.id === 'cancelled-forget') {
-                            enter();
-                            await held;
-                        }
-                        return result;
-                    } } }) });
-        const scope = { mode: 'bot' as const, threadId: 'thread:bot', projectId: null, botId: 'bot', threadRole: 'main' };
-        const args: NonNullable<MemoryQuery['arguments']> = { action: 'remember', content: text, sourceText: text, nature: 'instruction' };
-        const saved = await owner({ action: 'tool', runId: 'run', scope, origin: 'original-operation', arguments: args }, new AbortController().signal);
-        expect(saved.status).toBe('ready');
-        if (saved.status !== 'ready')
-            throw new Error(saved.message);
-        expect(saved.memoryReceipt).not.toBeNull();
-        const cancelled = new AbortController();
-        cancelled.abort(new Error('Bot domain suspended'));
-        const observed = await owner({ action: 'receipt', runId: 'run', scope, origin: 'original-operation', arguments: args }, cancelled.signal);
-        expect(observed).toEqual(saved);
-        const row = (await memory.list(target))[0]!;
-        const stopping = new AbortController();
-        const forget = owner({ action: 'tool', runId: 'run', scope, origin: 'cancelled-forget', arguments: { action: 'forget', id: row.id, expected: { content: row.content, trigger: row.trigger, status: row.status, invalidAt: row.invalidAt ?? null } } }, stopping.signal);
-        await entered;
-        stopping.abort(new Error('Sleep before any new forget write'));
-        release();
-        expect((await forget).status).toBe('unknown');
-        expect((await memory.get(target, row.id)).item.invalidAt).toBeUndefined();
-    }
-    finally {
-        release?.();
-        await store.close();
-        await rm(dataDir, { recursive: true, force: true });
-    }
+        const runtime = { run: async () => ({ id: 'run', thread_id: 'thread:bot', branch_id: 'branch' }), thread: async () => ({ bot_id: 'bot' }) };
+        const owner = createBotMemoryOwner({ runtime: runtime as never, history: {} as never, prepareContext: {} as never,
+            knowledge: async () => ({ knowledge: [] }), memory });
+        const scope = { mode: 'bot' as const, threadId: 'thread:bot', projectId: null, botId: 'bot' };
+        const args = { action: 'remember' as const, content: text };
+        const origin = { id: 'old-operation', intent: JSON.stringify({ arguments: args, botId: 'bot', owner: { ownerId: 'bot', scope: 'bot' }, threadId: 'thread:bot' }) };
+        await memory.remember(target, { content: text }, origin);
+        const observed = await owner({ action: 'receipt', runId: 'run', scope, origin: origin.id, arguments: args }, AbortSignal.abort());
+        expect(observed).toMatchObject({ status: 'ready', memoryReceipt: { origin, action: 'remember' } });
+        expect(await memory.list(target)).toHaveLength(1);
+    } finally { await store.close(); await rm(dataDir, { recursive: true, force: true }); }
+});
+it('withdraws shared recall immediately and resumes it with the next input', async () => {
+    let recallShared = true;
+    const knowledge = vi.fn(async () => ({ knowledge: [] }));
+    const owner = createBotMemoryOwner({
+        runtime: { run: async () => ({ id: 'run', thread_id: 'thread', branch_id: 'branch' }),
+            thread: async () => ({ bot_id: 'bot' }), historyPage: async () => ({ head: 'first' }) } as never,
+        history: { recent: async () => [] } as never, memory: { exclusions: async () => [] } as never,
+        prepareContext: { refresh: async () => ({}) } as never, settings: async () => ({ recallShared, writeShared: true }), knowledge,
+    });
+    let previousState: unknown;
+    const sync = async (recallInputHint: string) => {
+        const result = await owner({ action: 'synchronize', runId: 'run', recallInputHint, previousState,
+            scope: { mode: 'bot', threadId: 'thread', projectId: null, botId: 'bot' },
+            checkpoint: { personalization: { mode: 'bot', threadId: 'thread' } } as never }, new AbortController().signal);
+        if (result.status !== 'ready') throw new Error(result.message);
+        previousState = result.state;
+    };
+    await sync('first');
+    recallShared = false;
+    await sync('first');
+    recallShared = true;
+    await sync('first');
+    await sync('second');
+    expect(knowledge.mock.calls).toEqual([true, false, false, true].map(recallShared => [
+        expect.objectContaining({ settings: { recallShared, writeShared: true } }),
+    ]));
 });
 // Match Catalog HistoryPageRead: pages travel newest to oldest; each page itself is chronological.
 it('keeps the latest user recall query across the original 100-item page boundary', async () => {

@@ -20,6 +20,8 @@ export interface HistoryMemoryBatch {
     heads: Record<string, string>;
     hasMore?: boolean;
 }
+export type SharedMemoryBoundary = { key: string; heads: Array<{ branchId: string; head: string }> };
+
 export function createBotHistory(runtime: AgentRuntimeClient) {
     const owner = async (identity: ThreadIdentity, signal?: AbortSignal): Promise<string> => {
         if (identity.runtime !== 'agent')
@@ -51,6 +53,7 @@ export function createBotHistory(runtime: AgentRuntimeClient) {
         do {
             const page = await runtime.historyPage({ branchId: identity.branchId, limit: 100, ...(head ? { headId: head } : {}),
                 ...(before ? { beforeId: before } : {}), ...(afterId ? { afterId } : {}) }, signal);
+            if (afterId && page.boundary_reset) return [];
             head = page.head ?? undefined;
             if (!head)
                 return [];
@@ -170,6 +173,49 @@ export function createBotHistory(runtime: AgentRuntimeClient) {
         return batch;
     };
     const bot = async (botId: string, signal?: AbortSignal) => (await botBatch(botId, {}, signal)).materials;
-    return { owner, read, branch, recent, bot, botBatch, hasSources };
+    const message = async (botId: string, identity: { threadId: string; branchId: string }, headId: string, itemId: string, signal?: AbortSignal) => {
+        const principalId = currentRequestPrincipal();
+        const item = await runtime.botHistory({ botId, ...identity, headId, itemId, ...(principalId === undefined ? {} : { principalId }) }, signal);
+        return { id: itemId, role: item.source, text: threadMemorySourceText(item) };
+    };
+    const paragraph = async (botId: string, identity: { threadId: string; branchId: string }, head: string, after?: string,
+        signal?: AbortSignal, sharedBoundary?: SharedMemoryBoundary) => {
+        let before: string | undefined;
+        const pages: Array<Awaited<ReturnType<AgentRuntimeClient["historyPage"]>>["items"]> = [];
+        do {
+            const page = await runtime.historyPage({ branchId: identity.branchId, headId: head, limit: 100,
+                ...(after ? { afterId: after } : {}), ...(before ? { beforeId: before } : {}) }, signal);
+            if (after && page.boundary_reset) return [];
+            pages.unshift(page.items);
+            before = page.previous ?? undefined;
+        } while (before);
+        const items = pages.flat();
+        let start = 0;
+        if (sharedBoundary && items.length) {
+            const positions = new Map(items.map((item, index) => [item.id, index]));
+            for (const anchor of sharedBoundary.heads) {
+                let matched = positions.get(anchor.head);
+                let cursor: string | undefined;
+                // On a fork, its old ancestry is shared with one of the saved
+                // heads. Walk references only, stopping at the first overlap.
+                while (matched === undefined && anchor.head !== after) {
+                    const page = await runtime.historyPage({ branchId: anchor.branchId, headId: anchor.head, limit: 100,
+                        ...(cursor ? { beforeId: cursor } : {}) }, signal);
+                    matched = [...page.items].reverse().map(item => positions.get(item.id)).find(index => index !== undefined);
+                    cursor = page.previous ?? undefined;
+                    if (!cursor || page.items.some(item => item.id === after)) break;
+                }
+                if (matched !== undefined) start = Math.max(start, matched + 1);
+            }
+        }
+        const materials: Array<Awaited<ReturnType<typeof message>>> = [];
+        for (const item of items.slice(start)) {
+            if (item.source === "tool" || item.source === "compaction") continue;
+            const current = await message(botId, { threadId: item.thread_id, branchId: identity.branchId }, head, item.id, signal);
+            if (current.text) materials.push(current);
+        }
+        return materials;
+    };
+    return { owner, read, branch, recent, message, paragraph, bot, botBatch, hasSources };
 }
 export type BotHistory = ReturnType<typeof createBotHistory>;

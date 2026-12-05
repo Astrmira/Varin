@@ -43,7 +43,7 @@ export interface BotPanelModel {
   openNeed(need: BotNeed): void;
   changeState(action: 'sleep' | 'wake' | 'retry'): void;
   archiveMatter(matter: BotMatter): void;
-  newSession(): void;
+  newSession(settings?: import('@varin/application-client').BotConversationMemorySettings): void;
   openProfile(origin?: RecentPointer): void;
 }
 

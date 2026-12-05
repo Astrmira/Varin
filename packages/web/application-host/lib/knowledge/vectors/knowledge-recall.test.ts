@@ -433,9 +433,9 @@ describe("production settings bind to public recall", () => {
     expect(calls).toContain("query");
     const zone = createKnowledgeContextRuntime({
       getStore: async () => store,
-      recallForThread: async ({ workspaceId, store: authority, query }) => {
-        const { results } = await executeRecall(query, 5, {
-          workspaceStore: authority,
+      recallForThread: async ({ workspaceId, input, sources }) => {
+        const { results } = await executeRecall(input, 5, {
+          workspaceStore: sources[0]!.authority,
           userStore: null,
           workspaceId,
           vectors: runtime,

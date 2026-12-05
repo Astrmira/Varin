@@ -50,3 +50,7 @@ Stores containing only file indexes acquire the revision record on their first m
 ## Verification
 
 Focused suites (`store.test.ts`, `store-persistence.test.ts`, `persistence.test.ts`, `store-process.test.ts`) exercise the native engine, checkpoint failure/retry, IPC batching, and process-kill recovery. See [development guide](../../../../../docs/development.md).
+
+## Bot understanding format
+
+The Bot, user and conversation stores upgrade older knowledge rows through an atomic writer transaction with a format marker. Organization stores its paragraph pointer, direct predecessors, origin, review times and result receipt with the per-branch cursor. The shared storage payload supplies existing content readers through the same KnowledgeStore. Derived content and applicability vectors can be rebuilt from the accepted rows. Older exclusion ranges remain readable for existing forgotten material, and new exclusions address whole HistoryItems.

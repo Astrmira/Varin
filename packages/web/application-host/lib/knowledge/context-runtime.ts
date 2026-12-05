@@ -1,154 +1,117 @@
 import { waitWithSignal } from "../cancellation.js";
 import type { KnowledgeRecallItem, KnowledgeRecallMaterial } from "./recall-material.js";
-import type { KnowledgeScope, KnowledgeStore, RecallResult } from "./store.js";
-import type { BotRecallContext, BotRecallWork } from '../memory/bot-recall-context.js';
-import type { MemoryRecallAssociation } from './vectors/index.js';
+import type { Knowledge, KnowledgeScope, KnowledgeStore, RecallResult } from "./store.js";
+import type { BotRecallContext, BotRecallWork } from "../memory/bot-recall-context.js";
+import type { ConversationMemorySettings } from "../memory/memory-organization-runtime.js";
+import type { MemoryRecallAssociation, MemoryRecallSource } from "./vectors/index.js";
+import { threadScopeId } from "./owner-scope.js";
 
+interface RecallRequest {
+  threadId: string;
+  branchId?: string;
+  turn?: string;
+  scopeId: string;
+  query: string;
+  latest?: string;
+  work?: BotRecallWork[];
+  knownMaterial?: Record<string, string>;
+  settings?: ConversationMemorySettings;
+  signal?: AbortSignal;
+}
 export interface KnowledgeContextRuntimeOptions {
   getStore(workspaceId: string): Promise<KnowledgeStore | null>;
   getUserStore?: () => Promise<KnowledgeStore | null>;
   getThreadStore?: (threadId: string) => Promise<KnowledgeStore | null>;
   goalForThread?: (threadId: string) => Promise<string | undefined>;
+  settings?: (threadId: string) => Promise<ConversationMemorySettings>;
   recallContextForThread?: (input: { threadId: string; query: string; work?: readonly BotRecallWork[]; signal?: AbortSignal }) => Promise<BotRecallContext>;
-  recallForThread?: (input: { workspaceId: string; store: KnowledgeStore; threadId: string; query: string; associated?: MemoryRecallAssociation; goal?: string; signal?: AbortSignal }) => Promise<RecallResult[]>;
+  recallForThread?: (input: { workspaceId: string; sources: MemoryRecallSource[]; threadId: string; branchId: string; input: string;
+    views: string[]; known: ReadonlySet<string>; associated?: MemoryRecallAssociation; signal?: AbortSignal }) => Promise<RecallResult[]>;
 }
-const emptyMaterial = (): KnowledgeRecallMaterial => ({ knowledge: [] });
+const toItem = (id: number, row: Pick<Knowledge, "scope" | "content" | "trigger" | "source" | "memory">): KnowledgeRecallItem => ({
+  id, scope: row.scope, title: row.content, trigger: row.trigger,
+  ...(row.source ? { sourceKind: row.source.kind } : {}),
+  ...(row.memory ? { memory: row.memory, formedMonth: new Date(row.memory.formedAt).toISOString().slice(0, 7),
+    ...(row.memory.revisedAt === undefined ? {} : { revisedMonth: new Date(row.memory.revisedAt).toISOString().slice(0, 7) }) } : {}),
+});
 
-/** Bot/user knowledge recall only. Environmental captures belong to the native Catalog. */
 export function createKnowledgeContextRuntime(options: KnowledgeContextRuntimeOptions) {
-  type RecallRequest = { threadId: string; query?: string; work?: BotRecallWork[]; knownMaterial?: Record<string, string>; signal?: AbortSignal };
-  type RecallBinding = { workspaceId: string; recallCache: { query: string; workspaceRevision: string; userRevision: string | null; sessionRevision: string | null; results: RecallResult[] } | null };
-  const threadBindings = new Map<string, RecallBinding>();
-  const recallMaterial = async (request: RecallRequest, binding: RecallBinding, store: KnowledgeStore, material: KnowledgeRecallMaterial): Promise<void> => {
-    const wait = <T>(work: Promise<T>): Promise<T> => waitWithSignal(work, request.signal);
-    const query = request.query?.trim();
-    const goal = await wait(options.goalForThread?.(request.threadId) ?? Promise.resolve(undefined));
-    // BC3: the recall query carries the owning work's goal plus the latest
-    // message, so "continue" still reaches the memories bound to that work.
-    const baseQuery = [goal, query].filter((part) => part !== undefined && part.length > 0).join("\n");
-    const projection = await wait(options.recallContextForThread?.({ threadId: request.threadId, query: baseQuery,
-      ...(request.work ? { work: request.work } : {}), ...(request.signal ? { signal: request.signal } : {}) }) ?? Promise.resolve(undefined));
-    const recallQuery = projection?.query || baseQuery || undefined;
-    const recallKey = JSON.stringify([recallQuery, projection?.revision]);
-    const retainedKnowledge = Object.keys(request.knownMaterial ?? {}).flatMap((key) => {
-      const match = /^knowledge:(workspace|user|bot|session):(\d+)$/.exec(key);
-      if (!match) return [];
-      return [{ scope: match[1] as KnowledgeScope, id: Number(match[2]) }];
-    });
-    const userStore = (recallQuery || retainedKnowledge.length > 0) && options.getUserStore
-      ? await wait(options.getUserStore())
-      : null;
-    // Owner-scope rows (workspace/bot/session) live in `store`; only `user`
-    // rows resolve against the user store.
-    const sessionStore = await wait(options.getThreadStore?.(request.threadId) ?? Promise.resolve(null));
-    const storeForScope = (scope: KnowledgeScope) => scope === "user" ? userStore
-      : scope === "session" && sessionStore ? sessionStore : store;
-    if (retainedKnowledge.length > 0) {
-      const invalidations = (await wait(Promise.all(retainedKnowledge.map(async ({ scope, id }) => {
-        const source = storeForScope(scope);
-        if (!source) return [];
-        const current = await wait(source.getKnowledge(id));
-        return !current || current.scope !== scope || current.invalidAt !== undefined || current.status !== "accepted"
-          ? [{ id, scope }]
-          : [];
-      })))).flat();
-      if (invalidations.length > 0) {
-        (material as KnowledgeRecallMaterial & { knowledgeInvalidations: typeof invalidations }).knowledgeInvalidations = invalidations;
-      }
-    }
-    if (recallQuery) {
-      // Recall is a query operation, not a per-request poll. Store-owned
-      // knowledge revisions invalidate the cache in O(1), while the cached
-      // RecallResult retains its source scope/payload (workspace and user
-      // stores may legally reuse numeric node IDs).
-      const workspaceRevision = store.knowledgeRevision();
-      const userRevision = userStore ? userStore.knowledgeRevision() : null;
-      const sessionRevision = sessionStore ? sessionStore.knowledgeRevision() : null;
-      const cached = binding.recallCache;
-      const sameQuery = cached?.query === recallKey;
-      const revisionsChanged = !cached
-        || cached.workspaceRevision !== workspaceRevision
-        || cached.userRevision !== userRevision || cached.sessionRevision !== sessionRevision;
-      if (sameQuery && revisionsChanged) {
-        const invalidations = (await wait(Promise.all(cached.results.flatMap(async (result) => {
-          if (result.node.type !== "knowledge") return [];
-          const payload = result.node.payload;
-          const scope = payload.scope as KnowledgeScope;
-          const source = storeForScope(scope);
-          if (!source) return [];
-          const current = await wait(source.getKnowledge(result.node.id));
-          return !current || current.invalidAt !== undefined || current.status !== "accepted"
-            ? [{ id: result.node.id, scope }]
-            : [];
-        })))).flat();
-        if (invalidations.length > 0) {
-          // Preserve this explicit fact on the material object until the
-          // formatter/receipt selector has represented it in history.
-          const prior = material.knowledgeInvalidations ?? [];
-          (material as KnowledgeRecallMaterial & { knowledgeInvalidations: typeof invalidations }).knowledgeInvalidations = [...prior, ...invalidations];
-        }
-      }
-      let recalled: RecallResult[];
-      if (cached?.query === recallKey
-        && cached.workspaceRevision === workspaceRevision
-        && cached.userRevision === userRevision && cached.sessionRevision === sessionRevision) {
-        recalled = cached.results;
-      } else {
-        const input = { workspaceId: binding.workspaceId, store, query: recallQuery,
-          ...(projection ? { associated: projection.associated } : {}),
-          ...(goal !== undefined ? { goal } : {}), ...(request.signal ? { signal: request.signal } : {}) };
-        recalled = options.recallForThread ? await wait(options.recallForThread({ ...input, threadId: request.threadId })) : await wait(store.recall(recallQuery, 5));
-        request.signal?.throwIfAborted();
-        binding.recallCache = { query: recallKey, workspaceRevision, userRevision, sessionRevision, results: recalled };
-      }
-      material.knowledge = recalled.flatMap((result) => {
-        if (result.node.type !== "knowledge") return [];
-        const content = result.node.payload.content;
-        const trigger = result.node.payload.trigger;
-        return typeof content === "string" && typeof trigger === "string"
-          ? [{
-              id: result.node.id,
-              title: content,
-              trigger,
-              ...(typeof result.node.payload.nature === "string" ? { nature: result.node.payload.nature } : {}),
-              ...(result.node.payload.source && typeof result.node.payload.source === "object"
-                ? { sourceKind: String((result.node.payload.source as { kind?: string }).kind ?? "") } : {}),
-              ...(typeof result.node.payload.scope === "string"
-                ? { scope: result.node.payload.scope as NonNullable<KnowledgeRecallItem["scope"]> }
-                : {}),
-            }]
-          : [];
-      });
-    }
-    // A human-corrected or organizer-superseded row reaches the request as an
-    // explicit update, not as another invalidation (BC3): the accepted
-    // successor is delivered beside the removal.
-    const deliveredInvalidations = material.knowledgeInvalidations ?? [];
-    if (deliveredInvalidations.length > 0) {
-      const corrections = (await wait(Promise.all(deliveredInvalidations.map(async ({ scope, id }) => {
-        const source = storeForScope(scope);
-        if (!source) return [];
-        const chain = await wait(source.getSupersedeChain(id, scope).catch(() => null));
-        return (chain?.successors ?? [])
-          .filter((item) => item.status === "accepted" && item.invalidAt === undefined)
-          .map(successor => ({ id: successor.id, scope, supersedes: id, title: successor.content, trigger: successor.trigger,
-          ...(successor.nature ? { nature: successor.nature } : {}), ...(successor.source ? { sourceKind: successor.source.kind } : {}) }));
-      })))).flat();
-      if (corrections.length > 0) material.knowledgeCorrections = corrections;
-    }
-  };
-  const knowledgeForThread = async (request: RecallRequest & { scopeId: string; query: string }): Promise<KnowledgeRecallMaterial> => {
+  const turns = new Map<string, { key: string; material: KnowledgeRecallItem[] }>();
+  type Changes = Pick<KnowledgeRecallMaterial, "knowledgeInvalidations" | "knowledgeCorrections">;
+  const checked = new Map<string, { key: string; changes: Changes }>();
+  async function knowledgeForThread(request: RecallRequest): Promise<KnowledgeRecallMaterial> {
     request.signal?.throwIfAborted();
-    const existing = threadBindings.get(request.threadId);
-    const binding: RecallBinding = existing?.workspaceId === request.scopeId ? existing : { workspaceId: request.scopeId, recallCache: null };
-    threadBindings.set(request.threadId, binding);
-    const store = await options.getStore(request.scopeId);
-    if (!store) throw new Error('Bot knowledge owner is unavailable');
-    const material = emptyMaterial();
-    await recallMaterial(request, binding, store, material);
-    return material;
-  };
-
-  return { knowledgeForThread, dispose: async (): Promise<void> => { threadBindings.clear(); } };
+    const wait = <T>(work: Promise<T>) => waitWithSignal(work, request.signal);
+    const settings = request.settings ?? (await wait(Promise.resolve(options.settings?.(request.threadId)))) ?? { recallShared: true, writeShared: true };
+    const [store, user, session] = await wait(Promise.all([
+      options.getStore(request.scopeId), settings.recallShared ? options.getUserStore?.() : null, options.getThreadStore?.(request.threadId),
+    ]));
+    if (!store) throw new Error("Bot knowledge owner is unavailable");
+    const sources: MemoryRecallSource[] = [];
+    if (settings.recallShared) sources.push({ authority: store, scope: "bot", scopeId: request.scopeId });
+    if (user) sources.push({ authority: user, scope: "user", scopeId: "user" });
+    if (session && (!settings.recallShared || !settings.writeShared)) sources.push({ authority: session, scope: "session", scopeId: threadScopeId(request.threadId) });
+    const known = Object.keys(request.knownMaterial ?? {}).flatMap(key => {
+      const match = /^knowledge:(bot|user|session|workspace):(\d+)$/.exec(key);
+      return match ? [{ scope: match[1] as KnowledgeScope, id: Number(match[2]) }] : [];
+    });
+    const knownKeys = new Set(known.map(row => `${row.scope}:${row.id}`));
+    const perScope = new Map(sources.map(source => [source.scope, source.authority]));
+    const branchId = request.branchId ?? request.threadId;
+    const revision = JSON.stringify([request.scopeId, [...knownKeys],
+      sources.map(source => [source.scopeId, source.authority.knowledgeRevision?.()])]);
+    let observed = checked.get(branchId);
+    if (observed?.key !== revision) {
+      const invalidations: NonNullable<KnowledgeRecallMaterial["knowledgeInvalidations"]> = [];
+      const corrections: NonNullable<KnowledgeRecallMaterial["knowledgeCorrections"]> = [];
+      const changes = await wait(Promise.all(known.map(async ref => {
+        const owner = perScope.get(ref.scope);
+        const current = await owner?.getKnowledge(ref.id);
+        if (current?.status === "accepted" && current.invalidAt === undefined) return null;
+        const chain = await owner?.getSupersedeChain(ref.id, ref.scope);
+        const replacements = (chain?.chain ?? []).filter(row => row.id !== ref.id && row.status === "accepted" && row.invalidAt === undefined);
+        return { ref, replacements };
+      })));
+      for (const change of changes) {
+        if (!change) continue;
+        invalidations.push(change.ref);
+        for (const row of change.replacements) corrections.push({ ...toItem(row.id, row), scope: row.scope, supersedes: change.ref.id });
+      }
+      observed = { key: revision, changes: {
+        ...(invalidations.length ? { knowledgeInvalidations: invalidations } : {}),
+        ...(corrections.length ? { knowledgeCorrections: corrections } : {}),
+      } };
+      checked.set(branchId, observed);
+    }
+    const key = JSON.stringify([request.turn ?? request.query, settings]);
+    let selected = turns.get(branchId);
+    const fromCache = selected?.key === key;
+    if (selected?.key !== key) {
+      const query = request.query.trim();
+      let recalled: RecallResult[] = [];
+      if (query && sources.length) {
+        const [goal, associated] = await wait(Promise.all([
+          options.goalForThread?.(request.threadId),
+          options.recallContextForThread?.({ threadId: request.threadId, query,
+            ...(request.work ? { work: request.work } : {}), ...(request.signal ? { signal: request.signal } : {}) }),
+        ]));
+        recalled = options.recallForThread ? await wait(options.recallForThread({
+          workspaceId: request.scopeId, sources, threadId: request.threadId, branchId,
+          input: request.latest ?? query, views: [query, ...(goal ? [goal] : []), ...(associated?.views ?? [])], known: knownKeys,
+          ...(associated ? { associated: associated.associated } : {}), ...(request.signal ? { signal: request.signal } : {}),
+        })) : await wait(store.recall(query, 5));
+      }
+      selected = { key, material: recalled.filter(result => result.node.type === "knowledge")
+        .map(result => toItem(result.node.id, result.node.payload as unknown as Knowledge)) };
+      turns.set(branchId, selected);
+    }
+    const removed = new Set(observed.changes.knowledgeInvalidations?.map(row => `${row.scope}:${row.id}`));
+    const unsent = selected.material.filter(row => !removed.has(`${row.scope}:${row.id}`) && !knownKeys.has(`${row.scope}:${row.id}`));
+    const knowledge = fromCache ? (await wait(Promise.all(unsent.map(async row => {
+      const current = row.scope ? await perScope.get(row.scope)?.getKnowledge(row.id) : undefined;
+      return current?.status === "accepted" && current.invalidAt === undefined && current.content === row.title ? row : null;
+    })))).filter((row): row is KnowledgeRecallItem => row !== null) : unsent;
+    return { knowledge, ...observed.changes };
+  }
+  return { knowledgeForThread, dispose: async () => { turns.clear(); checked.clear(); } };
 }
-export type KnowledgeContextRuntime = ReturnType<typeof createKnowledgeContextRuntime>;

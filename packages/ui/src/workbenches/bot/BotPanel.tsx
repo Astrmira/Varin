@@ -18,6 +18,9 @@ import { BotOverviewPane } from './BotOverviewPane';
 import { BotActivityPane } from './BotActivityPane';
 import { BotMemoryPane } from './BotMemoryPane';
 import { BotSchedulePane } from './BotSchedulePane';
+import { BotMemorySettingsFields, DEFAULT_BOT_MEMORY_SETTINGS } from './BotMemorySettings';
+import { Dialog, DialogContent, DialogFooter, DialogHeader, DialogTitle } from '@/components/ui/dialog';
+import { Button } from '@/components/ui/button';
 
 const TAB_LABEL: Record<BotPanelTab, I18nKey> = { overview: 'bot.tab.overview', activity: 'bot.tab.activity', memory: 'bot.tab.memory', schedule: 'bot.tab.schedule' };
 const TAB_ICON: Record<BotPanelTab, IconName> = { overview: 'list-unordered', activity: 'history', memory: 'bot-memory', schedule: 'calendar-schedule' };
@@ -34,6 +37,8 @@ function BotStage() {
   const transitioning = state === 'sleeping' || state === 'waking';
   const text = t(line.key, line.params);
   const mark = stateIcon(line);
+  const [newSessionOpen, setNewSessionOpen] = React.useState(false);
+  const [memory, setMemory] = React.useState(DEFAULT_BOT_MEMORY_SETTINGS);
   return <div className="bot-stage">
     <span className="bot-stage-floor" aria-hidden="true" />
     <div className="bot-stage-menu">
@@ -45,7 +50,10 @@ function BotStage() {
         </DropdownMenuTrigger>
         <DropdownMenuContent align="end" className="min-w-[180px]">
           <DropdownMenuItem onSelect={() => model.openProfile()}><Icon name="user" className="size-4" />{t('bot.profile.title')}</DropdownMenuItem>
-          <DropdownMenuItem disabled={model.readOnly || model.busy} onSelect={model.newSession}><Icon name="chat-new" className="size-4" />{t('bot.session.new')}</DropdownMenuItem>
+          <DropdownMenuItem disabled={model.readOnly || model.busy} onSelect={() => model.newSession()}><Icon name="chat-new" className="size-4" />{t('bot.session.new')}</DropdownMenuItem>
+          <DropdownMenuItem disabled={model.readOnly || model.busy} onSelect={() => { setMemory(DEFAULT_BOT_MEMORY_SETTINGS); setNewSessionOpen(true); }}>
+            <Icon name="bot-memory" className="size-4" />{t('bot.memory.settings.newSession')}
+          </DropdownMenuItem>
           {!bot.archived && !bot.deletion ? <DropdownMenuItem disabled={transitioning || model.busy} onSelect={() => model.changeState(state === 'wake-failed' ? 'retry' : resting ? 'wake' : 'sleep')}>
             <Icon name={resting ? 'play' : 'moon'} className="size-4" />{t(resting ? 'settings.bots.wake' : 'settings.bots.sleep')}
           </DropdownMenuItem> : null}
@@ -55,6 +63,11 @@ function BotStage() {
         </DropdownMenuContent>
       </DropdownMenu>
     </div>
+    <Dialog open={newSessionOpen} onOpenChange={setNewSessionOpen}><DialogContent>
+      <DialogHeader><DialogTitle>{t('bot.memory.settings.newSession')}</DialogTitle></DialogHeader>
+      <BotMemorySettingsFields value={memory} onChange={setMemory} />
+      <DialogFooter><Button onClick={() => { setNewSessionOpen(false); model.newSession(memory); }}>{t('bot.session.new')}</Button></DialogFooter>
+    </DialogContent></Dialog>
     <div className="bot-stage-figure">
       <BotFigure key={bot.id} bot={bot} className="bot-figure-arrive" state={model.figure} stage={model.stage} size={216} wide label={bot.name} />
     </div>

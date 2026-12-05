@@ -77,6 +77,7 @@ export interface BotServiceOptions {
   };
   onError?(error: unknown): void;
   lifecycle?(): BotLifecycleRuntime;
+  beforeSleep?(botId: string): Promise<void>;
   removeData?(bot: BotSummary): Promise<void>;
   /** Private execution projection of this service's exact authoritative record. */
   publishExecutionGate?(gate: BotExecutionGate): Promise<void>;
@@ -533,6 +534,7 @@ export function createBotService(options: BotServiceOptions): BotService {
       if (state === "sleeping" || state === "waking") {
         throw new HarnessServiceError("invalid-params", "Finish the current Bot lifecycle operation before switching state");
       }
+      if (!waking && state === "awake") await options.beforeSleep?.(botId).catch(error => options.onError?.(error));
       const activity: BotActivity = (waking || state === "sleep-failed") && current.activity
         ? { ...structuredClone(current.activity), state: waking ? "waking" : "sleeping", error: null }
         : { state: "sleeping", operationId: randomUUID(), planned: false, work: [], machines: [], error: null };

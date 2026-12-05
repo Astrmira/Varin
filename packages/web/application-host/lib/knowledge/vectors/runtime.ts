@@ -275,11 +275,20 @@ export function createKnowledgeVectorRuntime(options: {
     }
   };
 
-  const chunksFor = (item: Knowledge, embedder: SemanticEmbedder) => {
-    const embedText = knowledgeEmbedText(item.content, item.trigger);
+  type Field = "content" | "trigger";
+  const documentFor = (item: Knowledge, field: Field) => {
+    if (field === "trigger" && (item.scope === "workspace" || !item.trigger.trim())) return undefined;
+    const text = field === "trigger" ? item.trigger
+      : item.scope === "workspace" ? knowledgeEmbedText(item.content, item.trigger) : item.content;
+    return { id: field === "trigger" ? `trigger:${item.id}` : knowledgeDocumentId(item.id),
+      text, revision: field === "content" && item.scope === "workspace"
+        ? knowledgeContentRevision(item.content, item.trigger) : knowledgeContentRevision(text, field) };
+  };
+  const chunksFor = (item: Knowledge, embedder: SemanticEmbedder, field: Field = "content") => {
+    const document = documentFor(item, field)!;
     return packPlainText({
-      documentId: knowledgeDocumentId(item.id),
-      text: embedText,
+      documentId: document.id,
+      text: document.text,
       maxTokens: embedder.space.maxTokens,
       countTokens: (text) => embedder.countTokens(text),
       ...(embedder.countTokensBatch ? { countTokensBatch: embedder.countTokensBatch } : {}),
@@ -293,7 +302,7 @@ export function createKnowledgeVectorRuntime(options: {
     token?: number,
   ): Promise<void> => {
     const publishToken = token ?? nextToken(registration.scope, registration.scopeId, id);
-    await store.removeDocument(knowledgeDocumentId(id), publishToken);
+    await Promise.all([store.removeDocument(knowledgeDocumentId(id), publishToken), store.removeDocument(`trigger:${id}`, publishToken)]);
   };
 
   const publishKnowledge = async (
@@ -302,21 +311,22 @@ export function createKnowledgeVectorRuntime(options: {
     item: Knowledge,
     embedder: SemanticEmbedder,
   ): Promise<void> => {
-    const revision = knowledgeContentRevision(item.content, item.trigger);
-    const documentId = knowledgeDocumentId(item.id);
-    const current = await store.publishedRevision(documentId);
-    if (current?.revision === revision && current.recipeId === store.recipeId) return;
     const token = nextToken(registration.scope, registration.scopeId, item.id);
-    const latest = await registration.authority.getKnowledge(item.id);
-    if (!latest || !eligible(latest, registration.scope)
-      || knowledgeContentRevision(latest.content, latest.trigger) !== revision) return;
-    const chunks = await chunksFor(latest, embedder);
-    await store.publishDocument({ documentId, revision, chunks, publishToken: token }, scopeSignal(registration.scope, registration.scopeId));
-    if (currentToken(registration.scope, registration.scopeId, item.id) !== token) return;
-    const after = await registration.authority.getKnowledge(item.id);
-    if (!after || !eligible(after, registration.scope)
-      || knowledgeContentRevision(after.content, after.trigger) !== revision) {
-      await removeKnowledge(registration, store, item.id);
+    for (const field of ["content", "trigger"] as const) {
+      const document = documentFor(item, field);
+      if (!document) continue;
+      const current = await store.publishedRevision(document.id);
+      if (current?.revision === document.revision && current.recipeId === store.recipeId) continue;
+      const latest = await registration.authority.getKnowledge(item.id);
+      if (!latest || !eligible(latest, registration.scope) || documentFor(latest, field)?.revision !== document.revision) return;
+      const chunks = await chunksFor(latest, embedder, field);
+      await store.publishDocument({ documentId: document.id, revision: document.revision, chunks, publishToken: token }, scopeSignal(registration.scope, registration.scopeId));
+      if (currentToken(registration.scope, registration.scopeId, item.id) !== token) return;
+      const after = await registration.authority.getKnowledge(item.id);
+      if (!after || !eligible(after, registration.scope) || documentFor(after, field)?.revision !== document.revision) {
+        await removeKnowledge(registration, store, item.id);
+        return;
+      }
     }
   };
 
@@ -331,55 +341,15 @@ export function createKnowledgeVectorRuntime(options: {
     embedder: SemanticEmbedder,
     accepted: Knowledge[],
   ): Promise<void> => {
-    const byId = new Map(accepted.map((item) => [item.id, item]));
-    // Read one compact catalog snapshot, not a revision IPC round trip for
-    // every published entry (and another one for every accepted entry).
-    const publishedByDocument = new Map((await store.listDocumentStates())
-      .map(document => [document.documentId, document]));
-    for (const [documentId, published] of publishedByDocument) {
-      const id = Number(documentId);
-      const current = Number.isSafeInteger(id) ? byId.get(id) : undefined;
-      if (!current || published.revision !== knowledgeContentRevision(current.content, current.trigger)) {
-        if (Number.isSafeInteger(id)) await removeKnowledge(registration, store, id);
-        else await store.removeDocument(documentId);
-        publishedByDocument.delete(documentId);
-      }
+    const expected = new Map(accepted.flatMap(item => (["content", "trigger"] as const).flatMap(field => {
+      const document = documentFor(item, field);
+      return document ? [[document.id, document.revision] as const] : [];
+    })));
+    for (const published of await store.listDocumentStates()) {
+      if (expected.get(published.documentId) !== published.revision)
+        await store.removeDocument(published.documentId);
     }
-    const publications = [] as Array<{
-      documentId: string;
-      revision: string;
-      chunks: Awaited<ReturnType<typeof chunksFor>>;
-      publishToken: number;
-    }>;
-    for (const item of accepted) {
-      const current = await registration.authority.getKnowledge(item.id);
-      if (!current || !eligible(current, registration.scope)) continue;
-      const revision = knowledgeContentRevision(current.content, current.trigger);
-      const published = publishedByDocument.get(knowledgeDocumentId(current.id));
-      if (published?.revision === revision && published.recipeId === store.recipeId) continue;
-      const token = nextToken(registration.scope, registration.scopeId, current.id);
-      const latest = await registration.authority.getKnowledge(current.id);
-      if (!latest || !eligible(latest, registration.scope)
-        || knowledgeContentRevision(latest.content, latest.trigger) !== revision) continue;
-      publications.push({
-        documentId: knowledgeDocumentId(latest.id),
-        revision,
-        chunks: await chunksFor(latest, embedder),
-        publishToken: token,
-      });
-    }
-    if (publications.length > 0) {
-      await store.publishDocuments(publications, scopeSignal(registration.scope, registration.scopeId));
-      for (const publication of publications) {
-        const id = Number(publication.documentId);
-        if (!Number.isSafeInteger(id) || currentToken(registration.scope, registration.scopeId, id) !== publication.publishToken) continue;
-        const current = await registration.authority.getKnowledge(id);
-        if (!current || !eligible(current, registration.scope)
-          || knowledgeContentRevision(current.content, current.trigger) !== publication.revision) {
-          await removeKnowledge(registration, store, id);
-        }
-      }
-    }
+    for (const item of accepted) await publishKnowledge(registration, store, item, embedder);
   };
 
   const reconcileRegistration = async (registration: Registration): Promise<void> => {
@@ -472,6 +442,7 @@ export function createKnowledgeVectorRuntime(options: {
     query: string,
     limit: number,
     signal?: AbortSignal,
+    field: Field = "content",
   ): Promise<{ status: KnowledgeVectorStatus; spaceId?: string; hits: KnowledgeVectorHit[] }> => {
     const ownerSignal = scopeSignal(registration.scope, registration.scopeId);
     if (disposed || ownerSignal.aborted) return { status: "unavailable", hits: [] };
@@ -505,15 +476,17 @@ export function createKnowledgeVectorRuntime(options: {
     // snapshot. Only scores cross IPC; chunk bodies and per-document reads stay
     // with their owner. Numeric knowledge order preserves deterministic ties.
     const expected = accepted.slice().sort((left, right) => left.id - right.id)
-      .map(item => ({ documentId: knowledgeDocumentId(item.id),
-        revision: knowledgeContentRevision(item.content, item.trigger) }));
+      .flatMap(item => {
+        const document = documentFor(item, field);
+        return document ? [{ documentId: document.id, revision: document.revision }] : [];
+      });
     const scored = await waitWithSignal(store.searchDocumentScores(queryVector, expected, limit, signal), signal);
     signal.throwIfAborted();
     if (scored.validDocuments === 0) {
       return { status: "partial", spaceId, hits: [] };
     }
     const hits = scored.hits.map((hit, index) => ({
-      knowledgeId: Number(hit.documentId),
+      knowledgeId: Number(hit.documentId.replace(/^trigger:/, "")),
       contentRevision: hit.revision,
       similarity: hit.similarity,
       rank: index + 1,
@@ -522,7 +495,7 @@ export function createKnowledgeVectorRuntime(options: {
     const building = builds.has(registrationKey(registration.scope, registration.scopeId, registration.workspaceId))
       || registration.pendingFull || registration.dirtyIds.size > 0;
     return {
-      status: retryingFailure ? "failed" : building || scored.validDocuments < accepted.length ? "partial" : "used",
+      status: retryingFailure ? "failed" : building || scored.validDocuments < expected.length ? "partial" : "used",
       spaceId,
       hits,
     };
@@ -534,6 +507,7 @@ export function createKnowledgeVectorRuntime(options: {
     query: string,
     limit: number,
     signal?: AbortSignal,
+    field: Field = "content",
   ): Promise<Array<{ scope: KnowledgeScope; result: Awaited<ReturnType<typeof searchScope>> }>> => {
     if (disposed || scopes.every((scope) => scopeSignal(scope.scope, scope.scopeId).aborted)) {
       return scopes.map((scope) => ({ scope: scope.scope, result: { status: "unavailable", hits: [] } }));
@@ -558,7 +532,7 @@ export function createKnowledgeVectorRuntime(options: {
       const key = scopeKey(scope.scope, scope.scopeId);
       const pending = scopeSearches.get(key) ?? new Set<Promise<unknown>>();
       scopeSearches.set(key, pending);
-      const work = searchScope(registration, embedder, query, limit, signal);
+      const work = searchScope(registration, embedder, query, limit, signal, field);
       pending.add(work);
       try {
         result.push({ scope: scope.scope, result: await work });
@@ -580,11 +554,12 @@ export function createKnowledgeVectorRuntime(options: {
     query: string;
     limit: number;
     signal?: AbortSignal;
+    field?: Field;
   }): Promise<{ status: KnowledgeVectorStatus; spaceId?: string; hits: KnowledgeVectorHit[] }> => {
     return trackSearch((async () => {
       if (disposed) return { status: "unavailable", hits: [] };
       try {
-        const [result] = await resolveAndSearch([input], input.workspaceId, input.query, input.limit, input.signal);
+        const [result] = await resolveAndSearch([input], input.workspaceId, input.query, input.limit, input.signal, input.field);
         return result?.result ?? { status: "failed", hits: [] };
       } catch (error) {
         if (input.signal?.aborted) throw error;
@@ -600,11 +575,12 @@ export function createKnowledgeVectorRuntime(options: {
     query: string;
     limit: number;
     signal?: AbortSignal;
+    field?: Field;
   }): Promise<Array<{ scope: KnowledgeScope; result: Awaited<ReturnType<typeof searchScope>> }>> => {
     return trackSearch((async () => {
       if (disposed) return input.scopes.map((scope) => ({ scope: scope.scope, result: { status: "unavailable", hits: [] } }));
       try {
-        return await resolveAndSearch(input.scopes, input.workspaceId, input.query, input.limit, input.signal);
+        return await resolveAndSearch(input.scopes, input.workspaceId, input.query, input.limit, input.signal, input.field);
       } catch (error) {
         if (input.signal?.aborted) throw error;
         reportError(error);
@@ -637,7 +613,7 @@ export function createKnowledgeVectorRuntime(options: {
         const token = nextToken(scope, scopeId, id);
         for (const [key, store] of stores) {
           if (!key.startsWith(`${scope}\0${scopeId}\0`)) continue;
-          void store.removeDocument(knowledgeDocumentId(id), token).catch((error) => reportError(error));
+          void removeKnowledge(registration, store, id, token).catch((error) => reportError(error));
         }
       }
       kick(registration);

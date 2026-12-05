@@ -1,5 +1,5 @@
 import React from 'react';
-import { sharedUserMemory, type BotMemoryItem } from '@varin/application-client';
+import { sharedUserMemory, type BotMemoryItem, type BotMemoryParagraph, type BotMemoryReport, type BotMemoryForgetPreview } from '@varin/application-client';
 import { subscribeVarinEvents } from '@/lib/varinEvents';
 import { SettingsActionBar } from '../shared/SettingsActionBar';
 import { requestSettingsNavigation } from '@/lib/settings/drafts';
@@ -17,11 +17,20 @@ import { useConfigurationModels } from '../harness/ConfigurationModels';
 import { Btn, Disclosure, Empty, Field, Loading, Note, Page, Row, Section, Select, Sw, useSettingsShell, type SelectItem } from '../shared/kit';
 import { SettingsScopeLabel } from '../shared/SettingsScope';
 
+import { MemoryOrganizationReport, ForgetMessageSelection } from '@/workbenches/bot/MemoryOrganizationReport';
+import { openThreadFromNavigation } from '@/lib/agent-runtime/threadNavigation';
+import { useConversationTreeStore } from '@/stores/useConversationTreeStore';
+import { threadComposerKey, threadHostKey } from '@/stores/useThreadStore';
+
 function SharedMemoryNotes({ query }: { query: string }) {
   const { t } = useI18n();
   const [items, setItems] = React.useState<BotMemoryItem[]>([]);
+  const [report, setReport] = React.useState<BotMemoryReport>();
   const [revision, reload] = React.useReducer(n => n + 1, 0);
   const [draft, setDraft] = React.useState<{ item: BotMemoryItem; text: string }>();
+  const [forget, setForget] = React.useState<{ item: BotMemoryItem; preview: BotMemoryForgetPreview; selected: string[] }>();
+  const [history, setHistory] = React.useState<{ id: number; rows: BotMemoryItem[] }>();
+  const [archived, setArchived] = React.useState(false);
   const [error, setError] = React.useState('');
   const [saving, setSaving] = React.useState(false);
   React.useEffect(() => subscribeVarinEvents(event => {
@@ -29,31 +38,69 @@ function SharedMemoryNotes({ query }: { query: string }) {
   }), []);
   React.useEffect(() => {
     const controller = new AbortController();
-    void sharedUserMemory.list(controller.signal).then(rows => {
+    void sharedUserMemory.list(controller.signal, archived).then(rows => {
       if (!controller.signal.aborted) { setItems(rows); setError(''); }
     }, failure => { if (!controller.signal.aborted) setError(String(failure)); });
+    void sharedUserMemory.report(controller.signal).then(value => {
+      if (!controller.signal.aborted) setReport(value);
+    }, () => {});
     return () => controller.abort();
-  }, [revision]);
-  const update = async (item: BotMemoryItem, value: string | null) => {
-    setSaving(true);
-    try { await sharedUserMemory.edit(item, value); setDraft(undefined); reload(); return true; }
+  }, [revision, archived]);
+  const act = async (operation: () => Promise<void>) => {
+    setSaving(true); setError('');
+    try { await operation(); return true; }
     catch (failure) { setError(String(failure)); return false; }
     finally { setSaving(false); }
   };
+  const openParagraph = (pointer: BotMemoryParagraph) => {
+    void openThreadFromNavigation({ threadId: pointer.threadId, branchId: pointer.branchId }).then(identity => {
+      useConversationTreeStore.getState().request(threadComposerKey(threadHostKey(), identity),
+        { kind: 'reveal', entryId: pointer.firstId, runId: '' });
+    }, failure => setError(String(failure)));
+  };
   const search = query.trim().toLocaleLowerCase();
-  const visible = items.filter(item => item.id === draft?.item.id || item.content.toLocaleLowerCase().includes(search));
-  if (!visible.length && !error && !draft) return null;
+  const visible = items.filter(item => Boolean(item.inactive) === archived && (item.id === draft?.item.id || item.content.toLocaleLowerCase().includes(search)));
   return <Section title={t('chat.context.owner.user')}>
+    <button type="button" className="sk-link" onClick={() => { setArchived(value => !value); setHistory(undefined); setDraft(undefined); setForget(undefined); }}>
+      {t(archived ? 'bot.memory.current' : 'bot.memory.archived')}
+    </button>
+    {report && <MemoryOrganizationReport report={report} openParagraph={openParagraph} />}
     {error && <Note kind="err" actions={<Btn sm onClick={reload}>{t('assistant.reload')}</Btn>}>{error}</Note>}
     {visible.map(item => <article key={item.id} className="sk-mem">
       {draft?.item.id === item.id ? <>
         <Textarea autoFocus className="sk-area" value={draft.text} onChange={e => setDraft({ ...draft, text: e.target.value })} />
         <SettingsActionBar placement="inline" dirty saving={saving} saveDisabled={!draft.text.trim() || draft.text === draft.item.content}
-          onSave={() => update(draft.item, draft.text)} onCancel={() => setDraft(undefined)} />
-      </> : <><p className="break-words">{item.content}</p><div className="sk-meta"><span className="sk-grow" />
-        <button type="button" className="sk-link" disabled={saving || !!draft} onClick={() => setDraft({ item, text: item.content })}>{t('assistant.edit')}</button>
-        <button type="button" className="sk-link" disabled={saving || !!draft} onClick={() => void update(item, null)}>{t('settings.memoryx.forget')}</button>
-      </div></>}
+          onSave={() => act(async () => { await sharedUserMemory.edit(draft.item, draft.text); setDraft(undefined); reload(); })}
+          onCancel={() => setDraft(undefined)} />
+      </> : <>
+        <p className="break-words">{item.content}</p>
+        <div className="sk-meta">
+          <time dateTime={new Date(item.revisedAt ?? item.formedAt ?? item.createdAt).toISOString()}>{new Date(item.revisedAt ?? item.formedAt ?? item.createdAt).toLocaleDateString()}</time>
+          {item.origin === 'user' && <span>{t('bot.memory.userEdited')}</span>}
+          {!item.inactive && report?.records.some(row => row.conflicts.includes(item.id)) && <span>{t('bot.memory.organization.conflict')}</span>}
+          <span className="sk-grow" />
+          {archived ? <button type="button" className="sk-link" disabled={saving} onClick={() => void act(async () => { await sharedUserMemory.restore(item); reload(); })}>{t('bot.memory.restore')}</button>
+            : <><button type="button" className="sk-link" disabled={saving || !!draft} onClick={() => setDraft({ item, text: item.content })}>{t('assistant.edit')}</button>
+              <button type="button" className="sk-link" disabled={saving} onClick={() => void act(async () => { await sharedUserMemory.archive(item); reload(); })}>{t('bot.memory.obsolete')}</button></>}
+          <button type="button" className="sk-link" disabled={saving} onClick={() => void act(async () => {
+            const preview = await sharedUserMemory.forgetPreview(item.id);
+            if (preview.revision !== item.revision) throw new Error(t('bot.memory.changed'));
+            setForget({ item, preview, selected: preview.selected });
+          })}>{t('settings.memoryx.forget')}</button>
+        </div>
+        {item.paragraphs?.map(pointer => <button type="button" key={`${pointer.branchId}:${pointer.firstId}`} className="sk-link" onClick={() => openParagraph(pointer)}>{t('bot.memory.openSource')}</button>)}
+        <button type="button" className="sk-link" disabled={saving} onClick={() => void act(async () => {
+          setHistory(history?.id === item.id ? undefined : { id: item.id, rows: await sharedUserMemory.history(item.id) });
+        })}>{t('settings.bots.memory.history')}</button>
+        {history?.id === item.id && history.rows.map(row => <p key={row.id} className="border-l pl-2 text-sm">{row.content}</p>)}
+        {forget?.item.id === item.id && <div className="space-y-2">
+          <ForgetMessageSelection preview={forget.preview} selected={forget.selected} onChange={selected => setForget({ ...forget, selected })} />
+          <button type="button" className="sk-link" disabled={saving} onClick={() => void act(async () => {
+            await sharedUserMemory.edit(item, null, forget.selected); setForget(undefined); reload();
+          })}>{t('bot.memory.forgetConfirmAction')}</button>
+          <button type="button" className="sk-link" onClick={() => setForget(undefined)}>{t('settings.common.actions.cancel')}</button>
+        </div>}
+      </>}
     </article>)}
   </Section>;
 }

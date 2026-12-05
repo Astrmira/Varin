@@ -106,6 +106,9 @@ export const test = playwright.extend({
     } finally {
       try {
         await stopHost(child);
+      } catch (error) {
+        await info.attach('host-shutdown.log', { body: log.join(''), contentType: 'text/plain' });
+        throw error;
       } finally {
         if (provider) await provider.close();
         if (info.status !== info.expectedStatus) {

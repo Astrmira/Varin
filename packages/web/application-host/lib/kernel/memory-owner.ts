@@ -8,6 +8,7 @@ export interface MemoryQuery {
   runId: string;
   scope: { mode: 'agent' | 'bot'; threadId: string; projectId: string | null; botId?: string | null; branchId?: string; threadRole?: string };
   previousState?: unknown;
+  recallInputHint?: string | null;
   origin?: string;
   arguments?: {
     action: 'read' | 'search' | 'save' | 'delete' | 'get' | 'recall' | 'remember' | 'correct' | 'forget' | 'archive'

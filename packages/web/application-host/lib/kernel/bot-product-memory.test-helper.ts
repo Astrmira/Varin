@@ -37,7 +37,7 @@ export async function installProductMemory(root: string, kernel: KernelClient, r
         readHistorySource: async (botId, span) => (await history.read(botId, span)).text,
     });
     const knowledge = createKnowledgeContextRuntime({ getStore: store, getUserStore: () => store('user'), getThreadStore: id => store(threadScopeId(id)),
-        recallForThread: async ({ threadId, query }) => memory.search(await ownerForThread(threadId), query, 8, { threadId, includeShared: true }),
+        recallForThread: async ({ threadId, input }) => memory.search(await ownerForThread(threadId), input, 8, { threadId, includeShared: true }),
     });
     const prepareContext = createThreadContext({ resources: resourceScopeFixture(root, {} as never),
         personalization: { catalog: async () => { throw new Error('Bot must not read ordinary notes'); } }, projectForWorkspace: async () => undefined,
