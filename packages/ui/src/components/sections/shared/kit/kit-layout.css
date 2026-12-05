@@ -5,7 +5,7 @@
 
 /* Shell */
 .sk-shell { display: grid; grid-template-columns: 252px minmax(0, 1fr); height: 100%; min-height: 0; background: var(--sk-frame); container: sk-window / inline-size; position: relative; }
-.sk-shell.narrow { grid-template-columns: 216px minmax(0, 1fr); }
+.sk-shell[data-settings-layout="narrow"]:not([data-mobile-settings]) { grid-template-columns: minmax(0, 1fr); }
 
 .sk-nav { display: flex; flex-direction: column; min-height: 0; padding: 4px 0 0; min-width: 0; }
 .sk-nav .sk-search { margin: 4px 12px 10px; position: relative; }
@@ -50,7 +50,6 @@
 .sk-page { max-width: 780px; margin: 0 auto; padding: 34px 40px 96px; min-width: 0; overflow-wrap: anywhere; }
 .sk-page.wide { max-width: 1180px; }
 .sk-page.enter, .sk-enter .sk-page { animation: sk-rise var(--sk-glide) var(--sk-ease); }
-.sk-shell.narrow:not([data-mobile-settings]) .sk-page { padding: 26px 26px 80px; }
 .sk-mhead { display: none; }
 
 /* Page header */

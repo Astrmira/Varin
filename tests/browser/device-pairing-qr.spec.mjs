@@ -59,6 +59,9 @@ test('a dense device pairing code scans at both sizes and enlarging keeps the sa
   expect(enlarged.link).toBe(link);
 
   await page.setViewportSize({ width: 900, height: 430 });
+  const settings = page.locator('[data-settings-view]');
+  await expect(settings).toHaveAttribute('data-settings-layout', 'narrow');
+  await expect.poll(() => settings.evaluate(shell => shell.clientWidth - shell.querySelector(':scope > .sk-canvas').clientWidth)).toBe(0);
   expect((await scan(page, image)).link).toBe(link);
   await page.keyboard.press('Escape');
   await expect(zoom).toBeHidden();

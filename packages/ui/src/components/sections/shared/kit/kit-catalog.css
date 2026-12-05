@@ -2,7 +2,6 @@
 
 /* Object catalog: list on the left, detail on the right */
 .sk-cat { display: grid; grid-template-columns: 272px minmax(0, 1fr); height: 100%; min-height: 0; flex: 1; }
-.sk-shell.narrow .sk-cat { grid-template-columns: 220px minmax(0, 1fr); }
 .sk-cat-list { display: flex; flex-direction: column; min-height: 0; border-right: 1px solid var(--sk-line-soft); min-width: 0; }
 .sk-cat-head { padding: 26px 16px 10px 18px; }
 .sk-cat-head .sk-tt { display: flex; align-items: center; gap: 8px; }
@@ -107,15 +106,12 @@
 .sk-table-wrap { overflow-x: auto; border-radius: 12px; }
 
 /* Narrow window: navigation and canvas share one column, page enters over the navigation */
-@container sk-window (max-width: 1000px) {
-  .sk-shell:not([data-mobile-settings]) { grid-template-columns: minmax(0, 1fr); }
-  .sk-shell:not([data-mobile-settings]) > :is(.sk-nav, .sk-canvas) { grid-area: 1 / 1; }
-  .sk-shell:not([data-mobile-settings]) > .sk-nav { padding: 12px 0 4px; }
-  .sk-shell:not([data-mobile-settings]) > .sk-nav :is(.sk-search, .sk-list) { width: min(calc(100% - 32px), 520px); margin-inline: auto; }
-  .sk-shell:not([data-mobile-settings]) > .sk-canvas { border-radius: 0; box-shadow: none; transition: opacity var(--sk-fade) var(--sk-ease), transform var(--sk-glide) var(--sk-ease), visibility var(--sk-glide); }
-  .sk-shell:not([data-mobile-settings])[data-stage="nav"] > .sk-canvas { visibility: hidden; pointer-events: none; opacity: 0; transform: translateX(28px); }
-  .sk-shell:not([data-mobile-settings])[data-stage="page"] > .sk-nav { visibility: hidden; }
-}
+.sk-shell[data-settings-layout="narrow"]:not([data-mobile-settings]) > :is(.sk-nav, .sk-canvas) { grid-area: 1 / 1; }
+.sk-shell[data-settings-layout="narrow"]:not([data-mobile-settings]) > .sk-nav { padding: 12px 0 4px; }
+.sk-shell[data-settings-layout="narrow"]:not([data-mobile-settings]) > .sk-nav :is(.sk-search, .sk-list) { width: min(calc(100% - 32px), 520px); margin-inline: auto; }
+.sk-shell[data-settings-layout="narrow"]:not([data-mobile-settings]) > .sk-canvas { border-radius: 0; box-shadow: none; transition: opacity var(--sk-fade) var(--sk-ease), transform var(--sk-glide) var(--sk-ease), visibility var(--sk-glide); }
+.sk-shell[data-settings-layout="narrow"]:not([data-mobile-settings])[data-stage="nav"] > .sk-canvas { visibility: hidden; pointer-events: none; opacity: 0; transform: translateX(28px); }
+.sk-shell[data-settings-layout="narrow"]:not([data-mobile-settings])[data-stage="page"] > .sk-nav { visibility: hidden; }
 @container sk-window (max-width: 630px) {
   .sk-shell:not([data-mobile-settings]) .sk-cat { grid-template-columns: minmax(0, 1fr); }
   .sk-shell:not([data-mobile-settings]) .sk-cat[data-mstage="list"] .sk-cat-detail,
