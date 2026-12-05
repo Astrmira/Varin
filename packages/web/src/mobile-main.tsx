@@ -3,6 +3,7 @@ import type { RuntimeAPIs } from '@varin/application-client';
 import type { HostedSurface } from '@varin/ui/lib/runtimeSurface';
 import '@varin/ui/styles/application';
 import '@varin/ui/styles/fonts';
+import { installMobileAbortSignalAny } from './mobile-abort-signal';
 
 declare global {
   interface Window {
@@ -11,6 +12,7 @@ declare global {
   }
 }
 
+installMobileAbortSignalAny();
 window.__VARIN_SURFACE__ = 'mobile';
 window.__VARIN_RUNTIME_APIS__ = createConfiguredWebAPIs();
 
