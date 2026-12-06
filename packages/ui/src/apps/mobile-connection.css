@@ -1,0 +1,205 @@
+.mobile-connection-flow {
+  position: relative;
+  height: 100dvh;
+  overflow: hidden;
+  background: var(--background);
+  color: var(--foreground);
+}
+
+.mobile-workspace-splash {
+  --splash-background: var(--background);
+  --splash-stroke: var(--foreground);
+  --splash-ink-rgb: 0, 0, 0;
+  --splash-face-fill: rgba(var(--splash-ink-rgb), 0.15);
+  --splash-cell-fill: rgba(var(--splash-ink-rgb), 0.35);
+  --splash-lattice-line: rgba(var(--splash-ink-rgb), 0.22);
+  --splash-cell-pulse: #eeeeee;
+}
+.dark .mobile-workspace-splash {
+  --splash-ink-rgb: 255, 255, 255;
+  --splash-cell-pulse: #272727;
+}
+
+/* An unsupported color-mix still becomes the custom property's value and invalidates its consumers. */
+@supports (color: color-mix(in srgb, white 22%, transparent)) {
+  .mobile-workspace-splash, .dark .mobile-workspace-splash {
+    --splash-face-fill: color-mix(in srgb, var(--splash-stroke) 15%, transparent);
+    --splash-cell-fill: color-mix(in srgb, var(--splash-stroke) 35%, transparent);
+    --splash-lattice-line: color-mix(in srgb, var(--splash-stroke) 22%, transparent);
+    --splash-cell-pulse: color-mix(in srgb, var(--splash-stroke) 7%, var(--splash-background));
+  }
+}
+
+.mobile-workspace-splash .varin-splash-status {
+  width: min(32ch, calc(100% - 2.5rem));
+  overflow-wrap: anywhere;
+}
+
+.mobile-connection-page {
+  position: absolute;
+  inset: 0;
+  display: flex;
+  flex-direction: column;
+  overflow-y: auto;
+  overscroll-behavior: contain;
+  background: var(--background);
+  padding-top: var(--varin-safe-area-top, env(safe-area-inset-top, 0px));
+}
+
+.mobile-connection-welcome {
+  display: flex;
+  flex: 1;
+  flex-direction: column;
+  gap: 18px;
+  width: min(100%, 428px);
+  align-self: center;
+  padding: 24px 26px max(30px, var(--varin-safe-area-bottom, env(safe-area-inset-bottom, 0px)));
+}
+
+.mobile-connection-intro {
+  display: grid;
+  flex: 1;
+  align-content: center;
+  justify-items: center;
+  padding: 12px 0 10px;
+  text-align: center;
+}
+.mobile-connection-intro > svg { margin-bottom: 22px; }
+.mobile-connection-intro h1 { font-size: 29px; line-height: 1.22; font-weight: 630; }
+.mobile-connection-intro p { max-width: 270px; margin: 12px 0 0; color: var(--muted-foreground); font-size: 14px; line-height: 1.7; text-wrap: pretty; }
+.mobile-connection-actions { display: grid; gap: 9px; }
+.mobile-connection-actions > button { width: 100%; min-height: 48px; border-radius: 13px; font-size: 15px; }
+.mobile-connection-actions > button svg { width: 19px; height: 19px; }
+.mobile-connection-saved h2 { margin-bottom: 8px; color: var(--muted-foreground); font-size: 13px; font-weight: 550; }
+.mobile-connection-saved > div { display: grid; border: 1px solid var(--border); border-radius: 13px; overflow: hidden; }
+.mobile-connection-saved button { min-height: 56px; justify-content: flex-start; padding: 8px 12px; border-radius: 0; }
+.mobile-connection-saved button + button { border-top: 1px solid var(--border); }
+.mobile-connection-saved button > span { display: grid; flex: 1; min-width: 0; text-align: start; }
+.mobile-connection-saved strong, .mobile-connection-saved small,
+.mobile-connection-target strong, .mobile-connection-target small { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.mobile-connection-saved small, .mobile-connection-target small { color: var(--muted-foreground); font-size: 12px; }
+
+.mobile-connection-heading {
+  display: grid;
+  grid-template-columns: 44px 1fr 44px;
+  align-items: center;
+  flex-shrink: 0;
+  min-height: 60px;
+  padding: 6px max(12px, var(--varin-safe-area-right, 0px)) 0 max(12px, var(--varin-safe-area-left, 0px));
+}
+.mobile-connection-heading h1, .mobile-connection-heading [data-slot="dialog-title"] {
+  margin: 0;
+  text-align: center;
+  font-size: 16px;
+  font-weight: 600;
+  outline: none;
+}
+.mobile-connection-heading .mobile-page-action { width: 44px; height: 44px; }
+
+.mobile-server-form {
+  display: flex;
+  flex: 1;
+  flex-direction: column;
+  gap: 24px;
+  width: min(100%, 428px);
+  align-self: center;
+  padding: 17px 24px max(30px, var(--varin-safe-area-bottom, env(safe-area-inset-bottom, 0px)));
+}
+.mobile-server-fields { display: grid; align-content: start; gap: 16px; }
+.mobile-connection-field { display: grid; gap: 7px; }
+.mobile-connection-field label, .mobile-pairing-paste label { font-size: 14px; font-weight: 550; }
+.mobile-connection-field label span { margin-inline-start: 6px; color: var(--muted-foreground); font-size: 12px; font-weight: 400; }
+.mobile-connection-field input, .mobile-pairing-paste input { min-height: 47px; border-radius: 11px; font-size: 16px; }
+.mobile-connection-password { position: relative; }
+.mobile-connection-password input { padding-inline-end: 48px; }
+.mobile-connection-password button { position: absolute; inset-block-start: 2px; inset-inline-end: 3px; width: 43px; min-height: 43px; color: var(--muted-foreground); }
+.mobile-server-form > .mobile-connection-actions { margin-top: auto; }
+.mobile-connection-target { display: flex; align-items: center; gap: 10px; padding: 12px; border: 1px solid var(--border); border-radius: 11px; }
+.mobile-connection-target > svg { width: 21px; height: 21px; flex: none; color: var(--muted-foreground); }
+.mobile-connection-target > div { display: grid; min-width: 0; }
+.mobile-connection-error, .mobile-connection-field-error { margin: 0; color: var(--status-error); font-size: 13px; line-height: 1.5; }
+.mobile-connection-error details { margin-top: 6px; color: var(--muted-foreground); text-align: start; }
+.mobile-connection-error summary { cursor: pointer; }
+.mobile-connection-error ul { margin-top: 4px; overflow-wrap: anywhere; }
+
+[data-slot="dialog-content"].mobile-pairing-dialog {
+  position: fixed;
+  inset: 0;
+  width: 100%;
+  max-width: none;
+  height: 100dvh;
+  max-height: none;
+  gap: 0;
+  padding: var(--varin-safe-area-top, env(safe-area-inset-top, 0px)) 0 0;
+  border: 0;
+  border-radius: 0;
+  color-scheme: dark;
+  background: #141516;
+  --foreground: #f1f1f1;
+  --background: #141516;
+  --interactive-hover: #2b2e30;
+  --interactive-active: #373a3c;
+  --muted-foreground: #c1c4c6;
+  --border: #474b50;
+  --input: #474b50;
+  --status-error: #f29083;
+  color: var(--foreground);
+  overscroll-behavior: contain;
+}
+:root.varin-capacitor-app.varin-qr-camera,
+:root.varin-capacitor-app.varin-qr-camera body,
+:root.varin-capacitor-app.varin-qr-camera #root { background: transparent !important; }
+:root.varin-qr-camera #root,
+:root.varin-qr-camera [data-slot="dialog-overlay"],
+:root.varin-qr-camera [data-slot="dialog-content"]:not(.mobile-pairing-dialog) { visibility: hidden; }
+:root.varin-qr-camera [data-slot="dialog-content"].mobile-pairing-dialog { background: rgb(0 0 0 / .38); }
+:root.varin-qr-camera .mobile-pairing-frame { background: transparent; }
+:root.varin-qr-camera .mobile-pairing-target { pointer-events: none; }
+:root.varin-qr-camera .mobile-pairing-target p { color: white; text-shadow: 0 1px 8px black, 0 1px 3px black; }
+:root.varin-qr-camera .mobile-pairing-tools > button { background: rgb(18 19 21 / .74); }
+.mobile-pairing-view { position: relative; display: grid; place-items: center; flex: 1; padding: 12px 22px; }
+.mobile-pairing-focus { position: absolute; inset: 0; z-index: 1; cursor: crosshair; border-radius: 12px; touch-action: manipulation; }
+.mobile-pairing-focus-point {
+  position: absolute; width: 36px; height: 36px; translate: -50% -50%; pointer-events: none;
+  border: 2px solid white; border-radius: 10px; box-shadow: 0 0 5px rgb(0 0 0 / .65);
+  animation: mobile-pairing-focus-fade 650ms ease-out both;
+}
+@keyframes mobile-pairing-focus-fade { 0%, 55% { opacity: 1; } 100% { opacity: 0; } }
+.mobile-pairing-target, .mobile-pairing-progress { display: grid; justify-items: center; gap: 18px; text-align: center; }
+.mobile-pairing-target p, .mobile-pairing-progress p { color: var(--muted-foreground); font-size: 13px; line-height: 1.7; }
+.mobile-pairing-target p { max-width: 250px; text-wrap: balance; }
+.mobile-pairing-frame {
+  position: relative;
+  width: min(220px, 62vw, 41dvh);
+  aspect-ratio: 1;
+  border: 1px solid #ffffff17;
+  border-radius: 19px;
+  background: #1b1d1f;
+}
+.mobile-pairing-frame i { position: absolute; width: 25px; height: 25px; border: 2px solid #f1f2f4; }
+.mobile-pairing-frame i:nth-child(1) { top: -1px; left: -1px; border-right: 0; border-bottom: 0; border-top-left-radius: 19px; }
+.mobile-pairing-frame i:nth-child(2) { top: -1px; right: -1px; border-left: 0; border-bottom: 0; border-top-right-radius: 19px; }
+.mobile-pairing-frame i:nth-child(3) { bottom: -1px; left: -1px; border-right: 0; border-top: 0; border-bottom-left-radius: 19px; }
+.mobile-pairing-frame i:nth-child(4) { bottom: -1px; right: -1px; border-left: 0; border-top: 0; border-bottom-right-radius: 19px; }
+:root.varin-keyboard-open .mobile-pairing-view[data-editing] .mobile-pairing-frame { width: min(140px, 27dvh); }
+.mobile-pairing-progress { width: min(100%, 320px); gap: 9px; }
+.mobile-pairing-progress strong { max-width: 100%; overflow-wrap: anywhere; font-size: 19px; font-weight: 580; }
+.mobile-pairing-progress button { min-height: 44px; margin-top: 8px; }
+.mobile-pairing-device { display: grid; place-items: center; width: 56px; height: 56px; margin-bottom: 5px; border-radius: 15px; background: var(--interactive-hover); }
+.mobile-pairing-device svg { width: 25px; height: 25px; }
+.mobile-pairing-footer { align-self: center; display: grid; gap: 12px; width: min(100%, 428px); padding: 0 24px max(25px, var(--varin-safe-area-bottom, env(safe-area-inset-bottom, 0px))); }
+.mobile-pairing-tools { display: flex; align-items: center; justify-content: space-between; }
+.mobile-pairing-tools > button { min-height: 46px; font-size: 14px; }
+.mobile-pairing-tools .mobile-pairing-album { width: 46px; border-radius: 50%; }
+.mobile-pairing-tools .mobile-pairing-album svg { width: 22px; height: 22px; }
+.mobile-pairing-paste { display: grid; gap: 10px; padding: 15px; border: 1px solid var(--border); border-radius: 17px; background: #232628; }
+.mobile-pairing-paste > div { display: flex; justify-content: flex-end; gap: 6px; }
+
+@media (max-height: 560px) {
+  .mobile-connection-welcome { padding-top: 12px; }
+  .mobile-connection-intro { padding: 0; }
+  .mobile-connection-intro > svg { width: 64px; height: 64px; margin-bottom: 12px; }
+  .mobile-connection-intro h1 { font-size: 24px; }
+  .mobile-connection-heading { min-height: 51px; }
+  .mobile-pairing-footer { padding-bottom: max(16px, var(--varin-safe-area-bottom, env(safe-area-inset-bottom, 0px))); }
+}

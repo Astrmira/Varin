@@ -157,7 +157,7 @@ function roleManifests(dependencies, basename) {
       name: `varin-${basename}`, private: true, type: 'module', license: manifest.license,
       version: manifest.version, packageManager: manifest.packageManager, engines: manifest.engines,
       workspaces: ['packages/*'], overrides: manifest.overrides, trustedDependencies: [],
-      patchedDependencies: Object.fromEntries(['braces@3.0.3', 'picomatch@4.0.7', 'tar@7.5.23']
+      patchedDependencies: Object.fromEntries(['braces@3.0.3', 'picomatch@4.0.7']
         .filter(key => manifest.patchedDependencies[key])
         .map(key => [key, manifest.patchedDependencies[key]])),
     },

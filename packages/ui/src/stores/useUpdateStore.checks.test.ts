@@ -2,9 +2,10 @@ import { afterEach, beforeEach, expect, test, vi } from 'vitest';
 import type { DesktopUpdateCheckResult } from '@varin/application-client';
 import { checkForDesktopUpdate, type DesktopPendingUpdate, type DesktopUpdateInfo } from '../../../electron/updater-check';
 
+const hostCheck = vi.fn(async () => Response.json({ available: true, currentVersion: '1.0.0', nextSuggestedCheckInSec: 60 }));
 vi.doMock('@varin/application-client', async () => ({
   ...await vi.importActual<typeof import('@varin/application-client')>('@varin/application-client'),
-  runtimeFetch: async () => Response.json({ available: true, currentVersion: '1.0.0', nextSuggestedCheckInSec: 60 }),
+  runtimeFetch: hostCheck,
 }));
 vi.doMock('@/lib/platform', () => ({ getClientPlatform: () => 'web', isCapacitorApp: () => false }));
 vi.doMock('./usePreferencesStore', () => ({
@@ -16,7 +17,7 @@ let pending: DesktopPendingUpdate | null;
 let feed: DesktopUpdateInfo | null;
 let failure: Error | undefined;
 let installed: boolean[];
-const check = async (): Promise<DesktopUpdateCheckResult> => {
+const check = vi.fn(async (): Promise<DesktopUpdateCheckResult> => {
   const result = await checkForDesktopUpdate({
     autoUpdater: { checkForUpdates: async () => {
       if (failure) throw failure;
@@ -26,24 +27,28 @@ const check = async (): Promise<DesktopUpdateCheckResult> => {
     compareVersions: (left, right) => left.localeCompare(right, undefined, { numeric: true }),
   });
   pending = result.pendingUpdate;
+  if (pending) pending.id ??= crypto.randomUUID();
   return { available: result.available, downloaded: pending?.downloaded === true,
+    ...(pending?.id ? { updateId: pending.id } : {}),
     currentVersion: '1.0.0', version: result.available ? result.nextVersion : null, body: null, date: null };
-};
+});
 
 beforeEach(() => {
   pending = null;
   feed = { version: '2.0.0', files: [{ url: 'Varin.exe', sha512: 'original' }] };
   failure = undefined;
   installed = [];
+  hostCheck.mockClear();
+  check.mockClear();
   vi.stubGlobal('window', {
     __VARIN_ELECTRON__: { runtime: 'electron', arch: 'x64' },
-    __VARIN_DESKTOP__: { invoke: async (command: string) => {
+    __VARIN_DESKTOP__: { invoke: async (command: string, args: { updateId: string }) => {
       if (command === 'desktop_check_for_updates') return check();
       if (command === 'desktop_download_and_install_update') {
-        if (!pending) throw new Error('No pending update');
+        if (!pending || args.updateId !== pending.id) throw new Error('No matching update');
         pending.downloaded = true; return null;
       }
-      if (command === 'desktop_restart') { installed.push(pending?.downloaded === true); return null; }
+      if (command === 'desktop_apply_update') { installed.push(pending?.downloaded === true && args.updateId === pending.id); return null; }
       throw new Error(`Unexpected desktop command: ${command}`);
     } },
   });
@@ -57,6 +62,15 @@ const download = async () => {
   expect(pending?.downloaded).toBe(true);
   expect(useUpdateStore.getState().downloaded).toBe(true);
 };
+
+test('joins simultaneous checks and downloads the selected package without consulting the Host or rechecking', async () => {
+  await Promise.all([
+    useUpdateStore.getState().checkForUpdates({ automatic: true }),
+    download(),
+  ]);
+  expect(check).toHaveBeenCalledTimes(1);
+  expect(hostCheck).not.toHaveBeenCalled();
+});
 
 test('native check, desktop bridge and store retain a same-payload download through restart', async () => {
   await download();

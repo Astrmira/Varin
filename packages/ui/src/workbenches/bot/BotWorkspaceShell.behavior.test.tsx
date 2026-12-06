@@ -21,6 +21,7 @@ const state = vi.hoisted(() => ({
   create: vi.fn(), update: vi.fn(), archive: vi.fn(), open: vi.fn(), change: vi.fn(), openWork: vi.fn(), activity: vi.fn(), presence: vi.fn(),
   fork: vi.fn(), copy: vi.fn(), arrangements: vi.fn(), eventSources: vi.fn(),
   groupChat: vi.fn(),
+  events: new Set<(event: import('@/lib/varinEvents').VarinEvent) => void>(),
 }));
 vi.mock('@varin/application-client', async original => ({
   ...await original<typeof import('@varin/application-client')>(),
@@ -70,7 +71,12 @@ vi.mock('@/components/layout/ContextPanel', () => ({ ContextPanel: ({ layoutScop
 } }));
 // Shell navigation is driven by the Bot API fixture; stream transport has its
 // own tests and must not create a real observation connection for this DOM.
-vi.mock('@/lib/varinEvents', () => ({ subscribeVarinEvents: () => () => {} }));
+vi.mock('@/lib/varinEvents', () => ({
+  subscribeVarinEvents: (listener: (event: import('@/lib/varinEvents').VarinEvent) => void) => {
+    state.events.add(listener);
+    return () => state.events.delete(listener);
+  },
+}));
 vi.mock('@/components/thread/ThreadDraftConversation', () => ({ ThreadDraftConversation: ({ draftKey }: { draftKey: string }) => <div data-bot-draft={draftKey} /> }));
 vi.mock('@/components/dictation/ComposerDictation', () => ({ ComposerDictation: () => null }));
 vi.mock('@/components/thread/ThreadConversation', () => ({ ThreadConversation: ({ identity, readOnly, preferredModel, surface }: { identity: { threadId: string; branchId: string }; readOnly: boolean; preferredModel?: { providerId: string; modelId: string } | null; surface?: 'workbench' | 'bot' }) => { const openThreadContext = useOpenThreadContext(); return <div data-agent={identity.threadId} data-branch={identity.branchId} data-readonly={String(readOnly)} data-model={JSON.stringify(preferredModel)} data-surface={surface}><button onClick={() => openThreadContext({ runtime: 'agent', ...identity }, undefined, undefined, readOnly)}>Open context</button></div>; } }));
@@ -236,6 +242,23 @@ describe('Bot workbench', () => {
     container.remove();
     vi.unstubAllGlobals();
     vi.restoreAllMocks();
+  });
+
+  it('drops a deleted Bot and its active route before the refreshed list returns', async () => {
+    state.list.mockResolvedValue([{ ...bot('a'), deletion: { operationId: 'delete', error: 'Failed', reason: 'activity-changed' } }, bot('b')]);
+    useBotNavigation.setState({ botId: 'a', entry: bot('a').entry, archived: false });
+    await render();
+    expect(container.textContent).toContain('settings.bots.deleteActivityChanged');
+    let resolveRefresh!: (bots: BotSummary[]) => void;
+    state.list.mockReturnValue(new Promise<BotSummary[]>(resolve => { resolveRefresh = resolve; }));
+    await act(async () => {
+      for (const listener of state.events) listener({ type: 'bot-changed', botId: 'a', deleted: true });
+    });
+    expect(container.textContent).not.toContain('settings.bots.deleteFailed');
+    expect(useBotNavigation.getState().botId).toBeNull();
+    await act(async () => { resolveRefresh([bot('b')]); });
+    await settle();
+    expect(centre()?.getAttribute('data-agent')).toBe('entry-b');
   });
 
   it('opens a shared group separately from a Bot direct conversation', async () => {

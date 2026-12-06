@@ -2,6 +2,22 @@ import type { ThreadSnapshot } from '@varin/application-client';
 
 export interface QuestionScope { run: ThreadSnapshot['activeRun'] | undefined; launch: ThreadSnapshot['launch'] | undefined }
 
+export function deliveryReview(value: unknown) {
+  if (value === null || typeof value !== 'object' || Array.isArray(value)) return null;
+  const review = value as Record<string, unknown>;
+  return (review.mode === 'rule' || review.mode === 'once') && typeof review.action === 'string'
+    && Array.isArray(review.fields) && Array.isArray(review.artifacts) ? review : null;
+}
+
+export function savedDelivery(operation: ThreadSnapshot['operations'][number]) {
+  if (!operation.host_job?.deferredEffect) return null;
+  const completion = operation.call_completion;
+  const value = completion?.kind === 'job_accepted' ? completion.content?.data : undefined;
+  if (value === null || typeof value !== 'object' || Array.isArray(value)) return null;
+  const data = value as Record<string, unknown>;
+  return data.status === 'rule_saved' ? deliveryReview(data.delivery) : null;
+}
+
 /** Presentation of the original native question. This never grants permission or starts a Run. */
 export function canRespondToQuestion(operation: ThreadSnapshot['operations'][number], { run, launch }: QuestionScope): boolean {
   if (!run || operation.executor !== 'ask_user' || operation.run_id !== run.id

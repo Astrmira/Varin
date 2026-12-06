@@ -14,6 +14,8 @@ When you can't reach Varin from your phone or another machine, the fix depends o
 
 ## Paired device won't connect
 
+For local network pairing, **Add a device** shows whether the Host is listening on the LAN. The phone tries the local addresses in the code and checks the Host identity before pairing. If none work, the phone lists the addresses it tried and the result for each. When the Host is listening but the phone's requests time out, check inbound firewall rules and whether the Wi-Fi network isolates devices from one another.
+
 - the QR code / pairing link is **single-use** — if it was already scanned (or expired), create a new one from **Add a device**
 - if the device was paired with **Home network only**, it can't connect from outside that network — pair it again with **Anywhere**
 - **Anywhere** needs a relay: if it is greyed out in **Add a device**, the server has no `VARIN_RELAY_URL`; if it is set, check that the relay it names is reachable from the server

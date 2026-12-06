@@ -4,6 +4,7 @@ import { sourceFailureCode } from '../kernel/source-admission-error.js';
 import { ManagedResponseError } from '../resource-nodes/managed-remote-client.js';
 import { Readable } from 'node:stream';
 import { pipeline } from 'node:stream/promises';
+import { createThreadImagePreview } from '../kernel/thread-media-preview.js';
 import type { Express, Request, Response, RequestHandler } from 'express';
 import {
   ExternalAgentError,
@@ -72,13 +73,20 @@ export function registerExternalAgentRoutes(
       });
     } finally { res.off('close', close); }
   });
-  app.get('/api/external-agents/attachments/read', requireAuth, async (req, res) => {
+  const attachmentContent = (preview: boolean): RequestHandler => async (req, res) => {
     const controller = new AbortController();
     const close = () => { if (!res.writableEnded) controller.abort(); };
     res.on('close', close);
     try {
       await authorize(string(req.query.id), await principal(req, res), controller.signal);
       const { attachment, stream } = await service.readAttachment(string(req.query.id), string(req.query.ref), controller.signal);
+      if (preview) {
+        if (!attachment.mimeType.startsWith('image/')) { res.sendStatus(415); return; }
+        const bytes = await createThreadImagePreview(stream, controller.signal, 144);
+        res.set({ 'Cache-Control': 'private, no-store', 'X-Content-Type-Options': 'nosniff' });
+        res.type('image/webp').send(bytes);
+        return;
+      }
       res.setHeader('Content-Type', attachment.mimeType);
       res.setHeader('Content-Length', String(attachment.byteLength));
       res.setHeader('Content-Disposition', `attachment; filename*=UTF-8''${encodeURIComponent(attachment.filename)}`);
@@ -91,7 +99,9 @@ export function registerExternalAgentRoutes(
         code: error instanceof ExternalAgentError ? error.code : 'attachment_read', error: error instanceof Error ? error.message : String(error),
       });
     } finally { res.off('close', close); }
-  });
+  };
+  app.get('/api/external-agents/attachments/read', requireAuth, attachmentContent(false));
+  app.get('/api/external-agents/attachments/preview', requireAuth, attachmentContent(true));
   const fields: Record<string, string[]> = {
     settings: ['resourceOwner', 'discover'],
     configure: ['value', 'expectedRevision', 'key', 'resourceOwner'],

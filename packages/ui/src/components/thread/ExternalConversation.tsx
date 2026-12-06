@@ -125,8 +125,10 @@ const Item = React.memo(function Item({
   expanded = false,
   openFile,
   readAttachment,
+  readAttachmentPreview,
 }: {
   readAttachment(ref: string, signal: AbortSignal): Promise<Blob>;
+  readAttachmentPreview?: (ref: string, signal: AbortSignal) => Promise<Blob | null>;
   item: ExternalItem;
   active: boolean;
   expanded?: boolean;
@@ -181,7 +183,7 @@ const Item = React.memo(function Item({
         kind={item.kind === 'notice' ? 'message' : 'task'}
         senderThreadId={item.senderThreadId}
         text={item.text}
-        attachments={<ThreadAttachments attachments={item.attachments} read={readAttachment} />}
+        attachments={<ThreadAttachments attachments={item.attachments} read={readAttachment} readPreview={readAttachmentPreview} />}
       >
         <MarkdownRenderer content={item.text} messageId={item.id} variant="assistant" />
       </ChatAgentMessageBubble>
@@ -256,7 +258,7 @@ const Item = React.memo(function Item({
         openFileLink={item.kind === 'assistant' ? openFile : undefined}
       />}
       <ExternalObservedContent blocks={item.blocks} openFile={openFile} />
-      <ThreadAttachments attachments={item.attachments} read={readAttachment} />
+      <ThreadAttachments attachments={item.attachments} read={readAttachment} readPreview={readAttachmentPreview} />
     </div>
   );
 });
@@ -376,9 +378,10 @@ function projectExternalMessages(items: ExternalItem[], receipts: ExternalTurn[]
   return { groups, turns, work, receiptsById, lastGroupByTurn };
 }
 
-function Messages({ sessionId, items, activeTurn, openFile, receipts, replyHeader, readAttachment, forkReply, harness }: {
+function Messages({ sessionId, items, activeTurn, openFile, receipts, replyHeader, readAttachment, readAttachmentPreview, forkReply, harness }: {
   sessionId: string;
   readAttachment(ref: string, signal: AbortSignal): Promise<Blob>;
+  readAttachmentPreview?: (ref: string, signal: AbortSignal) => Promise<Blob | null>;
   items: ExternalItem[];
   activeTurn?: string;
   openFile(file: ParsedFileReference): void;
@@ -414,7 +417,7 @@ function Messages({ sessionId, items, activeTurn, openFile, receipts, replyHeade
           ['completed', 'failed', 'cancelled', 'interrupted'].includes(receipt.status) &&
           lastGroupByTurn.get(receipt.id) === index;
         const content = step && !expanded ? null : group.length === 1 ? (
-          <Item readAttachment={readAttachment}
+          <Item readAttachment={readAttachment} readAttachmentPreview={readAttachmentPreview}
             item={first}
             openFile={openFile}
             active={first.turnId === activeTurn}
@@ -429,7 +432,7 @@ function Messages({ sessionId, items, activeTurn, openFile, receipts, replyHeade
             </summary>
             <div className="border-l border-border/50 pl-4">
               {group.map((item) => (
-                <Item readAttachment={readAttachment} key={item.id} item={item} openFile={openFile} active={item.turnId === activeTurn} />
+                <Item readAttachment={readAttachment} readAttachmentPreview={readAttachmentPreview} key={item.id} item={item} openFile={openFile} active={item.turnId === activeTurn} />
               ))}
             </div>
           </ToolDisclosure>
@@ -472,6 +475,7 @@ export function ExternalConversationView({ id, readOnly = false, turnId }: { id:
 function ExternalConversationSession({ id, host, readOnly, turnId }: { id: string; host: number; readOnly: boolean; turnId?: string }) {
   const { t } = useI18n();
   const followUpBehavior = useMessageQueueStore(state => state.followUpBehavior);
+  const mobileComposer = useUIStore(state => state.isMobile);
   const mobile = useMobilePages();
   const submitMode = React.useRef<'boundary' | 'next_run' | undefined>(undefined);
   const snapshotPublisher = React.useRef({}).current;
@@ -830,7 +834,14 @@ function ExternalConversationSession({ id, host, readOnly, turnId }: { id: strin
       </header>
     );
   };
-  const controls = <button type="button" title={t('external.details')} onClick={() => setDetails(true)}><HarnessSelector value={c.configurationId} harness={c.harness} /></button>;
+  const controls = mobileComposer ? <HarnessSelector compact value={c.configurationId} harness={c.harness}
+    onDetails={() => setDetails(true)} onChange={async next => {
+      if (next === c.configurationId) return;
+      try {
+        const draft = await startThreadFromNavigation({ directory: workOwner?.kind === 'managed_host' ? undefined : c.cwd });
+        if (host === getRuntimeEndpointGeneration()) useThreadDraftStore.getState().patch(draft, { harnessId: next });
+      } catch (cause) { if (isCurrent()) setError(cause instanceof Error ? cause.message : String(cause)); }
+    }} /> : <button type="button" title={t('external.details')} onClick={() => setDetails(true)}><HarnessSelector value={c.configurationId} harness={c.harness} /></button>;
   return (
     <section className="regular-chat-view relative flex h-full min-h-0 min-w-0 flex-col">
       <div ref={track} className="thread-conversation-layout relative flex min-h-0 min-w-0 flex-1">
@@ -866,7 +877,7 @@ function ExternalConversationSession({ id, host, readOnly, turnId }: { id: strin
                     {t('external.history')}
                   </Button>
                 )}
-                <ImageReplyDraftContext.Provider value={readOnly?null:key}><Messages sessionId={JSON.stringify([threadHostKey(), 'external', id])} readAttachment={(ref, signal) => api.readAttachment(id, ref, signal)} items={messages} activeTurn={activeTurn} openFile={openFile} receipts={snapshot.turns} replyHeader={replyHeader}
+                <ImageReplyDraftContext.Provider value={readOnly?null:key}><Messages sessionId={JSON.stringify([threadHostKey(), 'external', id])} readAttachment={(ref, signal) => api.readAttachment(id, ref, signal)} readAttachmentPreview={api.previewAttachment ? (ref, signal) => api.previewAttachment!(id, ref, signal) : undefined} items={messages} activeTurn={activeTurn} openFile={openFile} receipts={snapshot.turns} replyHeader={replyHeader}
                     harness={c.harness} {...(!readOnly && c.nativeNamespace ? { forkReply: (turn: string) => void forkReply(turn) } : {})} /></ImageReplyDraftContext.Provider>
               </ToolDisclosureScope>
             </div>

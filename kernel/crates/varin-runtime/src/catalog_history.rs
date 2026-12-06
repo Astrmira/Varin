@@ -283,6 +283,13 @@ impl Catalog {
 }
 impl BotHistoryRead {
     pub fn load(self, cancelled: &dyn Fn() -> bool) -> Result<HistoryItem> {
+        let id = self.item_id.clone();
+        self.load_many(&[id], cancelled)?.pop().ok_or_else(|| RuntimeError::Invalid("Bot history item missing".into()))
+    }
+    pub fn load_many(self, ids: &[String], cancelled: &dyn Fn() -> bool) -> Result<Vec<HistoryItem>> {
+        use std::collections::{BTreeSet, BTreeMap};
+        let mut remaining: BTreeSet<_> = ids.iter().map(String::as_str).collect();
+        let mut items = BTreeMap::new();
         let db = self.reader.checkout()?;
         db.execute_batch("BEGIN")?;
         if let Some(principal)=&self.principal { if !db.query_row("SELECT EXISTS(SELECT 1 FROM threads WHERE id=?1 AND principal_id IS ?2)", params![self.thread_id,principal], |r|r.get::<_,bool>(0))? { return Err(RuntimeError::Conflict("History source principal changed".into())); } }
@@ -294,7 +301,7 @@ impl BotHistoryRead {
         if thread != self.thread_id { return Err(RuntimeError::Conflict("History witness belongs to another Thread".into())); }
         let mut witnessed = false;
         let mut parents = db.prepare_cached(HISTORY_PARENT_QUERY)?;
-        let item = loop {
+        while !remaining.is_empty() {
             if cancelled() {
                 return Err(RuntimeError::DispatchCancelled);
             }
@@ -304,23 +311,22 @@ impl BotHistoryRead {
             if key == self.head_id {
                 witnessed = true;
             }
-            if witnessed && key == self.item_id {
+            if witnessed && remaining.remove(key.as_str()) {
                 let item: HistoryItem = record(&db, "history", &key)?;
                 if item.thread_id != self.thread_id {
                     return Err(RuntimeError::Conflict("History item owner changed".into()));
                 }
-                break item;
+                items.insert(key.clone(), self.content.hydrate_history(item)?);
             }
             cursor = history_parent(&mut parents, &key)?;
-        };
+        }
         drop(parents);
-        let result = self.content.hydrate_history(item)?;
         if cancelled() { return Err(RuntimeError::DispatchCancelled); }
         let current = self.reader.checkout()?;
         if super::bot::thread_bot(&current, &self.thread_id)?.as_deref() != Some(&self.bot_id)
             && !super::bot_work::linked(&current, &super::bot_work::entry(&current, &self.bot_id)?, &self.thread_id, Some(&self.branch_id), false, true)? {
             return Err(RuntimeError::Conflict("History source Bot changed".into()));
         }
-        Ok(result)
+        Ok(ids.iter().filter_map(|id| items.get(id).cloned()).collect())
     }
 }

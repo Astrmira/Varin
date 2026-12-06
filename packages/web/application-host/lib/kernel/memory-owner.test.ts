@@ -49,8 +49,8 @@ it('child ordinary memory resolves self, preserves shared scopes and reconciles 
     expect.objectContaining({ content: 'Shared global' }), expect.objectContaining({ content: 'Shared project' }),
   ] });
   expect(await read({ action: 'read', scope: 'currentThread' })).toMatchObject({ status: 'ready', notes: [] });
-  const query: MemoryQuery = { action: 'tool', runId: 'child-run', scope, origin: 'run:child-run:child-action:node:save',
-    arguments: { action: 'save', scope: 'currentThread', content: 'Child committed note', revision: 5 } };
+  const query = { action: 'tool', runId: 'child-run', scope, origin: 'run:child-run:child-action:node:save',
+    arguments: { action: 'save', scope: 'currentThread', content: 'Child committed note', revision: 5 } } satisfies MemoryQuery;
   const saved = await owner(query, new AbortController().signal);
   expect(saved).toMatchObject({ status: 'ready', memoryReceipt: { origin: query.origin, revision: 6,
     changes: [expect.objectContaining({ scope: { kind: 'thread', id: 'child' } })] } });
@@ -74,7 +74,7 @@ it('child ordinary memory resolves self, preserves shared scopes and reconciles 
   expect(await read({ action: 'read', scope: 'currentThread' })).toMatchObject({ status: 'ready', notes: [expect.objectContaining({ content: 'Newer child user edit' })] });
   expect(await owner({ ...query, origin: 'run:child-run:stale:node:save' }, new AbortController().signal)).toMatchObject({ status: 'rejected' });
   const cancelled = new AbortController(); cancelled.abort();
-  expect(await owner({ ...query, origin: 'run:child-run:cancelled:node:save', arguments: { ...query.arguments!, revision: 7 } }, cancelled.signal)).toMatchObject({ status: 'unknown' });
+  expect(await owner({ ...query, origin: 'run:child-run:cancelled:node:save', arguments: { ...query.arguments, revision: 7 } }, cancelled.signal)).toMatchObject({ status: 'unknown' });
   expect(storage.writes()).toBe(writes);
 });
 

@@ -2,7 +2,7 @@ import React, { act } from 'react';
 import { createRoot, type Root } from 'react-dom/client';
 import { parseHTML } from 'linkedom';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
-import type { Followup } from '@varin/protocol';
+import type { Followup, FollowupOccurrence, PluginEventSource } from '@varin/protocol';
 import type { ThreadFollowupsAPI, ThreadSummary, ExternalConversation } from '@varin/application-client';
 import { ArrangementSourceRoutes } from './ArrangementSourceRoutes';
 const state = vi.hoisted(() => ({ host: 1, threads: [] as ThreadSummary[], external: [] as ExternalConversation[], readExternal: vi.fn() }));
@@ -58,6 +58,30 @@ it('requires explicit user-input selection and exact sender before granting user
   expect(container.textContent).toContain('account (account), object (conversation)');
   await edit('Exact sender ID', 'sender:me'); await click('Save object link');
   expect(putSourceRoute.mock.calls[0]![0].route).toMatchObject({ userInput: true, senderId: 'sender:me' });
+});
+it('uses accepted object and sender identities from this watch while leaving user input opt-in', async () => {
+  const original: FollowupOccurrence = { id: 'original', generation: 2, accepted_cursor: 2, trigger_cursor: 1,
+    state: 'completed', hold_reason: null, evidence: { kind: 'plugin_events', event_ids: ['event'], received_at_ms: 100 }, delivery: null };
+  const source = (item.trigger as { source: PluginEventSource }).source;
+  const received = { source: { source, objectId: 'issue:42', senderId: 'stable-sender' }, content: { senderId: 'display-name' } };
+  const occurrence = vi.fn<ThreadFollowupsAPI['occurrence']>().mockResolvedValue({ occurrence: original, facts: [], events: [
+    received, received, { source: { source: { ...source, accountId: 'another-account' }, objectId: 'foreign', senderId: 'outsider' } },
+  ] });
+  await render({ item: { ...item, occurrence: original }, api: { ...props.api, occurrence } });
+  await click('Choose from the latest occurrence');
+  expect(occurrence).toHaveBeenCalledWith(identity, 'watch', original.id, expect.any(AbortSignal));
+  expect(container.textContent).not.toContain('foreign');
+  await click('issue:42 · stable-sender');
+  expect(field('Exact source object ID').value).toBe('issue:42');
+  expect(putSourceRoute).not.toHaveBeenCalled();
+  await edit('Linked conversation or task', JSON.stringify(['task', 'main']));
+  await click('Save object link');
+  expect(putSourceRoute.mock.calls[0]![0].route).toMatchObject({ objectId: 'issue:42', userInput: false, senderId: null });
+  const checkbox = container.querySelector<HTMLInputElement>('input[type="checkbox"]')!;
+  await act(async () => { checkbox.checked = true; checkbox.dispatchEvent(new window.Event('click', { bubbles: true })); });
+  expect(field('Exact sender ID').value).toBe('stable-sender');
+  await click('Save object link');
+  expect(putSourceRoute.mock.calls[1]![0].route).toMatchObject({ objectId: 'issue:42', userInput: true, senderId: 'stable-sender' });
 });
 it('retains known routes after read failure and blocks vanished target until explicitly repaired', async () => {
   await render(); await edit('Exact source object ID', 'object'); await edit('Linked conversation or task', JSON.stringify(['task', 'main']));

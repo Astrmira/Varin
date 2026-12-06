@@ -35,6 +35,24 @@ test('treats missing update feed (404) as no update available', async () => {
   assert.equal(result.nextVersion, '1.15.0');
 });
 
+test('surfaces DNS and manifest parsing failures instead of claiming the app is up to date', async () => {
+  for (const message of ['getaddrinfo ENOTFOUND github.com', 'Could not parse latest-linux.yml']) {
+    await assert.rejects(checkForDesktopUpdate({
+      autoUpdater: { checkForUpdates: async () => { throw new Error(message); } },
+      currentVersion: '1.0.0', pendingUpdate: null, compareVersions,
+    }), /Unable to check for updates/);
+  }
+});
+
+test('does not offer an update that the native updater declined', async () => {
+  const result = await checkForDesktopUpdate({
+    autoUpdater: { checkForUpdates: async () => ({ updateInfo: { version: '2.0.0' }, isUpdateAvailable: false }) },
+    currentVersion: '1.0.0', pendingUpdate: null, compareVersions,
+  });
+  assert.equal(result.available, false);
+  assert.equal(result.pendingUpdate, null);
+});
+
 test('authoritative no-update result clears pending update', async () => {
   const result = await checkForDesktopUpdate({
     autoUpdater: { checkForUpdates: async () => ({ updateInfo: { version: '1.0.0' } }) },

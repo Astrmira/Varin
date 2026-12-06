@@ -517,6 +517,8 @@ export interface ThreadSnapshot {
   /** Original Catalog terminal failure for the displayed Run; never inferred from missing output. */
   runFailure?: import('@varin/protocol').RunFailure | null;
   history: ThreadHistoryItem[];
+  /** Presentation updates keyed by retained assistant history item, with no repeated body. */
+  historyPresentations?: Record<string, import('@varin/protocol').ModelPresentation>;
   historyPage: Pick<ThreadHistoryPage, 'head' | 'previous'> & { afterHeadId?: string };
   inputs: QueuedInput[];
   operations: Operation[];
@@ -630,6 +632,14 @@ export interface ThreadAttachmentUpload {
 export interface ThreadAttachmentsAPI {
   upload(identity: ThreadIdentity, request: ThreadAttachmentUpload, signal?: AbortSignal): Promise<import('@varin/protocol').Attachment>;
   read(identity: ThreadIdentity, request: { ref: string }, signal?: AbortSignal): Promise<Blob>;
+  preview?(identity: ThreadIdentity, request: { ref: string }, signal?: AbortSignal): Promise<Blob>;
+}
+
+export interface ThreadExtensionEffectsAPI {
+  rule(operationId: string, signal?: AbortSignal): Promise<import('@varin/protocol').DeferredEffectRuleState | null>;
+  setRule(operationId: string, enabled: boolean, expectedRevision?: number): Promise<import('@varin/protocol').DeferredEffectRuleState>;
+  reconcile(operationId: string, signal?: AbortSignal): Promise<Operation>;
+  retry(operationId: string): Promise<{ operationId: string }>;
 }
 export interface ThreadsAPI {
   sessionOwner?(): Promise<import('./transport/runtime-switch.js').HostSessionOwner | null>;
@@ -683,6 +693,8 @@ export interface ThreadsAPI {
   sendInputNow(inputId: string, expectedRevision: number, expectedRunId: string): Promise<QueuedInput>;
   /** Read one original-holder media chunk; the expected reference is identity, never authority. */
   mediaRead(input: ThreadIdentity & Omit<MediaReadParams, 'threadId' | 'branchId'>, signal?: AbortSignal): Promise<MediaReadChunk>;
+  mediaContent?(input: ThreadIdentity & Omit<MediaReadParams, 'threadId' | 'branchId' | 'chunkIndex'>
+    & { representation: 'preview' | 'original' }, signal?: AbortSignal): Promise<Blob | null>;
   historyPage(identity: ThreadIdentity, cursor: { headId: string; beforeId?: string; limit?: number }, signal?: AbortSignal): Promise<ThreadHistoryPage>;
   historyRuns(identity: ThreadIdentity, cursor: { headId: string | null }, signal?: AbortSignal): Promise<ThreadHistoryRuns>;
   conversationTree(identity: ThreadIdentity, signal?: AbortSignal): Promise<ThreadConversationTree>;
@@ -694,7 +706,7 @@ export interface ThreadsAPI {
   inspectMany(threadIds: readonly string[], signal?: AbortSignal): Promise<ThreadSummary[]>;
   /** Update the live SSE subscription without dropping in-flight provider deltas. Null selects all authorized progress. */
   updateObservationInterests?(input: { observationId: string; threadIds: readonly string[] | null }, signal?: AbortSignal): Promise<void>;
-  snapshot(identity: ThreadIdentity, signal?: AbortSignal, options?: { afterHeadId?: string }): Promise<ThreadSnapshot>;
+  snapshot(identity: ThreadIdentity, signal?: AbortSignal, options?: { afterHeadId?: string; refreshHistoryPresentations?: boolean }): Promise<ThreadSnapshot>;
   contextInspection(identity: ThreadIdentity, cursor: { headId: string | null }, signal?: AbortSignal): Promise<ThreadContextInspection>;
   /** Original execution usage on this branch, excluding child Threads and standalone utility work. */
   usage(identity: ThreadIdentity, signal?: AbortSignal): Promise<import('@varin/protocol').ThreadUsage>;
@@ -709,6 +721,7 @@ export interface ThreadsAPI {
   operation(operationId: string): Promise<Operation>;
   toolCalls(operationId: string, signal?: AbortSignal): Promise<import('@varin/protocol').OperationCallSummary[]>;
   cancelOperation(operationId: string): Promise<OperationCancellationReceipt>;
+  extensionEffects?: ThreadExtensionEffectsAPI;
   retrievalTrace(operationId: string, cursor?: { headId: string; beforeId: string }, signal?: AbortSignal): Promise<ThreadRetrievalTrace>;
   retrievalFileTarget(operationId: string, itemId: string, path: string, signal?: AbortSignal): Promise<ThreadFileTarget>;
   decidePermission(input: ThreadIdentity & { operationId: string; permissionId: string; decision: 'allow_once' | 'allow_always' | 'deny' }): Promise<Operation>;

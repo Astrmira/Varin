@@ -16,13 +16,14 @@ const navigationEvents = new Set<VarinDesktopEvent>([
   'varin:open-thread',
   'varin:open-draft-thread',
   'varin:plugin-install-link',
+  'varin:connect-pairing-link',
 ]);
 const pendingNavigation = new Map<VarinDesktopEvent, unknown[]>();
 const subscribedNavigation = new Set<VarinDesktopEvent>();
 let domNavigationReady = false;
 
 const isLegacyDomNavigation = (event: VarinDesktopEvent): boolean =>
-  domNavigationReady && event !== 'varin:plugin-install-link' && !subscribedNavigation.has(event);
+  domNavigationReady && event !== 'varin:plugin-install-link' && event !== 'varin:connect-pairing-link' && !subscribedNavigation.has(event);
 
 const dispatchDomEvent = (event: VarinDesktopEvent, detail: unknown): void => {
   const domEvent = detail === undefined ? new Event(event) : new CustomEvent(event, { detail });

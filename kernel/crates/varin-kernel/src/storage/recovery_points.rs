@@ -1010,7 +1010,7 @@ mod tests {
                 .unwrap();
             let state = self.storage.capture_file_state(&resource).unwrap();
             let read_version = read_version(&self.root_id, path, &state).unwrap();
-            let mutation = TextMutation::Write(FileWriteArgs { source_format:None,target_format:None,
+            let mutation = TextMutation::Write(FileWriteArgs {use_latest_observation: false,  source_format:None,target_format:None,
                 mode: None,
                 path: path.into(),
                 content: text.into(),

@@ -5,9 +5,13 @@ description: Connectez les appareils associés via un relais disponible chiffré
 
 # Relais privé
 
-Prérequis de déploiement : Varin ne fournit aucun service de relais ni aucun point de terminaison par défaut. Définissez `VARIN_RELAY_URL` sur le serveur avec un relais `ws://` ou `wss://` que vous exploitez ou auquel vous faites confiance ; d’ici là, **Partout** n’est pas disponible et le serveur ne se connecte jamais à un relais. L’association et le chiffrement décrits ci-dessous s’appliquent une fois ce relais configuré et joignable.
+Si votre version propose un relais communautaire, vous pouvez l’activer dans les paramètres d’accès à distance ou lors de l’ajout d’un appareil, après avoir accepté les conditions d’utilisation. Il est désactivé par défaut.
+
+Construisez le nœud avec `bun scripts/build-relay.mjs` ou `Dockerfile.relay`. Dans les paramètres d’accès à distance du Host, ajoutez l’adresse WSS du nœud ou le catalogue HTTPS et le code d’accès configuré. Les appareils associés peuvent changer de nœud.
 
 Le relais privé Varin (Private Relay) permet à vos appareils associés de joindre votre serveur depuis n’importe où — réseau cellulaire, Wi-Fi de café, autre ville — sans ouvrir de ports, sans configurer de tunnel et sans exposer votre machine à internet. Une fois le relais du serveur configuré et disponible, associez un appareil avec **Partout** dans [Connecter un appareil](/fr/connect-devices/) pour l’utiliser.
+
+Utilisez une adresse `wss://` pour le nœud. Le certificat TLS doit être approuvé par l’appareil qui se connecte et correspondre au nom d’hôte ou à l’adresse IP publique de l’URL.
 
 ## Comment ça marche
 

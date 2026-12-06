@@ -9,10 +9,8 @@ use varin_runtime::execution::*;
 use varin_runtime::supervisor::RunStart;
 use varin_runtime::{Effect, Outcome, RunState};
 
-#[path = "../../varin-runtime/tests/fixtures/input_admission.rs"]
-mod admission;
-#[path = "../../varin-runtime/tests/fixtures/child_dispatch.rs"]
-mod dispatch;
+use crate::test_fixtures::input_admission as admission;
+use crate::test_fixtures::child_dispatch as dispatch;
 use admission::InputAdmission;
 
 const THREAD: &str = "thread:contracts";

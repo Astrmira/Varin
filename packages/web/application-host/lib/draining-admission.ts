@@ -15,7 +15,7 @@ const threadReads = new Set([
   'tree', 'tree/preview', 'recovery/source', 'navigation/receipt', 'tools/inspect', 'policy/inspect',
   'attention', 'list', 'models', 'usage', 'context/inspect', 'snapshot', 'history/page', 'history/runs',
   'history/run-preview', 'history/usage', 'run', 'operation', 'events', 'operation/calls',
-  'operation/retrieval-trace', 'operation/retrieval-file',
+  'operation/retrieval-trace', 'operation/retrieval-file', 'operation/effect-rule',
 ]);
 const threadStops = new Set([
   'computer/stop', 'research/cancel', 'context/cancel', 'child/cancel', 'child/wait/cancel', 'tree/cancel',

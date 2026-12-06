@@ -18,7 +18,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { createRequire } from 'node:module';
-import type { VarinAgentPolicyInput } from '@varin/extension-contract';
+import type { VarinAgentPolicyDecision, VarinAgentPolicyInput } from '@varin/extension-contract';
 import { ApplicationExtensionRuntime } from '@varin/extension-host';
 import { createAgentPolicy } from './agent-policy.js';
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it } from 'vitest';
@@ -161,7 +161,7 @@ async function fixture(reply: (request: RecordedRequest, index: number) => void 
   // A separately selected child model is a distinct execution binding on the same account.
   const retrievalConfiguration = { ...configuration, model: retrievalModel.modelId, configurationGeneration: 2 };
   let projectId = 'child-review-project'; let trusted = true;
-  async function openHost(options: { context?: (original: ContextPreparer) => ContextPreparer; collaboration?: boolean; sourceGrantScopes?: string[]; policyExample?: boolean; plans?: boolean; structure?:boolean; freshModelOwners?: boolean; external?: boolean; managedFactory?:(kernel:import('./kernel-client.js').KernelClient)=>ManagedRemoteTargetRegistry } = {}) {
+  async function openHost(options: { context?: (original: ContextPreparer) => ContextPreparer; collaboration?: boolean; sourceGrantScopes?: string[]; policyExample?: boolean; policyDecision?: (input: VarinAgentPolicyInput) => VarinAgentPolicyDecision | undefined; plans?: boolean; structure?:boolean; freshModelOwners?: boolean; external?: boolean; managedFactory?:(kernel:import('./kernel-client.js').KernelClient)=>ManagedRemoteTargetRegistry } = {}) {
     let kernelProcess: ChildProcess | undefined;
     const kernel = createKernelClient({ hostId: 'child-review-host', storageRoot: root, buildVersion,
       kernelPath, allowCargoDevRunner: false, spawnProcess: ((command, args, options) => { kernelProcess = spawn(command, args ?? [], options ?? {}); return kernelProcess; }) as typeof spawn });
@@ -273,7 +273,7 @@ async function fixture(reply: (request: RecordedRequest, index: number) => void 
       const lease = await createAgentPolicy(extensions)({ threadId, projectId, ...(requiredBinding ? { requiredBinding } : {}) }, signal);
       return lease && { ...lease, decide: async (input, signal) => {
         policyDecisions.push(structuredClone(input));
-        const decision = await lease.decide(input, signal);
+        const decision = options.policyDecision?.(input) ?? await lease.decide(input, signal);
         firstPolicyDecision.release();
         return decision;
       } };
@@ -445,29 +445,29 @@ function soleFamilyPeer(body: Record<string, unknown>) {
   expect(peer.agentId).not.toBe(content.page.current.agentId);
   return peer;
 }
-/** Completion reports share message ingress with explicit sends, but keep their
- * own original execution actor. An ordinary parent receives them passively. */
-async function queuedCompletionReport(h: FixtureHost, parent: ThreadIdentity, child: import('./protocol.generated.js').ChildTask) {
+/** A finished child notifies its original requester in a new input boundary. */
+async function deliveredCompletionReport(h: FixtureHost, parent: ThreadIdentity, child: import('./protocol.generated.js').ChildTask) {
   const executions = await h.runtime.childExecutions(child.operation_id);
   expect(executions).toHaveLength(1);
   const execution = executions[0]!;
   expect(execution).toMatchObject({ child_operation_id: child.operation_id, trigger: { kind: 'dispatch' }, receipt: child.receipt, report: child.report });
   let messages: import('@varin/protocol').MessageSummary[] = [];
-  // Publishing the original report and admitting its notification are separate
-  // owner commits. Observe the notification before checking its queued state.
   await expect.poll(async () => {
     messages = (await h.api.messages!.list(parent, { direction: 'incoming' })).messages;
-    return messages.filter(message => message.actor.kind === 'agent_report').length;
-  }).toBe(1);
-  const report = messages.find(message => message.actor.kind === 'agent_report')!;
+    return messages.filter(message => message.actor.kind === 'agent_report' && message.actor.executionId === execution.execution_id)
+      .map(message => message.state);
+  }).toEqual(['delivered']);
+  const report = messages.find(message => message.actor.kind === 'agent_report' && message.actor.executionId === execution.execution_id)!;
   expect(report).toMatchObject({
     actor: { kind: 'agent_report', operationId: child.operation_id, executionId: execution.execution_id },
     senderThreadId: child.child_thread_id, senderBranchId: child.child_branch_id,
     targetThreadId: parent.threadId, targetBranchId: parent.branchId,
-    kind: 'inform', activation: { state: 'passive' }, replyWait: null, replyTo: null,
-    state: 'queued', deliveredRunId: null, deliveredCursor: null,
+    kind: 'request', activation: { state: 'bound' }, replyWait: null, replyTo: null,
+    state: 'delivered', deliveredRunId: expect.any(String), deliveredCursor: expect.any(Number),
   });
-  return { report, messages, execution };
+  const runId = report.deliveredRunId!;
+  await expect.poll(async () => (await h.runtime.run(runId)).state).toBe('completed');
+  return { report, messages, execution, runId };
 }
 /** Match provider-visible handles to retained native acceptances for Host assertions.
  * No model reference is ever passed to an internal durable-ID endpoint. */
@@ -821,7 +821,12 @@ it('two real send observations retain their original requests across Host restar
     assertPairing(body);
     if (isParent(body)) {
       if (++parentSteps === 1) complete(response, [tool('dispatch', { ...dispatch, tools: ['threads', 'send'] }, 'reply-observer-child')]);
-      else { ({ operationId } = await acceptedDispatch(h, body)); complete(response, [answer('Parent finished; explicit replies remain available', 'reply-parent-done')]); }
+      else if (parentSteps === 2) { ({ operationId } = await acceptedDispatch(h, body)); complete(response, [answer('Parent finished; explicit replies remain available', 'reply-parent-done')]); }
+      else {
+        expect(parentSteps).toBe(3);
+        expect(JSON.stringify(body.input)).toContain('Both original reply observations completed once');
+        complete(response, [answer('Received the completion report', 'reply-report')]);
+      }
     } else if (++childSteps === 1) complete(response, [tool('threads', { scope: 'history' }, 'reply-discovery')]);
     else if (childSteps === 2) {
       const parent = soleFamilyPeer(body);
@@ -888,7 +893,7 @@ it('two real send observations retain their original requests across Host restar
     expect(snapshot.history.filter(item => item.id === second.messageId)).toHaveLength(1);
     for (const message of requests) expect((await reopened.api.messages!.get(own, message.messageId)).replyWait).toMatchObject({ state: 'replied', delivered: true });
     const settled = await reopened.runtime.child(operationId);
-    const { report, messages, execution } = await queuedCompletionReport(reopened, identity, settled);
+    const { report, messages, execution, runId } = await deliveredCompletionReport(reopened, identity, settled);
     const expectedMessages = [...requests.map(message => message.messageId), report.messageId].sort();
     expect(messages.map(message => message.messageId).sort()).toEqual(expectedMessages);
     const outgoing = (await reopened.api.messages!.list(own, { direction: 'outgoing' })).messages;
@@ -897,9 +902,10 @@ it('two real send observations retain their original requests across Host restar
     const originalReport = await reopened.api.messages!.get(identity, report.messageId);
     expect(originalReport.text).toContain('Both original reply observations completed once');
     const parentBefore = await reopened.api.snapshot(identity);
-    expect(parentBefore.history.some(item => item.id === report.messageId)).toBe(false);
+    expect(runId).not.toBe(initial.run_id);
+    expect(parentBefore.history.filter(item => item.id === report.messageId)).toMatchObject([{ source: 'agent', run_id: runId }]);
     expect((await reopened.runtime.run(initial.run_id)).state).toBe('completed');
-    expect(parentSteps).toBe(2); expect(childSteps).toBe(3); expect(reopened.errors).toEqual([]);
+    expect(parentSteps).toBe(3); expect(childSteps).toBe(3); expect(reopened.errors).toEqual([]);
     await reopened.close();
     const recovered = await f.openHost();
     expect((await recovered.api.messages!.list(own, { direction: 'outgoing' })).messages).toEqual(outgoing);
@@ -912,12 +918,13 @@ it('two real send observations retain their original requests across Host restar
     expect((await recovered.runtime.childExecutions(operationId)).map(value => value.execution_id)).toEqual([execution.execution_id]);
     expect((await recovered.runtime.child(operationId)).receipt).toEqual(child.receipt);
     expect((await recovered.runtime.run(initial.run_id)).state).toBe('completed');
-    expect(parentSteps).toBe(2); expect(childSteps).toBe(3); expect(recovered.errors).toEqual([]);
+    expect(parentSteps).toBe(3); expect(childSteps).toBe(3); expect(recovered.errors).toEqual([]);
   } finally { release.release(); }
 }, 40_000);
 
-it('passive family messages keep Agent and User identities, do not reopen finished work, and arrive once in a natural later Run', async () => {
+it('passive family messages retain Agent and User identities and join the next completion-triggered Run once', async () => {
   const entered = gate(); const release = gate();
+  const messageSent = gate(); const finishChild = gate();
   let parentSteps = 0; let childSteps = 0; let operationId = ''; let agentMessageId = '';
   let discoveredParent = '';
   const f = await fixture(async ({ body, response }) => {
@@ -946,6 +953,8 @@ it('passive family messages keep Agent and User identities, do not reopen finish
       expect(original.owner).toBe('message');
       agentMessageId = (original.target as { messageId: string }).messageId;
       expect(agentMessageId).not.toBe(reference);
+      messageSent.release();
+      await finishChild.promise;
       complete(response, [answer('Child completed independently', 'message-child-done')]);
     }
   });
@@ -956,41 +965,43 @@ it('passive family messages keep Agent and User identities, do not reopen finish
     const original = await h.api.submit({ ...identity, key: 'message-input', expectedHead: null, text: 'Dispatch and finish; ordinary notifications need no response', model, source: prepared.source });
     await entered.promise; await expect.poll(async () => (await h.runtime.run(original.run_id)).state).toBe('completed');
     release.release();
-    await expect.poll(async () => (await h.runtime.child(operationId)).report?.outcome, { timeout: 10_000 }).toBe('succeeded');
+    await messageSent.promise;
     expect((await h.api.snapshot(identity)).thread.agent_code).toBe(discoveredParent);
     const child = await h.runtime.child(operationId);
     const childIdentity = { runtime: 'agent' as const, threadId: child.child_thread_id, branchId: child.child_branch_id };
     const userIntent = { key: 'same-user-message', kind: 'inform' as const, targetThreadId: identity.threadId, targetBranchId: identity.branchId, text: 'USER_FROM_CHILD_ORIGINAL' };
     const accepted = await h.api.messages!.send(childIdentity, userIntent);
     expect(await h.api.messages!.send(childIdentity, userIntent)).toEqual(accepted);
-    const { report, messages, execution } = await queuedCompletionReport(h, identity, child);
-    const expectedMessages = [agentMessageId, accepted.messageId, report.messageId].sort();
-    expect(messages.map(message => message.messageId).sort()).toEqual(expectedMessages);
+    const { messages } = await h.api.messages!.list(identity, { direction: 'incoming' });
+    expect(messages.map(message => message.messageId).sort()).toEqual([agentMessageId, accepted.messageId].sort());
     expect(messages.find(message => message.messageId === agentMessageId)).toMatchObject({ actor: { kind: 'agent', runId: child.receipt!.run_id }, kind: 'inform', activation: { state: 'passive' }, state: 'queued', deliveredRunId: null });
     expect(messages.find(message => message.messageId === accepted.messageId)).toMatchObject({ actor: { kind: 'user' }, kind: 'inform', activation: { state: 'passive' }, senderThreadId: child.child_thread_id, state: 'queued' });
+    expect(parentSteps).toBe(2);
+    finishChild.release();
+    await expect.poll(async () => (await h.runtime.child(operationId)).report?.outcome, { timeout: 10_000 }).toBe('succeeded');
+    const settled = await h.runtime.child(operationId);
+    const { report, execution, runId } = await deliveredCompletionReport(h, identity, settled);
     expect((await h.api.messages!.get(identity, report.messageId)).text).toContain('Child completed independently');
-    expect((await h.api.snapshot(identity)).history.some(item => item.id === report.messageId)).toBe(false);
-    expect(parentSteps).toBe(2); expect(childSteps).toBe(3); expect((await h.runtime.run(original.run_id)).state).toBe('completed');
+    expect((await h.runtime.run(original.run_id)).state).toBe('completed');
     const reply = await h.api.messages!.send(identity, { key: 'reply-to-original-agent', kind: 'inform', replyTo: agentMessageId, text: 'USER_REPLY_AFTER_CHILD_FINISHED' });
     expect(reply).toMatchObject({ targetThreadId: child.child_thread_id, targetBranchId: child.child_branch_id, actor: { kind: 'user' } });
-    const next = await h.api.enqueue({ ...identity, key: 'natural-new-parent-run', mode: 'boundary', text: 'Now process retained information' });
-    expect(next.run_id).not.toBe(original.run_id);
-    await expect.poll(async () => (await h.runtime.run(next.run_id)).state, { timeout: 10_000 }).toBe('completed');
+    const expectedMessages = [agentMessageId, accepted.messageId, report.messageId].sort();
+    expect(runId).not.toBe(original.run_id);
     const history = (await h.api.snapshot(identity)).history;
-    expect(history.filter(item => item.id === agentMessageId)).toMatchObject([{ source: 'agent', run_id: next.run_id }]);
-    expect(history.filter(item => item.id === accepted.messageId)).toMatchObject([{ source: 'user', run_id: next.run_id }]);
-    expect(history.filter(item => item.id === report.messageId)).toMatchObject([{ source: 'agent', run_id: next.run_id,
+    expect(history.filter(item => item.id === agentMessageId)).toMatchObject([{ source: 'agent', run_id: runId }]);
+    expect(history.filter(item => item.id === accepted.messageId)).toMatchObject([{ source: 'user', run_id: runId }]);
+    expect(history.filter(item => item.id === report.messageId)).toMatchObject([{ source: 'agent', run_id: runId,
       content: { provenance: { kind: 'agent_message', thread_id: child.child_thread_id }, content: { kind: 'output', output: {
-        data: { kind: 'child_report', operationId, executionId: execution.execution_id, report: child.report },
+        data: { kind: 'child_report', operationId, executionId: execution.execution_id, report: settled.report },
       } } },
     }]);
     const deliveredReport = await h.api.messages!.get(identity, report.messageId);
-    expect(deliveredReport).toMatchObject({ actor: report.actor, kind: 'inform', activation: { state: 'passive' }, state: 'delivered', deliveredRunId: next.run_id });
+    expect(deliveredReport).toMatchObject(report);
     expect((await h.api.messages!.list(identity, { direction: 'incoming' })).messages.map(message => message.messageId).sort()).toEqual(expectedMessages);
     expect((await h.api.messages!.get(childIdentity, reply.messageId)).state).toBe('queued');
     await h.close(); const reopened = await f.openHost();
     expect(await reopened.api.messages!.send(childIdentity, userIntent)).toEqual(accepted);
-    expect((await reopened.api.messages!.get(identity, agentMessageId)).deliveredRunId).toBe(next.run_id);
+    expect((await reopened.api.messages!.get(identity, agentMessageId)).deliveredRunId).toBe(runId);
     expect(await reopened.api.messages!.get(identity, report.messageId)).toEqual(deliveredReport);
     expect((await reopened.api.messages!.list(identity, { direction: 'incoming' })).messages.map(message => message.messageId).sort()).toEqual(expectedMessages);
     const recoveredHistory = (await reopened.api.snapshot(identity)).history;
@@ -999,7 +1010,7 @@ it('passive family messages keep Agent and User identities, do not reopen finish
     expect((await reopened.runtime.child(operationId)).receipt).toEqual(child.receipt);
     expect((await reopened.runtime.childExecutions(operationId)).map(value => value.execution_id)).toEqual([execution.execution_id]);
     expect(parentSteps).toBe(3); expect(childSteps).toBe(3); expect(reopened.errors).toEqual([]);
-  } finally { release.release(); }
+  } finally { release.release(); finishChild.release(); }
 }, 30_000);
 
 it('selected read-only child owns its ordinary notes and plan through real Host owners and public plan consumers', async () => {
@@ -2341,17 +2352,15 @@ for (const family of ['openai-responses', 'anthropic-messages'] as const) {
 
 
 it('combined recovery reconciles a lost memory receipt while resuming an accepted child without replaying parent or notes', async () => {
-  let parentSteps = 0; let childSteps = 0; let operationId = '', executionRef = '';
-  let observeRecovered = false; let recoveryWaitSent = false;
+  let parentSteps = 0; let childSteps = 0; let operationId = '';
   const f = await fixture(async ({ body, response }) => {
     assertPairing(body);
     if (!isParent(body)) { childSteps++; complete(response, [answer('COMBINED_RECOVERED_CHILD', 'recovered-child')]); }
     else if (++parentSteps === 1) complete(response, [tool('dispatch', dispatch, 'recovery-dispatch')]);
     else if (parentSteps === 2) {
-      ({ operationId, executionRef } = await acceptedDispatch(h, body));
+      ({ operationId } = await acceptedDispatch(h, body));
       complete(response, [tool('memory', { action: 'save', scope: 'currentThread', content: 'COMBINED_COMMITTED_LOST_RECEIPT', revision: 0 }, 'recovery-memory-save')]);
-    } else if (observeRecovered && !recoveryWaitSent) { recoveryWaitSent = true; complete(response, [tool('wait_child', { target: executionRef }, 'recovery-observe-child')]); }
-    else complete(response, [answer('Recovery fixture parent final', `recovery-parent-${parentSteps}`)]);
+    } else complete(response, [answer('Recovery fixture parent final', `recovery-parent-${parentSteps}`)]);
   });
   const h = await f.openHost({ collaboration: false });
   h.memoryControl.dropMutationReply = true;
@@ -2360,7 +2369,7 @@ it('combined recovery reconciles a lost memory receipt while resuming an accepte
   prepared.source.tools = ['file_read'];
   const run = await h.api.submit({ ...identity, key: 'recovery-input', expectedHead: null, text: 'Dispatch then save a note', model, source: prepared.source });
   await expect.poll(async () => ['completed', 'failed'].includes((await h.runtime.run(run.run_id)).state)).toBe(true).catch(async error => {
-    console.error('Combined recovery admission state', { parentSteps, childSteps, operationId, executionRef, droppedMutationReplies: h.memoryControl.droppedMutationReplies, memoryActions: h.memoryQueries.map(query => query.action), run: await h.runtime.run(run.run_id), launch: await h.runtime.launch(run.run_id), children: await h.runtime.children(), errors: h.errors });
+    console.error('Combined recovery admission state', { parentSteps, childSteps, operationId, droppedMutationReplies: h.memoryControl.droppedMutationReplies, memoryActions: h.memoryQueries.map(query => query.action), run: await h.runtime.run(run.run_id), launch: await h.runtime.launch(run.run_id), children: await h.runtime.children(), errors: h.errors });
     throw error;
   });
   const child = await h.runtime.child(operationId);
@@ -2380,22 +2389,20 @@ it('combined recovery reconciles a lost memory receipt while resuming an accepte
   expect(result.unresolved).toEqual([]);
   await reopened.collaboration!.recover(); await reopened.adapter.recover();
   await expect.poll(async () => (await reopened.runtime.child(operationId)).report?.outcome).toBe('succeeded');
-  expect(parentSteps).toBe(parentRequests); expect(childSteps).toBe(1); expect(noteWrites).toBe(0);
+  const { report, runId } = await deliveredCompletionReport(reopened, identity, await reopened.runtime.child(operationId));
+  expect(runId).not.toBe(run.run_id);
+  expect(parentSteps).toBe(parentRequests + 1); expect(childSteps).toBe(1); expect(noteWrites).toBe(0);
   expect(await reopened.personalization.catalog()).toEqual(before);
   expect(await reopened.personalization.mutationReceipt(noteQuery.origin!)).toMatchObject({ revision: 1 });
   expect(reopened.memoryQueries.some(query => query.action === 'receipt' && query.origin === noteQuery.origin)).toBe(true);
   expect(reopened.memoryQueries.some(query => query.action === 'tool' && query.arguments?.action === 'save')).toBe(false);
   await reopened.runtime.reconcileMemory(run.run_id); await reopened.collaboration!.recover(); await reopened.adapter.recover();
-  expect(noteWrites).toBe(0); expect(parentSteps).toBe(parentRequests); expect(childSteps).toBe(1);
-  observeRecovered = true;
-  const next = await reopened.api.submit({ ...identity, key: 'recovery-next', expectedHead: (await reopened.api.snapshot(identity)).historyPage.head, text: 'Continue with the recovered facts', model });
-  try { await expect.poll(async () => (await reopened.runtime.run(next.run_id)).state).toBe('completed'); }
-  catch (error) { console.error('Recovered continuation failed', await reopened.runtime.run(next.run_id), await reopened.runtime.launch(next.run_id), reopened.errors); throw error; }
+  expect(noteWrites).toBe(0); expect(parentSteps).toBe(parentRequests + 1); expect(childSteps).toBe(1);
   const finalBody = f.requests.filter(value => isParent(value.body)).at(-1)!.body;
   expect(JSON.stringify(finalBody)).toContain('COMBINED_RECOVERED_CHILD');
   expect(JSON.stringify(finalBody)).toContain('COMBINED_COMMITTED_LOST_RECEIPT');
   expect(JSON.stringify(finalBody)).toContain('COMBINED_INTERVENING_UI');
-  expect((await reopened.api.snapshot(identity)).history.filter(item => item.source === 'agent')).toHaveLength(1);
+  expect((await reopened.api.snapshot(identity)).history.filter(item => item.source === 'agent')).toMatchObject([{ id: report.messageId, run_id: runId }]);
   expect(noteWrites).toBe(0); expect(childSteps).toBe(1);
 }, 30_000);
 
@@ -2716,22 +2723,42 @@ it('installed collaboration policy reopens its pending Wait without duplicating 
 it('cancelling a policy child observation resumes from the real cancellation fact while the child remains independent', async ({ signal }) => {
   const entered = gate(); const release = gate();
   let parentSteps = 0; let childSteps = 0;
+  let originalRunId: string | undefined;
   const f = await fixture(({ body, response }) => {
     assertPairing(body);
     if (isParent(body)) {
-      parentSteps++;
-      expect(JSON.stringify(body)).toContain('The observation wait was cancelled. The child task was not cancelled.');
-      expect(JSON.stringify(body)).not.toContain('POLICY_CHILD_FINISHED_LATER');
-      complete(response, [answer('Observation cancelled; the child is still running', 'policy-cancelled-observation')]);
+      if (++parentSteps === 1) {
+        expect(JSON.stringify(body)).toContain('The observation wait was cancelled. The child task was not cancelled.');
+        expect(JSON.stringify(body)).not.toContain('POLICY_CHILD_FINISHED_LATER');
+        complete(response, [answer('Observation cancelled; the child is still running', 'policy-cancelled-observation')]);
+      } else {
+        expect(parentSteps).toBe(2);
+        expect(JSON.stringify(body.input)).toContain('POLICY_CHILD_FINISHED_LATER');
+        complete(response, [answer('Received the independent child report', 'policy-later-report')]);
+      }
     } else { childSteps++; complete(response, [answer('POLICY_CHILD_FINISHED_LATER', 'policy-independent-child')]); }
   });
-  const h = await f.openHost({ policyExample: true, context: original => blockChild(original, entered, release) });
+  const h = await f.openHost({
+    policyExample: true,
+    context: original => blockChild(original, entered, release),
+    policyDecision: input => {
+      if (!originalRunId || input.view.run_id === originalRunId) return undefined;
+      // Report activations inherit the original policy. Acknowledge the report
+      // directly here so the example does not delegate a second child.
+      if (input.event.kind === 'started' || input.event.kind === 'input_delivered') {
+        return { action: { kind: 'request_model' }, state: null };
+      }
+      expect(input.event).toMatchObject({ kind: 'model_completed', reason: 'stop', tool_calls: 0 });
+      return { action: { kind: 'complete' }, state: null };
+    },
+  });
   try {
     const identity = await h.api.create('policy-child-cancel-observation');
     await h.selectParentPolicy(identity.threadId);
     const prepared = await h.api.prepareSource({ ...identity, key: 'fixed', resourceOwner: { kind: 'local' as const }, workspaceId: (await h.documents.resolveWorkspace({ path: f.workspace })).workspaceId, content: { mode: 'saved-files' }, captureScopes: [], mode: 'fixed_branch' });
     prepared.source.tools = ['file_read'];
     const receipt = await h.api.submit({ ...identity, key: 'input', expectedHead: null, text: 'Delegate and observe', model, source: prepared.source });
+    originalRunId = receipt.run_id;
     await expectPolicyChildAdmission(h, receipt.run_id, signal);
     await entered.promise;
     await expect.poll(async () => (await h.runtime.run(receipt.run_id)).waiting_on, { timeout: 10_000 }).toMatch(/^child-wait:/);
@@ -2747,10 +2774,17 @@ it('cancelling a policy child observation resumes from the real cancellation fac
     expect(history.filter(item => JSON.stringify(item.content).includes('The observation wait was cancelled.'))).toHaveLength(1);
     release.release();
     await expect.poll(async () => (await h.runtime.child(child.operation_id)).report?.outcome, { timeout: 10_000 }).toBe('succeeded');
-    expect((await h.runtime.readChildReport(child.operation_id, (await h.runtime.child(child.operation_id)).report!.history_ids.at(-1)!)).text).toBe('POLICY_CHILD_FINISHED_LATER');
-    expect((await h.api.snapshot(identity)).history).toEqual(history);
+    const finished = await h.runtime.child(child.operation_id);
+    expect((await h.runtime.readChildReport(child.operation_id, finished.report!.history_ids.at(-1)!)).text).toBe('POLICY_CHILD_FINISHED_LATER');
+    const { report, runId } = await deliveredCompletionReport(h, identity, finished);
+    expect(runId).not.toBe(receipt.run_id);
+    const finalHistory = (await h.api.snapshot(identity)).history;
+    expect(finalHistory.slice(0, history.length)).toEqual(history);
+    expect(finalHistory.filter(item => item.id === report.messageId)).toMatchObject([{ run_id: runId, source: 'agent' }]);
     expect(await durableRequests(f.root, receipt.run_id)).toHaveLength(1);
-    expect(parentSteps).toBe(1); expect(childSteps).toBe(1); expect(h.errors.map(String)).toEqual([]);
+    expect(await durableRequests(f.root, finished.receipt!.run_id)).toHaveLength(1);
+    expect(await h.runtime.children()).toHaveLength(1);
+    expect(parentSteps).toBe(2); expect(childSteps).toBe(1); expect(h.errors.map(String)).toEqual([]);
   } finally { release.release(); }
 }, 30_000);
 

@@ -19,6 +19,7 @@ type UpdateState = {
   downloading: boolean;
   downloaded: boolean;
   restarting: boolean;
+  preparing: boolean;
   info: UpdateInfo | null;
   progress: UpdateProgress | null;
   error: string | null;
@@ -35,7 +36,7 @@ interface UpdateStore extends UpdateState {
   reset: () => void;
 }
 
-type ClientRuntime = 'desktop' | 'web' | 'mobile';
+type ClientRuntime = 'web' | 'mobile';
 
 function detectArch(): 'arm64' | 'x64' | 'unknown' {
   const electronArch = typeof window !== 'undefined'
@@ -70,11 +71,6 @@ function mapRuntimeParams(runtime: ClientRuntime): URLSearchParams {
   const params = new URLSearchParams();
   params.set('arch', detectArch());
   params.set('platform', detectPlatform());
-  if (runtime === 'desktop') {
-    params.set('appType', 'desktop-electron');
-    return params;
-  }
-
   if (runtime === 'mobile') {
     params.set('appType', 'mobile-capacitor');
     return params;
@@ -137,6 +133,7 @@ const initialState: UpdateState = {
   downloading: false,
   downloaded: false,
   restarting: false,
+  preparing: false,
   info: null,
   progress: null,
   error: null,
@@ -145,113 +142,59 @@ const initialState: UpdateState = {
   nextCheckInSec: null,
 };
 
+let updateCheck: { promise: Promise<number | null>; manual: boolean } | null = null;
+
 export const useUpdateStore = create<UpdateStore>()((set, get) => ({
   ...initialState,
 
   checkForUpdates: async (options) => {
-    if (options?.automatic === true && !usePreferencesStore.getState().settingsAutoUpdateChecksEnabled) {
-      return null;
-    }
+    const manual = options?.automatic !== true;
+    if (!manual && !usePreferencesStore.getState().settingsAutoUpdateChecksEnabled) return null;
 
     const runtime = detectRuntimeType();
-    if (!runtime) return null;
+    if (!runtime || get().downloading || get().restarting) return null;
+    if (updateCheck) {
+      updateCheck.manual ||= manual;
+      return updateCheck.promise;
+    }
 
-    set({ checking: true, error: null, runtimeType: runtime });
-
-    try {
-      let info: UpdateInfo | null = null;
-      let suggestedSec: number | null = null;
-
-      if (runtime === 'desktop') {
-        const appVersion = typeof __APP_VERSION__ !== 'undefined' ? __APP_VERSION__ : undefined;
-        const [desktopResult, apiResult] = await Promise.allSettled([
-          checkForDesktopUpdates(),
-          checkForWebUpdates('desktop', appVersion),
-        ]);
-        if (desktopResult.status === 'rejected') {
-          throw desktopResult.reason;
-        }
-        const desktopInfo = desktopResult.status === 'fulfilled' ? desktopResult.value : null;
-        suggestedSec = apiResult.status === 'fulfilled'
-          ? (apiResult.value?.nextSuggestedCheckInSec ?? null)
-          : null;
+    const appVersion = typeof __APP_VERSION__ !== 'undefined' ? __APP_VERSION__ : undefined;
+    const promise = (runtime === 'desktop' ? checkForDesktopUpdates()
+      : checkForWebUpdates(runtime, runtime === 'mobile' ? appVersion : undefined))
+      .then((info) => {
+        const suggestedSec = info?.nextSuggestedCheckInSec ?? null;
         set({
           checking: false,
-          available: desktopInfo?.available ?? false,
-          downloaded: desktopInfo?.downloaded === true,
-          info: desktopInfo,
+          available: info?.available ?? false,
+          downloaded: info?.downloaded === true,
+          info,
           lastChecked: Date.now(),
           nextCheckInSec: suggestedSec,
         });
-
         return suggestedSec;
-      } else if (runtime === 'web') {
-        info = await checkForWebUpdates('web');
-        suggestedSec = info?.nextSuggestedCheckInSec ?? null;
-      } else if (runtime === 'mobile') {
-        const appVersion = typeof __APP_VERSION__ !== 'undefined' ? __APP_VERSION__ : undefined;
-        info = await checkForWebUpdates('mobile', appVersion);
-        suggestedSec = info?.nextSuggestedCheckInSec ?? null;
-      }
+      })
+      .catch((error: unknown) => {
+        set({
+          checking: false,
+          error: updateCheck?.manual ? (error instanceof Error ? error.message : 'Failed to check for updates') : null,
+        });
+        return null;
+      })
+      .finally(() => { updateCheck = null; });
 
-      set({
-        checking: false,
-        available: info?.available ?? false,
-        info,
-        lastChecked: Date.now(),
-        nextCheckInSec: suggestedSec,
-      });
-      return suggestedSec;
-    } catch (error) {
-      set({
-        checking: false,
-        // Background polling should retry quietly; a manual check must surface
-        // the real failure instead of pretending the app is up to date.
-        error: options?.automatic
-          ? null
-          : (error instanceof Error ? error.message : 'Failed to check for updates'),
-      });
-      return null;
-    }
+    updateCheck = { promise, manual };
+    set({ checking: true, error: null, runtimeType: runtime });
+    return promise;
   },
 
   downloadUpdate: async () => {
-    const { available, runtimeType } = get();
+    const { available, checking, downloaded, downloading, info, restarting, runtimeType } = get();
+    if (runtimeType !== 'desktop' || !available || !info?.updateId || checking || downloaded || downloading || restarting) return;
 
-    // For web runtime, there's no download - user uses in-app update or CLI
-    if (runtimeType !== 'desktop' || !available) {
-      return;
-    }
-
-    set({ downloading: true, error: null, progress: null, restarting: false });
-
+    set({ downloading: true, error: null, progress: null });
     try {
-      const desktopInfo = await checkForDesktopUpdates();
-      if (!desktopInfo?.available) {
-        throw new Error('Update detected, but desktop package is not ready yet. Retry in a moment.');
-      }
-
-      set((state) => ({
-        downloaded: desktopInfo.downloaded === true,
-        info: state.info
-          ? {
-            ...state.info,
-            ...desktopInfo,
-            // Keep the richer sidecar-sourced changelog; desktopInfo.body is
-            // often the bare "See release notes at..." fallback from the
-            // updater and would otherwise clobber the nice changelog.
-            body: state.info.body || desktopInfo.body,
-            available: state.info.available,
-          }
-          : desktopInfo,
-      }));
-
-      const ok = await downloadDesktopUpdate((progress) => {
-        set({ progress });
-      });
-      if (!ok) {
-        throw new Error('Desktop update only works on Local instance');
-      }
+      const ok = await downloadDesktopUpdate(info.updateId, (progress) => set({ progress }));
+      if (!ok) throw new Error('Desktop update is unavailable in this window');
       set({ downloading: false, downloaded: true });
     } catch (error) {
       set({
@@ -262,29 +205,24 @@ export const useUpdateStore = create<UpdateStore>()((set, get) => ({
   },
 
   restartToUpdate: async () => {
-    const { downloaded, restarting, runtimeType } = get();
+    const { checking, downloaded, info, restarting, runtimeType } = get();
+    if (runtimeType !== 'desktop' || !info?.updateId || checking || !downloaded || restarting) return;
 
-    if (runtimeType !== 'desktop' || !downloaded || restarting) {
-      return;
-    }
-
-    set({ restarting: true, error: null });
-
+    set({ restarting: true, preparing: true, error: null });
     try {
-      const ok = await restartToApplyUpdate();
-      if (!ok) {
-        throw new Error('Desktop restart only works on Local instance');
-      }
+      const ok = await restartToApplyUpdate(info.updateId, () => set({ preparing: false }));
+      if (!ok) throw new Error('Desktop restart is unavailable in this window');
     } catch (error) {
       set({
         error: error instanceof Error ? error.message : 'Failed to restart',
         restarting: false,
+        preparing: false,
       });
     }
   },
 
   dismiss: () => {
-    set({ available: false, downloaded: false, info: null, restarting: false });
+    set({ available: false, downloaded: false, info: null, restarting: false, preparing: false });
   },
 
   reset: () => {

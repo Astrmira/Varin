@@ -74,7 +74,9 @@ export interface VarinIncomingEvent {
   attributes: JsonObject;
   content: OutputBody<IncomingMedia>;
   files?: VarinEventFile[];
-  echoOf?: { ownerHostId?: string; followupId: string; occurrenceId: string; operationId?: string };
+  echoOf?: { ownerHostId?: string } & (
+    { followupId: string; occurrenceId: string; operationId?: string }
+    | { followupId?: never; occurrenceId?: never; operationId: string });
   /** Opt-in complete state snapshot. Scope is source/account + object + sender + key.
    * sequence is the source's ordered safe integer (also on backfill), value names the
    * current state. Ordinary messages and independent facts must omit this field. */
@@ -148,7 +150,8 @@ export function parseVarinEventBatch(raw: unknown): VarinEventBatch {
     }
     if (event.echoOf !== undefined && (!object(event.echoOf) || !fields(event.echoOf, ['ownerHostId', 'followupId', 'occurrenceId', 'operationId'])
       || event.echoOf.ownerHostId !== undefined && !text(event.echoOf.ownerHostId)
-      || !text(event.echoOf.followupId) || !text(event.echoOf.occurrenceId)
+      || !(text(event.echoOf.followupId) && text(event.echoOf.occurrenceId)
+        || event.echoOf.followupId === undefined && event.echoOf.occurrenceId === undefined && text(event.echoOf.operationId))
       || event.echoOf.operationId !== undefined && !text(event.echoOf.operationId))) throw new Error('Invalid event echo reference');
   }
   return value as unknown as VarinEventBatch;

@@ -1,12 +1,13 @@
 import type { VarinExtensionCatalogSnapshot, VarinExtensionDiscoveryEntry, VarinExtensionPackageSource,
   VarinExtensionReleasePreview, VarinExtensionReleaseInstallRequest, VarinExtensionUpdateCheck } from '@varin/extension-contract';
 import { getRuntimeEndpointGeneration } from './transport/runtime-switch.js';
+import type { McpOfficialPreset } from './mcp-connections.js';
 export interface PluginCatalogSource { url: string; displayName?: string; enabled: boolean }
 export interface PluginCatalogState extends PluginCatalogSource {
   status: 'unloaded' | 'ready' | 'stale' | 'error'; updatedAt?: string; checkedAt?: string; error?: string;
 }
 export interface PluginDiscoveryEntry { key: string; entry: VarinExtensionDiscoveryEntry; catalogs: string[]; installed?: boolean }
-export interface PluginDiscoverySnapshot { hostId: string; hostLabel?: string; sources: PluginCatalogState[]; entries: PluginDiscoveryEntry[] }
+export interface PluginDiscoverySnapshot { hostId: string; hostLabel?: string; sources: PluginCatalogState[]; entries: PluginDiscoveryEntry[]; mcp?: McpOfficialPreset[] }
 export interface PluginInstalledResolution { hostId: string; extensionId?: string }
 export interface PluginCenterAPI {
   resolveInstalled(source: VarinExtensionPackageSource, extensionId?: string, signal?: AbortSignal): Promise<PluginInstalledResolution>;

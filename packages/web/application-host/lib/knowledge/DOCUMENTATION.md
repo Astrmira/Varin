@@ -37,8 +37,8 @@ Stores containing only file indexes acquire the revision record on their first m
 ## Bot memory storage boundary
 
 - [Host knowledge stores](host-stores.ts) own each lazy open, including the shared user store. They coalesce concurrent opens, drain in-flight opens at shutdown, and close a retiring scope before Bot file cleanup. Bot and Thread scope IDs map to filename-safe keys through [`owner-scope.ts`](owner-scope.ts). Vector reconciliation receives the original scope ID.
-- Memories carry original-source ranges (HistoryItem, event, or Run report + revision + UTF-16 offsets) and exact same-scope dependencies (`sources.memories`). Updates/retirement invalidate dependent accounts in the same transaction; `invalidAt` archives while `forgottenAt` excludes original spans and dependents from future model reads.
-- Organizer progress (`OrganizerProgress.workId`) references Catalog `MemoryWork` stages (the KnowledgeStore is not an inference scheduler). Covered/retired ranges exclude rediscovery; explicit selection preview/save uses [`../memory/thread-memory.ts`](../memory/thread-memory.ts) and [`../memory/thread-memory-routes.ts`](../memory/thread-memory-routes.ts). See [Bot background inference](../memory/DOCUMENTATION.md#bot-background-inference).
+- New Bot memories carry paragraph pointers and same-store predecessors. Legacy source ranges and dependency links remain readable for provenance. Archiving uses `invalidAt`; forgotten version chains are deleted and no longer eligible for retrieval.
+- Each branch has one organizer cursor in the Bot store. Destination stores commit local edits with an idempotent receipt. The Bot store advances the cursor and clears covered recall logs after all stores are committed. A rolling per-branch buffer limits unprocessed recall accounting without changing original history. The Catalog owns conversation memory settings, scheduling and frozen inference. See [Bot memory organization](../memory/DOCUMENTATION.md#organization-and-review).
 
 ## Native Thread plans (`plan-store.ts`)
 
@@ -50,3 +50,7 @@ Stores containing only file indexes acquire the revision record on their first m
 ## Verification
 
 Focused suites (`store.test.ts`, `store-persistence.test.ts`, `persistence.test.ts`, `store-process.test.ts`) exercise the native engine, checkpoint failure/retry, IPC batching, and process-kill recovery. See [development guide](../../../../../docs/development.md).
+
+## Bot understanding format
+
+The Bot, user and conversation stores upgrade older knowledge rows through an atomic writer transaction with a format marker. Organization stores the paragraph pointer, direct predecessors, origin and a per-store receipt. Explicit conflict records remain independently actionable. The most recent 100 organization reports retain active-count samples and audit details. The shared storage payload supplies existing content readers through the same KnowledgeStore. Derived content and applicability vectors can be rebuilt from the accepted rows. The current format removes 0.9.60 forgetting exclusions and review fields, deletes the marked chains, and keeps organizer cursors. Temporary forgetting records live with Bot-store progress and are removed with cursor advancement.

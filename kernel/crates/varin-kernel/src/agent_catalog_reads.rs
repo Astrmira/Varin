@@ -176,6 +176,7 @@ fn dispatch_read(
                     &p.branch_id,
                     limit,
                     p.after_head_id.as_deref(),
+                    p.refresh_history_presentations.unwrap_or_default(),
                     &cancel,
                 )
                 .map_err(domain)?;
@@ -485,21 +486,20 @@ fn dispatch_read(
             )?)
         }
         "runtime.bot.history.read" => {
+            let ids = params.get("itemIds").cloned().map(serde_json::from_value::<Vec<String>>).transpose()?;
             let p: BotHistoryReadParams = serde_json::from_value(params)?;
-            Ok(serde_json::to_value(
-                catalog
-                    .capture_bot_history_scoped(
+            let read = catalog.capture_bot_history_scoped(
                         &p.bot_id,
                         &p.thread_id,
                         &p.branch_id,
                         &p.head_id,
                         &p.item_id,
                         p.principal_id.map(|v| v.0),
-                    )
-                    .map_err(domain)?
-                    .load(&cancel)
-                    .map_err(domain)?,
-            )?)
+                    ).map_err(domain)?;
+            match ids {
+                Some(ids) => Ok(serde_json::to_value(read.load_many(&ids,&cancel).map_err(domain)?)?),
+                None => Ok(serde_json::to_value(read.load(&cancel).map_err(domain)?)?),
+            }
         }
         "runtime.bot.activity.read" => {
             let p: BotActivityParams = serde_json::from_value(params)?;

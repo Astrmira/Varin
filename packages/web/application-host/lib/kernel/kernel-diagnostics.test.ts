@@ -12,3 +12,17 @@ it('preserves split structured transport diagnostics and discards arbitrary stde
   read(line);
   expect(emit.mock.calls).toEqual([[diagnostic], [diagnostic]]);
 });
+
+it('projects model timings without accepting provider messages or arbitrary family identifiers', () => {
+  const emit = vi.fn();
+  const read = kernelDiagnosticReader(() => {}, emit);
+  const sample = { family: 'openai-completions', outcome: 'failed', durationMs: 240, firstOutputMs: 180, reason: 'http_429' };
+  const line = (value: object) => `[VarinModelObservation] ${JSON.stringify(value)}\n`;
+  const valid = line({ ...sample, body: 'private response' });
+  read(valid.slice(0, 33));
+  read(valid.slice(33));
+  read(line({ ...sample, reason: 'private provider error' }));
+  read(line({ ...sample, family: 'my-private-provider' }));
+  read(line({ ...sample, firstOutputMs: 250 }));
+  expect(emit.mock.calls).toEqual([[sample]]);
+});

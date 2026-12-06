@@ -72,9 +72,11 @@ export function Page({ title, description, scope, actions, wide, lead, children,
   </>;
 }
 export function PageHeader({ title, description, scope, actions, saved = true }: Pick<PageProps, 'title' | 'description' | 'scope' | 'actions' | 'saved'>) {
-  return <header className="sk-ph">
+  const { headerTitle } = useSettingsShell();
+  const titleInBar = typeof title === 'string' && title === headerTitle;
+  return <header className="sk-ph" data-title-in-bar={titleInBar || undefined}>
     <div className="sk-grow">
-      <h1>{title}</h1>
+      {!titleInBar && <h1>{title}</h1>}
       {description ? <p>{description}</p> : null}
       {scope}
     </div>
@@ -147,7 +149,7 @@ export function Row({ label, description, info, tag, lead, sub, dim, stack, item
   </div>;
 }
 
-export function LinkRow({ label, description, lead, end, onClick, item, soft, tag }: { label: React.ReactNode; description?: React.ReactNode; lead?: IconName; end?: React.ReactNode; onClick(): void; item?: string; soft?: boolean; tag?: React.ReactNode }) {
+export function LinkRow({ label, description, lead, end, onClick, item, soft, tag }: { label: React.ReactNode; description?: React.ReactNode; lead?: IconName; end?: React.ReactNode; onClick: React.MouseEventHandler<HTMLButtonElement>; item?: string; soft?: boolean; tag?: React.ReactNode }) {
   return <button type="button" data-settings-item={item} className={cn('sk-row link', soft && 'soft')} onClick={onClick}>
     {lead ? <span className="sk-lead-ic"><Ic name={lead} size="sm" /></span> : null}
     <div className="sk-rl">
@@ -299,14 +301,21 @@ export interface CatalogProps {
   items: React.ReactNode;
   foot?: React.ReactNode;
   detail: React.ReactNode;
+  detailTitle?: string;
   dock?: React.ReactNode;
   /** Selection key: changing it scrolls the detail to the top and replays its entrance. */
   detailKey?: string;
   wideDetail?: boolean;
   className?: string;
 }
-export function Catalog({ title, description, scope, headActions, filter, items, foot, detail, dock, detailKey, wideDetail, className }: CatalogProps) {
+export function Catalog({ title, description, scope, headActions, filter, items, foot, detail, detailTitle, dock, detailKey, wideDetail, className }: CatalogProps) {
   const shell = useSettingsShell();
+  const setCatalogTitle = shell.setCatalogTitle;
+  React.useLayoutEffect(() => {
+    if (detailTitle === undefined || !setCatalogTitle) return;
+    setCatalogTitle(detailTitle);
+    return () => setCatalogTitle(undefined);
+  }, [detailTitle, setCatalogTitle]);
   const scroller = React.useRef<HTMLDivElement>(null);
   const first = React.useRef(true);
   React.useLayoutEffect(() => {
@@ -348,9 +357,14 @@ export function Av({ children, style, className }: { children: React.ReactNode; 
 }
 
 export function ObjectHeader({ avatar, title, chips, sub, actions }: { avatar?: React.ReactNode; title: React.ReactNode; chips?: React.ReactNode; sub?: React.ReactNode; actions?: React.ReactNode }) {
+  const { headerTitle } = useSettingsShell();
+  const titleInBar = typeof title === 'string' && title === headerTitle;
   return <div className="sk-oh2">
     {avatar}
-    <div className="sk-ttl"><h1><span className="sk-name">{title}</span>{chips}</h1>{sub ? <div className="sk-sub">{sub}</div> : null}</div>
+    <div className="sk-ttl">
+      {titleInBar ? chips : <h1><span className="sk-name">{title}</span>{chips}</h1>}
+      {sub ? <div className="sk-sub">{sub}</div> : null}
+    </div>
     {actions ? <div className="sk-acts">{actions}</div> : null}
   </div>;
 }

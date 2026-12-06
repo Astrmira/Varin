@@ -1,107 +1,148 @@
 import crypto from 'node:crypto';
+import { mkdtemp, rm } from 'node:fs/promises';
+import { createServer, type Server } from 'node:http';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
 import express from 'express';
-import request from 'supertest';
-import { describe, expect, it, vi } from 'vitest';
-
-import { RelayUnavailableError, resolveRelayEndpoint, type RelayEndpoint } from './endpoint.js';
+import { WebSocketServer } from 'ws';
+import { RelayNodeCloseCode, type OfficialRelayStatus } from '@varin/application-client/relay-directory';
+import { expect, test, vi } from 'vitest';
+import { parseDeploymentPolicy } from '../deployment/policy.js';
+import { createServiceCredentialStore } from '../service-credentials/store.js';
+import { attachRelayNode } from './node.js';
+import { readEntryDirectory } from './endpoint.js';
 import { createRelayService } from './service.js';
 
-type Settings = Record<string, unknown>;
+vi.mock('./endpoint.js', { spy: true });
 
-const createService = (initial: Settings, endpoint: RelayEndpoint, demand = false) => {
-  let settings: Settings = structuredClone(initial);
-  const logger = { info: vi.fn(), warn: vi.fn() };
-  const service = createRelayService({
-    crypto,
-    getLocalPort: () => 3000,
-    hasRelayDemand: async () => demand,
-    logger,
-    readSettingsFromDisk: async () => structuredClone(settings),
-    resolveEndpoint: () => endpoint,
-    updateSettingsOnDisk: async (mutator) => {
-      settings = mutator(structuredClone(settings));
-      return structuredClone(settings);
-    },
+async function listen(server: Server) {
+  await new Promise<void>(resolve => server.listen(0, '127.0.0.1', resolve));
+  const address = server.address();
+  if (!address || typeof address === 'string') throw new Error('Expected TCP address');
+  return address.port;
+}
+
+test('the official route retries busy registration, pauses and resumes independently of a private node', async () => {
+  const servers = [createServer(), createServer()];
+  const privateNode = attachRelayNode(servers[0]!, { accessCodes: ['private-code'], maxBufferedBytes: 1024 * 1024 });
+  const officialNode = new WebSocketServer({ server: servers[1] });
+  let officialRegistrations = 0;
+  let busy = true;
+  officialNode.on('connection', socket => {
+    if (busy) {
+      socket.close(RelayNodeCloseCode.Capacity);
+      return;
+    }
+    socket.once('message', raw => {
+      const registration = JSON.parse(raw.toString());
+      expect(registration).toMatchObject({ type: 'register' });
+      expect(registration.proof).toBeUndefined();
+      officialRegistrations++;
+      socket.once('close', () => { officialRegistrations--; });
+      socket.send(JSON.stringify({ type: 'sync', connectionIds: [], admission: 'host-v1' }));
+    });
+    socket.send(JSON.stringify({ type: 'challenge', nonce: crypto.randomBytes(32).toString('base64url') }));
   });
+  const urls = await Promise.all(servers.map(async server => 'ws://127.0.0.1:' + await listen(server) + '/relay'));
+  vi.stubEnv('VARIN_RELAY_URL', urls[0]);
+  vi.stubEnv('VARIN_RELAY_ACCESS_CODE', 'private-code');
+  vi.stubEnv('VARIN_OFFICIAL_RELAY_DIRECTORY_URL', undefined);
+  vi.stubEnv('VARIN_OFFICIAL_RELAY_URL', undefined);
+  const directory = await mkdtemp(join(tmpdir(), 'varin-relay-test-'));
+  let settings: Record<string, unknown> = {};
+  let demand = false;
+  let paused = false;
+  const realEndpoint = await vi.importActual<typeof import('./endpoint.js')>('./endpoint.js');
+  vi.mocked(readEntryDirectory).mockImplementation(async (entry, readDirectory) => {
+    const directory = await realEndpoint.readEntryDirectory(entry, readDirectory);
+    return entry.official && paused ? { ...directory, paused: true, announcement: { 'zh-CN': '维护中' } } : directory;
+  });
+  const options: Parameters<typeof createRelayService>[0] = {
+    crypto, readSettingsFromDisk: async () => settings, updateSettingsOnDisk: async update => settings = update(settings),
+    getLocalPort: () => 0, credentials: createServiceCredentialStore(directory), hasRelayDemand: async () => demand,
+    async canManage(req) { return req.headers.authorization === 'Bearer local-owner'; },
+    async authenticateDevice() { return undefined; }, async affectedDevices() { return [{ id: 'device', label: 'Phone' }]; },
+  };
+  const relay = createRelayService(options);
   const app = express();
-  service.registerRoutes(app);
-  return { service, app, logger, settings: () => settings };
-};
+  relay.registerRoutes(app);
+  const host = createServer(app);
+  const port = await listen(host);
+  const request = (route: string, body?: object, owner = true, method = body ? 'POST' : 'GET') => fetch(
+    'http://127.0.0.1:' + port + '/api/varin/relay/' + route, {
+      method, headers: { ...(owner && { authorization: 'Bearer local-owner' }), 'content-type': 'application/json' },
+      ...(body && { body: JSON.stringify(body) }),
+    });
+  try {
+    const status = await (await request('status')).json();
+    expect(status).toMatchObject({
+      official: true, enabled: false,
+      entries: expect.arrayContaining([expect.objectContaining({
+        id: 'official', address: 'https://relay.varin.dev/directory.json', directory: true, enabled: false,
+      })]),
+    });
+    expect(readEntryDirectory).not.toHaveBeenCalled();
+    vi.stubEnv('VARIN_OFFICIAL_RELAY_URL', urls[1]);
+    await relay.reconcile();
+    expect([privateNode.stats().registeredHosts, officialRegistrations]).toEqual([0, 0]);
+    demand = true;
+    const initial = await relay.ensureEnabledForPairing();
+    expect(initial.map(route => route.relayUrl)).toEqual([urls[0]]);
+    expect((await request('enable', { accepted: true }, false)).status).toBe(403);
+    expect((await request('enable', {})).status).toBe(400);
+    expect(officialRegistrations).toBe(0);
+    expect((await request('enable', { accepted: true })).ok).toBe(true);
+    await expect.poll(async () => {
+      const status = await (await request('status')).json() as { officialRelayStatus?: OfficialRelayStatus };
+      return status.officialRelayStatus?.busy;
+    }, { interval: 20 }).toBe(true);
+    busy = false;
+    await expect.poll(() => officialRegistrations, { timeout: 3000 }).toBe(1);
+    const withOfficial = await relay.ensureEnabledForPairing();
+    expect(withOfficial.map(route => route.relayUrl)).toEqual(urls);
+    paused = true;
+    await relay.reconcile();
+    expect(await relay.pairingAvailability()).toMatchObject({ relayAvailable: true,
+      officialRelayEnabled: true, officialRelayStatus: { paused: true, announcement: { 'zh-CN': '维护中' } } });
+    expect((await relay.ensureEnabledForPairing()).map(route => route.relayUrl)).toEqual([urls[0]]);
+    await expect.poll(() => officialRegistrations).toBe(0);
+    expect(privateNode.stats().registeredHosts).toBe(1);
+    paused = false;
+    expect((await relay.ensureEnabledForPairing()).map(route => route.relayUrl)).toEqual(urls);
+    expect(await (await request('affected', { ids: ['official'] })).json()).toEqual({ devices: [] });
+    expect((await request('disable', {})).ok).toBe(true);
+    expect((await relay.getPairingCandidate()).map(route => route.relayUrl)).toEqual([urls[0]]);
+    await expect.poll(() => officialRegistrations).toBe(0);
+    expect(privateNode.stats().registeredHosts).toBe(1);
 
-describe('relay endpoint', () => {
-  it('comes only from VARIN_RELAY_URL and keeps missing and invalid apart', () => {
-    expect(resolveRelayEndpoint({})).toEqual({ state: 'missing' });
-    expect(resolveRelayEndpoint({ VARIN_RELAY_URL: '   ' })).toEqual({ state: 'missing' });
-    expect(resolveRelayEndpoint({ VARIN_RELAY_URL: 'https://relay.example.net/ws' })).toEqual({ state: 'invalid' });
-    expect(resolveRelayEndpoint({ VARIN_RELAY_URL: 'not a url' })).toEqual({ state: 'invalid' });
-    expect(resolveRelayEndpoint({ VARIN_RELAY_URL: ' wss://relay.example.net/ws ' }))
-      .toEqual({ state: 'configured', url: 'wss://relay.example.net/ws' });
-  });
-});
+    const imported = { version: 1, nodes: [{ address: 'wss://custom.example.org/relay', name: 'Home', accessCode: 'secret-value' }] };
+    demand = false;
+    const saved = await request('nodes', imported, true, 'PUT');
+    expect(saved.ok).toBe(true);
+    expect(await saved.text()).not.toContain('secret-value');
+    expect(JSON.stringify(settings)).not.toContain('secret-value');
+    expect(await (await request('export')).json()).toEqual(imported);
+    expect((await request('export', undefined, false)).status).toBe(403);
 
-describe('relay service without an endpoint', () => {
-  it('refuses Anywhere pairing and leaves the relay off', async () => {
-    const { service, settings } = createService({}, { state: 'missing' });
-
-    const failure = await service.ensureEnabledForPairing().catch((error: unknown) => error);
-    expect(failure).toBeInstanceOf(RelayUnavailableError);
-    expect((failure as RelayUnavailableError).code).toBe('relay_unconfigured');
-    expect(settings().privateRelay).toBeUndefined();
-    expect(await service.getPairingCandidate()).toBeNull();
-  });
-
-  it('ignores a relay URL kept in settings and drops it on the next write', async () => {
-    const { service, settings } = createService(
-      { privateRelay: { enabled: true, relayUrl: 'wss://relay.example.net/ws' } },
-      { state: 'missing' },
-    );
-
-    expect(await service.getPairingCandidate()).toBeNull();
-    const status = await service.getStatus();
-    expect(status).toMatchObject({ enabled: true, state: 'unavailable', endpoint: 'missing', relayUrl: null });
-    expect(status.lastError).toContain('VARIN_RELAY_URL');
-
-    await service.reconcile();
-    expect(settings().privateRelay).toEqual({ enabled: false });
-  });
-
-  it('reports demand it cannot serve once, without dialing anywhere', async () => {
-    const { service, settings, logger } = createService({}, { state: 'invalid' }, true);
-
-    await service.reconcile();
-    await service.reconcile();
-
-    expect(settings().privateRelay).toEqual({ enabled: true });
-    expect(await service.getStatus()).toMatchObject({ state: 'unavailable', endpoint: 'invalid', relayUrl: null });
-    expect(logger.warn).toHaveBeenCalledTimes(1);
-    expect(logger.warn.mock.calls[0]?.[0]).toContain('not a ws:// or wss:// URL');
-    service.stop();
-  });
-
-  it('answers the management routes with the reason', async () => {
-    const { app, settings } = createService({}, { state: 'missing' });
-
-    const enable = await request(app).post('/api/varin/relay/enable').send({}).expect(409);
-    expect(enable.body).toEqual({ error: expect.stringContaining('VARIN_RELAY_URL'), code: 'relay_unconfigured' });
-
-    await request(app).post('/api/varin/relay/enable').send({ relayUrl: 'wss://relay.example.net/ws' }).expect(400);
-    expect(settings().privateRelay).toBeUndefined();
-
-    const status = await request(app).get('/api/varin/relay/status').expect(200);
-    expect(status.body).toMatchObject({ enabled: false, state: 'disabled', endpoint: 'missing', relayUrl: null });
-  });
-});
-
-describe('relay service with an endpoint', () => {
-  it('advertises the configured relay once the relay is enabled', async () => {
-    const endpoint = { state: 'configured', url: 'wss://relay.example.net/ws' } as const;
-    const off = createService({}, endpoint);
-    expect(await off.service.getPairingCandidate()).toBeNull();
-
-    const on = createService({ privateRelay: { enabled: true } }, endpoint);
-    const candidate = await on.service.getPairingCandidate();
-    expect(candidate).toMatchObject({ type: 'relay', relayUrl: 'wss://relay.example.net/ws', priority: 30 });
-    expect(candidate?.serverId).toBe(await on.service.getServerId());
-    expect(await on.service.getStatus()).toMatchObject({ endpoint: 'configured', relayUrl: 'wss://relay.example.net/ws' });
-  });
-});
+    relay.stop();
+    settings = { ...settings, officialRelayEnabled: true };
+    demand = true;
+    const restricted = createRelayService({ ...options, deployment: parseDeploymentPolicy({
+      version: 1, relay: { official: false, locked: true },
+    }).relay });
+    try {
+      expect(await restricted.pairingAvailability()).toEqual({ relayEditable: false, relayAvailable: true });
+      expect((await restricted.ensureEnabledForPairing()).map(route => route.relayUrl)).toEqual([urls[0]]);
+      expect(officialRegistrations).toBe(0);
+    } finally { restricted.stop(); }
+  } finally {
+    vi.mocked(readEntryDirectory).mockRestore();
+    vi.unstubAllEnvs();
+    relay.stop();
+    privateNode();
+    for (const socket of officialNode.clients) socket.terminate();
+    officialNode.close();
+    for (const server of [...servers, host]) { server.closeAllConnections(); server.close(); }
+    await rm(directory, { recursive: true, force: true });
+  }
+}, 15_000);

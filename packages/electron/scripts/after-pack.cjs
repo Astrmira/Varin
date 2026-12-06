@@ -206,7 +206,7 @@ module.exports = (context) => {
     windowsHide: true,
   });
 
-  const packagedPdfEngine = path.join(resourcesPath, 'app.asar', 'node_modules', '@varin', 'web', 'server', 'lib', 'harness', 'pdf-engine.js');
+  const packagedPdfEngine = path.join(resourcesPath, 'app.asar', 'node_modules', '@varin', 'web', 'server', 'lib', 'materials', 'pdf-engine.js');
   const pdfRuntimeSmoke = `
     import { createRequire } from 'node:module';
     import { pathToFileURL } from 'node:url';

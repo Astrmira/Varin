@@ -5,7 +5,7 @@
 
 /* Shell */
 .sk-shell { display: grid; grid-template-columns: 252px minmax(0, 1fr); height: 100%; min-height: 0; background: var(--sk-frame); container: sk-window / inline-size; position: relative; }
-.sk-shell.narrow { grid-template-columns: 216px minmax(0, 1fr); }
+.sk-shell[data-settings-layout="narrow"]:not([data-mobile-settings]) { grid-template-columns: minmax(0, 1fr); }
 
 .sk-nav { display: flex; flex-direction: column; min-height: 0; padding: 4px 0 0; min-width: 0; }
 .sk-nav .sk-search { margin: 4px 12px 10px; position: relative; }
@@ -18,7 +18,8 @@
 .sk-nav .sk-search .sk-clear:hover { color: var(--sk-fg); background: var(--sk-hover); }
 .sk-nav .sk-list { flex: 1; min-height: 0; overflow: auto; padding: 0 10px 12px; scrollbar-width: thin; scrollbar-color: var(--sk-line) transparent; position: relative; }
 .sk-nav .sk-gt { padding: 14px 10px 5px; font-size: var(--sk-fs-micro); color: var(--sk-faint); }
-.sk-nav .sk-gt:first-child { padding-top: 4px; }
+.sk-nav .sk-nav-section:first-child > .sk-gt { padding-top: 4px; }
+.sk-nav :is(.sk-gt, .sk-rg) { margin: 0; font-weight: normal; }
 .sk-nav .sk-it { display: flex; align-items: center; gap: 10px; width: 100%; height: 32px; padding: 0 10px; border-radius: 8px; color: color-mix(in srgb, var(--sk-fg) 82%, var(--background)); font-size: var(--sk-fs); text-align: left; background: none; border: 0; cursor: pointer; position: relative; transition: background-color var(--sk-snap) var(--sk-ease), color var(--sk-snap); }
 .sk-nav .sk-it > .sk-ic { color: var(--sk-muted); }
 .sk-nav .sk-it:hover { background: var(--sk-hover); color: var(--sk-fg); }
@@ -44,11 +45,11 @@
 
 /* Canvas */
 .sk-canvas { position: relative; min-width: 0; min-height: 0; background: var(--sk-canvas); border-top-left-radius: 12px; box-shadow: var(--sk-shadow-canvas); overflow: hidden; display: flex; flex-direction: column; }
+.sk-canvas-content:not([hidden]) { display: contents; }
 .sk-scroll { container: sk-form / inline-size; flex: 1; min-height: 0; height: 100%; overflow: auto; scrollbar-width: thin; scrollbar-color: var(--sk-line) transparent; overscroll-behavior: contain; }
 .sk-page { max-width: 780px; margin: 0 auto; padding: 34px 40px 96px; min-width: 0; overflow-wrap: anywhere; }
 .sk-page.wide { max-width: 1180px; }
 .sk-page.enter, .sk-enter .sk-page { animation: sk-rise var(--sk-glide) var(--sk-ease); }
-.sk-shell.narrow .sk-page { padding: 26px 26px 80px; }
 .sk-mhead { display: none; }
 
 /* Page header */

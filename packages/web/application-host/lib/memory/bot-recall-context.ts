@@ -3,7 +3,7 @@ import type { AgentRuntimeClient } from '../kernel/agent-runtime-client.js';
 import type { MemoryRecallAssociation } from '../knowledge/vectors/index.js';
 
 export interface BotRecallWork { threadId?: string | undefined; branchId?: string | undefined; matterId?: string | undefined }
-export interface BotRecallContext { query: string; associated: MemoryRecallAssociation; revision: string }
+export interface BotRecallContext { query: string; views?: string[]; associated: MemoryRecallAssociation; revision: string }
 
 const mentions = (query: string, label: string): boolean => {
   const text = label.trim().toLowerCase();
@@ -60,7 +60,7 @@ export function createBotRecallContext(owners: {
       ...selectedProjects.map(project => `[project ${project.id}] ${project.label || project.path}\n${project.path}`),
     ];
     const threadIds = [...associated].sort();
-    return { query: [input.query, ...hints].filter(Boolean).join('\n\n'), associated: { threadIds },
+    return { query: [input.query, ...hints].filter(Boolean).join('\n\n'), views: related.map(matter => `${matter.title}\n${matter.description}`), associated: { threadIds },
       revision: JSON.stringify([threadIds, related.map(matter => [matter.id, matter.revision]), selectedProjects]) };
   };
 }

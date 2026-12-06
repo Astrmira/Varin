@@ -510,7 +510,7 @@ pub(super) fn publish_prepared(
     tx: &Transaction<'_>,
     checkpoint: &ContextCheckpoint,
     reference: &Value,
-) -> Result<()> {
+) -> Result<bool> {
     publish_metadata(tx, &CheckpointMetadata::from(checkpoint), reference)
 }
 
@@ -539,7 +539,7 @@ pub(super) fn publish_metadata(
     tx: &Transaction<'_>,
     checkpoint: &CheckpointMetadata,
     reference: &Value,
-) -> Result<()> {
+) -> Result<bool> {
     let prior: Option<String> = tx
         .query_row(
             "SELECT body FROM context_checkpoints WHERE id=?1",
@@ -549,7 +549,7 @@ pub(super) fn publish_metadata(
         .optional()?;
     if let Some(prior) = prior {
         if serde_json::from_str::<Value>(&prior)? == *reference {
-            return Ok(());
+            return Ok(false);
         }
         return Err(RuntimeError::Conflict(
             "context candidate identity has different content".into(),
@@ -573,7 +573,7 @@ pub(super) fn publish_metadata(
         "context.published",
         json!({"checkpoint_id":checkpoint.id,"through_id":checkpoint.through_id,"history_anchor":history_anchor}),
     )?;
-    Ok(())
+    Ok(true)
 }
 
 pub struct CheckpointRead {

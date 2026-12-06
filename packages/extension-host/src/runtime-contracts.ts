@@ -4,6 +4,7 @@ import type { HostServiceOwnerIdentity } from './service-registry.js';
 import { createHostCompositionPlan } from './service-composition.js';
 import {
   parseVarinRuntimeContractRequest,
+  VARIN_TOOL_EFFECT_STATUSES,
   resolveVarinExtensionServiceRouting, resolveVarinWorkbenchProfile, serviceRoutingComposition,
   resolveVarinWorkbenchShellSurfaceSeams, parseVarinWorkbenchShellContributionData,
   VARIN_WORKBENCH_SLOT_CONTRACTS, VARIN_BUILTIN_IDE_WORKBENCH_EXTENSION_ID, VARIN_WORKBENCH_LAYOUT_SERVICE_ID,
@@ -57,10 +58,16 @@ function methodNames(descriptor: VarinExtensionServiceProvision): string[] | nul
 function toolMethod(descriptor: VarinExtensionServiceProvision): VarinServiceMethodContract | undefined {
   const tool = descriptor.tool;
   if (!tool) return undefined;
+  const outputSchema = tool.resultMode === 'effect-report' ? {
+    type: 'object', additionalProperties: false, required: ['status', 'data'],
+    // The tool validator checks data as a separate document, where # references
+    // in its declared schema still resolve against their original root.
+    properties: { status: { enum: [...VARIN_TOOL_EFFECT_STATUSES] }, data: {} },
+  } : tool.outputSchema;
   return {
     description: tool.description,
     inputSchema: { type: 'array', minItems: 1, maxItems: 1, items: tool.inputSchema },
-    outputSchema: tool.outputSchema,
+    outputSchema,
     ...(tool.examples ? { examples: tool.examples.map(input => [input]) } : {}),
     ...(tool.source ? { source: tool.source } : {}),
   };

@@ -1,8 +1,10 @@
 //! Request-owned presentation metrics. Provider usage stays the billing authority.
-use crate::execution::{ProviderEvent, UsageMeasurement, UsageReceipt};
+use crate::execution::{FinishReason, ModelFailure, ProviderEvent, UsageMeasurement, UsageReceipt};
 use crate::token_count::TokenCounter;
 use serde::{Deserialize, Serialize};
 use std::collections::VecDeque;
+use std::io::{self, Write};
+use std::sync::OnceLock;
 use std::time::Instant;
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
@@ -17,6 +19,46 @@ pub struct GenerationMetrics {
     pub recent_tokens: u64,
     pub recent_ms: u64,
     pub finished: bool,
+}
+
+/// The Host forwards only this content-free sample from its kernel's stderr.
+pub(crate) fn report_generation(
+    provider_family: &str,
+    metrics: &GenerationMetrics,
+    result: &Result<FinishReason, ModelFailure>,
+) {
+    static ENABLED: OnceLock<bool> = OnceLock::new();
+    if !*ENABLED.get_or_init(|| std::env::var("VARIN_HOST_OBSERVABILITY").as_deref() == Ok("1")) {
+        return;
+    }
+    use crate::providers::{anthropic, azure, bedrock, chat, codex, google, mistral, pi_messages, responses};
+    let family = match provider_family {
+        anthropic::FAMILY | azure::FAMILY | bedrock::FAMILY | chat::FAMILY | codex::FAMILY
+        | google::FAMILY | mistral::FAMILY | pi_messages::FAMILY | responses::FAMILY => provider_family,
+        _ => "custom",
+    };
+    let (outcome, reason) = match result {
+        Ok(_) => ("success", None),
+        Err(error) if error.code == "cancelled" => ("cancelled", None),
+        Err(error) => {
+            let reason = match error.code.as_str() {
+                "transport_error" | "transport_setup" | "stream_interrupted" | "invalid_content_type"
+                | "provider_panicked" | "provider_tool_rejected" | "model_adapter_revoked"
+                | "credential_channel_closed" => error.code.as_str(),
+                code if matches!(code.as_bytes(), [b'h', b't', b't', b'p', b'_', b'3'..=b'5', b'0'..=b'9', b'0'..=b'9']) => code,
+                _ => "provider_error",
+            };
+            ("failed", Some(reason))
+        }
+    };
+    let sample = serde_json::json!({
+        "family": family,
+        "outcome": outcome,
+        "durationMs": metrics.elapsed_ms,
+        "firstOutputMs": metrics.first_output_ms,
+        "reason": reason,
+    });
+    let _ = writeln!(io::stderr().lock(), "[VarinModelObservation] {sample}");
 }
 
 pub(crate) struct GenerationMeter {

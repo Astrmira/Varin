@@ -5,6 +5,7 @@ import { Readable } from 'node:stream';
 import type { ThreadIdentity } from '@varin/application-client';
 import { HarnessServiceError } from '../service-error.js';
 import type { ThreadAttachmentOwner } from './thread-attachments.js';
+import { createThreadImagePreview } from './thread-media-preview.js';
 
 /** Raw bytes bypass JSON/base64 bodies and preserve the existing HTTP backpressure. */
 export function registerThreadAttachmentRoutes(app: Express, owner: ThreadAttachmentOwner, requireAuth: RequestHandler): void {
@@ -16,7 +17,7 @@ export function registerThreadAttachmentRoutes(app: Express, owner: ThreadAttach
     if (query.runtime !== 'agent') throw new HarnessServiceError('invalid-params', 'Select the attachment Thread');
     return { runtime: 'agent', threadId: string(query.threadId), branchId: string(query.branchId) };
   };
-  for (const method of ['upload', 'read'] as const) {
+  for (const method of ['upload', 'read', 'preview'] as const) {
     app[method === 'upload' ? 'post' : 'get'](`/api/threads/attachments/${method}`, requireAuth, async (request, response) => {
       const controller = new AbortController();
       const close = () => { if (!response.writableEnded) controller.abort(new DOMException('Attachment observer closed', 'AbortError')); };
@@ -32,6 +33,16 @@ export function registerThreadAttachmentRoutes(app: Express, owner: ThreadAttach
           if (!response.destroyed) response.json(result);
         } else {
           const result = await owner.read(selected, string(query.ref), controller.signal);
+          if (method === 'preview') {
+            if (!result.attachment.mimeType.startsWith('image/')) {
+              response.sendStatus(415);
+              return;
+            }
+            const preview = await createThreadImagePreview(result.stream, controller.signal, 144);
+            response.set({ 'Cache-Control': 'private, no-store', 'X-Content-Type-Options': 'nosniff' });
+            response.type('image/webp').send(preview);
+            return;
+          }
           response.set({ 'Content-Type': result.attachment.mimeType, 'Content-Length': String(result.attachment.byteLength),
             'Content-Disposition': `attachment; filename*=UTF-8''${encodeURIComponent(result.attachment.filename)}`, 'Cache-Control': 'private, no-store', 'X-Content-Type-Options': 'nosniff' });
           await pipeline(Readable.from(result.stream), response, { signal: controller.signal });

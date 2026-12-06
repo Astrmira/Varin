@@ -824,12 +824,3 @@ describe('compound original item identity', () => {
     assert.equal(result.status, 'failed'); assert.equal(writes, 1); assert.equal(result.revision, 'newer');
   });
 });
-
-it('keeps unsupported legacy recovery saved values readable without claiming an active write capability', async () => {
-  const { service } = fixture({ pi: { global: { harness: { context: { compactionRecovery: { enabled: true, maxRetries: 4 } } } } } });
-  const read = await service.read(caller, { id: 'harness.context.compactionRecovery' });
-  assert.equal(read.entry.writable, false);
-  assert.equal(read.entry.apply, 'unsupported');
-  assert.equal(read.fields?.find(field => field.path.endsWith('.maxRetries'))?.layers?.global, 4);
-  await assert.rejects(service.update(caller, { id: 'harness.context.compactionRecovery', set: { 'harness.context.compactionRecovery': { enabled: false } } }), /read-only/);
-});

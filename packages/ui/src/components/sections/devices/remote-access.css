@@ -1,0 +1,12 @@
+.remote-access-config-detail { overflow: clip; }
+.remote-access-config-detail > div { padding: 2px 16px 14px 56px; }
+.remote-access-status > .sk-dot { display: inline-block; vertical-align: middle; margin-inline-end: 7px; }
+.remote-access-order { color: var(--sk-muted); font-size: var(--sk-fs-micro); font-variant-numeric: tabular-nums; }
+.remote-access-notice { padding: 0 16px 12px 56px; }
+.remote-access-notice .sk-note { margin-top: 0; }
+.remote-access-config .sk-od, .remote-access-row :is(.sk-ot, .sk-od) { overflow-wrap: anywhere; }
+@container sk-form (max-width: 450px) {
+  .remote-access-config-detail > div, .remote-access-notice { padding-inline: 12px; }
+  .remote-access-config .sk-orow, .remote-access-row { flex-wrap: wrap; }
+  .remote-access-config .sk-oe, .remote-access-row .sk-oe { flex-wrap: wrap; }
+}

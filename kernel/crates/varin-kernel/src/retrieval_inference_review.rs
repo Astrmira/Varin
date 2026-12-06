@@ -1,10 +1,8 @@
 //! Original retrieval admission, visibility and recovered final receipt use the real Catalog.
 use super::*;
-#[path = "../../varin-runtime/tests/fixtures/child_dispatch.rs"]
-mod dispatch;
+use crate::test_fixtures::child_dispatch as dispatch;
 use varin_runtime::{Effect, Outcome};
-#[path = "../../varin-runtime/tests/fixtures/input_admission.rs"]
-mod admission;
+use crate::test_fixtures::input_admission as admission;
 use admission::InputAdmission;
 use varin_runtime::execution::*;
 

@@ -32,7 +32,28 @@ beforeEach(() => {
 });
 afterEach(() => { act(() => root.unmount()); container.remove(); vi.unstubAllGlobals(); vi.restoreAllMocks(); });
 const click = async (text: string) => { await act(async () => [...container.querySelectorAll('button')].find(value => value.textContent === text)!.click()); };
-const render = async (api: Pick<ThreadsAPI, 'mediaRead'>, selected = identity) => { await act(async () => renderContent(<ThreadMedia api={api} identity={selected} holder={{ kind: 'history', itemId: 'item' }} media={media} partIndex={1} />)); };
+const render = async (api: Pick<ThreadsAPI, 'mediaRead' | 'mediaContent'>, selected = identity) => { await act(async () => renderContent(<ThreadMedia api={api} identity={selected} holder={{ kind: 'history', itemId: 'item' }} media={media} partIndex={1} />)); };
+
+it('loads the visible preview and fetches the original only when the user opens it', async () => {
+  let intersect!: () => void;
+  vi.stubGlobal('IntersectionObserver', class {
+    constructor(callback: IntersectionObserverCallback) {
+      intersect = () => callback([{ isIntersecting: true } as IntersectionObserverEntry], this as unknown as IntersectionObserver);
+    }
+    observe() {}
+    disconnect() {}
+  });
+  const api = { mediaRead: vi.fn(), mediaContent: vi.fn<NonNullable<ThreadsAPI['mediaContent']>>(async input =>
+    input.representation === 'preview' ? new Blob(['preview'], { type: 'image/webp' }) : new Blob(['original'])) };
+  await render(api);
+  expect(api.mediaContent).not.toHaveBeenCalled();
+  await act(async () => intersect());
+  expect(api.mediaContent.mock.calls.map(([input]) => input.representation)).toEqual(['preview']);
+  await act(async () => container.querySelector<HTMLButtonElement>('button:has(img)')!.click());
+  expect(api.mediaContent.mock.calls.map(([input]) => input.representation)).toEqual(['preview', 'original']);
+  expect(api.mediaRead).not.toHaveBeenCalled();
+  expect(await Promise.all(blobs.map(blob => blob.text()))).toEqual(['preview', 'original']);
+});
 
 it('renders declared text/media in order and lazily reads the exact original output part, while opaque lookalikes remain data', async () => {
   const api = { mediaRead: vi.fn<ThreadsAPI['mediaRead']>(async input => response(input)) };

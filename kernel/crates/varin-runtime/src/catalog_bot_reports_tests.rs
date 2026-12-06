@@ -1,8 +1,6 @@
 use super::*;
-#[path = "../tests/fixtures/child_dispatch.rs"]
-mod child_fixture;
-#[path = "../tests/fixtures/input_admission.rs"]
-mod input_admission;
+use crate::test_fixtures::child_dispatch as child_fixture;
+use crate::test_fixtures::input_admission;
 use input_admission::InputAdmission;
 
 #[test]
@@ -57,7 +55,7 @@ fn a_bot_preparation_failure_is_queued_once_with_its_original_report() {
 }
 
 #[test]
-fn ordinary_agent_reports_queue_passively_and_acknowledge_only_the_history_boundary() {
+fn ordinary_agent_reports_join_the_next_input_boundary() {
     let mut fixture = child_fixture::Fixture::new();
     let child = fixture.accept();
     fixture.settle_exchange();
@@ -65,7 +63,7 @@ fn ordinary_agent_reports_queue_passively_and_acknowledge_only_the_history_bound
     let report = fixture.db.pending_bot_reports().unwrap().remove(0);
     let prepared = fixture.db.prepare_bot_report(report).unwrap().load().unwrap();
     let admitted = fixture.db.admit_message(prepared).unwrap();
-    assert_eq!(admitted.receipt.identity.kind, MessageKind::Inform);
+    assert_eq!(admitted.receipt.identity.kind, MessageKind::Request);
     let head = fixture.db.head(&child.parent_branch_id).unwrap();
     assert!(visible_report(&fixture.db.db, head.as_deref(), &child.execution_id).unwrap().is_none());
     assert!(fixture.db.capture_attention_read().load(&||false).unwrap().delivered_reports.is_empty());
@@ -81,7 +79,7 @@ fn ordinary_agent_reports_queue_passively_and_acknowledge_only_the_history_bound
 }
 
 #[test]
-fn ordinary_idle_and_cancelled_parents_keep_report_without_starting_another_run() {
+fn idle_parents_are_activated_by_reports_and_cancelled_parents_only_keep_them() {
     use crate::execution::ExecutionRecord;
     for cancelled in [false, true] {
         let mut f = child_fixture::Fixture::new();
@@ -95,12 +93,86 @@ fn ordinary_idle_and_cancelled_parents_keep_report_without_starting_another_run(
         let prepared = f.db.prepare_bot_report(f.db.pending_bot_reports().unwrap().remove(0)).unwrap().load().unwrap();
         let receipt = f.db.admit_message(prepared).unwrap().receipt;
         let input: inputs::QueuedInputMetadata = record(&f.db.db,"input_queue",&receipt.identity.message_id).unwrap();
-        assert_eq!(input.state, InputState::Queued); assert_eq!(input.activation, inputs::InputActivation::Passive);
+        assert_eq!(input.state, InputState::Queued);
+        assert_eq!(receipt.identity.kind, if cancelled { MessageKind::Inform } else { MessageKind::Request });
+        assert_eq!(input.activation == inputs::InputActivation::Passive, cancelled);
         assert!(input.run_id.is_none());
         assert_eq!(f.db.db.query_row("SELECT count(*) FROM runs", [], |r|read_number(r,0)).unwrap(), runs);
+        let activation = f.db.capture_request_activations().unwrap().into_iter()
+            .find(|candidate| candidate.input_id() == receipt.identity.message_id);
+        if cancelled {
+            assert!(activation.is_none());
+        } else {
+            let prepared = activation.expect("idle requester can accept the report").load().unwrap();
+            assert!(matches!(f.db.admit_request_activation(prepared).unwrap(),
+                super::super::activation::RequestActivationAdmission::Bound(_)));
+        }
         assert_eq!(f.db.run(&child.parent_run_id).unwrap().state, if cancelled {RunState::Cancelled} else {RunState::Completed});
         let root=f.root.clone(); drop(f); std::fs::remove_dir_all(root).unwrap();
     }
+}
+
+#[test]
+fn reports_arriving_around_activation_share_one_requester_run() {
+    use crate::execution::{ExecutionRecord, ToolCall};
+    let mut f = child_fixture::Fixture::new();
+    let first = f.accept();
+    f.settle_exchange();
+    let mut children = vec![first.clone()];
+    for index in 2..=3 {
+        let context = f.admit_policy_call(ToolCall {
+            name: "dispatch".into(), schema_version: "1".into(), call_id: format!("dispatch-{index}"),
+            arguments: serde_json::to_value(&f.input).unwrap(),
+        });
+        f.context = context.clone();
+        children.push(f.accept());
+        f.settle_policy_call(&context, "accepted");
+    }
+    f.db.commit_execution(&first.parent_run_id, f.db.epoch(), &ExecutionRecord::StateChanged {
+        state: RunState::Completed, waiting_on: None,
+    }).unwrap();
+    let deliver = |db: &mut Catalog, execution: &str| {
+        db.fail_child_preparation(execution, "source_unavailable").unwrap();
+        let report = db.pending_bot_reports().unwrap().remove(0);
+        let prepared = db.prepare_bot_report(report).unwrap().load().unwrap();
+        db.admit_message(prepared).unwrap().receipt.identity.message_id
+    };
+    let reports = [
+        deliver(&mut f.db, &children[0].execution_id),
+        deliver(&mut f.db, &children[1].execution_id),
+    ];
+    let activate = f.db.capture_request_activations().unwrap();
+    let mut prepared = activate.into_iter().filter(|a| reports.iter().any(|id| id == a.input_id()))
+        .map(|read| read.load().unwrap());
+    let super::super::activation::RequestActivationAdmission::Bound(run_id) =
+        f.db.admit_request_activation(prepared.next().unwrap()).unwrap() else { panic!("requester run") };
+    if let Some(competing) = prepared.next() {
+        assert!(matches!(f.db.admit_request_activation(competing).unwrap(), super::super::activation::RequestActivationAdmission::Stale));
+    }
+    f.db.commit_execution(&run_id, f.db.epoch(), &ExecutionRecord::StateChanged {
+        state: RunState::Runnable, waiting_on: None,
+    }).unwrap();
+    let advance = |db: &mut Catalog| {
+        let head = db.head(&first.parent_branch_id).unwrap();
+        let boundary = db.prepare_input_delivery(&run_id, db.epoch(), head.as_deref()).unwrap().load().unwrap();
+        db.admit_input_delivery(boundary).unwrap().unwrap();
+        db.head(&first.parent_branch_id).unwrap()
+    };
+    let head = advance(&mut f.db);
+    for (child, message) in children.iter().zip(reports.iter()) {
+        assert_eq!(visible_report(&f.db.db, head.as_deref(), &child.execution_id).unwrap().as_deref(), Some(message.as_str()));
+    }
+    let third = deliver(&mut f.db, &children[2].execution_id);
+    assert!(f.db.capture_request_activations().unwrap().iter().all(|a| a.input_id() != third));
+    let head = advance(&mut f.db);
+    assert_eq!(visible_report(&f.db.db, head.as_deref(), &children[2].execution_id).unwrap().as_deref(), Some(third.as_str()));
+    for message in reports.iter().chain(std::iter::once(&third)) {
+        let received: inputs::QueuedInputMetadata = record(&f.db.db, "input_queue", message).unwrap();
+        assert_eq!(received.run_id.as_deref(), Some(run_id.as_str()));
+    }
+    let root = f.root.clone();
+    drop(f);
+    std::fs::remove_dir_all(root).unwrap();
 }
 
 #[test]
@@ -371,7 +443,6 @@ fn only_committed_successful_report_reads_consume_queued_reports_and_waits_reuse
         let mut f=report_fixture(); let child=f.accept(); f.settle_exchange();
         f.db.fail_child_preparation(&child.execution_id,"source_unavailable").unwrap();
         let prepared=f.db.prepare_bot_report(f.db.pending_bot_reports().unwrap().remove(0)).unwrap().load().unwrap();
-        let message=f.db.admit_message(prepared).unwrap().receipt.identity.message_id;
         let original: ModelStep=record(&f.db.db,"model_steps","parent-request").unwrap();
         let mut snapshot=f.db.content.load_snapshot(&original.request).unwrap();
         let request="read-original-report";
@@ -387,6 +458,7 @@ fn only_committed_successful_report_reads_consume_queued_reports_and_waits_reuse
             ExecutionRecord::ToolDispatched{context:context.clone(),executor_owner:ExecutorOwner::Kernel}] {
             f.db.commit_execution(&child.parent_run_id,f.db.epoch(),&record).unwrap();
         }
+        let message=f.db.admit_message(prepared).unwrap().receipt.identity.message_id;
         f.db.record_child_report_read(&context,&child.execution_id).unwrap();
         let head=f.db.head(&child.parent_branch_id).unwrap();
         assert!(visible_report(&f.db.db,head.as_deref(),&child.execution_id).unwrap().is_none());
@@ -438,7 +510,6 @@ fn published_gateway_reports_acknowledge_only_successful_outer_history_and_not_s
         f.db.fail_child_preparation(&child.execution_id,"source_unavailable").unwrap();
         let pending=f.db.pending_bot_reports().unwrap().remove(0);
         let prepared=f.db.prepare_bot_report(pending).unwrap().load().unwrap();
-        let message=f.db.admit_message(prepared).unwrap().receipt.identity.message_id;
         let original: ModelStep=record(&f.db.db,"model_steps","parent-request").unwrap();
         let mut snapshot=f.db.content.load_snapshot(&original.request).unwrap();
         let request="gateway-report";
@@ -457,6 +528,7 @@ fn published_gateway_reports_acknowledge_only_successful_outer_history_and_not_s
             ExecutionRecord::ToolDispatched{context:outer.clone(),executor_owner:ExecutorOwner::Kernel}] {
             f.db.commit_execution(&child.parent_run_id,f.db.epoch(),&record).unwrap();
         }
+        let message=f.db.admit_message(prepared).unwrap().receipt.identity.message_id;
         // Use the real live nested-call scope. Fabricating a NestedCall context
         // bypasses the invocation registry and is rightly rejected by admission.
         let source = f.db.launch_metadata(&outer.run_id).unwrap().and_then(|launch| launch.selection.source);

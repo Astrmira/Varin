@@ -21,7 +21,8 @@ import { CredentialBridge, type PrivateCredentialResponse } from "./credential-b
 import type { ExistingHostCredentialOwner, CredentialScope } from "./credential-owner.js";
 import { createHash, randomUUID } from "node:crypto";
 import { spawn, type ChildProcessWithoutNullStreams } from "node:child_process";
-import { kernelPerformance, type KernelRequestMeasurement } from "./kernel-performance.js";
+import { kernelPerformance, measureKernelRequest, type KernelRequestMeasurement } from "./kernel-performance.js";
+import type { HostObservability } from '../lifecycle/host-observability.js';
 import { KernelRequestWindow } from "./request-window.js";
 import fs from "node:fs";
 import path from "node:path";
@@ -89,6 +90,7 @@ export interface KernelClientOptions {
   targetArch?: string;
   requireKernelManifest?: boolean;
   onExit?: (error: Error) => void;
+  observability?: HostObservability;
 }
 
 export type KernelGrantIssueInput = Pick<KernelGrantIssueParams, "grantId" | "capabilities" | "pathScopes"> & {
@@ -1083,6 +1085,7 @@ export class KernelClient {
         ...process.env,
         VARIN_KERNEL_BUILD_IDENTITY: this.options.kernelBuildIdentity ?? this.options.buildVersion,
         ...this.options.env,
+        VARIN_HOST_OBSERVABILITY: this.options.observability ? '1' : '0',
       },
       stdio: ["pipe", "pipe", "pipe"],
       windowsHide: true,
@@ -1101,9 +1104,10 @@ export class KernelClient {
       }));
     });
     child.stdout.resume();
+    const observability = this.options.observability;
     const readDiagnostic = kernelDiagnosticReader(diagnostic => {
       if (!this.closed) console.error('[VarinKernelTransport]', { pid: child.pid, ...diagnostic });
-    });
+    }, observability && (sample => observability.model(sample)));
     child.stderr.on("data", (chunk: Buffer | string) => {
       // stderr is intentionally separate from the protocol. Keep it out of
       // request responses; the Host can attach a logger at the process layer.
@@ -1338,9 +1342,15 @@ export class KernelClient {
     // already-dispatched operation or mistake rejection for an executor stop.
     const queueCancelled = () => newExecution && this.draining
       ? new KernelClientError({ code: 'host-draining', message: 'Host stopped execution admission', retryable: true }) : cancelled();
-    const measurement = kernelPerformance?.start(method);
+    const observability = this.options.observability;
+    const report = observability && ((waitMs: number, roundTripMs: number | undefined, disconnected: boolean) =>
+      observability.kernelRequest(method.split('.', 1)[0]!, waitMs, roundTripMs, disconnected));
+    const measurement = kernelPerformance?.start(method, report) ?? (report && measureKernelRequest(report));
     const release = this.closed && method === "kernel.shutdown" ? () => undefined : await (CONTROL_RESPONSE_METHODS.has(method) ? this.controlWindow : this.window).acquire(queueSignal, queueCancelled)
-      .catch(error => { throw new KernelRequestError(error instanceof Error ? error : new Error(String(error)), method, 'not_dispatched'); });
+      .catch(error => {
+        measurement?.finished();
+        throw new KernelRequestError(error instanceof Error ? error : new Error(String(error)), method, 'not_dispatched');
+      });
     measurement?.admitted();
     let admitted = false;
     try {

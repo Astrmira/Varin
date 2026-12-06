@@ -176,6 +176,7 @@ impl Catalog {
         }
         event(&tx, &target, 1, "branch.created", identity)?;
         branch_workspace::inherit_at(&tx, &source, &target, head.as_deref())?;
+        super::tool_promotions::inherit(&tx, &source, &target)?;
         tx.commit()?;
         Ok(receipt)
     }

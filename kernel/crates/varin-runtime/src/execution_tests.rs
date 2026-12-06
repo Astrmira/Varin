@@ -1,5 +1,4 @@
-#[path = "../tests/fixtures/content_collection.rs"]
-mod content_collection;
+use crate::test_fixtures::content_collection;
 use super::*;
 use crate::test_submission::InputAdmission;
 use crate::{Catalog, SubmitInput};
@@ -290,12 +289,16 @@ impl ModelProvider for Provider {
         };
         if matches!(self.mode, Mode::CorrectUndeclared) {
             if call == 0 {
+                send(emit, ProviderEvent::ItemCompleted { item: ProviderItem {
+                    id: "rejected".into(), content: Content::Text { text: "discard this model output".into() }, opaque: None,
+                } })?;
                 return Err(crate::tool_disclosure::model_tool_for(
                     &request.view.binding.tools, request.view.binding.direct_tools.as_deref(), "read"
                 ).unwrap_err().into());
             }
             assert!(request.view.history.iter().any(|item| matches!(&item.content,
-                Content::Text { text } if text.contains("tool_invoke") && text.contains("read"))));
+                Content::Text { text } if text.starts_with("The response you gave at this point was not accepted")
+                    && text.contains("tool_invoke") && text.contains("read"))));
             send(emit, ProviderEvent::ItemCompleted { item: ProviderItem { id: "answer".into(),
                 content: Content::Text { text: "corrected".into() }, opaque: None } })?;
             return Ok(FinishReason::Stop);
@@ -592,6 +595,7 @@ fn interrupted_partial_tool_arguments_never_execute_and_remain_nonzero_unknown_u
     let f = Fixture::new();
     let db = f.catalog();
     let input = input(&db);
+    let run_id = input.run_id.clone();
     let request = format!("{}:{}:1", input.run_id, input.owner_generation);
     let cancel = CancellationToken::default();
     let engine = engine(
@@ -607,6 +611,10 @@ fn interrupted_partial_tool_arguments_never_execute_and_remain_nonzero_unknown_u
     assert_eq!(step.state, crate::ModelStepState::Interrupted);
     assert_eq!(step.usage.unwrap()["measurement"], "missing");
     assert_eq!(db.lock().unwrap().history("main").unwrap().len(), 1);
+    drop(engine);
+    drop(db);
+    let failure = Catalog::open(&f.path).unwrap().run_failure(&run_id).unwrap().unwrap();
+    assert_eq!(failure.provider_request_id.as_deref(), Some("remote-request"));
 }
 
 #[test]
@@ -617,10 +625,16 @@ fn undeclared_tool_feedback_continues_without_executing_rejected_calls() {
     input.binding.tools.extend(crate::tool_disclosure::schemas());
     input.binding.direct_tools = Some(vec!["tool_describe".into(), "tool_invoke".into()]);
     let cancel = CancellationToken::default();
-    let engine = engine(db, Mode::CorrectUndeclared, cancel.clone(), ProgressSink::default());
+    let engine = engine(db.clone(), Mode::CorrectUndeclared, cancel.clone(), ProgressSink::default());
     assert_eq!(engine.run(input, cancel).unwrap().state, RunState::Completed);
     assert_eq!(engine.provider.calls.load(Ordering::SeqCst), 2);
     assert_eq!(engine.tools.calls.load(Ordering::SeqCst), 0);
+    let history = db.lock().unwrap().history("main").unwrap();
+    assert!(history.iter().any(|item| item.source == crate::HistorySource::Environment
+        && item.content.to_string().contains("The response you gave at this point")));
+    let history = serde_json::to_string(&history).unwrap();
+    assert!(!history.contains("discard this model output"));
+    assert!(!history.contains("Send the calls again"));
 }
 
 #[test]
@@ -2087,6 +2101,13 @@ fn context_prefix_reuse_rehydrates_only_new_history_across_real_model_steps() {
                 json!([{ "id":"answer", "type":"message", "status":"completed", "role":"assistant",
                     "content":[{"type":"output_text","text":"done"}] }])
             };
+            if first {
+                let mut item = output[0].clone();
+                item["id"] = json!("streamed-call");
+                item["arguments"] = json!("{ }");
+                let frame = format!("data: {}\n\n", json!({"type":"response.output_item.done","item":item}));
+                assert!(!receive(frame.as_bytes())?);
+            }
             let frame = format!(
                 "data: {}\n\n",
                 json!({"type":"response.completed","response":{"output":output}})
@@ -2317,6 +2338,7 @@ fn context_prefix_reuse_rehydrates_only_new_history_across_real_model_steps() {
         // Use the actual registry lease and configured wrapper, not a lighter test serializer.
         let selected = crate::providers::registry::model_adapters().read().unwrap().select(&config).unwrap();
         let provider = selected.bind(&config, Connection::new("https://fixture.invalid", credentials.clone(), transport.clone())).unwrap();
+        let tools = Arc::new(Tools::default());
         let engine = ExecutionEngine {
             persistence: db.clone(),
             context_preparation: Arc::new(Preparation {
@@ -2326,12 +2348,13 @@ fn context_prefix_reuse_rehydrates_only_new_history_across_real_model_steps() {
                 views: views.clone(),
             }),
             provider,
-            tools: Arc::new(Tools::default()),
+            tools: tools.clone(),
             policy: Arc::new(DefaultAgentPolicy),
             progress,
         };
         let report = engine.run(input, CancellationToken::default()).unwrap();
         assert_eq!(report.state, RunState::Completed, "{:?}", report.failure);
+        assert_eq!(tools.calls.load(Ordering::SeqCst), 1);
         assert!(
             report
                 .history
@@ -2483,11 +2506,9 @@ fn context_prefix_reuse_rehydrates_only_new_history_across_real_model_steps() {
                     .iter()
                     .any(|part| part["image_url"] == "data:image/png;base64,aW1hZ2U6Zml4ZWQ=")))
         );
-        assert!(
-            second
-                .iter()
-                .any(|item| item["type"] == "function_call" && item["call_id"] == "call-1")
-        );
+        let calls: Vec<_> = second.iter().filter(|item| item["type"] == "function_call").collect();
+        assert_eq!(calls, [&json!({"id":"first-call","type":"function_call","status":"completed",
+            "call_id":"call-1","name":"read","arguments":"{}"})]);
         assert!(
             second
                 .iter()
@@ -2821,7 +2842,7 @@ fn binding_preparation_control_case(graph: bool, sleeping: bool) {
         assert!(run.waiting_on.as_deref().unwrap().starts_with("execution-recovery:"));
         owner.publish_bot_gate(BotGate { bot_id: "bot".into(), profile_revision: 3,
             activity_operation_id: Some("original-sleep".into()), permitted: true }).unwrap();
-        let resumed = owner.resume_bot_scope(&BotSuspension { profile_revision: 3, ..suspension }).unwrap();
+        let resumed = owner.resume_bot_scope(&BotSuspension { profile_revision: 3, ..suspension }, &Default::default()).unwrap();
         assert_eq!(resumed.resumed_run_ids, vec![run_id]);
         assert!(resumed.blocked_run_ids.is_empty());
     }

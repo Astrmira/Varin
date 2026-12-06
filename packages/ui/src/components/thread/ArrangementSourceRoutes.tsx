@@ -1,6 +1,6 @@
 import React from 'react';
 import { getRuntimeEndpointGeneration, type ThreadFollowupsAPI, type ThreadIdentity } from '@varin/application-client';
-import type { Followup, FollowupSourceRoute } from '@varin/protocol';
+import type { Followup, FollowupOccurrence, FollowupSourceRoute, PluginEventSource } from '@varin/protocol';
 import { arrangementTargetKey as targetKey, useArrangementExternalTargets } from './arrangementTargets';
 import { useThreadStore } from '@/stores/useThreadStore';
 import { useI18n } from '@/lib/i18n';
@@ -8,6 +8,65 @@ import { Button } from '@/components/ui/button';
 import { Input } from '@/components/ui/input';
 
 type Props = { api: ThreadFollowupsAPI; identity: ThreadIdentity; item: Followup; pending: boolean; act(work: () => Promise<unknown>): Promise<void> };
+type EventRouteIdentity = { objectId: string; senderId: string | null };
+
+function EventRouteChoices({ api, identity, followupId, occurrence, source, disabled, onSelect }: {
+  api: ThreadFollowupsAPI; identity: ThreadIdentity; followupId: string; occurrence: FollowupOccurrence;
+  source: PluginEventSource; disabled: boolean; onSelect(choice: EventRouteIdentity): void;
+}) {
+  const { t } = useI18n();
+  const [result, setResult] = React.useState<'loading' | 'error' | EventRouteIdentity[]>();
+  const read = React.useRef<AbortController | null>(null);
+  const resultHost = React.useRef<number | null>(null);
+  React.useEffect(() => () => read.current?.abort(), []);
+  const load = async () => {
+    read.current?.abort();
+    const controller = new AbortController();
+    read.current = controller;
+    const host = getRuntimeEndpointGeneration();
+    const current = () => !controller.signal.aborted && host === getRuntimeEndpointGeneration();
+    setResult('loading');
+    try {
+      const view = await api.occurrence(identity, followupId, occurrence.id, controller.signal);
+      if (!current()) return;
+      if (view.occurrence.id !== occurrence.id || view.occurrence.generation !== occurrence.generation) throw new Error('Event occurrence changed');
+      const choices = new Map<string, EventRouteIdentity>();
+      for (const event of view.events ?? []) {
+        if (!event || typeof event !== 'object') continue;
+        const metadata = (event as { source?: Partial<EventRouteIdentity> & { source?: PluginEventSource } }).source;
+        const observed = metadata?.source;
+        if (!metadata || !observed || observed.extensionId !== source.extensionId || observed.sourceId !== source.sourceId
+          || observed.connectionId !== source.connectionId || observed.accountId !== source.accountId
+          || (observed.host?.hostId ?? null) !== (source.host?.hostId ?? null)
+          || (observed.host?.connectionId ?? null) !== (source.host?.connectionId ?? null)
+          || (observed.host?.endpointIdentity ?? null) !== (source.host?.endpointIdentity ?? null)
+          || typeof metadata.objectId !== 'string' || !metadata.objectId.trim()) continue;
+        const objectId = metadata.objectId;
+        const senderId = typeof metadata.senderId === 'string' && metadata.senderId.trim() ? metadata.senderId : null;
+        choices.set(JSON.stringify([objectId, senderId]), { objectId, senderId });
+      }
+      resultHost.current = host;
+      setResult([...choices.values()]);
+    } catch {
+      if (current()) setResult('error');
+    }
+  };
+  return <div className="space-y-1">
+    <Button size="sm" variant="ghost" disabled={disabled || result === 'loading'} onClick={() => void load()}>
+      {t('arrangements.routes.chooseObserved')}
+    </Button>
+    {result === 'loading' && <p role="status">{t('common.loading')}</p>}
+    {result === 'error' && <p role="alert">{t('arrangements.routes.observedError')}</p>}
+    {Array.isArray(result) && (result.length
+      ? <ul className="space-y-1">{result.map(choice => <li key={JSON.stringify([choice.objectId, choice.senderId])}>
+        <Button size="sm" variant="outline" className="h-auto max-w-full whitespace-normal break-all text-left" disabled={disabled}
+          onClick={() => { if (resultHost.current === getRuntimeEndpointGeneration()) onSelect(choice); }}>
+          {choice.objectId}{choice.senderId ? ` · ${choice.senderId}` : ''}
+        </Button>
+      </li>)}</ul>
+      : <p>{t('arrangements.routes.observedEmpty')}</p>)}
+  </div>;
+}
 
 /** Routing is explicit authorization. Reading the map never adopts a sender as the user. */
 export function ArrangementSourceRoutes(props: Props) {
@@ -89,6 +148,7 @@ function SourceRoutes({ api, identity, item, pending, act }: Props) {
     } finally { busy.current = false; if (live.current && host === getRuntimeEndpointGeneration()) setSaving(false); }
   };
   const source = item.trigger.kind === 'plugin_event' ? item.trigger.source : null;
+  const occurrence = item.occurrence;
   return <section aria-label={t('arrangements.routes.title')} className="space-y-2 rounded border p-3">
     <h4 className="font-medium">{t('arrangements.routes.title')}</h4>
     {readError && <p role="alert">{readError}</p>}
@@ -101,6 +161,11 @@ function SourceRoutes({ api, identity, item, pending, act }: Props) {
       <Button size="sm" variant="ghost" disabled={disabled} onClick={() => void remove(route)}>{t('arrangements.routes.remove', { object: route.objectId })}</Button>
     </li>)}</ul>
     <Button size="sm" variant="ghost" onClick={() => setRefresh(value => value + 1)}>{t('arrangements.routes.refresh')}</Button>
+    {source && occurrence?.evidence.kind === 'plugin_events' &&
+      <EventRouteChoices key={JSON.stringify([occurrence.id, occurrence.generation, source])} api={api} identity={identity}
+        followupId={item.id} occurrence={occurrence} source={source} disabled={disabled} onSelect={choice => {
+          beginDraft(); setObjectId(choice.objectId); setSenderId(choice.senderId ?? ''); setUserInput(false); setSaved(false);
+        }} />}
     <label className="block">{t('arrangements.routes.object')}<Input aria-label={t('arrangements.routes.object')} value={objectId} disabled={disabled} onChange={event => { beginDraft(); setObjectId(event.target.value); setSaved(false); }} /></label>
     <label className="block">{t('arrangements.routes.target')}<select aria-label={t('arrangements.routes.target')} value={target} disabled={disabled} onChange={event => { beginDraft(); setTarget(event.target.value); setSaved(false); }}>
       <option value="">{t('followups.selectConversation')}</option>

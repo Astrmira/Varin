@@ -6,6 +6,7 @@ pub struct EventDispatch {
     pub cursor: u64,
     pub reconcile_continuations: bool,
     pub check_managed_processes: bool,
+    pub wake_deferred_effects: bool,
 }
 
 /// A notification carries no authority or payload; callers inspect committed state
@@ -70,7 +71,20 @@ impl Catalog {
             "SELECT EXISTS(SELECT 1 FROM operations INDEXED BY unsettled_managed_processes WHERE {})",
             managed_process::UNSETTLED_MANAGED_PROCESS
         ))?.query_row([], |r| r.get::<_,bool>(0))?;
-        Ok(EventDispatch { cursor, reconcile_continuations: reconcile, check_managed_processes: managed })
+        let wake_deferred_effects = match previous {
+            None => true,
+            Some(after) if after == cursor => false,
+            Some(after) => self.db.prepare_cached(&format!(
+                "SELECT EXISTS(SELECT 1 FROM events e WHERE e.cursor>?1 AND (
+                    (e.kind IN ('host_job.accepted','operation.cancel_requested')
+                      AND EXISTS(SELECT 1 FROM operations WHERE id=e.subject AND {pending}))
+                    OR ((e.kind='run.cancel_requested' OR (e.kind='run.changed'
+                        AND json_extract(e.data,'$.state') IN ('completed','failed','cancelled')))
+                      AND EXISTS(SELECT 1 FROM operations INDEXED BY pending_extension_effects WHERE run_id=e.subject AND {pending}))))",
+                pending = host_jobs::PENDING_EXTENSION_EFFECT
+            ))?.query_row([sql_number(after)?], |r| r.get(0))?,
+        };
+        Ok(EventDispatch { cursor, reconcile_continuations: reconcile, check_managed_processes: managed, wake_deferred_effects })
     }
     pub fn inspect_thread(&self, thread_id: &str) -> Result<Value> {
         threads::inspect(&self.db, thread_id)

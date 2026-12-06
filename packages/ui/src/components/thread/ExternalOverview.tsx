@@ -9,6 +9,7 @@ import { ChildState } from '@/components/conversation/childPresentation';
 import { WorkOverviewControl } from './WorkOverviewControl';
 import { Icon } from '@/components/icon/Icon';
 import { ExternalNativeActivityList, ExternalObservedContent } from './ExternalObservedContent';
+import { useMobileAppActions } from '@/apps/mobileAppContext';
 
 export const ExternalOverview = React.memo(function ExternalOverview({
   id,
@@ -28,6 +29,7 @@ export const ExternalOverview = React.memo(function ExternalOverview({
   activity?: readonly ExternalNativeActivity[];
 }) {
   const { t } = useI18n();
+  const openMobileSurface = useMobileAppActions()?.openContextSurface;
   const open = useWorkOverviewStore((state) => state.bySession[id]?.overview ?? false);
   const compact = useWorkOverviewStore((state) => state.bySession[id]?.compact ?? false);
   const disclosure = useWorkOverviewStore((state) => state.setDisclosure);
@@ -39,6 +41,11 @@ export const ExternalOverview = React.memo(function ExternalOverview({
   }, [planBlock, planText]);
   const active = activity?.filter(entry => entry.state === 'starting' || entry.state === 'running').length ?? 0;
   const openDetail = (section: NonNullable<typeof detail>) => {
+    if (openMobileSurface) {
+      disclosure(id, 'compact', false);
+      openMobileSurface(section === 'activity' ? 'threads' : 'plan');
+      return;
+    }
     setDetail(section);
     disclosure(id, 'overview', true);
     disclosure(id, 'compact', false);
@@ -78,6 +85,12 @@ export const ExternalOverview = React.memo(function ExternalOverview({
     {active > 0 && <span className="typography-micro tabular-nums text-muted-foreground">{active}</span>}
     <Icon name="arrow-right-s" className="size-3.5 text-muted-foreground" />
   </button> : null;
+  const mobileRow = (icon: React.ComponentProps<typeof Icon>['name'], label: string, openRow: () => void, value?: string) =>
+    <button type="button" className="thread-overview-action typography-meta" onClick={openRow}>
+      <Icon name={icon} className="size-4 shrink-0 text-muted-foreground" /><span className="min-w-0 flex-1 truncate">{label}</span>
+      {value && <span className="text-muted-foreground">{value}</span>}<Icon name="arrow-right-s" className="size-3.5 shrink-0 text-muted-foreground" />
+    </button>;
+  const openMobile = (mode: 'git' | 'context') => { disclosure(id, 'compact', false); openMobileSurface?.(mode); };
   return (
     <WorkOverviewControl
       open={open}
@@ -92,6 +105,12 @@ export const ExternalOverview = React.memo(function ExternalOverview({
       onSelect={section => openDetail(section === 'threads' ? 'activity' : 'plan')}
       status={state}
       compactContent={<>{preview}{native}</>}
+      mobileContent={<>
+        {plan.total > 0 && mobileRow('file-text', t('harness.overview.plan'), () => openDetail('plan'), `${plan.done}/${plan.total}`)}
+        {!!activity?.length && mobileRow('node-tree', t('harness.overview.threads'), () => openDetail('activity'), String(activity.length))}
+        {cwd && mobileRow('git-branch', t('mobile.menu.changes'), () => openMobile('git'))}
+        {mobileRow('donut-chart-fill', t('harness.overview.context'), () => openMobile('context'))}
+      </>}
       detailTitle={detail ? t(detail === 'activity' ? 'external.nativeActivity' : 'harness.overview.plan') : undefined}
       onBack={() => setDetail(undefined)}
     >

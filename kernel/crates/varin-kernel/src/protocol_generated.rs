@@ -883,6 +883,7 @@ pub(crate) struct BotHistoryReadParams {
     pub(crate) branch_id: String,
     pub(crate) head_id: String,
     pub(crate) item_id: String,
+    pub(crate) item_ids: Option<Vec<String>>,
 }
 
 #[derive(Clone, Debug, Deserialize)]
@@ -907,6 +908,14 @@ pub(crate) struct BotExecutionGate {
 
 #[derive(Clone, Debug, Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub(crate) struct BotMemoryPolicyParams {
+    pub(crate) thread_id: String,
+    pub(crate) settings: Option<BotMemorySettings>,
+    pub(crate) imported: Option<Value>,
+}
+
+#[derive(Clone, Debug, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub(crate) struct BotThreadCreateParams {
     pub(crate) bot_id: String,
     pub(crate) thread_id: String,
@@ -915,6 +924,7 @@ pub(crate) struct BotThreadCreateParams {
     #[serde(default, deserialize_with = "present_nullable")]
     pub(crate) principal_id: Option<RequiredNullable<String>>,
     pub(crate) creation_defaults: Option<varin_runtime::catalog::organization::CreationDefaults>,
+    pub(crate) memory: Option<BotMemorySettings>,
 }
 
 #[derive(Clone, Debug, Deserialize)]
@@ -1349,6 +1359,43 @@ pub(crate) struct HostJobAcceptParams {
     pub(crate) binding: varin_runtime::catalog::host_jobs::HostJobBinding,
     pub(crate) content: varin_runtime::output::OutputBody<varin_runtime::output::IncomingMedia>,
     pub(crate) task: Option<varin_runtime::catalog::host_jobs::McpTaskState>,
+}
+
+#[derive(Clone, Debug, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub(crate) struct HostJobDeferredAcceptParams {
+    pub(crate) binding: varin_runtime::catalog::host_jobs::HostJobBinding,
+    pub(crate) request: Value,
+    pub(crate) reconciles: Option<bool>,
+    pub(crate) rule: Option<Value>,
+    pub(crate) attachments: Option<Vec<varin_runtime::catalog::attachments::Attachment>>,
+}
+
+#[derive(Clone, Debug, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub(crate) struct HostJobDeferredRuleInspectParams {
+    pub(crate) operation_id: String,
+}
+
+#[derive(Clone, Debug, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub(crate) struct HostJobDeferredRuleSetParams {
+    pub(crate) operation_id: String,
+    pub(crate) expected_revision: Option<i64>,
+    pub(crate) enabled: bool,
+}
+
+#[derive(Clone, Debug, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub(crate) struct DeferredArtifactFreezeParams {
+    pub(crate) selections: Vec<Value>,
+}
+
+#[derive(Clone, Debug, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub(crate) struct DeferredArtifactRestoreParams {
+    pub(crate) run_id: String,
+    pub(crate) selections: Vec<Value>,
 }
 
 #[derive(Clone, Debug, Deserialize)]
@@ -4023,6 +4070,7 @@ pub(crate) struct ThreadViewParams {
     pub(crate) branch_id: String,
     pub(crate) history_limit: i64,
     pub(crate) after_head_id: Option<String>,
+    pub(crate) refresh_history_presentations: Option<bool>,
 }
 
 #[derive(Clone, Debug, Deserialize)]
@@ -4355,6 +4403,13 @@ pub(crate) struct ModelAdapterContribution {
     pub(crate) protocol_family: String,
     pub(crate) binding_id: String,
     pub(crate) headers: std::collections::BTreeMap<String, String>,
+}
+
+#[derive(Clone, Debug, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub(crate) struct BotMemorySettings {
+    pub(crate) recall_shared: bool,
+    pub(crate) write_shared: bool,
 }
 
 #[derive(Clone, Debug, Deserialize)]
@@ -5095,6 +5150,9 @@ pub(crate) fn validate_generated_method_params(method: &str, params: &Value) -> 
         "runtime.bot.gate.publish" => BotExecutionGate::deserialize(params)
             .map(|_| ())
             .map_err(|error| error.to_string()),
+        "runtime.bot.memory.policy" => BotMemoryPolicyParams::deserialize(params)
+            .map(|_| ())
+            .map_err(|error| error.to_string()),
         "runtime.bot.thread.create" => BotThreadCreateParams::deserialize(params)
             .map(|_| ())
             .map_err(|error| error.to_string()),
@@ -5308,6 +5366,39 @@ pub(crate) fn validate_generated_method_params(method: &str, params: &Value) -> 
             .map(|_| ())
             .map_err(|error| error.to_string()),
         "runtime.host_job.accept" => HostJobAcceptParams::deserialize(params)
+            .map(|_| ())
+            .map_err(|error| error.to_string()),
+        "runtime.host_job.deferred.accept" => HostJobDeferredAcceptParams::deserialize(params)
+            .map(|_| ())
+            .map_err(|error| error.to_string()),
+        "runtime.host_job.deferred.rule.inspect" => {
+            HostJobDeferredRuleInspectParams::deserialize(params)
+                .map(|_| ())
+                .map_err(|error| error.to_string())
+        }
+        "runtime.host_job.deferred.rule.set" => HostJobDeferredRuleSetParams::deserialize(params)
+            .map(|_| ())
+            .map_err(|error| error.to_string()),
+        "runtime.host_job.deferred.retry" => HostJobDeferredRuleInspectParams::deserialize(params)
+            .map(|_| ())
+            .map_err(|error| error.to_string()),
+        "runtime.host_job.deferred.artifacts.freeze" => {
+            DeferredArtifactFreezeParams::deserialize(params)
+                .map(|_| ())
+                .map_err(|error| error.to_string())
+        }
+        "runtime.host_job.deferred.artifacts.restore" => {
+            DeferredArtifactRestoreParams::deserialize(params)
+                .map(|_| ())
+                .map_err(|error| error.to_string())
+        }
+        "runtime.host_job.deferred.pending" => KernelEmptyParams::deserialize(params)
+            .map(|_| ())
+            .map_err(|error| error.to_string()),
+        "runtime.host_job.deferred.request" => HostJobBeginParams::deserialize(params)
+            .map(|_| ())
+            .map_err(|error| error.to_string()),
+        "runtime.host_job.deferred.claim" => HostJobBeginParams::deserialize(params)
             .map(|_| ())
             .map_err(|error| error.to_string()),
         "runtime.host_job.sources" => RunParams::deserialize(params)

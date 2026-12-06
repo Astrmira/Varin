@@ -19,14 +19,26 @@ it('deletes Bot catalog and private resources through the release kernel without
   const adapter = new KernelStorageAdapter({ client, hostId: 'bot-delete', storageRoot: path.join(root, 'kernel'), resolveWorkspaceRoot: async () => dataDir });
   await mkdir(dataDir);
   const lifecycle: BotLifecycleRuntime = { planWork: async () => [], planMachines: async () => [], stop: async () => {},
-    stopScope: async () => {}, machine: async (_bot, machine) => machine, prepareWake: async () => {}, resume: async () => {}, awakened: async () => {} };
+    stopScope: async () => {}, machine: async (_bot, machine) => machine, prepareWake: async () => {},
+    resumeScope: async () => ({ resumedRunIds: [], blockedRunIds: [] }), resume: async () => {}, awakened: async () => {} };
   const service = createBotService({ client, hostId: 'bot-delete', dataDir, agent: { ensureEntry: async bot => bot.entry, recentSession: async () => null, model: async bot => bot.model, listWork: async () => [], listSessions: async () => [], createSession: async () => { throw new Error('No session in this fixture'); } }, lifecycle: () => lifecycle,
-    removeData: createBotDataCleanup({ dataDir, hostId: 'bot-delete', deleteAgentScope: async () => {}, closeMemory: async () => {}, releaseRemoteScope: async () => {},
+    publishExecutionGate: gate => client.agentRuntimeRequest('runtime.bot.gate.publish', gate),
+    removeData: createBotDataCleanup({ dataDir, hostId: 'bot-delete', deleteAgentScope: async bot => {
+      const gate = await service.executionGate(bot.id);
+      await client.agentRuntimeRequest('runtime.bot.scope.remove', {
+        botId: bot.id, profileRevision: gate.profileRevision, activityOperationId: gate.activityOperationId!,
+      });
+    }, closeMemory: async () => {}, releaseRemoteScope: async () => {},
       files: new KernelFileResourceBackend(adapter) }) });
   try {
     await client.start();
     const bot = await service.create({ name: 'Delete me' });
     const other = await service.create({ name: 'Keep me' });
+    for (const item of [bot, other]) {
+      await client.agentRuntimeRequest('runtime.bot.thread.create', {
+        botId: item.id, threadId: item.entry.threadId, branchId: item.entry.branchId,
+      });
+    }
     const key = knowledgeStoreKeyForScope(botScopeId(bot.id));
     const memory = path.join(dataDir, 'knowledge', 'bot-delete');
     const vectors = path.join(memory, 'semantic', 'knowledge-bot', key, 'space');
@@ -39,6 +51,10 @@ it('deletes Bot catalog and private resources through the release kernel without
     await writeFile(path.join(other.homeDir, 'keep.txt'), 'Other Bot output');
     await service.remove(bot.id);
     await expect.poll(() => service.get(bot.id)).toBeNull();
+    expect(await client.agentRuntimeRequest('runtime.thread.inspect', { threadId: bot.entry.threadId }))
+      .toMatchObject({ deleted_at_ms: expect.any(Number), branches: [expect.objectContaining({ head: null })] });
+    expect(await client.agentRuntimeRequest('runtime.thread.inspect', { threadId: other.entry.threadId }))
+      .toMatchObject({ deleted_at_ms: null });
     await expect(readdir(bot.homeDir)).rejects.toMatchObject({ code: 'ENOENT' });
     await expect(readdir(path.dirname(vectors))).rejects.toMatchObject({ code: 'ENOENT' });
     expect(await readdir(memory)).toEqual(['semantic', 'user.tdb']);

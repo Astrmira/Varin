@@ -19,10 +19,11 @@ Bot and Workbench share one mobile frame for the directory, conversation, detail
 ## Runtime model
 
 - The native app bundles the mobile UI only; the Application Host and native Agent runtime stay on the connected server.
-- On first launch in Capacitor, the app shows a connection screen for an existing Varin server.
+- The native welcome screen offers **Scan to connect** and **Connect to a server**. Tap the preview to focus on cameras that support point autofocus. The photo picker uses the same on-device barcode reader as the camera and distinguishes an unreadable photo from an unrelated or expired code. The photo picker and paste action are available when the camera is unavailable. A saved connection is restored on startup when reachable.
 - Connections are saved locally. Open a workbench conversation’s details and choose `Instances` from its menu to manage them.
 - The connection screen and `Instances` menu item are Capacitor-only. Hosted `mobile.html` in a normal browser keeps the regular web behavior.
-- Password-protected Varin servers can be unlocked from the mobile app. The app stores the issued client token with the saved connection.
+- **Server connection** accepts a domain or an IP address and port, an optional account name, and a password. A self-hosted server can set `VARIN_UI_USERNAME` alongside `VARIN_UI_PASSWORD`. Bare IP addresses use HTTP and public domains use HTTPS by default. An explicit `http://` or `https://` selects that protocol. HTTP sends credentials and traffic in cleartext. A manually entered address is saved for future connections, with LAN addresses learned from the same Host available as fallback routes. Pairing-only servers can be added by scanning, choosing a QR image, or pasting a pairing link.
+- Credentials issued by the Host are kept in the device's secure storage. A connection can use a local address, a public address, or an operator-configured encrypted relay. The status below the conversation composer shows the active connection and offers retry during an outage.
 - `varin://` connection and Thread/branch links open the native app on Android and iOS. Android declares a
   browsable intent filter; iOS declares the same scheme for the app and bundled widgets.
 - The Terminal workspace surface runs its PTY on the active Varin server over the shared authenticated runtime transport; it never opens a local shell on the phone or tablet. Closing the surface detaches the renderer while the server session remains available for reattachment. On touch devices, dragging scrolls the buffer while long-pressing and dragging selects terminal text.
@@ -146,8 +147,9 @@ The repository does not ship another product's Firebase or Apple credentials.
 
 ## Generated assets
 
-Launcher, adaptive, and splash assets are generated from Varin's shared startup-cube mark. From the
-repository root, regenerate every product surface together:
+Launcher icons share Varin's desktop fold mark, palette and proportions. Android uses the platform's
+adaptive icon mask, and iOS receives an opaque full-bleed asset for its system mask. From the repository
+root, regenerate the launcher and splash assets together with desktop branding:
 
 ```sh
 bun run branding:generate

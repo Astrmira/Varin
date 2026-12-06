@@ -1,9 +1,9 @@
 import { isDeepStrictEqual } from 'node:util';
 
-const MISSING_UPDATE_FEED_RE =
-  /404|ENOTFOUND|Cannot find (?:channel|latest)|latest-linux(?:-arm64)?\.yml|HttpError:\s*404|status code 404/i;
+const MISSING_UPDATE_FEED_RE = /\bHttpError:\s*404\b|\bstatus code 404\b/i;
 
 export const isMissingUpdateFeedError = (error: unknown): boolean => {
+  if (error instanceof Error && 'code' in error && error.code === 'ERR_UPDATER_CHANNEL_FILE_NOT_FOUND') return true;
   const message = error instanceof Error ? error.message : String(error ?? '');
   return MISSING_UPDATE_FEED_RE.test(message);
 };
@@ -47,13 +47,18 @@ export function matchesDesktopUpdate(info: DesktopUpdateInfo, target: DesktopUpd
 
 export interface DesktopUpdateResult {
   updateInfo: DesktopUpdateInfo;
+  isUpdateAvailable?: boolean | undefined;
 }
 
 export interface DesktopPendingUpdate<Result = DesktopUpdateResult> {
+  id?: string | undefined;
   downloaded?: boolean | undefined;
+  prepared?: boolean | undefined;
   electronUpdate?: Result | undefined;
   version: string;
 }
+
+export class IncompatibleDesktopUpdateError extends Error {}
 
 export const checkForDesktopUpdate = async <Result extends DesktopUpdateResult>({
   autoUpdater,
@@ -92,9 +97,9 @@ export const checkForDesktopUpdate = async <Result extends DesktopUpdateResult>(
   const nextVersion =
     (typeof updateInfo?.version === 'string' && updateInfo.version) ||
     currentVersion;
-  const available = compareVersions(nextVersion, currentVersion) > 0;
+  const available = updateResult?.isUpdateAvailable !== false && compareVersions(nextVersion, currentVersion) > 0;
   if (available && target && updateInfo && !matchesDesktopUpdate(updateInfo, target)) {
-    throw new Error('Update artifact does not match the installed desktop role, platform and architecture');
+    throw new IncompatibleDesktopUpdateError('Update artifact does not match the installed desktop role, platform and architecture');
   }
   const previous = pendingUpdate?.electronUpdate?.updateInfo;
   const samePayload = pendingUpdate?.version === nextVersion && previous && updateInfo

@@ -356,9 +356,6 @@ export const createSettingsHelpers = (dependencies: SettingsHelpersDependencies)
     if (typeof candidate.showDeletionDialog === 'boolean') {
       result.showDeletionDialog = candidate.showDeletionDialog;
     }
-    if (typeof candidate.serverPermissionAutoAcceptEnabled === 'boolean') {
-      result.serverPermissionAutoAcceptEnabled = candidate.serverPermissionAutoAcceptEnabled;
-    }
     if (typeof candidate.nativeNotificationsEnabled === 'boolean') {
       result.nativeNotificationsEnabled = candidate.nativeNotificationsEnabled;
     }
@@ -497,9 +494,6 @@ export const createSettingsHelpers = (dependencies: SettingsHelpersDependencies)
     if (typeof candidate.botTaskInactivityMinutes === 'number' && Number.isSafeInteger(candidate.botTaskInactivityMinutes) && candidate.botTaskInactivityMinutes >= 0) result.botTaskInactivityMinutes = candidate.botTaskInactivityMinutes;
     if (candidate.botFollowUpBehavior === 'steer' || candidate.botFollowUpBehavior === 'queue') {
       result.botFollowUpBehavior = candidate.botFollowUpBehavior;
-    }
-    if (typeof candidate.autoCreateWorktree === 'boolean') {
-      result.autoCreateWorktree = candidate.autoCreateWorktree;
     }
     if (typeof candidate.gitmojiEnabled === 'boolean') {
       result.gitmojiEnabled = candidate.gitmojiEnabled;

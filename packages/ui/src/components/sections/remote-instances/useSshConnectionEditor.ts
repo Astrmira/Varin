@@ -23,6 +23,7 @@ const normalizeForSave = (instance: DesktopSshInstance): DesktopSshInstance => {
     auth: {
       ...instance.auth,
       ...(instance.auth.sshPassword ? { sshPassword: { ...instance.auth.sshPassword } } : {}),
+      ...(instance.auth.varinUsername ? { varinUsername: instance.auth.varinUsername } : {}),
       ...(instance.auth.varinPassword ? { varinPassword: { ...instance.auth.varinPassword } } : {}),
     },
     ...(nickname ? { nickname } : { nickname: undefined }),

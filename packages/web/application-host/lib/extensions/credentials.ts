@@ -22,11 +22,11 @@ export class PluginCredentialCapability {
   bindConnectionDiscovery(scope: HostInvocationScope): () => void {
     this.#discovery.add(scope); return () => { this.#discovery.delete(scope); };
   }
-  readonly #receivers = new WeakMap<HostInvocationScope, { connectionId: string; accountId: string }>();
-  /** Restrict a background receiver to reading its exact selected credential, never replacing it. */
-  bindEventReceiver(scope: HostInvocationScope, connectionId: string, accountId: string): () => void {
+  readonly #receivers = new WeakMap<HostInvocationScope, { connectionId: string; accountId: string } | null>();
+  /** Restrict a background invocation to its exact selected credential. */
+  bindConnectionRead(scope: HostInvocationScope, connection: { connectionId: string; accountId: string } | null): () => void {
     if (this.#receivers.has(scope)) throw invalid();
-    this.#receivers.set(scope, { connectionId, accountId });
+    this.#receivers.set(scope, connection);
     return () => { this.#receivers.delete(scope); };
   }
   /** Park grants one already-bound connection. Refresh authority stays with the Host. */
@@ -123,9 +123,9 @@ export class PluginCredentialCapability {
     }
     if (context.invocation && this.#discovery.has(context.invocation) && method !== 'inspect') throw invalid();
     const receiver = context.invocation && this.#receivers.get(context.invocation);
-    if (receiver && (!object(raw) || !['inspect', 'resolve'].includes(method)
+    if (receiver === null || receiver && (!object(raw) || !['inspect', 'resolve'].includes(method)
       || raw.connectionId !== receiver.connectionId || raw.expectedAccount !== receiver.accountId)) throw invalid();
-    const fields: Record<string, string[]> = { put: ['key'], inspect: [], resolve: ['adapter'], remove: [], start: ['adapter'], read: ['id'], reply: ['id', 'redirect'], cancel: ['id'] };
+    const fields: Record<string, string[]> = { put: ['key'], saveKey: ['key'], inspect: [], resolve: ['adapter'], remove: [], start: ['adapter'], read: ['id'], reply: ['id', 'redirect'], cancel: ['id'] };
     if (!object(raw) || !Object.hasOwn(fields, method) || Object.keys(raw).some(key => key !== 'connectionId' && key !== 'expectedAccount' && !fields[method]!.includes(key))
       || typeof raw.connectionId !== 'string' || !raw.connectionId) throw invalid();
     const principalId = requirePluginPrincipal(context);
@@ -140,10 +140,10 @@ export class PluginCredentialCapability {
     if (raw.expectedAccount !== undefined && typeof raw.expectedAccount !== 'string') throw invalid();
     const expected = await this.credentials.identity(reference); assertCurrent();
     if (raw.expectedAccount !== undefined && raw.expectedAccount !== expected) throw new Error('The selected credential changed');
-    if (method === 'put') {
+    if (method === 'put' || method === 'saveKey') {
       if (typeof raw.key !== 'string' || !raw.key.trim()) throw invalid();
-      const record = await this.credentials.replace({ kind: 'api-key', key: raw.key }, reference, expected, assertCurrent); assertCurrent();
-      this.#changed(principalId, context.owner.extensionId, connectionId);
+      const record = await this.credentials.replace({ kind: 'api-key', key: raw.key }, reference, expected, assertCurrent, method === 'saveKey'); assertCurrent();
+      if (record.account !== expected) this.#changed(principalId, context.owner.extensionId, connectionId);
       return { connected: true, kind: 'api-key', account: record.account, generation: record.generation };
     }
     if (method === 'remove') { for (const attempt of this.#attempts.values()) if (attempt.scope === scope) attempt.cancel(); await this.credentials.removeIfCurrent(reference, expected); assertCurrent(); this.#changed(principalId, context.owner.extensionId, connectionId); return { connected: false }; }

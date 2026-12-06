@@ -87,8 +87,10 @@ pub struct EventSourceSubscription {
 pub struct EventEcho {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub owner_host_id: Option<String>,
-    pub followup_id: String,
-    pub occurrence_id: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub followup_id: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub occurrence_id: Option<String>,
     pub operation_id: Option<String>,
 }
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
@@ -194,32 +196,6 @@ pub(crate) fn check_format(db: &Connection) -> Result<()> {
     super::event_transport::validate_store(db)?;
     super::event_files::validate_store(db)?;
     Ok(())
-}
-pub(crate) fn upgrade(tx: &Transaction<'_>) -> Result<()> {
-    // Preserve rowids (stable list order), original identities, receipts and occurrence edges.
-    tx.execute_batch("PRAGMA defer_foreign_keys=ON;
-        CREATE TABLE followups_current(id TEXT PRIMARY KEY,thread_id TEXT NOT NULL REFERENCES threads(id),source_run_id TEXT REFERENCES runs(id),body TEXT NOT NULL);
-        INSERT INTO followups_current(rowid,id,thread_id,source_run_id,body)
-          SELECT rowid,id,thread_id,source_run_id,json_set(body,'$.owner',json('{\"kind\":\"work\"}'),'$.name',NULL,'$.timing',json('{\"kind\":\"immediate\"}'),'$.event_after',0,'$.calendar_after',0,'$.principal_id',(SELECT principal_id FROM threads WHERE id=followups.thread_id)) FROM followups;
-        DROP TABLE followups;
-        ALTER TABLE followups_current RENAME TO followups;
-        CREATE INDEX followups_thread ON followups(thread_id);
-        CREATE INDEX followups_source ON followups(source_run_id);
-        CREATE INDEX followups_wait_state ON followups(json_extract(body,'$.wait.state'));")?;
-    // SQLite's deferred counter still remembers the replaced parent table. Verify the
-    // actual graph before clearing that counter; no missing edge may cross the commit.
-    let invalid: bool = tx.query_row(
-        "SELECT EXISTS(SELECT 1 FROM pragma_foreign_key_check)",
-        [],
-        |r| r.get(0),
-    )?;
-    if invalid {
-        return Err(RuntimeError::Invalid(
-            "follow-up upgrade changed a foreign key".into(),
-        ));
-    }
-    tx.execute_batch("PRAGMA defer_foreign_keys=OFF; UPDATE followup_occurrences SET body=json_set(body,'$.passive',json('false'),'$.cancelled',json('false'),'$.target',NULL,'$.user_input',json('false')); UPDATE input_queue SET body=json_set(body,'$.origin.user_input',json('false')) WHERE origin='followup'; CREATE INDEX followups_bot ON followups(json_extract(body,'$.owner.bot_id'));")?;
-    initialize(tx)
 }
 pub(super) fn source_key(identity: &EventSourceIdentity) -> Result<String> {
     encode(identity)
@@ -767,7 +743,11 @@ fn echo_disposition(
     let Some(echo) = &received.echo_of else {
         return Ok(EchoDisposition::New);
     };
-    if echo.owner_host_id.is_some() || echo.followup_id != d.id {
+    if echo.owner_host_id.is_some()
+        || echo.followup_id.is_some() != echo.occurrence_id.is_some()
+        || echo.followup_id.as_ref().is_some_and(|id| id != &d.id)
+        || received.object_id.is_none()
+    {
         return Ok(EchoDisposition::New);
     }
     let Some(operation_id) = &echo.operation_id else {
@@ -776,46 +756,31 @@ fn echo_disposition(
     let Some(op) = optional_record::<Operation>(db, "operations", operation_id)? else {
         return Ok(EchoDisposition::New);
     };
-    let Some(occurrence) =
-        optional_record::<Occurrence>(db, "followup_occurrences", &echo.occurrence_id)?
-    else {
-        return Ok(EchoDisposition::New);
-    };
-    let owner: Option<String> = db
-        .query_row(
-            "SELECT followup_id FROM followup_occurrences WHERE id=?1",
-            [&echo.occurrence_id],
-            |r| r.get(0),
-        )
-        .optional()?;
-    if owner.as_deref() != Some(d.id.as_str()) {
-        return Ok(EchoDisposition::New);
-    }
-    let row = occurrence
-        .input_id
-        .as_deref()
-        .map(|id| record::<QueuedInputMetadata>(db, "input_queue", id))
-        .transpose()?;
-    if !row.is_some_and(|row| {
-        row.state == InputState::Delivered && row.run_id.as_deref() == Some(op.run_id.as_str())
-    }) {
-        return Ok(EchoDisposition::New);
-    }
+    let mut query = db.prepare(
+        "SELECT occurrence.body FROM followup_occurrences occurrence
+         JOIN input_queue input ON input.id=occurrence.input_id
+         WHERE occurrence.followup_id=?1 AND input.run_id=?2 AND input.state='delivered'
+           AND (?3 IS NULL OR occurrence.id=?3)",
+    )?;
+    let occurrences = query.query_map(params![d.id, op.run_id, echo.occurrence_id], |row| {
+        row.get::<_, String>(0)
+    })?;
+    let source = source_key(&identity(db, d)?.expect("event source"))?;
     let mut same_object = false;
-    if let TriggerEvidence::PluginEvents { event_ids, .. } = &occurrence.evidence {
-        let source = source_key(&identity(db, d)?.expect("event source"))?;
-        for id in event_ids {
-            let (source_id, raw): (String, String) = db.query_row(
-                "SELECT source_id,body FROM followup_events WHERE id=?1",
-                [id],
-                |r| Ok((r.get(0)?, r.get(1)?)),
-            )?;
-            let original: ReceivedEvent = serde_json::from_str(&raw)?;
-            if source_id == source
-                && original.object_id.is_some()
-                && original.object_id == received.object_id
-            {
-                same_object = true;
+    'occurrences: for occurrence in occurrences {
+        let occurrence: Occurrence = serde_json::from_str(&occurrence?)?;
+        if let TriggerEvidence::PluginEvents { event_ids, .. } = &occurrence.evidence {
+            for id in event_ids {
+                let (source_id, raw): (String, String) = db.query_row(
+                    "SELECT source_id,body FROM followup_events WHERE id=?1",
+                    [id],
+                    |r| Ok((r.get(0)?, r.get(1)?)),
+                )?;
+                let original: ReceivedEvent = serde_json::from_str(&raw)?;
+                if source_id == source && original.object_id == received.object_id {
+                    same_object = true;
+                    break 'occurrences;
+                }
             }
         }
     }
@@ -2362,10 +2327,4 @@ pub(in crate::catalog) fn calendar_batch_projection(
         }
     }
     Ok(Some((result.1, result.2)))
-}
-
-#[cfg(test)]
-pub(in crate::catalog) fn restore_pre_arrangement_fixture(db: &Connection) -> Result<()> {
-    db.execute_batch(include_str!("../tests/fixtures/catalog-pre-arrangements.sql"))?;
-    Ok(())
 }

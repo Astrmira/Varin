@@ -722,7 +722,10 @@ impl Catalog {
             &prepared.job.request.branch_id,
             &prepared.job.request.through_id,
         )?;
-        context::publish_prepared(&tx, &prepared.checkpoint, &prepared.reference)?;
+        if context::publish_prepared(&tx, &prepared.checkpoint, &prepared.reference)? {
+            super::tool_promotions::compact(&tx, &prepared.job.request.branch_id,
+                &prepared.job.request.through_id, &prepared.retained_tool_groups)?;
+        }
         tx.commit()?;
         Ok(prepared.checkpoint)
     }
@@ -1485,6 +1488,7 @@ pub struct PreparedContextCheckpoint {
     run_revision: u64,
     checkpoint: context::ContextCheckpoint,
     reference: Value,
+    retained_tool_groups: std::collections::BTreeSet<&'static str>,
     _publication: crate::content::ContentPublication,
 }
 impl PreparedContextCheckpoint {
@@ -1548,12 +1552,17 @@ impl ContextJobPublication {
         let selection = if matches!(recipe.compaction.plan, ContextCompactionPlan::Text { .. }) {
             crate::context_retention::Selection { summary, retain: Vec::new() }
         } else { crate::context_retention::Selection::parse(&summary)? };
+        let mut retained_tool_groups = std::collections::BTreeSet::new();
         let retained = recipe.originals.as_ref().map(|reference| -> Result<_> {
             let counter = recipe.continuation_tokenizer.clone();
             let originals = recipe.originals(self.content.load_items(reference, &|| false)?);
             let items = originals.select_with_sources(&selection.retain, &selection.summary)?;
             crate::execution::validate_history_pairs(&items)
                 .map_err(|error| RuntimeError::Invalid(error.to_string()))?;
+            retained_tool_groups.extend(items.iter().filter_map(|item| match &item.content {
+                crate::execution::Content::ToolCall { call } => crate::tool_disclosure::promotion_group(&call.name),
+                _ => None,
+            }));
             let estimated_tokens = counter.count(&selection.summary)
                 + items.iter().map(|item| if recipe.source_materials.is_some() { counter.model_item(item) } else { counter.item(item) }).sum::<u64>();
             Ok(crate::context_retention::RetainedContext { items: self.content.save_items(&items)?,
@@ -1594,6 +1603,7 @@ impl ContextJobPublication {
             run_revision: self.run_revision,
             checkpoint,
             reference,
+            retained_tool_groups,
             _publication: self.publication,
         })
     }
@@ -1809,9 +1819,8 @@ mod presentation_tests {
                 .map(|reference|reference["content_object"].as_str().unwrap().to_owned()).collect();
             let reference = db.content.save_with_dependencies(&recipe, dependencies).unwrap();
             db.db.execute("UPDATE context_jobs SET recipe=?1,plan_hash=?2 WHERE run_id=?3",params![encode(&reference).unwrap(),recipe.plan_hash,job.receipt.run_id]).unwrap();
-            crate::catalog::organization::remove_for_legacy_fixture(&db.db);
             crate::catalog::external::inputs::restore_legacy_layout(&db.db);
-            db.db.pragma_update(None, "user_version", 93).unwrap();
+            db.db.pragma_update(None, "user_version", 103).unwrap();
             drop(read);
             drop(db);
             let db = Catalog::open(&root.0).unwrap();

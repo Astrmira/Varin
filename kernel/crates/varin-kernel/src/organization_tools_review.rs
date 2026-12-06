@@ -2,10 +2,8 @@
 //! Catalog owner. The rendezvous adapter only translates the existing Host metadata
 //! envelope; it never fabricates an external receipt or settles the tool operation.
 use super::*;
-#[path = "../../varin-runtime/tests/fixtures/input_admission.rs"]
-mod admission_fixture;
-#[path = "../../varin-runtime/tests/fixtures/child_dispatch.rs"]
-mod dispatch_fixture;
+use crate::test_fixtures::input_admission as admission_fixture;
+use crate::test_fixtures::child_dispatch as dispatch_fixture;
 use admission_fixture::InputAdmission;
 use std::{sync::mpsc, time::Duration};
 use varin_runtime::{SubmitInput, catalog::external::ExternalCommand};

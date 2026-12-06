@@ -47,6 +47,28 @@ const createResponse = () => {
 };
 
 describe('ui auth client credential seam', () => {
+  it('announces an account requirement and checks it before issuing a device credential', async () => {
+    const createUiAuth = await loadCreateUiAuth();
+    const createClient = vi.fn(async () => ({ token: 'phone-device', client: { id: 'phone-id' } }));
+    const auth = createUiAuth({ password: 'secret', username: 'owner-name', clientAuthController: { createClient } });
+    try {
+      const status = createResponse();
+      await auth.handleSessionStatus({ headers: {} }, status);
+      expect(status.body).toMatchObject({ usernameRequired: true });
+      expect(JSON.stringify(status.body)).not.toContain('owner-name');
+      for (const username of [undefined, 'another-user', 'owner-name']) {
+        const response = createResponse();
+        await auth.handleSessionCreate({
+          headers: {}, body: { username, password: 'secret', issueClientToken: true },
+        }, response);
+        expect(response.statusCode).toBe(username === 'owner-name' ? 200 : 401);
+      }
+      expect(createClient).toHaveBeenCalledTimes(1);
+    } finally {
+      auth.dispose();
+    }
+  });
+
   it('does not let spoofed forwarded addresses bypass password rate limiting', async () => {
     const createUiAuth = await loadCreateUiAuth();
     const auth = createUiAuth({ password: 'secret' });

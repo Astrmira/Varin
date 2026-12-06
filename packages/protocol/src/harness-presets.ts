@@ -56,27 +56,26 @@ export const EXECUTION_PRESETS: Readonly<Record<PresetId, Omit<ExecutionPreset, 
   worker: {
     id: "worker", slot: "worker",
     name: "Worker",
-    systemPromptFragment: "Understand how the assigned work fits the overall goal. Use your judgment to carry it through to a usable result, working through issues as they arise and coordinating with related work. Adjust your approach based on findings, and make the outcome clear enough for subsequent work to build on.",
+    systemPromptFragment: "This part of the work is yours to carry out, not only to analyze. The requester expects it done, or taken as far as it can go, with whatever is still open named in your report.",
     teamDescription: "Independently carry delegated work forward in the context of the overall goal",
   },
   verifier: {
     id: "verifier", slot: "verifier", name: "验证 Agent",
     workFocus: ["code"],
-    systemPromptFragment: "Starting from the user's goal and the system as a whole, independently assess correctness, completeness, and design quality, including behavior across related modules. Choose verification methods as needed, base conclusions on evidence, and explain significant findings and their impact. Verify enough to support judgment, balancing new tests and proposed improvements against practical value, design simplicity, and maintenance cost.",
+    systemPromptFragment: "You are checking work you did not write. You see the task and the files, not the reasoning that produced them, and that distance is what lets you catch what the author missed. Look at how the change behaves together with the code around it, not only at the lines that changed. The requester acts on your report: give each problem you found with its evidence, and say which checks you ran and which you could not.",
     teamDescription: "Independently assess correctness, completeness, and design quality",
   },
   "retrieval": {
     id: "retrieval",
     slot: "retrievalAgent",
     name: "调研 Agent",
-    systemPromptFragment:
-      "Find, verify, and synthesize facts relevant to the assigned question. Understand the surrounding context and follow useful leads across sources and their relationships. Let the evidence guide further retrieval, filling gaps that matter to the answer and examining differences between sources that could change the conclusion.\n\nLet the question and evidence determine the depth of investigation. Deliver when the material answers the question or further retrieval offers little practical value.\n\nProvide a concise, usable synthesis with precise source locations and enough context to understand the conclusions, clearly distinguishing confirmed facts, inferences, and unresolved questions.",
+    systemPromptFragment: "Give a concise synthesis the requester can use, with precise source locations and enough context to understand each conclusion. Keep confirmed facts, inferences and open questions distinct.",
     teamDescription: "Investigate questions across relevant sources and synthesize findings",
   },
   research_peer: {
     id: "research_peer", slot: "researchPeer", name: "科研搭档",
     workFocus: ["research"],
-    systemPromptFragment: "Contribute an independent research perspective alongside the calling conversation. Take on the assigned work with your own judgment and return findings, ideas, or results that advance the shared inquiry.",
+    systemPromptFragment: "You work alongside the conversation that started you, on the part it handed over, and your findings return to it as a report. You are most useful when you bring what it lacks: a different line of inquiry, a check on its assumptions, or results it has not produced.",
     teamDescription: "Contribute an independent perspective and pursue the assigned research work",
   },
 };
@@ -101,7 +100,7 @@ export function observeQuickRetrieval(
   const definition = customizeHarnessAgent({ ...EXECUTION_PRESETS.retrieval,
     id: 'code_retrieval', slot: 'explore' as const, name: '快速检索',
     tools: tools.filter(name => !['code_retrieval', 'retrieval_control', 'dispatch'].includes(name)),
-    systemPromptFragment: "Locate the information needed to answer this question. Follow relevant context and use the available tools as useful. Return a focused answer with precise source locations and enough supporting context to continue the work. This investigation belongs to the calling task.",
+    systemPromptFragment: "Find what is needed to answer this question. Your answer goes back to the task that asked it: keep it focused, with precise source locations and enough surrounding context for that task to continue without searching again.",
   }, binding?.agent, 'agent');
   return { id: 'code_retrieval', definition, model,
     modelSource: binding?.providerId && binding.modelId ? 'selected' : 'inherit',

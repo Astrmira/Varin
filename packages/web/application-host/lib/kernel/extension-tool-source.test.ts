@@ -1,6 +1,6 @@
 import { expect, it, vi } from 'vitest';
 import type { ApplicationExtensionRuntime, HostServiceBinding } from '@varin/extension-host';
-import type { VarinExtensionServiceProvision, VarinExtensionServiceRoutingContext, VarinHostServiceComposition } from '@varin/extension-contract';
+import type { VarinExtensionPackageSource, VarinExtensionServiceProvision, VarinExtensionServiceRoutingContext, VarinHostServiceComposition } from '@varin/extension-contract';
 import { SCRIPT_TOOL_DECLARATIONS } from '@varin/extension-builtins';
 import { createExtensionTools, type ExtensionToolLease, type ExtensionToolOwnerOptions } from './extension-tool-owner.js';
 import type { KernelClient } from './kernel-client.js';
@@ -19,6 +19,7 @@ function fixture(warm: boolean, configuration: Pick<ExtensionToolOwnerOptions, '
       ...(dependency ? { requirements: { source: dependency as 'source' | 'physical' | 'live', process: dependency === 'physical' } } : {}) },
   }));
   const extensionId = 'example.source';
+  const packageSource: VarinExtensionPackageSource = { kind: 'local', display: extensionId, specifier: './fixture' };
   const composition: VarinHostServiceComposition = { schemaVersion: 1, root: 'source-composition', nodes: [{
     id: 'source-composition', extensionId, entrypointId: 'host', extensionVersion: '1.0.0',
     artifactIntegrity: 'fixture-artifact', activationConfiguration: null, grants: [], dependencies: [],
@@ -43,7 +44,7 @@ function fixture(warm: boolean, configuration: Pick<ExtensionToolOwnerOptions, '
     return bind(request.serviceId);
   };
   const runtime = {
-    async state() { return { revision: 1, catalog: { authoritative: true, extensions: [{ desired: { enabled: true }, integrity: 'fixture-artifact',
+    async state() { return { revision: 1, catalog: { authoritative: true, extensions: [{ desired: { enabled: true }, integrity: 'fixture-artifact', source: packageSource,
       manifest: { id: extensionId, entrypoints: { host: {} }, provides: { services: descriptors } } }] },
       routing: { authoritative: true, document: { schemaVersion: 1, revision: 0, rules: [], updatedAt: '2026-10-11T00:00:00Z' } },
       services: { providers: live, selections: {} } }; },

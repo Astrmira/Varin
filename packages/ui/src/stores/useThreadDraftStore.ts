@@ -104,6 +104,7 @@ export interface ThreadDraft {
   /** Original creation default consumed once; explicit source changes never reapply it. */
   creationDefaultsApplied?: boolean;
   botId?: string;
+  botMemory?: import('@varin/application-client').BotConversationMemorySettings;
   /** Bound content and media objects share this draft's CodeMirror history. */
   markerObjects?: readonly ComposerMarkerObject[];
   editorState?: EditorState;

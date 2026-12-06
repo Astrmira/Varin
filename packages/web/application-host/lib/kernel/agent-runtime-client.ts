@@ -1087,8 +1087,8 @@ export class AgentRuntimeClient {
   updateBotMatter(input: import('./protocol.generated.js').BotMatterUpdate, signal?: AbortSignal, principalId?: string | null): Promise<import('./protocol.generated.js').BotMatter> {
     return this.kernel.agentRuntimeRequest('runtime.bot.matters.update', { ...input, ...(principalId === undefined ? {} : { principalId }) }, signal);
   }
-  createBotThread(botId: string, threadId: string, branchId: string, signal?: AbortSignal, organization?: import('@varin/application-client').ConversationOrganizationPlacement, principalId?: string | null, creationDefaults?: import('@varin/application-client').ConversationCreationDefaults): Promise<{threadId:string;branchId:string}> {
-    return this.kernel.agentRuntimeRequest('runtime.bot.thread.create', {botId,threadId,branchId, ...(organization === undefined ? {} : {organization}), ...(principalId === undefined ? {} : {principalId}), ...(creationDefaults === undefined ? {} : {creationDefaults})}, signal);
+  createBotThread(botId: string, threadId: string, branchId: string, signal?: AbortSignal, organization?: import('@varin/application-client').ConversationOrganizationPlacement, principalId?: string | null, creationDefaults?: import('@varin/application-client').ConversationCreationDefaults, memory?: import('./protocol.generated.js').BotMemorySettings): Promise<{threadId:string;branchId:string}> {
+    return this.kernel.agentRuntimeRequest('runtime.bot.thread.create', {botId,threadId,branchId, ...(organization === undefined ? {} : {organization}), ...(principalId === undefined ? {} : {principalId}), ...(creationDefaults === undefined ? {} : {creationDefaults}), ...(memory === undefined ? {} : {memory})}, signal);
   }
   resolveBotEntry(botId: string, threadId: string, branchId: string, signal?: AbortSignal, principalId?: string | null): Promise<{threadId:string;branchId:string}> {
     return this.kernel.agentRuntimeRequest('runtime.bot.entry.resolve', {botId,threadId,branchId, ...(principalId === undefined ? {} : {principalId})}, signal);
@@ -1098,6 +1098,12 @@ export class AgentRuntimeClient {
   }
   botHistory(input: import('./protocol.generated.js').BotHistoryReadParams, signal?: AbortSignal): Promise<HistoryItem> {
     return this.kernel.agentRuntimeRequest('runtime.bot.history.read', input, signal);
+  }
+  botHistoryBatch(input: import('./protocol.generated.js').BotHistoryReadParams & { itemIds: string[] }, signal?: AbortSignal): Promise<HistoryItem[]> {
+    return this.kernel.agentRuntimeRequest('runtime.bot.history.read', input, signal);
+  }
+  botMemoryPolicy(input: import('./protocol.generated.js').BotMemoryPolicyParams): Promise<import('../memory/bot-memory-metadata.js').ConversationMemoryPolicy | null> {
+    return this.kernel.agentRuntimeRequest('runtime.bot.memory.policy', input);
   }
   /** One page of the Bot's activity across all of its sessions, newest first. */
   botActivity(input: import('./protocol.generated.js').BotActivityParams, signal?: AbortSignal): Promise<import('./protocol.generated.js').BotActivityPage> {
@@ -2239,6 +2245,16 @@ export class AgentRuntimeClient {
   }
   findOperation(operationId: string, signal?: AbortSignal): Promise<Operation | null> {
     return this.kernel.agentRuntimeRequest('runtime.operation.inspect', { operationId, allowMissing: true }, signal);
+  }
+  deferredEffectRule(operationId: string, signal?: AbortSignal): Promise<import('./protocol.generated.js').DeferredEffectRuleState | null> {
+    return this.kernel.agentRuntimeRequest('runtime.host_job.deferred.rule.inspect', { operationId }, signal);
+  }
+  retryDeferredEffect(operationId: string, signal?: AbortSignal): Promise<{ operationId: string }> {
+    return this.kernel.agentRuntimeRequest('runtime.host_job.deferred.retry', { operationId }, signal);
+  }
+  setDeferredEffectRule(operationId: string, enabled: boolean, expectedRevision?: number, signal?: AbortSignal): Promise<import('./protocol.generated.js').DeferredEffectRuleState> {
+    return this.kernel.agentRuntimeRequest('runtime.host_job.deferred.rule.set',
+      { operationId, enabled, ...(expectedRevision === undefined ? {} : { expectedRevision }) }, signal);
   }
   operationStatus(operationId: string, signal?: AbortSignal): Promise<OperationCancellationReceipt> {
     return this.kernel.agentRuntimeRequest('runtime.operation.status', { operationId }, signal);

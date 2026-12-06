@@ -9,8 +9,9 @@ import { CODE_FONT_OPTIONS, DEFAULT_UI_FONT, UI_FONT_OPTIONS, type UiFontOption 
 import { canUseElectronDesktopIPC, invokeDesktop, isDesktopLocalOriginActive, isDesktopShell, usesFramelessElectronChrome, type DesktopWindowControlsPosition, type DesktopWindowControlsStyle } from '@/lib/desktop';
 import { updateDesktopSettings } from '@/lib/persistence';
 import type { MotionPreference } from '@/lib/motion/preference';
-import type { Theme } from '@/types/theme';
+import type { Theme, ThemeMode } from '@/types/theme';
 import { After, Area, Btn, Disclosure, LinkRow, Note, NumField, OptionCards, Page, Pad, PageHeader, Row, Section, Seg, Select, Sw, useSettingsShell } from '@/components/sections/shared/kit';
+import { MobileSettingChoice } from '@/components/sections/shared/MobileSettingChoice';
 import { SettingsScopeLabel } from '@/components/sections/shared/SettingsScope';
 import { ThemePicker } from '@/components/sections/varin/ThemePicker';
 import { ChatSettingsPreview, type ChatPreviewScene } from '@/components/sections/varin/ChatSettingsPreview';
@@ -84,14 +85,28 @@ export function AppearancePage() {
     ['foreground', t('settings.appearancex.foreground'), theme.currentTheme.colors.surface.foreground],
   ];
 
+  const themeModeKey = 'settings.appearancex.mode';
+  const themeModeTitle = t(themeModeKey);
+  const themeModes = [
+    { value: 'light', label: t('settings.varin.visual.option.themeMode.light'), art: <ModeArt {...lightSurface} /> },
+    { value: 'dark', label: t('settings.varin.visual.option.themeMode.dark'), art: <ModeArt {...darkSurface} /> },
+    { value: 'system', label: t('settings.varin.visual.option.themeMode.system'), art: <ModeArt {...lightSurface} split={darkSurface} /> },
+  ] as const;
+  const motionKey = 'settings.varin.visual.section.motion';
+  const motionTitle = t(motionKey);
+  const motionOptions = [
+    { value: 'full', label: t('settings.varin.visual.option.motion.full.label'), description: t('settings.varin.visual.option.motion.full.description') },
+    { value: 'reduced', label: t('settings.varin.visual.option.motion.reduced.label'), description: t('settings.varin.visual.option.motion.reduced.description') },
+    { value: 'off', label: t('settings.varin.visual.option.motion.off.label'), description: t('settings.varin.visual.option.motion.off.description') },
+  ] as const;
+  const changeMotion = (value: MotionPreference) => { setMotion(value); void updateDesktopSettings({ motionPreference: value }); };
+
   const form = <>
-    <Section title={t('settings.appearancex.mode')} raw item="appearance.theme-mode">
-      <OptionCards value={theme.themeMode} label={t('settings.appearancex.mode')} onChange={theme.setThemeMode} options={[
-        { value: 'light', label: t('settings.varin.visual.option.themeMode.light'), art: <ModeArt {...lightSurface} /> },
-        { value: 'dark', label: t('settings.varin.visual.option.themeMode.dark'), art: <ModeArt {...darkSurface} /> },
-        { value: 'system', label: t('settings.varin.visual.option.themeMode.system'), art: <ModeArt {...lightSurface} split={darkSurface} /> },
-      ]} />
-    </Section>
+    {shell.mobileLayout ? <Section>
+      <MobileSettingChoice<ThemeMode> id="appearance.theme-mode" titleKey={themeModeKey} value={theme.themeMode} options={themeModes} onChange={theme.setThemeMode} />
+    </Section> : <Section title={themeModeTitle} raw item="appearance.theme-mode">
+      <OptionCards value={theme.themeMode} label={themeModeTitle} onChange={theme.setThemeMode} options={themeModes} />
+    </Section>}
 
     <Section title={t('settings.appearancex.themes')} description={t('settings.appearancex.themesHint')}>
       <Row label={t('settings.appearancex.lightTheme')} item="appearance.light-theme">
@@ -165,14 +180,10 @@ export function AppearancePage() {
       <LinkRow label={t('settings.appearancex.codeFonts')} description={t('settings.appearancex.codeFontsHint', { font: CODE_FONT_OPTIONS.find(option => option.id === monoFont)?.label ?? monoFont })} onClick={() => shell.openPage('editor')} />
     </Section>
 
-    <Section title={t('settings.varin.visual.section.motion')} raw item="appearance.motion" description={t('settings.appearancex.motionHint')}
+    <Section title={shell.mobileLayout ? undefined : motionTitle} raw={!shell.mobileLayout} item={shell.mobileLayout ? undefined : 'appearance.motion'} description={t('settings.appearancex.motionHint')}
       after={<>{motion === 'full' && motionLevel === 'reduced' ? <Note>{t('settings.varin.visual.option.motion.systemReduced')}</Note> : null}<After>{t('settings.kit.savedOnDevice')}</After></>}>
-      <OptionCards value={motion} label={t('settings.varin.visual.section.motion')} onChange={(value: MotionPreference) => { setMotion(value); void updateDesktopSettings({ motionPreference: value }); }}
-        options={[
-          { value: 'full', label: t('settings.varin.visual.option.motion.full.label'), description: t('settings.varin.visual.option.motion.full.description') },
-          { value: 'reduced', label: t('settings.varin.visual.option.motion.reduced.label'), description: t('settings.varin.visual.option.motion.reduced.description') },
-          { value: 'off', label: t('settings.varin.visual.option.motion.off.label'), description: t('settings.varin.visual.option.motion.off.description') },
-        ]} />
+      {shell.mobileLayout ? <MobileSettingChoice id="appearance.motion" titleKey={motionKey} value={motion} options={motionOptions} onChange={changeMotion} />
+        : <OptionCards value={motion} label={motionTitle} onChange={changeMotion} options={motionOptions} />}
     </Section>
 
     {frameless || macVibrancySupported || dockBadgeSupported ? <Section title={t('settings.appearancex.window')}>

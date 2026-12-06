@@ -1,5 +1,5 @@
 import React from 'react';
-import { consumePluginInstallIntent, subscribePluginInstallIntent, getRuntimeEndpointGeneration, type PluginDiscoverySnapshot, type PluginInstallIntent } from '@varin/application-client';
+import { consumePluginInstallIntent, subscribePluginInstallIntent, getRuntimeEndpointGeneration, createMcpConnectionsHttpAPI, type McpOfficialSetup, type PluginDiscoverySnapshot, type PluginInstallIntent } from '@varin/application-client';
 import type { VarinExtensionPackageSource } from '@varin/extension-contract';
 import { useI18n } from '@/lib/i18n';
 import { getRegisteredRuntimeAPIs } from '@/lib/runtime-api/registry';
@@ -21,6 +21,9 @@ import { usePluginReleasePreparation } from './usePluginReleasePreparation';
 import { usePluginUpdateChecks } from './usePluginUpdateChecks';
 import { PluginUpdateStatus } from './PluginUpdateStatus';
 import { readPluginCenterView, savePluginCenterView, matchesPluginQuery } from './plugin-center-state';
+import { useMarketplaceTarget } from './marketplace-navigation';
+import { openMcpSettings } from '@/components/mcp/mcp-settings-navigation';
+import { useDirectoryStore } from '@/stores/useDirectoryStore';
 
 export const ExtensionsPage: React.FC = () => {
   const state = useVarinExtensionCatalog();
@@ -46,6 +49,10 @@ function PluginCenter({ hostId }: { hostId: string }) {
   const metadataSnapshot = matchedRevision === catalogRevision ? snapshot : null;
   const [error, setError] = React.useState<string>();
   const [loading, setLoading] = React.useState(false);
+  const [mcpBusy, setMcpBusy] = React.useState(false);
+  const [revealMcp, setRevealMcp] = React.useState<string>();
+  const mcpInstall = React.useRef<AbortController | null>(null);
+  const marketplaceTarget = useMarketplaceTarget(state => state.target);
   const preparation = usePluginReleasePreparation(api, hostId);
   const { busy, preview } = preparation;
   const life = React.useRef(true);
@@ -55,7 +62,7 @@ function PluginCenter({ hostId }: { hostId: string }) {
   const restoreScroll = React.useRef(true);
   const target = useSettingsSearchTarget();
   const extensions = state.snapshot?.catalog.extensions ?? [];
-  React.useEffect(() => { life.current = true; return () => { life.current = false; }; }, []);
+  React.useEffect(() => { life.current = true; return () => { life.current = false; mcpInstall.current?.abort(); }; }, []);
   React.useEffect(() => { savePluginCenterView(hostId, view); }, [hostId, view]);
   React.useEffect(() => {
     const scroll = root.current?.querySelector<HTMLElement>('.overlay-scrollbar-target');
@@ -95,6 +102,35 @@ function PluginCenter({ hostId }: { hostId: string }) {
     if (!api || loaded.current || view.tab !== 'discover') return;
     loaded.current = true; void refresh();
   }, [api, refresh, view.tab]);
+  React.useEffect(() => {
+    if (!marketplaceTarget) return;
+    if (marketplaceTarget.host !== owner) { useMarketplaceTarget.setState({ target: undefined }); return; }
+    const name = marketplaceTarget.mcp;
+    setView(current => current.tab === 'discover' && current.query === (name ?? '') && current.category === (name ? 'all' : 'MCP')
+      ? current : { ...current, tab: 'discover', query: name ?? '', category: name ? 'all' : 'MCP', scroll: 0 });
+    if (name && !snapshot) return;
+    useMarketplaceTarget.setState({ target: undefined });
+    const listing = snapshot?.mcp?.find(preset => preset.id === name);
+    if (marketplaceTarget.manage && listing?.existing.length === 1) openMcpSettings({ mode: 'server', name: listing.existing[0] });
+    else setRevealMcp(name);
+  }, [marketplaceTarget, owner, snapshot]);
+  const installMcp = async (setup: McpOfficialSetup) => {
+    if (!isCurrent() || mcpInstall.current) return;
+    const controller = new AbortController();
+    const mcp = createMcpConnectionsHttpAPI(owner);
+    const cwd = useDirectoryStore.getState().currentDirectory;
+    mcpInstall.current = controller;
+    setMcpBusy(true); setError(undefined);
+    try {
+      const installed = await mcp.installOfficial(cwd, setup, controller.signal);
+      if (isCurrent() && cwd === useDirectoryStore.getState().currentDirectory) openMcpSettings({ mode: 'server', name: installed.name, connect: true });
+    } catch (failure) {
+      if (isCurrent() && !controller.signal.aborted) setError(failure instanceof Error ? failure.message : String(failure));
+    } finally {
+      mcpInstall.current = null;
+      if (isCurrent()) setMcpBusy(false);
+    }
+  };
   const { updates, checking, error: updateError, check } = usePluginUpdateChecks(api, catalogRevision, view.tab === 'installed', isCurrent);
   const closePreparation = preparation.close;
   const intentSequence = React.useRef(0);
@@ -128,7 +164,8 @@ function PluginCenter({ hostId }: { hostId: string }) {
     consume(); return subscribePluginInstallIntent(consume);
   }, [openIntent]);
   const discoverySnapshot = metadataSnapshot ?? (snapshot ? { ...snapshot, entries: snapshot.entries.map(listing => ({ ...listing, installed: false })) } : null);
-  const categories = [...new Set(snapshot?.entries.flatMap(item => item.entry.categories ?? []) ?? [])].sort();
+  const categories = [...new Set([...(snapshot?.entries.flatMap(item => item.entry.categories ?? []) ?? []),
+    ...(snapshot?.mcp?.length || view.category === 'MCP' ? ['MCP'] : [])])].sort();
   const filtered = extensions.filter(entry => {
     const listing = installedPluginListing(metadataSnapshot, entry.manifest.id);
     return matchesPluginQuery(view.query, entry.manifest.id, listing?.displayName ?? entry.manifest.displayName,
@@ -141,7 +178,7 @@ function PluginCenter({ hostId }: { hostId: string }) {
         { value: 'discover', label: t('settings.plugins.discover') }, { value: 'installed', label: t('settings.plugins.installed') },
       ]} />
       <div className="flex flex-wrap gap-2 py-3">
-        <Input className="min-w-40 flex-1" aria-label={t('settings.plugins.search')} placeholder={t('settings.plugins.search')} value={view.query} onChange={event => setView(current => ({ ...current, query: event.target.value }))} />
+        <Input className="min-w-40 flex-1" aria-label={t('settings.plugins.search')} placeholder={t('settings.plugins.search')} value={view.query} onChange={event => { setRevealMcp(undefined); setView(current => ({ ...current, query: event.target.value })); }} />
         {view.tab === 'discover' ? <><select className="rounded-md border bg-background px-2 typography-meta" aria-label={t('settings.plugins.allCategories')} value={view.category} onChange={event => setView(current => ({ ...current, category: event.target.value }))}>
           <option value="all">{t('settings.plugins.allCategories')}</option>{categories.map(category => <option key={category}>{category}</option>)}</select>
           <Button variant="outline" disabled={loading || !api} onClick={() => { void refresh(); }}>{t('settings.plugins.retry')}</Button></>
@@ -155,7 +192,9 @@ function PluginCenter({ hostId }: { hostId: string }) {
         <label className="block py-3 typography-meta">{t('settings.plugins.importArchive')}<input type="file" accept=".tgz,.tar.gz" className="mt-2 block w-full" disabled={!api || busy !== null} onChange={event => { const file = event.target.files?.[0]; event.target.value = ''; if (file) void prepare(file); }} /></label></> : null}
       {view.tab === 'discover' ? <>
         {loading ? <p role="status" className="typography-meta text-muted-foreground">{t('settings.plugins.loading')}</p> : null}
-        {(!loading || snapshot) ? <PluginDiscovery loading={loading} snapshot={discoverySnapshot} installed={extensions} query={view.query} category={view.category} busy={busy} onPreview={(source, extensionId) => { void prepare(source, extensionId); }} onManage={id => setView(current => ({ ...current, tab: 'installed', query: id, group: 'all' }))} /> : null}
+        {(!loading || snapshot) ? <PluginDiscovery loading={loading} snapshot={discoverySnapshot} installed={extensions} query={view.query} category={view.category} busy={busy}
+          onPreview={(source, extensionId) => { void prepare(source, extensionId); }} onManage={id => setView(current => ({ ...current, tab: 'installed', query: id, group: 'all' }))}
+          installMcp={setup => { void installMcp(setup); }} manageMcp={name => openMcpSettings({ mode: 'server', name })} mcpBusy={mcpBusy} revealMcp={revealMcp} /> : null}
       </> : <div className="space-y-4">
         {(['external', 'builtin'] as const).filter(group => view.group === 'all' || view.group === group).map(group => {
           const entries = filtered.filter(entry => (entry.source.kind === 'builtin') === (group === 'builtin'));

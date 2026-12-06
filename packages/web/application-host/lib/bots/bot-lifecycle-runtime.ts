@@ -129,9 +129,10 @@ export function createBotLifecycleRuntime(options: BotLifecycleRuntimeOptions): 
     async prepareWake(bot) {
       await options.resumeRemoteScope(botScopeId(bot.id));
     },
-    async resume(bot, work) {
-      const resumed = await options.agent.kernel.agentRuntimeRequest<BotScopeResume, 'runtime.bot.scope.resume'>('runtime.bot.scope.resume', await suspension(bot));
-      if (resumed.blockedRunIds.includes(work.runId)) throw new Error(`Run ${work.runId} has an unresolved original effect or request. Inspect it before continuing; Wake does not resend Unknown.`);
+    async resumeScope(bot) {
+      return options.agent.kernel.agentRuntimeRequest<BotScopeResume, 'runtime.bot.scope.resume'>('runtime.bot.scope.resume', await suspension(bot));
+    },
+    async resume(_bot, work) {
       const current = await options.agent.runtime.run(work.runId);
       if (!current.cancel_requested && !['completed','failed','cancelled'].includes(current.state)) await options.agent.continueLaunch(work.runId);
     },

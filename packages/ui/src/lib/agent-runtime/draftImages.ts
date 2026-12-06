@@ -6,7 +6,7 @@ import { prepareAnnotatedImages } from '@/lib/images/annotations';
 import { getRegisteredRuntimeAPIs } from '@/lib/runtime-api/registry';
 
 type ImageDraft = Pick<ThreadDraft, 'images' | 'markerObjects'>;
-type Reader = Pick<ThreadsAPI, 'mediaRead'>;
+type Reader = Pick<ThreadsAPI, 'mediaRead' | 'mediaContent'>;
 /** Inline media includes copied queued images, even before their bytes are materialized. */
 export const hasDraftInlineImages = (draft: ImageDraft) => Boolean(draft.images.length || draft.markerObjects?.some(object => object.payload.kind === 'stored-image'));
 const base64 = (bytes: Uint8Array) => {

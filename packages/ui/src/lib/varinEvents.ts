@@ -49,7 +49,7 @@ export type VarinEvent = StreamReadyEvent | ScheduledTaskRanEvent | HarnessKnowl
   | { type: 'external-access-changed' }
   | { type: 'scheduled-task-changed' }
   | { type: 'ssh-instance-status'; status: unknown }
-  | { type: 'bot-changed'; botId: string }
+  | { type: 'bot-changed'; botId: string; deleted?: true }
   | { type: 'bot-organization-changed' }
   | { type: 'bot-group-chat-changed' }
   | { type: 'bot-appearance-library-changed' }
@@ -207,7 +207,10 @@ const dispatchFromEnvelope = (envelope: { type: string; properties: unknown }) =
 
   if (envelope.type === 'varin:bot-changed') {
     const properties = getEventProperties(envelope.properties);
-    if (typeof properties?.botId === 'string') for (const listener of listeners) listener({ type: 'bot-changed', botId: properties.botId });
+    if (typeof properties?.botId === 'string') {
+      const event: VarinEvent = { type: 'bot-changed', botId: properties.botId, ...(properties.deleted === true ? { deleted: true } : {}) };
+      for (const listener of listeners) listener(event);
+    }
     return;
   }
   if (envelope.type === 'varin:bot-organization-changed') {

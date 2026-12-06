@@ -6,6 +6,7 @@ import { expect, it as test } from 'vitest';
 import { runLocalSupervisor, type SupervisorRunnerOptions } from './supervisor-runner.js';
 import { SupervisorJournal } from './supervisor-journal.js';
 import { PARK_EXIT_CODE } from './host-parking.js';
+import { supervisorCommand } from './local-supervisor.js';
 
 const owner = 'original-persistent-host';
 const fixtureProgram = `
@@ -44,6 +45,22 @@ process.on('disconnect', () => close(0));
 type Event = Parameters<NonNullable<SupervisorRunnerOptions['status']>>;
 const alive = (pid: number) => { try { process.kill(pid, 0); return true; } catch { return false; } };
 const exists = (file: string) => access(file).then(() => true, () => false);
+test('a fenced backup or restore cannot start the supervisor or modify its journal', async () => {
+  const root = await mkdtemp(path.join(tmpdir(), 'varin-fenced-supervisor-'));
+  try {
+    const journal = path.join(root, 'supervisor-wake');
+    for (const marker of ['.varin-cold-backup.lock', '.varin-offline-restore.json']) {
+      const file = path.join(root, marker);
+      await writeFile(file, '{}');
+      await expect(supervisorCommand([journal, owner, 'run'])).rejects.toThrow(marker);
+      await expect(supervisorCommand([journal, owner, 'publish', '1', 'none'])).rejects.toThrow(marker);
+      expect(await exists(journal)).toBe(false);
+      await rm(file);
+    }
+  } finally {
+    await rm(root, { recursive: true, force: true });
+  }
+});
 const it = test.skipIf(process.platform === 'win32');
 async function fixture(run: (f: {
   folder: string; journal: SupervisorJournal; events: Event[]; signal: AbortController;

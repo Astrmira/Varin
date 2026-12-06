@@ -50,8 +50,8 @@ export function ModelPicker({ available, initialIds = [], busy, allowEmpty = fal
 
 export type ModelDiscoveryResult = { models: DiscoveredModel[] } | { error: string };
 
-export function ModelSelection({ models, type, candidates, busy, discovering, discovery, usages, onToggle, onAdd, onConfigure, onDiscover }: {
-  models: ChannelModel[]; type: ChannelTypeInfo; candidates: DiscoveredModel[]; busy: boolean; discovering: boolean; discovery: ModelDiscoveryResult | null;
+export function ModelSelection({ active, models, type, candidates, busy, discovering, discovery, usages, onToggle, onAdd, onConfigure, onDiscover }: {
+  active: boolean; models: ChannelModel[]; type: ChannelTypeInfo; candidates: DiscoveredModel[]; busy: boolean; discovering: boolean; discovery: ModelDiscoveryResult | null;
   usages: Record<string, {label: string; page: string; item: string}[]>;
   onToggle(id: string, enabled: boolean): void; onAdd(entries: DiscoveredModel[]): Promise<boolean>;
   onConfigure(id: string): void; onDiscover(): Promise<void>;
@@ -72,7 +72,7 @@ export function ModelSelection({ models, type, candidates, busy, discovering, di
     : null;
   const missing = models.filter(model => model.enabled && model.operations.includes('chat') && !model.description?.trim()).length;
   return <section className="mt-8 border-t border-border/60 pt-6">
-    <div className="mb-3 flex flex-wrap items-center justify-between gap-3"><h2 className="typography-ui-label">{t('settings.models.models')} <span className="ml-1 text-muted-foreground">{models.length}</span></h2>
+    <div className="mb-3 flex flex-wrap items-center justify-between gap-3"><h2 data-model-list-heading tabIndex={-1} className="typography-ui-label">{t('settings.models.models')} <span className="ml-1 text-muted-foreground">{models.length}</span></h2>
       <div className="flex gap-2">{type.discovery ? <Button variant="outline" size="sm" disabled={busy} aria-busy={discovering} onClick={() => { void onDiscover(); }}><Icon name={discovering ? 'loader-4' : 'refresh'} className={cn('size-3.5', discovering && 'animate-spin')} />{t('settings.models.discover')}</Button> : null}
         <Button variant="outline" size="sm" disabled={busy} onClick={() => setPicker('manual')}><Icon name="add" className="size-3.5" />{t('settings.models.addModel')}</Button>
       </div>
@@ -87,7 +87,7 @@ export function ModelSelection({ models, type, candidates, busy, discovering, di
         const hasCapabilities = Boolean(model.input?.includes('image') || model.reasoning || operations.length);
         const roles = usages[model.id] ?? [];
         return <div key={model.id} data-enabled={model.enabled} className="model-service-row flex items-start gap-3">
-          <div className="min-w-0 flex-1"><button type="button" aria-label={model.name || model.id} onClick={() => onConfigure(model.id)} className="model-service-row-main group flex w-full min-w-0 items-start gap-3 rounded-lg py-5 text-left focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring">
+          <div className="min-w-0 flex-1"><button type="button" data-model-id={model.id} aria-label={model.name || model.id} onClick={() => onConfigure(model.id)} className="model-service-row-main group flex w-full min-w-0 items-start gap-3 rounded-lg py-5 text-left focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring">
             <ModelLogo modelId={model.id} requestModelId={model.requestModelId} displayName={model.name} className="mt-0.5 shrink-0" />
             <span className="min-w-0 flex-1">
               <span className="flex min-w-0 flex-wrap items-baseline gap-x-2.5 gap-y-1"><span className="model-service-row-name break-all typography-ui-label font-semibold">{model.name || model.id}</span>{model.name !== model.id ? <span className="min-w-0 truncate typography-micro text-muted-foreground">{model.id}</span> : null}</span>
@@ -111,7 +111,7 @@ export function ModelSelection({ models, type, candidates, busy, discovering, di
       })}
       {!models.length ? <p className="py-5 typography-meta text-muted-foreground">{t('settings.models.noModels')}</p> : null}
     </div>
-    <Dialog open={picker !== null} onOpenChange={open => { if (!open) setPicker(null); }}>
+    <Dialog open={active && picker !== null} onOpenChange={open => { if (!open) setPicker(null); }}>
       <DialogContent className="max-w-xl"><DialogTitle>{t('settings.models.addModel')}</DialogTitle>
         {picker && <ModelPicker available={picker === 'manual' ? modelCandidates(type, candidates).filter(model => !configuredIds.has(model.id)) : picker}
           busy={busy} onConfirm={entries => { void onAdd(entries).then(ok => { if (ok) setPicker(null); }); }} />}

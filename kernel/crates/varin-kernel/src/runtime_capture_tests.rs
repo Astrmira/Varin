@@ -46,13 +46,13 @@ impl Fixture {
                     task,
                     result,
                 } => {
-                    // Completion is queued before the native thread's retention tail exits.
+                    // Completion is queued before the blocking job releases its retention.
                     // Drain only this request's workers before asserting reclamation.
                     let cancellation = task.cancellation();
                     let mut index = 0;
-                    while index < self.kernel.file_workers.len() {
-                        if Arc::ptr_eq(&self.kernel.file_workers[index].0, &cancellation) {
-                            self.kernel.file_workers.remove(index).1.join().unwrap();
+                    while index < self.kernel.file_io_jobs.len() {
+                        if Arc::ptr_eq(&self.kernel.file_io_jobs[index].0, &cancellation) {
+                            self.kernel.file_io_jobs.remove(index).1.wait();
                         } else {
                             index += 1;
                         }

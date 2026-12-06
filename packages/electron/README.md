@@ -44,6 +44,12 @@ UI and Application Host live in `packages/web`, and shared React UI lives in `pa
 - **Quit lifecycle**: Confirms background-work risk, then lets windows run `beforeunload` while the
   embedded Host is still live. `quit-lifecycle.ts` drains Host services and computer controls at
   `will-quit`; an unload veto cancels quit and keeps the Host/tray alive.
+- **Desktop updates**: The installed shell checks its GitHub update channel and uses that selection
+  for download and restart. A failed network check preserves the prior selection. Release packages built
+  with `--varin-unsigned-mac` offer a DMG for manual replacement. Signed macOS packages use Squirrel to
+  verify and prepare the ZIP before the app closes. An unsaved form can veto restart while the Host is
+  still live. In-app per-user Windows upgrades open directly to installation progress and relaunch
+  Varin on success.
 - **Local Host startup mode**: Controlled in Settings → Work connections → Connect to an Agent
   (`desktopLocalHostEnabled` in native `settings.json`, applied next launch; explicit restart drains
   lifecycle without installing a downloaded update). Frontend-only mode disables embedded local
@@ -69,7 +75,7 @@ UI and Application Host live in `packages/web`, and shared React UI lives in `pa
 | `scripts/build-desktop.mjs` / `scripts/package.mjs` | Desktop product preparation, staging, and `electron-builder` driver |
 | `scripts/build-web-assets.mjs` / `scripts/bundle-main.mjs` | Stages `resources/web-dist` and bundles `dist-bundle/{main,preload}.mjs` |
 | `scripts/stage-runtime.mjs` / `scripts/verify-native.mjs` | Closed production dependency tree + worker closures; release-kernel & TriviumDB smoke |
-| `installer/VarinSetup.cpp` / `resources/installer*.nsh` | Native monochrome Windows NSIS UI plugin, direct 7-Zip extraction, upgrade & cleanup hooks |
+| `installer/VarinSetup.cpp` / `resources/installer*.nsh` | Native Windows NSIS UI, direct 7-Zip extraction, upgrade and cleanup hooks |
 | `scripts/build-installer-plugin.cjs` / `resources/` | Builds x86 NSIS plugin + localized copy; packaged web assets, icons, entitlements |
 
 ## Development
@@ -170,9 +176,16 @@ bun run branding:generate                              # Regenerate icons/marks 
 
 ### Windows Installer (NSIS) & Payload Measurement
 
-- Frameless monochrome native UI (`installer/VarinSetup.cpp`, `scripts/build-installer-plugin.cjs`,
-  `resources/installer*.nsh`) with EN / zh-CN / zh-TW copy, distinct setup/uninstall taskbar
-  identities, and parent-directory resolution (`D:\` -> `D:\Varin`, existing `D:\Varin` unchanged).
+- The native setup window keeps a two-column layout through install options, progress, retry and
+  completion. It follows the Windows theme, display scale and animation settings. The detail pane
+  reads the actual installer log and supports copying it. Setup and uninstall have distinct taskbar
+  identities and EN / zh-CN / zh-TW copy. Folder selection resolves a parent directory such as
+  `D:\` to `D:\Varin` and accepts an existing `D:\Varin` as the installation folder.
+- Setup progress allocates part of the bar to each stage. Removal follows file moves and deletions,
+  extraction follows the 7-Zip percentage, and final steps advance when their work completes.
+- The first-install page offers WinFsp as an explicit option and detects an existing compatible
+  version. MSI permission and completion come from Windows. Setup reports the component outcome
+  separately from Varin's installation outcome.
 - Direct 7-Zip extraction (`customExtractUsing7za` via repo-root `bun-patches/app-builder-lib@26.18.0.patch`
   and checksum-pinned x86 `7za.exe` staged by `scripts/prepare-installer-tool.cjs`) eliminates stock
   `$PLUGINSDIR` double-copy while keeping differential `.blockmap` updates.

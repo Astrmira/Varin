@@ -16,13 +16,14 @@ For contributing and local setup, see [CONTRIBUTING.md](../.github/CONTRIBUTING.
 | Files, attachments, browser resources, sources & recovery | [resources.md](resources.md) |
 | Context preparation, retrieval, materials & knowledge | [retrieval.md](retrieval.md) |
 | Workbench shells, profiles, documents & editor chrome | [workbench.md](workbench.md) |
+| Proposed device pairing, self-hosted server login and mobile reconnection | [Mobile device connections design](design/mobile-device-connections.md) |
+| Proposed cross-network peer connections, relay node lists and the community relay | [Peer connectivity design](design/peer-connectivity.md) |
 | Office reading, Agent edits, conversion & review | [Office in the workbench](workbench.md#office-documents), [Office format owner](../packages/web/application-host/lib/office/DOCUMENTATION.md) |
 | Interactive chat content, HTML artifacts & quoting | [interactive-content.md](interactive-content.md) |
 | Extension contracts, plugin center & runtime composition | [extensions.md](extensions.md) |
 | Trust boundaries, auth & privilege limits | [security.md](security.md) |
 | Local dev, build graph & verification | [development.md](development.md), [performance.md](performance.md) |
 | Proposed resource optimizations and rollout | [Host, kernel, client and distribution design](design/resource-optimization.md) |
-| Proposed model-facing text: time, Bot-dispatched Agents, dispatch rosters, tool descriptions and disclosure | [Model-facing text design](design/model-facing-text.md) |
 | Real-environment acceptance checklist | [runtime-acceptance.md](runtime-acceptance.md) |
 | Deployment, managed hosts, parking, reverse proxy, backup, themes & extension authoring | [ops/README.md](ops/README.md) |
 

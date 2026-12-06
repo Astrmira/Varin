@@ -4,11 +4,16 @@ import { spawnSync } from 'node:child_process';
 
 const root = path.resolve(import.meta.dirname, '..');
 const args = process.argv.slice(2);
-if (args.some((arg) => arg !== '--build' && arg !== '--build-only' && arg !== '--platform' && !arg.startsWith('--vitest-file=') && !arg.startsWith('--vitest-test-name='))) {
-  throw new Error('Usage: node scripts/test-kernel-authority.mjs [--build | --build-only] [--platform] [--vitest-file=<path>] [--vitest-test-name=<pattern>]');
+if (args.some((arg) => arg !== '--build' && arg !== '--build-only' && arg !== '--platform' && !arg.startsWith('--vitest-file=') && !arg.startsWith('--vitest-test-name=') && !arg.startsWith('--shard='))) {
+  throw new Error('Usage: node scripts/test-kernel-authority.mjs [--build | --build-only] [--platform] [--vitest-file=<path>] [--vitest-test-name=<pattern>] [--shard=<index>/<count>]');
 }
 const vitestFiles = args.filter((arg) => arg.startsWith('--vitest-file=')).map((arg) => arg.slice('--vitest-file='.length));
 const vitestTestNames = args.filter((arg) => arg.startsWith('--vitest-test-name=')).map((arg) => arg.slice('--vitest-test-name='.length));
+const shards = args.filter(arg => arg.startsWith('--shard='));
+const [shardIndex, shardCount] = shards[0]?.slice('--shard='.length).split('/').map(Number) ?? [1, 1];
+if (shards.length > 1 || shards[0] && (!/^--shard=[1-9]\d*\/[1-9]\d*$/.test(shards[0]) || shardIndex > shardCount)) {
+  throw new Error('A native test shard must be a 1-based index within its shard count.');
+}
 if (vitestTestNames.some(name => !name.trim()) || vitestTestNames.length && !vitestFiles.length) throw new Error('A named native check requires a non-empty test pattern and an explicit test file.');
 const buildOnly = args.includes('--build-only');
 const env = { ...process.env, VARIN_REQUIRE_RELEASE_KERNEL: '1' };
@@ -53,7 +58,7 @@ run(process.execPath, ['scripts/generate-kernel-protocol.mjs', '--check']);
 // Prerequisites above fail fast; independent test runners both report failures.
 // A default invocation covers both runners. A targeted Vitest invocation must
 // not silently run the unrelated full node:test transport suite first.
-if (vitestFiles.length === 0) {
+if (vitestFiles.length === 0 && shardIndex === 1) {
   run(process.execPath, ['--import', 'tsx', '--test',
     'packages/web/application-host/lib/kernel/kernel-client.test.ts',
   ], { collectFailure: true });
@@ -69,6 +74,7 @@ if (!env.VARIN_TDB_MIGRATOR_PATH && (!vitestFiles.length || vitestFiles.some(fil
   env.VARIN_TDB_MIGRATOR_PATH = prepareTriviumMigrator();
 }
 run(process.execPath, ['node_modules/vitest/vitest.mjs', 'run', '--config', config,
+  ...shards,
   ...vitestFiles,
   ...vitestTestNames.flatMap(name => ['--testNamePattern', name]),
   '--no-file-parallelism',

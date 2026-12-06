@@ -15,3 +15,18 @@ it('projects shared lifecycle state without disclosing foreign execution handles
   expect(result.entry).toBe(bot.entry); expect(bot.activity?.work).toHaveLength(2);
   expect(projectPublicBotProfile(bot).activity?.work).toEqual([]);
 });
+
+it('projects actionable deletion reasons without exposing the original diagnostic', () => {
+  for (const [error, reason] of [
+    ['operation error: conflict: Bot control does not match the current activity gate', 'activity-changed'],
+    ['operation error: conflict: Bot deletion is blocked by original Run private-run', 'work-pending'],
+    ['Cannot remove private-file', undefined],
+  ] as const) {
+    const bot = { deletion: { operationId: 'delete', error } } as BotSummary;
+    const result = projectPublicBotProfile(bot).deletion;
+    expect(result?.reason).toBe(reason);
+    expect(result?.error).toBeTruthy();
+    expect(result?.error).not.toContain('private-');
+    expect(bot.deletion?.error).toBe(error);
+  }
+});

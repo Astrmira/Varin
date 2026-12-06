@@ -42,6 +42,7 @@ beforeEach(() => {
     error: null,
     restarting: false,
     runtimeType: 'desktop',
+    info: { available: true, currentVersion: '1.0.0', version: '2.0.0', updateId: 'update' },
   });
 });
 
@@ -73,6 +74,6 @@ describe('desktop update restart transition', () => {
     await useUpdateStore.getState().restartToUpdate();
 
     expect(useUpdateStore.getState().restarting).toBe(false);
-    expect(useUpdateStore.getState().error).toBe('Desktop restart only works on Local instance');
+    expect(useUpdateStore.getState().error).toBe('Desktop restart is unavailable in this window');
   });
 });

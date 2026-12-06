@@ -12,8 +12,7 @@ use varin_runtime::catalog::launches::LaunchSelection;
 use varin_runtime::execution::*;
 use varin_runtime::supervisor::RunStart;
 use varin_runtime::{Effect, Outcome, RunState};
-#[path = "../../varin-runtime/tests/fixtures/child_dispatch.rs"]
-pub(super) mod child_fixture;
+pub(super) use crate::test_fixtures::child_dispatch as child_fixture;
 
 struct Script {
     calls: Vec<(&'static str, Value, Outcome, Effect)>,

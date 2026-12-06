@@ -1,4 +1,4 @@
-import type { BotMemoryOwner, BotCreateInput, BotUpdateInput, BotModelSelection, BotReadyEntry, BotMemoryItem } from '@varin/application-client';
+import type { BotMemoryOwner, BotCreateInput, BotUpdateInput, BotModelSelection, BotReadyEntry, BotMemoryItem, BotConversationMemorySettings } from '@varin/application-client';
 import { createScheduledTasksHttpAPI, getRuntimeEndpointGeneration, subscribeRuntimeEndpointWillChange } from '@varin/application-client';
 import { create } from 'zustand';
 import { getRegisteredRuntimeAPIs } from '@/lib/runtime-api/registry';
@@ -21,10 +21,23 @@ export const listBotMemory = (id: string, signal?: AbortSignal, includeInactive?
 export const readBotMemoryHistory = (id: string, memoryId: number, signal?: AbortSignal, owner?: BotMemoryOwner) => api().memory.history(id, memoryId, signal, owner);
 export const readBotMemorySource = (id: string, memoryId: number, signal?: AbortSignal, owner?: BotMemoryOwner) => api().memory.source(id, memoryId, signal, owner);
 export const updateBotMemory = (id: string, item: BotMemoryItem, action: 'correct' | 'forget' | 'archive', content?: string, owner?: BotMemoryOwner) => api().memory.update(id, item, action, content, owner);
-export const organizeBotMemory = (id: string, input: { ids?: number[]; reason?: string; query?: string }) => { const action = api().memory.organize; if (!action) throw new Error('Memory maintenance unavailable'); return action(id, input); };
-export const readBotMemoryMaintenance = (id: string, signal?: AbortSignal) => api().memory.maintenance?.(id, signal) ?? Promise.resolve([]);
-export const cancelBotMemoryMaintenance = (id: string, key: string) => { const action = api().memory.cancelMaintenance; if (!action) throw new Error('Memory maintenance unavailable'); return action(id, key); };
-export const restoreBotMemory = (id: string, current: BotMemoryItem, previous: BotMemoryItem, owner?: BotMemoryOwner) => { const action = api().memory.restore; if (!action) throw new Error('Memory restore unavailable'); return action(id, current, previous, owner); };
+export const readBotMemoryReport = async (id: string, owner: BotMemoryOwner, signal?: AbortSignal) => api().memory.report?.(id, owner, signal);
+export const readBotConversationMemory = async (id: string, threadId: string, signal?: AbortSignal) => {
+  const read = api().sessions.memory;
+  if (!read) throw new Error('Conversation memory settings are unavailable');
+  return read(id, threadId, signal);
+};
+export const updateBotConversationMemory = async (id: string, threadId: string, settings: BotConversationMemorySettings) => {
+  const update = api().sessions.setMemory;
+  if (!update) throw new Error('Conversation memory settings are unavailable');
+  return update(id, threadId, settings);
+};
+export const restoreBotMemory = (id: string, current: BotMemoryItem, previous?: BotMemoryItem, owner?: BotMemoryOwner) => { const action = api().memory.restore; if (!action) throw new Error('Memory restore unavailable'); return action(id, current, previous, owner); };
+export const resolveBotMemoryConflict = (id: string, item: BotMemoryItem, resolution: 'accept' | 'keep', owner?: BotMemoryOwner) => {
+  const action = api().memory.resolveConflict;
+  if (!action) throw new Error('Memory conflict resolution unavailable');
+  return action(id, item, resolution, owner);
+};
 export const clearBotMemoryHistory = (id: string, ids: number[], owner?: BotMemoryOwner) => { const action = api().memory.clearHistory; if (!action) throw new Error('Memory history cleanup unavailable'); return action(id, ids, owner); };
 export const ensureBotEntry = (id: string, signal?: AbortSignal) => api().entry(id, signal);
 export const listBotWork = (id: string, signal?: AbortSignal) => api().work(id, signal);

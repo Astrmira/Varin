@@ -5,6 +5,10 @@ description: Add MCP servers to give agents extra tools.
 
 # MCP Servers
 
+Open **Settings → MCP → Official integrations** to connect a service on this Host. Sign in or enter its API key as prompted. You can open an existing connection or use a distinct name for another account. Google Workspace uses the Desktop OAuth client configured for an AI-powered agent in Google Cloud.
+
+After connecting, **Use in this conversation** refreshes the selected conversation’s tools for subsequent requests. Service permission prompts still appear in that conversation.
+
 Open **Settings → MCP** on the Host that should own the connection. Choose the configuration source, add a server, and enter its command/arguments/environment for a local process or URL/headers for a remote service. Only trust servers whose code and data access you understand.
 
 Save the document, then use Connect or Reconnect and inspect the status and tool counts. Sign in when the server supports authorization. Global and project sources are shown by their actual paths; project configuration requires project trust. You can edit structured fields or the raw configuration.

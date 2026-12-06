@@ -71,15 +71,36 @@ it('does not start overlapping native quit attempts', () => {
   expect(f.prepare).not.toHaveBeenCalled();
 });
 
-it('leaves update installation under the updater-owned quit handshake', () => {
+it('closes the renderers before launching the installer, then drains the Host once the handoff succeeds', async () => {
   const f = fixture();
-  f.state.installingUpdate = true;
-  f.app.quit();
+  const install = vi.fn(() => { f.app.quit(); f.willQuit(); });
+  const update = f.lifecycle.installUpdate(install);
   expect(f.before[0]!.preventDefault).not.toHaveBeenCalled();
-  expect(f.willQuit().preventDefault).not.toHaveBeenCalled();
   expect(f.confirmation).not.toHaveBeenCalled();
+  expect(install).not.toHaveBeenCalled();
+  expect(f.willQuit().preventDefault).toHaveBeenCalledOnce();
   expect(f.prepare).not.toHaveBeenCalled();
-  expect(f.app.exit).not.toHaveBeenCalled();
+  await update;
+  expect(install).toHaveBeenCalledOnce();
+  await vi.waitFor(() => expect(f.prepare).toHaveBeenCalledOnce());
+  f.finish();
+  await vi.waitFor(() => expect(f.app.exit).toHaveBeenCalledExactlyOnceWith(0));
+});
+
+it('keeps the Host alive on an unsaved form or an installer handoff error', async () => {
+  const f = fixture();
+  const install = vi.fn();
+  const vetoed = f.lifecycle.installUpdate(install);
+  f.lifecycle.cancel();
+  await expect(vetoed).rejects.toThrow('Save or discard unsaved changes');
+  expect(install).not.toHaveBeenCalled();
+
+  const refused = f.lifecycle.installUpdate(() => f.lifecycle.failUpdate(new Error('Installer unavailable')));
+  f.willQuit();
+  await expect(refused).rejects.toThrow('Installer unavailable');
+  expect(f.state.installingUpdate).toBe(false);
+  expect(f.state.quitRequested).toBe(false);
+  expect(f.prepare).not.toHaveBeenCalled();
 });
 
 it('reports a failed shutdown and completes native exit after the windows have already closed', async () => {

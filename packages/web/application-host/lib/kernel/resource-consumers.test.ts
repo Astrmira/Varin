@@ -121,7 +121,7 @@ it('prepares an Agent a Bot dispatched as an ordinary main Agent, and other dele
     identity, null, { mode: 'agent', threadRole: 'main', userFacing: true, projectId: null })).effectiveSystemPrompt;
   expect(dispatched).toMatch(/^SELECTED USER SYSTEM/);
   expect(dispatched).toContain('ORDINARY NOTE');
-  expect(dispatched).toContain('<communication>');
+  expect(dispatched).not.toContain('<communication>');
   expect(dispatched).toContain('Resource Bot, the user’s Bot, started this work.');
   expect(dispatched).not.toContain('<bot_profile>');
   expect(dispatched).not.toContain('BOT NOTE');

@@ -59,6 +59,7 @@ export type DesktopSshInstance = {
   auth: {
     sshPassword?: DesktopSshStoredSecret;
     varinPassword?: DesktopSshStoredSecret;
+    varinUsername?: string;
   };
   portForwards: DesktopSshPortForward[];
 };
@@ -106,11 +107,7 @@ export type DesktopSshImportCandidate = {
 // Hosts DTO (previously in UI desktopHosts.ts)
 // ---------------------------------------------------------------------------
 
-export type DesktopHostRelay = {
-  relayUrl: string;
-  serverId: string;
-  hostEncPubJwk: JsonWebKey;
-};
+export type DesktopHostRelay = Omit<import('./transport/relay-provider.js').RelayRuntimeDescriptor, 'grant'>;
 
 export type DesktopHost = {
   id: string;
@@ -121,10 +118,13 @@ export type DesktopHost = {
   apiUrl?: string;
   /** Remote client bearer token for packaged-client API access. */
   clientToken?: string;
+  serverId?: string;
+  principalId?: string;
   /** Extra headers for desktop runtime API requests. */
   requestHeaders?: Record<string, string>;
   /** When set, this host is reached over the private relay tunnel. */
   relay?: DesktopHostRelay;
+  relayRoutes?: DesktopHostRelay[];
 };
 
 export type DesktopHostsConfig = {
@@ -152,6 +152,8 @@ export type DesktopUpdateCheckResult = {
   version: string | null;
   body: string | null;
   date: string | null;
+  updateId?: string;
+  manualDownloadUrl?: string;
 };
 
 // ---------------------------------------------------------------------------
@@ -331,9 +333,8 @@ export type PreloadBootstrapPayload = PreloadBootstrapRemotePayload | PreloadBoo
 // ---------------------------------------------------------------------------
 
 export type DesktopUpdateProgressEvent =
-  | { event: 'Started'; data: { contentLength: number | null } }
-  | { event: 'Progress'; data: { chunkLength: number; downloaded: number; total: number } }
-  | { event: 'Finished'; data: Record<string, never> };
+  | { event: 'Progress'; data: { bytesPerSecond: number; downloaded: number; total: number } }
+  | { event: 'Installing'; data: Record<string, never> };
 
 export type DesktopTrayAction = { type: string } & Record<string, unknown>;
 
@@ -344,6 +345,7 @@ export type VarinDesktopEventMap = {
   'varin:open-thread': { directory: string | null; threadId: string; branchId: string; apiBaseUrl?: string | undefined; relayHostId?: string | undefined };
   'varin:open-draft-thread': { directory: string; projectId: string };
   'varin:plugin-install-link': { url: string };
+  'varin:connect-pairing-link': { url: string };
   'varin:window-resized': void;
   'varin:window-maximized-changed': { maximized: boolean };
   'varin:installed-apps-updated': DesktopInstalledApp[];
@@ -449,6 +451,8 @@ export interface DesktopCompanionLibrary {
 }
 export type DesktopCompanionLibraryAction = { action: 'list' } | { action: 'download' | 'cancel' | 'remove' | 'select'; id: string };
 
+export type DesktopLanFirewallBlock = { interfaceName: string; suggestPrivateNetwork: boolean };
+
 export interface VarinDesktopCommandMap {
   // --- window/chrome ---
   desktop_start_window_drag: { args: void; result: null };
@@ -481,6 +485,7 @@ export interface VarinDesktopCommandMap {
     result: null;
   };
   desktop_new_window_for_host: { args: { hostId: string }; result: null };
+  desktop_switch_saved_host: { args: { hostId: string }; result: null };
   desktop_open_draft_mini_chat_window: {
     args: { directory?: string; projectId?: string };
     result: null;
@@ -499,6 +504,7 @@ export interface VarinDesktopCommandMap {
   desktop_set_keep_awake: { args: { enabled: boolean }; result: DesktopKeepAwakeStatus };
   desktop_get_app_version: { args: void; result: string };
   desktop_get_lan_address: { args: void; result: string | null };
+  desktop_find_lan_firewall_block: { args: { address: string }; result: DesktopLanFirewallBlock | null };
   desktop_set_vibrancy: { args: { enabled: boolean }; result: DesktopVibrancyResult };
   desktop_clear_cache: { args: void; result: null };
   desktop_get_local_host_mode: { args: void; result: DesktopLocalHostMode };
@@ -543,7 +549,7 @@ export interface VarinDesktopCommandMap {
     result: DesktopHostProbeResult;
   };
   desktop_remote_password_login: {
-    args: { url: string; password: string; trustDevice?: boolean; requestHeaders?: Record<string, unknown> };
+    args: { url: string; username?: string; password: string; trustDevice?: boolean; requestHeaders?: Record<string, unknown> };
     result: DesktopRemotePasswordLoginResult;
   };
   desktop_install_id_get: { args: void; result: string };
@@ -551,7 +557,8 @@ export interface VarinDesktopCommandMap {
 
   // --- update ---
   desktop_check_for_updates: { args: void; result: DesktopUpdateCheckResult };
-  desktop_download_and_install_update: { args: void; result: null };
+  desktop_download_and_install_update: { args: { updateId: string }; result: null };
+  desktop_apply_update: { args: { updateId: string }; result: null };
 
   // --- tray/notification ---
   desktop_get_notification_delivery: { args: void; result: DesktopNotificationDelivery };
@@ -650,6 +657,7 @@ export const VARIN_DESKTOP_COMMAND_CATALOG = {
   desktop_new_window: true,
   desktop_new_window_at_url: true,
   desktop_new_window_for_host: true,
+  desktop_switch_saved_host: true,
   desktop_open_draft_mini_chat_window: true,
   desktop_open_thread_mini_chat_window: true,
   desktop_get_launch_at_login: true,
@@ -660,6 +668,7 @@ export const VARIN_DESKTOP_COMMAND_CATALOG = {
   desktop_set_keep_awake: true,
   desktop_get_app_version: true,
   desktop_get_lan_address: true,
+  desktop_find_lan_firewall_block: true,
   desktop_set_vibrancy: true,
   desktop_clear_cache: true,
   desktop_get_local_host_mode: true,
@@ -692,6 +701,7 @@ export const VARIN_DESKTOP_COMMAND_CATALOG = {
   desktop_local_client_token_get: true,
   desktop_check_for_updates: true,
   desktop_download_and_install_update: true,
+  desktop_apply_update: true,
   desktop_notify: true,
   desktop_get_notification_delivery: true,
   desktop_set_notification_delivery: true,
@@ -722,6 +732,7 @@ export const VARIN_DESKTOP_EVENT_CATALOG = {
   'varin:open-thread': true,
   'varin:open-draft-thread': true,
   'varin:plugin-install-link': true,
+  'varin:connect-pairing-link': true,
   'varin:window-resized': true,
   'varin:window-maximized-changed': true,
   'varin:installed-apps-updated': true,
@@ -752,6 +763,7 @@ export const VARIN_REMOTE_SAFE_DESKTOP_COMMANDS = [
   'desktop_new_window',
   'desktop_new_window_at_url',
   'desktop_new_window_for_host',
+  'desktop_switch_saved_host',
   'desktop_set_window_title',
   'desktop_set_window_theme',
   'desktop_set_locale',

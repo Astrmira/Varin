@@ -68,11 +68,13 @@ describe('importDesktopHostPairing', () => {
       ],
     }));
     const accept = () => Response.json({ clientToken: 'issued-token' });
-    const http = vi.spyOn(globalThis, 'fetch').mockImplementation(async () => {
+    const http = vi.spyOn(globalThis, 'fetch').mockImplementation(async (url, init) => {
       if (available === 'relay') throw new Error('LAN unavailable');
+      if (String(url).endsWith('/health')) return Response.json({ status: 'ok' });
+      expect(init?.method).toBe('POST');
       return accept();
     });
-    relay.create.mockClear().mockReturnValue({ fetch: relay.fetch, close: relay.close });
+    relay.create.mockClear().mockReturnValue({ fetch: relay.fetch, close: relay.close, getStatus: () => ({ state: 'connected' }) });
     relay.fetch.mockClear().mockImplementation(async () => accept());
     relay.close.mockClear();
     try {
@@ -80,13 +82,17 @@ describe('importDesktopHostPairing', () => {
         const existing = { id: 'cloud', label: 'Old', url: 'relay://paired-server', relay: pinned };
         const imported = await importDesktopHostPairing(link, [existing]);
         expect(imported).toEqual({ hostId: 'cloud', hosts: [{ ...existing, label: 'Cloud', url: direct, apiUrl: direct, clientToken: 'issued-token' }] });
-        expect(http).toHaveBeenCalledTimes(1);
-        expect(http.mock.calls[0][0]).toBe(direct + '/api/client-auth/pairing/redeem');
-        expect(JSON.parse(String(http.mock.calls[0][1]?.body))).toMatchObject({ secret: 'one-time-secret', dedupeKey: 'desktop:install-id' });
-        expect(relay.fetch).toHaveBeenCalledTimes(available === 'direct' ? 0 : 1);
+        expect(http.mock.calls[0]?.[0]).toBe(direct + '/health');
+        const directPosts = http.mock.calls.filter(([, init]) => init?.method === 'POST');
+        const relayPosts = relay.fetch.mock.calls.filter(([, init]) => init?.method === 'POST');
+        expect(directPosts).toHaveLength(available === 'direct' ? 1 : 0);
+        expect(relayPosts).toHaveLength(available === 'relay' ? 1 : 0);
+        const post = directPosts[0] ?? relayPosts[0];
+        expect(String(post?.[0])).toMatch(/\/api\/client-auth\/pairing\/redeem$/);
+        expect(JSON.parse(String(post?.[1]?.body))).toMatchObject({ secret: 'one-time-secret', dedupeKey: 'desktop:install-id' });
         if (available === 'relay') {
           expect(relay.create).toHaveBeenCalledWith({ ...pinned, grant: 'one-time-grant' });
-          expect(relay.fetch).toHaveBeenCalledWith('/api/client-auth/pairing/redeem', http.mock.calls[0][1]);
+          expect(relay.fetch.mock.calls[0]?.[0]).toBe('/health');
           expect(relay.close).toHaveBeenCalledOnce();
         }
         expect(JSON.stringify(imported)).not.toMatch(/one-time/);
@@ -95,6 +101,38 @@ describe('importDesktopHostPairing', () => {
   });
   test('rejects malformed pairing links before changing hosts', async () => {
     await expect(importDesktopHostPairing('not-a-connect-link', [])).rejects.toThrow('invalid-connect-link');
+  });
+
+  test('uses the service directory when a saved pairing node has gone away', async () => {
+    const directoryUrl = 'https://directory.invalid/relay.json';
+    const updatedUrl = 'wss://replacement.invalid/relay';
+    const link = encodePairingConnectionPayload(buildPairingConnectionPayload({
+      pairingId: 'pair', secret: 'one-time-secret', serverId: 'pinned-host',
+      candidates: [{ type: 'relay', relayUrl: 'wss://retired.invalid/relay', serverId: 'pinned-host',
+        hostEncPubJwk: { kty: 'EC', crv: 'P-256', x: 'x', y: 'y' },
+        relayKind: 'official', directoryUrl, region: 'east' }],
+    }));
+    const directory = vi.spyOn(globalThis, 'fetch').mockResolvedValue(Response.json({
+      version: 1, nodes: [{ id: 'permanent-id', region: 'east', url: updatedUrl }],
+    }));
+    const redeem = vi.fn(async () => Response.json({ clientToken: 'issued-token' }));
+    relay.create.mockImplementation(({ relayUrl }) => ({
+      async fetch(path: string) {
+        if (relayUrl !== updatedUrl) throw new Error('Node retired');
+        if (path === '/health') return new Response();
+        return redeem();
+      },
+      close: vi.fn(), getStatus: () => ({ state: 'connected' }),
+    }));
+    try {
+      const connected = await importDesktopHostPairing(link, []);
+      expect(directory).toHaveBeenCalledWith(directoryUrl, expect.objectContaining({ credentials: 'omit' }));
+      expect(connected.hosts[0]?.relay).toMatchObject({ relayUrl: updatedUrl, directoryUrl });
+      expect(redeem).toHaveBeenCalledOnce();
+    } finally {
+      directory.mockRestore();
+      relay.create.mockReset();
+    }
   });
 });
 

@@ -14,6 +14,7 @@ export interface McpOAuthState {
 }
 export interface McpOAuthServerStore { load(): McpOAuthState | undefined; save(state: McpOAuthState): Promise<void>; withRefreshLock<T>(action: () => Promise<T>): Promise<T> }
 export interface McpSignInPrompt { signal?: AbortSignal; showAuthorizationUrl(url: URL): void; promptForRedirectUrl(signal: AbortSignal): Promise<string | undefined> }
+export type McpStoredCredential = { kind: 'key'; header: string; value: string } | { kind: 'oauth-client'; value: string };
 const refreshes = new Map<string, Promise<unknown>>();
 export const mcpCredentialPath = (directory: string) => join(directory, 'mcp-auth.json');
 export class McpOAuthCredentialStore {
@@ -62,6 +63,27 @@ export class McpOAuthCredentialStore {
   binding(name: string, url: string) { const record = this.#record(name, url); return record ? { reference: record.account, generation: 1,
     ...(record.state.tokens?.scope === undefined ? {} : { scope: [...new Set(record.state.tokens.scope.split(/\s+/).filter(Boolean))].sort().join(' ') }) } : undefined; }
   tokens(name: string, url: string) { return this.#record(name, url)?.state.tokens; }
+  stored(reference: string, name: string, url: string): McpStoredCredential | undefined {
+    if (this.#error !== undefined || !this.#document) throw new Error('MCP credential store is unavailable');
+    const record = this.#document['stored:' + reference];
+    if (!object(record) || record.name !== name || record.url !== url || typeof record.value !== 'string') return undefined;
+    if (record.kind === 'key' && typeof record.header === 'string') return { kind: 'key', header: record.header, value: record.value };
+    if (record.kind === 'oauth-client') return { kind: 'oauth-client', value: record.value };
+  }
+  async addStored(name: string, url: string, credential: McpStoredCredential): Promise<string> {
+    const reference = randomUUID(), key = 'stored:' + reference;
+    const record = { ...credential, name, url };
+    await this.#secrets.modify(key, () => JSON.stringify(record));
+    this.#revision++;
+    if (this.#document) this.#document[key] = record;
+    return reference;
+  }
+  async removeStored(reference: string) {
+    const key = 'stored:' + reference;
+    await this.#secrets.modify(key, () => null);
+    this.#revision++;
+    if (this.#document) delete this.#document[key];
+  }
   async remove(name: string, url: string) {
     let existed = false;
     await this.#secrets.modify(this.#key(name, url), current => { existed = current !== null; return null; });

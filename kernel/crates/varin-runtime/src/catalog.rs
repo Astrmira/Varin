@@ -44,6 +44,8 @@ pub enum RuntimeError {
     Invalid(String),
     #[error("unsupported catalog format {0}; user history was preserved")]
     Format(i64),
+    #[error("Catalog format {0} requires Varin 0.9.53 first. Open the data with 0.9.53, shut it down normally, then upgrade. User history was preserved.")]
+    CatalogRequiresBridge(i64),
     #[error("catalog upgrade {from} -> {to} failed: {source}; the upgrade was not committed, reopen to retry")]
     Upgrade {
         from: i64,
@@ -54,7 +56,7 @@ pub enum RuntimeError {
 }
 type Result<T> = std::result::Result<T, RuntimeError>;
 const LEGACY_FAILED_RESULT: &str = "json_extract(body,'$.phase')='terminal' AND json_extract(body,'$.outcome')='failed' AND json_extract(body,'$.effect')='none' AND json_extract(body,'$.execution_owner.kind')='kernel' AND json_extract(body,'$.call_completion') IS NULL";
-pub(crate) const FORMAT: i64 = 104;
+pub(crate) const FORMAT: i64 = 106;
 fn sql_number(value: u64) -> Result<i64> {
     i64::try_from(value).map_err(|_| RuntimeError::Invalid("integer exceeds catalog range".into()))
 }
@@ -133,8 +135,12 @@ fn fence(run: &Run, epoch: u64) -> Result<()> {
 /// malformed stores may have committed WAL pages and must remain untouched on rejection.
 fn inspect_catalog_format(db: &Connection) -> Result<i64> {
     let version: i64 = db.pragma_query_value(None, "user_version", |r| r.get(0))?;
-    if version != 0 && !upgrades::supports(version) {
-        return Err(RuntimeError::Format(version));
+    if version != 0 && !(upgrades::OLDEST_DIRECT_FORMAT..=FORMAT).contains(&version) {
+        return Err(if (78..upgrades::OLDEST_DIRECT_FORMAT).contains(&version) {
+            RuntimeError::CatalogRequiresBridge(version)
+        } else {
+            RuntimeError::Format(version)
+        });
     }
     let existing: i64 = db.query_row(
         "SELECT count(*) FROM sqlite_master WHERE type='table' AND name NOT LIKE 'sqlite_%'",
@@ -181,6 +187,9 @@ pub fn format_preflight(root: &Path) -> Result<Value> {
     let db = open_checkpointed_database(&file)?;
     let version = match inspect_catalog_format(&db) {
         Ok(version) => version,
+        Err(error @ RuntimeError::CatalogRequiresBridge(version)) => return Ok(serde_json::json!({
+            "status":"unsupported", "current":version, "target":target, "reason":error.to_string(),
+        })),
         Err(RuntimeError::Format(version)) => return Ok(serde_json::json!({"status":"unsupported", "current":version, "target":target})),
         Err(error) => return Err(error),
     };
@@ -190,34 +199,38 @@ pub fn format_preflight(root: &Path) -> Result<Value> {
 
 fn check_catalog_schema(db: &Connection, version: i64) -> Result<()> {
     threads::check_format(db)?;
-    if version >= 102 { db.prepare("SELECT thread_id,model FROM thread_model_preferences")?; }
-    if version >= 101 { branch_workspace::check_format(db)?; }
-    if version >= 99 { event_scope::check_format(db)?; }
-    if version >= 98 { threads::check_hidden_format(db)?; }
-    else { threads::check_legacy_hidden_format(db)?; }
-    if version >= 95 { organization::check_format(db,version)?; } else { organization::check_legacy_format(db)?; }
-    if version >= 93 { model_references::check_format(db)?; }
-    else if version == 92 { model_references::check_optional_format(db)?; }
-    if version >= 87 { principals::check_format(db)?; }
-    else { principals::check_legacy_format(db)?; }
+    if version >= 105 { extension_effect_rules::check_format(db)?; }
+    db.prepare("SELECT thread_id,model FROM thread_model_preferences")?;
+    branch_workspace::check_format(db)?;
+    event_scope::check_format(db)?;
+    threads::check_hidden_format(db)?;
+    organization::check_format(db)?;
+    model_references::check_format(db)?;
+    principals::check_format(db)?;
     db.prepare("SELECT id,thread_id,parent,run_id,body FROM history")?;
+    let missing_index: bool = db.query_row(
+        "SELECT EXISTS(SELECT 1 FROM history WHERE json_extract(body,'$.source') IN ('user','assistant') AND json_type(body,'$.content.history_text') IS NOT 'object')",
+        [],
+        |row| row.get(0),
+    )?;
+    if missing_index {
+        return Err(RuntimeError::Invalid(format!(
+            "Catalog {version} original history text index is missing or malformed; data was preserved"
+        )));
+    }
     db.prepare("SELECT id,run_id,node_id,state,body FROM model_steps")?;
     inputs::check_format(db)?;
     followups::check_format(db)?;
-    if version >= 89 { followups::events::check_format(db)?; }
+    followups::events::check_format(db)?;
     calendar::check_format(db)?;
-    if version >= 88 {
-        identity::check_format(db)?;
-        calendar::check_invocations_format(db)?;
-    } else { identity::check_legacy_format(db)?; }
-    upgrades::check_external_schema(db, version)?;
-    if version >= 80 {
-        usage_ledger::check_format(db)?;
-    }
-    upgrades::check_context_schema(db, version)?;
-    upgrades::check_history_indexes(db, version)?;
-    if version >= 84 { driver::check_format(db)?; }
-    if version >= 85 { attachments::check_format(db)?; }
+    identity::check_format(db)?;
+    calendar::check_invocations_format(db)?;
+    external::check_format(db)?;
+    if version >= 104 { external::inputs::check_format(db)?; }
+    usage_ledger::check_format(db)?;
+    context_observations::check_format(db)?;
+    driver::check_format(db)?;
+    attachments::check_format(db)?;
     goals::check_format(db)?;
     mcp_interactions::check_format(db)?;
     bot::check_format(db)?;
@@ -265,11 +278,26 @@ fn initialize_metadata(
         context_jobs::initialize_new(&tx)?;
     }
     inbox::initialize(&tx)?;
+    bot_memory::initialize(&tx)?;
     tx.execute_batch("CREATE TABLE IF NOT EXISTS resource_occupancy (operation_id TEXT PRIMARY KEY REFERENCES operations(id), claims TEXT NOT NULL)")?;
     inputs::initialize(&tx)?;
     crate::content::initialize(&tx, content)?;
     launches::initialize(&tx)?;
     context::initialize(&tx)?;
+    tool_promotions::initialize(&tx)?;
+    tx.execute_batch("CREATE TABLE IF NOT EXISTS branch_file_observations (
+        branch_id TEXT NOT NULL REFERENCES branches(id) ON DELETE CASCADE,
+        file_key TEXT NOT NULL,
+        reference_id INTEGER NOT NULL REFERENCES model_references(id) ON DELETE CASCADE,
+        PRIMARY KEY(branch_id,file_key)
+    ); CREATE INDEX IF NOT EXISTS branch_file_observations_reference ON branch_file_observations(reference_id)")?;
+    tx.execute_batch("CREATE TABLE IF NOT EXISTS history_file_observations (
+        history_id TEXT NOT NULL REFERENCES history(id) ON DELETE CASCADE,
+        file_key TEXT NOT NULL,
+        reference_id INTEGER NOT NULL REFERENCES model_references(id) ON DELETE CASCADE,
+        PRIMARY KEY(history_id,file_key)
+    ); CREATE INDEX IF NOT EXISTS history_file_observations_reference ON history_file_observations(reference_id);
+       CREATE INDEX IF NOT EXISTS history_file_observations_path ON history_file_observations(file_key)")?;
     // Derived lookup over the original descriptive events; no second matter/task state.
     tx.execute_batch("CREATE INDEX IF NOT EXISTS bot_matter_revisions ON events(subject,json_extract(data,'$.id'),cursor DESC) WHERE kind='bot.matter.updated'")?;
     tx.execute_batch("CREATE INDEX IF NOT EXISTS deleted_conversation_branches ON events(subject) WHERE kind='branch.deleted'")?;
@@ -285,6 +313,8 @@ fn initialize_metadata(
     tx.execute_batch(&format!("CREATE INDEX IF NOT EXISTS unsettled_managed_processes ON operations(id) WHERE {}", managed_process::UNSETTLED_MANAGED_PROCESS))?;
     // Product discovery and Bot ancestry need only memory-work owners, not every retained tool.
     tx.execute_batch(&format!("CREATE INDEX IF NOT EXISTS pending_host_jobs ON operations(run_id) WHERE {}", host_jobs::PENDING_JOB))?;
+    tx.execute_batch(&format!("CREATE INDEX IF NOT EXISTS pending_extension_effects ON operations(run_id) WHERE {}", host_jobs::PENDING_EXTENSION_EFFECT))?;
+    if version == 0 { extension_effect_rules::initialize(&tx)?; }
     tx.execute_batch("CREATE INDEX IF NOT EXISTS thread_memory_operations ON operations(run_id) WHERE json_extract(body,'$.intent.kind')='memory_work_v1'")?;
     tx.execute_batch("CREATE INDEX IF NOT EXISTS pending_code_exchange_jobs ON operations(run_id) WHERE json_extract(body,'$.host_job.binding.domain')='collaboration.code' AND (coalesce(json_extract(body,'$.external_receipt.executor_stopped'),0)=0 OR json_extract(body,'$.phase')!='terminal')")?;
     tx.execute_batch(&format!("CREATE INDEX IF NOT EXISTS pending_waits_by_event ON waits(json_extract(body,'$.subject'),json_extract(body,'$.kind')) WHERE {PENDING_WAIT}"))?;
@@ -897,6 +927,7 @@ impl Catalog {
             serde_json::to_value(&run)?,
         )?;
         if run.state.terminal() {
+            extension_effect_rules::accept_for_run(&tx, &run)?;
             goals::settle_run(&tx, &run)?;
         }
         tx.commit()?;
@@ -2040,6 +2071,8 @@ pub(crate) mod policy_body;
 pub(crate) mod policy_checkpoint;
 #[path = "catalog_tool_content.rs"]
 pub mod tool_content;
+#[path = "catalog_tool_promotions.rs"]
+mod tool_promotions;
 
 #[path = "catalog_tools.rs"]
 pub mod tools;
@@ -2105,6 +2138,8 @@ pub mod forks;
 
 #[path = "catalog_memory_work.rs"]
 pub mod memory_work;
+#[path = "catalog_bot_memory.rs"]
+pub mod bot_memory;
 
 #[path = "catalog_bot.rs"]
 pub mod bot;
@@ -2286,6 +2321,8 @@ mod ingress;
 
 #[path = "catalog_host_jobs.rs"]
 pub mod host_jobs;
+#[path = "catalog_extension_effect_rules.rs"]
+pub mod extension_effect_rules;
 #[path = "catalog_code_exchange_queue.rs"]
 pub mod code_exchange_queue;
 

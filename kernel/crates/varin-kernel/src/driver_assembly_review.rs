@@ -16,8 +16,7 @@ use varin_runtime::{
     Catalog, Run, RunState, SubmitInput,
 };
 
-#[path = "../../varin-runtime/tests/fixtures/input_admission.rs"]
-mod input_admission;
+use crate::test_fixtures::input_admission;
 use input_admission::InputAdmission;
 
 const EPOCH: &str = "dormant-policy-driver-review";

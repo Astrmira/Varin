@@ -15,6 +15,7 @@ describe('connection payload helpers', () => {
       pairingId: 'pair_123',
       secret: 'one-time-secret',
       label: 'Desktop',
+      serverId: 'desktop-host',
       fingerprint: 'ABCD-1234',
       expiresAt: '2099-01-01T00:00:00.000Z',
       candidates: [
@@ -62,6 +63,22 @@ describe('connection payload helpers', () => {
     expect(parsePairingConnectionPayload(`varin://connect?v=2&p=${withBadRelay({ type: 'relay', relayUrl: 'wss://relay.example/ws', hostEncPubJwk })}`)).toBeNull();
     // Non-P-256 key.
     expect(parsePairingConnectionPayload(`varin://connect?v=2&p=${withBadRelay({ type: 'relay', relayUrl: 'wss://relay.example/ws', serverId: 'srv', hostEncPubJwk: { kty: 'EC', crv: 'P-384', x: 'a', y: 'b' } })}`)).toBeNull();
+  });
+
+  test('a relay-only invitation stores one Host identity and keeps the order of the node entries', () => {
+    const anchor = { type: 'relay' as const, serverId: 'paired-host', hostEncPubJwk, priority: 30 };
+    const candidates = [
+      { ...anchor, entryId: 'home', entryOrder: 0, relayUrl: 'wss://home.example/relay' },
+      { ...anchor, entryId: 'official', entryOrder: 1, relayKind: 'official' as const, directoryUrl: 'https://community.example/nodes.json',
+        region: 'east', nodeId: 'east-1', relayUrl: 'wss://east-1.community.example/relay' },
+      { ...anchor, entryId: 'official', entryOrder: 1, relayKind: 'official' as const, directoryUrl: 'https://community.example/nodes.json',
+        region: 'east', nodeId: 'east-2', relayUrl: 'wss://east-2.community.example/relay' },
+    ];
+    const link = encodePairingConnectionPayload(buildPairingConnectionPayload({ pairingId: 'pair_relay', secret: 'one-time-secret', candidates }));
+    const wire = Buffer.from(new URL(link).searchParams.get('p')!, 'base64url').toString('utf8');
+    expect(wire.match(/"hostEncPubJwk"/g)).toHaveLength(1);
+    expect(JSON.parse(wire).relayEntries).toHaveLength(2);
+    expect(parsePairingConnectionPayloadString(link)?.candidates).toEqual(candidates);
   });
 
   test('drops a private-key member from a relay JWK (keeps only public coordinates)', () => {

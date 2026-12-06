@@ -30,7 +30,7 @@ interface BotLayoutState {
   tab: BotPanelTab;
   activityScope: 'all' | 'session';
   overviewScope: 'all' | 'session';
-  memoryScope: 'current' | 'all';
+  memoryScope: 'current' | 'archived';
   seen: Record<string, BotSeenMarks>;
   pinnedComputers: Record<string, string[]>;
   navigatorFolded: Record<string, boolean>;
@@ -43,7 +43,7 @@ interface BotLayoutState {
   setTab(tab: BotPanelTab): void;
   setActivityScope(scope: 'all' | 'session'): void;
   setOverviewScope(scope: 'all' | 'session'): void;
-  setMemoryScope(scope: 'current' | 'all'): void;
+  setMemoryScope(scope: 'current' | 'archived'): void;
   markSeen(botId: string, marks: BotSeenMarks): void;
 }
 
@@ -79,5 +79,10 @@ export const useBotLayout = create<BotLayoutState>()(persist((set) => ({
 }), {
   name: 'varin.botLayout.v1',
   storage: createDeferredSafeJSONStorage(),
+  version: 1,
+  migrate: (persisted) => {
+    const value = persisted as Record<string, unknown> | undefined;
+    return value?.memoryScope === 'all' ? { ...value, memoryScope: 'archived' } : persisted;
+  },
   partialize: ({ sidebarOpen, ordinarySidebar, panelOpen, panelWidth, tab, activityScope, overviewScope, memoryScope, seen, pinnedComputers, navigatorFolded }) => ({ sidebarOpen, ordinarySidebar, panelOpen, panelWidth, tab, activityScope, overviewScope, memoryScope, seen, pinnedComputers, navigatorFolded }),
 }));

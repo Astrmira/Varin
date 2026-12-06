@@ -10,6 +10,7 @@ import { PARK_EXIT_CODE, SUPERVISOR_LAUNCH, SUPERVISOR_PARKING } from './host-pa
 import { authenticateOfflineGateway } from '../client-auth/remote-clients.js';
 import type { ResourceProvider } from '../deployment/resource-provider.js';
 import type { createSupervisorSandbox } from './supervisor-sandbox.js';
+import { HostObservability } from './host-observability.js';
 
 interface Exit { code: number | null; signal: NodeJS.Signals | null }
 export interface SupervisorRunnerOptions {
@@ -133,6 +134,7 @@ function launch(options: SupervisorRunnerOptions, sandbox?: ReturnType<typeof cr
 }
 
 export async function runLocalSupervisor(options: SupervisorRunnerOptions): Promise<{ stoppedCleanly: boolean }> {
+  const observability = HostObservability.fromEnvironment('supervisor', options.env);
   const localInbox = options.parking && !options.ingressInbox ? new (await import('./user-inbox.js')).SupervisorUserInbox(options.journal.directory) : undefined;
   const inbox = options.ingressInbox ?? localInbox;
   let gateway: Awaited<ReturnType<typeof openSupervisorGateway>> | undefined;
@@ -146,10 +148,10 @@ export async function runLocalSupervisor(options: SupervisorRunnerOptions): Prom
     if (options.parking && inbox) {
       const storePath = path.join(path.dirname(options.journal.directory), 'remote-clients.json');
       gateway = await openSupervisorGateway(options.parking.listenPort, { inbox,
-        authenticate: authorization => authenticateOfflineGateway(authorization, { crypto, fsPromises, path, storePath }) });
+        authenticate: authorization => authenticateOfflineGateway(authorization, { crypto, fsPromises, path, storePath }) }, observability);
     }
     if (gateway) options.listening?.(gateway.port);
-    return await supervise(options, gateway, sandbox, () => receiverWake, () => { receiverWake = false; });
+    return await supervise(options, gateway, sandbox, () => receiverWake, () => { receiverWake = false; }, observability);
   } finally {
     try { await sandbox?.close(); }
     finally {
@@ -161,15 +163,19 @@ export async function runLocalSupervisor(options: SupervisorRunnerOptions): Prom
 
 async function supervise(options: SupervisorRunnerOptions, gateway: Awaited<ReturnType<typeof openSupervisorGateway>> | undefined,
   sandbox: ReturnType<typeof createSupervisorSandbox> | undefined, hasReceiverDemand: () => boolean,
-  clearReceiverDemand: () => void): Promise<{ stoppedCleanly: boolean }> {
+  clearReceiverDemand: () => void, observability?: HostObservability): Promise<{ stoppedCleanly: boolean }> {
   const interval = options.pollMs ?? 1000;
-  let start = true; // A fresh supervisor conservatively reconciles the original Host.
+  let start: 'initial' | 'restart' | undefined = 'initial'; // A fresh supervisor reconciles the original Host.
   let failures = 0;
   while (!options.signal.aborted) {
-    if (!start) {
+    let wakeSource: string | undefined = start;
+    if (!wakeSource) {
       const wanted = await options.journal.currentWake();
       // Crash replay stays with the child Catalog; no journal body leaves this process.
-      if (!hasReceiverDemand() && !await gateway?.hasDemand() && !await options.journal.hasPendingEvents() && (wanted?.nextWakeAtMs == null || wanted.nextWakeAtMs > Date.now())) {
+      wakeSource = hasReceiverDemand() ? 'receiver' : await gateway?.demandSource();
+      if (!wakeSource && await options.journal.hasPendingEvents()) wakeSource = 'event';
+      if (!wakeSource && wanted?.nextWakeAtMs != null && wanted.nextWakeAtMs <= Date.now()) wakeSource = 'scheduled';
+      if (!wakeSource) {
         const untilWake = wanted?.nextWakeAtMs == null ? interval : Math.max(1, wanted.nextWakeAtMs - Date.now());
         const delayMs = Math.min(interval, untilWake);
         if (gateway) await gateway.waitForDemand(delayMs, options.signal);
@@ -178,20 +184,27 @@ async function supervise(options: SupervisorRunnerOptions, gateway: Awaited<Retu
       }
     }
     if (options.signal.aborted) break;
-    await sandbox?.returnReceivers();
+    const wakeStartedAt = observability ? performance.now() : 0;
+    try { await sandbox?.returnReceivers(); }
+    catch (error) {
+      observability?.record('wake', wakeSource, 'failed', wakeStartedAt, 'receiver_handoff_failed');
+      throw error;
+    }
     clearReceiverDemand();
     const child = launch(options, sandbox);
     let readyAt = 0;
+    let announcedReady = false;
+    let parkStartedAt: number | undefined;
     let fault: unknown;
     try {
       options.status?.('started', child.pid);
       if (await child.awaitReady()) {
         readyAt = performance.now();
         let lastParkAttempt = readyAt;
-        let announcedReady = false;
         const announceReady = () => {
           if (announcedReady) return;
           announcedReady = true;
+          observability?.record('wake', wakeSource, 'success', wakeStartedAt);
           options.status?.('ready', child.pid);
         };
         if (!gateway) announceReady();
@@ -202,11 +215,16 @@ async function supervise(options: SupervisorRunnerOptions, gateway: Awaited<Retu
             if (child.parkTimedOut()) break;
             const port = child.port();
             if (port) {
+              if (parkStartedAt !== undefined) {
+                observability?.record('park', 'drain', 'deferred', parkStartedAt, 'host_became_active');
+                parkStartedAt = undefined;
+              }
               gateway.activate(port, child.inboxProof, child.signal);
               announceReady();
             }
             if (port && child.canPark() && await gateway.quietFor() >= options.parking.idleMs && performance.now() - lastParkAttempt >= options.parking.idleMs) {
               lastParkAttempt = performance.now();
+              parkStartedAt = observability ? lastParkAttempt : undefined;
               gateway.setTarget(undefined);
               child.requestPark();
             }
@@ -225,22 +243,26 @@ async function supervise(options: SupervisorRunnerOptions, gateway: Awaited<Retu
     } catch (error) { fault = error; }
     gateway?.setTarget(undefined);
     const naturalExit = child.exit();
+    if (!announcedReady) observability?.record('wake', wakeSource, options.signal.aborted ? 'cancelled' : 'failed', wakeStartedAt,
+      options.signal.aborted ? undefined : fault !== undefined ? 'supervisor_error' : naturalExit ? 'host_exited' : 'readiness_timeout');
     const result = naturalExit ?? await child.stop();
     const claimed = child.parkRevision();
     const parked = naturalExit?.code === PARK_EXIT_CODE && result.signal === null && fault === undefined && child.pid !== undefined &&
       claimed !== undefined && await options.journal.consumePark({ launchId: child.launchId, pid: child.pid, revision: claimed }).catch(() => false);
+    if (parkStartedAt !== undefined) observability?.record('park', 'drain', parked ? 'success' : options.signal.aborted ? 'cancelled' : 'failed',
+      parkStartedAt, parked || options.signal.aborted ? undefined : child.parkTimedOut() ? 'drain_timeout' : 'park_unconfirmed');
     if (options.signal.aborted) {
       options.status?.('stopped', child.pid);
       return { stoppedCleanly: parked || result.code === 0 && result.signal === null };
     }
     if (parked) {
       options.status?.('parked', child.pid);
-      start = false;
+      start = undefined;
       failures = 0;
       continue;
     }
     if (fault !== undefined) throw fault;
-    start = true;
+    start = 'restart';
     failures = readyAt && performance.now() - readyAt >= 30_000 ? 0 : Math.min(failures + 1, 6);
     options.status?.('restarting', child.pid);
     await wait(Math.min(15_000, interval * 2 ** failures), options.signal);

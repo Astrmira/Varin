@@ -8,6 +8,7 @@ type McpSettingsSelection = {
   mode: "new" | "server";
   name?: string;
   signIn?: boolean;
+  connect?: boolean;
 };
 export const useMcpSettingsTarget = create<{
   target?: { host: number; directory: string; selection: McpSettingsSelection };

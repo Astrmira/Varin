@@ -7,6 +7,7 @@ import { runLocalSupervisor } from './supervisor-runner.js';
 import type { FollowupEventReceiveParams } from '@varin/protocol';
 import { readDeploymentPolicy } from '../deployment/policy.js';
 import { deploymentResourceProvider, type ResourceProvider } from '../deployment/resource-provider.js';
+import { assertDataRootMayStart } from '../data-restore-guard.js';
 
 async function readPage(): Promise<FollowupEventReceiveParams> {
   const chunks: Buffer[] = [];
@@ -54,7 +55,10 @@ export async function waitForPublishedWake(
 async function main(argv: string[]): Promise<unknown> {
   const [directory, owner, action, ...args] = argv;
   if (!directory || !owner) throw new Error('Supervisor journal and owner are required');
-  if (action === 'run' && path.basename(directory) !== 'supervisor-wake') throw new Error('A resident supervisor must use DATA_DIR/supervisor-wake');
+  const hostJournal = path.basename(path.resolve(directory)) === 'supervisor-wake';
+  if (action === 'run' && !hostJournal) throw new Error('A resident supervisor must use DATA_DIR/supervisor-wake');
+  // The journal itself has writers even when the Application Host is parked.
+  if (hostJournal) await assertDataRootMayStart(path.dirname(path.resolve(directory)));
   const journal = await SupervisorJournal.open(directory, owner);
   if (action === 'accept' && args.length === 1) return journal.accept(args[0]!, await readPage());
   if (action === 'publish' && args.length === 2) {

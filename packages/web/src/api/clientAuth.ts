@@ -55,6 +55,8 @@ export const createWebClientAuthAPI = (): ClientAuthAPI => ({
         label: input.label ?? '',
         ...(input.allowedClientKinds ? { allowedClientKinds: input.allowedClientKinds } : {}),
         ...(input.serverUrl ? { serverUrl: input.serverUrl } : {}),
+        ...(input.scope ? { scope: input.scope } : {}),
+        ...(input.includeLanCandidates ? { includeLanCandidates: true } : {}),
         ...(typeof input.includeRelay === 'boolean' ? { includeRelay: input.includeRelay } : {}),
         ...(typeof input.includeDirect === 'boolean' ? { includeDirect: input.includeDirect } : {}),
       }),
@@ -78,17 +80,26 @@ export const createWebClientAuthAPI = (): ClientAuthAPI => ({
     return Array.isArray(payload.pending) ? payload.pending : [];
   },
 
-  async getPairingTransports(): Promise<{ local: string | null; lan: string | null; relayAvailable: boolean }> {
+  async getPairingTransports() {
     const response = await runtimeFetch('/api/client-auth/pairing/transports', {
       method: 'GET',
       headers: { Accept: 'application/json' },
     });
-    const payload = await jsonOrNull<{ local?: string | null; lan?: string | null; relayAvailable?: boolean; error?: string }>(response);
+    const payload = await jsonOrNull<Partial<Awaited<ReturnType<ClientAuthAPI['getPairingTransports']>>> & { error?: string }>(response);
     if (!response.ok || !payload) {
       throw new Error(payload?.error || response.statusText || 'Failed to load pairing transports');
     }
     // The relay needs an operator-configured endpoint; only an explicit yes offers it.
-    return { local: payload.local ?? null, lan: payload.lan ?? null, relayAvailable: payload.relayAvailable === true };
+    return {
+      local: payload.local ?? null,
+      lan: payload.lan ?? null,
+      external: payload.external ?? null,
+      ...(typeof payload.lanListening === 'boolean' ? { lanListening: payload.lanListening } : {}),
+      relayAvailable: payload.relayAvailable === true,
+      ...(typeof payload.relayEditable === 'boolean' && { relayEditable: payload.relayEditable }),
+      ...(payload.officialRelayStatus && { officialRelayStatus: payload.officialRelayStatus }),
+      ...(typeof payload.officialRelayEnabled === 'boolean' ? { officialRelayEnabled: payload.officialRelayEnabled } : {}),
+    };
   },
 
   async cancelPairing(id: string): Promise<{ cancelled: boolean }> {
@@ -101,6 +112,25 @@ export const createWebClientAuthAPI = (): ClientAuthAPI => ({
       throw new Error(payload?.error || response.statusText || 'Failed to cancel pairing');
     }
     return { cancelled: payload.cancelled === true };
+  },
+
+  async renameClient(id: string, label: string): Promise<RemoteClientRecord> {
+    const response = await runtimeFetch(`/api/client-auth/clients/${encodeURIComponent(id)}`, {
+      method: 'PATCH', headers: { 'Content-Type': 'application/json', Accept: 'application/json' },
+      body: JSON.stringify({ label }),
+    });
+    const payload = await jsonOrNull<{ client?: RemoteClientRecord; error?: string }>(response);
+    if (!response.ok || !payload?.client) throw new Error(payload?.error || response.statusText || 'Failed to rename device');
+    return payload.client;
+  },
+
+  async setClientConnectionScope(id, scope) {
+    const response = await runtimeFetch(`/api/client-auth/clients/${encodeURIComponent(id)}/connection-access`, {
+      method: 'PATCH', headers: { 'Content-Type': 'application/json', Accept: 'application/json' }, body: JSON.stringify({ scope }),
+    });
+    const payload = await jsonOrNull<{ client?: RemoteClientRecord; error?: string }>(response);
+    if (!response.ok || !payload?.client) throw new Error(payload?.error || response.statusText || 'Failed to update connection scope');
+    return payload.client;
   },
 
   async revokeClient(id: string): Promise<RemoteClientRevokeResult> {

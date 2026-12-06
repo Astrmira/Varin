@@ -3,8 +3,7 @@ use super::*;
 use std::sync::{Arc, mpsc};
 use varin_runtime::catalog::service_composition::{HostCompositionNode, HostServiceComposition};
 use varin_runtime::context_job::*;
-#[path = "../../varin-runtime/tests/fixtures/input_admission.rs"]
-mod admission;
+use crate::test_fixtures::input_admission as admission;
 use admission::InputAdmission;
 
 #[test]

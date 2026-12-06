@@ -926,16 +926,14 @@ impl RunSupervisor {
         Ok(crate::catalog::bot::BotKernelScopeStatus { suspension:suspension.clone(), kernel_epoch, source_profile_revision, current_kernel_workers_drained, unproven_operation_stop_ids, unknown_effect_operation_ids, unresolved_model_request_ids })
     }
     pub fn resume_bot_scope(&self, suspension: &crate::catalog::bot::BotSuspension) -> Result<crate::catalog::bot::BotScopeResume> {
-        let runs = {
-            let catalog = self.catalog.lock().map_err(error)?;
-            catalog.check_bot_scope_gate(suspension, Some(true)).map_err(error)?;
-            catalog.bot_held_run_ids(suspension).map_err(error)?
-        };
-        let draining = self.workers.lock().map_err(error)?.keys().any(|id|runs.contains(id))
-            || self.operation_workers.lock().map_err(error)?.values().any(|worker|runs.contains(&worker.run_id))
-            || self.quiescence.lock().map_err(error)?.iter().any(|(id,drain)|runs.contains(id)&&drain.active.load(Ordering::Acquire));
-        if draining { return Err(error("Original held kernel workers are still draining")); }
-        self.catalog.lock().map_err(error)?.resume_bot_scope(suspension).map_err(error)
+        // A held Run cannot start another worker. A worker seen here may finish
+        // before release, but it must never delay releasing other Runs.
+        let mut draining: std::collections::HashSet<String> =
+            self.workers.lock().map_err(error)?.keys().cloned().collect();
+        draining.extend(self.operation_workers.lock().map_err(error)?.values().map(|worker| worker.run_id.clone()));
+        draining.extend(self.quiescence.lock().map_err(error)?.iter()
+            .filter(|(_, work)| work.active.load(Ordering::Acquire)).map(|(id, _)| id.clone()));
+        self.catalog.lock().map_err(error)?.resume_bot_scope(suspension, &draining).map_err(error)
     }
 
     pub fn quiesce_terminal(&self, run_id: &str) -> Result<()> {

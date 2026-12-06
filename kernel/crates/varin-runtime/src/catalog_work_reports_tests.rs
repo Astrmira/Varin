@@ -1,9 +1,7 @@
 use super::*;
 use crate::execution::*;
-#[path = "../tests/fixtures/child_dispatch.rs"]
-mod child_fixture;
-#[path = "../tests/fixtures/input_admission.rs"]
-mod input_admission;
+use crate::test_fixtures::child_dispatch as child_fixture;
+use crate::test_fixtures::input_admission;
 use input_admission::InputAdmission;
 #[path = "../../varin-kernel/src/fixtures/query_schemas_v93.rs"]
 #[allow(dead_code)]
@@ -268,7 +266,7 @@ fn reused_delegated_execution_reports_to_its_actual_requester_branch_not_origina
         key:"first-requester-context".into(),branch_id:child.child_branch_id.clone(),through_id:None,expected_revision:0,
         summary:String::new(),effective_system_prompt:"Frozen worker instructions".into(),instruction_sources:vec![],memory_checkpoint:None,
     };
-    let basis=serde_json::from_value(json!({"mode":"bot","threadRole":"worker","revision":1,"configurationDigest":"frozen-worker",
+    let basis=serde_json::from_value(json!({"mode":"agent","threadRole":"main","revision":1,"configurationDigest":"frozen-worker",
         "memorySnapshot":{"revision":0,"memories":[]},"threadId":child.child_thread_id,"projectId":child.project_id,
         "originalSections":[{"name":"system","content":"Frozen worker instructions"}],"instructionSources":[]})).unwrap();
     let child=f.db.prepare_child(&child.execution_id,source,proposal,basis).unwrap();
@@ -375,7 +373,7 @@ fn independent_roots_and_bots_report_to_the_exact_requesting_branch_without_adop
         let reply_id = format!("message:bot-report:run:{}:{}", work.run_id, sent.identity.message_id);
         let reply = db.capture_message("caller", "caller-route", &reply_id).unwrap().load().unwrap();
         assert_eq!(reply.summary.receipt.identity.target_branch_id, "caller-route");
-        assert_eq!(reply.summary.receipt.identity.kind, if bots { MessageKind::Request } else { MessageKind::Inform });
+        assert_eq!(reply.summary.receipt.identity.kind, MessageKind::Request);
         assert!(reply.text.contains("Answer from the independent receiver"));
         assert!(db.capture_message("caller", "caller-main", &reply_id).is_err());
         let original = db.capture_message("caller", "caller-route", &sent.identity.message_id).unwrap().load().unwrap();

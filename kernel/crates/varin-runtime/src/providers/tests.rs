@@ -365,6 +365,46 @@ fn responses_fragmented_utf8_opaque_tool_and_usage_roundtrip() {
     assert_eq!(serialized["input"][0], reasoning);
     assert_eq!(serialized["input"][1], tool);
 }
+
+#[test]
+fn responses_rejects_conflicting_call_ids_without_completing_any_tools() {
+    let first = json!({"id":"item-1","type":"function_call","call_id":"call-1","name":"read","arguments":"{}"});
+    let other = json!({"id":"item-2","type":"function_call","call_id":"call-2","name":"read","arguments":"{}"});
+    let mut alias = other.clone();
+    alias["id"] = json!("item-final");
+    alias["call_id"] = first["call_id"].clone();
+    let mut changed = alias.clone();
+    changed["arguments"] = json!(r#"{"path":"private"}"#);
+
+    for (streamed, final_output, failure) in [
+        (vec![first.clone()], vec![alias.clone(), other], None),
+        (vec![first.clone(), alias.clone()], vec![], Some("duplicate_responses_stream_tool_call")),
+        (vec![first.clone()], vec![first.clone(), alias], Some("duplicate_responses_terminal_tool_call")),
+        (vec![first.clone()], vec![changed], Some("conflicting_responses_tool_call")),
+    ] {
+        let mut frames = streamed.into_iter()
+            .map(|item| json!({"type":"response.output_item.done","item":item}))
+            .collect::<Vec<_>>();
+        frames.push(json!({"type":"response.completed","response":{"output":final_output}}));
+        let provider = responses::ResponsesProvider::new(connection(frames, 17));
+        let (result, events) = generate(&provider, responses::FAMILY);
+        let calls: Vec<_> = events.into_iter().filter_map(|event| match event {
+            ProviderEvent::ItemCompleted { item } if matches!(item.content, Content::ToolCall { .. }) => Some(item.id),
+            _ => None,
+        }).collect();
+        if let Some(code) = failure {
+            let error = result.unwrap_err();
+            assert_eq!(error.code, code);
+            assert_eq!(error.tool_name.as_deref(), Some("read"));
+            assert!(!error.message.contains("private"));
+            assert!(calls.is_empty());
+        } else {
+            assert_eq!(result.unwrap(), FinishReason::ToolCalls);
+            assert_eq!(calls, ["item-final", "item-2"]);
+        }
+    }
+}
+
 #[test]
 fn contradictory_duplicate_responses_item_cannot_silently_change_continuation() {
     let original = json!({"id":"same","type":"reasoning","encrypted_content":"first"});
@@ -572,6 +612,36 @@ fn http_status_preserves_retry_and_request_id_without_echoing_body() {
     assert_eq!(error.retry_after_ms, Some(2000));
     assert_eq!(error.provider_request_id.as_deref(), Some("server-123"));
     assert!(!error.message.contains("secret prompt"));
+}
+
+#[test]
+fn groq_tool_rejections_in_http_and_chat_streams_explain_deferred_invocation() {
+    let body = json!({"error":{"code":"tool_use_failed","failed_generation":
+        "<function=browser_open>{\"url\":\"PRIVATE\"}</function>"}}).to_string();
+    let response = format!("HTTP/1.1 400 Bad Request\r\nContent-Type: application/json\r\nContent-Length: {}\r\nX-Request-ID: rejected-http\r\nConnection: close\r\n\r\n{body}", body.len());
+    let (endpoint, server) = loopback_response(response.into_bytes());
+    let http = ReqwestTransport::new(|| reqwest::Client::builder().no_proxy())
+        .stream(HttpRequest { endpoint: &endpoint, headers: reqwest::header::HeaderMap::new(), body: &json!({}).into() },
+            &CancellationToken::default(), &mut |_| Ok(false)).unwrap_err();
+    server.join().unwrap();
+    assert_eq!(http.provider_request_id.as_deref(), Some("rejected-http"));
+    let stream = chat::ChatProvider::new(chat_connection(vec![json!({"error":{
+        "code":"tool_use_failed","failed_generation": "{\"name\":\"browser_open\",\"arguments\":{\"url\":\"PRIVATE\"}}"
+    }})], true));
+    let sse = generate(&stream, chat::FAMILY).0.unwrap_err();
+    let mut request = view(chat::FAMILY);
+    let mut tool = request.binding.tools.remove(0);
+    tool.name = "browser_open".into();
+    request.binding.tools = crate::tool_disclosure::schemas();
+    request.binding.tools.push(tool);
+    for failure in [http, sse] {
+        assert_eq!(failure.code, "provider_tool_rejected");
+        assert_eq!(failure.tool_name.as_deref(), Some("browser_open"));
+        let advice = crate::tool_disclosure::correction(&failure, &request.binding.tools, None).unwrap();
+        assert!(advice.contains(r#"tool_invoke({"name": "browser_open""#));
+        assert!(!advice.contains("PRIVATE"));
+        assert!(!failure.message.contains("PRIVATE"));
+    }
 }
 #[test]
 fn http_schema_failure_retains_diagnostic_without_credentials_or_other_response_fields() {

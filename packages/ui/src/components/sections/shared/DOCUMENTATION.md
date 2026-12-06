@@ -11,6 +11,16 @@ a non-scrolling action-bar dock, and optional save status. Settings content resp
 queries; viewport breakpoints describe outer application chrome, not the width of a nested Settings
 pane.
 
+The phone settings surface keeps its directory mounted under the active page. Its scroll region owns
+the sticky search and the current-service row, so returning from a result restores the query and
+the triggering row. Wide tablets keep the directory beside the active page. Object catalogs on both
+mobile layouts show the collection and the selected object in the same content region. A catalog can
+supply the selected object's name for the header, and the shell handles Back before leaving the page.
+Mobile preference pickers mount in the shell's choice panel
+and continue to use the settings owner's options and setters. The workbench's existing settings
+transition covers entry and exit. Browser Back, Android Back, and native edge swipes call the same
+settings Back action, which routes deferred changes through the existing draft guard.
+
 `SettingsSection` is the page's section boundary. `SettingsControlGroup` is a sub-cluster within a
 section; `SettingsFieldRow` places a label beside a control cluster, while `SettingsStackedField` is
 the label-above shape used for wide controls and `SettingsTwoColumn` cells. The exported constants in

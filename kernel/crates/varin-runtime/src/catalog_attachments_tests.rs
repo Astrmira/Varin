@@ -257,36 +257,6 @@ fn retention_follows_surviving_history_and_releases_only_after_the_last_holder()
         );
     }
 }
-#[test]
-fn v84_upgrade_keeps_receipts_and_installs_attachment_edges_atomically() {
-    let root = Root::new();
-    let mut db = open(&root);
-    let receipt = submit(&mut db, "original", json!("legacy"));
-    followups::events::restore_pre_arrangement_fixture(&db.db).unwrap();
-    crate::catalog::upgrades::remove_read_views_for_legacy_fixture(&db.db);
-    crate::catalog::external::inputs::restore_legacy_layout(&db.db);
-    db.db
-        .execute_batch("DROP TABLE thread_creations;DROP TABLE calendar_invocations;DROP TABLE calendar_legacy_manual_boundaries;DROP INDEX thread_principals;ALTER TABLE threads DROP COLUMN principal_id;DROP TABLE catalog_principal_owner;UPDATE runs SET body=json_remove(body,'$.principal_id');DROP TABLE attachment_deliveries; DROP TABLE IF EXISTS organization_retired_containers;DROP TABLE IF EXISTS organization_positions;DROP TABLE IF EXISTS organization_containers;DROP TABLE IF EXISTS organization_commands;DROP TABLE IF EXISTS organization_spaces;PRAGMA user_version=84;")
-        .unwrap();
-    drop(db);
-    let db = Catalog::open(&root.0).unwrap();
-    assert_eq!(
-        db.db
-            .query_row("PRAGMA user_version", [], |row| row.get::<_, i64>(0))
-            .unwrap(),
-        FORMAT
-    );
-    assert!(db.attachment_deliveries().unwrap().is_empty());
-    let stored: String = db
-        .db
-        .query_row(
-            "SELECT receipt FROM commands WHERE id='original'",
-            [],
-            |row| row.get(0),
-        )
-        .unwrap();
-    assert_eq!(serde_json::from_str::<Receipt>(&stored).unwrap(), receipt);
-}
 
 #[test]
 fn target_deleted_during_preparation_gets_no_half_message_or_attachment_relation() {

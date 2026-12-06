@@ -483,6 +483,7 @@ export interface ExternalAgentsAPI {
   withdrawQueuedInput(id: string, turnId: string, revision: number): Promise<ExternalTurn>;
   uploadAttachment(id: string, request: { key: string; filename: string; mimeType: string; data: Blob }, signal?: AbortSignal): Promise<Attachment>;
   readAttachment(id: string, ref: string, signal?: AbortSignal): Promise<Blob>;
+  previewAttachment?(id: string, ref: string, signal?: AbortSignal): Promise<Blob | null>;
   connect(id: string, signal?: AbortSignal): Promise<ExternalAgentCapabilities>;
   authenticate(id: string, methodId: string): Promise<ExternalAgentCapabilities>;
   continueConversation(id: string): Promise<void>;
@@ -535,6 +536,22 @@ export function createExternalAgentsHttpAPI(generation = getRuntimeEndpointGener
       throw new ExternalAgentError('host_changed', 'Application Host changed', 409);
     return result as T;
   };
+  async function readAttachment(id: string, ref: string, signal?: AbortSignal, preview = false) {
+    if (generation !== getRuntimeEndpointGeneration()) throw new ExternalAgentError('host_changed', 'Application Host changed', 409);
+    const route = preview ? 'preview' : 'read';
+    const response = await runtimeFetch(`/api/external-agents/attachments/${route}`, { query: { id, ref }, ...(signal ? { signal } : {}) });
+    if (!response.ok) {
+      const result = await response.json().catch(() => ({}));
+      throw new ExternalAgentError(result.code ?? 'attachment_read', result.error ?? 'File is unavailable', response.status);
+    }
+    if (preview && response.headers.get('content-type') !== 'image/webp') {
+      await response.body?.cancel();
+      return null;
+    }
+    const blob = await response.blob();
+    if (generation !== getRuntimeEndpointGeneration()) throw new ExternalAgentError('host_changed', 'Application Host changed', 409);
+    return blob;
+  }
   return {
     settings: (signal, resourceOwner, discover) => request('settings', {
       ...(resourceOwner ? { resourceOwner } : {}), ...(discover ? { discover } : {}),
@@ -607,17 +624,8 @@ export function createExternalAgentsHttpAPI(generation = getRuntimeEndpointGener
       if (generation !== getRuntimeEndpointGeneration()) throw new ExternalAgentError('host_changed', 'Application Host changed', 409);
       return result as Attachment;
     },
-    async readAttachment(id, ref, signal) {
-      if (generation !== getRuntimeEndpointGeneration()) throw new ExternalAgentError('host_changed', 'Application Host changed', 409);
-      const response = await runtimeFetch('/api/external-agents/attachments/read', { query: { id, ref }, ...(signal ? { signal } : {}) });
-      if (!response.ok) {
-        const result = await response.json();
-        throw new ExternalAgentError(result.code ?? 'attachment_read', result.error ?? 'File is unavailable', response.status);
-      }
-      const blob = await response.blob();
-      if (generation !== getRuntimeEndpointGeneration()) throw new ExternalAgentError('host_changed', 'Application Host changed', 409);
-      return blob;
-    },
+    async readAttachment(id, ref, signal) { return (await readAttachment(id, ref, signal))!; },
+    previewAttachment: (id, ref, signal) => readAttachment(id, ref, signal, true),
     connect: (id, signal) => request('connect', { id }, signal),
     authenticate: (id, methodId) => request('authenticate', { id, methodId }),
     continueConversation: (id) => request('continue', { id }),

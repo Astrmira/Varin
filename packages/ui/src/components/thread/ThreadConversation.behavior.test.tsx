@@ -346,6 +346,38 @@ const openOperation = async (id: string) => {
   await act(async () => container.querySelector<HTMLButtonElement>(`[data-operation-id="${id}"]`)!.click());
 };
 
+it('manages the original external effect rule and checks its uncertain receipt from execution details', async () => {
+  const f = fixture(true);
+  const operation = {
+    id: 'approved-effect', run_id: 'ui-run', epoch: 1, revision: 2, phase: 'terminal',
+    lifetime: 'thread', executor: 'external_publish', handed_off: true, cancel_requested: false,
+    effect: 'unknown', outcome: 'indeterminate', waiting_on: null, intent: { kind: 'tool' },
+    external_receipt: { executor_stopped: true, effect: 'unknown', result: { data: null, parts: [] } },
+    host_job: {
+      binding: { operationId: 'approved-effect', executionOwner: { kind: 'external', identity: 'fixture', epoch: 'epoch' },
+        domain: 'extension.effect', domainVersion: 1, subject: { kind: 'extension_effect', extensionId: 'fixture', serviceId: 'fixture.publish' } },
+      deferredEffect: { requestRef: null, claimed: true, reconciles: true },
+    },
+  } as unknown as ThreadSnapshot['operations'][number];
+  f.view.operations = [operation];
+  const rule = { id: operation.id, revision: 1, enabled: true };
+  const setRule = vi.fn(async (_id: string, enabled: boolean, revision?: number) => ({ ...rule, enabled, revision: (revision ?? 0) + 1 }));
+  const reconcile = vi.fn(async () => ({ ...operation, effect: 'confirmed' as const, outcome: 'succeeded' as const }));
+  f.api.extensionEffects = { rule: async () => null, setRule, reconcile, retry: vi.fn(async () => ({ operationId: 'new-effect' })) };
+  await act(async () => root.render(<ThreadConversation api={f.api} identity={identity} />));
+  await openOperation(operation.id);
+  await act(async () => button('thread.effectRule.start').click());
+  expect(setRule).not.toHaveBeenCalled();
+  await act(async () => button('thread.effectRule.enable').click());
+  expect(setRule).toHaveBeenLastCalledWith(operation.id, true, undefined);
+  await act(async () => button('thread.effectRule.stop').click());
+  expect(setRule).toHaveBeenLastCalledWith(operation.id, false, 1);
+  await act(async () => button('thread.effectRule.reconcile').click());
+  expect(reconcile).toHaveBeenCalledExactlyOnceWith(operation.id);
+  expect(container.textContent).toContain('thread.effectRule.verified');
+  expect(button('thread.effectRule.retry')).toBeUndefined();
+});
+
 it('opens and closes the work overview during streaming without redrawing the conversation for disclosure', async () => {
   const flushFrames = historyFrames();
   const f = fixture(true);
@@ -1653,6 +1685,9 @@ it('keeps an unrelated request failure when the resource snapshot changes', asyn
 
 it('projects frozen skill metadata separately from original history and editable queued input', async () => {
   const f = fixture(true);
+  const mediaContent = vi.fn<NonNullable<ThreadsAPI['mediaContent']>>(async input => input.holder.kind === 'input' && input.representation === 'preview'
+    ? new Blob([Uint8Array.of(1, 2, 3)], { type: 'image/webp' }) : null);
+  f.api.mediaContent = mediaContent;
   const checkpoint = resourceCheckpoint();
   const skill = checkpoint.resources!.snapshot.skills[0]!;
   const text = '/skill:review-code  Keep the original\nuser text.  ';
@@ -1698,9 +1733,11 @@ it('projects frozen skill metadata separately from original history and editable
   await act(async () => container.querySelector<HTMLButtonElement>('button[aria-label="chat.queuedMessage.edit"]')!.click());
   expect(queued()!.state.doc.toString()).toBe(edited);
   expect(queued()!.dom.closest('form')?.querySelector('[aria-label="Skill materials"]')).toBeNull();
-  // Queued stored images load their original holder as visible thumbnails.
+  // Editing uses a preview from the current input revision without loading its original bytes.
   expect(queued()!.dom.closest('form')?.querySelector('img')?.getAttribute('src')).toBe('blob:test-image');
-  expect(f.api.mediaRead).toHaveBeenLastCalledWith(expect.objectContaining({ holder: { kind: 'input', inputId: 'skill-queued', expectedRevision: 2 }, expectedContentRef: storedImage.content_ref.content_object }), expect.any(AbortSignal));
+  expect(mediaContent).toHaveBeenLastCalledWith(expect.objectContaining({ holder: { kind: 'input', inputId: 'skill-queued', expectedRevision: 2 },
+    expectedContentRef: storedImage.content_ref.content_object, representation: 'preview' }), expect.any(AbortSignal));
+  expect(vi.mocked(f.api.mediaRead).mock.calls.map(([input]) => input.holder)).toEqual([expect.objectContaining({ kind: 'history' })]);
   expect(history.querySelector('[aria-label="Skill materials"]')).not.toBeNull();
   expect(history.textContent).toContain(text);
 });
@@ -3531,7 +3568,7 @@ it('reads actual operation completion, result and external receipt images throug
     await act(async () => view.click());
   }
   expect(vi.mocked(f.api.mediaRead).mock.calls.map(([input]) => input.holder)).toEqual(['completion', 'result', 'external_receipt'].map(output => ({ kind: 'operation', operationId: 'media-operation', output })));
-  expect(container.querySelectorAll('img')).toHaveLength(3);
+  expect(container.querySelectorAll('figure[aria-label="Stored media"] > button > img')).toHaveLength(3);
 });
 
 it('keeps accepted remote task control after its Run ends and distinguishes cancellation, result and executor stop', async () => {

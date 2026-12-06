@@ -9,6 +9,7 @@ import { requestSettingsNavigation } from '@/lib/settings/drafts';
 import { resolveSettingsSlug } from '@/lib/settings/metadata';
 import { isEmbeddedSessionChat } from '@/components/layout/contextPanelEmbeddedChat';
 import { openThreadFromNavigation } from '@/lib/agent-runtime/threadNavigation';
+import type { MobileSettingsStepBack } from '@/lib/settings/mobile-back';
 
 /**
  * Hook that provides bidirectional URL routing for Varin.
@@ -28,8 +29,9 @@ import { openThreadFromNavigation } from '@/lib/agent-runtime/threadNavigation';
  *   `isEmbeddedSessionChat()` starts returning false, breaking subsequent
  *   "Open subtask" clicks.
  */
-export function useRouter(options: { enabled?: boolean } = {}): void {
+export function useRouter(options: { enabled?: boolean; settingsStepBack?: MobileSettingsStepBack } = {}): void {
   const enabled = options.enabled ?? true;
+  const { settingsStepBack } = options;
   // Captured once at mount: the iframe's embedded-ness never changes during
   // its lifetime (a parent src swap is a full reload).
   const isEmbeddedChat = React.useMemo(() => isEmbeddedSessionChat(), []);
@@ -257,6 +259,7 @@ export function useRouter(options: { enabled?: boolean } = {}): void {
         if (ui.activeMainTab !== 'chat') setActiveMainTab('chat');
       };
       if (!useUIStore.getState().isSettingsDialogOpen) { proceed(); return; }
+      if (!route.settingsPath && settingsStepBack?.(() => updateBrowserURL(getCurrentAppState()))) return;
       // The browser moved already. Keeping a draft must also put its URL back.
       requestSettingsNavigation(proceed, () => {
         if (sequence === popSequence) updateBrowserURL(getCurrentAppState());
@@ -268,5 +271,5 @@ export function useRouter(options: { enabled?: boolean } = {}): void {
     return () => {
       window.removeEventListener('popstate', handlePopState);
     };
-  }, [applyRoute, enabled, getCurrentAppState, isEmbeddedChat, setActiveMainTab, setSettingsDialogOpen]);
+  }, [applyRoute, enabled, getCurrentAppState, isEmbeddedChat, setActiveMainTab, setSettingsDialogOpen, settingsStepBack]);
 }

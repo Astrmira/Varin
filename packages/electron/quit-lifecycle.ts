@@ -23,6 +23,16 @@ export function createQuitLifecycle({ app, state, requestConfirmation, prepare, 
   reportError(error: unknown): void;
 }) {
   let draining: Promise<void> | null = null;
+  let update: { install: (() => void) | null; resolve(): void; reject(error: Error): void } | null = null;
+
+  const failUpdate = (error: Error) => {
+    if (!update) return;
+    const pending = update;
+    update = null;
+    state.installingUpdate = false;
+    state.quitRequested = false;
+    pending.reject(error);
+  };
 
   app.on('before-quit', event => {
     if (state.installingUpdate) { state.quitRequested = true; return; }
@@ -36,10 +46,21 @@ export function createQuitLifecycle({ app, state, requestConfirmation, prepare, 
   });
 
   app.on('will-quit', event => {
-    // The updater owns its existing quit/install handshake and prepares its
-    // services before invoking quitAndInstall.
-    if (state.installingUpdate) return;
     event.preventDefault();
+    if (update?.install) {
+      const install = update.install;
+      update.install = null;
+      // Closing windows can be vetoed by an unsaved form. Hand off only
+      // once Electron has accepted every close, with the Host still live.
+      setImmediate(() => {
+        try { install(); } catch (error) {
+          failUpdate(error instanceof Error ? error : new Error(String(error)));
+        }
+      });
+      return;
+    }
+    update?.resolve();
+    update = null;
     draining ??= Promise.resolve().then(prepare).catch(reportError).finally(() => app.exit(0));
   });
 
@@ -54,11 +75,27 @@ export function createQuitLifecycle({ app, state, requestConfirmation, prepare, 
       app.quit();
     },
     cancel() {
-      if (!state.quitInProgress || state.installingUpdate || draining) return;
+      if (update) {
+        failUpdate(new Error('Save or discard unsaved changes in Varin before restarting to update.'));
+        return;
+      }
+      if (!state.quitInProgress || draining) return;
       state.quitInProgress = false;
       state.quitRequested = false;
       state.quitConfirmed = false;
       state.quitConfirmationPending = false;
     },
+    installUpdate(install: () => void) {
+      return new Promise<void>((resolve, reject) => {
+        update = { install, resolve, reject };
+        state.installingUpdate = true;
+        state.quitRequested = true;
+        state.quitConfirmationPending = false;
+        try { app.quit(); } catch (error) {
+          failUpdate(error instanceof Error ? error : new Error(String(error)));
+        }
+      });
+    },
+    failUpdate,
   };
 }

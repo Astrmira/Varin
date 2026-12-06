@@ -1,10 +1,8 @@
 //! Internal completion messages keep their original retrieval owner after delivery.
 use super::*;
 use crate::execution::*;
-#[path = "../tests/fixtures/child_dispatch.rs"]
-mod child_fixture;
-#[path = "../tests/fixtures/input_admission.rs"]
-mod input_admission;
+use crate::test_fixtures::child_dispatch as child_fixture;
+use crate::test_fixtures::input_admission;
 use input_admission::InputAdmission;
 
 fn state(db: &mut Catalog, run: &str, state: RunState) {

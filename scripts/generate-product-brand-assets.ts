@@ -2,6 +2,7 @@ import { mkdir, readFile, writeFile } from 'node:fs/promises';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import sharp from 'sharp';
+import { productIconLayout } from './product-icon-layout.mjs';
 import {
   VARIN_MARK_PATHS,
   VARIN_MARK_POLYGONS,
@@ -13,11 +14,11 @@ const electronIcons = path.join(repoRoot, 'packages', 'electron', 'resources', '
 const electronTray = path.join(electronIcons, 'tray');
 const webPublic = path.join(repoRoot, 'packages', 'web', 'public');
 
-const PRODUCT_BACKGROUND = '#efefe8';
+const PRODUCT_BACKGROUND = productIconLayout.background;
 const PRODUCT_INK = '#eeeee8';
 const PRODUCT_SECONDARY_INK = '#8e9694';
-const LIGHT_SURFACE_INK = '#20272a';
-const LIGHT_SECONDARY_INK = '#77837f';
+const LIGHT_SURFACE_INK = productIconLayout.primaryInk;
+const LIGHT_SECONDARY_INK = productIconLayout.secondaryInk;
 
 const save = async (target: string, bytes: string | Uint8Array): Promise<void> => {
   await mkdir(path.dirname(target), { recursive: true });
@@ -45,15 +46,21 @@ ${markBody(ink, compact)}
 </svg>
 `;
 
-const appIconSvg = (compact = false): string => `<?xml version="1.0" encoding="UTF-8"?>
+const appIconSvg = (compact = false): string => {
+  const { tileSize } = productIconLayout;
+  const markSize = compact ? tileSize : productIconLayout.markSize;
+  const tileInset = (1024 - tileSize) / 2;
+  const markInset = (1024 - markSize) / 2;
+  return `<?xml version="1.0" encoding="UTF-8"?>
 <svg width="1024" height="1024" viewBox="0 0 1024 1024" xmlns="http://www.w3.org/2000/svg">
-<rect x="64" y="64" width="896" height="896" rx="216" fill="${PRODUCT_BACKGROUND}"/>
-<rect x="68" y="68" width="888" height="888" rx="212" fill="none" stroke="${LIGHT_SURFACE_INK}" stroke-opacity="0.08" stroke-width="8"/>
-<svg x="${compact ? 64 : 142}" y="${compact ? 64 : 142}" width="${compact ? 896 : 740}" height="${compact ? 896 : 740}" viewBox="${VARIN_MARK_VIEWBOX}">
+<rect x="${tileInset}" y="${tileInset}" width="${tileSize}" height="${tileSize}" rx="216" fill="${PRODUCT_BACKGROUND}"/>
+<rect x="${tileInset + 4}" y="${tileInset + 4}" width="${tileSize - 8}" height="${tileSize - 8}" rx="212" fill="none" stroke="${LIGHT_SURFACE_INK}" stroke-opacity="0.08" stroke-width="8"/>
+<svg x="${markInset}" y="${markInset}" width="${markSize}" height="${markSize}" viewBox="${VARIN_MARK_VIEWBOX}">
 ${markBody(LIGHT_SURFACE_INK, compact)}
 </svg>
 </svg>
 `;
+};
 
 const iconComposerGlyphSvg = (ink: string): string => `<?xml version="1.0" encoding="UTF-8"?>
 <svg width="1024" height="1024" viewBox="0 0 1024 1024" xmlns="http://www.w3.org/2000/svg">

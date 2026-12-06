@@ -5,7 +5,7 @@ import * as fs from 'node:fs/promises';
 import path from 'node:path';
 import { promisify } from 'node:util';
 import { gunzip } from 'node:zlib';
-import { Parser } from 'tar';
+import { entriesSync } from 'tar';
 import AdmZip from 'adm-zip';
 
 export const FRPC_MANAGED_VERSION = '0.65.0';
@@ -107,13 +107,10 @@ async function extractBinary(archive: Buffer, artifact: Artifact): Promise<Buffe
   let unpacked: Buffer;
   try { unpacked = await unzip(archive, { maxOutputLength: MAX_UNPACKED_BYTES }); }
   catch { throw integrityError(); }
-  return new Promise((resolve, reject) => {
-    let found = false;
+  try {
     let binary: Buffer | undefined;
     let entries = 0;
-    const parser = new Parser({ strict: true, maxMetaEntrySize: 4_096 });
-    parser.on('error', () => reject(integrityError()));
-    parser.on('entry', entry => {
+    for (const entry of entriesSync(unpacked, { strict: true, maxMetaEntrySize: 4_096 })) {
       // No links/devices, absolute paths, traversal, or unbounded metadata. Even
       // discarded entries must obey the release's single-root archive shape.
       const name = entry.path.replace(/\/$/, '');
@@ -123,26 +120,16 @@ async function extractBinary(archive: Buffer, artifact: Artifact): Promise<Buffe
         || name.includes('\\') || name.includes('\0')
         || !['File', 'Directory'].includes(entry.type) || entry.linkpath
         || !Number.isSafeInteger(entry.size) || entry.size < 0 || entry.size > MAX_BINARY_BYTES) {
-        parser.abort(integrityError()); return;
+        throw integrityError();
       }
-      if (name !== `${artifact.name}/frpc`) { entry.resume(); return; }
-      if (found || entry.type !== 'File' || entry.size === 0) { parser.abort(integrityError()); return; }
-      found = true;
-      const chunks: Buffer[] = [];
-      let size = 0;
-      entry.on('data', (chunk: Buffer) => {
-        size += chunk.length;
-        if (size > MAX_BINARY_BYTES) { parser.abort(integrityError()); return; }
-        chunks.push(chunk);
-      });
-      entry.on('end', () => {
-        if (size !== entry.size) parser.abort(integrityError());
-        else binary = Buffer.concat(chunks, size);
-      });
-    });
-    parser.on('end', () => binary ? resolve(binary) : reject(integrityError()));
-    parser.end(unpacked);
-  });
+      if (name !== `${artifact.name}/frpc`) continue;
+      if (binary || entry.type !== 'File' || entry.size === 0) throw integrityError();
+      binary = Buffer.concat(Array.from(entry.body, chunk => Buffer.from(chunk)));
+      if (binary.length !== entry.size) throw integrityError();
+    }
+    if (!binary) throw integrityError();
+    return binary;
+  } catch { throw integrityError(); }
 }
 
 async function downloadArtifact(artifact: Artifact, fetcher: typeof globalThis.fetch, timeoutMs: number): Promise<Buffer> {

@@ -57,7 +57,7 @@ export interface SshPortForward {
 }
 
 export interface SshInstance {
-  auth: { varinPassword?: StoredSecret; sshPassword?: StoredSecret };
+  auth: { varinUsername?: string; varinPassword?: StoredSecret; sshPassword?: StoredSecret };
   connectionTimeoutSec: number;
   id: string;
   localForward: { bindHost: string; preferredLocalPort?: number };
@@ -988,6 +988,7 @@ export class HostSshManager {
       auth: {
         ...(sshPassword ? { sshPassword } : {}),
         ...(varinPassword ? { varinPassword } : {}),
+        ...(typeof auth.varinUsername === 'string' && auth.varinUsername.trim() ? { varinUsername: auth.varinUsername.trim() } : {}),
       },
       portForwards,
     };
@@ -1015,7 +1016,7 @@ export class HostSshManager {
     });
   }
 
-  async issueClientToken(localUrl: string, varinPassword: string | null, instanceId = 'connection'): Promise<string> {
+  async issueClientToken(localUrl: string, varinPassword: string | null, instanceId = 'connection', username?: string): Promise<string> {
     const password = typeof varinPassword === 'string' ? varinPassword.trim() : '';
     const dedupeKey = `desktop-ssh-managed:${instanceId}`;
     const settings = this.settingsStore.readSync();
@@ -1040,6 +1041,7 @@ export class HostSshManager {
         },
         body: JSON.stringify({
           password,
+          username,
           trustDevice: true,
           issueClientToken: true,
           clientLabel: 'Varin Desktop SSH',
@@ -1243,8 +1245,8 @@ export class HostSshManager {
     throw lastError || new Error('Failed to install Varin on remote host');
   }
 
-  async probeRemoteSystemInfo(parsed: ParsedSshCommand, controlPath: string, port: number, varinPassword: string | null): Promise<Record<string, unknown>> {
-    const authPayload = varinPassword ? JSON.stringify({ password: varinPassword }) : '{}';
+  async probeRemoteSystemInfo(parsed: ParsedSshCommand, controlPath: string, port: number, varinPassword: string | null, username?: string): Promise<Record<string, unknown>> {
+    const authPayload = varinPassword ? JSON.stringify({ password: varinPassword, username }) : '{}';
     const authEnabled = varinPassword ? '1' : '0';
     const script = `AUTH_STATUS=0; INFO_STATUS=0; HEALTH_STATUS=0; BODY_FILE="$(mktemp)"; COOKIE_FILE="$(mktemp)"; cleanup(){ rm -f "$BODY_FILE" "$COOKIE_FILE"; }; trap cleanup EXIT; if command -v curl >/dev/null 2>&1; then if [ "${authEnabled}" = "1" ]; then AUTH_STATUS="$(curl -sS --max-time 3 -o /dev/null -w '%{http_code}' -c "$COOKIE_FILE" -H 'content-type: application/json' --data ${shellQuote(authPayload)} http://127.0.0.1:${port}/auth/session || true)"; if [ "$AUTH_STATUS" = "200" ]; then INFO_STATUS="$(curl -sS --max-time 3 -b "$COOKIE_FILE" -o "$BODY_FILE" -w '%{http_code}' http://127.0.0.1:${port}/api/system/info || true)"; else INFO_STATUS="$(curl -sS --max-time 3 -o "$BODY_FILE" -w '%{http_code}' http://127.0.0.1:${port}/api/system/info || true)"; fi; else INFO_STATUS="$(curl -sS --max-time 3 -o "$BODY_FILE" -w '%{http_code}' http://127.0.0.1:${port}/api/system/info || true)"; fi; HEALTH_STATUS="$(curl -sS --max-time 3 -o /dev/null -w '%{http_code}' http://127.0.0.1:${port}/health || true)"; elif command -v wget >/dev/null 2>&1; then wget -qO "$BODY_FILE" http://127.0.0.1:${port}/api/system/info >/dev/null 2>&1; if [ $? -eq 0 ]; then INFO_STATUS=200; fi; wget -qO- http://127.0.0.1:${port}/health >/dev/null 2>&1; if [ $? -eq 0 ]; then HEALTH_STATUS=200; fi; else exit 127; fi; printf 'INFO_STATUS=%s\\nAUTH_STATUS=%s\\nHEALTH_STATUS=%s\\n' "$INFO_STATUS" "$AUTH_STATUS" "$HEALTH_STATUS"; cat "$BODY_FILE" 2>/dev/null || true`;
     const output = await this.runRemoteCommand(parsed, controlPath, script);
@@ -1275,9 +1277,9 @@ export class HostSshManager {
     }
   }
 
-  async remoteServerRunning(parsed: ParsedSshCommand, controlPath: string, port: number, varinPassword: string | null): Promise<boolean> {
+  async remoteServerRunning(parsed: ParsedSshCommand, controlPath: string, port: number, varinPassword: string | null, username?: string): Promise<boolean> {
     try {
-      await this.probeRemoteSystemInfo(parsed, controlPath, port, varinPassword);
+      await this.probeRemoteSystemInfo(parsed, controlPath, port, varinPassword, username);
       return true;
     } catch {
       return false;
@@ -1289,6 +1291,7 @@ export class HostSshManager {
     const secret = this.configuredVarinPassword(instance);
     if (secret) {
       envPrefix += ` VARIN_UI_PASSWORD=${shellQuote(secret)}`;
+      if (instance.auth.varinUsername) envPrefix += ` VARIN_UI_USERNAME=${shellQuote(instance.auth.varinUsername)}`;
     }
     const output = await this.runRemoteCommand(parsed, controlPath, `${envPrefix} varin serve --host 127.0.0.1 --port ${desiredPort}`);
     const port = output.split(/\s+/).map((token) => Number.parseInt(token, 10)).find((value) => Number.isFinite(value));
@@ -1355,7 +1358,7 @@ export class HostSshManager {
       }
       const port = instance.remoteVarin.preferredPort;
       this.setStatus(instance.id, 'server_detecting', 'Probing external Varin server', null, null, port, false, 0, false);
-      await this.probeRemoteSystemInfo(parsed, controlPath, port, this.configuredVarinPassword(instance));
+      await this.probeRemoteSystemInfo(parsed, controlPath, port, this.configuredVarinPassword(instance), instance.auth.varinUsername);
       return { remotePort: port, startedByUs: false };
     }
 
@@ -1372,7 +1375,7 @@ export class HostSshManager {
     this.setStatus(instance.id, 'server_detecting', 'Detecting managed Varin server');
     let remotePort = instance.remoteVarin.preferredPort || null;
     let startedByUs = false;
-    if (remotePort && !(await this.remoteServerRunning(parsed, controlPath, remotePort, this.configuredVarinPassword(instance)))) {
+    if (remotePort && !(await this.remoteServerRunning(parsed, controlPath, remotePort, this.configuredVarinPassword(instance), instance.auth.varinUsername))) {
       remotePort = null;
     }
     if (!remotePort) {
@@ -1381,7 +1384,7 @@ export class HostSshManager {
       remotePort = await this.startRemoteServerManaged(parsed, controlPath, instance, desiredPort);
       startedByUs = true;
     }
-    if (!(await this.remoteServerRunning(parsed, controlPath, remotePort, this.configuredVarinPassword(instance)))) {
+    if (!(await this.remoteServerRunning(parsed, controlPath, remotePort, this.configuredVarinPassword(instance), instance.auth.varinUsername))) {
       throw new Error('Managed Varin server failed to become reachable');
     }
     return { remotePort, startedByUs };
@@ -1551,7 +1554,7 @@ export class HostSshManager {
 
     const localUrl = `http://127.0.0.1:${localPort}`;
     const label = instance.nickname?.trim() || parsed.destination || id;
-    const clientToken = await this.issueClientToken(localUrl, this.configuredVarinPassword(instance), instance.id);
+    const clientToken = await this.issueClientToken(localUrl, this.configuredVarinPassword(instance), instance.id, instance.auth.varinUsername);
     this.assertCurrent(session);
     session.clientToken = clientToken;
     await this.updateHostRuntime(id, label, localUrl, clientToken);

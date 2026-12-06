@@ -1,3 +1,5 @@
+import type { ModelObservation } from '../lifecycle/host-observability.js';
+
 export interface KernelTransportDiagnostic {
   stage: string;
   kind: string;
@@ -5,10 +7,29 @@ export interface KernelTransportDiagnostic {
   reason: string | null;
 }
 const prefix = '[VarinKernelTransport] ';
+const modelPrefix = '[VarinModelObservation] ';
 const stages = new Set(['control-read', 'control-write', 'data-read', 'data-write', 'body-encode', 'body-announce', 'body-decode']);
+const modelFamilies = new Set(['anthropic-messages', 'azure-openai-responses', 'bedrock-converse-stream',
+  'google-generative-ai', 'mistral-conversations', 'openai-codex-responses', 'openai-completions',
+  'openai-responses', 'pi-messages', 'custom']);
+const modelReasons = new Set(['transport_error', 'transport_setup', 'stream_interrupted', 'invalid_content_type',
+  'provider_panicked', 'provider_tool_rejected', 'model_adapter_revoked', 'credential_channel_closed', 'provider_error']);
 
-/** Keep only the native transport's content-free diagnostic contract. */
-export function kernelDiagnosticReader(emit: (diagnostic: KernelTransportDiagnostic) => void) {
+function modelObservation(value: Record<string, unknown>): ModelObservation | undefined {
+  const { family, outcome, durationMs, firstOutputMs, reason } = value;
+  if (typeof family !== 'string' || !modelFamilies.has(family)
+    || outcome !== 'success' && outcome !== 'failed' && outcome !== 'cancelled'
+    || typeof durationMs !== 'number' || !Number.isSafeInteger(durationMs) || durationMs < 0
+    || firstOutputMs !== null && (typeof firstOutputMs !== 'number' || !Number.isSafeInteger(firstOutputMs)
+      || firstOutputMs < 0 || firstOutputMs > durationMs)
+    || (outcome === 'failed'
+      ? typeof reason !== 'string' || !modelReasons.has(reason) && !/^http_[345]\d{2}$/u.test(reason)
+      : reason !== null)) return undefined;
+  return { family, outcome, durationMs, firstOutputMs, ...(typeof reason === 'string' && { reason }) };
+}
+
+/** Keep only the native kernel's content-free diagnostic contracts. */
+export function kernelDiagnosticReader(emit: (diagnostic: KernelTransportDiagnostic) => void, emitModel?: (sample: ModelObservation) => void) {
   // Native stages, ErrorKind names, i32 OS codes and static protocol reasons
   // fit within this line. Unrelated stderr is discarded, including long lines.
   const lineCapacity = 512;
@@ -22,11 +43,18 @@ export function kernelDiagnosticReader(emit: (diagnostic: KernelTransportDiagnos
       offset = end + 1;
       const discarded = overflow || line.length > lineCapacity;
       overflow = false;
-      if (discarded || !line.startsWith(prefix)) continue;
+      if (discarded) continue;
+      const model = emitModel && line.startsWith(modelPrefix);
+      if (!model && !line.startsWith(prefix)) continue;
       try {
-        const raw: unknown = JSON.parse(line.slice(prefix.length));
+        const raw: unknown = JSON.parse(line.slice(model ? modelPrefix.length : prefix.length));
         if (!raw || typeof raw !== 'object' || Array.isArray(raw)) continue;
         const value = raw as Record<string, unknown>;
+        if (model) {
+          const sample = modelObservation(value);
+          if (sample) emitModel(sample);
+          continue;
+        }
         if (Object.keys(value).length !== 4 || typeof value.stage !== 'string' || !stages.has(value.stage)
           || typeof value.kind !== 'string' || !/^[A-Z][A-Za-z]{0,31}$/.test(value.kind)
           || !(value.osError === null || Number.isSafeInteger(value.osError))

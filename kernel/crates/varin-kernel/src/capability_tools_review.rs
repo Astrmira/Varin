@@ -2,8 +2,7 @@ use super::*;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use varin_runtime::composition::tools::{ToolDeclaration, ToolDirectory};
 use varin_runtime::{RunState, SubmitInput};
-#[path = "../../varin-runtime/tests/fixtures/input_admission.rs"]
-mod admission;
+use crate::test_fixtures::input_admission as admission;
 use admission::InputAdmission;
 
 #[test]
@@ -211,7 +210,8 @@ impl ModelProvider for Provider {
             }
             2 if self.mode.starts_with("direct_") => {
                 assert!(request.view.history.iter().any(|item| matches!(&item.content,
-                    Content::Text { text } if text.contains("fixture_effect is available through tool_invoke"))));
+                    Content::Text { text } if text.starts_with("The response you gave at this point was not accepted")
+                        && text.contains(r#"tool_invoke({"name": "fixture_effect""#))));
                 Content::ToolCall { call: ToolCall {
                     call_id: "invoke-again".into(),
                     name: "fixture_effect".into(),

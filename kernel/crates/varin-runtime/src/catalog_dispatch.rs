@@ -961,7 +961,11 @@ impl ChildDispatchSelection {
             if lazy_work_location.is_some() {
                 unavailable.retain(|name| !lazy_child_file_tool(name));
             }
-            if !unavailable.is_empty() {
+            if input.tools.is_none() && input.preset.is_none()
+                && input.source_agent.is_none() && mode != ChildWorkMode::IsolatedWrite
+            {
+                tools.retain(|name| !unavailable.contains(name));
+            } else if !unavailable.is_empty() {
                 return Err(RuntimeError::Invalid(format!(
                     "child tools require a file source: {}; select a source or select only source-independent tools",
                     unavailable.join(", ")

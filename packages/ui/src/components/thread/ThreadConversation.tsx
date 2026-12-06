@@ -13,7 +13,7 @@ import { useThreadComposerCommands } from './ThreadComposerCommands';
 import { composerFileSelections, composerHistoryAttachments, selectComposerFile } from '@/components/chat/composer/submit/fileSelections';
 import { DraftAttachmentTray } from './DraftAttachmentTray';
 import { composerInputReferences } from '@/components/chat/composer/submit/references';
-import { canRespondToQuestion, hasPendingThreadInteraction } from './threadOperations';
+import { canRespondToQuestion, hasPendingThreadInteraction, savedDelivery } from './threadOperations';
 import { useOpenThreadContext } from '@/lib/openThreadContext';
 import { toast } from '@/components/ui';
 import { ActiveEditorSuggestion } from '../conversation/ActiveEditorSuggestion';
@@ -73,6 +73,7 @@ import { captureDraftReceipt, submitDraftOnce } from '@/lib/agent-runtime/draftS
 import { useI18n } from '@/lib/i18n';
 import { runFailureMessage } from '@/lib/agent-runtime/runFailure';
 import { subscribeVarinEvents } from '@/lib/varinEvents';
+import { MobileHostConnectionContext } from '@/apps/mobileHostConnectionContext';
 import React from 'react';
 import { tapHaptic } from '@/lib/motion/haptics';
 import { createModelConnectionsHttpAPI, defaultConversationModel, threadSourceFailureMessage, ThreadRequestError, getRuntimeEndpointGeneration, subscribeRuntimeEndpointChanged } from '@varin/application-client';
@@ -91,6 +92,7 @@ import { useUIStore } from '@/stores/useUIStore';
 import type { ComposerEditorHandle } from '@/components/chat/composer/editor/ComposerEditor';
 import type { OverviewPeekSection } from './WorkOverviewControl';
 import { ThreadOverview } from './ThreadOverview';
+import { ExtensionEffectControls, ThreadExternalEffects } from './ThreadOperationDetails';
 import { ConversationScrollbar } from '../conversation/ConversationScrollbar';
 import { useWorkOverviewStore } from '@/stores/useWorkOverviewStore';
 import { VarinLogo } from '@/components/ui/VarinLogo';
@@ -124,7 +126,11 @@ export function ThreadConversation({ api, identity, onBranchCreated, initialWork
   const { t } = useI18n();
   const openThreadContext = useOpenThreadContext();
   const host = React.useSyncExternalStore(subscribeRuntimeEndpointChanged, getRuntimeEndpointGeneration, getRuntimeEndpointGeneration);
-  const draftKey = threadComposerKey(threadHostKey(), identity);
+  const hostLink = React.useContext(MobileHostConnectionContext);
+  const committedHost = useThreadStore(state => state.hostKey);
+  const sessionHost = hostLink ? committedHost : threadHostKey();
+  const draftKey = threadComposerKey(sessionHost, identity);
+  const sceneOwner = hostLink ? sessionHost : String(host);
   React.useLayoutEffect(() => { if (!readOnly) useThreadDraftStore.getState().patch(draftKey, {}); }, [draftKey, readOnly]);
   const viewScope = React.useMemo(() => ({ api, host, draftKey, readOnly }), [api, host, draftKey, readOnly]);
   const referenceNavigation = React.useMemo<ReferenceNavigation>(() => ({ identity: { runtime: identity.runtime, threadId: identity.threadId, branchId: identity.branchId } }), [identity.runtime, identity.threadId, identity.branchId]);
@@ -147,7 +153,7 @@ export function ThreadConversation({ api, identity, onBranchCreated, initialWork
   const workspacePath = draft.workspacePath;
   const preparedSource = draft.preparedSource;
   React.useSyncExternalStore(subscribeEditorContextAttachments, getEditorContextAttachmentsRevision, () => 0);
-  const editorContext = listEditorContextAttachments(threadHostKey(), draftKey);
+  const editorContext = listEditorContextAttachments(sessionHost, draftKey);
   const inlineBuckets = useInlineCommentDraftStore(state => state.drafts);
   const inlineContext = React.useMemo(() => Object.entries(inlineBuckets).flatMap(([key, drafts]) => {
     const captured = drafts.filter(item => item.sessionKey === draftKey);
@@ -162,8 +168,8 @@ export function ThreadConversation({ api, identity, onBranchCreated, initialWork
   const pdfInput = React.useRef<HTMLInputElement | null>(null);
   const [preparingSource, setPreparingSource] = React.useState(false);
   const [snapshotState, setSnapshot] = React.useState<ThreadSnapshot>();
-  const snapshotHost = React.useRef<number | undefined>(undefined);
-  const historyWindow = React.useMemo(() => threadHistoryWindow(api, String(host), { runtime: identity.runtime, threadId: identity.threadId, branchId: identity.branchId }), [api, host, identity.runtime, identity.threadId, identity.branchId]);
+  const snapshotOwner = React.useRef<string | undefined>(undefined);
+  const historyWindow = React.useMemo(() => threadHistoryWindow(api, sceneOwner, { runtime: identity.runtime, threadId: identity.threadId, branchId: identity.branchId }), [api, sceneOwner, identity.runtime, identity.threadId, identity.branchId]);
   const history = React.useSyncExternalStore(historyWindow.subscribe, historyWindow.getSnapshot, historyWindow.getSnapshot);
   const navigationEnabled = useUIStore(state => state.promptNavigatorEnabled && !state.isMobile);
   React.useEffect(() => { historyWindow.enableNavigation(navigationEnabled); }, [historyWindow, navigationEnabled]);
@@ -223,7 +229,7 @@ export function ThreadConversation({ api, identity, onBranchCreated, initialWork
       });
     }
     return () => abort.abort();
-  }, [api, draftKey, inboxObservations, inboxRetry, readOnly]);
+  }, [api, draftKey, host, inboxObservations, inboxRetry, readOnly]);
   const [loadFailure, setLoadFailure] = React.useState<{ scope: typeof viewScope; message: string }>();
   const loadError = loadFailure?.scope === viewScope ? loadFailure.message : undefined;
   const loadingTitle = useThreadStore(state => state.threads.find(thread => thread.thread_id === identity.threadId)?.title);
@@ -237,12 +243,13 @@ export function ThreadConversation({ api, identity, onBranchCreated, initialWork
     setPreparingSource(false);
     pendingAction.current = null; resourceFailure.current = null; setPending(false); setError(undefined);
     setStopRequest(undefined);
-    setSnapshot(undefined); streaming.reset();
-    const view = new ThreadProjection(api, identity, value => { snapshotHost.current = host; historyWindow.accept(value); handoff.observe(value); setSnapshot(value); setLoadFailure(undefined); }, value => setLoadFailure({ scope: viewScope, message: value instanceof Error ? value.message : 'Thread unavailable' }), streaming.publishProgress, streaming.publishTools, streaming.publishToolProgress);
+    if (snapshotOwner.current !== sceneOwner) setSnapshot(undefined);
+    streaming.reset();
+    const view = new ThreadProjection(api, identity, value => { snapshotOwner.current = sceneOwner; historyWindow.accept(value); handoff.observe(value); setSnapshot(value); setLoadFailure(undefined); }, value => setLoadFailure({ scope: viewScope, message: value instanceof Error ? value.message : 'Thread unavailable' }), streaming.publishProgress, streaming.publishTools, streaming.publishToolProgress);
     projection.current = view; view.start();
     return () => { identityGeneration.current += 1; view.close(); streaming.reset(); };
-  }, [api, identity, host, handoff, historyWindow, viewScope, streaming]);
-  const snapshot = snapshotHost.current === host && snapshotState?.identity.threadId === identity.threadId && snapshotState?.identity.branchId === identity.branchId ? snapshotState : undefined;
+  }, [api, identity, sceneOwner, handoff, historyWindow, viewScope, streaming]);
+  const snapshot = snapshotOwner.current === sceneOwner && snapshotState?.identity.threadId === identity.threadId && snapshotState?.identity.branchId === identity.branchId ? snapshotState : undefined;
   const defaultProjectId = snapshot?.creationDefaults?.projectId;
   const defaultSource = snapshot?.creationDefaults?.source;
   const defaultProject = useProjectsStore(state => defaultProjectId ? state.projects.find(project => project.id === defaultProjectId) : undefined);
@@ -529,7 +536,7 @@ export function ThreadConversation({ api, identity, onBranchCreated, initialWork
   }));
   const overviewKey = draftKey;
   const disclosure = useWorkOverviewStore(state => state.setDisclosure);
-  const contentOwner = `${host}:${draftKey}`;
+  const contentOwner = `${sceneOwner}:${draftKey}`;
   const scrollbarOwner = `${contentOwner}:${history.reset}`;
   const currentScrollbarOwner = React.useRef(scrollbarOwner);
   currentScrollbarOwner.current = scrollbarOwner;
@@ -617,7 +624,7 @@ export function ThreadConversation({ api, identity, onBranchCreated, initialWork
       context: <button type="button" onClick={() => openThreadContext(identity, initialWorkspacePath, undefined, readOnly)}>{t('harness.overview.contextDetails')}</button>,
       memory: snapshot && (snapshot.thread.bot_id || snapshot.context.checkpoint?.personalization) ? <ThreadMemory key={identity.threadId} identity={identity} botId={snapshot.thread.bot_id} basis={snapshot.context.checkpoint?.personalization} /> : undefined,
       research: <>{!readOnly && api.research && <ThreadResearch key={`research:${host}:${identity.threadId}:${identity.branchId}`} api={api.research} materials={api.materials} identity={identity} sourceRunId={run?.id} />}</>,
-      followups: <>{!readOnly && snapshot && <ThreadFollowups key={`${host}:${identity.threadId}:${identity.branchId}`} api={api.followups} botId={snapshot.thread.bot_id} family={api.family} mediaRead={api.mediaRead} research={api.research} identity={identity}
+      followups: <>{!readOnly && snapshot && <ThreadFollowups key={`${host}:${identity.threadId}:${identity.branchId}`} api={api.followups} botId={snapshot.thread.bot_id} family={api.family} mediaRead={api.mediaRead} mediaContent={api.mediaContent} research={api.research} identity={identity}
         run={run ?? undefined} operations={snapshot.operations} followups={snapshot.followups} pending={pending} act={act}
         cancelObservation={operationId => act(() => api.cancelOperation(operationId))} />}</>,
       recovery: <>{!readOnly && <ThreadRecovery recovery={recovery} disabled={active || actionPending} />}</>,
@@ -646,7 +653,7 @@ export function ThreadConversation({ api, identity, onBranchCreated, initialWork
     {run?.state === 'cancelled' && <p role="status" aria-label="Run cancelled" className="mx-auto w-full max-w-3xl px-4 py-2 text-sm text-muted-foreground">{t('harness.threads.state.cancelled')}</p>}
     <div className={cn('relative flex min-h-0 flex-1', empty && 'hidden')}>
     {snapshot && loadError && <p role="alert" className="mx-auto w-full max-w-3xl break-words px-4 py-2 text-sm text-destructive">{loadError}</p>}
-    <ConversationSurface owner={String(host)} identity={draftKey} ready={Boolean(history.ready || snapshot || firstMessage.message || loadError)} loadingLabel={[loadingTitle, t('common.loading')].filter(Boolean).join(' · ')}>
+    <ConversationSurface owner={sceneOwner} identity={draftKey} ready={Boolean(history.ready || snapshot || firstMessage.message || loadError)} loadingLabel={[loadingTitle, t('common.loading')].filter(Boolean).join(' · ')}>
     {loadError && !snapshot ? <div role="alert" className="mx-auto flex h-full max-w-3xl flex-col items-center justify-center gap-3 px-6 py-8 text-sm">
       <p className="break-words text-destructive">{loadError}</p>
       <Button variant="outline" onClick={() => { setLoadFailure(undefined); void projection.current?.refresh(); }}>{t('harness.threads.history.retry')}</Button>
@@ -668,10 +675,17 @@ export function ThreadConversation({ api, identity, onBranchCreated, initialWork
         <div className="flex items-center gap-3 text-sm"><span>{preparingExecution.name ?? loadingTitle}</span><ChildState state={preparingExecution.state} /></div>
         <ChildPreparation progress={preparingExecution.preparation ?? { phase: 'source' }} />
       </div>}<div ref={permissions}>{snapshot?.operations.filter(operation => operation.id !== pause?.action_id).map(operation => <div key={operation.id} className="mx-auto max-w-3xl">
-        <ThreadPermission operation={operation} enabled={!readOnly && !history.connecting && operation.run_id === run?.id && !run?.cancel_requested} onDecide={(permissionId, decision) => api.decidePermission({ ...identity, operationId: operation.id, permissionId, decision })} />
+        <ThreadPermission operation={operation} enabled={!readOnly && !history.connecting && operation.run_id === run?.id && !run?.cancel_requested}
+          onDecide={(permissionId, decision) => api.decidePermission({ ...identity, operationId: operation.id, permissionId, decision })}
+          onRevise={() => messageInput.current?.focus()}
+          savedControls={!readOnly && api.extensionEffects && savedDelivery(operation) && <ExtensionEffectControls api={api.extensionEffects}
+            operation={operation} pending={pending || history.connecting} />} />
       </div>)}</div>
       {!readOnly && snapshot && <ThreadMcpInteractions key={`mcp:${host}:${identity.threadId}:${identity.branchId}`} api={api} identity={identity} eventCursor={snapshot.eventCursor}
         models={models} selectedModel={samplingModel} modelError={modelError} />}
+      {botSurface && snapshot && <ThreadExternalEffects key={contentOwner} api={api} identity={identity}
+        operations={snapshot.operations} readOnly={readOnly} pending={pending}
+        onCancel={operationId => void act(() => api.cancelOperation(operationId))} />}
 </>} />}
     </ConversationSurface>
     {readOnly && error && <p role="alert" className="px-4 text-sm text-destructive">{error}</p>}

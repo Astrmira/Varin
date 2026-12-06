@@ -231,14 +231,6 @@ pub(super) fn initialize(db: &Connection) -> Result<()> {
     db.execute_batch("CREATE TABLE attachment_deliveries(holder_kind TEXT NOT NULL CHECK(holder_kind IN ('input','dispatch','external_turn')),holder_id TEXT NOT NULL,thread_id TEXT NOT NULL,branch_id TEXT NOT NULL,body TEXT NOT NULL,PRIMARY KEY(holder_kind,holder_id)); CREATE INDEX attachment_deliveries_thread ON attachment_deliveries(thread_id,branch_id);")?;
     Ok(())
 }
-/// The same typed delivery owner now accepts original external turn holders. Runtime
-/// validation keeps each target domain explicit instead of inventing native branch IDs.
-pub(super) fn upgrade_external_targets(tx: &Transaction<'_>) -> Result<()> {
-    tx.execute_batch("ALTER TABLE attachment_deliveries RENAME TO attachment_deliveries_previous; DROP INDEX attachment_deliveries_thread;")?;
-    initialize(tx)?;
-    tx.execute_batch("INSERT INTO attachment_deliveries SELECT * FROM attachment_deliveries_previous; DROP TABLE attachment_deliveries_previous;")?;
-    Ok(())
-}
 fn validate_target(db: &Connection, delivery: &AttachmentDelivery) -> Result<()> {
     if delivery.holder_kind == "external_turn" {
         let owned:bool=db.query_row("SELECT EXISTS(SELECT 1 FROM external_turns WHERE id=?1 AND conversation_id=?2)",params![delivery.holder_id,delivery.thread_id],|r|r.get(0))?;

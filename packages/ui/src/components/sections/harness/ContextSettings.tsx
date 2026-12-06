@@ -1,7 +1,6 @@
 import { LinkRow, Row, Section, Sw, useSettingsShell } from '@/components/sections/shared/kit';
 import { useI18n } from '@/lib/i18n';
 import type { HarnessSettingsPageProps } from './harness-settings-state';
-import { ContextRecoverySettings } from './ContextRecoverySettings';
 import { MessageTimeSettings } from './MessageTimeSettings';
 import { ContextBudgetSettings } from './ContextBudgetSettings';
 
@@ -28,7 +27,6 @@ export function ContextSettings({ harness, update, reserveRatio, onReserveRatioC
         onClick={() => shell.openPage('agents', { item: 'harness.models.contextCompaction' })} />
     </Section>
     <Section>
-      <ContextRecoverySettings value={harness.context.compactionRecovery} />
       <MessageTimeSettings harness={harness} update={update} />
     </Section>
   </>;

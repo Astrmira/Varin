@@ -12,7 +12,8 @@ const fixture = vi.hoisted(() => ({
   open: vi.fn(),
   translate: (key: string, params?: Record<string, unknown>) => `${key}${params ? ` ${JSON.stringify(params)}` : ''}`,
 }));
-vi.mock('@varin/application-client', () => ({
+vi.mock('@varin/application-client', async original => ({
+  ...await original<typeof import('@varin/application-client')>(),
   runtimeFetch: fixture.fetch,
   getRuntimeEndpointGeneration: () => fixture.host,
   subscribeRuntimeEndpointChanged: (callback: () => void) => { fixture.listeners.add(callback); return () => { fixture.listeners.delete(callback); }; },

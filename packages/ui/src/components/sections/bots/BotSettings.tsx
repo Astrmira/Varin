@@ -12,7 +12,7 @@ import { Area, Btn, Catalog, CatalogItem, Empty, Field, Loading, Note, Section, 
 import { SettingsTabs } from '../shared/SettingsTabs';
 import { useI18n } from '@/lib/i18n';
 import { requestSettingsNavigation } from '@/lib/settings/drafts';
-import { archiveBot, changeBotState, createBot, listBots, openBotEntryFor, updateBot, type BotSummary } from '@/lib/bots';
+import { archiveBot, changeBotState, createBot, deleteBot, listBots, openBotEntryFor, updateBot, type BotSummary } from '@/lib/bots';
 import { subscribeVarinEvents } from '@/lib/varinEvents';
 import { useUIStore } from '@/stores/useUIStore';
 import { BotFigure } from '@/workbenches/bot/BotFigure';
@@ -194,6 +194,11 @@ function BotSettingsForHost({ host, initialBotId, embedded = false, onDeleted, o
     if (choice === 'rename' || choice === 'profile' || choice === 'memory') return;
     if (choice === 'delete') { navigate(() => setDeleting(bot)); return; }
     const change = () => { void run(choice, async () => {
+      if (choice === 'retry' && bot.deletion) {
+        await deleteBot(bot.id);
+        if (host === getRuntimeEndpointGeneration()) await refresh();
+        return;
+      }
       const updated = choice === 'pin' ? await updateBot(bot.id, { pinned: !bot.pinnedAt })
         : choice === 'archive' ? await archiveBot(bot.id) : await changeBotState(bot.id, choice);
       if (host !== getRuntimeEndpointGeneration()) return;
@@ -317,7 +322,10 @@ function BotSettingsForHost({ host, initialBotId, embedded = false, onDeleted, o
       onOpenChange={open => { if (busy !== 'create') { setCreateOpen(open); setError(null); } }}
       onSubmit={submitCreate} />
     {deleting && <BotDeleteDialog key={deleting.id} bot={deleting} onClose={() => setDeleting(null)} onAccepted={bot => {
-      setBots(list => list?.flatMap(item => item.id === deleting.id ? bot ? [bot] : [] : [item]) ?? null);
+      setBots(list => list?.flatMap(item => {
+        if (item.id !== deleting.id) return [item];
+        return bot ? [item.revision <= bot.revision ? bot : item] : [];
+      }) ?? null);
       void refresh();
     }} />}
   </>;

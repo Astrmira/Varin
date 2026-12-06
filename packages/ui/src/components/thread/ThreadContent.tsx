@@ -7,7 +7,7 @@ import { ThreadMedia, ThreadOutput } from './ThreadMedia';
 import { useI18n } from '@/lib/i18n';
 
 export function ThreadContent({ api, identity, holder, parts, messageId, onFileOpened }: {
-  api: Pick<ThreadsAPI, 'mediaRead'> & Partial<Pick<ThreadsAPI, 'attachments' | 'fileTarget'>>; identity: ThreadIdentity; holder: OutputMediaHolder; parts: ThreadContentPart[]; messageId: string;
+  api: Pick<ThreadsAPI, 'mediaRead' | 'mediaContent'> & Partial<Pick<ThreadsAPI, 'attachments' | 'fileTarget'>>; identity: ThreadIdentity; holder: OutputMediaHolder; parts: ThreadContentPart[]; messageId: string;
   onFileOpened?: (() => void) | undefined;
 }) {
   const { t } = useI18n();

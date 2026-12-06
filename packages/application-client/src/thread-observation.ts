@@ -56,6 +56,16 @@ export class ThreadObservationBus {
 
   private readonly retire = () => this.close();
 
+  getCheckpoint() {
+    return { cursor: this.cursor, epoch: this.epoch };
+  }
+
+  resumeFrom(checkpoint: ReturnType<ThreadObservationBus['getCheckpoint']>): void {
+    if (this.connecting || this.initialReady) return;
+    this.cursor = checkpoint.cursor;
+    this.epoch = checkpoint.epoch;
+  }
+
   subscribe(interest: ThreadObservationInterest, listener: (event: ThreadObservationEvent) => void): () => void {
     if (this.disposed || this.owner?.aborted) throw new Error('The Application Host observation scope has closed');
     if (!this.subscriptions.size) this.owner?.addEventListener('abort', this.retire, { once: true });

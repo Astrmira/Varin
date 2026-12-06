@@ -1,5 +1,6 @@
 /* eslint-disable react-refresh/only-export-components */
 import React from 'react';
+import type { ContextPanelMode } from '@/stores/useUIStore';
 
 export type MobileAppActions = {
   /** Open the Changes surface as a modal and (optionally) navigate it to a specific diff. */
@@ -8,6 +9,9 @@ export type MobileAppActions = {
   openFiles: () => void;
   /** Open the Settings surface as a modal. */
   openSettings: () => void;
+  openContextSurface?: (mode: ContextPanelMode) => void;
+  openConversationDetail?: (title: string) => void;
+  conversationDetailTarget?: HTMLElement | null;
 };
 
 const DedicatedMobileAppContext = React.createContext<MobileAppActions | null>(null);

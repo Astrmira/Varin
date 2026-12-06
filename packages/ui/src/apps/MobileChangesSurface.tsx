@@ -47,10 +47,11 @@ type MobileChangesSurfaceProps = {
    */
   initialDiffPath?: string | null;
   initialDiffStaged?: boolean;
+  directoryOverride?: string | null;
 };
 
 export const MobileChangesSurface: React.FC<MobileChangesSurfaceProps> = props => {
-  const repository = useProjectGit();
+  const repository = useProjectGit(props.directoryOverride);
   return <MobileRepositoryChanges key={JSON.stringify([repository.generation, repository.directory])}
     {...props} repository={repository} signal={getActiveHostSession().controller.signal} />;
 };

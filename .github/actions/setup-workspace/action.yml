@@ -1,0 +1,23 @@
+name: Varin workspace
+description: Install the Node and Bun toolchain and frozen workspace dependencies
+runs:
+  using: composite
+  steps:
+    - uses: actions/setup-node@v7
+      with:
+        node-version: 24
+    - id: version
+      shell: bash
+      run: node -e 'const fs = require("node:fs"); const version = require("./package.json").packageManager.match(/^bun@([0-9.]+)$/)?.[1]; if (!version) throw new Error("A pinned Bun version is required"); fs.appendFileSync(process.env.GITHUB_OUTPUT, "bun=" + version + "\n")'
+    - uses: ./.github/actions/setup-bun
+      with:
+        bun-version: ${{ steps.version.outputs.bun }}
+    - uses: actions/cache@v6
+      with:
+        path: ~/.bun/install/cache
+        key: bun-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('bun.lock') }}
+        restore-keys: bun-${{ runner.os }}-${{ runner.arch }}-
+    - shell: bash
+      env:
+        ELECTRON_SKIP_BINARY_DOWNLOAD: '1'
+      run: bun install --frozen-lockfile

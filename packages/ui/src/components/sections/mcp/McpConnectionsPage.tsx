@@ -9,11 +9,13 @@ import { getProjectTrustGeneration, subscribeProjectTrustChanges } from '@/lib/p
 import { json } from '@codemirror/lang-json';
 import { parse, type ParseError } from 'jsonc-parser';
 import { createMcpConnectionsHttpAPI, getRuntimeEndpointGeneration, subscribeRuntimeEndpointChanged, registerRuntimeEndpointSwitchBlocker, type McpConfigurationSnapshot, type McpConfigurationDocument, type AuthorizationState } from '@varin/application-client';
+import { VARIN_WORKBENCH_BOT_PROFILE_ID } from '@varin/extension-contract';
 import { Av, Catalog, CatalogGroup, CatalogItem, Dot, Loading, Note, ObjectHeader, useSettingsShell } from '../shared/kit';
 import { SettingsScopeLabel } from '../shared/SettingsScope';
 import { SettingsSection, SettingsFieldRow } from '../shared/SettingsSection';
 import { AuthorizationPanel } from '../shared/AuthorizationPanel';
 import { McpStructuredConfigEditor } from './McpStructuredConfigEditor';
+import { openMarketplace } from '../extensions/marketplace-navigation';
 import { Button } from '@/components/ui/button';
 import { CodeMirrorEditor } from '@/components/ui/CodeMirrorEditor';
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@/components/ui/select';
@@ -21,12 +23,21 @@ import { useI18n } from '@/lib/i18n';
 import { subscribeVarinEvents } from '@/lib/varinEvents';
 import { useDirectoryStore } from '@/stores/useDirectoryStore';
 import { useMcpSettingsTarget } from '@/components/mcp/mcp-settings-navigation';
+import { useThreadStore } from '@/stores/useThreadStore';
+import { useUIStore } from '@/stores/useUIStore';
+import { useBotNavigation } from '@/lib/bots';
+import { currentWorkbenchProfileId } from '@/lib/agent-runtime/threadNavigation';
+import { getRegisteredRuntimeAPIs } from '@/lib/runtime-api/registry';
 
 export function McpConnectionsPage() {
   const { t } = useI18n();
   const { setCatalogStage } = useSettingsShell();
   const text = (key: string) => t(key as never);
   const cwd = useDirectoryStore(state => state.currentDirectory);
+  const thread = useThreadStore(state => state.selectedDraftKey ? null : state.selectedIdentity);
+  const botEntry = useBotNavigation(state => state.entry);
+  const botMode = currentWorkbenchProfileId() === VARIN_WORKBENCH_BOT_PROFILE_ID;
+  const conversation = botMode ? botEntry : thread;
   const host = React.useSyncExternalStore(subscribeRuntimeEndpointChanged, getRuntimeEndpointGeneration, getRuntimeEndpointGeneration);
   const trustVersion = React.useSyncExternalStore(subscribeProjectTrustChanges, getProjectTrustGeneration, getProjectTrustGeneration);
   const api = React.useMemo(() => createMcpConnectionsHttpAPI(host), [host]);
@@ -38,10 +49,13 @@ export function McpConnectionsPage() {
   const [authorization, setAuthorization] = React.useState<AuthorizationState | null>(null);
   const [error, setError] = React.useState('');
   const [busy, setBusy] = React.useState(false);
+  const [savingDocument, setSavingDocument] = React.useState(false);
   const [raw, setRaw] = React.useState(false);
   const [query, setQuery] = React.useState('');
   const [toolQuery, setToolQuery] = React.useState('');
   const [tab, setTab] = React.useState<'tools' | 'configuration' | 'diagnostics'>('tools');
+  const [editingKey, setEditingKey] = React.useState(false);
+  const [removing, setRemoving] = React.useState(false);
   const active = React.useRef<{ view: string; signal: AbortSignal } | null>(null);
   const authId = React.useRef<string | undefined>(undefined);
   const revision = React.useRef(0);
@@ -59,7 +73,7 @@ export function McpConnectionsPage() {
     openedOwner.current = ownerKey; preservedDraft.current = keepDraft;
     const retainedPath = latestDraft.current.path;
     active.current = null; authId.current = undefined; revision.current += 1;
-    setSnapshot(null); setBusy(false); setError(''); setAuthorization(null);
+    setSnapshot(null); setBusy(false); setSavingDocument(false); setError(''); setAuthorization(null);
     if (!keepDraft) { setDocument(null); setDraft(''); setPath(''); }
     const opening = api.open(cwd || undefined, controller.signal);
     void opening.then(value => {
@@ -105,6 +119,11 @@ export function McpConnectionsPage() {
     if (active.current === current && authId.current === state.id) setAuthorization(next);
   }, [api]);
   const select = (next: typeof selection, nextPath = path) => requestSettingsNavigation(() => {
+    if (selection.mode !== next.mode || selection.name !== next.name) {
+      const current = active.current, id = authId.current;
+      if (current && id && authorization?.status === 'pending') void api.cancelAuthorization(current.view, id).catch(() => {});
+      authId.current = undefined; setAuthorization(null); setEditingKey(false); setRemoving(false);
+    }
     if (nextPath !== path) { preservedDraft.current = false; revision.current += 1; setDocument(null); setDraft(''); }
     setSelection(next); setPath(nextPath); setCatalogStage('detail'); setRaw(false); setTab(next.mode === 'server' ? 'tools' : 'configuration'); setToolQuery('');
   });
@@ -116,29 +135,69 @@ export function McpConnectionsPage() {
     const server = navigation.selection.mode === 'server' ? snapshot.servers.find(server => server.name === navigation.selection.name) : undefined;
     if (navigation.selection.mode === 'server' && !server) { useMcpSettingsTarget.setState({ target: undefined }); return; }
     const nextPath = server?.source ?? snapshot.sources[0]?.path ?? '';
-    setSelection(previous => previous.mode === navigation.selection.mode && previous.name === navigation.selection.name ? previous : navigation.selection);
+    const requested: typeof selection = navigation.selection;
+    setSelection(previous => previous.mode === requested.mode && previous.name === requested.name ? previous : requested);
     setPath(nextPath);
     setCatalogStage('detail'); setRaw(false); setTab(navigation.selection.mode === 'server' ? 'tools' : 'configuration');
-    if (navigation.selection.signIn && server) {
+    if ((navigation.selection.signIn || navigation.selection.connect) && server) {
       if (busy || document?.path !== nextPath) return;
       useMcpSettingsTarget.setState({ target: undefined });
       if (server.canSignIn && server.enabled) void run(current => signIn(current, server.name));
+      else if (navigation.selection.connect && server.canConnect) void run(async current => {
+        const next = await api.command(current.view, server.name, 'connect', current.signal);
+        if (active.current === current) setSnapshot(next);
+      });
     } else useMcpSettingsTarget.setState({ target: undefined });
-  }, [navigation, snapshot, host, cwd, busy, document?.path, run, signIn, setCatalogStage]);
+  }, [navigation, snapshot, host, cwd, busy, document?.path, run, signIn, setCatalogStage, api]);
   const save = () => !document ? Promise.resolve(false) : run(async current => {
-    const saved = await api.saveDocument(current.view, document.path, draft, document.revision, current.signal);
+    setSavingDocument(true);
+    try {
+      const saved = await api.saveDocument(current.view, document.path, draft, document.revision, current.signal);
+      if (active.current === current) {
+        setDocument(saved); setDraft(saved.content);
+        const next = await api.read(current.view, current.signal);
+        if (active.current === current) setSnapshot(next);
+      }
+    } finally { if (active.current === current) setSavingDocument(false); }
+  });
+  const replaceKey = (name: string, key: string) => run(async current => {
+    const changed = await api.replaceKey(current.view, name, key, current.signal);
+    if (active.current !== current) return;
+    setSnapshot(changed); setEditingKey(false);
+    const next = await api.command(current.view, name, 'connect', current.signal);
+    if (active.current === current) setSnapshot(next);
+  });
+  const remove = (name: string) => run(async current => {
+    if (authId.current && authorization?.status === 'pending') await api.cancelAuthorization(current.view, authId.current);
+    const next = await api.removeOfficial(current.view, name, current.signal);
     if (active.current === current) {
-      setDocument(saved); setDraft(saved.content);
-      const next = await api.read(current.view, current.signal);
-      if (active.current === current) setSnapshot(next);
+      const remaining = next.servers[0];
+      setSnapshot(next); setSelection(remaining ? { mode: 'server', name: remaining.name } : { mode: 'new' });
+      setPath(remaining?.source ?? next.sources[0]?.path ?? '');
+      setRemoving(false); setAuthorization(null); authId.current = undefined;
     }
+  });
+  const applyToConversation = () => conversation && run(async current => {
+    const threads = getRegisteredRuntimeAPIs()?.threads;
+    if (!threads) throw new Error(t('settings.mcp.official.switchThread'));
+    const view = await threads.snapshot(conversation, current.signal);
+    const isCurrent = () => {
+      const stillBot = currentWorkbenchProfileId() === VARIN_WORKBENCH_BOT_PROFILE_ID;
+      const native = useThreadStore.getState();
+      const selected = stillBot ? useBotNavigation.getState().entry : native.selectedDraftKey ? null : native.selectedIdentity;
+      return active.current === current && getRuntimeEndpointGeneration() === host && stillBot === botMode
+        && selected?.threadId === conversation.threadId && selected.branchId === conversation.branchId;
+    };
+    if (!isCurrent()) throw new Error(t('settings.mcp.official.switchThread'));
+    if (view.context.checkpoint) await threads.resources.refresh({ ...conversation, expectedRevision: view.context.checkpoint.revision });
+    if (isCurrent()) requestSettingsNavigation(() => useUIStore.getState().setSettingsDialogOpen(false));
   });
   const avatar = (icon: 'file-text' | 'plug-2') => <Av><Icon name={icon} className="size-4" /></Av>;
   return <Catalog title={t('settings.mcp.title')} description={t('settings.mcp.managementHint')}
     scope={<SettingsScopeLabel kind="hostProject" />}
     filter={{ value: query, onChange: setQuery, placeholder: t('settings.mcp.search') }}
     headActions={snapshot ? <Button variant="ghost" size="sm" aria-label={t('settings.mcp.add')} disabled={busy} onClick={() => select({ mode: 'new' })}><Icon name="add" className="size-4" /></Button> : null}
-    detailKey={selection.mode === 'server' ? selection.name : selection.mode}
+    detailKey={selection.mode === 'server' ? selection.name ?? selection.mode : selection.mode}
     items={snapshot ? <>
         <CatalogItem pinned selected={selection.mode === 'settings'} name={t('settings.mcp.files')} lead={avatar('file-text')}
           opensDetail={false} onSelect={() => select({ mode: 'settings' }, snapshot.sources[0]?.path ?? '')} />
@@ -153,7 +212,8 @@ export function McpConnectionsPage() {
               onSelect={() => select({ mode: 'server', name: server.name }, server.source)} />)}
           </section> : null;
         })}
-        {!snapshot.servers.length ? <p className="py-4 typography-meta text-muted-foreground">{t('settings.mcp.empty')}</p> : null}
+        {!snapshot.servers.length ? <div className="py-4 space-y-2"><p className="typography-meta text-muted-foreground">{t('settings.mcp.empty')}</p>
+          <Button type="button" size="sm" variant="outline" onClick={() => openMarketplace()}>{t('settings.mcp.marketplace')}</Button></div> : null}
       </> : !error ? <Loading /> : <Note kind="err">{error}</Note>}
     detail={<>
       {error ? <Note kind="err">{error}</Note> : null}
@@ -168,7 +228,22 @@ export function McpConnectionsPage() {
             {selectedServer.holdsConnection ? <Button size="sm" variant="outline" disabled={busy} onClick={() => { void run(async current => { const next = await api.command(current.view, selectedServer.name, 'disconnect', current.signal); if (active.current === current) setSnapshot(next); }); }}>{t('settings.mcp.disconnect')}</Button> : null}
             {selectedServer.canSignIn ? <Button size="sm" variant="outline" disabled={busy || !selectedServer.enabled || selectedServer.status === 'connecting' || authorization?.status === 'pending'} onClick={() => { void run(current => signIn(current, selectedServer.name)); }}>{t(selectedServer.signInRequired ? 'settings.mcp.signIn' : 'settings.mcp.trySignIn')}</Button> : null}
             {selectedServer.canSignOut ? <Button size="sm" variant="ghost" disabled={busy} onClick={() => { void run(async current => { const next = await api.command(current.view, selectedServer.name, 'sign-out', current.signal); if (active.current === current) setSnapshot(next); }); }}>{t('settings.mcp.signOut')}</Button> : null}
+            {selectedServer.status === 'connected' && conversation ? <Button size="sm" variant="outline" disabled={busy} onClick={() => { void applyToConversation(); }}>{t('settings.mcp.official.useHere')}</Button> : null}
+            {selectedServer.canReplaceKey ? <Button size="sm" variant="ghost" disabled={busy} onClick={() => { setEditingKey(!editingKey); setRemoving(false); }}>{t('settings.mcp.official.changeKey')}</Button> : null}
+            {selectedServer.officialPreset ? <Button size="sm" variant="ghost" disabled={busy} onClick={() => { setRemoving(!removing); setEditingKey(false); }}>{t('settings.mcp.official.remove')}</Button> : null}
           </div>
+          {editingKey && selectedServer.canReplaceKey ? <form className="sk-pad flex flex-wrap items-end gap-2" onSubmit={event => {
+            event.preventDefault();
+            const key = new FormData(event.currentTarget).get('key');
+            if (typeof key === 'string') void replaceKey(selectedServer.name, key);
+          }}>
+            <label className="min-w-0 grow space-y-1"><span className="typography-ui-label">{t('settings.mcp.official.key')}</span><Input name="key" type="password" autoComplete="off" required disabled={busy} /></label>
+            <Button type="submit" size="sm" disabled={busy}>{t('settings.mcp.connect')}</Button>
+          </form> : null}
+          {removing ? <div className="sk-pad space-y-2">
+            <p className="typography-meta">{t('settings.mcp.official.removeHint')}</p>
+            <Button size="sm" variant="destructive" disabled={busy} onClick={() => { void remove(selectedServer.name); }}>{t('settings.mcp.official.remove')}</Button>
+          </div> : null}
           {selectedServer.holdsConnection ? <p className="typography-meta text-muted-foreground">{t('settings.mcp.disconnectHint')}</p> : null}
           {selectedServer.canSignIn && !selectedServer.signInRequired ? <p className="typography-meta text-muted-foreground">{t('settings.mcp.signInDiscoveryHint')}</p> : null}
           {selectedServer.error ? <p role="alert" className="typography-meta text-destructive">{selectedServer.error}</p> : null}
@@ -205,7 +280,7 @@ export function McpConnectionsPage() {
             <div className="mt-5 border-t border-border/60 pt-3"><Button variant="ghost" onClick={() => setRaw(value => !value)}>{text(raw ? 'settings.varin.mcp.config.raw.hide' : 'settings.varin.mcp.config.raw.show')}</Button></div>
             {raw || !valid ? <div className="mt-3 h-80 overflow-hidden rounded-md border border-border/60"><CodeMirrorEditor value={draft} onChange={setDraft} extensions={extensions} readOnly={busy || !documentAllowed} className="h-full" /></div> : null}
             <Button className="mt-3" size="sm" variant="ghost" disabled={busy} onClick={() => requestSettingsNavigation(() => { void load(); })}>{text('settings.varin.mcp.config.actions.reload')}</Button>
-            <SettingsActionBar placement="inline" dirty={dirty} saving={busy} saveDisabled={!valid || !documentAllowed} onSave={save} onCancel={() => { setDraft(document.content); setError(''); }} error={error} />
+            <SettingsActionBar placement="inline" dirty={dirty} saving={savingDocument} saveDisabled={busy || !valid || !documentAllowed} onSave={save} onCancel={() => { setDraft(document.content); setError(''); }} error={error} />
           </> : null}
         </SettingsSection>
         </div>

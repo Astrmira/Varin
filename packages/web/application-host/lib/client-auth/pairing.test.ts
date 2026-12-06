@@ -87,6 +87,30 @@ describe('client auth pairing runtime', () => {
     })).rejects.toThrow('Invalid or expired pairing session');
   });
 
+  it('preserves the invitation scope when a device redeems or reconnects through a relay', async () => {
+    const { runtime, remoteClientAuthRuntime } = await makeRuntime();
+    const { pairing: local } = await runtime.createPairingSession({ connectionAccess: { scope: 'lan' } });
+    await expect(runtime.redeemPairingSession({ pairingId: local.id, secret: local.secret, overRelay: true }))
+      .rejects.toThrow('Invalid or expired pairing session');
+    expect(await runtime.hasActiveRelaySession()).toBe(false);
+
+    const connectionAccess = { scope: 'relay' as const };
+    const { pairing } = await runtime.createPairingSession({ usesRelay: true, connectionAccess });
+    expect(await runtime.hasActiveRelaySession()).toBe(true);
+    await expect(runtime.redeemPairingSession({ pairingId: pairing.id, secret: pairing.secret }))
+      .rejects.toThrow('Invalid or expired pairing session');
+    await runtime.redeemPairingSession({ pairingId: pairing.id, secret: pairing.secret, overRelay: true });
+    expect(remoteClientAuthRuntime.createClient).toHaveBeenCalledOnce();
+    expect(remoteClientAuthRuntime.createClient).toHaveBeenCalledWith(expect.objectContaining({ connectionAccess }));
+  });
+
+  it('captures automatic scope without a node or service binding', async () => {
+    const { runtime, remoteClientAuthRuntime } = await makeRuntime();
+    const { pairing } = await runtime.createPairingSession({ usesRelay: true, connectionAccess: { scope: 'auto' } });
+    await runtime.redeemPairingSession({ pairingId: pairing.id, secret: pairing.secret, overRelay: true });
+    expect(remoteClientAuthRuntime.createClient).toHaveBeenCalledWith(expect.objectContaining({ connectionAccess: { scope: 'auto' } }));
+  });
+
   it('rejects expired, cancelled, wrong-secret, and disallowed-kind redemption', async () => {
     const { runtime: expiredRuntime } = await makeRuntime({ ttlMs: -1000 });
     const expired = await expiredRuntime.createPairingSession();
@@ -220,14 +244,19 @@ describe('client auth pairing runtime', () => {
     } finally { clock.mockRestore(); }
   });
 
-  it('upgrades legacy native pairing records without changing their allowed clients', async () => {
+  it.each([1, 2])('replaces temporary v%s links and allows a fresh pairing', async (version) => {
     const { runtime, createRuntime, storePath, remoteClientAuthRuntime } = await makeRuntime();
     const created = await runtime.createPairingSession();
     const legacy = JSON.parse(await fs.readFile(storePath, 'utf8'));
-    legacy.version = 2;
+    legacy.version = version;
     delete legacy.sessions[0].clientExpiresAt;
     await fs.writeFile(storePath, JSON.stringify(legacy));
-    await createRuntime().redeemPairingSession({ pairingId: created.pairing.id, secret: created.pairing.secret, clientKind: 'desktop' });
+    const current = createRuntime();
+    await expect(current.redeemPairingSession({ pairingId: created.pairing.id, secret: created.pairing.secret, clientKind: 'desktop' }))
+      .rejects.toThrow('Invalid or expired pairing session');
+    expect(remoteClientAuthRuntime.createClient).not.toHaveBeenCalled();
+    const next = await current.createPairingSession();
+    await current.redeemPairingSession({ pairingId: next.pairing.id, secret: next.pairing.secret, clientKind: 'desktop' });
     expect(remoteClientAuthRuntime.createClient).toHaveBeenCalledWith(expect.objectContaining({ clientKind: 'desktop', profile: 'full-control', expiresAt: null }));
     expect(JSON.parse(await fs.readFile(storePath, 'utf8')).version).toBe(3);
   });

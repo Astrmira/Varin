@@ -1,8 +1,7 @@
 //! Combined production PlanTools -> MemoryTools -> ProcessWaitTools admission checks.
 //! The watcher below is an injected hook-contract witness, NOT runtime::run's private
 //! grant watcher. Storage revocation is real; immediate queued revoke wake is not tested.
-#[path = "../../varin-runtime/tests/fixtures/input_admission.rs"]
-mod input_admission;
+use crate::test_fixtures::input_admission;
 use super::*;
 use crate::storage::Storage;
 use crate::tools::{

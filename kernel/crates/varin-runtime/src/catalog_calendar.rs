@@ -407,37 +407,6 @@ fn retain_invocation(tx: &Transaction<'_>, o: &Occurrence) -> Result<()> {
         params![o.id,o.definition_id,sql_number(o.generation)?,reason_digest,manual_key_digest])?;
     Ok(())
 }
-/// One-time format conversion: preserve existing acceptance without dispatching work.
-pub(super) fn upgrade_invocations(tx: &Transaction<'_>) -> Result<()> {
-    initialize_invocations(tx)?;
-    // Before durable receipts, GC could remove every trace of an ExistingWork
-    // invocation. A random per-definition admission generation separates keys
-    // newly chosen after migration from ambiguous historical retries. Preserve
-    // this boundary across edits; never rewrite an existing key on the caller's behalf.
-    for d in definitions(tx, None)? {
-        tx.execute(
-            "INSERT INTO calendar_legacy_manual_boundaries(definition_id,key_prefix) VALUES(?1,?2)",
-            params![d.view.id, format!("calendar-manual:{}:", Uuid::new_v4())],
-        )?;
-    }
-    let mut query =
-        tx.prepare("SELECT id,definition_id,thread_id,input_id,body FROM calendar_occurrences")?;
-    let mut rows = query.query([])?;
-    while let Some(row) = rows.next()? {
-        let o: Occurrence = serde_json::from_str(&row.get::<_, String>(4)?)?;
-        if row.get::<_, String>(0)? != o.id
-            || row.get::<_, String>(1)? != o.definition_id
-            || row.get::<_, String>(2)? != o.thread_id
-            || row.get::<_, Option<String>>(3)? != o.input_id
-        {
-            return Err(RuntimeError::Conflict(
-                "calendar occurrence columns disagree with acceptance".into(),
-            ));
-        }
-        retain_invocation(tx, &o)?;
-    }
-    Ok(())
-}
 fn retired_invocation(id: &str) -> RuntimeError {
     RuntimeError::IdentityUnavailable(format!(
         "calendar invocation {id} was accepted but its work is retired"

@@ -28,7 +28,7 @@ function fixture(owner: 'local' | 'managed' = 'managed') {
     execution_id: 'original-execution', child_operation_id: 'original-execution', parent_run_id: 'parent-run',
     parent_thread_id: 'parent-thread', parent_branch_id: 'parent-branch', child_thread_id: 'child-thread', child_branch_id: 'child-branch',
     origin: { kind: 'model_step', request_id: 'original-request' }, call_id: 'original-call', project_id: null,
-    trigger: { kind: 'dispatch' }, input: { task: 'Original work' }, configuration: {},
+    trigger: { kind: 'dispatch' }, dispatch_thread_role: 'worker', input: { task: 'Original work' }, configuration: {},
     selected_profile: { preset_id: null, catalog_identity: null, work_mode: 'isolated_write', tools: [], instructions: '' },
     launch: { credential_scope: null, child_dispatch: null, driver: { kind: 'builtin', name: 'varin.default', version: '1' }, driver_models: [], policy_models: [], mcp_binding: null, extension_bindings: [],
       connection_identity: 'original', provider_family: 'original', model: 'original', configuration_generation: 1,
@@ -336,6 +336,7 @@ it('retries original domain receipts on Source recovery and retains a wake arriv
 
 it('awaits original model preparation before child source or context and uses the committed binding', async () => {
   const f = fixture('local'); f.child.state = 'preparing'; f.child.receipt = null;
+  f.child.dispatch_thread_role = 'main';
   f.child.selected_profile.model_selection_required = true;
   let finish!: (child: DelegatedExecution) => void;
   f.prepareModel.mockImplementationOnce(async () => new Promise(resolve => { finish = resolve; }));
@@ -350,6 +351,9 @@ it('awaits original model preparation before child source or context and uses th
     const selected = structuredClone(f.child); selected.configuration = { model: 'selected-channel-model', thinkingLevel: 'low' };
     finish(selected);
     await vi.waitFor(() => expect(f.prepareContext).toHaveBeenCalledOnce());
+    expect(f.prepareContext).toHaveBeenCalledWith(expect.anything(), expect.anything(),
+      expect.objectContaining({ mode: 'agent', threadRole: 'main' }), expect.any(AbortSignal));
+    expect(f.runtime.thread).not.toHaveBeenCalled();
     expect(source.mock.calls[0]![0].configuration).toEqual(selected.configuration);
     expect(f.continueRun).not.toHaveBeenCalled();
   } finally { collaboration.stop(); }

@@ -154,7 +154,7 @@ Set `PLAYWRIGHT_PATH` and `LAB_BROWSER` when Playwright and its browser are not 
 - **Settings & providers**: See [settings composition](src/components/sections/shared/DOCUMENTATION.md), [provider authority](../web/application-host/lib/models/DOCUMENTATION.md), and [memory authority](../web/application-host/lib/memory/DOCUMENTATION.md).
   - Device-local entries use `src/lib/client-settings-bridge.ts`; forms preserve unsaved drafts and opened revisions across refresh.
   - Project trust is managed per canonical folder in project settings (not duplicated in Skills/MCP).
-  - Model services separate guarded connection drafts from serially-queued immediate model edits and separate config, discovery, and authentication (credentials never enter renderer settings).
+  - Model services separate guarded connection drafts from serially queued model edits. A model opens in its service's detail pane and returns to the same list position. The model test popover uses the saved service connection and a request-specific reasoning level. Discovery and authentication remain service actions, with credentials outside renderer settings.
   - `src/components/sections/agents` uses `AgentProfilesAPI` (omitted tools, empty selection, and reset stay distinct).
 - **Plugin center** (`src/components/sections/extensions/ExtensionsPage.tsx`): Searches cached catalog metadata locally, starts release preparation only on selection, trusts Host-supplied source-matched installed flags, fences Host/catalog revision changes across the trust dialog, and keeps source management and archive upload available when discovery fails.
 

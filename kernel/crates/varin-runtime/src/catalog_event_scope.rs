@@ -225,30 +225,6 @@ pub(super) fn resolve(db: &Connection, subject: &str, kind: &str, data: &Value) 
     Ok(Scope::default())
 }
 
-pub(super) fn upgrade(tx: &Transaction<'_>) -> Result<()> {
-    tx.execute_batch("ALTER TABLE events ADD COLUMN thread_id TEXT; ALTER TABLE events ADD COLUMN branch_id TEXT; CREATE INDEX events_thread_cursor ON events(thread_id,cursor);")?;
-    let events = tx
-        .prepare("SELECT cursor,subject,kind,data FROM events")?
-        .query_map([], |row| {
-            Ok((
-                row.get::<_, i64>(0)?,
-                row.get::<_, String>(1)?,
-                row.get::<_, String>(2)?,
-                row.get::<_, String>(3)?,
-            ))
-        })?
-        .collect::<std::result::Result<Vec<_>, _>>()?;
-    for (cursor, subject, kind, data) in events {
-        let mut data: Value = serde_json::from_str(&data)?;
-        message_participants(tx, &subject, &kind, &mut data)?;
-        let scope = resolve(tx, &subject, &kind, &data)?;
-        tx.execute(
-            "UPDATE events SET thread_id=?2,branch_id=?3,data=?4 WHERE cursor=?1",
-            params![cursor, scope.thread, scope.branch, encode(&data)?],
-        )?;
-    }
-    Ok(())
-}
 
 pub(super) fn check_format(db: &Connection) -> Result<()> {
     db.prepare("SELECT thread_id,branch_id FROM events")?;
@@ -333,7 +309,7 @@ mod tests {
         drop(db);
         let raw = Connection::open(fixture.0.join("conversation.sqlite")).unwrap();
         crate::catalog::external::inputs::restore_legacy_layout(&raw);
-        raw.execute_batch("DROP INDEX events_thread_cursor; ALTER TABLE events DROP COLUMN thread_id; ALTER TABLE events DROP COLUMN branch_id; PRAGMA user_version=98;").unwrap();
+        raw.pragma_update(None, "user_version", 103).unwrap();
         drop(raw);
         let db = Catalog::open(&fixture.0).unwrap();
         let after = db

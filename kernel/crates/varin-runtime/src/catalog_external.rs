@@ -694,30 +694,6 @@ mod tests {
         assert_eq!(call(&mut c, read(false)).unwrap()["text"], "edited");
     }
 
-    #[test]
-    fn persisted_executor_availability_migrates_once_without_enabling_old_disabled_defaults() {
-        let directory = Fixture::new();
-        let c = Catalog::open(directory.path()).unwrap();
-        let original = json!({"revision":7,"defaultAgent":"codex","agents":[
-            {"id":"codex","harness":"codex","command":"my-codex","args":[],"enabled":false},
-            {"id":"pi","harness":"pi","command":"pi","args":[],"enabled":true}
-        ]});
-        c.db.execute("UPDATE external_settings SET body=?1 WHERE id='settings'",[original.to_string()]).unwrap();
-        inputs::restore_legacy_layout(&c.db);
-        c.db.pragma_update(None,"user_version",99).unwrap();
-        drop(c);
-        let mut reopened = Catalog::open(directory.path()).unwrap();
-        let settings = call(&mut reopened,json!({"action":"settings"})).unwrap();
-        assert_eq!(settings["revision"],7);
-        assert_eq!(settings["agents"][0]["availability"],"disabled");
-        assert_eq!(settings["agents"][0]["enabled"],false);
-        assert_eq!(settings["agents"][0]["command"],"my-codex");
-        assert_eq!(settings["agents"][1]["availability"],"enabled");
-        assert_eq!(settings["agents"].as_array().unwrap().len(),2); // No synthetic templates persisted.
-        drop(reopened);
-        let mut reopened = Catalog::open(directory.path()).unwrap();
-        assert_eq!(call(&mut reopened,json!({"action":"settings"})).unwrap(),settings);
-    }
 }
 fn now() -> u64 {
     std::time::SystemTime::now()
@@ -965,14 +941,6 @@ fn next_capability_generation(tx: &Transaction<'_>) -> Result<u64> {
     save_capability_metadata(tx, "capability_sequence", &generation)?;
     Ok(generation)
 }
-pub(super) fn upgrade_availability(tx: &Transaction<'_>) -> Result<()> {
-    let mut settings: Value = record(tx, "external_settings", "settings")?;
-    for agent in settings["agents"].as_array_mut().into_iter().flatten() {
-        agent["availability"] = json!(if agent["enabled"] == true { "enabled" } else { "disabled" });
-    }
-    put(tx, "external_settings", "settings", &settings)?;
-    Ok(())
-}
 fn external_settings(db: &Connection) -> Result<Value> {
     let mut settings: Value = record(db, "external_settings", "settings")?;
     let cache = capability_cache(db)?;
@@ -1054,11 +1022,6 @@ fn steering_target(db: &Connection, id: &str, target: &str, epoch: u64) -> Resul
         return Err(RuntimeError::Conflict("the selected external execution is no longer accepting supplements".into()));
     }
     Ok(t)
-}
-pub(super) fn assign_legacy_principals(tx: &Transaction<'_>) -> Result<()> {
-    tx.execute("UPDATE external_conversations SET body=json_set(body,'$.principalId',(SELECT principal_id FROM threads WHERE id=json_extract(external_conversations.body,'$.parent.threadId'))) WHERE json_type(body,'$.principalId') IS NULL AND json_type(body,'$.parent.threadId')='text'",[])?;
-    tx.execute("UPDATE external_conversations SET body=json_set(body,'$.principalId',(SELECT owner_principal_id FROM catalog_principal_owner WHERE id=1 AND claim_legacy=1)) WHERE json_type(body,'$.principalId') IS NULL",[])?;
-    Ok(())
 }
 /// Called only by the first authenticated-owner legacy-claim transaction, never by
 /// ordinary startup. Explicitly public work created after that claim stays public.

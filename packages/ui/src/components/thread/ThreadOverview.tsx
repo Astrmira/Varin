@@ -31,6 +31,8 @@ import { runFailureMessage } from '@/lib/agent-runtime/runFailure';
 import { useOpenThreadContext } from '@/lib/openThreadContext';
 import { contextPhaseLabels } from '@/lib/contextPresentation';
 import { useThreadProducts, type ThreadProduct } from './useThreadProducts';
+import { useMobileAppActions } from '@/apps/mobileAppContext';
+import { useDirectoryStore } from '@/stores/useDirectoryStore';
 
 type Section = OverviewPeekSection;
 type Props = {
@@ -61,6 +63,9 @@ export function ThreadOverview({ api, identity, sessionKey, snapshot, request, d
   hasComputer, error, recoveryAttention, onAttention, refresh, act, openProcess }: Props) {
   const { t } = useI18n();
   const openThreadContext = useOpenThreadContext();
+  const mobile = useMobileAppActions();
+  const openMobileSurface = mobile?.openContextSurface;
+  const openMobileDetail = mobile?.openConversationDetail;
   const botWorkbench = useWorkbenchProfileId() === VARIN_WORKBENCH_BOT_PROFILE_ID;
   const externalChildren = useExternalAgentStore(state => state.children);
   const open = useWorkOverviewStore(state => state.bySession[sessionKey]?.overview ?? false);
@@ -107,17 +112,23 @@ export function ThreadOverview({ api, identity, sessionKey, snapshot, request, d
     || (failedChildren.length ? failedChildren.map(row => row.child.name || row.child.input.name || row.task).join(' · ')
       : plan.items.find(item => item.status === 'in_progress')?.text || goal?.objective);
   const show = React.useCallback((section: Section) => {
+    if (openMobileSurface) {
+      disclosure(sessionKey, 'compact', false);
+      if (section === 'plan' || section === 'threads' || section === 'computer') { openMobileSurface(section); return; }
+    }
     if (section === 'context') { openThreadContext(identity, workspacePath, undefined, readOnly); return; }
     setDetail(section); setProduct(undefined); setOperationId(undefined); if (section === 'threads') setChildId(undefined); setProductError(undefined);
     setVisited(previous => previous.has(section) ? previous : new Set([...previous, section]));
     disclosure(sessionKey, 'overview', true);
-  }, [disclosure, sessionKey, identity, workspacePath, readOnly, openThreadContext]);
+    openMobileDetail?.(t(titles[section] ?? 'harness.overview.title'));
+  }, [disclosure, sessionKey, identity, workspacePath, readOnly, openThreadContext, openMobileSurface, openMobileDetail, t]);
   React.useEffect(() => { if (request) show(request.section); }, [request, show]);
   const inspectOperation = (id: string) => { show('operations'); setOperationId(id); };
   const inspectProduct = (value: ThreadProduct) => {
     if (value.kind === 'ui') {
       const key = `${sessionKey}:${value.call.id}`;
-      useUIStore.getState().openContextPanelTab(botWorkbench ? BOT_CONVERSATION_PANEL_SCOPE : workspacePath ?? '', { mode: 'ui', targetPath: key, thread: identity, contentRef: value.receipt.ref, label: value.receipt.title, dedupeKey: key });
+      const directory = openMobileSurface ? useDirectoryStore.getState().currentDirectory || workspacePath : workspacePath;
+      useUIStore.getState().openContextPanelTab(botWorkbench ? BOT_CONVERSATION_PANEL_SCOPE : directory ?? '', { mode: 'ui', targetPath: key, thread: identity, contentRef: value.receipt.ref, label: value.receipt.title, dedupeKey: key });
     } else { show('outputs'); setProduct(value); }
   };
   const currentScope = React.useRef(true);
@@ -135,7 +146,7 @@ export function ThreadOverview({ api, identity, sessionKey, snapshot, request, d
   const status = <div className="mb-4 space-y-2">
     <div className="flex items-center gap-2 typography-ui-label font-medium"><span className={cn('size-1.5 shrink-0 rounded-full', attention ? 'bg-status-warning' : run?.state === 'completed' ? 'bg-status-success' : 'bg-primary')} />{t(statusKey)}</div>
     {statusDetail && <p className={cn('min-w-0 pl-3.5 typography-meta text-muted-foreground [overflow-wrap:anywhere]', !attention && 'line-clamp-2')} title={statusDetail}>{statusDetail}</p>}
-    {(question || permission) && <button type="button" className="thread-overview-action typography-meta text-primary" onClick={onAttention}>{t('harness.overview.handleRequest')}<Icon name="external-link" className="size-3.5" /></button>}
+    {(question || permission) && <button type="button" className="thread-overview-action typography-meta text-primary" onClick={() => { if (openMobileSurface) disclosure(sessionKey, 'compact', false); onAttention(); }}>{t('harness.overview.handleRequest')}<Icon name="external-link" className="size-3.5" /></button>}
     {failedChildren.length > 0 && <button type="button" className="thread-overview-action typography-meta" onClick={() => show('threads')}>{t('harness.overview.inspectTasks')}<Icon name="arrow-right-s" className="size-3.5" /></button>}
     {recoveryAttention && <button type="button" className="thread-overview-action typography-meta" onClick={() => show('recovery')}>{t('harness.overview.recovery')}<Icon name="arrow-right-s" className="size-3.5" /></button>}
   </div>;
@@ -162,6 +173,16 @@ export function ThreadOverview({ api, identity, sessionKey, snapshot, request, d
   return <WorkOverviewControl open={open} compactOpen={compact} attention={attention} rows={[]} onSelect={show} status={status}
     onOpenChange={value => { disclosure(sessionKey, 'overview', value); if (value) { setDetail(undefined); setChildId(undefined); } }} onCompactChange={value => disclosure(sessionKey, 'compact', value)}
     detailTitle={detail ? t(detail === 'followups' && botWorkbench ? 'arrangements.title' : titles[detail] ?? 'harness.overview.title') : undefined} onBack={back} headerActions={more}
+    mobileContent={<>
+      {api.plan && <ThreadPlan api={api.plan} identity={identity} readOnly contextRevision={snapshot?.context.checkpoint?.revision}
+        summaryView={{ row: true, onInspect: () => show('plan') }} />}
+      {hasChildren && action('threads', 'node-tree', t('harness.overview.threads'), <span className="text-muted-foreground">{rows.length || undefined}</span>)}
+      {workspacePath && <button type="button" className="thread-overview-action typography-meta" onClick={() => {
+        disclosure(sessionKey, 'compact', false); openMobileSurface?.('git');
+      }}><Icon name="git-branch" className="size-4 shrink-0 text-muted-foreground" /><span className="min-w-0 flex-1 truncate">{t('mobile.menu.changes')}</span>
+        {currentFiles.length > 0 && <span className="text-muted-foreground">{currentFiles.length}</span>}<Icon name="arrow-right-s" className="size-3.5 shrink-0 text-muted-foreground" /></button>}
+      {action('context', 'donut-chart-fill', t('harness.overview.context'), usage ? <span className="text-muted-foreground">{Math.round(usage.percentage)}%</span> : undefined)}
+    </>}
     compactContent={<>{hasPlan && action('plan', 'task', plan.items.find(item => item.status === 'in_progress')?.text ?? t('harness.overview.plan'), plan.total ? <span className="shrink-0 typography-micro text-muted-foreground">{plan.done}/{plan.total}</span> : undefined)}
       {runningChildren.map(row => <button type="button" key={row.child.operation_id} className="thread-overview-action typography-meta" onClick={() => show('threads')}><AgentAvatar identity={row.child.child_thread_id} avatar={row.child.avatar} size={22} /><span className="min-w-0 flex-1 truncate">{row.child.name || row.child.input.name || row.task}</span><ChildState state={row.state} /></button>)}{outputSummary}</>}>
     <ConversationOrganizationDetails reference={{ kind: 'native', id: identity.threadId }} active={open && !compact} />

@@ -130,7 +130,85 @@ presentation parts. `call.output`, like `call.tools`, requires the reviewed Host
 capability and a live invocation. The original completion retains one `{ data, parts }` body; a returned
 JSON object that resembles a media descriptor remains ordinary data. Accepted parts survive
 callback or output-schema failure with the actual failure receipt. Producers cannot author
-storage references, source identity, outcome, effect or stop evidence through this callback.
+storage references, source identity, or executor stop evidence through this callback.
+
+An external write tool can opt into `resultMode: "effect-report"` with `operation: "effect"` and
+`completion: "result"`. Register it with `provideEffectTool` and grant its Host entrypoint
+`runtime.tools`. The callback receives the original `call.operationId`, which can be used to
+derive a provider idempotency key. Return `{ status, data }`, where the tool's `outputSchema`
+describes `data`. Use `applied` for an effect the provider confirms, `rejected` for a definitive
+failure with no write, `partial` for an incomplete write with confirmed effects, and `unknown`
+when the provider may have acted. A timeout after dispatch belongs to `unknown`. Include the
+provider's receipt and identifiers in `data` as available. The Host maps the report to an
+Operation result. Match the tool's declared action to the evidence it can obtain, such as
+handing a message to a provider for delivery.
+Set the package's Varin engine range to include only versions that support this result mode.
+
+### Run an approved effect after the task
+
+Use `provideDeferredEffectTool` for a write that should wait for the original Run to
+succeed. Declare the reviewed Host capability `varin.deferred-effects` and configure the tool:
+
+```json
+{
+  "operation": "effect",
+  "completion": "job",
+  "lifetime": "thread",
+  "resultMode": "effect-report",
+  "afterRun": { "includeReply": true, "credentials": "required" }
+}
+```
+
+Declare the action's own arguments in `inputSchema`, such as a destination or folder.
+Varin exposes these arguments to the model under `input`, with a separate `delivery`
+object for scheduling and content. Schema `title` values label arguments in chat.
+Use `credentials: "none"` when the effect has no Host credential. With
+`credentials: "required"`, the Agent supplies the connection selected through your
+plugin as `delivery.connection`. Varin resolves the exact account and exposes it as
+`call.connection`. Declare the Host credential capability if the callback resolves
+that credential. Its scope permits the selected connection and account.
+
+An omitted `delivery.mode` or `"once"` follows the user's current tool permission
+settings. Declare `confirmation: "always"` if the action itself needs confirmation
+each time. Use `delivery.mode: "rule"` to offer a rule in chat for future successful
+Runs on the current branch. Saving the rule queues no delivery for the originating Run.
+
+The tool call immediately receives a queued Job ID. The SDK callback runs later with the
+same `operationId`, approved arguments, and optional connection identity. When requested,
+`call.reply` contains the final visible assistant response in order. Use
+`call.readAttachment(ref, offset, length)` for its file parts and
+`call.readMedia(ref, chunkIndex)` for its inline media. Continue file reads with
+`nextOffset` until `eof` and read media from chunk zero through `chunkCount - 1`.
+These reads are available during the callback for references in the approved content.
+With `includeReply: false`, the callback receives an empty reply array.
+
+To deliver a specific draft, file, or earlier tool output, opt in with
+`afterRun.artifacts: "selected"`. The Agent passes the existing `item:` and `file:`
+references in `delivery.artifacts`. Varin retains the versions behind those references
+for later Runs. The callback receives them in `call.artifacts`. Files and media use the
+same scoped readers.
+
+Return the same `{ status, data }` report as `provideEffectTool`. The accepted Job resumes
+after a Host restart when dispatch has yet to be claimed. A restart across the dispatch
+boundary yields an unknown result when the original receipt is unavailable. Derive a
+stable provider key from `operationId` wherever the provider supports one.
+
+Opt in with `afterRun.reconcile: true` and pass a fourth, read-only callback to
+`provideDeferredEffectTool(context, declaration, execute, reconcile)`. The user can
+request a status check from the original operation. The callback receives the
+original arguments, `operationId`, connection and receipt data. Query that exact
+provider request. Return `unknown` while evidence is inconclusive; definitive
+evidence refines the original receipt. Return `rejected` only when the service
+confirms there was no write.
+
+Users can stop a rule from its chat card. Each eligible Run gets its own Operation
+while retaining the original account, target and selected artifacts. `includeReply`
+uses the new Run's final reply. Disabling the rule cancels unclaimed actions from
+its earlier revision. A confirmed failed action with no effect can be retried
+from its own receipt. The new attempt keeps the original input and has its own
+Operation ID. Separate provider writes belong in separate Operations so a retry
+can target the one that failed.
+
 Declarations support `completion: result` and independent `completion: job` with an explicit
 `lifetime: thread | environment`. A Job needs a trusted domain adapter that durably accepts the original
 invocation and owns its cancellation/recovery; returned extension JSON cannot create an execution owner

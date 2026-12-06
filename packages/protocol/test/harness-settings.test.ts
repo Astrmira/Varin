@@ -58,13 +58,13 @@ describe("harness settings", () => {
     assert.throws(() => resolveHarnessCodeRetrievalSettings({ decision: "unknown" }), HarnessSettingsValidationError);
   });
 
-  it("lets a workspace add dispatch prompts but not remove a user prompt", () => {
+  it("ignores retired dispatch and worktree preferences in existing settings", () => {
     const merged = mergeHarnessSettings(
       { dispatch: { concurrency: 12, askBefore: { edit: true } } },
-      { dispatch: { concurrency: 12, askBefore: { edit: false, write: true } } },
+      { worktree: { setup: "old commands" } },
     );
-    assert.equal(merged.dispatch.askBefore.edit, true);
-    assert.equal(merged.dispatch.askBefore.write, true);
+    assert.equal(Object.hasOwn(merged, "dispatch"), false);
+    assert.equal(Object.hasOwn(merged, "worktree"), false);
   });
 
   it("keeps user-owned autoOrganize switches independent of project settings", () => {
@@ -166,7 +166,6 @@ describe("harness settings", () => {
     assert.deepEqual(mergeHarnessSettings({}, {}).context, {
       backgroundPreparation: true,
       preparationWaterline: 0.75,
-      compactionRecovery: { enabled: true, streamIdleMs: 120_000, responseWaitMs: 300_000, maxRetries: 1 },
       messageTime: { enabled: true, timeZone: null },
     });
     assert.equal(
@@ -258,9 +257,6 @@ describe("harness settings", () => {
       /between 0 and 1/,
     );
     assert.throws(() => resolveHarnessContextSettings(false), /must be an object/);
-    assert.throws(() => resolveHarnessContextSettings({ compactionRecovery: { streamIdleMs: 0 } }), /streamIdleMs/);
-    assert.throws(() => resolveHarnessContextSettings({ compactionRecovery: { responseWaitMs: -1 } }), /responseWaitMs/);
-    assert.throws(() => resolveHarnessContextSettings({ compactionRecovery: { maxRetries: 1.5 } }), /maxRetries/);
   });
 
   it('defaults message time on while keeping the toggle and named zone user-owned', () => {
@@ -275,12 +271,9 @@ describe("harness settings", () => {
     assert.equal(formatMessageTime('2026-07-01T12:05:06Z', 'America/New_York'), '2026-07-01T08:05:06-04:00 [America/New_York]');
   });
 
-  it("keeps compaction stall recovery user-owned and fills omitted settings", () => {
-    const merged = mergeHarnessSettings({ context: { compactionRecovery: {
-      enabled: false, streamIdleMs: 90_000,
-    } } }, { context: { compactionRecovery: { enabled: true, maxRetries: 9 } } });
-    assert.deepEqual(merged.context.compactionRecovery, {
-      enabled: false, streamIdleMs: 90_000, responseWaitMs: 300_000, maxRetries: 1,
+  it("still resolves context settings beside a malformed retired timer", () => {
+    assert.deepEqual(resolveHarnessContextSettings({ compactionRecovery: { streamIdleMs: 0 }, preparationWaterline: 0.8 }), {
+      backgroundPreparation: true, preparationWaterline: 0.8, messageTime: { enabled: true, timeZone: null },
     });
   });
 
