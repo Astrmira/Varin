@@ -1601,6 +1601,7 @@ export const dict = {
   'mobile.connect.splash.connectingTo': 'Connecting to device:',
   'mobile.connect.error.invalidUrl': 'That server URL is not valid.',
   'mobile.connect.error.unreachable': 'Could not reach that Varin server.',
+  'mobile.connect.error.lanTimeout': 'Local network connection timed out. Check local network access on the computer running Varin.',
   'mobile.connect.error.tls': 'Could not verify the HTTPS connection. Check that the certificate is trusted and covers this address.',
   'mobile.connect.error.endpoint': 'This address did not respond as a Varin Host. Check the address, port, and proxy target.',
   'mobile.connect.error.identity': 'This address no longer points to the saved Host. Check the address or pair the device again.',

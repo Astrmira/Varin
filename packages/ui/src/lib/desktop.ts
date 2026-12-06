@@ -5,6 +5,7 @@ import type {
   VarinDesktopCommandInvocation,
   VarinDesktopCommandResult,
   DesktopKeepAwakeStatus,
+  DesktopLanFirewallBlock,
   DesktopLaunchAtLoginStatus,
   DesktopMinimizeToTrayStatus,
 } from '@varin/application-client';
@@ -755,6 +756,15 @@ export const getDesktopLanAddress = async (): Promise<string | null> => {
     return typeof result === 'string' && result.trim().length > 0 ? result.trim() : null;
   } catch (error) {
     console.warn('Failed to get desktop LAN address', error);
+    return null;
+  }
+};
+
+export const getDesktopLanFirewallBlock = async (address: string): Promise<DesktopLanFirewallBlock | null> => {
+  if (getElectronPlatform() !== 'win32' || !hasDesktopInvoke() || !isDesktopLocalOriginActive()) return null;
+  try {
+    return await invokeDesktop('desktop_find_lan_firewall_block', { address });
+  } catch {
     return null;
   }
 };

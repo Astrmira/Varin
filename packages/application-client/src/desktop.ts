@@ -451,6 +451,8 @@ export interface DesktopCompanionLibrary {
 }
 export type DesktopCompanionLibraryAction = { action: 'list' } | { action: 'download' | 'cancel' | 'remove' | 'select'; id: string };
 
+export type DesktopLanFirewallBlock = { interfaceName: string; suggestPrivateNetwork: boolean };
+
 export interface VarinDesktopCommandMap {
   // --- window/chrome ---
   desktop_start_window_drag: { args: void; result: null };
@@ -502,6 +504,7 @@ export interface VarinDesktopCommandMap {
   desktop_set_keep_awake: { args: { enabled: boolean }; result: DesktopKeepAwakeStatus };
   desktop_get_app_version: { args: void; result: string };
   desktop_get_lan_address: { args: void; result: string | null };
+  desktop_find_lan_firewall_block: { args: { address: string }; result: DesktopLanFirewallBlock | null };
   desktop_set_vibrancy: { args: { enabled: boolean }; result: DesktopVibrancyResult };
   desktop_clear_cache: { args: void; result: null };
   desktop_get_local_host_mode: { args: void; result: DesktopLocalHostMode };
@@ -665,6 +668,7 @@ export const VARIN_DESKTOP_COMMAND_CATALOG = {
   desktop_set_keep_awake: true,
   desktop_get_app_version: true,
   desktop_get_lan_address: true,
+  desktop_find_lan_firewall_block: true,
   desktop_set_vibrancy: true,
   desktop_clear_cache: true,
   desktop_get_local_host_mode: true,

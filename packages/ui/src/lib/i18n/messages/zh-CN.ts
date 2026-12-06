@@ -1581,6 +1581,7 @@ export const dict: Record<I18nKey, string> = {
   'mobile.connect.splash.connectingTo': '正在连接设备：',
   'mobile.connect.error.invalidUrl': '请输入有效的服务器地址。',
   'mobile.connect.error.unreachable': '无法连接到该 Varin 服务器。',
+  'mobile.connect.error.lanTimeout': '局域网连接超时。请在运行 Varin 的电脑上检查局域网访问。',
   'mobile.connect.error.tls': 'HTTPS 验证失败，请检查证书是否受手机信任并覆盖这个地址。',
   'mobile.connect.error.endpoint': '这个地址没有返回 Varin Host 的响应，请检查地址、端口和代理目标。',
   'mobile.connect.error.identity': '这个地址已不指向保存的 Host，请检查地址或重新配对。',

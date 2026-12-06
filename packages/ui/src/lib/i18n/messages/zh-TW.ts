@@ -1398,6 +1398,7 @@ export const dict: Record<I18nKey, string> = {
   'mobile.connect.splash.connectingTo': '正在連線裝置：',
   'mobile.connect.error.invalidUrl': '該伺服器網址無效。',
   'mobile.connect.error.unreachable': '無法連線至該 Varin 伺服器。',
+  'mobile.connect.error.lanTimeout': '區域網路連線逾時。請在執行 Varin 的電腦上檢查區域網路存取。',
   'mobile.connect.error.tls': 'HTTPS 驗證失敗，請確認憑證受手機信任且涵蓋此位址。',
   'mobile.connect.error.endpoint': '此位址未傳回 Varin Host 的回應，請檢查位址、連接埠和代理目標。',
   'mobile.connect.error.identity': '此位址已不指向儲存的 Host，請檢查位址或重新配對。',
