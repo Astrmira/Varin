@@ -41,7 +41,7 @@ import { Icon } from '@/components/icon/Icon';
 import { MarkdownRenderer } from '@/components/chat/MarkdownRenderer';
 import { renderTerminalOutput } from '@/components/chat/message/parts/toolOutput';
 import { ChatThinkingBlock } from '@/components/conversation/ChatThinkingBlock';
-import { CompletedWorkButton } from '@/components/conversation/CompletedWorkButton';
+import { WorkProcessHeading } from '@/components/conversation/WorkProcessParts';
 import { completedWorkSteps, type WorkPartRole } from '@/components/conversation/completedWork';
 import { completedWorkDisclosure } from '@/components/conversation/completedWorkDisclosure';
 import { externalComposerKey, threadHostKey, useThreadStore } from '@/stores/useThreadStore';
@@ -438,7 +438,7 @@ function Messages({ sessionId, items, activeTurn, openFile, receipts, replyHeade
           </ToolDisclosure>
         );
         const body = <>
-          {showButton && receipt && <CompletedWorkButton expanded={expanded} durationMs={receipt.updatedAt - receipt.createdAt}
+          {showButton && receipt && <WorkProcessHeading active={false} count={work.get(first.turnId)?.size ?? 0} expanded={expanded} durationMs={receipt.updatedAt - receipt.createdAt}
             onToggle={() => { choices.setOpen(choiceId, !expanded); updateDisclosure(); }} />}
           {content}
         </>;

@@ -1,8 +1,8 @@
-import type { JsonValue, Operation, ChildTask, DelegatedExecution, StoredMedia } from '@varin/protocol';
+import type { JsonValue, Operation, ChildTask, DelegatedExecution, GenerationMetrics, StoredMedia } from '@varin/protocol';
 
 /** Read-only conversation presentation. Native history remains authoritative. */
 export interface ChatUsage {
-  generation?: import('@varin/protocol').GenerationMetrics;
+  generation?: GenerationMetrics;
   requestId?: string;
   measurement: 'actual' | 'estimated' | 'missing';
   unknownReceipts: number;
@@ -81,6 +81,7 @@ export interface ChatSystemMessage {
 }
 
 export interface ChatAssistantMessage {
+  generation?: Pick<GenerationMetrics, 'startedAtMs' | 'elapsedMs' | 'finished'>;
   runId?: string;
   requestId?: string;
   phase?: 'commentary' | 'final_answer';
@@ -100,6 +101,8 @@ export interface ChatAssistantMessage {
 }
 
 export interface ChatToolResultMessage {
+  /** The visible original call or file observation establishes an absent write target. */
+  fileWriteCreated?: boolean;
   attachments?: import('@varin/protocol').Attachment[];
   /** Retained typed image parts, readable through historyId even after the Operation leaves the snapshot. */
   imageParts?: Array<{ partIndex: number; media: StoredMedia }>;

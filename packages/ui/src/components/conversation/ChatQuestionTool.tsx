@@ -1,9 +1,9 @@
+import { WorkButton, WorkCard, WorkPanel, WorkStep, workCardId } from './WorkProcessParts';
 import React from 'react';
 import { readUserQuestions, userAnswerText, type QuestionAnswer } from '@varin/protocol';
-import { Icon } from '@/components/icon/Icon';
 import { useI18n } from '@/lib/i18n';
 import { useOptionalConversationPresentation } from './ConversationContext';
-import { ToolDisclosure, ToolStatus } from './ToolDisclosure';
+import { ToolStatus } from './ToolDisclosure';
 import { useToolOperation } from './useToolOperation';
 import { toolRecord, toolText } from './toolInvocation';
 import type { ToolViewProps } from './toolViewTypes';
@@ -21,27 +21,38 @@ export function ChatQuestionTool({ call, execution, result, status, generating, 
   const cancelled = operation?.outcome === 'cancelled' || control.cancelled === true || control.status === 'cancelled';
   const waiting = !answered && !cancelled && (operation?.phase === 'waiting' || status === 'waiting' || status === 'background');
   const opened = React.useRef(false);
-  return <section className="conversation-question">
-    <ToolDisclosure id={'question:' + call.id} className="conversation-question-detail" onExpanded={open => {
+  const [showAnswer, setShowAnswer] = React.useState(false);
+  const answer = answered ? questions.map(q => userAnswerText(q, answers.find(value => value.questionId === q.id))).filter(Boolean).join(' · ') || toolText(control.answer) : '';
+  const answerDetails = <div className="conversation-question-content">
+    {questions.map(q => <div key={q.id}><p>{q.question}</p>
+      {answered && <p className="text-muted-foreground">{userAnswerText(q, answers.find(value => value.questionId === q.id)) || (questions.length === 1 ? toolText(control.answer) : t('chat.question.skipped'))}</p>}
+    </div>)}
+    {answered && !questions.length && answer && <p>{answer}</p>}
+    {reader.error && <p role="alert" className="text-destructive">{reader.error} <WorkButton onClick={() => void reader.refresh()}>{t('chat.tools.refresh')}</WorkButton></p>}
+  </div>;
+  if (call.name === 'ask_user' && waiting && id && conversation?.revealQuestion) return null;
+  if (answered || cancelled) {
+    const statusText = t(answered ? 'chat.question.answered' : 'chat.timeline.tools.cancelled');
+    return <WorkCard id={workCardId(call.id)} icon={answered ? 'check' : 'close'}
+      title={answered && answer ? t('chat.workProcess.answer', { answer }) : statusText}
+      status={<WorkButton aria-expanded={showAnswer} onClick={() => {
+        if (!showAnswer && !operation && reader.available) void reader.refresh();
+        setShowAnswer(!showAnswer);
+      }}>{t('chat.workProcess.failureDetails')}</WorkButton>}>
+      {showAnswer && <div className="work-card-body"><WorkPanel raw={details}>{answerDetails}</WorkPanel></div>}
+    </WorkCard>;
+  }
+  return <WorkCard id={workCardId(call.id)} icon="question" tone={waiting ? 'warning' : undefined}
+    title={questions[0]?.question || t('chat.tools.question')}
+    status={<ToolStatus status={status} generating={generating} />}
+    actions={waiting && id && conversation?.revealQuestion ? <WorkButton onClick={() => conversation.revealQuestion?.(id)}>{t('chat.questionCard.inputNeeded')}</WorkButton> : undefined}>
+    <WorkStep id={'question:' + call.id} icon="question" actions={false} raw={details}
+      title={questions[0]?.question || t('chat.tools.question')} meta={questions.length > 1 ? questions.length : undefined}
+      onExpanded={open => {
       if (open && !opened.current && !operation && reader.available) void reader.refresh();
       opened.current = open;
     }}>
-      <summary><Icon name={answered ? 'check' : 'question'} className="size-3.5 shrink-0" />
-        <span className="min-w-0 flex-1">{questions[0]?.question || t(call.name === 'question_status' || answered || cancelled ? 'chat.tools.question' : 'chat.questionCard.inputNeeded')}</span>
-        {questions.length > 1 && <span className="typography-micro text-muted-foreground">{questions.length}</span>}
-        {answered || cancelled ? <span className="typography-micro text-muted-foreground">{t(answered ? 'chat.question.answered' : 'chat.timeline.tools.cancelled')}</span>
-          : !waiting && <ToolStatus status={status} generating={generating} />}
-        <Icon name="arrow-right-s" className="tool-disclosure-chevron size-3.5" />
-      </summary>
-      <div className="conversation-question-content">
-        {questions.map(q => <div key={q.id}><p>{q.question}</p>
-          {answered && <p className="text-muted-foreground">{userAnswerText(q, answers.find(answer => answer.questionId === q.id)) || (questions.length === 1 ? toolText(control.answer) : t('chat.question.skipped'))}</p>}
-        </div>)}
-        {answered && !questions.length && <p>{toolText(control.answer)}</p>}
-        {reader.error && <p role="alert" className="text-destructive">{reader.error} <button type="button" className="tool-text-button" onClick={() => void reader.refresh()}>{t('chat.tools.refresh')}</button></p>}
-        {details}
-      </div>
-    </ToolDisclosure>
-    {waiting && id && conversation?.revealQuestion && <button type="button" className="tool-text-button ml-6" onClick={() => conversation.revealQuestion?.(id)}>{t('chat.questionCard.inputNeeded')}</button>}
-  </section>;
+      {answerDetails}
+    </WorkStep>
+  </WorkCard>;
 }

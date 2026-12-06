@@ -19,8 +19,43 @@ test('choosing a model in a fresh conversation preserves the draft and sends wit
   await expect(page.getByText(/Thread request failed|conversation state changed/i)).toHaveCount(0);
 
   await send(page).click();
-  await expect(page.getByText('Reply from the selected model.', { exact: true })).toBeVisible({ timeout: 30_000 });
+  await expect(page.locator('[data-conversation-message-role="assistant"]').getByText('Reply from the selected model.', { exact: true })).toBeVisible({ timeout: 30_000 });
   expect(requests).toEqual(['fixture-alternate']);
+});
+
+test('a question stays outside the work rail and turns into an answer receipt', async ({ page, product }) => {
+  const prompt = 'Ask me about the export format';
+  product.provider.respond(prompt, ({ input, event }) => {
+    if (input.messages.some(message => message.role === 'tool')) {
+      event({ content: 'I will use Markdown.' });
+      return;
+    }
+    event({ tool_calls: [{ index: 0, id: 'browser-question', type: 'function', function: {
+      name: 'ask_user', arguments: JSON.stringify({ questions: [{
+        id: 'format', question: 'Which export format?', required: true,
+        options: [{ id: 'md', label: 'Markdown' }, { id: 'html', label: 'HTML' }],
+      }] }),
+    } }] });
+    return 'tool_calls';
+  });
+  await page.goto(product.url);
+  await composer(page).fill(prompt);
+  await send(page).click();
+
+  const question = page.getByRole('region', { name: 'Input needed' });
+  await expect(question).toBeVisible();
+  await expect(question).toContainText('Which export format?');
+  await expect(page.locator('.work-rail').getByRole('radio')).toHaveCount(0);
+  const work = page.locator('.work-process-heading[aria-expanded="true"]');
+  const returnToBottom = page.getByRole('button', { name: /^(Scroll to bottom|New reply)$/ });
+  await expect(returnToBottom).toBeHidden();
+  await work.click();
+  await expect(page.locator('.work-process-heading')).toHaveAttribute('aria-expanded', 'false');
+  await expect(returnToBottom).toBeHidden();
+  await question.getByRole('radio', { name: 'Markdown' }).check();
+  await question.getByRole('button', { name: 'Submit', exact: true }).click();
+  await expect(page.getByText('You chose Markdown', { exact: true })).toBeVisible();
+  await expect(question).toHaveCount(0);
 });
 
 test('a streamed reply follows the viewport again after a reader deliberately returns', async ({ page, product }) => {

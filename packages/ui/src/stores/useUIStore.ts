@@ -1015,7 +1015,7 @@ export const useUIStore = create<UIStore>()(
         chatContentWidth: DEFAULT_CHAT_CONTENT_WIDTH,
         codeBlockLineWrap: true,
         showToolFileIcons: true,
-        showTurnChangedFiles: false,
+        showTurnChangedFiles: true,
         showExpandedBashTools: false,
         showExpandedEditTools: false,
         timeFormatPreference: 'auto',

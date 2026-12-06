@@ -8,8 +8,10 @@ export function ChatPlanSteps({ items }: { items: readonly (TodoItem & { id?: st
   if (!items.length) return null;
   return <ol className="tool-plan-steps">
     {items.map((item, index) => <li key={item.id ?? index}>
-      <Icon name={item.status === 'completed' ? 'check' : item.status === 'in_progress'
-        ? 'loader-4' : item.status === 'blocked' ? 'error-warning' : 'checkbox-blank-circle-fill'} className="size-3.5 shrink-0" />
+      <span className="work-plan-mark" data-state={item.status} aria-hidden="true">
+        {item.status === 'completed' && <Icon name="check" className="size-3" />}
+        {item.status === 'blocked' && <Icon name="error-warning" className="size-3" />}
+      </span>
       <span>{item.text}</span>
       <span className="typography-micro text-muted-foreground">{toolValueLabel(item.status, t)}</span>
     </li>)}

@@ -15,7 +15,7 @@ import { ReferenceNavigationContext, type ReferenceNavigation } from './Referenc
 import { bindRenderedMarkdownSource } from '@/components/chat/markdown/sourceBlocks';
 import type { ChatSessionEntry } from './types';
 import type { ChatTimelineBlock } from './chatTimelineBlocks';
-import { ToolDisclosure } from './ToolDisclosure';
+import { WorkStep } from './WorkProcessParts';
 
 type ViewportProps = LegendListProps<ChatTimelineBlock>;
 const viewport = vi.hoisted(() => ({
@@ -241,9 +241,9 @@ it('opens only the owning folded tool group before revealing its exact quoted ca
   const highlight = vi.fn(() => ({ cancel() {} }) as Animation);
   viewport.nodes = <article data-conversation-entry-id={entry.id}>
     <div data-chat-tool-call-ids={JSON.stringify(calls.map(call => call.id))}>
-      <ToolDisclosure id="group:first-call"><summary>Read two files</summary>
+      <WorkStep id="group:first-call" icon="file-text" title="Read two files">
         {calls.map(call => <div key={call.id} data-chat-tool-call-id={call.id}><p ref={node => { if (node && call.id === 'quoted-call') node.animate = highlight; }}>{call.id}</p></div>)}
-      </ToolDisclosure>
+      </WorkStep>
     </div>
     <details data-conversation-tool-disclosure="unrelated"><summary>Other calls</summary></details>
   </article>;
@@ -252,12 +252,7 @@ it('opens only the owning folded tool group before revealing its exact quoted ca
       timestamp: '', type: 'run_usage', outcome: 'completed', usages: [] }]} toolExecutions={{}} />
   </ReferenceNavigationContext.Provider>));
   expect(mount.querySelector('[data-chat-tool-call-id="quoted-call"]')).toBeNull();
-  const disclosure = mount.querySelector<HTMLDetailsElement>('[data-conversation-tool-disclosure="group:first-call"]')!;
-  // linkedom has no native details toggle. Supply that platform event while the
-  // real ToolDisclosure still owns the lazy child mount and expansion state.
-  Object.defineProperty(disclosure, 'open', { configurable: true, get() { return this.hasAttribute('open'); }, set(value: boolean) {
-    this.toggleAttribute('open', value); this.dispatchEvent(new window.Event('toggle'));
-  } });
+  const disclosure = mount.querySelector('[data-conversation-tool-disclosure="group:first-call"] .work-row-hit')!;
   let located: Promise<void>;
   expect(viewport.props?.data?.some(row => row.kind === 'work-header')).toBe(true);
   expect(viewport.props?.data?.some(row => row.kind === 'work-part')).toBe(false);
@@ -266,7 +261,7 @@ it('opens only the owning folded tool group before revealing its exact quoted ca
   await act(async () => frame());
   frame();
   await act(async () => await located!);
-  expect(disclosure.open).toBe(true);
+  expect(disclosure.getAttribute('aria-expanded')).toBe('true');
   expect(mount.querySelector('[data-chat-tool-call-id="quoted-call"]')?.textContent).toBe('quoted-call');
   expect(highlight).toHaveBeenCalledOnce();
   expect(mount.querySelector('[data-conversation-tool-disclosure="unrelated"]')?.hasAttribute('open')).toBe(false);

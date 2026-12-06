@@ -1,3 +1,4 @@
+import { ChatRunFailureCard } from '@/components/conversation/ChatRunFailureCard';
 import { retainParkingObservations } from '@varin/application-client';
 import { shareSnapshot } from '@/lib/agent-runtime/structural-sharing';
 import { ThreadStreamingStore } from '@/lib/agent-runtime/thread-streaming-store';
@@ -646,10 +647,6 @@ export function ThreadConversation({ api, identity, onBranchCreated, initialWork
       <span className="min-w-0 flex-1 break-words">{recoveryAttention}</span>
       <Button variant="ghost" size="sm" onClick={() => showOverview('recovery')}>{t('chat.recovery.inspect')}</Button>
     </div>}
-    {run?.state === 'failed' && <div role="alert" aria-label="Run failed" className="mx-auto w-full max-w-3xl px-4 py-2 text-sm text-destructive">
-      <p>{t('harness.threads.state.failed')}</p>
-      {runFailure && <p className="break-words">{runFailureMessage(runFailure, t)}</p>}
-    </div>}
     {run?.state === 'cancelled' && <p role="status" aria-label="Run cancelled" className="mx-auto w-full max-w-3xl px-4 py-2 text-sm text-muted-foreground">{t('harness.threads.state.cancelled')}</p>}
     <div className={cn('relative flex min-h-0 flex-1', empty && 'hidden')}>
     {snapshot && loadError && <p role="alert" className="mx-auto w-full max-w-3xl break-words px-4 py-2 text-sm text-destructive">{loadError}</p>}
@@ -671,7 +668,16 @@ export function ThreadConversation({ api, identity, onBranchCreated, initialWork
       onQuestion={operationId => { setQuestionOperation(operationId); setQuestionReveal(value => value + 1); }}
       onFork={!readOnly && snapshot && !history.connecting && !pending && onBranchCreated ? id => void forkFrom(id) : undefined}
       onRecover={!readOnly && !history.connecting && !pending && !active && snapshot ? id => { showOverview('recovery'); void recovery.recover(id); } : undefined}
-      footer={<>{preparingExecution && <div role="status" className="mx-auto w-full max-w-3xl space-y-2 px-4 py-4">
+      footer={<>
+      {run?.state === 'failed' && <ChatRunFailureCard label={t('chat.workProcess.failed')}
+        message={runFailure ? runFailureMessage(runFailure, t) : t('harness.threads.state.failed')}
+        detail={runFailure ? [runFailure.code, runFailure.toolName, runFailure.providerRequestId].filter(Boolean).join(' · ') : undefined}
+        retry={!readOnly && !pending && launch?.startable && launch.requires_rebind && launch.preparation_failure ? () => void act(() => api.retryPreparation(run.id)) : undefined} />}
+    {snapshot && !readOnly && <ThreadQuestions key={draftKey} scopeKey={draftKey} revealKey={questionReveal} revealOperationId={questionOperation} operations={snapshot.operations}
+      enabled={operation => !history.connecting && canRespondToQuestion(operation, { run, launch: snapshot.launch })}
+      onRead={operation => api.operation(operation.id)} onCancel={operation => api.cancelOperation(operation.id)}
+      onAnswer={(operation, answers) => api.answerQuestion({ ...identity, operationId: operation.id, answers })} />}
+      {preparingExecution && <div role="status" className="mx-auto w-full max-w-3xl space-y-2 px-4 py-4">
         <div className="flex items-center gap-3 text-sm"><span>{preparingExecution.name ?? loadingTitle}</span><ChildState state={preparingExecution.state} /></div>
         <ChildPreparation progress={preparingExecution.preparation ?? { phase: 'source' }} />
       </div>}<div ref={permissions}>{snapshot?.operations.filter(operation => operation.id !== pause?.action_id).map(operation => <div key={operation.id} className="mx-auto max-w-3xl">
@@ -692,10 +698,6 @@ export function ThreadConversation({ api, identity, onBranchCreated, initialWork
     </div>
     {empty && <div className="min-h-6 flex-1" />}
     {!readOnly && <div className="thread-composer-stack shrink-0 space-y-5 pb-4">
-    {snapshot && <ThreadQuestions key={draftKey} scopeKey={draftKey} revealKey={questionReveal} revealOperationId={questionOperation} operations={snapshot.operations}
-      enabled={operation => !history.connecting && canRespondToQuestion(operation, { run, launch: snapshot.launch })}
-      onRead={operation => api.operation(operation.id)} onCancel={operation => api.cancelOperation(operation.id)}
-      onAnswer={(operation, answers) => api.answerQuestion({ ...identity, operationId: operation.id, answers })} />}
     {/* A send moves the title and starters out while the composer docks; loading history removes them at once. */}
     <Departure present={empty} animated={sendDeparts} exit="rise" className="chat-input-column flex flex-col items-center gap-5 pb-1 text-center">{emptyHero?.visual ?? <VarinLogo width={24} height={24} decorative className="text-muted-foreground" />}<h1 className="text-2xl font-medium tracking-tight text-foreground md:text-3xl">{emptyHero?.title ?? (emptyWorkspacePath ? t('chat.emptyState.draftTitleWithProject', { project: formatDirectoryName(emptyWorkspacePath) }) : t('chat.emptyState.draftTitle'))}</h1></Departure>
     {!botSurface && snapshot && <ThreadWorkStrips key={`${host}:${identity.threadId}:${identity.branchId}`} api={api} identity={identity} goals={snapshot.goals} followups={snapshot.followups} pending={pending} act={act} onGoal={() => showOverview('goals')} onFollowups={() => showOverview('followups')} />}
@@ -900,7 +902,7 @@ export function ThreadConversation({ api, identity, onBranchCreated, initialWork
         {run && pause && <Button type="button" variant="outline" disabled={pending || run.cancel_requested} onClick={() => void act(() => api.resume(run.id, pause.wait_id))}>{t('chat.run.resume')}</Button>}
         {active && run && policyUpdate && policyIncompatible && <Button type="button" variant="outline" disabled={pending || run.cancel_requested} onClick={() => void act(() => api.restartPolicy(identity, run.id, policyUpdate.selection_id))}>Restart strategy state</Button>}
         {active && run && policyUpdate && policyUpdatePending && <Button type="button" variant="ghost" disabled={pending || run.cancel_requested} onClick={() => void act(() => api.cancelPolicyUpdate(identity, run.id, policyUpdate.selection_id))}>Cancel strategy update</Button>}
-        {run && launch?.startable && launch.requires_rebind && launch.preparation_failure && !pause && <Button type="button" variant="ghost" disabled={pending} onClick={() => void act(() => api.retryPreparation(run.id))}>{t('chat.run.retryPreparation')}</Button>}
+        {run && run.state !== 'failed' && launch?.startable && launch.requires_rebind && launch.preparation_failure && !pause && <Button type="button" variant="ghost" disabled={pending} onClick={() => void act(() => api.retryPreparation(run.id))}>{t('chat.run.retryPreparation')}</Button>}
       </div>
     </form>}
     {!botSurface && <Departure present={empty} animated={sendDeparts} exit="sink" stagger=".varin-draft-starters > *" className="conversation-starters"><DraftPresetChips cwd={workspacePath ?? initialWorkspacePath} sessionId={identity.threadId} className="varin-draft-starters"

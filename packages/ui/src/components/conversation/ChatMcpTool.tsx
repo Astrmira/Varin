@@ -1,3 +1,4 @@
+import { ToolStep, WorkButton } from './WorkProcessParts';
 import React from 'react';
 import { Icon } from '@/components/icon/Icon';
 import { MarkdownRenderer } from '@/components/chat/MarkdownRenderer';
@@ -5,7 +6,7 @@ import { JsonSummaryView } from '@/components/chat/message/parts/JsonSummaryView
 import { useI18n, type I18nKey } from '@/lib/i18n';
 import { ThreadOutput } from '../thread/ThreadMedia';
 import { canCancelOperation } from '../thread/threadOperations';
-import { ToolDisclosure, ToolStatus } from './ToolDisclosure';
+import { ToolDisclosure } from './ToolDisclosure';
 import { ToolResultNotice } from './ChatResourceTools';
 import { SourceLink } from './ChatSourceTools';
 import { useOptionalConversationPresentation } from './ConversationContext';
@@ -25,11 +26,12 @@ const operations: Record<string, I18nKey> = {
 const list = (value: unknown) => Array.isArray(value) ? value.map(toolRecord) : [];
 
 function McpObjects({ value, id }: { value: unknown; id: string }) {
+  const { t } = useI18n();
   const data = toolRecord(value);
   const title = toolText(data.title) || toolText(data.name), url = toolText(data.html_url) || toolText(data.url);
   if (title && (url || typeof data.body === 'string' || typeof data.description === 'string')) return <article className="tool-mcp-object">
     <SourceLink url={url}>{title}</SourceLink>
-    {typeof data.state === 'string' && <p className="typography-micro text-muted-foreground">{data.state}{typeof data.number === 'number' ? ' · #' + data.number : ''}</p>}
+    {typeof data.state === 'string' && <p className="typography-micro text-muted-foreground">{toolValueLabel(data.state, t)}{typeof data.number === 'number' ? ' · #' + data.number : ''}</p>}
     {typeof data.description === 'string' && <p className="tool-source-snippet">{data.description}</p>}
     {typeof data.body === 'string' && <MarkdownRenderer content={data.body} messageId={id} variant="tool" enableFileReferences={false} />}
   </article>;
@@ -41,7 +43,7 @@ export function ChatMcpTool({ call, execution, result, status, generating, outpu
   const args = toolRecord(call.arguments), data = toolRecord(result?.details ?? execution?.result);
   const source = call.name.startsWith('mcp__') ? call.name.slice(5).split('__') : [];
   const server = toolText(args.server) || source[0] || 'MCP';
-  const name = toolText(args.tool) || source.slice(1).join('__') || (operations[call.name] ? t(operations[call.name]!) : call.name);
+  const name = toolText(args.tool) || source.slice(1).join('__') || (operations[call.name] ? t(operations[call.name]!) : t('chat.workProcess.tool'));
   const operationId = toolText(data.operationId) || toolText(args.operationId) || invocationOperationId(call, execution);
   const control = useToolOperation(operationId, execution?.operation);
   const operation = control.operation, job = operation?.host_job?.mcpTask, task = job?.task ?? toolRecord(data.task);
@@ -51,8 +53,7 @@ export function ChatMcpTool({ call, execution, result, status, generating, outpu
   const resources = list(data.resources ?? data.resourceTemplates), prompts = list(data.prompts), tools = list(data.tools), contents = list(data.contents);
   const retained = operation?.host_job?.mcpTaskResult;
   const showControl = Boolean(subscription || hasTask || call.name === 'mcp_start_task' || call.name === 'mcp_subscribe_resource');
-  return <section className="tool-mcp-result">
-    <div className="tool-service-byline"><Icon name="plug" className="size-3.5 shrink-0" /><ToolHeadingText label={server + ' · ' + name} subject={toolSubject(call, data, t)} />{status !== 'success' && <ToolStatus status={status} generating={generating} />}</div>
+  return <ToolStep id={'tool:' + call.id} raw={details} className="tool-mcp-result" icon={'plug'} status={status} title={<ToolHeadingText label={server + ' · ' + name} subject={toolSubject(call, data, t)} />}>
     {call.name === 'mcp_discover' && data.servers !== undefined && <ToolDisclosure id={'mcp-servers:' + call.id} className="tool-document-text" initiallyExpanded><summary className="typography-meta">{t('chat.tools.discoverService')}</summary><JsonSummaryView data={data.servers} /></ToolDisclosure>}
     {call.name === 'mcp_discover' && Array.isArray(data.services) && data.services.length > 0 && <ToolDisclosure id={'mcp-services:' + call.id} className="tool-document-text"><summary className="typography-meta">{t('chat.tools.serviceResources')}</summary><JsonSummaryView data={data.services} /></ToolDisclosure>}
     {hasTask && <div className="tool-remote-task"><div className="flex flex-wrap items-center gap-2 typography-meta"><Icon name={stopped || ['completed','failed','cancelled'].includes(String(task.status)) ? task.status === 'completed' ? 'check' : 'stop' : cancelling ? 'time' : 'loader-4'} className={task.status === 'working' && !cancelling ? 'size-3.5 animate-spin motion-reduce:animate-none' : 'size-3.5'} />
@@ -73,9 +74,9 @@ export function ChatMcpTool({ call, execution, result, status, generating, outpu
     {data.isError === true && <p role="alert" className="typography-meta text-destructive">{t('chat.tools.remoteFailure')}</p>}
     {retained && conversation && <ThreadOutput api={conversation.api} identity={conversation.identity} holder={{ kind: 'operation', operationId: operation!.id, output: 'mcp_task_result' }} output={retained} messageId={call.id + ':retained'} />}
     {output}
-    {showControl && control.available && <div className="tool-inline-actions"><button type="button" disabled={control.busy} onClick={() => void control.refresh()}>{t('chat.tools.refresh')}</button>
-      {operation && !control.readOnly && canCancelOperation(operation) && <button type="button" disabled={control.busy || cancelling} onClick={() => void control.cancel()}>{t(subscription ? 'chat.tools.stopResourceObservation' : 'chat.tools.requestRemoteCancel')}</button>}</div>}
+    {showControl && control.available && <div className="work-panel-actions"><WorkButton disabled={control.busy} onClick={() => void control.refresh()}>{t('chat.tools.refresh')}</WorkButton>
+      {operation && !control.readOnly && canCancelOperation(operation) && <WorkButton disabled={control.busy || cancelling} onClick={() => void control.cancel()}>{t(subscription ? 'chat.tools.stopResourceObservation' : 'chat.tools.requestRemoteCancel')}</WorkButton>}</div>}
     {control.error && <p role="alert" className="typography-meta text-destructive">{control.error}</p>}
-    <ToolResultNotice data={data} status={status} />{details}
-  </section>;
+    <ToolResultNotice data={data} status={status} />
+  </ToolStep>;
 }

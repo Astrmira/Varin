@@ -1,3 +1,4 @@
+import { WorkButton, WorkCard, WorkStep, workCardId } from './WorkProcessParts';
 import React from 'react';
 import type { DelegatedExecution } from '@varin/protocol';
 import { getRuntimeEndpointGeneration } from '@varin/application-client';
@@ -8,7 +9,7 @@ import { useThreadStore } from '@/stores/useThreadStore';
 import { openCollaborationMember } from '@/lib/openCollaborationMember';
 import { MarkdownRenderer } from '@/components/chat/MarkdownRenderer';
 import { useOptionalConversationPresentation } from './ConversationContext';
-import { ToolDisclosure, ToolStatus } from './ToolDisclosure';
+import { ToolStatus } from './ToolDisclosure';
 import { ChildPreparation, ChildState, ChildFileResult } from './childPresentation';
 import { ThreadChildReport } from '../thread/ThreadChildReport';
 import { ThreadIntegrationPanel } from '../thread/ThreadIntegrationPanel';
@@ -19,7 +20,16 @@ import { useExternalAgents, useExternalAgentStore } from '@/stores/useExternalAg
 import { ExternalDelegationMessage } from '../thread/ExternalDelegates';
 import { ChildNavigationContext } from './childNavigation';
 
-export function ChatDelegation({ call, execution, result, status, generating, output, details }: ToolViewProps) {
+export const DelegationBatchContext = React.createContext(false);
+
+export function ChatDelegation(props: ToolViewProps) {
+  const batched = React.useContext(DelegationBatchContext);
+  const { t } = useI18n();
+  return batched ? <DelegationMember {...props} /> : <WorkCard id={workCardId(props.call.id)} icon="ai-agent"
+    title={t('chat.workProcess.delegated', { count: 1 })}><div className="work-card-body"><DelegationMember {...props} /></div></WorkCard>;
+}
+
+function DelegationMember({ call, execution, result, status, generating, output, details }: ToolViewProps) {
   const { t } = useI18n();
   const conversation = useOptionalConversationPresentation();
   const args = toolRecord(call.arguments), receipt = toolRecord(result?.details ?? execution?.result);
@@ -81,35 +91,29 @@ export function ChatDelegation({ call, execution, result, status, generating, ou
   if (external) return <ExternalDelegationMessage child={external} />;
   const memberState = childState ? <ChildState state={(stopping || exact?.cancel_requested || execution?.operation?.cancel_requested) && active ? 'stopping' : childState} />
     : <ToolStatus status={status} generating={generating} stopped={stopping && Boolean(active)} />;
-  return <ToolDisclosure id={'tool:' + call.id} className="tool-delegation group" onExpanded={setExpanded}>
-    <summary className="tool-member-line" data-arrive={arrives || undefined}>
-      {threadId ? <AgentAvatar identity={threadId} avatar={child?.avatar ?? exact?.avatar ?? execution?.agent?.avatar ?? savedAvatar} size={23} {...(leadsTask ? { role: 'lead' as const } : {})} />
-        : <Icon name="ai-agent" className="size-4 text-muted-foreground" />}
-      <span className="typography-meta font-medium truncate">{name}</span>
-      <span className="tool-member-purpose typography-micro text-muted-foreground" title={task}>{task}</span>
-      {childNavigation && threadId && branchId && conversation ? <span className="tool-member-open">
-        <span data-now="">{memberState}</span>
-        {/* The status gives way to where the member opens; a press goes there instead of unfolding the row. */}
-        <button type="button" data-go="" onClick={event => { event.preventDefault(); event.stopPropagation(); open(); }}>{childNavigation.label}<Icon name="external-link" className="size-3" /></button>
-      </span> : memberState}
-      <Icon name="arrow-right-s" className="tool-disclosure-chevron size-3.5" />
-    </summary>
-    <div className="tool-member-detail">
-      <p className="whitespace-pre-wrap break-words typography-meta">{task}</p>
+  const activity = execution?.child?.activity?.reason;
+  return <WorkStep id={'tool:' + call.id} className="work-member" icon="ai-agent" onExpanded={setExpanded} raw={details}
+    title={<span className="work-member-main" data-arrive={arrives || undefined}>
+      <AgentAvatar identity={threadId || name} avatar={child?.avatar ?? exact?.avatar ?? execution?.agent?.avatar ?? savedAvatar} size={28}
+        {...(leadsTask ? { role: 'lead' as const } : {})} />
+      <span className="work-member-label"><strong className="truncate">{name}</strong>
+        {task && <span className="truncate typography-micro text-muted-foreground" title={task}>{task}</span>}</span>
+    </span>}
+    meta={memberState} below={active && activity ? <p className="work-member-note">{activity}</p>
+      : report?.detail ? <p className="work-member-note">{report.detail.split(/\r?\n/, 1)[0]}</p> : undefined}>
+    <div className="space-y-2">
       {exact?.preparation && childState === 'preparing' && <ChildPreparation progress={exact.preparation} />}
-      {execution?.child?.activity?.reason && <p role="status" className="typography-meta text-destructive">{execution.child.activity.reason}</p>}
-      <div className="tool-inline-actions">
-        {threadId && branchId && conversation && <button type="button" onClick={open}>{t('chat.tools.viewConversation')} <Icon name="external-link" className="size-3" /></button>}
-        {active && !conversation?.readOnly && <button type="button" disabled={stopping || execution?.operation?.cancel_requested} onClick={() => void cancel()}>{t(stopping || execution?.operation?.cancel_requested ? 'chat.children.stopping' : 'chat.tools.stopTask')}</button>}
+      <div className="work-panel-actions">
+        {threadId && branchId && conversation && <WorkButton onClick={open}>{childNavigation?.label || t('chat.tools.viewConversation')} <Icon name="external-link" className="size-3" /></WorkButton>}
+        {active && !conversation?.readOnly && <WorkButton disabled={stopping || execution?.operation?.cancel_requested} onClick={() => void cancel()}>{t(stopping || execution?.operation?.cancel_requested ? 'chat.children.stopping' : 'chat.tools.stopTask')}</WorkButton>}
       </div>
-      {error && <p role="alert" className="typography-meta text-destructive">{error} <button type="button" onClick={() => setRetry(value => value + 1)}>{t('chat.script.retry')}</button></p>}
+      {error && <p role="alert" className="typography-meta text-destructive">{error} <WorkButton onClick={() => setRetry(value => value + 1)}>{t('chat.script.retry')}</WorkButton></p>}
       {report?.detail && <MarkdownRenderer content={report.detail} messageId={call.id + ':report'} />}
       {operationId && conversation && report?.history_ids.map(itemId => <ThreadChildReport key={itemId}
         api={conversation.api} identity={conversation.identity} operationId={operationId} executionId={exact?.execution_id} itemId={itemId} />)}
       {exact && (exact.code_result.kind !== 'pending' || childState === 'settling') && <ChildFileResult result={exact.code_result} />}
       {exact && conversation && <ThreadIntegrationPanel api={conversation.api} identity={conversation.identity} execution={exact} />}
       {(status === 'error' || status === 'unknown' || status === 'cancelled') && output}
-      {details}
     </div>
-  </ToolDisclosure>;
+  </WorkStep>;
 }

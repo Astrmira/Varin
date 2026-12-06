@@ -1,6 +1,7 @@
+import { WorkCard, WorkPanel, WorkButton, workCardId } from '@/components/conversation/WorkProcessParts';
+import { toolStepName } from '@/components/conversation/toolLabels';
 import React from 'react';
 import type { Operation } from '@varin/protocol';
-import { Button } from '@/components/ui/button';
 import { Icon } from '@/components/icon/Icon';
 import { useI18n } from '@/lib/i18n';
 import { deliveryReview, savedDelivery } from './threadOperations';
@@ -44,11 +45,12 @@ export function ThreadPermission({ operation, enabled, onDecide, onRevise, saved
   const permission = receipt && (!original || receipt.id === original.id) ? receipt.permission : original;
   const call = record(permission?.call), scope = record(permission?.scope), persistent = record(scope?.persistent);
   const saved = savedDelivery(operation);
-  if (saved) return <section className="thread-permission" aria-label={t('thread.delivery.saved')}>
-    <h3 className="flex items-center gap-2"><Icon name="check" className="size-3.5" />{t('thread.delivery.saved')}</h3>
+  if (saved) return <WorkCard icon="check" title={t('thread.delivery.saved')} id={workCardId(operation.id)}>
+    <div className="work-card-body">
     <DeliveryPreview review={saved} />
     {savedControls}
-  </section>;
+    </div>
+  </WorkCard>;
   if (!permission || !call || !scope || typeof permission.id !== 'string') return null;
   const delivery = deliveryReview(scope.delivery), rule = delivery?.mode === 'rule';
   if (rule && operation.phase === 'terminal' && permission.decision === 'deny') return null;
@@ -68,13 +70,19 @@ export function ThreadPermission({ operation, enabled, onDecide, onRevise, saved
       if (mounted.current && active.current === id) setError(failure instanceof Error ? failure.message : String(failure));
     } finally { busy.current = false; if (mounted.current && active.current === id) setPending(false); }
   };
-  const tool = String(persistent?.tool ?? call.name), args = record(call.arguments);
+  const tool = toolStepName(String(persistent?.tool ?? call.name), t), args = record(call.arguments);
   const onceOnly = scope.confirmation === 'always';
   const targets = Array.isArray(persistent?.targets) ? persistent.targets.map(record).filter((target): target is Record<string, unknown> => target !== null) : [];
   const subject = typeof args?.path === 'string' ? args.path : typeof args?.url === 'string' ? args.url : '';
   const title = t(rule ? 'thread.delivery.proposal' : 'chat.permission.title');
-  return <section aria-label={title} className="thread-permission">
-    <h3>{title}</h3>
+  const actions = permission.decision === null ? <>
+      <WorkButton variant="default" disabled={!ready || pending} onClick={() => void choose('allow_once')}>{t(rule ? 'thread.delivery.save' : 'chat.permission.once')}</WorkButton>
+      {!onceOnly && <WorkButton disabled={!ready || pending || persistent?.available !== true} onClick={() => void choose('allow_always')}>{t('chat.permission.always')}</WorkButton>}
+      <WorkButton disabled={!ready || pending} onClick={() => void choose('deny')}>{t(rule ? 'thread.delivery.edit' : 'chat.permission.deny')}</WorkButton>
+      {pending && <Icon name="loader-4" className="size-3.5 animate-spin motion-reduce:animate-none" />}
+    </> : undefined;
+  return <WorkCard id={workCardId(operation.id)} icon="shield-check" title={title} label={title} tone={permission.decision === null ? 'warning' : undefined} actions={actions}>
+    <div className="work-card-body">
     {delivery ? <DeliveryPreview review={delivery} /> : <>
     <p className="thread-permission-subject">{tool}{subject && <> · {subject}</>}</p>
     {persistent && <p className="thread-permission-scope">{persistent.scope === 'targets' ? t('chat.permission.targetScope') : t('chat.permission.scope', { tool })}</p>}
@@ -88,9 +96,8 @@ export function ThreadPermission({ operation, enabled, onDecide, onRevise, saved
         <dd className="whitespace-pre-wrap break-words">{typeof value === 'string' ? value : JSON.stringify(value, null, 2)}</dd>
       </div>)}</dl>
     </div>}
-    <details className="thread-permission-details"><summary>{t('chat.permission.details')}</summary>
-      <p>{String(scope.reason)}</p><pre>{JSON.stringify({ arguments: call.arguments, scope, actor: permission.actor }, null, 2)}</pre>
-    </details>
+    <WorkPanel raw={<div className="work-raw"><p>{String(scope.reason)}</p>
+      <pre>{JSON.stringify({ arguments: call.arguments, scope, actor: permission.actor }, null, 2)}</pre></div>} />
     </>}
     {persistent?.available === false && permission.decision === null && <p className="text-status-warning typography-meta">{t('chat.permission.unavailable')}</p>}
     {error && <p role="alert" className="typography-meta text-destructive break-words">{error.includes('permission_persisted_') ? t('chat.permission.savedUnconfirmed') : error}</p>}
@@ -100,11 +107,7 @@ export function ThreadPermission({ operation, enabled, onDecide, onRevise, saved
         : rule ? operation.phase === 'terminal' ? 'thread.effectRule.error' : 'thread.delivery.saving'
           : permission.persisted_rule ? 'chat.permission.saved' : 'chat.permission.allowed')}</span>
       {Boolean(permission.persisted_rule) && <p>{t('chat.permission.revokeHint')}</p>}
-    </div> : <div className="thread-permission-actions">
-      <Button size="sm" disabled={!ready || pending} onClick={() => void choose('allow_once')}>{t(rule ? 'thread.delivery.save' : 'chat.permission.once')}</Button>
-      {!onceOnly && <Button size="sm" variant="outline" disabled={!ready || pending || persistent?.available !== true} onClick={() => void choose('allow_always')}>{t('chat.permission.always')}</Button>}
-      <Button size="sm" variant="ghost" disabled={!ready || pending} onClick={() => void choose('deny')}>{t(rule ? 'thread.delivery.edit' : 'chat.permission.deny')}</Button>
-      {pending && <Icon name="loader-4" className="size-3.5 animate-spin motion-reduce:animate-none" />}
-    </div>}
-  </section>;
+    </div> : null}
+    </div>
+  </WorkCard>;
 }

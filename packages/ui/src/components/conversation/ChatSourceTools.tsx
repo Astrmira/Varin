@@ -1,9 +1,11 @@
+import { ToolStep, WorkButton } from './WorkProcessParts';
+import { toolValueLabel } from './toolLabels';
 import React from 'react';
 import { Icon } from '@/components/icon/Icon';
 import { MarkdownRenderer } from '@/components/chat/MarkdownRenderer';
 import { isExternalHttpUrl, openExternalUrl } from '@/lib/url';
 import { useI18n } from '@/lib/i18n';
-import { ToolDisclosure, ToolStatus } from './ToolDisclosure';
+import { ToolDisclosure } from './ToolDisclosure';
 import { ToolResultNotice } from './ChatResourceTools';
 import { toolRecord, toolText } from './toolInvocation';
 import { ToolHeadingText } from './ToolHeadingText';
@@ -12,9 +14,8 @@ import { useUIStore } from '@/stores/useUIStore';
 import type { ToolViewProps } from './toolViewTypes';
 
 export function SourceLink({ url, children }: { url: string; children: React.ReactNode }) {
-  return isExternalHttpUrl(url) ? <a href={url} target="_blank" rel="noopener noreferrer" className="tool-source-link"
-    onClick={event => { if (event.button === 0 && !event.metaKey && !event.ctrlKey && !event.shiftKey && !event.altKey) { event.preventDefault(); void openExternalUrl(url); } }}>
-    {children}<Icon name="external-link" className="size-3 shrink-0" /></a> : <span>{children}</span>;
+  return isExternalHttpUrl(url) ? <button type="button" className="tool-source-link" title={url} data-chat-source-url={url} onClick={() => void openExternalUrl(url)}>
+    {children}<Icon name="external-link" className="size-3 shrink-0" /></button> : <span>{children}</span>;
 }
 const list = (value: unknown) => Array.isArray(value) ? value.map(toolRecord) : [];
 const domain = (value: string) => { try { return new URL(value).hostname; } catch { return ''; } };
@@ -48,13 +49,9 @@ export function ChatWebTools({ call, execution, result, status, generating, outp
   const diagnostics = items.filter(item => list(item.attempts).length > 1 || list(item.appliedFilters).length || (Array.isArray(item.notices) && item.notices.length));
   const resultCount = search && (Array.isArray(data.papers) || Array.isArray(data.items)) && (results.length > 0 || status === 'success') ? results.length : undefined;
   return <section className="tool-source-activity">
-    <ToolDisclosure id={'tool:' + call.id} className="tool-source-disclosure" initiallyExpanded={detailed || status === 'error'}>
-    <summary className="tool-source-heading"><Icon name={decision ? 'list-check-2' : search ? 'search' : 'global'} className="size-3.5 shrink-0" />
-      <ToolHeadingText label={t(search ? 'chat.tools.searchSources' : 'chat.tools.readSource')} subject={title}
-        receipt={resultCount !== undefined ? t('chat.tools.entries', { count: resultCount }) : undefined} />
-      {status !== 'success' && <ToolStatus status={status} generating={generating} />}
-      <Icon name="arrow-right-s" className="tool-disclosure-chevron size-3.5 shrink-0" />
-    </summary>
+    <ToolStep id={'tool:' + call.id} className="tool-source-disclosure" initiallyExpanded={detailed} icon={decision ? 'list-check-2' : search ? 'search' : 'global'} status={status} raw={details}
+      title={<ToolHeadingText label={t(search ? 'chat.tools.searchSources' : 'chat.tools.readSource')} subject={title}
+        receipt={resultCount !== undefined ? t('chat.tools.entries', { count: resultCount }) : undefined} />}>
     <div className="tool-source-content">
     {results.length > 0 && <ol className="tool-source-results">
       {results.map((item, index) => <li key={item.url + ':' + index}>
@@ -81,10 +78,10 @@ export function ChatWebTools({ call, execution, result, status, generating, outp
       </div>)}</div>
     </ToolDisclosure>}
     {items.filter(item => item.status && !['ok', 'ready', 'completed'].includes(String(item.status))).map((item, index) =>
-      <p key={index} className="tool-result-notice typography-meta text-muted-foreground">{[item.query, item.url, item.status, item.detail].filter(value => typeof value === 'string').join(' · ')}</p>)}
+      <p key={index} className="tool-result-notice typography-meta text-muted-foreground">{[item.query, item.url, toolValueLabel(item.status, t), item.detail].filter(value => typeof value === 'string' && value).join(' · ')}</p>)}
     {!search && !decision && <div className="tool-document-reading">
-      {Boolean(data.finalUrl || args.url) && <SourceLink url={toolText(data.finalUrl) || toolText(args.url)}>{domain(toolText(data.finalUrl) || toolText(args.url))}</SourceLink>}
-      {typeof data.status === 'string' && data.status !== 'ok' && <p className="typography-micro text-muted-foreground">{data.status}</p>}
+      {title && <p className="font-medium">{title}</p>}
+      {typeof data.status === 'string' && data.status !== 'ok' && <p className="typography-micro text-muted-foreground">{toolValueLabel(data.status, t)}</p>}
       {download.status === 'partial' && <p role="status" className="typography-meta text-[var(--status-warning)]">{t('chat.tools.downloadIncomplete')}{typeof download.retainedBytes === 'number' ? ` (${download.retainedBytes} B)` : ''}</p>}
       {extraction.status === 'partial' && <p className="typography-meta text-[var(--status-warning)]">{t('chat.tools.extractionIncomplete')} {toolText(extraction.detail)}</p>}
       {selection.matched === false && <p className="typography-meta text-muted-foreground">{t('chat.tools.noPassages')}</p>}
@@ -96,6 +93,9 @@ export function ChatWebTools({ call, execution, result, status, generating, outp
       {list(data.findHits).map((hit, index) => <div key={index} className="tool-document-match"><span className="typography-micro text-muted-foreground">{t('chat.tools.page', { page: typeof hit.page === 'number' ? hit.page : '' })}</span><p className="typography-meta">{toolText(hit.snippet)}</p></div>)}
       {Boolean(data.nextRead) && <p className="typography-micro text-muted-foreground">{t('chat.tools.moreSourceContent')}</p>}
       {markdown && <ToolExcerpt id={'document:' + call.id} text={markdown} markdown />}
+      {isExternalHttpUrl(toolText(data.finalUrl) || toolText(args.url)) && <div className="work-panel-actions mt-2">
+        <WorkButton onClick={() => void openExternalUrl(toolText(data.finalUrl) || toolText(args.url))}><Icon name="external-link" className="size-3.5" />{t('chat.workProcess.openPage')}</WorkButton>
+      </div>}
     </div>}
     {documents.map((document, index) => <ToolDisclosure id={'fetched:' + call.id + ':' + index} key={index} className="tool-document-text">
       <summary className="typography-meta">{toolText(document.title) || toolText(document.finalUrl) || toolText(document.url)}</summary>
@@ -113,9 +113,9 @@ export function ChatWebTools({ call, execution, result, status, generating, outp
       <summary className="typography-micro text-muted-foreground">{t('chat.tools.partialResult')}</summary>
       <div className="space-y-1 typography-meta text-muted-foreground">{list(data.issues).map((issue, index) => <p key={index} className="break-words">{toolText(issue.message)}</p>)}</div>
     </ToolDisclosure>}
-    {output}{details}
+    {output}
     </div>
-    </ToolDisclosure>
+    </ToolStep>
     <ToolResultNotice data={data} status={status} />
   </section>;
 }

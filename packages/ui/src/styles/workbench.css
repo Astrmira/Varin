@@ -448,22 +448,6 @@
 .workbench-diff-icon-settle { animation: workbench-diff-icon-settle var(--motion-dur-settle) var(--motion-ease-settle) both; }
 @keyframes workbench-diff-icon-settle { from { opacity: 0; transform: scale(.6); } }
 .workbench-status-arrival { animation: wb-action-arrive var(--wb-state-duration) var(--wb-ease) both; }
-.dialogue-activity { min-width: 0; color: var(--muted-foreground); }
-.dialogue-activity-heading { display: flex; align-items: center; gap: 6px; min-width: 0; min-height: 30px; padding: 4px 0; cursor: pointer; list-style: none; font-size: var(--text-meta); }
-.dialogue-activity-heading::-webkit-details-marker { display: none; }
-.dialogue-activity-heading:hover { color: var(--foreground); }
-.dialogue-activity-heading:focus-visible { outline: 2px solid var(--ring); outline-offset: 3px; border-radius: 4px; }
-.dialogue-activity-chevron { transition: transform var(--wb-state-duration) var(--wb-ease); }
-.dialogue-activity[open] > summary .dialogue-activity-chevron { transform: rotate(90deg); }
-.dialogue-activity-label { display: flex; flex: 1; align-items: center; gap: 6px; min-width: 0; animation: dialogue-activity-arrive var(--wb-state-duration) var(--wb-ease) both; }
-.dialogue-activity-text { flex: 0 1 auto; }
-.dialogue-activity-label[data-thinking] > .dialogue-activity-text { flex-shrink: 0; max-width: 60%; }
-.dialogue-activity-body { min-width: 0; margin: 5px 0 8px 6px; padding-left: 14px; border-left: 1px solid var(--border); color: var(--foreground); }
-/* File changes being written while the row is folded (fileChangeTray.ts). */
-.dialogue-activity-tray { min-width: 0; color: var(--foreground); }
-.dialogue-activity-tray-card > section { margin-top: 2px; }
-.dialogue-activity-body > * + * { margin-top: 10px; }
-@keyframes dialogue-activity-arrive { from { opacity: 0; transform: translateY(3px); } to { opacity: 1; transform: none; } }
 /* Native disclosure keeps its focus, scroll and tool identity throughout a reversible transition. */
 @supports (interpolate-size: allow-keywords) {
   .workbench-disclosure::details-content {
@@ -479,8 +463,7 @@
 }
 @media (prefers-reduced-motion: reduce) {
   .conversation-composer-hints, .workbench-diff-preview-viewport, .workbench-disclosure::details-content { transition: none; }
-  .workbench-status-arrival, .dialogue-activity-label { animation: none; }
-  .dialogue-activity-chevron { transition: none; }
+  .workbench-status-arrival { animation: none; }
 }
 
 .composer-attachment { animation: wb-material-arrive var(--motion-dur-settle) var(--motion-ease-settle) both; }

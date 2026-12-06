@@ -21,7 +21,7 @@ beforeEach(() => {
   originalSelection = useThreadStore.getState().selectedIdentity;
   originalDirectory = useDirectoryStore.getState().currentDirectory;
   const { window } = parseHTML('<html><body><div id="root"></div></body></html>');
-  for (const [key, value] of Object.entries({ window, document: window.document, HTMLElement: window.HTMLElement, IS_REACT_ACT_ENVIRONMENT: true })) vi.stubGlobal(key, value);
+  for (const [key, value] of Object.entries({ window, document: window.document, HTMLElement: window.HTMLElement, Element: window.Element, SVGElement: window.SVGElement, IS_REACT_ACT_ENVIRONMENT: true })) vi.stubGlobal(key, value);
   container = window.document.getElementById('root')!; root = createRoot(container);
 });
 afterEach(async () => {
@@ -50,8 +50,8 @@ it('opens the exact delegated branch, cancels only its original operation, and r
   await render();
   expect(container.textContent).toContain('Source audit');
   expect(container.textContent).not.toContain('Later task');
-  const disclosure = container.querySelector('details')!;
-  await act(async () => { disclosure.open = true; disclosure.dispatchEvent(new window.Event('toggle')); });
+  const member = () => container.querySelector<HTMLButtonElement>('.work-member .work-row-hit')!;
+  await act(async () => member().click());
   const button = (text: string) => [...container.querySelectorAll('button')].find(node => node.textContent?.includes(text))!;
   await act(async () => button('View conversation').click());
   expect(navigate).toHaveBeenCalledWith('/navigation-workspace', { mode: 'threads', thread: identity, member: { runtime: 'agent', threadId: 'child', branchId: 'original-branch' } });
@@ -59,7 +59,8 @@ it('opens the exact delegated branch, cancels only its original operation, and r
   expect(cancelOperation).toHaveBeenCalledExactlyOnceWith('original-operation');
   expect(container.textContent).toContain('Stopping');
   await render(false); await render();
-  expect(container.querySelector('details')?.hasAttribute('open')).toBe(true);
+  expect(member().getAttribute('aria-expanded')).toBe('true');
+  await act(async () => container.querySelector<HTMLButtonElement>('button[aria-label="Invocation details"]')!.click());
   expect(container.textContent).toContain('Original receipt');
 });
 
@@ -87,7 +88,7 @@ it('keeps a completed child’s saved avatar after leaving and reopening its col
   // A fresh history projection no longer contains this settled child, but the
   // original acceptance receipt still identifies its Thread.
   await render();
-  expect(container.querySelector('details')?.hasAttribute('open')).toBe(false);
+  expect(container.querySelector('.work-member .work-row-hit')?.getAttribute('aria-expanded')).toBe('false');
   expect(avatar()).toBe(summary.avatar);
   expect(container.textContent).toContain('probe-child');
   expect(executions).not.toHaveBeenCalled();
@@ -95,7 +96,7 @@ it('keeps a completed child’s saved avatar after leaving and reopening its col
   expect(avatar()).toBe(summary.avatar);
 });
 
-it('opens the member where the surrounding workbench asks, without unfolding the row', async () => {
+it('opens the member in the surrounding workbench from its expanded actions', async () => {
   const { ChildNavigationContext } = await import('./childNavigation');
   const panel = vi.spyOn(useUIStore.getState(), 'openContextPanelTab').mockImplementation(() => {});
   const open = vi.fn();
@@ -106,9 +107,11 @@ it('opens the member where the surrounding workbench asks, without unfolding the
     <ToolDisclosureScope sessionId="delegation-workbench"><ChatDelegation call={{ type: 'toolCall', id: 'dispatch', name: 'dispatch', arguments: { task: 'Draft notes' } }}
       execution={execution} cwd="/workspace" status="running" output={null} details={null} /></ToolDisclosureScope>
   </ConversationContext.Provider></ChildNavigationContext.Provider></I18nProvider>));
-  const go = [...container.querySelectorAll('button')].find(button => button.textContent === 'Open in workbench')!;
+  const member = container.querySelector<HTMLButtonElement>('.work-member .work-row-hit')!;
+  expect(member.getAttribute('aria-expanded')).toBe('false');
+  await act(async () => member.click());
+  const go = [...container.querySelectorAll('button')].find(button => button.textContent?.includes('Open in workbench'))!;
   await act(async () => go.click());
   expect(open).toHaveBeenCalledExactlyOnceWith({ runtime: 'agent', threadId: 'child', branchId: 'child-branch' });
   expect(panel).not.toHaveBeenCalled();
-  expect(container.querySelector('details')?.hasAttribute('open')).toBe(false);
 });

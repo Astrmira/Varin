@@ -1,4 +1,5 @@
 import React from 'react';
+import { WorkAction } from '@/components/conversation/WorkProcessParts';
 import { beginContentReferenceInsertion } from '@/lib/agent-editor/attachments';
 import { declarativeDiscussionText } from '@/lib/interactive-ui/discussion';
 import { conversationUiFields, conversationUiText, selectedConversationUiOptions, type ConversationUiField } from '@varin/application-client';
@@ -115,8 +116,9 @@ function StatefulDeclarativeUiContent(props: DeclarativeUiSource) {
   const Surface = shown.type === 'embed' ? 'div' : 'form';
   return <Surface ref={(element: HTMLDivElement | HTMLFormElement | null) => { surface.current = element; }} onSubmit={event => event.preventDefault()} data-conversation-ui-fragment={props.sourceKey} data-chat-view-ref={view.session?.viewRef} data-chat-revision-ref={props.source?.ref} className="conversation-ui-fragment my-3 min-w-0 space-y-3 text-foreground" aria-label={shown.label}
     onFocusCapture={() => { focused.current = true; }} onBlurCapture={event => { if (!event.currentTarget.contains(event.relatedTarget as Node | null)) { focused.current = false; setShown(props.node); } }}>
-    {shown.type !== 'embed' && view.session && <button type="button" className="ml-auto flex items-center gap-1 rounded px-2 py-1 text-xs text-muted-foreground hover:bg-interactive-hover focus-visible:outline-2 focus-visible:outline-primary"
-      disabled={busy} onClick={() => void quote()}><Icon name="chat-quote" className="size-3.5" />{t('chat.context.quoteContent')}</button>}
+    {shown.type !== 'embed' && view.session && <div className="ui-inline-actions work-hover-actions">
+      <WorkAction icon="chat-quote" label={t('chat.context.quoteContent')} disabled={busy} onClick={() => void quote()} />
+    </div>}
     {shown !== props.node && <p role="status" className="text-sm text-muted-foreground">{t('ui.fragment.updated')} <button type="button" className={buttonClass} onClick={() => { focused.current = false; setShown(props.node); }}>{t('ui.fragment.applyUpdate')}</button></p>}
     {shown.type === 'form' && shown.label && <p className="font-medium">{shown.label}</p>}
     {fields.length > 0 && <div className="conversation-ui-fields">{fields.map(renderField)}</div>}

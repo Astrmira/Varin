@@ -4,27 +4,12 @@
   color: var(--muted-foreground);
 }
 
-.thinking-heading {
-  display: flex;
-  align-items: center;
-  gap: .4rem;
-  width: 100%;
-  min-width: 0;
-  padding: .375rem .5rem .375rem 0;
-  border-radius: .5rem;
-  text-align: left;
-  cursor: pointer;
-  transition: background-color var(--motion-dur-fade) var(--motion-ease-out);
-}
-.thinking-heading:hover:not(:disabled) { background: color-mix(in oklab, var(--muted) 25%, transparent); }
-.thinking-heading:focus-visible, .thinking-scroll:focus-visible {
+.thinking-row-label { display: flex; align-items: center; gap: .5rem; }
+.thinking-row-label > :first-child { flex: none; }
+.thinking-scroll:focus-visible {
   outline: 2px solid var(--ring);
   outline-offset: 2px;
 }
-.thinking-heading:disabled { cursor: default; }
-.thinking-label { flex-shrink: 0; font-weight: 500; color: color-mix(in oklab, var(--foreground) 80%, transparent); }
-.thinking-chevron { transition: transform var(--motion-dur-snap) var(--motion-ease-snap); }
-.thinking-block[data-open="true"] .thinking-chevron { transform: rotate(90deg); }
 
 .thinking-preview {
   display: block;
@@ -40,7 +25,6 @@
   transition: opacity var(--motion-dur-fade) var(--motion-ease-out);
 }
 .thinking-preview-text { display: block; overflow-wrap: anywhere; }
-.thinking-block[data-open="true"] .thinking-preview { opacity: 0; }
 
 /* Keep the body mounted during collapse; native details hides it before a closing animation. */
 .thinking-panel {
@@ -53,8 +37,6 @@
 .thinking-panel-clip { min-height: 0; overflow: hidden; }
 .thinking-window {
   position: relative;
-  margin: .125rem 0 .5rem .375rem;
-  border-left: 1px solid color-mix(in oklab, var(--border) 65%, transparent);
 }
 .thinking-scroll {
   /* Roughly half a desktop viewport: enough space for sustained reading, with no text truncation. */
@@ -89,5 +71,5 @@
 .thinking-follow:hover { background: var(--muted); }
 @media (max-height: 600px) { .thinking-scroll { max-height: 64dvh; } }
 @media (prefers-reduced-motion: reduce) {
-  .thinking-panel, .thinking-chevron, .thinking-preview, .thinking-heading { transition: none; }
+  .thinking-panel, .thinking-preview { transition: none; }
 }

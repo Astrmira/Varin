@@ -13,6 +13,7 @@ import { explorePresentation, exploreRecord } from './explorePresentation';
 import { timelinePresentationCache } from './timelinePresentationCache';
 import { ChatRetrievalTrace, type RetrievalToolRenderer } from './ChatRetrievalTrace';
 import { MarkdownRenderer } from '@/components/chat/MarkdownRenderer';
+import { WorkButton, WorkPanel, WorkRow } from './WorkProcessParts';
 
 type ExploreView = { expanded: boolean; sequence: number };
 const ExploreViews = React.createContext<Map<string, ExploreView> | undefined>(undefined);
@@ -113,18 +114,13 @@ export const ChatExploreCard: React.FC<{
     {item.kind === 'read' && progress?.selectedViewIds?.includes(item.viewId) ? <span className="shrink-0 typography-micro">{t('chat.explore.selected')}</span> : null}
   </motion.li>;
 
-  return <section className="my-2 min-w-0 overflow-hidden rounded-xl border border-border/60 bg-muted/20" data-conversation-explore={call.id}>
-    <button type="button" onClick={toggle} aria-expanded={expanded} aria-controls={contentId}
-      className="flex w-full min-w-0 items-center gap-2 bg-muted/35 px-3 py-2 text-left typography-meta transition-colors hover:bg-muted/50">
-      <Icon name="binoculars" className="size-4 shrink-0 text-muted-foreground" />
-      <span className="shrink-0 font-medium">{t('chat.explore.title')}</span>
-      <span className={cn('min-w-0 flex-1 text-muted-foreground', expanded ? 'break-words' : 'truncate')} title={expanded ? undefined : question}>
-        {question || t(`chat.explore.phase.${phase}`)}
-      </span>
-      {elapsed !== undefined ? <span className="shrink-0 typography-micro tabular-nums text-muted-foreground">{seconds(elapsed)}</span> : null}
-      <Icon name="arrow-down-s" className={cn('size-3.5 shrink-0 text-muted-foreground transition-transform', expanded && 'rotate-180')} />
-    </button>
-    <div id={contentId} className="min-w-0 py-1">
+  const receipt = [
+    warning || running || phase === 'cancelled' ? t(running && (stopRequested || stopping) ? 'chat.explore.stopping' : running && !progress ? 'chat.explore.investigating' : `chat.explore.phase.${phase}`) : '',
+    showResults ? t('chat.explore.returned', { snippets: snippets.length, files: returnedFiles ?? 0 })
+      : running && progress?.receivedSnippets ? t('chat.explore.received', { snippets: progress.receivedSnippets, files: progress.receivedFiles }) : '',
+    elapsed !== undefined ? seconds(elapsed) : '',
+  ].filter(Boolean).join(' · ');
+  const body = <div id={contentId} className="min-w-0 py-1">
       {typeof details?.answer === 'string' && details.answer && <div className={cn('px-3 py-2', !expanded && 'line-clamp-4')}>
         <MarkdownRenderer content={details.answer} messageId={`${call.id}:retrieval-answer`} />
       </div>}
@@ -136,13 +132,12 @@ export const ChatExploreCard: React.FC<{
         {visibleSnippets.map((snippet, index) => <li key={`${snippetKey(snippet)}:${index}`}
           className="flex min-w-0 items-center gap-2 px-3 py-1 typography-meta transition-colors hover:bg-muted/35">
           <FileTypeIcon filePath={snippet.path} className="size-3.5" />
-          <button type="button" className="flex min-w-0 flex-1 items-baseline gap-1.5 text-left hover:underline"
+          <button type="button" className="flex min-w-0 flex-1 items-baseline gap-1.5 rounded px-1 text-left hover:bg-interactive-hover"
             title={t('chat.explore.openCurrent', { path: snippet.path })} onClick={() => void open(snippet.path, snippet.startLine)}>
             <span className="truncate font-medium">{shortPath(snippet.path)}</span>
             <span className="shrink-0 font-mono typography-micro text-muted-foreground">L{snippet.startLine}–{snippet.endLine}</span>
           </button>
-          {expanded ? <button type="button" className="shrink-0 typography-micro text-muted-foreground hover:text-foreground hover:underline"
-            aria-expanded={selected === snippet} onClick={() => setSelectedKey(selected === snippet ? undefined : snippetKey(snippet))}>{t('chat.explore.excerpt')}</button> : null}
+          {expanded ? <WorkButton aria-expanded={selected === snippet} onClick={() => setSelectedKey(selected === snippet ? undefined : snippetKey(snippet))}>{t('chat.explore.excerpt')}</WorkButton> : null}
         </li>)}
       </ol> : running && visibleActivities.length > 0 ? <div className={cn('overflow-hidden', expanded && 'max-h-72 overflow-auto overscroll-contain')}
         tabIndex={expanded ? 0 : undefined} data-conversation-tool-scroll={expanded || undefined}>
@@ -164,26 +159,16 @@ export const ChatExploreCard: React.FC<{
         </p>)}
         {details?.partial === true ? <p className="typography-meta text-[var(--status-warning)]">{t('chat.explore.partialNote')}</p> : null}
         <div className="break-words typography-micro text-muted-foreground">{t('chat.explore.scope')} · {paths.join(' · ')}</div>
-        <details><summary className="cursor-pointer typography-micro text-muted-foreground">{t('chat.explore.raw')}</summary><div className="mt-2 space-y-2">{rawDetails}</div></details>
       </div> : null}
-    </div>
-    <footer className="flex min-w-0 flex-wrap items-center gap-x-3 gap-y-1 border-t border-border/40 px-3 py-1.5 typography-micro text-muted-foreground">
-      <span role="status" className={cn('min-w-0 flex-1', warning && (phase === 'failed' || phase === 'invalid' ? 'text-[var(--status-error)]' : 'text-[var(--status-warning)]'))}>
-        {warning || running ? <>{t(running && (stopRequested || stopping) ? 'chat.explore.stopping' : running && !progress ? 'chat.explore.investigating' : `chat.explore.phase.${phase}`)}{showResults || running && progress?.receivedSnippets ? ' · ' : ''}</> : null}
-        {showResults ? t('chat.explore.returned', { snippets: snippets.length, files: returnedFiles ?? 0 })
-          : running && progress?.receivedSnippets ? t('chat.explore.received', { snippets: progress.receivedSnippets, files: progress.receivedFiles })
-            : !warning && !running ? t(`chat.explore.phase.${phase}`) : null}
-      </span>
-      {stopError ? <span role="alert">{stopError}</span> : null}
-      {running && execution?.operationId && !conversation.readOnly ? <button type="button" disabled={stopping || stopRequested}
-        className="shrink-0 hover:text-foreground disabled:opacity-50" onClick={() => void stop()}>
-        {t(stopping || stopRequested ? 'chat.explore.stopping' : 'chat.explore.stop')}
-      </button> : null}
-      <button type="button" className="ml-auto inline-flex shrink-0 items-center gap-0.5 hover:text-foreground" onClick={toggle}
-        aria-expanded={expanded} aria-controls={contentId}>
-        {t(expanded ? 'chat.explore.collapse' : 'chat.explore.expand')}
-        <Icon name="arrow-down-s" className={cn('size-3.5 transition-transform', expanded && 'rotate-180')} />
-      </button>
-    </footer>
+    </div>;
+  return <section data-conversation-explore={call.id} data-conversation-tool-disclosure={'tool:' + call.id}>
+    <WorkRow icon="binoculars" title={<>{t('chat.explore.title')}{question && ' · ' + question}</>} meta={receipt}
+      status={phase === 'failed' || phase === 'invalid' ? 'error' : running ? 'running' : phase === 'cancelled' ? 'cancelled' : 'success'}
+      expanded={expanded} controls={contentId} onClick={toggle} />
+    {expanded ? <WorkPanel raw={rawDetails}>{body}</WorkPanel> : running || warning ? body : null}
+    {stopError && <p role="alert" className="work-step-error">{stopError}</p>}
+    {running && execution?.operationId && !conversation.readOnly && <div className="work-panel-actions">
+      <WorkButton disabled={stopping || stopRequested} onClick={() => void stop()}>{t(stopping || stopRequested ? 'chat.explore.stopping' : 'chat.explore.stop')}</WorkButton>
+    </div>}
   </section>;
 };

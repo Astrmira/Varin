@@ -93,7 +93,7 @@ export const projectChatSortedTurn = (
         activityAnchorId ??= source.id;
         activity.push({
           call,
-          standalone: isStandaloneTool(call.name, executions?.[call.id], results?.get(call.id)),
+          standalone: isStandaloneTool(call.name),
           id: 'tool:' + call.id,
           kind: 'tool',
           sourceId: source.id,

@@ -13,10 +13,16 @@ test('reopening a file in Monaco follows both a round restore and its undo', asy
   product.provider.respond(prompt, ({ input, event }) => {
     const tool = input.messages.findLast(message => message.role === 'tool');
     const calls = input.messages.flatMap(message => message.tool_calls ?? []);
-    if (calls.some(call => call.function.name === 'file_edit')) {
-      editResult = tool?.content;
+    if (calls.some(call => call.function.name === 'file_write')) {
       event({ content: 'The bulletin now says 15:30.' });
       return;
+    }
+    if (calls.some(call => call.function.name === 'file_edit')) {
+      editResult = tool?.content;
+      event({ tool_calls: [{ index: 0, id: 'browser-file_write', type: 'function', function: {
+        name: 'file_write', arguments: JSON.stringify({ path: 'work-rail.md', content: 'First line\nSecond line\n' }),
+      } }] });
+      return 'tool_calls';
     }
     const fileRead = calls.some(call => call.function.name === 'file_read');
     const name = fileRead ? 'file_edit' : 'file_read';
@@ -36,8 +42,26 @@ test('reopening a file in Monaco follows both a round restore and its undo', asy
   await project.getByRole('button', { name: 'New in Browser workspace', exact: true }).click();
   await page.locator('.cm-content[contenteditable="true"]').fill(prompt);
   await page.getByRole('button', { name: 'Send message', exact: true }).click();
-  await expect(page.getByText('The bulletin now says 15:30.', { exact: true })).toBeVisible({ timeout: 30_000 });
+  await expect(page.locator('[data-conversation-message-role="assistant"]').getByText('The bulletin now says 15:30.', { exact: true })).toBeVisible({ timeout: 30_000 });
   expect(await readFile(bulletin, 'utf8'), JSON.stringify(editResult)).toContain('15:30');
+  const summary = page.getByRole('region', { name: 'Edited 2 files' });
+  await expect(summary).toContainText('bulletin.txt');
+  await expect(summary).toContainText('+3−1');
+  await expect(summary.getByRole('button', { name: /work-rail\.md/ })).toContainText('+2−0');
+  const work = page.getByRole('button', { name: /^Worked.*3 steps/ });
+  await expect(work).toHaveAttribute('aria-expanded', 'false');
+  await work.click();
+  await expect(page.getByRole('button', { name: /Create work-rail\.md.*\+2.*−0/ })).toBeVisible();
+  const edit = page.getByRole('button', { name: /^Edit bulletin\.txt/ });
+  await expect(edit).toHaveAttribute('aria-expanded', 'false');
+  await edit.click();
+  const fileStep = page.locator('[data-conversation-file-preview="bulletin.txt"][data-phase="applied"]').first();
+  await expect(fileStep.getByRole('region')).toContainText('15:30');
+  const raw = fileStep.getByRole('button', { name: 'Invocation details', exact: true });
+  await expect(fileStep.getByText('file_edit', { exact: true })).toHaveCount(0);
+  await raw.click();
+  await expect(fileStep.getByText('file_edit', { exact: true })).toBeVisible();
+  await work.click();
 
   await page.getByRole('button', { name: 'Expand panel icons' }).click();
   const surfaces = page.getByRole('navigation', { name: 'Panel surfaces' });

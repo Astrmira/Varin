@@ -754,9 +754,15 @@ export const ChatTimeline: React.FC<ChatTimelineProps> = (props) => {
       else readingAnchor.current?.capture();
     };
     const disclosureClick = (event: MouseEvent) => {
-      if (!ownsScrollTarget(node, event.target)) return;
+      if (!event.isTrusted || !ownsScrollTarget(node, event.target)) return;
       const disclosure = event.target instanceof Element ? event.target.closest('button[aria-expanded], summary') : null;
       if (!disclosure) return;
+      if (disclosure.hasAttribute('data-scroll-preserve-follow') && modeRef.current === 'following-end') {
+        pinnedDisclosure.current = false;
+        scheduleFollowEnd(true);
+        return;
+      }
+      if (disclosure.hasAttribute('data-scroll-preserve-follow') && modeRef.current === 'anchoring-new-turn') return;
       takeManualOwnership();
       manualIntent.current.direction = 0;
       pinnedDisclosure.current = true;
@@ -866,8 +872,8 @@ export const ChatTimeline: React.FC<ChatTimelineProps> = (props) => {
         const workIndex = blocksRef.current?.items.findIndex(block => block.kind === 'work-part' && matchesWorkPart(block.item)) ?? -1;
         const dialogueBlock = workIndex < 0 && dialogueMessages ? blocks.items.find(block => block.kind === 'dialogue'
           && blockGroupDialogue(block.group, projection, showThinking, props.toolExecutions).some(item => item.id === block.itemId && dialogueContains(item, entryId, toolCallId))) : undefined;
-        if (dialogueBlock && !isActivityExpanded(dialogueBlock.id)) {
-          setActivityExpanded(dialogueBlock.id, true);
+        if (dialogueBlock?.kind === 'dialogue' && !isActivityExpanded(dialogueBlock.id, dialogueBlock.active)) {
+          setActivityExpanded(dialogueBlock.id, true, dialogueBlock.active);
           await new Promise<void>(resolve => requestAnimationFrame(() => resolve()));
         }
         const activityGroup = workIndex < 0 && sortedMessages ? [...blocks.groups.values()].find(group => !group.sorted.answersBySourceId.has(entryId) && group.sorted.activity.some(activity => activity.sourceId === entryId || activity.kind === 'tool' && activity.call.id === toolCallId)) : undefined;
@@ -899,15 +905,15 @@ export const ChatTimeline: React.FC<ChatTimelineProps> = (props) => {
             try { const ids: unknown = JSON.parse(element.dataset.chatToolCallIds ?? '[]'); return Array.isArray(ids) && ids.includes(toolCallId); }
             catch { return false; }
           });
-          const groupDisclosure = group?.querySelector<HTMLDetailsElement>('details[data-conversation-tool-disclosure]');
-          if (groupDisclosure && !groupDisclosure.open) {
-            groupDisclosure.open = true;
+          const groupDisclosure = group?.querySelector<HTMLButtonElement>('.work-step > .work-row > button[aria-expanded="false"]');
+          if (groupDisclosure) {
+            groupDisclosure.click();
             await new Promise<void>(resolve => requestAnimationFrame(() => resolve()));
             signal?.throwIfAborted();
           }
-          const disclosure = container?.querySelector<HTMLDetailsElement>(`details[data-conversation-tool-disclosure="${CSS.escape(`tool:${toolCallId}`)}"]`);
-          if (disclosure && !disclosure.open) {
-            disclosure.open = true;
+          const disclosure = container?.querySelector<HTMLButtonElement>(`[data-conversation-tool-disclosure="${CSS.escape(`tool:${toolCallId}`)}"] > .work-row > button[aria-expanded="false"]`);
+          if (disclosure) {
+            disclosure.click();
             await new Promise<void>(resolve => requestAnimationFrame(() => resolve()));
           }
         }
@@ -989,7 +995,16 @@ export const ChatTimeline: React.FC<ChatTimelineProps> = (props) => {
   return (
     <ToolTargetScope entries={props.entries} executions={props.toolExecutions}>
     <ChatToolDisclosureScope key={props.sessionId} sessionId={props.sessionId}><ChatContextMenu {...props} projection={projection} onRevealEntry={revealEntry}>
-    <div ref={surfaceRef} className="conversation-timeline-surface relative isolate flex min-h-0 flex-1">
+    <div ref={surfaceRef} className="conversation-timeline-surface relative isolate flex min-h-0 flex-1"
+      onPointerOver={event => {
+        if (event.pointerType === 'touch' || !(event.target instanceof Element)) return;
+        const owner = event.target.closest<HTMLElement>('[data-turn-id]')?.dataset.turnId;
+        const surface = event.currentTarget;
+        const previous = surface.querySelector<HTMLElement>('[data-turn-highlight]');
+        if (previous && previous.dataset.turnId === owner) return;
+        previous?.removeAttribute('data-turn-highlight');
+        if (owner) surface.querySelector(`[data-turn-id="${CSS.escape(owner)}"][data-conversation-block="footer"]`)?.setAttribute('data-turn-highlight', '');
+      }} onPointerLeave={event => event.currentTarget.querySelector('[data-turn-highlight]')?.removeAttribute('data-turn-highlight')}>
       {showTurnNavigator && props.navigation ? <ChatTurnNavigator ref={turnNavigatorRef} runs={props.navigation.runs}
         initialRunId={props.navigation.runs.at(-1)?.runId} readPreview={readRunPreview} onSelect={selectRun} /> : null}
       {showTurnNavigator && props.navigation?.error && <button type="button" className="absolute left-2 top-2 z-20 text-muted-foreground"

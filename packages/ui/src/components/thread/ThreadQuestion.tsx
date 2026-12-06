@@ -3,6 +3,7 @@ import type { OperationCancellationReceipt } from '@varin/protocol';
 import { getRuntimeEndpointGeneration } from '@varin/application-client';
 import { readUserQuestions, userQuestionAnswered, type Operation, type QuestionAnswer } from '@varin/protocol';
 import { Button } from '@/components/ui/button';
+import { WorkButton } from '@/components/conversation/WorkProcessParts';
 import { QuestionChoices, QuestionSupplement } from '@/components/ui/question-controls';
 import { documentMotionLevel } from '@/lib/motion/preference';
 import { useI18n } from '@/lib/i18n';
@@ -90,7 +91,7 @@ export function ThreadQuestion({ scopeKey, operation, enabled, onAnswer, onCance
             <QuestionChoices name={fieldId} labelledBy={`${fieldId}:label`} options={question.options} selected={answer.selectedOptionIds} multiple={question.selection === 'multiple'} disabled={locked}
               onChange={selectedOptionIds => change(question.id, { selectedOptionIds })} />
             <div className="question-response-tools"><QuestionSupplement value={answer.text} disabled={locked} onChange={text => change(question.id, { text })} />
-              {answer.selectedOptionIds.length > 0 && <button type="button" className="question-clear" disabled={locked} onClick={() => change(question.id, { selectedOptionIds: [] })}>{t('chat.tools.clearChoice')}</button>}
+              {answer.selectedOptionIds.length > 0 && <WorkButton disabled={locked} onClick={() => change(question.id, { selectedOptionIds: [] })}>{t('chat.tools.clearChoice')}</WorkButton>}
             </div>
           </> : <textarea className="question-text-input" rows={2} aria-labelledby={`${fieldId}:label`} placeholder={t('chat.question.freeHint')} disabled={locked} value={answer.text}
             onInput={event => change(question.id, { text: event.currentTarget.value })} />}
@@ -101,7 +102,7 @@ export function ThreadQuestion({ scopeKey, operation, enabled, onAnswer, onCance
     {!enabled && <p className="thread-question-hint px-4">{t('chat.question.waiting')}</p>}
     <footer className="thread-question-actions">
       <span className="flex-1" />
-      <Button type="button" variant="ghost" size="sm" disabled={!enabled || draft.busy || Boolean(draft.intent)} onClick={() => void act(true)}>{t(draft.cancelIntent ? 'chat.question.confirmReceipt' : 'chat.question.cancel')}</Button>
+      <WorkButton size="sm" disabled={!enabled || draft.busy || Boolean(draft.intent)} onClick={() => void act(true)}>{t(draft.cancelIntent ? 'chat.question.confirmReceipt' : 'chat.workProcess.skipQuestion')}</WorkButton>
       <Button type="submit" size="sm" disabled={!enabled || draft.busy || Boolean(draft.cancelIntent) || !ready && !draft.intent}>
         {draft.busy && <Icon name="loader-4" className="size-3.5 animate-spin motion-reduce:animate-none" />}
         {t(draft.intent && !draft.busy ? 'chat.question.confirmReceipt' : questions.length > 1 ? 'chat.question.submitAll' : 'chat.questionCard.submit')}

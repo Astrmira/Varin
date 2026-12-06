@@ -47,104 +47,51 @@ const render = async (history = false, showThinking = true) => {
 };
 const heading = () => container.querySelector('summary, button[aria-expanded]')!;
 
-test('single thinking keeps its own preview and expansion without a surrounding disclosure', async () => {
+test('a completed section includes the wait before the next model request', () => {
+  const entries = [
+    { id: 'tool-item', requestId: 'first', generation: { startedAtMs: 1000, elapsedMs: 1000, finished: true },
+      content: [{ type: 'toolCall' as const, id: 'tool', name: 'process_spawn', arguments: {} }] },
+    { id: 'reply', requestId: 'second', generation: { startedAtMs: 8000, elapsedMs: 500, finished: true },
+      content: [{ type: 'text' as const, text: 'Done' }] },
+  ].map(item => ({ id: item.id, type: 'message' as const, runId: 'run', parentId: null, timestamp: '',
+    message: { ...message, ...item, stopReason: 'stop' as const } }));
+  expect(projectChatDialogue(entries.slice(0, 1))[0]).toMatchObject({ kind: 'process', startedAt: 1000, finishedAt: undefined });
+  expect(projectChatDialogue(entries)[0]).toMatchObject({ kind: 'process', startedAt: 1000, finishedAt: 8000, tail: false });
+});
+
+test('working opens the rail, updates its label when folded, and collapses when the run ends', async () => {
   await render();
-  expect(container.querySelector('details')).toBeNull();
-  const preview = heading().querySelector<HTMLElement>('.thinking-preview')!;
-  expect(heading().textContent).toContain('Inspect the layout first.');
-  expect(preview.scrollTop).toBe(40);
-  expect(container.querySelector('[data-expanded-content]')).toBeNull();
-  height = 80;
-  message = { ...message, content: [{ id: 'thought', type: 'thinking', thinking: 'Inspect the layout first. Now check the plan editor.' }] };
-  await render();
-  expect(heading().querySelector('.thinking-preview')).toBe(preview);
-  expect(heading().textContent).toContain('Now check the plan editor.');
-  // The new line glides up rather than jumping.
-  await act(async () => { vi.advanceTimersByTime(48); });
-  expect(preview.scrollTop).toBeGreaterThan(40);
-  expect(preview.scrollTop).toBeLessThan(60);
-  await settle();
-  expect(preview.scrollTop).toBe(60);
-  message = { ...message, stopReason: 'stop' };
-  await render(true);
-  expect(heading().querySelector('.thinking-preview')).toBe(preview);
-  expect(heading().textContent).toContain('chat.reasoningTrace.thinking');
-  await act(async () => (heading() as HTMLButtonElement).click());
   expect(heading().getAttribute('aria-expanded')).toBe('true');
-  expect(container.querySelector('[role="region"]')?.textContent).toContain('Now check the plan editor.');
-});
-
-test('a single tool renders directly and additional activity restores group disclosure', async () => {
-  message = { ...message, content: [{ type: 'toolCall', id: 'read', name: 'file_read', arguments: { path: 'ThreadPlan.tsx' } }] };
-  await render();
-  expect(container.querySelector('details')).toBeNull();
-  expect(container.querySelector('[data-expanded-content]')).not.toBeNull();
-  message = { ...message, content: [...message.content, { type: 'toolCall', id: 'search', name: 'file_search', arguments: { pattern: 'plan' } }] };
-  await render();
-  expect(container.querySelector('details')).not.toBeNull();
-  expect(container.querySelector('[data-expanded-content]')).toBeNull();
-});
-
-test('tool activity replaces the thinking preview and a completed mixed segment retains its receipt summary', async () => {
-  await render();
-  message = { ...message, content: [...message.content, { type: 'toolCall', id: 'read', name: 'file_read', arguments: { path: 'ThreadPlan.tsx' } }] };
-  executions.read = { toolCallId: 'read', name: 'file_read', args: { path: 'ThreadPlan.tsx' }, status: 'success' };
-  await render();
-  expect(heading().querySelector('.thinking-preview')).toBeNull();
+  expect(heading().textContent).toContain('chat.workProcess.running');
+  expect(container.querySelector('.work-rail')).not.toBeNull();
+  await act(async () => (heading() as HTMLButtonElement).click());
   await settle();
-  expect(heading().textContent).toContain('ThreadPlan.tsx');
-  const label = heading().querySelector('.swap-text');
+  expect(heading().getAttribute('aria-expanded')).toBe('false');
+  expect(heading().textContent).toContain('chat.dialogue.thinkingNow');
   message = { ...message, stopReason: 'stop' };
   await render(true);
-  await settle();
-  expect(heading().textContent).toContain('chat.dialogue.summary.reads');
-  expect(heading().querySelector('.thinking-preview')).toBeNull();
-  // The receipt replaces the action in the same label instead of remounting it.
-  expect(heading().querySelector('.swap-text')).toBe(label);
+  expect(heading().getAttribute('aria-expanded')).toBe('false');
+  expect(heading().textContent).toContain('chat.workProcess.completed');
+  expect(heading().textContent).toContain('common.duration.secondsCompact');
+  await act(async () => (heading() as HTMLButtonElement).click());
+  expect(container.querySelector('.thinking-block')?.textContent).toContain('Inspect the layout first.');
 });
 
-test('a mixed completed segment keeps a short visual cue, full counts and unresolved state', async () => {
-  const names = ['file_read', 'process_spawn', 'websearch', 'todo', 'memory', 'tool_describe', 'custom_tool'];
-  message = { ...message, stopReason: 'stop', content: names.map(name => ({ type: 'toolCall' as const, id: name, name, arguments: {} })) };
-  executions = Object.fromEntries(names.map(name => [name, { toolCallId: name, name, args: {}, status: 'success' as const }]));
-  executions.custom_tool = { ...executions.custom_tool!, status: 'error' };
+test('consecutive successful reads share a row, while a failing call remains a separate step', async () => {
+  const ids = ['first', 'second', 'missing'];
+  message = { ...message, stopReason: 'stop', content: ids.map(id => ({ type: 'toolCall' as const, id, name: 'file_read', arguments: { path: id } })) };
+  executions = Object.fromEntries(ids.map(id => [id, { toolCallId: id, name: 'file_read', args: {}, status: id === 'missing' ? 'error' as const : 'success' as const }]));
   await render(true);
-  await settle();
-  expect(heading().querySelectorAll('.dialogue-activity-icons svg')).toHaveLength(2);
-  expect(heading().textContent).toContain('chat.dialogue.summary.reads · chat.dialogue.summary.commands');
-  expect(heading().textContent).not.toContain('chat.dialogue.summary.memory');
-  expect(heading().querySelector('.dialogue-activity-more')?.getAttribute('title')).toContain('chat.dialogue.summary.memory × 1');
+  expect(heading().textContent).toContain('chat.workProcess.steps{"count":3}');
   expect(heading().textContent).toContain('chat.dialogue.failures{"count":1}');
-});
-
-test('a quick action stays readable before the next one replaces it', async () => {
-  message = { ...message, content: [
-    { type: 'toolCall', id: 'read', name: 'file_read', arguments: { path: 'First.ts' } },
-    { type: 'toolCall', id: 'search', name: 'file_search', arguments: { pattern: 'plan' } },
-  ] };
-  executions.read = { toolCallId: 'read', name: 'file_read', args: { path: 'First.ts' }, status: 'running' };
-  executions.search = { toolCallId: 'search', name: 'file_search', args: { pattern: 'plan' }, status: 'success' };
-  await render();
-  await settle();
-  const text = () => heading().querySelector('.swap-text-current')!.textContent;
-  expect(text()).toContain('First.ts');
-  expect(heading().querySelector('[data-live]')).not.toBeNull();
-  // A new action replaces a label that has been readable long enough at once…
-  executions.read = { ...executions.read, status: 'success' };
-  executions.write = { toolCallId: 'write', name: 'file_write', args: { path: 'Second.ts' }, status: 'running' };
-  message = { ...message, content: [...message.content, { type: 'toolCall', id: 'write', name: 'file_write', arguments: { path: 'Second.ts', content: '' } }] };
-  await render();
-  expect(text()).toContain('Second.ts');
-  // …but one that follows within 260ms waits its turn.
-  await act(async () => { vi.advanceTimersByTime(50); });
-  executions.write = { ...executions.write, status: 'success' };
-  executions.list = { toolCallId: 'list', name: 'file_list', args: { path: 'src' }, status: 'running' };
-  message = { ...message, content: [...message.content, { type: 'toolCall', id: 'list', name: 'file_list', arguments: { path: 'src' } }] };
-  await render();
-  await act(async () => { vi.advanceTimersByTime(100); });
-  expect(text()).toContain('Second.ts');
-  await settle();
-  expect(text()).toContain('chat.dialogue.list');
+  await act(async () => (heading() as HTMLButtonElement).click());
+  const steps = container.querySelectorAll('.work-rail > li');
+  expect(steps).toHaveLength(2);
+  expect(steps[0].textContent).toContain('chat.workProcess.readFiles{"count":2}');
+  expect(steps[0].querySelector('[data-expanded-content]')).toBeNull();
+  expect(steps[1].querySelector('[data-expanded-content]')).not.toBeNull();
+  await act(async () => steps[0].querySelector('button')!.click());
+  expect(steps[0].querySelectorAll('[data-expanded-content]')).toHaveLength(2);
 });
 
 test('file changes show in a tray under the folded row and retract together once all have finished', async () => {
@@ -203,7 +150,7 @@ test('redacted and disabled thinking never exposes text through the collapsed he
   message = { ...message, content: [{ id: 'thought', type: 'thinking', thinking: 'Private content', redacted: true }] };
   await render();
   expect(container.textContent).not.toContain('Private content');
-  expect(heading().textContent).toContain('chat.reasoningTrace.unavailable');
+  expect(container.querySelector('.thinking-block')?.textContent).toContain('chat.reasoningTrace.unavailable');
   expect(heading().querySelector('.thinking-preview')).toBeNull();
   await render(false, false);
   expect(container.children.length).toBe(0);
@@ -218,7 +165,9 @@ test('a completed computer wait shows its unmet condition rather than a generic 
     query: { toolCallId: 'query', name: 'computer_query', args: {}, status: 'success' },
     await: { toolCallId: 'await', name: 'computer_await', args: {}, status: 'success', result: { status: 'timed_out', elapsedMs: 1000, condition: 'present' } },
   };
-  await render(); await settle();
+  await render();
+  await act(async () => (heading() as HTMLButtonElement).click());
+  await settle();
   expect(heading().textContent).toContain('chat.tools.computer.timedOut');
   expect(heading().textContent).toContain('Saved');
   expect(heading().textContent).not.toContain('chat.dialogue.finished');

@@ -107,7 +107,7 @@ it('keeps turn actions and changed files hidden while running and retains earlie
         part="footer" turnActive={activeRunId === block.group.runId} projectedResultByCallId={projection.resultByCallId} toolExecutions={view.toolExecutions} /></section>,
     ] : [])}</>));
   };
-  const summaries = () => [...container.querySelectorAll('details')].filter(node => node.querySelector('summary')?.textContent?.includes('chat.changedFiles.title'));
+  const summaries = () => [...container.querySelectorAll('section[aria-label^="chat.workProcess.singleFileSummary"]')];
   try {
     useUIStore.setState({ chatRenderMode: 'live', showTurnChangedFiles: true });
     const first = runHistory('first', null), second = runHistory('second', 'first:answer');

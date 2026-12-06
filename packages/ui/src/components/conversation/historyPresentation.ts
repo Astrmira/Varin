@@ -79,7 +79,10 @@ export class HistoryPresentation {
     progress: readonly import('@/lib/agent-runtime/thread-projection').ToolExecutionProgress[] = []) {
     const result: ChatSessionEntry[] = [];
     const toolExecutions: Record<string, ChatToolExecutionState> = {};
-    const calls = new Map<string, { id: string; name: string; gateway?: unknown }>();
+    const calls = new Map<string, { id: string; name: string; gateway?: unknown; arguments: unknown; schemaVersion: unknown }>();
+    const completeLineage = history[0]?.parent === null;
+    const observedExistingPaths = new Set<string>();
+    const absentRefs = new Set<string>();
     const operationCalls = new Map<string, string>();
     const children = new Map(snapshot?.children?.map(child => [child.operation_id, child]));
     const live = new Map(progress.map(item => [item.operationId, item]));
@@ -99,7 +102,7 @@ export class HistoryPresentation {
       const call = presentedCall(object(content.call));
       if (content.kind === 'tool_call' && typeof call.call_id === 'string') {
         const id = callKey(item.run_id, request ?? item.id, call.call_id);
-        calls.set(id, { id: item.id, name: String(call.name), gateway: call.gateway });
+        calls.set(id, { id: item.id, name: String(call.name), gateway: call.gateway, arguments: call.arguments, schemaVersion: call.schema_version });
         let operation = snapshot?.operations.find(operation => operation.run_id === item.run_id
           && operation.id === `${request}:tool:${call.call_id}`);
         if (operation) toolExecutions[id] = projectExecution(operation, id, call, snapshot?.activeRun);
@@ -171,7 +174,8 @@ export class HistoryPresentation {
           const id = callKey(item.run_id, String(toolResult.request_id), String(toolResult.call_id));
           const output = completion.content as OutputBody | undefined;
           const gateway = invocationGateway(output?.data, calls.get(id));
-          entry = { ...base, type: 'message', message: { role: 'toolResult', historyId: item.id, toolCallId: id, toolName: calls.get(id)?.name ?? 'tool', timestamp: 0,
+          entry = { ...base, type: 'message', message: { role: 'toolResult', historyId: item.id, toolCallId: id, toolName: calls.get(id)?.name ?? 'tool',
+            timestamp: item.delivered_time ? Date.parse(item.delivered_time) || 0 : 0,
             isError: completion.kind === 'not_dispatched' || completion.outcome === 'failed',
             ...(completion.kind === 'not_dispatched' ? { notDispatched: true } : {}),
             status: completion.kind === 'not_dispatched' ? 'error' : completion.kind === 'job_accepted' || gateway?.completion.kind === 'job_accepted' ? 'background' : outcomeStatus(completion.outcome),
@@ -217,10 +221,41 @@ export class HistoryPresentation {
         }
         if (entry.type === 'message' && entry.message.role === 'assistant') {
           entry.message.requestId = request;
+          if (metadata?.generation) entry.message.generation = metadata.generation;
           const phase = object(object(envelope.opaque).value).phase;
           if (phase === 'commentary' || phase === 'final_answer') entry.message.phase = phase;
         }
         this.entries.set(item.id, entry);
+      }
+      if (entry.type === 'message' && entry.message.role === 'toolResult' && entry.message.status === 'success') {
+        const receipt = entry.message;
+        const call = calls.get(receipt.toolCallId);
+        const args = object(call?.arguments);
+        const data = object(receipt.details);
+        if (call?.name === 'file_write' && data.status === 'applied') {
+          const path = typeof data.path === 'string' ? data.path.replace(/\\/g, '/') : '';
+          // Path writes with no basis can only create. A truncated lineage may
+          // have an earlier basis, so absence there proves nothing.
+          const created = args.mode === 'create' || typeof args.ref === 'string' && absentRefs.has(args.ref)
+            || args.mode !== 'replace' && typeof args.path === 'string' && !args.readVersion && !args.useLatestObservation
+              && (call.schemaVersion === '5' || completeLineage && path !== ''
+                && !observedExistingPaths.has(path) && !observedExistingPaths.has(args.path.replace(/\\/g, '/')));
+          if (Boolean(receipt.fileWriteCreated) !== created) {
+            entry = { ...entry, message: { ...receipt, fileWriteCreated: created || undefined } };
+            this.entries.set(item.id, entry);
+          }
+        }
+        if (call && ['file_read', 'file_write', 'file_edit'].includes(call.name)) {
+          const completion = object(object(content.result).completion);
+          const projected = object(invocationData(object(completion.content).model_data, call));
+          const members = Array.isArray(data.files) ? data.files.map(file => object(object(file).result)) : [];
+          const refs = Array.isArray(projected.files) ? projected.files.map(file => object(object(file).result)) : [];
+          for (const [index, file] of [data, ...members].entries()) {
+            if (typeof file.path === 'string' && file.missing !== true) observedExistingPaths.add(file.path.replace(/\\/g, '/'));
+            const ref = (index === 0 ? projected : refs[index - 1])?.ref ?? file.ref;
+            if (file.missing === true && typeof ref === 'string') absentRefs.add(ref);
+          }
+        }
       }
       result.push(entry);
     }

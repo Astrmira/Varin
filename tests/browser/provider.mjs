@@ -15,7 +15,9 @@ export async function startProvider() {
       const input = JSON.parse(Buffer.concat(body).toString());
       const lastUser = input.messages.findLast(message => message.role === 'user');
       const userText = JSON.stringify(lastUser?.content ?? '');
-      const turn = Array.from(turns).find(([prompt]) => userText.includes(prompt))?.[1];
+      const titleRequest = input.messages.some(message => message.role === 'system'
+        && JSON.stringify(message.content).includes('Give this conversation a concise, specific, natural title'));
+      const turn = titleRequest ? undefined : Array.from(turns).find(([prompt]) => userText.includes(prompt))?.[1];
       const meta = { id: `fixture-${++sequence}`, created: 1, model: input.model };
       if (!input.stream) {
         response.writeHead(200, { 'Content-Type': 'application/json' });

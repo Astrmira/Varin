@@ -15,6 +15,7 @@ import { normalizeContextPanelDirectoryKey, useUIStore } from '@/stores/useUISto
 import { threadComposerKey, threadHostKey } from '@/stores/useThreadStore';
 import { addContentReference, beginContentReferenceInsertion } from '@/lib/agent-editor/attachments';
 import { useOptionalConversationPresentation } from '@/components/conversation/ConversationContext';
+import { WorkAction, WorkButton } from '@/components/conversation/WorkProcessParts';
 import type { ChatToolCall, ChatToolExecutionState, ChatToolResultMessage } from '@/components/conversation/types';
 import { projectUiWork, releaseUiWork, restoreUiWork } from '@/lib/interactive-ui/work-projection';
 import { uiFrameDocument, uiThemeCss } from '@/lib/interactive-ui/frame';
@@ -64,7 +65,7 @@ export function UiWorkView(props: UiWorkViewProps) {
   const changed = retained.current.source.ref !== props.source.ref;
   const defer = changed && retained.current.committed && props.session.interacting;
   if (!defer) retained.current = props;
-  return <>{defer && <p role="status" className="text-xs text-muted-foreground">{t('ui.content.updatedAvailable')} <button type="button" className="underline" onClick={() => { props.session.interacting = false; notifyUiSessions(); }}>{t('ui.content.useUpdate')}</button></p>}<UiWorkViewContent {...retained.current} /></>;
+  return <>{defer && <div role="status" className="flex flex-wrap items-center gap-2 text-xs text-muted-foreground">{t('ui.content.updatedAvailable')} <WorkButton onClick={() => { props.session.interacting = false; notifyUiSessions(); }}>{t('ui.content.useUpdate')}</WorkButton></div>}<UiWorkViewContent {...retained.current} /></>;
 }
 interface UiWorkViewProps {
   session: UiSession; source: UiSourceIdentity; files: Record<string, string>; entry: string; title: string; cwd?: string; committed: boolean; status?: string; panel?: boolean;
@@ -318,14 +319,14 @@ function UiWorkViewContent({ session, source, files, assets = {}, entry, title, 
   };
   const startRegion = async () => { try { setRegionImage(await capture(true)); setRectangle(undefined); } catch (failure) { toast.error(String((failure as Error).message)); } };
   const saveImage = async () => {
-    const menuButton = surface.current?.querySelector<HTMLButtonElement>('[data-ui-inline-menu]');
-    if (menuButton) menuButton.style.visibility = 'hidden';
+    const actions = surface.current?.querySelector<HTMLElement>('.ui-inline-actions');
+    if (actions) actions.style.visibility = 'hidden';
     try {
       const { image } = await capture(true);
       if (!image) throw new Error(t('ui.content.notVisible'));
       downloadWork(await (await fetch(`data:${image.mimeType};base64,${image.data}`)).blob(), title, 'png');
     } catch (failure) { toast.error(failure instanceof Error ? failure.message : String(failure)); }
-    finally { if (menuButton) menuButton.style.visibility = ''; }
+    finally { if (actions) actions.style.visibility = ''; }
   };
   const regionPoint = (event: React.PointerEvent<HTMLDivElement>) => {
     const rect = event.currentTarget.getBoundingClientRect();
@@ -397,8 +398,10 @@ function UiWorkViewContent({ session, source, files, assets = {}, entry, title, 
       <Button size="sm" variant="ghost" onClick={returnInline}>{t('ui.content.return')}</Button>
       <Button size="icon" variant="ghost" aria-label={t('ui.content.more')} onClick={event => showMenu(event.currentTarget)}><Icon name="more" className="size-4" /></Button>
     </header>}
-    {!panel && <button type="button" data-ui-inline-menu aria-label={t('ui.content.more')} onClick={event => showMenu(event.currentTarget)}
-      className={`absolute right-1 top-1 z-10 flex size-8 items-center justify-center rounded-md border border-border bg-popover text-muted-foreground shadow-sm hover:text-foreground [@media(pointer:coarse)]:size-11 ${mobile ? '' : 'pointer-events-none opacity-0 transition-opacity group-hover/ui-work:pointer-events-auto group-hover/ui-work:opacity-100 group-focus-within/ui-work:pointer-events-auto group-focus-within/ui-work:opacity-100 [@media(any-pointer:coarse)]:pointer-events-auto [@media(any-pointer:coarse)]:opacity-100'}`}><Icon name="more" className="size-4" /></button>}
+    {!panel && <div className="ui-inline-actions work-hover-actions" data-visible={mobile || undefined}>
+      <WorkAction icon="chat-quote" label={t('chat.context.quoteContent')} onClick={() => void discuss()} />
+      <WorkAction icon="more" label={t('ui.content.more')} data-ui-inline-menu onClick={event => showMenu(event.currentTarget)} />
+    </div>}
     {visible ? <>
       <div className={`relative min-h-0 ${panel ? 'flex-1' : ''}`}>
         <iframe ref={iframe} title={title} sandbox="allow-scripts" referrerPolicy="no-referrer" srcDoc={frameDoc}

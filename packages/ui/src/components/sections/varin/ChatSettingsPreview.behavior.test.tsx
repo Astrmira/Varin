@@ -42,19 +42,20 @@ it('uses the production turn renderer without activating extensions or granting 
   expect(container.querySelector('[data-conversation-user-message]')).not.toBeNull();
   expect(container.querySelector('[data-conversation-sorted-activity]')).toBeNull();
   expect(container.textContent).toContain(dict['settings.chat.preview.answer']);
-  expect(container.textContent).toContain(dict['chat.changedFiles.title']);
+  expect(container.textContent).toContain(dict['chat.workProcess.singleFileSummary']);
   expect(extensionRender).not.toHaveBeenCalled();
   expect(matchRenderers.mock.calls.every(call => (call as unknown[])[2] === false)).toBe(true);
-  const fileButton = [...container.querySelectorAll('button')].find(button => button.textContent === 'src/validate.ts');
+  const fileButton = container.querySelector<HTMLButtonElement>('button[data-varin-file-path="src/validate.ts"]');
   expect(fileButton?.disabled).toBe(true);
   expect(container.querySelector('[data-file-links="true"]')).toBeNull();
 });
 
 it('changes real activity layout, thinking visibility and tool disclosure defaults as preferences change', async () => {
   await render();
-  expect(container.querySelector('details[data-conversation-tool-disclosure="tool:settings-preview:test"]')?.hasAttribute('open')).toBe(false);
+  const command = () => container.querySelector('[data-conversation-tool-disclosure="tool:settings-preview:test"] .work-row-hit');
+  expect(command()?.getAttribute('aria-expanded')).toBe('false');
   await act(async () => useUIStore.setState({ showExpandedBashTools: true }));
-  expect(container.querySelector('details[data-conversation-tool-disclosure="tool:settings-preview:test"]')?.hasAttribute('open')).toBe(true);
+  expect(command()?.getAttribute('aria-expanded')).toBe('true');
   await act(async () => useUIStore.setState({ chatRenderMode: 'sorted', activityRenderMode: 'collapsed' }));
   expect(container.querySelector('[data-conversation-sorted-activity] > button')?.getAttribute('aria-expanded')).toBe('false');
   await act(async () => useUIStore.setState({ activityRenderMode: 'summary' }));

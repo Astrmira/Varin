@@ -34,6 +34,11 @@ export const isFileChangeTool = (name: string): boolean => name === 'apply_patch
 const record = (value: unknown): Record<string, unknown> | undefined =>
   value !== null && typeof value === 'object' && !Array.isArray(value) ? value as Record<string, unknown> : undefined;
 
+export function presentFileWrite(file: FileChangePreview, target: Pick<FileChangePreview, 'path' | 'operation'> | undefined): FileChangePreview {
+  if (file.operation !== 'write' || target?.operation !== 'add') return file;
+  return { ...file, operation: 'add', counts: { added: file.lines.length, removed: 0 } };
+}
+
 /** Prefer the canonical paths in the settled receipt to the model's arguments. */
 export function fileChangeTargets(call: ChatToolCall, result?: ChatToolResultMessage,
   execution?: ChatToolExecutionState): Array<Pick<FileChangePreview, 'path' | 'operation'>> {
@@ -44,13 +49,14 @@ export function fileChangeTargets(call: ChatToolCall, result?: ChatToolResultMes
     if (typeof file?.path !== 'string') return [];
     return [{ path: file.path, operation: file.kind === 'delete' || file.operation === 'delete' ? 'delete' : 'update' }];
   });
-  if (receipt?.fileJournal === true && typeof receipt.path === 'string' && receipt.status === 'applied'
-      && typeof receipt.operationId === 'string') return [{ path: receipt.path, operation: 'write' }];
-  // Earlier text tools reported the effect without including a path in the receipt.
   const args = record(call.arguments);
+  const write = call.name === 'file_write' && (result?.fileWriteCreated || args?.mode === 'create') ? 'add' : 'write';
+  if (typeof receipt?.path === 'string' && receipt.status === 'applied' && (isFileChangeTool(call.name) || receipt.fileJournal === true))
+    return [{ path: receipt.path, operation: call.name === 'file_edit' ? 'update' : write }];
+  // Earlier text tools reported the effect without including a path in the receipt.
   if (!args) return [];
   if ((call.name === 'file_write' || call.name === 'file_edit') && typeof args.path === 'string' && args.path) {
-    return [{ path: args.path, operation: call.name === 'file_write' ? 'write' : 'update' }];
+    return [{ path: args.path, operation: call.name === 'file_write' ? write : 'update' }];
   }
   if (call.name !== 'apply_patch' || typeof args.patch !== 'string') return [];
   const files: Array<Pick<FileChangePreview, 'path' | 'operation'>> = [];
@@ -61,6 +67,13 @@ export function fileChangeTargets(call: ChatToolCall, result?: ChatToolResultMes
     else break;
   }
   return files;
+}
+
+/** Supply the path from the observation or receipt while leaving the quoted call intact. */
+export function withFileChangePath(call: ChatToolCall, path: string | undefined): ChatToolCall {
+  const args = record(call.arguments);
+  if (!args || !path || typeof args.path === 'string' || !['file_edit', 'file_write'].includes(call.name)) return call;
+  return { ...call, arguments: { ...(call.arguments as Record<string, import('@varin/protocol').JsonValue>), path } };
 }
 
 // A terminating newline ends the previous line; it is not another added line.

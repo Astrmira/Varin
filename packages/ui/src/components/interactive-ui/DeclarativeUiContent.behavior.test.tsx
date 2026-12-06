@@ -271,7 +271,7 @@ it('blocks dirty durable views without a lease but does not block untouched or p
 
 it('quotes the current choice and selected tab without invoking a compose/send action', async () => {
   await render(choice); await choose(1);
-  const quoteButton = () => [...container.querySelectorAll<HTMLButtonElement>('button')].find(button => button.textContent?.includes('chat.context.quoteContent'))!;
+  const quoteButton = () => container.querySelector<HTMLButtonElement>('button[aria-label="chat.context.quoteContent"]')!;
   await act(async () => quoteButton().click());
   expect(quote.begin).toHaveBeenCalledWith(presentation.identity);
   expect(quote.add).toHaveBeenCalledWith(expect.objectContaining({ text: expect.stringContaining('Hair：Long'), source: expect.objectContaining({ kind: 'ui', snapshotRef: 'ui-snapshot:test' }) }));

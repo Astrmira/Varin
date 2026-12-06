@@ -5,7 +5,8 @@ import type { ChatTimelineProjection } from './chatTimelineProjection';
 import { blockGroupLive, blockGroupSorted, blockGroupDialogue, type ChatTimelineBlock } from './chatTimelineBlocks';
 import { ChatDialogueBlock, ChatSortedActivityGroup, ChatTimelineEntryList, ChatTurnUserMessage, type ChatTimelineProps } from './ChatTimelineEntries';
 import { ChatTurnAssistantChrome } from './ChatTurnAssistantChrome';
-import { CompletedWorkButton } from './CompletedWorkButton';
+import { WorkProcessHeading, WorkRail } from './WorkProcessParts';
+import { toolDisplayStatus } from './toolInvocation';
 import { ConversationContext, useConversationPresentation } from './ConversationContext';
 import { projectTimelineRow } from './timelineRowProjection';
 import { useI18n } from '@/lib/i18n';
@@ -19,7 +20,7 @@ type BlockProps = Omit<ChatTimelineProps, 'entries' | 'liveAssistant' | 'liveUse
   sorted: boolean;
   expanded: boolean;
   activityTransition?: 'opening' | 'closing';
-  onExpandedChange(groupId: string, expanded: boolean): void;
+  onExpandedChange(groupId: string, expanded: boolean, active?: boolean): void;
   extensionPresentation: ReadonlyMap<string, () => React.ReactNode>;
 };
 
@@ -46,14 +47,17 @@ const TimelineRow = React.memo(({ block, projection, sorted, expanded, activityT
   let bodyKind: string = block.kind;
   let ordinaryActivity = false;
   if (block.kind === 'chrome') content = <ChatTurnAssistantChrome entries={group.entries} liveAssistant={liveAssistant} waiting={assistantWaiting} />;
-  else if (block.kind === 'work-header') content = <CompletedWorkButton expanded={expanded} durationMs={block.work.durationMs} onToggle={() => onExpandedChange(block.id, !expanded)} />;
+  else if (block.kind === 'work-header') content = <WorkProcessHeading active={false} count={block.work.steps.size}
+    failures={[...block.work.steps].filter(item => item.kind === 'tool' && toolDisplayStatus(projection.resultByCallId.get(item.call.id), toolExecutions[item.call.id]) === 'error').length}
+    expanded={expanded} durationMs={block.work.durationMs} onToggle={() => onExpandedChange(block.id, !expanded)} />;
   else if (block.kind === 'dialogue' || block.kind === 'work-part') {
     const item = block.kind === 'work-part' ? block.item : blockGroupDialogue(group, projection, showThinking, toolExecutions).find(item => item.id === block.itemId);
     if (!item) return null;
     bodyKind = item.kind === 'text' ? 'prose' : item.kind;
     content = <ChatDialogueBlock item={item} cwd={cwd} sessionId={props.sessionId} executions={toolExecutions}
       results={projection.resultByCallId} active={runActive || assistantWaiting !== undefined || liveAssistant?.stopReason === 'pending'}
-      expanded={expanded} onExpandedChange={value => onExpandedChange(block.id, value)} extensionPresentation={extensionPresentation} />;
+      expanded={expanded} onExpandedChange={value => onExpandedChange(block.id, value, block.kind === 'dialogue' && block.active)} extensionPresentation={extensionPresentation} />;
+    if (block.kind === 'work-part' && block.rail) content = <WorkRail.Provider value><div className="work-rail-item" data-last={block.rail === 'end' || undefined}>{content}</div></WorkRail.Provider>;
   }
   else if (block.kind === 'activity-header' || block.kind === 'activity') {
     if (!sortedPresentation) return null;

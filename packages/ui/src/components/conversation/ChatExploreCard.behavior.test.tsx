@@ -63,10 +63,12 @@ it('keeps the accepted Job active after the parent ends and uses its final recei
     history.push({ ...base, id: 'delivery', source: 'agent', content: { content: { kind: 'output', output: { data: { kind: 'retrieval_result', operationId: operation.id, status: 'cancelled' },
       parts: [{ kind: 'text', text: 'Background result notice' }, { kind: 'text', text: 'Existing findings are retained.' }] } } } });
     await render();
+    await act(async () => container.querySelector<HTMLButtonElement>('.work-row-hit[aria-expanded="false"]')?.click());
     expect(container.textContent?.split('Existing findings are retained.')).toHaveLength(2);
     expect(container.textContent).toContain(dict['chat.explore.phase.cancelled']);
     expect(container.textContent).not.toContain(dict['chat.explore.stopping']);
     await render(false);
+    await act(async () => container.querySelector<HTMLButtonElement>('.work-row-hit[aria-expanded="false"]')?.click());
     expect(container.textContent?.split('Existing findings are retained.')).toHaveLength(2);
     expect(container.textContent).toContain(dict['chat.explore.phase.cancelled']);
     expect(container.textContent).not.toContain(dict['chat.explore.investigating']);
@@ -146,7 +148,7 @@ it.each([false, true])('keeps saved retrieval progress and excerpts readable (ga
     await render({ ...progress, phase: 'partial', elapsedMs: 2400 });
     expect(container.textContent).toContain('已返回部分材料');
     expect(container.textContent).toContain('已返回 1 个片段');
-    await act(async () => [...container.querySelectorAll('button')].find(button => button.textContent?.trim() === '展开')!.click());
+    await act(async () => [...container.querySelectorAll('button')].find(button => button.classList.contains('work-row-hit') && button.getAttribute('aria-expanded') === 'false')!.click());
     await act(async () => [...container.querySelectorAll('button')].find(button => button.textContent?.trim() === dict['chat.explore.excerpt'])!.click());
     expect(container.querySelector('pre')?.textContent).toBe('export const frameSize = 42;');
     expect(container.textContent).toContain('disk · rev');

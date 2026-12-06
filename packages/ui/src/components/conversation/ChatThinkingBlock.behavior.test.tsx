@@ -88,7 +88,8 @@ it('pauses following when reading above, retains that position after folding and
 
 it('hides unavailable or disabled thinking without exposing its body', async () => {
   redacted = true; text = 'Must remain hidden'; await render();
-  expect(heading().disabled).toBe(true);
+  expect(heading()).toBeNull();
+  expect(container.textContent).toContain(dict['chat.reasoningTrace.unavailable']);
   expect(container.textContent).not.toContain(text);
   expect(container.querySelector('[role="region"]')).toBeNull();
   await act(async () => useUIStore.setState({ showReasoningTraces: false }));

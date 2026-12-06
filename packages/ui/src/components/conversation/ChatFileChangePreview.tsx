@@ -14,6 +14,8 @@ import { SpringDriver, omegaSpring, tokenSpring } from '@/lib/motion/spring';
 import { EASE_OUT, springTiming, TWEENS } from '@/lib/motion/tokens';
 import type { FileChangeLine, FileChangePhase, FileChangePreview } from './fileChangePreview';
 import { timelinePresentationCache } from './timelinePresentationCache';
+import { FileLineCounts, WorkButton, WorkRail, WorkStep, ToolStepPresentation } from './WorkProcessParts';
+import { FileChangeTrayContext } from './fileChangeTray';
 
 type PreviewView = { expanded: boolean; following: boolean; scrollTop: number };
 const PreviewViews = React.createContext<Map<string, PreviewView> | undefined>(undefined);
@@ -134,13 +136,48 @@ function useLineInk() {
   };
 }
 
-export const ChatFileChangePreview: React.FC<{
+interface FilePreviewProps {
   previewId: string;
   file: FileChangePreview;
   phase: FileChangePhase;
   onOpen?: () => void;
   workLocation?: string;
-}> = ({ previewId, file, phase, onOpen, workLocation }) => {
+  details?: React.ReactNode;
+  openInitially?: boolean;
+}
+
+export function ChatFileChangePreview(props: FilePreviewProps) {
+  const { t } = useI18n();
+  const { file, phase, previewId, onOpen, details, workLocation } = props;
+  const presentation = React.useContext(ToolStepPresentation);
+  const inTray = React.useContext(FileChangeTrayContext);
+  const inRail = React.useContext(WorkRail);
+  const expand = useUIStore(state => state.showExpandedEditTools);
+  const busy = phase === 'generating' || phase === 'applying';
+  const status = phase === 'failed' || phase === 'partial' ? 'error' : busy ? 'running' : 'success';
+  const path = file.path.replace(/\\/g, '/');
+  const name = path.split('/').at(-1) || t('chat.fileChange.pendingPath');
+  const directory = path.slice(0, Math.max(0, path.length - name.length)).replace(/\/$/, '');
+  const action = file.operation === 'add' ? 'chat.workProcess.createFile' : file.operation === 'delete' ? 'chat.workProcess.deleteFile'
+    : file.operation === 'write' ? 'chat.workProcess.writeFile' : 'chat.workProcess.fileAction';
+  const title = <>{t(action, { file: name })}{directory && <span className="ms-2 typography-micro text-muted-foreground" title={path}>{directory}</span>}</>;
+  if (busy) return <div className="work-file-busy" data-status="running" aria-busy="true">
+    {inRail && !inTray && <span className="work-row-node" aria-hidden="true"><Icon name="file-code" className="size-3.5" /></span>}
+    <FileDiffBody {...props} />
+  </div>;
+  return <div data-conversation-file-preview={file.path} data-phase={phase}>
+    <WorkStep id={'file-diff:' + previewId} icon="file-code" title={title} status={status} initiallyExpanded={props.openInitially || expand} actions={!inTray}
+      meta={file.counts ? <FileLineCounts counts={file.counts} /> : undefined} raw={presentation?.raw}
+      below={status === 'error' && presentation?.failure && <p role="alert" className="work-step-error">{presentation.failure}</p>}>
+      <FileDiffBody {...props} compact />
+      {details}
+      {onOpen && <div className="work-panel-actions"><WorkButton onClick={onOpen}>{t('chat.workProcess.openDiff')}</WorkButton>
+        {workLocation && <span className="typography-micro text-muted-foreground">{workLocation}</span>}</div>}
+    </WorkStep>
+  </div>;
+}
+
+function FileDiffBody({ previewId, file, phase, onOpen, workLocation, compact }: FilePreviewProps & { compact?: boolean }) {
   const { t } = useI18n();
   const showFileIcons = useUIStore(state => state.showToolFileIcons);
   const theme = useOptionalThemeSystem();
@@ -359,15 +396,15 @@ export const ChatFileChangePreview: React.FC<{
   };
 
   const overflowing = totalHeight > (expanded ? 24 : 8) * rowHeight + 1;
-  return <section className="my-2 min-w-0 overflow-hidden rounded-xl border border-border/60 bg-muted/20"
-    data-conversation-file-preview={file.path} data-phase={phase} style={syntaxVars as React.CSSProperties}
+  return <section className={compact ? 'min-w-0' : 'my-2 min-w-0 overflow-hidden rounded-xl border border-border/60 bg-muted/20'}
+    data-conversation-file-preview={compact ? undefined : file.path} data-phase={phase} style={syntaxVars as React.CSSProperties}
     data-preview-expanded={expanded || undefined} data-preview-paused={paused && overflowing || undefined}>
-    <header className="flex min-w-0 items-center gap-2 bg-muted/35 px-3 py-2 typography-meta">
+    {!compact && <header className="flex min-w-0 items-center gap-2 bg-muted/35 px-3 py-2 typography-meta">
       {showFileIcons || busy || failed ? <Icon key={busy ? 'busy' : failed ? 'failed' : 'file'} name={busy ? 'loader-4' : failed ? 'error-warning' : 'file-code'}
         className={cn('size-3.5 shrink-0', busy && 'animate-spin', settles && 'workbench-diff-icon-settle', failed && 'text-[var(--status-error)]')} /> : null}
       <button type="button" title={pathLabel} data-varin-file-path={file.path || undefined}
         disabled={!file.path || !onOpen || file.operation === 'delete'} onClick={onOpen}
-        className="flex min-w-0 flex-1 text-left text-muted-foreground enabled:hover:text-foreground enabled:hover:underline">
+        className="flex min-w-0 flex-1 rounded px-1 text-left text-muted-foreground enabled:hover:bg-interactive-hover enabled:hover:text-foreground">
         <SwapText text={file.path ? file.path.replace(/\\/g, '/').split('/').at(-1)! : pathLabel} live={!file.path} />
         {workLocation && <span className="min-w-0 truncate typography-micro text-muted-foreground" title={workLocation}>{workLocation}</span>}
       </button>
@@ -383,7 +420,7 @@ export const ChatFileChangePreview: React.FC<{
         }}>
         <Icon name={expanded ? 'arrow-up-s' : 'arrow-down-s'} className="size-3.5" />
       </button>
-    </header>
+    </header>}
     {file.lines.length ? <div ref={viewport} role="region" data-conversation-tool-scroll="true" aria-label={t('chat.fileChange.previewLabel', { path: pathLabel })}
       tabIndex={0} className="workbench-diff-preview-viewport overflow-x-hidden overflow-y-auto overscroll-contain font-mono typography-code outline-offset-[-2px]"
       style={{ height: Math.min(totalHeight, (expanded ? 24 : 8) * rowHeight), overflowAnchor: 'none', scrollbarGutter: 'stable' }}

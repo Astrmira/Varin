@@ -2,7 +2,7 @@ import React from 'react';
 import type { ChatSessionEntry, ChatToolCall, ChatToolExecutionState } from './types';
 import { invocationData, invocationGateway, invocationOperationId, presentInvocation, toolRecord, toolText } from './toolInvocation';
 
-export interface ToolTargets { processes: Map<string, string>; children: Map<string, string>; threads: Map<string, string> }
+export interface ToolTargets { processes: Map<string, string>; children: Map<string, string>; threads: Map<string, string>; files?: Map<string, string> }
 export const ToolTargetContext = React.createContext<ToolTargets | null>(null);
 export const useToolTargets = () => React.useContext(ToolTargetContext);
 export const processCommand = (args: Record<string, unknown>) => [toolText(args.command),
@@ -10,13 +10,15 @@ export const processCommand = (args: Record<string, unknown>) => [toolText(args.
 
 /** Resolve human-readable targets from already loaded calls. No extra history reads or global cache. */
 export function collectToolTargets(entries: readonly ChatSessionEntry[], executions: Record<string, ChatToolExecutionState>): ToolTargets {
-  const targets: ToolTargets = { processes: new Map(), children: new Map(), threads: new Map() };
+  const files = new Map<string, string>();
+  const targets: ToolTargets = { processes: new Map(), children: new Map(), threads: new Map(), files };
   const receipts = new Map(entries.flatMap(entry => entry.type === 'message' && entry.message.role === 'toolResult'
     ? [[entry.message.toolCallId, entry.message.details] as const] : []));
   const add = (original: ChatToolCall, execution?: ChatToolExecutionState) => {
     const call = presentInvocation(original), args = toolRecord(call.arguments);
     const receipt = receipts.get(call.id) ?? execution?.result;
     const data = toolRecord(invocationData(receipt, call));
+    if (['file_read', 'file_write', 'file_edit'].includes(call.name) && typeof data.ref === 'string' && typeof data.path === 'string') files.set(data.ref, data.path);
     const id = invocationGateway(receipt, call)?.operationId ?? invocationOperationId(call, execution);
     if (call.name === 'process_spawn') {
       const command = processCommand(args);

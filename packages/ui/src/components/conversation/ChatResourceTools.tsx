@@ -1,14 +1,15 @@
+import { ToolStep } from './WorkProcessParts';
 import React from 'react';
 import { Icon } from '@/components/icon/Icon';
 import { FileTypeIcon } from '@/components/icons/FileTypeIcon';
 import { MarkdownRenderer } from '@/components/chat/MarkdownRenderer';
 import { useI18n } from '@/lib/i18n';
 import { useOptionalConversationPresentation } from './ConversationContext';
-import { ToolDisclosure, ToolStatus } from './ToolDisclosure';
+import { ToolDisclosure } from './ToolDisclosure';
 import { toolRecord, toolText } from './toolInvocation';
 import type { ToolViewProps } from './toolViewTypes';
 import { toast } from '@/components/ui';
-import { toolValueLabel } from './toolLabels';
+import { toolStepIcon, toolStepName, toolValueLabel } from './toolLabels';
 import { ToolHeadingText } from './ToolHeadingText';
 import { toolSubject, subjectJoin } from './toolSubject';
 import { getRuntimeKey } from '@varin/application-client';
@@ -64,27 +65,47 @@ export function ToolResultNotice({ data, status }: { data: unknown; status: Tool
     {incomplete && <p className="typography-micro text-muted-foreground">{t('chat.tools.partialResult')}</p>}</>;
 }
 
+export function ChatDiscoveryTool({ call, execution, result, status, details, output }: ToolViewProps) {
+  const { t } = useI18n();
+  const data = toolRecord(result?.details ?? execution?.result);
+  const executors = call.name === 'executors';
+  const entries = values(executors ? data.executors : data.locations).map(toolRecord);
+  return <ToolStep id={'tool:' + call.id} icon={toolStepIcon(call.name)} title={toolStepName(call.name, t)} status={status}
+    meta={entries.length ? t('chat.tools.entries', { count: entries.length }) : undefined} raw={details}>
+    {entries.length ? <ul className="work-discovery-list">{entries.map((entry, index) => {
+      const install = toolRecord(entry.installation);
+      const name = toolText(entry.name) || toolText(entry.path) || toolText(entry.configurationId);
+      const location = executors ? toolText(entry.host) : toolText(entry.device);
+      const version = toolText(install.version ?? entry.version);
+      const state = executors ? install.status ?? entry.availability : entry.unavailable ? 'unavailable' : 'available';
+      return <li key={toolText(entry.ref) || name + ':' + index}>
+        <Icon name={executors ? 'terminal' : 'folder-open'} className="size-3.5 shrink-0" />
+        <span className="min-w-0 flex-1 break-words">{name}{typeof entry.path === 'string' && entry.path !== name ? <small className="block text-muted-foreground">{entry.path}</small> : null}</span>
+        <span className={'typography-micro ' + (state === 'unavailable' || state === 'missing' ? 'text-status-warning' : 'text-muted-foreground')}>
+          {subjectJoin(location, toolValueLabel(state, t), version)}
+        </span>
+      </li>;
+    })}</ul> : output}
+    <ToolResultNotice data={data} status={status} />
+  </ToolStep>;
+}
+
 export function ChatFileTools({ call, execution, result, status, generating, output, details, workLocation }: ToolViewProps) {
   const { t } = useI18n();
   const args = toolRecord(call.arguments), data = toolRecord(result?.details ?? execution?.result);
   const rows = values(data.records).map(toolRecord);
   const reading = call.name === 'file_read', searching = call.name === 'file_search';
+  const missing = reading && data.missing === true;
   const path = toolText(args.path) || toolText(data.path);
   const roots = values(args.paths).filter(value => typeof value === 'string').join(', ');
-  return <ToolDisclosure id={'tool:' + call.id} className="tool-file-activity group">
-    <summary className="tool-resource-summary">
-      {reading ? <FileTypeIcon filePath={path} className="size-3.5 shrink-0" /> : <Icon name={searching ? 'search' : 'folder-open'} className="size-3.5 shrink-0" />}
-      <ToolHeadingText label={t(reading ? 'chat.tools.readFile' : searching ? 'chat.toolAction.search' : 'chat.toolAction.list')}
+  return <ToolStep id={'tool:' + call.id} className="tool-file-activity" icon={reading ? 'file-text' : searching ? 'search' : 'folder-open'} status={status} raw={details}
+      title={<ToolHeadingText label={t(reading ? 'chat.tools.readFile' : searching ? 'chat.toolAction.search' : 'chat.toolAction.list')}
         subject={reading ? path || values(args.files).map(value=>toolText(toolRecord(value).path)).filter(Boolean).join(', ')
           : searching ? subjectJoin(args.query || values(args.queries).join(' · '), roots) : roots || '.'}
-        receipt={subjectJoin(workLocation, reading && typeof args.startLine === 'number' ? `L${args.startLine}${typeof args.endLine === 'number' ? '–' + args.endLine : ''}` : undefined)} />
-      {!reading && Array.isArray(data.records) && <span className="shrink-0 typography-micro">{t(searching ? 'chat.tools.matches' : 'chat.tools.entries', { count: rows.length })}</span>}
-      {reading && typeof args.offset === 'number' && <span className="typography-micro text-muted-foreground">{t('chat.tools.readingRange', { offset: args.offset })}</span>}
-      <span className={status === 'success' ? 'sr-only' : undefined}><ToolStatus status={status} generating={generating} /></span>
-      <Icon name="arrow-right-s" className="tool-disclosure-chevron size-3.5" />
-    </summary>
+        receipt={subjectJoin(workLocation, reading && typeof args.startLine === 'number' ? `L${args.startLine}${typeof args.endLine === 'number' ? '–' + args.endLine : ''}` : undefined)} />}
+      meta={missing ? t('chat.workProcess.fileNotFound') : !reading && Array.isArray(data.records) ? t(searching ? 'chat.tools.matches' : 'chat.tools.entries', { count: rows.length }) : undefined}>
     <div className="tool-file-results">
-      {reading && path && !generating && <ToolFileLink callId={call.id} path={path} />}
+      {reading && path && !missing && !generating && <ToolFileLink callId={call.id} path={path} />}
       {rows.length > 0 && <div className="tool-result-scroll" data-conversation-tool-scroll="true">
         {rows.map((row, index) => {
           const item = toolRecord(row.data), rowPath = toolText(row.path);
@@ -108,9 +129,9 @@ export function ChatFileTools({ call, execution, result, status, generating, out
       </div>}
       {Array.isArray(data.records) && rows.length === 0 && status === 'success' && <p className="typography-meta text-muted-foreground">{t('chat.tools.noResults')}</p>}
       <ToolResultNotice data={data} status={status} />
-      {output}{details}
+      {output}
     </div>
-  </ToolDisclosure>;
+  </ToolStep>;
 }
 
 export function ChatLanguageTools({ call, execution, result, status, generating, output, details }: ToolViewProps) {
@@ -121,12 +142,8 @@ export function ChatLanguageTools({ call, execution, result, status, generating,
   const label = diagnostic ? t('chat.tools.diagnostics') : call.name === 'language_hover' ? t('chat.tools.symbolInfo')
     : call.name === 'language_definition' ? t('chat.tools.definition') : call.name === 'language_references' ? t('chat.tools.references')
       : call.name === 'language_call_hierarchy' ? t('chat.tools.callHierarchy') : t('chat.tools.symbols');
-  return <ToolDisclosure id={'tool:' + call.id} className="tool-language-activity group" initiallyExpanded={diagnostic && items.length > 0}>
-    <summary className="tool-resource-summary"><Icon name={diagnostic ? 'error-warning' : 'code-sslash'} className="size-3.5" />
-      <ToolHeadingText label={label} subject={subjectJoin(args.query, path && `${path}${typeof args.line === 'number' ? ':' + (args.line + 1) : ''}`)} />
-      {Array.isArray(data.items) && <span className="typography-micro shrink-0">{t('chat.tools.entries', { count: items.length })}</span>}
-      {(status !== 'success' || data.status !== 'ready') && <span className="typography-micro text-muted-foreground">{status !== 'success' ? <ToolStatus status={status} generating={generating} /> : toolValueLabel(data.status, t)}</span>}
-      <Icon name="arrow-right-s" className="tool-disclosure-chevron size-3.5" /></summary>
+  return <ToolStep id={'tool:' + call.id} className="tool-language-activity" initiallyExpanded={diagnostic && items.length > 0} icon={diagnostic ? 'error-warning' : 'code-sslash'} status={status} raw={details}
+      title={<ToolHeadingText label={label} subject={subjectJoin(args.query, path && `${path}${typeof args.line === 'number' ? ':' + (args.line + 1) : ''}`)} />} meta={Array.isArray(data.items) ? t('chat.tools.entries', { count: items.length }) : toolValueLabel(data.status, t)}>
     <div className="tool-language-results">
       {items.map((item, index) => {
         const target = toolRecord(item.to ?? item.from ?? item);
@@ -137,7 +154,7 @@ export function ChatLanguageTools({ call, execution, result, status, generating,
         const contents = (Array.isArray(item.contents) ? item.contents : [item.contents]).map(value => typeof value === 'string' ? value : toolText(toolRecord(value).value)).filter(Boolean).join('\n\n');
         return <div key={index} className="tool-language-item">
           <ToolFileLink callId={call.id} path={targetPath} line={line} label={toolText(target.name) || undefined} />
-          {typeof item.message === 'string' && <p className={item.severity === 1 ? 'text-destructive' : 'text-muted-foreground'}>{item.code !== undefined && <span className="font-mono typography-micro">{String(item.code)} · </span>}{item.message}</p>}
+          {typeof item.message === 'string' && <p className={item.severity === 1 ? 'text-destructive' : item.severity === 2 ? 'text-status-warning' : 'text-muted-foreground'}>{item.code !== undefined && <span className="font-mono typography-micro">{String(item.code)} · </span>}{item.message}</p>}
           {contents && <MarkdownRenderer content={contents} messageId={call.id + ':hover:' + index} variant="tool" enableFileReferences={false} />}
           {Array.isArray(target.children) && target.children.length > 0 && <SymbolChildren items={target.children} path={targetPath} callId={call.id} prefix={call.id + ':' + index} />}
           {Array.isArray(item.fromRanges) && <div className="tool-call-sites">{item.fromRanges.map((range, rangeIndex) => {
@@ -149,9 +166,9 @@ export function ChatLanguageTools({ call, execution, result, status, generating,
       {Array.isArray(data.items) && !items.length && data.status === 'ready' && <p className="typography-meta text-muted-foreground">{t('chat.tools.noResults')}</p>}
       <ToolResultNotice data={data} status={status} />
       {data.diagnosticVerification === 'unversioned' && <p className="typography-micro text-muted-foreground">{t('chat.tools.unverifiedDiagnostics')}</p>}
-      {output}{details}
+      {output}
     </div>
-  </ToolDisclosure>;
+  </ToolStep>;
 }
 
 export function ChatRecoveryTools({ call, execution, result, status, generating, output, details }: ToolViewProps) {
@@ -160,11 +177,8 @@ export function ChatRecoveryTools({ call, execution, result, status, generating,
   const restoring = call.name === 'file_restore';
   const points = values(data.points).map(toolRecord), files = values(data.files).map(toolRecord);
   const applied = values(data.appliedPaths), conflicts = values(data.conflictPaths);
-  return <ToolDisclosure id={'tool:' + call.id} className="tool-recovery-activity group" initiallyExpanded={restoring && status !== 'running' && status !== 'stopping'}>
-    <summary className="tool-resource-summary"><Icon name="history" className="size-3.5" />
-      <ToolHeadingText label={t(restoring ? 'chat.tools.restoreFiles' : 'chat.tools.recoveryPoints')} subject={toolSubject(call, data, t)} />
-      {restoring && typeof data.status === 'string' && <span className={'typography-micro ' + (data.status === 'partial' || data.status === 'failed' ? 'text-destructive' : 'text-muted-foreground')}>{toolValueLabel(data.status, t)}</span>}
-      <ToolStatus status={status} generating={generating} /><Icon name="arrow-right-s" className="tool-disclosure-chevron size-3.5" /></summary>
+  return <ToolStep id={'tool:' + call.id} className="tool-recovery-activity" initiallyExpanded={restoring && status !== 'running' && status !== 'stopping'} icon={'history'} status={status} raw={details}
+      title={<ToolHeadingText label={t(restoring ? 'chat.tools.restoreFiles' : 'chat.tools.recoveryPoints')} subject={toolSubject(call, data, t)} />} meta={restoring ? toolValueLabel(data.status, t) : undefined}>
     <div className="tool-recovery-timeline">
       {points.map((point, index) => <div key={toolText(point.id) || index} className="tool-recovery-point">
         <p className="typography-meta">{toolText(point.label) || toolText(point.id)}</p>
@@ -177,7 +191,7 @@ export function ChatRecoveryTools({ call, execution, result, status, generating,
           {file.change === 'deleted' ? t('diffView.change.deleted') : file.change === 'created' ? t('diffView.change.new') : file.change === 'updated' ? t('diffView.change.modified')
             : toolValueLabel(file.status, t) || (applied.includes(file.path) ? t('chat.tools.restored') : '')}</span></div>)}
       {conflicts.length > 0 && <p className="typography-meta text-destructive">{t('chat.tools.restoreConflicts', { count: conflicts.length })}</p>}
-      <ToolResultNotice data={data} status={status} />{output}{details}
+      <ToolResultNotice data={data} status={status} />{output}
     </div>
-  </ToolDisclosure>;
+  </ToolStep>;
 }

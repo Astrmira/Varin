@@ -1,3 +1,5 @@
+import { ToolStep, WorkButton, WorkOutputTail, WorkStep } from './WorkProcessParts';
+import { toolStepIcon, toolStepName, toolValueLabel } from './toolLabels';
 import React from 'react';
 import type { Operation, OperationCallSummary } from '@varin/protocol';
 import { getRuntimeEndpointGeneration, subscribeRuntimeEndpointChanged } from '@varin/application-client';
@@ -5,21 +7,14 @@ import { useI18n } from '@/lib/i18n';
 import { Icon } from '@/components/icon/Icon';
 import { useOptionalConversationPresentation } from './ConversationContext';
 import type { ChatToolCall, ChatToolExecutionState, ChatToolResultMessage } from './types';
-import { ToolDisclosure } from './ToolDisclosure';
 import { useToolDisclosureChoices } from './toolDisclosureContext';
 import { getToolSummary } from '@/components/chat/message/parts/toolSummary';
-import { invocationData, presentInvocation, toolRecord, type ToolDisplayStatus } from './toolInvocation';
+import { invocationData, presentInvocation, toolRecord, toolText, type ToolDisplayStatus } from './toolInvocation';
 import { computerResultSummary } from './computerToolPresentation';
 import { toolSubject } from './toolSubject';
 import { useToolTargets } from './toolTargetContext';
 import { standaloneDescendants } from './standaloneTools';
 import { orderScriptCalls, scriptArguments, scriptCallStatus, scriptDescendants, scriptOperationId, scriptTitleKey, scriptToolLabels } from './scriptPresentation';
-
-function StatusIcon({ status }: { status: ToolDisplayStatus }) {
-  return <Icon name={(status === 'running' || status === 'stopping') ? 'loader-4' : status === 'error' || status === 'unknown' ? 'error-warning'
-    : status === 'cancelled' ? 'close' : status === 'success' ? 'check' : 'time'}
-    className={`size-3.5 shrink-0 ${(status === 'running' || status === 'stopping') ? 'animate-spin motion-reduce:animate-none' : ''} ${status === 'error' ? 'text-destructive' : ''}`} />;
-}
 
 /** Presentation reads the original call lineage; scripts are never inspected by executing them. */
 export function ChatScriptCard({ call, execution, executions = {}, status, result, output, rawDetails, renderCall, preview = false, generating = false }: {
@@ -54,40 +49,29 @@ export function ChatScriptCard({ call, execution, executions = {}, status, resul
   const liveById = new Map(liveCalls.map(item => [item.operationId, item]));
   const detached = new Set((standaloneDescendants(executions).get(call.id) ?? []).map(child => executions[child.id]?.operationId).filter(Boolean));
   const inlineCalls = calls.filter(item => !detached.has(item.operationId));
-  const attention = calls.filter(item => ['error', 'unknown'].includes(liveById.get(item.operationId)?.status ?? scriptCallStatus(item))).length;
-  const active = calls.filter(item => (liveById.get(item.operationId)?.status ?? scriptCallStatus(item)) === 'running').length;
   const details = result?.details && typeof result.details === 'object' && !Array.isArray(result.details) ? result.details : undefined;
   const valueText = typeof details?.valueText === 'string' ? details.valueText : undefined;
   const failure = typeof details?.error === 'string' ? details.error
     : details?.error && typeof details.error === 'object' && !Array.isArray(details.error) && typeof details.error.message === 'string' ? details.error.message : undefined;
-  return <ToolDisclosure id={'tool:' + call.id} className="tool-script-activity my-1" onExpanded={setExpanded}>
-    <summary className="flex min-w-0 cursor-pointer list-none items-center gap-2 rounded-md px-1 py-1.5 typography-meta text-muted-foreground hover:bg-muted/25 [&::-webkit-details-marker]:hidden">
-      <StatusIcon status={status} />
-      <span className="min-w-0 flex-1 truncate" title={title || t(scriptTitleKey(call, calls))}>{title || t(scriptTitleKey(call, calls))}</span>
-      {calls.length > 0 && <span className="shrink-0 typography-micro">{t('chat.timeline.tools.callCount', { count: calls.length })}</span>}
-      {attention > 0 && <span className="shrink-0 typography-micro text-[var(--status-warning)]">{t('chat.script.attention', { count: attention })}</span>}
-      {active > 0 && status !== 'running' && status !== 'stopping' && <span className="shrink-0 typography-micro">{active} {t('chat.timeline.tools.running')}</span>}
-      <span className="shrink-0 rounded border border-border/50 px-1 typography-micro">JS</span>
-      <span className={status === 'success' ? 'sr-only' : 'shrink-0 typography-micro'}>{t(generating ? 'chat.tools.preparingCall' : `chat.timeline.tools.${status}`)}</span>
-      <Icon name="arrow-right-s" className="tool-disclosure-chevron size-3.5" />
-    </summary>
-    <div className="ml-2 space-y-3 border-l border-border/60 py-2 pl-3">
-      {failure && <p role="alert" className="whitespace-pre-wrap break-words typography-meta text-destructive">{failure}</p>}
+  const running = status === 'running' || status === 'stopping';
+  const partial = toolRecord(execution?.partialResult ?? execution?.result);
+  const tail = toolText(partial.output ?? partial.valueText ?? partial.stdout)
+    || liveCalls.map(item => toolStepName(item.name, t) + ' · ' + toolValueLabel(item.status, t)).slice(-4).join('\n');
+  const attention = calls.filter(item => ['failed', 'indeterminate'].includes(item.outcome ?? '')).length;
+  return <ToolStep id={'tool:' + call.id} icon="code-sslash" title={title || t(scriptTitleKey(call, calls))} status={status}
+    meta={calls.length ? [t('chat.timeline.tools.callCount', { count: calls.length }), attention ? t('chat.script.attention', { count: attention }) : ''].filter(Boolean).join(' · ') : undefined}
+    onExpanded={setExpanded} below={running && tail ? <WorkOutputTail text={tail} /> : undefined} raw={rawDetails}>
+    <div className="space-y-2">
+      {failure && status !== 'error' && <p role="alert" className="whitespace-pre-wrap break-words typography-meta text-destructive">{failure}</p>}
       {output}
       {valueText && <pre className="overflow-auto whitespace-pre-wrap break-words rounded-md bg-background/70 p-2 typography-micro">{valueText}</pre>}
       {inlineCalls.length > 0 && <section aria-label={t('chat.script.calls')} className="space-y-1">
         <p className="typography-micro text-muted-foreground">{t('chat.script.calls')}</p>
         {inlineCalls.map(item => <ScriptCallRow key={`${owner}:${item.operationId}`} call={item} live={liveById.get(item.operationId)} renderCall={renderCall} />)}
       </section>}
-      {error && <p role="alert" className="typography-meta text-muted-foreground">{t('chat.script.loadFailed')} <button type="button" className="underline" onClick={() => setRetry(value => value + 1)}>{t('chat.script.retry')}</button></p>}
-      {typeof args.script === 'string' && <details className="group/script"><summary className="cursor-pointer typography-micro text-muted-foreground">{t('chat.script.source')}</summary>
-        <pre className="mt-2 max-h-96 overflow-auto whitespace-pre-wrap break-words rounded-md bg-background/70 p-3 font-mono typography-micro"><code>{args.script}</code></pre>
-      </details>}
-      <details><summary className="cursor-pointer typography-micro text-muted-foreground">{t('chat.script.details')}</summary>
-        <div className="mt-2 space-y-2"><span className="font-mono typography-micro">{call.name}</span>{rawDetails}</div>
-      </details>
+      {error && <p role="alert" className="typography-meta text-muted-foreground">{t('chat.script.loadFailed')} <WorkButton onClick={() => setRetry(value => value + 1)}>{t('chat.script.retry')}</WorkButton></p>}
     </div>
-  </ToolDisclosure>;
+  </ToolStep>;
 }
 
 function ScriptCallRow({ call, live, renderCall }: { call: OperationCallSummary; live?: ChatToolExecutionState; renderCall(operation: Operation): React.ReactNode }) {
@@ -116,16 +100,12 @@ function ScriptCallRow({ call, live, renderCall }: { call: OperationCallSummary;
     }, () => { if (active) setError(true); });
     return () => { active = false; };
   }, [api, call.operationId, status, open, retry]);
-  return <ToolDisclosure id={'script-call:' + call.operationId} className="rounded-md" onExpanded={setOpen}>
-    <summary className="flex cursor-pointer list-none items-center gap-2 rounded-md py-1.5 pr-2 typography-meta text-muted-foreground hover:bg-muted/25 [&::-webkit-details-marker]:hidden" style={{ paddingLeft: `${call.depth * 12 + 4}px` }}>
-      {status === 'success' && receipt ? <Icon name="computer" className="size-3.5 shrink-0" /> : <StatusIcon status={status} />}<span className="min-w-0 flex-1" title={call.name}><span className="block truncate">{label ? t(label) : call.name}</span>
-        {summary && summary !== call.name && <span className="block truncate typography-micro" title={summary}>{summary}</span>}</span>
-      <span className="min-w-0 max-w-[50%] whitespace-normal break-words text-right typography-micro">{call.cancelRequested && call.phase !== 'terminal' ? t('chat.children.stopping') : receipt || t(`chat.timeline.tools.${status}`)}</span>
-      <Icon name="arrow-right-s" className="tool-disclosure-chevron size-3.5" />
-    </summary>
-    <div className="ml-3 space-y-2 border-l border-border/50 py-2 pl-3">
-      {error && <p role="alert" className="typography-meta text-muted-foreground">{t('chat.script.loadFailed')} <button type="button" className="underline" onClick={() => setRetry(value => value + 1)}>{t('chat.script.retry')}</button></p>}
+  return <div style={{ paddingInlineStart: call.depth * 12 }}>
+    <WorkStep id={'script-call:' + call.operationId} icon={toolStepIcon(original.name)} onExpanded={setOpen}
+      title={<>{label ? t(label) : toolStepName(original.name, t)}{summary && summary !== call.name && ' · ' + summary}</>}
+      meta={receipt} status={call.cancelRequested && call.phase !== 'terminal' ? 'stopping' : status}>
+      {error && <p role="alert" className="typography-meta text-muted-foreground">{t('chat.script.loadFailed')} <WorkButton onClick={() => setRetry(value => value + 1)}>{t('chat.script.retry')}</WorkButton></p>}
       {operation ? renderCall(operation) : !error && <Icon name="loader-4" className="size-3.5 animate-spin motion-reduce:animate-none" />}
-    </div>
-  </ToolDisclosure>;
+    </WorkStep>
+  </div>;
 }

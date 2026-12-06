@@ -12,6 +12,7 @@ import { getRuntimeEndpointGeneration, readThreadMediaBlob, readThreadMediaPrevi
 import type { ThreadIdentity, ThreadsAPI } from '@varin/application-client';
 import { Button } from '@/components/ui/button';
 import { MarkdownRenderer } from '@/components/chat/MarkdownRenderer';
+import { WorkAction } from '@/components/conversation/WorkProcessParts';
 
 type Reader = ThreadMediaReader & Partial<Pick<ThreadsAPI, 'attachments'>>;
 type Scope = { api: Reader; identity: ThreadIdentity; holder: OutputMediaHolder };
@@ -158,7 +159,7 @@ function MediaView({ api, identity, holder, media, partIndex, host, thumbnail = 
       {saveError && <p role="alert">{saveError}</p>}
     </details>}
   </>;
-  return <figure ref={element => { figure.current = element; quoteTarget(element); }} data-chat-quote-object={api.attachments ? true : undefined} className={thumbnail ? "tool-viewed-image-media" : "my-2 max-w-full space-y-2"} aria-label="Stored media">
+  return <figure ref={element => { figure.current = element; quoteTarget(element); }} data-chat-quote-object={api.attachments ? true : undefined} className={thumbnail ? "work-image tool-viewed-image-media" : "my-2 max-w-full space-y-2"} aria-label="Stored media">
     {imageReference !== undefined && <figcaption className="typography-micro text-muted-foreground">{t('chat.imageReference.token', { number: imageReference })}</figcaption>}
     {!image && !player && <figcaption className="typography-meta text-muted-foreground">{media.media_type}</figcaption>}
     {error && <p role="alert" className={thumbnail ? "sr-only" : "typography-meta text-destructive"}>{error}</p>}
@@ -175,7 +176,10 @@ function MediaView({ api, identity, holder, media, partIndex, host, thumbnail = 
       onError: () => { setDisplayFailed(true); setError(t('chat.media.playFailed')); },
     })}
     {!thumbnail && actions}
-    {thumbnail && api.attachments && <button type="button" className="typography-micro text-muted-foreground" onClick={() => void quote()}>{t('chat.context.quoteImage')}</button>}
+    {thumbnail && <div className="work-hover-actions">
+      {api.attachments && <WorkAction icon="chat-quote" label={t('chat.context.quoteImage')} onClick={() => void quote()} />}
+      <WorkAction icon="download" label={t('chat.media.download')} disabled={loading} onClick={() => void download()} />
+    </div>}
     {(!(image ? imageUrl : url) || displayFailed && image) && !loading && <Button type="button" variant="ghost" size="sm" title={error} onClick={() => void (image ? openOriginal() : load())}>
       {player && !error && <Icon name="play" className="size-4" />}{t(error ? 'chat.media.retry' : image ? 'chat.media.view' : player === 'audio' ? 'chat.media.playAudio' : player === 'video' ? 'chat.media.playVideo' : 'chat.media.read')}
     </Button>}

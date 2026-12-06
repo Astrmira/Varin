@@ -10,6 +10,7 @@ import { copyTextToClipboard } from '@/lib/clipboard';
 import { useI18n } from '@/lib/i18n';
 import { attachmentSize, updateDraftFileAnnotation } from '@/lib/agent-runtime/fileAttachments';
 import type { DraftFileAttachment } from '@/stores/useThreadDraftStore';
+import { WorkAction, WorkButton } from '@/components/conversation/WorkProcessParts';
 
 type Reader = { api: Pick<ThreadsAPI, 'attachments'>; identity: ThreadIdentity };
 type AttachmentReaders = {
@@ -20,7 +21,7 @@ type AttachmentReaders = {
 export function ThreadAttachments({ attachments, api, identity, read, readPreview }: Partial<Reader> & AttachmentReaders & { attachments?: readonly Attachment[] }) {
   const { t } = useI18n();
   if (!attachments?.length) return null;
-  return <div role="group" className="my-2 flex flex-wrap gap-2" aria-label={t('chat.attachments.files')}>
+  return <div role="group" className="work-file-grid" aria-label={t('chat.attachments.files')}>
     {attachments.map((attachment, index) => <AttachmentCard key={JSON.stringify([getRuntimeEndpointGeneration(), identity, attachment.ref, index])}
       attachment={attachment} api={api} identity={identity} read={read} readPreview={readPreview} />)}
   </div>;
@@ -129,17 +130,18 @@ function AttachmentCard({ attachment, data, api, identity, read, readPreview, dr
       if (previewUrl) URL.revokeObjectURL(previewUrl);
     };
   }, [data, host, image]);
-  return <div ref={node => { card.current = node; quoteTarget(node); }} data-chat-quote-object={!draft && api && identity && attachment.ref ? true : undefined} role="group" aria-label={attachment.filename} aria-busy={busy} className="min-w-0 max-w-full space-y-1 typography-meta" data-attachment-ref={attachment.ref || undefined}>
+  return <div ref={node => { card.current = node; quoteTarget(node); }} data-chat-quote-object={!draft && api && identity && attachment.ref ? true : undefined} role="group" aria-label={attachment.filename} aria-busy={busy}
+    className={draft ? 'min-w-0 max-w-full typography-meta' : 'work-file-tile typography-meta'} data-attachment-ref={attachment.ref || undefined}>
     <button type="button" title={attachment.filename} aria-label={t('chat.attachments.preview', { name: attachment.filename })}
-      className="flex max-w-full items-center gap-2 text-left hover:text-primary" onClick={() => { setOpen(true); void load(); }}>
+      className="work-file-open flex max-w-full items-center gap-2 text-left" onClick={() => { setOpen(true); void load(); }}>
       {image && (imagePreview || url) ? <img src={imagePreview ?? url} alt={attachment.filename} className="size-12 rounded object-cover" /> : <Icon name={image ? 'file-image' : pdf ? 'file-pdf' : 'file'} className="size-5 shrink-0" />}
       <span className="min-w-0"><span className="block max-w-64 break-words" title={attachment.filename}>{attachment.filename}</span>
-        <span className="block typography-micro text-muted-foreground">{attachmentSize(attachment.byteLength)}</span></span>
+        <span className="block typography-micro text-muted-foreground">{attachment.filename.includes('.') && `${attachment.filename.split('.').at(-1)!.toUpperCase()} · `}{attachmentSize(attachment.byteLength)}</span></span>
     </button>
-    {!draft && <div className="flex flex-wrap items-center gap-x-3 gap-y-1 typography-micro text-muted-foreground">
-      {api && identity && attachment.ref && <button type="button" disabled={busy} onClick={() => void quote()}>{t(image ? 'chat.context.quoteImage' : 'chat.context.quoteFile')}</button>}
-      <button type="button" aria-label={`${t('chat.media.download')}: ${attachment.filename}`} disabled={busy} onClick={() => void download()}>{t('chat.media.download')}</button>
-      {attachment.ref && <button type="button" aria-label={`${t('chat.attachments.copyRef')}: ${attachment.filename}`} onClick={() => void copyTextToClipboard(attachment.ref).then(result => { if (!result.ok) setError(result.error); }).catch(failure => setError(String(failure)))}>{t('chat.attachments.copyRef')}</button>}
+    {!draft && <div className="work-hover-actions">
+      {api && identity && attachment.ref && <WorkAction icon="chat-quote" label={t(image ? 'chat.context.quoteImage' : 'chat.context.quoteFile')} disabled={busy} onClick={() => void quote()} />}
+      <WorkAction icon="download" data-chat-attachment-download label={`${t('chat.media.download')}: ${attachment.filename}`} disabled={busy} onClick={() => void download()} />
+      {attachment.ref && <WorkAction icon="file-copy" label={`${t('chat.attachments.copyRef')}: ${attachment.filename}`} onClick={() => void copyTextToClipboard(attachment.ref).then(result => { if (!result.ok) setError(result.error); })} />}
     </div>}
     {busy && <p role="status">{t('chat.media.loading')}</p>}
     {error && <p role="alert" className="break-words text-destructive">{error}</p>}
@@ -150,7 +152,7 @@ function AttachmentCard({ attachment, data, api, identity, read, readPreview, dr
             : !busy && !error ? <p>{t('chat.attachments.noPreview')}</p> : null}
       {error && <p role="alert">{error}</p>}
       <div className="flex gap-3 typography-meta">
-        {!draft && <button type="button" aria-label={`${t('chat.media.download')}: ${attachment.filename}`} disabled={busy} onClick={() => void download()}>{t('chat.media.download')}</button>}
+        {!draft && <WorkButton aria-label={`${t('chat.media.download')}: ${attachment.filename}`} disabled={busy} onClick={() => void download()}>{t('chat.media.download')}</WorkButton>}
         {/* Do not open executable/HTML bytes under the application's Blob origin. */}
         {url && (image && attachment.mimeType !== 'image/svg+xml' || pdf) && <a href={url} target="_blank" rel="noopener noreferrer">{t('chat.attachments.open')}</a>}
       </div>

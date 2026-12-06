@@ -68,19 +68,19 @@ it('updates a document read in its existing status slot from running through can
     const projected = projector.project(call, { operations: [operation], activeRun: run });
     await act(async () => root.render(<ChatTimelineEntryList cwd="" entries={projected.entries}
       sessionId="stop-document" toolExecutions={projected.toolExecutions} />));
-    return container.querySelector<HTMLElement>('.tool-action-status');
+    return container.querySelector<HTMLElement>('.work-row[data-status]');
   };
   const status = await draw();
   expect(status?.dataset.status).toBe('running');
   run.cancel_requested = true;
   expect(await draw()).toBe(status);
   expect(status?.dataset.status).toBe('stopping');
-  await vi.waitFor(() => expect(status?.textContent).toBe('Stopping'));
+  await vi.waitFor(() => expect(status?.querySelector('.work-row-meta')?.textContent).toBe('Stopping'));
   operation.phase = 'terminal'; operation.outcome = 'cancelled'; operation.revision++;
   expect(await draw()).toBe(status);
   expect(status?.dataset.status).toBe('cancelled');
-  await vi.waitFor(() => expect(status?.textContent).toBe('Stopped'));
-  expect(container.querySelectorAll('.tool-action-status')).toHaveLength(1);
+  await vi.waitFor(() => expect(status?.querySelector('.work-row-meta')?.textContent).toBe('Stopped'));
+  expect(container.querySelectorAll('.work-row[data-status]')).toHaveLength(1);
 });
 
 async function render(data: JsonValue, outcome?: Outcome, name?: string, args?: JsonValue) {
@@ -92,18 +92,11 @@ async function render(data: JsonValue, outcome?: Outcome, name?: string, args?: 
   await act(async () => root.render(<ConversationContext.Provider value={presentation}>
     <ChatTimelineEntryList cwd="/isolated-audit" entries={projected.entries} sessionId="audit" toolExecutions={projected.toolExecutions} />
   </ConversationContext.Provider>));
-  // Expanded output is mounted on demand, including the original receipt.
-  const opened = new Set<Element>();
-  for (;;) {
-    const next = [...container.querySelectorAll<HTMLDetailsElement>('[data-conversation-tool-disclosure]')].find(node => !opened.has(node));
-    if (!next) break;
-    opened.add(next);
-    await act(async () => { next.open = true; next.dispatchEvent(new window.Event('toggle')); });
-  }
+  await act(async () => container.querySelector<HTMLButtonElement>('[data-conversation-tool-disclosure] > .work-row > button[aria-expanded="false"]')?.click());
   return container.querySelector<HTMLElement>('section[aria-label="File contents: audit-note.txt"]');
 }
 
-it.each(['live', 'dialogue', 'sorted'] as const)('shows image receipts and loads originals only when opened in %s mode', async mode => {
+it.each(['live', 'dialogue', 'sorted'] as const)('shows thumbnails inline and loads original images only on demand in %s mode', async mode => {
   useUIStore.setState({ chatRenderMode: mode });
   const media = { media_type: 'image/png', source: { kind: 'operation', operation_id: 'capture' }, content_ref: { content_object: 'sha256-image' } } as const;
   const items = history({}, 'succeeded', 'script_run', { script: 'emitImage(image)' });
@@ -130,11 +123,9 @@ it.each(['live', 'dialogue', 'sorted'] as const)('shows image receipts and loads
   await act(async () => root.render(<ConversationContext.Provider value={presentation}>
     <ChatTimelineEntryList cwd="/audit" entries={projected.entries} sessionId={`images:${mode}`} toolExecutions={projected.toolExecutions} />
   </ConversationContext.Provider>));
-  const row = container.querySelector<HTMLDetailsElement>('.tool-viewed-images')!;
-  expect(row.querySelector('summary')?.textContent).toContain('Images viewed: 2');
-  expect(row.open).toBeFalsy(); expect(container.querySelector('img')).toBeNull();
-  expect(mediaContent).not.toHaveBeenCalled();
-  await act(async () => { row.open = true; row.dispatchEvent(new window.Event('toggle')); });
+  if (mode === 'dialogue') await act(async () => container.querySelector<HTMLButtonElement>('.work-process-heading[aria-expanded="false"]')?.click());
+  const row = container.querySelector<HTMLElement>('[data-conversation-tool-disclosure^="tool:"]')!;
+  expect(row.querySelector('.work-row-hit')?.getAttribute('aria-expanded')).toBe('false');
   expect(container.querySelectorAll('.tool-viewed-image img')).toHaveLength(2);
   const request = (partIndex: number, representation: 'preview' | 'original') => ({ ...presentation.identity,
     holder: { kind: 'history', itemId: 'history:result' }, partIndex, representation, expectedContentRef: 'sha256-image' });
@@ -143,7 +134,8 @@ it.each(['live', 'dialogue', 'sorted'] as const)('shows image receipts and loads
   expect(mediaContent).toHaveBeenCalledTimes(3);
   expect(mediaContent).toHaveBeenLastCalledWith(request(1, 'original'), expect.any(AbortSignal));
   expect(mediaRead).not.toHaveBeenCalled();
-  expect(row.querySelector('[data-conversation-tool-disclosure^="image-details:"]')).not.toBeNull();
+  await act(async () => row.querySelector<HTMLButtonElement>('.work-row-hit')!.click());
+  expect(row.querySelector('button[aria-label="Invocation details"]')).not.toBeNull();
   expect(container.textContent).not.toContain('emitImage(image)');
 });
 
@@ -152,10 +144,11 @@ it('renders the native file body as readable text while retaining original argum
   expect(reader?.querySelector('code')?.textContent).toBe(auditRead.content.text);
   expect(reader?.textContent).toContain('Read 92 of 92 bytes · offset 0');
   const tool = container.querySelector('[data-conversation-tool-disclosure]')!;
-  expect(tool.textContent).toContain('Original input');
-  const raw = [...tool.querySelectorAll('details')].find(node => node.querySelector('summary')?.textContent === 'Original result');
-  expect(raw?.querySelector('pre')?.textContent).toBe(JSON.stringify(auditRead, null, 2));
-  const summary = tool.querySelector('summary')?.textContent;
+  expect(tool.querySelector('.work-raw')).toBeNull();
+  await act(async () => tool.querySelector<HTMLButtonElement>('button[aria-label="Invocation details"]')!.click());
+  expect(tool.querySelector('.work-raw')?.textContent).toContain('Original input');
+  expect(tool.querySelector('.work-raw pre:last-child')?.textContent).toBe(JSON.stringify(auditRead, null, 2));
+  const summary = tool.querySelector('.work-row-hit')?.textContent;
   expect(summary).toContain('Read file');
   expect(summary).toContain('audit-note.txt');
   // Ordinary success is represented by the receipt, not a repeated status badge.
@@ -177,6 +170,7 @@ it('distinguishes an empty file, an empty range, a missing path, and non-text by
   expect(reader?.textContent).toContain('No bytes returned for this range.');
   expect(reader?.textContent).toContain('Partial file');
   reader = await render({ path: auditRead.path, missing: true, source: auditRead.source });
+  expect(container.querySelector('.work-row-meta')?.textContent).toBe('Not found');
   expect(reader?.textContent).toContain('File not found.');
   expect(reader?.textContent).not.toContain('Empty file');
   reader = await render({ ...auditRead, content: { byteLength: 2, offset: 0, nextOffset: 2, eof: true, bytesBase64: '/wA=' } });
@@ -207,7 +201,7 @@ it.each([
   const reader = await render({ error: 'source_unavailable', message: 'The original source is unavailable.' }, outcome);
   expect(reader).toBeNull();
   const tool = container.querySelector('[data-conversation-tool-disclosure]')!;
-  expect(tool.querySelector('summary')?.textContent).toContain(label);
+  expect(tool.querySelector('.work-row-hit')?.textContent).toContain(label);
   expect([...tool.querySelectorAll('p')].some(node => node.textContent === 'The original source is unavailable.')).toBe(true);
   expect(await render(auditRead, outcome)).toBeNull();
 });
@@ -217,15 +211,16 @@ it('keeps unsupported or malformed data inspectable without guessing a file or m
   expect(await render({ ...auditRead, content: { ...auditRead.content, nextOffset: 200 } })).toBeNull();
   expect(await render({ ...auditRead, missing: null })).toBeNull();
   expect(await render({ content: [{ type: 'text', text: 'obsolete envelope' }] })).toBeNull();
-  expect(container.textContent).toContain('obsolete envelope');
+  await act(async () => container.querySelector<HTMLButtonElement>('button[aria-label="Invocation details"]')!.click());
+  expect(container.querySelector('.work-raw')?.textContent).toContain('obsolete envelope');
 });
 
 it('renders nested tool data as inspectable JSON rather than React children', async () => {
   const data = { todos: [{ content: { TODO: 'Review the diff' }, status: { unexpected: true } }], values: [null, 0, false] };
   expect(await render(data, 'succeeded', 'custom_todos')).toBeNull();
   const tool = container.querySelector('[data-conversation-tool-disclosure]')!;
-  const details = [...tool.querySelectorAll('details')].find(node => node.querySelector('summary')?.textContent === 'details');
-  expect(details?.querySelector('pre')?.textContent).toBe(JSON.stringify(data, null, 2));
+  await act(async () => tool.querySelector<HTMLButtonElement>('button[aria-label="Invocation details"]')!.click());
+  expect(tool.querySelector('.work-raw pre:last-child')?.textContent).toBe(JSON.stringify(data, null, 2));
 });
 
 it('compares actual Office readback and retains document dirty state after export', async () => {

@@ -7,6 +7,7 @@ import { Dialog, DialogContent, DialogTitle } from '@/components/ui/dialog';
 import { UiWorkView } from './InteractiveUiCard';
 import { DeclarativeUiContent } from './DeclarativeUiContent';
 import { ConversationContext, useOptionalConversationPresentation } from '@/components/conversation/ConversationContext';
+import { WorkButton } from '@/components/conversation/WorkProcessParts';
 
 export function UiRevisionLink({ session }: { session: UiSession }) {
   const { t } = useI18n();
@@ -25,7 +26,7 @@ export function UiRevisionLink({ session }: { session: UiSession }) {
   if (!session.display?.committed || !session.display.source.ref) return null;
   const display = latest?.display;
   return <div className="pb-2 text-xs text-muted-foreground">
-    <button type="button" className="underline underline-offset-4 disabled:opacity-50" onClick={() => void show()} disabled={busy}>{t('ui.content.latest')}</button>
+    <WorkButton onClick={() => void show()} disabled={busy}>{t('ui.content.latest')}</WorkButton>
     {status && <p role="status">{status}</p>}
     {latest && display && <Dialog open onOpenChange={open => { if (!open) setLatest(undefined); }}><DialogContent className="h-[94dvh] w-[96vw] max-w-none overflow-auto p-4">
       <DialogTitle>{display.title} · {display.source.ref}</DialogTitle>

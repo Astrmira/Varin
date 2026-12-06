@@ -22,7 +22,7 @@ it('presents a disclosed script action once, using the actual target operation',
 afterEach(() => vi.unstubAllGlobals());
 it('shows task intent, retained call failures and on-demand output without executing the displayed script', async () => {
   const { window } = parseHTML('<html><body><div id="root"></div></body></html>');
-  for (const [key, value] of Object.entries({ window, document: window.document, HTMLElement: window.HTMLElement, IS_REACT_ACT_ENVIRONMENT: true })) vi.stubGlobal(key, value);
+  for (const [key, value] of Object.entries({ window, document: window.document, HTMLElement: window.HTMLElement, Element: window.Element, SVGElement: window.SVGElement, IS_REACT_ACT_ENVIRONMENT: true })) vi.stubGlobal(key, value);
   const container = window.document.getElementById('root')!; const root = createRoot(container);
   const call: ChatToolCall = { type: 'toolCall', id: JSON.stringify(['run', 'request', 'script']), name: 'script_run',
     arguments: { environmentId: 'original-environment', title: 'Inspect directory exclusions', script: 'throw new Error("display-only-script")' } };
@@ -36,24 +36,24 @@ it('shows task intent, retained call failures and on-demand output without execu
   const render = () => act(async () => root.render(<I18nProvider><ConversationContext.Provider value={context}><ChatScriptCard call={call}
     status="success" sessionId="script-card-test" output={<p>Script output</p>} rawDetails={<p>Original metadata</p>}
     renderCall={value => <p>{value.id}: retained output</p>} /></ConversationContext.Provider></I18nProvider>));
-  const toggle = async (element: HTMLDetailsElement, open: boolean) => act(async () => { element.open = open; element.dispatchEvent(new window.Event('toggle')); });
+  const row = () => container.querySelector<HTMLButtonElement>('.work-row-hit')!;
   try {
     await render();
     expect(toolCalls).not.toHaveBeenCalled();
     expect(container.textContent).toContain('Inspect directory exclusions');
     expect(container.textContent).not.toContain('display-only-script');
     expect(operation).not.toHaveBeenCalled();
-    await toggle(container.querySelector('details')! as unknown as HTMLDetailsElement, true);
+    await act(async () => row().click());
     expect(toolCalls).toHaveBeenCalledWith('request:tool:script', expect.any(AbortSignal));
     expect(container.textContent).toContain('Calls: 2');
     expect(container.textContent).toContain('1 need attention');
     expect(container.textContent).toContain('Script output');
-    expect(container.textContent).toContain('View script');
-    const row = container.querySelector('section details')! as unknown as HTMLDetailsElement;
-    await toggle(row, true);
+    expect(container.querySelector('button[aria-label="Invocation details"]')).not.toBeNull();
+    const nested = container.querySelector<HTMLButtonElement>('.work-panel .work-row-hit')!;
+    await act(async () => nested.click());
     expect(operation).toHaveBeenCalledExactlyOnceWith('read');
     expect(container.textContent).toContain('read: retained output');
-    await toggle(container.querySelector('details')! as unknown as HTMLDetailsElement, false);
+    await act(async () => row().click());
     call.arguments = { environmentId: 'original-environment', script: 'print("legacy")' };
     await render();
     expect(container.textContent).toContain('Search and read code');

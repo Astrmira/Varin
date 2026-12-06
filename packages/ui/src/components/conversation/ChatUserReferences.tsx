@@ -16,9 +16,11 @@ import type { ChatUserMessage, ChatImageContent } from './types';
 
 /** Presentation of the same frozen input used for admission. The full quote stays
  * collapsed in its preview and only explicitly bound occurrences become buttons. */
-export function ChatUserReferences({ message, messageId, plain, readAttachment }: {
+export function ChatUserReferences({ message, messageId, plain, readAttachment, bubbleClassName, children }: {
   message: ChatUserMessage; messageId: string; plain: boolean;
   readAttachment?(ref: string, signal: AbortSignal): Promise<Blob>;
+  bubbleClassName?: string;
+  children?: React.ReactNode;
 }) {
   const { t } = useI18n();
   const conversation = useOptionalConversationPresentation();
@@ -62,7 +64,14 @@ export function ChatUserReferences({ message, messageId, plain, readAttachment }
       : pendingImage ? <FrozenFileImage file={pendingImage} messageId={messageId} />
         : inlineImage ? <FrozenInlineImage image={inlineImage} messageId={messageId} /> : undefined;
   return <>
-    <ChatCollapsibleUserContent><ChatTextSource entryId={messageId} text={text} offset={0} role="user">
+    {references.some(item => item.imageReference === undefined) && <div className="work-quote-chips" role="group" aria-label={t('ui.content.preview')}>
+      {references.filter(item => item.imageReference === undefined).map(item => <button key={item.ref} type="button" onClick={() => setSelected({ kind: 'content', ref: item.ref })}
+        className="work-quote-chip">
+        <span className="shrink-0">{t('ui.content.reference', { number: number(item.ref) })}</span>
+        <span className="min-w-0 max-w-72 truncate">· {item.label || item.title}{item.text ? `: ${item.text.replace(/\s+/gu, ' ').slice(0, 100)}` : ''}</span>
+      </button>)}
+    </div>}
+    <div className={bubbleClassName}><ChatCollapsibleUserContent><ChatTextSource entryId={messageId} text={text} offset={0} role="user">
       {plain ? <div ref={element => { if (element) bindRenderedMarkdownSource(element, text, 0, 0, true); }} data-chat-source-start={0} data-chat-source-end={text.length} className="markdown-content whitespace-pre-wrap break-words">{plainContent}</div>
         : <BoundReferenceContext.Provider value={bound}><div onClickCapture={event => {
           const button = (event.target as Element).closest?.('[data-bound-reference]');
@@ -72,15 +81,9 @@ export function ChatUserReferences({ message, messageId, plain, readAttachment }
           event.preventDefault(); event.stopPropagation(); bound.open(index);
         }}><MarkdownRenderer content={text} messageId={messageId} /></div></BoundReferenceContext.Provider>}
     </ChatTextSource></ChatCollapsibleUserContent>
-    {references.length > 0 && <div className="mt-2 flex flex-wrap gap-1.5" role="group" aria-label={t('ui.content.preview')}>
-      {references.filter(item => item.imageReference === undefined).map(item => <button key={item.ref} type="button" onClick={() => setSelected({ kind: 'content', ref: item.ref })}
-        className="inline-flex max-w-full items-center gap-1 rounded border border-border/60 bg-background/40 px-2 py-1 text-left typography-micro">
-        <span className="shrink-0">{t('ui.content.reference', { number: number(item.ref) })}</span>
-        <span className="min-w-0 max-w-72 truncate">· {item.label || item.title}{item.text ? `: ${item.text.replace(/\s+/gu, ' ').slice(0, 100)}` : ''}</span>
-      </button>)}
-    </div>}
     {images.map((part, index) => <FrozenInlineImage key={index} image={part} messageId={messageId} />)}
     {message.pendingImageFiles?.map(file => <FrozenFileImage key={file.reference} file={file} messageId={messageId} />)}
+    {children}</div>
     {reference && <ContentReferencePreview key={reference.ref} reference={reference} number={number(reference.ref)} attachments={message.fileAttachments} image={image} readAttachment={readAttachment} onClose={() => setSelected(undefined)} />}
     {selected?.kind === 'image' && !reference && (inlineImage && !inlineImage.annotation ? <ConversationImageViewer sourceId={`${messageId}:image:${imageNumber}`} label={t('chat.imageReference.token', { number: imageNumber })}
       src={`data:${inlineImage.mimeType};base64,${inlineImage.data}`} onClose={() => setSelected(undefined)} />

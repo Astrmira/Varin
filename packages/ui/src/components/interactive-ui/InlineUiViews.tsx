@@ -1,4 +1,5 @@
 import React from 'react';
+import { WorkButton } from '@/components/conversation/WorkProcessParts';
 import { observeInlineLayout } from '@/lib/interactive-ui/inline-layout';
 import { subscribeRuntimeEndpointWillChange } from '@varin/application-client';
 import { useI18n } from '@/lib/i18n';
@@ -18,7 +19,7 @@ export function InlineUiSlot({ session, anchorKey, kind, cwd = '' }: { session: 
   const selected = uiInlineAnchor(session)?.key === anchorKey;
   return <div ref={target} tabIndex={-1} aria-owns={selected ? `ui-inline-${encodeURIComponent(session.key)}` : undefined}
     className="min-w-0" style={selected ? { minHeight: session.inlineHeight ?? session.inlineSize?.height ?? 1 } : undefined}>
-    {!selected && <button type="button" className="my-1 max-w-full break-words text-left text-sm text-primary underline-offset-4 hover:underline" onClick={() => locateInlineUi(session)}>{session.display?.title || t('ui.content.title')} · {t('ui.content.locate')}</button>}
+    {!selected && <WorkButton className="my-1 h-auto max-w-full whitespace-normal text-start" onClick={() => locateInlineUi(session)}>{session.display?.title || t('ui.content.title')} · {t('ui.content.locate')}</WorkButton>}
   </div>;
 }
 /** A view's DOM never moves between Markdown/tool roots. Moving its anchored

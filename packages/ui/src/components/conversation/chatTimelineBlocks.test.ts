@@ -2,7 +2,7 @@ import { expect, it } from 'vitest';
 import { projectChatTimeline } from './chatTimelineProjection';
 import { HistoryPresentation } from './historyPresentation';
 import type { ThreadHistoryItem, ThreadRunUsage } from '@varin/application-client';
-import { projectChatTimelineBlocks, type ChatTimelineBlockAliases } from './chatTimelineBlocks';
+import { blockGroupDialogue, projectChatTimelineBlocks, type ChatTimelineBlockAliases } from './chatTimelineBlocks';
 import type { ChatAssistantMessage, ChatSessionEntry, ChatSessionMessageEntry } from './types';
 
 const user: ChatSessionMessageEntry = { id: 'prompt', parentId: null, runId: 'run', timestamp: '', type: 'message', message: { role: 'user', content: 'Question', timestamp: 0 } };
@@ -38,7 +38,7 @@ it.each(['dialogue', 'live', 'sorted'])('folds one successful Run across supplem
   expect(rows('completed', false, false).some(row => row.kind === 'work-header')).toBe(false);
 });
 
-it('lifts a newly received image out of a cached folded process without loading its bytes', () => {
+it('keeps a viewed image on its original call when its receipt arrives', () => {
   const call = answer('images-call', [{ type: 'thinking', thinking: 'Inspect the image' },
     { type: 'toolCall', id: 'image-call', name: 'script_run', arguments: {} }]);
   const initial = projectChatTimeline([user, call]);
@@ -49,9 +49,12 @@ it('lifts a newly received image out of a cached folded process without loading 
   } };
   const complete = projectChatTimeline([user, call, receipt], undefined, undefined, initial);
   const after = projectChatTimelineBlocks(complete, { sorted: false, dialogue: true, expanded: () => false, previous: before });
-  expect(after.items.some(item => item.kind === 'dialogue' && item.itemId === 'tool:image-call')).toBe(true);
-  const sorted = projectChatTimelineBlocks(complete, { sorted: true, expanded: () => false });
-  expect(sorted.items.some(item => item.kind === 'activity' && item.activityId === 'tool:image-call')).toBe(true);
+  const work = after.items.find(item => item.kind === 'dialogue');
+  expect(work?.id).toBe(before.items.find(item => item.kind === 'dialogue')?.id);
+  if (work?.kind !== 'dialogue') throw new Error('Expected work process');
+  const items = blockGroupDialogue(work.group, complete);
+  expect(items).toHaveLength(1);
+  expect(items[0]).toMatchObject({ kind: 'process', activities: [{ kind: 'thinking' }, { kind: 'tool', call: { id: 'image-call' } }] });
 });
 
 it('keeps direct answers and usable output visible without an empty disclosure', () => {
@@ -61,8 +64,13 @@ it('keeps direct answers and usable output visible without an empty disclosure',
   const projection = projectChatTimeline([user, image, result, receipt]);
   const options = { sorted: false, dialogue: true, collapseCompletedWork: true, expanded: () => false };
   const shown = projectChatTimelineBlocks(projection, options).items;
-  expect(shown.filter(item => item.kind === 'work-part').map(item => item.item.kind)).toEqual(['tool', 'text']);
-  expect(projectChatTimelineBlocks(projection, { ...options, showThinking: false }).items.some(item => item.kind === 'work-header')).toBe(false);
+  const process = shown.find(item => item.kind === 'dialogue');
+  if (process?.kind !== 'dialogue') throw new Error('Expected work process');
+  const items = blockGroupDialogue(process.group, projection, false);
+  expect(items).toMatchObject([
+    { kind: 'process', activities: [{ kind: 'tool', cardLink: true }], cards: [{ call: { id: 'generate' } }] },
+    { kind: 'text', content: { text: 'Result' } },
+  ]);
 });
 
 it('keeps native message keys when an earlier prompt is discovered and virtualizes a long Run into small rows', () => {

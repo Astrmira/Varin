@@ -64,20 +64,20 @@ export function useChatTimelinePresentation(props: ChatTimelineProps, isMobile: 
   if (activityState.mode !== activityRenderMode) { activityState.mode = activityRenderMode; activityState.choices.clear(); }
   const dialogueChoices = React.useMemo(() => timelinePresentationCache(props.sessionId, 'dialogue-disclosure', () => new Map<string, boolean>()), [props.sessionId]);
   const workDisclosure = React.useMemo(() => completedWorkDisclosure(props.sessionId), [props.sessionId]);
-  const isActivityExpanded = React.useCallback((id: string) => {
+  const isActivityExpanded = React.useCallback((id: string, active = false) => {
     if (id.startsWith('work:')) return workDisclosure.isOpen(id);
-    if (id.startsWith('dialogue:')) return dialogueChoices.get(id) ?? false;
+    if (id.startsWith('dialogue:')) return dialogueChoices.get(active ? id + ':running' : id) ?? (active || !collapseCompletedWork);
     return activityState.choices.get(id) ?? activityRenderMode === 'summary';
-  }, [activityState, activityRenderMode, dialogueChoices, workDisclosure]);
+  }, [activityState, activityRenderMode, collapseCompletedWork, dialogueChoices, workDisclosure]);
   const activityTransitions = React.useMemo(() => new Map<string, { phase: 'opening' | 'closing'; timer: ReturnType<typeof setTimeout> }>(), [props.sessionId, renderMode, activityRenderMode]);
   React.useEffect(() => () => { for (const item of activityTransitions.values()) clearTimeout(item.timer); activityTransitions.clear(); }, [activityTransitions]);
-  const setActivityExpanded = React.useCallback((id: string, expanded: boolean) => {
+  const setActivityExpanded = React.useCallback((id: string, expanded: boolean, active = false) => {
     if (id.startsWith('work:')) {
       workDisclosure.setOpen(id, expanded);
       updateActivity();
       return;
     }
-    (id.startsWith('dialogue:') ? dialogueChoices : activityState.choices).set(id, expanded);
+    (id.startsWith('dialogue:') ? dialogueChoices : activityState.choices).set(active && id.startsWith('dialogue:') ? id + ':running' : id, expanded);
     const previous = activityTransitions.get(id);
     if (previous) clearTimeout(previous.timer);
     activityTransitions.delete(id);
@@ -96,6 +96,7 @@ export function useChatTimelinePresentation(props: ChatTimelineProps, isMobile: 
   }), [projection, sortedMessages, dialogueMessages, collapseCompletedWork, props.activeRunId, customIds,
     showThinking, blockAliases, props.toolExecutions, isActivityExpanded, activityTransitions, activityRevision]);
   blocksRef.current = blocks;
+  const lastFooterId = React.useMemo(() => blocks.items.filter(item => item.kind === 'footer').at(-1)?.id, [blocks.items]);
   const stickyHeaders = React.useMemo(() => !isMobile && stickyUserHeader ? blocks.items.flatMap((block, index) => block.kind === 'user' ? [index] : []) : [], [blocks.items, isMobile, stickyUserHeader]);
   const waitingGroupId = React.useMemo(() => {
     if (!props.assistantWaiting) return undefined;
@@ -117,10 +118,11 @@ export function useChatTimelinePresentation(props: ChatTimelineProps, isMobile: 
       runActive={Boolean(props.activeRunId && 'group' in block && block.group.runId === props.activeRunId)}
       forkBusyEntryId={props.forkBusyEntryId}
       hiddenThinkingLabel={props.hiddenThinkingLabel}
+      latestFooter={block.id === lastFooterId}
       block={block} projection={projection} sorted={sortedMessages}
       activityTransition={'group' in block ? activityTransitions.get(block.group.id)?.phase : undefined}
       extensionPresentation={extensionPresentation}
-      expanded={block.kind === 'dialogue' || block.kind === 'work-header' ? isActivityExpanded(block.id) : 'group' in block && isActivityExpanded(block.group.id)} onExpandedChange={setActivityExpanded}
+      expanded={block.kind === 'dialogue' || block.kind === 'work-header' ? isActivityExpanded(block.id, block.kind === 'dialogue' && block.active) : 'group' in block && isActivityExpanded(block.group.id)} onExpandedChange={setActivityExpanded}
       liveUserStatus={block.kind === 'user' && block.turn.liveUser ? props.liveUserStatus : undefined}
       onFork={props.onFork}
       onOpenThread={props.onOpenThread}
@@ -138,6 +140,7 @@ export function useChatTimelinePresentation(props: ChatTimelineProps, isMobile: 
     props.activeRunId,
     props.forkBusyEntryId,
     props.hiddenThinkingLabel,
+    lastFooterId,
     sortedMessages,
     isActivityExpanded,
     setActivityExpanded,

@@ -14,7 +14,7 @@ import { MarkdownRenderer } from '@/components/chat/MarkdownRenderer';
 import { FileTypeIcon } from '@/components/icons/FileTypeIcon';
 import { ChatDialogueBlock, ChatTimelineEntryList, ChatTurnUserMessage } from '@/components/conversation/ChatTimelineEntries';
 import { projectCompletedWork } from '@/components/conversation/chatTimelineBlocks';
-import { CompletedWorkButton } from '@/components/conversation/CompletedWorkButton';
+import { WorkProcessHeading } from '@/components/conversation/WorkProcessParts';
 import { ChatTurnAssistantChrome } from '@/components/conversation/ChatTurnAssistantChrome';
 import { ConversationContext, ConversationPreviewContext } from '@/components/conversation/ConversationContext';
 import { projectChatTimeline } from '@/components/conversation/chatTimelineProjection';
@@ -85,7 +85,7 @@ export function ChatSettingsPreview({ scene, onSceneChange }: { scene: ChatPrevi
               </div>
               <ChatTurnAssistantChrome turn={turn} />
               {work && <>
-                <CompletedWorkButton expanded={workOpen} onToggle={() => setWorkOpen(value => !value)} />
+                <WorkProcessHeading active={false} count={work.steps.size} expanded={workOpen} onToggle={() => setWorkOpen(value => !value)} />
                 {work.items.filter(part => workOpen || !work.steps.has(part)).map(part => <ChatDialogueBlock key={part.id} item={part} cwd=""
                   sessionId={`settings-preview:${reset}`} executions={dialogueExample?.executions ?? {}} results={turn.resultByCallId} active={false} />)}
               </>}

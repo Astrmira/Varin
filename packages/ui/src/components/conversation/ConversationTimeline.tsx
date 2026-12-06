@@ -105,7 +105,7 @@ function Timeline({ api, identity, snapshot, history, runUsage, historyReady, hi
     const admit = (call: ChatToolCall, work: string, result?: UiCardProjection['result']) => {
       const first = firstByWork.get(work) ?? call.id; firstByWork.set(work, first);
       cards[first] = { call, result, compact: false };
-      if (first !== call.id) cards[call.id] = { call, result, compact: true };
+      if (first !== call.id) cards[call.id] = { call, result, compact: true, ownerCallId: first };
     };
     for (const entry of view.entries) {
       if (entry.type !== 'message') continue;
@@ -141,7 +141,7 @@ function Timeline({ api, identity, snapshot, history, runUsage, historyReady, hi
       const first = call.reference && committedCards.firstByWork.get(call.reference.split('@')[0]!);
       if (first) {
         cards[first] = { call: projected, compact: false };
-        if (first !== call.id) cards[call.id] = { call: projected, compact: true };
+        if (first !== call.id) cards[call.id] = { call: projected, compact: true, ownerCallId: first };
       }
       else cards[call.id] = { call: projected, compact: false };
     }
@@ -161,8 +161,11 @@ function Timeline({ api, identity, snapshot, history, runUsage, historyReady, hi
     ...progress.filter(part => part.type !== 'retry'),
     ...streamingTools.filter(call => call.name).map(call => ({ type: 'toolCall' as const, id: call.id, name: call.name,
       arguments: call.arguments ?? {}, gateway: call.gateway, rawArguments: call.rawArguments, sequence: call.sequence, interrupted: call.interrupted, order: call.order })),
-  ].sort((left, right) => (left.order ?? 0) - (right.order ?? 0)), snapshot?.modelSelection.active?.configuration ?? snapshot?.activeRun?.configuration, working || progress.length > 0), runId: snapshot?.activeRun?.id } : undefined,
-    [progress, streamingTools, working, snapshot?.modelSelection.active?.configuration, snapshot?.activeRun?.configuration, snapshot?.activeRun?.id, key]);
+  ].sort((left, right) => (left.order ?? 0) - (right.order ?? 0)), snapshot?.modelSelection.active?.configuration ?? snapshot?.activeRun?.configuration, working || progress.length > 0),
+    runId: snapshot?.activeRun?.id, requestId: liveGeneration?.requestId,
+    // Use the stable start boundary. Tick updates belong to the elapsed label.
+    generation: liveGeneration?.generation?.startedAtMs ? { startedAtMs: liveGeneration.generation.startedAtMs, elapsedMs: 0, finished: false } : undefined } : undefined,
+    [progress, streamingTools, working, snapshot?.modelSelection.active?.configuration, snapshot?.activeRun?.configuration, snapshot?.activeRun?.id, liveGeneration?.requestId, liveGeneration?.generation?.startedAtMs, key]);
   const placeEmbeds = React.useMemo(() => prepareUiEmbeds(view.entries, uiCards), [view.entries, uiCards]);
   const uiPlacement = React.useMemo(() => placeEmbeds(liveAssistant), [placeEmbeds, liveAssistant]);
   const previousTargets = React.useRef<Array<{ key: string; target: string }>>([]);

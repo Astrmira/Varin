@@ -21,6 +21,7 @@ import { ReferenceNavigationContext } from './ReferenceNavigation';
 import { fileToImageAttachment } from '@/components/chat/composer/imageAttachments';
 import { ChatFileMenu } from './ChatFileMenu';
 import { ChatFileTargetsContext, type ChatFileTarget } from './chatFileTargets';
+import { WorkAction } from './WorkProcessParts';
 const BotHandoffDialog = React.lazy(() => import('@/components/sections/bots/BotHandoffDialog').then(module => ({ default: module.BotHandoffDialog })));
 
 const SOURCE_LINK = '#varin-chat-source:';
@@ -30,6 +31,7 @@ const ChatActionsContext = React.createContext<{
   sources: Map<HTMLElement, ChatSourceData>;
   resolve(source: ChatSourceData): ChatSourceData;
   more(element: HTMLElement): void;
+  quoteTurn(element: HTMLElement): void;
 } | null>(null);
 
 export { ChatTextSourceContext } from './chatTextSourceContext';
@@ -46,13 +48,15 @@ export const ChatTextSource: React.FC<ChatSourceData & { children: React.ReactNo
   return <ChatTextSourceContext.Provider value={{ entryId, text, offset, contentIndex, role, contentIdentity, streaming }}><div ref={attach} className="contents" data-conversation-chat-source data-conversation-source-id={entryId} data-conversation-source-offset={offset}>{children}</div></ChatTextSourceContext.Provider>;
 };
 
-export const ChatMoreButton: React.FC = () => {
+export const ChatMoreButton: React.FC<{ quoteTurn?: boolean }> = ({ quoteTurn = false }) => {
   const context = React.useContext(ChatActionsContext);
   const { t } = useI18n();
   if (!context) return null;
-  return <button type="button" data-chat-more aria-label={t('chat.context.more')} title={t('chat.context.more')}
-    className="flex size-6 items-center justify-center rounded text-muted-foreground hover:bg-interactive-hover hover:text-foreground"
-    onClick={(event) => context.more(event.currentTarget)}><Icon name="more" className="size-3.5" /></button>;
+  return <WorkAction data-chat-more icon={quoteTurn ? 'chat-quote' : 'more'} label={t(quoteTurn ? 'chat.workProcess.quoteReply' : 'chat.context.more')}
+    onClick={event => {
+      if (quoteTurn) context.quoteTurn(event.currentTarget);
+      else context.more(event.currentTarget);
+    }} />;
 };
 
 interface MenuTarget {
@@ -100,6 +104,7 @@ export const ChatContextMenu: React.FC<Pick<ChatTimelineProps,
   const [target, setTarget] = React.useState<MenuTarget | null>(null);
   const targetRef = React.useRef<MenuTarget | null>(null);
   const capturedEvent = React.useRef<Event | null>(null);
+  const quoteFromButton = React.useRef<(element: HTMLElement) => void>(() => {});
   const [memorySources, setMemorySources] = React.useState<ChatMemoryPassage[] | null>(null);
   const [imagePreview, setImagePreview] = React.useState<string | null>(null);
   const [handingOff, setHandingOff] = React.useState(false);
@@ -109,7 +114,7 @@ export const ChatContextMenu: React.FC<Pick<ChatTimelineProps,
       || entry.type === 'message' && entry.message.role === 'toolResult' && source.entryId === `tool-result:${entry.message.toolCallId}`);
     const content = entry?.type === 'message' && 'content' in entry.message ? entry.message.content : undefined;
     return { ...source, entryId: entry?.id ?? source.entryId, offset: chatTextSourceOffset(source, Array.isArray(content) ? content : undefined) };
-  }, more: (element: HTMLElement) => {
+  }, quoteTurn: (element: HTMLElement) => quoteFromButton.current(element), more: (element: HTMLElement) => {
     const rect = element.getBoundingClientRect();
     element.dispatchEvent(new MouseEvent('contextmenu', { bubbles: true, cancelable: true, clientX: rect.left, clientY: rect.bottom }));
   } }), [sources, props.entries]);
@@ -123,9 +128,10 @@ export const ChatContextMenu: React.FC<Pick<ChatTimelineProps,
   const capture = (node: EventTarget | null): MenuTarget | null => {
     const element = node instanceof Element ? node : null;
     const file = element?.closest<HTMLElement>('[data-varin-file-link="true"]');
+    const sourceButton = element?.closest<HTMLButtonElement>('button[data-chat-source-url]');
     if (!element || !root.current?.contains(element)
       || element.closest('input,textarea,[contenteditable="true"],[data-interactive-ui],[data-conversation-ui-fragment]')
-      || (element.closest('button') && !file && !element.closest('img, [data-chat-more], [data-md-image-src], [data-chat-quote-object]'))) return null;
+      || (element.closest('button') && !file && !sourceButton && !element.closest('img, [data-chat-more], [data-md-image-src], [data-chat-quote-object]'))) return null;
     const runtimeKey = getRuntimeKey();
     const common = { runtimeKey, identity: { ...presentation.identity }, capturedAt: new Date().toISOString() };
     const resolved = new Map([...sources].map(([sourceElement, source]) => {
@@ -179,8 +185,9 @@ export const ChatContextMenu: React.FC<Pick<ChatTimelineProps,
       };
       return { kind: 'file', text: captured.path, element: file, ...common, file: captured };
     }
+    if (sourceButton?.dataset.chatSourceUrl) return { kind: 'link', text: '', href: sourceButton.dataset.chatSourceUrl, element: sourceButton, ...common };
     const reference = captureChatQuoteObject(element);
-    if (reference) return { kind: 'object', text: reference.text ?? '', reference, ...common };
+    if (reference) return { kind: 'object', text: reference.text ?? '', reference, element: element.closest<HTMLElement>('[data-attachment-ref]') ?? undefined, ...common };
     const references = captureChatQuoteGroup(element);
     if (references?.length) return { kind: 'group', text: '', references, ...common };
     const block = captureChatSourceBlock(element, resolved);
@@ -196,7 +203,9 @@ export const ChatContextMenu: React.FC<Pick<ChatTimelineProps,
       turn: source?.role === 'assistant' && turn.text ? turn : undefined };
     // Chrome has no implicit body target. The only available quote expands the
     // explicitly named turn; a blank area must never guess the last message.
-    return turn.text ? { kind: 'turn', text: '', turn, ...common } : null;
+    const entryForActions = turnEntries.filter((entry): entry is ChatSessionMessageEntry => entry.type === 'message' && entry.message.role === 'assistant'
+      && entry.message.content.some(part => part.type === 'text' && Boolean(part.text.trim()))).at(-1);
+    return turn.text ? { kind: 'turn', text: '', turn, entry: entryForActions, ...common } : null;
   };
   const freeze = (eventTarget: EventTarget | null) => {
     const captured = capture(eventTarget);
@@ -226,6 +235,10 @@ export const ChatContextMenu: React.FC<Pick<ChatTimelineProps,
       title: wholeTurn ? 'Varin' : value.title ?? t('chat.context.source'), text: capture.text,
       source: { kind: 'chat', thread: value.identity, itemId: sourceEntryId, passages, href: sourceLink,
         capturedAt: value.capturedAt, streaming: capture.streaming, role: wholeTurn ? 'assistant' : value.sourceRole } });
+  };
+  quoteFromButton.current = element => {
+    const value = capture(element);
+    if (value) void Promise.resolve(quote(value, true)).catch(error => toast.error(String(error)));
   };
   const openTarget = (value: MenuTarget) => {
     const figure = value.element?.closest('[data-md-image-src]');
@@ -315,6 +328,10 @@ export const ChatContextMenu: React.FC<Pick<ChatTimelineProps,
         </> : target ? <>
           {target.text && <ContextMenuItem onClick={() => perform((value) => copy(value.copyText ?? value.text))}>{t(target.kind === 'code' ? 'chat.context.copyCode' : 'chat.context.copy')}</ContextMenuItem>}
           {(target.text || target.reference) && <ContextMenuItem onClick={() => perform(value => quote(value))}>{t(target.kind === 'selection' ? 'chat.context.quoteSelection' : target.kind === 'code' ? 'chat.context.quoteCode' : target.kind === 'object' ? target.reference?.source.kind === 'tool' ? 'chat.context.quoteTool' : 'chat.context.quoteFile' : 'chat.context.quoteBlock')}</ContextMenuItem>}
+          {target.kind === 'object' && target.element?.dataset.attachmentRef && <>
+            <ContextMenuItem onClick={() => perform(value => value.element?.querySelector<HTMLButtonElement>('[data-chat-attachment-download]')?.click())}>{t('chat.media.download')}</ContextMenuItem>
+            <ContextMenuItem onClick={() => perform(value => copy(value.element?.dataset.attachmentRef ?? ''))}>{t('chat.attachments.copyRef')}</ContextMenuItem>
+          </>}
           {target.turn && <><ContextMenuItem onClick={() => perform(value => quote(value, true))}>{t('chat.context.quoteTurn')}</ContextMenuItem>
             <ContextMenuItem onClick={() => perform(value => copy(value.turn!.text))}>{t('chat.context.copyTurn')}</ContextMenuItem></>}
           {canHandoff && <ContextMenuItem onClick={() => setHandingOff(true)}>{t('bot.handoff.title')}</ContextMenuItem>}
@@ -326,6 +343,8 @@ export const ChatContextMenu: React.FC<Pick<ChatTimelineProps,
             <ContextMenuSeparator />
             {props.onOpenThread ? <ContextMenuItem disabled={!!props.threadBusyEntryId}
               onClick={() => perform((value) => props.onOpenThread!(value.entry!, { carryBlocks: true }))}>{t('chat.messageBody.actions.openThread')}</ContextMenuItem> : null}
+            {props.onOpenThread && target.kind === 'turn' ? <ContextMenuItem disabled={!!props.threadBusyEntryId}
+              onClick={() => perform(value => props.onOpenThread!(value.entry!, { carryBlocks: false }))}>{t('chat.messageBody.actions.openThreadWithoutBlocks')}</ContextMenuItem> : null}
             {props.onFork ? <ContextMenuItem disabled={!!props.forkBusyEntryId}
               onClick={() => perform((value) => props.onFork!(value.entry!))}>{t('chat.messageBody.actions.fork')}</ContextMenuItem> : null}
             {target.kind === 'user' && props.onRecover ? <ContextMenuItem disabled={!!props.recoveryBusyEntryId}

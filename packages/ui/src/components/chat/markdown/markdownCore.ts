@@ -122,11 +122,13 @@ const parser = marked.use({
       if (skillName) {
         return `<a href="${escapeAttr(target)}" data-skill-name="${escapeAttr(skillName)}" class="text-primary hover:underline">${label}</a>`;
       }
-      const titleAttr = title ? ` title="${escapeAttr(title)}"` : '';
+      const citation = /^(?:\[\d+\]|\d+)$/.test(text.trim()) && /^https?:\/\//i.test(target);
+      const source = title || (citation ? target : undefined);
+      const titleAttr = source ? ` title="${escapeAttr(source)}"` : '';
       // A drive-letter path can lose its href during HTML sanitization. The
       // data attribute carries the authored file name without granting URL navigation.
       const fileAttr = parseFileLink(target) ? ` data-md-file-href="${escapeAttr(target)}"` : '';
-      return `<a href="${escapeAttr(target)}"${titleAttr}${fileAttr} class="external-link" target="_blank" rel="noopener noreferrer">${label}</a>`;
+      return `<a href="${escapeAttr(target)}"${titleAttr}${fileAttr}${citation ? ' data-md-citation' : ''} class="external-link" target="_blank" rel="noopener noreferrer">${label}</a>`;
     },
   },
 });

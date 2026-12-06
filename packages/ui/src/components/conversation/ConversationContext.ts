@@ -2,7 +2,7 @@ import React from 'react';
 import type { ThreadIdentity, ThreadsAPI, ThreadMemoryAPI, ThreadFileTarget, ThreadSnapshot } from '@varin/application-client';
 import type { ChatToolExecutionState } from './types';
 import type { ChatToolCall, ChatToolResultMessage } from './types';
-export interface UiCardProjection { call: ChatToolCall; result?: ChatToolResultMessage; compact: boolean }
+export interface UiCardProjection { call: ChatToolCall; result?: ChatToolResultMessage; compact: boolean; ownerCallId?: string }
 
 export interface ConversationPresentation {
   readOnly?: boolean;

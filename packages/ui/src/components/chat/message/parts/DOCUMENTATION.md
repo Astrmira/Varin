@@ -1,7 +1,8 @@
 # Chat message presentation helpers
 
-Native conversation rendering lives in `components/thread/ThreadConversation.tsx`, `ThreadContent.tsx`
-and `ThreadMedia.tsx`. This directory contains parsing, summaries and small presentation helpers; it
+Native conversation rendering uses the [conversation presentation](../../../conversation/DOCUMENTATION.md)
+and Thread surfaces such as `ThreadConversation.tsx`, `ThreadContent.tsx` and `ThreadMedia.tsx`.
+This directory contains parsing, summaries and small presentation helpers. It
 does not own a conversation runtime or a separate history store. Check real consumers before extending
 a helper: the presence of a module or historical test filename does not establish use by the Thread UI.
 

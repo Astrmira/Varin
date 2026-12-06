@@ -1,3 +1,4 @@
+import { ToolStep, WorkButton, WorkOutputTail } from './WorkProcessParts';
 import React from 'react';
 import { getRuntimeEndpointGeneration } from '@varin/application-client';
 import { Icon } from '@/components/icon/Icon';
@@ -6,7 +7,7 @@ import { attachProcessTerminal } from '@/lib/attachProcessTerminal';
 import { renderTerminalOutput } from '@/components/chat/message/parts/toolOutput';
 import { useUIStore } from '@/stores/useUIStore';
 import { useOptionalConversationPresentation } from './ConversationContext';
-import { ToolDisclosure, ToolStatus } from './ToolDisclosure';
+import { ToolDisclosure } from './ToolDisclosure';
 import { canCancelOperation } from '../thread/threadOperations';
 import { invocationOperationId, toolRecord, toolText } from './toolInvocation';
 import { ToolResultNotice } from './ChatResourceTools';
@@ -21,13 +22,16 @@ export function ChatProcessTool({ call, execution, result, status, generating, o
   const expanded = useUIStore(state => state.showExpandedBashTools);
   const targets = useToolTargets();
   const args = toolRecord(call.arguments), operation = execution?.operation;
+  const progress = toolRecord(execution?.partialResult);
+  const update = toolRecord(progress.details ?? progress);
   const data = toolRecord(result?.details ?? execution?.result);
   const finalData = toolRecord(operation?.external_receipt?.result.data);
   const snapshot = toolRecord(data.process ?? data.snapshot ?? finalData.process ?? finalData.snapshot
     ?? (typeof data.status === 'string' ? data : finalData));
-  const observedOutput = toolRecord(data.observation);
-  const chunks = (Array.isArray(data.chunks) ? data.chunks : Array.isArray(observedOutput.chunks) ? observedOutput.chunks : []).map(toolRecord);
-  const screen = toolRecord(data.screen ?? observedOutput.screen);
+  const outputData = result ? data : { ...data, ...update };
+  const outputObservation = toolRecord(outputData.observation);
+  const chunks = (Array.isArray(outputData.chunks) ? outputData.chunks : Array.isArray(outputObservation.chunks) ? outputObservation.chunks : []).map(toolRecord);
+  const screen = toolRecord(outputData.screen ?? outputObservation.screen);
   const text = typeof screen.text === 'string' ? screen.text : chunks.length ? chunks.map(chunk => toolText(chunk.text)).join('')
     : operation?.external_receipt?.result.parts.flatMap(part => part.kind === 'text' ? [part.text] : []).join('\n') ?? '';
   const processId = toolText(args.processId) || toolText(data.processId) || toolText(snapshot.processId);
@@ -76,11 +80,8 @@ export function ChatProcessTool({ call, execution, result, status, generating, o
       ? t('chat.toolSummary.outputLines', { count: text ? text.replace(/\r?\n$/, '').split(/\r?\n/).length : 0 }) : '',
     data.stopConfirmed === false ? t('chat.tools.cancelAwaitingStop') : '',
     draining ? t('chat.tools.exitedOutputPending') : '');
-  return <ToolDisclosure id={'tool:' + call.id} className="tool-process group" initiallyExpanded={expanded || status === 'error'}>
-    <summary className="tool-command-heading"><Icon name="terminal" className="size-3.5 shrink-0" />
-      <ToolHeadingText label={label} subject={subject} receipt={receipt} />
-      <span className={status === 'success' && receipt ? 'sr-only' : undefined}><ToolStatus status={status} generating={generating} stopped={Boolean(live && (stopping || operation?.cancel_requested))} /></span>
-      <Icon name="arrow-right-s" className="tool-disclosure-chevron size-3.5" /></summary>
+  return <ToolStep id={'tool:' + call.id} className="tool-process" initiallyExpanded={expanded} icon={'terminal'} status={status} raw={details}
+      title={<ToolHeadingText label={label} subject={subject} />} meta={receipt} below={(status === 'running' || status === 'stopping' || status === 'background') && text && <WorkOutputTail text={renderTerminalOutput(text)} />}>
     <div className="tool-process-console">
       {spawning && command && <pre className="tool-command-line">{'› ' + command}</pre>}
       {text && <pre ref={viewport} tabIndex={0} className="tool-process-output" data-conversation-tool-scroll="true" onScroll={event => {
@@ -98,14 +99,14 @@ export function ChatProcessTool({ call, execution, result, status, generating, o
       </div>
       {output}
       {chunks.some(chunk => chunk.encoding === 'base64') && <p className="px-3 py-2 typography-meta text-muted-foreground">{t('chat.tools.rawOutput')}</p>}
-      <div className="tool-inline-actions">
-        {!following && <button type="button" onClick={() => { follow.current = true; setFollowing(true); if (viewport.current) viewport.current.scrollTop = viewport.current.scrollHeight; }}>{t('chat.tools.followOutput')} <Icon name="arrow-down-s" className="size-3" /></button>}
-        {spawning && !generating && (operation?.managed_process || result?.status === 'background') && args.mode === 'pty' && operationId && conversation?.api.processes && !conversation.readOnly && <button type="button" disabled={opening} onClick={() => void terminal()}>{t('chat.timeline.tools.openTerminal')} <Icon name="external-link" className="size-3" /></button>}
-        {live && !conversation?.readOnly && <button type="button" disabled={stopping || operation?.cancel_requested} onClick={() => void stop()}>{t(waiting ? 'chat.tools.stopWaiting' : 'chat.tools.stopProcess')}</button>}
+      <div className="work-panel-actions">
+        {!following && <WorkButton onClick={() => { follow.current = true; setFollowing(true); if (viewport.current) viewport.current.scrollTop = viewport.current.scrollHeight; }}>{t('chat.tools.followOutput')} <Icon name="arrow-down-s" className="size-3" /></WorkButton>}
+        {spawning && !generating && (operation?.managed_process || result?.status === 'background') && args.mode === 'pty' && operationId && conversation?.api.processes && !conversation.readOnly && <WorkButton disabled={opening} onClick={() => void terminal()}>{t('chat.timeline.tools.openTerminal')} <Icon name="external-link" className="size-3" /></WorkButton>}
+        {live && !conversation?.readOnly && <WorkButton disabled={stopping || operation?.cancel_requested} onClick={() => void stop()}>{t(waiting ? 'chat.tools.stopWaiting' : 'chat.tools.stopProcess')}</WorkButton>}
       </div>
       {error && <p role="alert" className="typography-meta text-destructive">{error}</p>}
       {call.name === 'process_write' && <p className="px-3 typography-meta text-muted-foreground">{t('chat.tools.inputReceiptHint')}</p>}
-      <ToolResultNotice data={data} status={status} />{details}
+      <ToolResultNotice data={data} status={status} />
     </div>
-  </ToolDisclosure>;
+  </ToolStep>;
 }

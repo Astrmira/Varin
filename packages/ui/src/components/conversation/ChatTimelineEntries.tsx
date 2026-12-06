@@ -1,12 +1,15 @@
+import { ToolStep, ToolStepPresentation, WorkCard, WorkPanel, WorkProcessHeading, WorkRail, WorkRow, WorkStep, revealWorkCard, workCardId } from './WorkProcessParts';
+import { toolStepName, toolStepIcon, toolValueLabel } from './toolLabels';
+import { JsonSummaryView } from '@/components/chat/message/parts/JsonSummaryView';
 import { VARIN_CONVERSATION_SLOTS } from '@varin/extension-contract';
 import { ChatViewedImages } from './ChatViewedImages';
 import { ChatContextNotice } from './ChatContextNotice';
+import { ReferenceNavigationContext } from './ReferenceNavigation';
 import type { ContextPhase } from '@/lib/contextPresentation';
 import { ViewedImageDetailsContext } from './toolDisclosureContext';
 import { viewedImages } from './viewedImages';
 import { ChatAssistantUsageFooter } from './ChatAssistantUsageFooter';
 import { standaloneDescendants } from './standaloneTools';
-import { scriptToolLabels } from './scriptPresentation';
 import { computerResultSummary } from './computerToolPresentation';
 import { toolSubject } from './toolSubject';
 import React from 'react';
@@ -63,7 +66,8 @@ import { ChatMoreButton, ChatTextSource } from './ChatContextMenu';
 import { AssistantFileMarkdown } from '@/components/thread/ThreadFileMarkdown';
 import { ChatToolQuote, ChatToolQuoteGroup } from './ChatToolQuotes';
 import { ChatFileChangePreview, ChatFileChangePreviewScope } from './ChatFileChangePreview';
-import { createFileChangeProjector, fileChangePhase, fileChangeStreamLength, isFileChangeTool, paceFileChangeCall } from './fileChangePreview';
+import { createFileChangeProjector, fileChangePhase, fileChangeStreamLength, fileChangeTargets, isFileChangeTool, paceFileChangeCall, presentFileWrite, withFileChangePath } from './fileChangePreview';
+import { useToolTargets } from './toolTargetContext';
 import { usePacedLength } from '@/components/chat/usePacedText';
 import { FileChangeTrayContext } from './fileChangeTray';
 import { CODE_PACE } from '@/lib/motion/pace';
@@ -78,15 +82,15 @@ import { ToolTargetScope } from './ToolTargetScope';
 import { ChatCollapsibleUserContent } from './ChatCollapsibleUserContent';
 import { bindRenderedMarkdownSource } from '@/components/chat/markdown/sourceBlocks';
 import { ChatUserReferences } from './ChatUserReferences';
-import { ChatTurnChangedFiles } from './ChatTurnChangedFiles';
+import { ChatTurnChangeSummary } from './ChatTurnChangeSummary';
 import { ChatToolResultPreview } from './ChatToolResultPreview';
 import { ChatScriptCard } from './ChatScriptCard';
 import { assistantMessagesForTurn } from './usagePresentation';
-import { ToolDisclosure, ToolDisclosureScope } from './ToolDisclosure';
+import { ToolDisclosureScope } from './ToolDisclosure';
 import { ExpandedToolContext, TimelineSessionContext, useToolDisclosureChoices } from './toolDisclosureContext';
-import { presentInvocation, invocationData, invocationGateway, invocationStatus, toolDisplayStatus, type ToolDisplayStatus, operationInvocation, toolRecord } from './toolInvocation';
-import { ChatDelegation } from './ChatDelegation';
-import { ChatFileTools, ChatLanguageTools, ChatRecoveryTools } from './ChatResourceTools';
+import { presentInvocation, invocationData, invocationGateway, invocationStatus, invocationOperationId, toolDisplayStatus, type ToolDisplayStatus, operationInvocation, toolRecord, toolText } from './toolInvocation';
+import { ChatDelegation, DelegationBatchContext } from './ChatDelegation';
+import { ChatDiscoveryTool, ChatFileTools, ChatLanguageTools, ChatRecoveryTools } from './ChatResourceTools';
 import { ChatWebTools } from './ChatSourceTools';
 import { ChatMcpTool } from './ChatMcpTool';
 import { ChatMaterialsTool } from './ChatMaterialsTool';
@@ -100,8 +104,10 @@ import { ChatWorkTool, ChatArtifactTool } from './ChatWorkTools';
 import { workToolLabels } from './toolLabels';
 import { attachmentSize } from '@/lib/agent-runtime/fileAttachments';
 import { ThreadMedia } from '../thread/ThreadMedia';
+import { ChatRunFailureCard } from './ChatRunFailureCard';
 
 export interface ChatTimelineProps {
+  latestFooter?: boolean;
   historyCursorFor?: (owner: string, source?: string) => string | undefined;
   navigation?: {
     runs: readonly import('@varin/application-client').ThreadHistoryRun[];
@@ -151,6 +157,17 @@ const jsonText = (value: JsonValue): string => {
   if (typeof value === 'string') return value;
   return JSON.stringify(value, null, 2);
 };
+
+function InvocationDetails({ call, result }: { call: ChatToolCall; result?: JsonValue }) {
+  const { t } = useI18n();
+  return <div className="work-raw">
+    <p className="font-mono typography-micro">{call.gateway?.name ?? call.name}</p>
+    <span className="typography-micro text-muted-foreground">{t('chat.tools.input')}</span>
+    <pre>{jsonText(call.gateway?.arguments ?? call.arguments)}</pre>
+    {result !== undefined && <><span className="typography-micro text-muted-foreground">{t('chat.tools.result')}</span>
+      <pre>{jsonText(result)}</pre></>}
+  </div>;
+}
 
 const formatUsd = (value: number): string => new Intl.NumberFormat('en-US', {
   style: 'currency', currency: 'USD', maximumSignificantDigits: 6,
@@ -248,12 +265,15 @@ const OpenThreadButton: React.FC<{
   );
 };
 
-const ToolCallRow: React.FC<{ call: ToolCallPresentation }> = ({ call }) => (
+const ToolCallRow: React.FC<{ call: ToolCallPresentation }> = ({ call }) => {
+  const { t } = useI18n();
+  return (
   <div>
-    <span className="font-mono">{call.name}</span>{call.model ? <span> · {call.model}</span> : null} · {call.status}{call.durationMs === undefined ? '' : ` · ${formatDuration(call.durationMs)}`}{call.cost === undefined ? '' : ` · ${formatUsd(call.cost)}`}
+    <span>{toolStepName(call.name, t)}</span>{call.model ? <span> · {call.model}</span> : null} · {toolValueLabel(call.status, t)}{call.durationMs === undefined ? '' : ` · ${formatDuration(call.durationMs)}`}{call.cost === undefined ? '' : ` · ${formatUsd(call.cost)}`}
     {call.error ? <p className="break-words text-[var(--status-error)]">{call.error}</p> : null}
   </div>
-);
+  );
+};
 
 const ToolResultContent: React.FC<{
   messageId: string;
@@ -276,15 +296,13 @@ const ToolResultContent: React.FC<{
           holder={{ kind: 'operation', operationId: result.operation!.id, output: 'completion' }} media={part.media} partIndex={index} />,
       ] : [])}
       {result.usage && <ChatAssistantUsageFooter usage={result.usage} />}
-      {!hideDetails && calls ? <details className="typography-meta text-muted-foreground">
-        <summary className="cursor-pointer">{t('chat.timeline.tools.callCount', { count: calls.calls.length })}{calls.complete ? '' : ` · ${t('chat.timeline.tools.incompleteRecord')}`}</summary>
+      {!hideDetails && calls ? <WorkStep id={'nested-receipt:' + messageId} icon="tools"
+        title={t('chat.timeline.tools.callCount', { count: calls.calls.length })}
+        meta={calls.complete ? undefined : t('chat.timeline.tools.incompleteRecord')}>
         <div className="mt-2 space-y-1 border-l border-border/60 pl-3">
           {calls.calls.map(call => <ToolCallRow key={call.id} call={call} />)}
         </div>
-      </details> : null}
-      {!hideDetails && result.details !== undefined ? (
-        <RawJsonDetails label="details" value={result.originalDetails ?? result.details} />
-      ) : null}
+      </WorkStep> : null}
     </div>
   );
 };
@@ -327,15 +345,6 @@ export const ChatToolDisclosureScope: React.FC<{ children: React.ReactNode; sess
   </ToolDisclosureScope>;
 };
 
-const ChatToolDisclosure: React.FC<{
-  children: React.ReactNode;
-  className: string;
-  disclosureId: string;
-  initiallyExpanded?: boolean;
-}> = ({ children, className, disclosureId, initiallyExpanded = false }) => {
-  return <ToolDisclosure id={disclosureId} className={className} initiallyExpanded={initiallyExpanded}>{children}</ToolDisclosure>;
-};
-
 const ChatToolStatus: React.FC<{ status: ToolDisplayStatus; generating?: boolean }> = ({ status, generating }) => {
   const { t } = useI18n();
   return <span key={status} className={cn('workbench-status-arrival shrink-0 typography-micro', status === 'success' && 'sr-only', status === 'error' && 'text-[var(--status-error)]')}>
@@ -351,7 +360,6 @@ const ChatToolCardBody: React.FC<{
   executionById?: Record<string, ChatToolExecutionState>;
   result?: ChatToolResultMessage;
 }> = ({ call: originalCall, cwd, generating = false, execution: originalExecution, executionById, result: originalResult }) => {
-  const imageDetails = React.useContext(ViewedImageDetailsContext) === originalCall.id;
   const call = presentInvocation(originalCall);
   const result = call !== originalCall && originalResult ? { ...originalResult, toolName: call.name,
     details: invocationData(originalResult.details, call) as JsonValue, originalDetails: originalResult.details } : originalResult;
@@ -386,25 +394,17 @@ const ChatToolCardBody: React.FC<{
   // File changes stream at typing pace: the preview reads the arguments as far
   // as they are revealed, and keeps "generating" until the rest has drained.
   const changesFiles = extensionRendered === undefined && isFileChangeTool(call.name);
+  const toolTargets = useToolTargets();
+  const fileTargets = changesFiles ? fileChangeTargets(call, result, execution) : [];
+  const observedPath = fileTargets[0]?.path || toolTargets?.files?.get(toolText(toolRecord(call.arguments).ref));
   const pacedFile = usePacedLength(changesFiles ? fileChangeStreamLength(call) : 0, changesFiles && generating,
     { key: `file-change:${call.id}`, profile: CODE_PACE, joinReveal: 240 });
   const fileGenerating = generating || (changesFiles && pacedFile.revealing);
   const pacedCall = React.useMemo(() => changesFiles && pacedFile.revealing ? paceFileChangeCall(call, pacedFile.shown) : call,
     [call, changesFiles, pacedFile.revealing, pacedFile.shown]);
   const projectFileChanges = React.useMemo(createFileChangeProjector, []);
-  const fileChanges = React.useMemo(() => extensionRendered === undefined ? projectFileChanges(pacedCall, fileGenerating) : [], [pacedCall, fileGenerating, extensionRendered, projectFileChanges]);
-  if (extensionRendered !== undefined) return <>{extensionRendered}</>;
-  if (call.name === 'render_ui') {
-    const projected = conversation?.uiCards?.[call.id];
-    if (projected?.compact) return <details className="my-1 text-xs text-muted-foreground"><summary className="cursor-pointer">{t('ui.content.title')} · {t(projected.result?.isError ? 'ui.content.unsaved' : projected.result ? 'ui.content.updated' : 'ui.content.making')}</summary><RawJsonDetails value={projected.result?.details ?? call.arguments} /></details>;
-    const embedded = Object.values(conversation?.uiEmbeds ?? {}).some(placement => placement.sessionId === call.id);
-    return <><InteractiveUiCard call={projected?.call ?? call} ownerCallId={call.id} cwd={cwd}
-      generating={projected?.call.rawArguments !== undefined && !projected.call.interrupted || generating}
-      execution={projected ? conversation?.toolExecutions[projected.call.id] : execution} result={projected ? projected.result : result} />
-      {embedded && <details className="my-1 text-xs text-muted-foreground"><summary className="cursor-pointer">{t('ui.content.activity')}</summary>
-        <RawJsonDetails value={{ callId: call.id, arguments: call.arguments, result: result?.details ?? execution?.result ?? null }} />
-      </details>}</>;
-  }
+  const fileChanges = React.useMemo(() => changesFiles ? projectFileChanges(withFileChangePath(pacedCall, observedPath), fileGenerating) : [],
+    [pacedCall, fileGenerating, changesFiles, observedPath, projectFileChanges]);
   const mutationPhase = isFileChangeTool(call.name) ? fileChangePhase(execution, result, generating) : undefined;
   const status = mutationPhase === 'failed' || mutationPhase === 'partial' ? 'error' : toolDisplayStatus(result, execution, generating);
   const transientOutput = execution?.result ?? execution?.partialResult;
@@ -426,21 +426,40 @@ const ChatToolCardBody: React.FC<{
   const specific = {
     call, cwd, generating, execution, result, status, workLocation,
     output: result ? <ToolResultContent messageId={'tool-result:' + call.id} result={result} hideDetails /> : null,
-    details: <ToolDisclosure id={'raw:' + call.id} className="tool-invocation-details">
-      <summary title={t('chat.tools.details')} aria-label={t('chat.tools.details')}>
-        <Icon name="code-sslash" className="size-3.5" /><span>{t('chat.tools.details')}</span>
-      </summary>
-      <div><p className="font-mono typography-micro">{call.gateway?.name ?? call.name}</p>
-        <RawJsonDetails label={t('chat.tools.input')} value={call.gateway?.arguments ?? call.arguments} />
-        {details !== undefined && <RawJsonDetails label={t('chat.tools.result')} value={result?.originalDetails ?? details} />}
-      </div>
-    </ToolDisclosure>,
+    details: <InvocationDetails call={call} result={result?.originalDetails ?? details} />,
   };
-  const images = imageDetails ? [] : viewedImages(call.name, result, execution);
-  if (images.length) return <ChatViewedImages callId={call.id} images={images} status={status}>
-    <ChatToolCard call={originalCall} cwd={cwd} generating={generating} execution={originalExecution} executionById={executionById} result={originalResult} />
-  </ChatViewedImages>;
+  const data = toolRecord(details);
+  const fault = toolRecord(data.error ?? data.failure ?? data.reason);
+  const failure = status === 'error' ? toolText(fault.message) || toolText(data.message) || toolText(data.error)
+    || result?.content.find((part): part is Extract<ChatUserContent, { type: 'text' }> => part.type === 'text')?.text
+    || t('chat.timeline.tools.error') : undefined;
+  const images = viewedImages(call.name, result, execution);
+  const title = toolStepName(call.name, t);
+  const icon = toolStepIcon(call.name);
+  const renderBody = () => {
+    if (extensionRendered !== undefined) return <ToolStep id={'tool:' + call.id} icon={icon} title={title} status={status}>
+      {extensionRendered}
+    </ToolStep>;
+    if (call.name === 'render_ui') {
+      const projected = conversation?.uiCards?.[call.id];
+      if (projected?.compact) {
+        const owner = projected.ownerCallId ?? call.id;
+        const updated = conversation?.uiCards?.[owner]?.call.id !== call.id;
+        return <WorkRow icon="layout-grid" title={t('ui.content.title')} meta={updated ? t('ui.content.updated') : undefined} jump
+          onClick={() => revealWorkCard(workCardId(owner))} />;
+      }
+      const uiExecution = projected ? conversation?.toolExecutions[projected.call.id] : execution;
+      const uiGenerating = (projected?.call.rawArguments !== undefined && !projected.call.interrupted) || generating;
+      const uiResult = projected ? projected.result : result;
+      return <WorkCard id={workCardId(call.id)} icon="layout-grid" title={t('ui.content.title')}
+        status={<ChatToolStatus status={toolDisplayStatus(uiResult, uiExecution, uiGenerating)} />}>
+        <InteractiveUiCard call={projected?.call ?? call} ownerCallId={call.id} cwd={cwd}
+          generating={uiGenerating} execution={uiExecution} result={uiResult} />
+        <div className="work-card-body"><WorkPanel raw={<InvocationDetails call={projected?.call ?? call} result={projected?.result?.details ?? (result?.originalDetails ?? details)} />} /></div>
+      </WorkCard>;
+    }
   if (call.name === 'dispatch') return <ChatDelegation {...specific} />;
+  if (call.name === 'work_locations' || call.name === 'executors') return <ChatDiscoveryTool {...specific} />;
   if (call.name.startsWith('process_') || call.name === 'wait_process') return <ChatProcessTool {...specific} />;
   if (['file_read', 'file_list', 'file_search'].includes(call.name)) return <ChatFileTools {...specific} />;
   if (call.name.startsWith('language_')) return <ChatLanguageTools {...specific} />;
@@ -461,84 +480,55 @@ const ChatToolCardBody: React.FC<{
     arguments: call.arguments,
     details,
   }).text;
-  if (call.name === 'deliver_file' && conversation && result?.attachments?.length) {
-    return <ThreadAttachments api={conversation.api} identity={conversation.identity} attachments={result.attachments} />;
+  if (call.name === 'deliver_file') {
+    const files = result?.attachments;
+    return <WorkCard id={workCardId(call.id)} icon="attachment-2" title={files?.length ? t('chat.workProcess.delivered', { count: files.length }) : title}
+      status={<ChatToolStatus status={status} />}>
+      <div className="work-card-body">{conversation && <ThreadAttachments api={conversation.api} identity={conversation.identity} attachments={files} />}
+        {failure && <p role="alert" className="work-step-error">{failure}</p>}
+        <WorkPanel raw={specific.details} />
+      </div>
+    </WorkCard>;
   }
   if (call.name === 'send') return <ChatThreadMessageCard {...specific} />;
   if (['script_open', 'script_run', 'script_close'].includes(call.name)) return <ChatScriptCard call={call} execution={execution}
     executions={executionById} status={status} result={result} sessionId={sessionId ?? 'preview'} preview={preview} generating={generating}
     output={result ? <ToolResultContent messageId={`tool-result:${call.id}`} result={result} hideDetails /> : null}
-    rawDetails={<><RawJsonDetails label="arguments" value={call.arguments} />{details !== undefined && <RawJsonDetails label="result" value={details} />}</>}
+    rawDetails={specific.details}
     renderCall={operation => <ScriptCallResult operation={operation} sourceCallId={call.id} cwd={cwd} />} />;
   if (call.name === 'code_retrieval') return <ChatExploreCard call={call} cwd={cwd} execution={execution}
     renderTool={(nested, state, result, executions) => <ChatToolCard call={nested} cwd={cwd} execution={state} result={result} executionById={executions} />}
-    result={result} generating={generating} rawDetails={<>
-      <pre className="overflow-auto whitespace-pre-wrap break-words font-mono typography-micro">{jsonText(call.arguments)}</pre>
-      {result ? <ToolResultContent messageId={`tool-result:${call.id}`} result={result} />
-        : transientOutput !== undefined ? <RawJsonDetails value={transientOutput} /> : null}
-    </>} />;
+    result={result} generating={generating} rawDetails={specific.details} />;
   const nested = Object.values(executionById ?? {}).filter(child => child.parentToolCallId === call.id);
   const liveModels = projectToolCalls({ toolName: call.name,
     ...(transientOutput === undefined ? {} : { details: transientOutput }),
   }, execution?.status === 'running')?.calls.filter(row => row.name === 'models.classify' || row.name === 'models.generateImages') ?? [];
   const applyPatchFiles = call.name === 'apply_patch' ? getApplyPatchFileEntries(result?.details ?? transientOutput) : [];
-  const previews = fileChanges.map((file, index) => <ChatFileChangePreview key={index} file={file}
+  const previews = fileChanges.map((source, index) => {
+    const target = fileTargets[index];
+    const file = presentFileWrite(!source.path && target ? { ...source, path: target.path } : source, target);
+    return <ChatFileChangePreview key={index} file={file}
     previewId={`${call.id}:${index}`} workLocation={workLocation}
     phase={fileChangePhase(execution, result, fileGenerating, file.path)}
-    onOpen={!file.path || file.operation === 'delete' || !conversation || fileGenerating ? undefined : () => void conversation.openFile(call.id, file.path)} />);
+    details={index === 0 ? specific.output : undefined}
+    onOpen={!file.path || file.operation === 'delete' || !conversation || fileGenerating ? undefined : () => void conversation.openFile(call.id, file.path)} />;
+  });
   // The folded row's tray shows only the cards; the tool row stays in the body.
   if (inFileTray) return <>{previews}</>;
   return (
     <>
     {previews}
-    <ChatToolDisclosure
-      disclosureId={`tool:${call.id}`}
-      initiallyExpanded={isFileChangeTool(call.name) && expandEdits}
-      className={cn(
-        'group',
-        'my-1',
-        status === 'error' && 'text-[var(--status-error)]',
-      )}
-    >
-      <summary className="flex min-w-0 cursor-pointer list-none items-center gap-2 rounded-md px-1 py-1.5 typography-meta text-muted-foreground hover:bg-muted/25 [&::-webkit-details-marker]:hidden">
-        {execution?.agent && <AgentAvatar identity={execution.agent.threadId} avatar={execution.agent.avatar} size={20} />}
-        <Icon
-          name={fileChanges.length ? 'code-sslash' : (status === 'running' || status === 'stopping') ? 'loader-4' : status === 'error' || status === 'unknown' ? 'error-warning' : status === 'cancelled' ? 'close' : status === 'background' ? 'time' : status === 'waiting' ? 'question' : 'check'}
-          className={cn(
-            'size-3.5 shrink-0',
-            !fileChanges.length && (status === 'running' || status === 'stopping') && 'animate-spin',
-            status === 'error' && 'text-[var(--status-error)]',
-          )}
-        />
-        <span className="min-w-0 flex-1 truncate" title={`${call.name}: ${compactSummary || call.name}`}>{fileChanges.length ? t('chat.fileChange.details') : compactSummary || call.name}</span>
-        {workLocation && <span className="min-w-0 truncate typography-micro" title={workLocation}>{workLocation}</span>}
-        {!fileChanges.length ? <ChatToolStatus status={status} generating={generating} /> : null}
-        <Icon name="arrow-down-s" className="size-3.5 text-muted-foreground transition-transform group-open:rotate-180" />
-      </summary>
-      <div className="ml-2 space-y-3 border-l border-border/60 py-2 pl-3">
-        {!result && nested.length ? <div className="space-y-1 typography-meta text-muted-foreground" aria-live="polite">
-          {nested.map(child => <div key={child.toolCallId}><span className="font-mono">{child.name}</span> · {child.status}</div>)}
-        </div> : null}
-        {!result && liveModels.length ? <div className="space-y-1 typography-meta text-muted-foreground" aria-live="polite">
+    {(!fileChanges.length || applyPatchFiles.length > 0) && <ToolStep id={'tool:' + call.id} icon={icon}
+      title={<>{title}{compactSummary && compactSummary !== call.name && !fileChanges.length ? ' · ' + compactSummary : ''}</>}
+      meta={workLocation} status={status} initiallyExpanded={isFileChangeTool(call.name) && expandEdits}>
+        {!result && nested.length > 0 && <ul className="space-y-1 typography-meta text-muted-foreground">
+          {nested.map(child => <li key={child.toolCallId}>{toolStepName(child.name, t)} · {toolValueLabel(child.status, t)}</li>)}
+        </ul>}
+        {!result && liveModels.length > 0 && <div className="space-y-1 typography-meta text-muted-foreground">
           {liveModels.map(row => <ToolCallRow key={row.id} call={row} />)}
-        </div> : null}
-        <div>
-          <p className="mb-1 typography-micro font-medium text-muted-foreground">arguments</p>
-          <pre className="overflow-x-auto whitespace-pre-wrap break-words rounded-md bg-background/70 p-2 font-mono typography-micro text-foreground">
-            {jsonText(call.gateway?.arguments ?? call.arguments)}
-          </pre>
-        </div>
-        {result ? (
-          <ToolResultContent messageId={`tool-result:${call.id}`} result={result} />
-
-        ) : transientOutput !== undefined ? (
-          <div>
-            <p className="mb-1 typography-micro font-medium text-muted-foreground">output</p>
-            <pre className="overflow-x-auto whitespace-pre-wrap break-words rounded-md bg-background/70 p-2 font-mono typography-micro text-foreground">
-              {jsonText(transientOutput)}
-            </pre>
-          </div>
-        ) : null}
+        </div>}
+        {specific.output}
+        {!result && Object.keys(data).length > 0 && <JsonSummaryView data={data} />}
         {applyPatchFiles.length > 0 ? (
           <div className="space-y-2">
             <div className="flex flex-wrap gap-1.5">
@@ -568,10 +558,14 @@ const ChatToolCardBody: React.FC<{
             ))}
           </div>
         ) : null}
-      </div>
-    </ChatToolDisclosure>
+    </ToolStep>}
     </>
   );
+  };
+  return <ToolStepPresentation.Provider value={{ callId: call.id, failure, raw: specific.details, status,
+    media: images.length ? <ChatViewedImages callId={call.id} images={images} /> : undefined }}>
+    <ViewedImageDetailsContext.Provider value={images.length ? call.id : null}>{renderBody()}</ViewedImageDetailsContext.Provider>
+  </ToolStepPresentation.Provider>;
 };
 
 const ChatToolCard: React.FC<React.ComponentProps<typeof ChatToolCardBody>> = props => (
@@ -606,24 +600,9 @@ const ChatReadOnlyToolGroup: React.FC<{
     .map((kind) => t(`chat.timeline.tools.${kind}`, { count: counts[kind] }))
     .join(' · ');
   return (
-    <ChatToolQuoteGroup calls={calls} executionById={executionById} resultByCallId={resultByCallId} generatingCallIds={generatingCallIds}><ChatToolDisclosure disclosureId={`group:${calls[0]!.id}`}
-      initiallyExpanded={calls.some((call) => disclosureChoices?.get(`tool:${call.id}`))}
-      className="group/tools my-1">
-      <summary className="flex min-w-0 cursor-pointer list-none items-center gap-2 rounded-md px-1 py-1.5 typography-meta text-muted-foreground hover:bg-muted/25 [&::-webkit-details-marker]:hidden">
-        <Icon
-          name={(status === 'running' || status === 'stopping') ? 'loader-4' : status === 'error' || status === 'unknown' ? 'error-warning' : status === 'cancelled' ? 'close' : status === 'background' ? 'time' : status === 'waiting' ? 'question' : 'check'}
-          className={cn(
-            'size-3.5 shrink-0',
-            (status === 'running' || status === 'stopping') && 'animate-spin',
-            status === 'error' && 'text-[var(--status-error)]',
-          )}
-        />
-        <span className="min-w-0 flex-1 truncate" title={summary}>{summary}</span>
-        {(status === 'running' || status === 'stopping') && states.includes('error') ? <ChatToolStatus status="error" /> : null}
-        <ChatToolStatus status={status} />
-        <Icon name="arrow-down-s" className="size-3.5 text-muted-foreground transition-transform group-open/tools:rotate-180" />
-      </summary>
-      <div className="ml-2 border-l border-border/60 py-1 pl-3">
+    <ChatToolQuoteGroup calls={calls} executionById={executionById} resultByCallId={resultByCallId} generatingCallIds={generatingCallIds}>
+      <ToolStep id={'group:' + calls[0]!.id} icon={toolStepIcon(calls[0]!.name)} status={status} title={summary}
+        initiallyExpanded={calls.some(call => disclosureChoices?.get('tool:' + call.id))}>
         {calls.map((call) => (
           <ChatToolCard
             key={call.id}
@@ -635,8 +614,8 @@ const ChatReadOnlyToolGroup: React.FC<{
             result={resultByCallId.get(call.id)}
           />
         ))}
-      </div>
-    </ChatToolDisclosure></ChatToolQuoteGroup>
+      </ToolStep>
+    </ChatToolQuoteGroup>
   );
 };
 
@@ -743,9 +722,7 @@ const AssistantMessage: React.FC<{
   return <div className="max-w-full">
     {rendered}
     {message.errorMessage && message.stopReason !== 'aborted' && (
-      <div className="mt-2 rounded-md bg-[var(--status-error)]/10 px-3 py-2 typography-meta text-[var(--status-error)]">
-        {message.errorMessage}
-      </div>
+      <ChatRunFailureCard message={message.errorMessage} />
     )}
   </div>;
 };
@@ -757,21 +734,73 @@ export const ChatDialogueBlock: React.FC<{
   extensionPresentation?: ReadonlyMap<string, () => React.ReactNode>;
 }> = ({ item, cwd, sessionId, executions, results, active, expanded, onExpandedChange, extensionPresentation }) => {
   const { t } = useI18n();
+  const conversation = useOptionalConversationPresentation();
+  const navigation = React.useContext(ReferenceNavigationContext);
+  type Card = Extract<DialogueActivity, { kind: 'tool' }>;
+  const cardGroups: Card[][] = [];
+  const delegationTargets = new Map<string, string>();
+  for (const card of item.kind === 'process' ? item.cards ?? [] : []) {
+    if (conversation?.uiCards?.[card.call.id]?.compact) continue;
+    const previous = cardGroups.at(-1), first = previous?.[0];
+    if (card.call.name === 'dispatch' && first?.call.name === 'dispatch' && (first.requestId ?? first.sourceId) === (card.requestId ?? card.sourceId)) {
+      previous!.push(card);
+      delegationTargets.set(card.call.id, first.call.id);
+    } else cardGroups.push([card]);
+  }
+  const renderCardLink = (part: Extract<DialogueActivity, { kind: 'tool' }>, permissionId?: string) => {
+    const { call } = part;
+    const ui = conversation?.uiCards?.[call.id];
+    const targetId = permissionId ?? ui?.ownerCallId ?? delegationTargets.get(call.id) ?? call.id;
+    const visibleUi = ui?.ownerCallId ? conversation?.uiCards?.[ui.ownerCallId] : ui;
+    const updated = visibleUi && visibleUi.call.id !== call.id;
+    const status = toolDisplayStatus(results.get(call.id), executions[call.id], part.streaming);
+    const jump = async () => {
+      const operationId = invocationOperationId(call, executions[call.id]);
+      if (call.name === 'ask_user' && operationId && ['waiting', 'background'].includes(status)) {
+        conversation?.revealQuestion?.(operationId);
+        if (revealWorkCard(workCardId(operationId))) return;
+      }
+      if (revealWorkCard(workCardId(targetId))) return;
+      const source = conversation?.sourceEntry?.(targetId);
+      if (source && navigation?.revealSource) {
+        await navigation.revealSource({ entryId: source, toolCallId: targetId }).catch(() => undefined);
+        revealWorkCard(workCardId(targetId));
+      }
+    };
+    return <ChatToolQuote link call={call} execution={executions[call.id]} result={results.get(call.id)} executionById={executions} generating={part.streaming}>
+      <WorkRow icon={permissionId ? 'shield-check' : toolStepIcon(call.name)}
+        title={permissionId ? t('chat.permission.title') : toolStepName(call.name, t)}
+        status={status} meta={updated ? t('ui.content.updated') : undefined} jump onClick={() => void jump()} />
+    </ChatToolQuote>;
+  };
   const renderPart = (part: Exclude<DialogueItem, { kind: 'process' }> | DialogueActivity): React.ReactNode => {
     if (part.kind === 'entry') return <ChatTimelineEntryList cwd={cwd} sessionId={sessionId} entries={[part.entry]}
       toolExecutions={executions} projectedResultByCallId={results} part="body" presentationMode="live" extensionPresentation={extensionPresentation} />;
     return <div className="min-w-0" data-conversation-entry-id={part.sourceId} data-conversation-message-role="assistant">
       {part.kind === 'text' ? <ChatTextSource role="assistant" streaming={part.streaming} contentIdentity={part.content.id} entryId={part.sourceId} text={part.content.text} offset={part.offset} contentIndex={part.contentIndex}>
         <AssistantFileMarkdown itemId={part.sourceId} content={part.content.text} messageId={part.id} isStreaming={part.streaming} />
-      </ChatTextSource> : part.kind === 'tool' ? <ChatToolCard call={part.call} cwd={cwd} generating={part.streaming}
-        execution={executions[part.call.id]} executionById={executions} result={results.get(part.call.id)} />
+      </ChatTextSource> : part.kind === 'tool' ? part.cardLink ? renderCardLink(part)
+        : executions[part.call.id]?.operation?.waiting_on?.startsWith('permission:') ? renderCardLink(part, executions[part.call.id]?.operationId)
+          : <ChatToolCard call={part.call} cwd={cwd} generating={part.streaming}
+            execution={executions[part.call.id]} executionById={executions} result={results.get(part.call.id)} />
         : part.kind === 'thinking' ? <ChatThinkingBlock content={part.content} messageId={part.id} streaming={active && part.streaming} label={t('chat.reasoningTrace.thinking')} />
-          : <p role="alert" className="typography-meta text-destructive">{part.text}</p>}
+          : <ChatRunFailureCard message={part.text} />}
       {part.extrasId && <EntryExtras itemId={part.extrasId} />}
     </div>;
   };
   return item.kind === 'process' ? <ChatDialogueActivity process={item} executions={executions} results={results}
-    active={active} expanded={expanded} onExpandedChange={onExpandedChange} renderActivity={renderPart} /> : <>{renderPart(item)}</>;
+    active={active} expanded={expanded} onExpandedChange={onExpandedChange} renderActivity={renderPart}
+    renderCards={() => cardGroups.map(cards => {
+      const first = cards[0]!;
+      if (cards.length === 1) return <React.Fragment key={first.id}>{renderPart(first)}</React.Fragment>;
+      return <ChatToolQuoteGroup key={first.id} calls={cards.map(card => card.call)} resultByCallId={results} executionById={executions}>
+        <WorkCard id={workCardId(first.call.id)} icon="ai-agent" title={t('chat.workProcess.delegated', { count: cards.length })}>
+          <div className="work-card-body"><DelegationBatchContext.Provider value>
+            {cards.map(card => <React.Fragment key={card.id}>{renderPart(card)}</React.Fragment>)}
+          </DelegationBatchContext.Provider></div>
+        </WorkCard>
+      </ChatToolQuoteGroup>;
+    })} /> : <>{renderPart(item)}</>;
 };
 
 export const ChatSortedActivityGroup: React.FC<{
@@ -799,20 +828,20 @@ export const ChatSortedActivityGroup: React.FC<{
     item.streaming
     || (item.kind === 'tool' && executionById[item.call.id]?.status === 'running')
   ));
-  const failed = activity.some((item) => {
+  const failures = activity.filter((item) => {
     if (item.kind !== 'tool') return false;
     const execution = executionById[item.call.id];
     const result = resultByCallId.get(item.call.id);
     if (item.call.name === 'code_retrieval') return ['failed', 'partial', 'invalid', 'unavailable'].includes(explorePresentation(execution, result, item.streaming).phase);
     return result?.isError || execution?.status === 'error'
       || (isFileChangeTool(item.call.name) && ['failed', 'partial'].includes(fileChangePhase(execution, result, item.streaming)));
-  });
+  }).length;
   const latest = activity.at(-1);
   const latestData = latest?.kind === 'tool' ? toolRecord(invocationData(resultByCallId.get(latest.call.id)?.details ?? executionById[latest.call.id]?.result, latest.call)) : {};
   const latestReceipt = latest?.kind === 'tool' ? computerResultSummary(latest.call.name, latestData, toolRecord(latest.call.arguments), t) : '';
   const latestLabel = latest?.kind === 'tool'
     ? [toolSubject(latest.call, latestData, t), latestReceipt].filter(Boolean).join(' · ')
-      || (scriptToolLabels[latest.call.name] ? t(scriptToolLabels[latest.call.name]!) : latest.call.name)
+      || toolStepName(latest.call.name, t)
     : latest?.kind === 'thinking'
       ? hiddenThinkingLabel
       : latest?.kind === 'justification'
@@ -828,28 +857,11 @@ export const ChatSortedActivityGroup: React.FC<{
       className="min-w-0"
       data-conversation-sorted-activity="true"
     >
-      {part !== 'body' && <button
-        type="button"
-        onClick={() => onExpandedChange ? onExpandedChange(!expanded) : setExpanded(value => !value)}
-        className="flex w-full items-center gap-2 rounded-md px-1 py-1.5 text-left typography-meta text-muted-foreground hover:bg-interactive-hover"
-        aria-expanded={expanded}
-      >
-        <Icon
-          name={running ? 'loader-4' : failed ? 'error-warning' : 'check'}
-          className={cn(
-            'size-3.5 shrink-0',
-            running && 'animate-spin',
-            failed && 'text-[var(--status-error)]',
-          )}
-        />
-        <span className="font-medium">{t('chat.activity.title')}</span>
-        {latestLabel ? <span className="min-w-0 flex-1 truncate">· {latestLabel}</span> : <span className="flex-1" />}
-        {failed ? <ChatToolStatus status="error" /> : null}
-        <span className="typography-micro">{activity.length}</span>
-        <Icon name="arrow-down-s" className={cn('size-3.5 shrink-0 transition-transform', expanded && 'rotate-180')} />
-      </button>}
+      {part !== 'body' && <WorkProcessHeading expanded={expanded} active={running} count={activity.length}
+        current={latestLabel} failures={failures}
+        onToggle={() => onExpandedChange ? onExpandedChange(!expanded) : setExpanded(value => !value)} />}
       {part !== 'header' && expanded ? (
-        <div className="ml-2 space-y-2 border-l border-border py-2 pl-3">
+        <WorkRail.Provider value><ol className="work-rail">
           {activity.map((item, index) => {
             if (item.kind === 'tool') {
               if (activity[index - 1]?.kind === 'tool') return null;
@@ -861,13 +873,13 @@ export const ChatSortedActivityGroup: React.FC<{
                 calls.push(candidate.call);
                 if (candidate.streaming) generatingCallIds.add(candidate.call.id);
               }
-              return <ChatToolSequence key={item.id} calls={calls} cwd={cwd}
+              return <li className="work-rail-item" key={item.id} data-last={index + calls.length === activity.length || undefined}><ChatToolSequence calls={calls} cwd={cwd}
                 includeStandalone={false}
                 generatingCallIds={generatingCallIds}
-                executionById={executionById} resultByCallId={resultByCallId} />;
+                executionById={executionById} resultByCallId={resultByCallId} /></li>;
             }
             return (
-              <React.Fragment key={item.id}>
+              <li className="work-rail-item" key={item.id} data-last={index === activity.length - 1 || undefined}>
                 {item.kind === 'thinking' ? (
                   <ChatThinkingBlock content={item.content} messageId={item.id}
                     streaming={item.streaming} label={hiddenThinkingLabel} />
@@ -885,10 +897,10 @@ export const ChatSortedActivityGroup: React.FC<{
                     </ChatTextSource>
                   </div>
                 )}
-              </React.Fragment>
+              </li>
             );
           })}
-        </div>
+        </ol></WorkRail.Provider>
       ) : null}
       {part === undefined && independentContent}
     </section>
@@ -921,6 +933,8 @@ export const ChatTurnUserMessage: React.FC<{
   const plain = useUIStore(state => state.userMessageRenderingMode === 'plain');
   const messageId = entry?.id ?? `live-user:${message.timestamp}`;
   const messageText = chatContentText(message.content).trim();
+  const bubble = 'rounded-xl bg-[var(--chat-user-message-bg)] px-4 py-3 text-[var(--chat-user-message)]';
+  const pendingFiles = message.pendingFiles?.map((file, index) => <p key={index} className="mt-2 break-words typography-meta">{file.filename} · {attachmentSize(file.byteLength)}</p>);
   const copyMessage = React.useCallback(() => {
     if (!messageText) return;
     void copyTextToClipboard(messageText).then((result) => {
@@ -930,12 +944,9 @@ export const ChatTurnUserMessage: React.FC<{
   }, [messageText, t]);
   return (
     <article id={entry ? `conversation-entry-${entry.id}` : undefined} data-conversation-user-message data-conversation-message-role="user" data-conversation-entry-id={entry?.id} className="group/message ml-auto max-w-[85%]">
-      <div className="rounded-xl bg-[var(--chat-user-message-bg)] px-4 py-3 text-[var(--chat-user-message)]">
-        {message.contentReferences?.length || message.contentReferenceOccurrences?.length
-          ? <ChatUserReferences message={message} messageId={messageId} plain={plain} />
-          : <ChatCollapsibleUserContent><ChatUserContentView content={message.content} messageId={messageId} plain={plain} /></ChatCollapsibleUserContent>}
-        {message.pendingFiles?.map((file, index) => <p key={index} className="mt-2 break-words typography-meta">{file.filename} · {attachmentSize(file.byteLength)}</p>)}
-      </div>
+      {message.contentReferences?.length || message.contentReferenceOccurrences?.length
+        ? <ChatUserReferences message={message} messageId={messageId} plain={plain} bubbleClassName={bubble}>{pendingFiles}</ChatUserReferences>
+        : <div className={bubble}><ChatCollapsibleUserContent><ChatUserContentView content={message.content} messageId={messageId} plain={plain} /></ChatCollapsibleUserContent>{pendingFiles}</div>}
       {status ? (
         <div
           className={cn(
@@ -1065,6 +1076,7 @@ export const ChatTimelineEntryList: React.FC<Omit<
   toolExecutions,
   part,
   answerText,
+  latestFooter,
   turnActive = liveAssistant?.stopReason === 'pending',
   sortedPresentation,
   presentationMode,
@@ -1124,10 +1136,6 @@ export const ChatTimelineEntryList: React.FC<Omit<
     .map((message) => message.content.filter((content) => content.type === 'text')
       .map((content) => content.text).join('\n').trim())
     .filter(Boolean).join('\n\n');
-  const actionEntry = builtInEntries.filter((entry): entry is ChatSessionMessageEntry => (
-    entry.type === 'message' && entry.message.role === 'assistant'
-      && entry.message.content.some((content) => content.type === 'text' && content.text.trim())
-  )).at(-1);
   const lastEntry = projection.visibleEntries.at(-1);
   // Native run summaries arrive after the Run ends; persisted assistant messages
   // and successful file edits can arrive between model steps while it is active.
@@ -1193,16 +1201,12 @@ export const ChatTimelineEntryList: React.FC<Omit<
               );
             }
             if (message.role === 'toolResult') {
-              return (
-                <article key={entry.id} className="w-full rounded-lg border border-border/60 bg-muted/15 px-3 py-2">
-                  <div className="mb-2 flex items-center gap-2 typography-ui-label text-foreground">
-                    <Icon name={message.isError ? 'error-warning' : 'check'} className="size-3.5" />
-                    <span className="font-mono">{message.toolName}</span>
-                    <span className="flex-1" />
-                  </div>
-                  <ToolResultContent messageId={entry.id} result={message} />
-                </article>
-              );
+              return <WorkStep key={entry.id} id={'receipt:' + entry.id} icon={toolStepIcon(message.toolName)}
+                title={toolStepName(message.toolName, t)} status={toolDisplayStatus(message, undefined)}
+                raw={<div className="work-raw"><code>{message.toolName}</code>
+                  {message.details !== undefined && <pre>{jsonText(message.originalDetails ?? message.details)}</pre>}</div>}>
+                <ToolResultContent messageId={entry.id} result={message} />
+              </WorkStep>;
             }
             if (message.role === 'system') return null;
             if (message.role === 'bashExecution') {
@@ -1269,14 +1273,14 @@ export const ChatTimelineEntryList: React.FC<Omit<
               const details = entry.details as { jobRunId: string; phase: ContextPhase; blocking: boolean };
               return <ChatContextNotice key={entry.id} {...details} />;
             }
-            if (entry.customType === 'retrieval-result') return <ToolDisclosure key={entry.id} id={'retrieval-result:' + entry.id}>
-              <summary><Icon name="binoculars" className="size-3.5" />{t('chat.explore.title')}<Icon name="arrow-right-s" className="tool-disclosure-chevron size-3.5" /></summary>
+            if (entry.customType === 'retrieval-result') return <WorkStep key={entry.id} id={'retrieval-result:' + entry.id} icon="binoculars" title={t('chat.explore.title')}>
               <div><ChatUserContentView content={entry.content} messageId={entry.id} /></div>
-            </ToolDisclosure>;
-            if (entry.customType === 'question-answer') return <ToolDisclosure key={entry.id} id={'answer:' + entry.id} className="conversation-question-answer">
-              <summary><Icon name={toolRecord(entry.details).cancelled ? 'close' : 'check'} className="size-3.5" />{t(toolRecord(entry.details).cancelled ? 'chat.timeline.tools.cancelled' : 'chat.question.answered')}<Icon name="arrow-right-s" className="tool-disclosure-chevron size-3.5" /></summary>
+            </WorkStep>;
+            if (entry.customType === 'question-answer') return <WorkStep key={entry.id} id={'answer:' + entry.id}
+              icon={toolRecord(entry.details).cancelled ? 'close' : 'check'}
+              title={toolRecord(entry.details).cancelled ? t('chat.timeline.tools.cancelled') : t('chat.workProcess.answer', { answer: chatContentText(entry.content) })}>
               <div><ChatUserContentView content={entry.content} messageId={entry.id} /></div>
-            </ToolDisclosure>;
+            </WorkStep>;
             if (entry.customType === 'thread-message') {
               const details = entry.details && typeof entry.details === 'object' && !Array.isArray(entry.details) ? entry.details as Record<string, unknown> : {};
               return <ChatReceivedThreadMessage key={entry.id} entryId={entry.id} sessionId={sessionId}
@@ -1370,14 +1374,15 @@ export const ChatTimelineEntryList: React.FC<Omit<
             </article>
           );
         })()}
-        {part !== 'body' && <>{footerUsage && <ChatTurnChangedFiles messages={assistantMessagesForTurn(builtInEntries)}
-          results={resultByCallId} executions={toolExecutions} cwd={cwd} sessionId={sessionId} />}
+        {part !== 'body' && <>{footerUsage && <ChatTurnChangeSummary messages={assistantMessagesForTurn(builtInEntries)}
+          results={resultByCallId} executions={toolExecutions} />}
         <ChatTurnUsageFooter
           entries={entries}
           usages={footerUsage?.usages}
           liveAssistant={projection.liveAssistant}
           liveGeneration={liveGeneration}
           turnActive={Boolean(turnActive)}
+          latest={latestFooter}
           actions={turnText && !turnActive ? (
             <div className="flex h-6 shrink-0 items-center">
               <Tooltip>
@@ -1398,33 +1403,7 @@ export const ChatTimelineEntryList: React.FC<Omit<
                 </TooltipTrigger>
                 <TooltipContent side="bottom">{t('chat.messageBody.actions.copyAnswer')}</TooltipContent>
               </Tooltip>
-              {actionEntry && onOpenThread ? (
-                <OpenThreadButton
-                  busy={threadBusyEntryId === actionEntry.id}
-                  disabled={threadBusyEntryId !== null && threadBusyEntryId !== undefined}
-                  entry={actionEntry}
-                  onOpen={onOpenThread}
-                />
-              ) : null}
-              {actionEntry && onFork ? (
-                <Tooltip>
-                  <TooltipTrigger asChild>
-                    <button
-                      type="button"
-                      onClick={() => onFork(actionEntry)}
-                      disabled={forkBusyEntryId !== null && forkBusyEntryId !== undefined}
-                      className="flex size-6 items-center justify-center rounded text-muted-foreground hover:bg-interactive-hover hover:text-foreground disabled:opacity-50"
-                      aria-label={t('chat.messageBody.actions.forkAria')}
-                    >
-                      <Icon
-                        name={forkBusyEntryId === actionEntry.id ? 'loader-4' : 'git-branch'}
-                        className={cn('size-3.5', forkBusyEntryId === actionEntry.id && 'animate-spin')}
-                      />
-                    </button>
-                  </TooltipTrigger>
-                  <TooltipContent side="bottom">{t('chat.messageBody.actions.fork')}</TooltipContent>
-                </Tooltip>
-              ) : null}
+              <ChatMoreButton quoteTurn />
               <ChatMoreButton />
             </div>
           ) : undefined}

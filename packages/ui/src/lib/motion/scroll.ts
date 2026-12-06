@@ -165,6 +165,7 @@ export function installScrollMotion(viewport: HTMLElement): () => void {
   };
   const pointer = (event: PointerEvent) => {
     controller.stop();
+    if (event.target instanceof Element && event.target.closest('[data-scroll-preserve-follow]')) return;
     if (event.button === 0 && event.pointerType !== 'touch' && ownsScrollTarget(viewport, event.target)) intent('pointer', 0);
   };
   const blur = () => controller.stop();

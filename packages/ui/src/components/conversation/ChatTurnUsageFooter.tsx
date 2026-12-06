@@ -15,7 +15,8 @@ export const ChatTurnUsageFooter: React.FC<{
   liveGeneration?: import('@/lib/agent-runtime/thread-projection').ProgressActivity;
   /** The turn is running; a footer that saw it run arrives with motion when it ends. */
   turnActive?: boolean;
-}> = ({ actions, entries = [], usages: providedUsages, liveAssistant, liveGeneration, turnActive = false }) => {
+  latest?: boolean;
+}> = ({ actions, entries = [], usages: providedUsages, liveAssistant, liveGeneration, turnActive = false, latest = true }) => {
   // History footers are static. Only a turn that finished while this footer
   // was mounted staggers its actions in and rolls its numbers.
   const sawActive = React.useRef(turnActive);
@@ -28,7 +29,7 @@ export const ChatTurnUsageFooter: React.FC<{
   });
   if (!groups.length && !actions && !liveGeneration?.generation) return null;
   return (
-    <div className="flex min-w-0 flex-wrap items-center gap-x-4 gap-y-1.5" data-conversation-turn-footer data-arriving={arriving || undefined}>
+    <div className="work-turn-footer flex min-w-0 flex-wrap items-center gap-x-4 gap-y-1.5" data-conversation-turn-footer data-latest={latest || undefined} data-arriving={arriving || undefined}>
       {actions}
       <div className="ml-auto flex min-w-0 max-w-full flex-wrap items-center justify-end gap-x-3 gap-y-1">
       {groups.map(usage => (

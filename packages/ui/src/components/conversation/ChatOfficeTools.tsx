@@ -1,8 +1,9 @@
+import { ToolStep, WorkButton } from './WorkProcessParts';
 import { useMemo, useState } from 'react';
 import { Icon } from '@/components/icon/Icon';
 import { useI18n } from '@/lib/i18n';
 import { ThreadMaterialLinks } from '@/components/thread/ThreadMaterials';
-import { ToolDisclosure, ToolStatus } from './ToolDisclosure';
+import { ToolDisclosure } from './ToolDisclosure';
 import { ToolFileLink, ToolResultNotice } from './ChatResourceTools';
 import { ToolHeadingText } from './ToolHeadingText';
 import { toolRecord, toolText } from './toolInvocation';
@@ -28,12 +29,8 @@ export function ChatOfficeTool({ call, execution, result, status, generating, ou
   const start = page * CHANGES_PER_PAGE;
   const end = Math.min(start + CHANGES_PER_PAGE, changes.length);
   const openFile = toolRecord(data.openFile);
-  return <ToolDisclosure id={'tool:' + call.id} className="tool-file-activity group">
-    <summary className="tool-resource-summary">
-      <Icon name="file-text" className="size-3.5 shrink-0" />
-      <ToolHeadingText label={label} subject={toolSubject(call, data, t)} receipt={toolText(data.format).toUpperCase()} />
-      <ToolStatus status={status} generating={generating} /><Icon name="arrow-right-s" className="tool-disclosure-chevron size-3.5" />
-    </summary>
+  return <ToolStep id={'tool:' + call.id} className="tool-file-activity" icon={'file-text'} status={status} raw={details}
+      title={<ToolHeadingText label={label} subject={toolSubject(call, data, t)} receipt={toolText(data.format).toUpperCase()} />}>
     <div className="tool-file-results min-w-0">
       {path && !generating && <ToolFileLink callId={call.id} path={path} office={changed.length ? { changed } : undefined} />}
       <ThreadMaterialLinks data={data} />
@@ -61,8 +58,8 @@ export function ChatOfficeTool({ call, execution, result, status, generating, ou
         {(lastPage > 0 || typeof data.changeCount === 'number' && data.changeCount > changes.length) && <div className="flex items-center justify-between gap-2 py-1">
           <span className="typography-micro text-muted-foreground">{start + 1}–{end} / {typeof data.changeCount === 'number' ? data.changeCount : changes.length}</span>
           {lastPage > 0 && <div className="flex items-center gap-2">
-            <button type="button" className="tool-text-button" disabled={page === 0} onClick={() => setChangePage(page - 1)}>{t('office.reader.previous')}</button>
-            <button type="button" className="tool-text-button" disabled={page === lastPage} onClick={() => setChangePage(page + 1)}>{t('office.reader.next')}</button>
+            <WorkButton disabled={page === 0} onClick={() => setChangePage(page - 1)}>{t('office.reader.previous')}</WorkButton>
+            <WorkButton disabled={page === lastPage} onClick={() => setChangePage(page + 1)}>{t('office.reader.next')}</WorkButton>
           </div>}
         </div>}
       </div>}
@@ -75,7 +72,7 @@ export function ChatOfficeTool({ call, execution, result, status, generating, ou
           </tr>)}</tbody></table>}
         </div>) : sections.map(item => <div key={toolText(item.id)} className="break-words typography-meta">{toolText(item.name)}</div>)}
       </div>}
-      {status === 'error' && output}{details}
+      {status === 'error' && output}
     </div>
-  </ToolDisclosure>;
+  </ToolStep>;
 }

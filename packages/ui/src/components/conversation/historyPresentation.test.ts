@@ -5,6 +5,24 @@ import type { ThreadHistoryItem, ThreadSnapshot } from '@varin/application-clien
 import { invocationStatus, operationInvocation, toolDisplayStatus } from './toolInvocation';
 import type { Operation } from '@varin/protocol';
 
+it('recognizes a first unversioned write only when the original lineage is visible', () => {
+  const base = { thread_id: 'thread', run_id: 'run', provider: null };
+  const history = [
+    { ...base, id: 'write', parent: null, source: 'assistant', content: {
+      id: 'model-item:7:request:write', content: { kind: 'tool_call', call: { call_id: 'write', name: 'file_write',
+        schema_version: '9', arguments: { path: 'report.md', content: 'Report\n' } } },
+    } },
+    { ...base, id: 'receipt', parent: 'write', source: 'tool', content: { content: { kind: 'tool_result', result: {
+      request_id: 'request', call_id: 'write', completion: { kind: 'result', outcome: 'succeeded', effect: 'applied',
+        content: { data: { path: 'report.md', status: 'applied' }, parts: [] } },
+    } } } },
+  ] as ThreadHistoryItem[];
+  const projector = new HistoryPresentation('create-file');
+  expect(projector.project(history, undefined).entries[1]).toMatchObject({ message: { fileWriteCreated: true } });
+  const partial = [{ ...history[0]!, parent: 'earlier' }, history[1]!];
+  expect(projector.project(partial, undefined).entries[1]).toMatchObject({ message: { fileWriteCreated: undefined } });
+});
+
 it('keeps independent work and completed receipts distinct from foreground cancellation', () => {
   const call = { id: 'history', parent: null, thread_id: 'thread', run_id: 'run', source: 'assistant', provider: null,
     content: { id: 'model-item:7:request:read', content: { kind: 'tool_call', call: { call_id: 'read', name: 'document_read', arguments: { ref: 'file:40' } } } } } as ThreadHistoryItem;

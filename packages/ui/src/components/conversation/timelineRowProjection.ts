@@ -62,7 +62,7 @@ export function projectTimelineRow(block: ChatTimelineBlock, source: ChatTimelin
     if (context.uiCards?.[id]) {
       const card = context.uiCards[id]!;
       const before = previous?.presentation.uiCards?.[id];
-      uiCards[id] = before && before.call === card.call && before.result === card.result && before.compact === card.compact ? before : card;
+      uiCards[id] = before && before.call === card.call && before.result === card.result && before.compact === card.compact && before.ownerCallId === card.ownerCallId ? before : card;
     }
     const result = source.resultByCallId.get(id);
     if (result) results.set(id, result);

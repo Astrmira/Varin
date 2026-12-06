@@ -138,7 +138,10 @@ it('keeps send bubbles visible when ordinary activity is folded in dialogue and 
     message: { id, role: 'assistant' as const, api: '', model: '', provider: '', stopReason: 'stop' as const, timestamp: 0,
       content: [{ type: 'toolCall' as const, id, name, arguments: {} }] } });
   const sequence = projectChatDialogue([calls('file_read', 'before'), calls('send', 'message'), calls('file_list', 'after')]);
-  expect(sequence.map(item => item.kind)).toEqual(['process', 'tool', 'process']);
+  expect(sequence).toMatchObject([{ kind: 'process',
+    activities: [{ kind: 'tool' }, { kind: 'tool', cardLink: true }, { kind: 'tool' }],
+    cards: [{ kind: 'tool', call: { name: 'send' } }],
+  }]);
 });
 
 it('shows a completed ordinary conversation reply as an Agent report bubble', () => {

@@ -6,6 +6,7 @@ import { useI18n } from '@/lib/i18n';
 import { useUIStore } from '@/stores/useUIStore';
 import { TimelineSessionContext } from './toolDisclosureContext';
 import { timelinePresentationCache } from './timelinePresentationCache';
+import { WorkButton, WorkPanel, WorkRow } from './WorkProcessParts';
 import type { ChatThinkingContent } from './types';
 
 interface ThinkingView {
@@ -37,7 +38,6 @@ export function ChatThinkingBlock({ content, messageId, streaming, label }: {
   const viewport = React.useRef<HTMLDivElement>(null);
   const body = React.useRef<HTMLDivElement>(null);
   const panelId = React.useId();
-  const headingId = React.useId();
 
   React.useEffect(() => { if (open) setVisited(true); }, [open]);
   React.useLayoutEffect(() => {
@@ -62,21 +62,16 @@ export function ChatThinkingBlock({ content, messageId, streaming, label }: {
   if (!hasContent) return null;
   return <section className="thinking-block" data-open={open} data-streaming={streaming}
     data-conversation-activity-kind="thinking">
-    <button type="button" className="thinking-heading typography-meta" id={headingId}
-      aria-expanded={open} aria-controls={content.redacted ? undefined : panelId}
-      disabled={content.redacted}
-      onClick={() => { view.expanded = !open; renderChoice(); }}>
-      <Icon name="brain" className="thinking-icon size-3.5 shrink-0" />
-      <span className="thinking-label">{label}</span>
-      {content.redacted ? <span className="min-w-0 flex-1 text-left">{t('chat.reasoningTrace.unavailable')}</span>
-        : <ThinkingPreview text={content.thinking} streaming={streaming} active={!open} />}
-      {!content.redacted && <Icon name="arrow-right-s" className="thinking-chevron size-3.5 shrink-0" />}
-    </button>
+    <WorkRow icon="brain" title={<span className="thinking-row-label"><span>{label}</span>
+      {!content.redacted && !open && <ThinkingPreview text={content.thinking} streaming={streaming} active />}
+    </span>} meta={content.redacted ? t('chat.reasoningTrace.unavailable') : undefined}
+      status={streaming ? 'running' : undefined} expanded={open} controls={content.redacted ? undefined : panelId}
+      onClick={content.redacted ? undefined : () => { view.expanded = !open; renderChoice(); }} />
     {!content.redacted && <div className="thinking-panel" id={panelId} aria-hidden={!open} inert={!open}>
       <div className="thinking-panel-clip">
-        {(open || visited) && <div className="thinking-window">
+        {(open || visited) && <WorkPanel className="thinking-window">
           <div ref={viewport} className="thinking-scroll" data-conversation-tool-scroll="true"
-            role="region" aria-labelledby={headingId} tabIndex={open ? 0 : -1}
+            role="region" aria-label={label} tabIndex={open ? 0 : -1}
             onScroll={event => {
               if (!open) return;
               const node = event.currentTarget;
@@ -90,14 +85,14 @@ export function ChatThinkingBlock({ content, messageId, streaming, label }: {
                 : <MarkdownRenderer content={content.thinking} messageId={messageId} variant="reasoning" />}
             </div>
           </div>
-          {!following && <button type="button" className="thinking-follow typography-micro"
+          {!following && <WorkButton className="thinking-follow"
             onClick={() => {
               view.follow = true; setFollowing(true);
               if (viewport.current) viewport.current.scrollTop = viewport.current.scrollHeight;
             }}>
             <Icon name="arrow-down" className="size-3.5" />{t('chat.tools.followOutput')}
-          </button>}
-        </div>}
+          </WorkButton>}
+        </WorkPanel>}
       </div>
     </div>}
   </section>;

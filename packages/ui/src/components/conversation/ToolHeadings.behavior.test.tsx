@@ -42,8 +42,10 @@ async function render(history: ThreadHistoryItem[], sessionId = 'headings') {
   await act(async () => root.render(<ChatTimelineEntryList cwd="/workspace" sessionId={sessionId}
     entries={projection.entries} toolExecutions={projection.toolExecutions} />));
 }
-const summaries = () => [...container.querySelectorAll<HTMLDetailsElement>('details[data-conversation-tool-disclosure^="tool:"]')]
-  .map(node => ({ open: node.hasAttribute('open'), text: node.querySelector('summary')!.textContent! }));
+const headers = () => [...container.querySelectorAll<HTMLButtonElement>('[data-conversation-tool-disclosure^="tool:"] > .work-row > .work-row-hit')];
+const headingsForCalls = () => headers().map(node => node.textContent!);
+const summaries = () => headers().map(node => ({ open: node.getAttribute('aria-expanded') === 'true', text: node.textContent! }));
+const openStep = () => act(async () => { headers().find(node => node.getAttribute('aria-expanded') === 'false')?.click(); });
 
 it.each(['dialogue', 'sorted', 'live'] as const)('keeps source work scannable in %s and preserves an explicit expansion', async mode => {
   useUIStore.setState({ chatRenderMode: mode, activityRenderMode: 'summary' });
@@ -55,23 +57,24 @@ it.each(['dialogue', 'sorted', 'live'] as const)('keeps source work scannable in
     ...call('page', 'webfetch', { url: 'https://example.com/notes' }, { markdown: 'Readable page body without paper metadata.' }),
   ];
   await render(history, 'sources-' + mode);
-  const activity = container.querySelector<HTMLDetailsElement>('.dialogue-activity');
-  if (activity) await act(async () => { activity.open = true; activity.dispatchEvent(new window.Event('toggle')); });
+  const activity = container.querySelector<HTMLButtonElement>('.work-process-heading[aria-expanded="false"]');
+  if (activity) await act(async () => activity.click());
   expect(summaries()[0]?.text).toContain('terminal input');
   expect(summaries()[0]?.text).toContain('2 entries');
   expect(summaries()[0]?.open).toBe(mode === 'live');
   if (mode !== 'live') expect(container.textContent).not.toContain('A useful source');
-  const source = container.querySelector<HTMLDetailsElement>('details[data-conversation-tool-disclosure^="tool:"]')!;
-  await act(async () => { source.open = true; source.dispatchEvent(new window.Event('toggle')); });
+  const source = headers()[0]!;
+  if (source.getAttribute('aria-expanded') === 'false') await act(async () => source.click());
   expect(container.textContent).toContain('A short excerpt helps choose a source.');
   expect(container.textContent).toContain('An answer without title or URL.');
   expect(container.textContent).not.toContain(dict['chat.tools.sourceExcerpt']);
-  const page = container.querySelectorAll<HTMLDetailsElement>('details[data-conversation-tool-disclosure^="tool:"]')[1]!;
-  await act(async () => { page.open = true; page.dispatchEvent(new window.Event('toggle')); });
+  const page = headers()[1]!;
+  if (page.getAttribute('aria-expanded') === 'false') await act(async () => page.click());
   expect(container.textContent).toContain('Readable page body without paper metadata.');
-  await act(async () => { source.open = false; source.dispatchEvent(new window.Event('toggle')); });
+  await act(async () => source.click());
   await render([], 'sources-' + mode);
   await render(history, 'sources-' + mode);
+  await act(async () => container.querySelector<HTMLButtonElement>('.work-process-heading[aria-expanded="false"]')?.click());
   expect(summaries()[0]?.open).toBe(false);
   expect(summaries()[1]?.open).toBe(true);
 });
@@ -134,10 +137,7 @@ it('renders complete history bodies and the actual restored file change', async 
     ...call('history', 'read_thread', { query: { kind: 'recent' } }, { page: { items: [{ id: 'entry', source: 'assistant', kind: 'text', body: { text: 'Retained report body' }, bodyTruncated: false }] } }),
     ...call('restore', 'file_restore', { point: 'current:before' }, { status: 'applied', files: [{ path: 'new.txt', status: 'applied', change: 'deleted' }], appliedPaths: ['new.txt'], conflictPaths: [] }),
   ]);
-  await act(async () => {
-    const history = container.querySelector<HTMLDetailsElement>('details[data-conversation-tool-disclosure^="tool:"]')!;
-    history.open = true; history.dispatchEvent(new window.Event('toggle'));
-  });
+  await act(async () => { for (const header of headers()) if (header.getAttribute('aria-expanded') === 'false') header.click(); });
   expect(container.textContent).toContain('Retained report body');
   expect(container.textContent).toContain(dict['diffView.change.deleted']);
 });
@@ -148,7 +148,7 @@ it('includes the requested computer action, document range and MCP query in thei
     ...call('browser', 'computer_browser', { op: 'act', act: { kind: 'navigate', url: 'https://example.com/docs' } }),
     ...call('mcp', 'mcp__github__search_issues', { owner: 'varin', repo: 'desktop', query: 'is:open label:bug', token: 'never-promote-secrets' }),
   ]);
-  const headings = [...container.querySelectorAll('.tool-artifact-heading, .tool-service-byline')].map(node => node.textContent!);
+  const headings = headingsForCalls();
   expect(headings[0]).toContain('Write'); expect(headings[0]).toContain('Budget.ods'); expect(headings[0]).toContain('B2:D8');
   expect(headings[1]).toContain('Navigate'); expect(headings[1]).toContain('https://example.com/docs');
   expect(headings[2]).toContain('varin/desktop'); expect(headings[2]).toContain('is:open label:bug');
@@ -166,6 +166,7 @@ const observeControls: Record<string, JsonValue> = {
   ],
 };
 async function openComputerObservation() {
+  await openStep();
   const disclosure = container.querySelector<HTMLDetailsElement>('[data-conversation-tool-disclosure^="computer-observation:"]')!;
   expect(disclosure).not.toBeNull();
   await act(async () => { disclosure.open = true; disclosure.dispatchEvent(new window.Event('toggle')); });
@@ -213,10 +214,11 @@ it('uses observed selection rather than requested selection and keeps input mech
     result: { accepted: true, inputWriterStopped: true,
       receipt: { effect: 'dispatched', mechanism: 'accessibility', observedState: { name: 'Daily', selected: false } } },
   }), 'semantic-selection');
-  const heading = container.querySelector('.tool-artifact-heading')!.textContent!;
+  const heading = container.querySelector('.work-row-hit')!.textContent!;
   expect(heading).toContain('Add to selection'); expect(heading).toContain('Daily');
   expect(heading).toContain(dict['chat.tools.computer.dispatched']); expect(heading).toContain('Selected: No');
   expect(heading).not.toContain('Selected: Yes'); expect(heading).not.toContain('accessibility');
+  await openStep();
   const mechanism = container.querySelector<HTMLDetailsElement>('[data-conversation-tool-disclosure^="computer-mechanism:"]')!;
   expect(mechanism.hasAttribute('open')).toBe(false);
   await act(async () => { mechanism.open = true; mechanism.dispatchEvent(new window.Event('toggle')); });
@@ -273,9 +275,10 @@ it('keeps the last actual computer outcome in the sorted compact activity', asyn
       status: 'timed_out', condition: 'present', elapsedMs: 1000,
     }),
   ], 'semantic-sorted');
-  const summary = container.querySelector('[data-conversation-sorted-activity] > button')!;
-  expect(summary.textContent).toContain(dict['chat.tools.computer.timedOut']);
-  expect(summary.textContent).toContain('Save complete');
+  const summary = container.querySelector<HTMLButtonElement>('[data-conversation-sorted-activity] > button')!;
+  if (summary.getAttribute('aria-expanded') === 'false') await act(async () => summary.click());
+  expect(container.querySelector('[data-conversation-sorted-activity]')?.textContent).toContain(dict['chat.tools.computer.timedOut']);
+  expect(container.querySelector('[data-conversation-sorted-activity]')?.textContent).toContain('Save complete');
 });
 
 it('does not identify an action target by reusing its old index in a new observation', async () => {
