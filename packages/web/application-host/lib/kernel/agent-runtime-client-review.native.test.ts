@@ -303,14 +303,27 @@ it('requests one correction when the model service rejects tool generation', asy
   await f.runtimeClient.startRun(run.run_id);
   await expect.poll(async () => (await f.runtimeClient.run(run.run_id)).state, { timeout: 8_000 }).toBe('completed');
   expect(provider.requests).toHaveLength(2);
-  expect(JSON.stringify(provider.requests[1])).toContain('The model service did not accept the response you gave at this point');
-  expect(JSON.stringify(provider.requests[1])).toContain('Send the calls again');
-  expect(JSON.stringify(provider.requests[1])).not.toContain('raw generated body must stay private');
+  const correctiveInput = (provider.requests[1]!.input as Array<{ role?: string; content?: unknown }>)
+    .filter(item => item.role !== 'system');
+  const originalInput = (provider.requests[0]!.input as typeof correctiveInput)
+    .filter(item => item.role !== 'system');
+  expect(originalInput).toEqual([{ role: 'user', content: 'complete the test' }]);
+
   const history = await f.runtimeClient.history('correction-branch');
-  expect(JSON.stringify(history)).toContain('Correction worked');
-  expect(history.some(item => item.source === 'environment' &&
-    JSON.stringify(item).includes('The model service did not accept the response you gave at this point'))).toBe(true);
-  expect(JSON.stringify(history)).not.toContain('Send the calls again');
+  const environment = history.filter(item => item.source === 'environment');
+  expect(environment).toHaveLength(1);
+  expect(environment[0]).toMatchObject({
+    run_id: run.run_id,
+    provider: null,
+    content: { content: { kind: 'text', text: expect.stringMatching(/tool call/i) } },
+  });
+  const correctionText = (environment[0]!.content as { content: { text: string } }).content.text;
+  const correctionInput = { role: 'user', content: correctionText };
+  expect(correctiveInput).toEqual([...originalInput, correctionInput]);
+  expect(JSON.stringify(provider.requests[1])).not.toContain('raw generated body must stay private');
+  expect(JSON.stringify(history)).not.toContain('raw generated body must stay private');
+  expect(history.some(item => item.source === 'assistant' &&
+    JSON.stringify(item.content).includes('Correction worked'))).toBe(true);
   const next = await f.runtimeClient.submit({
     key: 'correction-followup', threadId: 'correction-thread', branchId: 'correction-branch',
     expectedHead: history.at(-1)!.id, input: { text: 'follow up' }, configuration: provider.configuration,
@@ -318,9 +331,12 @@ it('requests one correction when the model service rejects tool generation', asy
   await f.runtimeClient.startRun(next.run_id);
   await expect.poll(async () => (await f.runtimeClient.run(next.run_id)).state, { timeout: 8_000 }).toBe('completed');
   expect(provider.requests).toHaveLength(3);
-  const followup = JSON.stringify(provider.requests[2]);
-  expect(followup).toContain('The model service did not accept the response you gave at this point');
-  expect(followup).not.toContain('Send the calls again');
+  const followup = (provider.requests[2]!.input as typeof correctiveInput)
+    .filter(item => item.role !== 'system');
+  expect(followup.filter(item => item.content === correctionText)).toEqual([correctionInput]);
+  expect(followup.some(item => JSON.stringify(item.content ?? null).includes('Correction worked'))).toBe(true);
+  expect(followup).toContainEqual({ role: 'user', content: 'follow up' });
+  expect(JSON.stringify(provider.requests[2])).not.toContain('raw generated body must stay private');
 }, 30_000);
 
 it.each([false,true])('model choice preserves the dispatched exchange and never falls back after preparation failure (invalid=%s)',async invalid=>{
