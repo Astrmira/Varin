@@ -6,7 +6,7 @@ set -euo pipefail
 
 PACKAGE_NAME="@varin/web"
 BIN_NAME="varin"
-MIN_NODE_VERSION=22
+MIN_NODE_VERSION=22.22.2
 
 # Colors
 RED='\033[0;31m'
@@ -36,21 +36,13 @@ command_exists() {
   command -v "$1" >/dev/null 2>&1
 }
 
-# Get Node.js major version
-get_node_version() {
-  if command_exists node; then
-    local version
-    version=$(node -v 2>/dev/null || true)
-    version=${version#v}
-    version=${version%%.*}
-    if [[ "$version" =~ ^[0-9]+$ ]]; then
-      echo "$version"
-    else
-      echo "0"
-    fi
-  else
-    echo "0"
-  fi
+supports_node_version() {
+  node -e '
+    const version = process.versions.node.split(".").map(Number);
+    const minimum = process.argv[1].split(".").map(Number);
+    const firstDifference = minimum.findIndex((part, index) => part !== version[index]);
+    process.exit(firstDifference < 0 || version[firstDifference] > minimum[firstDifference] ? 0 : 1);
+  ' "$MIN_NODE_VERSION"
 }
 
 # Detect preferred package manager
@@ -164,17 +156,14 @@ main() {
 
   # Check Node.js
   info "Checking Node.js..."
-  NODE_VERSION=$(get_node_version)
-
-  if [ "$NODE_VERSION" -lt "$MIN_NODE_VERSION" ]; then
-    if [ "$NODE_VERSION" -eq "0" ]; then
-      suggest_node_install
-    else
-      error "Node.js $MIN_NODE_VERSION+ required, found v$NODE_VERSION"
-      suggest_node_install
-    fi
+  if ! NODE_VERSION=$(node --version 2>/dev/null); then
+    suggest_node_install
   fi
-  success "Node.js v$NODE_VERSION found"
+  if ! supports_node_version; then
+    error "Node.js $MIN_NODE_VERSION+ required, found $NODE_VERSION"
+    suggest_node_install
+  fi
+  success "Node.js $NODE_VERSION found"
 
   # If Varin is already installed, hand off to its own updater instead
   # of guessing a package manager. `varin update` detects which manager

@@ -209,7 +209,7 @@ const createRuntimeRootPackage = (rootPackage) => ({
   license: rootPackage.license,
   packageManager: rootPackage.packageManager,
   engines: {
-    node: '>=22.19.0',
+    node: rootPackage.engines.node,
   },
   workspaces: [
     'packages/*',
@@ -543,7 +543,7 @@ const stageRuntimeTree = (outputDir, productWeb = false) => {
     sourceRevision,
     sourceDirty,
     packageManager: rootPackage.packageManager,
-    nodeEngine: '>=22.19.0',
+    nodeEngine: rootPackage.engines.node,
     packages: collectPackageMetadata(),
     entrypoint: 'packages/web/bin/cli.js',
     healthPath: '/health',
