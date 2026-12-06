@@ -6,7 +6,7 @@ use crate::RuntimeError;
 use jiff::{
     civil::DateTime,
     tz::{Offset, TimeZone},
-    Span, Timestamp, Zoned,
+    Span, Timestamp, ZonedDateTime,
 };
 use serde::{Deserialize, Serialize};
 
@@ -99,7 +99,7 @@ fn format_offset(offset: Offset) -> String {
     }
 }
 
-pub fn format_zoned_message_time(zoned: &Zoned, fallback_label: &str) -> String {
+pub fn format_zoned_message_time(zoned: &ZonedDateTime, fallback_label: &str) -> String {
     let dt = zoned.datetime();
     let offset = format_offset(zoned.offset());
     let label = zoned.time_zone().iana_name().unwrap_or(fallback_label);
@@ -126,7 +126,7 @@ fn format_timestamp(at_ms: u64, zone: &TimeZone, name: &str) -> Result<String, R
     let ts = Timestamp::from_millisecond(millis).map_err(|e| {
         RuntimeError::Invalid(format!("timestamp out of range: {e}"))
     })?;
-    let zoned = ts.to_zoned(zone.clone());
+    let zoned = ts.to_zoned_datetime(zone.clone());
     Ok(format_zoned_message_time(&zoned, name))
 }
 
@@ -215,7 +215,7 @@ pub fn resolve_followup_instant(
             None => resolve_time_zone(fallback_zone)?,
         };
         let target = now_ts
-            .to_zoned(tz)
+            .to_zoned_datetime(tz)
             .checked_add(span)
             .map_err(|e| RuntimeError::Invalid(format!("duration overflowed wall clock: {e}")))?;
         return Ok((checked_deadline_ms(target.timestamp())?, Some(zone_label)));
@@ -227,7 +227,7 @@ pub fn resolve_followup_instant(
     }
     // 1. RFC 9557 zoned instant, e.g. `2026-01-02T09:30:00+08:00[Asia/Shanghai]` or `2026-01-02T09:30:00[Asia/Shanghai]`.
     if raw_at.contains('[') {
-        let zoned: Zoned = raw_at.parse().map_err(|e| {
+        let zoned: ZonedDateTime = raw_at.parse().map_err(|e| {
             RuntimeError::Invalid(format!("invalid zoned ISO 8601 timestamp `{raw_at}`: {e}"))
         })?;
         let label = explicit_zone
@@ -262,7 +262,7 @@ pub fn resolve_followup_instant(
     let civil: DateTime = raw_at.parse().map_err(|e| {
         RuntimeError::Invalid(format!("invalid local ISO 8601 date-time `{raw_at}`: {e}"))
     })?;
-    let zoned = civil.to_zoned(tz).map_err(|e| {
+    let zoned = civil.to_zoned_datetime(tz).map_err(|e| {
         RuntimeError::Invalid(format!("cannot resolve `{raw_at}` in `{zone_label}`: {e}"))
     })?;
     Ok((checked_deadline_ms(zoned.timestamp())?, Some(zone_label)))
