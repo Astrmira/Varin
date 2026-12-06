@@ -65,7 +65,7 @@ export const createPushRuntime = (deps: PushRuntimeDependencies) => {
     readSettingsFromDisk,
     updateSettingsOnDisk,
   } = deps;
-  const loadWebPush = async (): Promise<WebPushLike> => deps.webPush ?? (await import('web-push')).default;
+  const loadWebPush = async (): Promise<WebPushLike> => deps.webPush ?? await import('web-push');
 
   const emptyPushSubscriptions = (): PushSubscriptionStore => ({
     version: PUSH_SUBSCRIPTIONS_VERSION,
