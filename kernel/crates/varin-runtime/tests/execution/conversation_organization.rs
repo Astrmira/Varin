@@ -1579,7 +1579,7 @@ fn bot_public_scope_and_entry_resolution_never_claim_foreign_sessions() {
 
 #[test]
 fn bot_sidebar_and_directory_agree_on_legacy_and_current_conversation_visibility() {
-    use varin_runtime::catalog::threads::{ThreadDelete, ThreadListQuery};
+    use varin_runtime::catalog::threads::{ThreadDelete, ThreadListQuery, ThreadUpdate};
 
     let fixture = Fixture::new();
     let mut catalog = fixture.open();
@@ -1590,8 +1590,15 @@ fn bot_sidebar_and_directory_agree_on_legacy_and_current_conversation_visibility
         ("foreign", "foreign-main", Some("bob")),
         ("deleted", "deleted-main", Some("alice")),
         ("thread:bot-group:room", "room-main", Some("alice")),
+        ("thread:bot:bot", "branch:bot:bot", None),
     ] {
         catalog.create_bot_thread_with_placement(thread, branch, "bot", owner, None).unwrap();
+    }
+    for thread in ["legacy", "mine", "foreign", "thread:bot-group:room"] {
+        catalog.update_thread(&ThreadUpdate {
+            thread_id: thread.into(), key: format!("name:{thread}"), expected_revision: 1,
+            title: Some(format!("Saved {thread}")), pinned: None, archived: None, title_mode: None, model: None,
+        }).unwrap();
     }
     catalog.delete_thread(&ThreadDelete { thread_id: "deleted".into(), expected_revision: 1, key: "delete".into() }).unwrap();
     let sidebar = catalog.list_thread_catalog(&ThreadListQuery { principal_id: Some(Some("alice".into())), bot_id: Some("bot".into()), ..Default::default() }).unwrap();

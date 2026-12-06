@@ -101,7 +101,7 @@ export function BotSchedulePane() {
     pageOrigin.current = null;
   }, [pageOpen]);
   const read = model.facts.tasks;
-  const identity = model.scheduleIdentity ?? model.session?.identity ?? model.bot.entry;
+  const identity = model.scheduleIdentity ?? model.session?.identity;
   const tasks = [...(read.value ?? [])].sort((a, b) => (
     (a.enabled ? a.calendar?.definition.next_at_ms ?? Infinity : Infinity) -
     (b.enabled ? b.calendar?.definition.next_at_ms ?? Infinity : Infinity) || a.name.localeCompare(b.name, locale)
@@ -114,7 +114,7 @@ export function BotSchedulePane() {
       identity, label: index ? t('bot.schedule.destinationBranch', { title: model.sessionTitle(identity.threadId), index }) : model.sessionTitle(identity.threadId),
     })));
     useUIStore.getState().setScheduledTasksDialogOpen(true, {
-      identity, model: model.bot.model ?? undefined,
+      ...(identity ? { identity } : {}), model: model.bot.model ?? undefined,
       botPage: { kind: 'editor', project: { id: `bot:${model.bot.id}`, path: model.bot.homeDir, label: model.bot.name }, task, destinations },
     });
   };
@@ -143,7 +143,7 @@ export function BotSchedulePane() {
     <footer className="bot-schedule-actions">
       <Button type="button" size="sm" variant="ghost" className="gap-1 px-1 text-muted-foreground" onClick={event => {
         pageOrigin.current = event.currentTarget;
-        useUIStore.getState().setScheduledTasksDialogOpen(true, { identity, botPage: { kind: 'arrangements' } });
+        useUIStore.getState().setScheduledTasksDialogOpen(true, { ...(identity ? { identity } : {}), botPage: { kind: 'arrangements' } });
       }}>{t('arrangements.title')}<Icon name="arrow-right-s" className="size-3.5" /></Button>
       <Button type="button" size="sm" variant="outline" className="gap-1.5" onClick={event => openEditor(null, event.currentTarget)}>
         <Icon name="add" className="size-3.5" />{t('bot.schedule.new')}

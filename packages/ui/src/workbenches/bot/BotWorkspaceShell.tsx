@@ -15,7 +15,7 @@ import { useI18n } from '@/lib/i18n';
 import { copyTextToClipboard } from '@/lib/clipboard';
 import { toast } from '@/components/ui';
 import {
-  archiveBot, changeBotState, createBot, deleteBot, ensureBotEntry, ensurePrimaryBot, listBots, listBotSessions, listBotWork, recentBotSession,
+  archiveBot, changeBotState, createBot, deleteBot, ensurePrimaryBot, listBots, listBotSessions, listBotWork, recentBotSession, selectBotDraft,
   openBotConversation, openBotWorkInWorkbench, sameBotEntry, updateBot, useBotNavigation, useBotReturn,
   type BotModelSelection, type BotReturnPoint, type BotSummary, type BotWorkItem,
 } from '@/lib/bots';
@@ -242,9 +242,9 @@ const BotWorkspace: React.FC<{ committed: boolean }> = ({ committed }) => {
   const workItems = workResult?.botId === selectedId ? workResult.items : null;
   const sessionItems = sessionResult?.botId === selectedId && 'items' in sessionResult ? sessionResult.items : null;
   const sessionsError = sessionResult?.botId === selectedId && 'error' in sessionResult ? sessionResult.error : null;
-  const catalogSessionIds = React.useMemo(() => JSON.stringify(catalog
+  const catalogSessionKey = React.useMemo(() => JSON.stringify(catalog
     .filter(thread => thread.bot_id === selectedId && !thread.parent_thread_id)
-    .map(thread => thread.thread_id).sort()), [catalog, selectedId]);
+    .map(thread => [thread.thread_id, thread.activity_cursor > 0]).sort()), [catalog, selectedId]);
   const panelOpen = useBotLayout(state => state.panelOpen);
   const setPanelOpen = useBotLayout(state => state.setPanelOpen);
   const setTab = useBotLayout(state => state.setTab);
@@ -320,14 +320,18 @@ const BotWorkspace: React.FC<{ committed: boolean }> = ({ committed }) => {
         setSelectedId(botId);
         return;
       }
-      const { bot, entry, model } = await ensureBotEntry(botId, controller.signal);
+      const recent = await recentBotSession(botId, controller.signal);
       if (superseded()) return;
-      setBots((list) => list?.map((item) => item.id === bot.id ? bot : item) ?? [bot]);
-      setEntryResolution({ botId: bot.id, entry, profileModelKey: JSON.stringify(bot.model), model });
-      // Restoring the shell's entry is not a navigation gesture. In particular it
-      // must not dismiss a page the user opened while this request was pending.
-      useBotNavigation.setState({ botId: bot.id, entry, model, archived: bot.archived });
-      setSelectedId(bot.id);
+      if (recent) {
+        const { entry, model, profileModel } = recent;
+        setEntryResolution({ botId, entry, profileModelKey: JSON.stringify(profileModel), model });
+        useBotNavigation.setState({ botId, entry, model, archived: false });
+      } else {
+        useBotNavigation.setState({ botId, entry: null, model: null, archived: false });
+        setDismissedDraftKey(null);
+        selectBotDraft(botId);
+      }
+      setSelectedId(botId);
     } catch (cause) {
       if (!superseded()) setError(message(cause));
     } finally {
@@ -370,10 +374,10 @@ const BotWorkspace: React.FC<{ committed: boolean }> = ({ committed }) => {
       if (!signal.aborted) setSessionResult(current => current?.botId === selectedId && 'items' in current ? current : { botId: selectedId, error: message(cause) });
     });
     return () => controller.abort();
-  }, [committed, selectedId, settingsOpen, revision, workRevision, catalogSessionIds]);
+  }, [committed, selectedId, settingsOpen, revision, workRevision, catalogSessionKey]);
 
   React.useEffect(() => {
-    if (!navigation.botId || !navigation.entry) return;
+    if (!navigation.botId) return;
     const key = JSON.stringify([navigation.botId, navigation.entry]);
     if (appliedNavigation.current === key) return;
     const target = bots?.find(bot => bot.id === navigation.botId);
@@ -387,13 +391,12 @@ const BotWorkspace: React.FC<{ committed: boolean }> = ({ committed }) => {
   const sessions = React.useMemo<BotSessionView[] | null>(() => {
     if (!selected) return null;
     const known = sessionItems ?? (sessionsError ? [] : null);
-    // Until the list answers (or if it failed), the profile entry is still the Bot's conversation.
-    const entryThread = catalog.find(thread => thread.thread_id === selected.entry.threadId);
-    const items = sessionItems ?? (entryThread && entryThread.deleted_at_ms === null
-      ? [{ identity: selected.entry, thread: entryThread, primary: true }]
-      : known);
+    const current = selectedEntry && catalog.find(thread => thread.thread_id === selectedEntry.threadId
+      && thread.bot_id === selected.id && !thread.parent_thread_id && thread.deleted_at_ms === null);
+    const items = sessionItems ?? (current && selectedEntry
+      ? [{ identity: selectedEntry, thread: current, primary: current.thread_id === selected.entry.threadId }] : known);
     return items ? sessionViews(items, catalog, []) : null;
-  }, [selected, sessionItems, sessionsError, catalog]);
+  }, [selected, selectedEntry, sessionItems, sessionsError, catalog]);
   const facts = useBotFacts({ botId: selected?.id ?? null, revision: revision + workRevision, enabled: committed && Boolean(selected) && !settingsOpen });
   const activity = facts.activity.value;
   const work = React.useMemo(() => workViews(workItems ?? [], catalog, activity), [workItems, catalog, activity]);
@@ -409,20 +412,21 @@ const BotWorkspace: React.FC<{ committed: boolean }> = ({ committed }) => {
     || (entryResolution?.botId === selected.id && sameBotEntry(entryResolution.entry, selectedEntry))
     || (!sessionItems && selectedEntry.threadId === selected.entry.threadId)
     || catalog.some(thread => thread.thread_id === selectedEntry.threadId && thread.bot_id === selected.id && !thread.parent_thread_id && thread.branches.some(branch => branch.branch_id === selectedEntry.branchId))));
-  const sessionEntry = Boolean(ownsConversation);
-
   React.useEffect(() => {
-    if (!committed || !selected || activeDraftKey || materializedDraft || readOnly || conversationArchived || !sessionEntry) return;
+    if (!committed || !selected || !selectedEntry || activeDraftKey || materializedDraft || readOnly || conversationArchived || !ownsConversation) return;
     if (entryResolution?.botId === selected.id && entryResolution.profileModelKey === profileModelKey) return;
     const controller = new AbortController();
     const botId = selected.id;
-    void ensureBotEntry(botId, controller.signal).then(({ entry, model }) => {
-      if (!controller.signal.aborted) setEntryResolution({ botId, entry, profileModelKey, model });
+    void recentBotSession(botId, controller.signal).then(recent => {
+      if (!controller.signal.aborted) setEntryResolution({
+        botId, entry: recent?.entry ?? selectedEntry, profileModelKey,
+        model: recent ? recent.model : selected.model,
+      });
     }).catch((cause: unknown) => {
       if (!controller.signal.aborted) setError(message(cause));
     });
     return () => controller.abort();
-  }, [committed, selected, activeDraftKey, materializedDraft, profileModelKey, readOnly, conversationArchived, sessionEntry, entryResolution]);
+  }, [committed, selected, selectedEntry, activeDraftKey, materializedDraft, profileModelKey, readOnly, conversationArchived, ownsConversation, entryResolution]);
 
   // "Listening" is the user typing into this conversation's composer.
   const draftKey = activeDraftKey ?? (selectedEntry ? threadComposerKey(threadHostKey(), selectedEntry) : null);
@@ -520,17 +524,19 @@ const BotWorkspace: React.FC<{ committed: boolean }> = ({ committed }) => {
 
   const openWork = React.useCallback((identity: ThreadIdentity, origin?: BotReturnPoint['focus']) => {
     if (!selected) return;
-    const session = selectedEntry ?? selected.entry;
-    const point: BotReturnPoint = { botId: selected.id, botName: selected.name, session, sessionTitle: sessionTitle(session.threadId), workThreadId: identity.threadId, ...(origin ? { focus: origin } : {}) };
+    const session = activeDraftKey ? null : selectedEntry;
+    const point: BotReturnPoint = { botId: selected.id, botName: selected.name, session,
+      sessionTitle: session ? sessionTitle(session.threadId) : t('bot.session.new'), workThreadId: identity.threadId,
+      draftKey: activeDraftKey ?? undefined, ...(origin ? { focus: origin } : {}) };
     void openBotWorkInWorkbench(point, identity).catch((cause: unknown) => setError(message(cause)));
-  }, [selected, selectedEntry, sessionTitle]);
+  }, [selected, selectedEntry, sessionTitle, activeDraftKey, t]);
 
   const openScheduleTurn = React.useCallback((taskId: string, record: CalendarOccurrence, beforeNavigate: () => void) => {
     if (!selected || !record.history_item_id || !record.run_id) return;
     const identity: ThreadIdentity = { runtime: 'agent', threadId: record.thread_id, branchId: record.branch_id };
-    const session = selectedEntry ?? selected.entry;
+    const session = activeDraftKey ? null : selectedEntry;
     const point: BotReturnPoint = {
-      botId: selected.id, botName: selected.name, session, sessionTitle: sessionTitle(session.threadId),
+      botId: selected.id, botName: selected.name, session, sessionTitle: session ? sessionTitle(session.threadId) : t('bot.session.new'),
       workThreadId: identity.threadId, workBranchId: identity.branchId, draftKey: activeDraftKey ?? undefined,
       focus: { tab: 'schedule', id: taskId, occurrenceId: record.id },
     };
@@ -554,7 +560,7 @@ const BotWorkspace: React.FC<{ committed: boolean }> = ({ committed }) => {
       useBotReturn.setState({ point: null });
       setError(message(cause));
     });
-  }, [selected, selectedEntry, sessionTitle, activeDraftKey, sessionsWithWork, openSession]);
+  }, [selected, selectedEntry, sessionTitle, activeDraftKey, sessionsWithWork, openSession, t]);
 
   const openCreateDialog = () => {
     setError(null);
@@ -786,14 +792,8 @@ const BotWorkspace: React.FC<{ committed: boolean }> = ({ committed }) => {
         return;
       }
       if (!bot.archived && (bot.activity?.state ?? 'awake') === 'awake') {
-        const store = useThreadStore.getState();
-        const { drafts } = useThreadDraftStore.getState();
-        const reopened = [store.selectedDraftKey, ...Object.keys(drafts).reverse()]
-          .some(key => key && drafts[key]?.botId === botId && store.selectDraft(key));
-        if (!reopened) {
-          await newSession(bot);
-          return;
-        }
+        useBotNavigation.setState({ botId, entry: null, model: null, archived: false });
+        selectBotDraft(botId);
         setDismissedDraftKey(null);
       } else {
         dismissDraft();

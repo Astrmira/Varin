@@ -3,6 +3,11 @@
 use super::*;
 use serde::Deserialize;
 
+/// An untouched Bot entry or a conversation waiting for its first input has
+/// no sidebar row. Keep legacy history and deliberately edited sessions.
+pub(super) const VISIBLE_BOT_SESSION: &str = "(t.activity_cursor>0 OR t.revision>1 OR EXISTS(
+    SELECT 1 FROM branches b WHERE b.thread_id=t.id AND b.head IS NOT NULL))";
+
 pub(super) fn initialize_model_preferences(tx: &Transaction<'_>) -> Result<()> {
     tx.execute_batch("CREATE TABLE IF NOT EXISTS thread_model_preferences(thread_id TEXT PRIMARY KEY REFERENCES threads(id) ON DELETE CASCADE, model TEXT NOT NULL)")?;
     Ok(())
@@ -344,7 +349,7 @@ impl Catalog {
         let principal = query.principal_id.as_ref().and_then(Option::as_deref);
         let visibility = "(?2=0 OR t.principal_id IS NULL OR t.principal_id=?3) AND t.deleted_at_ms IS NULL AND t.hidden_kind IS NULL AND (?1=1 OR t.archived=CASE WHEN ?1=2 THEN 1 ELSE 0 END) AND (?4='' OR instr(varin_lower(t.id),?4)>0 OR instr(varin_lower(t.title),?4)>0)";
         if let Some(bot) = &query.bot_id {
-            let filter = format!("{visibility} AND t.id IN (SELECT thread_id FROM bot_thread_bindings WHERE bot_id=?5) AND t.id NOT GLOB 'thread:bot-group:*'");
+            let filter = format!("{visibility} AND {VISIBLE_BOT_SESSION} AND t.id IN (SELECT thread_id FROM bot_thread_bindings WHERE bot_id=?5) AND t.id NOT GLOB 'thread:bot-group:*'");
             inspect_selected(&self.db, &filter, params![archive, scoped, principal, needle, bot])
         } else {
             inspect_selected(&self.db, visibility, params![archive, scoped, principal, needle])

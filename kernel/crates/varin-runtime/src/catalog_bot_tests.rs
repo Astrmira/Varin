@@ -50,8 +50,11 @@ fn recent_bot_session_follows_durable_visible_activity() {
     let mut db = f.open();
     db.publish_bot_gate(gate(1, true)).unwrap();
     db.create_bot_thread("thread", "main", "bot").unwrap();
+    let bot_list = threads::ThreadListQuery { bot_id: Some("bot".into()), ..Default::default() };
+    assert!(db.list_thread_catalog(&bot_list).unwrap().is_empty());
     assert_eq!(db.recent_bot_session("bot", Some("alice")).unwrap(), None);
     db.submit(&command()).unwrap();
+    assert_eq!(db.list_thread_catalog(&bot_list).unwrap()[0]["thread_id"], "thread");
 
     db.create_bot_thread("later", "later-main", "bot").unwrap();
     let later = db.submit(&SubmitInput {

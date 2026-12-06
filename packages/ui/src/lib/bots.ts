@@ -5,6 +5,8 @@ import { getRegisteredRuntimeAPIs } from '@/lib/runtime-api/registry';
 import { selectActiveWorkbenchProfile } from '@/lib/extensions/workbench-shell-transition';
 import { VARIN_WORKBENCH_BOT_PROFILE_ID } from '@varin/extension-contract';
 import { useUIStore } from '@/stores/useUIStore';
+import { useThreadDraftStore } from '@/stores/useThreadDraftStore';
+import { useThreadStore } from '@/stores/useThreadStore';
 
 export type { BotModelSelection, BotSummary, BotWorkItem, BotReadyEntry, BotSession, BotMemoryItem } from '@varin/application-client';
 const api = () => { const bots = getRegisteredRuntimeAPIs()?.bots; if (!bots) throw new Error('Bot service is unavailable'); return bots; };
@@ -39,10 +41,16 @@ export const resolveBotMemoryConflict = (id: string, item: BotMemoryItem, resolu
   return action(id, item, resolution, owner);
 };
 export const clearBotMemoryHistory = (id: string, ids: number[], owner?: BotMemoryOwner) => { const action = api().memory.clearHistory; if (!action) throw new Error('Memory history cleanup unavailable'); return action(id, ids, owner); };
-export const ensureBotEntry = (id: string, signal?: AbortSignal) => api().entry(id, signal);
 export const listBotWork = (id: string, signal?: AbortSignal) => api().work(id, signal);
 export const listBotSessions = (id: string, signal?: AbortSignal) => api().sessions.list(id, signal);
 export const recentBotSession = (id: string, signal?: AbortSignal) => api().sessions.recent(id, signal);
+export function selectBotDraft(botId: string): string {
+  const { drafts } = useThreadDraftStore.getState();
+  const store = useThreadStore.getState();
+  const keys = Object.keys(drafts).reverse();
+  if (store.selectedDraftKey) keys.unshift(store.selectedDraftKey);
+  return keys.find(key => drafts[key]?.botId === botId && store.selectDraft(key)) ?? store.openDraft({ botId });
+}
 export const createBotSession = (id: string, options?: Parameters<ReturnType<typeof api>['sessions']['create']>[1]) => api().sessions.create(id, options);
 export const listBotMatters = (id: string, signal?: AbortSignal) => api().matters.list(id, signal);
 // Panel reads report a missing service as a failed read rather than throwing inside an effect.
@@ -58,7 +66,7 @@ export const listBotSchedules = (id: string, signal?: AbortSignal) => schedules.
 export interface BotReturnPoint {
   botId: string;
   botName: string;
-  session: BotReadyEntry;
+  session: BotReadyEntry | null;
   sessionTitle: string;
   workThreadId: string;
   workBranchId?: string;
@@ -90,12 +98,19 @@ export const openBotConversation = async (botId: string, entry: BotReadyEntry, m
 };
 export const openBotEntryFor = async (botId: string): Promise<void> => {
   const navigation = botNavigationFence();
-  const { bot, entry, model } = await ensureBotEntry(botId);
+  const [bot, recent] = await Promise.all([getBot(botId), recentBotSession(botId)]);
   if (!navigation.isCurrent()) return;
+  if (!bot) throw new Error('Bot is unavailable');
   await selectActiveWorkbenchProfile(VARIN_WORKBENCH_BOT_PROFILE_ID, undefined, { enableShell: true, beforeCommit: navigation.beforeCommit });
   if (!navigation.isCurrent()) return;
   useUIStore.getState().setSettingsDialogOpen(false);
-  await openBotConversation(bot.id, entry, model);
+  if (recent) {
+    await openBotConversation(bot.id, recent.entry, recent.model, bot.archived);
+    return;
+  }
+  useBotNavigation.setState({ botId, entry: null, model: null, archived: bot.archived });
+  if (!bot.archived && (bot.activity?.state ?? 'awake') === 'awake') selectBotDraft(botId);
+  useUIStore.getState().closeMainSurfaces();
 };
 /** Open delegated work in the ordinary workbench and remember the Bot conversation to return to. */
 export const openBotWorkInWorkbench = async (point: BotReturnPoint, work: BotReadyEntry): Promise<void> => {
@@ -109,6 +124,11 @@ export const returnToBot = async (point: BotReturnPoint): Promise<void> => {
   await selectActiveWorkbenchProfile(VARIN_WORKBENCH_BOT_PROFILE_ID, undefined, { enableShell: true, beforeCommit: navigation.beforeCommit });
   if (!navigation.isCurrent()) return;
   useUIStore.getState().setSettingsDialogOpen(false);
-  await openBotConversation(point.botId, point.session);
+  if (point.session) {
+    await openBotConversation(point.botId, point.session);
+  } else {
+    useBotNavigation.setState({ botId: point.botId, entry: null, model: null, archived: undefined });
+    useUIStore.getState().closeMainSurfaces();
+  }
   useBotReturn.setState({ point: null, returned: point });
 };

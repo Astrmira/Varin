@@ -339,9 +339,7 @@ export function createBotService(options: BotServiceOptions): BotService {
         ...(appearance ? { appearance } : {}),
       });
     };
-    const bot = appearance?.kind === 'custom' ? await appearances.use(appearance.assetId, save) : await save();
-    await options.agent.ensureEntry(bot);
-    return bot;
+    return appearance?.kind === 'custom' ? appearances.use(appearance.assetId, save) : save();
   };
 
   const update: BotService["update"] = (botId, patch) => serialize(botId, async () => {

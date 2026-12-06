@@ -123,11 +123,11 @@ it('keeps a newer main surface when a pending conversation lookup finishes', asy
 });
 
 it('does not start a Bot shell switch after a newer page supersedes entry resolution', async () => {
-  let finish!: (value: { bot: BotSummary; entry: BotSummary['entry']; model: null }) => void;
-  registerRuntimeAPIs({ bots: { get, entry: () => new Promise(resolve => { finish = resolve; }) } } as unknown as RuntimeAPIs);
+  let finish!: (value: { profileModel: null; entry: BotSummary['entry']; model: null }) => void;
+  registerRuntimeAPIs({ bots: { get, sessions: { recent: () => new Promise(resolve => { finish = resolve; }) } } } as unknown as RuntimeAPIs);
   const old = openBotEntryFor(bot.id);
   useUIStore.getState().setArchivePageOpen(true);
-  finish({ bot, entry: bot.entry, model: null });
+  finish({ profileModel: null, entry: bot.entry, model: null });
   await old;
   expect(state.select).not.toHaveBeenCalled();
   expect(useBotNavigation.getState().entry).toBeNull();
