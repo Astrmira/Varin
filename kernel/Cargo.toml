@@ -37,4 +37,4 @@ globset = "0.4.16"
 tree-sitter = { version = "=0.27.2", features = ["wasm"] }
 streaming-iterator = "0.1.9"
 
-wasmparser = "0.263.0"
+wasmparser = "0.264.0"
