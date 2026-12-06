@@ -153,9 +153,9 @@ for command_name in bun id node stat tar; do
 done
 
 node --input-type=module -e '
-  const [major, minor] = process.versions.node.split(".").map(Number);
-  if (major < 22 || (major === 22 && minor < 19)) {
-    console.error(`Varin requires Node.js >=22.19.0; found ${process.versions.node}`);
+  const [major, minor, patch] = process.versions.node.split(".").map(Number);
+  if (major < 22 || (major === 22 && (minor < 22 || (minor === 22 && patch < 2)))) {
+    console.error(`Varin requires Node.js >=22.22.2; found ${process.versions.node}`);
     process.exit(1);
   }
 '

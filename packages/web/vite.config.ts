@@ -192,8 +192,7 @@ export default defineConfig({
     emptyOutDir: true,
     sourcemap: monacoBundleAuditEnabled,
     chunkSizeWarningLimit: 500,
-    rollupOptions: {
-      maxParallelFileOps: lowMemoryBuild ? 24 : 1000,
+    rolldownOptions: {
       input: {
         main: path.resolve(__dirname, 'index.html'),
         mobile: path.resolve(__dirname, 'mobile.html'),

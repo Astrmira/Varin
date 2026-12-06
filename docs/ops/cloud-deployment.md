@@ -348,7 +348,7 @@ See [cold-backup.md](cold-backup.md). Stop every writer first; never delete WAL 
 
 Builds the canonical cloud tree, uploads a SHA-256-verified archive, installs target-platform deps, validates the native kernel, and atomically switches `current -> releases/<id>` with automatic rollback to `previous` on `/health` failure.
 
-- **Remote requirements**: Linux, Node.js >= 22.19, Bun in non-interactive SSH `PATH`, `tar`, POSIX symlinks, and a persistent data dir outside `releases/`.
+- **Remote requirements**: Linux, Node.js >= 22.22.2, Bun in non-interactive SSH `PATH`, `tar`, POSIX symlinks, and a persistent data dir outside `releases/`.
 - **Config**: `~/.config/varin/varin-dev.json` (template: [scripts/varin-dev.config.example.json](../../scripts/varin-dev.config.example.json)). Keep the remote `envFile` mode `0600` or `0400` owned by the deploy user.
 - **Deploy**:
   ```bash
