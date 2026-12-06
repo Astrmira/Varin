@@ -10,7 +10,7 @@ export interface ThreadExportSelection extends ThreadIdentity {
   includeTools: boolean;
   includeAttachments: boolean;
 }
-export type ThreadMemoryDestination = { kind: 'bot'; id: string } | { kind: 'user' } | AgentMemoryScope;
+export type ThreadMemoryDestination = { kind: 'bot' | 'session'; id: string } | { kind: 'user' } | AgentMemoryScope;
 export interface ThreadRememberScope { destination: ThreadMemoryDestination; revision: string | number }
 export interface ThreadRememberInput extends ThreadIdentity {
   key: string;

@@ -1,4 +1,5 @@
 import React from 'react';
+import { BotMemorySettings } from './BotMemorySettings';
 import { createPortal } from 'react-dom';
 import { AnimatePresence, motion } from 'motion/react';
 import { botGroupRequest, downloadBotGroupFile, uploadBotGroupFile, createScheduledTasksHttpAPI, getRuntimeEndpointGeneration, getThreadObservationBus, retainParkingObservations, type BotGroupMember, type BotGroupPage, type BotGroupPost, type BotGroupSummary, type BotSummary, type GroupChange, type GroupChatFile, type GroupDelivery, type ScheduledTask, type ThreadIdentity, type ThreadsAPI, type ThreadSnapshot } from '@varin/application-client';
@@ -77,6 +78,7 @@ export function BotGroupChat({ group, bots, api, sequence, panelTarget, onOpenPa
   onOpenPanel(): void; onRevealChat(): void; refresh(): void; onDelete(): void; onDirect(botId: string): void; onProfile(bot: BotSummary): void; onWake(bot: BotSummary): void;
 }) {
   const id = pathFor(group.id);
+  const { t } = useI18n();
   const drawer = useMobilePages();
   const reduced = usePrefersReducedMotion();
   const revealChat = () => { drawer?.showDetails(false); onRevealChat(); };
@@ -273,6 +275,10 @@ export function BotGroupChat({ group, bots, api, sequence, panelTarget, onOpenPa
     <div className="group-chat-listening-detail">
       <div><b>{L('listening')}</b><small>{listenSource(detail) ?? L('listeningHint')}</small></div>{listen(detail)}
     </div>
+    {detail.conversation && <details className="group-chat-panel-section text-sm">
+      <summary className="cursor-pointer">{t('bot.memory.settings.title')}</summary>
+      <BotMemorySettings botId={detail.botId} threadId={detail.conversation.threadId} />
+    </details>}
     <div className="group-chat-member-actions">
       {detailBot && (detailBot.activity?.state === 'asleep' || detailBot.activity?.state === 'sleep-failed') && <Button size="sm" onClick={() => onWake(detailBot)}>{L('wake')}</Button>}
       <Button variant="outline" size="sm" onClick={() => { revealChat(); onDirect(detail.botId); }}>{L('private')}</Button>

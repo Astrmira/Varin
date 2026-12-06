@@ -1,5 +1,6 @@
 import type { IncomingHttpHeaders } from 'node:http';
 import { getExternalIngress } from '../platform/public-ingress.js';
+import { isPackagedClientOrigin } from './packaged-client-origin.js';
 
 export interface SecurityRequest {
   headers: IncomingHttpHeaders;
@@ -24,11 +25,6 @@ export const createRequestSecurityRuntime = (deps: RequestSecurityDependencies) 
   // androidScheme 'https' and therefore reports 'https://localhost'. Missing
   // the Android origin 403'd every WebSocket upgrade from the Android app
   // (message stream, terminal, dictation) while SSE kept working.
-  const packagedClientOrigins = new Set([
-    'varin-ui://app',
-    'capacitor://localhost',
-    'https://localhost',
-  ]);
 
   const getUiSessionTokenFromRequest = (req: SecurityRequest | null | undefined): string | null => {
     const cookieHeader = req?.headers?.cookie;
@@ -133,13 +129,13 @@ export const createRequestSecurityRuntime = (deps: RequestSecurityDependencies) 
 
   const isRequestOriginAllowed = async (req: SecurityRequest): Promise<boolean> => {
     const external = getExternalIngress(req);
-    if (external) return req.headers.origin === external.origin;
+    if (external) return req.headers.origin === external.origin || isPackagedClientOrigin(req.headers.origin);
     const originHeader = typeof req.headers.origin === 'string' ? req.headers.origin.trim() : '';
     if (!originHeader) {
       return false;
     }
 
-    if (packagedClientOrigins.has(originHeader)) {
+    if (isPackagedClientOrigin(originHeader)) {
       return true;
     }
 

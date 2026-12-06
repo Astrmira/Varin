@@ -5,6 +5,7 @@ import type {
   VarinDesktopCommandInvocation,
   VarinDesktopCommandResult,
   DesktopKeepAwakeStatus,
+  DesktopLanFirewallBlock,
   DesktopLaunchAtLoginStatus,
   DesktopMinimizeToTrayStatus,
 } from '@varin/application-client';
@@ -24,6 +25,8 @@ type ManagedRemoteTunnelPreset = {
 export type UpdateInfo = {
   available: boolean;
   downloaded?: boolean;
+  updateId?: string;
+  manualDownloadUrl?: string;
   version?: string;
   currentVersion: string;
   body?: string;
@@ -39,6 +42,7 @@ export type UpdateInfo = {
 export type UpdateProgress = {
   downloaded: number;
   total?: number;
+  bytesPerSecond?: number;
 };
 
 export type SkillCatalogConfig = {
@@ -82,7 +86,6 @@ export type DesktopSettings = {
   showReasoningTraces?: boolean;
   collapsibleThinkingBlocks?: boolean;
   showDeletionDialog?: boolean;
-  serverPermissionAutoAcceptEnabled?: boolean;
   nativeNotificationsEnabled?: boolean;
   notificationMode?: 'always' | 'hidden-only';
   notifyOnSubtasks?: boolean;
@@ -133,7 +136,6 @@ export type DesktopSettings = {
   smallModelOverride?: string; // format: "provider/model"
   defaultGitIdentityId?: string; // ''/undefined = unset, 'global' or profile id
   openInAppId?: string;
-  autoCreateWorktree?: boolean;
   followUpBehavior?: 'steer' | 'queue';
   botFollowUpBehavior?: 'steer' | 'queue';
   botTaskInactivityMinutes?: number;
@@ -686,10 +688,13 @@ export const checkForDesktopUpdates = async (): Promise<UpdateInfo | null> => {
     ...(result.version === null ? {} : { version: result.version }),
     ...(result.body === null ? {} : { body: result.body }),
     ...(result.date === null ? {} : { date: result.date }),
+    ...(result.updateId ? { updateId: result.updateId } : {}),
+    ...(result.manualDownloadUrl ? { manualDownloadUrl: result.manualDownloadUrl } : {}),
   };
 };
 
 export const downloadDesktopUpdate = async (
+  updateId: string,
   onProgress?: (progress: UpdateProgress) => void
 ): Promise<boolean> => {
   if (!hasDesktopInvoke()) {
@@ -697,66 +702,34 @@ export const downloadDesktopUpdate = async (
   }
 
   const bridge = getDesktopBridge();
-  let unlisten: null | (() => void | Promise<void>) = null;
-  let downloaded = 0;
-  let total: number | undefined;
+  let unlisten: (() => void) | undefined;
 
   try {
     if (typeof onProgress === 'function' && bridge?.listen) {
-      unlisten = await bridge.listen('varin:update-progress', (evt) => {
-        const payload = evt?.payload;
-        if (!payload || typeof payload !== 'object') return;
-        const data = payload as { event?: unknown; data?: unknown };
-        const eventName = typeof data.event === 'string' ? data.event : null;
-        const eventData = data.data && typeof data.data === 'object' ? (data.data as Record<string, unknown>) : null;
-
-        if (eventName === 'Started') {
-          downloaded = 0;
-          total = typeof eventData?.contentLength === 'number' ? (eventData.contentLength as number) : undefined;
-          onProgress({ downloaded, total });
-          return;
-        }
-
-        if (eventName === 'Progress') {
-          const d = eventData?.downloaded;
-          const t = eventData?.total;
-          if (typeof d === 'number') downloaded = d;
-          if (typeof t === 'number') total = t;
-          onProgress({ downloaded, total });
-          return;
-        }
-
-        if (eventName === 'Finished') {
-          onProgress({ downloaded, total });
-        }
+      unlisten = await bridge.listen('varin:update-progress', ({ payload }) => {
+        if (payload.event === 'Progress') onProgress(payload.data);
       });
     }
 
-    await invokeDesktop('desktop_download_and_install_update');
+    await invokeDesktop('desktop_download_and_install_update', { updateId });
     return true;
-  } catch (error) {
-    // Propagate actionable updater capability / install errors to the UI store.
-    throw error instanceof Error ? error : new Error(String(error));
   } finally {
-    if (unlisten) {
-      try {
-        const result = unlisten();
-        if (result instanceof Promise) {
-          await result;
-        }
-      } catch {
-        // ignored
-      }
-    }
+    unlisten?.();
   }
 };
 
-export const restartToApplyUpdate = async (): Promise<boolean> => {
-  if (!hasDesktopInvoke()) {
-    return false;
+export const restartToApplyUpdate = async (updateId: string, onInstalling: () => void): Promise<boolean> => {
+  const bridge = getDesktopBridge();
+  if (!bridge) return false;
+  const unlisten = await bridge.listen?.('varin:update-progress', ({ payload }) => {
+    if (payload.event === 'Installing') onInstalling();
+  });
+  try {
+    await invokeDesktop('desktop_apply_update', { updateId });
+    return true;
+  } finally {
+    unlisten?.();
   }
-
-  return restartDesktopApp();
 };
 
 export const restartDesktopApp = async (): Promise<boolean> => {
@@ -783,6 +756,15 @@ export const getDesktopLanAddress = async (): Promise<string | null> => {
     return typeof result === 'string' && result.trim().length > 0 ? result.trim() : null;
   } catch (error) {
     console.warn('Failed to get desktop LAN address', error);
+    return null;
+  }
+};
+
+export const getDesktopLanFirewallBlock = async (address: string): Promise<DesktopLanFirewallBlock | null> => {
+  if (getElectronPlatform() !== 'win32' || !hasDesktopInvoke() || !isDesktopLocalOriginActive()) return null;
+  try {
+    return await invokeDesktop('desktop_find_lan_firewall_block', { address });
+  } catch {
     return null;
   }
 };

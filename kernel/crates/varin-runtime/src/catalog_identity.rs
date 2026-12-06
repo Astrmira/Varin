@@ -28,15 +28,6 @@ pub(super) fn record(
     Ok(())
 }
 
-pub(super) fn check_legacy_format(db: &Connection) -> Result<()> {
-    let present: bool = db.query_row("SELECT EXISTS(SELECT 1 FROM sqlite_master WHERE name IN ('thread_creations','calendar_invocations','calendar_legacy_manual_boundaries'))", [], |r| r.get(0))?;
-    if present {
-        return Err(RuntimeError::Invalid(
-            "Legacy Catalog contains newer creation receipts; data was preserved".into(),
-        ));
-    }
-    Ok(())
-}
 
 pub(super) fn check_format(db: &Connection) -> Result<()> {
     db.prepare(
@@ -58,83 +49,6 @@ pub(super) fn check_format(db: &Connection) -> Result<()> {
     Ok(())
 }
 
-/// Only original durable facts may be converted. In particular an absent binding on
-/// an old tombstone is unknown, not proof that this was an ordinary conversation.
-pub(super) fn upgrade(tx: &Transaction<'_>) -> Result<()> {
-    initialize(tx)?;
-    let rows = tx.prepare("SELECT t.id,t.deleted_at_ms,b.bot_id FROM threads t LEFT JOIN bot_thread_bindings b ON b.thread_id=t.id ORDER BY t.rowid")?
-        .query_map([], |r| Ok((r.get::<_,String>(0)?,r.get::<_,Option<i64>>(1)?,r.get::<_,Option<String>>(2)?)))?
-        .collect::<std::result::Result<Vec<_>,_>>()?;
-    for (thread, deleted, bot) in rows {
-        let events = tx.prepare("SELECT data FROM events WHERE subject=?1 AND kind='thread.created' ORDER BY cursor")?
-            .query_map([&thread], |r| r.get::<_,String>(0))?.collect::<std::result::Result<Vec<_>,_>>()?;
-        let mut initial = None;
-        let mut domain = None;
-        for raw in events {
-            let value: Value = serde_json::from_str(&raw)?;
-            let branch = value
-                .get("branch_id")
-                .and_then(Value::as_str)
-                .filter(|id| !id.is_empty())
-                .ok_or_else(|| {
-                    RuntimeError::Invalid("Thread creation branch is malformed".into())
-                })?;
-            if initial
-                .as_deref()
-                .is_some_and(|previous| previous != branch)
-            {
-                return Err(RuntimeError::Invalid(
-                    "Thread creation receipts disagree".into(),
-                ));
-            }
-            initial = Some(branch.to_owned());
-            domain = Some(if value.get("calendar_occurrence_id").is_some() {
-                "calendar"
-            } else {
-                "public"
-            });
-        }
-        // Typed helper admissions take precedence: legacy summaries emitted the
-        // same thread.created shape as ordinary public conversations.
-        let helper: Option<(String,String)> = tx.query_row(
-            "SELECT 'child',json_extract(c.body,'$.child_branch_id') FROM child_tasks c WHERE c.child_thread_id=?1
-             UNION ALL SELECT 'summary',r.branch_id FROM context_jobs j JOIN runs r ON r.id=j.run_id JOIN branches b ON b.id=r.branch_id WHERE b.thread_id=?1
-             UNION ALL SELECT 'memory',r.branch_id FROM operations o JOIN runs r ON r.id=o.run_id JOIN branches b ON b.id=r.branch_id WHERE b.thread_id=?1 AND json_extract(o.body,'$.intent.kind')='memory_work_v1' LIMIT 1",
-            [&thread], |r| Ok((r.get(0)?,r.get(1)?))).optional()?;
-        if let Some((kind, branch)) = &helper {
-            if initial.as_deref().is_some_and(|initial| initial != branch) {
-                return Err(RuntimeError::Invalid(
-                    "Thread helper creation receipts disagree".into(),
-                ));
-            }
-            initial = Some(branch.clone());
-            domain = match kind.as_str() {
-                "child" => Some("child"),
-                "summary" => Some("summary"),
-                "memory" => Some("memory"),
-                _ => unreachable!(),
-            };
-        }
-        if let Some(branch) = &initial {
-            let owner: Option<String> = tx
-                .query_row(
-                    "SELECT thread_id FROM branches WHERE id=?1",
-                    [branch],
-                    |r| r.get(0),
-                )
-                .optional()?;
-            if owner.as_deref() != Some(thread.as_str()) {
-                return Err(RuntimeError::Invalid(
-                    "Thread creation branch has another owner".into(),
-                ));
-            }
-        }
-        // No need to reconstruct unknown helper or retired facts just to open the store.
-        let known = initial.is_some() && (deleted.is_none() || bot.is_some());
-        tx.execute("INSERT INTO thread_creations(thread_id,initial_branch_id,domain,bot_id,identity_known) VALUES(?1,?2,?3,?4,?5)", params![thread,initial,domain,bot,known])?;
-    }
-    check_format(tx)
-}
 
 /// Validate even historical replay against the current sole principal owner and the
 /// original direct Bot/branch/domain. Returning a receipt does not un-delete a Thread.

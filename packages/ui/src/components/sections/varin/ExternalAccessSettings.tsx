@@ -12,6 +12,8 @@ import { openExternalUrl } from '@/lib/url';
 import { subscribeVarinEvents } from '@/lib/varinEvents';
 import { SettingsPageLink } from '../shared/SettingsPageLink';
 import { SettingsSection, SettingsFieldRow, SETTINGS_FIELD_LABEL_CLASS, SETTINGS_HELPER_CLASS, SETTINGS_SELECT_SIZE } from '../shared/SettingsSection';
+import { Dot, Sw } from '../shared/kit';
+import { AccessSettingsRow, type AccessSettingsExpansion } from './AccessSettingsRow';
 
 interface Draft {
   provider: 'reverse-proxy' | 'frp' | 'external-forwarding';
@@ -66,12 +68,12 @@ const phaseKeys: Record<ExternalAccessSnapshot['phase'], I18nKey> = {
 
 // A Host switch remounts all drafts and pairing secrets; late responses are also
 // checked against the captured endpoint generation before they can affect UI.
-export function ExternalAccessSettings() {
+export function ExternalAccessSettings({ expansion }: { expansion?: AccessSettingsExpansion } = {}) {
   const host = React.useSyncExternalStore(subscribeRuntimeEndpointChanged, getRuntimeEndpointGeneration, getRuntimeEndpointGeneration);
-  return <><BrowserSessionSignOut /><ExternalAccessPanel key={host} host={host} /></>;
+  return <>{!expansion && <BrowserSessionSignOut />}<ExternalAccessPanel key={host} host={host} expansion={expansion} /></>;
 }
 
-function ExternalAccessPanel({ host }: { host: number }) {
+function ExternalAccessPanel({ host, expansion }: { host: number; expansion?: AccessSettingsExpansion }) {
   const { t, locale } = useI18n();
   const [snapshot, setSnapshot] = React.useState<ExternalAccessSnapshot | null>(null);
   const [draft, setDraft] = React.useState<Draft>(defaultDraft);
@@ -274,34 +276,92 @@ function ExternalAccessPanel({ host }: { host: number }) {
   };
   const publicOrigin = snapshot?.listener?.origin ?? snapshot?.entry?.configuration.publicOrigin;
   const fieldId = React.useId();
-  return <SettingsSection title={t('settings.varin.externalAccess.title')} divider={false}
-    description={t('settings.varin.externalAccess.description')}
-    headerAction={<Button size="sm" variant="ghost" disabled={busy} onClick={() => void refresh()}>{t('settings.varin.externalAccess.refresh')}</Button>}>
+  const [advancedOpen, setAdvancedOpen] = React.useState(false);
+  const publicAddressField = <div className="space-y-1.5">
+    <label className={SETTINGS_FIELD_LABEL_CLASS} htmlFor={`${fieldId}-origin`}>{t('settings.varin.externalAccess.publicOrigin')}</label>
+    <Input id={`${fieldId}-origin`} type="url" required placeholder="https://varin.example.com" value={draft.publicOrigin} disabled={busy}
+      onChange={event => setDraft(value => ({ ...value, publicOrigin: event.target.value }))} />
+  </div>;
+  const advancedFields = <>
+    <div className="space-y-1.5">
+      <label className={SETTINGS_FIELD_LABEL_CLASS} htmlFor={`${fieldId}-provider`}>{t('settings.varin.externalAccess.provider')}</label>
+      <Select value={draft.provider} disabled={busy} onValueChange={value => setDraft(previous => ({ ...previous, provider: value as Draft['provider'] }))}>
+        <SelectTrigger id={`${fieldId}-provider`} size={SETTINGS_SELECT_SIZE}><SelectValue /></SelectTrigger>
+        <SelectContent>
+          <SelectItem value="reverse-proxy">{t('settings.varin.externalAccess.reverseProxy')}</SelectItem>
+          <SelectItem value="frp">{t('settings.varin.externalAccess.frp.label')}</SelectItem>
+          <SelectItem value="external-forwarding">{t('settings.varin.externalAccess.externalManaged')}</SelectItem>
+        </SelectContent>
+      </Select>
+    </div>
+    {draft.provider === 'external-forwarding' && <p className={SETTINGS_HELPER_CLASS}>{t('settings.varin.externalAccess.externalManagedHint')}</p>}
+    <div className="grid min-w-0 gap-3 @md:grid-cols-2">
+      {!expansion && publicAddressField}
+      <div className="space-y-1.5">
+        <label className={SETTINGS_FIELD_LABEL_CLASS} htmlFor={`${fieldId}-name`}>{t('settings.varin.externalAccess.name')}</label>
+        <Input id={`${fieldId}-name`} value={draft.name} disabled={busy} onChange={event => setDraft(value => ({ ...value, name: event.target.value }))} />
+      </div>
+      <div className="space-y-1.5">
+        <label className={SETTINGS_FIELD_LABEL_CLASS} htmlFor={`${fieldId}-host`}>{t('settings.varin.externalAccess.backendHost')}</label>
+        <Input id={`${fieldId}-host`} required={!expansion || advancedOpen} value={draft.host} disabled={busy} onChange={event => setDraft(value => ({ ...value, host: event.target.value }))} />
+      </div>
+      <div className="space-y-1.5">
+        <label className={SETTINGS_FIELD_LABEL_CLASS} htmlFor={`${fieldId}-port`}>{t('settings.varin.externalAccess.backendPort')}</label>
+        <Input id={`${fieldId}-port`} type="number" min="1" max="65535" step="1" required value={draft.port} disabled={busy}
+          onChange={event => setDraft(value => ({ ...value, port: event.target.value }))} />
+      </div>
+    </div>
+    {draft.provider === 'frp' && <fieldset className="space-y-3 rounded-lg border border-border p-3">
+      <legend className={SETTINGS_FIELD_LABEL_CLASS}>{t('settings.varin.externalAccess.frp.label')}</legend>
+      <p className={SETTINGS_HELPER_CLASS}>{t('settings.varin.externalAccess.frp.operatorHint')}</p>
+      <div className="grid gap-3 @md:grid-cols-2">
+        {([
+          ['serverAddress', 'serverAddress', 'text'], ['serverPort', 'serverPort', 'number'],
+          ['serverName', 'serverName', 'text'], ['caFile', 'caFile', 'text'],
+          ['proxyName', 'proxyName', 'text'], ['remotePort', 'remotePort', 'number'],
+          ['tokenEnv', 'tokenEnv', 'text'],
+        ] as const).map(([key, label, type]) => <div key={key} className="space-y-1.5">
+          <label className={SETTINGS_FIELD_LABEL_CLASS} htmlFor={`${fieldId}-${key}`}>{t(`settings.varin.externalAccess.frp.${label}`)}</label>
+          <Input id={`${fieldId}-${key}`} type={type} required={!expansion || advancedOpen} value={draft[key]} disabled={busy}
+            {...(type === 'number' ? { min: 1, max: 65535, step: 1 } : {})}
+            autoComplete="off" spellCheck={false}
+            onChange={event => setDraft(value => ({ ...value, [key]: event.target.value }))} />
+        </div>)}
+      </div>
+      <p className={SETTINGS_HELPER_CLASS}>{t('settings.varin.externalAccess.frp.secretHint')}</p>
+      <FrpcComponentTools disabled={busy || !!transition} current={current} onBusyChange={setComponentBusy} />
+    </fieldset>}
+  </>;
+  const content = <>
     <div className="min-w-0 space-y-4">
-      <SettingsFieldRow label={t('settings.varin.externalAccess.currentHost')} description={t('settings.varin.externalAccess.hostScope')}>
+      {!expansion && <SettingsFieldRow label={t('settings.varin.externalAccess.currentHost')} description={t('settings.varin.externalAccess.hostScope')}>
         <span className="min-w-0 break-all typography-meta">{snapshot?.hostName || t('settings.varin.externalAccess.hostUnknown')}</span>
-      </SettingsFieldRow>
+      </SettingsFieldRow>}
       {busy && <p role="status" className={SETTINGS_HELPER_CLASS}>{t('settings.varin.externalAccess.working')}</p>}
       {error && <p role="alert" className="break-words typography-meta text-[var(--status-error)]">{error}</p>}
       {notice && <p role="status" className={SETTINGS_HELPER_CLASS}>{notice}</p>}
       {snapshot && <>
-        {(snapshot.entry || snapshot.source === 'environment') && <div className="space-y-2 rounded-lg border border-border p-3">
-          <div className="flex flex-wrap items-center justify-between gap-2">
+        {(snapshot.entry || snapshot.source === 'environment') && <div className={expansion ? 'space-y-2' : 'space-y-2 rounded-lg border border-border p-3'}>
+          {!expansion && <div className="flex flex-wrap items-center justify-between gap-2">
             <span className={`${SETTINGS_FIELD_LABEL_CLASS} min-w-0 break-all`}>{snapshot.entry?.configuration.name || t('settings.varin.externalAccess.unnamed')}</span>
             <span role="status" className={`typography-meta ${snapshot.phase === 'failed' ? 'text-[var(--status-error)]' : 'text-muted-foreground'}`}>
               {t(phaseKeys[snapshot.phase])}
             </span>
-          </div>
-          {publicOrigin && <div className="flex flex-wrap items-center gap-2">
+          </div>}
+          {!expansion && publicOrigin && <div className="flex flex-wrap items-center gap-2">
             <code className="min-w-0 flex-1 break-all typography-meta">{publicOrigin}</code>
             <Button size="sm" variant="ghost" onClick={() => void copy(publicOrigin)}>{t('settings.varin.externalAccess.copyAddress')}</Button>
             <Button size="sm" variant="ghost" onClick={() => void openExternalUrl(publicOrigin)}>{t('settings.varin.externalAccess.open')}</Button>
           </div>}
-          {['reverse-proxy', 'external-forwarding'].includes(snapshot.entry?.configuration.provider ?? '') && <p className={SETTINGS_HELPER_CLASS}>{t('settings.varin.externalAccess.externalManagedStatus')}</p>}
+          {!expansion && ['reverse-proxy', 'external-forwarding'].includes(snapshot.entry?.configuration.provider ?? '') && <p className={SETTINGS_HELPER_CLASS}>{t('settings.varin.externalAccess.externalManagedStatus')}</p>}
           {snapshot.error && <p role="alert" className="break-words typography-meta text-[var(--status-error)]">{snapshot.error}</p>}
           {snapshot.phase === 'unverified' && <p className={SETTINGS_HELPER_CLASS}>{t('settings.varin.externalAccess.unverifiedHint')}</p>}
           <div className="flex flex-wrap items-center gap-2">
-            {!environmentManaged && snapshot.entry && <Button size="sm" variant="outline"
+            {expansion && publicOrigin && <>
+              <Button size="sm" variant="ghost" onClick={() => void copy(publicOrigin)}>{t('settings.varin.externalAccess.copyAddress')}</Button>
+              <Button size="sm" variant="ghost" onClick={() => void openExternalUrl(publicOrigin)}>{t('settings.varin.externalAccess.open')}</Button>
+            </>}
+            {!expansion && !environmentManaged && snapshot.entry && <Button size="sm" variant="outline"
               disabled={mutationBlocked || (snapshot.entry.enabled ? snapshot.phase === 'stopping' : transition || dirty)}
               onClick={() => void mutate(snapshot.entry!.enabled ? 'disable' : 'enable')}>
               {t(snapshot.entry.enabled ? 'settings.varin.externalAccess.disable' : 'settings.varin.externalAccess.enable')}
@@ -319,9 +379,9 @@ function ExternalAccessPanel({ host }: { host: number }) {
             <Button size="sm" variant="outline" disabled={busy || !snapshot.listener || conflict || needsRefresh}
               onClick={() => setPairingOpen(true)}>{t('settings.varin.externalAccess.addBrowser')}</Button>
           </div>
-          <p className={SETTINGS_HELPER_CLASS}>{t('settings.varin.externalAccess.disableHint')}</p>
-          {!environmentManaged && snapshot.entry && <Button size="sm" variant="ghost" disabled={mutationBlocked || transition} onClick={() => setRemoveOpen(true)}>{t('settings.varin.externalAccess.remove')}</Button>}
-          <SettingsPageLink page="access">{t('settings.varin.externalAccess.manageDevices')}</SettingsPageLink>
+          {!expansion && <p className={SETTINGS_HELPER_CLASS}>{t('settings.varin.externalAccess.disableHint')}</p>}
+          {!expansion && !environmentManaged && snapshot.entry && <Button size="sm" variant="ghost" disabled={mutationBlocked || transition} onClick={() => setRemoveOpen(true)}>{t('settings.varin.externalAccess.remove')}</Button>}
+          {!expansion && <SettingsPageLink page="access">{t('settings.varin.externalAccess.manageDevices')}</SettingsPageLink>}
         </div>}
 
         {readOnly && <p role="status" className={SETTINGS_HELPER_CLASS}>
@@ -341,58 +401,16 @@ function ExternalAccessPanel({ host }: { host: number }) {
         </div>}
 
         {!readOnly && <form className="space-y-3" onSubmit={event => { event.preventDefault(); void mutate('save'); }}>
-          <div className="space-y-1.5">
-            <label className={SETTINGS_FIELD_LABEL_CLASS} htmlFor={`${fieldId}-provider`}>{t('settings.varin.externalAccess.provider')}</label>
-            <Select value={draft.provider} disabled={busy} onValueChange={value => setDraft(previous => ({ ...previous, provider: value as Draft['provider'] }))}>
-              <SelectTrigger id={`${fieldId}-provider`} size={SETTINGS_SELECT_SIZE}><SelectValue /></SelectTrigger>
-              <SelectContent>
-                <SelectItem value="reverse-proxy">{t('settings.varin.externalAccess.reverseProxy')}</SelectItem>
-                <SelectItem value="frp">{t('settings.varin.externalAccess.frp.label')}</SelectItem>
-                <SelectItem value="external-forwarding">{t('settings.varin.externalAccess.externalManaged')}</SelectItem>
-              </SelectContent>
-            </Select>
-          </div>
-          {draft.provider === 'external-forwarding' && <p className={SETTINGS_HELPER_CLASS}>{t('settings.varin.externalAccess.externalManagedHint')}</p>}
-          <div className="grid min-w-0 gap-3 @md:grid-cols-2">
-            <div className="space-y-1.5">
-              <label className={SETTINGS_FIELD_LABEL_CLASS} htmlFor={`${fieldId}-origin`}>{t('settings.varin.externalAccess.publicOrigin')}</label>
-              <Input id={`${fieldId}-origin`} type="url" required placeholder="https://varin.example.com" value={draft.publicOrigin} disabled={busy}
-                onChange={event => setDraft(value => ({ ...value, publicOrigin: event.target.value }))} />
-            </div>
-            <div className="space-y-1.5">
-              <label className={SETTINGS_FIELD_LABEL_CLASS} htmlFor={`${fieldId}-name`}>{t('settings.varin.externalAccess.name')}</label>
-              <Input id={`${fieldId}-name`} value={draft.name} disabled={busy} onChange={event => setDraft(value => ({ ...value, name: event.target.value }))} />
-            </div>
-            <div className="space-y-1.5">
-              <label className={SETTINGS_FIELD_LABEL_CLASS} htmlFor={`${fieldId}-host`}>{t('settings.varin.externalAccess.backendHost')}</label>
-              <Input id={`${fieldId}-host`} required value={draft.host} disabled={busy} onChange={event => setDraft(value => ({ ...value, host: event.target.value }))} />
-            </div>
-            <div className="space-y-1.5">
-              <label className={SETTINGS_FIELD_LABEL_CLASS} htmlFor={`${fieldId}-port`}>{t('settings.varin.externalAccess.backendPort')}</label>
-              <Input id={`${fieldId}-port`} type="number" min="1" max="65535" step="1" required value={draft.port} disabled={busy}
-                onChange={event => setDraft(value => ({ ...value, port: event.target.value }))} />
-            </div>
-          </div>
-          {draft.provider === 'frp' && <fieldset className="space-y-3 rounded-lg border border-border p-3">
-            <legend className={SETTINGS_FIELD_LABEL_CLASS}>{t('settings.varin.externalAccess.frp.label')}</legend>
-            <p className={SETTINGS_HELPER_CLASS}>{t('settings.varin.externalAccess.frp.operatorHint')}</p>
-            <div className="grid gap-3 @md:grid-cols-2">
-              {([
-                ['serverAddress', 'serverAddress', 'text'], ['serverPort', 'serverPort', 'number'],
-                ['serverName', 'serverName', 'text'], ['caFile', 'caFile', 'text'],
-                ['proxyName', 'proxyName', 'text'], ['remotePort', 'remotePort', 'number'],
-                ['tokenEnv', 'tokenEnv', 'text'],
-              ] as const).map(([key, label, type]) => <div key={key} className="space-y-1.5">
-                <label className={SETTINGS_FIELD_LABEL_CLASS} htmlFor={`${fieldId}-${key}`}>{t(`settings.varin.externalAccess.frp.${label}`)}</label>
-                <Input id={`${fieldId}-${key}`} type={type} required value={draft[key]} disabled={busy}
-                  {...(type === 'number' ? { min: 1, max: 65535, step: 1 } : {})}
-                  autoComplete="off" spellCheck={false}
-                  onChange={event => setDraft(value => ({ ...value, [key]: event.target.value }))} />
-              </div>)}
-            </div>
-            <p className={SETTINGS_HELPER_CLASS}>{t('settings.varin.externalAccess.frp.secretHint')}</p>
-            <FrpcComponentTools disabled={busy || !!transition} current={current} onBusyChange={setComponentBusy} />
-          </fieldset>}
+          {expansion && <>
+            {publicAddressField}
+            <SettingsFieldRow label={t('settings.remoteAccess.localService')}>
+              <code className="typography-code break-all">{draft.host}:{draft.port}</code>
+            </SettingsFieldRow>
+          </>}
+          {expansion ? <Collapsible open={advancedOpen} onOpenChange={setAdvancedOpen}>
+            <CollapsibleTrigger>{t('settings.remoteAccess.advanced')}</CollapsibleTrigger>
+            <CollapsibleContent className="space-y-3 px-2 pt-3">{advancedFields}</CollapsibleContent>
+          </Collapsible> : advancedFields}
           {snapshot.entry?.enabled && dirty && <p role="status" className="typography-meta text-[var(--status-warning)]">{t('settings.varin.externalAccess.applyWarning')}</p>}
           <div className="flex flex-wrap items-center gap-2">
             <Button type="submit" size="sm" variant="outline" disabled={mutationBlocked || transition || (!dirty && !!snapshot.entry)}>{t('settings.varin.externalAccess.save')}</Button>
@@ -420,11 +438,16 @@ function ExternalAccessPanel({ host }: { host: number }) {
             {snapshot.entry && <p className={SETTINGS_HELPER_CLASS}>{t('settings.varin.externalAccess.configuredBackend', { address: backendUrl(snapshot.entry.configuration.backend) })}</p>}
             <p className={SETTINGS_HELPER_CLASS}>{t('settings.varin.externalAccess.proxyGuidance')}</p>
             <p className={SETTINGS_HELPER_CLASS}>{t('settings.varin.externalAccess.bindGuidance')}</p>
+            {expansion && snapshot.entry && <p className={SETTINGS_HELPER_CLASS}>{t('settings.varin.externalAccess.disableHint')}</p>}
+            {expansion && !environmentManaged && snapshot.entry && <Button size="sm" variant="ghost" disabled={mutationBlocked || transition} onClick={() => setRemoveOpen(true)}>{t('settings.varin.externalAccess.remove')}</Button>}
             </>}
           </CollapsibleContent>
         </Collapsible>
       </>}
-      <Button size="sm" variant="outline" onClick={() => setDeploymentOpen(true)}>{t('settings.varin.externalAccess.deploymentFiles')}</Button>
+      <div className="flex flex-wrap gap-2">
+        <Button size="sm" variant="outline" onClick={() => setDeploymentOpen(true)}>{t('settings.varin.externalAccess.deploymentFiles')}</Button>
+        {expansion && <Button size="sm" variant="ghost" disabled={busy} onClick={() => void refresh()}>{t('settings.varin.externalAccess.refresh')}</Button>}
+      </div>
     </div>
     {removeOpen && snapshot?.entry && <Dialog open onOpenChange={open => { if (!open) setRemoveOpen(false); }}>
       <DialogContent className="max-w-md">
@@ -439,6 +462,27 @@ function ExternalAccessPanel({ host }: { host: number }) {
     {deploymentOpen && <DeploymentFilesDialog current={current} hostName={snapshot?.hostName} origin={publicOrigin}
       backend={snapshot?.listener ?? snapshot?.entry?.configuration.backend} onClose={() => setDeploymentOpen(false)} />}
     {pairingOpen && snapshot?.listener && <BrowserPairingDialog key={snapshot.listener.origin} host={host} origin={snapshot.listener.origin} pairingDefaults={snapshot.pairingDefaults} onClose={() => setPairingOpen(false)} />}
+  </>;
+  const title = t('settings.varin.externalAccess.title');
+  if (expansion) {
+    const phase = snapshot?.phase;
+    const checked = snapshot?.entry?.enabled ?? false;
+    return <AccessSettingsRow expansion={expansion} icon="global" title={title} description={
+      phase && (snapshot?.entry || environmentManaged) ? <span className="remote-access-status">
+        <Dot state={phase === 'failed' ? 'err' : snapshot.listener ? 'ok' : transition ? 'warn' : 'off'} />
+        {t(phaseKeys[phase])}{publicOrigin && <> · <code className="sk-mono">{publicOrigin}</code></>}
+      </span> : error ? <span role="alert">{error}</span>
+        : busy ? t('common.loading') : t('settings.varin.externalAccess.description')
+    } actions={!environmentManaged && snapshot?.entry && <Sw checked={checked}
+      disabled={Boolean(mutationBlocked || (checked ? phase === 'stopping' : transition || dirty))}
+      label={t(checked ? 'settings.varin.externalAccess.disable' : 'settings.varin.externalAccess.enable')}
+      onChange={next => void mutate(next ? 'enable' : 'disable')} />}>
+      {content}
+    </AccessSettingsRow>;
+  }
+  return <SettingsSection title={title} divider={false} description={t('settings.varin.externalAccess.description')}
+    headerAction={<Button size="sm" variant="ghost" disabled={busy} onClick={() => void refresh()}>{t('settings.varin.externalAccess.refresh')}</Button>}>
+    {content}
   </SettingsSection>;
 }
 

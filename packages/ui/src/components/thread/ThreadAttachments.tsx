@@ -12,12 +12,17 @@ import { attachmentSize, updateDraftFileAnnotation } from '@/lib/agent-runtime/f
 import type { DraftFileAttachment } from '@/stores/useThreadDraftStore';
 
 type Reader = { api: Pick<ThreadsAPI, 'attachments'>; identity: ThreadIdentity };
+type AttachmentReaders = {
+  read?: (ref: string, signal: AbortSignal) => Promise<Blob>;
+  readPreview?: (ref: string, signal: AbortSignal) => Promise<Blob | null>;
+};
 /** Fixed typed objects only: names, Markdown paths and arbitrary tool JSON never become file grants. */
-export function ThreadAttachments({ attachments, api, identity, read }: Partial<Reader> & { attachments?: readonly Attachment[]; read?: (ref: string, signal: AbortSignal) => Promise<Blob> }) {
+export function ThreadAttachments({ attachments, api, identity, read, readPreview }: Partial<Reader> & AttachmentReaders & { attachments?: readonly Attachment[] }) {
   const { t } = useI18n();
   if (!attachments?.length) return null;
   return <div role="group" className="my-2 flex flex-wrap gap-2" aria-label={t('chat.attachments.files')}>
-    {attachments.map((attachment, index) => <AttachmentCard key={JSON.stringify([getRuntimeEndpointGeneration(), identity, attachment.ref, index])} attachment={attachment} api={api} identity={identity} read={read} />)}
+    {attachments.map((attachment, index) => <AttachmentCard key={JSON.stringify([getRuntimeEndpointGeneration(), identity, attachment.ref, index])}
+      attachment={attachment} api={api} identity={identity} read={read} readPreview={readPreview} />)}
   </div>;
 }
 
@@ -42,7 +47,7 @@ export function ThreadFileDrafts({ files = [], locked, onRemove, draftKey, onRef
   </div> : null;
 }
 
-function AttachmentCard({ attachment, data, api, identity, read, draft }: { attachment: Attachment; data?: Blob; draft?: boolean; read?: (ref: string, signal: AbortSignal) => Promise<Blob> } & Partial<Reader>) {
+function AttachmentCard({ attachment, data, api, identity, read, readPreview, draft }: { attachment: Attachment; data?: Blob; draft?: boolean } & Partial<Reader> & AttachmentReaders) {
   const { t } = useI18n();
   const localId=React.useId();
   const host = getRuntimeEndpointGeneration();
@@ -51,6 +56,7 @@ function AttachmentCard({ attachment, data, api, identity, read, draft }: { atta
   const text = attachment.mimeType.startsWith('text/') || ['application/json', 'application/xml'].includes(attachment.mimeType);
   const [open, setOpen] = React.useState(false);
   const [url, setUrl] = React.useState<string>();
+  const [imagePreview, setImagePreview] = React.useState<string>();
   const [preview, setPreview] = React.useState<string>();
   const [error, setError] = React.useState<string>();
   const [busy, setBusy] = React.useState(false);
@@ -97,22 +103,36 @@ function AttachmentCard({ attachment, data, api, identity, read, draft }: { atta
     const link = document.createElement('a'); link.href = owner.current.url; link.download = attachment.filename;
     link.hidden = true; document.body.append(link); link.click(); link.remove();
   };
-  const loadRef = React.useRef(load);
-  loadRef.current = load;
+  const previewReader = React.useRef<(signal: AbortSignal) => Promise<Blob | null | undefined>>(undefined);
+  previewReader.current = async signal => {
+    if (data) return data;
+    if (readPreview) return readPreview(attachment.ref, signal);
+    if (!read && identity) return api?.attachments.preview?.(identity, { ref: attachment.ref }, signal);
+  };
   React.useEffect(() => {
-    if (!image) return;
-    if (data) { void loadRef.current(); return; }
-    if (!card.current || typeof IntersectionObserver === 'undefined') return;
+    if (!image || !card.current || typeof IntersectionObserver === 'undefined') return;
+    const controller = new AbortController();
+    let previewUrl: string | undefined;
+    const showPreview = async () => {
+      const blob = await previewReader.current?.(controller.signal).catch(() => undefined);
+      if (!blob || controller.signal.aborted || host !== getRuntimeEndpointGeneration()) return;
+      previewUrl = URL.createObjectURL(blob);
+      setImagePreview(previewUrl);
+    };
     const observer = new IntersectionObserver(entries => {
-      if (entries.some(entry => entry.isIntersecting)) { observer.disconnect(); void loadRef.current(); }
+      if (entries.some(entry => entry.isIntersecting)) { observer.disconnect(); void showPreview(); }
     });
     observer.observe(card.current);
-    return () => observer.disconnect();
-  }, [data, image]);
+    return () => {
+      observer.disconnect();
+      controller.abort();
+      if (previewUrl) URL.revokeObjectURL(previewUrl);
+    };
+  }, [data, host, image]);
   return <div ref={node => { card.current = node; quoteTarget(node); }} data-chat-quote-object={!draft && api && identity && attachment.ref ? true : undefined} role="group" aria-label={attachment.filename} aria-busy={busy} className="min-w-0 max-w-full space-y-1 typography-meta" data-attachment-ref={attachment.ref || undefined}>
     <button type="button" title={attachment.filename} aria-label={t('chat.attachments.preview', { name: attachment.filename })}
       className="flex max-w-full items-center gap-2 text-left hover:text-primary" onClick={() => { setOpen(true); void load(); }}>
-      {image && url ? <img src={url} alt={attachment.filename} className="size-12 rounded object-cover" /> : <Icon name={image ? 'file-image' : pdf ? 'file-pdf' : 'file'} className="size-5 shrink-0" />}
+      {image && (imagePreview || url) ? <img src={imagePreview ?? url} alt={attachment.filename} className="size-12 rounded object-cover" /> : <Icon name={image ? 'file-image' : pdf ? 'file-pdf' : 'file'} className="size-5 shrink-0" />}
       <span className="min-w-0"><span className="block max-w-64 break-words" title={attachment.filename}>{attachment.filename}</span>
         <span className="block typography-micro text-muted-foreground">{attachmentSize(attachment.byteLength)}</span></span>
     </button>

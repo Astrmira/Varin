@@ -2,7 +2,7 @@
 
 A **Bot** is a persistent assistant that coordinates work across conversations and devices. Execution still belongs to the native Rust Agent runtime, external harnesses, and existing resource owners — there is no separate Bot executor.
 
-The Bot talks through the work with the user, decides what to handle directly and follows up on delegated tasks. Work done in the Bot conversation uses that conversation’s time and context. A delegated Agent has its own conversation that the user can open and participate in. Its report continues the Bot conversation, so the Bot can answer the user and end its turn after dispatching. The Bot prompt states these costs rather than rules for when to delegate, and the Bot's identity takes the place of the default assistant preamble; a selected system file still comes first. [Prompt](../packages/web/application-host/lib/kernel/thread-context.ts)
+The Bot talks through the work with the user, decides what to handle directly and follows up on delegated tasks. Work done in the Bot conversation uses that conversation’s time and context. A delegated Agent has its own conversation that the user can open and participate in. Its report continues the Bot conversation, so the Bot can answer the user and end its turn after dispatching. The Bot prompt guides it to hand off exploration, long runs and broad edits, and to handle short work that belongs in the conversation. The Bot's identity takes the place of the default assistant preamble. A selected system file still comes first. [Prompt](../packages/web/application-host/lib/kernel/thread-context.ts)
 
 In both direct sessions and group conversations, the Bot has task dispatch, messaging, conversation lookup and organization at hand, alongside memory, schedules, file reads and edits, and interactive replies. It can discover and invoke other admitted tools, including the terminal, browser and desktop, as needed. Its dispatch roster lists native work focuses, custom Agents and configured external harnesses. [Runtime tool disclosure](runtime.md) · [Collaboration](collaboration.md)
 
@@ -26,6 +26,7 @@ Published replies and live text in the group timeline render disclosures, tabs a
 - **Model and thinking.** Choosing either in a Bot conversation saves the pair to that Thread immediately, including an empty conversation. Its branches share the choice. Direct messages, queued turns and background wakes use it after reopening or restarting the Host.
 - Conversations without a saved choice inherit the Bot profile, then the shared conversation default. Changes take effect at the next model-request boundary. An already dispatched request and its tool results finish with their original model.
 - **Sessions & branches**: A Bot owns multiple independent native Threads (`thread:bot:<botId>:<uuid>`, created via `POST /api/harness/bots/:botId/sessions` while awake) sharing identity, profile, home dir, memory, and schedules. `POST /api/harness/bots/:botId/entry` resolves the actual active entry Thread atomically in Catalog.
+- A new session takes the request's identity, including an explicit anonymous identity on a passwordless Host. Background work can use the persisted Host owner when it omits an identity. Existing private sessions remain accessible to their original owner through an authenticated connection.
 - **Opening a Bot**: Its sidebar name opens the direct conversation with the latest visible activity. Messages, visible replies, failures, and requests for user input count. Rename, pin, read status, and work in a group or independent scheduled run leave the order alone. The separate list control expands its conversations in place. If the Bot is awake and has no eligible conversation, the sidebar opens a local draft.
 - **Sidebar organization**: A Bot's row menu opens a local conversation draft or its conversation directory. The first send creates the conversation. The directory and sidebar read the Catalog's conversation visibility, including readable legacy public sessions. Bot folders live in Rust Storage (`bot.organization:sidebar`, CAS-checked, pushed via `varin:bot-organization-changed`), separate from shared conversation organization (`organization` tool / Catalog).
 - **Direct follow-up default**: Bot direct sessions use `botFollowUpBehavior` (default `steer`), determined by `bot_id` + parent relation (shell-independent). `Alt+Enter` / button action queues after the current turn.
@@ -60,9 +61,10 @@ Aggregated under **Schedules & Watches** (`follow_up` tool: `sources`, `arrange`
 ## Sleep, Wake, Archive & Delete
 
 - **Sleep** (`bot-lifecycle-runtime.ts`) is distinct from closing the UI or putting the desktop companion to sleep: it closes new admission first, then stops and drains native Runs, remote work, memory jobs, scripts, forwards, and Computer Use (`sleeping` / `asleep` / `sleep-failed` / `waking`). Unknown side effects remain visible and are never auto-replayed on wake.
+- **Wake** reopens Bot admission when its resources are ready and releases each original Run that can safely continue. Runs with outstanding stop, request, or effect evidence stay held across later sleep cycles. The Bot panel can check for updated receipts without another sleep or wake.
 - Only VMs verified as exclusive to that Bot shut down on sleep; shared or coordinator Hosts stay running.
 - **Archive** sleeps the Bot to `asleep` first; unarchiving restores entry without waking.
-- **Delete** drains the Bot's executors before removing its private data. Ended model requests can have unknown provider results or usage. Those results do not hold the Bot's data open, and any recorded usage stays in the usage ledger. Unreleased resources and unresolved tool effects still require reconciliation.
+- **Delete** drains the Bot's executors before removing its private data. Startup recovery and manual retries share the same deletion attempt while it is running. The Host publishes completion once the profile is gone so clients can refresh their Bot and conversation lists. Ended model requests can have unknown provider results or usage. Those results do not hold the Bot's data open, and any recorded usage stays in the usage ledger. Unreleased resources and unresolved tool effects still require reconciliation.
 - Entrypoints: [bot-service.ts](../packages/web/application-host/lib/bots/bot-service.ts) · [bot-lifecycle-runtime.ts](../packages/web/application-host/lib/bots/bot-lifecycle-runtime.ts).
 
 ## Matters, Cross-Session Access & Projects
@@ -74,11 +76,14 @@ Aggregated under **Schedules & Watches** (`follow_up` tool: `sources`, `arrange`
 
 ## Continuous Context & Memory
 
-- **Recall**: Driven by recent conversation, incoming reports/events, linked matters, and project metadata — as retrieval cues only (no file/thread grants). Stable recall IDs avoid reshuffling the memory prefix when unchanged.
-- **Incremental organization**: Advances per-branch from the last processed position within model budget (skips model calls when nothing new arrived). User edits, active saves, and background organizer share KnowledgeStore CAS receipts (`MemoryWork` preserves frozen sources/results so lost responses resume commit without regenerating).
-- **Derived overviews & forgetting**: Overviews pin exact source memory revisions; edits/obsolescence drop stale overviews from default recall. **Forgetting** additionally excludes source spans from future requests/citations and rebuilds context checkpoints that absorbed them while leaving visible chat history intact.
-- **Active maintenance**: Local background maintenance triggers on related writes; `memory.organize` / `rewrite` atomically merge, split, revise, or summarize memories in KnowledgeStore. Turning off embeddings falls back cleanly to text search.
-- Details: [memory/DOCUMENTATION.md](../packages/web/application-host/lib/memory/DOCUMENTATION.md) · [knowledge/DOCUMENTATION.md](../packages/web/application-host/lib/knowledge/DOCUMENTATION.md).
+- **Recall** uses the current input, goal and related matters as separate search views. Bot memory can use text and independently indexed content and applicability. A configured decision model can select additional candidates within the preparation budget.
+- **Organization** listens for context publication, conversation changes, inactivity and sleep. A background job classifies existing understandings against the original conversation and writes a new version where needed. User edits are reviewed against the user's own words before automation may change them.
+- **Automatic organization** runs when conversation history is compacted. Ask the Bot to remember, revise, archive, or forget something immediately through its memory tool.
+- **Forgetting** deletes the understanding and its version history. The original chat stays readable. Archived understandings are restored in place from the memory page.
+
+- **Conversation memory settings** choose whether a Bot conversation reads and writes shared memory. A private conversation keeps its own memory across compaction. Group settings apply to each Bot's private conversation.
+- **Memory panel** shows original paragraph pointers, revisions, archived understandings, review conflicts and organization history. Forgetting lets the user choose original messages to exclude from future context and rebuilds affected summaries.
+- Details are in [memory ownership and Bot organization](../packages/web/application-host/lib/memory/DOCUMENTATION.md).
 
 ## UI Projections & Companion
 

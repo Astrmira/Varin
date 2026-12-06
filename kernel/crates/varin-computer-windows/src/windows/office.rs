@@ -270,6 +270,8 @@ fn output_type(family: &str, extension: &str) -> Option<i32> {
         ("xlsx", "csv") => 6,
         ("xlsx", "ods") => 60,
         ("pptx", "pptx") => 24,
+        ("pptx", "pptm") => 25,
+        ("pptx", "potm") => 27,
         ("pptx", "ppt") => 1,
         ("pptx", "pdf") => 32,
         ("pptx", "odp") => 35,
@@ -1061,7 +1063,7 @@ mod tests {
     };
 
     #[test]
-    fn uses_the_requested_word_and_excel_macro_or_template_format() {
+    fn uses_the_requested_macro_or_template_format() {
         for (family, extension, expected) in [
             ("docx", "docm", 13),
             ("docx", "dotx", 14),
@@ -1069,6 +1071,8 @@ mod tests {
             ("xlsx", "xlsm", 52),
             ("xlsx", "xltx", 54),
             ("xlsx", "xltm", 53),
+            ("pptx", "pptm", 25),
+            ("pptx", "potm", 27),
         ] {
             assert_eq!(output_type(family, extension), Some(expected));
         }

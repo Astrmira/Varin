@@ -302,7 +302,7 @@ fn bot_scope_waits_for_real_provider_and_operation_workers_then_preserves_unknow
         ..request
     };
     assert_eq!(
-        db.resume_bot_scope(&request).unwrap().blocked_run_ids,
+        db.resume_bot_scope(&request, &Default::default()).unwrap().blocked_run_ids,
         vec![run]
     );
 }

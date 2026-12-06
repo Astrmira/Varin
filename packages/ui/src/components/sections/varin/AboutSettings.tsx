@@ -15,6 +15,7 @@ import { usePreferencesStore } from '@/stores/usePreferencesStore';
 import { InstanceServiceUrls } from './InstanceServiceUrls';
 import {
   SettingsCheckboxRow,
+  SettingsInset,
   SettingsSection,
   SETTINGS_BRAND_TITLE_CLASS,
   SETTINGS_FIELD_LABEL_CLASS,
@@ -24,8 +25,6 @@ const GITHUB_URL = 'https://github.com/Astrmira/Varin';
 const LICENSE_URL = `${GITHUB_URL}/blob/main/LICENSE`;
 const CONTACT_EMAIL = 'varin@astrmira.com';
 
-const MIN_CHECKING_DURATION = 800; // ms
-
 type AboutSettingsProps = {
   initialUpdateDialogOpen?: boolean;
 };
@@ -33,7 +32,6 @@ type AboutSettingsProps = {
 export const AboutSettings: React.FC<AboutSettingsProps> = ({ initialUpdateDialogOpen = false }) => {
   const { t } = useI18n();
   const [updateDialogOpen, setUpdateDialogOpen] = React.useState(initialUpdateDialogOpen);
-  const [showChecking, setShowChecking] = React.useState(false);
   const [varinVersion, setVarinVersion] = React.useState<string | null>(null);
   const updateStore = useUpdateStore(useShallow((s) => ({
     info: s.info,
@@ -43,6 +41,7 @@ export const AboutSettings: React.FC<AboutSettingsProps> = ({ initialUpdateDialo
     downloading: s.downloading,
     downloaded: s.downloaded,
     restarting: s.restarting,
+    preparing: s.preparing,
     progress: s.progress,
     runtimeType: s.runtimeType,
     lastChecked: s.lastChecked,
@@ -62,6 +61,12 @@ export const AboutSettings: React.FC<AboutSettingsProps> = ({ initialUpdateDialo
     let cancelled = false;
 
     const loadVarinVersion = async () => {
+      const nativeVersion = await getDesktopAppVersion();
+      if (cancelled) return;
+      if (nativeVersion) {
+        setVarinVersion(nativeVersion);
+        return;
+      }
       try {
         const response = await runtimeFetch('/api/system/info', {
           method: 'GET',
@@ -75,8 +80,7 @@ export const AboutSettings: React.FC<AboutSettingsProps> = ({ initialUpdateDialo
         if (!version) throw new Error('System info did not include a version');
         if (!cancelled) setVarinVersion(version);
       } catch {
-        const nativeVersion = await getDesktopAppVersion();
-        if (!cancelled) setVarinVersion(nativeVersion);
+        // The update check also provides the current version.
       }
     };
 
@@ -87,14 +91,13 @@ export const AboutSettings: React.FC<AboutSettingsProps> = ({ initialUpdateDialo
     };
   }, []);
 
-  // Only a user-initiated check should produce the "latest version" toast.
-  // Background polling uses the same store and must remain quiet.
-  const didInitiateManualCheck = React.useRef(false);
-
+  const { checkForUpdates } = updateStore;
   const handleCheckForUpdates = React.useCallback(() => {
-    didInitiateManualCheck.current = true;
-    void updateStore.checkForUpdates();
-  }, [updateStore]);
+    void checkForUpdates().then(() => {
+      const { available, error, lastChecked } = useUpdateStore.getState();
+      if (lastChecked && !available && !error) toast.success(t('settings.varin.about.toast.latestVersion'));
+    });
+  }, [t, checkForUpdates]);
 
   const handleAutoUpdateChecksChange = React.useCallback((enabled: boolean) => {
     setAutoUpdateChecksEnabled(enabled);
@@ -104,24 +107,7 @@ export const AboutSettings: React.FC<AboutSettingsProps> = ({ initialUpdateDialo
     }
   }, [setAutoUpdateChecksEnabled, updateStore]);
 
-  // Ensure minimum visible duration for checking animation
-  React.useEffect(() => {
-    if (updateStore.checking) {
-      setShowChecking(true);
-    } else if (showChecking) {
-      const timer = setTimeout(() => {
-        setShowChecking(false);
-        // Show toast if check completed with no update available
-        if (didInitiateManualCheck.current && !updateStore.available && !updateStore.error) {
-          toast.success(t('settings.varin.about.toast.latestVersion'));
-        }
-        didInitiateManualCheck.current = false;
-      }, MIN_CHECKING_DURATION);
-      return () => clearTimeout(timer);
-    }
-  }, [t, updateStore.checking, showChecking, updateStore.available, updateStore.error]);
-
-  const isChecking = updateStore.checking || showChecking;
+  const isChecking = updateStore.checking;
 
   if (isMobile) {
     return (
@@ -132,7 +118,7 @@ export const AboutSettings: React.FC<AboutSettingsProps> = ({ initialUpdateDialo
           <div className="mt-2 space-y-1 typography-ui text-muted-foreground">
             <p>{t('aboutDialog.versionLabel', { version: currentVersion })}</p>
           </div>
-          <InstanceServiceUrls />
+          <InstanceServiceUrls centered />
         </div>
 
         <div className="flex justify-center">
@@ -223,6 +209,8 @@ export const AboutSettings: React.FC<AboutSettingsProps> = ({ initialUpdateDialo
           downloading={updateStore.downloading}
           downloaded={updateStore.downloaded}
           restarting={updateStore.restarting}
+          preparing={updateStore.preparing}
+          checking={updateStore.checking}
           progress={updateStore.progress}
           error={updateStore.error}
           onDownload={updateStore.downloadUpdate}
@@ -280,7 +268,7 @@ export const AboutSettings: React.FC<AboutSettingsProps> = ({ initialUpdateDialo
             <Button size="sm"
               variant="outline"
               onClick={handleCheckForUpdates}
-              disabled={updateStore.checking}
+              disabled={isChecking || updateStore.downloading || updateStore.restarting}
             >
               {t('settings.varin.about.actions.checkForUpdates')}
             </Button>
@@ -303,9 +291,9 @@ export const AboutSettings: React.FC<AboutSettingsProps> = ({ initialUpdateDialo
           />
         </div>
 
-        <div className="flex flex-col gap-2 border-b border-border/40 px-4 py-3 @xl:flex-row @xl:items-center @xl:justify-between">
+        <SettingsInset className="border-b border-border/40">
           <InstanceServiceUrls />
-        </div>
+        </SettingsInset>
 
         <div className="flex flex-wrap items-center gap-x-4 gap-y-2 px-4 py-4">
           <a
@@ -346,6 +334,8 @@ export const AboutSettings: React.FC<AboutSettingsProps> = ({ initialUpdateDialo
         downloading={updateStore.downloading}
         downloaded={updateStore.downloaded}
         restarting={updateStore.restarting}
+        preparing={updateStore.preparing}
+        checking={updateStore.checking}
         progress={updateStore.progress}
         error={updateStore.error}
         onDownload={updateStore.downloadUpdate}

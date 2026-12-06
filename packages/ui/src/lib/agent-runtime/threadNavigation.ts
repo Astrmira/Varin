@@ -68,6 +68,7 @@ export async function openThreadFromNavigation(target: { threadId: string; branc
 export interface NewConversationTarget {
   directory?: string | null; projectId?: string; organization?: ConversationOrganizationPlacement;
   sourceSelection?: DraftSourceSelection; botId?: string;
+  botMemory?: import('@varin/application-client').BotConversationMemorySettings;
   /** Set only for a worktree returned by the original project Git owner.
    * Retains model/project metadata, not filesystem authority. */
   worktreeProject?: boolean;
@@ -105,6 +106,7 @@ export async function startThreadFromNavigation(target: NewConversationTarget = 
     ...(sourceSelection ? { sourceSelection: structuredClone(sourceSelection) } : {}),
     ...(organization ? { organization: { ...organization } } : {}),
     ...(projectDefaultsApply ? { projectId: project.id } : {}), ...(target.botId ? { botId: target.botId } : {}),
+    ...(target.botMemory ? { botMemory: target.botMemory } : {}),
   });
   if (path && !remote) useDirectoryStore.getState().setDirectory(path);
   useUIStore.getState().setActiveMainTab('chat');

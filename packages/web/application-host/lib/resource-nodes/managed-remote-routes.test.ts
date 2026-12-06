@@ -88,7 +88,9 @@ it('carries a large Office edit plan in the body and keeps the exact template an
   const app = express(); app.use(express.json());
   const office = { convert: async (bytes, source, format, _signal, edits) => {
     expect(bytes).toEqual(original);
-    expect(source).toBe('xltm'); expect(format).toBe('xlsm'); expect(edits).toEqual(plan);
+    expect(format).toBe('xlsm');
+    expect(source).toBe(edits?.length ? 'xltm' : 'xls');
+    expect(edits).toEqual(source === 'xltm' ? plan : []);
     return { bytes: Buffer.from('updated workbook'), format, engine: { name: 'Fixture', version: '1' }, recalculated: true };
   } } satisfies Pick<OfficeRenderer, 'convert'>;
   registerManagedRemoteRoutes(app, {
@@ -109,5 +111,10 @@ it('carries a large Office edit plan in the body and keeps the exact template an
     expect(result.headers.get('x-varin-office-format')).toBe('xlsm');
     expect(result.headers.get('x-varin-office-edits-applied')).toBe(String(plan.length));
     expect(await result.text()).toBe('updated workbook');
+    const convertLegacy = await fetch(endpoint, { method: 'POST', body: new Uint8Array(original),
+      headers: { 'content-type':'application/octet-stream', 'x-varin-office-source':'xls', 'x-varin-office-format':'xlsm' } });
+    expect(convertLegacy.status).toBe(200);
+    expect(convertLegacy.headers.get('x-varin-office-format')).toBe('xlsm');
+    expect(await convertLegacy.text()).toBe('updated workbook');
   } finally { server.closeAllConnections(); await new Promise<void>(resolve => server.close(() => resolve())); }
 });

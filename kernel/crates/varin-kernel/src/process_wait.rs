@@ -54,7 +54,7 @@ pub(crate) fn builtin_schemas(
 pub(crate) fn schemas(mut tools: Vec<ToolSchema>) -> Vec<ToolSchema> {
     tools.retain(|tool| tool.name != WAIT_TOOL && tool.name != STOP_TOOL);
     if tools.iter().any(|tool| tool.name == "process_inspect") {
-        tools.push(ToolSchema { requirements: None, description: "Wait durably for an original managed process. Use the processId returned by process_spawn or the environmentId returned by script_open. Script environments remain bound to their original Run. This parks model execution until an observed terminal fact; cancelling this observation does not stop the process. Read output separately with process_read.".into(), output_schema: None, metadata: None, name: WAIT_TOOL.into(), version: "1".into(), schema: json!({"type":"object",
+        tools.push(ToolSchema { requirements: None, description: "Wait until a process started with process_spawn, or a script environment opened with script_open in this run, exits. This turn pauses until then; cancelling the wait leaves the process running. Read its output with process_read.".into(), output_schema: None, metadata: None, name: WAIT_TOOL.into(), version: "1".into(), schema: json!({"type":"object",
             "properties":{"processId":{"type":"string","minLength":1}}, "required":["processId"], "additionalProperties":false
         }) });
     }

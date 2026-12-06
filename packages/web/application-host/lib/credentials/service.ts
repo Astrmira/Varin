@@ -108,13 +108,18 @@ export class HostCredentialService<P extends OAuthRefreshProvider = OAuthRefresh
    * publish a credential. Once the mutation is admitted, cancellation does not roll back its write.
    */
   async replace(value: AccountCredential['value'], reference: string, expectedAccount: string | undefined,
-    assertCommit?: () => void) {
+    assertCommit?: () => void, preserveSameKey = false) {
     if (!reference || !validValue(value)) return this.invalid('credential-invalid', 'Enter a credential');
-    const record: AccountCredential = { version: 1, account: randomUUID(), generation: 1, value: structuredClone(value) };
+    let record!: AccountCredential;
     await this.store.modify(reference, raw => {
       assertCommit?.();
       const current = raw === null ? undefined : this.#decodeRecord(raw);
       if (current?.account !== expectedAccount) return this.invalid('credential-scope-changed', 'The account changed during sign-in');
+      if (preserveSameKey && current?.value.kind === 'api-key' && value.kind === 'api-key' && current.value.key === value.key) {
+        record = current;
+        return raw;
+      }
+      record = { version: 1, account: randomUUID(), generation: 1, value: structuredClone(value) };
       return JSON.stringify(record);
     });
     return record;

@@ -425,13 +425,19 @@
  * with fills, layered over it.
  */
 .wb-lattice {
-  --wb-lattice-tint: color-mix(in srgb, var(--sidebar, var(--background)) 58%, var(--background));
+  --wb-lattice-tint: var(--sidebar, var(--background, #151313));
   --wb-lattice-fill: linear-gradient(var(--wb-lattice-tint), var(--wb-lattice-tint)) var(--splash-background, var(--background, #151313));
+  --wb-lattice-seam-opacity: 0.06;
   position: absolute;
   inset: 0;
   overflow: hidden;
   contain: layout paint style;
   pointer-events: none;
+}
+@supports (color: color-mix(in srgb, white 58%, black)) {
+  .wb-lattice {
+    --wb-lattice-tint: color-mix(in srgb, var(--sidebar, var(--background)) 58%, var(--background));
+  }
 }
 .wb-lattice-field {
   position: absolute;
@@ -441,11 +447,17 @@
   align-content: start;
 }
 .wb-lattice-field > i {
+  position: relative;
   display: block;
   background: var(--wb-lattice-fill);
-  /* A faint seam between cells, so the closed cover still reads as a lattice. */
-  box-shadow: inset 0 0 0 .5px color-mix(in srgb, var(--foreground) 6%, transparent);
   transform: scale(0);
+}
+.wb-lattice-field > i::after {
+  content: '';
+  position: absolute;
+  inset: 0;
+  box-shadow: inset 0 0 0 .5px var(--foreground);
+  opacity: var(--wb-lattice-seam-opacity);
 }
 .wb-lattice[data-state="closed"] .wb-lattice-field > i { transform: scale(1.03); }
 .wb-lattice-sheet {

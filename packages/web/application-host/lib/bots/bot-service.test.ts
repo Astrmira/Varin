@@ -45,6 +45,7 @@ const setup = async () => {
     planMachines: vi.fn<BotLifecycleRuntime['planMachines']>(async () => []),
     stop: vi.fn<BotLifecycleRuntime['stop']>(async () => {}), stopScope: vi.fn(async () => {}),
     machine: vi.fn<BotLifecycleRuntime['machine']>(async (_bot, machine, waking) => ({ ...machine, state: waking ? 'ready' : 'stopped' })),
+    resumeScope: vi.fn<BotLifecycleRuntime['resumeScope']>(async () => ({ resumedRunIds: [], blockedRunIds: [] })),
     resume: vi.fn<BotLifecycleRuntime['resume']>(async () => {}), awakened: vi.fn(async () => {}),
     prepareWake: vi.fn(async () => {}),
   };
@@ -195,6 +196,39 @@ it('recovers archived Bot deletion after restart', async () => {
   expect(removeData).toHaveBeenCalledTimes(2);
 });
 
+it('joins a recovered deletion when manual retry arrives during cleanup', async () => {
+  const { service, recreate, removeData, onDeleted } = await setup();
+  const bot = await service.create();
+  removeData.mockRejectedValueOnce(new Error('Storage offline'));
+  await service.remove(bot.id);
+  await vi.waitFor(async () => expect((await service.get(bot.id))?.deletion?.error).toBe('Storage offline'));
+  await service.dispose();
+
+  const recovered = recreate();
+  let started!: (revision: number) => void;
+  let finish!: () => void;
+  const revisionAtStart = new Promise<number>(resolve => { started = resolve; });
+  const waitForRetry = new Promise<void>(resolve => { finish = resolve; });
+  removeData.mockImplementationOnce(async deleting => {
+    started(deleting.revision);
+    await waitForRetry;
+    expect((await recovered.executionGate(bot.id)).profileRevision).toBe(deleting.revision);
+  });
+  await recovered.reconcile();
+  const revision = await revisionAtStart;
+  try {
+    const snapshots = await Promise.all([recovered.retry(bot.id), recovered.remove(bot.id)]);
+    for (const snapshot of snapshots) {
+      expect(snapshot).toMatchObject({ revision, deletion: { error: null } });
+    }
+  } finally {
+    finish();
+  }
+  await vi.waitFor(async () => expect(await recovered.get(bot.id)).toBeNull());
+  expect(removeData).toHaveBeenCalledTimes(2);
+  expect(onDeleted).toHaveBeenCalledExactlyOnceWith(bot.id);
+});
+
 it('allocates a stable native entry before materialization and uses it for every open', async () => {
   const { service, ensureEntry, listWork } = await setup();
   const bot = await service.create();
@@ -253,6 +287,39 @@ it('recovers an unfinished VM shutdown after restart and only wakes work after t
   await recovered.wake(bot.id);
   await vi.waitFor(async () => expect((await recovered.get(bot.id))?.activity?.state).toBe('awake'));
   expect(lifecycle.resume).toHaveBeenCalledTimes(1);
+});
+
+it('recovers a previously stuck wake and resumes the other tasks while an original effect is unresolved', async () => {
+  const { service, recreate, records, lifecycle } = await setup();
+  const bot = await service.create();
+  lifecycle.planWork.mockResolvedValue(['waiting', 'ready'].map(threadId => ({
+    runtime: 'agent', threadId, branchId: `branch-${threadId}`, runId: `run-${threadId}`,
+    resume: true, stopped: false, resumed: false,
+  })));
+  await service.sleep(bot.id);
+  await vi.waitFor(async () => expect((await service.get(bot.id))?.activity?.state).toBe('asleep'));
+  await service.dispose();
+  const record = records.get(`bot.profile:${bot.id}`)!;
+  const profile = JSON.parse(record.payloadJson);
+  Object.assign(profile.activity, { state: 'wake-failed', readyToResume: true, error: 'Original effect unresolved' });
+  records.set(record.recordId, { ...record, payloadJson: JSON.stringify(profile) });
+
+  lifecycle.resumeScope.mockResolvedValue({ blockedRunIds: ['run-waiting'], resumedRunIds: ['run-ready'] });
+  const recovered = recreate();
+  await recovered.reconcile();
+  await vi.waitFor(async () => {
+    const activity = (await recovered.get(bot.id))?.activity;
+    expect(activity?.state).toBe('awake');
+    expect(activity?.work.map(work => work.resumed)).toEqual([false, true]);
+  });
+  expect(await recovered.canExecute(bot.id)).toBe(true);
+  expect(lifecycle.resume.mock.calls.map(([, work]) => work.runId)).toEqual(['run-ready']);
+
+  lifecycle.resumeScope.mockResolvedValue({ blockedRunIds: [], resumedRunIds: ['run-waiting'] });
+  await recovered.retry(bot.id);
+  await vi.waitFor(async () => expect((await recovered.get(bot.id))?.activity?.work.every(work => work.resumed)).toBe(true));
+  expect(lifecycle.resume.mock.calls.map(([, work]) => work.runId)).toEqual(['run-ready', 'run-waiting']);
+  expect(lifecycle.prepareWake).toHaveBeenCalledOnce();
 });
 
 it('resolves a sleeping native entry without opening admission and applies profile through the native owner', async () => {

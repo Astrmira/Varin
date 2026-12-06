@@ -3,12 +3,13 @@ import { request } from 'node:http';
 import type { ComputerPlatform, SourceResourceOwner } from '@varin/protocol';
 import { waitWithSignal } from '../cancellation.js';
 import { readDeploymentJson, type DeploymentPolicy } from './policy.js';
+import type { HostObservability } from '../lifecycle/host-observability.js';
 
-export async function deploymentResourceProvider(options: NonNullable<DeploymentPolicy['resourceProvider']>, dataDir: string) {
+export async function deploymentResourceProvider(options: NonNullable<DeploymentPolicy['resourceProvider']>, dataDir: string, observability?: HostObservability) {
   const credentials = await readDeploymentJson(options.credentialFile, dataDir, 'resourceProvider.credentialFile');
   const bearer = credentials && typeof credentials === 'object' && 'token' in credentials ? credentials.token : null;
   if (typeof bearer !== 'string' || !bearer || /\s/u.test(bearer)) throw new Error('resourceProvider.credentialFile must contain a token');
-  return createSocketResourceProvider({ ...options, bearer });
+  return createSocketResourceProvider({ ...options, bearer, ...(observability && { observability }) });
 }
 
 export interface ProviderResource {
@@ -141,7 +142,7 @@ function parseLease(value: unknown, expected: Omit<ProviderLeaseIdentity, 'gener
     ...(expected.extensionId && { extensionId: expected.extensionId }), endpoint: endpoint.href, bearer: text(entry.bearer), expiresAt: entry.expiresAt };
 }
 
-export function createSocketResourceProvider(options: { id: string; socketPath: string; bearer: string }): ResourceProvider {
+export function createSocketResourceProvider(options: { id: string; socketPath: string; bearer: string; observability?: HostObservability }): ResourceProvider {
   const exchange = (action: string, payload: unknown, signal?: AbortSignal): Promise<unknown> => new Promise((resolve, reject) => {
     const body = JSON.stringify(payload);
     const req = request({ socketPath: options.socketPath, path: `/v1/resources/${action}`, method: 'POST', signal,
@@ -164,7 +165,18 @@ export function createSocketResourceProvider(options: { id: string; socketPath: 
   return {
     id: options.id,
     async describe(signal) { return parseProviderResources(await exchange('describe', {}, signal)); },
-    async acquire(input, signal) { return parseLease(await exchange('acquire', input, signal), input); },
+    async acquire(input, signal) {
+      const startedAt = options.observability ? performance.now() : 0;
+      try {
+        const lease = parseLease(await exchange('acquire', input, signal), input);
+        options.observability?.record('resource_acquire', 'lease', 'success', startedAt);
+        return lease;
+      } catch (error) {
+        options.observability?.record('resource_acquire', 'lease', signal?.aborted ? 'cancelled' : 'failed', startedAt,
+          signal?.aborted ? undefined : 'provider_unavailable_or_invalid');
+        throw error;
+      }
+    },
     async renew(input, signal) { return parseLease(await exchange('renew', input, signal), input); },
     async release(input) { await exchange('release', input); },
     async status(resourceId, signal) {

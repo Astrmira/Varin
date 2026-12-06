@@ -248,7 +248,9 @@ it('run.start reaches a local HTTP provider and continues durable assistant hist
   expect((await f.runtimeClient.startRun(receipt.run_id)).runId).toBe(receipt.run_id);
   await expect.poll(async () => (await f.runtimeClient.run(receipt.run_id)).state, { timeout: 8_000 }).toBe('completed');
   expect(provider.requests).toHaveLength(1);
-  expect(provider.requests[0]).toMatchObject({ model: 'local-test-model', stream: true, input: [{ role: 'user', content: 'local user input' }] });
+  expect(provider.requests[0]).toMatchObject({ model: 'local-test-model', stream: true });
+  expect((provider.requests[0]!.input as Array<{ role: string }>).filter(item => item.role !== 'system'))
+    .toEqual([{ role: 'user', content: 'local user input' }]);
   const history = await f.runtimeClient.history('model-branch');
   expect(history.some(item => item.source === 'assistant' && JSON.stringify(item.content).includes('HTTP result'))).toBe(true);
   await expect(f.runtimeClient.startRun(receipt.run_id)).rejects.toThrow();
@@ -277,6 +279,48 @@ it('run.cancel interrupts an active local HTTP stream and leaves control usable'
   await expect.poll(async () => (await f.runtimeClient.run(receipt.run_id)).state, { timeout: 8_000 }).toBe('cancelled');
   expect(provider.requests).toHaveLength(1);
   expect((await f.runtimeClient.status()).epoch).toBeGreaterThan(0);
+}, 30_000);
+
+it('requests one correction when the model service rejects tool generation', async () => {
+  const f = await fixture();
+  let attempt = 0;
+  const provider = await localProvider((_body, response) => {
+    if (++attempt === 1) {
+      response.writeHead(400, { 'content-type': 'application/json' });
+      response.end(JSON.stringify({ error: {
+        code: 'tool_use_failed',
+        failed_generation: 'raw generated body must stay private',
+      } }));
+      return;
+    }
+    completeLocalResponse(response, 'corrected-answer', 'Correction worked');
+  });
+  await f.runtimeClient.createThread('correction-thread', 'correction-branch');
+  const run = await f.runtimeClient.submit({
+    key: 'correction-input', threadId: 'correction-thread', branchId: 'correction-branch',
+    expectedHead: null, input: { text: 'complete the test' }, configuration: provider.configuration,
+  });
+  await f.runtimeClient.startRun(run.run_id);
+  await expect.poll(async () => (await f.runtimeClient.run(run.run_id)).state, { timeout: 8_000 }).toBe('completed');
+  expect(provider.requests).toHaveLength(2);
+  expect(JSON.stringify(provider.requests[1])).toContain('The model service did not accept the response you gave at this point');
+  expect(JSON.stringify(provider.requests[1])).toContain('Send the calls again');
+  expect(JSON.stringify(provider.requests[1])).not.toContain('raw generated body must stay private');
+  const history = await f.runtimeClient.history('correction-branch');
+  expect(JSON.stringify(history)).toContain('Correction worked');
+  expect(history.some(item => item.source === 'environment' &&
+    JSON.stringify(item).includes('The model service did not accept the response you gave at this point'))).toBe(true);
+  expect(JSON.stringify(history)).not.toContain('Send the calls again');
+  const next = await f.runtimeClient.submit({
+    key: 'correction-followup', threadId: 'correction-thread', branchId: 'correction-branch',
+    expectedHead: history.at(-1)!.id, input: { text: 'follow up' }, configuration: provider.configuration,
+  });
+  await f.runtimeClient.startRun(next.run_id);
+  await expect.poll(async () => (await f.runtimeClient.run(next.run_id)).state, { timeout: 8_000 }).toBe('completed');
+  expect(provider.requests).toHaveLength(3);
+  const followup = JSON.stringify(provider.requests[2]);
+  expect(followup).toContain('The model service did not accept the response you gave at this point');
+  expect(followup).not.toContain('Send the calls again');
 }, 30_000);
 
 it.each([false,true])('model choice preserves the dispatched exchange and never falls back after preparation failure (invalid=%s)',async invalid=>{
@@ -819,8 +863,8 @@ it('file write and edit preserve conflict receipts and round-trip through the re
     else if (turn === 2) {
       firstRef = last?.content?.ref ?? '';
       expect(firstRef).toMatch(/^file:/);
-      toolResponse(response, 'file_write', { ref: firstRef, content: 'alpha\nbeta\n' }, turn);
-    } else if (turn === 3) toolResponse(response, 'file_edit', { ref: last?.content?.ref, edits: [{ oldText: 'beta', newText: 'gamma' }] }, turn);
+      toolResponse(response, 'file_write', { path: 'source.txt', content: 'alpha\nbeta\n' }, turn);
+    } else if (turn === 3) toolResponse(response, 'file_edit', { path: 'source.txt', edits: [{ oldText: 'beta', newText: 'gamma' }] }, turn);
     else if (turn === 4 || turn === 6) toolResponse(response, 'file_read', { path: 'source.txt' }, turn);
     else if (turn === 5) toolResponse(response, 'file_write', { ref: firstRef, content: 'must not overwrite newer text' }, turn);
     else completeLocalResponse(response, 'mutation-answer', 'mutation fixture finished');
@@ -884,7 +928,14 @@ it('file write and edit preserve conflict receipts and round-trip through the re
   expect(restored.operation).toMatchObject({ status: 'applied', appliedPaths: ['source.txt'] });
   expect(await fs.readFile(path.join(workspace, 'source.txt'), 'utf8')).toBe('original text\n');
   expect((await service({ conversation, sourceRunId: point.sourceRunId, action: 'operation', operationId: 'panel-restore' })).operation).toMatchObject({ status: 'applied' });
-  expect((await service({ conversation, sourceRunId: point.sourceRunId, action: 'undo', operationId: 'panel-restore', requestId: 'panel-undo' })).operation).toMatchObject({ status: 'applied' });
+  const undo = await service({ conversation, sourceRunId: point.sourceRunId, action: 'undo', operationId: 'panel-restore', requestId: 'panel-undo' });
+  // Check the original receipt if the filesystem effect needs reconciliation.
+  const undone = undo.operation?.status === 'pending'
+    ? (await service({ conversation, sourceRunId: point.sourceRunId, action: 'operation', operationId: 'panel-undo' })).operation
+    : undo.operation;
+  expect(undone, JSON.stringify({ initial: undo.operation?.files, final: undone?.files })).toMatchObject({
+    operationId: 'panel-undo', status: 'applied', appliedPaths: ['source.txt'],
+  });
   expect(await fs.readFile(path.join(workspace, 'source.txt'), 'utf8')).toBe('alpha\ngamma\n');
   const restoredHistory = await service({ conversation, action: 'history' });
   expect(restoredHistory.failures).toBeUndefined();

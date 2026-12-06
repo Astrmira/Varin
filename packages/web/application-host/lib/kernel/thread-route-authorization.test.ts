@@ -96,6 +96,8 @@ describe('HTTP routes authorize the actual resources they consume', () => {
       ['media/read', { holder: { kind: 'family', threadId: 'bob:thread' } }],
       ['media/read', { holder: { kind: 'input', inputId: 'bob:input' } }],
       ['media/read', { holder: { kind: 'operation', operationId: 'bob:operation' } }],
+      ['media/content', { representation: 'preview', holder: { kind: 'family', threadId: 'bob:thread' } }],
+      ['media/content', { representation: 'original', holder: { kind: 'operation', operationId: 'bob:operation' } }],
       ['followup/register', { trigger: { kind: 'all', sources: [{ kind: 'job_stopped', operationId: 'bob:operation' }] } }],
       ['followup/arrangement/put', { arrangement: { threadId: 'bob:thread' } }],
       ['followup/arrangement/put', { arrangement: { threadId: 'alice:thread', sourceRunId: 'bob:run' } }],
@@ -117,6 +119,7 @@ describe('HTTP routes authorize the actual resources they consume', () => {
   it('protects attachment query identities and interactive observations', async () => {
     const { app, acted } = setup();
     expect((await request(app).get('/api/threads/attachments/read').set('Authorization', 'alice').query({ ...identity, threadId: 'bob:thread', ref: 'attachment' })).status).toBe(403);
+    expect((await request(app).get('/api/threads/attachments/preview').set('Authorization', 'alice').query({ ...identity, threadId: 'bob:thread', ref: 'attachment' })).status).toBe(403);
     expect((await request(app).post('/api/threads/attachments/upload').set('Authorization', 'alice').query({ ...identity, threadId: 'bob:thread' }).set('Content-Type', 'application/octet-stream').send(Buffer.from('bytes'))).status).toBe(403);
     expect((await request(app).get('/api/interactive-ui/view/observe').set('Authorization', 'alice').query({ threadId: 'bob:thread', branchId: 'branch' })).status).toBe(403);
     expect(acted).not.toHaveBeenCalled();

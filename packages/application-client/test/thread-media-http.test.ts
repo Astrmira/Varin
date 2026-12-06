@@ -9,20 +9,33 @@ import { switchRuntimeEndpoint } from '../src/transport/runtime-switch.js';
 const media: StoredMedia = { media_type: 'image/png', content_ref: { content_object: 'sha256-original-image' }, source: { kind: 'operation', operation_id: 'capture' } };
 const scope = { runtime: 'agent' as const, threadId: 'thread', branchId: 'branch', holder: { kind: 'history' as const, itemId: 'item' }, partIndex: 2 };
 const chunk = (index: number): MediaReadChunk => ({ media, partIndex: 2, chunkIndex: index, chunkCount: 2, totalBytes: 5, bytesBase64: index === 0 ? 'AQID' : 'BAU=' });
+const originalBytes = Uint8Array.of(1, 2, 3, 4, 5);
+const originalHeaders = { 'Content-Type': 'application/octet-stream' };
 
-it('reads original holder chunks through the real HTTP client and preserves queued edit image semantics', async () => {
+it('reads original media as binary, falls back to holder chunks on older Hosts, and preserves queued edit image semantics', async () => {
   const original = globalThis.fetch;
   const calls: Array<{ path: string; body: Record<string, unknown>; signal: AbortSignal | null | undefined }> = [];
+  let binaryAvailable = true;
   globalThis.fetch = async (url, init) => {
     const body = JSON.parse(String(init?.body)) as Record<string, unknown>;
     calls.push({ path: String(url), body, signal: init?.signal });
+    if (String(url).endsWith('media/content')) return binaryAvailable
+      ? new Response(originalBytes, { headers: originalHeaders }) : new Response(null, { status: 404 });
     return Response.json(String(url).endsWith('media/read') ? chunk(body.chunkIndex as number) : {});
   };
   try {
     const api = createThreadsHttpAPI();
-    assert.deepEqual(await readThreadMedia(api, scope, media), Uint8Array.of(1, 2, 3, 4, 5));
-    assert.equal(calls.length, 2);
-    for (const [index, call] of calls.entries()) {
+    assert.deepEqual(await readThreadMedia(api, scope, media), originalBytes);
+    assert.equal(calls.length, 1);
+    assert.equal(calls[0]!.path, '/api/threads/media/content');
+    assert.deepEqual(calls[0]!.body, { ...scope, representation: 'original', expectedContentRef: media.content_ref.content_object });
+    assert.ok(calls[0]!.signal instanceof AbortSignal);
+
+    binaryAvailable = false;
+    assert.deepEqual(await readThreadMedia(api, scope, media), originalBytes);
+    assert.equal(calls.length, 4);
+    assert.equal(calls[1]!.path, '/api/threads/media/content');
+    for (const [index, call] of calls.slice(2).entries()) {
       assert.equal(call.path, '/api/threads/media/read');
       assert.deepEqual(call.body, { ...scope, chunkIndex: index, expectedContentRef: media.content_ref.content_object });
       assert.ok(call.signal instanceof AbortSignal);
@@ -30,9 +43,10 @@ it('reads original holder chunks through the real HTTP client and preserves queu
     await api.editInput('input', 4, 'keep images');
     await api.editInput('input', 4, 'remove images', []);
     await api.editInput('input', 4, 'replace images', [{ mimeType: 'image/png', data: 'AQID' }]);
-    assert.equal(Object.hasOwn(calls[2]!.body, 'images'), false);
-    assert.deepEqual(calls[3]!.body.images, []);
-    assert.deepEqual(calls[4]!.body.images, [{ mimeType: 'image/png', data: 'AQID' }]);
+    const [keep, remove, replace] = calls.slice(4);
+    assert.equal(Object.hasOwn(keep!.body, 'images'), false);
+    assert.deepEqual(remove!.body.images, []);
+    assert.deepEqual(replace!.body.images, [{ mimeType: 'image/png', data: 'AQID' }]);
   } finally { globalThis.fetch = original; }
 });
 
@@ -67,24 +81,38 @@ it('does not transmit image-editor originals or undo history on any image input 
 
 it('preserves the Host failure and rejects a late response after cancellation or endpoint replacement', async () => {
   const original = globalThis.fetch;
-  let release!: (value: unknown) => void;
   globalThis.fetch = async () => Response.json({ code: 'media-holder-stale' }, { status: 409 });
   try {
     const api = createThreadsHttpAPI();
     await assert.rejects(readThreadMedia(api, scope, media), error => error instanceof ThreadRequestError && error.code === 'media-holder-stale');
     let requests = 0;
-    globalThis.fetch = async url => String(url).includes('/auth/') ? Response.json({ token: 'test', expiresAt: Date.now() + 60_000 })
-      : (requests++, { ok: true, json: () => new Promise(resolve => { release = resolve; }) } as Response);
+    const delayOriginal = () => {
+      let begin!: () => void;
+      let release!: () => void;
+      const started = new Promise<void>(resolve => { begin = resolve; });
+      const body = new Promise<Blob>(resolve => { release = () => resolve(new Blob([originalBytes])); });
+      globalThis.fetch = async url => {
+        if (String(url).includes('/auth/')) return Response.json({ token: 'test', expiresAt: Date.now() + 60_000 });
+        assert.ok(String(url).endsWith('/media/content'));
+        requests++;
+        const response = new Response(null, { headers: originalHeaders });
+        response.blob = () => { begin(); return body; };
+        return response;
+      };
+      return { started, release };
+    };
     const controller = new AbortController();
+    const cancelled = delayOriginal();
     const pending = readThreadMedia(api, scope, media, controller.signal);
-    await new Promise(resolve => setImmediate(resolve));
-    controller.abort(); release(chunk(0));
+    await cancelled.started;
+    controller.abort(); cancelled.release();
     await assert.rejects(pending, { name: 'AbortError' });
     assert.equal(requests, 1);
+    const switching = delayOriginal();
     const oldHost = readThreadMedia(api, scope, media);
-    await new Promise(resolve => setImmediate(resolve));
+    await switching.started;
     switchRuntimeEndpoint({ apiBaseUrl: 'http://next-media-host.test', runtimeKey: 'next-media-host' });
-    release(chunk(0));
+    switching.release();
     await assert.rejects(oldHost, error => error instanceof Error && (error.name === 'AbortError' || error.message.includes('Application Host changed')));
     assert.equal(requests, 2);
   } finally { globalThis.fetch = original; }

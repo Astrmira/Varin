@@ -77,6 +77,7 @@ interface UiAuthOptions {
   cookieName?: string;
   getServerId?: () => Promise<string | null>;
   password?: unknown;
+  username?: unknown;
   readSettingsFromDisk?: () => Promise<Record<string, unknown>>;
   requireClientAuth?: boolean;
   issuedClientsOnly?: boolean;
@@ -434,6 +435,7 @@ function persistJwtSecret(secret: string, dataDir: string): Uint8Array {
 export const createUiAuth = ({
   dataDir = resolveVarinDataDir(process),
   password,
+  username,
   cookieName = SESSION_COOKIE_NAME,
   sessionTtlMs = SESSION_TTL_MS,
   readSettingsFromDisk,
@@ -478,6 +480,10 @@ export const createUiAuth = ({
     return res.json({ signedOut: true });
   };
   const normalizedPassword = normalizePassword(password);
+  const requiredUsername = typeof username === 'string' ? username.trim() : '';
+  if (requiredUsername && !normalizedPassword) {
+    throw new Error('VARIN_UI_USERNAME requires VARIN_UI_PASSWORD or --ui-password');
+  }
   let jwtSecret = getOrCreateJwtSecret(dataDir);
   const verifySessionPrincipal = async (token: string | null): Promise<string | null> => {
     if (!token) return null;
@@ -779,7 +785,7 @@ export const createUiAuth = ({
             return res.json({ authenticated: true, disabled: true, scope: 'client',
               ...await browserDeviceStatus(req, clientAuthClientId(clientAuth)) });
           }
-          return res.status(401).json({ authenticated: false, locked: true, clientAuthRequired: true });
+          return res.status(401).json({ authenticated: false, locked: true, clientAuthRequired: true, passwordLogin: false });
         }
         res.json({ authenticated: true, disabled: true });
       },
@@ -980,7 +986,7 @@ export const createUiAuth = ({
       return;
     }
     clearSessionCookie(req, res);
-    res.status(401).json({ authenticated: false, locked: true });
+    res.status(401).json({ authenticated: false, locked: true, passwordLogin: true, usernameRequired: Boolean(requiredUsername) });
   };
   const resolveAuthenticatedSessionToken = async (req: UiAuthRequest,
     options: { allowUrlToken?: boolean } = {}): Promise<string | null> => (await resolveRequestAuth(req, options))?.token ?? null;
@@ -1018,11 +1024,14 @@ export const createUiAuth = ({
     }
 
     const candidate = typeof req.body?.password === 'string' ? req.body.password : '';
-    const principalId = verifyPassword(candidate) ? await principals.ownerId() : null;
+    const suppliedUsername = typeof req.body?.username === 'string' ? req.body.username.trim() : '';
+    const validPassword = verifyPassword(candidate);
+    const principalId = validPassword && (!requiredUsername || suppliedUsername === requiredUsername)
+      ? await principals.ownerId() : null;
     if (!principalId) {
       await recordFailedAttempt(req);
       clearSessionCookie(req, res);
-      res.status(401).json({ error: 'Invalid credentials' });
+      res.status(401).json({ error: 'Invalid credentials', code: 'invalid_credentials' });
       return;
     }
 
@@ -1030,7 +1039,8 @@ export const createUiAuth = ({
 
     const trustDevice = isTrustedDeviceRequest(req.body?.trustDevice);
     const ttlMs = resolveSessionTtlMs(trustDevice);
-    await issueSession(req, res, { trustDevice, principalId });
+    const ingress = getExternalIngress(req);
+    if (!ingress || req.headers.origin === ingress.origin) await issueSession(req, res, { trustDevice, principalId });
     let clientTokenResult = null;
     if (req.body?.issueClientToken === true && typeof clientAuthController?.createClient === 'function') {
       clientTokenResult = await clientAuthController.createClient({

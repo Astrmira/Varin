@@ -31,6 +31,7 @@ export type ServerBootstrapOptions =
     mobilePairingRuntime: MobileDependencies['pairingRuntime'];
     mobilePushRuntime: MobileDependencies['mobilePushRuntime'];
     uiPassword: UiAuthOptions['password'];
+    uiUsername?: UiAuthOptions['username'];
     gatewayOnly?: boolean;
     authenticateInboxReplay?: UiAuthOptions['authenticateInboxReplay'];
     updatesEnabled?: boolean;
@@ -74,6 +75,7 @@ export const createServerBootstrapRuntime = (dependencies: ServerBootstrapDepend
       getHealthSnapshot,
       verboseRequestLogs,
       uiPassword,
+      uiUsername,
       tunnelAuthController,
       remoteClientAuthRuntime,
       clientPairingRuntime,
@@ -115,6 +117,7 @@ export const createServerBootstrapRuntime = (dependencies: ServerBootstrapDepend
 
     const uiAuthController = createUiAuth({
       password: uiPassword,
+      username: uiUsername,
       issuedClientsOnly: options.gatewayOnly === true,
       ...(options.authenticateInboxReplay && { authenticateInboxReplay: options.authenticateInboxReplay }),
       readSettingsFromDisk,

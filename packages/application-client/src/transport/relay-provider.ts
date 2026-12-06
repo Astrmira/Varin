@@ -13,11 +13,14 @@ export interface RelayTunnelFetchClient {
   fetch(input: RequestInfo | URL, init?: RequestInit): Promise<Response>;
 }
 
-export interface RelayRuntimeDescriptor {
+import type { RelayRouteMetadata } from '../relay-directory.js';
+
+export interface RelayRuntimeDescriptor extends RelayRouteMetadata {
   relayUrl: string;
   serverId: string;
   hostEncPubJwk: JsonWebKey;
   grant?: string;
+  relayKind?: 'official' | undefined;
 }
 
 /**

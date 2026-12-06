@@ -1,11 +1,14 @@
 import { expect, it, vi } from 'vitest';
 import { createHash } from 'node:crypto';
-import type { WebSnapshotRef } from '@varin/protocol';
+import { createRequire } from 'node:module';
+import AdmZip from 'adm-zip';
+import { OFFICE_FILE_TYPES, type WebSnapshotRef } from '@varin/protocol';
 import type { WebMaterialStore, WebSnapshotDraft } from '../materials/web-materials.js';
 import type { DocumentReader } from '../materials/document-reading.js';
 import type { OfficeRenderer } from './renderer.js';
 import { createOfficeFile } from './create.js';
 import { createOfficeReader } from './reader.js';
+import { OfficePackage } from './package.js';
 import { readDocumentMaterial } from '../materials/document-material.js';
 import { createMaterialStoreFixture } from '../materials/web-materials.test-helper.js';
 
@@ -71,4 +74,57 @@ it('retains distinct legacy conversions across readers and invalidates a previou
   const other = await reader().load({}, {...context, authority:{...context.authority, threadId:'other'}}, {}, source('first'));
   expect(other.snapshot.snapshotId).not.toBe(upgraded.snapshot.snapshotId);
   expect(convert).toHaveBeenCalledTimes(5);
+});
+
+it('keeps legacy VBA through a normalized snapshot and uses the target format for a new file', async () => {
+  const { utils, write } = createRequire(import.meta.url)('cfb') as typeof import('cfb');
+  const binary = utils.cfb_new();
+  utils.cfb_add(binary, 'Workbook', Buffer.from('Legacy spreadsheet'));
+  utils.cfb_add(binary, '_VBA_PROJECT_CUR/VBA/dir', Buffer.from([1]));
+  const original = write(binary, { type:'buffer' }) as Buffer;
+  const project = utils.cfb_new();
+  utils.cfb_add(project, 'PROJECT', Buffer.from('Name="Fixture"'));
+  utils.cfb_add(project, 'VBA/dir', Buffer.from([1]));
+  const workbook = await createOfficeFile({ format:'xlsx', sheets:[{ name:'Data', rows:[[7]] }] }, async () => Buffer.alloc(0));
+  const macroCopy = (format: 'xlsm' | 'xltm') => {
+    const zip = new AdmZip(new OfficePackage(workbook).edit([], { output:format }).bytes);
+    zip.addFile('xl/vbaProject.bin', write(project, { type:'buffer' }) as Buffer);
+    const rels = 'xl/_rels/workbook.xml.rels';
+    zip.updateFile(rels, Buffer.from(zip.readAsText(rels).replace('</Relationships>',
+      '<Relationship Id="rVba" Type="http://schemas.microsoft.com/office/2006/relationships/vbaProject" Target="vbaProject.bin"/></Relationships>')));
+    return zip.toBuffer();
+  };
+  let engineDropsVba = false, version = '1';
+  const convert = vi.fn<OfficeRenderer['convert']>(async (_bytes, _source, format) => ({
+    bytes: format === 'xlsm' || format === 'xltm'
+      ? engineDropsVba ? new OfficePackage(workbook).edit([], { output:format }).bytes : macroCopy(format)
+      : workbook,
+    format, engine:{ name:'Fixture', version }, recalculated:true,
+  }));
+  const store = createMaterialStoreFixture();
+  const reader = () => createOfficeReader({ materials:store.reopen(), pdf:{} as DocumentReader, renderer:{
+    convert, conversionVersion:async () => version,
+  } });
+  const context = { workspaceId:'ws', authority:{ kind:'thread' as const, owningWorkspaceId:'ws', threadId:'thread' } };
+  const sources = { readPath:async () => ({ source:original, sourceUrl:'file:///report.xls', title:'report.xls' }) };
+  const base = { path:'report.xls' };
+  const template = await reader().loadBase(base, context, sources, 'xltm');
+  expect(convert).toHaveBeenLastCalledWith(original, 'xls', 'xltm', undefined);
+  expect(template.package.vbaProjectState()).toBe('linked');
+  const plain = await reader().loadBase(base, context, sources, 'xlsx');
+  expect(plain.conversion?.vba).toBe('omitted');
+  expect(plain.package.vbaProjectState()).toBe('absent');
+  const read = await reader().load(base, context, sources);
+  expect(read.conversion?.vba).toBe('retained');
+  expect(read.package.fileType).toBe('xlsm');
+  expect(read.snapshot.document?.source?.contentType).toBe(OFFICE_FILE_TYPES.xlsm);
+  expect((await reader().loadBase({ snapshotId:read.snapshot.snapshotId }, context, {}, 'xlsm')).package.vbaProjectState()).toBe('linked');
+  expect((await reader().loadBase({ ...base, expectedRevision:read.package.revision }, context, sources, 'xltm')).bytes).toEqual(read.bytes);
+  expect(convert.mock.calls.map(([, , format]) => format)).toEqual(['xltm', 'xlsx', 'xlsm']);
+
+  engineDropsVba = true; version = '2';
+  await expect(reader().loadBase(base, context, sources, 'xlsm')).rejects.toThrow('did not preserve the source VBA project');
+  const fallback = await reader().load(base, context, sources);
+  expect(fallback.conversion?.vba).toBe('omitted');
+  await expect(reader().loadBase({ snapshotId:fallback.snapshot.snapshotId }, context, {}, 'xlsm')).rejects.toThrow('Choose the original file');
 });

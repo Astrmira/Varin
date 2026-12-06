@@ -26,8 +26,9 @@ export function ModelAutoSaveField({ value, onCommit, validate, multiline, rows,
   const [menuOpen, setMenuOpen] = React.useState(false);
   const [menuWidth, setMenuWidth] = React.useState<number>();
   const fields = React.useContext(ModelFieldContext);
+  const reset = fields?.reset;
   const restoration = catalogField ? fields?.restored[catalogField] : undefined;
-  const previousRestoration = React.useRef(restoration);
+  const previousRestore = React.useRef({ reset, restoration });
   const commit = React.useCallback(() => {
     clearTimeout(timer.current);
     const current = state.current;
@@ -43,12 +44,12 @@ export function ModelAutoSaveField({ value, onCommit, validate, multiline, rows,
     setMenuOpen(open);
   };
   React.useEffect(() => {
-    if (previousRestoration.current !== restoration) {
-      previousRestoration.current = restoration;
+    if (previousRestore.current.reset !== reset || previousRestore.current.restoration !== restoration) {
+      previousRestore.current = { reset, restoration };
       state.current.dirty = false; clearTimeout(timer.current);
     }
     if (!state.current.dirty) { state.current.draft = value; setDraft(value); setIssue(null); }
-  }, [value, restoration]);
+  }, [value, reset, restoration]);
   React.useEffect(() => () => clearTimeout(timer.current), []);
   const events = {
     onChange: (event: React.ChangeEvent<HTMLInputElement | HTMLTextAreaElement>) => {

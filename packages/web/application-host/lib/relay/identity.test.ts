@@ -72,14 +72,15 @@ describe('relay identity', () => {
     const store = makeSettingsStore();
     const runtime = createRelayIdentityRuntime({ crypto, ...store });
     const identity = await runtime.getRelayIdentity();
-    const { ts, sig, pk } = identity.signRelayAuth('host-control', null);
+    const nonce = crypto.randomBytes(32).toString('base64url');
+    const { sig, pk } = identity.signRelayAuth('host-control', undefined, nonce);
 
     const canonical = Buffer.from(pk, 'base64url').toString('utf8');
     const publicJwk = JSON.parse(canonical);
     const key = crypto.createPublicKey({ key: publicJwk, format: 'jwk' });
     const ok = crypto.verify(
       'SHA256',
-      Buffer.from(`${ts}.${identity.serverId}.host-control.`),
+      Buffer.from(`varin-relay-node-v2.${nonce}.${identity.serverId}.host-control.`),
       { key, dsaEncoding: 'ieee-p1363' },
       Buffer.from(sig, 'base64url'),
     );

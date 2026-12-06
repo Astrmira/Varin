@@ -4,6 +4,54 @@ import { parseVarinContractSource } from "./runtime-source.js";
 export const VARIN_TOOL_CONFIRMATION_CAPABILITY = 'varin.tools.confirmation';
 
 export const VARIN_RUNTIME_TOOLS_CAPABILITY = 'runtime.tools';
+export const VARIN_DEFERRED_EFFECT_CAPABILITY = 'varin.deferred-effects';
+
+export type VarinDeferredEffectPart =
+    { kind: 'text'; text: string } |
+    { kind: 'attachment'; attachment: { ref: string; filename: string; mimeType: string; byteLength: number } } |
+    { kind: 'media'; media: { ref: string; mimeType: string } };
+
+export interface VarinDeferredArtifactSelection {
+  anchor: string;
+  itemId: string;
+  runId?: string;
+}
+
+export interface VarinDeferredEffectContext {
+  operationId: string;
+  connection: { connectionId: string; accountId: string } | null;
+  reply: VarinDeferredEffectPart[];
+  artifacts: Array<{ itemId: string; parts: VarinDeferredEffectPart[] }>;
+}
+
+export interface VarinDeferredAttachmentPage {
+  bytesBase64: string;
+  nextOffset: number;
+  eof: boolean;
+}
+
+export interface VarinDeferredMediaChunk {
+  bytesBase64: string;
+  chunkIndex: number;
+  chunkCount: number;
+  totalBytes: number;
+}
+
+export const VARIN_TOOL_EFFECT_STATUSES = ['applied', 'rejected', 'partial', 'unknown'] as const;
+export type VarinToolEffectStatus = typeof VARIN_TOOL_EFFECT_STATUSES[number];
+export type VarinToolEffectReport<T extends JsonValue = JsonValue> = {
+  status: VarinToolEffectStatus;
+  data: T;
+};
+
+export function parseVarinToolEffectReport(value: unknown): VarinToolEffectReport | null {
+  // Service responses have already crossed the JSON transport. This validates the report envelope.
+  if (!value || typeof value !== 'object' || Array.isArray(value)) return null;
+  const report = value as Record<string, unknown>;
+  if (!Object.hasOwn(report, 'data') || !Object.hasOwn(report, 'status') || Object.keys(report).length !== 2
+    || !VARIN_TOOL_EFFECT_STATUSES.includes(report.status as VarinToolEffectStatus)) return null;
+  return report as VarinToolEffectReport;
+}
 
 /** Detached normal JSON, preserving null and empty values and rejecting missing/non-JSON values. */
 export function parseVarinToolJson(value: unknown, path = "tool value"): JsonValue {
@@ -20,7 +68,7 @@ export function parseVarinToolJson(value: unknown, path = "tool value"): JsonVal
 export function parseVarinExtensionToolDeclaration(value: unknown): VarinExtensionToolDeclaration {
   const declaration = parseVarinToolJson(value, "tool");
   if (!declaration || typeof declaration !== "object" || Array.isArray(declaration)) throw new Error("tool must be an object");
-  const keys = new Set(["name", "description", "inputSchema", "outputSchema", "completion", "lifetime", "operation", "confirmation", "examples", "source", "requirements", "disclosure", "references"]);
+  const keys = new Set(["name", "description", "inputSchema", "outputSchema", "completion", "lifetime", "operation", "resultMode", "afterRun", "confirmation", "examples", "source", "requirements", "disclosure", "references"]);
   for (const key of Object.keys(declaration)) if (!keys.has(key)) throw new Error(`Unknown tool declaration field: ${key}`);
   for (const key of ["name", "description"] as const) {
     if (typeof declaration[key] !== "string" || !declaration[key].trim()) throw new Error(`tool.${key} must be a non-empty string`);
@@ -36,6 +84,20 @@ export function parseVarinExtensionToolDeclaration(value: unknown): VarinExtensi
     throw new Error("Only a job declaration has an explicit thread or environment lifetime");
   }
   if (declaration.operation !== "read" && declaration.operation !== "effect") throw new Error("tool.operation must be read or effect");
+  const afterRun = declaration.afterRun;
+  if (afterRun !== undefined && (!afterRun || typeof afterRun !== 'object' || Array.isArray(afterRun)
+    || Object.keys(afterRun).some(key => !['includeReply', 'credentials', 'artifacts', 'reconcile'].includes(key))
+    || typeof afterRun.includeReply !== 'boolean'
+    || (afterRun.credentials !== 'required' && afterRun.credentials !== 'none')
+    || (afterRun.artifacts !== undefined && afterRun.artifacts !== 'selected')
+    || (afterRun.reconcile !== undefined && afterRun.reconcile !== true)
+    || declaration.completion !== 'job' || declaration.lifetime !== 'thread' || declaration.resultMode !== 'effect-report')) {
+    throw new Error('tool.afterRun requires a thread-lifetime effect report Job with includeReply and credentials');
+  }
+  if (declaration.resultMode !== undefined && (declaration.resultMode !== "effect-report"
+    || declaration.operation !== "effect" || (declaration.completion !== "result" && afterRun === undefined))) {
+    throw new Error("tool.resultMode must be effect-report on an effect tool with result or afterRun completion");
+  }
   if (declaration.confirmation !== undefined && declaration.confirmation !== "always") throw new Error("tool.confirmation must be always");
   if (declaration.examples !== undefined && !Array.isArray(declaration.examples)) throw new Error("tool.examples must be an array");
   if (declaration.requirements !== undefined) {

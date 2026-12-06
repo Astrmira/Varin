@@ -23,6 +23,8 @@ interface UpdateDialogProps {
   info: UpdateInfo | null;
   downloading: boolean;
   downloaded: boolean;
+  checking?: boolean;
+  preparing?: boolean;
   restarting?: boolean;
   progress: UpdateProgress | null;
   error: string | null;
@@ -33,6 +35,12 @@ interface UpdateDialogProps {
 }
 
 const GITHUB_RELEASES_URL = 'https://github.com/Astrmira/Varin/releases';
+
+function formatUpdateSize(bytes: number): string {
+  const useMegabytes = bytes >= 1024 * 1024;
+  const value = bytes / (useMegabytes ? 1024 * 1024 : 1024);
+  return `${new Intl.NumberFormat(getCurrentIntlLocale(), { maximumFractionDigits: 1 }).format(value)} ${useMegabytes ? 'MB' : 'KB'}`;
+}
 
 type ChangelogSection = {
   version: string;
@@ -197,6 +205,8 @@ export const UpdateDialog: React.FC<UpdateDialogProps> = ({
   info,
   downloading,
   downloaded,
+  checking = false,
+  preparing = false,
   restarting = false,
   progress,
   error,
@@ -213,10 +223,11 @@ export const UpdateDialog: React.FC<UpdateDialogProps> = ({
     ? (info.releaseUrl || `${GITHUB_RELEASES_URL}/tag/v${info.version}`)
     : GITHUB_RELEASES_URL;
   const mobileUpdateUrl = info?.downloadUrl || releaseUrl;
+  const manualDownloadUrl = info?.manualDownloadUrl;
 
   const progressPercent = progress?.total
-    ? Math.round((progress.downloaded / progress.total) * 100)
-    : 0;
+    ? Math.min(100, Math.floor((progress.downloaded / progress.total) * 100))
+    : null;
 
   const isWebRuntime = runtimeType === 'web';
   const isMobileRuntime = runtimeType === 'mobile';
@@ -375,11 +386,11 @@ export const UpdateDialog: React.FC<UpdateDialogProps> = ({
               <div className="flex items-center gap-3">
                 <RiLoaderLine className="h-5 w-5 animate-spin text-[var(--primary-base)]" />
                 <div className="typography-ui-label text-foreground">
-                  {t('updateDialog.status.desktopRestarting')}
+                  {t(preparing ? 'updateDialog.status.preparingInstall' : 'updateDialog.status.desktopRestarting')}
                 </div>
               </div>
               <p className="mt-2 text-xs text-muted-foreground">
-                {t('updateDialog.status.desktopRestartingHint')}
+                {t(preparing ? 'updateDialog.status.preparingInstallHint' : 'updateDialog.status.desktopRestartingHint')}
               </p>
             </div>
           )}
@@ -471,17 +482,35 @@ export const UpdateDialog: React.FC<UpdateDialogProps> = ({
             </div>
           )}
 
-          {/* Desktop progress bar */}
+          {manualDownloadUrl && (
+            <p className="typography-meta text-muted-foreground">{t('updateDialog.status.manualMacInstall')}</p>
+          )}
+
           {!isWebRuntime && !isMobileRuntime && downloading && (
-            <div className="space-y-2 mt-4">
-              <div className="flex items-center justify-between text-sm">
-                <span className="text-muted-foreground">{t('updateDialog.status.downloadingPayload')}</span>
-                <span className="font-mono text-foreground">{progressPercent}%</span>
+            <div className="mt-4 space-y-2">
+              <div className="flex flex-wrap items-center justify-between gap-1.5 typography-meta">
+                <span className="text-muted-foreground">
+                  {t(progressPercent === 100 ? 'updateDialog.status.verifyingDownload' : 'updateDialog.status.downloadingPayload')}
+                </span>
+                {(progress?.total || progress?.downloaded) ? (
+                  <span className="text-muted-foreground tabular-nums">
+                    {formatUpdateSize(progress.downloaded)}
+                    {progress.total ? ` / ${formatUpdateSize(progress.total)}` : ''}
+                    {progress.bytesPerSecond && progressPercent !== 100 ? ` · ${formatUpdateSize(progress.bytesPerSecond)}/s` : ''}
+                  </span>
+                ) : null}
               </div>
-              <div className="h-1.5 bg-[var(--surface-subtle)] rounded-full overflow-hidden">
+              <div
+                className="h-1.5 overflow-hidden rounded-full bg-[var(--surface-subtle)]"
+                role="progressbar"
+                aria-label={t('updateDialog.status.downloadingPayload')}
+                aria-valuenow={progressPercent ?? undefined}
+              >
                 <div
-                  className="h-full bg-[var(--primary-base)] transition-[width] duration-(--motion-dur-glide) ease-glide"
-                  style={{ width: `${progressPercent}%` }}
+                  className={cn('h-full rounded-full bg-[var(--primary-base)]',
+                    progressPercent === null ? 'w-full opacity-40 motion-safe:animate-pulse'
+                      : 'motion-safe:transition-[width] duration-(--motion-dur-glide) ease-glide')}
+                  style={progressPercent === null ? undefined : { width: `${progressPercent}%` }}
                 />
               </div>
             </div>
@@ -511,14 +540,20 @@ export const UpdateDialog: React.FC<UpdateDialogProps> = ({
 
           <div className="flex-1 flex justify-end">
             {/* Desktop Buttons */}
-            {!isWebRuntime && !isMobileRuntime && !downloaded && !downloading && (
-              <button
+            {manualDownloadUrl && (
+              <Button onClick={() => void handleOpenExternal(manualDownloadUrl)}>
+                <RiExternalLinkLine className="h-4 w-4" />
+                {t('updateDialog.actions.downloadMacInstaller')}
+              </Button>
+            )}
+            {!isWebRuntime && !isMobileRuntime && info?.available && !manualDownloadUrl && !downloaded && !downloading && (
+              <Button
                 onClick={onDownload}
-                className="flex items-center justify-center gap-2 px-5 py-2 rounded-md text-sm font-medium bg-[var(--primary-base)] text-[var(--primary-foreground)] hover:opacity-90 transition-opacity"
+                disabled={checking}
               >
                 <RiDownloadLine className="h-4 w-4" />
                 {t('updateDialog.actions.downloadUpdate')}
-              </button>
+              </Button>
             )}
 
             {!isWebRuntime && !isMobileRuntime && downloading && (
@@ -534,7 +569,7 @@ export const UpdateDialog: React.FC<UpdateDialogProps> = ({
             {!isWebRuntime && !isMobileRuntime && downloaded && (
               <button
                 onClick={onRestart}
-                disabled={isDesktopRestarting}
+                disabled={isDesktopRestarting || checking}
                 className={cn(
                   'flex items-center justify-center gap-2 px-5 py-2 rounded-md text-sm font-medium text-white transition-opacity',
                   isDesktopRestarting

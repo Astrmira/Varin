@@ -15,7 +15,7 @@ import { useI18n } from '@/lib/i18n';
 import { copyTextToClipboard } from '@/lib/clipboard';
 import { toast } from '@/components/ui';
 import {
-  archiveBot, changeBotState, createBot, ensureBotEntry, ensurePrimaryBot, listBots, listBotSessions, listBotWork, recentBotSession,
+  archiveBot, changeBotState, createBot, deleteBot, ensureBotEntry, ensurePrimaryBot, listBots, listBotSessions, listBotWork, recentBotSession,
   openBotConversation, openBotWorkInWorkbench, sameBotEntry, updateBot, useBotNavigation, useBotReturn,
   type BotModelSelection, type BotReturnPoint, type BotSummary, type BotWorkItem,
 } from '@/lib/bots';
@@ -77,8 +77,10 @@ const momentOf = (event: BotStageEvent, nameOf: (key: string) => string): BotTea
   return null;
 };
 
-const openSettings = (event: React.MouseEvent<HTMLButtonElement>) => {
-  useUIStore.getState().setSettingsDialogOpen(true, activationPoint(event));
+const openSettings = (event: React.MouseEvent<HTMLButtonElement>, mobile: boolean) => {
+  const ui = useUIStore.getState();
+  if (mobile) ui.setSettingsPage('home');
+  ui.setSettingsDialogOpen(true, activationPoint(event));
 };
 
 function openBotProfile(botId: string, origin?: RecentPointer) {
@@ -172,12 +174,22 @@ const BotWorkspace: React.FC<{ committed: boolean }> = ({ committed }) => {
   const [bots, setBots] = React.useState<BotSummary[] | null>(null);
   const groupScope = useThreadStore(state => state.hostKey);
   const groupChats = useBotGroupChats(committed && !settingsOpen, groupScope);
-  const [groupId, setGroupId] = React.useState<string | null>(null);
+  const groupSelectionKey = `varin.mobile.group.${groupScope}`;
+  const [groupId, setGroupId] = React.useState<string | null>(() => {
+    if (!isMobile) return null;
+    try { return window.localStorage.getItem(groupSelectionKey); } catch { return null; }
+  });
   const [groupPanel, setGroupPanel] = React.useState(true);
   const [groupPanelTarget, setGroupPanelTarget] = React.useState<HTMLDivElement | null>(null);
   const [creatingGroup, setCreatingGroup] = React.useState(false);
   const currentGroup = groupChats.groups.find(group => group.id === groupId);
-  React.useEffect(() => { setGroupId(null); setGroupPanel(true); setCreatingGroup(false); }, [groupScope]);
+  React.useEffect(() => {
+    if (!isMobile) return;
+    try {
+      if (groupId) window.localStorage.setItem(groupSelectionKey, groupId);
+      else window.localStorage.removeItem(groupSelectionKey);
+    } catch { /* Device storage may be unavailable. */ }
+  }, [groupId, groupSelectionKey, isMobile]);
   const organization = useBotOrganization(bots, committed && !settingsOpen);
   const [showArchived, setShowArchived] = React.useState(false);
   const [details, setDetails] = React.useState<{ id: string; name: string; tab: 'profile' | 'memory' } | null>(null);
@@ -242,32 +254,48 @@ const BotWorkspace: React.FC<{ committed: boolean }> = ({ committed }) => {
   const floatingSidebar = useMatchMedia('(max-width: 1279px)') && !isMobile;
   useBotSidebar(committed, isMobile, floatingSidebar);
 
+  const forgetDeletedBot = React.useCallback((botId: string) => {
+    setBots(list => list?.filter(bot => bot.id !== botId) ?? null);
+    setSelectedId(id => id === botId ? null : id);
+    setDetails(value => value?.id === botId ? null : value);
+    if (useBotNavigation.getState().botId === botId) {
+      useBotNavigation.setState({ botId: null, entry: null, model: null, archived: undefined });
+    }
+    const draftKey = useThreadStore.getState().selectedDraftKey;
+    if (draftKey && useThreadDraftStore.getState().drafts[draftKey]?.botId === botId) dismissDraft();
+  }, [dismissDraft]);
+
   React.useEffect(() => { alive.current = true; return () => { alive.current = false; opening.current?.abort(); }; }, []);
   React.useEffect(() => committed ? subscribeVarinEvents((event) => {
+    if (event.type === 'bot-changed' && event.deleted) forgetDeletedBot(event.botId);
     if (event.type === 'bot-changed' || event.type === 'stream-ready') refresh();
     if (event.type === 'bot-work-changed') refreshWork();
-  }) : undefined, [committed]);
+  }) : undefined, [committed, forgetDeletedBot]);
 
   React.useEffect(() => {
     if (!committed || settingsOpen) return;
     const controller = new AbortController();
+    const navigationAtRequest = useBotNavigation.getState();
     void listBots(controller.signal).then(async (list) => {
+      if (controller.signal.aborted) return;
       if (!showArchived && !list.some(bot => !bot.archived && !bot.deletion)) {
         const primary = await ensurePrimaryBot(controller.signal);
         list = [...list.filter(bot => bot.id !== primary.id), primary];
       }
       if (controller.signal.aborted) return;
       const visible = list.filter((bot) => bot.archived === showArchived);
+      const { botId } = navigationAtRequest;
+      if (botId && navigationAtRequest === useBotNavigation.getState() && !list.some(bot => bot.id === botId)) forgetDeletedBot(botId);
       setBots(list);
       setError(null);
       setSelectedId((previous) => visible.find((bot) => bot.id === previous)?.id
         ?? visible.find((bot) => bot.id === useBotNavigation.getState().botId)?.id
-        ?? visible[0]?.id ?? null);
+        ?? visible.find(bot => !bot.deletion)?.id ?? visible[0]?.id ?? null);
     }).catch((cause: unknown) => {
       if (!controller.signal.aborted) setError(message(cause));
     });
     return () => controller.abort();
-  }, [committed, settingsOpen, revision, showArchived]);
+  }, [committed, settingsOpen, revision, showArchived, forgetDeletedBot]);
 
   const openEntry = React.useCallback(async (botId: string) => {
     opening.current?.abort();
@@ -683,6 +711,13 @@ const BotWorkspace: React.FC<{ committed: boolean }> = ({ committed }) => {
     setError(null);
     const host = getRuntimeEndpointGeneration();
     try {
+      if (action === 'retry' && bot.deletion) {
+        const pending = await deleteBot(bot.id);
+        if (!alive.current || getRuntimeEndpointGeneration() !== host) return;
+        if (!pending) forgetDeletedBot(bot.id);
+        refresh();
+        return;
+      }
       const updated = action === 'pin' ? await updateBot(bot.id, { pinned: !bot.pinnedAt })
         : action === 'archive' ? await archiveBot(bot.id) : await changeBotState(bot.id, action);
       if (!alive.current || getRuntimeEndpointGeneration() !== host) return;
@@ -693,7 +728,7 @@ const BotWorkspace: React.FC<{ committed: boolean }> = ({ committed }) => {
     } finally {
       if (alive.current) setActionBusy(null);
     }
-  }, [selectedId, focusTab]);
+  }, [selectedId, focusTab, forgetDeletedBot]);
 
   const revealConversation = React.useCallback(() => {
     setGroupId(null);
@@ -701,14 +736,14 @@ const BotWorkspace: React.FC<{ committed: boolean }> = ({ committed }) => {
     if (floatingSidebar) useUIStore.getState().setSidebarOpen(false);
   }, [floatingSidebar]);
 
-  const newSession = React.useCallback(async (bot = selected) => {
+  const newSession = React.useCallback(async (bot = selected, settings?: import('@varin/application-client').BotConversationMemorySettings) => {
     if (!bot || bot.archived || bot.deletion || (bot.activity?.state ?? 'awake') !== 'awake') return;
     cancelOpening();
     const host = getRuntimeEndpointGeneration();
     setError(null);
     noteSwitchDirection(1);
     try {
-      await startThreadFromNavigation({ botId: bot.id });
+      await startThreadFromNavigation({ botId: bot.id, ...(settings ? { botMemory: settings } : {}) });
       if (!alive.current || host !== getRuntimeEndpointGeneration()) return;
       revealConversation();
     } catch (cause) {
@@ -789,7 +824,7 @@ const BotWorkspace: React.FC<{ committed: boolean }> = ({ committed }) => {
     openNeed: need => need.session ? openSession(need.identity) : openWork(need.identity, { tab: 'overview', id: need.key }),
     changeState: action => { void mutateBot(selected, action); },
     archiveMatter,
-    newSession: () => { void newSession(); },
+    newSession: settings => { void newSession(selected, settings); },
     openProfile: origin => openBotProfile(selected.id, origin),
   } : null, [selected, pose, stageFeed, line, needs, sessionsWithWork, currentSession, work, timeline, facts, mattersForBot, threads, readOnly, offline, actionBusy, focus,
     sessionTitle, focusTab, selectedEntry, openWork, openSession, openScheduleTurn, mutateBot, archiveMatter, newSession, workItems]);
@@ -859,7 +894,7 @@ const BotWorkspace: React.FC<{ committed: boolean }> = ({ committed }) => {
     onNewSession={bot => { void newSession(bot); }} onConversationNavigate={() => { cancelOpening(); revealConversation(); }}
     onSessionAction={(session, identity, action) => { void sessionAction(session, identity, action); }}
     onBotAction={(bot, action) => { void mutateBot(bot, action); }} onCreateBot={openCreateDialog}
-    onToggleArchived={() => setShowArchived(value => !value)} onRefresh={refresh} onOpenSettings={openSettings} />;
+    onToggleArchived={() => setShowArchived(value => !value)} onRefresh={refresh} onOpenSettings={event => openSettings(event, isMobile)} />;
 
   const conversation = (active: boolean) => currentGroup
     ? <BotGroupChat key={currentGroup.id} group={currentGroup} bots={bots ?? []} api={threads} sequence={groupChats.sequence}
@@ -924,7 +959,8 @@ const BotWorkspace: React.FC<{ committed: boolean }> = ({ committed }) => {
       </DialogContent>
     </Dialog>
     {deleting ? <BotDeleteDialog key={deleting.id} bot={deleting} onClose={() => setDeleting(null)} onAccepted={(bot) => {
-      setBots((list) => list?.flatMap((item) => item.id === deleting.id ? bot ? [bot] : [] : [item]) ?? null);
+      if (!bot) forgetDeletedBot(deleting.id);
+      else setBots(list => list?.map(item => item.id === bot.id && item.revision <= bot.revision ? bot : item) ?? null);
       refresh();
     }} /> : null}
     {details ? <React.Suspense fallback={null}><BotDetailsDialog bot={details} onClose={() => { setDetails(null); refresh(); }} /></React.Suspense> : null}

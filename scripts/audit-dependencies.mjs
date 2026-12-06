@@ -11,10 +11,8 @@ const repairs = [
   ['http-cache-semantics@4.2.0', 'GHSA-ch52-4w7c-c8xp'],
   ['sprintf-js@1.1.3', 'GHSA-hp3w-g68c-fv3c'],
   ['deepmerge@4.3.1', 'GHSA-gcqx-w48m-w2h4'],
-  ['minimatch@9.0.9', 'GHSA-g3hv-75wg-m249'],
-  ['minimatch@10.2.4', 'GHSA-g3hv-75wg-m249'],
-  ['minimatch@10.2.5', 'GHSA-g3hv-75wg-m249'],
-  ['minimatch@10.2.6', 'GHSA-g3hv-75wg-m249'],
+  ...['9.0.9', '10.2.4', '10.2.5', '10.2.6'].flatMap(version =>
+    ['GHSA-g3hv-75wg-m249', 'GHSA-c859-jr93-m5j4'].map(advisory => [`minimatch@${version}`, advisory])),
   ['glob@11.1.0', 'GHSA-3g3m-2fjr-6pw4'],
   ['picomatch@4.0.7', 'GHSA-fc5q-39xc-vjpf'],
 ];
@@ -35,4 +33,17 @@ run(process.execPath, ['--test', 'scripts/dependency-security.test.mjs', 'script
 for (const [dependency, advisory] of repairs) console.log(`[audit] Verified local repair: ${dependency}; exclude version report ${advisory}`);
 // Ordinary code checks retain the deterministic security regressions. Live
 // advisory discovery runs on dependency changes, qualification and releases.
-if (!args.includes('--local-only')) run('bun', ['audit', ...repairs.flatMap(([, advisory]) => ['--ignore', advisory])]);
+if (!args.includes('--local-only')) {
+  const advisories = new Set(repairs.map(([, advisory]) => advisory));
+  const lock = readFileSync(new URL('../bun.lock', import.meta.url), 'utf8');
+  const globVersions = [...new Set([...lock.matchAll(/\["glob@([^"]+)"/g)].map(match => match[1]))];
+  // The advisory's version range includes older Glob versions whose ignore
+  // matchers never interpolate the root or cwd into the pattern. Verify the
+  // entire locked inventory before excluding the broad version report.
+  const reviewedGlobVersions = new Set(['7.2.3', '11.1.0', '14.0.6', '14.0.7']);
+  if (globVersions.length && globVersions.every(version => reviewedGlobVersions.has(version))) {
+    advisories.add('GHSA-c6wh-w8c3-cv3g');
+    console.log(`[audit] Checked Glob versions against the affected ignore implementation: ${globVersions.sort().join(', ')}`);
+  }
+  run('bun', ['audit', ...[...advisories].flatMap(advisory => ['--ignore', advisory])]);
+}

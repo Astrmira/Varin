@@ -1,5 +1,4 @@
-#[path = "../tests/fixtures/content_collection.rs"]
-mod content_collection;
+use crate::test_fixtures::content_collection;
 use super::*;
 use crate::test_submission::InputAdmission;
 use std::path::PathBuf;
@@ -279,6 +278,7 @@ fn preparation_wakes_registered_waits_without_reconciling_unrelated_work() {
     publish(&mut db);
     let work = db.event_dispatch_since(Some(cursor)).unwrap();
     assert!(!work.reconcile_continuations && !work.check_managed_processes);
+    assert!(!work.wake_deferred_effects);
     db.register_wait("wait-for-model", &receipt.run_id, &receipt.run_id, "run.model_prepared", work.cursor).unwrap();
     let cursor = db.event_cursor().unwrap();
     publish(&mut db);
@@ -4601,7 +4601,7 @@ fn attention_executor_stop_requires_exact_receipt_not_cancellation_or_outcome() 
 }
 
 #[test]
-fn legacy_summary_migration_preserves_internal_creation_domain() {
+fn reopened_summary_preserves_internal_creation_domain() {
     use crate::context_job::*;
     use crate::execution::{AgentPolicy, DefaultAgentPolicy};
     let f = Fixture::new();
@@ -4615,10 +4615,6 @@ fn legacy_summary_migration_preserves_internal_creation_domain() {
         through_id: source.input_id, expected_revision: 0, effective_system_prompt: "Summarize".into(),
         instruction_sources: vec![], memory_checkpoint: None,
     }, launch, json!({})).unwrap();
-    followups::events::restore_pre_arrangement_fixture(&db.db).unwrap();
-        crate::catalog::upgrades::remove_read_views_for_legacy_fixture(&db.db);
-        crate::catalog::external::inputs::restore_legacy_layout(&db.db);
-        db.db.execute_batch("DROP TABLE thread_creations;DROP TABLE calendar_invocations;DROP TABLE calendar_legacy_manual_boundaries;DROP TABLE IF EXISTS organization_retired_containers;DROP TABLE IF EXISTS organization_positions;DROP TABLE IF EXISTS organization_containers;DROP TABLE IF EXISTS organization_commands;DROP TABLE IF EXISTS organization_spaces;PRAGMA user_version=87;").unwrap();
     drop(db); let mut db = f.open();
     assert_eq!(db.db.query_row("SELECT domain FROM thread_creations WHERE thread_id=?1",[&job.receipt.thread_id],|r|r.get::<_,String>(0)).unwrap(),"summary");
     assert!(matches!(db.create_thread(&job.receipt.thread_id,&job.receipt.branch_id),Err(RuntimeError::Conflict(_))));

@@ -78,7 +78,7 @@ function FollowUpTasksContent({ createOpen, onCreateOpenChange, focus, conversat
     {createOpen && snapshot && !botId && !snapshot.activeRun && !snapshot.thread.branches.find(branch => branch.branch_id === identity?.branchId)?.latest_run && <p role="status">{t('followups.needsRun')}</p>}
     {(error || actionError || arrangementError) && <p role="alert">{error || actionError || arrangementError}<button type="button" onClick={() => { void refresh(); setRetry(value => value + 1); }}>{t('arrangements.retry')}</button></p>}
     {query.trim() && !visibleArrangementIds.size && <p>{t('arrangements.noMatches')}</p>}
-    {identity && snapshot && api && <ThreadFollowups createOpen={createOpen} onCreateOpenChange={onCreateOpenChange} key={owner} api={api.followups} botId={botId} family={api.family} mediaRead={api.mediaRead} research={api.research} identity={identity} fixedDestination={conversationScope?.label}
+    {identity && snapshot && api && <ThreadFollowups createOpen={createOpen} onCreateOpenChange={onCreateOpenChange} key={owner} api={api.followups} botId={botId} family={api.family} mediaRead={api.mediaRead} mediaContent={api.mediaContent} research={api.research} identity={identity} fixedDestination={conversationScope?.label}
       focusId={focus?.followupId} focusToken={focus?.token} visibleArrangementIds={visibleArrangementIds}
       run={snapshot.activeRun ?? snapshot.thread.branches.find(branch => branch.branch_id === identity.branchId)?.latest_run ?? undefined}
       operations={snapshot.operations} followups={rows} pending={pending} act={act} cancelObservation={async operationId => { await api.cancelOperation(operationId); }} />}

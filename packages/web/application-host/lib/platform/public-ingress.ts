@@ -2,6 +2,7 @@ import { createServer, type IncomingMessage, type RequestListener, type ServerRe
 import { isIP, type Socket } from 'node:net';
 import type { Duplex } from 'node:stream';
 import { createEndpointProof } from './external-endpoint-proof.js';
+import { isPackagedClientOrigin } from '../security/packaged-client-origin.js';
 
 export interface ExternalIngressConfiguration {
   origin: string;
@@ -107,8 +108,9 @@ export function createPublicIngress(options: ExternalIngressConfiguration & {
     if (!enabled || closing || options.isDraining?.()) return 503;
     if (!belongsToOrigin(request.headers.host, configuration.origin)) return 421;
     const origin = request.headers.origin;
-    if (origin !== undefined && origin !== configuration.origin) return 403;
-    if ((upgrade || !safeMethods.has(request.method ?? '')) && origin !== configuration.origin) return 403;
+    const matchingOrigin = origin === configuration.origin || isPackagedClientOrigin(origin);
+    if (origin !== undefined && !matchingOrigin) return 403;
+    if ((upgrade || !safeMethods.has(request.method ?? '')) && !matchingOrigin) return 403;
     return null;
   }
 
@@ -126,6 +128,10 @@ export function createPublicIngress(options: ExternalIngressConfiguration & {
     delete request.headers['x-forwarded-port'];
     delete request.headers['x-forwarded-prefix'];
     delete request.headers['x-varin-relay-connection'];
+    // Packaged cross-origin clients authenticate explicitly as devices.
+    if (request.headers.origin !== configuration.origin && isPackagedClientOrigin(request.headers.origin)) {
+      delete request.headers.cookie;
+    }
     request.headers['x-forwarded-proto'] = 'https';
     let associated = false;
     requestIngress.set(request, {

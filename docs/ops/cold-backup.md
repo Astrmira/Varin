@@ -22,6 +22,26 @@ node scripts/cold-backup.mjs verify --input /srv/backups/varin-2026-11-06
 
 Manifests verify file presence, extra files, permissions, symlinks, and SHA-256 digests (`0700` root; hashes are integrity checks, not encryption).
 
+## Supervised Hosts
+
+Put the instance into maintenance at its gateway before stopping services. Pause
+new input and upload acceptance and suspend automatic restarts. Stop the
+supervisor and wait for a clean stop of the Host and its execution writers.
+A parked Host's supervisor still accepts input and files and may wake it for a
+schedule, so keep the supervisor stopped for the whole copy.
+
+The complete `VARIN_DATA_DIR` already includes `supervisor-wake`, its wake and
+event journal, and `user-inputs.sqlite` with accepted input and staged upload
+bytes. Preserve the SQLite sidecars if present. Add any separate Resource Node
+workspace and state volumes with `--scope` while their writers are stopped.
+An embedding deployment with an external inbox, scheduler or upload store must
+pause those writers and coordinate their backup with the same maintenance window.
+
+Verify the backup before resuming service. For disaster recovery, restore the
+supervisor journal with the original Host identity and keep the original gateway
+route and services fenced until activation. The replacement supervisor can then
+reconcile copied inbox receipts against the restored Catalog.
+
 ## Isolated Inspection Copy (Default)
 
 ```sh
@@ -50,6 +70,17 @@ Operator checks required before `activate`:
 3. `--bindings-reviewed`: Absolute workspace paths, mounts, SSH/tunnels, model accounts, external harnesses, and schedules match (the tool never rewrites paths inside DBs).
 
 Mount restored scopes at their expected paths and boot the matching Varin release so native owners run normal crash recovery. Regression tests: `node --test scripts/cold-backup.test.mjs`.
+
+## Upgrade from a retired native format
+
+The offline preflight and Host startup identify native formats that need an intermediate release. Stop the original Host and keep a cold backup before opening a writable copy with the intermediate release.
+
+| Store and format | Intermediate release |
+| --- | --- |
+| Conversation Catalog 78–101 | [Varin 0.9.53](https://github.com/Astrmira/Varin/releases/tag/v0.9.53) upgrades the Catalog to 102. |
+| Kernel Storage 23 or 24 from development builds | [Varin 0.9.58](https://github.com/Astrmira/Varin/releases/tag/v0.9.58) upgrades Storage to 25. |
+
+Shut down the intermediate release normally before opening the upgraded data with the current Host. Catalog formats 102–104 and Storage format 22 can upgrade directly. The original backup remains the rollback copy.
 
 ## Knowledge stores after upgrading TriviumDB
 

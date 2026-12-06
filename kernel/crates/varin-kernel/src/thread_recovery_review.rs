@@ -11,8 +11,7 @@ use std::time::{Duration, Instant};
 use varin_runtime::execution::*;
 use varin_runtime::supervisor::RunSupervisor;
 use varin_runtime::{Catalog, Outcome, RunState, SubmitInput};
-#[path = "../../varin-runtime/tests/fixtures/input_admission.rs"]
-mod admission;
+use crate::test_fixtures::input_admission as admission;
 use admission::InputAdmission;
 struct Model {
     write: bool,

@@ -78,6 +78,8 @@ jobs:
     outputs:
       code: ${{ steps.surface.outputs.code }}
       frontend: ${{ steps.surface.outputs.frontend }}
+      browser: ${{ steps.surface.outputs.browser }}
+      package_tests: ${{ steps.surface.outputs.package_tests }}
       native: ${{ steps.surface.outputs.native }}
       rust: ${{ steps.surface.outputs.rust }}
       windows: ${{ steps.surface.outputs.windows }}
@@ -162,16 +164,22 @@ jobs:
           electron: 'false'
       - run: bun run test:docs
       - run: bun run docs:validate
-      - if: ${{ !cancelled() && steps.dependencies.outcome == 'success' }}
-        name: Verify security repairs and applicable advisories
-        env:
-          LIVE_AUDIT: ${{ needs.changes.outputs.security }}
+      - if: needs.changes.outputs.code == 'true' && inputs.source_sha == ''
+        name: Validate GitHub Actions workflows
         run: |
-          if [ "$LIVE_AUDIT" = true ]; then bun run audit:dependencies;
-          else node scripts/audit-dependencies.mjs --local-only; fi
+          tool_dir="$(mktemp -d)"
+          trap 'rm -rf "$tool_dir"' EXIT
+          curl -fsSL --retry 3 -o "$tool_dir/actionlint.tar.gz" https://github.com/rhysd/actionlint/releases/download/v1.7.12/actionlint_1.7.12_linux_amd64.tar.gz
+          echo "8aca8db96f1b94770f1b0d72b6dddcb1ebb8123cb3712530b08cc387b349a3d8  $tool_dir/actionlint.tar.gz" | sha256sum --check
+          tar -xzf "$tool_dir/actionlint.tar.gz" -C "$tool_dir" actionlint
+          # GitHub supports the release queue before this actionlint version does.
+          "$tool_dir/actionlint" -shellcheck= -ignore 'unexpected key "queue" for "concurrency" section'
+      - if: ${{ !cancelled() && needs.changes.outputs.security == 'true' && steps.dependencies.outcome == 'success' }}
+        name: Verify security repairs and applicable advisories
+        run: bun run audit:dependencies
       - if: ${{ !cancelled() && needs.changes.outputs.security == 'true' && steps.dependencies.outcome == 'success' }}
         id: rust-audit-tool
-        uses: taiki-e/install-action@75a7c0f87bd666af3cdb75c5b9e9d03ab6044e6f # v2
+        uses: taiki-e/install-action@073e1fd0bc889c9aee68dbaaa927cde1b5653a83 # v2
         with:
           tool: cargo-audit@0.22.2
       - if: ${{ !cancelled() && steps.rust-audit-tool.outcome == 'success' }}
@@ -186,9 +194,7 @@ jobs:
         run: bun run lint
       - if: ${{ !cancelled() && steps.dependencies.outcome == 'success' }}
         run: bun run test:tooling
-      # Package consumers do not require a native executable; collect their
-      # results independently of the parallel native build and acceptance.
-      - if: ${{ !cancelled() && steps.prepare.outcome == 'success' }}
+      - if: ${{ !cancelled() && inputs.source_sha != '' && steps.prepare.outcome == 'success' }}
         run: bun run test:packages
       - if: ${{ !cancelled() && steps.dependencies.outcome == 'success' }}
         name: Test desktop driver protocols on a private D-Bus
@@ -198,10 +204,49 @@ jobs:
           dbus-run-session -- env VARIN_TEST_PRIVATE_BUS=1 /usr/bin/python3 -m unittest discover -s packages/computer-driver/linux -p 'test_*.py'
       - if: ${{ !cancelled() && steps.prepare.outcome == 'success' }}
         run: bun run --cwd packages/electron test:linux-desktop
-      - if: ${{ !cancelled() && needs.changes.outputs.frontend == 'true' && needs.changes.outputs.production != 'true' && steps.prepare.outcome == 'success' }}
-        name: Build browser and desktop shell consumers
+
+  package-tests:
+    name: Package tests (${{ matrix.suite }})
+    runs-on: ubuntu-latest
+    needs: changes
+    if: needs.changes.outputs.package_tests == 'true'
+    strategy:
+      fail-fast: false
+      matrix:
+        suite: [ui, host, libraries]
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          ref: ${{ inputs.source_sha || github.sha }}
+      - uses: ./.github/actions/setup-workspace
+      - run: bun run build:type-dependencies
+      - name: Run package suite
+        env:
+          TEST_SUITE: ${{ matrix.suite }}
+        run: bun run test:packages "$TEST_SUITE"
+
+  frontend-build:
+    name: Build shared browser assets
+    runs-on: ubuntu-latest
+    needs: changes
+    if: needs.changes.outputs.browser == 'true' || (needs.changes.outputs.frontend == 'true' && needs.changes.outputs.production != 'true')
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          ref: ${{ inputs.source_sha || github.sha }}
+      - uses: ./.github/actions/setup-workspace
+      - run: node scripts/build-products.mjs frontend --export artifacts/shared-frontend
+      - if: needs.changes.outputs.browser == 'true'
+        uses: actions/upload-artifact@v7
+        with:
+          name: varin-ci-frontend
+          path: artifacts/shared-frontend/
+          include-hidden-files: true
+          compression-level: 0
+          if-no-files-found: error
+      - if: needs.changes.outputs.frontend == 'true' && needs.changes.outputs.production != 'true'
+        name: Build desktop and mobile shell consumers
         run: |
-          bun run build:frontend
           bun run --cwd packages/electron build
           bun run --cwd packages/mobile build:assets
 
@@ -209,7 +254,7 @@ jobs:
     name: Build shared Linux kernel
     runs-on: ubuntu-latest
     needs: changes
-    if: needs.changes.outputs.native == 'true' || needs.changes.outputs.production == 'true'
+    if: needs.changes.outputs.native == 'true' || needs.changes.outputs.production == 'true' || needs.changes.outputs.browser == 'true'
     steps:
       - uses: actions/checkout@v7
         with:
@@ -235,11 +280,43 @@ jobs:
           compression-level: 0
           if-no-files-found: error
 
+  browser-tests:
+    name: Chromium product regressions
+    runs-on: ubuntu-latest
+    needs: [changes, frontend-build, native-build]
+    if: needs.changes.outputs.browser == 'true'
+    env:
+      VARIN_FRONTEND_ARTIFACT: ${{ github.workspace }}/.build-input/frontend
+      VARIN_KERNEL_ARTIFACT: ${{ github.workspace }}/.build-input/kernel
+    steps:
+      - uses: actions/checkout@v7
+      - uses: ./.github/actions/setup-workspace
+      - uses: actions/download-artifact@v8
+        with:
+          name: varin-ci-frontend
+          path: .build-input/frontend
+      - uses: actions/download-artifact@v8
+        with:
+          name: varin-ci-kernel-linux-x64
+          path: .build-input/kernel
+      - run: node node_modules/@playwright/test/cli.js install --with-deps --only-shell chromium
+      - run: bun run test:browser:build
+      - run: bun run test:browser
+      - if: failure()
+        uses: actions/upload-artifact@v7
+        with:
+          name: chromium-regression-evidence
+          path: test-results/browser/
+
   linux-native:
-    name: Linux native verification
+    name: Linux native verification ${{ matrix.shard }}
     runs-on: ubuntu-latest
     needs: [changes, native-build]
     if: ${{ !cancelled() && needs.changes.outputs.native == 'true' && needs.native-build.result == 'success' }}
+    strategy:
+      fail-fast: false
+      matrix:
+        shard: ${{ fromJSON(inputs.source_sha == '' && '["1/2","2/2"]' || '[""]') }}
     env:
       VARIN_KERNEL_ARTIFACT: ${{ github.workspace }}/.build-input/kernel
       VARIN_TEST_KERNEL_PATH: ${{ github.workspace }}/artifacts/build/kernel-linux-x64/varin-kernel
@@ -281,7 +358,14 @@ jobs:
           test -c /dev/fuse
       - if: ${{ !cancelled() && steps.native-restore.outcome == 'success' && steps.prepare.outcome == 'success' }}
         name: Verify native kernel authority
-        run: node scripts/test-kernel-authority.mjs
+        env:
+          NATIVE_TEST_SHARD: ${{ matrix.shard }}
+        run: |
+          if [ -n "$NATIVE_TEST_SHARD" ]; then
+            node scripts/test-kernel-authority.mjs "--shard=$NATIVE_TEST_SHARD"
+          else
+            node scripts/test-kernel-authority.mjs
+          fi
 
   rust-workspace:
     name: Rust workspace verification
@@ -652,10 +736,11 @@ jobs:
   production-build:
     name: Production build
     runs-on: ubuntu-latest
-    needs: [changes, native-build, production-preflight]
-    if: ${{ !cancelled() && needs.changes.outputs.production == 'true' && needs.native-build.result == 'success' && needs.production-preflight.result == 'success' }}
+    needs: [changes, native-build, production-preflight, frontend-build]
+    if: ${{ !cancelled() && needs.changes.outputs.production == 'true' && needs.native-build.result == 'success' && needs.production-preflight.result == 'success' && (needs.changes.outputs.browser != 'true' || needs.frontend-build.result == 'success') }}
     env:
       VARIN_KERNEL_ARTIFACT: ${{ github.workspace }}/.build-input/kernel
+      VARIN_FRONTEND_ARTIFACT: ${{ needs.changes.outputs.browser == 'true' && format('{0}/.build-input/frontend', github.workspace) || '' }}
     steps:
       - uses: actions/checkout@v7
         with:
@@ -677,6 +762,11 @@ jobs:
         with:
           name: varin-ci-kernel-linux-x64
           path: .build-input/kernel
+      - if: needs.changes.outputs.browser == 'true'
+        uses: actions/download-artifact@v8
+        with:
+          name: varin-ci-frontend
+          path: .build-input/frontend
       - run: bun install --frozen-lockfile
       - run: bun run build
       # Imports the built server artifact under plain Node: vitest's CJS
@@ -730,7 +820,7 @@ jobs:
   source-quality:
     name: Source quality
     runs-on: ubuntu-latest
-    needs: [changes, production-preflight, portable-source, native-build, linux-native, rust-workspace, windows-runtime, windows-native-build, windows-native, windows-workspace, macos-storage, production-build, container-check, android-build]
+    needs: [changes, production-preflight, portable-source, package-tests, frontend-build, native-build, browser-tests, linux-native, rust-workspace, windows-runtime, windows-native-build, windows-native, windows-workspace, macos-storage, production-build, container-check, android-build]
     if: ${{ always() && needs.changes.result != 'skipped' }}
     steps:
       - uses: actions/checkout@v7

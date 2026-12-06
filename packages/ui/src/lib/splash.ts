@@ -45,6 +45,12 @@ const splashElement = (): HTMLElement | null => {
  */
 export const isInitialSplashPresent = (): boolean => splashElement() !== null;
 
+/** Whether the pre-paint splash is still waiting to reveal the application. */
+export function isInitialSplashCovering(): boolean {
+  const element = splashElement();
+  return element !== null && element.getAttribute(LEAVING_ATTRIBUTE) !== 'true';
+}
+
 /**
  * Replace the splash's status line.
  *

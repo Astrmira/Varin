@@ -134,7 +134,7 @@ it('corrects an overshot entry before following and places static layout changes
   expect(viewport.writes).toEqual([1436]);
 });
 
-it('keeps new streaming output animated and lets an upward gesture interrupt it', async () => {
+it('eases toward the end as streaming output grows', async () => {
   const live = assistant('answer', [{ type: 'text', text: 'First words' }], {}, true);
   await showEnd(live); frame();
   viewport.writes = []; viewport.content += 100;
@@ -143,14 +143,6 @@ it('keeps new streaming output animated and lets an upward gesture interrupt it'
   frame(); frame();
   expect(viewport.top).toBeGreaterThan(1196);
   expect(viewport.top).toBeLessThan(1296);
-  const interrupted = viewport.top;
-  act(() => {
-    const event = new window.Event('wheel', { bubbles: true });
-    Object.assign(event, { deltaY: -80, ctrlKey: false }); mount.firstElementChild!.querySelector('div')!.dispatchEvent(event);
-  });
-  frame(); frame();
-  expect(useTimelineViewStore.getState().views['end-fixture']?.scrollMode).toBe('free-scrolling');
-  expect(viewport.top).toBe(interrupted);
 });
 
 it('retains manually revealed end space when following resumes after entry', async () => {

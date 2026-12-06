@@ -26,6 +26,7 @@ const ports = vi.hoisted(() => {
     readonly plan = plans.shift() ?? {};
     private opening?: Promise<typeof client>;
     constructor(readonly options: { entry: Entry; cwd: string; createTransport: (...args: unknown[]) => unknown }) { instances.push(this); }
+    get entry() { return this.options.entry; }
     get name() { return this.options.entry.name; }
     get oauthUrl() { const config = this.options.entry.config; return config.url && !config.auth ? config.url : undefined; }
     async signOut() {}

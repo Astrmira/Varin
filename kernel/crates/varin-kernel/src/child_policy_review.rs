@@ -13,10 +13,8 @@ use varin_runtime::{
     execution::*,
     Catalog, Outcome, Run, RunState,
 };
-#[path = "../../varin-runtime/tests/fixtures/input_admission.rs"]
-mod admission;
-#[path = "../../varin-runtime/tests/fixtures/child_dispatch.rs"]
-mod dispatch;
+use crate::test_fixtures::input_admission as admission;
+use crate::test_fixtures::child_dispatch as dispatch;
 use admission::InputAdmission;
 
 const EPOCH: &str = "child-policy-test";

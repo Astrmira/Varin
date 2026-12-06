@@ -177,7 +177,7 @@ fn process_cwd_resolution_leaves_control_responsive_when_the_source_disappears()
         .process_spawn_not_dispatched("missing")
         .unwrap());
 }
-use crate::storage::file_mutations::{FileWriteArgs, FileWriteMode, TextMutation};
+use crate::storage::file_mutations::{FileWriteArgs, TextMutation};
 
 #[test]
 fn file_effect_records_actual_result_after_cancel_revoke_and_deferred_release() {
@@ -299,12 +299,15 @@ fn file_effect_crud_replays_original_receipts_and_cleans_pre_effect_cancellation
 #[test]
 fn text_mutation_worker_borrows_one_lease_and_keeps_journal_replay_conditional() {
     let mut f = Fixture::new();
-    let mutation = TextMutation::Write(FileWriteArgs { source_format:None,target_format:None,
+    let args = FileWriteArgs {
         path: "body".into(),
         read_version: String::new(),
+        use_latest_observation: true,
         content: "first\r\n".into(),
-        mode: Some(FileWriteMode::Create),
-    });
+        source_format: None,
+        target_format: None,
+        mode: None,
+    };
     let (grant, _) = f
         .kernel
         .storage
@@ -321,11 +324,13 @@ fn text_mutation_worker_borrows_one_lease_and_keeps_journal_replay_conditional()
         .unwrap();
     let mut version = String::new();
     for (operation, mutation) in [
-        ("create", mutation.clone()),
-        ("create", mutation),
+        ("create", TextMutation::Write(args.clone())),
+        ("create", TextMutation::Write(FileWriteArgs {
+            read_version: "a newer branch observation".into(), ..args
+        })),
         (
             "replace",
-            TextMutation::Write(FileWriteArgs { source_format:None,target_format:None,
+            TextMutation::Write(FileWriteArgs { use_latest_observation: false, source_format:None,target_format:None,
                 path: "body".into(),
                 read_version: "stale".into(),
                 content: "must not write".into(),

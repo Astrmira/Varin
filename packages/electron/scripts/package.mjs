@@ -73,6 +73,7 @@ const configuration = desktopBuilderConfiguration(require('../package.json').bui
 if (unsignedMac) {
   configuration.dmg.sign = false;
   Object.assign(configuration.mac, { hardenedRuntime: false, identity: null, notarize: false });
+  configuration.extraMetadata = { ...configuration.extraMetadata, varinManualMacUpdates: true };
 }
 const configurationPath = path.join(path.dirname(prepared.directory), 'electron-builder.cjs');
 await fs.promises.writeFile(configurationPath, `module.exports = ${JSON.stringify(configuration, null, 2)};\n`);

@@ -719,19 +719,19 @@ impl Catalog {
         let run_ids = self.bot_scope_run_ids(&suspension.bot_id)?;
         let tx = self.db.transaction()?;
         for run_id in &run_ids {
-            let previous: Option<String> = tx
+            let held_by: Option<String> = tx
                 .query_row(
-                    "SELECT activity_operation_id FROM bot_run_holds WHERE run_id=?1",
+                    "SELECT bot_id FROM bot_run_holds WHERE run_id=?1",
                     [run_id],
                     |r| r.get(0),
                 )
                 .optional()?;
-            if previous
+            if held_by
                 .as_ref()
-                .is_some_and(|id| id != &suspension.activity_operation_id)
+                .is_some_and(|id| id != &suspension.bot_id)
             {
                 return Err(RuntimeError::Conflict(
-                    "Run still belongs to another Bot suspension".into(),
+                    "Run is held by another Bot".into(),
                 ));
             }
             tx.execute("INSERT INTO bot_run_holds(run_id,bot_id,activity_operation_id) SELECT id,?2,?3 FROM runs WHERE id=?1 AND json_extract(body,'$.state') NOT IN ('completed','failed','cancelled') AND json_extract(body,'$.cancel_requested')=0 ON CONFLICT(run_id) DO NOTHING",
@@ -863,26 +863,22 @@ impl Catalog {
         Ok(stops)
     }
 
-    pub(crate) fn bot_held_run_ids(&self, suspension: &BotSuspension) -> Result<Vec<String>> {
-        let mut q = self.db.prepare("SELECT run_id FROM bot_run_holds WHERE bot_id=?1 AND activity_operation_id=?2 ORDER BY run_id")?;
-        let rows = q.query_map(
-            params![suspension.bot_id, suspension.activity_operation_id],
-            |r| r.get::<_, String>(0),
-        )?;
-        Ok(rows.collect::<std::result::Result<Vec<_>, _>>()?)
-    }
-
     pub(crate) fn resume_bot_scope(
         &mut self,
         suspension: &BotSuspension,
+        draining: &std::collections::HashSet<String>,
     ) -> Result<BotScopeResume> {
         self.check_bot_scope_gate(suspension, Some(true))?;
-        let held = self.bot_held_run_ids(suspension)?;
+        let held = {
+            let mut q = self.db.prepare("SELECT run_id FROM bot_run_holds WHERE bot_id=?1 ORDER BY run_id")?;
+            let rows = q.query_map([&suspension.bot_id], |r| r.get::<_, String>(0))?;
+            rows.collect::<std::result::Result<Vec<_>, _>>()?
+        };
         let mut resumed_run_ids = Vec::new();
         let mut blocked_run_ids = Vec::new();
         for run in held {
             let (stops, effects, models) = self.bot_run_barriers(&run)?;
-            if stops.is_empty() && effects.is_empty() && models.is_empty() {
+            if !draining.contains(&run) && stops.is_empty() && effects.is_empty() && models.is_empty() {
                 resumed_run_ids.push(run);
             } else {
                 blocked_run_ids.push(run);
@@ -890,7 +886,7 @@ impl Catalog {
         }
         let tx = self.db.transaction()?;
         for run in &resumed_run_ids {
-            tx.execute("DELETE FROM bot_run_holds WHERE run_id=?1 AND bot_id=?2 AND activity_operation_id=?3", params![run,suspension.bot_id,suspension.activity_operation_id])?;
+            tx.execute("DELETE FROM bot_run_holds WHERE run_id=?1 AND bot_id=?2", params![run,suspension.bot_id])?;
             event(
                 &tx,
                 run,

@@ -36,3 +36,13 @@ export function parsePluginInstallLink(raw: string): PluginInstallIntent | null 
     return parsePluginInstallIntent({ source: JSON.parse(source), ...(url.searchParams.has('extensionId') ? { extensionId: url.searchParams.get('extensionId') } : {}) });
   } catch { return null; }
 }
+
+/** Public links identify a listing only. Its connection details come from the Host marketplace. */
+export function parseMcpMarketplaceLink(raw: string): string | null {
+  try {
+    const url = new URL(raw);
+    const id = url.protocol === 'varin:' && url.hostname === 'extensions' && url.pathname === '/install'
+      ? url.searchParams.get('mcp') : /^https?:$/.test(url.protocol) ? url.searchParams.get('varin-mcp') : null;
+    return id && /^[a-z0-9]+(?:[._-][a-z0-9]+)*$/.test(id) ? id : null;
+  } catch { return null; }
+}

@@ -40,8 +40,17 @@ vi.mock('@/components/sections/shared/SettingsSection', () => ({ SettingsSection
 vi.mock('@/components/sections/shared/SettingsInfoHint', () => ({ SettingsInfoHint: () => null }));
 vi.mock('@/components/ui/button', () => ({ Button: ({ size: _size, variant: _variant, ...props }: React.ButtonHTMLAttributes<HTMLButtonElement> & { size?: string; variant?: string }) => <button {...props} /> }));
 vi.mock('@/components/ui/input', () => ({ Input: (props: React.InputHTMLAttributes<HTMLInputElement>) => <input {...props} /> }));
-vi.mock('@/components/ui/dialog', () => ({ Dialog: ({ open, children }: React.PropsWithChildren<{ open: boolean }>) => open ? <aside>{children}</aside> : null,
+vi.mock('@/components/ui/dialog', () => ({ Dialog: ({ open, children }: React.PropsWithChildren<{ open?: boolean }>) => open === undefined ? children : open ? <aside>{children}</aside> : null,
+  DialogTrigger: (props: React.ButtonHTMLAttributes<HTMLButtonElement>) => <button {...props} />,
   DialogContent: ({ children }: React.PropsWithChildren) => <div>{children}</div>, DialogHeader: ({ children }: React.PropsWithChildren) => <div>{children}</div>, DialogTitle: ({ children }: React.PropsWithChildren) => <h2>{children}</h2>, DialogDescription: ({ children }: React.PropsWithChildren) => <p>{children}</p>,
+  DialogFooter: ({ children }: React.PropsWithChildren) => <footer>{children}</footer>,
+}));
+vi.mock('@/components/ui/dropdown-menu', () => ({
+  DropdownMenu: ({ children }: React.PropsWithChildren) => <div>{children}</div>,
+  DropdownMenuTrigger: ({ children }: React.PropsWithChildren) => <>{children}</>,
+  DropdownMenuContent: ({ children }: React.PropsWithChildren) => <div>{children}</div>,
+  DropdownMenuItem: ({ children, onSelect }: React.PropsWithChildren<{ onSelect(): void }>) => <button onClick={onSelect}>{children}</button>,
+  DropdownMenuSeparator: () => <hr />,
 }));
 import { RemoteInstancesPage } from './RemoteInstancesPage';
 import { SshConnectionLogs } from './SshConnectionLogs';
@@ -62,6 +71,9 @@ beforeEach(() => {
   const { window, document } = parseHTML('<!doctype html><html><body></body></html>');
   Object.defineProperty(window, 'location', { value: new URL('http://127.0.0.1:5181'), configurable: true });
   vi.stubGlobal('window', window); vi.stubGlobal('document', document); vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true);
+  vi.stubGlobal('Element', window.Element);
+  vi.stubGlobal('HTMLElement', window.HTMLElement);
+  vi.stubGlobal('ResizeObserver', class { observe() {} disconnect() {} });
   vi.stubGlobal('requestAnimationFrame', () => 1); vi.stubGlobal('cancelAnimationFrame', () => {});
   container = document.createElement('div'); document.body.append(container); root = createRoot(container);
 });
@@ -176,22 +188,26 @@ it('keeps read failure distinct from an empty collection and preserves form text
 
 it.each(['http://192.168.5.2:57123', null])('copies the Host-reported LAN address separately from the pairing link (%s)', async (lan) => {
   fixture.copy.mockResolvedValue({ ok: true });
+  const createPairingSession = vi.fn(async () => ({
+    pairing: { id: 'test', secret: 'test-secret', expiresAt: new Date(Date.now() + 60000).toISOString() },
+    server: { label: 'Test Host', candidates: [{ type: 'lan', priority: 10, url: lan ?? 'http://127.0.0.1:57123' }] },
+  }));
   fixture.runtimeAPIs.mockReturnValue({
     clientAuth: {
       listClients: async () => [],
       listPendingPairings: async () => [],
-      getPairingTransports: async () => ({ local: 'http://127.0.0.1:57123', lan, relayAvailable: false }),
-      createPairingSession: async () => ({
-        pairing: { id: 'test', secret: 'test-secret', expiresAt: new Date(Date.now() + 60000).toISOString() },
-        server: { label: 'Test Host', candidates: [{ type: 'lan', priority: 10, url: lan ?? 'http://127.0.0.1:57123' }] },
-      }),
+      getPairingTransports: async () => ({ local: 'http://127.0.0.1:57123', lan, lanListening: Boolean(lan), relayAvailable: false }),
+      createPairingSession,
     },
   });
 
   await act(async () => root.render(<RemoteInstancesPage view="access" />));
   await act(async () => button('settings.remoteInstances.clientAuth.actions.addDevice').click());
-  const form = container.querySelector('aside form')!;
-  await act(async () => form.dispatchEvent(new window.Event('submit', { bubbles: true, cancelable: true })));
+  expect(container.querySelector('aside')?.textContent).toContain(`settings.remoteInstances.clientAuth.addDevice.summary.${lan ? 'lan' : 'local'}`);
+  expect(createPairingSession).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({
+    scope: lan ? 'auto' : 'local',
+    includeLanCandidates: Boolean(lan),
+  }));
 
   const copyAddress = button('settings.remoteInstances.clientAuth.actions.copyAddress');
   if (lan) {
@@ -201,7 +217,7 @@ it.each(['http://192.168.5.2:57123', null])('copies the Host-reported LAN addres
   } else {
     expect(copyAddress).toBeUndefined();
   }
-  await act(async () => button('settings.common.actions.copyAll').click());
+  await act(async () => button('settings.remoteInstances.clientAuth.actions.copyLink').click());
   expect(fixture.copy).toHaveBeenLastCalledWith(expect.stringMatching(/^varin:\/\/connect\?/));
 });
 
@@ -217,6 +233,8 @@ it('revokes the selected Hostâ€™s desktop client without clearing this desktopâ€
   await act(async () => root.render(<RemoteInstancesPage view="access" />));
   expect(container.textContent).not.toContain('settings.remoteInstances.clientAuth.state.thisDevice');
   await act(async () => button('settings.remoteInstances.clientAuth.actions.revoke').click());
+  expect(revokeClient).not.toHaveBeenCalled();
+  await act(async () => container.querySelector<HTMLButtonElement>('aside footer button:last-child')!.click());
   expect(revokeClient).toHaveBeenCalledWith('remote-desktop');
   expect(container.textContent).not.toContain('Client IPC must not be used');
 });

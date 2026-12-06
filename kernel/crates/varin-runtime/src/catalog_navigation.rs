@@ -362,6 +362,7 @@ impl Catalog {
             if let Some(capture) = &command.preserved_plan { creation["planCapture"] = serde_json::to_value(capture)?; }
             event(&tx, &target, 1, "branch.created", creation)?;
             branch_workspace::inherit_at(&tx, &command.branch_id, &target, command.expected_head_id.as_deref())?;
+            super::tool_promotions::inherit(&tx, &command.branch_id, &target)?;
         }
         if let Some((checkpoint, reference)) = checkpoint {
             context::publish_metadata(&tx, &checkpoint, &reference)?;

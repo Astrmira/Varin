@@ -4,8 +4,6 @@ use super::*;
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum CatalogFormat {
     EncodedMetadata,
-    TypedMetadata,
-    MetadataRoots,
     Current,
 }
 
@@ -13,32 +11,28 @@ impl CatalogFormat {
     fn parse(format: &str) -> Option<Self> {
         match format {
             "22" => Some(Self::EncodedMetadata),
-            "23" => Some(Self::TypedMetadata),
-            "24" => Some(Self::MetadataRoots),
             STORAGE_FORMAT_VERSION => Some(Self::Current),
             _ => None,
         }
     }
 
+    fn unsupported_reason(format: &str) -> String {
+        if matches!(format, "23" | "24") {
+            return format!("Storage format {format} requires Varin 0.9.58 first. Open the data with 0.9.58, shut it down normally, then upgrade. Stored assets were preserved.");
+        }
+        format!("unsupported catalog format version: {format}")
+    }
+
     fn user_version(self) -> i64 {
         match self {
             Self::EncodedMetadata => LEGACY_CATALOG_USER_VERSION,
-            Self::TypedMetadata => TYPED_METADATA_USER_VERSION,
-            Self::MetadataRoots => METADATA_ROOTS_USER_VERSION,
             Self::Current => CATALOG_USER_VERSION,
         }
     }
 
     fn contains(self, table: &str) -> bool {
-        match table {
-            "workspace_file_metadata" => self != Self::EncodedMetadata,
-            "workspace_metadata_roots" | "workspace_metadata_roots_target" => self.has_metadata_roots(),
-            _ => true,
-        }
-    }
-
-    fn has_metadata_roots(self) -> bool {
-        matches!(self, Self::MetadataRoots | Self::Current)
+        self == Self::Current || !matches!(table,
+            "workspace_file_metadata" | "workspace_metadata_roots" | "workspace_metadata_roots_target")
     }
 }
 
@@ -54,15 +48,11 @@ impl Storage {
     fn schema_fingerprint(format: CatalogFormat) -> String {
         let mut digest = Sha256::new();
         digest.update(CATALOG_SCHEMA.as_bytes());
-        if format != CatalogFormat::EncodedMetadata {
+        if format == CatalogFormat::Current {
             digest.update(b"\n");
             digest.update(WORKSPACE_METADATA_SCHEMA.as_bytes());
-        }
-        if format.has_metadata_roots() {
             digest.update(b"\n");
             digest.update(WORKSPACE_METADATA_ROOTS_SCHEMA.as_bytes());
-        }
-        if format == CatalogFormat::Current {
             digest.update(b"\n");
             digest.update(super::file_operation_record::SCHEMA_IDENTITY);
         }
@@ -178,7 +168,13 @@ impl Storage {
             None if version.is_none() && empty => "new",
             _ => "unsupported",
         };
-        Ok(json!({"status":status, "current":version, "target":target}))
+        let mut report = json!({"status":status, "current":version, "target":target});
+        if status == "unsupported" {
+            if let Some(version) = version.as_deref() {
+                report["reason"] = json!(CatalogFormat::unsupported_reason(version));
+            }
+        }
+        Ok(report)
     }
 
     pub(crate) fn open(root: &Path, host_id: &str) -> Result<Self, KernelError> {
@@ -215,7 +211,7 @@ impl Storage {
             None
         } else {
             let version = format.as_deref().ok_or_else(|| KernelError::Storage("catalog format version is missing".into()))?;
-            Some(CatalogFormat::parse(version).ok_or_else(|| KernelError::Storage(format!("unsupported catalog format version: {version}")))?)
+            Some(CatalogFormat::parse(version).ok_or_else(|| KernelError::Storage(CatalogFormat::unsupported_reason(version)))?)
         };
         let mut conn = Connection::open(catalog_path)?;
         conn.pragma_update(None, "journal_mode", "WAL")?;
@@ -227,17 +223,11 @@ impl Storage {
                 Some(format) => Self::validate_schema_version(&tx, format)?,
                 None => tx.execute_batch(CATALOG_SCHEMA)?,
             }
-            if previous_format.is_none() || previous_format == Some(CatalogFormat::EncodedMetadata) {
-                tx.execute_batch(WORKSPACE_METADATA_SCHEMA)?;
-            }
-            if !previous_format.is_some_and(CatalogFormat::has_metadata_roots) {
-                tx.execute_batch(WORKSPACE_METADATA_ROOTS_SCHEMA)?;
-            }
+            tx.execute_batch(WORKSPACE_METADATA_SCHEMA)?;
+            tx.execute_batch(WORKSPACE_METADATA_ROOTS_SCHEMA)?;
             tx.execute_batch(CATALOG_QUERY_INDEXES)?;
-            if previous_format.is_some_and(|format| !format.has_metadata_roots()) {
-                workspace_metadata::migrate_legacy_roots(&tx)?;
-            }
             if previous_format.is_some() {
+                workspace_metadata::migrate_legacy_roots(&tx)?;
                 tx.execute_batch("DROP VIEW IF EXISTS file_text_history;
                     DROP INDEX IF EXISTS text_receipt_path; DROP INDEX IF EXISTS text_receipt_branch;
                     DROP INDEX IF EXISTS text_receipt_point; DROP INDEX IF EXISTS text_receipt_sequence;")?;
@@ -349,7 +339,7 @@ mod format_tests {
     use super::*;
 
     #[test]
-    fn format_24_preserves_pending_file_identity_and_indexes_the_old_receipts() {
+    fn format_22_preserves_pending_file_identity_and_indexes_the_old_receipts() {
         let root = std::env::temp_dir().join(format!("varin-file-record-upgrade-{}", Uuid::new_v4()));
         let mut storage = Storage::open(&root, "host").unwrap();
         let pending = json!({"intent":{"workspaceId":"ws","rootId":"root","path":"notes.txt",
@@ -358,8 +348,9 @@ mod format_tests {
         storage.conn.execute("UPDATE operations SET result_json=?1 WHERE operation_id='pending'", [pending.to_string()]).unwrap();
         storage.operation_begin("old-receipt", "file.apply", "first-hash").unwrap();
         storage.operation_finish("old-receipt", &json!({"status":"applied","__textReceipt":{"sequence":17}})).unwrap();
-        let format = CatalogFormat::MetadataRoots;
-        storage.conn.execute("UPDATE metadata SET value='24' WHERE key='format_version'", []).unwrap();
+        let format = CatalogFormat::EncodedMetadata;
+        storage.conn.execute_batch("DROP TABLE workspace_metadata_roots; DROP TABLE workspace_file_metadata;").unwrap();
+        storage.conn.execute("UPDATE metadata SET value='22' WHERE key='format_version'", []).unwrap();
         storage.conn.execute("UPDATE metadata SET value=?1 WHERE key='schema_fingerprint'",
             [Storage::schema_fingerprint(format)]).unwrap();
         storage.conn.pragma_update(None, "user_version", format.user_version()).unwrap();
@@ -379,26 +370,31 @@ mod format_tests {
     #[test]
     fn obsolete_storage_rejection_preserves_catalog_objects_and_inflight_streams() {
         let root = std::env::temp_dir().join(format!("varin-rejected-storage-{}", Uuid::new_v4()));
-        let storage = Storage::open(&root, "original-host").unwrap();
-        storage
-            .conn
-            .execute(
-                "UPDATE metadata SET value='10' WHERE key='format_version'",
-                [],
-            )
-            .unwrap();
-        drop(storage);
+        drop(Storage::open(&root, "original-host").unwrap());
         let object = root.join("objects/retained-original");
         let stream = root.join("staging/original.stream");
         fs::write(&object, b"original immutable bytes").unwrap();
         fs::write(&stream, b"original in-flight bytes").unwrap();
-        let catalog = fs::read(root.join("catalog.sqlite")).unwrap();
-        assert!(
-            matches!(Storage::open(&root,"replacement-host"),Err(KernelError::Storage(message)) if message.contains("unsupported catalog format version: 10"))
-        );
-        assert_eq!(fs::read(root.join("catalog.sqlite")).unwrap(), catalog);
-        assert_eq!(fs::read(&object).unwrap(), b"original immutable bytes");
-        assert_eq!(fs::read(&stream).unwrap(), b"original in-flight bytes");
+        let path = root.join("catalog.sqlite");
+        for (format, hint) in [
+            ("10", "unsupported catalog format version: 10"),
+            ("23", "requires Varin 0.9.58"),
+            ("24", "requires Varin 0.9.58"),
+        ] {
+            Connection::open(&path).unwrap().execute(
+                "UPDATE metadata SET value=?1 WHERE key='format_version'",
+                [format],
+            ).unwrap();
+            let catalog = fs::read(&path).unwrap();
+            let report = Storage::format_preflight(&root).unwrap();
+            assert_eq!(report["status"], "unsupported");
+            assert!(report["reason"].as_str().unwrap().contains(hint));
+            assert!(matches!(Storage::open(&root, "replacement-host"),
+                Err(KernelError::Storage(message)) if message.contains(hint)));
+            assert_eq!(fs::read(&path).unwrap(), catalog);
+            assert_eq!(fs::read(&object).unwrap(), b"original immutable bytes");
+            assert_eq!(fs::read(&stream).unwrap(), b"original in-flight bytes");
+        }
         fs::remove_dir_all(root).unwrap();
     }
 }

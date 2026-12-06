@@ -8,7 +8,6 @@ export type SttProvider = 'local' | 'openai-compatible';
 export type TtsInputMode = 'sanitized' | 'raw' | 'summarized';
 
 export interface PreferencesState {
-  settingsAutoCreateWorktree: boolean;
   settingsAutoUpdateChecksEnabled: boolean;
   settingsDefaultFileViewerPreview: boolean;
   settingsGitmojiEnabled: boolean;
@@ -54,7 +53,6 @@ export interface PreferencesState {
   setOpenaiCompatibleVoice(value: string): void;
   setOpenaiVoice(value: string): void;
   setSayVoice(value: string): void;
-  setSettingsAutoCreateWorktree(value: boolean): void;
   setSettingsAutoUpdateChecksEnabled(value: boolean): void;
   setSettingsDefaultFileViewerPreview(value: boolean): void;
   setSettingsGitmojiEnabled(value: boolean): void;
@@ -151,7 +149,6 @@ export const usePreferencesStore = create<PreferencesState>()(
   devtools(
     persist(
       (set) => ({
-        settingsAutoCreateWorktree: false,
         settingsAutoUpdateChecksEnabled: true,
         settingsDefaultFileViewerPreview: false,
         settingsGitmojiEnabled: booleanValue('gitmojiEnabled', false),
@@ -204,7 +201,6 @@ export const usePreferencesStore = create<PreferencesState>()(
         setOpenaiCompatibleVoice: (value) => persistString(set, { openaiCompatibleVoice: value }, 'openaiCompatibleVoice', value),
         setOpenaiVoice: (value) => persistString(set, { openaiVoice: value }, 'openaiVoice', value),
         setSayVoice: (value) => persistString(set, { sayVoice: value }, 'sayVoice', value),
-        setSettingsAutoCreateWorktree: (settingsAutoCreateWorktree) => set({ settingsAutoCreateWorktree }),
         setSettingsAutoUpdateChecksEnabled: (settingsAutoUpdateChecksEnabled) => set({ settingsAutoUpdateChecksEnabled }),
         setSettingsDefaultFileViewerPreview: (settingsDefaultFileViewerPreview) => set({ settingsDefaultFileViewerPreview }),
         setSettingsGitmojiEnabled: (settingsGitmojiEnabled) => set({ settingsGitmojiEnabled }),
@@ -286,7 +282,6 @@ export const usePreferencesStore = create<PreferencesState>()(
           return state;
         },
         partialize: (state) => ({
-          settingsAutoCreateWorktree: state.settingsAutoCreateWorktree,
           settingsAutoUpdateChecksEnabled: state.settingsAutoUpdateChecksEnabled,
           settingsDefaultFileViewerPreview: state.settingsDefaultFileViewerPreview,
           settingsGitmojiEnabled: state.settingsGitmojiEnabled,

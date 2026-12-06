@@ -23,10 +23,10 @@ it('preserves explicit false preferences instead of replacing them with defaults
   expect(helpers.formatSettingsResponse({})).toMatchObject({ showReasoningTraces: true, collapsibleThinkingBlocks: true });
   const flags = { showReasoningTraces: false, collapsibleThinkingBlocks: false, draftStartersVisible: false,
     desktopLanAccessEnabled: false, desktopKeepAwakeEnabled: false, desktopMinimizeToTrayEnabled: false,
-    desktopMacMenuBarEnabled: false, serverPermissionAutoAcceptEnabled: false };
+    desktopMacMenuBarEnabled: false };
   expect(roundTrip(flags, { themeId: 'existing' })).toMatchObject({ ...flags, themeId: 'existing' });
   expect(helpers.sanitizeSettingsUpdate({ collapsibleThinkingBlocks: 'true', draftStartersVisible: 'false',
-    desktopLanAccessEnabled: 1, serverPermissionAutoAcceptEnabled: 'true' })).toEqual({});
+    desktopLanAccessEnabled: 1, serverPermissionAutoAcceptEnabled: true, autoCreateWorktree: true })).toEqual({});
 });
 
 it('keeps user presentation and recovery choices through the composed settings boundary', () => {

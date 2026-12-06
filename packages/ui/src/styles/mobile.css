@@ -144,9 +144,7 @@
   }
 
   /* Improve touch targets for mobile */
-  :root.mobile-pointer:not(.desktop-runtime) button:not([role="radio"]):not([role="checkbox"]):not([role="switch"]),
-  :root.mobile-pointer:not(.desktop-runtime) .btn,
-  :root.mobile-pointer:not(.desktop-runtime) [role="button"] {
+  :root.mobile-pointer:not(.desktop-runtime) :is(button:not([role="radio"]):not([role="checkbox"]):not([role="switch"]), .btn, [role="button"]):not([data-mobile-model-toolbar] *) {
     min-height: 36px;
     min-width: 36px;
   }
@@ -587,13 +585,8 @@
   }
 }
 
-/* Small app-wide bottom safe area for the native shell. The phone's rounded hardware
-   corners clip controls flush against the bottom edge, and the PWA's own safe-area
-   padding is gated behind display-mode: standalone — which the Capacitor WebView does
-   not match — so nothing reserves bottom room in the native app. Expose it as a token
-   so any native surface can consume it; the chat shell does so below. */
 :root.varin-capacitor-app {
-  --varin-app-bottom-safe: max(16px, calc(var(--safe-area-inset-bottom, env(safe-area-inset-bottom, 0px)) * 0.5));
+  --varin-app-bottom-safe: var(--safe-area-inset-bottom, env(safe-area-inset-bottom, 0px));
 }
 
 /* Android native safe areas. Every --varin-safe-area-* definition above is gated
@@ -665,10 +658,6 @@
    but doesn't report under WKWebView's `resize: 'none'`, so this is the best signal.) */
 :root.varin-capacitor-app .varin-mobile-app-shell {
   height: calc(100dvh - var(--varin-kb-layout, 0px));
-  /* Reserve the bottom safe area only while the keyboard is down — when it's up the
-     inset cancels it out (the home indicator is hidden and the composer should sit
-     flush above the keyboard). The shell keeps its own bg behind this padding. */
-  padding-bottom: max(0px, calc(var(--varin-app-bottom-safe, 0px) - var(--varin-kb-layout, 0px)));
 }
 
 /* Portal surfaces (bottom sheets, overlay panels) render at <body> level, outside
@@ -736,8 +725,8 @@
    the clamp) instead of a viewport resize that mounts rows with a visible
    pause on long chats. */
 :root.varin-capacitor-app .varin-mobile-app-shell .chat-scroll {
-  /* The shell shrinks by the keyboard height BUT also gives up its bottom
-     safe-area padding at the same moment (see the shell's padding-bottom
+  /* The shell shrinks by the keyboard height and the chat page gives up its bottom
+     safe-area padding at the same moment (see the page's padding-bottom
      formula) — so the scroller's parent only loses (keyboard − safe). Extend
      by exactly that, or the settle grows clientHeight by the safe inset and
      the pinned chat clamps one row down a beat after the keyboard opens. */
@@ -781,15 +770,6 @@
   caret-color: transparent !important;
 }
 
-/* The composer keeps its 1rem bottom padding while the keyboard is down (breathing
-   room above the home indicator), but that gap looks artificial sitting right above
-   the keyboard — so tighten it while the keyboard is open. Snaps at the start of the
-   show animation (a ~10px pre-slide change; transitioning it would reflow the chat
-   every frame). */
-:root.varin-capacitor-app.varin-keyboard-open .varin-mobile-composer {
-  padding-bottom: 12px;
-}
-
 /* Draft starter chips leave when the full composer takes over — with the
    composer expanded (and hence the keyboard up) there is only room for the
    draft title. varin-composer-expanded is set in the SAME frame as the pill swap
@@ -825,21 +805,12 @@
    Standalone runs the page edge-to-edge (viewport-fit=cover), so the composer
    needs real top/bottom safe-area room of its own. */
 @media (display-mode: standalone) {
-  /* Bottom: reserve home-indicator room under the composer while the keyboard
-     is down. The generic .bottom-safe-area token is intentionally capped at
-     4px (visual tuck under the gradient overlay), which is not enough to keep
-     controls clear of the indicator / rounded corners. A fixed floor is
-     required: iOS 26 standalone reports env(safe-area-inset-bottom) as 0.
-     Cancel the room while the keyboard is up (the indicator area is behind the
-     keyboard, and the pinned form anchors by its offsetHeight). The class flip
-     is deliberately delayed (tap race, see ChatInput onBlur) — the transition
-     turns that late flip into a slide instead of a dip-then-pop. */
-  :root:not(.varin-capacitor-app) .varin-mobile-composer {
+  :root:not(.varin-capacitor-app) .varin-mobile-composer:not(.mobile-chat-page *) {
     transition: padding-bottom 220ms cubic-bezier(0.33, 1, 0.68, 1);
   }
 
-  :root:not(.varin-capacitor-app):not(.varin-browser-keyboard-open) .varin-mobile-composer {
-    padding-bottom: calc(0.75rem + max(16px, var(--varin-safe-area-bottom, env(safe-area-inset-bottom, 0px)))) !important;
+  :root:not(.varin-capacitor-app):not(.varin-browser-keyboard-open) .varin-mobile-composer:not(.mobile-chat-page *) {
+    padding-bottom: var(--varin-safe-area-bottom, env(safe-area-inset-bottom, 0px)) !important;
   }
 
   /* Fullscreen composer: ChatInput pins the form to the visual viewport from

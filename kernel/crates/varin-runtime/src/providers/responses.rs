@@ -1,6 +1,6 @@
 use super::*;
 use serde_json::json;
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 pub const FAMILY: &str = "openai-responses";
 
 pub struct ResponsesProvider {
@@ -216,13 +216,42 @@ struct StreamState {
     completed: BTreeMap<String, Value>,
     incomplete: BTreeMap<String, Value>,
     calls: BTreeMap<String, String>,
-    tool_calls: bool,
+    tool_slots: BTreeMap<String, usize>,
+    /// Keep the original order while waiting for the final version of each call.
+    pending: Vec<ProviderItem>,
 }
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum ItemStage {
+    Stream,
+    CompletedResponse,
+    IncompleteResponse,
+}
+
+fn same_function_fields(original: &Value, replacement: &Value) -> bool {
+    let original = original.as_object().expect("function call item");
+    let replacement = replacement.as_object().expect("function call item");
+    // Parsed arguments are checked separately. Both statuses have already been
+    // validated as completed (some compatible services omit that field).
+    let comparable = |key: &str| !matches!(key, "id" | "arguments" | "status");
+    original.iter().filter(|(key, _)| comparable(key))
+        .all(|(key, value)| replacement.get(key) == Some(value))
+        && replacement.keys().filter(|key| comparable(key)).all(|key| original.contains_key(key))
+}
+
+fn tool_call_failure(code: &str, name: &str) -> ModelFailure {
+    crate::tool_disclosure::call_error(
+        code,
+        name,
+        crate::tool_disclosure::tool_identity_diagnostic(code).expect("Responses tool identity diagnostic"),
+    ).into()
+}
+
 impl StreamState {
     fn item(
         &mut self,
         raw: Value,
-        terminal_incomplete: bool,
+        stage: ItemStage,
         view: &RequestView,
         emit: &mut dyn FnMut(ProviderEvent) -> Result<(), ExecutionError>,
     ) -> Result<(), ModelFailure> {
@@ -233,33 +262,39 @@ impl StreamState {
             }
         }
         if let Some(previous) = self.completed.get(&id) {
-            if previous != &raw {
+            if previous == &raw {
+                return Ok(());
+            }
+            if stage == ItemStage::CompletedResponse && previous["type"] == "function_call" {
+                if raw["type"] != "function_call" || previous["call_id"] != raw["call_id"] {
+                    return Err(tool_call_failure("conflicting_responses_tool_call", required(previous, "name")?));
+                }
+            } else {
                 return Err(failure(
                     "conflicting_provider_item",
                     "provider changed an already completed item",
                 ));
             }
-            return Ok(());
         }
         let status = raw.get("status").and_then(Value::as_str);
-        if status == Some("incomplete") && !terminal_incomplete {
+        if status == Some("incomplete") && stage == ItemStage::Stream {
             // A done item can be truncated. Wait for the terminal response (and its
             // usage) before deciding whether it is valid incomplete text or a failure.
             self.incomplete.insert(id, raw);
             return Ok(());
         }
         if status.is_some_and(|status| status != "completed")
-            && !(terminal_incomplete && status == Some("incomplete") && raw["type"] == "message") {
+            && !(stage == ItemStage::IncompleteResponse && status == Some("incomplete") && raw["type"] == "message") {
             return Err(failure(
                 "incomplete_provider_item",
                 "provider did not complete an output item",
             ));
         }
         self.incomplete.remove(&id);
-        self.completed.insert(id.clone(), raw.clone());
         let content = match required(&raw, "type")? {
             "function_call" => {
                 let name = required(&raw, "name")?;
+                let call_id = required(&raw, "call_id")?;
                 let arguments =
                     serde_json::from_str(required(&raw, "arguments")?).map_err(|_| {
                         failure(
@@ -273,10 +308,29 @@ impl StreamState {
                         "tool arguments must be an object",
                     ));
                 }
-                self.tool_calls = true;
+                if let Some(&slot) = self.tool_slots.get(call_id) {
+                    match stage {
+                        ItemStage::Stream => return Err(tool_call_failure("duplicate_responses_stream_tool_call", name)),
+                        ItemStage::IncompleteResponse => return Err(failure("incomplete_tool_call", "Responses did not finish the tool-call batch")),
+                        ItemStage::CompletedResponse => {}
+                    }
+                    let previous = &mut self.pending[slot];
+                    let Content::ToolCall { call } = &previous.content else { unreachable!("tool slot") };
+                    let original = &previous.opaque.as_ref().expect("original Responses item").value;
+                    if call.name != name || call.arguments != arguments || !same_function_fields(original, &raw) {
+                        return Err(tool_call_failure("conflicting_responses_tool_call", &call.name));
+                    }
+                    // A terminal restatement can have a new item ID. Retain the
+                    // terminal item verbatim for the next Responses request.
+                    self.completed.insert(id.clone(), raw.clone());
+                    previous.id = id;
+                    previous.opaque = opaque(view, raw);
+                    return Ok(());
+                }
+                self.tool_slots.insert(call_id.into(), self.pending.len());
                 Content::ToolCall {
                     call: ToolCall {
-                        call_id: required(&raw, "call_id")?.into(),
+                        call_id: call_id.into(),
                         name: name.into(),
                         schema_version: schema_version(view, name)?,
                         arguments,
@@ -304,16 +358,14 @@ impl StreamState {
             "reasoning" => Content::ProviderOnly,
             _ => Content::ProviderOnly,
         };
-        emit_event(
-            emit,
-            ProviderEvent::ItemCompleted {
-                item: ProviderItem {
-                    id,
-                    content,
-                    opaque: opaque(view, raw),
-                },
-            },
-        )
+        self.completed.insert(id.clone(), raw.clone());
+        let item = ProviderItem { id, content, opaque: opaque(view, raw) };
+        if self.tool_slots.is_empty() {
+            emit_event(emit, ProviderEvent::ItemCompleted { item })
+        } else {
+            self.pending.push(item);
+            Ok(())
+        }
     }
     fn event(
         &mut self,
@@ -366,7 +418,7 @@ impl StreamState {
                     },
                 )?;
             }
-            "response.output_item.done" => self.item(event["item"].clone(), false, view, emit)?,
+            "response.output_item.done" => self.item(event["item"].clone(), ItemStage::Stream, view, emit)?,
             "response.completed" | "response.incomplete" | "response.failed" => {
                 let response = &event["response"];
                 if let Some(usage) = response.get("usage").filter(|v| v.is_object()) {
@@ -397,21 +449,29 @@ impl StreamState {
                     return Err(provider_failure(&response["error"], "provider_error"));
                 }
                 let incomplete = event["type"] == "response.incomplete";
+                let stage = if incomplete { ItemStage::IncompleteResponse } else { ItemStage::CompletedResponse };
                 if !incomplete && !self.incomplete.is_empty() {
                     return Err(failure("incomplete_provider_item", "completed response contains an incomplete item"));
                 }
                 if let Some(items) = response["output"].as_array() {
+                    let mut seen_calls = BTreeSet::new();
                     for item in items {
                         if !incomplete && item["status"] == "incomplete" {
                             return Err(failure("incomplete_provider_item", "completed response contains an incomplete item"));
                         }
-                        self.item(item.clone(), incomplete, view, emit)?;
+                        if item["type"] == "function_call" {
+                            let call_id = required(item, "call_id")?;
+                            if !seen_calls.insert(call_id) {
+                                return Err(tool_call_failure("duplicate_responses_terminal_tool_call", required(item, "name")?));
+                            }
+                        }
+                        self.item(item.clone(), stage, view, emit)?;
                     }
                 }
                 for item in self.incomplete.values().cloned().collect::<Vec<_>>() {
-                    self.item(item, incomplete, view, emit)?;
+                    self.item(item, stage, view, emit)?;
                 }
-                if incomplete && self.tool_calls {
+                if incomplete && !self.tool_slots.is_empty() {
                     return Err(failure("incomplete_tool_call", "Responses did not finish the tool-call batch"));
                 }
                 self.finished = Some(if incomplete {
@@ -425,11 +485,14 @@ impl StreamState {
                             ));
                         }
                     }
-                } else if self.tool_calls {
+                } else if !self.tool_slots.is_empty() {
                     FinishReason::ToolCalls
                 } else {
                     FinishReason::Stop
                 });
+                for item in self.pending.drain(..) {
+                    emit_event(emit, ProviderEvent::ItemCompleted { item })?;
+                }
                 return Ok(true);
             }
             "error" => return Err(provider_failure(&event, "provider_error")),

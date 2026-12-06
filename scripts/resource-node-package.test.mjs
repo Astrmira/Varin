@@ -22,12 +22,12 @@ function fixture(t) {
 test('resource role follows imports from its emitted entry only and fails closed on unsupported imports', t => {
   const { root, write } = fixture(t);
   write('resource-node.js', "import './owned.js'; import('node:fs');");
-  write('owned.js', "export { Router } from 'express'; const asset = new URL('./profile.dat', import.meta.url);");
+  write('owned.js', "export { Router } from 'express'; import { createRequire } from 'node:module'; createRequire(import.meta.url)('ssf'); const asset = new URL('./profile.dat', import.meta.url);");
   write('profile.dat', 'owned');
   write('index.js', "import 'sherpa-onnx-node';");
   const graph = collectResourceClosure(root, ts);
   assert.deepEqual(graph.files, ['owned.js', 'profile.dat', 'resource-node.js']);
-  assert.deepEqual(Object.keys(graph.dependencies), ['express']);
+  assert.deepEqual(Object.keys(graph.dependencies), ['express', 'ssf']);
   write('owned.js', 'import(selectedPackage);');
   assert.throws(() => collectResourceClosure(root, ts), /Non-literal/);
   write('owned.js', "import 'untracked-resource-dependency';");

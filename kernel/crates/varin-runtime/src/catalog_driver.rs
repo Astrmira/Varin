@@ -105,45 +105,15 @@ pub(super) fn initialize(tx: &Transaction<'_>) -> Result<()> {
     Ok(())
 }
 
-/// Conversion fixes the released default by identity, including Runs whose launch was
-/// not yet prepared. Later route configuration must not turn them into extension work.
-pub(super) fn upgrade(tx: &Transaction<'_>) -> Result<()> {
-    check_model_activity_index(tx, false)?;
-    let already_described: bool = tx.query_row(
-        "SELECT EXISTS(SELECT 1 FROM run_launches WHERE json_type(body,'$.selection.driver') IS NOT NULL OR json_type(body,'$.selection.driver_models') IS NOT NULL) OR EXISTS(SELECT 1 FROM delegated_executions WHERE json_type(body,'$.launch.driver') IS NOT NULL OR json_type(body,'$.launch.driver_models') IS NOT NULL)",
-        [], |row| row.get(0),
-    )?;
-    if already_described {
-        return Err(RuntimeError::Invalid(
-            "historical launch unexpectedly contains a driver selection; data was preserved".into(),
-        ));
-    }
-    initialize(tx)?;
-    tx.execute_batch("ALTER TABLE model_steps ADD COLUMN driver_id TEXT CHECK(driver_id IS NULL OR (length(driver_id)>0 AND node_id IS NULL));
-        DROP INDEX model_steps_active;
-        CREATE UNIQUE INDEX model_steps_active ON model_steps(run_id,coalesce(node_id,'')) WHERE driver_id IS NULL AND state IN ('prepared','dispatched');")?;
-    let selection = encode(&DriverSelection::default())?;
-    tx.execute("INSERT INTO run_drivers(run_id,body) SELECT id,json_object('run_id',id,'selection',json(?1),'started_epoch',NULL,'execution_revision',0,'checkpoint_revision',0) FROM runs", [&selection])?;
-    tx.execute("UPDATE run_launches SET body=json_set(body,'$.selection.driver',json(?1),'$.selection.driver_models',json('[]'))", [&selection])?;
-    // Frozen delegated launches may not yet have a child Run. They are historical
-    // default choices too, rather than future routing requests.
-    tx.execute("UPDATE delegated_executions SET body=json_set(body,'$.launch.driver',json(?1),'$.launch.driver_models',json('[]')) WHERE json_type(body,'$.launch')='object'", [&selection])?;
-    Ok(())
-}
 
-fn check_model_activity_index(db: &Connection, driver_aware: bool) -> Result<()> {
+fn check_model_activity_index(db: &Connection) -> Result<()> {
     let active_index: Option<String> = db.query_row(
         "SELECT sql FROM sqlite_master WHERE type='index' AND name='model_steps_active' AND tbl_name='model_steps'",
         [], |row| row.get(0),
     ).optional()?;
-    let predicate = if driver_aware {
-        "driver_id IS NULL AND "
-    } else {
-        ""
-    };
-    let expected = format!("CREATE UNIQUE INDEX model_steps_active ON model_steps(run_id,coalesce(node_id,'')) WHERE {predicate}state IN ('prepared','dispatched')");
+    let expected = "CREATE UNIQUE INDEX model_steps_active ON model_steps(run_id,coalesce(node_id,'')) WHERE driver_id IS NULL AND state IN ('prepared','dispatched')";
     let normalized = |sql: &str| sql.split_whitespace().collect::<String>().to_lowercase();
-    if active_index.as_deref().map(normalized) != Some(normalized(&expected)) {
+    if active_index.as_deref().map(normalized) != Some(normalized(expected)) {
         return Err(RuntimeError::Invalid(
             "model activity ownership index differs from the catalog format; data was preserved"
                 .into(),
@@ -153,7 +123,7 @@ fn check_model_activity_index(db: &Connection, driver_aware: bool) -> Result<()>
 }
 pub(super) fn check_format(db: &Connection) -> Result<()> {
     db.prepare("SELECT driver_id FROM model_steps")?;
-    check_model_activity_index(db, true)?;
+    check_model_activity_index(db)?;
     let version: Option<i64> = db
         .query_row(
             "SELECT version FROM runtime_domains WHERE name='run_drivers'",

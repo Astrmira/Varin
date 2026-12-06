@@ -149,6 +149,7 @@ import { RunObservers } from './lib/kernel/run-observers.js';
 import { McpAuthority, McpCompositions, composeMcpAuthorityLeases, StdioTransport, type McpCompositionScope } from './lib/mcp/authority.js';
 import { createMcpProcessTransport } from './lib/kernel/mcp-process-transport.js';
 import { createMcpSettings } from './lib/mcp/settings.js';
+import { PluginDiscoveryService } from './lib/extensions/discovery.js';
 import { createMcpInteractionRuntime } from './lib/kernel/mcp-interaction-runtime.js';
 import { createMcpResourceRuntime } from './lib/kernel/mcp-resource-runtime.js';
 import { createMcpResourceRecovery } from './lib/kernel/mcp-resource-recovery.js';
@@ -158,6 +159,7 @@ import { createMcpLease } from './lib/kernel/mcp-owner.js';
 import { createChildMcpPreparer } from './lib/kernel/mcp-child-preparation.js';
 import { createManagedChildMcpPreparer } from './lib/kernel/managed-child-mcp-preparation.js';
 import { createExtensionTools, configuredToolAvailability } from './lib/kernel/extension-tool-owner.js';
+import { createDeferredExtensionEffects, type DeferredExtensionEffects } from './lib/kernel/deferred-extension-effects.js';
 import { MATERIAL_SNAPSHOT_CAPABILITY } from './lib/kernel/material-tool-owner.js';
 import { createIntegrationToolOwner, createIntegrationTargetOpener, createFileEffectReceiptReconciler, CHILD_INTEGRATION_CAPABILITY } from './lib/kernel/integration-tool-owner.js';
 
@@ -231,13 +233,14 @@ import { createEmbedScheduler } from './lib/knowledge/semantic/embed-scheduler.j
 import { createVectorCache } from './lib/knowledge/semantic/vector-cache.js';
 import { createKnowledgeVectorRuntime } from './lib/knowledge/vectors/index.js';
 import type { KnowledgeVectorRuntime, MemoryRecallSource } from './lib/knowledge/vectors/index.js';
-import { recallMemories } from './lib/memory/memory-recall.js';
+import { BOT_MEMORY_BATCH, createBotRecall } from './lib/memory/bot-recall.js';
+import { createMemoryOrganizationRuntime } from './lib/memory/memory-organization-runtime.js';
+import { createBotMemoryMetadata } from './lib/memory/bot-memory-metadata.js';
 
 import { createHostKnowledgeStores } from './lib/knowledge/host-stores.js';
 
 import { threadScopeId, threadIdFromScopeId, isBotScopeId, botIdFromScopeId, botScopeId, scopeOfScopeId } from './lib/knowledge/owner-scope.js';
 import { createMemoryService } from './lib/memory/memory-service.js';
-import { createMemoryOrganizer } from './lib/memory/memory-organizer.js';
 
 import { createAgentPersonalization } from './lib/memory/agent-personalization.js';
 import { registerAgentPersonalizationRoutes } from './lib/memory/agent-personalization-routes.js';
@@ -337,7 +340,7 @@ import { createCloudflareTunnelProvider } from './lib/tunnels/providers/cloudfla
 import { createNgrokTunnelProvider } from './lib/tunnels/providers/ngrok.js';
 import { TUNNEL_MODE_MANAGED_LOCAL, TUNNEL_MODE_MANAGED_REMOTE, TUNNEL_MODE_QUICK, TUNNEL_PROVIDER_CLOUDFLARE, TunnelServiceError, normalizeOptionalPath, normalizeTunnelMode, normalizeTunnelProvider, normalizeTunnelStartRequest } from './lib/tunnels/types.js';
 import { createRequestSecurityRuntime } from './lib/security/request-security.js';
-import { getInvalidBindHostErrorMessage, getUnauthenticatedLanErrorMessage, isLoopbackBindHost, isNetworkExposedBindHost, isUnsafeUnauthenticatedLanAllowed, normalizeBindHost } from './lib/security/bind-host.js';
+import { getInvalidBindHostErrorMessage, getUnauthenticatedLanErrorMessage, isLocalNetworkAddress, isLoopbackBindHost, isNetworkExposedBindHost, isUnsafeUnauthenticatedLanAllowed, normalizeBindHost } from './lib/security/bind-host.js';
 import { getLanHostAddresses } from './lib/platform/lan-addresses.js';
 import { registerTtsRoutes } from './lib/tts/routes.js';
 import { detectSayTtsCapability } from './lib/tts/capability-runtime.js';
@@ -368,7 +371,6 @@ import { createPreviewProxyRuntime } from './lib/preview/proxy-runtime.js';
 import { attachRealtimeProxy } from './lib/realtime-proxy.js';
 import { attachObservations } from './lib/observations.js';
 import { createRelayService } from './lib/relay/service.js';
-import { resolveRelayEndpoint } from './lib/relay/endpoint.js';
 import { createRelayHostLock } from './lib/relay/host-lock.js';
 
 import { createScheduledTasksRuntime } from './lib/scheduled-tasks/runtime.js';
@@ -384,6 +386,7 @@ import { clearAppImageArgv0FromProcessEnv } from './lib/platform/inherited-env.j
 import { pathLooksUserConfigured, mergePathValues } from './lib/platform/path-utils.js';
 import { createProjectDirectoryRuntime } from './lib/platform/project-directory-runtime.js';
 import { projectHostActivity, registerHostActivityRoute } from './lib/lifecycle/host-activity.js';
+import { HostObservability, registerHostMetricsRoute } from './lib/lifecycle/host-observability.js';
 import { startSupervisorInbox } from './lib/lifecycle/supervisor-inbox.js';
 import { createInboxReplayAuth, requestInboxReplayProof } from './lib/lifecycle/user-inbox-auth.js';
 import { INBOX_RECONCILE_PATH } from './lib/lifecycle/user-inbox-wire.js';
@@ -677,18 +680,21 @@ async function main(options: StartWebUiServerOptions = {}): Promise<WebUiServerC
   if (hostDrainFailed) throw new Error('The previous Varin Host did not stop. Restart the process before starting it again.');
   starting = true;
   const resources = createHostResources();
+  const observability = HostObservability.fromEnvironment('host');
+  const startup = observability?.startup();
   try {
-    return await startHost(options, resources);
+    return await startHost(options, resources, observability, startup);
   } catch (error) {
+    startup?.finish('failed');
     if (!resources.empty && !resources.closing) {
       isShuttingDown = true;
       const deadline = new ShutdownDeadline(SHUTDOWN_TIMEOUT_MS);
       try {
         await resources.stop(deadline);
-        reportShutdownOutcome(deadline);
+        reportShutdownOutcome(deadline, undefined, observability);
       } catch (failure) {
         hostDrainFailed = true;
-        reportShutdownOutcome(deadline, failure);
+        reportShutdownOutcome(deadline, failure, observability);
       }
     }
     throw error;
@@ -697,7 +703,12 @@ async function main(options: StartWebUiServerOptions = {}): Promise<WebUiServerC
   }
 }
 
-async function startHost(options: StartWebUiServerOptions, resources: HostResources): Promise<WebUiServerController> {
+async function startHost(
+  options: StartWebUiServerOptions,
+  resources: HostResources,
+  observability: HostObservability | undefined,
+  startup: ReturnType<HostObservability['startup']> | undefined,
+): Promise<WebUiServerController> {
   hostEnvironment.capture();
   const deployment = await readDeploymentPolicy(process.env.VARIN_DEPLOYMENT_POLICY, VARIN_DATA_DIR);
   const denyLocalExecution = deployment?.execution?.mode === 'none'
@@ -705,7 +716,7 @@ async function startHost(options: StartWebUiServerOptions, resources: HostResour
     : undefined;
   const placement = denyLocalExecution ? { denyLocal: denyLocalExecution } : {};
   const providerOptions = deployment?.resourceProvider;
-  const resourceProvider = providerOptions ? await deploymentResourceProvider(providerOptions, VARIN_DATA_DIR) : undefined;
+  const resourceProvider = providerOptions ? await deploymentResourceProvider(providerOptions, VARIN_DATA_DIR, observability) : undefined;
   const providerLeases = resourceProvider && deployment?.extensions?.brokeredTransport === 'sandbox'
     ? createProviderLeaseOwner(resourceProvider, () => console.warn('[ResourceProvider] A resource lease could not be renewed or released'))
     : undefined;
@@ -720,7 +731,7 @@ async function startHost(options: StartWebUiServerOptions, resources: HostResour
   }
   const localPark = !managedLifecycle && gatewayOnly && process.env[SUPERVISOR_PARKING] === '1'
     && validSupervisorLaunch(supervisorLaunch) && process.connected && process.send;
-  const parkIngress = localPark || managedLifecycle ? createParkIngress() : undefined;
+  const parkIngress = localPark || managedLifecycle ? createParkIngress(Boolean(observability)) : undefined;
   const sandboxRelay = localPark && providerLeases ? new SandboxRelayClient() : undefined;
   if (sandboxRelay) resources.own("sandboxRelay.close", sandboxRelay.close);
   const authenticateInboxReplay = parkIngress
@@ -754,6 +765,7 @@ async function startHost(options: StartWebUiServerOptions, resources: HostResour
   const uiPassword = gatewayOnly ? null : typeof options.uiPassword === 'string'
     ? options.uiPassword
     : hostEnvironment.read('VARIN_UI_PASSWORD') ?? null;
+  const uiUsername = gatewayOnly ? null : hostEnvironment.read('VARIN_UI_USERNAME')?.trim() || null;
   if (
     isNetworkExposedBindHost(effectiveBindHost)
     && !gatewayOnly
@@ -780,7 +792,19 @@ async function startHost(options: StartWebUiServerOptions, resources: HostResour
   const publishVarinEvent = uiEvents.varinStream.publish;
   let isNativeThreadLive: (identity: { threadId: string; branchId: string }) => Promise<boolean> = async () => false;
   const clientSurfaceBridge = createClientSurfaceBridge({ writeSseEvent, isThreadLive: identity => isNativeThreadLive(identity) });
-  const remoteClientAuthRuntime = createRemoteClientAuthRuntime({ fsPromises, path, crypto, storePath: REMOTE_CLIENTS_FILE_PATH });
+  let relayServiceInstance: ReturnType<typeof createRelayService> | null = null;
+  const remoteClientAuthRuntime = createRemoteClientAuthRuntime({ fsPromises, path, crypto, storePath: REMOTE_CLIENTS_FILE_PATH,
+    isRelayConnection: id => relayServiceInstance?.isRelayConnection(id) === true,
+    connectionRoute(request) {
+      const relay = relayServiceInstance?.connectionRoute(request.headers?.['x-varin-relay-connection']);
+      if (relay) return relay;
+      if (getExternalIngress(request) || request.headers && tunnelAuthController.classifyRequestScope({ headers: request.headers, socket: request.socket }) === 'tunnel') {
+        return { kind: 'public' };
+      }
+      if (isLocalNetworkAddress(request.socket?.remoteAddress)) return { kind: 'lan' };
+      return { kind: 'direct' };
+    },
+  });
   resources.own("remoteClientAuthRuntime.dispose", () => remoteClientAuthRuntime.dispose());
   const clientPairingRuntime = createClientPairingRuntime({ fsPromises, path, crypto, storePath: CLIENT_PAIRING_SESSIONS_FILE_PATH, remoteClientAuthRuntime });
   let botCalendarScopes: () => Promise<Array<{ id: string; path: string }>> = async () => [];
@@ -856,6 +880,7 @@ async function startHost(options: StartWebUiServerOptions, resources: HostResour
     });
   let extensionRuntime = options.extensionRuntime || null;
   const pluginCredentialOwner: { current?: PluginCredentialCapability } = {};
+  const deferredExtensionEffectsOwner: { current?: DeferredExtensionEffects } = {};
   const ownsExtensionRuntime = !extensionRuntime;
   app.set('trust proxy', true);
   app.use((_req, res, next) => {
@@ -870,7 +895,7 @@ async function startHost(options: StartWebUiServerOptions, resources: HostResour
       res.setHeader('Access-Control-Allow-Origin', origin);
       res.setHeader('Access-Control-Allow-Credentials', 'true');
       res.setHeader('Access-Control-Allow-Methods', 'GET,POST,PUT,PATCH,DELETE,OPTIONS');
-      res.setHeader('Access-Control-Allow-Headers', 'Content-Type,Authorization,Accept,X-Requested-With,Cache-Control,X-Varin-Application-Token,X-Varin-Directory,X-Varin-Directory-Encoding,X-Varin-Archive-Name');
+      res.setHeader('Access-Control-Allow-Headers', 'Content-Type,Authorization,Accept,X-Requested-With,Cache-Control,Last-Event-ID,X-Varin-Application-Token,X-Varin-Directory,X-Varin-Directory-Encoding,X-Varin-Archive-Name');
       res.setHeader('Access-Control-Expose-Headers', 'x-next-cursor');
       res.setHeader('Vary', 'Origin');
       if (req.method === 'OPTIONS') return res.status(204).end();
@@ -965,10 +990,8 @@ async function startHost(options: StartWebUiServerOptions, resources: HostResour
   let externalIngressError: string | undefined;
   let ingressActivation = 0;
   const serverStartedAt = new Date().toISOString();
-  type RelayService = ReturnType<typeof createRelayService>;
   type TunnelRuntimeContext = ReturnType<typeof attachLegacyTunnel>;
   const tunnelAuthController = createTunnelAuth();
-  let relayServiceInstance: RelayService | null = null;
   let tunnelRuntimeContext: TunnelRuntimeContext | null = null;
   let kernelClient: KernelClient | null = null;
   let ready = false;
@@ -977,13 +1000,39 @@ async function startHost(options: StartWebUiServerOptions, resources: HostResour
   resources.own("dictationRuntime?.stop?.", () => dictationRuntime?.stop?.());
 
   const activePort = () => tunnelRuntimeContext?.getActivePort() || port;
+  const isDirectLocalAccessControl = (request: Request): boolean => {
+    if (getExternalIngress(request) || request.headers['x-varin-relay-connection']
+      || tunnelAuthController.classifyRequestScope(request) !== 'local' || !isLoopbackBindHost(request.socket.remoteAddress)) return false;
+    try { return isLoopbackBindHost(new URL(`http://${request.headers.host ?? ''}`).hostname); }
+    catch { return false; }
+  };
+  type ConnectionAuth = Awaited<ReturnType<UiAuthController['resolveRequestAuth']>> | Request['varinAuth'];
+  // Honor the desktop's password-issued UI device token as a local operator
+  // only on a direct connection to this Host.
+  const hasConnectionManagementAccess = (auth: ConnectionAuth, direct: boolean): boolean =>
+    hasHostConnectionAccess(auth, 'configuration')
+    || (direct && auth?.type === 'client' && Boolean(auth.principalId)
+      && auth.client?.clientKind === 'desktop-local' && auth.client.capabilities?.includes('ui:access') === true
+      && !auth.client.allowedDirectories?.length);
+
+  const canManageRelay = async (request: Request) => {
+    if ((request.method !== 'GET' || request.headers.origin) && !await isRequestOriginAllowed(request)) return false;
+    const auth = await uiAuthController?.resolveRequestAuth(request, { allowUrlToken: false });
+    const direct = isDirectLocalAccessControl(request);
+    if (auth?.type === 'client' && !hasConnectionManagementAccess(auth, direct)) return false;
+    if (typeof auth?.principalId === 'string') return hostPrincipals().isOwner(auth.principalId);
+    return uiAuthController?.enabled === false && direct;
+  };
   const resolveDirectLanUrls = (req: Request): string[] => getLanHostAddresses(effectiveBindHost, req.socket.localAddress)
     .map(address => `http://${address.includes(':') ? `[${address}]` : address}:${activePort()}`);
-  // Anywhere pairing needs an operator-configured relay (VARIN_RELAY_URL); there is no built-in one.
-  const resolvePairingTransports = (req: Request) => ({
+  const resolvePairingTransports = async (req: Request) => ({
     local: `http://127.0.0.1:${activePort()}`,
     lan: resolveDirectLanUrls(req)[0] ?? null,
-    relayAvailable: resolveRelayEndpoint().state === 'configured',
+    lanListening: !isLoopbackBindHost(effectiveBindHost),
+    ...(await relayServiceInstance?.pairingAvailability() ?? { relayAvailable: false }),
+    external: (externalIngress ?? selfHosted.getIngress())?.enabled
+      ? (externalIngress ?? selfHosted.getIngress())?.configuration.origin ?? null
+      : null,
   });
 
   const allowLocalSpeech = deployment?.localInference?.speech !== false;
@@ -1015,6 +1064,7 @@ async function startHost(options: StartWebUiServerOptions, resources: HostResour
     },
     verboseRequestLogs: isEnvFlagEnabled(process.env.VARIN_VERBOSE_REQUEST_LOGS),
     uiPassword,
+    uiUsername,
     gatewayOnly,
     ...(authenticateInboxReplay && { authenticateInboxReplay }),
     updatesEnabled: background?.updateChecks !== false,
@@ -1024,9 +1074,12 @@ async function startHost(options: StartWebUiServerOptions, resources: HostResour
     getRelayPairingCandidate: async (pairingOptions) => relayServiceInstance
       ? pairingOptions?.ensureEnabled
         ? relayServiceInstance.ensureEnabledForPairing()
-        : relayServiceInstance.getPairingCandidate()
+        : relayServiceInstance.getPairingCandidate(pairingOptions?.includeOffline)
       : null,
     reconcileRelay: () => relayServiceInstance?.reconcile() ?? Promise.resolve(),
+    isRelayConnection: id => relayServiceInstance?.isRelayConnection(id) === true,
+    onDeviceConnectionAccessChanged: id => relayServiceInstance?.revokeDevice(id),
+    canManageDeviceConnectionAccess: canManageRelay,
     getPairingTransports: resolvePairingTransports,
     getDirectCandidateUrls: resolveDirectLanUrls,
     getServerId: () => relayServiceInstance?.getServerId() ?? Promise.resolve(null),
@@ -1122,6 +1175,7 @@ async function startHost(options: StartWebUiServerOptions, resources: HostResour
     error => console.error('[Context] Message time configuration failed', error));
   kernelClient = createKernelClient({
     hostId: extensionRuntime.services.hostId,
+    ...(observability && { observability }),
     storageRoot: path.join(VARIN_DATA_DIR, 'kernel', extensionRuntime.services.hostId),
     buildVersion: VARIN_VERSION,
     kernelBuildIdentity: VARIN_VERSION,
@@ -1134,7 +1188,9 @@ async function startHost(options: StartWebUiServerOptions, resources: HostResour
     onExit: (error) => console.error('[VarinKernel] Kernel process exited:', error.message),
   });
   resources.own("kernelClient?.close", deadline => kernelClient?.close(deadline));
+  startup?.enter('kernel');
   await kernelClient.start();
+  startup?.enter('assembly');
   if (cacheRoot) await relocateModelCaches(VARIN_DATA_DIR, cacheRoot);
   await kernelClient.agentRuntimeRequest('runtime.principals.initialize', {
     ownerPrincipalId: await hostPrincipals().ownerId(), claimLegacy: gatewayOnly || uiAuthController.enabled,
@@ -1509,7 +1565,6 @@ async function startHost(options: StartWebUiServerOptions, resources: HostResour
   // ── Phase 2: Knowledge store, memory agent, observers ────────────
   let knowledgeVectors: KnowledgeVectorRuntime | null = null;
   const hostId = extensionRuntime.services.hostId;
-  const memoryOrganizerRef: { current?: ReturnType<typeof createMemoryOrganizer> } = {};
   const knowledgeStores = createHostKnowledgeStores({
     dataDir: VARIN_DATA_DIR,
     hostId,
@@ -1525,11 +1580,13 @@ async function startHost(options: StartWebUiServerOptions, resources: HostResour
     onChanged({ scopeId, scope }, store, ids) {
       if (scope === 'user') {
         knowledgeVectors?.notify(store, 'user', 'user', undefined, ids);
-        void memoryOrganizerRef.current?.noteSharedKnowledge(ids).catch(error => console.error('[Memory] Shared maintenance admission failed:', error));
       } else {
         knowledgeVectors?.notify(store, scope, scopeId, scopeId, ids);
-        if (scope === 'bot') void memoryOrganizerRef.current?.noteKnowledge(scopeId, ids).catch(error => console.error('[Memory] Maintenance admission failed:', error));
       }
+      if (scope !== 'workspace') publishVarinEvent({
+        type: 'varin:harness-knowledge-changed',
+        properties: { scope, workspaceId: scope === 'session' ? threadIdFromScopeId(scopeId) : scopeId, ids: [...ids] },
+      });
     },
     onOpened({ scopeId, scope }, store) {
       if (scope === 'bot') {
@@ -1545,6 +1602,10 @@ async function startHost(options: StartWebUiServerOptions, resources: HostResour
     onPlanChanged: change => publishNotificationEvent({ type: 'varin:plan-changed', properties: { ...change } }),
   });
   const getKnowledgeStoreForScope = knowledgeStores.get;
+  const botMemoryMetadata = createBotMemoryMetadata({ botMemoryPolicy: input => agentRuntime.botMemoryPolicy(input) }, knowledgeStores.getIfPresent);
+  const readBotConversationMemory = botMemoryMetadata.read;
+  const writeBotConversationMemory = botMemoryMetadata.write;
+
   const getUserKnowledgeStore = () => knowledgeStores.get('user');
   resources.own('knowledge.stores.close', knowledgeStores.close);
   let botAdmissionReady = false;
@@ -1625,18 +1686,18 @@ async function startHost(options: StartWebUiServerOptions, resources: HostResour
       return botLifecycleRuntime;
     },
     onChange: (bot) => { publishVarinEvent({ type: 'varin:bot-changed', properties: { botId: bot.id } }); botPresence.schedule(); botGroupDelivery.botChanged?.(bot.id); },
-    onDeleted: (botId) => { publishVarinEvent({ type: 'varin:bot-changed', properties: { botId } }); botPresence.schedule(); },
+    onDeleted: (botId) => { publishVarinEvent({ type: 'varin:bot-changed', properties: { botId, deleted: true } }); botPresence.schedule(); },
     onOrganizationChange: () => { publishVarinEvent({ type: 'varin:bot-organization-changed', properties: {} }); },
     onAppearanceLibraryChange: () => { publishVarinEvent({ type: 'varin:bot-appearance-library-changed', properties: {} }); },
     removeData: createBotDataCleanup({
       dataDir: VARIN_DATA_DIR, hostId,
       deleteAgentScope: async bot => {
-        const gate = await botService.executionGate(bot.id);
-        if (!gate.activityOperationId) throw new Error('Bot deletion requires the original Sleep intent');
         const scope = await agentRuntime.botScope(bot.id);
         for (const thread of scope.threads) await agentRuntime.cancelTree({ kind: 'thread', thread_id: thread.thread_id });
         await collaboration.releaseCancelledThreads(new Set(scope.threads.map(thread => thread.thread_id)));
         for (const run of scope.runs) await agentRuntime.retireSourceGrants(run.runId);
+        const gate = await botService.executionGate(bot.id);
+        if (!gate.activityOperationId) throw new Error('Bot deletion requires the original Sleep intent');
         await kernelClient.agentRuntimeRequest('runtime.bot.scope.remove', { botId: bot.id, profileRevision: gate.profileRevision, activityOperationId: gate.activityOperationId });
       },
       releaseRemoteScope: (scopeId) => managedRemoteTargets.releaseScope(scopeId),
@@ -1723,6 +1784,7 @@ async function startHost(options: StartWebUiServerOptions, resources: HostResour
   // semantics for accepted/suggested, dedupe, correction, and forgetting.
   const memoryService = createMemoryService({
     storeForScopeId: getKnowledgeStoreForScope,
+    recordForgetting: (owner, id, texts) => memoryOrganization.recordForgetting(owner, id, texts),
     userStore: getUserKnowledgeStore,
     threadStoreIfPresent: threadId => knowledgeStores.getIfPresent(threadScopeId(threadId)),
     ownerForThread: async threadId => {
@@ -1733,16 +1795,6 @@ async function startHost(options: StartWebUiServerOptions, resources: HostResour
     associationForThread: threadId => workAssociationForThread(threadId),
     readHistorySource: async (botId, span) => (await botHistory.read(botId, span)).text,
     vectors: () => knowledgeVectors,
-    onChanged: (owner, ids) => {
-      publishVarinEvent({
-        type: 'varin:harness-knowledge-changed',
-        properties: {
-          scope: owner.scope,
-          ...(owner.ownerId ? { workspaceId: owner.scope === 'bot' ? botScopeId(owner.ownerId) : owner.ownerId } : {}),
-          ids: [...ids],
-        },
-      });
-    },
     onError: (error) => console.error('[VarinMemory]', errorMessage(error)),
   });
   let personalizationRuntime: AgentRuntimeClient | undefined = undefined;
@@ -1750,42 +1802,6 @@ async function startHost(options: StartWebUiServerOptions, resources: HostResour
     publishNotificationEvent({ type: 'varin:agent-personalization-changed', properties: {} });
     void threads.refreshPersonalization().catch(() => console.error('[Thread] Personalization refresh requires attention'));
   } });
-  // Bot background memory organizer reads durable session/run sources.
-  // filters them with the memory-organization fast decision when bound, and
-  // narrates proposals through the models.memoryOrganizer slot on the original
-  // native inference owner. All commits go through memoryService, so inferred output
-  // keeps suggested/accepted semantics, dedupe, and correction CAS.
-  const memoryOrganizer = createMemoryOrganizer({
-    sharedStoreIfPresent: () => knowledgeStores.getIfPresent('user'),
-    getInference: () => memoryInference,
-    hasNativeSources: scopeId => botHistory.hasSources(botIdFromScopeId(scopeId)),
-    nativeMaterials: async (scopeId, afterHeads, sourceChars) => {
-      if (!isBotScopeId(scopeId)) return { materials: [], heads: {} };
-      const bot = await botService.get(botIdFromScopeId(scopeId));
-      return bot?.entry.runtime === 'agent' ? botHistory.botBatch(bot.id, afterHeads, undefined, sourceChars) : { materials: [], heads: {} };
-    },
-    readNativeSource: async (scopeId, span) => (await botHistory.read(botIdFromScopeId(scopeId), span)).text,
-    scopeForThread: async threadId => { const botId = (await agentRuntime.thread(threadId)).bot_id; return botId ? botScopeId(botId) : null; },
-    storeForScopeId: getKnowledgeStoreForScope,
-    hasStoreForScope: knowledgeStores.exists,
-    listScopeIds: async () => {
-      return (await botService.list()).map((bot) => botScopeId(bot.id)).sort();
-    },
-    canExecuteScope: canExecuteBotScope,
-    // A Bot scope with no dedicated organizer slot inherits the Bot's own
-    // model — Bot memory keeps organizing without a second configuration.
-    organizerModelForScope: async (scopeId) => {
-      if (!isBotScopeId(scopeId)) return null;
-      const bot = await botService.get(botIdFromScopeId(scopeId));
-      if (!bot || bot.archived) return null;
-      if (bot.model) return bot.model;
-      return botAgentModel(bot);
-    },
-    memory: memoryService,
-    onError: (error) => console.error('[VarinMemoryOrganizer]', errorMessage(error)),
-  });
-  resources.own("memoryOrganizer.dispose", () => memoryOrganizer.dispose());
-  memoryOrganizerRef.current = memoryOrganizer;
   const inspectSourceInventory = createSourceGitInventory({ spawn: kernelProcesses.spawn, gitBinary: platformEnvironmentRuntime.resolveGitBinaryForSpawn(), env: { ...process.env, PATH: platformEnvironmentRuntime.buildAugmentedPath() } });
   const harnessWorkingStates = createKernelWorkspaceWorkingStateAccess(kernelStorageAdapter, foundationalRecoveryEngine, kernelRecoveryStore, scopeDocumentWorkspace);
   const materialWriteSettled: { current?: (scope: string, threadId: string) => Promise<void> } = {};
@@ -1928,7 +1944,20 @@ async function startHost(options: StartWebUiServerOptions, resources: HostResour
       environmentId: workspace ? `${hostId}:${workspace.workspaceId}` : `${hostId}:global`,
       executionScope: workspace ? 'workspace' : 'global', projectTrusted: !!workspace && await projectTrust.trusted(root), sessionId: 'mcp-settings' };
   };
-  const mcpSettings = createMcpSettings({ authority: mcpAuthority,
+  const pluginFetch: import('@varin/extension-host').ExtensionReleaseFetch = (url, init) => {
+    const { dispatcher: _dispatcher, ...request } = init ?? {};
+    return egressRuntime.fetch(url, request);
+  };
+  const pluginDiscovery = new PluginDiscoveryService({ dataDir: VARIN_DATA_DIR, hostId: (await extensionCatalog.snapshot()).hostId,
+    hostLabel: os.hostname(), catalog: extensionCatalog, deploymentSnapshot: pluginCatalogSnapshot, fetch: pluginFetch,
+    async mcpConnections() {
+      const scope = await resolveMcpSettingsScope(undefined, new AbortController().signal);
+      const opened = await mcpAuthority.open(scope);
+      try { return opened.config.servers.flatMap(({ name, config }) => 'url' in config && typeof config.url === 'string' ? [{ name, url: config.url }] : []); }
+      finally { mcpAuthority.closeScope(opened.scope); }
+    },
+  });
+  const mcpSettings = createMcpSettings({ authority: mcpAuthority, mcpListing: (catalog, id) => pluginDiscovery.mcpListing(catalog, id),
     resolveScope: resolveMcpSettingsScope,
     changed: () => {
       const revision = String(++mcpSettingsRevision);
@@ -1983,6 +2012,13 @@ async function startHost(options: StartWebUiServerOptions, resources: HostResour
     onError: () => console.error('[MCP] Target contribution is unavailable; original calls are not replayed'),
   });
   resources.own("managedMcpOwner.current?.close", () => managedMcpOwner.current?.close());
+  const extensionToolPolicy = async (runId: string) => {
+    const launch = await kernelClient.agentRuntimeRequest<import('./lib/kernel/protocol.generated.js').LaunchIntent | null, 'runtime.launch.inspect'>('runtime.launch.inspect', { runId });
+    const workspace = launch?.selection.source?.resource_owner.kind === 'local'
+      ? await documentsAuthority.admitWorkspaceRegistration(launch.selection.source.workspace_id) : undefined;
+    const cwd = workspace?.canonicalPath ?? VARIN_DATA_DIR;
+    return agentMcpPolicy(cwd, Boolean(workspace) && await projectTrust.trusted(cwd));
+  };
   const agentRuntime: AgentRuntimeClient = new AgentRuntimeClient(kernelClient, async (input, signal) => {
     const projectMcp = input.child?.selected_profile.project_mcp;
     if (input.fixed && !input.projectDiscovery) return prepareChildMcp(input, signal);
@@ -2077,6 +2113,7 @@ async function startHost(options: StartWebUiServerOptions, resources: HostResour
     settings: async () => ({ global: await modelsService.readGlobalInferenceSettings() }),
   }), liveSources.validate, createExtensionTools({runtime:extensionRuntime,kernel:kernelClient,
     judgePermission,
+    deferredEffects: () => deferredExtensionEffectsOwner.current,
     permissionSubjects: createSettingsPermissionSubjects({ models: () => modelsService }),
     subscribeConfiguration: listener => { extensionConfigurationListeners.add(listener); return () => extensionConfigurationListeners.delete(listener); },
     prepareConfiguration: async (run, required) => {
@@ -2099,12 +2136,7 @@ async function startHost(options: StartWebUiServerOptions, resources: HostResour
         ? (await documentsAuthority.admitWorkspaceRegistration(run.source.workspace_id)).canonicalPath : undefined;
       return configuredToolAvailability(await modelsService.settings.snapshot(root), configuration);
     } catch (error) { configuration.release?.(); throw error; }
-  },currentPolicy:async runId=>{
-    const launch=await kernelClient.agentRuntimeRequest<import('./lib/kernel/protocol.generated.js').LaunchIntent|null,'runtime.launch.inspect'>('runtime.launch.inspect',{runId});
-    const workspace=launch?.selection.source?.resource_owner.kind === 'local'?await documentsAuthority.admitWorkspaceRegistration(launch.selection.source.workspace_id):undefined;
-    const cwd=workspace?.canonicalPath??VARIN_DATA_DIR;
-    return agentMcpPolicy(cwd,Boolean(workspace) && await projectTrust.trusted(cwd));
-  }}), documentsAuthority.admitWorkspaceRegistration, createAgentDriver(extensionRuntime));
+  },currentPolicy: extensionToolPolicy}), documentsAuthority.admitWorkspaceRegistration, createAgentDriver(extensionRuntime));
   agentRuntime.principalCanUseHostResources = async principalId => principalId === null || typeof principalId === 'string' && await hostPrincipals().isOwner(principalId);
   agentRuntime.bindManagedSources(managedRemoteTargets);
   agentRuntime.executionEnvironment = () => executionEnvironment.snapshot();
@@ -2263,6 +2295,32 @@ async function startHost(options: StartWebUiServerOptions, resources: HostResour
   resources.own("runObservers.stop", () => runObservers.stop());
   personalizationRuntime = agentRuntime;
   const botHistory = createBotHistory(agentRuntime);
+  const memoryModel = async (scopeId: string) => {
+    const bot = await botService.get(botIdFromScopeId(scopeId));
+    if (!bot || bot.archived) return null;
+    const settings = await modelsService.settings.harness();
+    if (settings.models.memoryOrganizer?.enabled === false) return null;
+    return resolveHarnessModelSlot('memoryOrganizer', settings.models, null) ?? bot.model ?? await botAgentModel(bot);
+  };
+  const botRecall = createBotRecall({ capture: () => semanticInference.captureDecision('memory-recall') });
+  const memoryOrganization = createMemoryOrganizationRuntime({
+    runtime: agentRuntime, history: botHistory, inference: () => memoryInference, store: getKnowledgeStoreForScope,
+    savedStore: knowledgeStores.getIfPresent, botIds: async () => (await botService.list()).map(bot => bot.id),
+    vectors: () => knowledgeVectors, policy: botMemoryMetadata.readPolicy,
+    withMutation: write => memoryService.withMutation(write),
+    configuration: async botId => {
+      const settings = await modelsService.settings.harness();
+      return { selection: await memoryModel(botScopeId(botId)), ...settings.knowledge.autoOrganize };
+    },
+    onError: error => console.error('[VarinMemory] Paragraph organization could not settle:', errorMessage(error)),
+  });
+  resources.own('memoryOrganizer.dispose', async () => {
+    botRecall.close();
+    const scopes = (await botService.list()).map(bot => botScopeId(bot.id));
+    await Promise.allSettled([memoryOrganization.close(), memoryInference.close(scopes)]);
+  });
+
+
   const botRecallContext = createBotRecallContext({ runtime: agentRuntime,
     projects: async () => sanitizeProjects((await readSettingsFromDisk()).projects) ?? [] });
   const workAssociationForThread = async (threadId: string) => {
@@ -2415,7 +2473,28 @@ async function startHost(options: StartWebUiServerOptions, resources: HostResour
     } }));
   kernelClient.setPlanOwner(createPlanOwner(getUserKnowledgeStore, agentRuntime));
   kernelClient.setMemoryOwner(createMemoryOwner({ personalization: agentPersonalization, prepareContext: threadContext,
-    bot: createBotMemoryOwner({ runtime: agentRuntime, history: botHistory, memory: memoryService, organizer: memoryOrganizer, prepareContext: threadContext,
+    bot: createBotMemoryOwner({ runtime: agentRuntime, history: botHistory, memory: memoryService, prepareContext: threadContext, settings: readBotConversationMemory,
+      logRecall: (input, fromTool) => memoryOrganization.log(input, fromTool),
+      logCorrections: (scope, count) => botRecall.corrected(scope, count),
+      search: async ({ scopeId, threadId, branchId, query, scope, k, settings, signal }) => {
+        const sources: MemoryRecallSource[] = [];
+        if ((!scope || scope === 'bot') && settings.recallShared) {
+          const store = await getKnowledgeStoreForScope(scopeId);
+          if (store) sources.push({ scope: 'bot', authority: store, scopeId });
+        }
+        if ((!scope || scope === 'user') && settings.recallShared) {
+          const store = await getUserKnowledgeStore();
+          if (store) sources.push({ scope: 'user', authority: store, scopeId: 'user' });
+        }
+        if (scope === 'session' || !scope && (!settings.recallShared || !settings.writeShared)) {
+          const session = threadScopeId(threadId);
+          const store = await knowledgeStores.getIfPresent(session);
+          if (store) sources.push({ scope: 'session', authority: store, scopeId: session });
+        }
+        const associated = await workAssociationForThread(threadId);
+        return botRecall.select({ sources, views: [query], workspaceId: scopeId, scopeId, branchId, input: query,
+          known: new Set(), limit: k, explicit: true, vectors: knowledgeVectors ?? undefined, ...(associated ? { associated } : {}), signal });
+      },
       knowledge: input => knowledgeContextRuntime.knowledgeForThread(input) }) }));
   const contextCompaction = createContextCompaction(extensionRuntime);
   const contextAgent = createContextAgent({ settings: modelsService.settings, models: modelAuthority });
@@ -2785,6 +2864,14 @@ async function startHost(options: StartWebUiServerOptions, resources: HostResour
   resources.own("pluginCredentials.close", () => pluginCredentials.close());
   pluginCredentialOwner.current = pluginCredentials;
   pluginCredentials.start();
+  const deferredExtensionEffects = createDeferredExtensionEffects({ runtime: extensionRuntime, kernel: kernelClient, agent: agentRuntime,
+    attachments: threadAttachments, credentials: pluginCredentials, currentPolicy: extensionToolPolicy,
+    permissionSubjects: createSettingsPermissionSubjects({ models: () => modelsService }),
+    reportError: () => console.error('[Extensions] Could not settle a deferred effect from its original Operation.'),
+  });
+  deferredExtensionEffectsOwner.current = deferredExtensionEffects;
+  resources.own("deferredExtensionEffects.dispose", () => deferredExtensionEffects.dispose());
+  threads.bindExtensionEffects(deferredExtensionEffects);
   const pluginEventSources = new PluginEventSources(extensionRuntime, agentRuntime, pluginCredentials, 5_000, hostId, sandboxRelay);
   resources.own("pluginEventSources.close", () => pluginEventSources.close());
   const pluginEventTransport = new PluginEventTransport(hostId, agentRuntime, managedRemoteTargets,
@@ -2869,7 +2956,15 @@ async function startHost(options: StartWebUiServerOptions, resources: HostResour
     bots: botService,
     work: agentRuntime,
     memory: memoryService,
-    organizer: memoryOrganizer,
+    conversationMemory: { read: readBotConversationMemory, write: writeBotConversationMemory,
+      owns: async (botId, threadId) => (await agentRuntime.thread(threadId)).bot_id === botId },
+    memoryDecision: async scope => {
+      const configured = await memoryInference.describeDecision(scope ? 'memory-recall' : 'memory-organization').catch(() => null);
+      if (configured?.status === 'ready' && scope && botRecall.status(scope) === 'failed') return 'failed';
+      return configured?.status === 'ready' || configured?.status === 'disabled' || configured?.status === 'unconfigured'
+        ? configured.status : 'failed';
+    },
+    memoryMeasurements: scope => botRecall.measurements(scope),
     computers: computerService,
     ...(uiAuthController ? { requireAuth: uiAuthController.requireAuth } : {}),
   });
@@ -2924,10 +3019,27 @@ async function startHost(options: StartWebUiServerOptions, resources: HostResour
   const promptToolCatalog = createPromptToolCatalog({ runtime: agentRuntime, extensions: extensionRuntime, mcp: mcpAuthority, mcpScope: resolveMcpSettingsScope });
   registerAgentPersonalizationRoutes(app, agentPersonalization, uiAuthController?.requireAuth ?? ((_req, _res, next) => next()), resourceManagement.prompt, resourceManagement.toolCatalog);
   registerThreadExportRoutes(app, { runtime: agentRuntime, attachments: threadAttachments }, uiAuthController?.requireAuth ?? ((_request, _response, next) => next()));
-  registerThreadRememberRoutes(app, createThreadRemember({ runtime: agentRuntime, memory: memoryService, personalization: agentPersonalization }), uiAuthController?.requireAuth ?? ((_request, _response, next) => next()));
-  registerThreadMemoryRoutes(app, createThreadMemory({ history: botHistory, memory: memoryService,
-    narrate: (scopeId, system, prompt, signal, selection) => memoryOrganizer.extractSelection(scopeId, system, prompt, signal, selection) }),
-    uiAuthController?.requireAuth ?? ((_request, _response, next) => next()));
+  registerThreadRememberRoutes(app, createThreadRemember({ runtime: agentRuntime, memory: memoryService, personalization: agentPersonalization,
+    history: botHistory, settings: readBotConversationMemory }), uiAuthController?.requireAuth ?? ((_request, _response, next) => next()));
+  registerThreadMemoryRoutes(app, createThreadMemory({ history: botHistory, memory: memoryService, settings: readBotConversationMemory,
+    narrate: async (scopeId, system, prompt, signal, selection) => {
+      type SelectionRecipe = { kind: 'memory-selection'; binding: import('./lib/memory/memory-inference.js').MemoryInferenceBinding;
+        system: string; prompt: string; selection: typeof selection };
+      let work = await memoryInference.find<SelectionRecipe>(selection.requestKey);
+      if (work && (work.scopeId !== scopeId || JSON.stringify(work.recipe?.selection) !== JSON.stringify(selection)))
+        throw new Error('The original memory draft belongs to a different selection');
+      if (!work) {
+        const model = await memoryModel(scopeId);
+        if (!model) throw new Error('Configure the memory organizer model to draft an understanding');
+        work = await memoryInference.admit({ key: selection.requestKey, scopeId, mode: 'selection', spans: [],
+          recipe: { kind: 'memory-selection', binding: await memoryInference.bind(model), system, prompt, selection },
+          ...(selection.retryOf ? { retryOf: selection.retryOf } : {}) });
+      }
+      const result = await memoryInference.generate(work, work.recipe.system, work.recipe.prompt, signal);
+      await memoryInference.finish(result.work);
+      return result.text;
+    },
+  }), uiAuthController?.requireAuth ?? ((_request, _response, next) => next()));
   registerWebSearchCredentialRoutes(app, {
     connections: searchConnectionSettings,
     readAuth: serviceCredentials.read, saveAuth: serviceCredentials.save, removeAuth: serviceCredentials.remove,
@@ -2968,19 +3080,10 @@ async function startHost(options: StartWebUiServerOptions, resources: HostResour
       return goals.findLast(goal => goal.control === 'active')?.objective;
     },
     getThreadStore: threadId => knowledgeStores.getIfPresent(threadScopeId(threadId)),
-    recallForThread: async ({ workspaceId, store, threadId, query, associated, goal, signal }) => {
-      const sources: MemoryRecallSource[] = [{ authority: store, scope: 'bot', scopeId: workspaceId }];
-      const scopeId = threadScopeId(threadId);
-      const threadStore = await knowledgeStores.getIfPresent(scopeId);
-      if (threadStore) sources.push({ authority: threadStore, scope: 'session', scopeId });
-      const user = await getUserKnowledgeStore();
-      if (user) sources.push({ authority: user, scope: 'user', scopeId: 'user' });
-      const { results } = await recallMemories({ sources, query, k: 5, workspaceId, judgeWorkspaceId: workspaceId,
-        associated: associated ?? {}, ...(knowledgeVectors ? { vectors: knowledgeVectors } : {}),
-        ...(goal ? { goal } : {}), ...(signal ? { signal } : {}),
- });
-      return results;
-    },
+    settings: readBotConversationMemory,
+    recallForThread: input => botRecall.select({ ...input, scopeId: input.workspaceId, limit: BOT_MEMORY_BATCH,
+      vectors: knowledgeVectors ?? undefined,
+    }),
     getStore: getKnowledgeStoreForScope,
     getUserStore: getUserKnowledgeStore,
   });
@@ -3324,28 +3427,21 @@ async function startHost(options: StartWebUiServerOptions, resources: HostResour
       continueLaunch: runId => threads.continueLaunch(runId), drainScripts: runIds => scriptRuntimeOwner.current!.drainRuns(runIds),
       drainForwards: runIds => environmentForwardJobs.drainRuns(runIds),
       drainCollaborations: threadIds => collaboration.suspendThreads(threadIds) },
-    stopMemory: (scopeId) => memoryOrganizer.suspendScope(scopeId),
-    resumeMemory: (scopeId) => memoryOrganizer.resumeScope(scopeId),
+    stopMemory: scopeId => memoryOrganization.suspend(scopeId, botIdFromScopeId(scopeId)),
+    resumeMemory: scopeId => memoryOrganization.resume(scopeId, botIdFromScopeId(scopeId)),
     stopRemoteScope: (scopeId) => managedRemoteTargets.setScopeSleeping(scopeId, true),
     resumeRemoteScope: (scopeId) => managedRemoteTargets.setScopeSleeping(scopeId, false),
     remoteMachineOwners: (hostId) => managedRemoteTargets.ownersForMachine(`managed:${hostId}`),
   });
-  // Recovery can open stores and inference consumers, so start only after
-  // their owners and catalog observers have been assembled.
-  memoryOrganizer.start();
+  memoryOrganization.start();
 
-  const isDirectLocalAccessControl = (request: Request): boolean => {
-    if (getExternalIngress(request) || tunnelAuthController.classifyRequestScope(request) !== 'local'
-      || !isLoopbackBindHost(request.socket.remoteAddress)) return false;
-    try { return isLoopbackBindHost(new URL(`http://${request.headers.host ?? ''}`).hostname); }
-    catch { return false; }
-  };
   const authorizeExternalAccessControl = async (request: Request, operation: 'read' | 'write'): Promise<boolean> => {
     const auth = request.varinAuth;
     if (isShuttingDown || (auth?.principalId && !await hostPrincipals().isOwner(auth.principalId))) return false;
-    if (auth?.type === 'client' && !hasHostConnectionAccess(auth, 'configuration')) return false;
     const direct = isDirectLocalAccessControl(request);
-    if (operation === 'write') return (direct || hasHostConnectionAccess(auth, 'configuration')) && await isRequestOriginAllowed(request);
+    const canManage = hasConnectionManagementAccess(auth, direct);
+    if (auth?.type === 'client' && !canManage) return false;
+    if (operation === 'write') return (direct || canManage) && await isRequestOriginAllowed(request);
     return direct || Boolean(auth?.principalId);
   };
   registerExternalAccessRoutes(app, {
@@ -3394,6 +3490,15 @@ async function startHost(options: StartWebUiServerOptions, resources: HostResour
     readSettingsFromDisk,
     updateSettingsOnDisk,
     getLocalPort: () => tunnelRuntimeContext.getActivePort(),
+    credentials: serviceCredentials,
+    disabled: constrainedEgress || gatewayOnly,
+    deployment: deployment?.relay,
+    affectedDevices: async () => (await remoteClientAuthRuntime.listClients()).filter(client => !client.revokedAt
+      && (!client.expiresAt || Date.parse(client.expiresAt) > Date.now())
+      && (client.connectionAccess?.scope === 'relay' || client.connectionAccess?.scope === 'auto'))
+      .map(({ id, label }) => ({ id, label })),
+    authenticateDevice: async token => (await remoteClientAuthRuntime.authenticateBearerToken(token))?.client,
+    canManage: canManageRelay,
     hostLock: createRelayHostLock({
       lockFilePath: path.join(VARIN_DATA_DIR, 'relay-host.lock'),
       fs,
@@ -3414,7 +3519,8 @@ async function startHost(options: StartWebUiServerOptions, resources: HostResour
       return false;
     },
   });
-  resources.own("relayService.stop", () => relayService.stop());
+  const unsubscribeRelayRevocation = remoteClientAuthRuntime.onClientRevoked(relayService.revokeDevice);
+  resources.own("relayService.stop", () => { unsubscribeRelayRevocation(); relayService.stop(); });
   if (!gatewayOnly) {
     relayServiceInstance = relayService;
     relayService.registerRoutes(app);
@@ -3448,20 +3554,26 @@ async function startHost(options: StartWebUiServerOptions, resources: HostResour
     knowledgeRequests: activeKnowledgeStorageRequests,
     installingComponent: localKnowledgeComponent.installing,
   }, signal);
-  registerHostActivityRoute(app, uiAuthController.requireAuth, async request => {
+  const authorizeHostDiagnostics = async (request: Request) => {
     const auth = await uiAuthController!.resolveRequestAuth(request, { allowUrlToken: false });
     return typeof auth?.principalId === 'string' && await hostPrincipals().isOwner(auth.principalId);
-  }, getHostActivity);
+  };
+  registerHostActivityRoute(app, uiAuthController.requireAuth, authorizeHostDiagnostics, getHostActivity);
+  if (observability) registerHostMetricsRoute(app, observability, uiAuthController.requireAuth, authorizeHostDiagnostics, async () => {
+    const acceptsWork = () => ready && !isShuttingDown && kernelClient.isReady;
+    const admission = acceptsWork()
+      ? await agentRuntime.status(AbortSignal.timeout(2000)).then(status => status.admission, () => undefined)
+      : undefined;
+    return { ready: acceptsWork(), observations: httpObservationDrain.count(), provider: managedRemoteTargets.providerActivity(),
+      ...(admission && { admission }) };
+  });
 
 
   await platformRoutesRuntime.registerRoutes(app, {
     onProjectGitDispatcher: dispatch => { projectGitDispatcher = dispatch; },
     onGitHubProjectReader: reader => { projectGitHubReader = reader; },
-    pluginCatalogSnapshot,
-    pluginFetch: (url, init) => {
-      const { dispatcher: _dispatcher, ...request } = init ?? {};
-      return egressRuntime.fetch(url, request);
-    },
+    pluginDiscovery,
+    pluginFetch,
     renderOffice: (bytes, format, signal, output = 'pdf') => officeRenderer.convert(bytes, format, output, signal),
     crypto,
     os,
@@ -3665,11 +3777,11 @@ async function startHost(options: StartWebUiServerOptions, resources: HostResour
       stopTask = (async () => {
         await resources.stop(deadline);
         if (!validParkCheckpoint) throw new Error('Catalog advanced during Host parking');
-        reportShutdownOutcome(deadline);
+        reportShutdownOutcome(deadline, undefined, observability);
         if (shutdownOptions.exitProcess) process.exit(0);
       })().catch(error => {
         if (!resources.empty) hostDrainFailed = true;
-        reportShutdownOutcome(deadline, error);
+        reportShutdownOutcome(deadline, error, observability);
         if (shutdownOptions.exitProcess) process.exit(1);
         throw error;
       }).finally(() => {
@@ -3684,6 +3796,7 @@ async function startHost(options: StartWebUiServerOptions, resources: HostResour
   try {
     await botService.reconcile();
     if (isShuttingDown) throw new Error('Application Host stopped during startup');
+    startup?.enter('listeners');
     listenersStarting = startupPipelineRuntime.run(listenerOptions).then(started => {
       startupResult = started;
       terminalRuntime = started.terminalRuntime;
@@ -3697,9 +3810,14 @@ async function startHost(options: StartWebUiServerOptions, resources: HostResour
     terminalCommandSubscription = started.terminalRuntime.subscribeCommands(record => {
       void terminalCommandProjector.project(record);
     });
-    const calendarStartup = scheduledTasksRuntime.start().catch((error) => {
-      console.warn('[ScheduledTasks] Failed to start runtime:', error?.message || error);
-    });
+    startup?.enter('calendar');
+    const calendarStartup = scheduledTasksRuntime.start().then(
+      () => startup?.finish('success'),
+      (error) => {
+        startup?.finish('failed');
+        console.warn('[ScheduledTasks] Failed to start runtime:', error?.message || error);
+      },
+    );
     if (isShuttingDown) throw new Error('Application Host stopped during startup');
     if (!gatewayOnly) {
       void relayService.reconcile();
@@ -3707,6 +3825,7 @@ async function startHost(options: StartWebUiServerOptions, resources: HostResour
       relayReconcileTimer.unref();
     }
     ready = true;
+    startup?.ready();
     started.announceReady();
     // Calendar discovery can walk project files. The HTTP listener is usable
     // now, while parking is enabled only after calendar discovery settles.

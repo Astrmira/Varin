@@ -12,7 +12,7 @@ export default defineConfig({
   resolve: { alias: [
     { find: '@/lib/varinEvents', replacement: resolve(root, 'preview-events.ts') },
     ...web.resolve.alias,
-    ...['react', 'react-dom', '@base-ui/react'].map(find => ({ find, replacement: resolve(repo, 'packages/ui/node_modules', find) })),
+    ...['react', 'react-dom', '@base-ui/react', 'motion'].map(find => ({ find, replacement: resolve(repo, 'packages/ui/node_modules', find) })),
   ] },
   define: web.define,
   css: { postcss: resolve(repo, 'packages/web') },

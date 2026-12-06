@@ -8,6 +8,7 @@ import type { Duplex } from 'node:stream';
 import { setTimeout as delay } from 'node:timers/promises';
 import { promisify } from 'node:util';
 import { isPathWithinRoot } from '../workspace/path-safety.js';
+import { HostObservability } from '../lifecycle/host-observability.js';
 import type { ProviderResource, ProviderStatus } from './resource-provider.js';
 import { isVarinExtensionId } from '@varin/extension-contract';
 import { extensionChannelToken, parseExtensionBrokerRoute, parseExtensionIdentityRoute, extensionNodeCredential } from './extension-sandbox-protocol.js';
@@ -158,12 +159,16 @@ async function readConfig(file: string) {
 type EngineRunner = (engine: 'docker' | 'podman', args: string[]) => Promise<string>;
 const runEngine: EngineRunner = async (engine, args) => (await execute(engine, args, { windowsHide: true })).stdout;
 
+class ResourceDriverError extends Error {
+  constructor(readonly reason: string, message: string) { super(message); }
+}
+
 function driver(engine: 'docker' | 'podman', startupTimeoutMs: number, invoke: EngineRunner) {
   const run = async (...args: string[]) => {
     // The helper is the only process with engine access. Calls never run a
     // shell or pass model/user arguments to the engine.
     try { return (await invoke(engine, args)).trim(); }
-    catch { throw new Error(`Container engine ${args[0]} failed`); }
+    catch { throw new ResourceDriverError('engine_' + args[0], `Container engine ${args[0]} failed`); }
   };
   const inspect = async (definition: Definition): Promise<ContainerState | null> => {
     // Listing succeeds on absence and fails distinctly when the daemon is down.
@@ -171,7 +176,7 @@ function driver(engine: 'docker' | 'podman', startupTimeoutMs: number, invoke: E
     if (!ids.includes(definition.container)) return null;
     const [instance] = JSON.parse(await run('inspect', definition.container)) as ContainerState[];
     if (!instance || instance.Config.Labels?.['io.varin.provider.configuration'] !== definition.configuration) {
-      throw new Error('Existing resource container belongs to a different configuration');
+      throw new ResourceDriverError('configuration_mismatch', 'Existing resource container belongs to a different configuration');
     }
     return instance;
   };
@@ -200,7 +205,9 @@ function driver(engine: 'docker' | 'podman', startupTimeoutMs: number, invoke: E
       instance = await inspect(definition);
     }
     const port = Number(instance?.NetworkSettings.Ports?.['3000/tcp']?.find(entry => entry.HostIp === '127.0.0.1')?.HostPort);
-    if (!instance?.State.Running || !Number.isInteger(port) || port <= 0) throw new Error('Resource container has no loopback service endpoint');
+    if (!instance?.State.Running || !Number.isInteger(port) || port <= 0) {
+      throw new ResourceDriverError('endpoint_unavailable', 'Resource container has no loopback service endpoint');
+    }
     const signal = AbortSignal.timeout(startupTimeoutMs);
     for (;;) {
       signal.throwIfAborted();
@@ -211,11 +218,15 @@ function driver(engine: 'docker' | 'podman', startupTimeoutMs: number, invoke: E
         const identity = object(await response.json(), 'node identity');
         if (identity.hostId !== definition.resource.hostId || identity.role !== definition.resource.role || identity.requestHostIdentity !== true
           || definition.extension && identity.extensionId !== definition.resource.extensionId
-          || response.headers.get('x-varin-managed-host') !== definition.resource.hostId) throw new Error('Container does not own the declared Node identity');
+          || response.headers.get('x-varin-managed-host') !== definition.resource.hostId) {
+          throw new ResourceDriverError('identity_mismatch', 'Container does not own the declared Node identity');
+        }
         return { containerId: instance.Id, generation: digest([instance.Id, instance.State.StartedAt]), nodePort: port };
       }
       await response?.body?.cancel();
-      if (response?.status === 401 || response?.status === 403) throw new Error('Resource Node pairing credential is unavailable');
+      if (response?.status === 401 || response?.status === 403) {
+        throw new ResourceDriverError('pairing_rejected', 'Resource Node pairing credential is unavailable');
+      }
       await delay(100, undefined, { signal });
     }
   };
@@ -267,6 +278,7 @@ const secretMatches = (actual: unknown, expected: string): boolean => {
 /** Independent operator process. Short-lived lease tokens terminate here; the
  * Node's offline pairing credential never reaches the Application Host. */
 export async function startContainerResourceProvider(file: string, invoke: EngineRunner = runEngine) {
+  const observability = HostObservability.fromEnvironment('resource_provider');
   const config = await readConfig(absolute(file, 'provider config'));
   const engine = driver(config.engine, config.startupTimeoutMs, invoke);
   const slots = new Map<string, ResourceSlot>(config.definitions.map(definition => [definition.resource.id, {
@@ -280,12 +292,24 @@ export async function startContainerResourceProvider(file: string, invoke: Engin
     sweep(slot);
     if (!slot.instance || generation !== slot.instance.generation || slot.leases.size || slot.requests) return false;
     slot.state = 'retiring';
+    const startedAt = observability ? performance.now() : 0;
+    const role = slot.definition.resource.role;
     try {
-      if (!await engine.stop(slot.definition, slot.instance)) { slot.state = 'ready'; return false; }
+      if (!await engine.stop(slot.definition, slot.instance)) {
+        slot.state = 'ready';
+        observability?.record('resource_retire', role, 'deferred', startedAt, 'node_has_active_owners');
+        return false;
+      }
       slot.instance = undefined;
       slot.state = 'cold';
+      observability?.record('resource_retire', role, 'success', startedAt);
       return true;
-    } catch (error) { slot.state = 'unavailable'; throw error; }
+    } catch (error) {
+      slot.state = 'unavailable';
+      observability?.record('resource_retire', role, 'failed', startedAt,
+        error instanceof ResourceDriverError ? error.reason : 'exit_or_detach_unconfirmed');
+      throw error;
+    }
   }
   function planIdle(slot: ResourceSlot) {
     clearTimeout(slot.idleTimer);
@@ -466,12 +490,20 @@ export async function startContainerResourceProvider(file: string, invoke: Engin
         if (action !== 'acquire' && action !== 'renew') { send(res, 404); return; }
         if (!slot.instance || slot.state !== 'ready') {
           slot.state = 'preparing';
+          const startedAt = observability ? performance.now() : 0;
           try {
             const next = await engine.allocate(slot.definition);
             if (slot.instance?.generation !== next.generation) slot.leases.clear();
             slot.instance = next;
             slot.state = 'ready';
-          } catch (error) { slot.state = 'unavailable'; throw error; }
+            observability?.record('resource_prepare', resource.role, 'success', startedAt);
+          } catch (error) {
+            slot.state = 'unavailable';
+            observability?.record('resource_prepare', resource.role, 'failed', startedAt,
+              error instanceof ResourceDriverError ? error.reason
+                : error instanceof Error && ['TimeoutError', 'AbortError'].includes(error.name) ? 'node_readiness_timeout' : 'node_unavailable');
+            throw error;
+          }
         }
         if (prior && prior.generation !== slot.instance.generation) { send(res, 409); return; }
         const lease = { resourceId, leaseId, generation: slot.instance.generation, bearer: prior?.bearer ?? randomBytes(32).toString('base64url'),

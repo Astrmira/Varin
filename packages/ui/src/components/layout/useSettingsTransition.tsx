@@ -6,12 +6,7 @@ import { importWithChunkRecovery, lazyWithChunkRecovery } from '@/lib/chunkLoadR
 import { WorkbenchReplacement, WORKBENCH_REPLACEMENT_TARGETS } from '@/lib/extensions/workbench-registry';
 import { useUIStore } from '@/stores/useUIStore';
 
-let SettingsWindow: typeof import('@/components/views/SettingsWindow').SettingsWindow | undefined;
-const loadWindow = async () => {
-  const module = await import('@/components/views/SettingsWindow');
-  SettingsWindow = module.SettingsWindow;
-  return { default: SettingsWindow };
-};
+const loadWindow = () => import('@/components/views/SettingsWindow').then(({ SettingsWindow }) => ({ default: SettingsWindow }));
 const LazySettingsWindow = lazyWithChunkRecovery(loadWindow);
 
 function originInContent(root: HTMLElement, shell: HTMLElement, open: boolean, point: LatticePoint | null) {
@@ -72,7 +67,7 @@ export function useSettingsTransition(enabled: boolean, surface: 'window' | 'pag
     waveRef.current = wave;
     const prepared = !requested ? undefined : surface === 'page'
       ? importWithChunkRecovery(() => import('@/components/views/SettingsView')).catch(() => undefined)
-      : !SettingsWindow ? importWithChunkRecovery(loadWindow).catch(() => undefined) : undefined;
+      : importWithChunkRecovery(loadWindow).catch(() => undefined);
     void Promise.all([stage.cover(wave.origin), prepared]).then(() => {
       if (waveRef.current !== wave) return;
       stage.close();
@@ -90,11 +85,10 @@ export function useSettingsTransition(enabled: boolean, surface: 'window' | 'pag
   }, [enabled, mode, point, requested, surface]);
 
   const open = enabled && mode !== 'off' ? visible : requested;
-  const Window = SettingsWindow ?? LazySettingsWindow;
   return {
     open, close,
     content: enabled && open && surface === 'window' ? <WorkbenchReplacement target={WORKBENCH_REPLACEMENT_TARGETS.settings}
-      fallback={<React.Suspense fallback={null}><Window onClose={close} /></React.Suspense>} /> : null,
+      fallback={<React.Suspense fallback={null}><LazySettingsWindow onClose={close} /></React.Suspense>} /> : null,
     layer: enabled ? <div ref={rootRef} className="wb-lattice workbench-settings-lattice" hidden aria-hidden="true">
       <div ref={fieldRef} className="wb-lattice-field" />
       <div ref={sheetRef} className="wb-lattice-sheet" />

@@ -2,7 +2,7 @@ import type { OfficeFormat, WebSourceCitation } from '@varin/protocol';
 import type { PdfMaterialCitation } from '@/lib/materials/pdfMaterialCitation';
 
 const record = (value: unknown): Record<string, unknown> | undefined => value !== null && typeof value === 'object' && !Array.isArray(value) ? value as Record<string, unknown> : undefined;
-export type Material = PdfMaterialCitation & { title: string; finalUrl?: string; format?: OfficeFormat; section?: string; objectId?: string; web?: WebSourceCitation };
+export type Material = PdfMaterialCitation & { title: string; finalUrl?: string; format?: OfficeFormat; section?: string; objectId?: string; range?: string; web?: WebSourceCitation };
 export const officeFormat = (value: unknown): value is OfficeFormat => value === 'docx' || value === 'xlsx' || value === 'pptx';
 
 /** Inspect only the Web domain's explicit FetchResult/WebSearchResult fields. Hashes are never authority. */

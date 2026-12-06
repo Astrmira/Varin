@@ -18,7 +18,7 @@ export function MobileServicesMenu({ open, onOpenChange, tab, setTab }: { open: 
     ];
   }, [t]);
   return <Popover.Root open={open} onOpenChange={onOpenChange}>
-    <Popover.Trigger type="button" aria-label={t('header.services.viewAria')} className="mobile-page-action"><Icon name="stack" className="size-5" /></Popover.Trigger>
+    <Popover.Trigger type="button" aria-label={t('header.services.viewAria')} className="mobile-page-action"><Icon name="bar-chart-2" className="size-5" /></Popover.Trigger>
     <Popover.Portal>
       <Popover.Positioner side="bottom" align="end" sideOffset={8} collisionPadding={12} className="z-50">
         <Popover.Popup
@@ -40,13 +40,6 @@ export function MobileServicesMenu({ open, onOpenChange, tab, setTab }: { open: 
               activePillLowercase={false}
               className="h-9 min-w-0 flex-1"
             />
-            <Popover.Close
-              type="button"
-              className="inline-flex size-9 shrink-0 items-center justify-center rounded-md text-muted-foreground hover:bg-interactive-hover hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary"
-              aria-label={t('header.services.closeAria')}
-            >
-              <Icon name="close" className="size-5" />
-            </Popover.Close>
           </div>
           <div key={tab} className="min-h-0 overflow-y-auto overscroll-contain">
             {tab === 'mcp'

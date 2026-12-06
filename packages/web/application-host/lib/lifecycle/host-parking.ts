@@ -1,6 +1,7 @@
 import type { RequestHandler } from 'express';
 import type { RuntimeParkReservation } from '@varin/protocol';
 import type { WakePublisher } from './wake-publisher.js';
+import { HOST_METRICS_PATH } from './host-observability.js';
 
 export const SUPERVISOR_LAUNCH = 'VARIN_LOCAL_SUPERVISOR_LAUNCH_ID';
 export const SUPERVISOR_PARKING = 'VARIN_LOCAL_SUPERVISOR_PARKING';
@@ -18,7 +19,7 @@ interface ParkIngress {
   reopen(): void;
 }
 
-export function createParkIngress(): ParkIngress {
+export function createParkIngress(metricsEnabled = false): ParkIngress {
   let active = 0;
   let sealed = false;
   const enter = () => {
@@ -31,7 +32,9 @@ export function createParkIngress(): ParkIngress {
   };
   const middleware: RequestHandler = (request, response, next) => {
     response.setHeader('X-Varin-Host-Parking', 'enabled');
-    if (request.method === 'GET' && (request.path === '/health' || request.path === '/live')) { next(); return; }
+    const metrics = metricsEnabled && request.path === HOST_METRICS_PATH && (request.method === 'GET' || request.method === 'HEAD');
+    const health = request.method === 'GET' && (request.path === '/health' || request.path === '/live');
+    if (metrics || health) { next(); return; }
     const release = enter();
     if (!release) {
       response.status(503).set('Cache-Control', 'no-store').json({ code: 'host-parking', admission: 'not_started' });

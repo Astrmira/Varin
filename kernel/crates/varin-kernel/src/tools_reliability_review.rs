@@ -602,7 +602,8 @@ fn file_write_creates_without_a_read_and_keeps_existing_content_on_an_unversione
     assert!(content.data["readVersion"].is_string());
     let ToolCompletion::NotDispatched { error: Some(error), .. } =
         f.call("file_write",json!({"path":"new.txt","content":"overwritten"})) else { panic!("create must not overwrite") };
-    assert_eq!(error.code, "file_exists");
+    assert_eq!(error.code, "file_unobserved");
+    assert_eq!(error.details.unwrap()["read"]["arguments"]["path"], "new.txt");
     assert_eq!(fs::read_to_string(f.root.join("work/new.txt")).unwrap(),"中文🙂");
     let ToolCompletion::NotDispatched { error:Some(error), .. } = f.call("file_write",json!({"path":"new.txt","content":"overwritten","mode":"create"})) else { panic!("create must reject an existing file") };
     assert_eq!(error.code, "file_exists");
@@ -1181,6 +1182,26 @@ fn range_backed_fixed_read_materializes_gbk_edit_and_keeps_external_cas_conflict
     assert_eq!(fs::read(&physical).unwrap(),b"\xd6\xd0 next\n");
     fs::write(&physical,b"external").unwrap();let stale=f.call("file_write",json!({"path":"legacy.txt","readVersion":current["readVersion"],"content":"stale"}));
     assert!(!matches!(stale,ToolCompletion::Result{outcome:Outcome::Succeeded,..}),"{stale:?}");assert_eq!(fs::read(&physical).unwrap(),b"external");
+}
+
+#[test]
+fn path_edits_preserve_other_changes_and_require_unique_current_text() {
+    let mut f = Fixture::new();
+    let path = f.root.join("work/live.txt");
+    fs::write(&path, "name = old\r\nother = before\r\n").unwrap();
+    let read = f.read(json!({"path":"live.txt"}));
+    fs::write(&path, "name = old\r\nother = afterwards\r\n").unwrap();
+    let strict = f.call("file_edit", json!({"path":"live.txt","readVersion":read["readVersion"],
+        "edits":[{"oldText":"name = old","newText":"name = new"}]}));
+    assert!(matches!(strict, ToolCompletion::NotDispatched { .. }));
+    let edited = f.call("file_edit", json!({"path":"live.txt","edits":[{"oldText":"name = old","newText":"name = new"}]}));
+    assert!(matches!(edited, ToolCompletion::Result { outcome: Outcome::Succeeded, .. }), "{edited:?}");
+    assert_eq!(fs::read_to_string(&path).unwrap(), "name = new\r\nother = afterwards\r\n");
+    let ambiguous = f.call("file_edit", json!({"path":"live.txt","edits":[{"oldText":" = ","newText":":"}]}));
+    assert!(serde_json::to_string(&ambiguous).unwrap().contains("occurs 2 times"));
+    let overwrite = f.call("file_write", json!({"path":"live.txt","content":"lost"}));
+    assert!(matches!(overwrite, ToolCompletion::NotDispatched { .. }));
+    assert_eq!(fs::read_to_string(&path).unwrap(), "name = new\r\nother = afterwards\r\n");
 }
 
 #[test]

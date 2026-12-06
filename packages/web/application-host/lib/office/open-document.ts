@@ -37,7 +37,7 @@ export async function observeOfficeOpenFile(sourceUrl: string) {
         ? bytes.toString('utf8').split(',').find(value => value.trim() !== '')
         : length > 0 && length < bytes.length ? bytes.subarray(1, length + 1).toString('utf8') : undefined)?.trim();
       return { application:probe.application, marker:probe.name,
-        ...(owner && !/[\u0000-\u001f\u007f\ufffd]/.test(owner) ? { owner } : {}) };
+        ...(owner && !Array.from(owner).some(character => character.charCodeAt(0) < 32 || character === '\u007f' || character === '\ufffd') ? { owner } : {}) };
     } catch { return { application:probe.application, marker:probe.name }; }
     finally { await file.close().catch(() => undefined); }
   }

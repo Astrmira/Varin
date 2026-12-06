@@ -79,7 +79,7 @@ it('checks the actual Office format and VBA project before committing a structur
     ({ status:'applied', executorStopped:true, fileJournal:true, operationId:'request:tool:structural' }));
   const convert = vi.fn();
   const office = createOfficeRuntime({ runtime, settings, files:{ write }, renderer:{ convert },
-    reader:{ load:async () => ({ bytes:original, package:new OfficePackage(original) }) },
+    reader:{ loadBase:async () => ({ bytes:original, package:new OfficePackage(original) }) },
     sources:{ tool:() => ({ readPath:async () => ({ source:original }) }) },
   } as unknown as Parameters<typeof createOfficeRuntime>[0]);
 

@@ -9,6 +9,8 @@ port the patch and remove the obsolete version's entry and file.
   ordering for keyboard focus and same-frame shrinking for rows marked `data-legend-immediate-shrink`.
 - `app-builder-lib`: preserve Varin's NSIS extraction, old-version uninstall, assisted
   pages and app-data removal hooks.
+- `@capacitor-mlkit/barcode-scanning`: focus the camera at the point tapped in the
+  WebView preview and feed selected images to the native barcode reader with orientation intact.
 - `minimatch` 9.0.9 and 10.2.4–10.2.6: backport the preprocessing changes from
   [11.0.1](https://github.com/isaacs/minimatch/compare/v11.0.0...v11.0.1)
   for [GHSA-g3hv-75wg-m249](https://github.com/advisories/GHSA-g3hv-75wg-m249).

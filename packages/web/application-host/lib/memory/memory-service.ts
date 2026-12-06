@@ -7,7 +7,6 @@ import type {
   KnowledgeStatus,
   KnowledgeStore,
   KnowledgeSupersedeChain,
-  KnowledgeMaintenanceInput,
   MemoryNature,
   NodeId,
   RecallResult,
@@ -66,6 +65,7 @@ export interface MemoryServiceDeps {
   associationForThread?(threadId: string): Promise<MemoryRecallAssociation | undefined>;
   /** Rust verifies the source's original Bot binding and selected ancestry before reading bytes. */
   readHistorySource?(botId: string, span: Extract<MemorySourceSpan, { kind: 'history-item' }>): Promise<string>;
+  recordForgetting?(owner: MemoryOwner, id: NodeId, texts: string[]): Promise<void>;
   onChanged?(owner: MemoryOwner, ids: readonly NodeId[]): void;
   onError?(error: unknown): void;
 }
@@ -75,6 +75,8 @@ export interface MemoryRecordInput {
   trigger?: string;
   nature?: MemoryNature;
   source?: KnowledgeSource;
+  /** A copy also written to shared memory by this Bot tool operation. */
+  sharedEvidence?: true;
   /** `accepted` persists immediately; `suggested` is a reviewable proposal. */
   commit?: KnowledgeStatus;
   expectedRevision?: string;
@@ -96,7 +98,12 @@ export class MemoryOwnerUnavailableError extends Error {
 }
 
 export function createMemoryService(deps: MemoryServiceDeps) {
-  const exclusionCache = new WeakMap<KnowledgeStore, { revision: string; rows: Knowledge[] }>();
+  let writes = Promise.resolve();
+  const withMutation = <T>(write: () => Promise<T>) => {
+    const pending = writes.then(write);
+    writes = pending.then(() => undefined, () => undefined);
+    return pending;
+  };
   const notify = (owner: MemoryOwner, ids: readonly NodeId[]) => {
     try { deps.onChanged?.(owner, ids); } catch (error) { deps.onError?.(error); }
   };
@@ -128,7 +135,7 @@ export function createMemoryService(deps: MemoryServiceDeps) {
     // Authorization is the memory owner lookup. Only its persisted ranges are
     // readable; callers cannot substitute another Thread or request its history.
     const item = await requireRow(await storeFor(owner), owner, id);
-    if (item.forgottenAt !== undefined || item.historyCleared) throw new KnowledgeMutationError('not-found', 'Memory source is no longer available');
+    if (item.historyCleared) throw new KnowledgeMutationError('not-found', 'Memory source is no longer available');
     return Promise.all((item.source?.spans ?? []).map(async (span: MemorySourceSpan): Promise<MemorySourceExcerpt> => {
       let text: string | undefined;
       try {
@@ -151,57 +158,75 @@ export function createMemoryService(deps: MemoryServiceDeps) {
    * a caller explicitly asked to remember. Automatic source retries respect
    * forgetting; a new explicit instruction can intentionally remember it again.
    */
-  const remember = async (owner: MemoryOwner, input: MemoryRecordInput, origin?: KnowledgeMutationOrigin): Promise<MemoryRecordResult> => {
+  const remember = async (owner: MemoryOwner, input: MemoryRecordInput, origin?: KnowledgeMutationOrigin): Promise<MemoryRecordResult> => withMutation(async () => {
     const store = await storeFor(owner);
     const content = input.content.trim();
     if (!content) throw new KnowledgeMutationError("invalid", "Memory content is required");
     const source = input.source;
+    const at = Date.now();
     const result = await store.createKnowledgeIfAbsent({
       scope: owner.scope,
       status: input.commit ?? "accepted",
       content,
       trigger: input.trigger?.trim() ?? "",
-      ...(input.nature ? { nature: input.nature } : {}),
+      ...(owner.scope === "workspace" && input.nature ? { nature: input.nature } : {}),
+      ...(owner.scope !== "workspace" ? { memory: {
+        origin: source?.kind === "user-extracted" || source?.kind === "user-correction" ? "user" as const : "model" as const,
+        formedAt: at,
+        ...(input.sharedEvidence ? { sharedEvidence: true as const } : {}),
+      } } : {}),
       ...(source ? { source } : {}),
       ...(input.supplements !== undefined ? { supplements: input.supplements } : {}),
-    }, { explicit: input.source?.kind !== "memory-organizer", ...(origin ? { origin } : {}), ...(input.expectedRevision !== undefined ? { expectedRevision: input.expectedRevision } : {}) });
+    }, { allowDuplicate: input.source?.kind === "memory-tool", explicit: input.source?.kind !== "memory-organizer", ...(origin ? { origin } : {}), ...(input.expectedRevision !== undefined ? { expectedRevision: input.expectedRevision } : {}) });
     if (result.created) notify(owner, [result.knowledge.id]);
     return { created: result.created, duplicate: result.duplicate, item: result.knowledge };
-  };
+  });
 
-  /** A correction replaces the row: new accepted revision, predecessor retired behind a supersedes edge. */
-  const correct = async (
-    owner: MemoryOwner,
-    id: NodeId,
-    patch: { content: string; trigger?: string; nature?: MemoryNature; source?: KnowledgeSource; expected?: KnowledgeExpectedRevision; restoreRetired?: boolean },
-    origin?: KnowledgeMutationOrigin,
-  ): Promise<{ id: NodeId; previous: Knowledge }> => {
+  type Revision = { id: NodeId; content: string; trigger?: string; nature?: MemoryNature;
+    source?: KnowledgeSource; expected?: KnowledgeExpectedRevision; allowArchived?: boolean; restored?: boolean; expectedConflict?: number };
+
+  const revise = (owner: MemoryOwner, patches: Revision[], origin?: KnowledgeMutationOrigin) => withMutation(async () => {
     const store = await storeFor(owner);
-    const source = patch.source;
-    const result = await store.supersedeKnowledge(id, {
-      scope: owner.scope,
-      status: "accepted",
-      content: patch.content,
-      trigger: patch.trigger?.trim() ?? "",
-      ...(patch.nature ? { nature: patch.nature } : {}),
-      ...(source ? { source } : {}),
-    }, owner.scope, patch.expected, origin, patch.restoreRetired);
-    notify(owner, [result.id, id]);
+    const at = Date.now();
+    const inputs = await Promise.all(patches.map(async ({ id, content, trigger, nature, source, restored, ...conditions }) => {
+      const previous = await store.getKnowledge(id);
+      const input = {
+        scope: owner.scope, status: "accepted" as const, content, trigger: trigger?.trim() ?? previous?.trigger ?? "",
+        ...(owner.scope === "workspace" && nature ? { nature } : {}),
+        ...(previous && owner.scope !== "workspace" ? { memory: {
+          origin: source?.kind === "user-correction" ? "user" as const : "model" as const,
+          formedAt: previous.memory?.formedAt ?? previous.createdAt, revisedAt: at,
+          ...(restored ? { restoredAt: at, restoreCount: 1 } : {}),
+          ...(source?.kind === "memory-tool" && previous.memory?.sharedEvidence ? { sharedEvidence: true as const } : {}),
+        } } : {}),
+        ...(source ? { source } : {}),
+      };
+      return { id, input, ...conditions };
+    }));
+    const result = await store.reviseKnowledge(inputs, owner.scope, origin);
+    notify(owner, result.flatMap(row => [row.id, row.previous.id]));
     return result;
-  };
+  });
+  const correct = async (owner: MemoryOwner, id: NodeId, patch: Omit<Revision, "id">, origin?: KnowledgeMutationOrigin) =>
+    (await revise(owner, [{ id, ...patch }], origin))[0]!;
 
-  /** Forget excludes both this understanding and its original supporting passages. */
-  const forget = async (
-    owner: MemoryOwner,
-    id: NodeId,
-    expected?: KnowledgeExpectedRevision,
-    origin?: KnowledgeMutationOrigin,
-  ): Promise<void> => {
-    const store = await storeFor(owner);
-    await requireRow(store, owner, id);
-    await store.retireKnowledge(id, owner.scope, expected, origin);
-    notify(owner, [id]);
-  };
+  const forget = (owner: MemoryOwner, id: NodeId, expected?: KnowledgeExpectedRevision, origin?: KnowledgeMutationOrigin) =>
+    withMutation(async () => {
+      const store = await storeFor(owner);
+      const prior = origin && await store.readKnowledgeMutation(origin);
+      if (prior?.action === "forget") return (prior.result as { ids: NodeId[] } | null)?.ids ?? [];
+      const item = await requireRow(store, owner, id);
+      const chain = await store.getSupersedeChain(id, owner.scope);
+      if (chain?.successors.length || expected && (item.content !== expected.content || item.trigger !== expected.trigger
+          || expected.status !== undefined && item.status !== expected.status
+          || expected.invalidAt !== undefined && (item.invalidAt ?? null) !== expected.invalidAt))
+        throw new KnowledgeMutationError("conflict", "This understanding is no longer current");
+      const texts = [...new Set((chain?.chain ?? [item]).map(row => row.content).filter(Boolean))];
+      if (texts.length) await deps.recordForgetting?.(owner, id, texts);
+      const ids = await store.forgetKnowledge(id, owner.scope, expected, origin);
+      notify(owner, ids);
+      return ids;
+    });
 
   const get = async (
     owner: MemoryOwner,
@@ -214,7 +239,7 @@ export function createMemoryService(deps: MemoryServiceDeps) {
 
   const list = async (
     owner: MemoryOwner,
-    filter?: { status?: KnowledgeStatus; activeOnly?: boolean },
+    filter?: { status?: KnowledgeStatus; activeOnly?: boolean; latestOnly?: boolean },
   ): Promise<Knowledge[]> => {
     const store = await storeFor(owner);
     return store.listKnowledge({ scope: owner.scope, ...(filter ?? {}) });
@@ -254,49 +279,55 @@ export function createMemoryService(deps: MemoryServiceDeps) {
   };
 
   return {
-    /** Trusted organizer access to the existing writer; never creates a second store. */
-    maintenanceStore: storeFor,
-    releaseMaintenanceReceipt: async (owner: MemoryOwner, origin: KnowledgeMutationOrigin) => (await storeFor(owner)).releaseMaintenanceReceipt(origin),
     clearHistory: async (owner: MemoryOwner, ids: readonly number[]) => {
       const store = await storeFor(owner);
       const result = await store.clearKnowledgeHistory(owner.scope, ids);
       if (result.cleared) await store.compact();
       return result;
     },
-    maintain: async (owner: MemoryOwner, input: Omit<KnowledgeMaintenanceInput, 'scope'>, origin: KnowledgeMutationOrigin) => {
-      const store = await storeFor(owner);
-      const result = await store.maintainKnowledge({ ...input, scope: owner.scope }, origin);
-      if (!result.unchanged) notify(owner, [...result.created, ...result.retired]);
-      return result;
-    },
-    exclusions: async (owner: MemoryOwner): Promise<Knowledge[]> => {
-      const store = owner.scope === 'user' ? await deps.userStore()
-        : owner.scope === 'session' ? await deps.threadStoreIfPresent?.(owner.ownerId!) : await storeFor(owner);
-      if (!store) return [];
-      const revision = store.knowledgeRevision();
-      let cache = exclusionCache.get(store);
-      if (!cache || cache.revision !== revision) {
-        cache = { revision, rows: (await store.listKnowledge({})).filter(row => row.forgottenAt !== undefined) };
-        exclusionCache.set(store, cache);
-      }
-      return cache.rows.filter(row => row.scope === owner.scope);
-    },
     remember,
     correct,
+    revise,
     forget,
-    archive: async (owner: MemoryOwner, id: NodeId, expected?: KnowledgeExpectedRevision, origin?: KnowledgeMutationOrigin) => {
-      const store = await storeFor(owner);
-      await requireRow(store, owner, id);
-      await store.retireKnowledge(id, owner.scope, expected, origin, 'archive');
+    withMutation,
+    restore: (owner: MemoryOwner, id: NodeId, expected?: KnowledgeExpectedRevision) => withMutation(async () => {
+      const item = await (await storeFor(owner)).restoreKnowledge(id, owner.scope, expected);
       notify(owner, [id]);
-    },
+      return item;
+    }),
+    archive: async (owner: MemoryOwner, id: NodeId, expected?: KnowledgeExpectedRevision, origin?: KnowledgeMutationOrigin, conflictAt?: number) => withMutation(async () => {
+      const store = await storeFor(owner);
+      await store.retireKnowledge(id, owner.scope, expected, origin, conflictAt);
+      notify(owner, [id]);
+    }),
     get,
     list,
+    listPage: async (owner: MemoryOwner, limit: number, beforeId?: NodeId) =>
+      (await storeFor(owner)).pageActiveKnowledge(owner.scope, limit, beforeId),
     search,
     readSource,
+    organizations: async (owner: MemoryOwner) => (await storeFor(owner)).listMemoryOrganizations(),
+    conflicts: async (owner: MemoryOwner) => (await storeFor(owner)).listMemoryConflicts(),
+    async resolveConflict(owner: MemoryOwner, item: Knowledge, at: number, action: 'accept' | 'keep') {
+      const store = await storeFor(owner);
+      if (action === 'keep') { await store.dismissMemoryConflict(item.id, at); return; }
+      const conflict = (await store.listMemoryConflicts()).find(row => row.id === item.id && row.at === at);
+      if (!conflict) throw new KnowledgeMutationError('conflict', 'This memory conflict changed');
+      const expected = { content: item.content, trigger: item.trigger, status: item.status, invalidAt: item.invalidAt ?? null };
+      if (conflict.proposal) await correct(owner, item.id, { content: conflict.proposal.text, trigger: conflict.proposal.trigger,
+        source: { kind: 'user-correction', paragraphs: [conflict.paragraph] }, expected, expectedConflict: at });
+      else {
+        await withMutation(() => store.retireKnowledge(item.id, owner.scope, expected, undefined, at));
+        notify(owner, [item.id]);
+      }
+    },
     revision: async (owner: MemoryOwner) => (await storeFor(owner)).knowledgeRevision(),
     ownerForThread: deps.ownerForThread,
-    mutationReceipt: async (owner: MemoryOwner, origin: KnowledgeMutationOrigin) => (await storeFor(owner)).readKnowledgeMutation(origin),
+    async mutationReceipt(owner: MemoryOwner, origin: KnowledgeMutationOrigin) {
+      const store = owner.scope === "session" && owner.ownerId && deps.threadStoreIfPresent
+        ? await deps.threadStoreIfPresent(owner.ownerId) : await storeFor(owner);
+      return await store?.readKnowledgeMutation(origin) ?? null;
+    },
   };
 }
 

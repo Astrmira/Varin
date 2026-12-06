@@ -17,16 +17,19 @@ Var VarinUpgradeLine
 !macroend
 
 Function VarinRemovePreviousVersion
+  ; NSIS can use the existing install folder as its working directory.
+  ; Release that handle in the parent as well as in the embedded remover.
+  SetOutPath "$PLUGINSDIR"
   SetDetailsPrint both
   DetailPrint "$(VarinRemovingPrevious) $VarinUpgradeDirectory"
-  GetDlgItem $VarinUpgradeFile $VarinProgressPage 9002
-  SendMessage $VarinUpgradeFile ${WM_SETTEXT} 0 "STR:$(VarinRemovingPrevious)"
-  SendMessage $VarinProgressBar ${PBM_SETMARQUEE} 1 0
 varin_upgrade_retry:
+  VarinSetup::Stage "$VarinProgressPage" 0
   Delete "$PLUGINSDIR\varin-removal.txt"
   StrCpy $VarinUpgradeDetail "$(VarinRemoveFailed)$\r$\n$VarinUpgradeDirectory"
   ClearErrors
-  ExecWait '"$PLUGINSDIR\varin-upgrade-uninstaller.exe" /S /KEEP_APP_DATA $VarinUpgradeArguments "--varin-removal-result=$PLUGINSDIR\varin-removal.txt" _?=$VarinUpgradeDirectory' $VarinUpgradeResult
+  ; _?= makes the embedded uninstaller run in place, so both sides address
+  ; the diagnostic beside that executable without parsing a quoted path.
+  ExecWait '"$PLUGINSDIR\varin-upgrade-uninstaller.exe" /S /KEEP_APP_DATA $VarinUpgradeArguments --varin-removal-result --varin-removal-progress=$VarinProgressPage _?=$VarinUpgradeDirectory' $VarinUpgradeResult
   ${If} ${Errors}
     StrCpy $VarinUpgradeResult "2"
   ${EndIf}
@@ -48,6 +51,10 @@ varin_upgrade_retry:
   ${EndIf}
   DetailPrint "$VarinUpgradeDetail"
   IfSilent varin_upgrade_failed
+  ${If} $VarinUpgradeResult == "32"
+  ${OrIf} $VarinUpgradeResult == "33"
+    StrCpy $VarinUpgradeDetail "$(VarinCloseLockedFiles)$\r$\n$\r$\n$VarinUpgradeDetail"
+  ${EndIf}
   VarinSetup::Retry "$VarinProgressPage" "$(VarinRemoveFailed)" "$VarinUpgradeDetail" "$(VarinRetryInstall)" "$(VarinExit)"
   Pop $VarinUpgradeResult
   StrCmp "$VarinUpgradeResult" "retry" varin_upgrade_retry

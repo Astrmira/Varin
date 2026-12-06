@@ -12,7 +12,8 @@ const firstClient = <Client>(clients: Client[]): Client => {
   return client;
 };
 
-const createRuntime = async () => {
+const createRuntime = async (isRelayConnection?: (id: unknown) => boolean,
+  connectionRoute?: Parameters<typeof createRemoteClientAuthRuntime>[0]['connectionRoute']) => {
   const dir = await fs.mkdtemp(path.join(os.tmpdir(), 'varin-remote-clients-test-'));
   const storePath = path.join(dir, 'remote-clients.json');
   const runtime = createRemoteClientAuthRuntime({
@@ -20,6 +21,8 @@ const createRuntime = async () => {
     path,
     crypto,
     storePath,
+    ...(isRelayConnection && { isRelayConnection }),
+    ...(connectionRoute && { connectionRoute }),
   });
   return { dir, runtime, storePath };
 };
@@ -50,7 +53,7 @@ describe('remote client auth runtime', () => {
       expect(firstClient(listed).id).toBe(created.client.id);
       expect('tokenHash' in firstClient(listed)).toBe(false);
 
-      const authenticated = await runtime.authenticateBearerToken(created.token);
+      const authenticated = await runtime.authenticateBearerToken(created.token, { headers: {} });
       expect(authenticated?.ok).toBe(true);
       expect(authenticated?.clientId).toBe(created.client.id);
 
@@ -83,6 +86,20 @@ describe('remote client auth runtime', () => {
       expect(authenticated?.clientId).toBe(active.client.id);
     } finally {
       await runtime.dispose().catch(() => undefined);
+      await fs.rm(dir, { recursive: true, force: true });
+    }
+  });
+
+  it('requires the active relay connection for a relay-only token', async () => {
+    const { dir, runtime } = await createRuntime(id => id === 'active-relay');
+    try {
+      const { token } = await runtime.createClient({ label: 'Phone', usesRelay: true, connectionAccess: { scope: 'relay' } });
+      expect(await runtime.authenticateBearerToken(token, { headers: {} })).toBeNull();
+      expect(await runtime.authenticateBearerToken(token, { headers: { 'x-varin-relay-connection': 'forged' } })).toBeNull();
+      expect(await runtime.authenticateBearerToken(token, { headers: { 'x-varin-relay-connection': 'active-relay' } }))
+        .toMatchObject({ ok: true });
+    } finally {
+      await runtime.dispose();
       await fs.rm(dir, { recursive: true, force: true });
     }
   });
@@ -141,12 +158,11 @@ describe('remote client auth runtime', () => {
     }
   });
 
-  it('keeps relay demand after a client is observed using the relay', async () => {
+  it('keeps automatic relay demand after a client returns to a direct connection', async () => {
     const { dir, runtime } = await createRuntime();
     try {
-      const created = await runtime.createClient({ label: 'Phone' });
-      expect(created.client.usesRelay).toBe(false);
-      expect(await runtime.hasActiveRelayClients()).toBe(false);
+      const created = await runtime.createClient({ label: 'Phone', usesRelay: true, connectionAccess: { scope: 'auto' } });
+      expect(await runtime.hasActiveRelayClients()).toBe(true);
 
       const relayed = await runtime.authenticateBearerToken(created.token, {
         headers: { 'x-varin-relay-connection': 'connection-1' },
@@ -161,6 +177,22 @@ describe('remote client auth runtime', () => {
       expect(await runtime.hasActiveRelayClients()).toBe(true);
     } finally {
       await runtime.dispose().catch(() => undefined);
+      await fs.rm(dir, { recursive: true, force: true });
+    }
+  });
+
+  it('records a verified route change immediately and leaves the route alone during internal token checks', async () => {
+    const { dir, runtime } = await createRuntime(id => id === 'confirmed-relay', request =>
+      request.headers?.['x-varin-relay-connection'] === 'confirmed-relay' ? { kind: 'official' } : { kind: 'lan' });
+    try {
+      const { token } = await runtime.createClient({ label: 'Phone' });
+      await runtime.authenticateBearerToken(token, { headers: { 'x-varin-relay-connection': 'confirmed-relay' } });
+      await runtime.authenticateBearerToken(token);
+      expect(firstClient(await runtime.listClients())).toMatchObject({ lastTransport: 'relay', lastRoute: { kind: 'official' } });
+      await runtime.authenticateBearerToken(token, { headers: {} });
+      expect(firstClient(await runtime.listClients())).toMatchObject({ lastTransport: 'direct', lastRoute: { kind: 'lan' } });
+    } finally {
+      await runtime.dispose();
       await fs.rm(dir, { recursive: true, force: true });
     }
   });

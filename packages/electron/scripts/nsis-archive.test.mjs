@@ -180,7 +180,7 @@ test('installation removal handles long paths and restores locked files without 
       'Section', 'StrCpy $2 0', '${GetParameters} $0', '${GetOptions} $0 "/LOCK" $1',
       '${IfNot} ${Errors}',
       `System::Call 'kernel32::CreateFileW(w "${nsisPath(path.join(source, 'z-locked.txt'))}", i 0x80000000, i 0, p 0, i 3, i 0, p 0) p.r2'`,
-      '${EndIf}', `VarinSetup::RemoveInstall "${nsisPath(source)}"`, 'Pop $0', 'Pop $1',
+      '${EndIf}', `VarinSetup::RemoveInstall "${nsisPath(source)}" "0"`, 'Pop $0', 'Pop $1',
       `FileOpen $3 "${nsisPath(result)}" w`, 'FileWriteUTF16LE $3 "$0$\\r$\\n$1"', 'FileClose $3',
       '${If} $2 != 0', "System::Call 'kernel32::CloseHandle(p r2)'", '${EndIf}', 'SectionEnd',
     ].join('\n'));

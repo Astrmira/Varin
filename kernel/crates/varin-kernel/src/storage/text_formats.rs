@@ -1636,6 +1636,7 @@ mod tests {
             let bytes = fs::read(self.directory.join("files/a.txt")).unwrap();
             let format = crate::text::decode(&bytes, Some(source), None).unwrap().1;
             let mutation = TextMutation::Write(FileWriteArgs {
+                use_latest_observation: false,
                 path: "a.txt".into(),
                 read_version: read_version(&self.root, "a.txt", &state).unwrap(),
                 content: content.into(),
@@ -1708,6 +1709,7 @@ mod tests {
         assert!(super::file_mutations::read_basis(&version).0.starts_with("content-v1:"));
         let write = |f: &mut Fixture, id: &str, version: String, content: &str| {
             let mutation = TextMutation::Write(FileWriteArgs {
+                use_latest_observation: false,
                 path:"a.txt".into(),read_version:version,content:content.into(),mode:None,source_format:None,target_format:None
             });
             f.storage.file_mutate("workspace",&f.root,id,&mutation,&f.grant,None,
@@ -1770,7 +1772,7 @@ mod tests {
             let saved=fs::read(f.directory.join("files/a.txt")).unwrap();
             assert_eq!(crate::text::decode(&saved,Some(encoding),None).unwrap().0,content);
             let version=crate::storage::file_mutations::text_read_version("raw-version",encoding);
-            let args=FileWriteArgs {path:"a.txt".into(),read_version:version,content:content.clone(),mode:None,source_format:Some(format),target_format:None};
+            let args=FileWriteArgs {use_latest_observation: false, path:"a.txt".into(),read_version:version,content:content.clone(),mode:None,source_format:Some(format),target_format:None};
             assert_eq!(TextMutation::Write(args).read_encoding(),Some(encoding));
             assert_eq!(receipt["status"],"applied");
         }
@@ -2456,6 +2458,7 @@ mod tests {
             .unwrap();
         let state = f.storage.capture_file_state(&resource).unwrap();
         let mutation = TextMutation::Write(FileWriteArgs {
+            use_latest_observation: false,
             path: "a.txt".into(),
             read_version: read_version(&f.root, "a.txt", &state).unwrap(),
             content: "text".into(),
@@ -2617,6 +2620,7 @@ mod tests {
         )
         .unwrap();
         let mutation = TextMutation::Write(FileWriteArgs {
+            use_latest_observation: false,
             path: "a.txt".into(),
             read_version: read_version(&native_root, "a.txt", &observed).unwrap(),
             content: "text".into(),

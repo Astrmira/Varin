@@ -5,10 +5,8 @@ use std::sync::{Arc, Mutex};
 use varin_runtime::catalog::collaboration::*;
 use varin_runtime::execution::*;
 use varin_runtime::*;
-#[path = "../../varin-runtime/tests/fixtures/child_dispatch.rs"]
-mod fixture;
-#[path = "../../varin-runtime/tests/fixtures/input_admission.rs"]
-mod input_admission;
+use crate::test_fixtures::child_dispatch as fixture;
+use crate::test_fixtures::input_admission;
 use input_admission::InputAdmission;
 
 fn invoke(storage: &mut Storage, method: &str, value: Value) -> Value {

@@ -114,6 +114,8 @@ the operator addresses or file paths.
   Both default to disabled with restricted egress, gateway ingress, or managed-only execution.
   Restricted egress uses provider-managed Nodes because saved-Host and SSH tunnels carry
   arbitrary protocols. Saved connections remain on disk.
+- `relay.official: false` disables the bundled official relay for deployments that use relay.
+  Configure your own nodes in `relay.nodes` and use `relay.locked` to manage whether users can add entries.
 - `mcp.transports` controls MCP HTTP and stdio. `stdioPlacement: "managed"` requires a managed
   resource for stdio. `stdioPlacement: "any"` also allows local execution.
 - `extensions.sources` restricts third-party package sources, `realms` controls
@@ -171,8 +173,9 @@ The offline gateway credential can submit and enqueue new conversation inputs an
 uploads while the Host is parked. The supervisor returns an inbox receipt and replays
 the inputs in order before opening foreground traffic. The client follows the receipt
 to final admission, and rejected inputs can be reopened from the conversation. Upload
-bytes are staged by content hash in the private supervisor directory and removed after
-acknowledgement.
+bytes are staged by content hash in `supervisor-wake/user-inputs.sqlite` and removed after
+acknowledgement. Stop the gateway's writes and the supervisor before backing up a parked Host.
+See [supervised cold backups](cold-backup.md#supervised-hosts).
 
 ### Resource Node (`docker-compose.resource-node.yml`)
 
@@ -330,6 +333,7 @@ point to the sandbox copy. Use Host capabilities for resources outside the sandb
 | `VARIN_WORKSPACE_ROOT` | Default directory for mounted projects |
 | `VARIN_WORKSPACE_LOCKDOWN` | Defaults to `false` in application images. Live file tools follow the container user's filesystem permissions. Set `true` in the service environment to limit access to `VARIN_WORKSPACE_ROOT`. |
 | `VARIN_SHUTDOWN_TIMEOUT_MS` | Host shutdown budget in ms (default `10000`) |
+| `VARIN_HOST_OBSERVABILITY` | Set to `1` to enable owner-authenticated metrics and JSON operation logs |
 | `VARIN_STOP_GRACE_PERIOD` | Compose stop grace (default `15s`; must exceed shutdown timeout) |
 | `VARIN_RESEARCH_RESERVE_CPU_CORES` / `_MEMORY_MB` | Explicit CPU/memory reserved from research admission (default `0`) |
 | `VARIN_TUNNEL_PROVIDER` / `_MODE` / `_HOSTNAME` / `_TOKEN` / `_CONFIG` | Tunnel settings (`cloudflare`: `quick` / `managed-remote` / `managed-local`) |
@@ -448,6 +452,32 @@ there is no scheduled wake. It comes from the same Catalog deadlines as the
 native continuation worker, including timed waits, follow-ups, Bot inactivity
 and Calendar. The `owners.provider` field counts allocations being prepared,
 used or released. The endpoint is a read-only activity report.
+
+Set `VARIN_HOST_OBSERVABILITY=1` on the Host or its supervisor, and on the local
+container provider if it runs separately. The Host serves OpenMetrics at
+`GET /api/system/metrics` to authenticated owners. Use the existing offline
+gateway credential as a bearer header for a managed Host. When using the parking
+supervisor, also scrape `GET /api/system/supervisor/metrics` with that header.
+The supervisor endpoint stays available while the Host sleeps. A scrape of
+the sleeping Host's own endpoint returns 503 without waking it. The supervisor
+exports whether the Host is routable and whether durable input is pending.
+
+The Host exports startup phases, shutdown, provider lease acquisition, kernel
+queue and round-trip latency by protocol domain, and native conversation
+generation elapsed time and time to first output by provider family. First output measures the first
+nonempty text, reasoning, or tool arguments **after model dispatch**. It excludes
+Host wake and model preparation. Other provider families are grouped as
+`custom`. Live gauges describe the process's resident memory, Host readiness,
+open observations, native execution admission, and provider allocations.
+
+Enabled processes also emit one JSON line per operational event. Host and
+supervisor records distinguish startup, scheduled or foreground wake, parking,
+and inbox replay. The provider records node preparation and retirement with
+fixed failure reasons, such as a rejected node pairing or a readiness timeout.
+Collect the three processes' logs alongside their instance metadata. Records omit
+prompt and response text, credential data, workspace paths, and raw provider
+errors. Scrapes read in-memory samples and lightweight status, with timestamps
+and histogram counters scoped to each process lifetime.
 
 ### Dedicated Computer control plane
 

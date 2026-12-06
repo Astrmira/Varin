@@ -2,6 +2,8 @@ import { mkdir, writeFile } from 'node:fs/promises';
 import { dirname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import sharp from 'sharp';
+import { productIconLayout } from '../../../scripts/product-icon-layout.mjs';
+import { VARIN_MARK_PATHS, VARIN_MARK_VIEWBOX_SIZE } from '../../ui/src/components/ui/varin-mark.ts';
 
 const mobileRoot = resolve(dirname(fileURLToPath(import.meta.url)), '..');
 const productIconPath = resolve(mobileRoot, '..', 'electron', 'resources', 'icons', 'app-icon.png');
@@ -9,7 +11,9 @@ const lightSurfaceMarkPath = resolve(mobileRoot, '..', 'web', 'public', 'logo-li
 const androidRes = join(mobileRoot, 'android', 'app', 'src', 'main', 'res');
 const iosAssets = join(mobileRoot, 'ios', 'App', 'App', 'Assets.xcassets');
 const brandAssets = join(mobileRoot, 'assets');
-const background = '#efefe8';
+const { background, primaryInk, secondaryInk, tileSize, markSize } = productIconLayout;
+const iconSize = 1024;
+const markToTileRatio = markSize / tileSize;
 const splashBackground = '#f7f4eb';
 
 const ensureParent = async (path) => mkdir(dirname(path), { recursive: true });
@@ -18,17 +22,54 @@ const save = async (path, bytes) => {
   await writeFile(path, bytes);
 };
 
-const productIcon = await sharp(productIconPath).resize(1024, 1024).png().toBuffer();
-const lightSurfaceMark = await sharp(lightSurfaceMarkPath).resize(1024, 1024).png().toBuffer();
-const glyph = lightSurfaceMark;
+const productIcon = await sharp(productIconPath).resize(iconSize, iconSize).png().toBuffer();
+const lightSurfaceMark = await sharp(lightSurfaceMarkPath).resize(iconSize, iconSize).png().toBuffer();
+const renderMark = (size) => sharp(lightSurfaceMarkPath).resize(size, size).png().toBuffer();
 const solidBackground = await sharp({
-  create: { width: 1024, height: 1024, channels: 4, background },
+  create: { width: iconSize, height: iconSize, channels: 4, background },
 }).png().toBuffer();
 
+// iOS supplies the corner mask. Match the mark's size relative to the desktop
+// tile using a full-bleed background, with an opaque App Store icon.
+const mobileMark = await renderMark(Math.round(iconSize * markToTileRatio));
+const iosIcon = await sharp(solidBackground)
+  .composite([{ input: mobileMark, gravity: 'centre' }])
+  .removeAlpha()
+  .png().toBuffer();
+const roundMask = Buffer.from(`<svg xmlns="http://www.w3.org/2000/svg" width="${iconSize}" height="${iconSize}"><circle cx="512" cy="512" r="512" fill="white"/></svg>`);
+const roundIcon = await sharp(iosIcon).ensureAlpha().composite([{ input: roundMask, blend: 'dest-in' }]).png().toBuffer();
+
+// Android reserves 18 dp on each side of the 108 dp adaptive layer. Size the
+// mark relative to the visible 72 dp tile and center it in the full layer.
+const adaptiveSize = 108;
+const adaptiveMarkSize = 72 * markToTileRatio;
+const adaptiveMark = await renderMark(Math.round(iconSize * adaptiveMarkSize / adaptiveSize));
+const adaptiveForeground = await sharp({
+  create: { width: iconSize, height: iconSize, channels: 4, background: '#00000000' },
+}).composite([{ input: adaptiveMark, gravity: 'centre' }]).png().toBuffer();
+const adaptiveScale = (adaptiveMarkSize / VARIN_MARK_VIEWBOX_SIZE).toFixed(6);
+const androidForeground = `<?xml version="1.0" encoding="utf-8"?>
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="${adaptiveSize}dp" android:height="${adaptiveSize}dp"
+    android:viewportWidth="${adaptiveSize}" android:viewportHeight="${adaptiveSize}">
+    <group android:translateX="54" android:translateY="54"
+        android:scaleX="${adaptiveScale}" android:scaleY="${adaptiveScale}">
+${VARIN_MARK_PATHS.map((path, index) => `        <path android:fillColor="${index === 0 ? primaryInk : secondaryInk}"
+            android:pathData="${path}" />`).join('\n')}
+    </group>
+</vector>
+`;
+
 await save(join(brandAssets, 'icon-only.png'), productIcon);
-await save(join(brandAssets, 'icon-foreground.png'), glyph);
+await save(join(brandAssets, 'icon-foreground.png'), adaptiveForeground);
 await save(join(brandAssets, 'icon-background.png'), solidBackground);
-await save(join(iosAssets, 'AppIcon.appiconset', 'AppIcon-512@2x.png'), productIcon);
+await save(join(iosAssets, 'AppIcon.appiconset', 'AppIcon-512@2x.png'), iosIcon);
+await save(join(androidRes, 'drawable', 'ic_launcher_foreground.xml'), androidForeground);
+await save(join(androidRes, 'values', 'ic_launcher_background.xml'), `<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <color name="ic_launcher_background">${background}</color>
+</resources>
+`);
 
 const densitySizes = new Map([
   ['ldpi', 36],
@@ -42,27 +83,9 @@ const densitySizes = new Map([
 for (const [density, size] of densitySizes) {
   const directory = join(androidRes, `mipmap-${density}`);
   const icon = await sharp(productIcon).resize(size, size).png().toBuffer();
-  const foregroundSize = Math.max(1, Math.round(size * 0.72));
-  const inset = Math.floor((size - foregroundSize) / 2);
-  const foreground = await sharp(glyph)
-    .resize(foregroundSize, foregroundSize, { fit: 'contain' })
-    .extend({
-      top: inset,
-      bottom: size - foregroundSize - inset,
-      left: inset,
-      right: size - foregroundSize - inset,
-      background: { r: 0, g: 0, b: 0, alpha: 0 },
-    })
-    .png()
-    .toBuffer();
-  const adaptiveBackground = await sharp({
-    create: { width: size, height: size, channels: 4, background },
-  }).png().toBuffer();
-
+  const round = await sharp(roundIcon).resize(size, size).png().toBuffer();
   await save(join(directory, 'ic_launcher.png'), icon);
-  await save(join(directory, 'ic_launcher_round.png'), icon);
-  await save(join(directory, 'ic_launcher_foreground.png'), foreground);
-  await save(join(directory, 'ic_launcher_background.png'), adaptiveBackground);
+  await save(join(directory, 'ic_launcher_round.png'), round);
 }
 
 const renderSplash = async (width, height) => {

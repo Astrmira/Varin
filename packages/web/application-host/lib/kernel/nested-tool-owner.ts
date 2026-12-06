@@ -2,11 +2,16 @@
 import { parseVarinToolJson, VARIN_RUNTIME_TOOLS_CAPABILITY, type NestedToolInput, type NestedToolReceipt } from '@varin/extension-contract';
 import type { HostCapabilityHandler } from '@varin/extension-host';
 import type { KernelClient } from './kernel-client.js';
-import { runNestedToolCall, emitToolOutput } from './tool-invocation.js';
+import { runNestedToolCall, emitToolOutput, requireToolInvocation } from './tool-invocation.js';
 export { VARIN_RUNTIME_TOOLS_CAPABILITY };
 export function createNestedToolOwner(kernel: KernelClient): HostCapabilityHandler {
   return async (method, params, context) => {
     if (method === 'output') { emitToolOutput(context, params); return null; }
+    if (method === 'operationId') {
+      if (!params || typeof params !== 'object' || Array.isArray(params) || Object.keys(params).length)
+        throw new Error('tool_operation_id_invalid');
+      return requireToolInvocation(context).operationId;
+    }
     if (method === 'list' || method === 'describe') {
       if (!params || typeof params !== 'object' || Array.isArray(params)
         || Object.keys(params).some(key => method === 'list' || key !== 'name')

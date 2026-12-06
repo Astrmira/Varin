@@ -5,6 +5,7 @@ import { parseHTML } from 'linkedom';
 import { afterEach, beforeEach, expect, test, vi } from 'vitest';
 import type { ModelChannel, ModelConnectionsSnapshot } from '@varin/application-client';
 import { ModelConnectionsPage } from './ModelConnectionsPage';
+import { SettingsShellContext } from '../shared/kit';
 
 const fixtures = vi.hoisted(() => ({ generation: 1, focus: null as { channelId: string; modelId: string } | null, listeners: new Set<() => void>(), blockers: new Set<() => Promise<void>>(), api: { read: vi.fn(), directory: vi.fn(), save: vi.fn(), cancelAuthorization: vi.fn(), storeCredential: vi.fn(), readSettings: vi.fn(), updateSettings: vi.fn(), discoverDraft: vi.fn(), test: vi.fn(), testRetry: vi.fn(), signIn: vi.fn(), authorization: vi.fn() } }));
 vi.mock('@varin/application-client', async importOriginal => ({
@@ -22,7 +23,7 @@ vi.mock('@/lib/i18n', () => ({ getCurrentIntlLocale: () => 'en-US', useI18n: () 
 vi.mock('@/lib/settings/drafts', () => ({ requestSettingsNavigation: (proceed: () => void) => proceed(), notifySettingsDraftChanged() {} }));
 vi.mock('@/lib/varinEvents', () => ({ subscribeVarinEvents: () => () => {} }));
 vi.mock('../shared/SettingsPageLayout', () => ({ SettingsPageLayout: ({ children, headerEnd, titleLeading }: React.PropsWithChildren<{ headerEnd?: React.ReactNode; titleLeading?: React.ReactNode }>) => <div>{titleLeading}{headerEnd}{children}</div> }));
-vi.mock('../shared/SettingsSection', () => ({ SettingsSection: ({ children, title }: React.PropsWithChildren<{ title?: React.ReactNode }>) => <section><h2>{title}</h2>{children}</section>, SettingsFieldRow: ({ label, children }: React.PropsWithChildren<{ label: string }>) => <label>{label}{children}</label>, SettingsStackedField: ({ label, children }: React.PropsWithChildren<{ label: string }>) => <label>{label}{children}</label>, SettingsCheckboxRow: () => null }));
+vi.mock('../shared/SettingsSection', () => ({ SettingsSection: ({ children, title }: React.PropsWithChildren<{ title?: React.ReactNode }>) => <section><h2>{title}</h2>{children}</section>, SettingsFieldRow: ({ label, children }: React.PropsWithChildren<{ label: string }>) => <div>{label}{children}</div>, SettingsStackedField: ({ label, children }: React.PropsWithChildren<{ label: string }>) => <div>{label}{children}</div>, SettingsInset: ({ children }: React.PropsWithChildren) => <div>{children}</div>, SettingsCheckboxRow: () => null }));
 vi.mock('../shared/AuthorizationPanel', () => ({ AuthorizationPanel: () => null }));
 vi.mock('@/components/ui/button', () => ({ Button: ({ children, disabled, onClick, ...props }: React.ComponentProps<'button'>) => <button {...props} disabled={disabled} onClick={onClick}>{children}</button> }));
 vi.mock('@/components/ui/input', () => ({ Input: ({ onChange, ...props }: React.ComponentProps<'input'>) => <input {...props} onInput={onChange as React.FormEventHandler<HTMLInputElement>} /> }));
@@ -51,18 +52,24 @@ vi.mock('@/components/ui/dialog', () => {
     DialogTitle: ({ children }: React.PropsWithChildren) => <h2>{children}</h2>,
   };
 });
-vi.mock('@base-ui/react/dialog', () => {
+vi.mock('@base-ui/react/popover', () => {
   const State = React.createContext({ open: false, onOpenChange: (_value: boolean) => {} });
-  return { Dialog: {
-    Root: ({ children, open, onOpenChange }: React.PropsWithChildren<{ open: boolean; onOpenChange(value: boolean): void }>) => <State.Provider value={{ open, onOpenChange }}>{children}</State.Provider>,
+  const OpenButton = ({ children, render, open }: React.PropsWithChildren<{ render: React.ReactElement<React.ComponentProps<'button'>>; open: boolean }>) => {
+    const state = React.useContext(State);
+    return React.cloneElement(render, { onClick: () => state.onOpenChange(open) }, children);
+  };
+  return { Popover: {
+    Root: ({ children }: React.PropsWithChildren) => {
+      const [open, onOpenChange] = React.useState(false);
+      return <State.Provider value={{ open, onOpenChange }}>{children}</State.Provider>;
+    },
+    Trigger: ({ children, render }: React.ComponentProps<typeof OpenButton>) => <OpenButton render={render} open>{children}</OpenButton>,
     Portal: ({ children }: React.PropsWithChildren) => React.useContext(State).open ? <>{children}</> : null,
-    Backdrop: () => null,
+    Positioner: ({ children }: React.PropsWithChildren) => <div>{children}</div>,
     Popup: ({ children }: React.PropsWithChildren) => <div role="dialog">{children}</div>,
     Title: ({ children }: React.PropsWithChildren) => <h2>{children}</h2>,
-    Close: ({ children, render }: React.PropsWithChildren<{ render: React.ReactElement<React.ComponentProps<'button'>> }>) => {
-      const state = React.useContext(State);
-      return React.cloneElement(render, { onClick: () => state.onOpenChange(false) }, children);
-    },
+    Description: ({ children }: React.PropsWithChildren) => <p>{children}</p>,
+    Close: ({ children, render }: React.ComponentProps<typeof OpenButton>) => <OpenButton render={render} open={false}>{children}</OpenButton>,
   } };
 });
 let root: Root; let container: HTMLDivElement; let snapshot: ModelConnectionsSnapshot;
@@ -243,16 +250,50 @@ test('model additions save immediately while leaving connection drafts untouched
   snapshot.types[0]!.catalog = [{ ...model('catalog', 'Catalog'), contextWindow: 32000 }]; await open(); await edit('settings.models.endpoint', 'http://localhost/unsaved'); await click('settings.models.addModel'); await click('Catalog'); await click('settings.models.addSelected · 1');
   expect(lastSaved().baseUrl).toBe('http://localhost/v1'); expect(lastSaved().models[0]).toMatchObject({ id: 'catalog', contextWindow: 32000 }); expect(field('settings.models.endpoint').value).toBe('http://localhost/unsaved'); await click('settings.models.save'); expect(lastSaved().baseUrl).toBe('http://localhost/unsaved'); expect(lastSaved().models).toHaveLength(1);
 });
-test('concurrent model changes queue against latest revisions and survive a connection save', async () => {
+test('concurrent model changes queue against latest revisions and survive returning to the service draft', async () => {
   snapshot.channels[0]!.models = [model()]; const save = fixtures.api.save.getMockImplementation()!; let release!: () => void;
   fixtures.api.save.mockImplementationOnce(async (...args: unknown[]) => { await new Promise<void>(resolve => { release = resolve; }); return save(...args); });
   await open(); await click('Model'); await commit('settings.models.modelDescription', 'My description'); await commit('settings.models.context', '65536'); await commit('settings.models.output', '8192'); expect(fixtures.api.save).toHaveBeenCalledTimes(1);
   await act(async () => release()); expect(fixtures.api.save.mock.calls.map(call => call[1])).toEqual(['original', 'original+', 'original++']); expect(lastSaved().models[0]).toMatchObject({ description: 'My description', contextWindow: 65536, maxOutputTokens: 8192 });
-  await click('settings.models.close'); await edit('settings.models.endpoint', 'http://localhost/connection'); await click('settings.models.save'); expect(lastSaved().models[0]).toMatchObject({ description: 'My description', contextWindow: 65536 });
+  await click('settings.models.backToModels'); await edit('settings.models.endpoint', 'http://localhost/connection'); await click('settings.models.save'); expect(lastSaved().models[0]).toMatchObject({ description: 'My description', contextWindow: 65536 });
 });
 test('failed model saves reload persisted models without erasing connection drafts', async () => {
-  snapshot.channels[0]!.models = [model()]; await open(); await edit('settings.models.endpoint', 'http://localhost/draft'); await click('Model'); fixtures.api.save.mockRejectedValueOnce(new Error('Revision conflict')); await commit('settings.models.context', '12345');
-  expect(container.textContent).toContain('Revision conflict'); expect(field('settings.models.context').value).toBe(''); expect(field('settings.models.endpoint').value).toBe('http://localhost/draft'); expect(fixtures.api.read).toHaveBeenCalledTimes(2);
+  snapshot.channels[0]!.models = [model()]; await open(); await edit('settings.models.endpoint', 'http://localhost/draft'); await click('Model');
+  const capacity = field('settings.models.context').closest('details')!;
+  expect(capacity.hasAttribute('open')).toBe(false);
+  capacity.setAttribute('open', '');
+  fixtures.api.save.mockRejectedValueOnce(new Error('Revision conflict'));
+  await commit('settings.models.context', '12345');
+  expect(container.querySelector('[role="alert"]')?.textContent).toContain('Revision conflict');
+  expect(field('settings.models.context').closest('details')?.hasAttribute('open')).toBe(true);
+  expect(field('settings.models.context').value).toBe('');
+  await click('settings.models.backToModels');
+  expect(field('settings.models.endpoint').value).toBe('http://localhost/draft'); expect(fixtures.api.read).toHaveBeenCalledTimes(2);
+});
+
+test('model testing uses the saved service and a request-only reasoning level, and aborts when leaving', async () => {
+  snapshot.channels[0]!.models = [{ ...model(), reasoning: true, thinking: { mode: 'levels', levels: ['low', 'high'], allowOff: true } }];
+  await open();
+  await edit('settings.models.endpoint', 'http://localhost/draft');
+  await click('Model');
+  await click('settings.models.test');
+  const testPopover = container.querySelector('[role="dialog"]')!;
+  expect(testPopover).toBeTruthy();
+  expect(fixtures.api.test).not.toHaveBeenCalled();
+  const high = [...testPopover.querySelectorAll('button')].find(button => button.textContent === 'settings.agents.thinking.high')!;
+  await act(async () => high.click());
+  await click('settings.models.runTest');
+  expect(fixtures.api.test).toHaveBeenCalledWith(expect.objectContaining({
+    channel: expect.objectContaining({ baseUrl: 'http://localhost/v1' }), modelId: 'model', thinkingLevel: 'high',
+  }), expect.any(AbortSignal));
+  expect(testPopover.textContent).toContain('Ready');
+  expect(fixtures.api.save).not.toHaveBeenCalled();
+  fixtures.api.test.mockReturnValueOnce(new Promise(() => {}));
+  await click('settings.models.runTest');
+  const signal = fixtures.api.test.mock.lastCall![1] as AbortSignal;
+  await click('settings.models.backToModels');
+  expect(signal.aborted).toBe(true);
+  expect(container.querySelector('[role="dialog"]')).toBeNull();
 });
 
 test('capacity presets, custom suffixes and clearing preserve the selected model and directory overrides', async () => {
@@ -319,12 +360,22 @@ test('catalog metadata acquired by an older manual model preserves its first exp
   expect(lastSaved().models[0]).toMatchObject({ description: 'Mine', catalog: { overrides: expect.arrayContaining(['description']) } });
 });
 
-test('a model focus intent opens its service and drawer instead of the first service', async () => {
+test('a model focus intent opens the model in its service detail and registers the narrow shell back action', async () => {
   snapshot.channels.push({ ...snapshot.channels[0]!, id: 'second', name: 'Second service', models: [model('wanted', 'Wanted model')] });
   fixtures.focus = { channelId: 'second', modelId: 'wanted' };
-  await act(async () => root.render(<ModelConnectionsPage />));
-  expect(container.querySelector('[role="dialog"]')?.textContent).toContain('Wanted model');
-  expect(field('settings.models.modelDescription')).toBeTruthy(); expect(fixtures.focus).toBeNull();
+  let back: (() => void) | undefined;
+  await act(async () => root.render(<SettingsShellContext.Provider value={{
+    layout: 'phone', catalogStage: 'detail', setCatalogStage() {}, openPage() {}, takeSelection() { return undefined; },
+    registerCatalogBack: action => { back = action; return () => { back = undefined; }; },
+  }}><ModelConnectionsPage /></SettingsShellContext.Provider>));
+  expect(container.querySelector('[data-model-title]')?.textContent).toBe('Wanted model');
+  expect(container.querySelector('[role="dialog"]')).toBeNull();
+  expect(button('Wanted model').closest('[hidden]')).toBeTruthy();
+  expect(fixtures.focus).toBeNull();
+  await act(async () => back?.());
+  expect(container.querySelector('[data-model-title]')).toBeNull();
+  expect(button('Wanted model').closest('[hidden]')).toBeNull();
+  expect(back).toBeUndefined();
 });
 
 test('restoring a field replaces an unfinished invalid edit and clears its error', async () => {

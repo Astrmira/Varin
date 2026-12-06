@@ -3,7 +3,7 @@ import { asJsonObject, parseJsoncObject, readJsonPath, removeJsoncPath, updateJs
 
 export type McpServerTransportMode = 'http' | 'stdio' | 'unconfigured';
 const STDIO_FIELDS = ['command', 'args', 'env', 'cwd'] as const;
-const HTTP_FIELDS = ['url', 'headers', 'auth', 'oauth'] as const;
+const HTTP_FIELDS = ['url', 'headers', 'auth', 'oauth', 'credential', 'officialPreset'] as const;
 export const parseMcpConfigObject = (content: string): JsonObject => parseJsoncObject(content);
 export const mcpSourceBooleanState = (document: JsonObject, path: readonly string[]): 'disabled' | 'enabled' | 'not-set' => {
   const value = readJsonPath(document, path);

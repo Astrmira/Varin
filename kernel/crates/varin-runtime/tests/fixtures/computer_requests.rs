@@ -1,12 +1,9 @@
 //! Real ChildTask/source admission and ordinary selected tool origins; no physical desktop or IPC.
-#[path = "child_dispatch.rs"]
-mod child_dispatch;
-#[path = "input_admission.rs"]
-mod input_admission;
+use super::child_dispatch;
+use super::input_admission;
 pub(crate) use child_dispatch::Fixture as ChildFixture;
 use input_admission::InputAdmission;
-#[path = "service_composition.rs"]
-mod service_composition;
+use super::service_composition;
 use serde_json::{json, Value};
 use varin_runtime::{
     catalog::{computer_requests::*, launches::*},

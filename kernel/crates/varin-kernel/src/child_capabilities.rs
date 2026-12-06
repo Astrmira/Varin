@@ -67,6 +67,9 @@ pub(crate) fn supports_frozen_builtin(original: &ToolSchema, current: &ToolSchem
             && ToolKind::all().any(|kind| kind.name() == original.name))
         || (original.name == varin_runtime::catalog::followups::TOOL
             && original.version == "10"
+            && current.version == "11")
+        || (original.name == varin_runtime::catalog::collaboration::DISPATCH_TOOL
+            && matches!(original.version.as_str(), "9" | "10")
             && current.version == "11"))
 }
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -92,10 +95,11 @@ pub(crate) fn select_frozen(
             let current = available.iter().find(|tool| &tool.name == name).ok_or_else(unsupported)?;
             let original = selected.frozen.allowed_delegation.iter().find(|tool| &tool.name == name);
             let mut legacy;
-            let current = if current.version == "5" && matches!(name.as_str(), "file_write" | "file_edit")
-                && selected.catalog.native_capabilities.iter().any(|cap| cap.name == *name && cap.version == "2") {
+            let current = if current.version == "9" && matches!(name.as_str(), "file_write" | "file_edit")
+                && selected.catalog.native_capabilities.iter().any(|cap| cap.name == *name && matches!(cap.version.as_str(), "2" | "5")) {
                 legacy = current.clone();
-                crate::tools::legacy_file_schema(&mut legacy);
+                let version = selected.catalog.native_capabilities.iter().find(|cap| cap.name == *name).expect("selected file capability").version.as_str();
+                crate::tools::file_schema_for_version(&mut legacy, version);
                 &legacy
             } else { current };
             let catalogued = || selected.catalog.native_capabilities.iter()
@@ -243,17 +247,11 @@ impl varin_runtime::execution::ContextPreparation for BindingPreparation {
                 let bot_main = owner.parent_direct_bot_for_thread(&run.thread_id).map_err(|e| error(e.to_string()))?.is_some();
                 (root, bot_main)
             };
-            let main_goal = (is_root && !launch.bot_conversation) || is_bot_dispatched_main;
             let mut text=String::new();
-            if main_goal {text.push_str("Advance the user's goal while maintaining an understanding of the overall task, related work, and current progress. Use findings and results to adjust the work and judge the overall delivery.");}
             if !launch.bot_conversation && binding.tools.iter().any(|tool|tool.name=="dispatch") {
-                if available("worker") {
-                    if !text.is_empty() { text.push('\n'); }
-                    text.push_str("You can delegate work to Agents and organize collaboration as the task requires.");
-                }
+                text.push_str("Dispatching suits parts of the work that can proceed independently or in parallel, and explorations or long runs whose intermediate output this conversation does not need; their reports come back here. Work that is short, or that depends on what is already in this conversation, is usually quicker to do yourself.");
                 if available("verifier") {
-                    if !text.is_empty() { text.push('\n'); }
-                    text.push_str("You can delegate verification to an independent Agent and proceed with implementation in parallel. When a verification Agent handles verification, you can let implementers focus on implementation and leave test writing and execution to the verifier as needed.");
+                    text.push_str("\nA verification Agent checks work it did not write, which is how it catches what the author overlooked, and it can run while implementation continues. While one is verifying, implementers can leave writing and running tests to it.");
                 }
             }
             if (!is_root || is_bot_dispatched_main || view["presets"].as_array().is_some_and(|presets|presets.iter().any(|preset|preset["unavailable"].is_null())))
@@ -420,18 +418,13 @@ pub(crate) fn discovery(
         .iter()
         .map(|tool| tool.name.clone())
         .collect::<Vec<_>>();
+    let source_required = selected.unavailable_source_tools(&normal);
+    let default_tools = normal.iter().filter(|name| !source_required.contains(name)).cloned().collect::<Vec<_>>();
     let normal_failure = selected.catalog.normal_unavailable.clone().or_else(|| {
-        let mut unknown = unsupported(&normal);
-        let source = selected.unavailable_source_tools(&normal);
-        let code = if unknown.is_empty() && !source.is_empty() {
-            unknown = source;
-            "source_required"
-        } else {
-            "unsupported"
-        };
+        let unknown = unsupported(&default_tools);
         (!unknown.is_empty()).then(
             || varin_runtime::catalog::dispatch::ChildCapabilityFailure {
-                code: code.into(),
+                code: "unsupported".into(),
                 capabilities: unknown,
             },
         )
@@ -457,7 +450,7 @@ pub(crate) fn discovery(
             && select_frozen(selected, std::slice::from_ref(*name), ChildFileRoute::Deferred).is_ok())
             .cloned().collect::<Vec<_>>()
     });
-    json!({"kind":"child_dispatch_configuration","catalog_identity":selected.catalog.identity,"normal":{"allowed_delegation":normal,"unavailable":selected.catalog.normal_unavailable,"default_unavailable":normal_failure,"selection":"Without tools, the full delegation is selected. Explicit tools may narrow it; unsupported selected tools are rejected."},"presets":presets,
+    json!({"kind":"child_dispatch_configuration","catalog_identity":selected.catalog.identity,"normal":{"allowed_delegation":normal,"unavailable":selected.catalog.normal_unavailable,"default_unavailable":normal_failure,"selection":"Omit tools to delegate the available capabilities. Without a file source the default skips source-dependent tools. An explicit list must be supported by the selected source."},"presets":presets,
         "work_focus":{"default":selected.frozen.work_focus.as_deref().unwrap_or("general"),"available":varin_runtime::catalog::launches::WORK_FOCUS_IDS,
             "selection":"dispatch.workFocus selects native tool disclosure and the target scope for presets. Omit to inherit the caller's focus. A preset's empty work_focus list means all focuses. This does not expand tool permissions or change workMode."},
         "work_modes":{"shared":"default: works in the selected source's actual files; permitted changes apply there immediately","isolated_write":"works on an independent copy of the selected source; changes return through the code exchange","read_only":"reads the selected source without file-changing tools"},
@@ -465,7 +458,7 @@ pub(crate) fn discovery(
         "source_notice":if deferred_file_tools.is_some() {
             "A native dispatch with explicit tools and workMode shared/read_only may use these deferred file tools on this Run's recorded default. Omit projectId, sourceAgent and sourcePath. Read-only excludes mutations. Other source-dependent tools require an actual selected Source."
         } else {
-            "Source-dependent tools require an actual selected file source. Select a source or narrow tools to source-independent capabilities. A process cwd is not an OS sandbox. Model final reports and process lifetime are independent."
+            "Select a file source when the child needs source-dependent tools. A process cwd is not an OS sandbox. Model final reports and process lifetime are independent."
         }})
 }
 

@@ -6,6 +6,9 @@ export interface KnowledgeRecallItem {
   scope?: "workspace" | "user" | "bot" | "session";
   nature?: string;
   sourceKind?: string;
+  memory?: import("./store-contract.js").MemoryRevision;
+  formedMonth?: string;
+  revisedMonth?: string;
 }
 
 export interface KnowledgeRecallInvalidation {

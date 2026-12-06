@@ -227,7 +227,7 @@ pub(super) fn validate_inference(
         }
         Some("decision")
             if !native
-                && binding.purpose == "memory-organization"
+                && matches!(binding.purpose.as_str(), "memory-organization" | "memory-recall")
                 && frozen.decision_binding["configurationId"] == binding.configuration_id
                 && frozen.decision_binding["providerId"] == binding.provider_id
                 && frozen.decision_binding["modelId"] == binding.model_id =>
@@ -297,7 +297,12 @@ impl Catalog {
             || !p.scope_id.starts_with("bot:")
             || p.scope_id.len() <= 4
             || !matches!(&p.execution_owner, ExecutorOwner::External { identity, epoch } if identity == "memory.organizer.v1" && !epoch.is_empty())
-            || (p.claims.is_empty() && p.recipe["kind"] != "maintenance")
+            || (p.claims.is_empty()
+                && !matches!(
+                    p.recipe["kind"].as_str(),
+                    Some("maintenance" | "paragraph-organization" | "paragraph-verification" |
+                        "memory-recall" | "memory-forget" | "memory-selection")
+                ))
             || p.claims
                 .iter()
                 .any(|claim| claim.source.is_empty() || claim.end <= claim.start)
@@ -374,7 +379,6 @@ impl Catalog {
                 let old = self.operation(&work)?;
                 let previous = intent(&old)?;
                 if previous.mode == MemoryWorkMode::Automatic
-                    && !state(&old)?.consumed
                     && previous.claims.iter().any(|a| {
                         p.claims
                             .iter()
@@ -446,7 +450,7 @@ impl Catalog {
         Ok(id)
     }
     pub fn memory_work_ids(&self, scope: &str) -> Result<Vec<String>> {
-        let mut query = self.db.prepare("SELECT id FROM operations WHERE json_extract(body,'$.intent.kind')=?1 AND json_extract(body,'$.intent.scopeId')=?2 AND json_extract(body,'$.result.value.consumed')=0 ORDER BY rowid")?;
+        let mut query = self.db.prepare("SELECT id FROM operations WHERE json_extract(body,'$.intent.kind')=?1 AND json_extract(body,'$.intent.scopeId')=?2 AND json_extract(body,'$.result.value.consumed')=0 AND coalesce(json_extract(body,'$.result.value.consumerFailed'),0)=0 ORDER BY rowid")?;
         let rows = query
             .query_map(params![WORK_KIND, scope], |r| r.get(0))?
             .collect::<std::result::Result<_, _>>()?;
@@ -655,6 +659,9 @@ impl Catalog {
                     return Err(invalid());
                 }
                 s.consumer_failed = true;
+                if work.id.starts_with("memory-work:paragraph:v2:") {
+                    s.released = true;
+                }
                 work.phase = OperationPhase::Terminal;
                 work.outcome = Some(Outcome::Failed);
                 let mut run: Run = record(&tx, "runs", &work.run_id)?;
@@ -666,6 +673,7 @@ impl Catalog {
                     "UPDATE branches SET active_run=NULL WHERE id=?1",
                     [&run.branch_id],
                 )?;
+                tx.execute("DELETE FROM bot_run_holds WHERE run_id=?1", [&run.id])?;
                 for name in ["decision", "generation"] {
                     let key = stage(&work.id, name);
                     let mut op: Operation = record(&tx, "operations", &key)?;
@@ -690,6 +698,7 @@ impl Catalog {
                     "UPDATE branches SET active_run=NULL WHERE id=?1",
                     [&run.branch_id],
                 )?;
+                tx.execute("DELETE FROM bot_run_holds WHERE run_id=?1", [&run.id])?;
                 for name in ["decision", "generation"] {
                     let key = stage(&work.id, name);
                     let mut op: Operation = record(&tx, "operations", &key)?;

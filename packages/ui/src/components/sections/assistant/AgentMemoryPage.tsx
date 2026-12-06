@@ -1,5 +1,5 @@
 import React from 'react';
-import { sharedUserMemory, type BotMemoryItem } from '@varin/application-client';
+import { sharedUserMemory, type BotMemoryItem, type BotMemoryParagraph, type BotMemoryReport } from '@varin/application-client';
 import { subscribeVarinEvents } from '@/lib/varinEvents';
 import { SettingsActionBar } from '../shared/SettingsActionBar';
 import { requestSettingsNavigation } from '@/lib/settings/drafts';
@@ -17,45 +17,65 @@ import { useConfigurationModels } from '../harness/ConfigurationModels';
 import { Btn, Disclosure, Empty, Field, Loading, Note, Page, Row, Section, Select, Sw, useSettingsShell, type SelectItem } from '../shared/kit';
 import { SettingsScopeLabel } from '../shared/SettingsScope';
 
+import { MemoryOrganizationReport } from '@/workbenches/bot/MemoryOrganizationReport';
+import { BotMemoryEntry, type BotMemoryEntryActions } from '@/components/conversation/BotMemoryEntry';
+import { openThreadFromNavigation } from '@/lib/agent-runtime/threadNavigation';
+import { useConversationTreeStore } from '@/stores/useConversationTreeStore';
+import { threadComposerKey, threadHostKey } from '@/stores/useThreadStore';
+
 function SharedMemoryNotes({ query }: { query: string }) {
   const { t } = useI18n();
   const [items, setItems] = React.useState<BotMemoryItem[]>([]);
+  const [report, setReport] = React.useState<BotMemoryReport>();
   const [revision, reload] = React.useReducer(n => n + 1, 0);
-  const [draft, setDraft] = React.useState<{ item: BotMemoryItem; text: string }>();
+  const [openId, setOpen] = React.useState<number>();
+  const [archived, setArchived] = React.useState(false);
   const [error, setError] = React.useState('');
-  const [saving, setSaving] = React.useState(false);
   React.useEffect(() => subscribeVarinEvents(event => {
     if ((event.type === 'harness-knowledge-changed' && event.scope === 'user') || event.type === 'stream-ready') reload();
   }), []);
   React.useEffect(() => {
     const controller = new AbortController();
-    void sharedUserMemory.list(controller.signal).then(rows => {
+    void sharedUserMemory.list(controller.signal, archived).then(rows => {
       if (!controller.signal.aborted) { setItems(rows); setError(''); }
     }, failure => { if (!controller.signal.aborted) setError(String(failure)); });
+    void sharedUserMemory.report(controller.signal).then(value => {
+      if (!controller.signal.aborted) setReport(value);
+    }, () => {});
     return () => controller.abort();
-  }, [revision]);
-  const update = async (item: BotMemoryItem, value: string | null) => {
-    setSaving(true);
-    try { await sharedUserMemory.edit(item, value); setDraft(undefined); reload(); return true; }
-    catch (failure) { setError(String(failure)); return false; }
-    finally { setSaving(false); }
+  }, [revision, archived]);
+  const openParagraph = (pointer: BotMemoryParagraph) => {
+    void openThreadFromNavigation({ threadId: pointer.threadId, branchId: pointer.branchId }).then(identity => {
+      useConversationTreeStore.getState().request(threadComposerKey(threadHostKey(), identity),
+        { kind: 'reveal', entryId: pointer.firstId, runId: '' });
+    }, failure => setError(String(failure)));
   };
   const search = query.trim().toLocaleLowerCase();
-  const visible = items.filter(item => item.id === draft?.item.id || item.content.toLocaleLowerCase().includes(search));
-  if (!visible.length && !error && !draft) return null;
+  const visible = items.filter(item => Boolean(item.inactive) === archived && (item.id === openId || item.content.toLocaleLowerCase().includes(search)));
   return <Section title={t('chat.context.owner.user')}>
+    <button type="button" className="sk-link" onClick={() => { setArchived(value => !value); setOpen(undefined); }}>
+      {t(archived ? 'bot.memory.current' : 'bot.memory.archived')}
+    </button>
+    {report && <MemoryOrganizationReport report={report} openParagraph={openParagraph} />}
     {error && <Note kind="err" actions={<Btn sm onClick={reload}>{t('assistant.reload')}</Btn>}>{error}</Note>}
-    {visible.map(item => <article key={item.id} className="sk-mem">
-      {draft?.item.id === item.id ? <>
-        <Textarea autoFocus className="sk-area" value={draft.text} onChange={e => setDraft({ ...draft, text: e.target.value })} />
-        <SettingsActionBar placement="inline" dirty saving={saving} saveDisabled={!draft.text.trim() || draft.text === draft.item.content}
-          onSave={() => update(draft.item, draft.text)} onCancel={() => setDraft(undefined)} />
-      </> : <><p className="break-words">{item.content}</p><div className="sk-meta"><span className="sk-grow" />
-        <button type="button" className="sk-link" disabled={saving || !!draft} onClick={() => setDraft({ item, text: item.content })}>{t('assistant.edit')}</button>
-        <button type="button" className="sk-link" disabled={saving || !!draft} onClick={() => void update(item, null)}>{t('settings.memoryx.forget')}</button>
-      </div></>}
-    </article>)}
+    {visible.map(item => <SharedMemoryEntry key={item.id + ':' + item.revision} item={item} open={openId === item.id}
+      toggle={() => setOpen(current => current === item.id ? undefined : item.id)} reload={reload} openParagraph={openParagraph} />)}
   </Section>;
+}
+
+function SharedMemoryEntry({ item, open, toggle, reload, openParagraph }: {
+  item: BotMemoryItem; open: boolean; toggle(): void; reload(): void; openParagraph(pointer: BotMemoryParagraph): void;
+}) {
+  const actions = React.useMemo<BotMemoryEntryActions>(() => ({
+    history: () => sharedUserMemory.history(item.id),
+    update: (action, content) => action === 'archive' ? sharedUserMemory.archive(item) :
+      sharedUserMemory.edit(item, action === 'forget' ? null : content ?? ''),
+    restore: previous => sharedUserMemory.restore(item, previous),
+    resolve: action => sharedUserMemory.resolveConflict(item, action),
+  }), [item]);
+  return <article className="sk-mem">
+    <BotMemoryEntry item={item} actions={actions} open={open} toggle={toggle} changed={reload} openParagraph={openParagraph} />
+  </article>;
 }
 
 function MemoryRetrievalSettings() {

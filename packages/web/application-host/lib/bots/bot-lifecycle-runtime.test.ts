@@ -58,10 +58,11 @@ it('retains a failed stop and refuses wake replay of an unknown original effect'
   computers.finishExecution.mockRejectedValueOnce(new Error('release unconfirmed'));
   await expect(runtime.stopScope(bot)).rejects.toMatchObject({ execution: { unprovenOperationStopIds: ['effect-original'] } });
   agent.kernel.agentRuntimeRequest.mockImplementation(async method => method === 'runtime.bot.scope.resume' ? { blockedRunIds: ['run'] } : status);
-  await expect(runtime.resume(bot, work)).rejects.toThrow('Wake does not resend Unknown');
+  await expect(runtime.resumeScope(bot)).resolves.toEqual({ blockedRunIds: ['run'] });
   expect(agent.continueLaunch).not.toHaveBeenCalled();
   status.unprovenOperationStopIds = [];
   agent.kernel.agentRuntimeRequest.mockImplementation(async method => method === 'runtime.bot.scope.resume' ? { blockedRunIds: [] as string[] } : status);
+  await expect(runtime.resumeScope(bot)).resolves.toEqual({ blockedRunIds: [] });
   await runtime.resume(bot, work);
   expect(agent.continueLaunch).toHaveBeenCalledExactlyOnceWith('run');
 });

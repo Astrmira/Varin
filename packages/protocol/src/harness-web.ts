@@ -100,7 +100,7 @@ export interface WebSnapshotDocument {
   parser: string;
   /** The original, immutable material record. Derived analyses point back here. */
   sourceSnapshotId?: string;
-  officeConversion?: { format: import('./office.js').OfficeFileType; engine: string; version: string };
+  officeConversion?: { format: import('./office.js').OfficeFileType; engine: string; version: string; vba?: "absent" | "retained" | "omitted" };
   pages?: DocumentPageGeometry[];
   analysis?: DocumentAnalysis;
   ocr?: {

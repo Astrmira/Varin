@@ -24,6 +24,8 @@ test('nested capability uses only original verified caller authority and drains 
   let settled = false;
   const work = withToolInvocation({ authority, owner, signal: cancel.signal }, async invocation => {
     context = { owner, signal: cancel.signal, invocation };
+    assert.equal(await handler('operationId', {}, context), authority.operationId);
+    await assert.rejects(async () => await handler('operationId', { operationId: 'another-operation' }, context), /tool_operation_id_invalid/);
     void handler('invoke', { callId: 'inner', name: 'memory', arguments: { action: 'read' } }, context);
     await entered.promise;
     return 'callback returned';
@@ -38,6 +40,7 @@ test('nested capability uses only original verified caller authority and drains 
   result.resolve({ operationId: toolOperationId({ kind: 'nested_call', parent_operation_id: authority.operationId }, 'inner'),
     completion: { kind: 'result', outcome: 'indeterminate', effect: 'unknown', content: { data: null, parts: [] } } });
   assert.equal(await work, 'callback returned');
+  await assert.rejects(async () => await handler('operationId', {}, context), /tool_invocation_unavailable/);
 });
 
 test('original scope supplies authority while complete input reaches the canonical Rust decoder', async () => {

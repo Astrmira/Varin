@@ -5,6 +5,7 @@ import type { IconName } from '@/components/icon/icons';
 import { HarnessSelector } from './HarnessSelector';
 import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuTrigger } from '@/components/ui/dropdown-menu';
 import { useI18n } from '@/lib/i18n';
+import { useUIStore } from '@/stores/useUIStore';
 
 const workFocusIcons: Record<WorkFocusId, IconName> = {
   general: 'focus-general',
@@ -13,7 +14,6 @@ const workFocusIcons: Record<WorkFocusId, IconName> = {
   office: 'focus-office',
 };
 
-/** Agent identifies the execution backend. Varin is the currently available backend. */
 export function ThreadAgentControls({ workFocus, disabled, pending, onWorkFocusChange, onHarnessChange, harnessSelector }: {
   harnessSelector?: Pick<React.ComponentProps<typeof HarnessSelector>, 'settings' | 'discoveredAgentIds' | 'loading' | 'error' | 'onRetry' | 'onOpenChange' | 'sourceRemote' | 'onBrowseHistory'>;
   workFocus: WorkFocusId; disabled: boolean; pending?: boolean;
@@ -21,12 +21,13 @@ export function ThreadAgentControls({ workFocus, disabled, pending, onWorkFocusC
   onHarnessChange?(id: string | null): void;
 }) {
   const { t } = useI18n();
-  const buttonClass = 'flex min-w-0 items-center gap-1.5 rounded-md px-2 py-1 typography-meta text-muted-foreground hover:bg-interactive-hover hover:text-foreground disabled:opacity-40';
+  const compact = useUIStore(state => state.isMobile);
+  const buttonClass = compact ? 'composer-icon-trigger' : 'flex min-w-0 items-center gap-1.5 rounded-md px-2 py-1 typography-meta text-muted-foreground hover:bg-interactive-hover hover:text-foreground disabled:opacity-40';
   return <>
-    <HarnessSelector {...harnessSelector} disabled={disabled} onChange={onHarnessChange} />
+    <HarnessSelector {...harnessSelector} compact={compact} disabled={disabled} onChange={onHarnessChange} />
     <DropdownMenu><DropdownMenuTrigger asChild>
       <button type="button" disabled={disabled} className={buttonClass} aria-label={`${t('workFocus.label')}: ${t(`workFocus.${workFocus}`)}`} title={pending ? t('workFocus.nextTurn') : t(`workFocus.${workFocus}Description`)}>
-        <Icon name={workFocusIcons[workFocus]} className="size-3.5 shrink-0" /><span className="whitespace-nowrap">{t(`workFocus.${workFocus}`)}</span><Icon name="arrow-down-s" className="size-3 shrink-0 opacity-60" />
+        <Icon name={workFocusIcons[workFocus]} className="size-3.5 shrink-0" />{!compact && <><span className="whitespace-nowrap">{t(`workFocus.${workFocus}`)}</span><Icon name="arrow-down-s" className="size-3 shrink-0 opacity-60" /></>}
       </button>
     </DropdownMenuTrigger><DropdownMenuContent side="top" align="end" className="w-64" portalToBody>
       {WORK_FOCUS_IDS.map(focus => <DropdownMenuItem key={focus} className="items-start gap-2" onSelect={() => onWorkFocusChange(focus)}>

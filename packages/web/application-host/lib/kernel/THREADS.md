@@ -110,6 +110,8 @@ Snapshots use one native `runtime.thread.view` read for a coherent current windo
 The display page default lives in [thread-adapter.ts](thread-adapter.ts), not a conversation/input limit.
 A valid `afterHeadId` returns only appended history; a rewind, branch change or out-of-window anchor
 returns a full window. Queue, operations, context and child facts remain current in either response.
+When a receipt changes model usage or observation reconnects, `refreshHistoryPresentations` includes
+presentation updates for retained assistant items in that window, keyed by item ID.
 Host consumer tests supply this native projection and verify scoped transport, cancellation and error preservation.
 The Catalog thread-view tests exercise durable history and closed resource-observer reconstruction,
 including original producer identity, branch isolation and missing versus corrupt optional records.
@@ -120,6 +122,11 @@ new messages do not silently enter that saved view. Show latest returns to the l
 Only requested pages are retained, and Host/Thread/branch changes fence late results. Active or
 indeterminate operations are discovered independently of visible history, so old background work does
 not disappear when its original message is outside the page.
+
+Visible images and attachment cards request raster previews through the same scoped owners that read
+their originals. Opening, saving or downloading an image reads its original bytes. The media content
+route streams the original as binary using the existing holder and content reference. The chunked
+JSON reader also serves clients paired with older Hosts.
 
 [Projection](../../../../ui/src/lib/agent-runtime/thread-projection.ts) coalesces affected durable events
 with at most one read and a trailing refresh, preserving unchanged object identities.

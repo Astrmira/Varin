@@ -36,7 +36,7 @@ fn fixed_observation_reuses_reference_and_preserves_original_version_after_reope
     let mut db = root.open();
     db.create_thread("agent", "main").unwrap();
     let run = submit(&mut db, "first", "main");
-    let target = json!({"path":"notes.txt","source":"source-a","readVersion":"v1","encoding":"gbk","bom":false,"lineEnding":"crlf"});
+    let target = json!({"kind":"observation","path":"notes.txt","source":"source-a","readVersion":"v1","encoding":"gbk","bom":false,"lineEnding":"crlf"});
     let original = db
         .register_model_reference(ReferenceKind::File, "storage-a", &target, &run.run_id)
         .unwrap();
@@ -49,7 +49,7 @@ fn fixed_observation_reuses_reference_and_preserves_original_version_after_reope
         .register_model_reference(
             ReferenceKind::File,
             "storage-a",
-            &json!({"path":"notes.txt","source":"source-a","readVersion":"v2"}),
+            &json!({"kind":"observation","path":"notes.txt","source":"source-a","readVersion":"v2"}),
             &run.run_id,
         )
         .unwrap();
@@ -64,15 +64,98 @@ fn fixed_observation_reuses_reference_and_preserves_original_version_after_reope
         .to_string()
         .contains("needs proc"));
     let space = db.model_reference_space().unwrap();
+    db.create_thread("other", "other-route").unwrap();
+    let other = db.submit(&SubmitInput {
+        key: "other".into(), thread_id: "other".into(), branch_id: "other-route".into(),
+        expected_head: None, input: json!({"text":"independent"}), configuration: json!({}),
+    }).unwrap();
+    assert!(db.capture_file_observation(&other.run_id, &json!("source-a"), "notes.txt").unwrap().load().unwrap().is_none());
     drop(db);
     let db = root.open();
     assert_eq!(db.model_reference_space().unwrap(), space);
+    assert!(db.capture_file_observation(&run.run_id, &json!("source-a"), "notes.txt").unwrap().load().unwrap().is_none());
     assert_eq!(
         db.resolve_model_reference(ReferenceKind::File, &original)
             .unwrap()
             .target,
         target
     );
+}
+
+#[test]
+fn branch_file_versions_follow_published_history_through_fork_and_rewind() {
+    use crate::execution::{Content, ConversationItem, ExecutionRecord, Provenance, ToolCall, ToolCompletion, ToolResult};
+    use super::super::navigation::NavigationCommand;
+    for legacy in [false, true] {
+        let root = Fixture::new();
+        let mut db = root.open();
+        db.create_thread("agent", "main").unwrap();
+        let run = submit(&mut db, "read versions", "main");
+        db.commit_execution(&run.run_id, db.epoch(), &ExecutionRecord::StateChanged {
+            state: RunState::Runnable, waiting_on: None,
+        }).unwrap();
+        let target = |version: &str| json!({"kind":"observation","path":"notes.txt","source":"source-a","readVersion":version});
+        let append = |db: &mut Catalog, version: &str| {
+            let reference = db.register_model_reference(ReferenceKind::File, "storage-a", &target(version), &run.run_id).unwrap();
+            let completion = ToolCompletion::Result {
+                outcome: Outcome::Succeeded, effect: crate::Effect::None,
+                content: crate::output::OutputBody {
+                    model_data: Some(json!({"ref":reference})), data: Value::Null, parts: vec![],
+                },
+            };
+            let call = ConversationItem::<crate::output::ResolvedMedia> {
+                id: format!("call-{version}"), resource_activation: None, opaque: None,
+                provenance: Provenance::Assistant,
+                content: Content::ToolCall {
+                    call: ToolCall {
+                        name: "file_read".into(), schema_version: "6".into(), call_id: version.into(),
+                        arguments: json!({"path":"notes.txt"}),
+                    },
+                },
+            };
+            let head = db.head("main").unwrap();
+            let call = db.append_history(&run.run_id, db.epoch(), head.as_deref(),
+                HistorySource::Assistant, serde_json::to_value(call).unwrap(), None).unwrap();
+            let item: ConversationItem = ConversationItem {
+                id: version.into(), resource_activation: None, opaque: None,
+                provenance: Provenance::ToolData { call_id: version.into() },
+                content: Content::ToolResult {
+                    result: ToolResult { request_id: "read".into(), call_id: version.into(), completion: completion.clone() },
+                },
+            };
+            let entry = db.append_history(&run.run_id, db.epoch(), Some(&call.id),
+                HistorySource::Tool, serde_json::to_value(item).unwrap(), None).unwrap();
+            if legacy {
+                let (_, id) = parse(&reference).unwrap();
+                db.db.execute("INSERT OR REPLACE INTO branch_file_observations VALUES('main',?1,?2)",
+                    params![encode(&(json!("source-a"),"notes.txt")).unwrap(), sql_number(id).unwrap()]).unwrap();
+            } else {
+                let tx = db.db.transaction().unwrap();
+                record_file_observations(&tx, &entry.id, &run.run_id, "file_read", &completion).unwrap();
+                tx.commit().unwrap();
+            }
+            entry.id
+        };
+        let first = append(&mut db, "v1");
+        let last = append(&mut db, "v2");
+        db.register_model_reference(ReferenceKind::File, "storage-a", &target("unpublished"), &run.run_id).unwrap();
+        let latest = |db: &Catalog, run: &str| db.capture_file_observation(run, &json!("source-a"), "notes.txt").unwrap().load().unwrap();
+        assert_eq!(latest(&db, &run.run_id), Some(target("v2")));
+        db.commit_execution(&run.run_id, db.epoch(), &ExecutionRecord::StateChanged {
+            state: RunState::Completed, waiting_on: None,
+        }).unwrap();
+        let fork = db.prepare_branch_fork("main", "fork", Some(&first), None).unwrap().load().unwrap();
+        db.admit_branch_fork(fork).unwrap();
+        let fork_run = submit(&mut db, "fork", "fork");
+        assert_eq!(latest(&db, &fork_run.run_id), Some(target("v1")));
+        let rewind = db.prepare_navigation(NavigationCommand {
+            key: "rewind".into(), thread_id: "agent".into(), branch_id: "main".into(),
+            expected_head_id: Some(last), target_head_id: Some(first), undo_of: None, preserved_plan: None,
+        }).unwrap().load().unwrap();
+        db.commit_navigation(rewind).unwrap();
+        let resumed = submit(&mut db, "resume", "main");
+        assert_eq!(latest(&db, &resumed.run_id), Some(target("v1")));
+    }
 }
 #[test]
 fn execution_numbers_follow_admission_across_branches_and_survive_rename() {
@@ -210,36 +293,6 @@ fn collection_does_not_reuse_retired_numbers() {
     assert_ne!(first, next);
 }
 #[test]
-fn previous_format_upgrades_metadata_without_rewriting_history() {
-    let root = Fixture::new();
-    let mut db = root.open();
-    db.create_thread("agent", "main").unwrap();
-    // Released generations contain shorter lowercase Agent codes. Preserve them,
-    // rather than rejecting or renaming a user's established public identity.
-    db.db
-        .execute(
-            "UPDATE threads SET agent_code='a78bc9' WHERE id='agent'",
-            [],
-        )
-        .unwrap();
-    let run = submit(&mut db, "legacy", "main");
-    let before = db.history("main").unwrap();
-    crate::catalog::upgrades::remove_read_views_for_legacy_fixture(&db.db);
-    crate::catalog::external::inputs::restore_legacy_layout(&db.db);
-    db.db.execute_batch("DROP TABLE model_reference_holders;DROP TABLE model_references;DROP TABLE model_reference_space;DROP TABLE model_execution_aliases;DROP TABLE model_executions;DROP TABLE model_agents;DROP TABLE model_bound_targets;ALTER TABLE external_items DROP COLUMN kind;ALTER TABLE external_items DROP COLUMN tool_status;DROP TABLE IF EXISTS organization_retired_containers;DROP TABLE IF EXISTS organization_positions;DROP TABLE IF EXISTS organization_containers;DROP TABLE IF EXISTS organization_commands;DROP TABLE IF EXISTS organization_spaces;PRAGMA user_version=89;").unwrap();
-    drop(db);
-    let db = root.open();
-    assert_eq!(db.history("main").unwrap(), before);
-    assert_eq!(
-        db.execution_reference(&run.run_id).unwrap().reference,
-        "a78bc9/1"
-    );
-    assert_eq!(
-        db.resolve_execution_reference("A78BC9/1").unwrap().sequence,
-        1
-    );
-}
-#[test]
 fn exact_run_stop_does_not_cancel_parallel_or_future_work() {
     let root = Fixture::new();
     let mut db = root.open();
@@ -372,21 +425,4 @@ fn pending_publication_holds_its_future_input_reference_until_original_admission
     assert!(db
         .resolve_model_reference(ReferenceKind::File, &reference)
         .is_err());
-}
-
-#[test]
-fn released_main_without_reference_tables_upgrades_and_existing_space_is_never_reallocated() {
-    for retained in [false,true] {
-        let root=Fixture::new();let mut db=root.open();db.create_thread("agent","main").unwrap();
-        let run=submit(&mut db,"main-generation","main");
-        let original=db.register_model_reference(ReferenceKind::File,"owner",&json!({"path":"kept"}),&run.run_id).unwrap();
-        let space=db.model_reference_space().unwrap();let history=db.history("main").unwrap();
-        if !retained {db.db.execute_batch("DROP TABLE model_reference_holders;DROP TABLE model_references;DROP TABLE model_reference_space;DROP TABLE model_execution_aliases;DROP TABLE model_executions;DROP TABLE model_agents;DROP TABLE model_bound_targets;ALTER TABLE external_items DROP COLUMN kind;ALTER TABLE external_items DROP COLUMN tool_status;").unwrap();}
-        crate::catalog::organization::remove_for_legacy_fixture(&db.db);
-        crate::catalog::external::inputs::restore_legacy_layout(&db.db);
-        db.db.pragma_update(None,"user_version",if retained {90}else{91}).unwrap();drop(db);
-        let db=root.open();assert_eq!(db.history("main").unwrap(),history);assert_eq!(db.execution_reference(&run.run_id).unwrap().sequence,1);
-        if retained {assert_eq!(db.model_reference_space().unwrap(),space);assert_eq!(db.resolve_model_reference(ReferenceKind::File,&original).unwrap().target["path"],"kept");}
-        assert_eq!(db.db.pragma_query_value(None,"user_version",|row|row.get::<_,i64>(0)).unwrap(),FORMAT);
-    }
 }

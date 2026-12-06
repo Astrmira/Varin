@@ -112,9 +112,9 @@ it('shows pending cleanup and exposes retry when an archived Bot deletion fails'
   await render();
   expect(container.querySelector('[role=status]')?.textContent).toContain('settings.bots.deleteFailed');
   const deleting = { ...failed, deletion: { ...failed.deletion, error: null } };
-  api.change.mockResolvedValue(deleting); api.list.mockResolvedValue([deleting]);
+  api.remove.mockResolvedValue(deleting); api.list.mockResolvedValue([deleting]);
   await click('settings.bots.deleteRetry');
-  expect(api.change).toHaveBeenCalledWith('b', 'retry');
+  expect(api.remove).toHaveBeenCalledWith('b');
   expect(container.querySelector('[role=status]')?.textContent).toContain('settings.bots.deleting');
 });
 

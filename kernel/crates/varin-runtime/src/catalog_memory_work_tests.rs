@@ -50,6 +50,22 @@ fn root() -> std::path::PathBuf {
 }
 
 #[test]
+fn paragraph_work_freezes_the_original_range_without_character_claims() {
+    let mut db = open_bot_catalog(root()).unwrap();
+    let mut p = admission("paragraph", MemoryWorkMode::Automatic, 0);
+    p.claims.clear();
+    p.recipe["kind"] = json!("paragraph-organization");
+    p.recipe["input"] = json!({"paragraph":{
+        "threadId":"thread","branchId":"branch","firstId":"first","lastId":"last"
+    }});
+    let id = admit(&mut db, &p);
+    let work = db.capture_memory_work(&id).unwrap().load().unwrap();
+    assert!(work.claims.is_empty());
+    assert_eq!(work.recipe["input"], p.recipe["input"]);
+    assert_eq!(admit(&mut db, &p), id);
+}
+
+#[test]
 fn work_uses_its_own_run_and_exact_source_claim_without_a_conversation_or_goal() {
     let mut db = open_bot_catalog(root()).unwrap();
     let p = admission("automatic", MemoryWorkMode::Automatic, 0);
@@ -85,6 +101,10 @@ fn work_uses_its_own_run_and_exact_source_claim_without_a_conversation_or_goal()
         db.admit_inference_generation(&request, body).is_err(),
         "automatic generation requires original decision"
     );
+    change(&mut db, &id, &p.execution_owner, MemoryWorkAction::Reject).unwrap();
+    assert!(!db.memory_work_ids("bot:original").unwrap().contains(&id));
+    assert!(db.capture_memory_work(&id).unwrap().load().unwrap().consumer_failed);
+    admit(&mut db, &admission("retry-same-range", MemoryWorkMode::Automatic, 0));
 }
 #[test]
 fn recovery_is_read_only_until_explicit_claim_and_old_owner_is_fenced() {

@@ -18,7 +18,9 @@ The workbench is a replaceable UI layer over shared client kernels and Host serv
 
 - **Official profile IDs** (ordinary built-in extensions, replaceable/disableable): `varin.bot` (Varin), `default` (Workbench), `varin.ide` (IDE). A fixed Recovery Shell renders if the active shell fails to boot.
 - **Orthogonal concepts**: Shell selection is user/application-level; project/conversation navigation never switches shells; switching shells never alters an admitted Run's backend, work focus, model, or source.
+- **Extension owner**: A browser uses its serving Application Host. Desktop with an embedded Host uses that Host for extensions. Varin Light, desktop without a local Host, and native mobile use the selected connection for the extension catalog, workbench profiles, and plugin center. That connection can use HTTP or a relay tunnel. Switching the connection retires in-flight extension observations and results from the previous Host.
 - **Storage & transactions**: [WorkbenchProfileStore](../packages/extension-host/src/workbench-profile-store.ts) persists profiles revisionally (corrupt docs surface diagnostics rather than overwriting with defaults). [workbench-shell-transition.ts](../packages/ui/src/lib/extensions/workbench-shell-transition.ts) prepares candidate shells in-place before committing selection; [profile-transition.ts](../packages/ui/src/lib/workbench/profile-transition.ts) coordinates `transition-scene` cover/covered/reveal phases with core fallback and reduced-motion support.
+- **Mobile connection handoff**: The desktop startup scene also covers the mobile workspace while it opens. The camera frames the cube and its floor together based on the viewport's shorter edge, so rotating the device keeps their scale. The reveal waits for the selected shell or its recovery screen to paint. Reconnecting to the same device preserves the existing connection status flow.
 - **Desktop companion preferences**: Managed under Settings → Preferences → Companion; downloads assets on-demand verified by pinned commit/digest ([packages/electron/README.md](../packages/electron/README.md#optional-desktop-companions)). Sleeping the companion closes only the pet window, never stopping Bots or tasks.
 
 ## Chat Reading, Composer & User Intervention
@@ -45,10 +47,30 @@ The workbench is a replaceable UI layer over shared client kernels and Host serv
   - Mobile & small embeds: [CodeMirror](../packages/ui/src/lib/codemirror/DOCUMENTATION.md) (official IDE does not target mobile).
   - [Agent/editor bridge](../packages/ui/src/lib/agent-editor/DOCUMENTATION.md): Captures selections/diffs/diagnostics from visible views only; accepted agent patches land as dirty buffers requiring explicit save.
 - **Provider resolution**: Enabled declarations → explicit association → filename/language + priority → text fallback (pinned providers like Git diff/browser never become default).
-- **Office reader**: Native document and spreadsheet objects can be quoted to the connected conversation. A change link in an Office tool card opens the original file and selects its object. Recovery provides a text comparison and on-demand rendered page comparison for Office files.
 - **File navigation**: Filename search and file-tree caches belong to the active Host session. The file tree retains expanded directories when its panel is reopened within that session. A project file operation keeps the original connection across paginated reads and stops when the connection retires.
 - **IDE layout**: Saves are serialized per workspace and use the last acknowledged revision. A failed save keeps the pending layout available to retry on the original Host or discard explicitly. File-tree expansion is stored by Host and workspace identity on the device. Editor models and the Problems panel read diagnostics from the same workspace connection.
 - **Terminals**: Tabs, buffers, streams, input confirmations, and reconnect timers belong to the active Host session. The device saves ordinary tab layout by connection. An attached job retains its original Host process identity. Managed terminal restart uses the same connection to close the original terminal and request its successor.
+
+## Office Documents
+
+The workbench and Thread materials open Office files in a structured reader with an optional rendered
+preview. Users can quote a Word selection across paragraphs or quote worksheet cells to the connected
+conversation. In Excel, drag to select a rectangle, extend it with Shift and the arrow keys, or enter
+its address. The resulting citation opens the retained revision at the same worksheet and range.
+
+Agents use `document_read` for content and `office_write` for new documents, template-based copies,
+and edits. `office_export` converts an existing source or recalculates a workbook, and
+`office_environment` reports the available engines and script libraries. For manual editing, the
+reader can open the original file in an external Office application. On supported desktops the
+[live Office bridge](../packages/computer-driver/README.md) can work with documents already open in
+the application, with saving as a separate operation.
+
+An applied Office write appears in the turn's changed files through its file receipt. Links on the
+Office tool card open the document at the changed object and highlight affected objects. Recovery
+compares the recorded versions by object and can render both versions on demand to locate changed
+pages. Restoring an Office file uses the same [affected-file recovery](resources.md#affected-file-recovery)
+as other files. See the [Office format owner](../packages/web/application-host/lib/office/DOCUMENTATION.md)
+for edit operations, format boundaries, and engine selection.
 
 ## Conversation Continuity & Shared Navigation
 
@@ -65,6 +87,7 @@ Computer work activity and control decisions share one observer per work item an
 
 - **Settings surface**: Full-canvas overlay under desktop titlebar keeping chat/editors mounted. Organized into Preferences, Models, Agents, Capabilities, Projects, Devices & Network, and Data. Backed by [settings-catalog.ts](../packages/application-client/src/settings-catalog.ts) + [settings-service.ts](../packages/web/application-host/lib/settings/settings-service.ts). Drafted sections use fixed `SettingsActionBar` with navigation/Host-switch guards; CAS conflicts fail explicitly.
 - **Device preferences**: Each client installation owns its layout, fonts, keyboard mode, editor toolbar, diff presentation, auto-save and native notification delivery preferences. Local saved values take precedence on upgrade. The first successful Host settings load seeds missing browser preferences once. Electron persists notification delivery in its local profile for use while windows are closed. Agent settings actions for these fields go through the addressed client Surface. Directory panel history uses the selected Host identity and workspace path. Terminal shell choices load from the connected Host, and guarded switches drain queued settings writes before replacing the connection.
+- **Mobile conversations**: The composer keeps its controls in one icon row. External Agent configuration lives under Session options. The right sidebar is a page on phones and can sit alongside the conversation on wide tablets. It uses the desktop surface registry and opens from the conversation header or the compact Work overview. Conversation metadata, native instance management and available app updates are in the right sidebar's menu.
 - **Host settings**: Settings pages share the current Host session's read cache and ordered patch queue. Explicit save actions flush that queue and receive the matching Host's response. Git display layout stays with the device, and the editor and settings pages use the same device projection. Proxy credentials still use the egress credential endpoint and bind to the reference returned by the configuration save.
 - **Extension catalog** — The Host session owns the catalog snapshot, observer, and mutation queue. A connection switch retires unsent operations and drops late results from the previous connection. Multi-step changes check their original connection before issuing the next request.
 - **Repository view**: Git history and graph queries run when their dialog needs them. Each expanded commit shares one file-list request within the view. Desktop and mobile share remote discovery and the commit and sync workflow. Switching Host or leaving the repository view stops any follow-up pull or push while the owning Host settles a command it already accepted. Drafts in the desktop repository view use the authenticated Host and repository as their identity.

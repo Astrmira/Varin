@@ -468,6 +468,7 @@ impl DriverContext {
                 request_id: request_id.clone(),
             },
             Some(&snapshot),
+            None,
         ) {
             self.catalog.commit(
                 &self.run_id,
@@ -522,6 +523,7 @@ impl DriverContext {
                 failure: failure.clone(),
             },
             Some(&snapshot),
+            None,
         )?;
         Ok(DriverModelReceipt {
             id: request.id.clone(),

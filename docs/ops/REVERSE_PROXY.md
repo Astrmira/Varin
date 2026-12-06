@@ -8,7 +8,8 @@ The user or their separately instructed agent configures the VPS, frps, DNS, fir
 independently. Varin connects to existing services; it does not provide VPS deployment, SSH deployment
 inspection/preview, deployment plans/receipts, certificate management or remote uninstall.
 
-Use **Settings → External Access → Get deployment files** for the downloadable
+Use **Settings → Remote access → Public addresses → Self-hosted HTTPS access → Configure**
+and choose **Get deployment files** for the downloadable
 [Varin FRP + HTTPS kit](../../deploy/external-access/README.md) and existing-service snippets.
 The archive contains only distributable templates; it never includes your Host settings or secrets.
 
@@ -16,14 +17,16 @@ The archive contains only distributable templates; it never includes your Host s
 
 1. Start Varin on loopback or a private interface and confirm `GET /health` succeeds.
 2. Set a long random `VARIN_UI_PASSWORD` before allowing traffic from outside the local machine.
+   Set `VARIN_UI_USERNAME` alongside it when the owner should enter a login name as well.
 3. Keep `VARIN_DATA_DIR` and workspaces outside immutable release directories.
 4. Terminate TLS at the proxy. Do not publish an unauthenticated plain-HTTP Varin server.
 
 ## Dedicated external HTTP backend
 
 For a self-managed TLS proxy on the same machine (or a trusted private link),
-open **Settings → External Access** for the selected Host and save an HTTPS origin
-and a fixed IP address and port for the guarded HTTP listener. Saving does not
+open **Configure** on the **Self-hosted HTTPS access** row for the selected Host.
+Save an HTTPS origin and, under **Advanced settings**, a fixed IP address and
+port for the guarded HTTP listener. Saving does not
 restart an existing listener; **Enable** starts it and **Apply saved configuration** applies changes
 to an enabled entry. A failed replacement attempts to restore the previous
 running listener without overwriting the saved draft. **Disable** is persisted
@@ -72,13 +75,16 @@ own grant and clear its cookies. Clearing the browser's site data still
 requires pairing again.
 
 The local settings screen can generate the same browser pairing link or QR.
+When a Host opens a version 1 or 2 temporary pairing store, it replaces the old
+links. Generate a fresh link for a device that has yet to pair. Previously
+issued client credentials stay in the separate device registry.
 Do not route remote HTTP clients directly to the ordinary local listener as a
 substitute for this guarded backend. This mode does not provision a VPS or
 manage TLS certificates.
 
 ## Existing FRP (operator-managed)
 
-**Settings → External Access** or the local management API can save an FRP
+**Advanced settings** in **Self-hosted HTTPS access** or the local management API can save an FRP
 entry pointing to a separately configured frps server. On supported Linux/macOS Hosts, Varin can
 select an existing `frpc` binary via absolute `VARIN_FRPC_PATH` or an absolute directory on `PATH`.
 You can also explicitly download Varin's pinned, checksummed component into the Host's own data directory.

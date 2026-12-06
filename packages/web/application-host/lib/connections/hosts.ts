@@ -1,4 +1,5 @@
 import type { DesktopHost, DesktopHostRelay, DesktopHostsConfigInput } from '@varin/application-client';
+import { readRelayRouteMetadata, relayNodeUrl } from '@varin/application-client/relay-directory';
 import type { createSettingsFileStore } from '@varin/settings-store';
 
 type SettingsStore = ReturnType<typeof createSettingsFileStore>;
@@ -17,17 +18,25 @@ const httpUrl = (value: unknown): string | undefined => {
   catch { return undefined; }
 };
 
+function normalizeRelay(value: unknown): DesktopHostRelay | undefined {
+  const input = record(value);
+  const relayUrl = relayNodeUrl(input.relayUrl);
+  const serverId = text(input.serverId);
+  const { kty, crv, x, y } = record(input.hostEncPubJwk);
+  if (!relayUrl || !serverId || kty !== 'EC' || crv !== 'P-256' || typeof x !== 'string' || typeof y !== 'string') return;
+  return { relayUrl, serverId, hostEncPubJwk: { kty, crv, x, y }, ...readRelayRouteMetadata(input),
+    ...(input.relayKind === 'official' && { relayKind: 'official' as const }) };
+}
 export const normalizeConnectionHost = (value: unknown): DesktopHost => {
   const input = record(value);
   const id = text(input.id);
   if (!id || id === 'local') throw new Error('A non-local connection id is required');
-  const relayInput = record(input.relay);
-  const relayUrl = text(relayInput.relayUrl);
-  const serverId = text(relayInput.serverId);
-  const jwk = record(relayInput.hostEncPubJwk);
-  const relay = relayUrl && serverId && typeof jwk.kty === 'string' && typeof jwk.crv === 'string' && typeof jwk.x === 'string'
-    && ['ws:', 'wss:'].includes(new URL(relayUrl).protocol)
-    ? { relayUrl, serverId, hostEncPubJwk: jwk as DesktopHostRelay['hostEncPubJwk'] } : undefined;
+  const relay = normalizeRelay(input.relay);
+  const relayRoutes = Array.isArray(input.relayRoutes) ? input.relayRoutes.flatMap(route => {
+    const candidate = normalizeRelay(route);
+    return candidate && candidate.serverId === relay?.serverId && candidate.hostEncPubJwk.x === relay.hostEncPubJwk.x
+      && candidate.hostEncPubJwk.y === relay.hostEncPubJwk.y ? [candidate] : [];
+  }) : [];
   const directUrl = httpUrl(input.url);
   if (!directUrl && !relay) throw new Error(`Connection ${id} has no valid transport`);
   const url = directUrl ?? `relay://${relay!.serverId}`;
@@ -41,7 +50,9 @@ export const normalizeConnectionHost = (value: unknown): DesktopHost => {
   return { id, url, label: text(input.label) || url,
     ...(directUrl ? { apiUrl: httpUrl(input.apiUrl) ?? directUrl } : {}),
     ...(text(input.clientToken) ? { clientToken: text(input.clientToken) } : {}),
-    ...(Object.keys(requestHeaders).length ? { requestHeaders } : {}), ...(relay ? { relay } : {}) };
+    ...(text(input.serverId) ? { serverId: text(input.serverId) } : {}),
+    ...(text(input.principalId) ? { principalId: text(input.principalId) } : {}),
+    ...(Object.keys(requestHeaders).length ? { requestHeaders } : {}), ...(relay ? { relay } : {}), ...(relayRoutes.length && { relayRoutes }) };
 };
 
 /** The same settings authority serves Host connections and shell startup selection. */

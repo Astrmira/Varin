@@ -932,9 +932,9 @@ impl Catalog {
             .transpose()?;
         Ok(ChildPreparation {
             attachment_delivery: super::attachments::read(&self.db,"dispatch",&child.operation_id)?,
-            bot: self.bot_for_thread(&child.child_thread_id)?.is_some(),
+            dispatch_thread_role: self.pending_dispatch_role(&execution, &child.parent_thread_id)?,
             ingress,
-            execution: self.delegated_execution(operation_id)?,
+            execution,
             current: self.capture_active_checkpoint(&child.child_branch_id)?,
             input_preparation: None,
             expected_checkpoint: checkpoint.clone(),
@@ -1046,7 +1046,7 @@ pub(super) fn validate_lazy_dispatch(
 
 pub struct ChildPreparation {
     attachment_delivery: Option<super::attachments::AttachmentDelivery>,
-    bot: bool,
+    dispatch_thread_role: Option<delegated::DispatchThreadRole>,
     execution: delegated::DelegatedExecution,
     ingress: Option<(inputs::QueuedInputMetadata, Value)>,
     current: Option<context::CheckpointRead>,
@@ -1087,7 +1087,7 @@ impl ChildPreparation {
     pub fn load(self) -> Result<PreparedChild> {
         let Self {
             attachment_delivery,
-            bot,
+            dispatch_thread_role,
             execution,
             ingress,
             current,
@@ -1133,11 +1133,9 @@ impl ChildPreparation {
                 ));
             }
         }
-        let scope = serde_json::to_value(&basis)?;
         if basis.thread_id != child.child_thread_id
             || basis.project_id != child.project_id
-            || scope.get("mode").and_then(Value::as_str) != Some(if bot { "bot" } else { "agent" })
-            || scope.get("threadRole").and_then(Value::as_str) != Some("worker")
+            || dispatch_thread_role.is_some_and(|role| basis.mode != "agent" || basis.thread_role != role.as_str())
             || proposal.branch_id != child.child_branch_id
             || proposal.through_id.is_some()
             || proposal.expected_revision != 0

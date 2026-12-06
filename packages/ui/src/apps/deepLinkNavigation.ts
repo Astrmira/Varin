@@ -1,6 +1,6 @@
 import React from 'react';
 import { getRuntimeKey, getRuntimeEndpointGeneration, publishPluginInstallIntent } from '@varin/application-client';
-import { followThreadDeepLink } from './threadDeepLinkNavigation';
+import { followThreadDeepLink, parseThreadDeepLinkHostKey } from './threadDeepLinkNavigation';
 
 import { connectMobileDeepLinkHost } from './mobileConnections';
 import { isCapacitorApp } from '@/lib/platform';
@@ -10,6 +10,7 @@ import {
 } from '@/lib/agent-runtime/threadNavigation';
 import { useThreadStore } from '@/stores/useThreadStore';
 import { useUIStore } from '@/stores/useUIStore';
+import { openMarketplace } from '@/components/sections/extensions/marketplace-navigation';
 
 import { buildDeepLink, parseDeepLink, type DeepLinkIntent, type SessionsFilter, type ViewTarget } from './deepLinks';
 
@@ -44,10 +45,17 @@ let navigationSequence = 0;
 
 const execute = (intent: DeepLinkIntent): boolean => {
   switch (intent.type) {
+    case 'mcp-marketplace':
+      openMarketplace(intent.id);
+      return true;
     case 'plugin-install':
-      if (!handlers.openSettings) return false;
       publishPluginInstallIntent(intent);
-      handlers.openSettings('extensions');
+      if (handlers.openSettings) handlers.openSettings('extensions');
+      else {
+        const ui = useUIStore.getState();
+        ui.setSettingsPage('extensions');
+        ui.setSettingsDialogOpen(true);
+      }
       return true;
     case 'thread': {
       const sequence = navigationSequence;
@@ -59,7 +67,11 @@ const execute = (intent: DeepLinkIntent): boolean => {
         connectHost: connectMobileDeepLinkHost,
         loadCatalog: () => useThreadStore.getState().loadCatalog(),
         openThread: openThreadFromNavigation,
-        openInstances: () => handlers.openView?.('instances'),
+        openInstances: () => {
+          if (sequence !== navigationSequence) return;
+          pending = intent;
+          handlers.openView?.('instances');
+        },
       }).catch(error => console.warn('[Varin] failed to open deep-linked Thread:', error));
       return true;
     }
@@ -117,12 +129,16 @@ export const applyDeepLinkIntent = (intent: DeepLinkIntent): void => {
 };
 
 /** Convenience: parse a raw `varin://…` URL and apply it. No-op for unrecognised URLs. */
-export const applyDeepLinkUrl = (raw: string | null | undefined): void => {
+export const applyDeepLinkUrl = (raw: string | null | undefined): boolean => {
   const intent = parseDeepLink(raw);
-  if (intent) {
-    applyDeepLinkIntent(intent);
-  }
+  if (!intent) return false;
+  applyDeepLinkIntent(intent);
+  return true;
 };
+
+export function resumeThreadLinkForActiveHost(): void {
+  if (pending?.type === 'thread' && parseThreadDeepLinkHostKey(pending.hostKey)?.runtimeKey === getRuntimeKey()) flush();
+}
 
 const setReady = (value: boolean): void => {
   ready = value;
@@ -153,8 +169,8 @@ export const useDeepLinkHandlers = (next: DeepLinkHandlers): void => {
  * Both listeners are registered UNCONDITIONALLY so a cold-launch tap/open isn't lost while
  * the app is still connecting; intents stash until `ready` (connected + initialized).
  */
-export const useDeepLinkSource = (options: { ready: boolean }): void => {
-  const { ready: isReady } = options;
+export const useDeepLinkSource = (options: { ready: boolean; onConnectionLink?: (url: string) => void }): void => {
+  const { ready: isReady, onConnectionLink } = options;
 
   React.useEffect(() => {
     setReady(isReady);
@@ -168,14 +184,24 @@ export const useDeepLinkSource = (options: { ready: boolean }): void => {
     void import('@capacitor/app')
       .then(async ({ App }) => {
         if (disposed) return;
-        const handle = await App.addListener('appUrlOpen', (event) => {
-          applyDeepLinkUrl(event?.url);
-        });
+        let lastPairingLink: string | undefined;
+        const accept = (url?: string) => {
+          if (url && /^varin:\/\/connect[?/]/i.test(url)) {
+            if (lastPairingLink !== url) {
+              lastPairingLink = url;
+              onConnectionLink?.(url);
+            }
+          } else applyDeepLinkUrl(url);
+        };
+        const handle = await App.addListener('appUrlOpen', event => accept(event?.url));
         if (disposed) {
           void handle.remove();
           return;
         }
         cleanup.push(() => void handle.remove());
+        const launch = await App.getLaunchUrl();
+        if (!disposed && launch?.url && (/^varin:\/\/connect[?/]/i.test(launch.url)
+          || parseDeepLink(launch.url)?.type === 'mcp-marketplace')) accept(launch.url);
       })
       .catch(() => undefined);
 
@@ -202,7 +228,7 @@ export const useDeepLinkSource = (options: { ready: boolean }): void => {
       disposed = true;
       cleanup.forEach((remove) => remove());
     };
-  }, []);
+  }, [onConnectionLink]);
 };
 
 // Re-export so producers (notifications, future widgets) have one import for the whole vocabulary.

@@ -3,6 +3,11 @@ import type { ThreadsAPI } from './threads.js';
 import { getRuntimeEndpointGeneration, subscribeRuntimeEndpointWillChange } from './transport/runtime-switch.js';
 
 type MediaRequest = Omit<Parameters<ThreadsAPI['mediaRead']>[0], 'chunkIndex' | 'expectedContentRef'>;
+export type ThreadMediaReader = Pick<ThreadsAPI, 'mediaRead' | 'mediaContent'>;
+
+export async function readThreadMediaPreview(api: ThreadMediaReader, input: MediaRequest, media: StoredMedia, signal?: AbortSignal) {
+  return api.mediaContent?.({ ...input, expectedContentRef: media.content_ref.content_object, representation: 'preview' }, signal);
+}
 const equalJson = (left: unknown, right: unknown): boolean => {
   if (left === right) return true;
   if (!left || !right || typeof left !== 'object' || typeof right !== 'object' || Array.isArray(left) !== Array.isArray(right)) return false;
@@ -12,12 +17,12 @@ const equalJson = (left: unknown, right: unknown): boolean => {
 };
 
 /** An ephemeral, abortable read through the original holder. No byte cache or hash reader. */
-export async function readThreadMedia(
-  api: Pick<ThreadsAPI, 'mediaRead'>,
+export async function readThreadMediaBlob(
+  api: ThreadMediaReader,
   input: MediaRequest,
   media: StoredMedia,
   signal?: AbortSignal,
-): Promise<Uint8Array<ArrayBuffer>> {
+): Promise<Blob> {
   const request = structuredClone(input);
   const original = structuredClone(media);
   const controller = new AbortController();
@@ -32,7 +37,16 @@ export async function readThreadMedia(
   };
   const fail = () => new Error('The original media response is inconsistent. Refresh the conversation and retry.');
   try {
-    const chunks: Uint8Array[] = [];
+    current();
+    if (api.mediaContent) {
+      const originalBytes = await api.mediaContent({ ...request, expectedContentRef: original.content_ref.content_object,
+        representation: 'original' }, controller.signal);
+      if (originalBytes) {
+        current();
+        return originalBytes.slice(0, originalBytes.size, original.media_type);
+      }
+    }
+    const chunks: Uint8Array<ArrayBuffer>[] = [];
     let chunkCount = 1; let totalBytes = -1; let length = 0;
     for (let chunkIndex = 0; chunkIndex < chunkCount; chunkIndex += 1) {
       current();
@@ -52,9 +66,14 @@ export async function readThreadMedia(
     }
     if (length !== totalBytes) throw fail();
     current();
-    const bytes = new Uint8Array(length);
-    let offset = 0;
-    for (const chunk of chunks) { bytes.set(chunk, offset); offset += chunk.length; }
-    return bytes;
+    return new Blob(chunks, { type: original.media_type });
   } finally { remove(); signal?.removeEventListener('abort', abort); }
+}
+
+export async function readThreadMedia(api: ThreadMediaReader, input: MediaRequest, media: StoredMedia, signal?: AbortSignal) {
+  const generation = getRuntimeEndpointGeneration();
+  const bytes = await (await readThreadMediaBlob(api, input, media, signal)).arrayBuffer();
+  signal?.throwIfAborted();
+  if (generation !== getRuntimeEndpointGeneration()) throw new Error('Application Host changed during media read');
+  return new Uint8Array(bytes);
 }

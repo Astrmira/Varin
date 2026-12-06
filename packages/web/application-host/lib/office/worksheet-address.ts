@@ -29,7 +29,7 @@ function relativeFormula(formula: string, reference: (address: string) => string
     consumed += token.length;
     if (token === '[' || token === ']') throw new Error('Structured, R1C1 and external references need an Office engine');
     if (token.startsWith('"')) return token;
-    if (token.startsWith("'") && /[\[\]:]/.test(token)) throw new Error('External and 3D references need an Office engine');
+    if (token.startsWith("'") && /[[\]:]/.test(token)) throw new Error('External and 3D references need an Office engine');
     if (token === ':' && /^[\p{L}_][\p{L}\p{N}_.]*!/u.test(formula.slice(consumed)))
       throw new Error('A 3D reference needs an Office engine');
     if (/^(?:\$?[A-Z]{1,3}|\$?[1-9]\d*)$/i.test(token)

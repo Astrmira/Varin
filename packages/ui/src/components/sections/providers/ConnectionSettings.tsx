@@ -3,6 +3,7 @@ import { accountSignInProviders } from './account-sign-in';
 import type { ModelChannel, ChannelTypeInfo, ModelConnectionOptions, ConnectionAuthentication, AuthorizationState } from '@varin/application-client';
 import type { JsonValue } from '@varin/protocol';
 import { SettingsSection, SettingsFieldRow } from '../shared/SettingsSection';
+import { useSettingsShell } from '../shared/kit';
 import { SettingsDisclosure } from '../shared/SettingsDisclosure';
 import { AuthorizationPanel } from '../shared/AuthorizationPanel';
 import { JsonObjectField } from '../shared/JsonObjectField';
@@ -26,19 +27,44 @@ interface Props {
 }
 export function ConnectionSettings({ draft, type, busy, secret, authorization, edit, editConnection, validity, setSecret, cancelAuthorization, onSignIn, onSignOut, onAuthorizationReply, onAuthorizationCancel }: Props) {
   const { t } = useI18n();
+  const { mobileLayout } = useSettingsShell();
   const signInProviders = accountSignInProviders(type);
   const labels: Record<string, string> = { deployment: t('settings.models.parameter.deployment'), apiVersion: t('settings.models.parameter.apiVersion'), project: t('settings.models.parameter.project'), location: t('settings.models.parameter.location'), region: t('settings.models.parameter.region') };
   return <>
     <div>
-      <SettingsSection title={t('settings.models.connection')} divider={false}>
+      <SettingsSection title={mobileLayout ? undefined : t('settings.models.connection')} divider={false}>
           <SettingsFieldRow controlClassName="w-full @xl:flex-1 @xl:max-w-xl" label={t('settings.models.name')}><Input aria-label={t('settings.models.name')} value={draft.name} disabled={busy} onChange={event => edit({ name: event.target.value })} /></SettingsFieldRow>
           <SettingsFieldRow controlClassName="w-full @xl:flex-1 @xl:max-w-xl" label={t('settings.models.endpoint')}><Input aria-label={t('settings.models.endpoint')} value={draft.baseUrl} disabled={busy} onChange={event => edit({ baseUrl: event.target.value })} /></SettingsFieldRow>
           <SettingsFieldRow controlClassName="w-full @xl:flex-1 @xl:max-w-xl" label={t('settings.models.authentication')}><Select value={draft.authentication.kind} disabled={busy} onValueChange={kind => { cancelAuthorization(); setSecret(''); edit({ authentication: kind === 'credential' ? { kind, reference: '' } : kind === 'environment' ? { kind, variable: type.defaultEnvironmentVariable ?? '' } : kind === 'anthropic-federation' ? { kind, identityTokenFile: '', organizationId: '', federationRuleId: '' } : { kind } as ConnectionAuthentication }); }}>
             <SelectTrigger size="settings" aria-label={t('settings.models.authentication')}><SelectValue /></SelectTrigger><SelectContent>{type.authentication.map(kind => <SelectItem key={kind} value={kind}>{t(`settings.models.auth.${kind}`)}</SelectItem>)}</SelectContent>
           </Select></SettingsFieldRow>
-          {draft.authentication.kind === 'credential' ? <SettingsFieldRow controlClassName="w-full @xl:flex-1 @xl:max-w-xl" label={t('settings.models.apiKey')}><Input type="password" aria-label={t('settings.models.apiKey')} autoComplete="off" value={secret} disabled={busy} placeholder={draft.authentication.reference ? t('settings.models.credentialSaved') : ''} onChange={event => { setSecret(event.target.value); }} /></SettingsFieldRow> : null}
+          {draft.authentication.kind === 'credential' ? (
+            <SettingsFieldRow controlClassName="w-full @xl:flex-1 @xl:max-w-xl" label={t('settings.models.apiKey')}>
+              <Input
+                type="password"
+                aria-label={t('settings.models.apiKey')}
+                autoComplete="off"
+                value={secret}
+                disabled={busy}
+                placeholder={draft.authentication.reference ? t('settings.models.credentialSaved') : ''}
+                className="grow basis-40"
+                onChange={event => setSecret(event.target.value)}
+              />
+              {draft.authentication.reference ? (
+                <Button
+                  type="button"
+                  size="sm"
+                  variant="ghost"
+                  className="ms-auto text-muted-foreground hover:text-destructive"
+                  disabled={busy || authorization?.status === 'pending'}
+                  onClick={onSignOut}
+                >
+                  {t('settings.models.removeCredential')}
+                </Button>
+              ) : null}
+            </SettingsFieldRow>
+          ) : null}
           {draft.authentication.kind === 'credential' && signInProviders.length ? <div className="flex flex-wrap gap-2">{signInProviders.map(provider => <Button key={provider.id} variant="outline" disabled={busy || authorization?.status === 'pending'} onClick={() => onSignIn(provider.id)}>{t('settings.mcp.signIn')} · {provider.name}</Button>)}</div> : null}
-          {draft.authentication.kind === 'credential' && draft.authentication.reference ? <Button size="sm" variant="ghost" disabled={busy || authorization?.status === 'pending'} onClick={onSignOut}>{t('settings.models.removeCredential')}</Button> : null}
           {authorization ? <AuthorizationPanel key={authorization.id} state={authorization} onReply={onAuthorizationReply} onCancel={onAuthorizationCancel} /> : null}
           {draft.authentication.kind === 'environment' ? <SettingsFieldRow controlClassName="w-full @xl:flex-1 @xl:max-w-xl" label={t('settings.models.environment')}><Input aria-label={t('settings.models.environment')} value={draft.authentication.variable} disabled={busy} onChange={event => edit({ authentication: { kind: 'environment', variable: event.target.value } })} /></SettingsFieldRow> : null}
           {draft.authentication.kind === 'google-adc' ? <SettingsFieldRow controlClassName="w-full @xl:flex-1 @xl:max-w-xl" label={t('settings.models.credentialFile')}><Input value={draft.authentication.file ?? ''} disabled={busy} onChange={event => edit({ authentication: event.target.value ? { kind: 'google-adc', file: event.target.value } : { kind: 'google-adc' } })} /></SettingsFieldRow> : null}

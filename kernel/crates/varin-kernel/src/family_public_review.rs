@@ -1,7 +1,6 @@
 //! Generated public DTOs reach the exact same immutable domain reader used by tools.
 use super::*;
-#[path = "../../varin-runtime/tests/fixtures/child_dispatch.rs"]
-mod fixture;
+use crate::test_fixtures::child_dispatch as fixture;
 #[test]
 fn public_family_commands_preserve_target_anchor_and_original_semantic_item() {
     let mut f = fixture::Fixture::new();

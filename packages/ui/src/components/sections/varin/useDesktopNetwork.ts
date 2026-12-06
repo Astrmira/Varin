@@ -158,8 +158,9 @@ export function useDesktopNetwork(section: DesktopNetworkSection = 'all') {
     };
   }, [isLocalDesktop]);
 
+  const wantsLanAddress = lanAccessActive || draftValue;
   React.useEffect(() => {
-    if (!isLocalDesktop || !draftValue) {
+    if (!isLocalDesktop || !wantsLanAddress) {
       setLanAddress(null);
       return;
     }
@@ -176,7 +177,7 @@ export function useDesktopNetwork(section: DesktopNetworkSection = 'all') {
     return () => {
       cancelled = true;
     };
-  }, [draftValue, isLocalDesktop]);
+  }, [wantsLanAddress, isLocalDesktop]);
 
   const isDirty = (section !== 'general' && (draftValue !== savedValue || draftPassword !== savedPassword))
     || (section !== 'access' && draftMacMenuBarEnabled !== savedMacMenuBarEnabled);
@@ -195,7 +196,8 @@ export function useDesktopNetwork(section: DesktopNetworkSection = 'all') {
     }
     return Number.isFinite(parsed) && parsed > 0 ? parsed : null;
   }, []);
-  const lanUrl = draftValue && lanAccessActive && lanAddress && currentPort ? `http://${lanAddress}:${currentPort}` : null;
+  const activeLanUrl = lanAccessActive && lanAddress && currentPort ? `http://${lanAddress}:${currentPort}` : null;
+  const lanUrl = draftValue ? activeLanUrl : null;
   const passwordlessLanAccess = draftValue && !draftPassword.trim();
   const saveDisabled = isLoading || isSaving || !isDirty;
 
@@ -308,7 +310,7 @@ export function useDesktopNetwork(section: DesktopNetworkSection = 'all') {
   }, [draftMacMenuBarEnabled, draftPassword, draftValue, generation, isDirty, isLoading, section, t]);
 
   return {
-    isLocalDesktop, isMacDesktop, isLoading, isSaving, error, setError, isDirty, saveDisabled, lanUrl, passwordlessLanAccess,
+    isLocalDesktop, isMacDesktop, isLoading, isSaving, error, setError, isDirty, saveDisabled, lanUrl, activeLanUrl, passwordlessLanAccess,
     savedValue, draftValue, setDraftValue, savedPassword, draftPassword, setDraftPassword, showPassword, setShowPassword,
     launchAtLoginSupported, launchAtLoginEnabled, isSavingLaunchAtLogin, handleLaunchAtLoginToggle,
     minimizeToTraySupported, minimizeToTrayEnabled, isSavingMinimizeToTray, handleMinimizeToTrayToggle,

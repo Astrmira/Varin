@@ -75,7 +75,7 @@ describe("memory service (BC1)", () => {
     expect(hits.some((hit) => hit.node.id === result.item.id)).toBe(true);
   });
 
-  it('keeps a narrative intact and invalidates derived accounts on editing and forgetting', async () => {
+  it('invalidates derived accounts on editing and deletes the forgotten row', async () => {
     const svc = service();
     const base = (await svc.remember(botOwner, { content: 'Prefers blue accents, after rejecting a blue tint over the whole interface.', trigger: 'appearance' })).item;
     const revision = sourceRevision(JSON.stringify([base.content, base.trigger, base.createdAt]));
@@ -86,18 +86,17 @@ describe("memory service (BC1)", () => {
     await store.updateAcceptedKnowledge(base.id, { content: 'Prefers subdued blue accents on neutral surfaces.', trigger: base.trigger });
     expect((await svc.get(botOwner, derived.id)).item.invalidAt).toBeTypeOf('number');
     await svc.forget(botOwner, base.id);
-    expect((await svc.exclusions(botOwner)).map(row => row.id)).toEqual(expect.arrayContaining([base.id, derived.id]));
+    await expect(svc.get(botOwner, base.id)).rejects.toMatchObject({ code: "not-found" });
     expect(await svc.list(botOwner, { activeOnly: true })).toEqual([]);
   });
 
-  it('archives without excluding original passages and keeps that distinction through later forgetting', async () => {
+  it('archives in place and deletes an archived understanding when forgotten', async () => {
     const svc = service();
     const item = (await svc.remember(botOwner, { content: 'A prior release process.' })).item;
     await svc.archive(botOwner, item.id);
     expect((await svc.get(botOwner, item.id)).item.invalidAt).toBeTypeOf('number');
-    expect(await svc.exclusions(botOwner)).toEqual([]);
     await svc.forget(botOwner, item.id);
-    expect((await svc.exclusions(botOwner)).map(row => row.id)).toContain(item.id);
+    await expect(svc.get(botOwner, item.id)).rejects.toMatchObject({ code: "not-found" });
   });
 
   it("dedupes a restated active memory", async () => {
@@ -109,15 +108,13 @@ describe("memory service (BC1)", () => {
     expect(second.item.id).toBe(first.item.id);
   });
 
-  it("suppresses rephrased automatic retries of forgotten sources but permits an explicit new remember", async () => {
+  it("rejects stale inference after a forget but permits a new statement", async () => {
     const svc = service();
     const source = { kind: "memory-organizer", key: "source-range-1" };
     const first = await svc.remember(workspaceOwner, { content: "Prefer brief updates", source });
     const revision = await svc.revision(workspaceOwner);
     await svc.forget(workspaceOwner, first.item.id);
     await expect(svc.remember(workspaceOwner, { content: "Late inference", source, expectedRevision: revision })).rejects.toMatchObject({ code: "conflict" });
-    const retry = await svc.remember(workspaceOwner, { content: "The user prefers concise reports", source });
-    expect(retry.created).toBe(false);
     expect(await svc.list(workspaceOwner, { activeOnly: true })).toEqual([]);
     const explicit = await svc.remember(workspaceOwner, { content: "Prefer brief updates", source: { kind: "user-mark" } });
     expect(explicit.created).toBe(true);
@@ -191,20 +188,19 @@ describe("memory service (BC1)", () => {
     expect(result.item.status).toBe("suggested");
     expect(result.item.nature).toBe("judgment");
   });
-  it('replays each exact Knowledge mutation receipt after later correction or forgetting without new rows', async () => {
+  it("keeps settlement receipts without retaining the forgotten versions' text", async () => {
     const svc = service();
     const origin = { id: 'run:r:operation:remember', intent: 'remember exact statement' };
     const original = await svc.remember(botOwner, { content: 'Deploy Thursday' }, origin);
-    const expected = { content: original.item.content, trigger: original.item.trigger, status: original.item.status, invalidAt: null };
     const correctionOrigin = { id: 'run:r:operation:correct', intent: 'replace original Thursday row with Friday' };
-    const correction = await svc.correct(botOwner, original.item.id, { content: 'Deploy Friday', expected }, correctionOrigin);
-    await svc.forget(botOwner, correction.id, undefined, { id: 'run:r:operation:forget', intent: 'forget Friday' });
-    expect(await svc.remember(botOwner, { content: 'Deploy Thursday' }, origin)).toEqual(original);
-    expect(await svc.correct(botOwner, original.item.id, { content: 'Deploy Friday', expected }, correctionOrigin)).toEqual(correction);
-    expect((await svc.list(botOwner)).map(item => item.id).sort()).toEqual([original.item.id, correction.id].sort());
-    expect(await svc.list(botOwner, { activeOnly: true })).toEqual([]);
+    const correction = await svc.correct(botOwner, original.item.id, { content: 'Deploy Friday' }, correctionOrigin);
+    const forgetOrigin = { id: 'run:r:operation:forget', intent: 'forget Friday' };
+    expect(await svc.forget(botOwner, correction.id, undefined, forgetOrigin)).toEqual([correction.id, original.item.id]);
+    expect(await svc.forget(botOwner, correction.id, undefined, forgetOrigin)).toHaveLength(2);
+    expect(await svc.list(botOwner)).toEqual([]);
+    expect(await svc.mutationReceipt(botOwner, origin)).toMatchObject({ action: "remember", result: null, changes: [] });
+    expect(await svc.mutationReceipt(botOwner, correctionOrigin)).toMatchObject({ action: "correct", result: null, changes: [] });
     await expect(svc.remember(botOwner, { content: 'Another statement' }, { ...origin, intent: 'different intent' })).rejects.toMatchObject({ code: 'conflict' });
-    expect((await svc.mutationReceipt(botOwner, origin))?.result).toMatchObject({ knowledge: { id: original.item.id } });
   });
 
 });

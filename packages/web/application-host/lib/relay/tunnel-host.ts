@@ -23,6 +23,7 @@ import {
 interface HttpRequestPayload {
   responseWindow?: number;
   requestFlowControl?: boolean;
+  acceptGzip?: boolean;
   hasBody?: boolean;
   headers: Record<string, string>;
   method: string;
@@ -63,6 +64,13 @@ interface WsTunnelStream {
 }
 
 type TunnelStream = HttpTunnelStream | WsTunnelStream;
+
+export type RelayRequest = {
+  connectionId: string;
+  path: string;
+  method: string;
+  init: RequestInit;
+};
 
 const asRecord = (value: unknown): Record<string, unknown> | null => (
   value && typeof value === 'object' && !Array.isArray(value) ? value as Record<string, unknown> : null
@@ -115,6 +123,15 @@ const STRIPPED_RESPONSE_HEADERS = new Set([
   'content-encoding',
 ]);
 
+function canCompressResponse(path: string, response: Response): boolean {
+  if (!path.startsWith('/api/') || path.startsWith('/api/client-auth/') || !response.ok
+    || response.status === 206 || /\bno-transform\b/i.test(response.headers.get('cache-control') ?? '')) return false;
+  const type = response.headers.get('content-type')?.split(';', 1)[0]?.toLowerCase();
+  const length = response.headers.get('content-length');
+  if (length !== null && Number(length) < 1024) return false;
+  return type === 'application/json' || Boolean(type?.endsWith('+json')) || type === 'text/plain' && length !== null;
+}
+
 // v1 backpressure rule: pause reading the loopback source while the outbound
 // relay socket has more than this buffered.
 const BACKPRESSURE_LIMIT_BYTES = 4 * 1024 * 1024;
@@ -160,11 +177,13 @@ const isWsClosePayload = (parsed: unknown): parsed is WsClosePayload => Boolean(
  *   bodyDeliveryTimeoutMs?: number,
  * }} deps
  */
-export const createTunnelHost = ({ connectionId, getLocalPort, sendFrame, getBufferedAmount, bodyDeliveryTimeoutMs = BODY_DELIVERY_TIMEOUT_MS }: {
+export const createTunnelHost = ({ connectionId, getLocalPort, sendFrame, getBufferedAmount, handleRequest, canOpenSocket, bodyDeliveryTimeoutMs = BODY_DELIVERY_TIMEOUT_MS }: {
   bodyDeliveryTimeoutMs?: number;
   connectionId: string;
   getBufferedAmount: () => number;
   getLocalPort: () => number;
+  handleRequest?: ((request: RelayRequest) => Promise<Response | undefined>) | undefined;
+  canOpenSocket?: (() => boolean) | undefined;
   sendFrame: (plaintextFrame: Uint8Array) => Promise<void> | void;
 }) => {
   /** @type {Map<number, { kind: 'http', abort: AbortController, body: { enqueue(payload: Uint8Array): void, close(): void, error(error: Error): void } | null, noBody: boolean } | { kind: 'ws', socket: WebSocket, opened: boolean }>} */
@@ -259,13 +278,15 @@ export const createTunnelHost = ({ connectionId, getLocalPort, sendFrame, getBuf
   ): Promise<void> => {
     let response: Response;
     try {
+      const headers = buildRequestHeaders(request.headers, loopbackOrigin);
+      if (request.acceptGzip === true) headers['accept-encoding'] = 'identity';
       const init: RequestInit & { duplex?: 'half' } = {
         method,
-        headers: buildRequestHeaders(request.headers, loopbackOrigin),
+        headers,
         signal: stream.abort.signal,
         ...(body ? { body, duplex: 'half' } : {}),
       };
-      response = await fetch(url, init);
+      response = await handleRequest?.({ connectionId, path: request.path, method, init }) ?? await fetch(url, init);
     } catch (error) {
       if (streams.get(streamId) === stream) {
         dropStream(streamId);
@@ -279,12 +300,15 @@ export const createTunnelHost = ({ connectionId, getLocalPort, sendFrame, getBuf
       if (STRIPPED_RESPONSE_HEADERS.has(name)) continue;
       responseHeaders[name] = value;
     }
+    const gzip = response.body !== null && request.acceptGzip === true && canCompressResponse(request.path, response);
     await sendJson(TunnelFrameType.HttpResponse, streamId, { status: response.status, headers: responseHeaders,
+      ...(gzip ? { bodyEncoding: 'gzip' } : {}),
       ...(stream.responseCredit === undefined ? {} : { flowControl: true }) });
 
     try {
-      if (response.body) {
-        for await (const chunk of response.body) {
+      const responseBody = gzip ? response.body?.pipeThrough(new CompressionStream('gzip'), { signal: stream.abort.signal }) : response.body;
+      if (responseBody) {
+        for await (const chunk of responseBody) {
           if (closed || stream.abort.signal.aborted) return;
           const bytes = chunk instanceof Uint8Array ? chunk : new Uint8Array(chunk);
           let offset = 0;
@@ -647,6 +671,7 @@ export const createTunnelHost = ({ connectionId, getLocalPort, sendFrame, getBuf
         abortLocalStream(frame.streamId, 'aborted by client');
         return;
       case TunnelFrameType.WsOpen:
+        if (canOpenSocket && !canOpenSocket()) { await sendAbort(frame.streamId, 'Device authorization required'); return; }
         handleWsOpen(frame.streamId, frame.payload);
         return;
       case TunnelFrameType.WsClose:

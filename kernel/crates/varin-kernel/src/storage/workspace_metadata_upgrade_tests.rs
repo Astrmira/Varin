@@ -2,12 +2,6 @@ use super::*;
 
 #[test]
 fn workspace_metadata_storage_upgrade_keeps_old_pin_and_collects_new_leaves() {
-    for format in ["22", "23"] {
-        upgrade_detached_filesystem_pin(format);
-    }
-}
-
-fn upgrade_detached_filesystem_pin(format: &str) {
     let directory = std::env::temp_dir().join(format!("varin-metadata-upgrade-{}", Uuid::new_v4()));
     let mut original = Storage::open(&directory, "host").unwrap();
     let path = ["inodes".into(), Uuid::new_v4().to_string()];
@@ -60,24 +54,16 @@ fn upgrade_detached_filesystem_pin(format: &str) {
         [serde_json::to_string(&published).unwrap()],
     ).unwrap();
     // Freeze a catalog whose source branch was removed before the upgrade.
-    original.conn.execute_batch("BEGIN IMMEDIATE; DROP TABLE workspace_metadata_roots").unwrap();
+    original.conn.execute_batch("BEGIN IMMEDIATE; DROP TABLE workspace_metadata_roots; DROP TABLE workspace_file_metadata").unwrap();
     let mut digest = Sha256::new();
     digest.update(CATALOG_SCHEMA.as_bytes());
-    let user_version = if format == "22" {
-        original.conn.execute_batch("DROP TABLE workspace_file_metadata").unwrap();
-        LEGACY_CATALOG_USER_VERSION
-    } else {
-        digest.update(b"\n");
-        digest.update(WORKSPACE_METADATA_SCHEMA.as_bytes());
-        TYPED_METADATA_USER_VERSION
-    };
     let fingerprint = format!("sha256-{}", hex::encode(digest.finalize()));
     original.conn.execute(
         "UPDATE metadata SET value = CASE key WHEN 'format_version' THEN ?1 ELSE ?2 END
          WHERE key IN ('format_version', 'schema_fingerprint')",
-        params![format, fingerprint],
+        params!["22", fingerprint],
     ).unwrap();
-    original.conn.pragma_update(None, "user_version", user_version).unwrap();
+    original.conn.pragma_update(None, "user_version", LEGACY_CATALOG_USER_VERSION).unwrap();
     original.conn.execute_batch("COMMIT").unwrap();
     drop(original);
 

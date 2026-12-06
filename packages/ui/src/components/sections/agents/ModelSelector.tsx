@@ -7,6 +7,7 @@ import {
 } from '@/components/ui/dropdown-menu';
 import { MobileOverlayPanel } from '@/components/ui/MobileOverlayPanel';
 import { ModelLogo } from '@/components/ui/ModelLogo';
+import { ProviderLogo } from '@/components/ui/ProviderLogo';
 import { Icon } from '@/components/icon/Icon';
 import { SwapText } from '@/components/motion/SwapText';
 import { useModelLists } from '@/hooks/useModelLists';
@@ -233,6 +234,8 @@ export const ModelSelector: React.FC<ModelSelectorProps> = ({
     </>;
 
     if (isActuallyMobile) {
+        const composer = variant === 'composer';
+        const provider = providers.find(entry => entry.id === effectiveProviderId);
         return (
             <>
                 <button
@@ -243,22 +246,24 @@ export const ModelSelector: React.FC<ModelSelectorProps> = ({
                         if (event.pointerType === 'touch') event.preventDefault();
                     }}
                     disabled={triggerDisabled}
-                    title={isUnavailable ? `${providerError} · ${t('settings.harness.retry')}` : undefined}
+                    aria-label={composer ? `${t('settings.agents.modelSelector.title')} · ${triggerLabel}` : undefined}
+                    title={isUnavailable ? `${providerError} · ${t('settings.harness.retry')}` : composer ? triggerLabel : undefined}
                     className={cn(
                         variant === 'composer'
-                            ? 'flex h-8 min-w-0 max-w-full items-center gap-1.5 overflow-hidden px-1 typography-meta text-foreground transition-opacity hover:opacity-70'
+                            ? 'composer-icon-trigger'
                             : dropdownTriggerVariants(),
                         variant === 'field' && 'w-full',
                         className,
                     )}
                 >
-                    <div className="flex min-w-0 items-center gap-2">
+                    {composer ? isUnavailable ? <Icon name="error-warning" className="size-4 text-destructive" />
+                        : <ProviderLogo providerId={provider?.logoId ?? effectiveProviderId} alt="" className="size-4" /> : <div className="flex min-w-0 items-center gap-2">
                         {!isReady ? catalogStatus : effectiveProviderId ? modelLogo : (
                             <Icon name="pencil-ai" className="h-3 w-3 text-muted-foreground" />
                         )}
                         {isReady ? <span className="typography-meta font-medium text-foreground truncate">{triggerLabel}</span> : null}
-                    </div>
-                    {variant !== 'composer' ? <Icon name="arrow-down-s" className="h-3 w-3 flex-shrink-0 text-muted-foreground" /> : null}
+                    </div>}
+                    {!composer ? <Icon name="arrow-down-s" className="h-3 w-3 flex-shrink-0 text-muted-foreground" /> : null}
                 </button>
                 <MobileOverlayPanel
                     open={isReady && pickerOpen}

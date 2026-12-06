@@ -10,6 +10,7 @@ import { fetchWebSettings, updateDesktopSettings } from '@/lib/persistence';
 import { setDirectoryShowHidden, useDirectoryShowHidden } from '@/lib/directoryShowHidden';
 import { useHarnessSettings } from '@/components/sections/harness/useHarnessSettings';
 import { Note, NumField, OptionCards, Page, PageHeader, Row, Section, Seg, Sw, useSettingsShell } from '@/components/sections/shared/kit';
+import { MobileSettingChoice } from '@/components/sections/shared/MobileSettingChoice';
 import { SettingsScopeLabel } from '@/components/sections/shared/SettingsScope';
 import { ChatSettingsPreview, type ChatPreviewScene } from '@/components/sections/varin/ChatSettingsPreview';
 import { PreviewLayout, ReadingArt } from './PreviewLayout';
@@ -56,10 +57,18 @@ export function ChatPage() {
   const showCustom = customWidth || widthPreset === 'custom';
   const applyWidth = (value: number) => { ui.setChatContentWidth(value); void updateDesktopSettings({ chatContentWidth: value }); };
   const sceneFor = (next: ChatPreviewScene) => ({ onFocusCapture: () => setScene(next), onPointerDownCapture: () => setScene(next) });
+  const repliesKey = 'settings.chatx.replies';
+  const repliesTitle = t(repliesKey);
+  const replyLayouts = [
+    { value: 'dialogue', label: t('settings.chatx.dialogue'), description: t('settings.chatx.dialogueHint'), art: <ReadingArt kind="dialogue" /> },
+    { value: 'live', label: t('settings.chatx.live'), description: t('settings.chatx.liveHint'), art: <ReadingArt kind="live" /> },
+    { value: 'sorted', label: t('settings.chatx.sorted'), description: t('settings.chatx.sortedHint'), art: <ReadingArt kind="sorted" /> },
+  ] as const;
+  const changeReplyLayout = (value: typeof s.chatRenderMode) => save('chatRenderMode', value, ui.setChatRenderMode);
 
   const form = <>
     <div {...sceneFor('conversation')}>
-      <Section title={t('settings.chatx.replies')} item="chat.render-mode" raw after={<div className="sk-panel" style={{ marginTop: 10 }}>
+      <Section title={shell.mobileLayout ? undefined : repliesTitle} item={shell.mobileLayout ? undefined : 'chat.render-mode'} raw={!shell.mobileLayout} after={<div className="sk-panel" style={{ marginTop: 10 }}>
         {s.chatRenderMode === 'dialogue' ? <Note inPanel>{t('settings.chatx.dialogueNote')}</Note> : null}
         {s.chatRenderMode === 'sorted' ? <Row label={t('settings.chat.activity')} item="chat.activity-display">
           <Seg value={s.activityRenderMode} label={t('settings.chat.activity')} onChange={value => save('activityRenderMode', value, ui.setActivityRenderMode)}
@@ -74,12 +83,8 @@ export function ChatPage() {
         <Row label={t('settings.chatx.expandEdits')}><Sw checked={s.showExpandedEditTools} label={t('settings.chatx.expandEdits')} onChange={value => save('showExpandedEditTools', value, ui.setShowExpandedEditTools)} /></Row>
         <Row label={t('settings.chatx.speed')} description={t('settings.chatx.speedHint')} item="chat.generation-speed"><Sw checked={s.showGenerationSpeed} label={t('settings.chatx.speed')} onChange={ui.setShowGenerationSpeed} /></Row>
       </div>}>
-        <OptionCards value={s.chatRenderMode} label={t('settings.chatx.replies')} onChange={value => save('chatRenderMode', value, ui.setChatRenderMode)}
-          options={[
-            { value: 'dialogue', label: t('settings.chatx.dialogue'), description: t('settings.chatx.dialogueHint'), art: <ReadingArt kind="dialogue" /> },
-            { value: 'live', label: t('settings.chatx.live'), description: t('settings.chatx.liveHint'), art: <ReadingArt kind="live" /> },
-            { value: 'sorted', label: t('settings.chatx.sorted'), description: t('settings.chatx.sortedHint'), art: <ReadingArt kind="sorted" /> },
-          ]} />
+        {shell.mobileLayout ? <MobileSettingChoice id="chat.render-mode" titleKey={repliesKey} value={s.chatRenderMode} options={replyLayouts} onChange={changeReplyLayout} />
+          : <OptionCards value={s.chatRenderMode} label={repliesTitle} onChange={changeReplyLayout} options={replyLayouts} />}
       </Section>
 
       <Section title={t('settings.chat.reading')} item="chat.message-appearance">

@@ -237,7 +237,7 @@ function App({ apis, bootView }: AppProps) {
   const enableMobileAppViewport = React.useMemo(() => isMobileAppRuntime(), []);
   const appReadyDispatchedRef = React.useRef(false);
   const embeddedSessionChat = React.useMemo<EmbeddedSessionChatConfig | null>(() => readEmbeddedSessionChatConfig(), []);
-  usePluginInstallLinks(!embeddedSessionChat);
+  usePluginInstallLinks(!embeddedSessionChat && catalogLoaded);
   const embeddedBackgroundWorkEnabled = !embeddedSessionChat || isEmbeddedVisible;
 
   React.useEffect(() => {

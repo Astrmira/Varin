@@ -98,7 +98,7 @@ export function personalizeAgentSystemPrompt(original: Record<string, string>, c
 export function applyAgentMemorySnapshot(original: Record<string, string>, snapshot: Pick<AgentMemorySnapshot, "revision" | "memories">): Record<string, string> {
   const sections = { ...original };
   for (const key of Object.keys(sections)) if (key.startsWith("agent_memory_")) delete sections[key];
-  if (snapshot.memories.length) sections.agent_memory_snapshot = `Persistent memory snapshot at revision ${snapshot.revision}. It contains the active entries at that revision. Higher-revision receipts replace or remove entries by ID; older receipts are historical.`;
+  if (snapshot.memories.length) sections.agent_memory_snapshot = `Notes kept across conversations in this scope, saved by the user or by earlier conversations: their preferences, facts about their work and how they like things done. They apply here as well; what the user says in this conversation takes precedence. This snapshot is revision ${snapshot.revision}: memory changes with a higher revision replace or remove notes by ID, and earlier ones are already reflected here.`;
   for (const kind of ["global", "project", "thread"] as const) {
     const notes = snapshot.memories.filter(note => note.scope.kind === kind);
     if (notes.length) sections[`agent_memory_${kind}`] = notes.map(note => `- [${note.id}] ${note.content}`).join("\n");

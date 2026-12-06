@@ -371,17 +371,6 @@ const CATALOG_ENTRIES: readonly SettingsCatalogEntry[] = [
       keywords: ['compaction', 'context', 'recovery', 'stalled request', 'retry', 'preparationWaterline', 'reserve', 'replacement', '压缩', '准备', '替换', '预留', '水位'] },
   },
   {
-    id: 'harness.context.compactionRecovery', category: 'harness', owner: 'agent-settings', writable: false, apply: 'unsupported',
-    fields: [
-      { path: 'harness.context.compactionRecovery.enabled', kind: 'boolean', scope: 'user', default: DEFAULT_HARNESS_SETTINGS.context.compactionRecovery.enabled },
-      { path: 'harness.context.compactionRecovery.streamIdleMs', kind: 'number', scope: 'user', min: 1, max: 2147483647, integer: true, unit: 'ms', default: DEFAULT_HARNESS_SETTINGS.context.compactionRecovery.streamIdleMs },
-      { path: 'harness.context.compactionRecovery.responseWaitMs', kind: 'number', scope: 'user', min: 1, max: 2147483647, integer: true, unit: 'ms', default: DEFAULT_HARNESS_SETTINGS.context.compactionRecovery.responseWaitMs },
-      { path: 'harness.context.compactionRecovery.maxRetries', kind: 'number', scope: 'user', min: 0, integer: true, default: DEFAULT_HARNESS_SETTINGS.context.compactionRecovery.maxRetries },
-    ],
-    helpRef: 'Legacy saved values are preserved for inspection. The current native ContextJob recovery does not consume these preferences; changing them would not affect execution.',
-    ui: { page: 'harness-context', titleKey: 'settings.page.harness.context.recovery.title', keywords: ['recovery', 'stall', 'timeout', 'retry', 'unsupported', '恢复', '重试'] },
-  },
-  {
     id: 'harness.compaction', category: 'harness', owner: 'agent-settings',
     fields: [
       { path: 'compaction.enabled', kind: 'boolean', scope: 'user-or-project', default: true,
@@ -492,24 +481,6 @@ const CATALOG_ENTRIES: readonly SettingsCatalogEntry[] = [
     apply: 'next-run',
     ui: { page: 'harness-web', titleKey: 'settings.page.harness.web.domains.title',
       keywords: ['domain', 'allow', 'block'] },
-  },
-  {
-    id: 'harness.dispatch', category: 'harness', owner: 'agent-settings', writable: false,
-    field: { path: 'harness.dispatch', kind: 'json', scope: 'user-or-project',
-      note: 'Legacy {concurrency, askBefore} preferences. The current native dispatch owner does not consume these settings.' },
-    apply: 'unsupported',
-    helpRef: 'Saved values are preserved for inspection; this legacy configuration does not limit native dispatch concurrency or create approval gates.',
-    ui: { page: 'harness-tools', titleKey: 'settings.page.harness.section.tools',
-      keywords: ['concurrency', 'dispatch', 'ask before', 'child'] },
-  },
-  {
-    id: 'harness.worktree', category: 'harness', owner: 'agent-settings', writable: false,
-    field: { path: 'harness.worktree', kind: 'json', scope: 'user-or-project',
-      note: 'Legacy {setup, setupTimeoutMs, copyIgnored, shareDependencies, reclaimIdle, budget} preferences. The current source/materialization owner does not consume them.' },
-    apply: 'unsupported',
-    helpRef: 'Saved worktree preferences remain inspectable. They do not execute setup commands, copy ignored files, share dependencies or enforce budgets in the current native source pipeline.',
-    ui: { page: 'projects', titleKey: 'settings.projects.page.section.worktree',
-      keywords: ['worktree', 'setup commands', 'bootstrap'] },
   },
   {
     id: 'harness.knowledge.retention', category: 'harness', owner: 'agent-settings',
@@ -893,15 +864,6 @@ const CATALOG_ENTRIES: readonly SettingsCatalogEntry[] = [
       keywords: ['changed files', 'turns'] },
   },
   {
-    id: 'chat.server-permission-auto-accept', category: 'chat', owner: 'app', writable: false,
-    field: { path: 'serverPermissionAutoAcceptEnabled', kind: 'boolean', note: 'Legacy saved preference only. No current execution owner consumes this flag; it cannot approve tool operations.' },
-    apply: 'unsupported',
-    helpRef: 'This preexisting compatibility field has no operating approval feature. Saved values are retained but not writable through the catalog.',
-    ui: { page: 'chat', titleKey: 'settings.varin.visual.field.serverPermissionAutoAccept',
-      descriptionKey: 'settings.varin.visual.field.serverPermissionAutoAcceptTooltip',
-      keywords: ['permission', 'permissions', 'auto accept', 'approve', 'unattended', 'backend'] },
-  },
-  {
     id: 'chat.dotfiles', category: 'chat', owner: 'app',
     field: { path: 'directoryShowHidden', kind: 'boolean' },
     apply: 'immediate',
@@ -1277,23 +1239,6 @@ const CATALOG_ENTRIES: readonly SettingsCatalogEntry[] = [
     actionRef: { domain: 'service:projects', verbs: ['set-icon'] },
     ui: { page: 'projects', titleKey: 'settings.projects.page.field.projectIcon',
       keywords: ['icon', 'favicon', 'upload', 'project metadata'] },
-  },
-  {
-    id: 'projects.worktree', category: 'projects', owner: 'app', writable: false,
-    field: { path: 'autoCreateWorktree', kind: 'boolean',
-      note: 'Legacy stored preference only. No current session-creation owner consumes this flag; it does not create worktrees.' },
-    apply: 'unsupported',
-    ui: { page: 'projects', titleKey: 'settings.projects.page.section.worktree',
-      keywords: ['worktree', 'branch', 'repository'] },
-  },
-  {
-    id: 'projects.worktree.setup.wait', category: 'projects', owner: 'agent-settings', writable: false,
-    field: { path: 'harness.worktree.setupTimeoutMs', kind: 'number', scope: 'user-or-project',
-      min: 0, integer: true, unit: 'ms',
-      note: 'Legacy saved setup wait time. The current native source pipeline does not run setup commands from this preference.' },
-    apply: 'unsupported',
-    ui: { page: 'projects', titleKey: 'settings.varin.worktrees.setup.waitForCommands',
-      keywords: ['worktree', 'setup commands', 'bootstrap', 'wait'] },
   },
   {
     id: 'projects.actions', category: 'projects', owner: 'action',

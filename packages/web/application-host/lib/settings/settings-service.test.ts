@@ -220,12 +220,12 @@ describe("settings service catalog search", () => {
     const search = await service.search(caller, { id: "harness.document-reading" });
     assert.equal(search.total, 1);
     assert.equal(search.items[0]?.writable, true);
-    assert.deepEqual(search.items[0]?.paths, ["harness.documentReading.doclingCommand", "harness.documentReading.tesseractCommand", "harness.documentReading.ocrLanguage"]);
+    assert.deepEqual(search.items[0]?.paths, ["harness.documentReading.doclingCommand", "harness.documentReading.tesseractCommand", "harness.documentReading.ocrLanguage", "harness.documentReading.officeEngine"]);
 
     const read = await service.read(caller, { id: "harness.document-reading" });
     assert.equal(read.fields?.[0]?.isSet, false);
     assert.deepEqual(Object.fromEntries(read.fields!.map(field => [field.path.split('.').at(-1), field.effective?.value])), {
-      doclingCommand: "docling", tesseractCommand: "tesseract", ocrLanguage: "eng",
+      doclingCommand: "docling", tesseractCommand: "tesseract", ocrLanguage: "eng", officeEngine: "auto",
     });
     assert.ok(read.fields?.every(field => field.effective?.source === 'default'));
   });
@@ -241,7 +241,7 @@ describe("settings service catalog search", () => {
     assert.equal(read.fields?.[0]?.isSet, false);
     assert.ok(read.fields?.every(field => field.effective?.source === 'default'));
     assert.deepEqual(Object.fromEntries(read.fields!.map(field => [field.path.split('.').at(-1), field.effective?.value])), {
-      doclingCommand: "docling", tesseractCommand: "tesseract", ocrLanguage: "eng",
+      doclingCommand: "docling", tesseractCommand: "tesseract", ocrLanguage: "eng", officeEngine: "auto",
     });
   });
 
@@ -823,13 +823,4 @@ describe('compound original item identity', () => {
     const result = await service.update(caller, { id: 'appearance.time-format', set: { timeFormatPreference: '24h' } });
     assert.equal(result.status, 'failed'); assert.equal(writes, 1); assert.equal(result.revision, 'newer');
   });
-});
-
-it('keeps unsupported legacy recovery saved values readable without claiming an active write capability', async () => {
-  const { service } = fixture({ pi: { global: { harness: { context: { compactionRecovery: { enabled: true, maxRetries: 4 } } } } } });
-  const read = await service.read(caller, { id: 'harness.context.compactionRecovery' });
-  assert.equal(read.entry.writable, false);
-  assert.equal(read.entry.apply, 'unsupported');
-  assert.equal(read.fields?.find(field => field.path.endsWith('.maxRetries'))?.layers?.global, 4);
-  await assert.rejects(service.update(caller, { id: 'harness.context.compactionRecovery', set: { 'harness.context.compactionRecovery': { enabled: false } } }), /read-only/);
 });

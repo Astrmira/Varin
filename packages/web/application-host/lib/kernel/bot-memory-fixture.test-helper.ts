@@ -30,7 +30,7 @@ export function bindFixtureMemory(kernel: KernelClient, runtime: AgentRuntimeCli
     readHistorySource: async (botId, span) => (await history.read(botId, span)).text });
   const knowledge = createKnowledgeContextRuntime({ getStore: store, getUserStore: () => store('user'),
     getThreadStore: id => store(threadScopeId(id)),
-    recallForThread: async ({ threadId, query }) => memory.search(await ownerForThread(threadId), query, 8, { threadId, includeShared: true }) });
+    recallForThread: async ({ threadId, input }) => memory.search(await ownerForThread(threadId), input, 8, { threadId, includeShared: true }) });
   kernel.setMemoryOwner(createMemoryOwner({ ...context,
     bot: createBotMemoryOwner({ runtime, history, memory, prepareContext: context.prepareContext, knowledge: knowledge.knowledgeForThread }) }));
   return async () => { for (const pending of stores.values()) await (await pending).close(); };

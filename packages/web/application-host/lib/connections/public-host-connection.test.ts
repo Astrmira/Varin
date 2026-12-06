@@ -26,7 +26,7 @@ let authDataDir: string | undefined;
 afterAll(async () => { vi.unstubAllEnvs(); if (authDataDir) await rm(authDataDir, { recursive: true, force: true }); });
 afterEach(async () => { for (const close of cleanup.splice(0).reverse()) await close(); });
 
-async function fixture(password?: string) {
+async function fixture(password?: string, username?: string) {
   const directory = await mkdtemp(join(tmpdir(), 'varin-public-host-'));
   cleanup.push(() => rm(directory, { recursive: true, force: true }));
   const principals = createPrincipalStore(join(directory, 'principals.json'));
@@ -35,7 +35,7 @@ async function fixture(password?: string) {
   const pairing = createClientPairingRuntime({ crypto, storePath: join(directory, 'pairing.json'), principals, remoteClientAuthRuntime: clients });
   vi.stubEnv('VARIN_DATA_DIR', authDataDir ??= await mkdtemp(join(tmpdir(), 'varin-public-host-auth-')));
   const { createUiAuth } = await import('../ui-auth/ui-auth.js');
-  const ui = createUiAuth({ ...(password ? { password } : {}), principals, clientAuthController: clients, getServerId: async () => hostId });
+  const ui = createUiAuth({ password, username, principals, clientAuthController: clients, getServerId: async () => hostId });
   cleanup.push(ui.dispose);
   const sourceRequest = vi.fn(async () => ({ tools: [], grantCapabilities: [], clientCapabilities: [], unavailable: [] }));
   const sourceOwner = createManagedSourceService({ hostId,
@@ -50,6 +50,7 @@ async function fixture(password?: string) {
     getHealthSnapshot: () => ({ ready: true }) });
   registerAuthAndAccessRoutes(app, { express, uiAuthController: ui, clientPairingRuntime: pairing, remoteClientAuthRuntime: clients,
     tunnelAuthController: { classifyRequestScope: () => 'tunnel' }, getServerId: async () => hostId,
+    getDirectCandidateUrls: () => ['http://192.168.0.4:57123'],
     getExternalAccessOrigin: () => origin, readSettingsFromDisk: async () => ({}), normalizeTunnelSessionTtlMs: () => 1000 });
   registerManagedRemoteRoutes(app, { service, requireAuth: ui.requireAuth, resolveAuthContext: ui.resolveAuthContext });
   app.use((error: Error, _req: express.Request, res: express.Response, _next: express.NextFunction) => res.status(500).json({ error: error.message }));
@@ -162,4 +163,45 @@ it('keeps native password login on the same guarded address and issues the origi
   expect(session.status).toBe(200);
   expect(await session.json()).toMatchObject({ authenticated: true });
   expect((await f.clients.listClients())[0]?.clientKind).toBe('desktop');
+});
+
+it('signs in from a mobile WebView origin and uses the same revocable device on the public listener', async () => {
+  const f = await fixture('test-password', 'personal');
+  const mobileOrigin = { Origin: 'https://localhost' };
+  const session = `${origin}/auth/session`;
+  const locked = await f.wire(session, { headers: mobileOrigin });
+  expect(locked.status).toBe(401);
+  expect(await locked.json()).toMatchObject({ usernameRequired: true });
+  const signedIn = await f.wire(session, {
+    method: 'POST', headers: { ...mobileOrigin, 'Content-Type': 'application/json' },
+    body: JSON.stringify({ password: 'test-password', username: 'personal', issueClientToken: true, clientKind: 'mobile' }),
+  });
+  expect(signedIn.status).toBe(200);
+  expect(signedIn.headers.get('set-cookie')).toBeNull();
+  const { clientToken, client } = await signedIn.json() as { clientToken: string; client: { id: string } };
+  const headers = { ...mobileOrigin, Authorization: `Bearer ${clientToken}` };
+  expect((await f.wire(`${origin}${base}/identity`, { headers })).status).toBe(200);
+  await f.clients.revokeClient(client.id);
+  expect((await f.wire(session, { headers })).status).toBe(401);
+});
+
+it('keeps a LAN-only device invitation free of the configured public origin', async () => {
+  const f = await fixture('test-password');
+  const login = await f.request('/auth/session', {
+    method: 'POST', headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ password: 'test-password' }),
+  });
+  expect(login.status).toBe(200);
+  const cookie = login.headers.get('set-cookie')?.split(';')[0];
+  expect(cookie).toBeTruthy();
+  const invitation = await f.request('/api/client-auth/pairing/sessions', {
+    method: 'POST', headers: { 'Content-Type': 'application/json', Cookie: cookie! },
+    body: JSON.stringify({ scope: 'lan', includeDirect: true, includeLanCandidates: true }),
+  });
+  expect(invitation.status).toBe(201);
+  const { server } = await invitation.json() as { server: unknown };
+  expect(server).toMatchObject({
+    serverId: hostId,
+    candidates: [{ type: 'lan', url: 'http://192.168.0.4:57123' }],
+  });
 });

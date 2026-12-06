@@ -28,7 +28,6 @@ describe('settings owner action contracts', () => {
     accept('harness.agents', { researcher: agent }); expect(parseHarnessAgent(agent)).toEqual(agent);
     const context = getSettingsCatalogEntry('harness.context')!;
     expect(context.fields?.map(field => field.path)).toEqual(['harness.context.backgroundPreparation', 'harness.context.preparationWaterline']);
-    expect(getSettingsCatalogEntry('harness.context.compactionRecovery')).toMatchObject({ writable: false, apply: 'unsupported' });
     const retry = { maxRetries: 4, rules: [{ field: 'status', match: 'exact', pattern: '429', action: 'retry' }] };
     accept('retry', retry); expect(parseModelRetrySettings(retry).maxRetries).toBe(4);
     const overrides = { 'p/m': { reserveRatio: 0.2, keepRecentTokens: 0 } };

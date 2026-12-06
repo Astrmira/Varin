@@ -16,7 +16,6 @@ import { threadMaterialScope } from './material-storage.js';
 import type { ToolExecutionReceipt } from './tool-bridge.js';
 import { webOutput } from './web-runtime.js';
 import { createToolFamilySettings } from './tool-family-settings.js';
-import { extendToolConfiguration } from './extension-tool-owner.js';
 import { isOoxmlFileType } from '../office/formats.js';
 import { OFFICE_FAMILIES, type OfficeFileType } from '@varin/protocol';
 import { officeChangeSummary, officeComparison } from '../office/projection.js';
@@ -97,17 +96,17 @@ export function createOfficeRuntime(options: {
               : null;
             if (source?.fileObservation && !legacy) openFile = await observeOfficeOpenFile(source.sourceUrl);
             const base = request.action === 'create' ? request.base : undefined;
-            const loaded = base ? await options.reader.load(base, await materialContext(invocation, call.signal), sources) : null;
+            const extension = request.path.split('.').at(-1)!.toLowerCase();
+            const output = !editing && isOoxmlFileType(extension) ? extension : undefined;
+            if (!editing && !output) throw new Error('Choose an editable OOXML extension for the new file');
+            const loaded = base && output ? await options.reader.loadBase(base, await materialContext(invocation, call.signal), sources, output) : undefined;
             const original = source?.source ?? loaded!.bytes;
             const document = loaded?.package ?? new OfficePackage(original);
-            if (base?.expectedRevision && base.expectedRevision !== document.revision) throw new Error('The base document changed after it was read. Read the current revision before creating the copy.');
             const expected = editing ? request.expectedRevision : undefined;
             if (expected && document.revision !== expected) return receipt({ status: 'conflict', path: request.path, revision: document.revision, message: 'The document changed after it was read. Read the current revision before editing.' },
               { status: 'conflict', path: request.path, revision: document.revision, operationId: invocation.operationId, executorStopped: true, fileJournal: true });
             if (editing) request.expectedRevision = document.revision;
-            const extension = request.path.split('.').at(-1)!.toLowerCase() as OfficeFileType;
-            if (!editing && !isOoxmlFileType(extension)) throw new Error('Choose an editable OOXML extension for the new file');
-            format = editing ? document.fileType : extension;
+            format = output ?? document.fileType;
             const before = legacy ? undefined : officeComparison(document);
             const signed = document.features().includes('digital signatures');
             const edits = request.edits ?? [];
@@ -120,12 +119,15 @@ export function createOfficeRuntime(options: {
             const { editOfficeCandidate } = await import('../office/edit-candidate.js');
             const edited = await editOfficeCandidate(document, original, edits, options.renderer, { revisionVerified: legacy || !!expected || observed || !!(base?.ref || base?.snapshotId || base?.expectedRevision), images,
               ...(author ? { author } : {}),
-              ...(!editing && isOoxmlFileType(format) ? { output: format } : {}) }, call.signal);
+              ...(output ? { output } : {}) }, call.signal);
             bytes = edited.bytes;
+            const conversion = loaded?.conversion;
+            const engine = edited.engine ?? (conversion && { name:conversion.engine, version:conversion.version });
             changes = { changedParts: edited.changedParts, requiresRecalculation: edited.requiresRecalculation,
               ...(before ? { ...officeChangeSummary(before, edited.document), invalidatedFormulas: edited.invalidatedFormulas, insertedAnchors: edited.insertedAnchors,
-                ...(edited.engine ? { engine:edited.engine } : {}),
-                ...(edited.removedMacros ? { removedMacros: true } : {}), ...(signed && (edited.changedParts.length || edited.engine) ? { invalidatedSignature: true } : {}) } : {}) };
+                ...(engine ? { engine } : {}),
+                ...(edited.removedMacros || conversion?.vba === 'omitted' ? { removedMacros: true } : {}),
+                ...(signed && (edited.changedParts.length || edited.engine) ? { invalidatedSignature: true } : {}) } : {}) };
           } else {
             const { createOfficeFile } = await import('../office/create.js');
             bytes = await createOfficeFile(request.content, async path => (await sources.readPath!(path, call.signal)).source, call.signal);
@@ -178,10 +180,5 @@ export function createOfficeRuntime(options: {
       }
     });
   };
-  return { capability, async prepareConfiguration(...args: Parameters<typeof settings.prepareConfiguration>) {
-    const configured = await settings.prepareConfiguration(...args);
-    return extendToolConfiguration(configured, (descriptor, original) => configured(descriptor, original), descriptor =>
-      ['varin.office.read', 'varin.office.render'].includes(descriptor.id)
-      || descriptor.version === 1 && ['varin.office.write','varin.office.export'].includes(descriptor.id) ? false : undefined);
-  } };
+  return { capability, prepareConfiguration: settings.prepareConfiguration };
 }

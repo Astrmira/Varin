@@ -338,6 +338,22 @@ fn insert_execution(
 }
 
 #[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub(super) enum DispatchThreadRole {
+    Main,
+    Worker,
+}
+
+impl DispatchThreadRole {
+    pub(super) fn as_str(&self) -> &'static str {
+        match self {
+            Self::Main => "main",
+            Self::Worker => "worker",
+        }
+    }
+}
+
+#[derive(Debug, Clone, Serialize)]
 pub struct DelegatedExecutionView {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub avatar: Option<String>,
@@ -354,6 +370,8 @@ pub struct DelegatedExecutionView {
     pub child_branch_id: String,
     pub project_id: Option<String>,
     pub trigger: DelegatedTrigger,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    dispatch_thread_role: Option<DispatchThreadRole>,
     pub input: Value,
     pub input_prepared: bool,
     pub configuration: Value,
@@ -378,6 +396,7 @@ pub struct DelegatedExecutionRead {
     agent_id: String,
     relation: ChildRelation,
     execution: DelegatedExecution,
+    dispatch_thread_role: Option<DispatchThreadRole>,
     content: crate::content::ContentStore,
     _publication: crate::content::ContentPublication,
 }
@@ -437,6 +456,7 @@ impl DelegatedExecutionRead {
             )?,
             launch: execution.launch.load_child_intent(&self.content)?,
             trigger: execution.trigger,
+            dispatch_thread_role: self.dispatch_thread_role,
             policy_target: execution.policy_target.load(&self.content)?,
             source_basis,
             source,
@@ -539,13 +559,35 @@ impl Catalog {
         execution: DelegatedExecution,
     ) -> Result<DelegatedExecutionRead> {
         let publication = self.content.begin_read();
+        let relation = relation(&self.db, &execution.child_operation_id)?;
+        let dispatch_thread_role = self.pending_dispatch_role(&execution, &relation.parent_thread_id)?;
         Ok(DelegatedExecutionRead {
             agent_id: self.db.query_row("SELECT agent_code FROM threads WHERE id=(SELECT child_thread_id FROM child_tasks WHERE id=?1)",[&execution.child_operation_id],|r|r.get(0))?,
-            relation: relation(&self.db, &execution.child_operation_id)?,
+            relation,
             execution,
+            dispatch_thread_role,
             content: self.content.clone(),
             _publication: publication,
         })
+    }
+    pub(super) fn pending_dispatch_role(
+        &self,
+        execution: &DelegatedExecution,
+        parent_thread_id: &str,
+    ) -> Result<Option<DispatchThreadRole>> {
+        if !matches!(execution.trigger, DelegatedTrigger::Dispatch)
+            || execution.receipt.is_some()
+            || execution.report.is_some()
+        {
+            return Ok(None);
+        }
+        // The child stays in its Bot's execution scope. Its prompt and session role
+        // depend on who dispatched it directly, not on that inherited ownership.
+        Ok(Some(if self.direct_bot_for_thread(parent_thread_id)?.is_some() {
+            DispatchThreadRole::Main
+        } else {
+            DispatchThreadRole::Worker
+        }))
     }
     pub fn execution_task(&self, id: &str) -> Result<ChildTask> {
         execution_task(&self.db, id)

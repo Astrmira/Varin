@@ -112,8 +112,9 @@ export function collectResourceClosure(serverDir, ts, basename = 'resource-node'
             const asset = path.join(serverDir, target);
             // Kernel release assets are staged separately under packages/web/kernel.
             if (target.startsWith('../kernel/')) { /* packaged with the kernel */ }
-            else if (basename === 'computer-node' && filename === 'lib/computer/driver-host.js' &&
-              (target === 'computer-driver' || target === '../../computer-driver')) { /* target driver staged separately */ }
+            else if (filename === 'lib/computer/driver-host.js' &&
+              (basename === 'computer-node' || basename === 'resource-node') &&
+              (target === 'computer-driver' || target === '../../computer-driver')) { /* each role stages its driver assets below */ }
             else if (target.startsWith('..') || !fs.existsSync(asset)) throw new Error(`Unshippable node asset: ${filename} -> ${relative}`);
             else if (/\.[cm]?js$/.test(target)) visit(target);
             else assetFiles.add(target);

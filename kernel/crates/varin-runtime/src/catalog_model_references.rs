@@ -3,6 +3,90 @@
 use super::*;
 use serde::Deserialize;
 
+fn file_receipt<'a>(value: &'a Value, tool: Option<&str>) -> Option<&'a Value> {
+    let is_file = |name| matches!(name, "file_read" | "file_write" | "file_edit");
+    match tool {
+        Some(name) if is_file(name) => Some(value),
+        Some("tool_invoke") | None if value["name"].as_str().is_some_and(is_file) => value.get("result"),
+        None => Some(value),
+        _ => None,
+    }
+}
+
+fn file_reference_ids(result: &Value) -> impl DoubleEndedIterator<Item = u64> + '_ {
+    // Native batch reads expose one observation per successful member.
+    std::iter::once(result)
+        .chain(result["files"].as_array().into_iter().flatten().filter_map(|entry| entry.get("result")))
+        .filter_map(|entry| match parse(entry["ref"].as_str()?).ok()? {
+            (ReferenceKind::File, number) => Some(number),
+            _ => None,
+        })
+}
+
+pub(super) fn record_file_observations(
+    tx: &Transaction<'_>,
+    history: &str,
+    run: &str,
+    tool: &str,
+    completion: &crate::execution::ToolCompletion,
+) -> Result<()> {
+    let crate::execution::ToolCompletion::Result { outcome: Outcome::Succeeded, content, .. } = completion else {
+        return Ok(());
+    };
+    let Some(result) = content.model_data.as_ref().and_then(|data| file_receipt(data, Some(tool))) else {
+        return Ok(());
+    };
+    for number in file_reference_ids(result) {
+        let number = sql_number(number)?;
+        let target: Option<String> = tx.query_row(
+            "SELECT m.target FROM model_references m JOIN model_reference_holders h ON h.reference_id=m.id
+             WHERE m.id=?1 AND m.kind='file' AND h.holder=?2", params![number, run], |r| r.get(0),
+        ).optional()?;
+        let Some(target) = target else { continue };
+        let target: Value = serde_json::from_str(&target)?;
+        if target["kind"] == "observation" {
+            let key = encode(&(&target["source"], &target["path"]))?;
+            tx.execute("INSERT INTO history_file_observations VALUES(?1,?2,?3)
+                ON CONFLICT(history_id,file_key) DO UPDATE SET reference_id=excluded.reference_id",
+                params![history, key, number])?;
+        }
+    }
+    Ok(())
+}
+
+pub struct FileObservationRead(FileObservationReadKind);
+enum FileObservationReadKind {
+    Current(Option<Value>),
+    Legacy {
+        receipts: Vec<String>,
+        targets: std::collections::HashMap<u64, String>,
+        content: crate::content::ContentStore,
+        _publication: crate::content::ContentPublication,
+    },
+}
+impl FileObservationRead {
+    /// Historic content I/O runs outside the Catalog owner.
+    pub fn load(self) -> Result<Option<Value>> {
+        let (receipts, targets, content, _publication) = match self.0 {
+            FileObservationReadKind::Current(value) => return Ok(value),
+            FileObservationReadKind::Legacy { receipts, targets, content, _publication } =>
+                (receipts, targets, content, _publication),
+        };
+        for receipt in receipts {
+            let (item, _) = content.load_stored_history_payload(&serde_json::from_str(&receipt)?, &|| false)?;
+            let Some(result) = item.pointer("/content/result/completion")
+                .filter(|result| result["outcome"] == "succeeded")
+                .and_then(|result| result.pointer("/content/model_data"))
+                .and_then(|result| file_receipt(result, None)) else { continue };
+            let target = file_reference_ids(result).rev().find_map(|number| targets.get(&number));
+            if let Some(target) = target {
+                return Ok(Some(serde_json::from_str(target)?));
+            }
+        }
+        Ok(None)
+    }
+}
+
 #[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(rename_all = "snake_case")]
 pub enum ReferenceKind {
@@ -274,123 +358,9 @@ pub(super) fn admit_external_turn(
 }
 // A published index is indivisible: a missing space row or table must never be
 // interpreted as permission to allocate a replacement namespace.
-fn existing_index(db: &Connection) -> Result<bool> {
-    let (objects, tables): (i64, i64) = db.query_row(
-        "SELECT count(*),coalesce(sum(type='table'),0) FROM sqlite_master WHERE name IN (
-            'model_reference_space','model_references','model_reference_holders',
-            'model_agents','model_executions','model_bound_targets','model_execution_aliases')",
-        [],
-        |row| Ok((row.get(0)?, row.get(1)?)),
-    )?;
-    if objects == 0 {
-        let residual_lookup: bool = db.query_row(
-            "SELECT EXISTS(SELECT 1 FROM sqlite_master WHERE name='model_reference_holder_lookup')",
-            [],
-            |row| row.get(0),
-        )?;
-        if residual_lookup {
-            return Err(RuntimeError::Invalid(
-                "incomplete model reference schema; data was preserved".into(),
-            ));
-        }
-        return Ok(false);
-    }
-    if objects != 7 || tables != 7 {
-        return Err(RuntimeError::Invalid(
-            "incomplete model reference schema; data was preserved".into(),
-        ));
-    }
-    check_format(db)?;
-    Ok(true)
-}
 
-fn external_index_columns(db: &Connection) -> Result<usize> {
-    let columns: Vec<String> = db
-        .prepare("PRAGMA table_info(external_items)")?
-        .query_map([], |row| row.get(1))?
-        .collect::<std::result::Result<_, _>>()?;
-    Ok(columns
-        .iter()
-        .filter(|name| matches!(name.as_str(), "kind" | "tool_status"))
-        .count())
-}
 
-/// Catalog 92 was published both with quote-only bodies and with the complete
-/// model-reference index. Only those two layouts are valid upgrade sources.
-pub(super) fn check_optional_format(db: &Connection) -> Result<()> {
-    if existing_index(db)? || external_index_columns(db)? == 0 {
-        return Ok(());
-    }
-    Err(RuntimeError::Invalid(
-        "incomplete model reference schema; data was preserved".into(),
-    ))
-}
 
-/// Upgrade only small original metadata, ordered by durable admission facts, never history bodies.
-pub(super) fn upgrade(db: &Connection) -> Result<()> {
-    // Preserve a compatible already-published index when merging independent Catalog
-    // generations. Never reset the reference space, execution numbers or high water.
-    if existing_index(db)? {
-        return Ok(());
-    }
-    let columns = external_index_columns(db)?;
-    if columns == 1 {
-        return Err(RuntimeError::Invalid(
-            "incomplete external model reference columns; data was preserved".into(),
-        ));
-    }
-    initialize(db)?;
-    // Earlier steps (notably 78 -> 79) use today's external initializer and may
-    // already have added both columns in this same transaction. Stored Catalog 92
-    // is checked more strictly by check_optional_format before opening a writer.
-    if columns == 0 {
-        db.execute_batch("ALTER TABLE external_items ADD COLUMN kind TEXT;ALTER TABLE external_items ADD COLUMN tool_status TEXT;")?;
-    }
-    let conversations: Vec<String> = db
-        .prepare("SELECT id FROM external_conversations ORDER BY rowid")?
-        .query_map([], |r| r.get(0))?
-        .collect::<std::result::Result<_, _>>()?;
-    for conversation in conversations {
-        admit_external_agent(db, &conversation)?;
-    }
-    // Native admissions use their original event cursor. External turns predate a
-    // per-turn event, so their own creation time (not the conversation's first event)
-    // orders them against external-child accepted_at_ms. Row order breaks same-tick
-    // ties deterministically. These are different Agent namespaces.
-    let admissions:Vec<(String,String)>=db.prepare("SELECT kind,id FROM (
-        SELECT 'delegated' AS kind,d.id AS id,coalesce((SELECT min(cursor) FROM events WHERE subject=d.id AND kind IN ('child.accepted','child.execution_accepted')),json_extract(d.body,'$.cursor'),0) AS admitted,0 AS tie,d.rowid AS position FROM delegated_executions d
-        UNION ALL SELECT 'native',r.id,coalesce((SELECT min(cursor) FROM events WHERE subject=r.id AND kind='run.accepted'),0),1,r.rowid FROM runs r JOIN branches b ON b.id=r.branch_id WHERE NOT EXISTS(SELECT 1 FROM delegated_executions d WHERE d.run_id=r.id) AND NOT EXISTS(SELECT 1 FROM context_jobs j WHERE j.run_id=r.id)
-        UNION ALL SELECT 'external_child',x.id,coalesce(json_extract(x.body,'$.accepted_at_ms'),0),2,x.rowid FROM external_children x WHERE json_extract(x.body,'$.message_kind') IS NOT 'inform'
-        UNION ALL SELECT 'external_turn',t.id,coalesce(json_extract(t.body,'$.createdAt'),0),3,t.rowid FROM external_turns t WHERE NOT EXISTS(SELECT 1 FROM external_children x WHERE json_extract(x.body,'$.turn_id')=t.id OR x.id=t.request_key)) ORDER BY admitted,tie,position")?.query_map([],|r|Ok((r.get(0)?,r.get(1)?)))?.collect::<std::result::Result<_,_>>()?;
-    for (kind, identity) in admissions {
-        match kind.as_str() {
-            "delegated" => {
-                let work = delegated::execution(db, &identity)?;
-                admit_delegated(db, &work)?;
-                if let Some(receipt) = work.receipt {
-                    bind_delegated_run(db, &identity, &receipt.run_id)?;
-                }
-            }
-            "native" => admit_native(db, &record(db, "runs", &identity)?)?,
-            "external_child" => {
-                admit_external_child(db, &record(db, "external_children", &identity)?)?
-            }
-            "external_turn" => {
-                let turn: Value = record(db, "external_turns", &identity)?;
-                admit_external_turn(
-                    db,
-                    turn["conversationId"].as_str().ok_or_else(|| {
-                        RuntimeError::Invalid("external conversation missing".into())
-                    })?,
-                    &identity,
-                    turn["key"].as_str().unwrap_or(""),
-                )?;
-            }
-            _ => unreachable!(),
-        }
-    }
-    Ok(())
-}
 fn parse(reference: &str) -> Result<(ReferenceKind, u64)> {
     let (prefix, number) = reference.split_once(':').ok_or_else(|| {
         RuntimeError::Invalid("Choose a reference returned by the requested tool".into())
@@ -603,6 +573,54 @@ impl Catalog {
         )?;
         tx.commit()?;
         Ok(format!("{}:{number}", kind.prefix()))
+    }
+    pub fn capture_file_observation(&self, run: &str, source: &Value, path: &str) -> Result<FileObservationRead> {
+        let key = encode(&(source, path))?;
+        let observed = self.db.query_row(
+            "WITH RECURSIVE lineage(id,parent,reference_id) AS (
+                SELECT h.id,h.parent,f.reference_id FROM runs r JOIN branches b ON b.id=r.branch_id
+                JOIN history h ON h.id=b.head LEFT JOIN history_file_observations f ON f.history_id=h.id AND f.file_key=?2
+                WHERE r.id=?1 AND EXISTS(SELECT 1 FROM history_file_observations WHERE file_key=?2)
+                UNION ALL
+                SELECT h.id,h.parent,f.reference_id FROM lineage l JOIN history h ON h.id=l.parent
+                LEFT JOIN history_file_observations f ON f.history_id=h.id AND f.file_key=?2
+                WHERE l.reference_id IS NULL
+            ) SELECT m.target FROM lineage l JOIN model_references m ON m.id=l.reference_id",
+            params![run, key], |row| row.get::<_, String>(0)).optional()?;
+        if let Some(raw) = observed {
+            return Ok(FileObservationRead(FileObservationReadKind::Current(Some(serde_json::from_str(&raw)?))));
+        }
+        // A pre-upgrade lookup is only needed for paths that the old live index recorded.
+        let legacy: bool = self.db.query_row(
+            "SELECT EXISTS(SELECT 1 FROM branch_file_observations WHERE file_key=?1)", [&key], |r| r.get(0),
+        )?;
+        if !legacy {
+            return Ok(FileObservationRead(FileObservationReadKind::Current(None)));
+        }
+        let mut receipts = self.db.prepare(
+            "WITH RECURSIVE lineage(id,parent,run_id,body,depth) AS (
+                SELECT h.id,h.parent,h.run_id,h.body,0 FROM runs r JOIN branches b ON b.id=r.branch_id
+                JOIN history h ON h.id=b.head WHERE r.id=?1
+                UNION ALL
+                SELECT h.id,h.parent,h.run_id,h.body,l.depth+1 FROM lineage l JOIN history h ON h.id=l.parent
+            ) SELECT json_extract(l.body,'$.content') FROM lineage l JOIN runs r ON r.id=l.run_id
+                JOIN branch_file_observations f ON f.branch_id=r.branch_id AND f.file_key=?2
+                WHERE json_extract(l.body,'$.source')='tool' ORDER BY l.depth",
+        )?;
+        let receipts = receipts.query_map(params![run, key], |r| r.get::<_, String>(0))?
+            .collect::<rusqlite::Result<Vec<_>>>()?;
+        let mut targets = self.db.prepare(
+            "SELECT id,target FROM model_references WHERE kind='file' AND json_extract(target,'$.kind')='observation'
+                AND json_extract(target,'$.path')=?1 AND target -> '$.source'=?2",
+        )?;
+        let targets = targets.query_map(params![path, encode(source)?], |r| Ok((read_number(r, 0)?, r.get::<_, String>(1)?)))?
+            .collect::<rusqlite::Result<std::collections::HashMap<_, _>>>()?;
+        if receipts.is_empty() || targets.is_empty() {
+            return Ok(FileObservationRead(FileObservationReadKind::Current(None)));
+        }
+        Ok(FileObservationRead(FileObservationReadKind::Legacy {
+            receipts, targets, content: self.content.clone(), _publication: self.content.begin_publication(),
+        }))
     }
     pub fn resolve_model_reference(
         &self,

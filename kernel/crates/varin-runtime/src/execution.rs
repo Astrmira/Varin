@@ -763,7 +763,12 @@ impl From<ExecutionError> for ModelFailure {
 }
 impl From<ModelFailure> for ExecutionError {
     fn from(error: ModelFailure) -> Self {
-        Self { code: error.code, message: error.message, tool_name: error.tool_name, details: None }
+        Self {
+            code: error.code,
+            message: error.message,
+            tool_name: error.tool_name,
+            details: error.provider_request_id.map(|id| serde_json::json!({ "providerRequestId": id })),
+        }
     }
 }
 
@@ -1840,6 +1845,10 @@ pub trait Persistence: Send + Sync + 'static {
         reuse: Option<&mut crate::catalog::context::ContextCompileReuse>,
     ) -> Result<Option<ContextProjection>, ExecutionError>;
 
+    fn promoted_tools(&self, _branch: &str) -> Result<Vec<String>, ExecutionError> {
+        Ok(Vec::new())
+    }
+
     fn consume_inputs(
         &self,
         run_id: &str,
@@ -1861,6 +1870,7 @@ pub trait Persistence: Send + Sync + 'static {
         owner_generation: u64,
         record: &ExecutionRecord,
         _request: Option<&RequestSnapshot>,
+        _correction: Option<&ConversationItem>,
     ) -> Result<(), ExecutionError> {
         self.commit(run_id, owner_generation, record)
     }
@@ -2299,7 +2309,8 @@ impl<
             recovered_decision = None;
         }
         let mut steps = input.completed_model_steps;
-        let mut tool_correction: Option<Arc<ConversationItem>> = None;
+        let mut correction_used = false;
+        let mut correcting_request = false;
         let mut interrupted_generation = false;
         macro_rules! finish {
             ($label:lifetime,$next:expr,$waiting:expr,$failure:expr $(,$rollback:expr)?)=>{{
@@ -2370,6 +2381,7 @@ impl<
                         .or(history_cursor);
                     history.extend(incoming.items);
                     if activating {
+                        correcting_request = false;
                         if let Some(committed_state) = &control_state {
                             // Active ingress invalidates an unexecuted decision, not the
                             // original durable action's completion or committed private state.
@@ -2827,6 +2839,13 @@ impl<
                         finish!('agent, RunState::Failed, None, Some(error));
                     }
                     binding.history_range.leaf_id = history_cursor.clone();
+                    if crate::tool_disclosure::enabled(&binding.tools) && binding.direct_tools.is_some() {
+                        let groups = self.persistence.promoted_tools(&binding.history_range.branch_id)?;
+                        if !groups.is_empty() {
+                            binding.direct_tools = crate::tool_disclosure::with_promoted(
+                                &binding.tools, binding.direct_tools.take(), &groups);
+                        }
+                    }
                     let request_tools = match selected_tools {
                         Some(selected) => Some(selected.executor),
                         None => self.tools.freeze(&binding.tools)?,
@@ -2853,6 +2872,15 @@ impl<
                         .persistence
                         .goal_context(&input.run_id, input.owner_generation)?;
                     binding.goal = goal.as_ref().map(|g| g.binding.clone());
+                    let deferred_roster = crate::tool_disclosure::deferred_roster(
+                        &binding.tools, binding.direct_tools.as_deref()
+                    ).map(|text| Arc::new(ConversationItem {
+                        id: format!("deferred-tools:{}", crate::tool_documentation::identity(&text)),
+                        resource_activation: None,
+                        provenance: Provenance::SystemInstruction { source: "deferred_tools".into() },
+                        content: Content::Text { text },
+                        opaque: None,
+                    }));
                     // Current binding instructions belong to the fixed request context, after
                     // the existing system prefix and before growing history. Keep Goal's original
                     // provenance (and provider user role); neither these items nor their placement
@@ -2871,8 +2899,16 @@ impl<
                         }
                         let prefix = request_history.iter().take_while(|item| item.provenance.is_system()).count();
                         request_history.splice(prefix..prefix,
-                            binding_context.iter().cloned().chain(goal.as_ref().and_then(|g| g.item.clone()).map(Arc::new)));
-                        request_history.extend(tool_correction.iter().cloned());
+                            binding_context.iter().cloned().chain(deferred_roster.iter().cloned())
+                                .chain(goal.as_ref().and_then(|g| g.item.clone()).map(Arc::new)));
+                        if correcting_request {
+                            let id = format!("{}:tool-retry", binding.history_range.leaf_id.as_deref().unwrap_or(&input.run_id));
+                            request_history.push(Arc::new(ConversationItem {
+                                provenance: Provenance::EnvironmentFact { event_id: id.clone() },
+                                id, content: Content::Text { text: "Send the calls again.".into() },
+                                resource_activation: None, opaque: None,
+                            }));
+                        }
                         request_history
                     };
                     let request_history = project_request(&history, Some(&mut history_projection_reuse));
@@ -3014,6 +3050,7 @@ impl<
                             request_id: snapshot.view.request_id.clone(),
                         },
                         Some(&snapshot),
+                        None,
                     ) {
                         Ok(()) => {
                             // The durable checkpoint and its in-memory continuation are consumed
@@ -3090,6 +3127,19 @@ impl<
                     } else {
                         ModelOutcome::Interrupted
                     };
+                    let correction_text = if !stopping && !interrupted {
+                        result.as_ref().err().and_then(|failure| crate::tool_disclosure::correction(
+                            failure, &snapshot.view.binding.tools, snapshot.view.binding.direct_tools.as_deref(),
+                        ))
+                    } else { None };
+                    let correction_eligible = correction_text.is_some();
+                    let correction = correction_text.filter(|_| !correction_used).map(|text| {
+                            let id = format!("{}:tool-correction", snapshot.view.request_id);
+                            ConversationItem {
+                                provenance: Provenance::EnvironmentFact { event_id: id.clone() },
+                                id, content: Content::Text { text }, resource_activation: None, opaque: None,
+                            }
+                    });
                     self.persistence.commit_with_request(
                         &input.run_id,
                         input.owner_generation,
@@ -3107,6 +3157,7 @@ impl<
                             failure: result.as_ref().err().cloned(),
                         },
                         Some(&snapshot),
+                        correction.as_ref(),
                     )?;
                     if stopping {
                         continue 'agent;
@@ -3120,20 +3171,16 @@ impl<
                         Err(failure) => {
                             // No tool from a rejected exchange was dispatched. Give the model the
                             // real invocation contract in a fresh, normally prepared request.
-                            if failure.code == "tool_not_declared" && tool_correction.is_none() {
-                                if let Some(name) = failure.tool_name.as_ref().filter(|name|
-                                    snapshot.view.binding.tools.iter().any(|tool| &tool.name == *name)) {
-                                    let id = format!("{}:tool-correction", snapshot.view.request_id);
-                                    tool_correction = Some(Arc::new(ConversationItem {
-                                        resource_activation: None, id: id.clone(),
-                                        provenance: Provenance::EnvironmentFact { event_id: id },
-                                        content: Content::Text { text: format!(
-                                            "No tool in the previous response ran. {name} is available through tool_invoke, with name and arguments. Submit the intended calls again using the declared interfaces.") },
-                                        opaque: None,
-                                    }));
-                                    policy_state = previous_policy_state;
-                                    continue 'agent;
-                                }
+                            if let Some(item) = correction {
+                                history_cursor = Some(item.id.clone());
+                                history.push(Arc::new(item));
+                                correction_used = true;
+                                correcting_request = true;
+                                policy_state = previous_policy_state;
+                                continue 'agent;
+                            }
+                            if correction_eligible {
+                                finish!('agent, RunState::Failed, None, Some(failure.into()));
                             }
                             let decision = retry_policy.decide(&(&failure).into(), retries_used);
                             if decision.retry {
@@ -3158,7 +3205,8 @@ impl<
                     };
                     break (snapshot, items, calls, reason);
                     };
-                    tool_correction = None;
+                    correction_used = false;
+                    correcting_request = false;
                     let committed: Vec<_> = items
                         .iter()
                         .map(|item| model_history_item(&snapshot.view.request_id, item))
@@ -3565,6 +3613,11 @@ pub(crate) fn validate_model_items(
     let mut calls = Vec::new();
     for item in items {
         if item.id.is_empty() || !item_ids.insert(&item.id) {
+            if let Content::ToolCall { call } = &item.content {
+                return Err(crate::tool_disclosure::call_error(
+                    "invalid_tool_call", &call.name, "Tool item identity is empty or duplicated.",
+                ));
+            }
             return Err(ExecutionError::new(
                 "invalid_provider_item",
                 "provider item identity is empty or duplicated",
@@ -3582,16 +3635,29 @@ pub(crate) fn validate_model_items(
         }
         match &item.content {
             Content::ToolCall { call } => {
-                if call.call_id.is_empty() || !call_ids.insert(&call.call_id) {
-                    return Err(ExecutionError::new(
+                if call.call_id.is_empty() {
+                    return Err(crate::tool_disclosure::call_error(
                         "invalid_tool_call",
-                        "tool call identity is empty or duplicated",
+                        &call.name,
+                        "The tool call has no call ID.",
+                    ));
+                }
+                if !call_ids.insert(&call.call_id) {
+                    return Err(crate::tool_disclosure::call_error(
+                        "duplicate_tool_call_id",
+                        &call.name,
+                        crate::tool_disclosure::tool_identity_diagnostic("duplicate_tool_call_id").unwrap(),
                     ));
                 }
                 let schema = crate::tool_disclosure::model_tool_for(&snapshot.view.binding.tools, snapshot.view.binding.direct_tools.as_deref(), &call.name)?;
                 if schema.version != call.schema_version {
                     return Err(crate::tool_disclosure::call_error("stale_tool_schema", &call.name,
                         "The tool call uses a different schema version from this request. Use the declared schema, or refresh the target reference with tool_describe before tool_invoke."));
+                }
+                if !call.arguments.is_object() {
+                    return Err(crate::tool_disclosure::call_error(
+                        "invalid_tool_arguments", &call.name, "Tool arguments must be a JSON object.",
+                    ));
                 }
                 calls.push(call.clone());
             }
@@ -3810,6 +3876,7 @@ pub(crate) fn generate_model<P: Persistence + ?Sized, M: ModelProvider + ?Sized>
             persistence.observe_generation(run_id, owner_generation, &snapshot.view.request_id, None);
         }
         let metrics = meter.finish(&usage);
+        crate::generation_metrics::report_generation(&snapshot.view.binding.provider_family, &metrics, &result);
         persistence.observe_generation_metrics(run_id, owner_generation, &snapshot.view.request_id, metrics.clone());
         progress.emit(run_id, &snapshot.view.request_id, ExecutionEvent::Generation(metrics));
         (items, deltas, usage, result)

@@ -155,6 +155,7 @@ it('two consecutive HTTP submissions prepare bundled tools and default guidance 
     const launch = await f.runtime.launch(run.run_id);
     expect(launch!.selection.extension_bindings.length).toBeGreaterThan(0);
     expect(launch!.selection.extension_bindings.some(b => b.extensionId === 'varin.builtin.web')).toBe(true);
+    expect(launch!.selection.extension_bindings.filter(b => b.tool.name === 'document_read').map(b => b.serviceVersion)).toEqual([2]);
     expect(f.forwardingBrokers).toEqual([]);
   }
   expect(f.requests).toHaveLength(2);

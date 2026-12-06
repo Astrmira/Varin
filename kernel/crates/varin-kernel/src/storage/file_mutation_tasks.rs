@@ -201,7 +201,7 @@ impl Task {
                 return Err(KernelError::Authorization("Queued mutation path changed physical identity".into()));
             }
             let request_hash=if self.document.is_some(){ self.operation.clone() }
-                else { hash_json(&json!(["text-mutation-v1",self.grant.grant_id,self.workspace,self.root.root_id,self.operation,&*self.mutation]))? };
+                else { hash_json(&json!(["text-mutation-v1",self.grant.grant_id,self.workspace,self.root.root_id,self.operation,self.mutation.request_identity()?]))? };
             let prior = self.control(owner, |t,s| { t.authorize(s)?; s.stored_operation(&t.operation) })?;
             if let Some(prior) = prior {
                 if self.document.is_some() {
@@ -223,12 +223,15 @@ impl Task {
                 let receipt=effect.run_borrowed(owner)?;
                 return self.control(owner, move |t,s| s.finished_mutation_receipt(&t.operation, receipt, &t.root.root_id, t.mutation.path()));
             }
-            if self.document.is_none() && self.mutation.read_version().is_empty() {
+            if self.document.is_none() && !self.mutation.uses_current() && self.mutation.read_version().is_empty() {
                 match fs::symlink_metadata(&resource.absolute) {
                     Ok(_) => return Ok(json!({"path":self.mutation.path(),"status":"conflict",
                         "reason":"create_target_exists"})),
                     Err(error) if error.kind()==io::ErrorKind::NotFound => {},
                     Err(error) => return Err(error.into()),
+                }
+                if matches!(&*self.mutation, TextMutation::Write(args) if args.mode==Some(FileWriteMode::Replace)) {
+                    return Ok(json!({"path":self.mutation.path(),"status":"conflict","reason":"replace_target_missing"}));
                 }
             }
             let reader=self.control(owner,|t,s|{
@@ -286,7 +289,8 @@ impl Task {
                     }
                 }
             }
-            if !version_matches {
+            let changed_since_read = self.mutation.uses_current() && !self.mutation.read_version().is_empty() && !version_matches;
+            if !version_matches && !self.mutation.uses_current() {
                 return Ok(json!({"path":self.mutation.path(),"status":"conflict","readVersion":current_version,
                     "reason":if self.mutation.read_version().is_empty(){"create_target_exists"}else{"read_version_changed"}}));
             }
@@ -306,7 +310,8 @@ impl Task {
             let receipt_format=match &expected { FileState::RegularFile { object_hash, .. } => text_receipts.format(self.mutation.path(),object_hash), _ => None };
             let fallback_encoding=self.document.as_ref().and_then(|d|d.encoding.as_deref()).or_else(||self.text_policy.as_ref().and_then(|p|p.encoding(self.mutation.path())));
             let default_encoding=self.document.as_ref().and_then(|d|d.default_encoding.as_deref()).or_else(||self.text_policy.as_ref().and_then(|p|p.default_for(self.mutation.path())));
-            let decoded=previous.as_deref().map(|bytes|crate::text::decode(bytes,self.mutation.read_encoding().or_else(||self.mutation.source_format().map(|f|f.encoding.as_str())).or_else(||receipt_format.map(|f|f.encoding.as_str())).or(fallback_encoding),default_encoding)).transpose().map_err(crate::text::Failure::kernel)?;
+            let read_encoding = if self.mutation.uses_current() { None } else { self.mutation.read_encoding() };
+            let decoded=previous.as_deref().map(|bytes|crate::text::decode(bytes,read_encoding.or_else(||self.mutation.source_format().map(|f|f.encoding.as_str())).or_else(||receipt_format.map(|f|f.encoding.as_str())).or(fallback_encoding),default_encoding)).transpose().map_err(crate::text::Failure::kernel)?;
             let empty_format=if previous.is_none() && self.document.is_none(){Some(crate::text::decode(&[],fallback_encoding,default_encoding).map_err(crate::text::Failure::kernel)?.1)}else{None};
             let mut source_format=decoded.as_ref().map(|(_,format)|format.clone()).or(empty_format);
             if let (Some(actual),Some(observed))=(&mut source_format,self.mutation.source_format().or(receipt_format)) {
@@ -315,7 +320,7 @@ impl Task {
             let source_format=if self.document.is_some(){self.mutation.source_format().or(source_format.as_ref())}else{source_format.as_ref()};
             let (content,edits,normalized)=match &*self.mutation{
                 TextMutation::Write(args)=>(Cow::Borrowed(args.content.as_str()),None,false),
-                TextMutation::Edit(args)=>{let(content,edits,normalized)=located_edits(decoded.as_ref().map(|(text,_)|text.as_ref()).ok_or_else(||KernelError::Operation("cannot edit a missing file".into()))?,&args.edits)?;(Cow::Owned(content),Some(edits),normalized)}
+                TextMutation::Edit(args)=>{let(content,edits,normalized)=located_edits(decoded.as_ref().map(|(text,_)|text.as_ref()).ok_or_else(||KernelError::Operation("cannot edit a missing file".into()))?,&args.edits,&args.path)?;(Cow::Owned(content),Some(edits),normalized)}
             };
             if self.document.is_none() && content.contains('\0'){return Err(KernelError::Operation("text mutation content must not contain NUL bytes".into()));}
             let (normalized,edits)=self.document.as_ref().map_or((normalized,edits.as_deref()),|d|(true,d.edits.as_deref()));
@@ -382,7 +387,11 @@ impl Task {
                     .ok_or_else(|| KernelError::Storage("Document save returned no file state".into()))?)?;
                 return Ok(json!({"status":"applied","state":state,"format":format}));
             }
-            self.control(owner, move |t,s| s.finished_mutation_receipt(&t.operation, receipt, &t.root.root_id, t.mutation.path()))
+            let mut receipt = self.control(owner, move |t,s| s.finished_mutation_receipt(&t.operation, receipt, &t.root.root_id, t.mutation.path()))?;
+            if changed_since_read && receipt["status"] == "applied" {
+                receipt["notice"] = json!(format!("{} had changed since you last read it; the edits were applied to its current content.", self.mutation.path()));
+            }
+            Ok(receipt)
         })).unwrap_or_else(|_|Err(KernelError::Storage("Text mutation worker panicked; inspect its original operation receipt".into())));
         let cleanup = self.control(owner, move |t, s| {
             if retained {
@@ -447,7 +456,7 @@ impl Storage {
             root,
             operation: params.operation_id,
             mutation: Arc::new(TextMutation::Write(FileWriteArgs {
-                path, read_version: String::new(), content: params.content,
+                path, read_version: String::new(), use_latest_observation: false, content: params.content,
                 source_format: params.source_format,
                 target_format: Some(crate::text::TargetFormat {
                     encoding: params.target_format.encoding,
@@ -499,10 +508,7 @@ impl Storage {
         if !path_allowed(grant, &normalized) {
             return Err(KernelError::Authorization("Text mutation path is outside grant scope".into()));
         }
-        if mutation.read_version().is_empty()
-            && (matches!(mutation, TextMutation::Edit(_))
-                || matches!(mutation,TextMutation::Write(args)if args.mode==Some(FileWriteMode::Replace)))
-        {
+        if mutation.missing_required_version() {
             return Err(KernelError::Operation("readVersion is required".into()));
         }
         let mut mutation = mutation.clone();

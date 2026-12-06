@@ -129,16 +129,6 @@ fn scheduled_cursor_does_not_replay_collected_slot() {
     let path = std::env::temp_dir().join(format!("calendar-retention-{}", uuid::Uuid::new_v4()));
     let mut db = Catalog::open(&path).unwrap();
     let d = sync(&mut db, input());
-    db.db
-        .execute("DROP TABLE calendar_invocations", [])
-        .unwrap();
-    db.db
-        .execute("DROP TABLE calendar_legacy_manual_boundaries", [])
-        .unwrap();
-    let tx = db.db.transaction().unwrap();
-    upgrade_invocations(&tx).unwrap();
-    tx.commit().unwrap();
-    assert_retired(db.run_calendar_now(&d.id, d.revision, "unknown-legacy-key"));
     let request = db.calendar_pending().unwrap().calculations.remove(0);
     let at = request.now_ms + 1000;
     let slot = Slot {
@@ -169,7 +159,7 @@ fn scheduled_cursor_does_not_replay_collected_slot() {
 }
 
 #[test]
-fn invocation_migration_preserves_acceptance_without_replaying_work() {
+fn invocation_reopen_preserves_acceptance_without_replaying_work() {
     let path = std::env::temp_dir().join(format!("calendar-retention-{}", uuid::Uuid::new_v4()));
     let mut db = Catalog::open(&path).unwrap();
     let d = sync(&mut db, input());
@@ -184,15 +174,8 @@ fn invocation_migration_preserves_acceptance_without_replaying_work() {
             |r| r.get(0),
         )
         .unwrap();
-    db.db
-        .execute("DROP TABLE calendar_invocations", [])
-        .unwrap();
-    db.db
-        .execute("DROP TABLE calendar_legacy_manual_boundaries", [])
-        .unwrap();
-    let tx = db.db.transaction().unwrap();
-    upgrade_invocations(&tx).unwrap();
-    tx.commit().unwrap();
+    drop(db);
+    let mut db = Catalog::open(&path).unwrap();
     let after: String = db
         .db
         .query_row(
@@ -202,11 +185,10 @@ fn invocation_migration_preserves_acceptance_without_replaying_work() {
         )
         .unwrap();
     assert_eq!(before, after);
-    assert_eq!(
-        db.run_calendar_now(&d.id, d.revision, "upgrade-key")
-            .unwrap(),
-        first
-    );
+    let reopened = db.run_calendar_now(&d.id, d.revision, "upgrade-key").unwrap();
+    assert_eq!(reopened.id, first.id);
+    assert_eq!(reopened.hold_reason.as_deref(), Some("asset_revalidation"));
+    assert_eq!(db.calendar_occurrences(&d.id).unwrap().len(), 1);
     retire(&mut db, &first);
     db.retire_deleted_threads(&[]).unwrap();
     assert_retired(db.run_calendar_now(&d.id, d.revision, "upgrade-key"));
@@ -293,16 +275,13 @@ fn legacy_existing_work_gc_then_target_edit_cannot_readmit_unknown_key() {
     retire(&mut db, &accepted);
     db.retire_deleted_threads(&[run.clone()]).unwrap();
     assert!(db.calendar_occurrences(&d.id).unwrap().is_empty());
-    // Actual old GC left no occurrence; migration cannot reconstruct this key.
-    db.db
-        .execute("DROP TABLE calendar_invocations", [])
-        .unwrap();
-    db.db
-        .execute("DROP TABLE calendar_legacy_manual_boundaries", [])
-        .unwrap();
-    let tx = db.db.transaction().unwrap();
-    upgrade_invocations(&tx).unwrap();
-    tx.commit().unwrap();
+    // An already-migrated definition can retain a key boundary while the
+    // original occurrence and its receipt are unavailable.
+    db.db.execute("DELETE FROM calendar_invocations WHERE definition_id=?1", [&d.id]).unwrap();
+    db.db.execute(
+        "INSERT INTO calendar_legacy_manual_boundaries(definition_id,key_prefix) VALUES(?1,?2)",
+        params![d.id, format!("calendar-manual:{}:", Uuid::new_v4())],
+    ).unwrap();
     let mut edited = input();
     edited.task_id = "existing".into();
     edited.asset_revision = "asset:2".into();

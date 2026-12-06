@@ -29,8 +29,7 @@ fn bot_default_delegation_excludes_main_only_tools_and_still_resolves() {
     assert!(!tools.iter().any(|tool|tool.version.starts_with("bot-")));
     let root=fixture.root.clone();drop(selection);drop(fixture);std::fs::remove_dir_all(root).unwrap();
 }
-#[path = "../../varin-runtime/tests/fixtures/child_dispatch.rs"]
-mod fixture;
+use crate::test_fixtures::child_dispatch as fixture;
 
 #[test]
 fn available_metadata_is_the_actual_native_directory_and_classifies_real_source_handoffs() {
@@ -447,6 +446,16 @@ fn absent_source_defaults_derive_from_frozen_declarations_but_explicit_domain_to
             .unwrap();
     selected.catalog.native_capabilities = descriptors();
     let mut input = f.input.clone();
+    selected.frozen.allowed_delegation.push(get("process_spawn"));
+    input.tools = None;
+    input.work_mode = None;
+    let (_, tools) = crate::collaboration::resolve_selection(&selected, &input).unwrap();
+    assert!(tools.iter().any(|tool| tool.name == "wait_child"));
+    assert!(!tools.iter().any(|tool| tool.name == "process_spawn"));
+    input.tools = Some(vec!["process_spawn".into()]);
+    assert!(crate::collaboration::resolve_selection(&selected, &input)
+        .unwrap_err().message.contains("require a file source"));
+    selected.frozen.allowed_delegation.retain(|tool| tool.name != "process_spawn");
     for (id, member, mode) in [
         (
             "worker",

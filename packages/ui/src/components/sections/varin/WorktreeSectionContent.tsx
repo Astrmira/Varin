@@ -394,7 +394,6 @@ export const WorktreeSectionContent: React.FC<WorktreeSectionContentProps> = ({ 
               {t('settings.varin.worktrees.setup.addCommand')}
             </Button>
             <label
-              data-settings-item="projects.worktree.setup.wait"
               className="flex cursor-pointer items-center gap-2 py-1"
             >
               <Checkbox

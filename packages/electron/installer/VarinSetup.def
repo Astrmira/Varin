@@ -2,9 +2,12 @@ LIBRARY VarinSetup
 EXPORTS
   Theme
   Page
+  OpenAfterFinish
+  Place
   Link
   TextStyle
   Progress
+  Stage
   Retry
   Extract
   RemoveData

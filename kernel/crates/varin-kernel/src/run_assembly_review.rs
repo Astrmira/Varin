@@ -3,10 +3,8 @@ use super::*;
 use std::sync::mpsc;
 use std::time::Duration;
 use varin_runtime::execution::*;
-#[path = "../../varin-runtime/tests/fixtures/input_admission.rs"]
-mod admission;
-#[path = "../../varin-runtime/tests/fixtures/child_dispatch.rs"]
-mod fixture;
+use crate::test_fixtures::input_admission as admission;
+use crate::test_fixtures::child_dispatch as fixture;
 use admission::InputAdmission;
 
 fn assembly(runtime:Arc<RunSupervisor>)->(RunAssembly,mpsc::Receiver<Value>) {
@@ -506,7 +504,7 @@ fn remembered_location_builds_native_routes_without_acquiring_a_source() {
         else { panic!("native start required") };
     assert!(start.binding.tools.iter().any(|tool| tool.name == "work_locations" && tool.version == "2"));
     assert!(start.binding.tools.iter().any(|tool| tool.name == "file_write"
-        && tool.version == "6" && tool.requirements.is_none()));
+        && tool.version == "10" && tool.requirements.is_none()));
     let persisted = runtime.catalog().lock().unwrap().launch_intent(&run.id).unwrap().unwrap();
     assert!(persisted.selection.source.is_none());
     assert_eq!(persisted.selection.lazy_work_location.unwrap().path, "/absent/remembered");

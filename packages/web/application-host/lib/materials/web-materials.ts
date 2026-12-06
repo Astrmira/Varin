@@ -50,9 +50,9 @@ export class WebSnapshotReadError extends Error {
 const hashBytes = (bytes: Buffer): string => `sha256-${createHash("sha256").update(bytes).digest("hex")}`;
 
 const recordIdFor = (snapshotId: string): string => `web.snapshot:${snapshotId}`;
-export const officeConversionSnapshotId = (authority: WebSnapshotReadAuthority, input: { sourceHash: string; sourceUrl: string; engineVersion: string }) =>
+export const officeConversionSnapshotId = (authority: WebSnapshotReadAuthority, input: { sourceHash: string; sourceUrl: string; engineVersion: string; outputFormat?: string }) =>
   `snap-${createHash('sha256').update(JSON.stringify(['office-conversion-v1', authority.owningWorkspaceId, authority.threadId,
-    input.sourceHash, input.sourceUrl, input.engineVersion])).digest('hex')}`;
+    input.sourceHash, input.sourceUrl, input.engineVersion, ...(input.outputFormat ? [input.outputFormat] : [])])).digest('hex')}`;
 
 const parseSnapshotPayload = (payloadJson: string): WebSnapshotRef | null => {
   try {
@@ -152,6 +152,7 @@ export const createWebMaterialStore = (
             && payload.document?.pageCount === document?.pageCount
             && payload.document?.parser === document?.parser
             && payload.document?.source?.contentHash === document?.source?.contentHash
+            && payload.document?.officeConversion?.vba === document?.officeConversion?.vba
             && payload.document?.sourceSnapshotId === document?.sourceSnapshotId
             && payload.document?.analysis?.id === document?.analysis?.id
             && JSON.stringify(payload.provenance) === JSON.stringify(draft.provenance)

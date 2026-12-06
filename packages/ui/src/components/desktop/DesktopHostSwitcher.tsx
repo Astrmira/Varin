@@ -45,7 +45,7 @@ import {
   type HostProbeResult,
 } from '@/lib/desktopHosts';
 import { scheduleDesktopHostCandidateRefresh } from '@/lib/desktopRelayRestore';
-import { adoptRelayTunnel, getActiveRelayTunnel } from '@/lib/relay/runtime-tunnel';
+import { adoptRelayTunnel, getActiveRelayTunnel, setRelayFailoverRoutes } from '@/lib/relay/runtime-tunnel';
 import { createRelayTunnelClient } from '@/lib/relay/tunnel-client';
 import { getRuntimeApiBaseUrl, subscribeRuntimeEndpointChanged, switchRuntimeEndpointSafely } from '@varin/application-client';
 import {
@@ -64,6 +64,7 @@ type HostStatus = {
   latencyMs: number;
   /** Which transport the successful probe used (multi-transport hosts). */
   via?: 'relay';
+  relay?: DesktopHost['relay'];
 };
 
 // Last known statuses survive the dropdown unmounting (it remounts on every
@@ -386,8 +387,9 @@ export function DesktopHostSwitcherDialog({
         hosts.map(async (h) => {
           const clientToken = h.id === LOCAL_HOST_ID ? localClientToken : (h.clientToken || '');
           const probeRelayLeg = async (): Promise<HostStatus> => {
-            const res = await probeRelayDesktopHost(h.relay!, { clientToken, requestHeaders: h.requestHeaders || null }).catch((): HostProbeResult => ({ status: 'unreachable', latencyMs: 0 }));
-            return { status: res.status, latencyMs: res.latencyMs, ...(res.status === 'ok' ? { via: 'relay' as const } : {}) };
+            const res = await probeRelayDesktopHost(h.relay!, { routes: h.relayRoutes, clientToken, requestHeaders: h.requestHeaders || null }).catch((): HostProbeResult => ({ status: 'unreachable', latencyMs: 0 }));
+            return { status: res.status, latencyMs: res.latencyMs,
+              ...(res.status === 'ok' ? { via: 'relay' as const, ...('relay' in res ? { relay: res.relay as DesktopHost['relay'] } : {}) } : {}) };
           };
           // Relay-only host: no HTTP address — probe through the E2EE tunnel.
           if (h.relay && !h.apiUrl) {
@@ -397,7 +399,8 @@ export function DesktopHostSwitcherDialog({
           if (!url) {
             return [h.id, { status: 'unreachable' as const, latencyMs: 0 } satisfies HostStatus] as const;
           }
-          const res = await desktopHostProbe(url, { clientToken: clientToken || null, requestHeaders: h.requestHeaders || null }).catch((): HostProbeResult => ({ status: 'unreachable', latencyMs: 0 }));
+          const res = await desktopHostProbe(url, { clientToken: clientToken || null, requestHeaders: h.requestHeaders || null,
+            expectedServerId: h.serverId ?? h.relay?.serverId ?? null }).catch((): HostProbeResult => ({ status: 'unreachable', latencyMs: 0 }));
           // Multi-transport host away from its network: the direct leg fails
           // but the relay may still reach it.
           if (isBlockedHostStatus(res.status) && h.relay) {
@@ -493,6 +496,7 @@ export function DesktopHostSwitcherDialog({
       }, () => {
         if (liveTunnel) adoptRelayTunnel(relay, liveTunnel);
       }).then(() => {
+        setRelayFailoverRoutes(host.relayRoutes ?? [relay]);
         // On the relay: learn the server's current LAN address in the background
         // and hot-switch back to direct if the stored one merely went stale.
         scheduleDesktopHostCandidateRefresh(host.id);
@@ -519,7 +523,7 @@ export function DesktopHostSwitcherDialog({
       const cached = statusById[host.id];
       if (cached?.status === 'ok') {
         if (cached.via === 'relay' && host.relay) {
-          if (!await commitSwitch(activateRelay(host.relay))) return;
+          if (!await commitSwitch(activateRelay(cached.relay ?? host.relay))) return;
         } else if (apiOrigin) {
           if (!await commitSwitch(switchEndpoint({ apiBaseUrl: apiOrigin, clientToken: clientToken || null, requestHeaders: host.requestHeaders || null, runtimeKey: runtimeKeyForHost(host) }))) return;
         } else if (host.relay) {
@@ -536,17 +540,18 @@ export function DesktopHostSwitcherDialog({
       let finalStatus: HostStatus = { status: 'unreachable', latencyMs: 0 };
       let transport: 'direct' | 'relay' | null = null;
       if (apiOrigin) {
-        const probe = await desktopHostProbe(apiOrigin, { clientToken: clientToken || null, requestHeaders: host.requestHeaders || null }).catch((): HostProbeResult => ({ status: 'unreachable', latencyMs: 0 }));
+        const probe = await desktopHostProbe(apiOrigin, { clientToken: clientToken || null, requestHeaders: host.requestHeaders || null,
+          expectedServerId: host.serverId ?? host.relay?.serverId ?? null }).catch((): HostProbeResult => ({ status: 'unreachable', latencyMs: 0 }));
         if (!current()) return;
         finalStatus = { status: probe.status, latencyMs: probe.latencyMs };
         if (!isBlockedHostStatus(probe.status)) transport = 'direct';
       }
       let relayProbeTunnel: ReturnType<typeof createRelayTunnelClient> | undefined;
       if (!transport && host.relay) {
-        const probe = await probeRelayDesktopHost(host.relay, { keepTunnel: true, clientToken: clientToken || null, requestHeaders: host.requestHeaders || null })
+        const probe = await probeRelayDesktopHost(host.relay, { routes: host.relayRoutes, keepTunnel: true, clientToken: clientToken || null, requestHeaders: host.requestHeaders || null })
           .catch((): HostProbeResult => ({ status: 'unreachable', latencyMs: 0 }));
         if (probe.status === 'ok') {
-          finalStatus = { status: probe.status, latencyMs: probe.latencyMs, via: 'relay' };
+          finalStatus = { status: probe.status, latencyMs: probe.latencyMs, via: 'relay', ...('relay' in probe ? { relay: probe.relay as DesktopHost['relay'] } : {}) };
           transport = 'relay';
           relayProbeTunnel = 'tunnel' in probe ? probe.tunnel : undefined;
         }
@@ -560,7 +565,7 @@ export function DesktopHostSwitcherDialog({
         return;
       }
       if (transport === 'relay' && host.relay) {
-        if (!await commitSwitch(activateRelay(host.relay, relayProbeTunnel))) return;
+        if (!await commitSwitch(activateRelay(finalStatus.relay ?? host.relay, relayProbeTunnel))) return;
       } else {
         if (!await commitSwitch(switchEndpoint({ apiBaseUrl: apiOrigin, clientToken: clientToken || null, requestHeaders: host.requestHeaders || null, runtimeKey: runtimeKeyForHost(host) }))) return;
       }

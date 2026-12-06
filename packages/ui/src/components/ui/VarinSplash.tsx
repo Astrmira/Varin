@@ -62,6 +62,8 @@ export interface VarinSplashProps {
   tempo?: VarinSplashTempo;
   /** Captured transition preference. Boot omits it and follows the live media query. */
   reducedMotion?: boolean;
+  /** Pull back the camera on compact viewports without changing the scene geometry. */
+  fitShortEdge?: boolean;
   onPhaseComplete?: () => void;
   className?: string;
 }
@@ -76,6 +78,7 @@ export const VarinSplash: React.FC<VarinSplashProps> = ({
   phase,
   tempo = 'standard',
   reducedMotion: reducedMotionOverride,
+  fitShortEdge = false,
   onPhaseComplete,
   className,
 }) => {
@@ -108,7 +111,7 @@ export const VarinSplash: React.FC<VarinSplashProps> = ({
       if (controllerRef.current === controller) controllerRef.current = null;
       controller.dispose();
     };
-  }, [direction, mode, reducedMotion]);
+  }, [direction, fitShortEdge, mode, reducedMotion]);
 
   React.useLayoutEffect(() => {
     controllerRef.current?.setPlayback(playback);
@@ -121,6 +124,7 @@ export const VarinSplash: React.FC<VarinSplashProps> = ({
       data-mode={mode}
       data-phase={phase}
       data-tempo={tempo}
+      data-fit-short-edge={fitShortEdge || undefined}
       role={announce ? 'status' : undefined}
       aria-live={announce ? 'polite' : undefined}
       aria-label={announce ? label : undefined}

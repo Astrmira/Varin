@@ -12,7 +12,7 @@ import type { PlanSummary } from '@/lib/planSummary';
 
 type Props = { api: ThreadPlanAPI; identity: ThreadIdentity; contextRevision?: number; onContentChange?(present: boolean): void; readOnly?: boolean;
   onSummaryChange?(summary: PlanSummary): void;
-  summaryView?: { onInspect(): void } };
+  summaryView?: { onInspect(): void; row?: boolean } };
 type ReadFailure = 'failed' | 'not-ready' | 'unsupported';
 const scopeFailure = (error: unknown): Exclude<ReadFailure, 'failed'> | null => error instanceof ThreadRequestError
   ? error.code === 'plan-not-ready' ? 'not-ready' : error.code === 'plan-unsupported' ? 'unsupported' : null
@@ -151,6 +151,12 @@ function PlanCard({ api, identity, contextRevision, host, onContentChange, onSum
   const previewStart = Math.max(0, Math.min(focusIndex, summary.items.length - 3));
   const previewItems = summary.items.slice(previewStart, previewStart + 3);
   const omittedItems = summary.total - previewItems.length;
+  if (summaryView?.row) return hasContent ? <button type="button" className="thread-overview-action typography-meta" onClick={summaryView.onInspect}>
+    <Icon name="file-text" className="size-4 shrink-0 text-muted-foreground" />
+    <span className="min-w-0 flex-1 truncate">{t('chat.plan.title')}</span>
+    {summary.total > 0 && <span className="text-muted-foreground">{summary.done}/{summary.total}</span>}
+    <Icon name="arrow-right-s" className="size-3.5 shrink-0 text-muted-foreground" />
+  </button> : null;
   if (summaryView) return hasContent ? <section className="thread-overview-section" aria-label={t('chat.plan.title')}>
     <button type="button" className="thread-plan-summary group block w-full min-w-0 rounded-md text-left focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
       aria-label={t('harness.overview.planDetails')} onClick={summaryView.onInspect}>

@@ -42,7 +42,7 @@ fn routed_schema(mut original: ToolSchema) -> ToolSchema {
         original.version = "8".into();
         return original;
     }
-    original.version = if original.version == "5" { "6" } else { "3" }.into();
+    original.version = match original.version.as_str() { "9" => "10", "5" => "6", _ => "3" }.into();
     let property = json!({"type":"string","description":"A work_locations reference. Omit for the request's default location or the original source of a file/read reference."});
     if original.schema.get("properties").is_some() {
         original.schema["properties"]["location"] = property;
@@ -121,7 +121,7 @@ fn read_schema(mut original: ToolSchema) -> ToolSchema {
 /// The location branch and its executor belong to the parent Run, never the child.
 pub(crate) fn wraps_native(routed: &ToolSchema, native: &ToolSchema) -> bool {
     alternate_tool(&native.name)
-        && matches!(native.version.as_str(), "2" | "5")
+        && matches!(native.version.as_str(), "2" | "5" | "9")
         && routed.name == native.name
         && matches_route(routed, native, false)
 }
@@ -175,7 +175,7 @@ fn add_context_revision(schema: &mut ToolSchema) {
     }
 }
 pub(crate) fn wraps_lazy_native(routed: &ToolSchema, native: &ToolSchema) -> bool {
-    if !matches!(native.version.as_str(), "2" | "5") || routed.name != native.name { return false; }
+    if !matches!(native.version.as_str(), "2" | "5" | "9") || routed.name != native.name { return false; }
     if matches!(native.name.as_str(), "process_inspect" | "process_read") {
         let mut dormant = native.clone();
         dormant.requirements = None;
@@ -186,7 +186,9 @@ pub(crate) fn wraps_lazy_native(routed: &ToolSchema, native: &ToolSchema) -> boo
 }
 
 fn matches_route(frozen: &ToolSchema, native: &ToolSchema, lazy: bool) -> bool {
-    let mut current = route_schema(native.clone(), lazy);
+    let mut original = native.clone();
+    crate::tools::file_schema_for_version(&mut original, &frozen.version);
+    let mut current = route_schema(original, lazy);
     if current.version == "8" && frozen.version == "6" {
         // The previous routed editor also accepted an optional location.
         current.version = "6".into();
@@ -195,7 +197,7 @@ fn matches_route(frozen: &ToolSchema, native: &ToolSchema, lazy: bool) -> bool {
     frozen.same_execution_contract(&current)
 }
 pub(crate) fn child_schema(mut native: ToolSchema) -> ToolSchema {
-    native.version = if native.version == "5" { "7" } else { "4" }.into();
+    native.version = match native.version.as_str() { "9" => "11", "5" => "7", _ => "4" }.into();
     add_context_revision(&mut native);
     native
 }
@@ -1367,20 +1369,22 @@ mod tests {
     fn frozen_writes_keep_their_native_contract_across_location_and_child_routes() {
         for kind in [ToolKind::FileWrite, ToolKind::FileEdit] {
             let fresh = KernelToolExecutor::selected_schemas(&[kind].into_iter().collect()).remove(0);
-            assert_eq!(fresh.version, "5");
+            assert_eq!(fresh.version, "9");
             let routed = route_schema(fresh.clone(),true);
-            assert_eq!(routed.version, if kind == ToolKind::FileEdit { "8" } else { "6" });
-            assert_eq!(routed.schema["properties"].get("location").is_some(), kind == ToolKind::FileWrite);
+            assert_eq!(routed.version, "10");
+            assert!(routed.schema["properties"].get("location").is_some());
             if kind == ToolKind::FileEdit {
-                let mut previous = routed.clone();
+                let mut old_native = fresh.clone();
+                crate::tools::file_schema_for_version(&mut old_native, "5");
+                let mut previous = route_schema(old_native, true);
                 previous.version = "6".into();
                 previous.schema["properties"]["location"] = json!({"type":"string","description":"original selector"});
                 assert!(wraps_lazy_native(&previous, &fresh));
                 previous.schema["properties"]["location"]["type"] = json!("integer");
                 assert!(!wraps_lazy_native(&previous, &fresh));
             }
-            assert_eq!(child_schema(fresh.clone()).version, "7");
-            assert!(fresh.schema["properties"].get("readVersion").is_none());
+            assert_eq!(child_schema(fresh.clone()).version, "11");
+            assert!(fresh.schema["properties"].get("readVersion").is_some());
             let mut old = fresh.clone();
             crate::tools::legacy_file_schema(&mut old);
             for frozen in [old.clone(),route_schema(old.clone(),true),child_schema(old.clone())] {
