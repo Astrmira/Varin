@@ -1,15 +1,12 @@
 import { nativeThreadView } from './thread-view.test-helper.js';
-import { EventEmitter } from 'node:events';
-import type { Express, Request, RequestHandler, Response as ExpressResponse } from 'express';
 import { afterEach, expect, it, vi } from 'vitest';
-import { createThreadsHttpAPI } from '@varin/application-client';
 import type { ThreadIdentity } from '@varin/application-client';
 import { AgentRuntimeClient } from './agent-runtime-client.js';
 import type { ExistingHostCredentialOwner } from './credential-owner.js';
 import { KernelClientError, type KernelClient } from './kernel-client.js';
 import type { Goal, GoalControlReceipt, GoalMeasuredUsage, ModelSessionConfiguration, Run } from './protocol.generated.js';
 import { ThreadAdapter } from './thread-adapter.js';
-import { registerThreadRoutes } from './thread-routes.js';
+import { threadRouteFixture } from './thread-route.test-helper.js';
 
 const identity: ThreadIdentity = { runtime: 'agent', threadId: 'thread:goal', branchId: 'branch:goal' };
 const source: Run = { id: 'run:source', thread_id: identity.threadId, branch_id: identity.branchId,
@@ -29,7 +26,7 @@ const accepted: GoalControlReceipt = { id: goal.id, revision: goal.revision, gen
 /** Same public transport boundary as thread-followups.test.ts: client, routes, thin adapter and runtime
  * client are real; RPC responses are controlled. Catalog authorization, durability, actual usage gates
  * and atomic continuation admission belong to the native suite, not this socket-free fixture. */
-function fixture() {
+async function fixture() {
   const facts = { snapshotGoals: [structuredClone(goal)], reply: structuredClone(accepted), list: [structuredClone(goal)], source: structuredClone(source),
     showRun: false, listError: false, writeError: null as Error | null };
   const requests = vi.fn(async (method: string, params: Record<string, unknown>, _signal?: AbortSignal): Promise<unknown> => {
@@ -72,40 +69,12 @@ function fixture() {
     release() {}, retain: () => () => {},
   } as ExistingHostCredentialOwner })), rebindModel: vi.fn() };
   const adapter = new ThreadAdapter(runtime, models, vi.fn(), vi.fn());
-  const routes = new Map<string, RequestHandler[]>();
-  const app = { post: (path: string, ...chain: RequestHandler[]) => routes.set(path, chain), get() {} } as unknown as Express;
-  const requireAuth: RequestHandler = (request, response, next) => {
-    if (request.headers.authorization !== 'host-session') { response.status(401).end(); return; }
-    next();
-  };
-  registerThreadRoutes(app, adapter, requireAuth);
-  const request = async (path: string, body: unknown, authenticated = true) => {
-    let status = 200; let output: unknown;
-    const response = Object.assign(new EventEmitter(), { writableEnded: false,
-      status(value: number) { status = value; return this; },
-      json(value: unknown) { output = value; this.writableEnded = true; return this; },
-      end() { this.writableEnded = true; return this; } });
-    const input = { body, headers: authenticated ? { authorization: 'host-session' } : {} } as Request;
-    const handlers = routes.get(path); if (!handlers) throw new Error(`Unknown route: ${path}`);
-    await new Promise<void>((resolve, reject) => {
-      let index = 0;
-      const next = (error?: unknown) => {
-        if (error) { reject(error); return; }
-        const handler = handlers[index++]; if (!handler) { resolve(); return; }
-        Promise.resolve(handler(input, response as unknown as ExpressResponse, next))
-          .then(() => { if (response.writableEnded) resolve(); }, reject);
-      };
-      next();
-    });
-    return Response.json(output ?? {}, { status });
-  };
-  vi.stubGlobal('fetch', (url: string, init: RequestInit) => request(new URL(url, 'http://fixture.invalid').pathname, JSON.parse(String(init.body))));
-  return { facts, requests, request, models, api: createThreadsHttpAPI() };
+  return { facts, requests, models, ...await threadRouteFixture(adapter) };
 }
 afterEach(() => vi.unstubAllGlobals());
 
 it('forwards original retry keys, large objectives, nullable and zero budgets, and revision CAS without expanding short receipts', async () => {
-  const f = fixture();
+  const f = await fixture();
   const objective = `  用户的原始目标\n${'Preserve this paragraph and its spacing.\n'.repeat(4096)}  `;
   const input = { ...identity, key: 'same-goal-start-key', runId: source.id, objective, budget: null };
   expect(await f.api.goals.start(input)).toEqual(accepted);
@@ -132,7 +101,7 @@ it('forwards original retry keys, large objectives, nullable and zero budgets, a
 });
 
 it('pause and resume reach scoped Catalog control even when full Goal bodies cannot be read, without resuming a policy Pause', async () => {
-  const f = fixture(); f.facts.listError = true;
+  const f = await fixture(); f.facts.listError = true;
   await expect(f.api.goals.list(identity)).rejects.toMatchObject({ status: 400 });
   f.requests.mockClear();
   for (const [action, control] of [['pause', 'paused'], ['resume', 'active']] as const) {
@@ -158,7 +127,7 @@ it('pause and resume reach scoped Catalog control even when full Goal bodies can
 });
 
 it('list and snapshot keep the selected branch current and preserve unknown, estimated and pending usage instead of recomputing a budget state', async () => {
-  const f = fixture();
+  const f = await fixture();
   const current = { ...goal, revision: 9, objective: 'A newer objective already committed by another client' };
   const second = { ...goal, id: 'goal:second', objective: 'An independent explicit goal', budget: null };
   const other = { ...goal, id: 'goal:other-branch', branch_id: 'branch:other' };
@@ -175,7 +144,7 @@ it('list and snapshot keep the selected branch current and preserve unknown, est
 });
 
 it('all Goal routes authenticate first and reject unknown fields and invalid budgets or revisions before RPC admission', async () => {
-  const f = fixture();
+  const f = await fixture();
   for (const method of ['start', 'update', 'control', 'list']) {
     expect((await f.request(`/api/threads/goal/${method}`, identity, false)).status).toBe(401);
   }
@@ -199,7 +168,7 @@ it('all Goal routes authenticate first and reject unknown fields and invalid bud
 });
 
 it('rejects a source Run from another Thread or branch before Goal admission', async () => {
-  const f = fixture();
+  const f = await fixture();
   const input = { ...identity, key: 'foreign-source', runId: source.id, objective: goal.objective, budget: null };
   f.facts.source.branch_id = 'branch:other';
   await expect(f.api.goals.start(input)).rejects.toMatchObject({ status: 400 });
@@ -210,7 +179,7 @@ it('rejects a source Run from another Thread or branch before Goal admission', a
 });
 
 it('returns safe 400 and revision-conflict 409 errors without exposing an upstream objective or prompt', async () => {
-  const f = fixture();
+  const f = await fixture();
   const control = { ...identity, goalId: goal.id, expectedRevision: 0, action: 'complete' as const };
   const privatePrompt = 'PRIVATE OBJECTIVE: never expose this provider prompt';
   for (const [prefix, status, code, message] of [
@@ -226,7 +195,7 @@ it('returns safe 400 and revision-conflict 409 errors without exposing an upstre
 });
 
 it('ordinary Send and queued input use their original input paths without implicitly starting a Goal', async () => {
-  const f = fixture();
+  const f = await fixture();
   expect(await f.api.submit({ ...identity, key: 'ordinary-send', text: 'Investigate this problem', expectedHead: null,
     model: { providerId: 'fixture', modelId: 'fixture' } })).toMatchObject({ input_id: 'input:ordinary' });
   f.facts.showRun = true;

@@ -50,7 +50,7 @@ proxy_set_header Connection "upgrade";
 Targeted test examples:
 - Single TS test (Node test runner): `node --import tsx --test packages/<pkg>/test/<file>.test.ts`
 - Single Vitest file in `web` or `ui`: `bun run --cwd packages/web test <path>`
-- Single native kernel test: `bun run test:kernel -- --vitest-file=application-host/lib/<file>.native.test.ts` (add `--vitest-test-name=<pattern>` to narrow)
+- Single native kernel test: `bun run test:kernel -- --vitest-file=application-host/lib/<file>.native.test.ts` (add one `--vitest-test-name=<pattern>` to narrow; zero executed cases fail)
 - Package suite by owner: `bun run test:packages ui`, `bun run test:packages host`, or `bun run test:packages libraries`.
 - Browser regression by title: `bun run test:browser -g "choosing a model"`. Install Chromium once with `bun run playwright install --only-shell chromium`.
 - Single Rust unit test: `cargo test --manifest-path kernel/Cargo.toml -p varin-kernel --lib <filter> --locked` (append `-- --ignored` for explicit ignored tests)

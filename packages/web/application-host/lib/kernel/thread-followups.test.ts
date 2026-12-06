@@ -1,15 +1,12 @@
 import { nativeThreadView } from './thread-view.test-helper.js';
-import { EventEmitter } from 'node:events';
-import type { Express, Request, RequestHandler, Response as ExpressResponse } from 'express';
 import { afterEach, expect, it, vi } from 'vitest';
-import { createThreadsHttpAPI } from '@varin/application-client';
 import type { ThreadIdentity } from '@varin/application-client';
 import { AgentRuntimeClient } from './agent-runtime-client.js';
 import { KernelClientError, type KernelClient } from './kernel-client.js';
 import type { HostJobSource, FollowupPendingRegistration, Followup, FollowupOccurrenceView, FollowupOccurrencesResult, FollowupRegistrationTrigger, Run } from './protocol.generated.js';
 import { withRequestPrincipal } from './request-principal.js';
 import { ThreadAdapter } from './thread-adapter.js';
-import { registerThreadRoutes } from './thread-routes.js';
+import { threadRouteFixture } from './thread-route.test-helper.js';
 
 const identity: ThreadIdentity = { runtime: 'agent', threadId: 'thread:followup', branchId: 'branch:followup' };
 const run: Run = { id: 'run:source', thread_id: identity.threadId, branch_id: identity.branchId,
@@ -25,7 +22,7 @@ const definition: Followup = { owner: { kind: 'work' }, name: null, timing: { ki
 
 /** These are transport contract tests: real HTTP/client/admission functions, with a controlled RPC boundary.
  * Catalog durability, process-stop proof and atomic occurrence consumption are native suite obligations. */
-function fixture() {
+async function fixture() {
   const facts = { snapshotFollowups: [structuredClone(definition)], botId: null as string | null, principalId: null as string | null, botDefinitions: [] as Followup[], routes: [] as import('@varin/protocol').FollowupSourceRoute[], reply: structuredClone(definition), list: [structuredClone(definition)], conflict: false,
     occurrenceViews: new Map<string, FollowupOccurrenceView>(), occurrenceDetailError: false,
     occurrencePages: new Map<number | undefined, FollowupOccurrencesResult>(), occurrenceError: false,
@@ -87,41 +84,14 @@ function fixture() {
   const runtime = new AgentRuntimeClient({ subscribeExit() {}, onToolReleased() {}, cancelRunPreparation() {}, unregisterCredentialOwner() {}, unregisterToolOwners() {}, releaseRunPolicyOwners() {}, releaseRunDriverOwner() {}, isRunDriverInvoking() { return false; }, agentRuntimeRequest: requests, issueGrant, retireGrant, revokeGrant } as unknown as KernelClient, undefined, undefined, undefined, validateLive);
   const models = { resolveModel: vi.fn(), rebindModel: vi.fn() };
   const adapter = new ThreadAdapter(runtime, models, vi.fn(), vi.fn());
-  const routes = new Map<string, RequestHandler[]>();
-  const app = { post: (path: string, ...chain: RequestHandler[]) => routes.set(path, chain), get() {} } as unknown as Express;
-  const requireAuth: RequestHandler = (request, response, next) => {
-    if (request.headers.authorization !== 'host-session') { response.status(401).end(); return; }
-    next();
-  };
   const eventSources = { discover: vi.fn(async () => []), validateArrangement: vi.fn(async () => {}) };
-  registerThreadRoutes(app, adapter, requireAuth, undefined, undefined, undefined, undefined, eventSources);
-  const request = async (path: string, body: unknown, authenticated = true) => {
-    let status = 200; let output: unknown;
-    const response = Object.assign(new EventEmitter(), { writableEnded: false,
-      status(value: number) { status = value; return this; },
-      json(value: unknown) { output = value; this.writableEnded = true; return this; },
-      end() { this.writableEnded = true; return this; } });
-    const input = { body, headers: authenticated ? { authorization: 'host-session' } : {} } as Request;
-    const handlers = routes.get(path); if (!handlers) throw new Error(`Unknown route: ${path}`);
-    await new Promise<void>((resolve, reject) => {
-      let index = 0;
-      const next = (error?: unknown) => {
-        if (error) { reject(error); return; }
-        const handler = handlers[index++]; if (!handler) { resolve(); return; }
-        Promise.resolve(handler(input, response as unknown as ExpressResponse, next))
-          .then(() => { if (response.writableEnded) resolve(); }, reject);
-      };
-      next();
-    });
-    return Response.json(output ?? {}, { status });
-  };
-  vi.stubGlobal('fetch', (url: string, init: RequestInit) => request(new URL(url, 'http://fixture.invalid').pathname, JSON.parse(String(init.body))));
-  return { facts, requests, request, eventSources, models, issueGrant, retireGrant, revokeGrant, validateLive, api: createThreadsHttpAPI() };
+  return { facts, requests, eventSources, models, issueGrant, retireGrant, revokeGrant, validateLive,
+    ...await threadRouteFixture(adapter, eventSources) };
 }
 afterEach(() => vi.unstubAllGlobals());
 
 it('the public management client preserves registration keys, revisions and original consumed receipts', async () => {
-  const f = fixture();
+  const f = await fixture();
   const input = { ...identity, key: 'register-once', runId: run.id, trigger, instruction };
   const accepted = await f.api.followups.register(input);
   expect(await f.api.followups.register(input)).toEqual(accepted);
@@ -155,7 +125,7 @@ it('the public management client preserves registration keys, revisions and orig
 });
 
 it('the public management client forwards same-owner updates with exact instruction, revision and optional conditions', async () => {
-  const f = fixture();
+  const f = await fixture();
   f.facts.principalId = 'alice';
   f.facts.reply = { ...definition, revision: 2 };
   const update = { followupId: definition.id, expectedRevision: 1, instruction };
@@ -170,7 +140,7 @@ it('the public management client forwards same-owner updates with exact instruct
 });
 
 it('list and snapshot expose only the selected branch and controls reject another branch or source Run', async () => {
-  const f = fixture();
+  const f = await fixture();
   const other = { ...definition, id: 'followup:other', branch_id: 'branch:other' };
   f.facts.list.push(other);
   expect(await f.api.followups.list(identity)).toEqual([definition]);
@@ -193,7 +163,7 @@ it('list and snapshot expose only the selected branch and controls reject anothe
 });
 
 it('management routes enforce authentication, exact fields and revision conflict without exposing private errors', async () => {
-  const f = fixture();
+  const f = await fixture();
   const register = { ...identity, key: 'register', runId: run.id, trigger, instruction };
   for (const method of ['register', 'list', 'get', 'occurrence', 'occurrences', 'update', 'control', 'registrations/pending', 'registration/cancel']) {
     expect((await f.request(`/api/threads/followup/${method}`, identity, false)).status).toBe(401);
@@ -228,7 +198,7 @@ it('management routes enforce authentication, exact fields and revision conflict
 });
 
 it('public log registration preserves literal bytes, stream, offset and the original key after a lost HTTP reply', async () => {
-  const f = fixture();
+  const f = await fixture();
   const literal = { kind: 'log_literal' as const, operationId: 'accepted:job', stream: 'stdout' as const,
     literal: ' \n准备 🧪\t ', fromOffset: 13 };
   const end = { kind: 'log_end' as const, operationId: literal.operationId, stream: 'stderr' as const };
@@ -250,7 +220,7 @@ it('public log registration preserves literal bytes, stream, offset and the orig
 });
 
 it('forwards nested condition decoding to the original owner while retaining safe file-path admission', async () => {
-  const f = fixture();
+  const f = await fixture();
   const input = { ...identity, key: 'owner-decodes', runId: run.id, instruction };
   f.facts.registerError = true;
   // This controlled RPC only returns an owner error; Rust's real invalid-input
@@ -276,7 +246,7 @@ it('forwards nested condition decoding to the original owner while retaining saf
 
 
 it('time and composite registration preserve exact leaf identities, original text and User source without Host launches', async () => {
-  const f = fixture(); f.facts.source.state = 'cancelled'; f.facts.source.cancel_requested = true;
+  const f = await fixture(); f.facts.source.state = 'cancelled'; f.facts.source.cancel_requested = true;
   const inputs = [
     { ...identity, key: 'at-once', runId: run.id, trigger: { kind: 'at' as const, atMs: 0 }, instruction },
     ...(['any', 'all'] as const).map(kind => ({ ...identity, key: `${kind}-once`, runId: run.id,
@@ -339,7 +309,7 @@ it('retires a completed Run’s managed scope when the kernel releases its tools
 
 
 it('User file follow-ups admit only original-source exact reads and retire fresh caller grants even after a lost reply', async () => {
-  const f = fixture(); f.facts.source.state = 'completed';
+  const f = await fixture(); f.facts.source.state = 'completed';
   const input = { ...identity, key: 'files-one', runId: run.id, instruction,
     trigger: { kind: 'all' as const, sources: [
       { kind: 'file' as const, path: 'results\\output.txt', condition: 'changed' as const },
@@ -365,7 +335,7 @@ it('User file follow-ups admit only original-source exact reads and retire fresh
 
 
 it('discovers and explicitly cancels an original unconfirmed file registration without acquiring fresh source authority', async () => {
-  const f = fixture();
+  const f = await fixture();
   f.facts.pending = [{ id: 'unconfirmed-original-key', sourceRunId: run.id,
     threadId: identity.threadId, branchId: identity.branchId, paths: ['results/exact.txt'] }];
   expect(await f.api.followups.pendingRegistrations(identity)).toEqual(f.facts.pending);
@@ -381,7 +351,7 @@ it('discovers and explicitly cancels an original unconfirmed file registration w
 
 
 it('accepted-job discovery and explicit job conditions use the observer work identity through the original public route', async () => {
-  const f = fixture();
+  const f = await fixture();
   f.facts.jobs = [{ observationKinds: ['job_stopped', 'artifact', 'collection'], binding: { operationId: 'user-job:accepted', executionOwner: { kind: 'external', identity: 'research.experiment', epoch: 'original' }, domain: 'research.experiment', domainVersion: 1, subject: { kind: 'workspace', workspaceId: 'ws', subjectId: 'attempt:original' } }, sourceRunId: 'historical-completed-run', threadId: 'thread:child', branchId: 'branch:child', phase: 'running', executorStopped: false, cancelRequested: false, origin: { kind: 'user', key: 'accepted-key' } }];
   expect(await f.api.followups.jobSources(identity, run.id)).toEqual(f.facts.jobs);
   expect(f.requests.mock.calls.find(([method]) => method === 'runtime.host_job.sources')?.[1]).toEqual({ runId: run.id });
@@ -400,7 +370,7 @@ it('accepted-job discovery and explicit job conditions use the observer work ide
 });
 
 it('preserves repeating authorization through original file admission and an uncertain HTTP retry', async () => {
-  const f = fixture();
+  const f = await fixture();
   const original = { ...identity, key: 'standing-user-key', runId: run.id, repeat: 'each' as const,
     trigger: { kind: 'any' as const, sources: [{ kind: 'file' as const, path: 'results/out.txt', condition: 'changed' as const }, { kind: 'job_stopped' as const, operationId: 'job:original' }] }, instruction };
   f.facts.reply = { ...definition, repeat: 'each' };
@@ -420,7 +390,7 @@ it('preserves repeating authorization through original file admission and an unc
 });
 
 it('pages original occurrence rows by accepted cursor without hydrating instructions, draining all history or widening branch access', async () => {
-  const f = fixture();
+  const f = await fixture();
   const rows = Array.from({ length: 130 }, (_, index) => ({ accepted_cursor: index + 10, id: `occurrence:${index}`, generation: 1,
     trigger_cursor: 1_000 - index, state: 'completed' as const, hold_reason: null,
     evidence: { kind: 'process_stopped' as const, receipt_identity: `receipt:${index}`, receipt_epoch: 'original' },
@@ -452,7 +422,7 @@ it('pages original occurrence rows by accepted cursor without hydrating instruct
 });
 
 it('routes artifact selectors and independent collection conditions without changing the selected continuation Run', async () => {
-  const f = fixture();
+  const f = await fixture();
   for (const trigger of [
     { kind: 'artifact', operationId: 'original-user-job' },
     { kind: 'artifact', operationId: 'original-user-job', artifactId: 'artifact:exact' },
@@ -470,7 +440,7 @@ it('routes artifact selectors and independent collection conditions without chan
 });
 
 it('reads only the exact original occurrence metadata through the public API and short branch authorization', async () => {
-  const f = fixture();
+  const f = await fixture();
   const binding = { operationId: 'job:research', executionOwner: { kind: 'external', identity: 'research.experiment', epoch: 'original' }, domain: 'research.experiment', domainVersion: 1, subject: { kind: 'workspace', workspaceId: 'ws:original', subjectId: 'attempt:original' } } satisfies HostJobSource['binding'];
   const first: FollowupOccurrenceView = {
     occurrence: { id: 'occurrence:original', generation: 1, accepted_cursor: 25, trigger_cursor: 100, state: 'completed', hold_reason: null, delivery: null,
@@ -503,7 +473,7 @@ it('reads only the exact original occurrence metadata through the public API and
 });
 
 it('public metric and composite registrations reach the original decoder with exact UUID, decimals and retry identity', async () => {
-  const f = fixture();
+  const f = await fixture();
   const cpu = { kind: 'metric' as const, machineId: 'local', metric: 'cpu_percent' as const, predicate: 'above' as const, threshold: 90.125 };
   const gpu = { kind: 'metric' as const, machineId: 'local', metric: 'gpu_memory_mb' as const, gpuUuid: 'GPU-original', predicate: 'below' as const, threshold: -0.25 };
   const triggers: FollowupRegistrationTrigger[] = [cpu, gpu, { kind: 'any', sources: [cpu, gpu] }, { kind: 'all', sources: [cpu, gpu] }];
@@ -521,7 +491,7 @@ it('public metric and composite registrations reach the original decoder with ex
 });
 
 it('creates a Bot arrangement without a source Run and preserves its target and stable key', async () => {
-  const f = fixture(); f.facts.botId = 'bot';
+  const f = await fixture(); f.facts.botId = 'bot';
   const arrangement = { key: 'arrangement:stable', botId: 'bot', threadId: identity.threadId, branchId: 'branch:other',
     name: 'Inbox', instruction: 'Review new mail', source: { extensionId: 'mail', sourceId: 'received', connectionId: 'primary', accountId: 'original-account' },
     filter: { folder: 'inbox' }, timing: { kind: 'passive' as const } };
@@ -533,7 +503,7 @@ it('creates a Bot arrangement without a source Run and preserves its target and 
 });
 
 it('manages Bot-owned backlog through the Bot entry without retargeting an orphaned receiving Thread', async () => {
-  const f = fixture(); f.facts.botId = 'bot';
+  const f = await fixture(); f.facts.botId = 'bot';
   f.facts.botDefinitions = [{ ...definition, id: 'orphan', owner: { kind: 'bot', bot_id: 'bot' }, thread_id: 'deleted-target', branch_id: 'deleted-branch' }];
   await f.api.followups.backlog({ ...identity, followupId: 'orphan', expectedRevision: 7, action: 'discard' });
   expect(f.requests.mock.calls.at(-1)?.slice(0,2)).toEqual(['runtime.followup.backlog', { followupId: 'orphan', expectedRevision: 7, action: 'discard' }]);
@@ -542,7 +512,7 @@ it('manages Bot-owned backlog through the Bot entry without retargeting an orpha
 });
 
 it('requires verified personal sender consent while ordinary source routes remain environment input', async () => {
-  const f = fixture();
+  const f = await fixture();
   const route = { followupId: definition.id, expectedRevision: 1, objectId: 'chat:original', threadId: identity.threadId,
     branchId: 'branch:other', senderId: 'provider:me', userInput: true };
   await expect(f.api.followups.putSourceRoute({ ...identity, route })).rejects.toThrow('400');

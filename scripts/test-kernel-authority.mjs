@@ -1,6 +1,7 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import { spawnSync } from 'node:child_process';
+import { requireVitestExecution } from './test-execution-report.mjs';
 
 const root = path.resolve(import.meta.dirname, '..');
 const args = process.argv.slice(2);
@@ -14,7 +15,10 @@ const [shardIndex, shardCount] = shards[0]?.slice('--shard='.length).split('/').
 if (shards.length > 1 || shards[0] && (!/^--shard=[1-9]\d*\/[1-9]\d*$/.test(shards[0]) || shardIndex > shardCount)) {
   throw new Error('A native test shard must be a 1-based index within its shard count.');
 }
-if (vitestTestNames.some(name => !name.trim()) || vitestTestNames.length && !vitestFiles.length) throw new Error('A named native check requires a non-empty test pattern and an explicit test file.');
+if (vitestFiles.some(file => !file.trim())) throw new Error('A native test file filter cannot be empty.');
+if (vitestTestNames.length > 1 || vitestTestNames.some(name => !name.trim()) || vitestTestNames.length && !vitestFiles.length) {
+  throw new Error('A named native check requires one non-empty test pattern and an explicit test file.');
+}
 const buildOnly = args.includes('--build-only');
 const env = { ...process.env, VARIN_REQUIRE_RELEASE_KERNEL: '1' };
 
@@ -59,9 +63,7 @@ run(process.execPath, ['scripts/generate-kernel-protocol.mjs', '--check']);
 // A default invocation covers both runners. A targeted Vitest invocation must
 // not silently run the unrelated full node:test transport suite first.
 if (vitestFiles.length === 0 && shardIndex === 1) {
-  run(process.execPath, ['--import', 'tsx', '--test',
-    'packages/web/application-host/lib/kernel/kernel-client.test.ts',
-  ], { collectFailure: true });
+  run(process.execPath, ['--import', 'tsx', '--test', 'packages/web/application-host/lib/kernel/kernel-client.test.ts'], { collectFailure: true });
 }
 // The kernel Vitest config collects *.native.test.ts: every file that starts real kernels, durable
 // stores or OS process trees runs here and nowhere else. These tests start real
@@ -73,9 +75,14 @@ if (!env.VARIN_TDB_MIGRATOR_PATH && (!vitestFiles.length || vitestFiles.some(fil
   const { prepareTriviumMigrator } = await import('./prepare-trivium-migrator.mjs');
   env.VARIN_TDB_MIGRATOR_PATH = prepareTriviumMigrator();
 }
-run(process.execPath, ['node_modules/vitest/vitest.mjs', 'run', '--config', config,
+const vitestArgs = ['node_modules/vitest/vitest.mjs', 'run', '--config', config,
   ...shards,
   ...vitestFiles,
   ...vitestTestNames.flatMap(name => ['--testNamePattern', name]),
   '--no-file-parallelism',
-], { collectFailure: true });
+];
+if (vitestFiles.length) {
+  requireVitestExecution(vitestArgs, args => run(process.execPath, args));
+} else {
+  run(process.execPath, vitestArgs, { collectFailure: true });
+}

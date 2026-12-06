@@ -35,6 +35,11 @@ concurrency:
   group: varin-ci-${{ (inputs.source_sha != '' || github.event_name == 'workflow_dispatch') && github.run_id || github.event_name == 'schedule' && 'qualification' || github.event.pull_request.number || github.ref }}
   cancel-in-progress: ${{ inputs.source_sha == '' && github.event_name != 'workflow_dispatch' }}
 
+# Test runners execute workspace JavaScript, not the Host declaration cache.
+# Historical source qualification keeps that revision's original preparation.
+env:
+  TEST_PREPARE: ${{ inputs.source_sha != '' && 'build:type-dependencies' || 'build:runtime-dependencies' }}
+
 jobs:
   dependabot-preflight:
     name: Dependency update preflight
@@ -96,6 +101,7 @@ jobs:
           ref: ${{ inputs.source_sha || github.sha }}
           fetch-depth: 0
       - name: Checkout CI policy from the calling workflow
+        if: inputs.source_sha != ''
         uses: actions/checkout@v7
         with:
           ref: ${{ github.sha }}
@@ -111,7 +117,7 @@ jobs:
           CI_FULL: ${{ inputs.full || false }}
           CI_CALLED: ${{ inputs.source_sha != '' }}
           CI_QUALIFICATION: ${{ inputs.qualification || 'all' }}
-        run: node .ci-tooling/scripts/ci-scope.mjs
+        run: node ${{ inputs.source_sha != '' && '.ci-tooling/' || './' }}scripts/ci-scope.mjs
 
   production-preflight:
     name: Production lock preflight
@@ -219,7 +225,7 @@ jobs:
         with:
           ref: ${{ inputs.source_sha || github.sha }}
       - uses: ./.github/actions/setup-workspace
-      - run: bun run build:type-dependencies
+      - run: bun run ${{ env.TEST_PREPARE }}
       - name: Run package suite
         env:
           TEST_SUITE: ${{ matrix.suite }}
@@ -348,7 +354,7 @@ jobs:
         run: bun install --frozen-lockfile
       - if: ${{ !cancelled() && steps.dependencies.outcome == 'success' }}
         id: prepare
-        run: bun run build:type-dependencies
+        run: bun run ${{ env.TEST_PREPARE }}
       - if: ${{ !cancelled() && steps.native-restore.outcome == 'success' && steps.prepare.outcome == 'success' }}
         name: Prepare FUSE for native workspace acceptance
         run: |
@@ -413,12 +419,12 @@ jobs:
         run: bun install --frozen-lockfile
       - if: ${{ !cancelled() && steps.dependencies.outcome == 'success' }}
         id: prepare
-        run: bun run build:type-dependencies
+        run: bun run ${{ env.TEST_PREPARE }}
       - if: ${{ !cancelled() && steps.native-restore.outcome == 'success' && steps.prepare.outcome == 'success' }}
         name: Prepare FUSE for Rust workspace tests
         run: |
           sudo apt-get update
-          sudo apt-get install -y --no-install-recommends fuse3
+          sudo apt-get install -y --no-install-recommends fuse3 libfuse3-dev
           sudo modprobe fuse
           test -c /dev/fuse
       # Rust tests use the same verified release kernel and built Host helpers,
@@ -437,10 +443,7 @@ jobs:
       - if: ${{ !cancelled() && needs.changes.outputs.rust == 'true' && steps.rust-build.outcome == 'success' }}
         name: Compile public libfuse3 mount transport
         working-directory: kernel
-        run: |
-          sudo apt-get update
-          sudo apt-get install -y --no-install-recommends libfuse3-dev
-          cargo check -p varin-kernel --lib --features workspace-mount,fuser/libfuse3 --locked
+        run: cargo check -p varin-kernel --lib --features workspace-mount,fuser/libfuse3 --locked
       - if: ${{ !cancelled() && needs.changes.outputs.rust == 'true' && steps.rust-build.outcome == 'success' }}
         name: Test Rust workspace
         timeout-minutes: 10
@@ -486,12 +489,22 @@ jobs:
       - id: dependencies
         uses: ./.github/actions/desktop-downloads
       - id: prepare
-        run: bun run build:type-dependencies
+        run: bun run ${{ env.TEST_PREPARE }}
       # OS-sensitive package checks do not depend on native compilation.
       - if: ${{ !cancelled() && steps.prepare.outcome == 'success' }}
         run: bun run test:packages:platform
       - if: ${{ !cancelled() && steps.dependencies.outcome == 'success' }}
-        run: bun run --cwd packages/electron test:packaging-tools
+        name: Verify Windows installer behavior
+        shell: bash
+        env:
+          FULL: ${{ needs.changes.outputs.full == 'true' || inputs.source_sha != '' }}
+        run: |
+          if [[ "$FULL" == true ]]; then
+            bun run --cwd packages/electron test:packaging-tools
+          else
+            # Linux owns the portable packaging fixtures. These execute installer hooks on Windows.
+            node --test packages/electron/scripts/{nsis-archive,workspace-component}.test.mjs
+          fi
       - if: ${{ !cancelled() && steps.prepare.outcome == 'success' }}
         name: Build and verify native Windows Computer helper without desktop input
         shell: pwsh
@@ -565,7 +578,7 @@ jobs:
       - uses: ./.github/actions/desktop-downloads
         with:
           tools: 'false'
-      - run: bun run build:type-dependencies
+      - run: bun run ${{ env.TEST_PREPARE }}
       - uses: actions/download-artifact@v8
         with:
           name: varin-ci-kernel-windows-x64
@@ -687,7 +700,7 @@ jobs:
       - id: dependencies
         run: bun install --frozen-lockfile
       - id: prepare
-        run: bun run build:type-dependencies
+        run: bun run ${{ env.TEST_PREPARE }}
       - if: ${{ !cancelled() && steps.prepare.outcome == 'success' }}
         name: Verify macOS file, credential and process owners
         run: |
@@ -772,7 +785,7 @@ jobs:
       # Imports the built server artifact under plain Node: vitest's CJS
       # interop hides require/import mismatches that break `node server/index.js`.
       - name: Smoke built server artifact under Node
-        run: node --test packages/web/application-host/lib/knowledge/store.smoke.test.ts
+        run: node --test "packages/web/application-host/**/*.smoke.test.ts"
       - name: Verify Linux x64 VM guest bundle
         run: node scripts/build-vm-guest-bundle.mjs --skip-build
       # This stages and verifies the production lock/layout once, then exercises
