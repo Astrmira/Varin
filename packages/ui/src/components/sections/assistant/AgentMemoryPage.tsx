@@ -68,9 +68,8 @@ function SharedMemoryEntry({ item, open, toggle, reload, openParagraph }: {
 }) {
   const actions = React.useMemo<BotMemoryEntryActions>(() => ({
     history: () => sharedUserMemory.history(item.id),
-    preview: () => sharedUserMemory.forgetPreview(item.id),
-    update: (action, content, selected) => action === 'archive' ? sharedUserMemory.archive(item) :
-      sharedUserMemory.edit(item, action === 'forget' ? null : content ?? '', selected),
+    update: (action, content) => action === 'archive' ? sharedUserMemory.archive(item) :
+      sharedUserMemory.edit(item, action === 'forget' ? null : content ?? ''),
     restore: previous => sharedUserMemory.restore(item, previous),
     resolve: action => sharedUserMemory.resolveConflict(item, action),
   }), [item]);

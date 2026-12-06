@@ -1105,9 +1105,6 @@ export class AgentRuntimeClient {
   botMemoryPolicy(input: import('./protocol.generated.js').BotMemoryPolicyParams): Promise<import('../memory/bot-memory-metadata.js').ConversationMemoryPolicy | null> {
     return this.kernel.agentRuntimeRequest('runtime.bot.memory.policy', input);
   }
-  botMemorySchedule(input: import('./protocol.generated.js').BotMemoryScheduleParams, signal?: AbortSignal): Promise<import('../memory/bot-memory-metadata.js').MemorySchedule | null> {
-    return this.kernel.agentRuntimeRequest('runtime.bot.memory.schedule', input, signal);
-  }
   /** One page of the Bot's activity across all of its sessions, newest first. */
   botActivity(input: import('./protocol.generated.js').BotActivityParams, signal?: AbortSignal): Promise<import('./protocol.generated.js').BotActivityPage> {
     return this.kernel.agentRuntimeRequest('runtime.bot.activity.read', input, signal);

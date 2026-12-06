@@ -20,6 +20,7 @@ import {
 import contextMenu from 'electron-context-menu';
 import { normalizeLocale } from '@varin/application-client/locale';
 import { getNativeLocale, localizeNativeMenu, nativeContextMenuLabels, nativeText, setNativeLocale } from './native-i18n.js';
+import { findWindowsLanFirewallBlock } from './windows-lan-firewall.js';
 import { CompanionStoolWindows } from './companion-stool.js';
 import { CompanionAssets, readCompanionAssetCatalog } from './companion-assets.js';
 import { CompanionSceneWindows, readCompanionSceneDescriptor, type CompanionSceneViewport } from './companion-scene.js';
@@ -3466,6 +3467,13 @@ const handleInvoke = async (
 
     case 'desktop_get_lan_address':
       return await detectLanIPv4Address();
+
+    case 'desktop_find_lan_firewall_block': {
+      const address = args.address;
+      const listener = state.serverHandle?.httpServer.address();
+      if (!listener || typeof listener === 'string' || listener.address !== LAN_BIND_HOST || typeof address !== 'string') return null;
+      return findWindowsLanFirewallBlock(address, listener.port);
+    }
 
     case 'desktop_switch_saved_host':
       await switchToHostById(args.hostId);

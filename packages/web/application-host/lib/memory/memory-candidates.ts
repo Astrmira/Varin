@@ -22,7 +22,7 @@ export async function memoryCandidates(input: {
   vectors?: KnowledgeVectorRuntime | undefined;
   signal?: AbortSignal | undefined;
   perPath?: number;
-  vectorBudgetMs?: number;
+  onRanked?: (rows: MemoryCandidate[]) => void;
 }): Promise<MemoryCandidate[]> {
   const { signal } = input;
   const perPath = input.perPath ?? 16;
@@ -58,20 +58,15 @@ export async function memoryCandidates(input: {
     }).sort((left, right) => right.score - left.score || newest(right.row) - newest(left.row));
     contribute(`text:${index}`, hits.map(hit => hit.row));
   }
+  const ranked = () => [...candidates.values()].sort((left, right) => right.score - left.score || left.key.localeCompare(right.key));
+  input.onRanked?.(ranked().map(row => ({ ...row, paths: new Set(row.paths) })));
   if (input.vectors) {
     const vector = input.vectors;
     const scopes = input.sources.map(source => ({ ...source }));
-    const controller = new AbortController();
-    const vectorSignal = signal ? AbortSignal.any([signal, controller.signal]) : controller.signal;
-    const pending = Promise.all(views.flatMap((query, index) => (["content", "trigger"] as const).map(async field => ({
-      path: `${field}:${index}`,
-      hits: await vector.searchScopes({ scopes, workspaceId: input.workspaceId, query, limit: perPath, field, signal: vectorSignal }),
+    const searches = await Promise.all(views.flatMap((query, index) => (["content", "trigger"] as const).map(async field => ({
+      path: field + ":" + index,
+      hits: await vector.searchScopes({ scopes, workspaceId: input.workspaceId, query, limit: perPath, field, ...(signal ? { signal } : {}) }),
     }))));
-    let timer: ReturnType<typeof setTimeout> | undefined;
-    const expired = input.vectorBudgetMs === undefined ? undefined : new Promise<Awaited<typeof pending>>(resolve => {
-      timer = setTimeout(() => { resolve([]); controller.abort(); }, input.vectorBudgetMs);
-    });
-    const searches = await (expired ? Promise.race([pending, expired]) : pending).finally(() => clearTimeout(timer));
     for (const search of searches) {
       const ordered = search.hits.flatMap(scope => scope.result.hits.map(hit => ({
         row: byKey.get(`${scope.scope}:${hit.knowledgeId}`), similarity: hit.similarity,
@@ -81,7 +76,7 @@ export async function memoryCandidates(input: {
     }
   }
   signal?.throwIfAborted();
-  return [...candidates.values()].sort((left, right) => right.score - left.score || left.key.localeCompare(right.key));
+  return ranked();
 }
 
 export async function currentRecallResults(

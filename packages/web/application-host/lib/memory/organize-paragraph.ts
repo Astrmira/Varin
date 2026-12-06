@@ -3,7 +3,7 @@ import { memoryOrganizerOutputReservation, type FastDecisionQuestion, type Harne
 import type { Knowledge, MemoryOrganization, MemoryParagraph } from "../knowledge/store.js";
 import { MemoryInferenceError, type MemoryInference, type MemoryInferenceBinding, type MemoryWork } from "./memory-inference.js";
 import { memoryExpected } from "./memory-revision.js";
-import { ORGANIZE_MEMORY, ORGANIZE_WITH_RELATIONS } from "./organization-prompt.js";
+import { ORGANIZE_MEMORY, ORGANIZE_WITH_FORGETTING, ORGANIZE_WITH_RELATIONS } from "./organization-prompt.js";
 import { parseOrganization, relatedGroups, type OrganizationResult, type Relation, type Statement } from "./organization-result.js";
 
 export type ParagraphMessage = { id: string; role: string; text: string };
@@ -13,6 +13,7 @@ export type ParagraphInput = {
   messages: ParagraphMessage[];
   rows: Knowledge[];
   destinations: DestinationScope[];
+  forgotten?: string[];
   pairs: Array<[number, number]>;
 };
 type Decision = HarnessFastDecisionPurposeStatus | null;
@@ -52,11 +53,13 @@ export async function findParagraphWork(inference: MemoryInference, scopeId: str
   let ordinal = 0;
   let key = `${id}:${ordinal}`;
   let work = await inference.find<Recipe>(key);
+  const rejected: string[] = [];
   while (work?.consumerFailed) {
+    rejected.push(work.workId);
     key = `${id}:${++ordinal}`;
     work = await inference.find<Recipe>(key);
   }
-  return { key, work, attempts: ordinal };
+  return { key, work, attempts: ordinal, rejected };
 }
 
 export async function finishParagraphWork(inference: MemoryInference, workId: string) {
@@ -102,7 +105,7 @@ export async function organizeParagraph(inference: MemoryInference, options: {
   let work = options.work ?? await inference.admit<Recipe>({ key, scopeId, mode: "automatic", spans: [],
     recipe: { kind: "paragraph-organization", binding: options.binding, decisionStatus: options.decision, input: options.plan } });
   const { input, decisionStatus, binding } = work.recipe;
-  const { paragraph, messages, rows, pairs, destinations } = input;
+  const { paragraph, messages, rows, pairs, destinations, forgotten } = input;
   // Aliases are local to this frozen work. Two physical stores can use the same ID.
   const byId = new Map(rows.map((row, index) => [index + 1, row]));
   const understanding = [...byId].map(([id, row]) => ({ id, owner: row.scope, text: row.content, trigger: row.trigger }));
@@ -137,12 +140,12 @@ export async function organizeParagraph(inference: MemoryInference, options: {
     }
   } else if (decision === "ready") decision = "failed";
   const groups = labels ? relatedGroups(labels) : [];
-  const prompt = JSON.stringify({ understanding, conversation, ...(labels ? {
+  const prompt = JSON.stringify({ understanding, conversation, ...(forgotten?.length ? { forgotten } : {}), ...(labels ? {
     revise: [...labels].flatMap(([id, label]) => label === "revise" && !groups.some(group => group.includes(id)) ? [id] : []),
     merge: groups,
   } : {}) });
   const editing = "Each existing understanding keeps its current owner. Merge only understandings with the same owner. New understandings must come from the original conversation.";
-  const generated = await inference.generate(work, [!labels ? ORGANIZE_WITH_RELATIONS : "", ORGANIZE_MEMORY, editing].filter(Boolean).join("\n"), prompt, signal)
+  const generated = await inference.generate(work, [!labels ? ORGANIZE_WITH_RELATIONS : "", ORGANIZE_MEMORY, forgotten?.length ? ORGANIZE_WITH_FORGETTING : "", editing].filter(Boolean).join("\n"), prompt, signal)
     .catch(async error => {
       if (!(error instanceof MemoryInferenceError) || error.code !== "memory-work-invalid-output") throw error;
       if (messages.length > 1 || rows.length) {
@@ -259,7 +262,6 @@ export async function organizeParagraph(inference: MemoryInference, options: {
     changes.set(scope, { scope, paragraph, decision, rejected: 0, outputs,
       ...(scope === "session" && destinations.some(owner => owner !== "session") ? { sharedEvidence: true } : {}),
       inputs: rows.filter(row => row.scope === scope).map(row => ({ id: row.id, expected: memoryExpected(row) })),
-      reviewed: [...result.labels].flatMap(([id, label]) => label === "holds" && belongs(id) ? [byId.get(id)!.id] : []),
       archived: overturned.filter(id => belongs(id) && !protectedIds.has(id)).map(id => byId.get(id)!.id),
       conflicts: ownConflicts.map(row => row.id), pendingConflicts: ownConflicts });
   }

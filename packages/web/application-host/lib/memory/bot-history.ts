@@ -7,8 +7,6 @@ import { sourceRevision } from './memory-sources.js';
 import type { BotRecallWork } from './bot-recall-context.js';
 import type { ConversationMemoryPolicy, ConversationMemorySettings } from './bot-memory-metadata.js';
 export interface HistoryMemoryMaterial {
-    /** Canonical source of an attributed incoming work update; the actual item remains the read witness. */
-    originalId?: string;
     work?: BotRecallWork;
     span: Extract<MemorySourceSpan, {
         kind: 'history-item';
@@ -34,11 +32,10 @@ export function createBotHistory(runtime: AgentRuntimeClient) {
         const text = threadMemorySourceText(item);
         const body=item.content as { content?: { kind?: string; output?: { data?: { kind?: string; senderThreadId?: string; source?: { itemId?: string; sourceThreadId?: string; sourceBranchId?: string; matterId?: string } } } } } | null;
         const data=body?.content?.output?.data;
-        const originalId=data?.kind==='work_update' ? data.source?.itemId : undefined;
         const work: BotRecallWork | undefined = data?.kind === 'work_update'
             ? { threadId: data.source?.sourceThreadId, branchId: data.source?.sourceBranchId, matterId: data.source?.matterId }
             : data?.kind === 'child_report' ? { threadId: data.senderThreadId } : undefined;
-        return { span: { ...span, revision: sourceRevision(text) }, text, role: item.source, ...(originalId?{originalId}:{}), ...(work ? { work } : {}) };
+        return { span: { ...span, revision: sourceRevision(text) }, text, role: item.source, ...(work ? { work } : {}) };
     };
     const recent = async (identity: ThreadIdentity, signal?: AbortSignal): Promise<HistoryMemoryMaterial[]> => {
         const botId = await owner(identity, signal);
@@ -142,6 +139,30 @@ export function createBotHistory(runtime: AgentRuntimeClient) {
             materials.push(...(await readBatch(botId, identity, head, items.slice(offset, offset + 32), signal)).filter(row => row.text));
         return materials;
     };
-    return { owner, read, recent, message, paragraph, organizationReferences, readBatch };
+    async function currentRunParagraph(identity: ThreadIdentity, runId: string, signal?: AbortSignal) {
+        let before: string | undefined, head: string | undefined;
+        let first: string | undefined, last: string | undefined;
+        do {
+            const page = await runtime.historyPage({ branchId: identity.branchId, limit: 100,
+                ...(head ? { headId: head } : {}), ...(before ? { beforeId: before } : {}) }, signal);
+            head = page.head ?? undefined;
+            const rows = [...page.items].reverse();
+            for (const row of rows) {
+                if (row.run_id !== runId) {
+                    if (first && last) return { threadId: identity.threadId, branchId: identity.branchId, firstId: first, lastId: last };
+                    continue;
+                }
+                if (row.source === "compaction" || row.source === "tool") continue;
+                first = row.id;
+                last ??= row.id;
+                if (["user", "agent", "environment"].includes(row.source))
+                    return { threadId: identity.threadId, branchId: identity.branchId, firstId: row.id, lastId: last };
+            }
+            before = page.previous ?? undefined;
+        } while (before);
+        if (!first || !last) throw new KnowledgeMutationError("invalid", "This turn has no original conversation to attach");
+        return { threadId: identity.threadId, branchId: identity.branchId, firstId: first, lastId: last };
+    }
+    return { owner, read, recent, message, paragraph, organizationReferences, readBatch, currentRunParagraph };
 }
 export type BotHistory = ReturnType<typeof createBotHistory>;

@@ -1,5 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { setLocalRuntimeAuthCredentialProvider, switchRuntimeEndpoint } from '@varin/application-client';
+import { registerRelayTunnelProvider, setLocalRuntimeAuthCredentialProvider, switchRuntimeEndpoint } from '@varin/application-client';
 
 const { fetchWithoutRuntimeRouting } = vi.hoisted(() => ({ fetchWithoutRuntimeRouting: vi.fn() }));
 
@@ -23,7 +23,10 @@ afterEach(() => {
   else Reflect.deleteProperty(globalThis, 'window');
 });
 
-describe('native mobile workbench', () => {
+describe.each([
+  { shell: 'native mobile', globals: { Capacitor: { isNativePlatform: () => true }, location: new URL('https://localhost/') } },
+  { shell: 'Varin Light', globals: { __VARIN_LOCAL_ORIGIN__: '', location: { protocol: 'varin-ui:', origin: 'varin-ui://app', href: 'varin-ui://app/index.html' } } },
+])('$shell workbench', ({ globals }) => {
   const firstHost = 'https://first.example';
   const secondHost = 'https://second.example';
   const hostId = '2d7b1dc1-7ccd-4be7-9fd1-23f31dc8cf1a';
@@ -50,16 +53,15 @@ describe('native mobile workbench', () => {
     styles: [],
   };
   const fetch = vi.fn<typeof globalThis.fetch>();
+  const catalog = { supported: true, status: 'ready', snapshot: snapshot.catalog };
 
   beforeEach(() => {
-    Object.defineProperty(globalThis, 'window', { configurable: true, value: Object.assign(new EventTarget(), {
-      Capacitor: { isNativePlatform: () => true },
-      location: new URL('https://localhost/'),
-    }) });
+    Object.defineProperty(globalThis, 'window', { configurable: true, value: Object.assign(new EventTarget(), globals) });
     fetch.mockReset();
     fetch.mockImplementation(async (input) => {
       const url = String(input);
       if (url.endsWith('/url-token')) return Response.json({});
+      if (url.endsWith('/catalog')) return Response.json(catalog);
       if (url.endsWith('/profile/select')) return Response.json(snapshot.workbench);
       if (url.endsWith('/enabled')) return Response.json({ snapshot: snapshot.catalog });
       if (url.endsWith('/entrypoints/read')) return Response.json(entrypoint);
@@ -70,10 +72,11 @@ describe('native mobile workbench', () => {
   });
 
   afterEach(() => {
+    registerRelayTunnelProvider(() => null);
     switchRuntimeEndpoint({ apiBaseUrl: '' });
   });
 
-  it('waits for a connection before requesting the catalog', async () => {
+  it('waits for a connection before requesting Host state', async () => {
     const { createWebExtensionsAPI } = await import('./extensions');
     await expect(createWebExtensionsAPI().hostState()).rejects.toThrow('Connect to a Varin Host');
     expect(fetch).not.toHaveBeenCalled();
@@ -84,8 +87,9 @@ describe('native mobile workbench', () => {
     switchRuntimeEndpoint({ apiBaseUrl: firstHost, clientToken: 'first-host-token' });
     const { createWebExtensionsAPI } = await import('./extensions');
     const api = createWebExtensionsAPI();
-    const selection = { profileId: 'default', scope: 'user' as const, scopeId: 'default', expectedRevision: 0, surface: 'mobile' as const };
+    const selection = { profileId: 'default', scope: 'user' as const, scopeId: 'default', expectedRevision: 0, surface: 'web' as const };
     await expect(api.hostState()).resolves.toMatchObject({ catalog: { hostId } });
+    await expect(api.catalog()).resolves.toMatchObject(catalog);
     await expect(api.selectWorkbenchProfile(selection)).resolves.toMatchObject({ hostId });
     await expect(api.setEnabled('test.workbench', true, 1)).resolves.toMatchObject({ hostId });
     const entrypointRequest = { entrypointId: 'shell', extensionId: 'test.workbench', integrity: artifactIntegrity, slot: 'selected' as const };
@@ -95,14 +99,36 @@ describe('native mobile workbench', () => {
     const requests = fetch.mock.calls.filter(([url]) => String(url).includes('/extensions/'));
     expect(requests.map(([url, init]) => [String(url), init?.method, new Headers(init?.headers).get('Authorization')])).toEqual([
       [`${firstHost}/api/varin/extensions/v1/host-state`, undefined, 'Bearer first-host-token'],
+      [`${firstHost}/api/varin/extensions/v1/catalog`, undefined, 'Bearer first-host-token'],
       [`${firstHost}/api/varin/extensions/v1/workbench/profile/select`, 'PATCH', 'Bearer first-host-token'],
       [`${firstHost}/api/varin/extensions/v1/extensions/test.workbench/enabled`, 'PATCH', 'Bearer first-host-token'],
       [`${firstHost}/api/varin/extensions/v1/entrypoints/read`, 'POST', 'Bearer first-host-token'],
       [`${firstHost}/api/varin/extensions/v1/updates`, 'POST', 'Bearer first-host-token'],
     ]);
-    expect(JSON.parse(String(requests[1]?.[1]?.body))).toEqual(selection);
-    expect(JSON.parse(String(requests[2]?.[1]?.body))).toEqual({ enabled: true, expectedRevision: 1 });
-    expect(JSON.parse(String(requests[3]?.[1]?.body))).toEqual(entrypointRequest);
+    expect(JSON.parse(String(requests[2]?.[1]?.body))).toEqual(selection);
+    expect(JSON.parse(String(requests[3]?.[1]?.body))).toEqual({ enabled: true, expectedRevision: 1 });
+    expect(JSON.parse(String(requests[4]?.[1]?.body))).toEqual(entrypointRequest);
+    expect(fetchWithoutRuntimeRouting).not.toHaveBeenCalled();
+  });
+
+  it('uses an active relay even when there is no HTTP endpoint', async () => {
+    switchRuntimeEndpoint({ apiBaseUrl: '', runtimeKey: 'relay:workbench', clientToken: 'relay-host-token' });
+    const relayFetch = vi.fn(async (input: RequestInfo | URL, _init?: RequestInit) => {
+      const path = String(input);
+      if (path.endsWith('/url-token')) return Response.json({ token: 'relay-url-token', expiresAt: Date.now() + 60_000 });
+      return Response.json(path.endsWith('/updates') ? [] : snapshot);
+    });
+    registerRelayTunnelProvider(() => ({ fetch: relayFetch }));
+    const { createWebExtensionsAPI } = await import('./extensions');
+    const api = createWebExtensionsAPI();
+    await expect(api.hostState()).resolves.toMatchObject({ catalog: { hostId } });
+    await expect(api.pluginCenter!.checkUpdates()).resolves.toEqual([]);
+    const extensionsRequests = relayFetch.mock.calls.filter(([path]) => String(path).startsWith('/api/varin/extensions/'));
+    expect(extensionsRequests.map(([path, init]) => [path, new Headers(init?.headers).get('Authorization')])).toEqual([
+      ['/api/varin/extensions/v1/host-state', 'Bearer relay-host-token'],
+      ['/api/varin/extensions/v1/updates', 'Bearer relay-host-token'],
+    ]);
+    expect(fetch.mock.calls.some(([input]) => String(input).includes('/extensions/'))).toBe(false);
     expect(fetchWithoutRuntimeRouting).not.toHaveBeenCalled();
   });
 
@@ -130,6 +156,26 @@ describe('native mobile workbench', () => {
     expect(String(url)).toBe(`${secondHost}/api/varin/extensions/v1/host-state`);
     expect(new Headers(init?.headers).get('Authorization')).toBe('Bearer second-host-token');
   });
+
+  it('ends a pending Host-state observation on switch and releases a late response', async () => {
+    switchRuntimeEndpoint({ apiBaseUrl: '', runtimeKey: 'relay:workbench', clientToken: 'relay-host-token' });
+    const { createWebExtensionsAPI } = await import('./extensions');
+    let observation: { signal: AbortSignal | null | undefined; reply(response: Response): void } | undefined;
+    registerRelayTunnelProvider(() => ({
+      fetch: async (input, init) => String(input).endsWith('/host-state/wait')
+        ? new Promise<Response>(reply => { observation = { signal: init?.signal, reply }; })
+        : Response.json({ token: 'relay-url-token', expiresAt: Date.now() + 60_000 }),
+    }));
+    const request = createWebExtensionsAPI().waitForHostState({ hostId, revision: 1 }).catch((error: unknown) => error);
+    await vi.waitFor(() => expect(observation).toBeDefined());
+    registerRelayTunnelProvider(() => null);
+    switchRuntimeEndpoint({ apiBaseUrl: secondHost, clientToken: 'second-host-token' });
+    expect(observation!.signal?.aborted).toBe(true);
+    const cancel = vi.fn();
+    observation!.reply(new Response(new ReadableStream({ cancel })));
+    expect(await request).toMatchObject({ name: 'AbortError', message: 'Application Host changed' });
+    expect(cancel).toHaveBeenCalledOnce();
+  });
 });
 
 describe('createWebExtensionsAPI', () => {
@@ -148,11 +194,11 @@ describe('createWebExtensionsAPI', () => {
     expect(new Headers(init.headers).get('Authorization')).toBe('Bearer local-desktop-token');
   });
 
-  it('reads from the application host instead of the selected Pi runtime', async () => {
+  it('keeps desktop extensions with the embedded Host when a remote runtime is selected', async () => {
     Object.defineProperty(globalThis, 'window', {
       configurable: true,
       value: {
-        __VARIN_API_BASE_URL__: 'https://remote-pi.example',
+        __VARIN_API_BASE_URL__: 'https://remote-runtime.example',
         __VARIN_LOCAL_ORIGIN__: 'http://127.0.0.1:57123',
         location: { href: 'varin-ui://app/', origin: 'varin-ui://app' },
       },

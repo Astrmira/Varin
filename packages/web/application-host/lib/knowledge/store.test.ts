@@ -43,17 +43,18 @@ describe("KnowledgeStore", () => {
     cleanup();
   });
 
-  it('restores archived understanding as a new revision and clears only selected historical bodies', async () => {
-    const id = await store.putKnowledge({ scope: 'bot', status: 'accepted', content: 'Useful experience', trigger: '' });
-    await store.retireKnowledge(id, 'bot', undefined, undefined, 'archive');
-    const old = (await store.getKnowledge(id))!;
-    const result = await store.supersedeKnowledge(id, { scope: 'bot', status: 'accepted', content: old.content, trigger: old.trigger }, 'bot', memoryExpected(old), undefined, true);
-    expect((await store.getKnowledge(result.id))?.invalidAt).toBeUndefined();
-    await expect(store.supersedeKnowledge(id, { scope: 'bot', status: 'accepted', content: old.content, trigger: '' }, 'bot', memoryExpected(old), undefined, true)).rejects.toMatchObject({ code: 'conflict' });
-    await expect(store.clearKnowledgeHistory('bot', [result.id])).rejects.toMatchObject({ code: 'conflict' });
-    expect(await store.clearKnowledgeHistory('bot', [id])).toEqual({ cleared: 1 });
-    expect((await store.getKnowledge(id))?.content).toBe('');
-    expect((await store.listKnowledge({ scope: 'bot' })).map(row => row.id)).toEqual([result.id]);
+  it("restores an archived tip in place and leaves superseded history archived", async () => {
+    const id = await store.putKnowledge({ scope: "bot", status: "accepted", content: "Useful experience", trigger: "" });
+    const [revision] = await store.reviseKnowledge([{ id, input: { scope: "bot", status: "accepted",
+      content: "A more useful experience", trigger: "" } }], "bot");
+    await store.retireKnowledge(revision!.id, "bot");
+    expect((await store.listKnowledge({ scope: "bot", latestOnly: true })).map(row => row.id)).toEqual([revision!.id]);
+    const old = (await store.getKnowledge(revision!.id))!;
+    const restored = await store.restoreKnowledge(old.id, "bot", memoryExpected(old));
+    expect(restored).toMatchObject({ id: old.id, memory: { origin: "user", restoredAt: expect.any(Number) } });
+    expect(restored.invalidAt).toBeUndefined();
+    await expect(store.restoreKnowledge(id, "bot")).rejects.toMatchObject({ code: "conflict" });
+    expect((await store.getSupersedeChain(old.id, "bot"))?.chain.map(row => row.id)).toEqual([id, old.id]);
   });
 
   it("bounds context payload reads by matched rows, not the symbol catalog", async () => {

@@ -1410,7 +1410,10 @@ export const useMobileConnection = (onConnected: () => void): UseMobileConnectio
       chosen = transport;
       if (controller.signal.aborted || intent !== connectionIntent) return;
       if (!chosen) {
-        setError(t('mobile.connect.error.unreachable'));
+        const lanUrls = directCandidates({ candidates: deviceCandidates })
+          .filter(candidate => candidate.scope === 'lan').map(candidate => candidate.url);
+        const lanTimedOut = lanUrls.length > 0 && lanUrls.every(url => failures.some(failure => failure.url === url && failure.kind === 'timeout'));
+        setError(t(lanTimedOut ? 'mobile.connect.error.lanTimeout' : 'mobile.connect.error.unreachable'));
         setConnectionFailures(failures);
         return;
       }

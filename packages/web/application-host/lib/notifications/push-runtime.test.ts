@@ -26,6 +26,14 @@ const createRuntime = (overrides = {}) => createPushRuntime({
   ...overrides,
 });
 
+it('generates VAPID keys with the installed Web Push library', async () => {
+  const runtime = createRuntime({ webPush: undefined });
+  const { publicKey, privateKey } = await runtime.getOrCreateVapidKeys();
+
+  expect(Buffer.from(publicKey, 'base64url')).toHaveLength(65);
+  expect(Buffer.from(privateKey, 'base64url')).toHaveLength(32);
+});
+
 describe('push runtime visibility tracking', () => {
   it('keeps visible UI state when another client reports hidden', () => {
     const realDateNowDescriptor = Object.getOwnPropertyDescriptor(Date, 'now');

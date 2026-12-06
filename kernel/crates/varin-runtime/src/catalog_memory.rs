@@ -22,7 +22,7 @@ pub struct MemoryState {
     pub bot_knowledge: Option<BotKnowledgeState>,
 }
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
-#[serde(rename_all = "camelCase", deny_unknown_fields)]
+#[serde(rename_all = "camelCase")]
 pub struct BotKnowledgeState {
     #[serde(default, skip_serializing_if = "is_false")]
     pub isolated: bool,
@@ -32,8 +32,6 @@ pub struct BotKnowledgeState {
     pub compacted_through: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub redacted_through: Option<String>,
-    #[serde(default, skip_serializing_if = "Vec::is_empty")]
-    pub exclusions: Vec<Value>,
     pub bot_id: String,
     pub thread_id: String,
     pub items: Vec<Value>,

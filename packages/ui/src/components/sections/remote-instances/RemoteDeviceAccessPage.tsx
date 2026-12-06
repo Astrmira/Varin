@@ -1,6 +1,6 @@
 import React from 'react';
 import QRCode from 'qrcode';
-import { getRuntimeApiBaseUrl, getRuntimeEndpointGeneration, getRuntimeKey, switchRuntimeEndpointSafely, type PendingPairingRecord, type RemoteClientRecord } from '@varin/application-client';
+import { getRuntimeApiBaseUrl, getRuntimeEndpointGeneration, getRuntimeKey, switchRuntimeEndpointSafely, type DesktopLanFirewallBlock, type PendingPairingRecord, type RemoteClientRecord } from '@varin/application-client';
 import type { OfficialRelayStatus } from '@varin/application-client/relay-directory';
 import { loadHostSettings } from '@/lib/persistence';
 import { SettingsPageLayout } from '@/components/sections/shared/SettingsPageLayout';
@@ -16,7 +16,7 @@ import { useDeploymentPolicy } from '@/hooks/useDeploymentPolicy';
 import { useRuntimeAPIs } from '@/hooks/useRuntimeAPIs';
 import { copyTextToClipboard } from '@/lib/clipboard';
 import { buildPairingConnectionPayload, encodePairingConnectionPayload, type PairingEndpointCandidate } from '@/lib/connectionPayload';
-import { getDesktopLanAddress, isDesktopLocalOriginActive, isDesktopShell } from '@/lib/desktop';
+import { getDesktopLanAddress, getDesktopLanFirewallBlock, isDesktopLocalOriginActive, isDesktopShell } from '@/lib/desktop';
 import { desktopHostsGet, desktopHostsSet, normalizeHostUrl } from '@/lib/desktopHosts';
 import { useI18n } from '@/lib/i18n';
 import { formatDateTimeForPreference } from '@/lib/timeFormat';
@@ -155,6 +155,23 @@ function PairingCopyRow({ value, copyLabel, label }: { value: string; copyLabel:
       </Button>
     </div>
   );
+}
+
+function PairingLanFirewallNotice({ address }: { address: string }) {
+  const { t } = useI18n();
+  const [block, setBlock] = React.useState<DesktopLanFirewallBlock | null>(null);
+  React.useEffect(() => {
+    let cancelled = false;
+    void getDesktopLanFirewallBlock(address).then(result => {
+      if (!cancelled) setBlock(result);
+    });
+    return () => { cancelled = true; };
+  }, [address]);
+
+  if (!block) return null;
+  return <div role="status">
+    <Note kind="warn">{t(block.suggestPrivateNetwork ? 'settings.remoteAccess.firewall.blockedPublic' : 'settings.remoteAccess.firewall.blocked', { interfaceName: block.interfaceName })}</Note>
+  </div>;
 }
 
 const resolvePairingServerUrl = async (): Promise<string> => {
@@ -647,9 +664,14 @@ export function RemoteDeviceAccessPage({ intro, onRelayChange }: { intro?: React
               {transportOptions?.relayAvailable && relayMissingFromInvite && !addDeviceCreating
                 && <p role="status" className="typography-meta text-muted-foreground">{t('settings.relayNodes.inviteFallback')}</p>}
               {transportOptions?.lanReportedByHost && transportOptions.lanUrl && (pairingSummary.startsWith('lan') || pairingSummary === 'all') && !pairingExpired ? (
-                <PairingCopyRow value={transportOptions.lanUrl}
-                  label={t('settings.remoteInstances.clientAuth.field.lanAddress')}
-                  copyLabel={t('settings.remoteInstances.clientAuth.actions.copyAddress')} />
+                <>
+                  <PairingCopyRow value={transportOptions.lanUrl}
+                    label={t('settings.remoteInstances.clientAuth.field.lanAddress')}
+                    copyLabel={t('settings.remoteInstances.clientAuth.actions.copyAddress')} />
+                  {addDeviceOpen && isLocalHost && transportOptions.lanListening && (
+                    <PairingLanFirewallNotice key={transportOptions.lanUrl} address={new URL(transportOptions.lanUrl).hostname} />
+                  )}
+                </>
               ) : null}
               <div className="flex items-center justify-between gap-2">
                 <div className="flex items-center gap-2">

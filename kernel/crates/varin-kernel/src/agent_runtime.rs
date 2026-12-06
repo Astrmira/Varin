@@ -2576,16 +2576,6 @@ fn dispatch(catalog: &mut Catalog, method: &str, params: Value) -> Result<Value,
             Ok(serde_json::to_value(catalog.bot_memory_policy(thread).map_err(domain)?)?)
         };
     }
-    if method == "runtime.bot.memory.schedule" {
-        let branch = params["branchId"].as_str();
-        let review = params["reviewedAt"].as_u64();
-        if branch.is_some() || review.is_some() {
-            catalog.update_bot_memory_schedule(branch, params["activityAt"].as_u64(),
-                params["target"].as_str(), params["completed"].as_str(), review).map_err(domain)?;
-            return Ok(Value::Null);
-        }
-        return catalog.bot_memory_schedule().map_err(domain);
-    }
 
     if method == "runtime.plan.contains" {
         if ["headId", "candidateHeadId"]

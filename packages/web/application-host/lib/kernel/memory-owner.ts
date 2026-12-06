@@ -3,6 +3,18 @@ import type { ContextCheckpoint } from '@varin/application-client';
 import { AgentPersonalizationError, type AgentPersonalization } from '../memory/agent-personalization.js';
 import type { ContextPreparer } from './thread-context.js';
 
+type AgentMemoryArguments = {
+  action: 'read' | 'search' | 'save' | 'delete';
+  scope?: 'global' | 'project' | 'currentThread';
+  id?: number; content?: string; query?: string; revision?: number;
+};
+type BotMemoryArguments = { scope?: 'bot' | 'user' | 'session' } & (
+  | { action: 'search'; query: string; k?: number }
+  | { action: 'get' | 'archive' | 'forget'; id: number }
+  | { action: 'list'; cursor?: string; limit?: number }
+  | { action: 'remember'; owner?: 'bot' | 'user'; text: string; trigger?: string }
+  | { action: 'revise'; revisions: Array<{ id: number; text: string; trigger?: string }> }
+);
 export interface MemoryQuery {
   action: 'synchronize' | 'tool' | 'receipt';
   runId: string;
@@ -10,20 +22,7 @@ export interface MemoryQuery {
   previousState?: unknown;
   recallInputHint?: string | null;
   origin?: string;
-  arguments?: {
-    action: 'read' | 'search' | 'save' | 'delete' | 'get' | 'recall' | 'remember' | 'correct' | 'forget' | 'archive'
-      | 'rewrite' | 'organize' | 'maintenance_status' | 'maintenance_cancel';
-    scope?: 'global' | 'project' | 'currentThread' | 'bot' | 'user' | 'session';
-    id?: number; content?: string; query?: string; revision?: number; k?: number;
-    trigger?: string; nature?: string; sourceText?: string; sourceItemId?: string; includeSource?: boolean;
-    sources?: Array<{ itemId: string; quote: string }>;
-    derivedFrom?: Array<{ id: number; revision: string }>;
-    expected?: import('../knowledge/store.js').KnowledgeExpectedRevision;
-    ids?: number[]; key?: string; reason?: string;
-    inputs?: Array<{ id: number; revision: string }>;
-    retire?: number[];
-    outputs?: unknown[];
-  };
+  arguments?: AgentMemoryArguments | BotMemoryArguments;
   checkpoint?: ContextCheckpoint;
 }
 export type MemoryResult = { status: 'ready'; [key: string]: unknown } | { status: 'rejected' | 'unknown'; message: string; mutationNotStarted?: true };
@@ -56,7 +55,7 @@ export function createMemoryOwner(options: { personalization: AgentPersonalizati
           noteRevisions: state.noteRevisions } };
       }
       if (admitted.mode !== 'agent') throw new AgentPersonalizationError('Bot memory has its own owner');
-      const args = query.arguments as { action: 'read' | 'search' | 'save' | 'delete'; scope?: 'global' | 'project' | 'currentThread'; id?: number; content?: string; query?: string; revision?: number } | undefined;
+      const args = query.arguments as AgentMemoryArguments | undefined;
       if (!args) throw new AgentPersonalizationError('Memory arguments are required');
       const scope: AgentMemoryScope = args.scope === 'global' ? { kind: 'global' }
         : args.scope === 'project' ? admitted.projectId ? { kind: 'project', id: admitted.projectId }

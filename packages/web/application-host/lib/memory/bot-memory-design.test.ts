@@ -1,4 +1,4 @@
-import { afterEach, describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import { cpSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -8,9 +8,13 @@ import { createKnowledgeContextRuntime } from "../knowledge/context-runtime.js";
 import { memoryCandidates } from "./memory-candidates.js";
 import { parseOrganization } from "./organization-result.js";
 import { createBotHistory } from "./bot-history.js";
-import { decisionBatchSize } from "./bot-recall.js";
+import { createBotRecall } from "./bot-recall.js";
 import { createMemoryService } from "./memory-service.js";
 import { createBotMemoryMetadata, type ConversationMemoryPolicy } from "./bot-memory-metadata.js";
+import { botScopeId } from "../knowledge/owner-scope.js";
+import { createMemoryOrganizationRuntime } from "./memory-organization-runtime.js";
+import type { MemoryWork } from "./memory-inference.js";
+import type { ParagraphInput } from "./organize-paragraph.js";
 
 const directories: string[] = [];
 function temp() {
@@ -22,6 +26,90 @@ afterEach(() => { for (const path of directories.splice(0)) rmSync(path, { recur
 const paragraph = { threadId: "thread-1", branchId: "branch-1", firstId: "m2", lastId: "m4" };
 
 describe("Bot memory paragraphs", () => {
+  it("catches up on compression and expires a forgetting reminder at its original branch head", async () => {
+    const scopeId = botScopeId("bot");
+    const bot = await openKnowledgeStoreEngine({ hostId: "host", workspaceId: "bot", scope: "bot", dataDir: temp(), embedding: null });
+    const events: Array<{ cursor: number; kind: string; thread_id: string; branch_id: string; data: unknown }> = [];
+    let notify: (event: { stream: string; cursor: number }) => void;
+    const publish = (kind: string, data: unknown = {}) => {
+      const cursor = events.length + 1;
+      events.push({ cursor, kind, thread_id: "thread", branch_id: "branch", data });
+      notify({ stream: "durable", cursor });
+    };
+    const words = ["The original observation", "The earlier follow-up", "The later conversation"];
+    const originals = words.map((text, index) => ({ id: "m" + (index + 1), source: "user", text }));
+    const thread = { thread_id: "thread", bot_id: "bot", branches: [{ branch_id: "branch", head: "m2" }] };
+    const settings = { recallShared: true, writeShared: true };
+    const organizationReferences = vi.fn(async (_branch: string, head: string, after: string | null) => originals
+      .slice(originals.findIndex(row => row.id === after) + 1, originals.findIndex(row => row.id === head) + 1)
+      .map(item => ({ item, settings })));
+    type ParagraphWork = MemoryWork<{ input: ParagraphInput }>;
+    const work = new Map<string, ParagraphWork>();
+    const generate = vi.fn(async (row: ParagraphWork, _prompt: string) =>
+      ({ work: row, text: JSON.stringify({ labels: {}, revised: [], merged: [], new: [] }) }));
+    const eventsAfter = vi.fn(async (cursor: number) => events.filter(event => event.cursor > cursor));
+    const errors = vi.fn();
+    const organization = createMemoryOrganizationRuntime({
+      runtime: { onEvent: (listener: typeof notify) => { notify = listener; return () => {}; }, events: eventsAfter,
+        thread: async () => thread, botScope: async () => ({ threads: [thread] }) } as never,
+      history: {
+        organizationReferences,
+        readBatch: async (_bot: string, _target: unknown, _head: string, items: typeof originals) =>
+          items.map(row => ({ ...row, role: row.source })),
+      } as never,
+      inference: () => ({
+        list: async () => [...work.values()], settleLegacyWork: async () => {},
+        find: async (key: string) => work.get(key) ?? null,
+        admit: async ({ key, recipe }: { key: string; recipe: unknown }) => {
+          const row = { workId: "memory-work:" + key, recipe, decision: null } as ParagraphWork;
+          work.set(key, row);
+          return row;
+        },
+        noDecision: async (row: MemoryWork) => { row.decision = []; return row; },
+        generate,
+        finish: async (row: MemoryWork) => { row.consumed = true; },
+        release: async () => {},
+        bind: async () => ({ configuration: { contextWindowTokens: 8192, maxOutputTokens: 1024 } }),
+        describeDecision: async () => ({ status: "unconfigured" }),
+      }) as never,
+      store: async id => id === scopeId ? bot : null, savedStore: async id => id === scopeId ? bot : null,
+      botIds: async () => ["bot"], vectors: () => null, withMutation: execute => execute(),
+      policy: async () => ({ initial: settings, changes: [] }),
+      configuration: async () => ({ bot: true, user: false, selection: { providerId: "p", modelId: "m" } }),
+      onError: errors,
+    });
+    try {
+      const owner = { scope: "bot" as const, ownerId: "bot" };
+      const memory = createMemoryService({ storeForScopeId: async () => bot, userStore: async () => null,
+        ownerForThread: async () => owner, recordForgetting: organization.recordForgetting });
+      const { item } = await memory.remember(owner, { content: "The forgotten understanding" });
+      await memory.forget(owner, item.id);
+      expect(organizationReferences).not.toHaveBeenCalled();
+      const written = (await memory.remember(owner, { content: "Violet metallophone" })).item;
+      for (let i = 0; i < 5; i++)
+        await memory.remember(owner, { content: "Recent brass instrument " + i });
+      await organization.log({ botId: "bot", branchId: "branch", runId: "run", inputId: "m1",
+        entries: [{ scope: "bot", id: written.id }] }, true);
+      expect(await bot.memoryForgetting("branch")).toMatchObject([{ throughId: "m2", texts: [item.content] }]);
+      organization.start();
+      publish("run.accepted");
+      await vi.waitFor(() => expect(eventsAfter).toHaveBeenCalled());
+      expect(generate).not.toHaveBeenCalled();
+      publish("context.published", { through_id: "m3" });
+      await vi.waitFor(async () => {
+        expect(errors).not.toHaveBeenCalled();
+        expect((await bot.getOrganizerProgress("history-cursor:branch"))?.sourceKey).toBe("m3");
+      });
+      const [before, after] = generate.mock.calls.map(([row]) => row.recipe.input);
+      expect(before).toMatchObject({ forgotten: [item.content], messages: words.slice(0, 2).map(text => ({ text })) });
+      expect(before?.rows.map(row => row.id)).toContain(written.id);
+      expect(after).toMatchObject({ messages: [{ text: words[2] }] });
+      expect(after?.rows.map(row => row.id)).not.toContain(written.id);
+      expect(after?.forgotten).toBeUndefined();
+      expect(await bot.memoryForgetting("branch")).toEqual([]);
+    } finally { await organization.close(); await bot.close(); }
+  });
+
   it("reports a damaged store and preserves its bytes", async () => {
     const dataDir = temp();
     const dir = join(dataDir, "knowledge", "host");
@@ -55,9 +143,8 @@ describe("Bot memory paragraphs", () => {
         content: "Prefer side seats", memory: { origin: "user", formedAt: 10 }, source: { paragraphs: [paragraph] },
       });
       expect(await upgraded.getKnowledge(id)).not.toHaveProperty("nature");
-      expect(await upgraded.getKnowledge(inactive)).toMatchObject({ status: "accepted", invalidAt: 12, forgottenAt: 20 });
+      expect(await upgraded.getKnowledge(inactive)).toBeNull();
       expect((await upgraded.getOrganizerProgress("history-cursor:branch-1"))?.sourceKey).toBe("m4");
-      expect((await upgraded.oldestMemoryReviews(100, 4)).map(row => row.id)).toEqual([id]);
       expect(readFileSync(join(path, "bot.tdb"))).toEqual(old);
     } finally { await upgraded.close(); }
   });
@@ -71,7 +158,7 @@ describe("Bot memory paragraphs", () => {
       const expected = (content: string) => ({ content, trigger: "booking", status: "accepted" as const, invalidAt: null });
       const change = { scope: "bot" as const, paragraph,
         inputs: [original, conflicting].map(row => ({ id: row.id, expected: expected(row.content) })),
-        archived: [conflicting.id], reviewed: [], conflicts: [],
+        archived: [conflicting.id], conflicts: [],
         outputs: [{ text: "Reserve an aisle seat", trigger: "booking", previous: [original.id] }],
         rejected: 0, decision: "unconfigured" as const };
       expect(await db.getOrganizerProgress("history-cursor:branch-1")).toBeNull();
@@ -107,7 +194,7 @@ describe("Bot memory paragraphs", () => {
       const { item } = await memory.remember(owner, { content: "Public transport only", source: { kind: "user-correction" } });
       const add = (key: string) => store.organizeMemory({
         scope: "bot", paragraph, inputs: [{ id: item.id, expected: { content: item.content, trigger: item.trigger } }],
-        reviewed: [], archived: [], conflicts: [item.id], pendingConflicts: [{ id: item.id, proposal: { text: "Taxi is allowed for early trains", trigger: "travel" } }],
+        archived: [], conflicts: [item.id], pendingConflicts: [{ id: item.id, proposal: { text: "Taxi is allowed for early trains", trigger: "travel" } }],
         outputs: [], rejected: 0, decision: "unconfigured",
       }, { id: key, intent: key });
       await add("kept");
@@ -167,10 +254,56 @@ describe("Bot memory paragraphs", () => {
     expect(reads).toEqual(["thread:thread"]);
   });
 
-  it("learns fixed classifier overhead instead of getting stuck with one item", () => {
-    expect(decisionBatchSize([{ size: 1, elapsed: 150 }], 20, 250)).toBe(2);
-    expect(decisionBatchSize([{ size: 1, elapsed: 150 }, { size: 2, elapsed: 160 }], 20, 250)).toBe(3);
-    expect(decisionBatchSize([{ size: 1, elapsed: 110 }, { size: 5, elapsed: 310 }], 20, 250)).toBe(3);
+  it("falls back after thirty seconds and judges the candidate again on the next turn", async () => {
+    const store = await openKnowledgeStoreEngine({ hostId: "host", workspaceId: "bot", scope: "bot", dataDir: temp(), embedding: null });
+    let delayed: (() => void) | undefined;
+    const calls = vi.fn();
+    const release = vi.fn();
+    const recall = createBotRecall({ capture: async () => ({ status: "ready", lease: {
+      release, run: (_invocation: unknown, _signal: AbortSignal, decide: (s: unknown) => unknown) => decide({
+        decide: ({ questions }: { questions: Array<{ id: string }> }) => {
+          calls();
+          if (calls.mock.calls.length > 1) return { answers: questions.map(q => ({ ...q, kind: "judge", value: 0 })) };
+          return new Promise(resolve => { delayed = () => resolve({ answers: questions.map(q => ({ ...q, kind: "judge", value: 1 })) }); });
+        },
+      }),
+    } as never }) });
+    try {
+      const id = await store.putKnowledge({ scope: "bot", status: "accepted", content: "Save the recipe", trigger: "" });
+      vi.useFakeTimers();
+      const input = { scopeId: "bot:one", branchId: "b1", workspaceId: "bot:one",
+        views: ["recipe"], input: "Find the recipe", known: new Set<string>(), limit: 5,
+        sources: [{ scope: "bot" as const, scopeId: "bot:one", authority: store }] };
+      const initial = recall.select(input);
+      await vi.advanceTimersByTimeAsync(29_999);
+      expect(calls).toHaveBeenCalledTimes(1);
+      expect(recall.measurements("bot:one")?.timeouts).toBe(0);
+      await vi.advanceTimersByTimeAsync(1);
+      expect((await initial).map(row => row.node.id)).toEqual([id]);
+      delayed?.();
+      await vi.advanceTimersByTimeAsync(0);
+      expect(await recall.select(input)).toEqual([]);
+      expect(calls).toHaveBeenCalledTimes(2);
+      expect(recall.measurements("bot:one")?.timeouts).toBe(1);
+    } finally {
+      vi.useRealTimers();
+      recall.close();
+      await store.close();
+    }
+  });
+
+  it("rejects an entire paragraph when a reading changes before its commit", async () => {
+    const store = await openKnowledgeStoreEngine({ hostId: "host", workspaceId: "bot", scope: "bot", dataDir: temp(), embedding: null });
+    try {
+      const first = await store.putKnowledge({ scope: "bot", status: "accepted", content: "Old meeting place", trigger: "" });
+      await store.retireKnowledge(first, "bot");
+      await expect(store.organizeMemory({
+        scope: "bot", paragraph, inputs: [{ id: first, expected: { content: "Old meeting place", trigger: "" } }],
+        archived: [], conflicts: [], outputs: [{ text: "Stale alternative", trigger: "", previous: [] }], rejected: 0, decision: "unconfigured",
+      }, { id: "stale", intent: "stale" })).rejects.toMatchObject({ code: "conflict" });
+      expect(await store.listKnowledge({ activeOnly: true })).toEqual([]);
+      expect(await store.readKnowledgeMutation({ id: "stale", intent: "stale" })).toBeNull();
+    } finally { await store.close(); }
   });
 
   it("uses both explicit query and work association without dropping older matches", async () => {

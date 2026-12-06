@@ -8,11 +8,6 @@ export interface ConversationMemoryPolicy {
   changes: Array<{ heads: Record<string, string>; settings: ConversationMemorySettings }>;
 }
 export type MemoryTarget = { threadId: string; branchId: string; head: string; botId: string };
-export interface MemorySchedule {
-  branches: Array<Omit<MemoryTarget, "head"> & { head: string | null; target: string | null; activityAt: number | null; principal: string | null }>;
-  reviewedAt: number | null;
-}
-
 const defaults: ConversationMemorySettings = { recallShared: true, writeShared: true };
 export const currentMemorySettings = (policy: ConversationMemoryPolicy) => policy.changes.at(-1)?.settings ?? policy.initial;
 

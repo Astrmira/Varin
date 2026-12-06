@@ -11,22 +11,65 @@ import type { MemoryQuery } from './memory-owner.js';
 import { MemoryBridge, type PrivateMemoryResponse } from './memory-bridge.js';
 import { sourceRevision } from '../memory/memory-sources.js';
 
-it('rejects model writes and fences explicit reads by conversation memory settings', async () => {
+it('honors the conversation read and write switches and requires an original Operation for writes', async () => {
     const dataDir = await mkdtemp(join(tmpdir(), 'varin-bot-read-'));
     const store = await openWorkspaceKnowledge({ dataDir, hostId: 'fixture', workspaceId: 'bot', scope: 'bot', embedding: null });
+    const session = await openWorkspaceKnowledge({ dataDir, hostId: 'fixture', workspaceId: 'thread', scope: 'session', embedding: null });
+    const user = await openWorkspaceKnowledge({ dataDir, hostId: 'fixture', workspaceId: 'user', scope: 'user', embedding: null });
     try {
         const target = { scope: 'bot' as const, ownerId: 'bot' };
-        const memory = createMemoryService({ storeForScopeId: async () => store, userStore: async () => null, ownerForThread: async () => target });
+        const memory = createMemoryService({ storeForScopeId: async id => id.startsWith('thread:') ? session : store,
+            threadStoreIfPresent: async () => session, userStore: async () => user, ownerForThread: async () => target });
         const item = (await memory.remember(target, { content: 'Blue accents' })).item;
+        const logRecall = vi.fn();
+        let settings = { recallShared: false, writeShared: true };
         const owner = createBotMemoryOwner({ memory, runtime: { run: async () => ({ id: 'run', thread_id: 'thread', branch_id: 'branch' }), thread: async () => ({ bot_id: 'bot' }) } as never,
-            settings: async () => ({ recallShared: false, writeShared: true }),
-            history: {} as never, prepareContext: {} as never, knowledge: async () => ({ knowledge: [] }) });
+            settings: async () => settings,
+            history: { currentRunParagraph: async () => ({ threadId: 'thread', branchId: 'branch', firstId: 'input', lastId: 'input' }) } as never,
+            prepareContext: {} as never, knowledge: async () => ({ knowledge: [] }), logRecall });
         const query = { action: 'tool' as const, runId: 'run', scope: { botId: 'bot', mode: 'bot' as const, threadId: 'thread', projectId: null } };
         const signal = new AbortController().signal;
         expect(await owner({ ...query, arguments: { action: 'get', scope: 'bot', id: item.id } }, signal)).toMatchObject({ status: 'rejected' });
-        expect(await owner({ ...query, arguments: { action: 'remember', content: 'Unwanted write' } }, signal)).toMatchObject({ status: 'rejected' });
-        expect((await memory.list(target, { activeOnly: true })).map(row => row.content)).toEqual(['Blue accents']);
-    } finally { await store.close(); await rm(dataDir, { recursive: true, force: true }); }
+        expect(await owner({ ...query, arguments: { action: 'remember', text: 'Unbound write' } }, signal)).toMatchObject({ status: 'rejected' });
+        const remember = (origin: string) =>
+            owner({ ...query, origin, arguments: { action: 'remember', owner: 'bot', text: 'Blue accents' } }, signal);
+        const first = await remember('first');
+        expect(first).toMatchObject({ status: 'ready', item: { scope: 'bot', text: 'Blue accents', origin: 'model',
+            paragraphs: [{ threadId: 'thread', branchId: 'branch', firstId: 'input', lastId: 'input' }] },
+            sessionCopy: { scope: 'session', text: 'Blue accents' } });
+        expect(logRecall).toHaveBeenLastCalledWith(expect.objectContaining({ inputId: 'input', entries: [
+            expect.objectContaining({ scope: 'bot', content: 'Blue accents' }),
+            expect.objectContaining({ scope: 'session', content: 'Blue accents', memory: expect.objectContaining({ sharedEvidence: true }) }),
+        ] }), true);
+        await remember('second');
+        const items = await memory.list(target, { activeOnly: true });
+        expect(items).toHaveLength(3);
+        const revised = await owner({ ...query, origin: 'revision', arguments: { action: 'revise', scope: 'bot',
+            revisions: [{ id: items[0]!.id, text: 'Green accents' }, { id: items[1]!.id, text: 'Red accents' }] } }, signal);
+        expect(revised).toMatchObject({ status: 'ready', revisions: [
+            { item: { text: 'Green accents', origin: 'model' } }, { item: { text: 'Red accents', origin: 'model' } },
+        ] });
+        expect(logRecall).toHaveBeenLastCalledWith(expect.objectContaining({ inputId: 'input', entries: [
+            expect.objectContaining({ scope: 'bot', content: 'Green accents' }),
+            expect.objectContaining({ scope: 'bot', content: 'Red accents' }),
+        ] }), true);
+        const latest = (await memory.get(target, items[0]!.id)).chain!.successors.at(-1)!;
+        expect(await owner({ ...query, origin: 'stale', arguments: { action: 'archive', scope: 'bot', id: items[0]!.id } }, signal))
+            .toMatchObject({ status: 'rejected', message: expect.stringContaining('Use current ID ' + latest.id + ': Green accents') });
+        await memory.remember({ scope: 'user', ownerId: null }, { content: 'User note' });
+        settings = { recallShared: true, writeShared: false };
+        const fullList = vi.spyOn(memory, 'list');
+        const page = vi.spyOn(memory, 'listPage');
+        const list = async (cursor?: string) => owner({ ...query, arguments: { action: 'list', limit: 3, ...(cursor ? { cursor } : {}) } }, signal);
+        const beginning = await list();
+        expect(beginning).toMatchObject({ status: 'ready', items: [{ scope: 'bot' }, { scope: 'bot' }, { scope: 'bot' }] });
+        expect(page.mock.calls.map(([owner, limit]) => [owner.scope, limit])).toEqual([['bot', 4], ['session', 1]]);
+        if (beginning.status !== 'ready' || typeof beginning.nextCursor !== 'string') throw new Error('Expected a page cursor');
+        expect(await list(beginning.nextCursor)).toMatchObject({ status: 'ready', items: [
+            { scope: 'session' }, { scope: 'session' }, { scope: 'user', text: 'User note' },
+        ], nextCursor: null });
+        expect(fullList).not.toHaveBeenCalled();
+    } finally { await user.close(); await session.close(); await store.close(); await rm(dataDir, { recursive: true, force: true }); }
 });
 it('captures real Knowledge correction then forgetting at the Bot request-material owner', async () => {
     const dataDir = await mkdtemp(join(tmpdir(), 'varin-bot-correction-review-'));
@@ -73,7 +116,7 @@ it('captures real Knowledge correction then forgetting at the Bot request-materi
         expect(final.botKnowledge.invalidations).toContainEqual({ id: updated.id, scope: 'bot' });
         expect(final.botKnowledge.corrections).toEqual([]);
         expect(recall.mock.calls.at(-1)![0].query).toContain('Continue.');
-        expect(recall.mock.calls.at(-1)![0].query).not.toContain('FORGOTTEN_CORRECTION_BODY');
+        expect(recall.mock.calls.at(-1)![0].query).toContain('FORGOTTEN_CORRECTION_BODY');
     }
     finally {
         await store.close();
@@ -85,19 +128,50 @@ it('reads a previously committed mutation receipt without replaying the original
     const store = await openWorkspaceKnowledge({ dataDir, hostId: 'fixture', workspaceId: 'bot', scope: 'bot', embedding: null });
     try {
         const target = { scope: 'bot' as const, ownerId: 'bot' };
-        const memory = createMemoryService({ storeForScopeId: async () => store, userStore: async () => null, ownerForThread: async () => target });
+        const memory = createMemoryService({ storeForScopeId: async () => store, threadStoreIfPresent: async () => null,
+            userStore: async () => null, ownerForThread: async () => target });
         const text = 'Preserve the original signed deployment decision.';
         const runtime = { run: async () => ({ id: 'run', thread_id: 'thread:bot', branch_id: 'branch' }), thread: async () => ({ bot_id: 'bot' }) };
         const owner = createBotMemoryOwner({ runtime: runtime as never, history: {} as never, prepareContext: {} as never,
             knowledge: async () => ({ knowledge: [] }), memory });
         const scope = { mode: 'bot' as const, threadId: 'thread:bot', projectId: null, botId: 'bot' };
-        const args = { action: 'remember' as const, content: text };
+        const args = { action: 'remember' as const, text };
         const origin = { id: 'old-operation', intent: JSON.stringify({ arguments: args, botId: 'bot', owner: { ownerId: 'bot', scope: 'bot' }, threadId: 'thread:bot' }) };
         await memory.remember(target, { content: text }, origin);
         const observed = await owner({ action: 'receipt', runId: 'run', scope, origin: origin.id, arguments: args }, AbortSignal.abort());
-        expect(observed).toMatchObject({ status: 'ready', memoryReceipt: { origin, action: 'remember' } });
+        expect(observed).toMatchObject({ status: 'ready', memoryReceipt: {
+            origin: { id: origin.id, intent: 'sha256:' + sourceRevision(origin.intent) }, action: 'remember',
+        } });
         expect(await memory.list(target)).toHaveLength(1);
     } finally { await store.close(); await rm(dataDir, { recursive: true, force: true }); }
+});
+it('reuses the conversation receipt after a failed shared write and keeps receipt lookup read-only', async () => {
+    const dataDir = await mkdtemp(join(tmpdir(), 'varin-bot-double-write-'));
+    const local = await openWorkspaceKnowledge({ dataDir, hostId: 'fixture', workspaceId: 'thread', scope: 'session', embedding: null });
+    const shared = await openWorkspaceKnowledge({ dataDir, hostId: 'fixture', workspaceId: 'user', scope: 'user', embedding: null });
+    try {
+        const memory = createMemoryService({ storeForScopeId: async () => local, threadStoreIfPresent: async () => local,
+            userStore: async () => shared, ownerForThread: async () => ({ scope: 'bot', ownerId: 'bot' }) });
+        const remember = memory.remember;
+        const write = vi.spyOn(memory, 'remember').mockImplementation((owner, ...args) => owner.scope === 'user'
+            ? Promise.reject(new Error('shared store write failed')) : remember(owner, ...args));
+        const owner = createBotMemoryOwner({ memory, runtime: { run: async () => ({ id: 'run', thread_id: 'thread', branch_id: 'branch' }),
+            thread: async () => ({ bot_id: 'bot' }) } as never, settings: async () => ({ recallShared: false, writeShared: true }),
+            history: { currentRunParagraph: async () => ({ threadId: 'thread', branchId: 'branch', firstId: 'input', lastId: 'input' }) } as never,
+            prepareContext: {} as never, knowledge: async () => ({ knowledge: [] }) });
+        const query = { action: 'tool', origin: 'remember-both', runId: 'run',
+            scope: { mode: 'bot', threadId: 'thread', projectId: null, botId: 'bot' },
+            arguments: { action: 'remember', owner: 'user', text: 'Weekend plans' } } satisfies MemoryQuery;
+        const signal = new AbortController().signal;
+        expect(await owner(query, signal)).toMatchObject({ status: 'unknown' });
+        expect(await owner({ ...query, action: 'receipt' }, signal)).toMatchObject({ status: 'unknown' });
+        expect(write.mock.calls.map(([owner]) => owner.scope)).toEqual(['session', 'user']);
+        write.mockRestore();
+        expect(await owner(query, signal)).toMatchObject({ status: 'ready', item: { scope: 'user' }, sessionCopy: { scope: 'session' } });
+        expect(await owner({ ...query, action: 'receipt' }, signal)).toMatchObject({ status: 'ready', memoryReceipt: { action: 'remember' } });
+        expect(await local.listKnowledge({ activeOnly: true })).toHaveLength(1);
+        expect(await shared.listKnowledge({ activeOnly: true })).toHaveLength(1);
+    } finally { await shared.close(); await local.close(); await rm(dataDir, { recursive: true, force: true }); }
 });
 it('withdraws shared recall immediately and resumes it with the next input', async () => {
     let recallShared = true;

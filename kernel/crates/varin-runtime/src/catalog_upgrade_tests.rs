@@ -64,12 +64,99 @@ fn direct_formats_upgrade_with_original_history_intact() {
 }
 
 #[test]
+fn version_105_removes_forgetting_filters_and_preserves_isolation_fences() {
+    let fixture = Fixture::with_history();
+    let content = crate::content::ContentStore::open(fixture.0.join("content")).unwrap();
+    let db = fixture.raw();
+    db.execute_batch("CREATE TABLE bot_memory_schedule(branch_id TEXT); CREATE TABLE bot_memory_review(id INTEGER);").unwrap();
+    db.pragma_update(None, "user_version", 105).unwrap();
+    let mut state = json!({"revision":1,"memories":[],"noteRevisions":{},"botKnowledge":{
+        "botId":"bot","threadId":"thread","redactedThrough":"forget-cut",
+        "exclusions":[{"id":1,"scope":"bot","messageIds":["original"]}],"items":[],"invalidations":[],"corrections":[]
+    }});
+    let ref_body = encode(&content.save(&state).unwrap()).unwrap();
+    db.execute("INSERT INTO memory_states VALUES('main',?1)", [&ref_body]).unwrap();
+    state["botKnowledge"]["isolated"] = json!(true);
+    state["botKnowledge"]["redactedThrough"] = json!("isolation-cut");
+    let checkpoint = context::ContextCheckpoint {
+        id: "checkpoint".into(),
+        revision: 1,
+        proposal: context::ContextProposal {
+            key: "checkpoint".into(),
+            branch_id: "main".into(),
+            through_id: None,
+            expected_revision: 0,
+            summary: "Original summary".into(),
+            effective_system_prompt: String::new(),
+            instruction_sources: vec![],
+            memory_checkpoint: None,
+        },
+        retained: None,
+        bot_memory_snapshot: Some(memory::BotMemorySnapshotRef {
+            bot_id: "bot".into(),
+            thread_id: "thread".into(),
+            revision: 1,
+            state: content.save(&state).unwrap(),
+        }),
+        resource_activations: vec![],
+        resources: None,
+        personalization: None,
+    };
+    db.execute("INSERT INTO context_checkpoints(id, branch_id, revision, body) VALUES('checkpoint','main',1,?1)",
+        [encode(&checkpoint.save(&content).unwrap()).unwrap()]).unwrap();
+    db.execute("INSERT INTO active_contexts VALUES('main','checkpoint')", []).unwrap();
+    let original = original_history(&db);
+    drop(db);
+
+    let catalog = Catalog::open(&fixture.0).unwrap();
+    let body: String = catalog.db.query_row("SELECT body FROM memory_states WHERE branch_id='main'", [], |row| row.get(0)).unwrap();
+    let cleaned = content.load(&serde_json::from_str(&body).unwrap()).unwrap();
+    assert!(cleaned["botKnowledge"].get("exclusions").is_none());
+    assert!(cleaned["botKnowledge"].get("redactedThrough").is_none());
+    let snapshot = catalog.active_context("main").unwrap().unwrap().bot_memory_snapshot.unwrap();
+    let bits = content.load(&snapshot.state).unwrap();
+    assert!(bits["botKnowledge"].get("exclusions").is_none());
+    assert_eq!(bits["botKnowledge"]["redactedThrough"], "isolation-cut");
+    assert_eq!(original_history(&catalog.db), original);
+    let obsolete: i64 = catalog.db.query_row("SELECT count(*) FROM sqlite_schema WHERE name IN ('bot_memory_schedule','bot_memory_review')",
+        [], |row| row.get(0)).unwrap();
+    assert_eq!(obsolete, 0);
+}
+
+#[test]
+fn version_105_keeps_an_isolation_fence_after_shared_recall_reopens() {
+    let fixture = Fixture::with_history();
+    let content = crate::content::ContentStore::open(fixture.0.join("content")).unwrap();
+    let db = fixture.raw();
+    let anchor: String = db.query_row("SELECT id FROM history", [], |row| row.get(0)).unwrap();
+    let policy = json!({"initial":{"recallShared":true,"writeShared":true},"changes":[
+        {"heads":{"main":anchor},"settings":{"recallShared":false,"writeShared":true}},
+        {"heads":{"main":anchor},"settings":{"recallShared":true,"writeShared":true}}
+    ]});
+    db.execute("INSERT INTO bot_conversation_memory VALUES('thread',?1)", [encode(&policy).unwrap()]).unwrap();
+    let state = json!({"revision":1,"memories":[],"noteRevisions":{},"botKnowledge":{
+        "botId":"bot","threadId":"thread","redactedThrough":anchor,
+        "exclusions":[{"id":1,"scope":"bot","messageIds":["original"]}],"items":[],"invalidations":[],"corrections":[]
+    }});
+    db.execute("INSERT INTO memory_states VALUES('main',?1)", [encode(&content.save(&state).unwrap()).unwrap()]).unwrap();
+    db.pragma_update(None, "user_version", 105).unwrap();
+    drop(db);
+
+    let catalog = Catalog::open(&fixture.0).unwrap();
+    let body: String = catalog.db.query_row("SELECT body FROM memory_states WHERE branch_id='main'", [], |row| row.get(0)).unwrap();
+    let cleaned = content.load(&serde_json::from_str(&body).unwrap()).unwrap();
+    assert!(cleaned["botKnowledge"].get("exclusions").is_none());
+    assert_eq!(cleaned["botKnowledge"]["redactedThrough"], anchor);
+}
+
+#[test]
 fn failed_upgrade_rolls_back_new_tables_and_can_be_retried() {
     let fixture = Fixture::with_history();
     fixture.restore_upgrade_boundary(102);
     let mut db = fixture.raw();
     let expected = original_history(&db);
-    let injected = apply_before_commit(&mut db, 102, |_| Err(RuntimeError::Invalid("fixture interruption".into())));
+    let content = crate::content::ContentStore::open(fixture.0.join("content")).unwrap();
+    let injected = apply_before_commit(&mut db, 102, &content, |_| Err(RuntimeError::Invalid("fixture interruption".into())));
     assert!(injected.unwrap_err().to_string().contains("fixture interruption"));
     assert_eq!(inspect_catalog_format(&db).unwrap(), 102);
     let newer_tables: i64 = db.query_row(
