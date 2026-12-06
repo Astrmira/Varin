@@ -1,5 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { setLocalRuntimeAuthCredentialProvider, switchRuntimeEndpoint } from '@varin/application-client';
+import { registerRelayTunnelProvider, setLocalRuntimeAuthCredentialProvider, switchRuntimeEndpoint } from '@varin/application-client';
 
 const { fetchWithoutRuntimeRouting } = vi.hoisted(() => ({ fetchWithoutRuntimeRouting: vi.fn() }));
 
@@ -70,6 +70,7 @@ describe('native mobile workbench', () => {
   });
 
   afterEach(() => {
+    registerRelayTunnelProvider(() => null);
     switchRuntimeEndpoint({ apiBaseUrl: '' });
   });
 
@@ -129,6 +130,132 @@ describe('native mobile workbench', () => {
     const [url, init] = fetch.mock.calls.at(-1)!;
     expect(String(url)).toBe(`${secondHost}/api/varin/extensions/v1/host-state`);
     expect(new Headers(init?.headers).get('Authorization')).toBe('Bearer second-host-token');
+  });
+});
+
+describe('Varin Light client-only desktop', () => {
+  const firstHost = 'https://first.example';
+  const secondHost = 'https://second.example';
+  const hostId = '2d7b1dc1-7ccd-4be7-9fd1-23f31dc8cf1a';
+  const date = '2026-08-14T00:00:00.000Z';
+  const storage = { authoritative: true, diagnostics: [], hostId, storageState: 'missing' };
+  const snapshot = {
+    catalog: { ...storage, schemaVersion: 1, revision: 1, loadedAt: date, extensions: [] },
+    revision: 1,
+    routing: { ...storage, document: { revision: 0, rules: [], schemaVersion: 1, updatedAt: date } },
+    services: { hostId, providers: [], revision: 0 },
+    workbench: { ...storage, document: {
+      activeProfileId: 'default', layouts: [], profileSelections: { users: {} },
+      profiles: [{ id: 'default', label: 'Default' }], revision: 0, schemaVersion: 1, updatedAt: date,
+    } },
+  };
+  const artifactIntegrity = `sha256-${'b'.repeat(64)}`;
+  const entrypoint = {
+    artifactIntegrity,
+    entrypointId: 'shell',
+    module: {
+      artifactIntegrity, bytesBase64: 'ZXhwb3J0IHt9Ow==',
+      contentType: 'text/javascript', integrity: artifactIntegrity, path: 'shell.js',
+    },
+    styles: [],
+  };
+  const fetch = vi.fn<typeof globalThis.fetch>();
+
+  beforeEach(() => {
+    Object.defineProperty(globalThis, 'window', { configurable: true, value: Object.assign(new EventTarget(), {
+      __VARIN_LOCAL_ORIGIN__: '',
+      location: { href: 'varin-ui://app/index.html', origin: 'varin-ui://app', protocol: 'varin-ui:' },
+    }) });
+    fetch.mockReset();
+    fetch.mockImplementation(async (input) => {
+      const url = String(input);
+      if (url.endsWith('/url-token')) return Response.json({});
+      if (url.endsWith('/profile/select')) return Response.json(snapshot.workbench);
+      if (url.endsWith('/enabled')) return Response.json({ snapshot: snapshot.catalog });
+      if (url.endsWith('/entrypoints/read')) return Response.json(entrypoint);
+      if (url.endsWith('/updates')) return Response.json([]);
+      return Response.json(snapshot);
+    });
+    vi.stubGlobal('fetch', fetch);
+  });
+
+  afterEach(() => {
+    registerRelayTunnelProvider(() => null);
+    switchRuntimeEndpoint({ apiBaseUrl: '' });
+  });
+
+  it('waits for a Host connection instead of requesting varin-ui://app', async () => {
+    const { createWebExtensionsAPI } = await import('./extensions');
+    await expect(createWebExtensionsAPI().hostState()).rejects.toThrow('Connect to a Varin Host');
+    expect(fetch).not.toHaveBeenCalled();
+    expect(fetchWithoutRuntimeRouting).not.toHaveBeenCalled();
+  });
+
+  it('routes extension and plugin-center requests to the connected remote Host', async () => {
+    switchRuntimeEndpoint({ apiBaseUrl: firstHost, clientToken: 'light-host-token' });
+    const { createWebExtensionsAPI } = await import('./extensions');
+    const api = createWebExtensionsAPI();
+    const selection = { profileId: 'default', scope: 'user' as const, scopeId: 'default', expectedRevision: 0, surface: 'desktop' as const };
+    await expect(api.hostState()).resolves.toMatchObject({ catalog: { hostId } });
+    await expect(api.selectWorkbenchProfile(selection)).resolves.toMatchObject({ hostId });
+    await expect(api.setEnabled('test.workbench', true, 1)).resolves.toMatchObject({ hostId });
+    const entrypointRequest = { entrypointId: 'shell', extensionId: 'test.workbench', integrity: artifactIntegrity, slot: 'selected' as const };
+    await expect(api.readManagedEntrypoint(entrypointRequest)).resolves.toEqual(entrypoint);
+    await expect(api.pluginCenter!.checkUpdates()).resolves.toEqual([]);
+
+    const requests = fetch.mock.calls.filter(([url]) => String(url).includes('/extensions/'));
+    expect(requests.map(([url, init]) => [String(url), init?.method, new Headers(init?.headers).get('Authorization')])).toEqual([
+      [`${firstHost}/api/varin/extensions/v1/host-state`, undefined, 'Bearer light-host-token'],
+      [`${firstHost}/api/varin/extensions/v1/workbench/profile/select`, 'PATCH', 'Bearer light-host-token'],
+      [`${firstHost}/api/varin/extensions/v1/extensions/test.workbench/enabled`, 'PATCH', 'Bearer light-host-token'],
+      [`${firstHost}/api/varin/extensions/v1/entrypoints/read`, 'POST', 'Bearer light-host-token'],
+      [`${firstHost}/api/varin/extensions/v1/updates`, 'POST', 'Bearer light-host-token'],
+    ]);
+    expect(fetchWithoutRuntimeRouting).not.toHaveBeenCalled();
+  });
+
+  it('rejects a host-state response whose body completes after switching Hosts', async () => {
+    switchRuntimeEndpoint({ apiBaseUrl: firstHost, clientToken: 'first-host-token' });
+    const { createWebExtensionsAPI } = await import('./extensions');
+    let completeOldBody!: (body: unknown) => void;
+    const oldResponse = new Response(null);
+    vi.spyOn(oldResponse, 'json').mockImplementation(() => new Promise(resolve => { completeOldBody = resolve; }));
+    fetch.mockImplementation(async input => {
+      if (String(input) === `${firstHost}/api/varin/extensions/v1/host-state`) {
+        return oldResponse;
+      }
+      return Response.json(String(input).endsWith('/url-token') ? {} : snapshot);
+    });
+    const api = createWebExtensionsAPI();
+    const oldRequest = api.hostState();
+    const rejected = expect(oldRequest).rejects.toThrow('Application Host changed');
+    await vi.waitFor(() => expect(completeOldBody).toBeTypeOf('function'));
+    switchRuntimeEndpoint({ apiBaseUrl: secondHost, clientToken: 'second-host-token' });
+    completeOldBody(snapshot);
+    await rejected;
+    await expect(api.hostState()).resolves.toMatchObject({ catalog: { hostId } });
+    const [url, init] = fetch.mock.calls.at(-1)!;
+    expect(String(url)).toBe(`${secondHost}/api/varin/extensions/v1/host-state`);
+    expect(new Headers(init?.headers).get('Authorization')).toBe('Bearer second-host-token');
+  });
+
+  it('routes extension requests over an active Private Relay tunnel when apiBaseUrl is empty', async () => {
+    const relayFetch = vi.fn<typeof globalThis.fetch>(async (input) => {
+      const url = String(input);
+      if (url.endsWith('/url-token')) return Response.json({});
+      return Response.json(snapshot);
+    });
+    registerRelayTunnelProvider(() => ({ fetch: relayFetch }));
+    switchRuntimeEndpoint({ apiBaseUrl: '', clientToken: 'relay-token' });
+    const { createWebExtensionsAPI } = await import('./extensions');
+    await expect(createWebExtensionsAPI().hostState()).resolves.toMatchObject({ catalog: { hostId } });
+    const requests = relayFetch.mock.calls.filter(([path]) => String(path).includes('/extensions/'));
+    expect(requests).toHaveLength(1);
+    const [relayPath, relayInit] = requests[0]!;
+    expect(String(relayPath)).toBe('/api/varin/extensions/v1/host-state');
+    expect(new Headers(relayInit?.headers).get('Authorization')).toBe('Bearer relay-token');
+    expect(fetch).not.toHaveBeenCalled();
+    expect(fetchWithoutRuntimeRouting).not.toHaveBeenCalled();
   });
 });
 

@@ -26,17 +26,39 @@ import {
 import type { ExtensionsAPI } from '@varin/application-client';
 import { createPluginCenterHttpAPI } from '@varin/application-client';
 import { buildLocalRuntimeAuthHeaders } from '@varin/application-client';
-import { fetchWithoutRuntimeRouting, getRuntimeApiBaseUrl, getRuntimeEndpointGeneration, runtimeFetch } from '@varin/application-client';
+import {
+  fetchWithoutRuntimeRouting,
+  getActiveRelayTunnel,
+  getRuntimeApiBaseUrl,
+  getRuntimeEndpointGeneration,
+  runtimeFetch,
+} from '@varin/application-client';
 import { isCapacitorApp } from '@varin/ui/lib/platform';
 
 const normalizeOrigin = (value: string): string => value.trim().replace(/\/+$/, '');
 
-const applicationHostOrigin = (): string => {
+const injectedLocalOrigin = (): string => {
   if (typeof window === 'undefined') return '';
-  const injected = typeof window.__VARIN_LOCAL_ORIGIN__ === 'string'
+  return typeof window.__VARIN_LOCAL_ORIGIN__ === 'string'
     ? normalizeOrigin(window.__VARIN_LOCAL_ORIGIN__)
     : '';
-  return injected || normalizeOrigin(window.location.origin);
+};
+
+const isPackagedUiOrigin = (): boolean => {
+  if (typeof window === 'undefined' || !window.location) return false;
+  const { protocol, origin, href } = window.location;
+  return protocol === 'varin-ui:'
+    || (typeof origin === 'string' && origin.startsWith('varin-ui://'))
+    || (typeof href === 'string' && href.startsWith('varin-ui://'));
+};
+
+const usesConnectedRuntimeHost = (): boolean => (
+  isCapacitorApp() || (isPackagedUiOrigin() && !injectedLocalOrigin())
+);
+
+const applicationHostOrigin = (): string => {
+  if (typeof window === 'undefined') return '';
+  return injectedLocalOrigin() || normalizeOrigin(window.location.origin);
 };
 
 const errorResult = (message: string, retryable: boolean): VarinExtensionCatalogAvailability => ({
@@ -46,9 +68,12 @@ const errorResult = (message: string, retryable: boolean): VarinExtensionCatalog
 });
 
 const fetchApplicationHost = async (path: string, init: RequestInit): Promise<Response> => {
-  // Capacitor serves UI assets locally; its extension owner is the connected Host.
-  if (isCapacitorApp()) {
-    if (!getRuntimeApiBaseUrl()) throw new Error('Connect to a Varin Host to use extensions');
+  // Capacitor and client-only packaged desktop builds (Varin Light) serve UI assets
+  // locally without an embedded Host; their extension owner is the connected Host.
+  if (usesConnectedRuntimeHost()) {
+    if (!getRuntimeApiBaseUrl() && !getActiveRelayTunnel()) {
+      throw new Error('Connect to a Varin Host to use extensions');
+    }
     const endpoint = getRuntimeEndpointGeneration();
     const response = await runtimeFetch(path, { ...init, credentials: 'include' });
     if (endpoint !== getRuntimeEndpointGeneration()) {
@@ -91,7 +116,7 @@ const readJsonOrThrow = async (response: Response): Promise<unknown> => {
 };
 
 const readHostState = async (request: Promise<Response>) => {
-  const endpoint = isCapacitorApp() ? getRuntimeEndpointGeneration() : undefined;
+  const endpoint = usesConnectedRuntimeHost() ? getRuntimeEndpointGeneration() : undefined;
   const payload = await readJsonOrThrow(await request);
   // A response may have arrived before the switch while its body was still being read.
   if (endpoint !== undefined && endpoint !== getRuntimeEndpointGeneration()) {
