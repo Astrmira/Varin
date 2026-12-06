@@ -318,6 +318,7 @@
       "version": "0.9.60",
       "bin": {
         "varin": "./bin/cli.js",
+        "varin-relay": "./server/lib/relay/serve.js",
       },
       "dependencies": {
         "@anthropic-ai/claude-agent-sdk": "0.3.330",
@@ -371,7 +372,7 @@
         "tar": "^8.0.5",
         "triviumdb": "0.9.3",
         "turndown": "7.2.5",
-        "undici": "8.13.1",
+        "undici": "8.14.0",
         "web-push": "^3.6.7",
         "web-tree-sitter": "0.27.2",
         "werift": "0.29.3",
@@ -3148,7 +3149,7 @@
 
     "undefsafe": ["undefsafe@2.0.5", "", {}, "sha512-WxONCrssBM8TSPRqN5EmsjVrsv4A8X12J4ArBiiayv3DyyG3ZlIg6yysuuSYdZsVz3TKcTg2fd//Ujd4CHV1iA=="],
 
-    "undici": ["undici@8.13.1", "", {}, "sha512-Kt7EaPjh0s93lJH/PmW3d5rhkcpUa6fS3jqZ7+YGxNd9L7Xy/i827xe4C2uhhq+pJebM4tQOl5AgHmW11G5Skg=="],
+    "undici": ["undici@8.14.0", "", {}, "sha512-MqM6wqORYo0jb1WFUwFKZTFWFz6VeBMPj9op5Hq+RvlrQjISQCyLEfx5+/iqOLWC/LL1HliJ5t0NP1BgYpXeVQ=="],
 
     "undici-types": ["undici-types@7.18.2", "", {}, "sha512-AsuCzffGHJybSaRrmr5eHr81mwJU3kjw6M+uprWvCXiNeN9SOGwQ3Jn8jb8m3Z6izVgknn1R0FTCEAP2QrLY/w=="],
 
