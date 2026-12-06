@@ -9,7 +9,7 @@
     "packages/*"
   ],
   "engines": {
-    "node": ">=22.19.0"
+    "node": ">=22.22.2"
   },
   "keywords": [
     "ai-agent",
