@@ -1,4 +1,6 @@
 import React from 'react';
+import { createPortal } from 'react-dom';
+import { Popover } from '@base-ui/react/popover';
 import { Icon } from '@/components/icon/Icon';
 import type { IconName } from '@/components/icon/icons';
 import { Tooltip, TooltipContent, TooltipTrigger } from '@/components/ui/tooltip';
@@ -7,6 +9,7 @@ import { useWorkOverviewStore } from '@/stores/useWorkOverviewStore';
 import { cn } from '@/lib/utils';
 import { useWorkOverviewMotion } from './workOverviewMotion';
 import { ScrollableOverlay } from '@/components/ui/ScrollableOverlay';
+import { useMobileAppActions } from '@/apps/mobileAppContext';
 
 export type OverviewPeekSection = 'questions' | 'review' | 'plan' | 'outputs' | 'threads' | 'sources' | 'memory' | 'computer' | 'context' | 'goals' | 'followups' | 'recovery' | 'research' | 'operations';
 export interface OverviewPeekRow {
@@ -15,14 +18,48 @@ export interface OverviewPeekRow {
   action?: { label: string; disabled?: boolean; run(): void };
 }
 
-/** Disclosure and geometry stay outside the streaming timeline's subscriptions. */
-export function WorkOverviewControl({ open, compactOpen, attention, onOpenChange, onCompactChange, rows, onSelect, children,
-  status, compactContent, detailTitle, onBack, headerActions }: {
+type WorkOverviewProps = {
   open: boolean; compactOpen: boolean; attention: boolean;
   onOpenChange(open: boolean): void; onCompactChange(open: boolean): void;
   rows: readonly OverviewPeekRow[]; onSelect(section: OverviewPeekSection): void; children?: React.ReactNode;
   status?: React.ReactNode; compactContent?: React.ReactNode; detailTitle?: string; onBack?(): void; headerActions?: React.ReactNode;
-}) {
+  mobileContent?: React.ReactNode; hideMobileLauncher?: boolean;
+};
+
+/** Disclosure and geometry stay outside the streaming timeline's subscriptions. */
+export function WorkOverviewControl(props: WorkOverviewProps) {
+  const mobile = useMobileAppActions();
+  return mobile?.openContextSurface ? <><MobileWorkOverview {...props} />
+    {props.open && mobile.conversationDetailTarget && createPortal(props.children, mobile.conversationDetailTarget)}</>
+    : <DesktopWorkOverview {...props} />;
+}
+
+function MobileWorkOverview({ compactOpen, attention, onCompactChange, rows, onSelect, status, mobileContent, hideMobileLauncher }: WorkOverviewProps) {
+  const { t } = useI18n();
+  if (hideMobileLauncher) return null;
+  const label = t('harness.overview.title');
+  return <aside className="mobile-work-overview">
+    <Popover.Root open={compactOpen} onOpenChange={onCompactChange}>
+      <Popover.Trigger type="button" aria-label={label} className="mobile-work-overview-trigger" data-harness-overview-controls="true">
+        <Icon name="stack" className="size-4" />{attention && <span className="absolute right-1 top-1 size-1 rounded-full bg-status-warning" />}
+      </Popover.Trigger>
+      <Popover.Portal><Popover.Positioner side="bottom" align="end" sideOffset={6} collisionPadding={8} className="z-50">
+        <Popover.Popup aria-label={label} data-harness-overview-peek="true" className="mobile-work-overview-card motion-popover">
+          <h2 className="mb-2 typography-ui-label font-medium">{label}</h2>
+          {status}
+          {mobileContent ?? rows.map(row => <button key={row.id} type="button" className="thread-overview-action typography-meta"
+            onClick={() => { onCompactChange(false); onSelect(row.section); }}>
+            <Icon name={row.icon} className="size-4 shrink-0 text-muted-foreground" /><span className="min-w-0 flex-1 truncate">{row.label}</span>
+            {row.value}<Icon name="arrow-right-s" className="size-3.5 shrink-0 text-muted-foreground" />
+          </button>)}
+        </Popover.Popup>
+      </Popover.Positioner></Popover.Portal>
+    </Popover.Root>
+  </aside>;
+}
+
+function DesktopWorkOverview({ open, compactOpen, attention, onOpenChange, onCompactChange, rows, onSelect, children,
+  status, compactContent, detailTitle, onBack, headerActions }: WorkOverviewProps) {
   const { t } = useI18n();
   const id = React.useId();
   const root = React.useRef<HTMLElement>(null);

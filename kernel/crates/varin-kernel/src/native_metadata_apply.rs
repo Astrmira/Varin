@@ -204,7 +204,7 @@ pub(crate) fn apply(
         use windows_sys::Win32::{
             Security::{
                 DACL_SECURITY_INFORMATION, GROUP_SECURITY_INFORMATION, OWNER_SECURITY_INFORMATION,
-                SetKernelObjectSecurity,
+                SE_DACL_AUTO_INHERIT_REQ, SE_DACL_AUTO_INHERITED, SetKernelObjectSecurity,
             },
             Storage::FileSystem::{
                 FILE_BASIC_INFO, FILE_FLAG_BACKUP_SEMANTICS, FILE_FLAG_OPEN_REPARSE_POINT,
@@ -258,14 +258,20 @@ pub(crate) fn apply(
                 return Err(std::io::Error::last_os_error().into());
             }
         }
-        if let Some(bytes) = security.as_ref().filter(|_| security_changed) {
+        if let Some(mut bytes) = security.filter(|_| security_changed) {
+            // NTFS retains the auto-inherited flag on a DACL write only when
+            // the descriptor requests auto-inheritance in the same call.
+            let control = u16::from_le_bytes([bytes[2], bytes[3]]);
+            if control & SE_DACL_AUTO_INHERITED != 0 {
+                bytes[2..4].copy_from_slice(&(control | SE_DACL_AUTO_INHERIT_REQ).to_le_bytes());
+            }
             if unsafe {
                 SetKernelObjectSecurity(
                     file.as_raw_handle().cast(),
                     OWNER_SECURITY_INFORMATION
                         | GROUP_SECURITY_INFORMATION
                         | DACL_SECURITY_INFORMATION,
-                    bytes.as_ptr().cast_mut().cast(),
+                    bytes.as_mut_ptr().cast(),
                 )
             } == 0
             {
@@ -321,4 +327,29 @@ pub(crate) fn apply(
         "Native attributes are unsupported on this platform".into(),
     ));
     Ok(())
+}
+
+#[cfg(all(test, windows))]
+#[test]
+fn restoring_windows_dacl_preserves_auto_inherited_state() {
+    use windows_sys::Win32::Security::SE_DACL_AUTO_INHERITED;
+
+    let path = std::env::temp_dir().join(format!("varin-dacl-{}", Uuid::new_v4()));
+    fs::File::create_new(&path).unwrap();
+    let outcome = (|| -> Result<_, KernelError> {
+        let mut before = observe(&path)?.attributes.file_metadata()?;
+        let descriptor = before.security.as_mut().unwrap();
+        let control = u16::from_le_bytes([descriptor[2], descriptor[3]]) & !SE_DACL_AUTO_INHERITED;
+        descriptor[2..4].copy_from_slice(&control.to_le_bytes());
+        apply(&path, None, &before)?;
+
+        let mut expected = before;
+        expected.security.as_mut().unwrap()[2..4]
+            .copy_from_slice(&(control | SE_DACL_AUTO_INHERITED).to_le_bytes());
+        apply(&path, None, &expected)?;
+        Ok((observe(&path)?.attributes.file_metadata()?.security, expected.security))
+    })();
+    fs::remove_file(&path).unwrap();
+    let (observed, expected) = outcome.unwrap();
+    assert_eq!(observed, expected);
 }

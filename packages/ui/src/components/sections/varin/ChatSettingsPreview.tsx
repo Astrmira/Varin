@@ -7,7 +7,7 @@ import { useI18n } from '@/lib/i18n';
 import { useDirectoryShowHidden } from '@/lib/directoryShowHidden';
 import { cn } from '@/lib/utils';
 import { Icon } from '@/components/icon/Icon';
-import { Btn, Seg } from '@/components/sections/shared/kit';
+import { Btn, Seg, useSettingsShell } from '@/components/sections/shared/kit';
 import { Button } from '@/components/ui/button';
 import { Textarea } from '@/components/ui/textarea';
 import { MarkdownRenderer } from '@/components/chat/MarkdownRenderer';
@@ -28,6 +28,7 @@ const AFTER = BEFORE.replace('return true', 'return false');
 
 export function ChatSettingsPreview({ scene, onSceneChange }: { scene: ChatPreviewScene; onSceneChange(scene: ChatPreviewScene): void }) {
   const { t } = useI18n();
+  const { mobileLayout } = useSettingsShell();
   const state = useUIStore(useShallow(s => ({ width: s.chatContentWidth, sticky: s.stickyUserHeader, navigator: s.promptNavigatorEnabled,
     layout: s.chatRenderMode, activity: s.activityRenderMode, commands: s.showExpandedBashTools, edits: s.showExpandedEditTools,
     collapseWork: s.collapseCompletedWork, showThinking: s.showReasoningTraces,
@@ -36,7 +37,7 @@ export function ChatSettingsPreview({ scene, onSceneChange }: { scene: ChatPrevi
   const filePreview = usePreferencesStore(s => s.settingsDefaultFileViewerPreview);
   const followUp = useMessageQueueStore(s => s.followUpBehavior);
   const hiddenFiles = useDirectoryShowHidden();
-  const [folded, setFolded] = React.useState(false);
+  const [folded, setFolded] = React.useState(Boolean(mobileLayout));
   const [workOpen, setWorkOpen] = React.useState(false);
   const [reset, setReset] = React.useState(0);
   const [fileOpen, setFileOpen] = React.useState(true);

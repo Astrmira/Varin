@@ -1,3 +1,4 @@
+import { expandPairingRoutes } from '@varin/application-client/relay-directory';
 import type { RendererRuntimeConfig } from './electron-runtime.js';
 import { recordOf } from './runtime-types.js';
 
@@ -74,18 +75,22 @@ export function parseConnectPairingDeepLinkPayload(
     const secret = typeof payload.secret === 'string' ? payload.secret.trim() : '';
     const serverId = typeof payload.serverId === 'string' ? payload.serverId.trim() : '';
     if (!pairingId || !secret) return null;
-    const candidates = Array.isArray(payload.candidates)
-      ? payload.candidates.flatMap<PairingCandidate>((rawCandidate) => {
+    const candidates = expandPairingRoutes(payload).flatMap<PairingCandidate>((rawCandidate) => {
         const candidate = recordOf(rawCandidate);
         const type = candidate.type === 'lan' || candidate.type === 'tunnel' || candidate.type === 'relay'
           ? candidate.type
           : null;
-        const candidateUrl = normalizeHostUrl(candidate.url || '');
+        const candidateUrl = type === 'relay' ? (() => {
+          if (typeof candidate.relayUrl !== 'string') return null;
+          try {
+            const relay = new URL(candidate.relayUrl);
+            return relay.protocol === 'wss:' || relay.protocol === 'ws:' ? relay.origin + relay.pathname : null;
+          } catch { return null; }
+        })() : normalizeHostUrl(candidate.url || '');
         if (!type || !candidateUrl) return [];
         const priority = typeof candidate.priority === 'number' && Number.isFinite(candidate.priority) ? candidate.priority : 100;
         return [{ type, url: candidateUrl, priority }];
-      })
-      : [];
+      });
     if (candidates.length === 0) return null;
     const expiresAt = typeof payload.expiresAt === 'string' ? payload.expiresAt.trim() : '';
     if (expiresAt) {

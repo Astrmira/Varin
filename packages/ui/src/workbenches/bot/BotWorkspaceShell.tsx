@@ -77,8 +77,10 @@ const momentOf = (event: BotStageEvent, nameOf: (key: string) => string): BotTea
   return null;
 };
 
-const openSettings = (event: React.MouseEvent<HTMLButtonElement>) => {
-  useUIStore.getState().setSettingsDialogOpen(true, activationPoint(event));
+const openSettings = (event: React.MouseEvent<HTMLButtonElement>, mobile: boolean) => {
+  const ui = useUIStore.getState();
+  if (mobile) ui.setSettingsPage('home');
+  ui.setSettingsDialogOpen(true, activationPoint(event));
 };
 
 function openBotProfile(botId: string, origin?: RecentPointer) {
@@ -734,14 +736,14 @@ const BotWorkspace: React.FC<{ committed: boolean }> = ({ committed }) => {
     if (floatingSidebar) useUIStore.getState().setSidebarOpen(false);
   }, [floatingSidebar]);
 
-  const newSession = React.useCallback(async (bot = selected) => {
+  const newSession = React.useCallback(async (bot = selected, settings?: import('@varin/application-client').BotConversationMemorySettings) => {
     if (!bot || bot.archived || bot.deletion || (bot.activity?.state ?? 'awake') !== 'awake') return;
     cancelOpening();
     const host = getRuntimeEndpointGeneration();
     setError(null);
     noteSwitchDirection(1);
     try {
-      await startThreadFromNavigation({ botId: bot.id });
+      await startThreadFromNavigation({ botId: bot.id, ...(settings ? { botMemory: settings } : {}) });
       if (!alive.current || host !== getRuntimeEndpointGeneration()) return;
       revealConversation();
     } catch (cause) {
@@ -822,7 +824,7 @@ const BotWorkspace: React.FC<{ committed: boolean }> = ({ committed }) => {
     openNeed: need => need.session ? openSession(need.identity) : openWork(need.identity, { tab: 'overview', id: need.key }),
     changeState: action => { void mutateBot(selected, action); },
     archiveMatter,
-    newSession: () => { void newSession(); },
+    newSession: settings => { void newSession(selected, settings); },
     openProfile: origin => openBotProfile(selected.id, origin),
   } : null, [selected, pose, stageFeed, line, needs, sessionsWithWork, currentSession, work, timeline, facts, mattersForBot, threads, readOnly, offline, actionBusy, focus,
     sessionTitle, focusTab, selectedEntry, openWork, openSession, openScheduleTurn, mutateBot, archiveMatter, newSession, workItems]);
@@ -892,7 +894,7 @@ const BotWorkspace: React.FC<{ committed: boolean }> = ({ committed }) => {
     onNewSession={bot => { void newSession(bot); }} onConversationNavigate={() => { cancelOpening(); revealConversation(); }}
     onSessionAction={(session, identity, action) => { void sessionAction(session, identity, action); }}
     onBotAction={(bot, action) => { void mutateBot(bot, action); }} onCreateBot={openCreateDialog}
-    onToggleArchived={() => setShowArchived(value => !value)} onRefresh={refresh} onOpenSettings={openSettings} />;
+    onToggleArchived={() => setShowArchived(value => !value)} onRefresh={refresh} onOpenSettings={event => openSettings(event, isMobile)} />;
 
   const conversation = (active: boolean) => currentGroup
     ? <BotGroupChat key={currentGroup.id} group={currentGroup} bots={bots ?? []} api={threads} sequence={groupChats.sequence}

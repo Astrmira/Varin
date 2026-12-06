@@ -15,8 +15,11 @@ import { getDataDir } from './cli-paths.js';
 import { getInstanceFilePath, readInstanceOptions } from './cli-process.js';
 import { createRemoteClientAuthRuntime } from '#application-host/lib/client-auth/remote-clients.js';
 import { createClientPairingRuntime } from '#application-host/lib/client-auth/pairing.js';
-import { createRelayIdentityRuntime } from '#application-host/lib/relay/identity.js';
-import { hasOfficialRelayConsent, relayUnavailableMessage, resolveRelayEndpoint } from '#application-host/lib/relay/endpoint.js';
+import { relayPairingCandidate, resolveRelayEntries } from '#application-host/lib/relay/endpoint.js';
+import { createServiceCredentialStore } from '#application-host/lib/service-credentials/store.js';
+import { packPairingRoutes } from '@varin/application-client/relay-directory';
+import { readDeploymentPolicy } from '#application-host/lib/deployment/policy.js';
+import { requestJson } from './cli-http.js';
 import { bytesToBase64Url } from '#application-host/lib/relay/e2ee.js';
 import { createSettingsFileStore } from '@varin/settings-store';
 import {
@@ -28,7 +31,7 @@ import {
   printJson,
   logStatus,
 } from '../cli-output.js';
-import { errorMessage, recordOf, type CliOptions, type ServeCommand } from './cli-types.js';
+import { errorMessage, type CliOptions, type ServeCommand } from './cli-types.js';
 
 const REMOTE_CLIENTS_FILE_NAME = 'remote-clients.json';
 const SETTINGS_FILE_NAME = 'settings.json';
@@ -43,40 +46,6 @@ function createSettingsAccessors() {
   return {
     readSettingsFromDisk: store.read,
     updateSettingsOnDisk: store.update,
-  };
-}
-
-// Resolves the relay endpoint the same way the running host does (VARIN_RELAY_URL,
-// relay/endpoint.ts) and the instance's relay identity (serverId + encryption
-// public key, generating it if the relay was never enabled) into a pairing-v2
-// relay candidate. Relay is a transport, not a separate link format: the
-// candidate carries no token — the client redeems the one-time pairing secret
-// over the E2EE tunnel like any other candidate. `enabled` reports whether the
-// host relay is on (a relay candidate only connects when the host is relaying);
-// `candidate` is null when no relay endpoint is configured.
-async function buildRelayPairingCandidate() {
-  const accessors = createSettingsAccessors();
-  const settings = await accessors.readSettingsFromDisk();
-  const endpoint = resolveRelayEndpoint();
-  const official = endpoint.state === 'configured' && endpoint.official === true;
-  const enabled = official ? hasOfficialRelayConsent(settings) : recordOf(settings.privateRelay).enabled === true;
-  if (endpoint.state !== 'configured') {
-    return { enabled, unavailable: relayUnavailableMessage(endpoint), candidate: null };
-  }
-  if (official && !enabled) return { enabled, unavailable: 'Enable the official relay in the Host’s remote access settings first.', candidate: null };
-  const identityRuntime = createRelayIdentityRuntime({ crypto, ...accessors });
-  const identity = await identityRuntime.getRelayIdentity();
-  return {
-    enabled,
-    unavailable: null,
-    candidate: {
-      type: 'relay' as const,
-      relayUrl: endpoint.url,
-      ...(official ? { relayKind: 'official' as const } : {}),
-      serverId: identity.serverId,
-      hostEncPubJwk: identity.hostEncPubJwk,
-      priority: 30,
-    },
   };
 }
 
@@ -110,19 +79,14 @@ function encodePairingConnectUrl(payload: Record<string, unknown>): string {
 
 type PairingRecord = Awaited<ReturnType<ReturnType<typeof createClientPairingRuntime>['createPairingSession']>>['pairing'];
 type DirectPairingCandidate = { priority: number; type: 'lan' | 'tunnel'; url: string };
-type RelayPairingCandidate = {
-  hostEncPubJwk: JsonWebKey;
-  priority: number;
-  relayUrl: string;
-  serverId: string;
-  type: 'relay';
-};
+type RelayPairingCandidate = ReturnType<typeof relayPairingCandidate>;
 type PairingCandidate = DirectPairingCandidate | RelayPairingCandidate;
 
-function buildPairingPayload({ pairing, label, candidates }: {
+function buildPairingPayload({ pairing, label, candidates, serverId }: {
   candidates: PairingCandidate[];
   label: string;
   pairing: PairingRecord;
+  serverId?: string | undefined;
 }): Record<string, unknown> {
   return {
     v: 2,
@@ -131,6 +95,7 @@ function buildPairingPayload({ pairing, label, candidates }: {
     ...(label ? { label } : {}),
     ...(pairing.fingerprint ? { fingerprint: pairing.fingerprint } : {}),
     ...(pairing.expiresAt ? { expiresAt: pairing.expiresAt } : {}),
+    ...(serverId ? { serverId } : {}),
     candidates,
   };
 }
@@ -226,14 +191,14 @@ function createConnectUrlCommand({ serveCommand }: { serveCommand: ServeCommand 
     if (options.server && !explicitServerUrl) {
       throw new TunnelCliError('Invalid --server URL. Use an http:// or https:// URL.', EXIT_CODE.USAGE_ERROR);
     }
-    // Refuse before starting a server: a --relay link without a relay endpoint would not work away from home.
-    const relayEndpoint = resolveRelayEndpoint();
-    if (options.relay && relayEndpoint.state !== 'configured') {
-      throw new TunnelCliError(relayUnavailableMessage(relayEndpoint), EXIT_CODE.AUTH_CONFIG_ERROR);
-    }
-    if (options.relay && relayEndpoint.state === 'configured' && relayEndpoint.official
-      && !hasOfficialRelayConsent(await createSettingsAccessors().readSettingsFromDisk())) {
-      throw new TunnelCliError('Enable the official relay in the Host’s remote access settings first.', EXIT_CODE.AUTH_CONFIG_ERROR);
+    const credentials = createServiceCredentialStore(getDataDir());
+    const settings = await createSettingsAccessors().readSettingsFromDisk();
+    const policy = await readDeploymentPolicy(process.env.VARIN_DEPLOYMENT_POLICY, getDataDir());
+    const canRelay = !policy?.ingress && policy?.egress?.userDestinations !== 'public' && !policy?.egress?.requiredProxy;
+    const relayEntries = canRelay ? resolveRelayEntries(settings, reference => (credentials.read()[reference] as { key?: string } | undefined)?.key, process.env, policy?.relay) : [];
+    const relayAvailable = relayEntries.some(entry => entry.enabled);
+    if (options.relay && !relayAvailable) {
+      throw new TunnelCliError('Add a node or enable the official relay in the Host’s remote access settings first.', EXIT_CODE.AUTH_CONFIG_ERROR);
     }
 
     const normalizedOptions = { ...options, port };
@@ -261,24 +226,29 @@ function createConnectUrlCommand({ serveCommand }: { serveCommand: ServeCommand 
     const serverUrl = resolvedServerUrl.serverUrl;
     const label = options.name || os.hostname();
 
-    // Direct candidate for the reachable server URL, plus the relay transport as
-    // a fallback candidate — one link that works both on the LAN and off-network.
-    // Candidate priorities make the client prefer the direct route and try the
-    // relay last, mirroring the UI's "Anywhere" pairing. `--relay` opts in even
-    // when the host relay is not up yet (the demand-driven lifecycle starts it);
-    // otherwise the relay rides along only when it is already enabled.
-    const candidates: PairingCandidate[] = [{ type: serverUrl.startsWith('https://') ? 'tunnel' : 'lan', url: serverUrl, priority: 10 }];
-    const relay = await buildRelayPairingCandidate();
-    const includeRelay = Boolean(relay.candidate) && (options.relay === true || relay.enabled);
-    if (includeRelay && relay.candidate) candidates.push(relay.candidate);
-
-    const pairingRuntime = createCliPairingRuntime();
-    // Mark relay-carrying sessions like the server route does, so the host's
-    // demand-driven relay lifecycle keeps the relay up while the link is pending.
-    const authorizedRelay = includeRelay ? relay.candidate : null;
-    const { pairing } = await pairingRuntime.createPairingSession({ label, usesRelay: Boolean(authorizedRelay),
-      connectionAccess: { scope: 'auto', ...(authorizedRelay ? { relayUrl: authorizedRelay.relayUrl, peer: true } : {}) } });
-    const connectUrl = encodePairingConnectUrl(buildPairingPayload({ pairing, label, candidates }));
+    let candidates: PairingCandidate[] = [{ type: serverUrl.startsWith('https://') ? 'tunnel' : 'lan', url: serverUrl, priority: 10 }];
+    let pairing: PairingRecord;
+    let serverId: string | undefined;
+    if (relayAvailable) {
+      const { response, body } = await requestJson(port, '/api/client-auth/pairing/sessions', {
+        ...options, method: 'POST', timeoutMs: options.timeoutMs ?? 20_000,
+        headers: { Origin: new URL(buildLocalUrl(port)).origin },
+        body: JSON.stringify({ label, serverUrl, scope: 'auto', includeRelay: true, requireRelay: options.relay === true }),
+      });
+      if (!response.ok || !body?.pairing || !body.server) {
+        throw new TunnelCliError(typeof body?.error === 'string' ? body.error : 'The Host could not create a pairing link.', EXIT_CODE.AUTH_CONFIG_ERROR);
+      }
+      const server = body.server as { candidates: PairingCandidate[]; serverId?: string };
+      candidates = server.candidates;
+      pairing = body.pairing as PairingRecord;
+      serverId = server.serverId;
+    } else {
+      ({ pairing } = await createCliPairingRuntime().createPairingSession({ label,
+        connectionAccess: { scope: explicitServerUrl?.startsWith('https:') ? 'public' : 'lan' } }));
+    }
+    const authorizedRelay = candidates.find(candidate => candidate.type === 'relay');
+    const payload = buildPairingPayload({ pairing, label, candidates, serverId }) as { candidates: PairingCandidate[]; serverId?: string } & Record<string, unknown>;
+    const connectUrl = encodePairingConnectUrl(packPairingRoutes(payload));
 
     if (isJsonMode(options)) {
       printJson({
@@ -304,14 +274,8 @@ function createConnectUrlCommand({ serveCommand }: { serveCommand: ServeCommand 
     }
     logStatus('success', connectUrl);
     clackLog.info(`Server URL: ${serverUrl}`);
-    if (includeRelay && relay.candidate) {
-      clackLog.info(`Relay fallback: ${relay.candidate.relayUrl}`);
-    } else if (relay.enabled && relay.unavailable) {
-      // Paired devices use the relay, but this link cannot carry it.
-      logStatus('warning', '[RELAY_UNAVAILABLE]', `${relay.unavailable} This link works only on the direct connection.`);
-    }
-    if (includeRelay && !relay.enabled) {
-      logStatus('info', '[RELAY_STARTING]', 'Relay is not up yet. A running instance starts it within a minute; a stopped instance starts it on next launch.');
+    if (authorizedRelay) {
+      clackLog.info(`Relay fallback: ${authorizedRelay.directoryUrl ?? authorizedRelay.relayUrl}`);
     }
     if (pairing.fingerprint) {
       clackLog.info(`Fingerprint: ${pairing.fingerprint}`);

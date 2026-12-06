@@ -97,22 +97,24 @@ export function ThinkingSlider<T extends string>({ label, stops, value, disabled
   </div>;
 }
 
-export function ThinkingControl<T extends string>(props: SliderProps<T> & { onOpen?(): void; badge?: string; triggerLabel?: string }) {
+export function ThinkingControl<T extends string>(props: SliderProps<T> & { onOpen?(): void; badge?: string; triggerLabel?: string; compact?: boolean }) {
   const name = props.stops.find(stop => stop.id === props.value)?.name ?? props.value ?? props.label;
   if (props.stops.length < 2) {
     const only = props.stops[0];
-    return only && only.id !== 'off' ? <span className="thinking-control text-muted-foreground">
-      <Icon name="brain" className="size-3.5" />{only.name}{only.id === 'budget' && props.budgetTokens ? ' · ' + props.budgetTokens.toLocaleString(getCurrentIntlLocale()) + ' tokens' : ''}
+    const description = only && `${only.name}${only.id === 'budget' && props.budgetTokens ? ' · ' + props.budgetTokens.toLocaleString(getCurrentIntlLocale()) + ' tokens' : ''}`;
+    return only && only.id !== 'off' ? <span className={props.compact ? 'composer-icon-trigger' : 'thinking-control text-muted-foreground'} title={description}>
+      <Icon name="brain" className="size-3.5" />{props.compact ? <span className="sr-only">{description}</span> : description}
     </span> : null;
   }
   return <Popover.Root modal={false} onOpenChange={open => { if (open) props.onOpen?.(); }}>
     <Popover.Trigger disabled={props.disabled} aria-label={props.triggerLabel ?? props.label} title={props.label + ' · ' + name}
-      className="thinking-control rounded-md text-muted-foreground hover:bg-interactive-hover data-[popup-open]:bg-interactive-hover">
-      <Icon name="brain" className="size-3.5 shrink-0" /><span className="truncate"><SwapText text={name} hold={0} resize /></span>
-      {props.badge && <small>{props.badge}</small>}
+      className={props.compact ? 'composer-icon-trigger' : 'thinking-control rounded-md text-muted-foreground hover:bg-interactive-hover data-[popup-open]:bg-interactive-hover'}>
+      <Icon name="brain" className="size-3.5 shrink-0" />
+      {!props.compact && <><span className="truncate"><SwapText text={name} hold={0} resize /></span>{props.badge && <small>{props.badge}</small>}</>}
     </Popover.Trigger>
     <Popover.Portal><Popover.Positioner side="top" align="end" sideOffset={7} collisionPadding={8} className="z-50">
       <Popover.Popup aria-label={props.label} className="thinking-slider-popup motion-popover" initialFocus={kind => kind === 'keyboard'}>
+        {props.compact && props.badge && <p className="px-3 pt-2 typography-meta text-muted-foreground">{props.badge}</p>}
         <ThinkingSlider key={JSON.stringify(props.stops.map(item => item.id))} {...props} />
       </Popover.Popup>
     </Popover.Positioner></Popover.Portal>

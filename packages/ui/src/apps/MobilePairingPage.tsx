@@ -10,7 +10,7 @@ import { useMotionLevel } from '@/hooks/usePrefersReducedMotion';
 import { useI18n } from '@/lib/i18n';
 import { MobileConnectionError, MobileConnectionHeader, MobileServerForm } from './MobileConnectionForms';
 import { getConnectionLabel, type UseMobileConnection } from './mobileConnections';
-import { resultFromRawValue, scanConnectionImage, scanConnectionQr, type QrScanResult } from './mobileQrScan';
+import { focusConnectionCamera, resultFromRawValue, scanConnectionImage, scanConnectionQr, type QrScanResult } from './mobileQrScan';
 
 type View = 'camera' | 'album' | 'paste' | 'target' | 'paused';
 
@@ -43,10 +43,12 @@ function PairingView({ open, opening, conn, onClose }: {
   const file = React.useRef<HTMLInputElement>(null);
   const paste = React.useId();
   const selectedImage = React.useRef<File | null>(null);
+  const scanFrame = React.useRef<HTMLDivElement>(null);
   const [foreground, setForeground] = React.useState(() => document.visibilityState !== 'hidden');
   const [view, setView] = React.useState<View>('camera');
   const [cameraReady, setCameraReady] = React.useState(false);
   const [cameraUnavailable, setCameraUnavailable] = React.useState(false);
+  const [focusPoint, setFocusPoint] = React.useState<{ x: number; y: number; time: number }>();
   const [readingImage, setReadingImage] = React.useState(false);
   const [link, setLink] = React.useState('');
   const [target, setTarget] = React.useState('');
@@ -97,6 +99,7 @@ function PairingView({ open, opening, conn, onClose }: {
       : result.status === 'permission-denied' ? 'mobile.connect.scan.permissionDenied'
       : result.status === 'unsupported' ? 'mobile.connect.scan.unsupported'
       : result.status === 'failed' ? 'mobile.connect.scan.failed'
+      : result.status === 'not-found' ? 'mobile.connect.scan.notFound'
       : 'mobile.connect.scan.invalid';
     conn.setError(t(message));
   }
@@ -114,6 +117,7 @@ function PairingView({ open, opening, conn, onClose }: {
     return () => {
       controller.abort();
       setCameraReady(false);
+      setFocusPoint(undefined);
     };
   }, [foreground, open, view]);
 
@@ -146,12 +150,26 @@ function PairingView({ open, opening, conn, onClose }: {
     conn.cancelAttempt();
     resumeCamera();
   };
+  const focusCamera = (event: React.MouseEvent<HTMLButtonElement>) => {
+    const area = event.currentTarget.getBoundingClientRect();
+    const frame = scanFrame.current?.getBoundingClientRect() ?? area;
+    const x = event.detail ? event.clientX : frame.left + frame.width / 2;
+    const y = event.detail ? event.clientY : frame.top + frame.height / 2;
+    const point = { x: x - area.left, y: y - area.top, time: event.timeStamp };
+    void focusConnectionCamera(x / window.innerWidth, y / window.innerHeight).then(focused => {
+      if (focused) setFocusPoint(previous => previous && previous.time > point.time ? previous : point);
+    });
+  };
 
   return <>
     <MobileConnectionHeader title={t('mobile.connect.scanQr')} onBack={onClose} dialog disabled={opening} />
     <input ref={file} type="file" accept="image/*" hidden onChange={event => void readImage(event)} />
     {pending ? <MobileServerForm conn={conn} target={pending} opening={opening} onCancel={cancelConnection} /> : <>
       <div className="mobile-pairing-view" data-editing={view === 'paste' || undefined}>
+        {showCamera && <button type="button" className="mobile-pairing-focus" onClick={focusCamera} aria-label={t('mobile.connect.scan.focus')}>
+          {focusPoint && <span key={focusPoint.time} aria-hidden="true" className="mobile-pairing-focus-point"
+            style={{ left: focusPoint.x, top: focusPoint.y }} onAnimationEnd={() => setFocusPoint(undefined)} />}
+        </button>}
         <AnimatePresence initial={false} mode="wait">
           {connecting ? <motion.div key="target" className="mobile-pairing-progress" role="status"
             initial={{ opacity: 0, scale: motionLevel === 'full' ? 0.97 : 1 }} animate={{ opacity: 1, scale: 1 }}
@@ -162,8 +180,8 @@ function PairingView({ open, opening, conn, onClose }: {
             {!opening && <Button type="button" variant="ghost" onClick={cancelConnection}>{t('mobile.instances.cancelEdit')}</Button>}
           </motion.div> : <motion.div key="frame" className="mobile-pairing-target" initial={{ opacity: 0 }} animate={{ opacity: 1 }}
             exit={{ opacity: 0 }} transition={{ duration: motionLevel === 'off' ? 0 : 0.15 }}>
-            <div className="mobile-pairing-frame" aria-hidden="true"><i /><i /><i /><i /></div>
-            <p>{t('mobile.connect.welcome.scanHint')}</p>
+            <div ref={scanFrame} className="mobile-pairing-frame" aria-hidden="true"><i /><i /><i /><i /></div>
+            <p>{t(showCamera ? 'mobile.connect.scan.cameraHint' : 'mobile.connect.welcome.scanHint')}</p>
             {!cameraUnavailable && (view === 'paused' || view === 'target' || (view === 'album' && !readingImage))
               && <Button type="button" variant="ghost" onClick={resumeCamera}>
               {t('mobile.connect.scan.retry')}
@@ -172,7 +190,7 @@ function PairingView({ open, opening, conn, onClose }: {
         </AnimatePresence>
       </div>
       {!connecting && <footer className="mobile-pairing-footer">
-        <MobileConnectionError error={conn.error} attempts={conn.pairingFailures} />
+        <MobileConnectionError error={conn.error} attempts={conn.connectionFailures} />
         {view === 'paste' ? <form className="mobile-pairing-paste" onSubmit={event => { event.preventDefault(); accept(resultFromRawValue(link), 'paste'); }}>
           <label htmlFor={paste}>{t('mobile.connect.scan.link')}</label>
           <Input id={paste} inputMode="url" enterKeyHint="go" placeholder="varin://…" autoFocus value={link}

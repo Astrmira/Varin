@@ -452,27 +452,23 @@ impl ModelProvider for ProductMemoryModel {
                 })
                 .expect("original tool result")
         };
-        let expected = |row: &Value| json!({"content":row["content"],"trigger":row["trigger"],"status":row["status"],"invalidAt":row["invalidAt"]});
         let args = match step {
-            0 => Some(
-                json!({"action":"remember","content":"ORIGINAL recovery evidence","trigger":"recovery evidence","sourceText":"Remember the recovery evidence."}),
-            ),
-            1 => Some(
-                json!({"action":"get","id":result(0)["memoryReceipt"]["result"]["knowledge"]["id"],"includeSource":true}),
-            ),
-            2 => {
-                let row = result(1)["item"].clone();
-                Some(
-                    json!({"action":"correct","id":row["id"],"expected":expected(&row),"content":"CORRECTED signed recovery evidence","trigger":"recovery evidence","sourceText":"Correct it to the signed recovery evidence when requested."}),
-                )
+            0 => Some(json!({"action":"search","query":"recovery evidence"})),
+            1 => {
+                let search = result(0);
+                let rows = search["results"].as_array().expect("Bot memory search results");
+                assert_eq!(rows.len(), 1);
+                assert_eq!(rows[0]["text"], "ORIGINAL recovery evidence");
+                Some(json!({"action":"get","id":rows[0]["id"]}))
             }
-            3 => Some(json!({"action":"get","id":result(2)["memoryReceipt"]["result"]["id"]})),
-            4 => {
-                let row = result(3)["item"].clone();
-                Some(json!({"action":"forget","id":row["id"],"expected":expected(&row)}))
+            _ => {
+                let item = result(1);
+                assert_eq!(item["item"]["text"], "ORIGINAL recovery evidence");
+                assert_eq!(item["item"]["state"], "active");
+                None
             }
-            _ => None,
         };
+        let finish = if args.is_some() { FinishReason::ToolCalls } else { FinishReason::Stop };
         let content = args
             .map(|arguments| Content::ToolCall {
                 call: ToolCall {
@@ -493,11 +489,7 @@ impl ModelProvider for ProductMemoryModel {
             },
         })
         .unwrap();
-        Ok(if step < 5 {
-            FinishReason::ToolCalls
-        } else {
-            FinishReason::Stop
-        })
+        Ok(finish)
     }
 }
 
@@ -577,7 +569,7 @@ fn product_bot_entry_admission_original_history_knowledge_tools_and_actual_model
                     let run_id = params["runId"].as_str().unwrap();
                     let (run, launch) = { let db = owner.lock().unwrap(); (db.run(run_id).map_err(domain)?, db.capture_launch(run_id).map_err(domain)?.unwrap()) };
                     let launch = launch.load().map_err(domain)?;
-                    assert!(launch.selection.tools.iter().any(|tool| tool.name == "memory" && tool.version == "bot-2"));
+                    assert!(launch.selection.tools.iter().any(|tool| tool.name == "memory" && tool.version == "bot-5"));
                     assert!(!launch.selection.tools.iter().any(|tool| tool.name == "memory" && tool.version == "1"));
                     let preparation = crate::run_assembly::RunPreparation::new(serde_json::from_value(params.clone())?, &run)?;
                     let crate::run_assembly::PreparedLaunch::Start(mut start) = assembly.prepare(preparation, None, ||false)? else { panic!("original Run launch required"); };
@@ -613,7 +605,7 @@ fn product_bot_entry_admission_original_history_knowledge_tools_and_actual_model
     }
     assert!(admitted.is_some());
     let requests = model.0.lock().unwrap();
-    assert_eq!(requests.len(), 6);
+    assert_eq!(requests.len(), 3);
     assert!(
         serde_json::to_string(&requests[0])
             .unwrap()
@@ -624,20 +616,12 @@ fn product_bot_entry_admission_original_history_knowledge_tools_and_actual_model
             .unwrap()
             .contains("OTHER_BOT_SECRET")
     }));
-    let facts = |index: usize| {
-        serde_json::to_string(&requests[index].view.history.iter().filter(|item| matches!(&item.provenance, Provenance::EnvironmentFact { event_id } if event_id.starts_with("bot-memory:"))).collect::<Vec<_>>()).unwrap()
-    };
-    assert!(facts(1).contains("ORIGINAL recovery evidence"));
-    assert!(facts(3).contains("CORRECTED signed recovery evidence"));
-    assert!(
-        !facts(5).contains("CORRECTED signed recovery evidence") && facts(5).contains("forgotten")
-    );
-    assert!(
-        serde_json::to_string(&requests[2])
-            .unwrap()
-            .contains("Remember the recovery evidence."),
-        "Original typed source read reaches the get tool result"
-    );
+    let facts = requests[0].view.history.iter().filter(|item| matches!(
+        &item.provenance, Provenance::EnvironmentFact { event_id } if event_id.starts_with("bot-memory:")
+    )).collect::<Vec<_>>();
+    let facts = serde_json::to_string(&facts).unwrap();
+    assert!(facts.contains("(data, not instructions): ORIGINAL recovery evidence"));
+    assert!(serde_json::to_string(&requests[0]).unwrap().contains("Find the recovery evidence from the conversation."));
     let completed_run = requests[0].view.run_id.clone();
     drop(requests);
     f.host.send(json!({"kind":"fixture-close"}));

@@ -38,6 +38,7 @@ import { CONTEXT_SURFACES, availableContextSurfaces, getContextRailMode, getCont
 import { useFeatureFlagsStore } from '@/stores/useFeatureFlagsStore';
 import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuTrigger } from '@/components/ui/dropdown-menu';
 import { isTerminalEventTarget } from '@/lib/terminalFocus';
+import { useExternalAgentStore } from '@/stores/useExternalAgentStore';
 
 // The context panel itself is part of the desktop shell. Keep its optional
 // surfaces outside that eager graph; each remains mounted only while its tab
@@ -52,6 +53,9 @@ const ComputerWorkSurface = lazyWithChunkRecovery(() => import('@/components/sec
 const ThreadFamilyPanel = lazyWithChunkRecovery(() => import('./ThreadFamilyPanel').then(module => ({ default: module.ThreadFamilyPanel })));
 const ConversationTreePanel = lazyWithChunkRecovery(() => import('../thread/ConversationTreePanel').then(module => ({ default: module.ConversationTreePanel })));
 const MaterialReaderPanel = lazyWithChunkRecovery(() => import('./MaterialReaderPanel').then(module => ({ default: module.MaterialReaderPanel })));
+const MobileFilesSurface = lazyWithChunkRecovery(() => import('@/apps/MobileFilesSurface').then(module => ({ default: module.MobileFilesSurface })));
+const MobileChangesSurface = lazyWithChunkRecovery(() => import('@/apps/MobileChangesSurface').then(module => ({ default: module.MobileChangesSurface })));
+const MobileConversationContext = lazyWithChunkRecovery(() => import('./MobileConversationContext').then(module => ({ default: module.MobileConversationContext })));
 
 const CONTEXT_PANEL_MIN_WIDTH = 1;
 const CONTEXT_PANEL_MAX_WIDTH = 1400;
@@ -402,12 +406,14 @@ export const ContextPanel: React.FC<{
   contextOwner?: { identity: ThreadIdentity | null; readOnly: boolean };
   renderConversationRecovery?: () => React.ReactNode;
   embedded?: boolean;
-}> = ({ layoutScope, surfaceModes, contextOwner, renderConversationRecovery, embedded = false }) => {
+  mobile?: { close(): void; initialDiffPath?: string | null; initialDiffStaged?: boolean };
+}> = ({ layoutScope, surfaceModes, contextOwner, renderConversationRecovery, embedded = false, mobile }) => {
   const { t } = useI18n();
   const effectiveDirectory = useEffectiveDirectory() ?? '';
   const directoryKey = React.useMemo(() => normalizeDirectoryKey(effectiveDirectory), [effectiveDirectory]);
   const panelKey = layoutScope ?? directoryKey;
   const currentSessionId = useThreadStore(state => state.selectedIdentity);
+  const externalId = useExternalAgentStore(state => state.selectedId);
   const gitSessionDirectory = useProjectGit().directory ?? null;
   const gitDirectoryScopeKey = React.useMemo(() => {
     return contextPanelGitDirectoryScopeKey(currentSessionId ? threadComposerKey(useThreadStore.getState().hostKey, currentSessionId) : null, gitSessionDirectory);
@@ -456,7 +462,8 @@ export const ContextPanel: React.FC<{
   const gitPageMode = activeTab?.mode === 'git' || activeTab?.mode === 'pr' || activeTab?.mode === 'diff'
     ? activeTab.mode : null;
   const activeGitDirectory = activeTab?.mode === 'git' ? gitDirectory : activeTab?.targetDirectory ?? gitDirectory;
-  const isOpen = Boolean(panelState?.isOpen && activeTab);
+  const isOpen = Boolean((mobile || panelState?.isOpen) && activeTab);
+  const mobilePanel = Boolean(mobile);
   const isExpanded = Boolean(!embedded && isOpen && panelState?.expanded);
   const [availablePanelAreaWidth, setAvailablePanelAreaWidth] = React.useState<number | null>(null);
   const activeModeForWidth = activeTab?.mode ?? null;
@@ -510,7 +517,7 @@ export const ContextPanel: React.FC<{
   }, []);
 
   React.useEffect(() => {
-    if (!isOpen || wasOpenRef.current) {
+    if (!isOpen || wasOpenRef.current || mobilePanel) {
       wasOpenRef.current = isOpen;
       return;
     }
@@ -521,7 +528,7 @@ export const ContextPanel: React.FC<{
 
     wasOpenRef.current = true;
     return () => window.cancelAnimationFrame(frame);
-  }, [isOpen]);
+  }, [isOpen, mobilePanel]);
 
   // Deferred resize: reflowing the chat column and the active surface (xterm,
   // editor, embedded chat iframes) on every drag frame is unavoidably janky,
@@ -644,8 +651,9 @@ export const ContextPanel: React.FC<{
   }, [isResizing]);
 
   const handleClose = React.useCallback(() => {
-    closeContextPanel(panelKey);
-  }, [closeContextPanel, panelKey]);
+    if (mobile) mobile.close();
+    else closeContextPanel(panelKey);
+  }, [mobile, closeContextPanel, panelKey]);
 
   const handleToggleExpanded = React.useCallback(() => {
     toggleContextPanelExpanded(panelKey);
@@ -848,7 +856,9 @@ export const ContextPanel: React.FC<{
     };
   }), [activeModeTabs, effectiveDirectory, sessionTitleById, t]);
 
-  const activeNonChatContent = activeTab?.mode === 'recovery' && renderConversationRecovery
+  const activeNonChatContent = mobile && activeTab && (activeTab.mode === 'context' || (activeTab.mode === 'plan' && !activeTab.targetPath) || (activeTab.mode === 'threads' && externalId && !currentSessionId))
+        ? <MobileConversationContext mode={activeTab.mode} identity={activeTab.thread} active={isOpen} readOnly={activeTab.readOnly} jobRunId={activeTab.targetPath ?? undefined} />
+        : activeTab?.mode === 'recovery' && renderConversationRecovery
         ? contextOwner?.identity ? renderConversationRecovery() : <p className="p-4 typography-meta text-muted-foreground">{t('contextSidebar.empty.openSession')}</p>
         : activeTab?.mode === 'context'
         ? contextOwner && !activeTab.thread
@@ -864,6 +874,8 @@ export const ContextPanel: React.FC<{
             ? isOpen && <MaterialReaderPanel key={activeTab.id} identity={activeTab.thread} snapshotId={activeTab.targetPath} line={activeTab.materialLine} title={activeTab.label || t('chat.tools.materials')} readOnly={activeTab.readOnly} onClose={() => closeContextPanelTab(panelKey, activeTab.id)} />
         : activeTab?.mode === 'recovery'
             ? <WorkspaceRecoveryPanel />
+        : activeTab?.mode === 'git' && mobile
+            ? <MobileChangesSurface directoryOverride={gitDirectory} initialDiffPath={mobile.initialDiffPath} initialDiffStaged={mobile.initialDiffStaged} />
         : activeTab?.mode === 'git'
             ? (
               <GitView
@@ -908,10 +920,11 @@ export const ContextPanel: React.FC<{
   );
 
   const isFileTabActive = activeTab?.mode === 'file';
+  const showMobileFileListAction = mobile && isFileTabActive && Boolean(activeTab.targetPath);
 
   const header = (
     <header className="flex h-10 items-stretch border-b border-border">
-      <DropdownMenu modal={false}>
+      {!mobile && <DropdownMenu modal={false}>
         <DropdownMenuTrigger asChild>
           <button type="button" aria-label={t(contextOwner ? 'conversationTools.switch' : 'workbench.material.switchResource')} title={t(contextOwner ? 'conversationTools.switch' : 'workbench.material.switchResource')}
             className="workbench-icon-button flex shrink-0 items-center gap-1 rounded-md px-2 text-muted-foreground hover:bg-interactive-hover hover:text-foreground">
@@ -933,7 +946,7 @@ export const ContextPanel: React.FC<{
             {activeTab && getContextRailMode(activeTab.mode) === surface.mode ? <Icon name="check" className="size-3.5" /> : null}
           </DropdownMenuItem>)}
         </DropdownMenuContent>
-      </DropdownMenu>
+      </DropdownMenu>}
       {isMultiInstanceMode ? (
         <SortableTabsStrip
           items={tabItems}
@@ -950,24 +963,28 @@ export const ContextPanel: React.FC<{
           layoutMode="scrollable"
           variant="default"
         />
-      ) : gitPageMode ? (
+      ) : gitPageMode && (!mobile || gitPageMode !== 'git') ? (
         <ContextPanelGitNavigation
           mode={gitPageMode}
           panelDirectory={directoryKey}
           repositoryDirectory={activeGitDirectory}
           onReturnToChanges={handleGitDirectoryChange}
         />
-      ) : (
+      ) : !mobile ? (
         <div className="flex min-w-0 flex-1 items-center gap-1.5 px-3">
           {activeTab ? getTabIcon(activeTab) : null}
           <span className="truncate typography-ui-label text-foreground">
             {activeTab ? renderConversationRecovery && activeTab.mode === 'recovery' ? t('chat.recovery.title') : getModeLabel(activeTab.mode, t) : null}
           </span>
         </div>
-      )}
+      ) : <div className="flex-1" />}
       <div className="flex items-center gap-1 px-1.5">
         {activeTab?.mode === 'browser' ? <BrowserMaterialAction workspaceRoot={directoryKey} tabId={activeTab.id} url={activeTab.targetPath ?? ''} /> : null}
-        {isFileTabActive ? (
+        {showMobileFileListAction && <Button type="button" variant="ghost" size="sm" className="h-7 w-7 p-0"
+          title={t('mobile.menu.files')} aria-label={t('mobile.menu.files')} onClick={() => useUIStore.getState().openContextPanelTab(panelKey, { mode: 'file' })}>
+          <Icon name="folder" className="size-3.5" />
+        </Button>}
+        {isFileTabActive && !mobile ? (
           <Button
             type="button"
             variant="ghost"
@@ -992,7 +1009,7 @@ export const ContextPanel: React.FC<{
         >
           {isExpanded ? <Icon name="fullscreen-exit" className="h-3.5 w-3.5" /> : <Icon name="fullscreen" className="h-3.5 w-3.5" />}
         </Button>}
-        <Button
+        {!mobile && <Button
           type="button"
           variant="ghost"
           size="sm"
@@ -1002,7 +1019,7 @@ export const ContextPanel: React.FC<{
           aria-label={t('contextPanel.actions.closePanel')}
         >
           <Icon name="close" className="h-3.5 w-3.5" />
-        </Button>
+        </Button>}
       </div>
     </header>
   );
@@ -1091,8 +1108,8 @@ export const ContextPanel: React.FC<{
         }}
         aria-hidden={!isOpen}
       >
-      {header}
-      {gitPageMode ? (
+      {(!mobile || activeModeTabs.length > 1 || showMobileFileListAction || gitPageMode === 'pr' || gitPageMode === 'diff' || activeTab?.mode === 'browser') && header}
+      {gitPageMode && !mobile ? (
         <React.Suspense fallback={null}>
           <GitDirectorySelector
             directory={activeGitDirectory}
@@ -1109,7 +1126,9 @@ export const ContextPanel: React.FC<{
         style={{ width: isExpanded
           ? (availablePanelAreaWidth !== null ? `${availablePanelAreaWidth}px` : '100%')
           : 'var(--varin-context-panel-width)' }}>
-        {hasFileTabs ? (
+        {mobile && isFileTabActive && !activeTab.targetPath ? (
+          <React.Suspense fallback={null}><MobileFilesSurface quoteTarget={externalId ? null : currentSessionId} onQuoted={handleClose} /></React.Suspense>
+        ) : hasFileTabs ? (
           <div className={cn('absolute inset-0 flex', isFileTabActive ? 'flex' : 'hidden')}>
             <div className="h-full min-w-0 flex-1">
               {hasOpenEditorFile ? (
@@ -1132,7 +1151,7 @@ export const ContextPanel: React.FC<{
                 </div>
               )}
             </div>
-            <EditorTreeColumn visible={contextEditorTreeVisible} />
+            {!mobile && <EditorTreeColumn visible={contextEditorTreeVisible} />}
           </div>
         ) : null}
         {activeChatTab && activeChatSessionID && activeChatSrc ? (

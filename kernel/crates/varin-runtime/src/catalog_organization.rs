@@ -2197,6 +2197,18 @@ impl Catalog {
         placement: Option<Placement>,
         defaults: Option<CreationDefaults>,
     ) -> Result<()> {
+        self.create_bot_thread_with_memory(thread_id, branch_id, bot_id, principal, placement, defaults, None)
+    }
+    pub fn create_bot_thread_with_memory(
+        &mut self,
+        thread_id: &str,
+        branch_id: &str,
+        bot_id: &str,
+        principal: Option<Option<&str>>,
+        placement: Option<Placement>,
+        defaults: Option<CreationDefaults>,
+        memory: Option<bot_memory::Settings>,
+    ) -> Result<()> {
         let background_principal;
         let principal = match principal {
             Some(principal) => principal,
@@ -2205,13 +2217,14 @@ impl Catalog {
                 background_principal.as_deref()
             }
         };
-        self.create_thread_owned_with_defaults(
+        self.create_thread_owned_with_metadata(
             thread_id,
             branch_id,
             Some(bot_id),
             principal,
             placement,
             defaults,
+            memory,
         )
     }
     fn create_thread_owned_with_defaults(
@@ -2223,6 +2236,18 @@ impl Catalog {
         placement: Option<Placement>,
         defaults: Option<CreationDefaults>,
     ) -> Result<()> {
+        self.create_thread_owned_with_metadata(thread_id, branch_id, bot_id, principal, placement, defaults, None)
+    }
+    fn create_thread_owned_with_metadata(
+        &mut self,
+        thread_id: &str,
+        branch_id: &str,
+        bot_id: Option<&str>,
+        principal: Option<&str>,
+        placement: Option<Placement>,
+        defaults: Option<CreationDefaults>,
+        memory: Option<bot_memory::Settings>,
+    ) -> Result<()> {
         let tx = self.db.transaction()?;
         let existed: bool = tx.query_row(
             "SELECT EXISTS(SELECT 1 FROM threads WHERE id=?1)",
@@ -2230,6 +2255,9 @@ impl Catalog {
             |r| r.get(0),
         )?;
         identity::create_public(&tx, thread_id, branch_id, bot_id, principal, self.epoch)?;
+        if !existed && bot_id.is_some() {
+            bot_memory::initialize_policy(&tx, thread_id, memory.unwrap_or_default())?;
+        }
         let scope = scope(principal)?;
         let key = format!("admission:create:{thread_id}");
         let has_receipt: bool = tx.query_row(

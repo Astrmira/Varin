@@ -715,8 +715,9 @@ export const ConversationSidebar: React.FC<ConversationSessionSidebarProps> = ({
   }, [mobileVariant, onRequestClose, setArchivePageOpen, setSessionSwitcherOpen]);
 
   const handleOpenSettings = React.useCallback((event: React.MouseEvent<HTMLButtonElement>) => {
+    if (mobileVariant) setSettingsPage('home');
     setSettingsDialogOpen(true, activationPoint(event));
-  }, [setSettingsDialogOpen]);
+  }, [mobileVariant, setSettingsDialogOpen, setSettingsPage]);
 
   const handleOpenShortcuts = React.useCallback((event: React.MouseEvent<HTMLButtonElement>) => {
     if (mobileVariant) setSessionSwitcherOpen(false);

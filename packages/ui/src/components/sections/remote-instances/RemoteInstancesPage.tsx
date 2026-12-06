@@ -169,10 +169,10 @@ const navigateToUrl = (rawUrl: string): void => {
 };
 
 
-interface RemoteInstancesPageProps { view?: 'hosts' | 'access' | 'resources'; intro?: React.ReactNode }
-export const RemoteInstancesPage: React.FC<RemoteInstancesPageProps> = ({ view = 'hosts', intro }) => {
+interface RemoteInstancesPageProps { view?: 'hosts' | 'access' | 'resources'; intro?: React.ReactNode; onRelayChange?: () => void }
+export const RemoteInstancesPage: React.FC<RemoteInstancesPageProps> = ({ view = 'hosts', intro, onRelayChange }) => {
   const generation = React.useSyncExternalStore(subscribeRuntimeEndpointChanged, getRuntimeEndpointGeneration, getRuntimeEndpointGeneration);
-  if (view === 'access') return <RemoteDeviceAccessPage key={generation} intro={intro} />;
+  if (view === 'access') return <RemoteDeviceAccessPage key={generation} intro={intro} onRelayChange={onRelayChange} />;
   return <RemoteInstancesContent key={`${generation}:${view}`} view={view} intro={intro} />;
 };
 

@@ -2,7 +2,8 @@ import { getRuntimeExtraHeadersSync, refreshLocalRuntimeUrlAuthToken, refreshRun
 import { getRuntimeKey, getRuntimeEndpointGeneration, runtimeFetch, initializeRuntimeEndpoint, switchRuntimeEndpoint } from '@varin/application-client';
 import { setVerifiedRelayBootHost } from '@varin/ui/lib/desktopBoot';
 import { restoreDesktopRelayRuntime } from '@varin/ui/lib/desktopRelayRestore';
-import { desktopLocalClientTokenGet } from '@varin/ui/lib/desktopHosts';
+import { desktopHostsGet, desktopHostsSet, desktopLocalClientTokenGet, importDesktopHostPairing } from '@varin/ui/lib/desktopHosts';
+import type { VarinDesktopBridge } from '@varin/application-client';
 import { configureRuntimeUrlResolver } from '@varin/application-client';
 import { registerRelayTransport } from '@varin/ui/lib/relay/register-transport';
 import type { EmbeddedSessionRuntimeBootstrap } from '@varin/ui/components/layout/contextPanelEmbeddedChat';
@@ -49,6 +50,23 @@ export const readRuntimeBootstrapConfig = (): EmbeddedSessionRuntimeBootstrap =>
 let desktopRelayRestoreReady: Promise<void> = Promise.resolve();
 export const getDesktopRelayRestoreReady = (): Promise<void> => desktopRelayRestoreReady;
 
+let desktopPairingListenerInstalled = false;
+function listenForDesktopPairing() {
+  const bridge = (window as Window & { __VARIN_DESKTOP__?: VarinDesktopBridge }).__VARIN_DESKTOP__;
+  if (!bridge || desktopPairingListenerInstalled) return;
+  desktopPairingListenerInstalled = true;
+  let inbox = Promise.resolve();
+  void bridge.listen('varin:connect-pairing-link', event => {
+    inbox = inbox.then(async () => {
+      const config = await desktopHostsGet();
+      const imported = await importDesktopHostPairing(event.payload.url, config.hosts);
+      await desktopHostsSet({ ...config, hosts: imported.hosts, defaultHostId: config.defaultHostId || imported.hostId,
+        initialHostChoiceCompleted: true });
+      await bridge.invoke('desktop_switch_saved_host', { hostId: imported.hostId });
+    }).catch(() => { console.warn('[desktop pairing] Could not connect using the approved link'); });
+  }).catch(() => { desktopPairingListenerInstalled = false; });
+}
+
 export const createConfiguredWebAPIs = (bootstrap?: EmbeddedSessionRuntimeBootstrap | null) => {
   const { apiBaseUrl, clientToken, localOrigin, runtimeHeaders, relayHostId, relay } = bootstrap ?? readRuntimeBootstrapConfig();
 
@@ -62,6 +80,7 @@ export const createConfiguredWebAPIs = (bootstrap?: EmbeddedSessionRuntimeBootst
   });
   setRuntimeBearerToken(clientToken || null);
   setRuntimeExtraHeaders(runtimeHeaders || null);
+  if (!bootstrap) listenForDesktopPairing();
   setLocalRuntimeAuthCredentialProvider(localOrigin || null, localOrigin ? async () => {
     const token = await desktopLocalClientTokenGet();
     return token ? { type: 'bearer', token } : null;

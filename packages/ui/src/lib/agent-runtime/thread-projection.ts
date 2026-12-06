@@ -125,6 +125,7 @@ class ThreadProjectionOwner {
   private refreshing = false;
   private dirty = false;
   private fullRefresh = false;
+  private presentationsDirty = false;
   private snapshot?: ThreadSnapshot;
   private unsubscribe?: () => void;
   private relatedSubscriptions = new Map<string, () => void>();
@@ -146,9 +147,10 @@ class ThreadProjectionOwner {
     private readonly publishToolProgress: (progress: ToolExecutionProgress[]) => void = () => {},
     private readonly options: { contextInspection?: boolean } = {}) {}
 
-  async refresh(full = true): Promise<void> {
+  async refresh(full = true, refreshPresentations = false): Promise<void> {
     this.dirty = true;
     this.fullRefresh ||= full;
+    this.presentationsDirty ||= refreshPresentations;
     if (this.refreshing || this.abort.signal.aborted) return;
     this.refreshing = true;
     try {
@@ -157,13 +159,24 @@ class ThreadProjectionOwner {
         const observedBeforeSnapshot = this.progressObservation;
         const inspectContext = this.fullRefresh || this.contextDirty;
         this.contextDirty = false;
-        const afterHeadId = !this.fullRefresh ? this.snapshot?.historyPage.head ?? undefined : undefined;
+        const refreshHistoryPresentations = this.presentationsDirty;
+        const canUpdatePresentations = this.snapshot?.historyPresentations !== undefined;
+        const afterHeadId = !this.fullRefresh && (!refreshHistoryPresentations || canUpdatePresentations)
+          ? this.snapshot?.historyPage.head ?? undefined : undefined;
         this.fullRefresh = false;
+        this.presentationsDirty = false;
         if (import.meta.env.DEV) countUiWork('projection.refresh');
-        let snapshot = await this.api.snapshot(this.identity, this.abort.signal, afterHeadId ? { afterHeadId } : undefined);
+        let snapshot = await this.api.snapshot(this.identity, this.abort.signal, afterHeadId ? {
+          afterHeadId, ...(refreshHistoryPresentations ? { refreshHistoryPresentations: true } : {}),
+        } : undefined);
         if (afterHeadId && snapshot.historyPage.afterHeadId === afterHeadId && this.snapshot) {
           const known = new Set(this.snapshot.history.map(item => item.id));
-          snapshot = { ...snapshot, history: [...this.snapshot.history, ...snapshot.history.filter(item => !known.has(item.id))],
+          const presentations = snapshot.historyPresentations;
+          const retained = presentations ? this.snapshot.history.map(item => {
+            if (!Object.hasOwn(presentations, item.id)) return item;
+            return { ...item, modelRequest: presentations[item.id]! };
+          }) : this.snapshot.history;
+          snapshot = { ...snapshot, history: [...retained, ...snapshot.history.filter(item => !known.has(item.id))],
             historyPage: { ...snapshot.historyPage, previous: this.snapshot.historyPage.previous } };
         }
         snapshot = shareSnapshot(this.snapshot, snapshot);
@@ -285,16 +298,16 @@ class ThreadProjectionOwner {
       this.progress.clear(); this.toolProgress.clear(); this.activeRunId = null;
       this.committedRequests.clear(); this.completedTools.clear(); this.interruptedTools = [];
       this.publishProgress([]); this.publishTools([]); this.publishToolProgress([]);
-      void this.refresh();
+      if (event.reason === 'connection-lost') return;
+      const resumed = event.reason === 'connection-ready' || event.reason === 'connection-restored';
+      void this.refresh(!resumed, resumed);
     } else if (!('stream' in event)) {
       if (event.cursor <= this.cursor) return;
       this.cursor = event.cursor;
       if (/^(model\.|inference\.|context\.|usage\.)/.test(event.kind)) this.contextDirty = true;
-      // History bodies are immutable, but an existing assistant item's modelRequest
-      // gains late provider usage. Re-read the visible window for those receipts;
-      // ordinary append/lifecycle facts still use the anchored body delta.
+      // A late receipt changes presentation metadata on an immutable body.
       const receipt = /^(model\.(settled|interrupted)|inference\.(settled|receipt_pending|recovered)|usage\.updated)$/.test(event.kind);
-      if (event.kind !== 'thread.read') void this.refresh(!this.initialized || receipt || /^(branch\.(navigated|forked)|history\.(reset|replaced)|thread\.forked)/.test(event.kind));
+      if (event.kind !== 'thread.read') void this.refresh(!this.initialized || /^(branch\.(navigated|forked)|history\.(reset|replaced)|thread\.forked)/.test(event.kind), receipt);
     } else if ('stream' in event && event.stream === 'progress') {
       if (event.threadId !== this.identity.threadId || event.branchId !== this.identity.branchId) return;
       const tool = event.event as { kind?: string; operationId?: string; toolName?: string; details?: unknown } | null;

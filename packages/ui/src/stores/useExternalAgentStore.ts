@@ -20,7 +20,7 @@ export const useExternalAgentStore = create<{
   conversations: ExternalConversation[];
   children: ExternalDelegation[];
   selectedId: string | null;
-  snapshots: Record<string, ExternalContextSnapshot & Pick<ExternalConversationSnapshot, 'observationEpoch' | 'observationRevision'> & { source?: object }>;
+  snapshots: Record<string, ExternalContextSnapshot & Pick<ExternalConversationSnapshot, 'observationEpoch' | 'observationRevision' | 'nativeActivity'> & { source?: object; plan?: ExternalConversationSnapshot['items'][number] }>;
   setSnapshot(snapshot: ExternalConversationSnapshot, host: number, source?: object): void;
   clearSnapshot(id: string, host: number, source?: object): void;
   error: string | null;
@@ -45,6 +45,7 @@ export const useExternalAgentStore = create<{
         previous.observationRevision > snapshot.observationRevision) return;
     set(state => ({ snapshots: { ...state.snapshots, [id]: {
       contextUsage: snapshot.contextUsage, contextUsageSource: snapshot.contextUsageSource, turns: snapshot.turns, source,
+      plan: snapshot.items.filter(item => item.kind === 'plan').at(-1), nativeActivity: snapshot.nativeActivity,
       observationEpoch: snapshot.observationEpoch, observationRevision: snapshot.observationRevision,
     } } }));
   },

@@ -62,7 +62,7 @@ it('uses one workspace surface, shows localized groups, and guards Escape and Re
 it('keeps phone drill-down reversible and can reopen the same split page after Back',async()=>{
   width=390; useUIStore.getState().setSettingsPage('home');
   const close=vi.fn(); const back=React.createRef<(()=>void)|null>();
-  await act(async()=>root.render(<SettingsView onClose={close} backActionRef={back} forceMobile/>));
+  await act(async()=>root.render(<SettingsView onClose={close} backActionRef={back} mobileLayout="phone"/>));
   await click('projects'); expect(catalog().dataset.mstage).toBe('list');
   await click('Project A'); expect(catalog().dataset.mstage).toBe('detail');
   await act(async()=>back.current?.()); expect(catalog().dataset.mstage).toBe('list');

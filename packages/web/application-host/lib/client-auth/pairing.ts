@@ -3,7 +3,7 @@ import type { SettingsFileStore } from '@varin/settings-store';
 import type cryptoModule from 'node:crypto';
 import pathModule from 'node:path';
 import { createPrincipalStore, type PrincipalStore } from '../ui-auth/principals.js';
-import { readConnectionAccess, type ConnectionAccess } from './connection-access.js';
+import { allowsRelay, readConnectionAccess, type ConnectionAccess } from './connection-access.js';
 
 const STORE_VERSION = 3;
 const PAIRING_ID_PREFIX = 'pair_';
@@ -82,7 +82,7 @@ interface CreatePairingInput {
 }
 
 interface RedeemPairingInput {
-  requiredRelayUrl?: string | undefined;
+  overRelay?: boolean | undefined;
   appVersion?: unknown;
   clientKind?: unknown;
   clientLabel?: unknown;
@@ -244,7 +244,7 @@ export const createClientPairingRuntime = ({
           allowedClientKinds,
           createdByClientId: normalizeOptionalString(session.createdByClientId),
           usesRelay: session.usesRelay === true,
-          connectionAccess: readConnectionAccess(session.connectionAccess),
+          connectionAccess: readConnectionAccess(session.connectionAccess, session.usesRelay === true),
         };
       });
     return { version: STORE_VERSION, sessions };
@@ -319,10 +319,9 @@ export const createClientPairingRuntime = ({
   };
 
   // Relay-transport demand from pairing: any still-redeemable relay session.
-  const hasActiveRelaySession = async (relayUrl?: string) => {
+  const hasActiveRelaySession = async () => {
     const store = await readStore();
-    return store.sessions.some((session) => session.usesRelay && isPendingSession(session)
-      && (!relayUrl || session.connectionAccess?.relayUrl === relayUrl));
+    return store.sessions.some((session) => allowsRelay(session.connectionAccess) && isPendingSession(session));
   };
 
   const getPairingSession = async (id: unknown) => {
@@ -357,7 +356,7 @@ export const createClientPairingRuntime = ({
     deviceModel,
     appVersion,
     dedupeKey,
-    requiredRelayUrl,
+    overRelay,
   }: RedeemPairingInput = {}) => {
     const normalizedId = normalizeOptionalString(pairingId);
     const normalizedSecret = normalizeOptionalString(secret);
@@ -367,7 +366,7 @@ export const createClientPairingRuntime = ({
     return mutateStore(async (store) => {
       const session = store.sessions.find((entry) => entry.id === normalizedId);
       if (!session) throw redeemError();
-      if (requiredRelayUrl && session.connectionAccess?.relayUrl !== requiredRelayUrl) throw redeemError();
+      if (overRelay ? !allowsRelay(session.connectionAccess) : session.connectionAccess?.scope === 'relay') throw redeemError();
       if (session.cancelledAt || session.usedAt) throw redeemError();
       if (Date.parse(session.expiresAt) <= Date.now() || session.clientExpiresAt && Date.parse(session.clientExpiresAt) <= Date.now()) throw redeemError();
       if (!session.allowedClientKinds.includes(normalizedKind)) throw redeemError();

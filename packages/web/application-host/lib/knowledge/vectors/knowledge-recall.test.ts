@@ -431,20 +431,18 @@ describe("production settings bind to public recall", () => {
     expect(result.details?.vector).toBe("used");
     expect(calls).toContain("document");
     expect(calls).toContain("query");
+    const bot = await openWorkspaceKnowledge({ dataDir: dir, hostId: "host", workspaceId: "prod-bot", scope: "bot", embedding: null });
+    cleanup.push(() => bot.close());
+    await bot.putKnowledge({ scope: "bot", status: "accepted", content: "Remember the unique-token pineapple rule", trigger: "pineapple" });
+    runtime.scheduleReconcile(bot, "bot", "prod-bot", "prod-bot");
+    await runtime.waitForBuild("bot", "prod-bot", "prod-bot");
     const zone = createKnowledgeContextRuntime({
-      getStore: async () => store,
-      recallForThread: async ({ workspaceId, store: authority, query }) => {
-        const { results } = await executeRecall(query, 5, {
-          workspaceStore: authority,
-          userStore: null,
-          workspaceId,
-          vectors: runtime,
-        });
-        return results;
-      },
+      getStore: async () => bot,
+      recallForThread: async ({ workspaceId, input, sources }) =>
+        (await recallSources({ sources, query: input, k: 5, workspaceId, vectors: runtime })).results,
     });
     cleanup.push(() => zone.dispose());
-    const material = await zone.knowledgeForThread({ threadId: "native-recall-thread", scopeId: "prod-ws", query: "pineapple" });
+    const material = await zone.knowledgeForThread({ threadId: "native-recall-thread", scopeId: "prod-bot", query: "pineapple" });
     expect(material.knowledge.some((item) => item.title.includes("unique-token pineapple"))).toBe(true);
   });
 

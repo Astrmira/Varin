@@ -75,4 +75,5 @@ test('reopening a file in Monaco follows both a round restore and its undo', asy
   await page.keyboard.insertText('Saved in Monaco.');
   await page.keyboard.press('ControlOrMeta+s');
   await expect.poll(() => readFile(bulletin, 'utf8')).toContain('Saved in Monaco.');
+  await page.close();
 });

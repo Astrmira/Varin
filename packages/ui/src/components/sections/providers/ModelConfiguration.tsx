@@ -3,7 +3,7 @@ import { modelThinkingConfiguration, type ChannelModel, type ChannelTypeInfo, ty
 import type { JsonValue } from '@varin/protocol';
 import { SettingsFieldRow, SettingsSection, SettingsStackedField } from '../shared/SettingsSection';
 import { SettingsDisclosure } from '../shared/SettingsDisclosure';
-import { Avatar, Note, ObjectHeader, Section } from '../shared/kit';
+import { Avatar, Note, ObjectHeader, Section, useSettingsShell } from '../shared/kit';
 import { Button } from '@/components/ui/button';
 import { Switch } from '@/components/ui/switch';
 import { ModelLogo } from '@/components/ui/ModelLogo';
@@ -86,6 +86,7 @@ export function ModelConfiguration(props: Props) {
 /** Invalid multi-control combinations stay local until the model is coherent again. */
 function ModelConfigurationFields({ model: saved, reset, type, defaults, serviceName, saving, error, connectionKey, inheritedImageApi, inheritedDecisionApi, inheritedPaths, onChange, onFollow, onRemove, onTest }: Props) {
   const { t } = useI18n();
+  const { mobileLayout } = useSettingsShell();
   const [model, setModel] = React.useState(saved);
   const local = React.useRef(saved);
   const unsaved = React.useRef<Partial<ChannelModel>>({});
@@ -143,7 +144,7 @@ function ModelConfigurationFields({ model: saved, reset, type, defaults, service
   } }}>
     <ObjectHeader
       avatar={<Avatar><ModelLogo modelId={model.id} requestModelId={model.requestModelId} displayName={displayName} className="size-5" /></Avatar>}
-      title={<span data-model-title tabIndex={-1} title={displayName}>{displayName}</span>}
+      title={mobileLayout ? saved.name || saved.id : <span data-model-title tabIndex={-1} title={displayName}>{displayName}</span>}
       sub={<span>{displayName === model.id ? serviceName : `${serviceName} · ${model.id}`}</span>}
       actions={<>
         <label className="flex items-center gap-2 typography-meta">

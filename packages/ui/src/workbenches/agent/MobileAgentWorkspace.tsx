@@ -8,7 +8,9 @@ import { useThreadStore } from '@/stores/useThreadStore';
 import { useExternalAgentStore } from '@/stores/useExternalAgentStore';
 import { usePreferencesStore } from '@/stores/usePreferencesStore';
 import { useUpdateStore } from '@/stores/useUpdateStore';
-import { normalizeContextPanelDirectoryKey, useUIStore } from '@/stores/useUIStore';
+import { normalizeContextPanelDirectoryKey, useUIStore, type ContextPanelMode } from '@/stores/useUIStore';
+import { availableContextSurfaces, CONTEXT_SURFACES, getContextRailMode } from '@/lib/surfaces/registry';
+import { useFeatureFlagsStore } from '@/stores/useFeatureFlagsStore';
 import { WorkbenchReplacement, WORKBENCH_REPLACEMENT_TARGETS } from '@/lib/extensions/workbench-registry';
 import { lazyWithChunkRecovery } from '@/lib/chunkLoadRecovery';
 import { isCapacitorApp } from '@/lib/platform';
@@ -25,14 +27,11 @@ import { DedicatedMobileAppProvider, type MobileAppActions } from '@/apps/mobile
 import { useDeepLinkHandlers } from '@/apps/deepLinkNavigation';
 import { useEdgeSwipeSessionChat } from '@/apps/useEdgeSwipeSessionSwitch';
 
-const Tree = lazyWithChunkRecovery(() => import('@/components/thread/ConversationTreePanel').then(m => ({ default: m.ConversationTreePanel })));
-const Files = lazyWithChunkRecovery(() => import('@/apps/MobileFilesSurface').then(m => ({ default: m.MobileFilesSurface })));
-const Changes = lazyWithChunkRecovery(() => import('@/apps/MobileChangesSurface').then(m => ({ default: m.MobileChangesSurface })));
-const Terminal = lazyWithChunkRecovery(() => import('@/components/views/TerminalView').then(m => ({ default: m.TerminalView })));
+const ContextPanel = lazyWithChunkRecovery(() => import('@/components/layout/ContextPanel').then(m => ({ default: m.ContextPanel })));
 const About = lazyWithChunkRecovery(() => import('@/components/sections/varin/AboutSettings').then(m => ({ default: m.AboutSettings })));
-const tabs = { tree: 'chat.tree.title', files: 'mobile.menu.files', changes: 'mobile.menu.changes' } as const;
-const extra = { metadata: 'mobile.header.openMetadataAria', terminal: 'mobile.menu.terminal', instances: 'mobile.menu.instances', update: 'mobile.menu.update' } as const;
-type Tab = keyof typeof tabs | keyof typeof extra;
+const extra = { metadata: 'mobile.header.openMetadataAria', instances: 'mobile.menu.instances', update: 'mobile.menu.update' } as const;
+type Extra = keyof typeof extra | 'conversation';
+const EMPTY_TABS = [] as const;
 
 function Metadata() {
   const { t } = useI18n();
@@ -52,10 +51,17 @@ export function MobileAgentWorkspace({ instances }: { instances(close: () => voi
   const title = useThreadStore(s => s.threads.find(row => row.thread_id === s.selectedIdentity?.threadId)?.title);
   const externalId = useExternalAgentStore(s => s.selectedId);
   const externalTitle = useExternalAgentStore(s => s.conversations.find(c => c.id === s.selectedId)?.title);
+  const draft = useThreadStore(s => s.selectedDraftKey);
   const key = normalizeContextPanelDirectoryKey(useDirectoryStore(s => s.currentDirectory));
-  const treeRequested = useUIStore(s => { const panel = s.contextPanelByDirectory[key];
-    return !!panel?.isOpen && panel.tabs.some(tab => tab.id === panel.activeTabId && tab.mode === 'tree'); });
-  const [tab, setTab] = React.useState<Tab>('tree');
+  const panel = useUIStore(s => s.contextPanelByDirectory[key]);
+  const order = useUIStore(s => s.contextRailOrder);
+  const planModeEnabled = useFeatureFlagsStore(s => s.planModeEnabled);
+  const tabs = panel?.tabs ?? EMPTY_TABS;
+  const activeTab = tabs.find(tab => tab.id === panel?.activeTabId);
+  const surfaces = React.useMemo(() => availableContextSurfaces(order, tabs, planModeEnabled), [order, tabs, planModeEnabled]);
+  const [extraTab, setExtraTab] = React.useState<Extra>();
+  const [conversationDetailTitle, setConversationDetailTitle] = React.useState('');
+  const [conversationDetailTarget, setConversationDetailTarget] = React.useState<HTMLDivElement | null>(null);
   const [focus, requestFocus] = React.useReducer(n => n + 1, 0);
   const [diff, setDiff] = React.useState<{ path?: string | null; staged?: boolean }>({});
   const [services, setServices] = React.useState(false);
@@ -63,43 +69,101 @@ export function MobileAgentWorkspace({ instances }: { instances(close: () => voi
   const [settingsStage, setSettingsStage] = React.useState<'nav' | 'page-content'>('nav');
   const update = useUpdateStore(s => s.available && (s.runtimeType === 'desktop' || s.runtimeType === 'web'));
   const autoCheck = usePreferencesStore(s => s.settingsAutoUpdateChecksEnabled);
-  const openTab = React.useCallback((next: Tab) => { setTab(next); requestFocus(); }, []);
+  const selectSurface = React.useCallback((mode: ContextPanelMode) => {
+    const ui = useUIStore.getState();
+    const current = ui.contextPanelByDirectory[key];
+    const currentTab = current?.tabs.find(tab => tab.id === current.activeTabId);
+    setExtraTab(undefined);
+    if (currentTab && (currentTab.mode === mode || getContextRailMode(currentTab.mode) === mode)) {
+      if (current?.isOpen) requestFocus();
+      else ui.setActiveContextPanelTab(key, currentTab.id);
+    } else {
+      ui.openContextSurface(key, mode);
+    }
+  }, [key]);
+  const openSurface = React.useCallback((mode: ContextPanelMode) => {
+    setDiff({});
+    selectSurface(mode);
+  }, [selectSurface]);
+  const openFiles = React.useCallback(() => {
+    useUIStore.getState().openContextPanelTab(key, { mode: 'file' });
+  }, [key]);
+  const openExtra = React.useCallback((next: Extra) => {
+    useUIStore.getState().closeContextPanel(key);
+    setExtraTab(next);
+    requestFocus();
+  }, [key]);
+  const openConversationDetail = React.useCallback((title: string) => {
+    setConversationDetailTitle(title); openExtra('conversation');
+  }, [openExtra]);
   const openSettings = React.useCallback((section?: string) => {
     const ui = useUIStore.getState();
-    if (section) ui.setSettingsPage(section as Parameters<typeof ui.setSettingsPage>[0]);
+    ui.setSettingsPage(section ?? 'home');
     setSettingsStage(section ? 'page-content' : 'nav'); ui.setSettingsDialogOpen(true);
   }, []);
-  const closeTree = React.useCallback(() => { if (treeRequested) useUIStore.getState().closeContextPanel(key); }, [treeRequested, key]);
-  React.useEffect(() => { if (treeRequested && active) openTab('tree'); }, [treeRequested, active, openTab]);
-  const mobileActions = React.useMemo<MobileAppActions>(() => ({ openFiles: () => openTab('files'), openSettings,
-    openChanges: ({ diffPath, staged } = {}) => { setDiff({ path: diffPath, staged }); openTab('changes'); } }), [openTab, openSettings]);
+  const closeDetail = React.useCallback(() => { useUIStore.getState().closeContextPanel(key); }, [key]);
+  React.useEffect(() => {
+    if (!active) return;
+    return useUIStore.subscribe((state, previous) => {
+      const next = state.contextPanelByDirectory[key];
+      const before = previous.contextPanelByDirectory[key];
+      if (!next?.isOpen || (before?.isOpen && next.activeTabId === before.activeTabId)) return;
+      setExtraTab(undefined); requestFocus();
+    });
+  }, [active, key]);
+  const mobileActions = React.useMemo<MobileAppActions>(() => ({ openFiles, openSettings,
+    openContextSurface: openSurface, conversationDetailTarget,
+    openConversationDetail,
+    openChanges: ({ diffPath, staged } = {}) => {
+      setDiff({ path: diffPath, staged });
+      useUIStore.getState().openContextPanelTab(key, { mode: 'git' });
+    },
+  }), [openFiles, openSurface, openSettings, key, openConversationDetail, conversationDetailTarget]);
   const deepLinks = React.useMemo(() => ({
     openSessions: () => useUIStore.getState().setSessionSwitcherOpen(true),
     openSettings, openChanges: ({ path, staged }: { path?: string; staged?: boolean } = {}) => mobileActions.openChanges({ diffPath: path, staged }),
-    openView: (target: 'files' | 'mcp' | 'instances' | 'update') => { if (target === 'mcp') { useUIStore.getState().setSessionSwitcherOpen(false); setServiceTab('mcp'); setServices(true); } else openTab(target); },
-  }), [mobileActions, openSettings, openTab]);
+    openView: (target: 'files' | 'mcp' | 'instances' | 'update') => {
+      if (target === 'mcp') { useUIStore.getState().setSessionSwitcherOpen(false); setServiceTab('mcp'); setServices(true); }
+      else if (target === 'files') openFiles(); else openExtra(target);
+    },
+  }), [mobileActions, openSettings, openFiles, openExtra]);
   useDeepLinkHandlers(deepLinks);
   const chat = React.useRef<HTMLElement>(null), contents = React.useRef<HTMLDivElement>(null);
   useEdgeSwipeSessionChat(chat, contents, identity?.threadId ?? null);
-  const detail = (_visible: boolean, close: () => void) => <div className="flex h-full min-h-0 flex-col">
-    <div className="mobile-work-tabs"><div role="tablist" aria-label={t('conversationTools.title')}>
-      {(Object.keys(tabs) as (keyof typeof tabs)[]).map(id => <button key={id} type="button" role="tab" aria-selected={tab === id} onClick={() => setTab(id)}>{t(tabs[id])}</button>)}
-    </div><DropdownMenu><DropdownMenuTrigger asChild><button type="button" className="mobile-page-action" aria-label={t('mobile.header.openMenuAria')}><Icon name="more" className="size-5" /></button></DropdownMenuTrigger>
-      <DropdownMenuContent align="end">{(Object.keys(extra) as (keyof typeof extra)[]).filter(id => (id !== 'instances' || isCapacitorApp()) && (id !== 'update' || (autoCheck && update))).map(id =>
-        <DropdownMenuItem key={id} onClick={() => setTab(id)}>{t(extra[id])}</DropdownMenuItem>)}</DropdownMenuContent></DropdownMenu></div>
-    <div className="min-h-0 flex-1 overflow-auto"><ErrorBoundary><React.Suspense fallback={null}>
-      {tab === 'tree' ? <Tree onRevealTurn={close} /> : tab === 'files' ? <Files quoteTarget={externalId ? null : identity} onQuoted={close} /> : tab === 'changes' ? <Changes initialDiffPath={diff.path} initialDiffStaged={diff.staged} /> :
-        tab === 'terminal' ? <Terminal visible /> : tab === 'metadata' ? <Metadata /> : tab === 'instances' ? instances(close) : <About initialUpdateDialogOpen />}
-    </React.Suspense></ErrorBoundary></div>
+  const detail = (_visible: boolean, close: () => void) => extraTab ? <div className="h-full overflow-auto">
+    <ErrorBoundary><React.Suspense fallback={null}>
+      {extraTab === 'conversation' ? <div ref={setConversationDetailTarget} className="h-full p-3" />
+        : extraTab === 'metadata' ? <Metadata /> : extraTab === 'instances' ? instances(close) : <About initialUpdateDialogOpen />}
+    </React.Suspense></ErrorBoundary>
+  </div> : <div className="mobile-context-page">
+    <nav className="mobile-context-rail" aria-label={t('contextRail.aria.rail')}>
+      {surfaces.map(surface => <button key={surface.id} type="button" className="mobile-context-tab" title={t(surface.labelKey)} aria-label={t(surface.labelKey)}
+        aria-current={activeTab && getContextRailMode(activeTab.mode) === surface.mode ? 'page' : undefined} onClick={() => openSurface(surface.mode)}>
+        <Icon name={surface.icon} className="size-5" />
+      </button>)}
+    </nav>
+    <section className="min-h-0 min-w-0 flex-1 overflow-hidden"><ErrorBoundary><React.Suspense fallback={null}>
+      <ContextPanel embedded layoutScope={key} mobile={{ close, initialDiffPath: diff.path, initialDiffStaged: diff.staged }} />
+    </React.Suspense></ErrorBoundary></section>
   </div>;
+  const selectedSurface = CONTEXT_SURFACES.find(surface => surface.mode === activeTab?.mode);
+  const detailLabel = extraTab === 'conversation' ? conversationDetailTitle : extraTab ? t(extra[extraTab])
+    : selectedSurface ? t(selectedSurface.labelKey) : t('conversationTools.title');
+  const detailActions = !extraTab && <DropdownMenu><DropdownMenuTrigger asChild>
+    <button type="button" className="mobile-page-action" aria-label={t('mobile.header.openMenuAria')}><Icon name="more" className="size-5" /></button>
+    </DropdownMenuTrigger><DropdownMenuContent align="end">
+      {(Object.keys(extra) as (keyof typeof extra)[]).filter(id => (id !== 'instances' || isCapacitorApp()) && (id !== 'update' || (autoCheck && update))).map(id =>
+        <DropdownMenuItem key={id} onSelect={() => openExtra(id)}>{t(extra[id])}</DropdownMenuItem>)}
+    </DropdownMenuContent></DropdownMenu>;
   const label = (externalId ? externalTitle : title) || t(identity || externalId ? 'mobile.sessions.untitled' : 'organization.newConversation');
-  return <DedicatedMobileAppProvider actions={mobileActions}><MobileWorkspaceFrame scope="workbench" conversationKey={externalId ?? (identity && JSON.stringify([identity.threadId, identity.branchId]))} identity={externalId ? null : identity} initialSettingsStage={settingsStage}
+  return <DedicatedMobileAppProvider actions={mobileActions}><MobileWorkspaceFrame scope="workbench" conversationKey={externalId ?? (identity ? JSON.stringify([identity.threadId, identity.branchId]) : draft)} identity={externalId ? null : identity} initialSettingsStage={settingsStage}
     directory={visible => <WorkbenchReplacement target={WORKBENCH_REPLACEMENT_TARGETS.sessionNavigator} fallback={<ThreadSidebar mobileVariant isVisible={visible} />} />}
-    title={panel => <button type="button" className="mobile-work-title" onClick={panel.toggle} aria-label={t('conversationTools.title') + ' · ' + label} aria-expanded={panel.open}>
-      <Icon name="workbench-agent" className="size-4 shrink-0" /><strong className="truncate">{label}</strong><Icon name="arrow-down-s" className="size-3 shrink-0" /></button>}
-    actions={<MobileServicesMenu open={services} onOpenChange={setServices} tab={serviceTab} setTab={setServiceTab} />}
+    title={() => <h1 className="mobile-work-title"><strong className="truncate">{label}</strong></h1>}
+    actions={page => <><MobileServicesMenu open={services} onOpenChange={setServices} tab={serviceTab} setTab={setServiceTab} />
+      <button type="button" className="mobile-page-action" aria-label={t('header.actions.toggleRightSidebarAria')} aria-expanded={page.open}
+        onClick={() => page.open ? page.toggle() : openSurface(activeTab ? getContextRailMode(activeTab.mode) : 'context')}><Icon name="layout-right" className="size-5" /></button></>}
     beforeBack={() => { if (!services) return false; setServices(false); return true; }}
-    detailLabel={t(tab in extra ? extra[tab as keyof typeof extra] : 'conversationTools.title')} detail={detail} detailFocus={focus ? String(focus) : null} onDetailClose={closeTree}>
+    detailLabel={detailLabel} detail={detail} detailActions={detailActions} detailFocus={focus ? String(focus) : null} onDetailClose={closeDetail}>
     <main ref={chat} className="relative isolate min-h-0 flex-1 overflow-hidden" data-page-scroll-lock="true"><div ref={contents} className="h-full w-full"><ErrorBoundary><ChatView /></ErrorBoundary></div></main>
   </MobileWorkspaceFrame></DedicatedMobileAppProvider>;
 }

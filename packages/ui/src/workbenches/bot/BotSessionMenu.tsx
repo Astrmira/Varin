@@ -5,6 +5,8 @@ import { ContextMenu, ContextMenuContent, ContextMenuItem, ContextMenuSeparator,
 import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuSeparator, DropdownMenuTrigger } from '@/components/ui/dropdown-menu';
 import { useI18n } from '@/lib/i18n';
 import type { BotSessionView } from './botPresentation';
+import { Dialog, DialogContent, DialogHeader, DialogTitle } from '@/components/ui/dialog';
+import { BotMemorySettings } from './BotMemorySettings';
 
 export type BotSessionAction = 'open' | 'tree' | 'fork' | 'rename' | 'automatic-title' | 'pin' | 'copy' | 'archive' | 'restore' | 'delete';
 
@@ -15,7 +17,8 @@ export function BotSessionMenu({ session, identity, label, disabled, onAction, c
 }>) {
   const { t } = useI18n();
   const [open, setOpen] = React.useState(false);
-  const pending = React.useRef<BotSessionAction | null>(null);
+  const [memoryOpen, setMemoryOpen] = React.useState(false);
+  const pending = React.useRef<BotSessionAction | 'memory' | null>(null);
   const returnFocus = React.useRef(true);
   const change = (visible: boolean) => {
     setOpen(visible);
@@ -26,19 +29,21 @@ export function BotSessionMenu({ session, identity, label, disabled, onAction, c
   const complete = (visible: boolean) => {
     if (visible || !pending.current) return;
     const action = pending.current; pending.current = null;
-    onAction(action);
+    if (action === 'memory') setMemoryOpen(true);
+    else onAction(action);
   };
   const items = (dropdown: boolean) => {
     const Item = dropdown ? DropdownMenuItem : ContextMenuItem;
     const Separator = dropdown ? DropdownMenuSeparator : ContextMenuSeparator;
-    const select = (action: BotSessionAction) => () => {
+    const select = (action: BotSessionAction | 'memory') => () => {
       pending.current = action;
-      returnFocus.current = action !== 'rename' && action !== 'delete';
+      returnFocus.current = action !== 'rename' && action !== 'delete' && action !== 'memory';
     };
     return <>
       <Item disabled={disabled} onClick={select('open')}><Icon name="chat-3" className="size-4" />{t(main ? 'bot.session.menu.open' : 'bot.session.menu.openBranch')}</Item>
       <Item disabled={disabled} onClick={select('tree')}><Icon name="git-branch" className="size-4" />{t('chat.tree.title')}</Item>
       <Item disabled={disabled || session.thread.archived || !branch?.head} onClick={select('fork')}><Icon name="git-branch" className="size-4" />{t('bot.session.menu.fork')}</Item>
+      {session.thread.bot_id && <Item disabled={disabled} onClick={select('memory')}><Icon name="settings-3" className="size-4" />{t('bot.memory.settings.title')}</Item>}
       {main ? <>
         <Separator />
         <Item disabled={disabled} onClick={select('rename')}><Icon name="edit" className="size-4" />{t('sessions.sidebar.session.menu.rename')}</Item>
@@ -59,7 +64,7 @@ export function BotSessionMenu({ session, identity, label, disabled, onAction, c
       </Item>
     </>;
   };
-  return <ContextMenu onOpenChange={change} onOpenChangeComplete={complete}>
+  return <><ContextMenu onOpenChange={change} onOpenChangeComplete={complete}>
     <ContextMenuTrigger asChild>
       <div className="bot-session-menu group/session relative" data-menu-open={open || undefined} onKeyDown={event => {
         if (event.defaultPrevented || event.key !== 'ContextMenu' && !(event.key === 'F10' && event.shiftKey)) return;
@@ -78,5 +83,9 @@ export function BotSessionMenu({ session, identity, label, disabled, onAction, c
       </div>
     </ContextMenuTrigger>
     <ContextMenuContent className="min-w-48" finalFocus={() => returnFocus.current}>{items(false)}</ContextMenuContent>
-  </ContextMenu>;
+  </ContextMenu>
+  <Dialog open={memoryOpen} onOpenChange={setMemoryOpen}><DialogContent>
+    <DialogHeader><DialogTitle>{t('bot.memory.settings.title')}</DialogTitle></DialogHeader>
+    {memoryOpen && session.thread.bot_id && <BotMemorySettings botId={session.thread.bot_id} threadId={identity.threadId} />}
+  </DialogContent></Dialog></>;
 }

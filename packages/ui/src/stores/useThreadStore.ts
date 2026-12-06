@@ -40,7 +40,7 @@ interface ThreadNavigationState {
   refreshThreads(threadIds: readonly string[]): Promise<void>;
   resolveThread(target: { threadId: string; branchId?: string }): Promise<{ identity: ThreadIdentity; botId: string | null; parentThreadId: string | null }>;
   selectThread(identity: { threadId: string; branchId?: string }): Promise<ThreadIdentity>;
-  openDraft(options?: Pick<ThreadDraft, 'workspacePath' | 'sourceSelection' | 'organization' | 'projectId' | 'botId'>): string;
+  openDraft(options?: Pick<ThreadDraft, 'workspacePath' | 'sourceSelection' | 'organization' | 'projectId' | 'botId' | 'botMemory'>): string;
   selectDraft(key: string): boolean;
   materializeDraft(draftKey: string, options?: { waitForCatalog?: boolean; model?: ThreadModel }): Promise<ThreadIdentity>;
   updateThread(threadId: string, patch: Partial<ThreadMetadata>): Promise<void>;
@@ -267,7 +267,8 @@ export const useThreadStore = create<ThreadNavigationState>((set, get) => ({
       if (draft.botId) {
         const bots = getRegisteredRuntimeAPIs()?.bots;
         if (!bots) throw new Error('Bot service is unavailable');
-        const session = await bots.sessions.create(draft.botId, { key: draftKey, ...(draft.organization ? { organization: draft.organization } : {}) });
+        const session = await bots.sessions.create(draft.botId, { key: draftKey, ...(draft.organization ? { organization: draft.organization } : {}),
+          ...(draft.botMemory ? { memory: draft.botMemory } : {}) });
         identity = session.identity;
         if (options?.model) {
           if (owner !== binding) throw new Error('Application Host changed during conversation creation');

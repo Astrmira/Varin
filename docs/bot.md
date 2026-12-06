@@ -76,12 +76,14 @@ Aggregated under **Schedules & Watches** (`follow_up` tool: `sources`, `arrange`
 
 ## Continuous Context & Memory
 
-- **Recall**: Driven by recent conversation, incoming reports/events, linked matters, and project metadata — as retrieval cues only (no file/thread grants). Stable recall IDs avoid reshuffling the memory prefix when unchanged.
-- **Incremental organization**: Advances per-branch from the last processed position within model budget (skips model calls when nothing new arrived). User edits, active saves, and background organizer share KnowledgeStore CAS receipts (`MemoryWork` preserves frozen sources/results so lost responses resume commit without regenerating).
-- A completed organizer response with invalid proposals or source quotes is rejected after its request is settled. The result remains inspectable, and the original source range becomes eligible for a fresh attempt under the existing retry policy.
-- **Derived overviews & forgetting**: Overviews pin exact source memory revisions; edits/obsolescence drop stale overviews from default recall. **Forgetting** additionally excludes source spans from future requests/citations and rebuilds context checkpoints that absorbed them while leaving visible chat history intact.
-- **Active maintenance**: Local background maintenance triggers on related writes; `memory.organize` / `rewrite` atomically merge, split, revise, or summarize memories in KnowledgeStore. Turning off embeddings falls back cleanly to text search.
-- Details: [memory/DOCUMENTATION.md](../packages/web/application-host/lib/memory/DOCUMENTATION.md) · [knowledge/DOCUMENTATION.md](../packages/web/application-host/lib/knowledge/DOCUMENTATION.md).
+- **Recall** uses the current input, goal and related matters as separate search views. Bot memory can use text and independently indexed content and applicability. A configured decision model can select additional candidates within the preparation budget.
+- **Organization** listens for context publication, conversation changes, inactivity and sleep. A background job classifies existing understandings against the original conversation and writes a new version where needed. User edits are reviewed against the user's own words before automation may change them.
+- **Automatic organization** runs when conversation history is compacted. Ask the Bot to remember, revise, archive, or forget something immediately through its memory tool.
+- **Forgetting** deletes the understanding and its version history. The original chat stays readable. Archived understandings are restored in place from the memory page.
+
+- **Conversation memory settings** choose whether a Bot conversation reads and writes shared memory. A private conversation keeps its own memory across compaction. Group settings apply to each Bot's private conversation.
+- **Memory panel** shows original paragraph pointers, revisions, archived understandings, review conflicts and organization history. Forgetting lets the user choose original messages to exclude from future context and rebuilds affected summaries.
+- Details are in [memory ownership and Bot organization](../packages/web/application-host/lib/memory/DOCUMENTATION.md).
 
 ## UI Projections & Companion
 

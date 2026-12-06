@@ -10,12 +10,12 @@ import { openThreadFromNavigation } from '@/lib/agent-runtime/threadNavigation';
 import { ChildState } from '../conversation/childPresentation';
 import { AgentAvatar } from '@/components/ui/AgentAvatar';
 
-type Props = { api: ThreadFamilyAPI; mediaRead: ThreadsAPI['mediaRead']; identity: ThreadIdentity; observe?:ThreadsAPI['observe'] };
+type Props = { api: ThreadFamilyAPI; mediaRead: ThreadsAPI['mediaRead']; mediaContent?: ThreadsAPI['mediaContent']; identity: ThreadIdentity; observe?:ThreadsAPI['observe'] };
 /** A follow-up's actual bound Run uses the same read-only history and original-record reader. */
-export function ThreadRunHistory({ api, mediaRead, identity, runId }: Props & { runId: string }) {
+export function ThreadRunHistory({ api, mediaRead, mediaContent, identity, runId }: Props & { runId: string }) {
   const host = React.useSyncExternalStore(subscribeRuntimeEndpointChanged, getRuntimeEndpointGeneration, getRuntimeEndpointGeneration);
   return <FamilyHistory key={JSON.stringify([host, identity.threadId, identity.branchId, runId])}
-    api={api} mediaRead={mediaRead} identity={identity} host={host} threadId={identity.threadId} branchId={identity.branchId} fixedRunId={runId} />;
+    api={api} mediaRead={mediaRead} mediaContent={mediaContent} identity={identity} host={host} threadId={identity.threadId} branchId={identity.branchId} fixedRunId={runId} />;
 }
 /** Other agents' persisted conversation is data. This panel never activates or controls their Runs. */
 export function ThreadFamily(props: Props) {
@@ -23,15 +23,15 @@ export function ThreadFamily(props: Props) {
   const identity = React.useMemo(() => ({ runtime: 'agent' as const, threadId: props.identity.threadId, branchId: props.identity.branchId }), [props.identity.threadId, props.identity.branchId]);
   return <FamilyCard key={JSON.stringify([host, props.identity.threadId, props.identity.branchId])} {...props} identity={identity} host={host} />;
 }
-function FamilyCard({ api, mediaRead, identity, host, observe }: Props & { host: number }) {
+function FamilyCard({ api, mediaRead, mediaContent, identity, host, observe }: Props & { host: number }) {
   const { t } = useI18n();
   const [open, setOpen] = React.useState(false);
   return <section aria-label="Task family" className="space-y-2 typography-meta">
     <Button variant="ghost" size="sm" aria-expanded={open} onClick={() => setOpen(value => !value)}>{t('harness.threads.viewAll')}</Button>
-    {open && <FamilyMembers api={api} mediaRead={mediaRead} identity={identity} host={host} observe={observe} />}
+    {open && <FamilyMembers api={api} mediaRead={mediaRead} mediaContent={mediaContent} identity={identity} host={host} observe={observe} />}
   </section>;
 }
-function FamilyMembers({ api, mediaRead, identity, host, observe }: Props & { host: number }) {
+function FamilyMembers({ api, mediaRead, mediaContent, identity, host, observe }: Props & { host: number }) {
   const { t } = useI18n();
   const [version, setVersion] = React.useState(0);
   const [reconnect, setReconnect] = React.useState(0);
@@ -72,10 +72,10 @@ function FamilyMembers({ api, mediaRead, identity, host, observe }: Props & { ho
       </li>)}</ul>
       {family.nextCursor && <Button variant="ghost" size="sm" onClick={()=>setCursor(family.nextCursor!)}>{t('chat.family.more')}</Button>}
     </>}
-    {selected && <FamilyConversation key={selected.threadId} api={api} mediaRead={mediaRead} identity={identity} host={host} member={selected} />}
+    {selected && <FamilyConversation key={selected.threadId} api={api} mediaRead={mediaRead} mediaContent={mediaContent} identity={identity} host={host} member={selected} />}
   </>;
 }
-function FamilyConversation({ api, mediaRead, identity, host, member }: Props & { host: number; member: FamilyMember }) {
+function FamilyConversation({ api, mediaRead, mediaContent, identity, host, member }: Props & { host: number; member: FamilyMember }) {
   const { t } = useI18n();
   const [branchId, setBranchId] = React.useState(member.branches[0]?.branchId ?? '');
   const [error, setError] = React.useState<string>();
@@ -85,10 +85,10 @@ function FamilyConversation({ api, mediaRead, identity, host, member }: Props & 
     </select></label>
     {branchId && <Button size="sm" variant="ghost" onClick={() => void openThreadFromNavigation({ threadId: member.threadId, branchId }).catch(error => setError(String(error)))}>{t('harness.threads.openConversation')}</Button>}
     {error && <p role="alert">{error}</p>}
-    {branchId && <FamilyHistory key={branchId} api={api} mediaRead={mediaRead} identity={identity} host={host} threadId={member.threadId} branchId={branchId} />}
+    {branchId && <FamilyHistory key={branchId} api={api} mediaRead={mediaRead} mediaContent={mediaContent} identity={identity} host={host} threadId={member.threadId} branchId={branchId} />}
   </div>;
 }
-function FamilyHistory({ api, mediaRead, identity, host, threadId, branchId, fixedRunId }: Props & { host: number; threadId: string; branchId: string; fixedRunId?: string }) {
+function FamilyHistory({ api, mediaRead, mediaContent, identity, host, threadId, branchId, fixedRunId }: Props & { host: number; threadId: string; branchId: string; fixedRunId?: string }) {
   const { t } = useI18n();
   const [runs, setRuns] = React.useState<FamilyRuns>();
   const [runCursor, setRunCursor] = React.useState<string>();
@@ -136,7 +136,7 @@ function FamilyHistory({ api, mediaRead, identity, host, threadId, branchId, fix
       {page.items.length === 0 && <p>{t(page.scanComplete ? 'chat.family.noMatches' : 'chat.family.continueSearch')}</p>}
       {page.items.map(item => <article key={item.id} className="space-y-1 rounded border p-2">
         {item.bodyTruncated ? <><p>{t('chat.family.partial')}</p><pre className="whitespace-pre-wrap break-all">{item.preview}</pre></>
-          : <ThreadContent api={{ mediaRead }} identity={identity} holder={{ kind: 'family', threadId, branchId, ...runScope, anchor: page.anchor, itemId: item.id }} parts={historyParts(item.body, item.source)} messageId={`family:${item.id}`} />}
+          : <ThreadContent api={{ mediaRead, mediaContent }} identity={identity} holder={{ kind: 'family', threadId, branchId, ...runScope, anchor: page.anchor, itemId: item.id }} parts={historyParts(item.body, item.source)} messageId={`family:${item.id}`} />}
         <Button size="sm" variant="ghost" onClick={() => setItemId(item.id)}>{t('chat.family.original')}</Button>
       </article>)}
       <div className="flex gap-2">

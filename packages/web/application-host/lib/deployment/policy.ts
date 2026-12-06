@@ -1,3 +1,4 @@
+import { parseRelayEntry, type RelayDeploymentSettings } from '../relay/endpoint.js';
 import { readFile, realpath } from 'node:fs/promises';
 import path from 'node:path';
 import type { VarinExtensionPackageSourceKind } from '@varin/extension-contract';
@@ -38,6 +39,7 @@ export interface DeploymentPolicy {
   readonly version: 1;
   readonly modelCredentials?: ModelCredentialPolicy;
   readonly connections?: { readonly staticHosts: boolean; readonly ssh: boolean };
+  readonly relay?: RelayDeploymentSettings;
   readonly ingress?: { readonly mode: 'gateway' };
   readonly egress?: DeploymentEgressPolicy;
   readonly mcp?: McpDeploymentPolicy;
@@ -92,7 +94,7 @@ function httpOrigin(value: unknown, field: string): string {
 }
 
 export function parseDeploymentPolicy(value: unknown): DeploymentPolicy {
-  const input = fields(value, 'policy', ['version', 'modelCredentials', 'ingress', 'egress', 'background', 'mcp', 'localInference', 'extensions', 'externalAgents', 'resourceProvider', 'execution', 'connections']);
+  const input = fields(value, 'policy', ['version', 'modelCredentials', 'ingress', 'egress', 'background', 'mcp', 'localInference', 'extensions', 'externalAgents', 'resourceProvider', 'execution', 'connections', 'relay']);
   if (input.version !== 1) throw new Error('Unsupported deployment policy version (expected 1)');
   let modelCredentials: ModelCredentialPolicy | undefined;
   if (input.modelCredentials !== undefined) {
@@ -228,7 +230,25 @@ export function parseDeploymentPolicy(value: unknown): DeploymentPolicy {
     }
     connections = { staticHosts: (rule.staticHosts ?? allowStatic) === true, ssh: (rule.ssh ?? allowStatic) === true };
   }
-  return { version: 1, ...(connections && { connections }), ...(modelCredentials && { modelCredentials }), ...(egress && { egress }), ...(background && { background }),
+  let relay: RelayDeploymentSettings | undefined;
+  if (input.relay !== undefined) {
+    const rule = fields(input.relay, 'relay', ['locked', 'nodes', 'official']);
+    if (rule.locked !== undefined && typeof rule.locked !== 'boolean') throw new Error('relay.locked must be a boolean');
+    if (rule.official !== undefined && typeof rule.official !== 'boolean') throw new Error('relay.official must be a boolean');
+    if (rule.nodes !== undefined && !Array.isArray(rule.nodes)) throw new Error('relay.nodes must be a list');
+    relay = {
+      locked: rule.locked === true,
+      ...(typeof rule.official === 'boolean' && { official: rule.official }),
+      nodes: (rule.nodes ?? []).map((value: unknown) => {
+        const row = fields(value, 'relay.nodes entry', ['address', 'name', 'region', 'accessCodeEnv']);
+        const entry = parseRelayEntry(row);
+        if (!entry || row.accessCodeEnv !== undefined && (typeof row.accessCodeEnv !== 'string'
+          || !/^VARIN_RELAY_ACCESS_CODE(?:_[A-Z0-9_]+)?$/.test(row.accessCodeEnv))) throw new Error('Invalid relay deployment entry');
+        return { ...entry, ...(typeof row.accessCodeEnv === 'string' && { accessCodeEnv: row.accessCodeEnv }) };
+      }),
+    };
+  }
+  return { version: 1, ...(relay && { relay }), ...(connections && { connections }), ...(modelCredentials && { modelCredentials }), ...(egress && { egress }), ...(background && { background }),
     ...(mcp && { mcp }), ...(localInference && { localInference }), ...(extensions && { extensions }), ...(externalAgents && { externalAgents }),
     ...(resourceProvider && { resourceProvider }), ...(execution && { execution }),
     ...(input.ingress !== undefined && { ingress: { mode: 'gateway' as const } }) };

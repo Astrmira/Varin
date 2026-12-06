@@ -1685,6 +1685,9 @@ it('keeps an unrelated request failure when the resource snapshot changes', asyn
 
 it('projects frozen skill metadata separately from original history and editable queued input', async () => {
   const f = fixture(true);
+  const mediaContent = vi.fn<NonNullable<ThreadsAPI['mediaContent']>>(async input => input.holder.kind === 'input' && input.representation === 'preview'
+    ? new Blob([Uint8Array.of(1, 2, 3)], { type: 'image/webp' }) : null);
+  f.api.mediaContent = mediaContent;
   const checkpoint = resourceCheckpoint();
   const skill = checkpoint.resources!.snapshot.skills[0]!;
   const text = '/skill:review-code  Keep the original\nuser text.  ';
@@ -1730,9 +1733,11 @@ it('projects frozen skill metadata separately from original history and editable
   await act(async () => container.querySelector<HTMLButtonElement>('button[aria-label="chat.queuedMessage.edit"]')!.click());
   expect(queued()!.state.doc.toString()).toBe(edited);
   expect(queued()!.dom.closest('form')?.querySelector('[aria-label="Skill materials"]')).toBeNull();
-  // Queued stored images load their original holder as visible thumbnails.
+  // Editing uses a preview from the current input revision without loading its original bytes.
   expect(queued()!.dom.closest('form')?.querySelector('img')?.getAttribute('src')).toBe('blob:test-image');
-  expect(f.api.mediaRead).toHaveBeenLastCalledWith(expect.objectContaining({ holder: { kind: 'input', inputId: 'skill-queued', expectedRevision: 2 }, expectedContentRef: storedImage.content_ref.content_object }), expect.any(AbortSignal));
+  expect(mediaContent).toHaveBeenLastCalledWith(expect.objectContaining({ holder: { kind: 'input', inputId: 'skill-queued', expectedRevision: 2 },
+    expectedContentRef: storedImage.content_ref.content_object, representation: 'preview' }), expect.any(AbortSignal));
+  expect(vi.mocked(f.api.mediaRead).mock.calls.map(([input]) => input.holder)).toEqual([expect.objectContaining({ kind: 'history' })]);
   expect(history.querySelector('[aria-label="Skill materials"]')).not.toBeNull();
   expect(history.textContent).toContain(text);
 });
@@ -3563,7 +3568,7 @@ it('reads actual operation completion, result and external receipt images throug
     await act(async () => view.click());
   }
   expect(vi.mocked(f.api.mediaRead).mock.calls.map(([input]) => input.holder)).toEqual(['completion', 'result', 'external_receipt'].map(output => ({ kind: 'operation', operationId: 'media-operation', output })));
-  expect(container.querySelectorAll('img')).toHaveLength(3);
+  expect(container.querySelectorAll('figure[aria-label="Stored media"] > button > img')).toHaveLength(3);
 });
 
 it('keeps accepted remote task control after its Run ends and distinguishes cancellation, result and executor stop', async () => {

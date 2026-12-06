@@ -8,7 +8,7 @@ import { useMotionLevel } from '@/hooks/usePrefersReducedMotion';
 import { useI18n } from '@/lib/i18n';
 import { MobileConnectionError, MobileConnectionHeader, MobileServerForm } from './MobileConnectionForms';
 import { MobilePairingPage } from './MobilePairingPage';
-import { connectionDisplayUrl, useMobileConnection, type MobileSavedConnection } from './mobileConnections';
+import { connectionDisplayUrl, mobileConnectionFailureMessage, useMobileConnection, type AutoConnectOutcome, type MobileSavedConnection } from './mobileConnections';
 import { useNativeAndroidBackButton } from './useNativeAndroidBackButton';
 
 type Page = 'welcome' | 'server' | 'saved-login';
@@ -26,11 +26,12 @@ function ConnectionPage({ direction, covered, children }: { direction: number; c
   </motion.section>;
 }
 
-export function MobileConnectionWelcome({ onConnected, onStart, opening, incomingPairing }: {
+export function MobileConnectionWelcome({ onConnected, onStart, opening, incomingPairing, startupConnection }: {
   onConnected: () => void;
   onStart: () => void;
   opening: boolean;
   incomingPairing: boolean;
+  startupConnection: AutoConnectOutcome | null;
 }) {
   const { t } = useI18n();
   const conn = useMobileConnection(onConnected);
@@ -83,6 +84,11 @@ export function MobileConnectionWelcome({ onConnected, onStart, opening, incomin
     void conn.connect({ id: connection.id, candidates: connection.candidates, label: connection.label });
   };
   const waiting = conn.isBusy || opening;
+  const startupFailures = startupConnection?.status === 'unreachable' ? startupConnection.failures ?? [] : [];
+  const startupError = selectedId || waiting ? null
+    : startupConnection?.status === 'needs-login'
+      ? t(startupConnection.pairingRequired ? 'mobile.connect.error.pairingRequired' : 'mobile.connect.error.reconnectLogin', { name: startupConnection.label })
+      : startupConnection?.status === 'unreachable' ? t(mobileConnectionFailureMessage(startupFailures)) : null;
 
   return <main className="mobile-connection-flow varin-keyboard-fill-screen">
     <AnimatePresence initial={false} custom={direction}>
@@ -109,7 +115,8 @@ export function MobileConnectionWelcome({ onConnected, onStart, opening, incomin
               })}
             </div>
           </section>}
-          {!showPairing && <MobileConnectionError error={conn.error} attempts={conn.pairingFailures} />}
+          {!showPairing && <MobileConnectionError error={conn.error ?? startupError}
+            attempts={conn.error ? conn.connectionFailures : startupFailures} />}
           <footer className="mobile-connection-actions">
             <Button ref={scanTrigger} type="button" disabled={waiting} onClick={showScanner}>
               <Icon name="qr-code" />{t('mobile.connect.scanQr')}

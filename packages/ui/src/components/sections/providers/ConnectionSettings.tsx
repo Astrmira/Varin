@@ -3,6 +3,7 @@ import { accountSignInProviders } from './account-sign-in';
 import type { ModelChannel, ChannelTypeInfo, ModelConnectionOptions, ConnectionAuthentication, AuthorizationState } from '@varin/application-client';
 import type { JsonValue } from '@varin/protocol';
 import { SettingsSection, SettingsFieldRow } from '../shared/SettingsSection';
+import { useSettingsShell } from '../shared/kit';
 import { SettingsDisclosure } from '../shared/SettingsDisclosure';
 import { AuthorizationPanel } from '../shared/AuthorizationPanel';
 import { JsonObjectField } from '../shared/JsonObjectField';
@@ -26,11 +27,12 @@ interface Props {
 }
 export function ConnectionSettings({ draft, type, busy, secret, authorization, edit, editConnection, validity, setSecret, cancelAuthorization, onSignIn, onSignOut, onAuthorizationReply, onAuthorizationCancel }: Props) {
   const { t } = useI18n();
+  const { mobileLayout } = useSettingsShell();
   const signInProviders = accountSignInProviders(type);
   const labels: Record<string, string> = { deployment: t('settings.models.parameter.deployment'), apiVersion: t('settings.models.parameter.apiVersion'), project: t('settings.models.parameter.project'), location: t('settings.models.parameter.location'), region: t('settings.models.parameter.region') };
   return <>
     <div>
-      <SettingsSection title={t('settings.models.connection')} divider={false}>
+      <SettingsSection title={mobileLayout ? undefined : t('settings.models.connection')} divider={false}>
           <SettingsFieldRow controlClassName="w-full @xl:flex-1 @xl:max-w-xl" label={t('settings.models.name')}><Input aria-label={t('settings.models.name')} value={draft.name} disabled={busy} onChange={event => edit({ name: event.target.value })} /></SettingsFieldRow>
           <SettingsFieldRow controlClassName="w-full @xl:flex-1 @xl:max-w-xl" label={t('settings.models.endpoint')}><Input aria-label={t('settings.models.endpoint')} value={draft.baseUrl} disabled={busy} onChange={event => edit({ baseUrl: event.target.value })} /></SettingsFieldRow>
           <SettingsFieldRow controlClassName="w-full @xl:flex-1 @xl:max-w-xl" label={t('settings.models.authentication')}><Select value={draft.authentication.kind} disabled={busy} onValueChange={kind => { cancelAuthorization(); setSecret(''); edit({ authentication: kind === 'credential' ? { kind, reference: '' } : kind === 'environment' ? { kind, variable: type.defaultEnvironmentVariable ?? '' } : kind === 'anthropic-federation' ? { kind, identityTokenFile: '', organizationId: '', federationRuleId: '' } : { kind } as ConnectionAuthentication }); }}>

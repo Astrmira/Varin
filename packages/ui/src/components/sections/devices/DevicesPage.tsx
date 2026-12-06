@@ -170,6 +170,7 @@ function DevicesOnService() {
       {allowPair && <Btn kind="ghost" icon="qr-code" onClick={() => shell.openPage('remote-access', { item: 'remote-instances.client-auth' })}>{t('settings.devices.pair')}</Btn>}
     </>}
     detailKey={otherHost ? selected : active ? selectedDevice : 'map'}
+    detailTitle={otherHost?.label ?? active?.name ?? t('settings.devices.map')}
     detail={otherHost ? <>
       <ObjectHeader title={otherHost.label} avatar={<Av><Ic name="server" /></Av>} sub={t('settings.devices.otherService')}
         actions={<Btn onClick={() => setSwitchingHost(otherHost.id)}>{t('settings.devices.switchService')}</Btn>} />

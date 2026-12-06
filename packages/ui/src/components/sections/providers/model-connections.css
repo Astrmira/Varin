@@ -22,7 +22,7 @@
 .model-configuration-page .sk-disc > summary { color: var(--sk-fg); }
 .model-configuration-page .sk-free > .sk-sec:first-child { margin-top: 0; }
 .model-configuration-page .model-configuration-raw .sk-stack-field { padding-inline: 0; }
-.sk-shell.phone .model-configuration-back { display: none; }
+.sk-shell[data-mobile-settings] .model-configuration-back { display: none; }
 @container sk-window (max-width: 630px) {
   .sk-shell:not(.phone) .model-configuration-back { display: none; }
 }

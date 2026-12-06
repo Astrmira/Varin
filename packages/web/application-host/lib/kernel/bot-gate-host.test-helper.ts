@@ -62,7 +62,7 @@ async function handle(frame:Record<string,unknown>) {
     const bot=await bots.create({name:'Original Bot'});botId=bot.id;
     await bots.publishExecutionGates();
     if (frame.nativeMemory) {
-      const owners = await installProductMemory(String(frame.root), kernel, runtime, bots);
+      const owners = await installProductMemory(String(frame.root), kernel, runtime, bots, botId);
       closeMemory = owners.close;
       const owner = new ExistingHostCredentialOwner({ providerId: 'fixture', providerFamily: 'openai-responses', endpoint: 'https://fixture.invalid/responses', allowAnonymous: true,
         currentScope: async () => ({ reference: 'fixture', authority: 'fixture', account: 'fixture', generation: 1 }), runtime: { getAuth: async () => undefined } });
@@ -80,7 +80,7 @@ async function handle(frame:Record<string,unknown>) {
     const entry = await bots.ensureEntry(botId); assert.equal(entry.entry.runtime, 'agent');
     if (entry.entry.runtime !== 'agent') throw new Error('Native entry required');
     const receipt = await productThreads.submit({ ...entry.entry, key: 'product-original-input', expectedHead: null,
-      model: { providerId: 'fixture', modelId: 'fixture' }, text: 'Remember the recovery evidence. Correct it to the signed recovery evidence when requested.' });
+      model: { providerId: 'fixture', modelId: 'fixture' }, text: 'Find the recovery evidence from the conversation.' });
     send({ kind: 'fixture-product-admitted', receipt }); return;
   }
   if(frame.kind==='fixture-sleep'){await bots.sleep(botId);if(frame.nativeWake){await waitState('asleep');send({kind:'fixture-asleep',bot:await bots.get(botId)});}return;}

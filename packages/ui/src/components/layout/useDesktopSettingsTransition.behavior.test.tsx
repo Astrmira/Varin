@@ -10,7 +10,7 @@ const stage = vi.hoisted(() => ({ cover: vi.fn(), close: vi.fn(), reveal: vi.fn(
 vi.mock('@/components/ui/workbench-lattice-stage', () => ({ LatticeStage: class {
   cover = stage.cover; close = stage.close; reveal = stage.reveal; dispose = stage.dispose;
 } }));
-vi.mock('@/components/views/SettingsWindow', () => ({ SettingsWindow: () => <div>Settings content</div> }));
+vi.mock('@/components/views/SettingsWindow', () => ({ SettingsWindow: () => <div data-settings-fixture="">Settings content</div> }));
 vi.mock('@/lib/extensions/workbench-registry', () => ({
   WorkbenchReplacement: ({ fallback }: { fallback: React.ReactNode }) => fallback,
   WORKBENCH_REPLACEMENT_TARGETS: { settings: 'workbench.settings' },
@@ -27,6 +27,29 @@ function Shell() {
     {settings.layer}
   </div>;
 }
+
+it('retains settings opened directly while its module is loading', async () => {
+  const { document, window } = parseHTML('<!doctype html><html><body></body></html>');
+  vi.stubGlobal('document', document); vi.stubGlobal('window', window); vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true);
+  const host = document.createElement('div');
+  document.body.append(host);
+  const root = createRoot(host);
+  useUIStore.setState({ isSettingsDialogOpen: true, settingsTransitionOrigin: null, motionPreference: 'off' });
+  try {
+    await act(async () => {
+      root.render(<Shell />);
+    });
+    await act(async () => { await vi.dynamicImportSettled(); });
+    const settings = host.querySelector('[data-settings-fixture]');
+    expect(settings).not.toBeNull();
+    await act(async () => root.render(<Shell />));
+    expect(host.querySelector('[data-settings-fixture]')).toBe(settings);
+  } finally {
+    await act(async () => root.unmount());
+    useUIStore.setState({ isSettingsDialogOpen: false, settingsTransitionOrigin: null });
+    vi.unstubAllGlobals();
+  }
+});
 
 it('swaps under the cover and reveals from each button while retaining the working surface', async () => {
   const { document, window } = parseHTML('<!doctype html><html><body></body></html>');

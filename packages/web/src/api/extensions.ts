@@ -1,4 +1,14 @@
-import { parseSseStream } from '@varin/application-client';
+import {
+  buildLocalRuntimeAuthHeaders,
+  createPluginCenterHttpAPI,
+  fetchWithoutRuntimeRouting,
+  getActiveHostSession,
+  getActiveRelayTunnel,
+  getRuntimeApiBaseUrl,
+  parseSseStream,
+  runtimeFetch,
+  type ExtensionsAPI,
+} from '@varin/application-client';
 import {
   parseVarinRuntimeContractResult,
   parseVarinSurfaceServiceLeaseEvent,
@@ -23,21 +33,9 @@ import {
   type VarinExtensionHostStateWaitRequest,
   type VarinExtensionLocalSourceReloadRequest,
 } from '@varin/extension-contract';
-import type { ExtensionsAPI } from '@varin/application-client';
-import { createPluginCenterHttpAPI } from '@varin/application-client';
-import { buildLocalRuntimeAuthHeaders } from '@varin/application-client';
-import { fetchWithoutRuntimeRouting, getRuntimeApiBaseUrl, getRuntimeEndpointGeneration, runtimeFetch } from '@varin/application-client';
 import { isCapacitorApp } from '@varin/ui/lib/platform';
 
 const normalizeOrigin = (value: string): string => value.trim().replace(/\/+$/, '');
-
-const applicationHostOrigin = (): string => {
-  if (typeof window === 'undefined') return '';
-  const injected = typeof window.__VARIN_LOCAL_ORIGIN__ === 'string'
-    ? normalizeOrigin(window.__VARIN_LOCAL_ORIGIN__)
-    : '';
-  return injected || normalizeOrigin(window.location.origin);
-};
 
 const errorResult = (message: string, retryable: boolean): VarinExtensionCatalogAvailability => ({
   supported: true,
@@ -45,43 +43,62 @@ const errorResult = (message: string, retryable: boolean): VarinExtensionCatalog
   error: { code: 'application_host_unavailable', message, retryable },
 });
 
-const fetchApplicationHost = async (path: string, init: RequestInit): Promise<Response> => {
-  // Capacitor serves UI assets locally; its extension owner is the connected Host.
-  if (isCapacitorApp()) {
-    if (!getRuntimeApiBaseUrl()) throw new Error('Connect to a Varin Host to use extensions');
-    const endpoint = getRuntimeEndpointGeneration();
-    const response = await runtimeFetch(path, { ...init, credentials: 'include' });
-    if (endpoint !== getRuntimeEndpointGeneration()) {
-      void response.body?.cancel().catch(() => undefined);
-      throw new Error('Application Host changed during the extension request');
-    }
-    return response;
+type ExtensionHostReply = { response: Response; signal?: AbortSignal | undefined };
+
+const fetchApplicationHost = async (path: string, init: RequestInit, observe = false): Promise<ExtensionHostReply> => {
+  const localOrigin = typeof window.__VARIN_LOCAL_ORIGIN__ === 'string' ? normalizeOrigin(window.__VARIN_LOCAL_ORIGIN__) : '';
+  // A bundled renderer without its own Host uses the selected connection, just like the mobile app.
+  const connected = isCapacitorApp() || (!localOrigin && window.location.protocol === 'varin-ui:');
+  if (!connected) {
+    const origin = localOrigin || normalizeOrigin(window.location.origin);
+    const target = new URL(path, origin ? `${origin}/` : window.location.href);
+    const headers = await buildLocalRuntimeAuthHeaders(origin, init.headers);
+    const response = await fetchWithoutRuntimeRouting(target, { ...init, credentials: 'include', headers });
+    return { response, signal: init.signal ?? undefined };
   }
-  const origin = applicationHostOrigin();
-  const target = origin ? new URL(path, `${origin}/`) : new URL(path, window.location.href);
-  const headers = await buildLocalRuntimeAuthHeaders(origin, init.headers);
-  return fetchWithoutRuntimeRouting(target, { ...init, credentials: 'include', headers });
+
+  if (!getRuntimeApiBaseUrl() && !getActiveRelayTunnel()) throw new Error('Connect to a Varin Host to use extensions');
+  const owner = getActiveHostSession().controller.signal;
+  const signal = init.signal ? AbortSignal.any([owner, init.signal]) : owner;
+  signal.throwIfAborted();
+  // runtimeFetch owns GET lifetimes. Explicitly cancel long-lived POST observations on Host switch.
+  const response = await runtimeFetch(path, { ...init, credentials: 'include', ...(observe && { signal }) }).catch(error => {
+    signal.throwIfAborted();
+    throw error;
+  });
+  if (signal.aborted) {
+    void response.body?.cancel().catch(() => undefined);
+    signal.throwIfAborted();
+  }
+  return { response, signal };
 };
+
+type ExtensionRequestOptions = { signal?: AbortSignal | undefined; method?: string; accept?: string; observe?: boolean };
 
 const applicationHostRequest = (
   path: string,
   body: unknown,
-  signal?: AbortSignal,
-  method = 'POST',
-  accept = 'application/json',
-): Promise<Response> => fetchApplicationHost(path, {
+  { signal, method = 'POST', accept = 'application/json', observe }: ExtensionRequestOptions = {},
+): Promise<ExtensionHostReply> => fetchApplicationHost(path, {
   body: JSON.stringify(body),
   headers: { Accept: accept, 'Content-Type': 'application/json' },
   method,
   signal,
-});
+}, observe);
 
-const applicationHostRead = (path: string): Promise<Response> => (
+const applicationHostRead = (path: string): Promise<ExtensionHostReply> => (
   fetchApplicationHost(path, { headers: { Accept: 'application/json' } })
 );
 
-const readJsonOrThrow = async (response: Response): Promise<unknown> => {
+const readJson = async ({ response, signal }: ExtensionHostReply): Promise<unknown> => {
   const payload = await response.json().catch(() => null) as unknown;
+  signal?.throwIfAborted();
+  return payload;
+};
+
+const readJsonOrThrow = async (reply: ExtensionHostReply): Promise<unknown> => {
+  const payload = await readJson(reply);
+  const { response } = reply;
   if (response.ok) return payload;
   const error = payload && typeof payload === 'object' && 'error' in payload ? payload.error : null;
   const detail = typeof error === 'string' ? error
@@ -90,26 +107,16 @@ const readJsonOrThrow = async (response: Response): Promise<unknown> => {
   throw new Error(message);
 };
 
-const readHostState = async (request: Promise<Response>) => {
-  const endpoint = isCapacitorApp() ? getRuntimeEndpointGeneration() : undefined;
-  const payload = await readJsonOrThrow(await request);
-  // A response may have arrived before the switch while its body was still being read.
-  if (endpoint !== undefined && endpoint !== getRuntimeEndpointGeneration()) {
-    throw new Error('Application Host changed during the extension request');
-  }
-  return parseVarinExtensionHostStateSnapshot(payload);
-};
-
 export const createWebExtensionsAPI = (): ExtensionsAPI => ({
-  pluginCenter: createPluginCenterHttpAPI(fetchApplicationHost),
+  pluginCenter: createPluginCenterHttpAPI(async (path, init) => (await fetchApplicationHost(path, init)).response),
   queryContracts: async (request, context, signal) => parseVarinRuntimeContractResult(
     await readJsonOrThrow(await applicationHostRequest(
-      '/api/varin/extensions/v1/contracts/query', { request, ...(context ? { context } : {}) }, signal,
+      '/api/varin/extensions/v1/contracts/query', { request, ...(context ? { context } : {}) }, { signal },
     )),
   ),
   activateExtension: async (extensionId) => {
-    const response = await applicationHostRequest(`/api/varin/extensions/v1/extensions/${encodeURIComponent(extensionId)}/activate`, {});
-    if (!response.ok) await readJsonOrThrow(response);
+    const reply = await applicationHostRequest(`/api/varin/extensions/v1/extensions/${encodeURIComponent(extensionId)}/activate`, {});
+    if (!reply.response.ok) await readJsonOrThrow(reply);
   },
   applyWorkbenchProfile: async (request) => {
     const payload = await readJsonOrThrow(await applicationHostRequest('/api/varin/extensions/v1/workbench/profiles/apply', request));
@@ -118,8 +125,9 @@ export const createWebExtensionsAPI = (): ExtensionsAPI => ({
   },
   catalog: async () => {
     try {
-      const response = await applicationHostRead('/api/varin/extensions/v1/catalog');
-      const payload = await response.json().catch(() => null) as unknown;
+      const reply = await applicationHostRead('/api/varin/extensions/v1/catalog');
+      const payload = await readJson(reply);
+      const { response } = reply;
       if (!response.ok) {
         try {
           const parsed = parseVarinExtensionCatalogAvailability(payload);
@@ -131,32 +139,36 @@ export const createWebExtensionsAPI = (): ExtensionsAPI => ({
       }
       return parseVarinExtensionCatalogAvailability(payload);
     } catch (error) {
+      if (error instanceof DOMException && error.name === 'AbortError') throw error;
       return errorResult(error instanceof Error ? error.message : String(error), true);
     }
   },
   discardPreparedCandidate: async (extensionId, candidateIntegrity) => {
-    const response = await applicationHostRequest('/api/varin/extensions/v1/candidates/discard-prepared', { candidateIntegrity, extensionId });
-    if (!response.ok) await readJsonOrThrow(response);
+    const reply = await applicationHostRequest('/api/varin/extensions/v1/candidates/discard-prepared', { candidateIntegrity, extensionId });
+    if (!reply.response.ok) await readJsonOrThrow(reply);
   },
   discardCandidate: async (request) => {
     const payload = await readJsonOrThrow(await applicationHostRequest('/api/varin/extensions/v1/candidates/discard', request));
     if (!payload || typeof payload !== 'object' || !('snapshot' in payload)) throw new Error('Varin extension discard response is malformed');
     return parseVarinExtensionCatalogSnapshot((payload as { snapshot: unknown }).snapshot);
   },
-  hostState: () => readHostState(applicationHostRead('/api/varin/extensions/v1/host-state')),
+  hostState: async () => parseVarinExtensionHostStateSnapshot(await readJsonOrThrow(await applicationHostRead('/api/varin/extensions/v1/host-state'))),
   install: async (request: VarinExtensionPackageInstallRequest) => {
     const payload = await readJsonOrThrow(await applicationHostRequest('/api/varin/extensions/v1/install', request));
     if (!payload || typeof payload !== 'object' || !('snapshot' in payload)) throw new Error('Varin extension install response is malformed');
     return parseVarinExtensionCatalogSnapshot((payload as { snapshot: unknown }).snapshot);
   },
   invokeService: async (request, signal) => {
-    const payload = await readJsonOrThrow(await applicationHostRequest('/api/varin/extensions/v1/services/invoke', request, signal));
+    const payload = await readJsonOrThrow(await applicationHostRequest('/api/varin/extensions/v1/services/invoke', request, { signal }));
     if (!payload || typeof payload !== 'object' || !('result' in payload)) throw new Error('Varin Host service response is malformed');
     return JSON.parse(JSON.stringify((payload as { result: unknown }).result));
   },
-  watchServiceLease: async (request, onEvent, signal) => {
-    const response = await applicationHostRequest('/api/varin/extensions/v1/services/lease', request, signal, 'POST', 'text/event-stream');
-    if (!response.ok) await readJsonOrThrow(response);
+  watchServiceLease: async (request, onEvent, callerSignal) => {
+    const reply = await applicationHostRequest('/api/varin/extensions/v1/services/lease', request, {
+      signal: callerSignal, accept: 'text/event-stream', observe: true,
+    });
+    const { response, signal } = reply;
+    if (!response.ok) await readJsonOrThrow(reply);
     if (!response.headers.get('content-type')?.toLowerCase().startsWith('text/event-stream') || !response.body) {
       await response.body?.cancel().catch(() => undefined);
       throw new Error('Varin Surface service lease response is not an event stream');
@@ -172,7 +184,7 @@ export const createWebExtensionsAPI = (): ExtensionsAPI => ({
     }
   },
   prepareCandidate: async (extensionId, candidateIntegrity, signal) => {
-    const response = await applicationHostRequest('/api/varin/extensions/v1/candidates/prepare', { candidateIntegrity, extensionId }, signal);
+    const response = await applicationHostRequest('/api/varin/extensions/v1/candidates/prepare', { candidateIntegrity, extensionId }, { signal });
     return parseVarinExtensionCandidatePreparationResult(await readJsonOrThrow(response));
   },
   requestRestartHandoff: async request => {
@@ -205,12 +217,8 @@ export const createWebExtensionsAPI = (): ExtensionsAPI => ({
     )))
   ),
   reportActualState: async (extensionId: string, state: VarinExtensionActualState) => {
-    await readJsonOrThrow(await applicationHostRequest('/api/varin/extensions/v1/actual', { extensionId, state }))
-      .catch((error) => {
-        // A successful actual-state report intentionally has no response body.
-        if (error instanceof SyntaxError) return undefined;
-        throw error;
-      });
+    const reply = await applicationHostRequest('/api/varin/extensions/v1/actual', { extensionId, state });
+    if (!reply.response.ok) await readJsonOrThrow(reply);
   },
   reviewCapabilities: async (request: VarinExtensionCapabilityReviewRequest) => {
     const payload = await readJsonOrThrow(await applicationHostRequest('/api/varin/extensions/v1/review-capabilities', request));
@@ -223,7 +231,7 @@ export const createWebExtensionsAPI = (): ExtensionsAPI => ({
     return parseVarinExtensionCatalogSnapshot((payload as { snapshot: unknown }).snapshot);
   },
   selectCandidate: async (request: VarinExtensionCandidatePublicationRequest, signal) => {
-    const payload = await readJsonOrThrow(await applicationHostRequest('/api/varin/extensions/v1/candidates/select', request, signal));
+    const payload = await readJsonOrThrow(await applicationHostRequest('/api/varin/extensions/v1/candidates/select', request, { signal }));
     if (!payload || typeof payload !== 'object' || !('snapshot' in payload)) throw new Error('Varin extension candidate response is malformed');
     return parseVarinExtensionCatalogSnapshot((payload as { snapshot: unknown }).snapshot);
   },
@@ -231,14 +239,13 @@ export const createWebExtensionsAPI = (): ExtensionsAPI => ({
     const payload = await readJsonOrThrow(await applicationHostRequest(
       `/api/varin/extensions/v1/extensions/${encodeURIComponent(extensionId)}/enabled`,
       { enabled, expectedRevision },
-      undefined,
-      'PATCH',
+      { method: 'PATCH' },
     ));
     if (!payload || typeof payload !== 'object' || !('snapshot' in payload)) throw new Error('Varin extension enabled response is malformed');
     return parseVarinExtensionCatalogSnapshot((payload as { snapshot: unknown }).snapshot);
   },
   upsertServiceRoutingRule: async (request) => parseVarinExtensionServiceRoutingSnapshot(
-    await readJsonOrThrow(await applicationHostRequest('/api/varin/extensions/v1/services/routing', request, undefined, 'PUT')),
+    await readJsonOrThrow(await applicationHostRequest('/api/varin/extensions/v1/services/routing', request, { method: 'PUT' })),
   ),
   removeServiceRoutingRule: async (request) => parseVarinExtensionServiceRoutingSnapshot(
     await readJsonOrThrow(await applicationHostRequest('/api/varin/extensions/v1/services/routing/remove', request)),
@@ -247,25 +254,24 @@ export const createWebExtensionsAPI = (): ExtensionsAPI => ({
     const payload = await readJsonOrThrow(await applicationHostRequest(
       `/api/varin/extensions/v1/extensions/${encodeURIComponent(request.extensionId)}`,
       request,
-      undefined,
-      'DELETE',
+      { method: 'DELETE' },
     ));
     if (!payload || typeof payload !== 'object' || !('snapshot' in payload)) throw new Error('Varin extension remove response is malformed');
     return parseVarinExtensionCatalogSnapshot((payload as { snapshot: unknown }).snapshot);
   },
   updateWorkbenchLayout: async (request) => parseVarinWorkbenchProfileSnapshot(
-    await readJsonOrThrow(await applicationHostRequest('/api/varin/extensions/v1/workbench/layout', request, undefined, 'PATCH')),
+    await readJsonOrThrow(await applicationHostRequest('/api/varin/extensions/v1/workbench/layout', request, { method: 'PATCH' })),
   ),
   selectWorkbenchProfile: async (request) => parseVarinWorkbenchProfileSnapshot(
-    await readJsonOrThrow(await applicationHostRequest('/api/varin/extensions/v1/workbench/profile/select', request, undefined, 'PATCH')),
+    await readJsonOrThrow(await applicationHostRequest('/api/varin/extensions/v1/workbench/profile/select', request, { method: 'PATCH' })),
   ),
   upsertWorkbenchProfile: async (request) => parseVarinWorkbenchProfileSnapshot(
-    await readJsonOrThrow(await applicationHostRequest('/api/varin/extensions/v1/workbench/profiles', request, undefined, 'PUT')),
+    await readJsonOrThrow(await applicationHostRequest('/api/varin/extensions/v1/workbench/profiles', request, { method: 'PUT' })),
   ),
   removeWorkbenchProfile: async (request) => parseVarinWorkbenchProfileSnapshot(
     await readJsonOrThrow(await applicationHostRequest('/api/varin/extensions/v1/workbench/profiles/remove', request)),
   ),
-  waitForHostState: (request: VarinExtensionHostStateWaitRequest, signal?: AbortSignal) => (
-    readHostState(applicationHostRequest('/api/varin/extensions/v1/host-state/wait', request, signal))
+  waitForHostState: async (request: VarinExtensionHostStateWaitRequest, signal?: AbortSignal) => parseVarinExtensionHostStateSnapshot(
+    await readJsonOrThrow(await applicationHostRequest('/api/varin/extensions/v1/host-state/wait', request, { signal, observe: true })),
   ),
 });

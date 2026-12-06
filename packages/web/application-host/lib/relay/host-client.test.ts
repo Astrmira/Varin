@@ -73,7 +73,7 @@ const startFakeRelay = (): Promise<FakeRelay> => {
   const sendControlSync = (): boolean => {
     const control = state.control;
     if (!control || control.readyState !== WebSocket.OPEN) return false;
-    control.send(JSON.stringify({ type: 'sync', connectionIds: [...state.clients.keys()] }));
+    control.send(JSON.stringify({ type: 'sync', connectionIds: [...state.clients.keys()], admission: 'host-v1' }));
     for (const id of state.clients.keys()) {
       control.send(JSON.stringify({ type: 'connected', connectionId: id }));
     }
@@ -85,24 +85,27 @@ const startFakeRelay = (): Promise<FakeRelay> => {
     const role = url.searchParams.get('role');
     const connectionId = url.searchParams.get('connectionId');
 
-    if (role === 'host-control') {
-      state.control = ws;
-      return;
-    }
-
-    if (role === 'host-data') {
-      if (!connectionId) return;
-      state.hostData.set(connectionId, ws);
-      // Flush any client frames that arrived before this socket attached.
-      const buffered = state.buffered.get(connectionId) || [];
-      state.buffered.delete(connectionId);
-      for (const [data, isBinary] of buffered) ws.send(data, { binary: isBinary });
-      ws.on('message', (data, isBinary) => {
-        state.relayFrames.push({ from: 'host', isBinary });
-        const client = state.clients.get(connectionId);
-        if (client && client.readyState === WebSocket.OPEN) client.send(data, { binary: isBinary });
+    if (role === 'host-control' || role === 'host-data') {
+      ws.once('message', data => {
+        if (JSON.parse(data.toString()).type !== 'register') return ws.terminate();
+        if (role === 'host-control') {
+          state.control = ws;
+          return;
+        }
+        if (!connectionId) return;
+        state.hostData.set(connectionId, ws);
+        ws.send(JSON.stringify({ type: 'registered' }));
+        const buffered = state.buffered.get(connectionId) || [];
+        state.buffered.delete(connectionId);
+        for (const [frame, isBinary] of buffered) ws.send(frame, { binary: isBinary });
+        ws.on('message', (frame, isBinary) => {
+          state.relayFrames.push({ from: 'host', isBinary });
+          const client = state.clients.get(connectionId);
+          if (client?.readyState === WebSocket.OPEN) client.send(frame, { binary: isBinary });
+        });
+        ws.on('close', () => state.hostData.delete(connectionId));
       });
-      ws.on('close', () => state.hostData.delete(connectionId));
+      ws.send(JSON.stringify({ type: 'challenge', nonce: crypto.randomBytes(32).toString('base64url') }));
       return;
     }
 

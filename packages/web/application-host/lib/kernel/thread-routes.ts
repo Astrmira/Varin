@@ -1,4 +1,7 @@
 import { ThreadEventStream } from './thread-event-stream.js';
+import { Readable } from 'node:stream';
+import { pipeline } from 'node:stream/promises';
+import { createThreadImagePreview } from './thread-media-preview.js';
 import { parseConversationOrganizationPlacement } from '@varin/application-client';
 import { currentRequestPrincipal, assertRequestAccess } from './request-principal.js';
 import { parseAttachmentSelections, THINKING_LEVELS, isWorkFocusId } from '@varin/protocol';
@@ -18,7 +21,7 @@ import type { FamilyListParams,FamilyRunsParams, FamilyReadParams, FamilyItemPar
 import { PlanConflict } from './plan-service.js';
 import { parseThreadImages, parseAttachmentImageReferences } from './thread-images.js';
 import { parseClientTime } from './thread-message-time.js';
-import type { Express, RequestHandler } from 'express';
+import type { Express, RequestHandler, Response } from 'express';
 import type { ThreadIdentity, ThreadModel, ThreadSubmit, ThreadThinkingLevel, ThreadResearchAPI, ThreadResearchSelection, ThreadComputerAPI, ThreadMaterialsAPI, ThreadMaterialReadRequest, ThreadMaterialSourceReadRequest, ThreadMaterialArtifactReadRequest } from '@varin/application-client';
 import { ComputerError } from '../computer/computer-error.js';
 import { HarnessServiceError } from '../service-error.js';
@@ -144,7 +147,7 @@ export async function authorizeThreadRoute(method: string, body: Record<string, 
     const sources = trigger?.kind === 'any' || trigger?.kind === 'all' ? trigger.sources : trigger ? [trigger] : [];
     if (Array.isArray(sources)) for (const source of sources) add(referenced.operations, source?.operationId);
   }
-  if (method === 'media/read') {
+  if (method === 'media/read' || method === 'media/content') {
     const holder = body.holder as OutputMediaHolder;
     if (holder?.kind === 'family') { add(referenced.threads, holder.threadId); add(referenced.runs, holder.runId); }
     else if (holder?.kind === 'input') add(referenced.inputs, holder.inputId);
@@ -176,6 +179,7 @@ export function registerThreadRoutes(app: Express, adapter: ThreadAdapter, requi
     'materials/read-source': ['runtime', 'threadId', 'branchId', 'sourceRunId', 'request'],
     'materials/read-artifact': ['runtime', 'threadId', 'branchId', 'sourceRunId', 'request'],
     'media/read': ['runtime', 'threadId', 'branchId', 'holder', 'partIndex', 'chunkIndex', 'expectedContentRef'],
+    'media/content': ['runtime', 'threadId', 'branchId', 'holder', 'partIndex', 'expectedContentRef', 'representation'],
     'computer/decide': ['runtime', 'threadId', 'branchId', 'requestId', 'expectedRevision', 'decision', 'key', 'reason'],
     'computer/state': ['runtime', 'threadId', 'branchId'],
     'computer/stop': ['runtime', 'threadId', 'branchId', 'runId', 'desktopId'],
@@ -272,7 +276,7 @@ export function registerThreadRoutes(app: Express, adapter: ThreadAdapter, requi
     attention: [], create: ['key', 'organization'], list: ['query', 'archived'], models: [], submit: ['runtime', 'threadId', 'branchId', 'key', 'text', 'images', 'attachmentImageReferences', 'materials', 'attachments', 'expectedHead', 'model', 'source', 'agent', 'clientTime', 'skills', 'references', 'contentReferences', 'contentReferenceOccurrences'],
     usage: ['runtime', 'threadId', 'branchId'],
     'context/inspect': ['runtime', 'threadId', 'branchId', 'headId'],
-    inspectMany: ['threadIds'], snapshot: ['runtime', 'threadId', 'branchId', 'afterHeadId'], 'history/page': ['runtime', 'threadId', 'branchId', 'headId', 'beforeId', 'limit'],
+    inspectMany: ['threadIds'], snapshot: ['runtime', 'threadId', 'branchId', 'afterHeadId', 'refreshHistoryPresentations'], 'history/page': ['runtime', 'threadId', 'branchId', 'headId', 'beforeId', 'limit'],
     'history/runs': ['runtime', 'threadId', 'branchId', 'headId'], 'history/run-preview': ['runtime', 'threadId', 'branchId', 'headId', 'runId'],
     'history/usage': ['runtime', 'threadId', 'branchId', 'headId', 'beforeId', 'limit'], enqueue: ['runtime', 'threadId', 'branchId', 'key', 'text', 'images', 'attachmentImageReferences', 'materials', 'attachments', 'mode', 'clientTime', 'skills', 'references', 'contentReferences', 'contentReferenceOccurrences'],
     'input/edit': ['inputId', 'expectedRevision', 'text', 'images', 'skills', 'contentReferences', 'contentReferenceOccurrences'], 'input/cancel': ['inputId', 'expectedRevision'],
@@ -284,7 +288,8 @@ export function registerThreadRoutes(app: Express, adapter: ThreadAdapter, requi
   fields['operation/calls'] = ['operationId'];
   fields['operation/retrieval-trace'] = ['operationId', 'headId', 'beforeId'];
   fields['operation/retrieval-file'] = ['operationId', 'itemId', 'path'];
-  const post = (method: string, mode: 'read' | 'write', action: (body: Record<string, unknown>, signal: AbortSignal) => Promise<unknown>) => {
+  const post = (method: string, mode: 'read' | 'write',
+    action: (body: Record<string, unknown>, signal: AbortSignal, response: Response) => Promise<unknown>) => {
     const route = `/api/threads/${method}`;
     const gate = mode === 'write' && !isAllowedWhileDraining('POST', route) ? writeAdmission : undefined;
     app.post(route, requireAuth, async (request, response) => {
@@ -318,9 +323,12 @@ export function registerThreadRoutes(app: Express, adapter: ThreadAdapter, requi
           throw new ThreadPreAdmissionError(error, 'thread-request-failed');
         }
         await authorizeThreadRoute(method, body, mode);
-        response.json(await action(body, controller.signal));
+        const result = await action(body, controller.signal, response);
+        if (!response.headersSent && !response.destroyed) response.json(result);
       }
       catch (error) {
+        if (response.destroyed) return;
+        if (response.headersSent) { response.destroy(); return; }
         // Errors from credentials/model services can contain upstream bodies. Do not echo them.
         const reason = error instanceof ThreadPreAdmissionError ? error.reason : error;
         if (reason instanceof DeploymentPolicyDeniedError || reason instanceof KernelClientError && reason.code === 'deployment-policy-denied') {
@@ -743,7 +751,10 @@ export function registerThreadRoutes(app: Express, adapter: ThreadAdapter, requi
   post('history/run-preview', 'read', (body, signal) => adapter.historyRunPreview(identity(body), { headId: text(body.headId), runId: text(body.runId) }, signal));
   post('history/usage', 'read', (body, signal) => adapter.historyUsage(identity(body), { headId: text(body.headId), ...(body.beforeId === undefined ? {} : { beforeId: text(body.beforeId) }), ...(body.limit === undefined ? {} : { limit: Number(body.limit) }) }, signal));
   post('history/file', 'read', (body, signal) => adapter.fileTarget({ ...identity(body), itemId: text(body.itemId), path: text(body.path) }, signal));
-  post('snapshot', 'read', (body, signal) => adapter.snapshot(identity(body), signal, body.afterHeadId === undefined ? {} : { afterHeadId: text(body.afterHeadId) }));
+  post('snapshot', 'read', (body, signal) => adapter.snapshot(identity(body), signal, {
+    ...(body.afterHeadId === undefined ? {} : { afterHeadId: text(body.afterHeadId) }),
+    ...(body.refreshHistoryPresentations === true ? { refreshHistoryPresentations: true } : {}),
+  }));
   post('inspectMany', 'read', (body, signal) => adapter.inspectMany(body.threadIds as string[], signal));
   post('next-step', 'read', (body, signal) => adapter.nextStep(identity(body), text(body.runId), text(body.headId), signal));
   post('context/inspect', 'read', (body, signal) => adapter.contextInspection(identity(body), { headId: body.headId === null ? null : text(body.headId) }, signal));
@@ -767,6 +778,26 @@ export function registerThreadRoutes(app: Express, adapter: ThreadAdapter, requi
     holder: object(body.holder) as unknown as OutputMediaHolder,
     partIndex: revision(body.partIndex), chunkIndex: revision(body.chunkIndex), expectedContentRef: text(body.expectedContentRef),
   }, signal));
+  post('media/content', 'read', async (body, signal, response) => {
+    const selected = identity(body);
+    const request = { holder: object(body.holder) as unknown as OutputMediaHolder,
+      partIndex: revision(body.partIndex), expectedContentRef: text(body.expectedContentRef) };
+    const preview = body.representation === 'preview';
+    if (!preview && body.representation !== 'original') throw new Error('Invalid media representation');
+    const { media, stream, byteLength } = await adapter.openMediaContent(selected, request, signal);
+    if (preview && !media.media_type.startsWith('image/')) {
+      throw Object.assign(new Error('No image preview is available'), { code: 'media-preview-unavailable' });
+    }
+    response.set({ 'Cache-Control': 'private, no-store, no-transform', 'X-Content-Type-Options': 'nosniff' });
+    if (preview) {
+      const bytes = await createThreadImagePreview(stream, signal, 768);
+      response.type('image/webp').send(bytes);
+      return;
+    }
+    // The original can contain active formats. Keep this endpoint binary.
+    response.set({ 'Content-Type': 'application/octet-stream', 'Content-Length': String(byteLength) });
+    await pipeline(Readable.from(stream), response, { signal });
+  });
   post('input/edit', 'write', (body, signal) => {
     if (typeof body.text !== 'string') throw new Error('Input text must be a string');
     return adapter.editInput(text(body.inputId), revision(body.expectedRevision), body.text, parseThreadImages(body.images), signal, parseThreadSkills(body.skills, body.text), body.contentReferences === undefined && body.contentReferenceOccurrences === undefined ? undefined : parseContentReferenceInput(body as ContentReferenceInput, body.text));

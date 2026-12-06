@@ -1505,6 +1505,21 @@ export class ThreadAdapter {
     await this.requireIdentity(identity, signal);
     return this.runtime.mediaRead({ ...request, threadId: identity.threadId, branchId: identity.branchId }, signal);
   }
+
+  async openMediaContent(identity: ThreadIdentity, request: Omit<MediaReadParams, 'threadId' | 'branchId' | 'chunkIndex'>, signal: AbortSignal) {
+    await this.requireIdentity(identity, signal);
+    const scope = { ...request, threadId: identity.threadId, branchId: identity.branchId };
+    const runtime = this.runtime;
+    const first = await runtime.mediaRead({ ...scope, chunkIndex: 0 }, signal);
+    return { media: first.media, byteLength: first.totalBytes, stream: (async function* () {
+      yield Buffer.from(first.bytesBase64, 'base64');
+      for (let chunkIndex = 1; chunkIndex < first.chunkCount; chunkIndex++) {
+        signal.throwIfAborted();
+        const part = await runtime.mediaRead({ ...scope, chunkIndex }, signal);
+        yield Buffer.from(part.bytesBase64, 'base64');
+      }
+    })() };
+  }
   async sendInputNow(inputId: string, expectedRevision: number, expectedRunId: string, signal?: AbortSignal) {
     const queued = await this.requireInput(inputId);
     const current = await this.requireRun(expectedRunId);
@@ -1697,7 +1712,7 @@ export class ThreadAdapter {
     }) };
   }
 
-  async snapshot(identity: ThreadIdentity, signal?: AbortSignal, options: { afterHeadId?: string } = {}): Promise<ThreadSnapshot> {
+  async snapshot(identity: ThreadIdentity, signal?: AbortSignal, options: { afterHeadId?: string; refreshHistoryPresentations?: boolean } = {}): Promise<ThreadSnapshot> {
     signal?.throwIfAborted();
     this.assertIdentity(identity);
     const snapshot = await this.runtime.threadView({ threadId: identity.threadId, branchId: identity.branchId,

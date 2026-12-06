@@ -97,6 +97,7 @@ export function ThreadComposer({ editorRef, value, onChange, interactions, model
   const reducedMotion = usePrefersReducedMotion();
   const motionId = React.useId();
   const isMobile = useUIStore(state => state.isMobile);
+  const compactToolbar = isMobile && !groupDelivery;
   const isExpandedInput = useUIStore(state => state.isExpandedInput);
   const goalEnabled = useUIStore(state => state.sessionGoalEnabled);
   const spellCheck = useUIStore(state => state.inputSpellcheckEnabled);
@@ -316,18 +317,25 @@ export function ThreadComposer({ editorRef, value, onChange, interactions, model
   const languageContext = React.useMemo(() => ({ inputMode: 'normal' as const, knownAgentNames, confirmedMentions,
     knownSlashNames: new Set([...skills.map(name => `skill:${name}`), ...varinCommands.map(command => command.name)]), attachmentFilenames: attachmentNames, imageReferences }), [knownAgentNames, confirmedMentions, skills, varinCommands, attachmentNames, imageReferences]);
   const modelControls = <div className="conversation-composer-configuration flex min-w-0 flex-wrap items-center justify-end gap-x-2 gap-y-0.5">
-    {external && <ExternalModelControls key={backendIdentity} options={external} />}
+    {external && <ExternalModelControls key={backendIdentity} options={external} compact={compactToolbar} />}
     {backendControls ?? <>
-      <div className={isMobile ? 'flex min-w-0 max-w-full items-center gap-0.5' : 'contents'}>
-        <ThinkingControl key={JSON.stringify([scope, providerId, modelId])} {...thinking} onSelect={level => chooseModel(providerId, modelId, level)} />
-        <ModelSelector providerId={providerId} modelId={modelId} variant="composer" disabled={modelDisabled} allowNone={false}
-          open={modelPickerOpen} onOpenChange={setModelPickerOpen}
-          placeholder={t('chat.modelControls.selectModel')} dropdownPortalToBody
-          onChange={(provider, model) => { void changeModel(provider, model); }} />
-      </div>
+      <ThinkingControl key={JSON.stringify([scope, providerId, modelId])} {...thinking} compact={compactToolbar} onSelect={level => chooseModel(providerId, modelId, level)} />
+      <ModelSelector providerId={providerId} modelId={modelId} variant="composer" disabled={modelDisabled} allowNone={false}
+        open={modelPickerOpen} onOpenChange={setModelPickerOpen}
+        placeholder={t('chat.modelControls.selectModel')} dropdownPortalToBody
+        onChange={(provider, model) => { void changeModel(provider, model); }} />
       {agentControls}
     </>}
   </div>;
+  const deliveryOptions = prepareSendMode && active && hasInput && !retrying ? <>
+    {(!external || external.delivery?.canSteer) && <DropdownMenuItem disabled={pending} onSelect={() => submit('boundary')} className="gap-2.5">
+      <Icon name="arrow-up" className="size-4" />{t(external ? 'external.sendCurrentTurn' : 'bot.workspace.sendNow')}
+    </DropdownMenuItem>}
+    <DropdownMenuItem disabled={pending} onSelect={() => submit('next_run')} className="gap-2.5">
+      <Icon name="time" className="size-4" />{t(external ? 'external.sendNextTurn' : 'bot.workspace.sendLater')}
+      {!compactToolbar && <span className="ml-auto typography-micro text-muted-foreground">Alt ↵</span>}
+    </DropdownMenuItem>
+  </> : null;
   const groupMentions = groupDelivery?.members.filter(member => member.label.toLocaleLowerCase().includes(autocomplete?.query.toLocaleLowerCase() ?? ''));
   const groupComposer = Boolean(groupDelivery);
   const updateAutocomplete = React.useCallback((next: string, cursorPosition: number, inputSource: FileMentionAutocompleteInputSource = 'manual', insertedText?: string) => {
@@ -450,7 +458,7 @@ export function ThreadComposer({ editorRef, value, onChange, interactions, model
       layoutDependency={`${placement}:${attachmentNames.length}`}
       initial={false} transition={COMPOSER_LAYOUT_TRANSITION}
       className={cn(
-      'bottom-safe-area varin-mobile-composer relative z-40 shrink-0 bg-background pb-3',
+      'varin-mobile-composer relative z-40 shrink-0 bg-background', !isMobile && 'bottom-safe-area pb-3',
       isExpandedInput && 'fixed inset-0 flex items-end bg-transparent',
     )} data-conversation-composer-shell="true">
       <div className={cn('chat-input-column', isExpandedInput && 'flex h-full flex-col justify-end py-6')}>
@@ -552,7 +560,7 @@ export function ThreadComposer({ editorRef, value, onChange, interactions, model
             maxLines={isExpandedInput ? 24 : 9}
           />
 
-          <div className="conversation-composer-hints" data-suggestion={!autocomplete && (availableSuggestion || suggestionError) ? 'true' : undefined}>
+          {(!isMobile || (availableSuggestion && !autocomplete)) && <div className="conversation-composer-hints" data-suggestion={!autocomplete && (availableSuggestion || suggestionError) ? 'true' : undefined}>
             <div className="conversation-composer-hint-row min-h-0 overflow-hidden px-3 typography-micro">
               <p aria-live="polite">
               {availableSuggestion && !autocomplete ? <button type="button" className="text-inherit transition-colors hover:text-primary"
@@ -562,7 +570,7 @@ export function ThreadComposer({ editorRef, value, onChange, interactions, model
               </button> : suggestionError ? <span title={suggestionError} className="text-muted-foreground/65">{t(suggestionError === 'next-step-model-unconfigured' ? 'chat.suggestion.configureModel' : 'chat.suggestion.unavailable')}</span> : null}
               </p>
             </div>
-          </div>
+          </div>}
 
           {commandError && <p role="alert" className="px-3 py-2 typography-meta text-destructive">{commandError}</p>}
           <AnimatePresence initial={false}>
@@ -584,8 +592,12 @@ export function ThreadComposer({ editorRef, value, onChange, interactions, model
             onFileSelect={handleFileSelect} onClose={closeMenu} /> : null}
           </AnimatePresence>
 
+          {compactToolbar && <div className="composer-mobile-contributions flex flex-wrap items-center gap-1 px-2 empty:hidden">
+            <WorkbenchContributionSlot kind="composer-action" slot={VARIN_CONVERSATION_SLOTS.composerLeading} props={{ identityKey, workspacePath, text: value, onChange, onSend: submit }} />
+            <WorkbenchContributionSlot kind="composer-action" slot={VARIN_CONVERSATION_SLOTS.composerTrailing} props={{ identityKey, workspacePath, text: value, onChange, onSend: submit }} />
+          </div>}
           <motion.div layout={reducedMotion ? false : 'position'} layoutDependency={isExpandedInput} transition={COMPOSER_LAYOUT_TRANSITION} data-chat-input-footer="true"
-            data-mobile-model-toolbar={isMobile && !groupDelivery ? '' : undefined} className="conversation-composer-footer px-2 pb-2 pt-0.5">
+            data-mobile-model-toolbar={compactToolbar ? '' : undefined} className="conversation-composer-footer px-2 pb-2 pt-0.5">
             <div className="conversation-composer-options">
               <DropdownMenu>
                 <DropdownMenuTrigger asChild>
@@ -622,18 +634,22 @@ export function ThreadComposer({ editorRef, value, onChange, interactions, model
                   <DropdownMenuItem disabled={attachmentDisabled || Boolean(external && !external.capabilities?.files)} title={external && !external.capabilities?.files ? t(external.capabilities ? 'external.filesUnsupported' : 'external.capabilitiesUnknown') : undefined} onClick={onAttachPdfs} className="gap-2.5 py-1.5">
                     <Icon name="file" className="size-4" />{t('chat.attachments.choose')}
                   </DropdownMenuItem>
+                  {compactToolbar && composerActions.showSecondaryStop && <DropdownMenuItem disabled={aborting} onSelect={() => void handleAbort()} className="gap-2.5 py-1.5">
+                    <Icon name="stop" className="size-4" />{stopLabel}
+                  </DropdownMenuItem>}
+                  {compactToolbar && deliveryOptions && <><DropdownMenuSeparator />{deliveryOptions}</>}
                 </DropdownMenuContent>
               </DropdownMenu>
-              {external && <ExternalModeControls key={backendIdentity} options={external} />}
-              {nativeControls && <ThreadPermissionControl workspacePath={permissionWorkspacePath} className={footerIconButtonClass} />}
-              {nativeControls && goalEnabled && onGoal && <button type="button" className={cn(footerIconButtonClass, goalArmed && 'text-primary bg-primary/10')} onClick={onGoal} aria-pressed={Boolean(goalArmed)} aria-label={t('chat.draftPresets.craftGoal.label')}><Icon name="target" className="size-4" /></button>}
+              {external && <ExternalModeControls key={backendIdentity} options={external} compact={compactToolbar} />}
+              {nativeControls && <ThreadPermissionControl workspacePath={permissionWorkspacePath} className={footerIconButtonClass} compact={compactToolbar} />}
+              {nativeControls && goalEnabled && onGoal && <button type="button" className={cn(footerIconButtonClass, goalArmed && 'text-primary composer-icon-tint')} onClick={onGoal} aria-pressed={Boolean(goalArmed)} aria-label={t('chat.draftPresets.craftGoal.label')}><Icon name="target" className="size-4" /></button>}
 
-              <WorkbenchContributionSlot kind="composer-action" slot={VARIN_CONVERSATION_SLOTS.composerLeading} props={{ identityKey, workspacePath, text: value, onChange, onSend: submit }} />
+              {!compactToolbar && <WorkbenchContributionSlot kind="composer-action" slot={VARIN_CONVERSATION_SLOTS.composerLeading} props={{ identityKey, workspacePath, text: value, onChange, onSend: submit }} />}
             </div>
 
             {groupDelivery ? <div className="group-composer-delivery">{groupDelivery.control}</div> : <div className="conversation-composer-models">{modelControls}</div>}
             <div className="conversation-composer-actions">
-              <WorkbenchContributionSlot kind="composer-action" slot={VARIN_CONVERSATION_SLOTS.composerTrailing} props={{ identityKey, workspacePath, text: value, onChange, onSend: submit }} />
+              {!compactToolbar && <WorkbenchContributionSlot kind="composer-action" slot={VARIN_CONVERSATION_SLOTS.composerTrailing} props={{ identityKey, workspacePath, text: value, onChange, onSend: submit }} />}
               <ComposerDictation
                 key={identityKey}
                 disabled={sending}
@@ -646,7 +662,7 @@ export function ThreadComposer({ editorRef, value, onChange, interactions, model
                 radius="1rem"
                 sendIconSizeClass="size-4"
               />
-              {composerActions.showSecondaryStop && (
+              {!compactToolbar && composerActions.showSecondaryStop && (
                 <Tooltip>
                   <TooltipTrigger asChild>
                     <button
@@ -667,12 +683,9 @@ export function ThreadComposer({ editorRef, value, onChange, interactions, model
                   <TooltipContent side="top">{stopLabel}</TooltipContent>
                 </Tooltip>
               )}
-              {prepareSendMode && active && hasInput && !retrying ? <DropdownMenu>
+              {!compactToolbar && deliveryOptions ? <DropdownMenu>
                 <DropdownMenuTrigger asChild><button type="button" className={footerIconButtonClass} disabled={pending} aria-label={t(external ? 'external.sendOptions' : 'bot.workspace.sendOptions')}><Icon name="arrow-down-s" className="size-3.5" /></button></DropdownMenuTrigger>
-                <DropdownMenuContent align="end">
-                  {(!external || external.delivery?.canSteer) && <DropdownMenuItem onSelect={() => submit('boundary')}><Icon name="arrow-up" className="size-4" />{t(external ? 'external.sendCurrentTurn' : 'bot.workspace.sendNow')}</DropdownMenuItem>}
-                  <DropdownMenuItem onSelect={() => submit('next_run')}><Icon name="time" className="size-4" />{t(external ? 'external.sendNextTurn' : 'bot.workspace.sendLater')}<span className="ml-auto typography-micro text-muted-foreground">Alt ↵</span></DropdownMenuItem>
-                </DropdownMenuContent>
+                <DropdownMenuContent align="end">{deliveryOptions}</DropdownMenuContent>
               </DropdownMenu> : null}
               <Tooltip>
                 <TooltipTrigger asChild>

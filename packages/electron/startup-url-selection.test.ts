@@ -1,4 +1,5 @@
 import assert from 'node:assert/strict';
+import { generateKeyPairSync } from 'node:crypto';
 import { test } from 'vitest';
 
 import { normalizeConnectionHost } from '../web/application-host/lib/connections/hosts.js';
@@ -55,8 +56,10 @@ test('keeps Chromium connection limits for the Vite HMR module graph', () => {
 });
 
 test('a saved relay-only Host boots the trusted chooser/renderer without probing relay:// or passing tokens to a default HTTP base', () => {
-  const relay = { relayUrl: 'wss://relay.example', serverId: 'pinned', hostEncPubJwk: { kty: 'EC', crv: 'P-256', x: 'example' } };
+  const { publicKey } = generateKeyPairSync('ec', { namedCurve: 'P-256' });
+  const relay = { relayUrl: 'wss://relay.example', serverId: 'pinned', hostEncPubJwk: publicKey.export({ format: 'jwk' }) };
   const saved = normalizeConnectionHost({ id: 'cloud', relay, clientToken: 'private', requestHeaders: { 'X-Client': 'private' } });
+  assert.deepEqual(saved.relay?.hostEncPubJwk, relay.hostEncPubJwk);
   assert.equal(saved.url, 'relay://pinned'); assert.equal(saved.apiUrl, undefined);
   const expected = { initialUrl: 'varin-ui://app/index.html', relayHostId: 'cloud', apiBaseUrl: '', clientToken: '', requestHeaders: {},
     bootOutcome: { target: 'remote', status: 'relay-pending', hostId: 'cloud', url: 'relay://pinned', localAvailable: false } };

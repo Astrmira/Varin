@@ -100,8 +100,10 @@ void main(){
     };
     paint('var(--splash-background, var(--background, #151313))'); paint('var(--wb-lattice-tint)');
     g.uniform4fv(uniform('fillColor'), Float32Array.from(ctx.getImageData(0, 0, 1, 1).data, x => x / 255));
-    ctx.clearRect(0, 0, 1, 1); paint('color-mix(in srgb, var(--foreground) 6%, transparent)');
-    g.uniform4fv(uniform('seamColor'), Float32Array.from(ctx.getImageData(0, 0, 1, 1).data, x => x / 255));
+    ctx.clearRect(0, 0, 1, 1); paint('var(--foreground)');
+    const seamColor = Float32Array.from(ctx.getImageData(0, 0, 1, 1).data, x => x / 255);
+    seamColor[3] = seamColor[3]! * Number(getComputedStyle(probe).getPropertyValue('--wb-lattice-seam-opacity'));
+    g.uniform4fv(uniform('seamColor'), seamColor);
     probe.remove();
     canvas.style.cssText = 'position:absolute;inset:0;width:100%;height:100%;pointer-events:none';
     field.append(canvas);

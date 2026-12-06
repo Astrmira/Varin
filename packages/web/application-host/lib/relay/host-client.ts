@@ -5,8 +5,10 @@
 
 import { WebSocket } from 'ws';
 import type { RawData } from 'ws';
+import { RelayNodeCloseCode, relayBusyDelay } from '@varin/application-client/relay-directory';
 
-import { RELAY_PROTOCOL_VERSION } from './e2ee.js';
+import { accessProof, registrationMessage } from './admission.js';
+import { relayStunUrl } from './stun.js';
 import { DEFAULT_BATCH_WINDOW_MS } from './tunnel-codec.js';
 import { createRelayHostSession } from './host-session.js';
 import type { RelayRequest } from './tunnel-host.js';
@@ -39,6 +41,9 @@ interface RelayHostStatus {
   connectedClients: number;
   lastError: string | null;
   state: RelayHostState;
+  stun?: string | undefined;
+  lastRegisteredAt?: string | undefined;
+  refusal?: 'access_code' | 'busy' | 'protocol' | 'unreachable' | undefined;
 }
 
 interface RelayHostOptions {
@@ -49,8 +54,10 @@ interface RelayHostOptions {
   localPort?: number;
   logger?: Pick<Console, 'info' | 'warn'>;
   onStatus?: (status: RelayHostStatus) => void;
+  onDraining?: () => void;
+  onDrained?: () => void;
+  getAccessCode?: () => string | undefined;
   relayUrl: string;
-  requireAdmission?: boolean | undefined;
   onRequest?: ((request: RelayRequest, access: { admission: boolean; peerOnly: boolean; clientId?: string; admit: (clientId: string) => void }) => Promise<Response | undefined>) | undefined;
 }
 
@@ -77,34 +84,32 @@ const resolveBatchWindowMs = (option?: number): number => {
   return DEFAULT_BATCH_WINDOW_MS;
 };
 
-/**
- * @param {{
- *   relayUrl: string,
- *   identity: { serverId: string, hostEncPrivateKey: CryptoKey, signRelayAuth: (role: string, connectionId?: string | null) => { ts: number, sig: string, pk: string } },
- *   localPort?: number,
- *   getLocalPort?: () => number,
- *   onStatus?: (status: { state: string, lastError: string | null, connectedClients: number }) => void,
- *   logger?: Pick<Console, 'warn'>,
- * }} options
- */
-export const startRelayHost = ({ relayUrl, identity, localPort, getLocalPort, onStatus, logger = console, batchWindowMs, batch, requireAdmission, onRequest }: RelayHostOptions) => {
+export const startRelayHost = ({ relayUrl, identity, localPort, getLocalPort, onStatus, onDraining, onDrained, getAccessCode, logger = console, batchWindowMs, batch, onRequest }: RelayHostOptions) => {
   const resolveLocalPort = typeof getLocalPort === 'function' ? getLocalPort : () => localPort ?? 0;
   const localBatch = batch !== false;
   const resolvedBatchWindowMs = resolveBatchWindowMs(batchWindowMs);
 
   let stopped = false;
+  let draining = false;
+  const configuredPending = Number(process.env.VARIN_RELAY_HOST_PENDING_CONNECTIONS ?? 32);
+  const pendingLimit = Number.isSafeInteger(configuredPending) && configuredPending > 0 ? configuredPending : 32;
   let state: RelayHostState = 'connecting';
   let lastError: string | null = null;
   let controlSocket: WebSocket | null = null;
   let reconnectTimer: ReturnType<typeof setTimeout> | null = null;
   let consecutiveFailures = 0;
+  let busyFailures = 0;
   let admission = false;
+  let stun: string | undefined;
+  let lastRegisteredAt: string | undefined;
+  let refusal: RelayHostStatus['refusal'];
+  const status = () => ({ state, lastError, stun, lastRegisteredAt, refusal, connectedClients: dataSockets.size });
   /** @type {Map<string, { socket: WebSocket, tunnel: ReturnType<typeof createTunnelHost> | null, openTimer: NodeJS.Timeout | null }>} */
   const dataSockets = new Map<string, DataSocketEntry>();
 
   const emitStatus = (): void => {
     try {
-      onStatus?.({ state, lastError, connectedClients: dataSockets.size });
+      onStatus?.(status());
     } catch {
       // status consumers must not break the transport
     }
@@ -118,16 +123,39 @@ export const startRelayHost = ({ relayUrl, identity, localPort, getLocalPort, on
 
   const buildSocketUrl = (role: string, connectionId?: string): string => {
     const url = new URL(relayUrl);
-    url.searchParams.set('v', String(RELAY_PROTOCOL_VERSION));
+    url.searchParams.set('v', '2');
     url.searchParams.set('role', role);
     url.searchParams.set('serverId', identity.serverId);
     if (connectionId) url.searchParams.set('connectionId', connectionId);
-    const auth = identity.signRelayAuth(role, connectionId ?? null);
-    url.searchParams.set('ts', String(auth.ts));
-    url.searchParams.set('sig', auth.sig);
-    url.searchParams.set('pk', auth.pk);
     return url.toString();
   };
+
+  function answerChallenge(socket: WebSocket, role: string, nonce: unknown, connectionId?: string) {
+    if (typeof nonce !== 'string' || !/^[\w-]{43}$/.test(nonce)) return false;
+    const { pk, sig } = identity.signRelayAuth(role, connectionId, nonce);
+    const accessCode = getAccessCode?.();
+    const proof = accessCode ? accessProof(accessCode, registrationMessage(nonce, identity.serverId, role, connectionId)) : undefined;
+    socket.send(JSON.stringify({ type: 'register', pk, sig, ...(proof && { proof }) }));
+    return true;
+  }
+
+  function finishDrain() {
+    if (!draining || dataSockets.size || stopped) return;
+    stop();
+    onDrained?.();
+  }
+
+  function drain(notify = true) {
+    if (draining || stopped) return;
+    draining = true;
+    if (notify && controlSocket?.readyState === WebSocket.OPEN) {
+      controlSocket.send(JSON.stringify({ type: 'drain' }));
+    } else if (notify) {
+      controlSocket?.close(1001, 'Relay registration retired');
+    }
+    if (!notify) onDraining?.();
+    finishDrain();
+  }
 
   const teardownDataSocket = (connectionId: string, closeCode?: number, reason?: string): void => {
     const entry = dataSockets.get(connectionId);
@@ -144,10 +172,17 @@ export const startRelayHost = ({ relayUrl, identity, localPort, getLocalPort, on
       // socket already gone
     }
     emitStatus();
+    finishDrain();
   };
 
   const openDataSocket = (connectionId: string, peerOnly = false): void => {
     if (stopped || dataSockets.has(connectionId)) return;
+    if (draining || [...dataSockets.values()].filter(entry => !entry.clientId).length >= pendingLimit) {
+      if (controlSocket?.readyState === WebSocket.OPEN) {
+        controlSocket.send(JSON.stringify({ type: 'refuse', connectionId }));
+      }
+      return;
+    }
 
     let socket: WebSocket;
     try {
@@ -184,15 +219,34 @@ export const startRelayHost = ({ relayUrl, identity, localPort, getLocalPort, on
     dataSockets.set(connectionId, entry);
     entry.openTimer = setTimeout(() => teardownDataSocket(connectionId), DATA_SOCKET_OPEN_TIMEOUT_MS);
 
-    socket.on('open', () => {
+    const dataReady = () => {
       if (entry.openTimer) {
         clearTimeout(entry.openTimer);
         entry.openTimer = null;
       }
       emitStatus();
-    });
+    };
+    let ready = false;
+    let challenged = false;
     socket.on('message', (data, isBinary) => {
       if (dataSockets.get(connectionId) !== entry) return;
+      if (!ready) {
+        try {
+          if (isBinary) throw new Error('Expected relay authentication frame');
+          const message = JSON.parse(data.toString()) as { type?: string; nonce?: unknown };
+          if (!challenged && message.type === 'challenge' && answerChallenge(socket, 'host-data', message.nonce, connectionId)) {
+            challenged = true;
+            return;
+          }
+          if (challenged && message.type === 'registered') {
+            ready = true;
+            dataReady();
+            return;
+          }
+        } catch { /* Invalid relay authentication frame. */ }
+        teardownDataSocket(connectionId, 1002, 'Invalid relay authentication frame');
+        return;
+      }
       entry.lastActivityAt = Date.now();
       session.receive(isBinary ? rawDataBytes(data) : data.toString('utf8'));
     });
@@ -213,9 +267,14 @@ export const startRelayHost = ({ relayUrl, identity, localPort, getLocalPort, on
       return;
     }
     if (!message) return;
+    if (message.type === 'draining') {
+      drain(false);
+      return;
+    }
     if (message.type === 'sync' && Array.isArray(message.connectionIds)) {
       admission = message.admission === 'host-v1';
-      if (requireAdmission && !admission) {
+      if (!admission) {
+        refusal = 'protocol';
         lastError = 'Relay does not support device admission';
         controlSocket?.close(1002, lastError);
         return;
@@ -224,7 +283,11 @@ export const startRelayHost = ({ relayUrl, identity, localPort, getLocalPort, on
       // The WebSocket `open` event only proves that the local transport completed
       // its upgrade. The relay's first sync is the authoritative registration
       // acknowledgement: only now may callers advertise the host as connected.
+      stun = relayStunUrl(message.stun);
+      lastRegisteredAt = new Date().toISOString();
+      refusal = undefined;
       consecutiveFailures = 0;
+      busyFailures = 0;
       setState('connected', null);
       const wanted = new Set<string>(message.connectionIds.filter((id): id is string => typeof id === 'string' && id.length > 0));
       const peerIds = new Set(Array.isArray(message.peerConnectionIds) ? message.peerConnectionIds : []);
@@ -246,9 +309,10 @@ export const startRelayHost = ({ relayUrl, identity, localPort, getLocalPort, on
   };
 
   const scheduleReconnect = (): void => {
-    if (stopped || reconnectTimer) return;
-    const delay = Math.min(BACKOFF_BASE_MS * 2 ** consecutiveFailures, BACKOFF_CAP_MS);
-    consecutiveFailures += 1;
+    if (stopped || draining || reconnectTimer) return;
+    const busy = refusal === 'busy';
+    const backoff = Math.min(BACKOFF_BASE_MS * 2 ** (busy ? busyFailures++ : consecutiveFailures++), BACKOFF_CAP_MS);
+    const delay = busy ? relayBusyDelay(backoff) : backoff;
     setState('reconnecting');
     reconnectTimer = setTimeout(() => {
       reconnectTimer = null;
@@ -257,8 +321,8 @@ export const startRelayHost = ({ relayUrl, identity, localPort, getLocalPort, on
   };
 
   function connectControl(): void {
-    if (stopped) return;
-    setState(consecutiveFailures === 0 ? 'connecting' : 'reconnecting');
+    if (stopped || draining) return;
+    setState(consecutiveFailures === 0 && busyFailures === 0 ? 'connecting' : 'reconnecting');
 
     let socket: WebSocket;
     try {
@@ -274,6 +338,8 @@ export const startRelayHost = ({ relayUrl, identity, localPort, getLocalPort, on
     // A quiet window beyond interval+grace means the connection silently died —
     // terminate so the close handler reconnects and re-registers at the relay.
     let lastAliveAt = Date.now();
+    let challenged = false;
+    const registrationTimer = setTimeout(() => socket.terminate(), DATA_SOCKET_OPEN_TIMEOUT_MS).unref();
     const pingTimer = setInterval(() => {
       if (controlSocket !== socket || socket.readyState !== WebSocket.OPEN) return;
       if (Date.now() - lastAliveAt > CONTROL_PING_INTERVAL_MS + CONTROL_PONG_GRACE_MS) {
@@ -303,17 +369,44 @@ export const startRelayHost = ({ relayUrl, identity, localPort, getLocalPort, on
     socket.on('message', (data, isBinary) => {
       if (controlSocket !== socket || isBinary) return;
       lastAliveAt = Date.now();
-      handleControlMessage(data.toString('utf8'));
+      const raw = data.toString('utf8');
+      if (!challenged) {
+        try {
+          const message = JSON.parse(raw) as { type?: string; nonce?: unknown };
+          if (message.type === 'challenge' && answerChallenge(socket, 'host-control', message.nonce)) {
+            challenged = true;
+            return;
+          }
+        } catch { /* Invalid relay authentication frame. */ }
+        refusal = 'protocol';
+        socket.close(1002, 'Invalid relay authentication frame');
+        return;
+      }
+      handleControlMessage(raw);
+      if (state === 'connected') clearTimeout(registrationTimer);
     });
     socket.on('error', (error) => {
       if (controlSocket !== socket) return;
-      lastError = errorMessage(error);
+      const message = errorMessage(error);
+      if (message.endsWith(': 426')) refusal = 'protocol';
+      lastError = refusal === 'protocol' ? 'Unsupported relay node protocol' : 'Relay node connection failed';
     });
     socket.on('close', (code, reasonBuffer) => {
       clearInterval(pingTimer);
+      clearTimeout(registrationTimer);
       if (controlSocket !== socket) return;
       controlSocket = null;
       const reason = reasonBuffer ? reasonBuffer.toString('utf8') : '';
+      if (code === RelayNodeCloseCode.Capacity) {
+        refusal = 'busy';
+        lastError = 'Relay node is busy';
+      } else if (code === 4003 && reason === 'access_code') {
+        refusal = 'access_code';
+        lastError = 'Relay access code was refused';
+      } else if (refusal !== 'protocol') {
+        refusal = 'unreachable';
+        if (busyFailures) lastError = 'Relay node connection failed';
+      }
       if (!lastError && code && code !== 1000) {
         lastError = `control socket closed (${code}${reason ? `: ${reason}` : ''})`;
       }
@@ -358,16 +451,33 @@ export const startRelayHost = ({ relayUrl, identity, localPort, getLocalPort, on
     setState('disabled');
   };
 
+  function retryRegistration() {
+    if (stopped || draining || state === 'connected') return;
+    clearTimeout(reconnectTimer ?? undefined);
+    reconnectTimer = null;
+    consecutiveFailures = 0;
+    busyFailures = 0;
+    lastError = null;
+    refusal = undefined;
+    const socket = controlSocket;
+    controlSocket = null;
+    socket?.terminate();
+    connectControl();
+  }
+
   connectControl();
 
   return {
     stop,
+    drain,
+    retryRegistration,
+    isDraining: () => draining,
     hasConnection: (id: string) => dataSockets.has(id),
     revokeClient: (id: string) => {
       for (const [connectionId, entry] of dataSockets) {
         if (entry.clientId === id) teardownDataSocket(connectionId, 1008, 'Device authorization revoked');
       }
     },
-    getStatus: () => ({ state, lastError, connectedClients: dataSockets.size }),
+    getStatus: status,
   };
 };

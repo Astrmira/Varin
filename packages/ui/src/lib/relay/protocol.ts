@@ -60,6 +60,7 @@ export const isTunnelFrameType = (value: number): value is TunnelFrameTypeValue 
 export interface TunnelHttpRequestPayload {
   responseWindow?: number;
   requestFlowControl?: boolean;
+  acceptGzip?: boolean;
   method: string;
   path: string;
   query: string;
@@ -70,6 +71,7 @@ export interface TunnelHttpRequestPayload {
 
 export interface TunnelHttpResponsePayload {
   flowControl?: boolean;
+  bodyEncoding?: 'gzip';
   status: number;
   headers: Record<string, string>;
 }

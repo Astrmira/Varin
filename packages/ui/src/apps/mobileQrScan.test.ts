@@ -2,7 +2,7 @@ import { afterEach, describe, expect, test, vi } from 'vitest';
 
 import { encodePairingConnectionPayload, buildPairingConnectionPayload } from '@/lib/connectionPayload';
 
-import { parseConnectionPayload, scanConnectionQr } from './mobileQrScan';
+import { focusConnectionCamera, parseConnectionPayload, scanConnectionImage, scanConnectionQr } from './mobileQrScan';
 
 const hostEncPubJwk = { kty: 'EC', crv: 'P-256', x: 'eHhY', y: 'eVlZ' } as const;
 
@@ -84,6 +84,7 @@ describe('scanConnectionQr', () => {
     });
 
     expect(await scanConnectionQr()).toEqual({ status: 'ok', url: 'https://varin.example' });
+    expect(plugin.startScan).toHaveBeenCalledWith({ formats: ['QR_CODE'], resolution: 2 });
     expect(oneShotScanCalls).toBe(0);
     expect(stopCalls).toBe(1);
     expect(removeCalls).toBe(2);
@@ -133,5 +134,67 @@ describe('scanConnectionQr', () => {
     expect(await scanConnectionQr()).toEqual({ status: 'unsupported' });
     expect(plugin.requestPermissions).not.toHaveBeenCalled();
     expect(plugin.startScan).not.toHaveBeenCalled();
+  });
+
+  test('forwards focus only while the preview owns the camera', async () => {
+    const listeners = new Map<string, (event: { barcodes?: Array<{ rawValue?: string }> }) => void>();
+    let showPreview!: () => void;
+    const preview = new Promise<void>(resolve => { showPreview = resolve; });
+    const focusAt = vi.fn(async () => ({ focused: true }));
+    Object.defineProperty(globalThis, 'window', {
+      configurable: true,
+      value: { Capacitor: { Plugins: { BarcodeScanner: {
+        focusAt, startScan: async () => {}, stopScan: async () => {},
+        addListener: (name: string, listener: (event: { barcodes?: Array<{ rawValue?: string }> }) => void) => {
+          listeners.set(name, listener);
+          return { remove: () => { listeners.delete(name); } };
+        },
+      } } } },
+    });
+    const scan = scanConnectionQr({ onPreview: showPreview });
+    await preview;
+    expect(await focusConnectionCamera(0.3, 0.6)).toBe(true);
+    expect(focusAt).toHaveBeenCalledWith({ x: 0.3, y: 0.6 });
+    listeners.get('barcodesScanned')?.({ barcodes: [{ rawValue: 'https://varin.example' }] });
+    await scan;
+    expect(await focusConnectionCamera(0.5, 0.5)).toBe(false);
+    expect(focusAt).toHaveBeenCalledOnce();
+  });
+});
+
+describe('scanConnectionImage', () => {
+  afterEach(() => { vi.unstubAllGlobals(); vi.restoreAllMocks(); });
+
+  const pairing = (expiresAt?: string) => encodePairingConnectionPayload(buildPairingConnectionPayload({
+    pairingId: 'fixture', secret: 'one-time', expiresAt,
+    candidates: [{ type: 'lan', url: 'http://192.0.2.25:57123' }],
+  }));
+
+  test.each([
+    { status: 'not-found' },
+    { status: 'invalid' },
+    { status: 'ok' },
+    { status: 'pairing' },
+    { status: 'expired' },
+  ])('uses native decoding and returns $status for a selected picture', async ({ status }) => {
+    const values = status === 'not-found' ? [] : ['unrelated QR'];
+    if (status === 'ok' || status === 'pairing' || status === 'expired') values.push('https://unrelated.example');
+    if (status === 'pairing') values.push(pairing());
+    if (status === 'expired') {
+      const now = Date.now();
+      values.push(pairing(new Date(now + 60_000).toISOString()));
+      vi.spyOn(Date, 'now').mockReturnValue(now + 120_000);
+    }
+    const readBarcodesFromImageData = vi.fn(async () => ({ barcodes: values.map(rawValue => ({ rawValue })) }));
+    vi.stubGlobal('window', { Capacitor: { Plugins: { BarcodeScanner: {
+      readBarcodesFromImageData, startScan: vi.fn(), stopScan: vi.fn(), addListener: vi.fn(),
+    } } } });
+    vi.stubGlobal('FileReader', class {
+      result = 'data:image/jpeg;base64,cGhvdG8=';
+      onload?: () => void;
+      readAsDataURL() { this.onload?.(); }
+    });
+    expect(await scanConnectionImage(new File(['photo'], 'photo.jpg'))).toMatchObject({ status });
+    expect(readBarcodesFromImageData).toHaveBeenCalledWith({ data: 'cGhvdG8=', formats: ['QR_CODE'] });
   });
 });

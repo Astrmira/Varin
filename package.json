@@ -1,6 +1,6 @@
 {
   "name": "varin-monorepo",
-  "version": "0.9.58",
+  "version": "0.9.60",
   "description": "The open-source agent harness, ready out of the box: tools, context, durable execution, permissions and recovery for code, research and office work.",
   "private": true,
   "type": "module",
@@ -148,7 +148,7 @@
     "body-parser": "2.4.0",
     "browserslist": "4.28.7",
     "builder-util-runtime": "9.7.0",
-    "cross-spawn": "7.1.0",
+    "cross-spawn": "7.1.1",
     "dompurify": "3.5.0",
     "esbuild": "0.28.2",
     "fast-uri": "3.1.9",
@@ -198,10 +198,10 @@
     "babel-plugin-react-compiler": "^1.0.0",
     "cors": "^2.8.6",
     "cross-env": "^10.1.0",
-    "eslint": "^10.15.0",
+    "eslint": "^10.16.0",
     "eslint-plugin-react-hooks": "^7.1.1",
     "eslint-plugin-react-refresh": "^0.5.8",
-    "globals": "^17.14.0",
+    "globals": "^17.15.0",
     "node-addon-api": "7.1.1",
     "nodemon": "^3.1.14",
     "sharp": "^0.35.5",
@@ -215,6 +215,7 @@
     "vitest": "^5.1.2"
   },
   "patchedDependencies": {
+    "@capacitor-mlkit/barcode-scanning@8.2.2": "bun-patches/@capacitor-mlkit%2Fbarcode-scanning@8.2.2.patch",
     "node-gyp@12.4.0": "bun-patches/node-gyp@12.4.0.patch",
     "picomatch@4.0.7": "bun-patches/picomatch@4.0.7.patch",
     "ghostty-web@0.4.0": "bun-patches/ghostty-web+0.4.0.patch",

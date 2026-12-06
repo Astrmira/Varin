@@ -2,6 +2,8 @@ import { hasDesktopInvoke, invokeDesktop } from '@/lib/desktop';
 import { raceConnectionProbes } from './connection-race';
 import { hostConnectionRequest } from './hostConnections';
 import { createRelayTunnelClient } from '@/lib/relay/tunnel-client';
+import { probeRelayRoutes } from '@/lib/relay/route-probes';
+import { readRelayRouteMetadata } from '@varin/application-client/relay-directory';
 import { parsePairingConnectionPayload, type PairingEndpointCandidate } from '@/lib/connectionPayload';
 import { getRuntimeApiBaseUrl, getRuntimeKey } from '@varin/application-client';
 import type {
@@ -56,13 +58,14 @@ const sanitizeRequestHeaders = (headers: unknown): Record<string, string> | unde
 /** Display-only pseudo-URL for a relay host (never fetched). */
 export const relayHostDisplayUrl = (serverId: string): string => `relay://${serverId}`;
 
-const parseHostRelay = (value: unknown): DesktopHostRelay | null => {
+export const parseHostRelay = (value: unknown): DesktopHostRelay | null => {
   if (!isRecord(value)) return null;
   const relayUrl = readString(value, 'relayUrl') || readString(value, 'relay_url');
   const serverId = readString(value, 'serverId') || readString(value, 'server_id');
   const jwk = value.hostEncPubJwk ?? value.host_enc_pub_jwk;
   if (!relayUrl || !serverId || !isRecord(jwk)) return null;
-  return { relayUrl, serverId, hostEncPubJwk: jwk as JsonWebKey, ...(value.relayKind === 'official' ? { relayKind: 'official' as const } : {}) };
+  return { relayUrl, serverId, hostEncPubJwk: jwk as JsonWebKey, ...readRelayRouteMetadata(value),
+    ...(value.relayKind === 'official' ? { relayKind: 'official' as const } : {}) };
 };
 
 const desktopPlatformName = (): string | undefined => {
@@ -96,14 +99,15 @@ export const importDesktopHostPairing = async (
       ...(installId ? { dedupeKey: `desktop:${installId}` } : {}),
     }),
   };
-  const readToken = async (response: Response): Promise<string | null> => {
+  const readDevice = async (response: Response): Promise<{ token: string; principalId?: string } | null> => {
     if (!response.ok) return null;
-    const body = (await response.json().catch(() => null)) as { clientToken?: unknown } | null;
+    const body = (await response.json().catch(() => null)) as { clientToken?: unknown; client?: { principalId?: unknown } } | null;
     const token = typeof body?.clientToken === 'string' ? body.clientToken.trim() : '';
-    return token || null;
+    return token ? { token, ...(typeof body?.client?.principalId === 'string' ? { principalId: body.client.principalId } : {}) } : null;
   };
 
   type Candidate = { directUrl: string } | { relay: DesktopHostRelay; tunnel: ReturnType<typeof createRelayTunnelClient> };
+  const relays = payload.candidates.flatMap(candidate => candidate.type === 'relay' ? [candidate] : []);
   const winner = await raceConnectionProbes<Candidate>(
     payload.candidates.flatMap(candidate => {
       if (candidate.type === 'relay') return [];
@@ -117,48 +121,40 @@ export const importDesktopHostPairing = async (
         return identity && (!payload.serverId || identity.serverId === payload.serverId) ? { directUrl } : null;
       } }];
     }),
-    payload.candidates.flatMap(candidate => {
-      if (candidate.type !== 'relay' || (payload.serverId && candidate.serverId !== payload.serverId)) return [];
-      const relay = { relayUrl: candidate.relayUrl, serverId: candidate.serverId, hostEncPubJwk: candidate.hostEncPubJwk, relayKind: candidate.relayKind };
-      return [{
-        async run(signal: AbortSignal) {
-          const tunnel = createRelayTunnelClient({ ...relay, ...(candidate.grant ? { grant: candidate.grant } : {}) });
-          const close = () => tunnel.close();
-          const deadline = AbortSignal.any([signal, AbortSignal.timeout(15_000)]);
-          deadline.addEventListener('abort', close, { once: true });
-          let ready = false;
-          try {
-            const health = await tunnel.fetch('/health');
-            ready = health.ok && !deadline.aborted;
-            return ready ? { relay, tunnel } : null;
-          } finally {
-            deadline.removeEventListener('abort', close);
-            if (!ready) close();
-          }
-        },
-        release(connection: Candidate) { if ('tunnel' in connection) connection.tunnel.close(); },
-      }];
-    }),
+    relays.length ? [{
+      run: signal => probeRelayRoutes(relays, payload.serverId, signal, async (candidate, attempt) => {
+        const relay = parseHostRelay(candidate)!;
+        const tunnel = createRelayTunnelClient({ ...relay, ...(candidate.grant ? { grant: candidate.grant } : {}) });
+        const deadline = AbortSignal.any([attempt, AbortSignal.timeout(15_000)]);
+        let ready = false;
+        try {
+          const health = await tunnel.fetch('/health', { signal: deadline });
+          ready = health.ok && !deadline.aborted && !tunnel.getStatus().draining;
+          return ready ? { relay, tunnel } : null;
+        } finally {
+          if (!ready) tunnel.close();
+        }
+      }, connection => connection.tunnel.close()),
+      release(connection) { if ('tunnel' in connection) connection.tunnel.close(); },
+    }] : [],
   );
   if (!winner) throw new Error('pairing-redeem-failed');
-  let token: string | null;
+  let device: Awaited<ReturnType<typeof readDevice>>;
   try {
     const init = { ...redeemInit, signal: AbortSignal.timeout(15_000) };
-    token = 'directUrl' in winner
-      ? await readToken(await fetch(`${winner.directUrl}/api/client-auth/pairing/redeem`, init))
-      : await readToken(await winner.tunnel.fetch('/api/client-auth/pairing/redeem', init));
+    device = 'directUrl' in winner
+      ? await readDevice(await fetch(`${winner.directUrl}/api/client-auth/pairing/redeem`, init))
+      : await readDevice(await winner.tunnel.fetch('/api/client-auth/pairing/redeem', init));
   } finally {
     if ('tunnel' in winner) winner.tunnel.close();
   }
-  if (!token) throw new Error('pairing-redeem-failed');
-  const redeemed = 'directUrl' in winner ? { directUrl: winner.directUrl, token } : { relay: winner.relay, token };
+  if (!device) throw new Error('pairing-redeem-failed');
+  const redeemed = 'directUrl' in winner ? { directUrl: winner.directUrl } : { relay: winner.relay };
 
   const relayCandidate = payload.candidates.find(
     (candidate): candidate is Extract<PairingEndpointCandidate, { type: 'relay' }> => candidate.type === 'relay',
   );
-  const relay = redeemed.relay || (relayCandidate
-    ? { relayUrl: relayCandidate.relayUrl, serverId: relayCandidate.serverId, hostEncPubJwk: relayCandidate.hostEncPubJwk, relayKind: relayCandidate.relayKind }
-    : undefined);
+  const relay = redeemed.relay ?? parseHostRelay(relayCandidate);
   const firstDirectUrl = payload.candidates
     .filter((candidate): candidate is Extract<PairingEndpointCandidate, { type: 'lan' | 'tunnel' }> => candidate.type !== 'relay')
     .map((candidate) => normalizeHostUrl(candidate.url))
@@ -167,9 +163,9 @@ export const importDesktopHostPairing = async (
   const url = directUrl || (relay ? relayHostDisplayUrl(relay.serverId) : null);
   if (!url) throw new Error('pairing-missing-transport');
 
-  const existing = hosts.find((host) => (
-    relay ? host.relay?.serverId === relay.serverId : (!host.relay && normalizeHostUrl(host.apiUrl || host.url) === url)
-  ));
+  const serverId = payload.serverId ?? relay?.serverId;
+  const existing = hosts.find(host => host.principalId === device.principalId
+    && (serverId ? (host.serverId ?? host.relay?.serverId) === serverId : !host.relay && normalizeHostUrl(host.apiUrl || host.url) === url));
   const hostId = existing?.id || (typeof crypto !== 'undefined' && typeof crypto.randomUUID === 'function'
     ? crypto.randomUUID()
     : `host-${Date.now()}-${Math.random().toString(16).slice(2)}`);
@@ -179,8 +175,11 @@ export const importDesktopHostPairing = async (
     label: payload.label || existing?.label || redactSensitiveUrl(url),
     url,
     apiUrl: directUrl,
-    clientToken: redeemed.token,
-    ...(relay ? { relay } : {}),
+    clientToken: device.token,
+    ...(payload.serverId ? { serverId: payload.serverId } : {}),
+    ...(device.principalId ? { principalId: device.principalId } : {}),
+    ...(relay && { relay }),
+    ...(relays.length > 1 && { relayRoutes: relays.map(parseHostRelay).filter((route): route is DesktopHostRelay => Boolean(route)) }),
   };
   return {
     hostId,
@@ -314,8 +313,12 @@ const parseHost = (value: unknown): DesktopHost | null => {
   const url = readString(value, 'url');
   const apiUrl = readString(value, 'apiUrl') || readString(value, 'api_url');
   const clientToken = readString(value, 'clientToken') || readString(value, 'client_token');
+  const serverId = readString(value, 'serverId');
+  const principalId = readString(value, 'principalId');
   const requestHeaders = sanitizeRequestHeaders(value.requestHeaders);
   const relay = parseHostRelay(value.relay);
+  const relayRoutes = Array.isArray(value.relayRoutes) ? value.relayRoutes.map(parseHostRelay)
+    .filter((route): route is DesktopHostRelay => Boolean(route)) : [];
   if (!id || !label || !url) return null;
   return {
     id,
@@ -323,8 +326,10 @@ const parseHost = (value: unknown): DesktopHost | null => {
     url,
     ...(apiUrl ? { apiUrl } : {}),
     ...(clientToken ? { clientToken } : {}),
+    ...(serverId ? { serverId } : {}),
+    ...(principalId ? { principalId } : {}),
     ...(requestHeaders ? { requestHeaders } : {}),
-    ...(relay ? { relay } : {}),
+    ...(relay ? { relay } : {}), ...(relayRoutes.length && { relayRoutes }),
   };
 };
 
@@ -478,7 +483,8 @@ const fetchRelayProbe = async (
   const controller = new AbortController();
   const timer = window.setTimeout(() => controller.abort(), RELAY_PROBE_TIMEOUT_MS);
   try {
-    return await tunnel.fetch(path, { ...init, signal: controller.signal });
+    return await tunnel.fetch(path, { ...init,
+      signal: init?.signal ? AbortSignal.any([controller.signal, init.signal]) : controller.signal });
   } finally {
     window.clearTimeout(timer);
   }
@@ -497,36 +503,39 @@ export const probeRelayDesktopHost = async (
   // With `keepTunnel`, an 'ok' probe RETURNS its live tunnel (the caller owns
   // it — typically adopting it as the runtime tunnel, skipping a second
   // WebSocket connect + E2EE handshake); every other outcome closes it.
-  options?: { keepTunnel?: boolean; clientToken?: string | null; requestHeaders?: Record<string, string> | null },
-): Promise<HostProbeResult & { tunnel?: ReturnType<typeof createRelayTunnelClient> }> => {
-  const tunnel = createRelayTunnelClient({
-    relayUrl: relay.relayUrl,
-    serverId: relay.serverId,
-    hostEncPubJwk: relay.hostEncPubJwk,
-  });
-  const startedAt = Date.now();
-  let keep = false;
-  try {
-    const response = await fetchRelayProbe(tunnel, '/health');
-    if (!response.ok) return { status: 'unreachable', latencyMs: 0 };
-    const headers = new Headers({ Accept: 'application/json' });
-    for (const [name, value] of Object.entries(options?.requestHeaders || {})) {
-      if (name.toLowerCase() !== 'authorization') headers.set(name, value);
+  options?: { routes?: DesktopHostRelay[] | undefined; keepTunnel?: boolean; clientToken?: string | null; requestHeaders?: Record<string, string> | null },
+): Promise<HostProbeResult & { tunnel?: ReturnType<typeof createRelayTunnelClient>; relay?: DesktopHostRelay }> => {
+  let auth: HostProbeResult | undefined;
+  const result = await probeRelayRoutes([...(options?.routes ?? []), relay].filter(route => route.serverId === relay.serverId
+    && route.hostEncPubJwk.x === relay.hostEncPubJwk.x && route.hostEncPubJwk.y === relay.hostEncPubJwk.y), relay.serverId, AbortSignal.timeout(3 * RELAY_PROBE_TIMEOUT_MS), async (route, signal) => {
+    const tunnel = createRelayTunnelClient(route);
+    const startedAt = Date.now();
+    let keep = false;
+    try {
+      const response = await fetchRelayProbe(tunnel, '/health', { signal });
+      if (!response.ok) return null;
+      const headers = new Headers({ Accept: 'application/json' });
+      for (const [name, value] of Object.entries(options?.requestHeaders || {})) {
+        if (name.toLowerCase() !== 'authorization') headers.set(name, value);
+      }
+      const clientToken = options?.clientToken?.trim();
+      if (clientToken) headers.set('Authorization', `Bearer ${clientToken}`);
+      const session = await fetchRelayProbe(tunnel, '/auth/session', { headers, signal });
+      const status = session.ok ? await session.json().catch(() => null) as { authenticated?: boolean } | null : null;
+      if (session.status === 401 || session.status === 403 || status?.authenticated === false) {
+        auth = { status: 'auth', latencyMs: Math.max(0, Date.now() - startedAt) };
+        return null;
+      }
+      if (!session.ok || signal.aborted || tunnel.getStatus().draining) return null;
+      keep = options?.keepTunnel === true;
+      return { status: 'ok' as const, latencyMs: Math.max(0, Date.now() - startedAt), relay: route, ...(keep ? { tunnel } : {}) };
+    } catch {
+      return null;
+    } finally {
+      if (!keep) tunnel.close();
     }
-    const clientToken = options?.clientToken?.trim();
-    if (clientToken) headers.set('Authorization', `Bearer ${clientToken}`);
-    const sessionResponse = await fetchRelayProbe(tunnel, '/auth/session', { headers });
-    if (sessionResponse.status === 401 || sessionResponse.status === 403) {
-      return { status: 'auth', latencyMs: Math.max(0, Date.now() - startedAt) };
-    }
-    if (!sessionResponse.ok) return { status: 'unreachable', latencyMs: 0 };
-    keep = options?.keepTunnel === true;
-    return { status: 'ok', latencyMs: Math.max(0, Date.now() - startedAt), ...(keep ? { tunnel } : {}) };
-  } catch {
-    return { status: 'unreachable', latencyMs: 0 };
-  } finally {
-    if (!keep) tunnel.close();
-  }
+  }, winner => winner.tunnel?.close());
+  return result ?? auth ?? { status: 'unreachable', latencyMs: 0 };
 };
 
 export const desktopHostProbe = async (url: string, options?: { clientToken?: string | null; requestHeaders?: Record<string, string> | null; expectedServerId?: string | null }): Promise<HostProbeResult> => {

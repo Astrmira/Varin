@@ -162,7 +162,7 @@ describe('Bot routes without a network listener', () => {
 it('opens and corrects the same shared row from a Bot receipt and global Settings', async () => {
   const row = { id: 1, content: '7 copies', trigger: 'handouts', status: 'accepted', createdAt: 1 };
   const user = { scope: 'user', ownerId: null };
-  const memory = { list: vi.fn(async owner => owner.scope === 'user' ? [row] : []),
+  const memory = { list: vi.fn(async owner => owner.scope === 'user' ? [row] : []), conflicts: async () => [],
     get: vi.fn(async () => ({ item: row })), correct: vi.fn(async () => {}) };
   const f = fixture(memory as unknown as Parameters<typeof registerBotRoutes>[1]['memory']);
   const { body } = await f.call('GET', '/api/harness/bots/bot/memory?scope=user');

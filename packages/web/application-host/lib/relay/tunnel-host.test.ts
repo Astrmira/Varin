@@ -1,6 +1,7 @@
 import { describe, expect, test } from 'vitest';
 import http from 'node:http';
 import type { AddressInfo } from 'node:net';
+import { gunzipSync } from 'node:zlib';
 
 import { createTunnelHost } from './tunnel-host.js';
 import {
@@ -76,6 +77,27 @@ const firstRequest = (loopback: LoopbackServer) => {
 };
 
 describe('relay request body integrity', () => {
+  test('compresses a negotiated JSON response and leaves legacy clients and observations on ordinary frames', async () => {
+    const value = { text: 'Retained conversation body\n'.repeat(400) };
+    const event = 'data: update\n\n';
+    const { host, loopback, sentFrames } = await createHarness({ handleRequest: async ({ path }) =>
+      path.endsWith('observe') ? new Response(event, { headers: { 'Content-Type': 'text/event-stream' } }) : Response.json(value) });
+    try {
+      const cases = [
+        { id: 1, path: '/api/threads/snapshot', acceptGzip: true },
+        { id: 3, path: '/api/threads/snapshot' },
+        { id: 5, path: '/api/threads/observe', acceptGzip: true },
+      ];
+      for (const { id, path, acceptGzip } of cases) {
+        await host.handleFrame(encodeTunnelFrame(TunnelFrameType.HttpRequest, id, encodeJsonPayload({ method: 'GET', path, query: '', headers: {}, acceptGzip })));
+      }
+      expect(await waitFor(() => sentFrames.filter(frame => frame.frameType === TunnelFrameType.StreamEnd).length === cases.length)).toBe(true);
+      const body = (id: number) => Buffer.concat(sentFrames.filter(frame => frame.streamId === id && frame.frameType === TunnelFrameType.HttpBody).map(frame => frame.payload));
+      expect(body(1).length).toBeLessThan(body(3).length / 2);
+      expect(gunzipSync(body(1))).toEqual(body(3));
+      expect(body(5).toString()).toBe(event);
+    } finally { host.close(); await loopback.stop(); }
+  });
   test('streams up to the receive window and resumes with credit without blocking another request', async () => {
     const { host, loopback, sentFrames } = await createHarness();
     try {

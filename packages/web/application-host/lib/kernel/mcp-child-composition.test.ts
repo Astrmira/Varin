@@ -14,6 +14,7 @@ const sdk = vi.hoisted(() => {
     tools = [{ name: 'read', inputSchema: { type: 'object' } }];
     resources = []; resourceTemplates = []; timeoutMs = 1000;
     constructor(readonly options: { entry: Entry; cwd: string }) {}
+    get entry() { return this.options.entry; }
     get name() { return this.options.entry.name; }
     readonly client = {
       protocolVersion: '2025-11-25', serverCapabilities: { tools: {}, resources: {} },

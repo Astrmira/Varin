@@ -24,7 +24,7 @@ impl Catalog {
         history_limit: u32,
         after_head_id: Option<&str>,
     ) -> Result<Value> {
-        self.thread_view_cancellable(thread_id, branch_id, history_limit, after_head_id, &|| {
+        self.thread_view_cancellable(thread_id, branch_id, history_limit, after_head_id, false, &|| {
             false
         })
     }
@@ -37,11 +37,12 @@ impl Catalog {
         branch_id: &str,
         history_limit: u32,
         after_head_id: Option<&str>,
+        refresh_history_presentations: bool,
         cancelled: &dyn Fn() -> bool,
     ) -> Result<Value> {
         let _publication = self.content.begin_read();
         let transaction = self.db.is_autocommit().then(|| self.db.unchecked_transaction()).transpose()?;
-        let result = self.thread_view_in_snapshot(thread_id, branch_id, history_limit, after_head_id, cancelled);
+        let result = self.thread_view_in_snapshot(thread_id, branch_id, history_limit, after_head_id, refresh_history_presentations, cancelled);
         if let Some(transaction) = transaction {
             transaction.rollback()?;
             self.assert_read_epoch()?;
@@ -55,6 +56,7 @@ impl Catalog {
         branch_id: &str,
         history_limit: u32,
         after_head_id: Option<&str>,
+        refresh_history_presentations: bool,
         cancelled: &dyn Fn() -> bool,
     ) -> Result<Value> {
         let check = || {
@@ -114,6 +116,7 @@ impl Catalog {
         });
         let start = delta_start.unwrap_or(0);
         let mut requests = BTreeSet::new();
+        let mut retained_requests = Vec::new();
         let mut references = BTreeMap::<String, bool>::new();
         let mut bodies = Vec::with_capacity(history.len() - start);
         for (i, item) in history.into_iter().enumerate() {
@@ -122,10 +125,17 @@ impl Catalog {
             if let Some((id, observer)) = index.operation {
                 references.insert(id, observer);
             }
-            if i >= start {
-                if item.source == HistorySource::Assistant {
-                    requests.extend(index.request);
+            if item.source == HistorySource::Assistant {
+                if let Some(request) = index.request {
+                    if i >= start || refresh_history_presentations {
+                        if i < start {
+                            retained_requests.push((item.id.clone(), request.clone()));
+                        }
+                        requests.insert(request);
+                    }
                 }
+            }
+            if i >= start {
                 bodies.push(loaded.map_or_else(
                     || self.content.load_stored_history_item(item, cancelled), Ok,
                 )?);
@@ -136,6 +146,10 @@ impl Catalog {
             .load(cancelled)?
             .into_iter()
             .map(|view| (view.request_id.clone(), view))
+            .collect::<BTreeMap<_, _>>();
+        let history_presentations = retained_requests
+            .into_iter()
+            .filter_map(|(item, request)| presentations.get(&request).map(|view| (item, view)))
             .collect::<BTreeMap<_, _>>();
         let mut operations = self
             .active_thread_operations(thread_id, Some(branch_id))?
@@ -371,7 +385,7 @@ impl Catalog {
         check()?;
         Ok(
             json!({"identity":{"runtime":"agent","threadId":thread_id,"branchId":branch_id},
-            "eventCursor":event_cursor,"thread":thread,"history":history,"historyPage":history_page,
+            "eventCursor":event_cursor,"thread":thread,"history":history,"historyPage":history_page,"historyPresentations":history_presentations,
             "inputs":inputs,"operations":operations,
             "context":{"checkpoint":checkpoint,"jobs":jobs},"followups":followups,"goals":goals,
             "children":children,"childExecutions":child_executions,"childDirectory":directory,"childActivity":child_activity,
@@ -510,7 +524,7 @@ mod tests {
         })));
         let mut reader = db.read_view().unwrap();
         let result = reader.read_snapshot::<_, RuntimeError>(|catalog| {
-            catalog.thread_view_cancellable("thread", "main", 20, None, &|| {
+            catalog.thread_view_cancellable("thread", "main", 20, None, false, &|| {
                 cancelled.load(Ordering::Acquire)
             })
         });
@@ -524,14 +538,14 @@ mod tests {
         cancelled.store(false, Ordering::Release);
         let view = reader
             .read_snapshot::<_, RuntimeError>(|catalog| {
-                catalog.thread_view_cancellable("thread", "main", 20, None, &|| {
+                catalog.thread_view_cancellable("thread", "main", 20, None, false, &|| {
                     cancelled.load(Ordering::Acquire)
                 })
             })
             .unwrap();
         assert_eq!(view["history"].as_array().unwrap().len(), 2);
         assert!(matches!(
-            reader.thread_view_cancellable("missing", "missing", 20, None, &|| true),
+            reader.thread_view_cancellable("missing", "missing", 20, None, false, &|| true),
             Err(RuntimeError::DispatchCancelled)
         ));
         assert!(reader.db.is_autocommit());
@@ -584,13 +598,17 @@ mod tests {
         assert_eq!(view["historyPage"]["head"], head);
         assert_eq!(view["operations"][0]["id"], operation.id);
         let before = head.clone();
+        db.prepare_model_step("request", &receipt.run_id, db.epoch(), json!({"view":{
+            "origin":{"kind":"auxiliary_inference","operation_id":"active-tool","parent_operation_id":"active-tool","purpose":"fixture"},
+            "binding":{"provider_family":"openai","model":"fixture"}
+        }})).unwrap();
         head = db
             .append_history(
                 &receipt.run_id,
                 db.epoch(),
                 Some(&head),
                 HistorySource::Assistant,
-                json!({"text":"new response"}),
+                json!({"id":"model-item:7:request:answer","text":"new response"}),
                 None,
             )
             .unwrap()
@@ -610,6 +628,15 @@ mod tests {
             db.thread_view("thread", "main", 20, Some(&head)).unwrap()["history"],
             json!([])
         );
+        assert_eq!(reads.swap(0, Ordering::Relaxed), 0);
+        db.settle_model_step("request", db.epoch(), ModelStepState::Completed, vec![],
+            Some(json!({"measurement":"actual","output_tokens":16}))).unwrap();
+        let refreshed = db
+            .thread_view_cancellable("thread", "main", 20, Some(&head), true, &|| false)
+            .unwrap();
+        assert_eq!(refreshed["history"], json!([]));
+        assert_eq!(refreshed["historyPresentations"][&head]["requestId"], "request");
+        assert_eq!(refreshed["historyPresentations"][&head]["usage"]["outputTokens"], 16);
         assert_eq!(reads.swap(0, Ordering::Relaxed), 0);
         // A pre-index body is still readable and scanned once, then cached without rewriting it.
         db.db

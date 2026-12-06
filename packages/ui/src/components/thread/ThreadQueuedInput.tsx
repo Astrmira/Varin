@@ -19,7 +19,7 @@ import { Icon } from '@/components/icon/Icon';
 
 /** The edit draft retains its original revision even if the Catalog changes or delivers it. */
 export function ThreadInputQueue({ api, identity, inputs, pending, onSave, onCancel, onSendNow, reportDelivery = false }: {
-  api: Pick<ThreadsAPI, 'mediaRead'> & Partial<Pick<ThreadsAPI, 'attachments'>>; identity: ThreadIdentity; inputs: QueuedInput[]; pending: boolean;
+  api: Pick<ThreadsAPI, 'mediaRead' | 'mediaContent'> & Partial<Pick<ThreadsAPI, 'attachments'>>; identity: ThreadIdentity; inputs: QueuedInput[]; pending: boolean;
   onSave(input: QueuedInput, text: string, images?: ImageAttachment[], quotes?: ContentReferenceInput): Promise<boolean>;
   onCancel(input: QueuedInput): Promise<void>;
   onSendNow?(input: QueuedInput): Promise<void>;

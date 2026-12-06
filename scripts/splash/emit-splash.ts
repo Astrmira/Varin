@@ -59,7 +59,7 @@ const groundScript = splashGroundScript(INITIAL_SPLASH_IDS.ground);
 
 patch('packages/web/index.html', 'css', splashPlaneCss(VARIN_SPLASH_COLORS, { withMark: true }).trim());
 patch('packages/web/index.html', 'mark', splashCubeMarkup());
-patch('packages/web/index.html', 'js', groundScript);
+patch('packages/web/index.html', 'js', splashGroundScript(INITIAL_SPLASH_IDS.ground, VARIN_SPLASH_COLORS, { fitOnTouch: true }));
 
 // Same palette, no cube. The mark's ink goes unused rather than being a separate palette, because
 // `withMark: false` emits no rule that could use it.

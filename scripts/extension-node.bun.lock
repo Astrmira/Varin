@@ -41,7 +41,7 @@
     },
     "packages/web": {
       "name": "@varin/web",
-      "version": "0.9.58",
+      "version": "0.9.60",
       "dependencies": {
         "@varin/extension-contract": "workspace:*",
         "@varin/extension-host": "workspace:*",
@@ -73,7 +73,7 @@
     "body-parser": "2.4.0",
     "browserslist": "4.28.7",
     "builder-util-runtime": "9.7.0",
-    "cross-spawn": "7.1.0",
+    "cross-spawn": "7.1.1",
     "dompurify": "3.5.0",
     "esbuild": "0.28.2",
     "fast-uri": "3.1.9",

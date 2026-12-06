@@ -1031,7 +1031,7 @@ export const createUiAuth = ({
     if (!principalId) {
       await recordFailedAttempt(req);
       clearSessionCookie(req, res);
-      res.status(401).json({ error: 'Invalid credentials' });
+      res.status(401).json({ error: 'Invalid credentials', code: 'invalid_credentials' });
       return;
     }
 

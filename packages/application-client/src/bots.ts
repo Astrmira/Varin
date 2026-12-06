@@ -152,6 +152,27 @@ export interface BotPresence {
 }
 
 export type BotMemoryOwner = 'bot' | 'user' | { threadId: string };
+export interface BotConversationMemorySettings { recallShared: boolean; writeShared: boolean }
+export interface BotMemoryParagraph { threadId: string; branchId: string; firstId: string; lastId: string }
+export type BotMemoryDecisionStatus = 'ready' | 'disabled' | 'unconfigured' | 'failed';
+export interface BotMemoryOrganizationRecord {
+  at: number;
+  paragraph: BotMemoryParagraph;
+  added: number[];
+  revised: number[];
+  merged: number[];
+  archived: number[];
+  conflicts: number[];
+  rejected: number;
+  active: number;
+  decision: BotMemoryDecisionStatus;
+}
+export interface BotMemoryReport {
+  records: BotMemoryOrganizationRecord[];
+  decision: BotMemoryDecisionStatus | null;
+  restorations?: number;
+  recall?: { rounds: number; elapsedMs: number; timeouts: number; corrections: number };
+}
 export interface BotMemoryItem {
   id: number;
   content: string;
@@ -159,16 +180,13 @@ export interface BotMemoryItem {
   createdAt: number;
   revision: string;
   sourceKind: string | null;
+  origin?: 'user' | 'model';
+  formedAt?: number;
+  revisedAt?: number;
+  paragraphs?: BotMemoryParagraph[];
   inactive?: boolean;
-  maintenanceReason?: string;
-  overview?: boolean;
+  conflict?: { at: number; paragraph: BotMemoryParagraph; proposal?: { text: string; trigger: string } };
 }
-export interface BotMemoryMaintenance {
-  key: string; status: 'pending' | 'processing' | 'prepared' | 'formed' | 'reviewed-empty' | 'failed';
-  produced?: number[]; lastError?: string; updatedAt: number;
-  maintenance?: { ids: number[]; reason: string; mode: 'automatic' | 'selection'; cancelled?: boolean };
-}
-
 /** Framework-neutral product boundary. All navigation uses the returned tagged identity. */
 export interface BotsAPI {
   appearances: import('./bot-appearance.js').BotAppearancesAPI;
@@ -194,17 +212,18 @@ export interface BotsAPI {
   sessions: {
     list(botId: string, signal?: AbortSignal): Promise<BotSession[]>;
     recent(botId: string, signal?: AbortSignal): Promise<BotRecentSession | null>;
-    create(botId: string, options?: { key?: string; organization?: import('./conversation-organization.js').ConversationOrganizationPlacement }): Promise<BotSession>;
+    create(botId: string, options?: { key?: string; organization?: import('./conversation-organization.js').ConversationOrganizationPlacement; memory?: BotConversationMemorySettings }): Promise<BotSession>;
+    memory?(botId: string, threadId: string, signal?: AbortSignal): Promise<BotConversationMemorySettings>;
+    setMemory?(botId: string, threadId: string, settings: BotConversationMemorySettings): Promise<BotConversationMemorySettings>;
   };
   memory: {
     list(botId: string, signal?: AbortSignal, includeInactive?: boolean, owner?: BotMemoryOwner): Promise<BotMemoryItem[]>;
     history(botId: string, id: number, signal?: AbortSignal, owner?: BotMemoryOwner): Promise<BotMemoryItem[]>;
     source(botId: string, id: number, signal?: AbortSignal, owner?: BotMemoryOwner): Promise<MemorySourceExcerpt[]>;
     update(botId: string, item: BotMemoryItem, action: 'correct' | 'forget' | 'archive', content?: string, owner?: BotMemoryOwner): Promise<void>;
-    organize?(botId: string, input: { ids?: number[]; reason?: string; query?: string }): Promise<BotMemoryMaintenance>;
-    maintenance?(botId: string, signal?: AbortSignal): Promise<BotMemoryMaintenance[]>;
-    cancelMaintenance?(botId: string, key: string): Promise<void>;
-    restore?(botId: string, current: BotMemoryItem, previous: BotMemoryItem, owner?: BotMemoryOwner): Promise<void>;
+    report?(botId: string, owner?: BotMemoryOwner, signal?: AbortSignal): Promise<BotMemoryReport>;
+    restore?(botId: string, current: BotMemoryItem, previous?: BotMemoryItem, owner?: BotMemoryOwner): Promise<void>;
     clearHistory?(botId: string, ids: number[], owner?: BotMemoryOwner): Promise<void>;
+    resolveConflict?(botId: string, item: BotMemoryItem, action: 'accept' | 'keep', owner?: BotMemoryOwner): Promise<void>;
   };
 }

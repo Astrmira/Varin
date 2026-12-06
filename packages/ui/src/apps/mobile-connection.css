@@ -6,6 +6,35 @@
   color: var(--foreground);
 }
 
+.mobile-workspace-splash {
+  --splash-background: var(--background);
+  --splash-stroke: var(--foreground);
+  --splash-ink-rgb: 0, 0, 0;
+  --splash-face-fill: rgba(var(--splash-ink-rgb), 0.15);
+  --splash-cell-fill: rgba(var(--splash-ink-rgb), 0.35);
+  --splash-lattice-line: rgba(var(--splash-ink-rgb), 0.22);
+  --splash-cell-pulse: #eeeeee;
+}
+.dark .mobile-workspace-splash {
+  --splash-ink-rgb: 255, 255, 255;
+  --splash-cell-pulse: #272727;
+}
+
+/* An unsupported color-mix still becomes the custom property's value and invalidates its consumers. */
+@supports (color: color-mix(in srgb, white 22%, transparent)) {
+  .mobile-workspace-splash, .dark .mobile-workspace-splash {
+    --splash-face-fill: color-mix(in srgb, var(--splash-stroke) 15%, transparent);
+    --splash-cell-fill: color-mix(in srgb, var(--splash-stroke) 35%, transparent);
+    --splash-lattice-line: color-mix(in srgb, var(--splash-stroke) 22%, transparent);
+    --splash-cell-pulse: color-mix(in srgb, var(--splash-stroke) 7%, var(--splash-background));
+  }
+}
+
+.mobile-workspace-splash .varin-splash-status {
+  width: min(32ch, calc(100% - 2.5rem));
+  overflow-wrap: anywhere;
+}
+
 .mobile-connection-page {
   position: absolute;
   inset: 0;
@@ -125,9 +154,17 @@
 :root.varin-qr-camera [data-slot="dialog-content"]:not(.mobile-pairing-dialog) { visibility: hidden; }
 :root.varin-qr-camera [data-slot="dialog-content"].mobile-pairing-dialog { background: rgb(0 0 0 / .38); }
 :root.varin-qr-camera .mobile-pairing-frame { background: transparent; }
+:root.varin-qr-camera .mobile-pairing-target { pointer-events: none; }
 :root.varin-qr-camera .mobile-pairing-target p { color: white; text-shadow: 0 1px 8px black, 0 1px 3px black; }
 :root.varin-qr-camera .mobile-pairing-tools > button { background: rgb(18 19 21 / .74); }
-.mobile-pairing-view { display: grid; place-items: center; flex: 1; padding: 12px 22px; }
+.mobile-pairing-view { position: relative; display: grid; place-items: center; flex: 1; padding: 12px 22px; }
+.mobile-pairing-focus { position: absolute; inset: 0; z-index: 1; cursor: crosshair; border-radius: 12px; touch-action: manipulation; }
+.mobile-pairing-focus-point {
+  position: absolute; width: 36px; height: 36px; translate: -50% -50%; pointer-events: none;
+  border: 2px solid white; border-radius: 10px; box-shadow: 0 0 5px rgb(0 0 0 / .65);
+  animation: mobile-pairing-focus-fade 650ms ease-out both;
+}
+@keyframes mobile-pairing-focus-fade { 0%, 55% { opacity: 1; } 100% { opacity: 0; } }
 .mobile-pairing-target, .mobile-pairing-progress { display: grid; justify-items: center; gap: 18px; text-align: center; }
 .mobile-pairing-target p, .mobile-pairing-progress p { color: var(--muted-foreground); font-size: 13px; line-height: 1.7; }
 .mobile-pairing-target p { max-width: 250px; text-wrap: balance; }

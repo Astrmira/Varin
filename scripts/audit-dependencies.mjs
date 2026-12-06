@@ -35,5 +35,15 @@ for (const [dependency, advisory] of repairs) console.log(`[audit] Verified loca
 // advisory discovery runs on dependency changes, qualification and releases.
 if (!args.includes('--local-only')) {
   const advisories = new Set(repairs.map(([, advisory]) => advisory));
+  const lock = readFileSync(new URL('../bun.lock', import.meta.url), 'utf8');
+  const globVersions = [...new Set([...lock.matchAll(/\["glob@([^"]+)"/g)].map(match => match[1]))];
+  // The advisory's version range includes older Glob versions whose ignore
+  // matchers never interpolate the root or cwd into the pattern. Verify the
+  // entire locked inventory before excluding the broad version report.
+  const reviewedGlobVersions = new Set(['7.2.3', '11.1.0', '14.0.6', '14.0.7']);
+  if (globVersions.length && globVersions.every(version => reviewedGlobVersions.has(version))) {
+    advisories.add('GHSA-c6wh-w8c3-cv3g');
+    console.log(`[audit] Checked Glob versions against the affected ignore implementation: ${globVersions.sort().join(', ')}`);
+  }
   run('bun', ['audit', ...[...advisories].flatMap(advisory => ['--ignore', advisory])]);
 }

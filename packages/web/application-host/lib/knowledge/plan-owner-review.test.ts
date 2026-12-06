@@ -188,9 +188,11 @@ describe('plan independent owner review, real TriviumDB', () => {
     }
   });
   it('precommit failure publishes neither version nor receipt; postcommit lost reply recovers both', async () => {
-    const { store } = await fixture(); const command = input(view(), 'atomic', null);
     const original = TriviumDB.prototype.commitTransaction;
-    const fault = vi.spyOn(TriviumDB.prototype, 'commitTransaction').mockImplementationOnce(() => { throw new Error('before commit'); });
+    // The persistence proxy caches native methods as they are first used.
+    const fault = vi.spyOn(TriviumDB.prototype, 'commitTransaction');
+    const { store } = await fixture(); const command = input(view(), 'atomic', null);
+    fault.mockImplementationOnce(() => { throw new Error('before commit'); });
     await expect(mutatePlan(store, command)).rejects.toThrow('before commit');
     expect(await readPlan(store, view())).toBeNull();
     expect(await store.readPlanMutation(command)).toBeNull();
@@ -382,11 +384,12 @@ describe('plan independent owner review, real TriviumDB', () => {
   });
 
   it('rejects stale selection without any commit and allows a pure reselection before mutation or capture', async () => {
+    const commit = vi.spyOn(TriviumDB.prototype, 'commitTransaction');
     const { store } = await fixture(); const v = view();
     const stale = await selectionFor(store, v);
     const p1 = await write(store, v, 'after-selection', null);
     const command = { ...input(v, 'selected-write', p1.plan!.ref), selection: stale };
-    const commit = vi.spyOn(TriviumDB.prototype, 'commitTransaction');
+    commit.mockClear();
     const noCommitStale = { code: 'conflict', message: 'Plan selection is stale' };
     await expect(store.readPlan(v, stale)).rejects.toMatchObject(noCommitStale);
     await expect(store.mutatePlan(command)).rejects.toMatchObject(noCommitStale);
@@ -396,6 +399,7 @@ describe('plan independent owner review, real TriviumDB', () => {
     const fresh = await selectionFor(store, v);
     const applied = await store.mutatePlan({ ...command, selection: fresh });
     expect(applied.receipt.status).toBe('applied');
+    expect(commit).toHaveBeenCalledOnce();
     expect(await store.readPlanMutation(input(v, 'selected-write', p1.plan!.ref))).toEqual(applied);
     const capture = await captureFork(store, { source: v, targetBranchId: 'selected-fork' });
     expect(capture.capturedRef).toBe(applied.plan!.ref);

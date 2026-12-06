@@ -8,7 +8,7 @@ import { DialogTitle } from '@/components/ui/dialog';
 import { Input } from '@/components/ui/input';
 import { useI18n } from '@/lib/i18n';
 import { cn } from '@/lib/utils';
-import { connectionDisplayUrl, type MobilePairingProbeFailure, type MobilePendingConnection, type UseMobileConnection } from './mobileConnections';
+import { connectionDisplayUrl, normalizeConnectionUrl, type MobileConnectionAttemptFailure, type MobilePendingConnection, type UseMobileConnection } from './mobileConnections';
 import { resultFromRawValue } from './mobileQrScan';
 import './mobile-connection.css';
 
@@ -25,7 +25,7 @@ export function MobileConnectionHeader({ title, onBack, dialog, disabled }: {
 
 export function MobileConnectionError({ error, attempts = [], className }: {
   error: string | null;
-  attempts?: MobilePairingProbeFailure[];
+  attempts?: MobileConnectionAttemptFailure[];
   className?: string;
 }) {
   const { t } = useI18n();
@@ -42,6 +42,18 @@ export function MobileConnectionError({ error, attempts = [], className }: {
       </ul>
     </details>}
   </div>;
+}
+
+export function MobileServerAddressHint({ id, address, className }: { id: string; address: string; className?: string }) {
+  const { t } = useI18n();
+  let hint: 'hint' | 'cleartext' | 'encrypted' = 'hint';
+  try {
+    const url = normalizeConnectionUrl(address);
+    if (url) hint = url.startsWith('http://') ? 'cleartext' : 'encrypted';
+  } catch { /* The form reports invalid addresses on submission. */ }
+  return <p id={id} className={cn('typography-micro text-muted-foreground', className)}>
+    {t(`mobile.connect.url.${hint}`)}
+  </p>;
 }
 
 export function MobileServerForm({ conn, target, opening = false, onCancel, onPair }: {
@@ -92,10 +104,11 @@ export function MobileServerForm({ conn, target, opening = false, onCancel, onPa
       </div> : <div className="mobile-connection-field">
         <label htmlFor={`${id}-address`}>{t('mobile.connect.url.label')}</label>
         <Input id={`${id}-address`} inputMode="url" enterKeyHint="next" value={url} required aria-invalid={urlError}
-          aria-describedby={urlError ? `${id}-address-error` : undefined}
-          placeholder="https://varin.example.com" disabled={busy}
+          aria-describedby={urlError ? `${id}-address-error` : `${id}-address-hint`}
+          placeholder={t('mobile.connect.url.placeholder')} disabled={busy}
           onChange={event => { setUrl(event.target.value); conn.cancelPassword(); }} />
         {urlError && <p id={`${id}-address-error`} role="alert" className="mobile-connection-field-error">{conn.error}</p>}
+        {!urlError && <MobileServerAddressHint id={`${id}-address-hint`} address={url} />}
       </div>}
       {(!target || usernameRequired) && <div className="mobile-connection-field">
         <label htmlFor={`${id}-username`}>{t('sessionAuth.username')}{!usernameRequired && <span>{t('mobile.connect.field.optional')}</span>}</label>
@@ -115,7 +128,7 @@ export function MobileServerForm({ conn, target, opening = false, onCancel, onPa
           </Button>
         </div>
       </div>
-      {!urlError && !accountError && <MobileConnectionError error={conn.error} attempts={conn.pairingFailures} />}
+      {!urlError && !accountError && <MobileConnectionError error={conn.error} attempts={conn.connectionFailures} />}
       {pairRequired && onPair && <Button type="button" variant="ghost" onClick={onPair}>
         <Icon name="qr-code" />{t('mobile.connect.scanQr')}
       </Button>}

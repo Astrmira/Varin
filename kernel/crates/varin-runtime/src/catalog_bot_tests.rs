@@ -543,22 +543,18 @@ fn bot_sessions_discover_read_and_contact_user_work_without_matter_links() {
 }
 
 #[test]
-fn bot_forgotten_source_filters_unicode_and_attributed_work_updates_without_changing_originals() {
-    use crate::execution::{Content, ConversationHistory, ConversationItem, Provenance};
-    use sha2::{Digest,Sha256};
-    let original = "Keep 🐾 this; forget this choice.";
-    let revision = hex::encode(Sha256::digest(original.as_bytes()));
-    let state: memory::MemoryState = serde_json::from_value(json!({"revision":1,"memories":[],"noteRevisions":{},"botKnowledge":{
-        "botId":"bot","threadId":"thread","items":[],"corrections":[],"invalidations":[],"exclusions":[{"id":1,"scope":"bot","sources":[{
-            "kind":"history-item","id":"source","revision":revision,"start":14,"end":33,"threadId":"ordinary","branchId":"ordinary-main","headId":"source"}]}]}})).unwrap();
-    let mut history: ConversationHistory = vec![ConversationItem { resource_activation:None,id:"source".into(),provenance:Provenance::UserInstruction{input_id:"source".into()},content:Content::Text{text:original.into()},opaque:None }.into(),
-        ConversationItem {resource_activation:None,id:"update".into(),provenance:Provenance::EnvironmentFact{event_id:"work".into()},opaque:None,
-            content:Content::Output{output:crate::output::OutputBody{model_data: None,data:json!({"kind":"work_update","source":{"kind":"user_input","itemId":"source"}}),parts:vec![crate::output::OutputPart::Text{text:original.into()}]}}}.into()];
-    let originals = history.clone();
-    super::memory_exclusion::filter(Some(&state),&mut history).unwrap();
-    assert_eq!(originals[0].content,Content::Text{text:original.into()});
-    assert!(!serde_json::to_string(&history).unwrap().contains("forget this choice"));
-    assert!(serde_json::to_string(&history).unwrap().contains("🐾"));
+fn invalidation_rebuilds_recall_without_filtering_original_messages() {
+    let initial = json!({"revision":1,"memories":[],"noteRevisions":{},"botKnowledge":{
+        "botId":"bot","threadId":"thread","items":[{"id":1,"scope":"bot"}],"corrections":[],"invalidations":[]
+    }});
+    let baseline: memory::MemoryState = serde_json::from_value(initial.clone()).unwrap();
+    let mut next = initial;
+    next["botKnowledge"]["invalidations"] = json!([{"id":1,"scope":"bot"}]);
+    let current: memory::MemoryState = serde_json::from_value(next).unwrap();
+    assert!(super::memory_exclusion::requires_rebuild(Some(&current), Some(&baseline)));
+    let mut original = json!({"text":"The original remains readable."});
+    super::memory_exclusion::history_body(Some(&current), &mut original).unwrap();
+    assert_eq!(original["text"], "The original remains readable.");
 }
 
 #[test]

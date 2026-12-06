@@ -74,7 +74,7 @@ describe('importDesktopHostPairing', () => {
       expect(init?.method).toBe('POST');
       return accept();
     });
-    relay.create.mockClear().mockReturnValue({ fetch: relay.fetch, close: relay.close });
+    relay.create.mockClear().mockReturnValue({ fetch: relay.fetch, close: relay.close, getStatus: () => ({ state: 'connected' }) });
     relay.fetch.mockClear().mockImplementation(async () => accept());
     relay.close.mockClear();
     try {
@@ -101,6 +101,38 @@ describe('importDesktopHostPairing', () => {
   });
   test('rejects malformed pairing links before changing hosts', async () => {
     await expect(importDesktopHostPairing('not-a-connect-link', [])).rejects.toThrow('invalid-connect-link');
+  });
+
+  test('uses the service directory when a saved pairing node has gone away', async () => {
+    const directoryUrl = 'https://directory.invalid/relay.json';
+    const updatedUrl = 'wss://replacement.invalid/relay';
+    const link = encodePairingConnectionPayload(buildPairingConnectionPayload({
+      pairingId: 'pair', secret: 'one-time-secret', serverId: 'pinned-host',
+      candidates: [{ type: 'relay', relayUrl: 'wss://retired.invalid/relay', serverId: 'pinned-host',
+        hostEncPubJwk: { kty: 'EC', crv: 'P-256', x: 'x', y: 'y' },
+        relayKind: 'official', directoryUrl, region: 'east' }],
+    }));
+    const directory = vi.spyOn(globalThis, 'fetch').mockResolvedValue(Response.json({
+      version: 1, nodes: [{ id: 'permanent-id', region: 'east', url: updatedUrl }],
+    }));
+    const redeem = vi.fn(async () => Response.json({ clientToken: 'issued-token' }));
+    relay.create.mockImplementation(({ relayUrl }) => ({
+      async fetch(path: string) {
+        if (relayUrl !== updatedUrl) throw new Error('Node retired');
+        if (path === '/health') return new Response();
+        return redeem();
+      },
+      close: vi.fn(), getStatus: () => ({ state: 'connected' }),
+    }));
+    try {
+      const connected = await importDesktopHostPairing(link, []);
+      expect(directory).toHaveBeenCalledWith(directoryUrl, expect.objectContaining({ credentials: 'omit' }));
+      expect(connected.hosts[0]?.relay).toMatchObject({ relayUrl: updatedUrl, directoryUrl });
+      expect(redeem).toHaveBeenCalledOnce();
+    } finally {
+      directory.mockRestore();
+      relay.create.mockReset();
+    }
   });
 });
 

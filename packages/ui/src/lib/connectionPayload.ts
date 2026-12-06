@@ -1,3 +1,6 @@
+import type { RelayRuntimeDescriptor } from '@varin/application-client';
+import { expandPairingRoutes, packPairingRoutes, readRelayRouteMetadata } from '@varin/application-client/relay-directory';
+
 export type ClientConnectionPayload = {
   v: 1;
   serverUrl: string;
@@ -22,16 +25,8 @@ export type PairingDirectCandidate = {
   priority?: number;
 };
 
-export type PairingRelayCandidate = {
+export type PairingRelayCandidate = RelayRuntimeDescriptor & {
   type: 'relay';
-  relayUrl: string;
-  relayKind?: 'official' | undefined;
-  serverId: string;
-  hostEncPubJwk: JsonWebKey;
-  // One-time relay-infrastructure authorization. Reserved: the v1 relay worker
-  // ignores it (E2EE + the pairing secret are the actual gates). Plumbed for
-  // future relay-side per-device/traffic control. Never persisted.
-  grant?: string;
   priority?: number;
 };
 
@@ -198,6 +193,7 @@ const normalizePairingCandidate = (value: unknown): PairingEndpointCandidate | n
       relayUrl,
       serverId,
       hostEncPubJwk,
+      ...readRelayRouteMetadata(record),
       ...(record.relayKind === 'official' ? { relayKind: 'official' as const } : {}),
       ...(grant ? { grant } : {}),
       ...(priority === undefined ? {} : { priority }),
@@ -215,7 +211,7 @@ const normalizePairingPayload = (value: unknown, allowExpired = false): PairingC
   const secret = typeof record.secret === 'string' ? record.secret.trim() : '';
   if (!pairingId || !secret) return null;
   const candidates = Array.isArray(record.candidates)
-    ? record.candidates.map(normalizePairingCandidate).filter((candidate): candidate is PairingEndpointCandidate => Boolean(candidate))
+    ? expandPairingRoutes(record).map(normalizePairingCandidate).filter((candidate): candidate is PairingEndpointCandidate => Boolean(candidate))
     : [];
   if (candidates.length === 0) return null;
   const expiresAt = typeof record.expiresAt === 'string' && record.expiresAt.trim() ? record.expiresAt.trim() : undefined;
@@ -254,7 +250,7 @@ export const encodePairingConnectionPayload = (payload: PairingConnectionPayload
   if (!normalized) throw new Error('Invalid pairing connection payload');
   const params = new URLSearchParams();
   params.set('v', '2');
-  params.set('p', base64UrlEncode(JSON.stringify(normalized)));
+  params.set('p', base64UrlEncode(JSON.stringify(packPairingRoutes(normalized))));
   return `varin://connect?${params.toString()}`;
 };
 

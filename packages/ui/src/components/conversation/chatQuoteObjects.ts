@@ -51,7 +51,7 @@ export function captureMediaReference(identity: ThreadIdentity, holder: OutputMe
   return reference;
 }
 /** All resources are typed original output parts. JSON paths never confer access. */
-export async function addChatObjectReference(identity: ThreadIdentity, reference: ContentReference, api: Pick<ThreadsAPI, 'attachments'> & Partial<Pick<ThreadsAPI, 'mediaRead'>>) {
+export async function addChatObjectReference(identity: ThreadIdentity, reference: ContentReference, api: Pick<ThreadsAPI, 'attachments'> & Partial<Pick<ThreadsAPI, 'mediaRead' | 'mediaContent'>>) {
   const host = getRuntimeKey();
   const assertCurrent = () => { if (getRuntimeKey() !== host) throw new DOMException('Host changed', 'AbortError'); };
   const resources = quoteResources.get(reference) ?? [];
@@ -80,7 +80,7 @@ export async function addChatObjectReference(identity: ThreadIdentity, reference
       }
       if (resource.kind === 'image') return { ...base, image: resource.image };
       if (!api.mediaRead) throw new Error('The original media reader is unavailable.');
-      const bytes = await readThreadMedia({ mediaRead: api.mediaRead }, { ...identity, holder: resource.holder, partIndex: resource.partIndex }, resource.media);
+      const bytes = await readThreadMedia({ mediaRead: api.mediaRead, mediaContent: api.mediaContent }, { ...identity, holder: resource.holder, partIndex: resource.partIndex }, resource.media);
       const blob = new Blob([bytes], { type: resource.media.media_type });
       const filename = `${reference.title}-${index + 1}.${resource.media.media_type.split('/')[1] || 'bin'}`;
       if (resource.media.media_type.startsWith('image/')) return { ...base, image: await fileToImageAttachment(new File([blob], filename, { type: blob.type })) };

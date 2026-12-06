@@ -56,7 +56,7 @@ pub enum RuntimeError {
 }
 type Result<T> = std::result::Result<T, RuntimeError>;
 const LEGACY_FAILED_RESULT: &str = "json_extract(body,'$.phase')='terminal' AND json_extract(body,'$.outcome')='failed' AND json_extract(body,'$.effect')='none' AND json_extract(body,'$.execution_owner.kind')='kernel' AND json_extract(body,'$.call_completion') IS NULL";
-pub(crate) const FORMAT: i64 = 105;
+pub(crate) const FORMAT: i64 = 106;
 fn sql_number(value: u64) -> Result<i64> {
     i64::try_from(value).map_err(|_| RuntimeError::Invalid("integer exceeds catalog range".into()))
 }
@@ -278,6 +278,7 @@ fn initialize_metadata(
         context_jobs::initialize_new(&tx)?;
     }
     inbox::initialize(&tx)?;
+    bot_memory::initialize(&tx)?;
     tx.execute_batch("CREATE TABLE IF NOT EXISTS resource_occupancy (operation_id TEXT PRIMARY KEY REFERENCES operations(id), claims TEXT NOT NULL)")?;
     inputs::initialize(&tx)?;
     crate::content::initialize(&tx, content)?;
@@ -414,7 +415,7 @@ impl Catalog {
         db.pragma_update(None, "synchronous", "NORMAL")?;
         let content = crate::content::ContentStore::open(root.as_ref().join("content"))?;
         if version != 0 && version != FORMAT {
-            upgrades::apply(&mut db, version)?;
+            upgrades::apply(&mut db, version, &content)?;
         }
         let epoch = initialize_metadata(&mut db, if version == 0 { 0 } else { FORMAT }, &content)?;
         let mut this = Self {
@@ -2137,6 +2138,8 @@ pub mod forks;
 
 #[path = "catalog_memory_work.rs"]
 pub mod memory_work;
+#[path = "catalog_bot_memory.rs"]
+pub mod bot_memory;
 
 #[path = "catalog_bot.rs"]
 pub mod bot;

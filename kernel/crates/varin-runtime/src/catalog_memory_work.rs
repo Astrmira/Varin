@@ -227,7 +227,7 @@ pub(super) fn validate_inference(
         }
         Some("decision")
             if !native
-                && binding.purpose == "memory-organization"
+                && matches!(binding.purpose.as_str(), "memory-organization" | "memory-recall")
                 && frozen.decision_binding["configurationId"] == binding.configuration_id
                 && frozen.decision_binding["providerId"] == binding.provider_id
                 && frozen.decision_binding["modelId"] == binding.model_id =>
@@ -297,7 +297,12 @@ impl Catalog {
             || !p.scope_id.starts_with("bot:")
             || p.scope_id.len() <= 4
             || !matches!(&p.execution_owner, ExecutorOwner::External { identity, epoch } if identity == "memory.organizer.v1" && !epoch.is_empty())
-            || (p.claims.is_empty() && p.recipe["kind"] != "maintenance")
+            || (p.claims.is_empty()
+                && !matches!(
+                    p.recipe["kind"].as_str(),
+                    Some("maintenance" | "paragraph-organization" | "paragraph-verification" |
+                        "memory-recall" | "memory-forget" | "memory-selection")
+                ))
             || p.claims
                 .iter()
                 .any(|claim| claim.source.is_empty() || claim.end <= claim.start)
@@ -654,6 +659,9 @@ impl Catalog {
                     return Err(invalid());
                 }
                 s.consumer_failed = true;
+                if work.id.starts_with("memory-work:paragraph:v2:") {
+                    s.released = true;
+                }
                 work.phase = OperationPhase::Terminal;
                 work.outcome = Some(Outcome::Failed);
                 let mut run: Run = record(&tx, "runs", &work.run_id)?;

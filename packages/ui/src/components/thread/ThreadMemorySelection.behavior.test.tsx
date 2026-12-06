@@ -18,20 +18,26 @@ const click = async (label: string) => { const button = [...container.querySelec
 const identity: Selection = { runtime: 'agent', threadId: 'original-thread', branchId: 'original-branch', headId: 'original-head' };
 it('freezes history identity and original retry, reviews memory before save and undoes the exact receipt', async () => {
   const owner = { scope: 'bot' as const, ownerId: 'original-bot' };
+  const session = { scope: 'session' as const, ownerId: identity.threadId };
   const preview = vi.fn<ThreadMemoryAPI['preview']>().mockRejectedValueOnce(new BotRequestError(409, 'pending', 'Original request is pending', 'observe'))
-    .mockImplementation(async request => ({ owner, requestKey: request.requestKey, drafts: [{ content: 'A lasting decision', trigger: 'When choosing storage', nature: 'decision', sources: request.sources.map(source => ({ ...source, revision: 'source-revision' })) }] }));
-  const save = vi.fn<ThreadMemoryAPI['save']>(async request => ({ owner, created: true, item: { id: 42, content: request.draft.content, trigger: request.draft.trigger, status: 'accepted' } }));
+    .mockImplementation(async request => ({ owner, requestKey: request.requestKey, drafts: [{ content: 'A lasting decision', trigger: 'When choosing storage', sources: request.sources.map(source => ({ ...source, text: 'Use durable storage.' })) }] }));
+  const save = vi.fn<ThreadMemoryAPI['save']>(async request => {
+    const item = { id: 42, content: request.draft.content, trigger: request.draft.trigger, status: 'accepted' as const };
+    return { owner, created: true, item, sessionCopy: { owner: session, created: true, item: { ...item, id: 51 } } };
+  });
   const undo = vi.fn<ThreadMemoryAPI['undo']>(async () => ({ undone: true })); const api = { preview, save, undo };
   const render = async (headId: string) => act(async () => root.render(<ThreadMemorySelection api={api} identity={{ ...identity, headId }} itemId="original-item" text="Use durable storage." />));
   await render(identity.headId); expect(preview).not.toHaveBeenCalled();
   await click('Preview memory'); expect(container.textContent).toContain('Original request is pending');
   await render('new-appended-head'); await click('Retry preview');
   expect(preview.mock.calls[1]?.[0]).toEqual(preview.mock.calls[0]?.[0]);
-  expect(preview.mock.calls[1]?.[0]).toMatchObject({ ...identity, sources: [{ itemId: 'original-item', start: 0, text: 'Use durable storage.' }] });
+  expect(preview.mock.calls[1]?.[0]).toMatchObject({ ...identity, sources: [{ itemId: 'original-item' }] });
   expect(save).not.toHaveBeenCalled(); await click('Save memory');
-  expect(save).toHaveBeenCalledWith(expect.objectContaining({ ...identity, target: 'owner', expectedOwner: owner, draft: expect.objectContaining({ sources: [{ itemId: 'original-item', start: 0, text: 'Use durable storage.', revision: 'source-revision' }] }) }));
-  await click('Undo'); expect(undo).toHaveBeenCalledWith({ ...identity, target: 'owner', expectedOwner: owner, id: 42,
-    expected: { content: 'A lasting decision', trigger: 'When choosing storage', status: 'accepted', invalidAt: null } });
+  expect(save).toHaveBeenCalledWith(expect.objectContaining({ ...identity, target: 'owner', expectedOwner: owner, draft: expect.objectContaining({ sources: [{ itemId: 'original-item', text: 'Use durable storage.' }] }) }));
+  const item = { id: 42, content: 'A lasting decision', trigger: 'When choosing storage', status: 'accepted' };
+  await click('Undo'); expect(undo).toHaveBeenCalledWith({ ...identity, receipts: [
+    { owner, item }, { owner: session, item: { ...item, id: 51 } },
+  ] });
 });
 it('discards a preview when the original Thread changes', async () => {
   let finish!: (result: Awaited<ReturnType<ThreadMemoryAPI['preview']>>) => void;
