@@ -24,12 +24,8 @@ export async function admitFileSource(options: {
       ...(operationId && !isDeepStrictEqual(launch.selection.source, source) ? { fileInvocation: { operationId, source } } : {}) });
 }
 
-export async function invocationFileSource(resolve: InvocationFileSource | undefined, authority: ToolInvocationAuthority,
+export function invocationFileSource(resolve: InvocationFileSource, authority: ToolInvocationAuthority,
   signal?: AbortSignal, reference?: string): Promise<LaunchSource> {
-  if (!resolve) {
-    if (!authority.source) throw new Error('The original file source is unavailable');
-    return authority.source;
-  }
   return resolve({ runId: authority.runId, threadId: authority.threadId, operationId: authority.operationId,
     originalSource: authority.source, location: invocationLocation(authority),
     reference: isModelReference(reference,'file') ? reference : undefined }, signal);

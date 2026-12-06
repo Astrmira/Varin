@@ -47,6 +47,7 @@ Thread-scoped UI routes (`/api/threads/computer/state`, `/decide`, `/stop`) are 
 - **Desktop outbox**: Retains immutable cancellation/handback facts until definite Catalog ACK; Stop persists short cancellation commands for pending handback IDs so lost responses retry safely without duplicating inputs or killing later handbacks.
 - **Physical-control barrier (`runtimeVersion: 5`)**: `computer-records.ts` / `computer-service.ts` persist a `physicalControl` marker (Host control generation, helper identity, holder) before sending input. Malformed/obsolete records remain fenced (never auto-migrated or erased). Clearing the barrier requires the original helper's release ACK + callback/process drain (or managed desktop stop); a crashed local-console helper leaves release unconfirmed.
 - **Receipts**: `ComputerActionReceipt` separates `effect` (`none`, `dispatched`, `partial`, `verified`, `unknown`) from `inputWriterStopped`. OS acceptance is not application completion; only value readback confirms `set_value`. Lost responses remain `unknown` even if later cancellation confirms writer drain.
+- Admission rejections and original remote no-input receipts carry their error code and settle as failed with no effect. Authorization that encloses the actual input callback preserves the callback's own evidence.
 
 ## Catalog discovery and on-demand acquisition
 

@@ -1,3 +1,4 @@
+import { fixtureFileSource } from '../kernel/invocation-file-source.test-helper.js';
 import fs from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
@@ -93,7 +94,7 @@ it("persists web material, collection membership and related-thread access throu
     const evidence = await materials.put(scopeId, { sourceUrl: 'https://example.com/evidence', finalUrl: 'https://example.com/evidence',
       representation: 'search-observation-v1', provenance: { kind: 'search-result', providerId: 'provider', contentKind: 'provider-excerpt' } },
       Buffer.from('Saved provider excerpt'), authority(sourceOwner));
-    const attachmentOwner = createThreadAttachments({ kernel: client, storage: access, materials, resolveLiveSource: async () => { throw new Error('No file source'); },
+    const attachmentOwner = createThreadAttachments({ fileSource: fixtureFileSource, kernel: client, storage: access, materials, resolveLiveSource: async () => { throw new Error('No file source'); },
       runtime: { familyList: async () => ({ rootThreadId: 'parent' }), thread: async (threadId: string) => ({ branches: [{ branch_id: `${threadId}-branch` }] }) } as unknown as AgentRuntimeClient });
     await attachmentOwner.prepare({ runtime: 'agent', threadId: sourceOwner, branchId: `${sourceOwner}-branch` }, [{ ref: evidence.snapshotId }], 'deliver-web-evidence', sourceRecipient);
     const lifecycle = createMaterialLifecycle({ withBranchStore: (scope, purpose, consume, mode) => access.withBranchStore(scope, purpose, consume, mode, { threadId: sourceOwner }) });

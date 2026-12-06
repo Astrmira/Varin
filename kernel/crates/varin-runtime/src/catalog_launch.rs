@@ -630,9 +630,14 @@ impl LaunchSelection {
     pub(super) fn validate(&self) -> Result<()> {
         self.validate_structure()?;
         if let Some(tool) = self.tools.iter().find(|tool| {
-            tool.requirements
-                .as_ref()
-                .is_some_and(|r| !r.accepts(self.source.as_ref()))
+            tool.requirements.as_ref().is_some_and(|requirements| {
+                // The Host resolves this file location at invocation. Process tools
+                // still need their own deferred declaration and worker admission.
+                let deferred_file_source = self.lazy_work_location.is_some()
+                    && requirements.source == crate::execution::ToolSourceRequirement::Physical
+                    && !requirements.process;
+                !deferred_file_source && !requirements.accepts(self.source.as_ref())
+            })
         }) {
             return Err(RuntimeError::Invalid(format!(
                 "Tool {} requires its declared source environment",

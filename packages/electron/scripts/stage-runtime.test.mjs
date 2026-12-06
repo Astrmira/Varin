@@ -15,13 +15,15 @@ test('the production tree excludes checkout artifacts, keeps versioned Node reso
     await write(`${directory}/package.json`, JSON.stringify({ name, version: '1.0.0', dependencies, ...extra }));
     await write(`${directory}/index.js`, 'module.exports = 1;');
   };
-  await pkg('packages/electron', '@varin/electron', { '@varin/web': 'workspace:*', '@varin/script-runtime': 'workspace:*', '@varin/extension-host': 'workspace:*', plain: '1.0.0', native: '1.0.0' });
+  await pkg('packages/electron', '@varin/electron', { '@varin/web': 'workspace:*', '@varin/script-runtime': 'workspace:*', '@varin/extension-host': 'workspace:*',
+    '@varin/extension-builtins': 'workspace:*', plain: '1.0.0', native: '1.0.0' });
   await write('packages/electron/bootstrap.mjs', ''); await write('packages/electron/dist-bundle/main.mjs', '');
   const modules = 'packages/electron/node_modules';
   await pkg(`${modules}/@varin/web`, '@varin/web', { plain: '2.0.0', triviumdb: '0.9.3' });
   await pkg(`${modules}/triviumdb`, 'triviumdb');
   await write(`${modules}/triviumdb/index.js`, 'module.exports = "current";');
   await pkg(`${modules}/@varin/web/node_modules/plain`, 'plain');
+  await write(`${modules}/@varin/web/node_modules/plain/index.js.map`, '{}');
   await write(`${modules}/@varin/web/.application-host-dev-123/stale.js`, 'stale');
   await write(`${modules}/@varin/web/public/companion-assets/atlas.png`, 'art');
   await pkg(`${modules}/@varin/script-runtime`, '@varin/script-runtime', { string_decoder: '1.0.0' });
@@ -30,21 +32,32 @@ test('the production tree excludes checkout artifacts, keeps versioned Node reso
   await write(`${modules}/@varin/extension-host/dist/index.js`, 'export {};');
   await write(`${modules}/@varin/extension-host/broker/broker-child.mjs`, 'process.send({kind:"event",event:"ready"});');
   await write(`${modules}/@varin/extension-host/src/unpublished.js`, 'source');
+  await pkg(`${modules}/@varin/extension-builtins`, '@varin/extension-builtins');
+  const tsserverLib = '@varin/extension-builtins/dist/builtin-packages/typescript-language/runtime/typescript/lib';
+  await write(`${modules}/${tsserverLib}/lib.es5.d.ts`, 'declare const preserved: true;');
   await pkg(`${modules}/@varin/extension-contract`, '@varin/extension-contract', {}, { files: ['dist', 'schema'] });
   await write(`${modules}/@varin/extension-contract/schema/extension.json`, '{}');
   await pkg(`${modules}/string_decoder`, 'string_decoder');
   await pkg(`${modules}/plain`, 'plain');
+  await write(`${modules}/plain/index.d.ts`, 'declare const excluded: true;');
+  await write(`${modules}/plain/debug.wasm.map`, '{}');
   await pkg(`${modules}/native`, 'native', { helper: '1.0.0' }, { peerDependencies: { peer: '1.0.0', absent: '*' }, peerDependenciesMeta: { absent: { optional: true } } });
   await write(`${modules}/native/native.node`, 'native fixture');
   await pkg(`${modules}/helper`, 'helper');
   await pkg(`${modules}/peer`, 'peer');
   await write('host/index.js', 'production host');
   await write('host/lib/structure/language.wasm', 'grammar');
+  await write('host/index.js.map', '{}');
+  await write('host/index.d.ts', 'declare const excluded: true;');
   const destination = path.join(root, 'product');
   const result = await stageRuntime({ repository: root, destination, hostDirectory: path.join(root, 'host') });
   assert.deepEqual((await fs.readdir(path.join(destination, 'node_modules/@varin/web'))).sort(), ['node_modules', 'package.json', 'server']);
   assert.equal(await fs.readFile(path.join(destination, 'node_modules/@varin/web/server/index.js'), 'utf8'), 'production host');
   assert.equal(await fs.readFile(path.join(destination, 'node_modules/@varin/web/node_modules/plain/index.js'), 'utf8'), 'module.exports = 1;');
+  for (const file of ['@varin/web/server/index.js.map', '@varin/web/server/index.d.ts', '@varin/web/node_modules/plain/index.js.map', 'plain/index.d.ts', 'plain/debug.wasm.map']) {
+    await assert.rejects(fs.access(path.join(destination, 'node_modules', file)), { code: 'ENOENT' });
+  }
+  assert.equal(await fs.readFile(path.join(destination, 'node_modules', tsserverLib, 'lib.es5.d.ts'), 'utf8'), 'declare const preserved: true;');
   assert.ok(result.unpackPatterns.includes('node_modules/string_decoder/**/*'));
   assert.ok(result.unpackPatterns.includes('node_modules/helper/**/*'));
   assert.ok(result.unpackPatterns.includes('node_modules/peer/**/*'));

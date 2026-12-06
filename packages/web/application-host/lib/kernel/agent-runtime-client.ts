@@ -386,8 +386,10 @@ export class AgentRuntimeClient {
     const scope = await this.prepareExtensionOwner(
       { runId, threadId: run.thread_id, branchId: run.branch_id, source: launch?.selection.source ?? null,
         workFocus: launch?.selection.agent?.workFocus ?? 'general', ...(projectId ? { projectId } : {}),
-        ...(!child && launch?.selection.lazy_work_location && launch.selection.tools.some(tool => tool.name === 'process_spawn')
-          ? { lazyWorkLocation: launch.selection.lazy_work_location } : {}), ...(child ? { fixed: true } : {}) },
+        ...(!child && launch?.selection.lazy_work_location
+          ? { lazyWorkLocation: launch.selection.lazy_work_location,
+              deferredProcessAvailable: launch.selection.tools.some(tool => tool.name === 'process_spawn') }
+          : {}), ...(child ? { fixed: true } : {}) },
       required,
       AbortSignal.any([signal, state.controller.signal]),
     );

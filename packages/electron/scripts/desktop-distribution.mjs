@@ -23,6 +23,8 @@ export function desktopBuilderConfiguration(base, prepared, { role, platform, ar
   assertDesktopTarget(role, platform, architecture);
   const config = structuredClone(base);
   config.directories.app = prepared.directory;
+  // The stage owns the physical runtime closure. ASAR's automatic unpacking
+  // would add files independently of that layout and its afterPack verification.
   config.asar = { smartUnpack: false };
   config.asarUnpack = prepared.unpackPatterns;
   // Copy the already resolved, filtered staging tree as files. The opt-out hook

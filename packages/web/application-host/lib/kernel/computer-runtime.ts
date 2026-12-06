@@ -11,7 +11,7 @@ import { deferToolJsonSchema } from '../models/schema.js';
 import { ComputerEffectError, type ComputerService, type ComputerExecutionEvidence } from '../computer/computer-service.js';
 import { HarnessServiceError } from '../service-error.js';
 import type { PendingComputerControlEvent, PendingComputerControlCancellation } from '../computer/computer-records.js';
-import { ComputerError, ComputerReleaseUnconfirmed, ComputerDriverStartupError } from '../computer/computer-error.js';
+import { ComputerBeforeDispatchError, ComputerError, ComputerReleaseUnconfirmed, ComputerDriverStartupError } from '../computer/computer-error.js';
 import type { ComputerWorkResolution } from '../computer/computer-actor.js';
 import type { AgentRuntimeClient } from './agent-runtime-client.js';
 import { KernelClientError, type KernelClient } from './kernel-client.js';
@@ -296,7 +296,7 @@ export function createComputerRuntime({ kernel, runtime, computers, enabled }: {
           return result({ released: true }, 'confirmed');
         }
         return await computers.automation.authorize(work, selected.declaration.tool!.operation === 'read' ? 'observe' : 'control', desktopId, async () => {
-          context.signal.throwIfAborted();
+          if (context.signal.aborted) throw new ComputerBeforeDispatchError(context.signal.reason);
           const admission = computers.automation.context.getStore();
           if (!admission) throw new Error('computer_admission_unavailable');
           // Closing an ancestor script must reach this actual dispatch before any Catalog
@@ -380,7 +380,7 @@ export function createComputerRuntime({ kernel, runtime, computers, enabled }: {
               return result(waited, 'none', true, waited.status === 'cancelled' ? 'cancelled' : 'succeeded');
             }
             case 'act': {
-                  const action = await computers.act({ ...params as unknown as ComputerActParams, desktopId, signal });
+              const action = await computers.act({ ...params as unknown as ComputerActParams, desktopId, signal });
               const effect = action.receipt?.effect === 'verified' ? 'confirmed' : action.receipt?.effect ?? 'unknown';
               const parts: OutputPart<IncomingMedia>[] = [];
               const data = { ...action, ...(action.observation ? { observation: observationOutput(action.observation, parts) } : {}) };
@@ -405,6 +405,9 @@ export function createComputerRuntime({ kernel, runtime, computers, enabled }: {
         if (error instanceof ComputerDriverStartupError) return result({ error: { code: 'computer-driver-unavailable', message: error.message,
           details: { stage: 'driver_startup', desktopId: error.desktopId } } }, 'none', true, 'failed');
         if (error instanceof ComputerEffectError) return result({ error: { code: error.harnessCode, message: error.message } }, 'unknown', error.inputWriterStopped, 'indeterminate');
+        if (error instanceof ToolNotDispatched || error instanceof ComputerBeforeDispatchError) {
+          return result({ error: { code: error instanceof ToolNotDispatched ? error.code : error.toolCode, message: error.message } }, 'none', true, 'failed');
+        }
         throw error;
       }
     });

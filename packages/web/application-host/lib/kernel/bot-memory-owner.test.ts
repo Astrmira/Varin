@@ -168,7 +168,8 @@ it('reuses the conversation receipt after a failed shared write and keeps receip
             prepareContext: {} as never, knowledge: async () => ({ knowledge: [] }) });
         const query = { action: 'tool', origin: 'remember-both', runId: 'run',
             scope: { mode: 'bot', threadId: 'thread', projectId: null, botId: 'bot' },
-            arguments: { action: 'remember', owner: 'user', text: 'Weekend plans' } } satisfies MemoryQuery;
+            arguments: { action: 'remember', scope: 'user', text: 'Weekend plans' },
+            receiptArguments: { action: 'remember', owner: 'user', text: 'Weekend plans' } } satisfies MemoryQuery;
         const signal = new AbortController().signal;
         expect(await owner(query, signal)).toMatchObject({ status: 'unknown' });
         expect(await owner({ ...query, action: 'receipt' }, signal)).toMatchObject({ status: 'unknown' });

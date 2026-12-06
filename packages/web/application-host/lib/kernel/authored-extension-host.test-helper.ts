@@ -1,5 +1,6 @@
 /** Original Source/Storage, package and dynamic tool owners. Only delivery and the user's
  * explicit enable action are controlled; no product socket or HTTP listener is started. */
+import { fixtureFileSource } from './invocation-file-source.test-helper.js';
 import { jsonFixtureParams } from './tests/json-fixture-params.js';
 import assert from 'node:assert/strict';
 import { EventEmitter } from 'node:events';
@@ -144,7 +145,7 @@ async function initialize(frame: Record<string, unknown>) {
   const storage = new KernelStorageAdapter({ client: kernel, hostId: 'web-domain-host', storageRoot,
     resolveWorkspaceRoot: async workspaceId => (await documents.inspectWorkspace(workspaceId)).root });
   extensions.capabilities.register(VARIN_EXTENSION_PACKAGES_CAPABILITY,
-    createExtensionPackageOwner({ extensions, kernel, runtime, storage, resolveLiveSource: live.validate }));
+    createExtensionPackageOwner({ fileSource: fixtureFileSource, extensions, kernel, runtime, storage, resolveLiveSource: live.validate }));
   extensions.capabilities.register(VARIN_RUNTIME_CONTRACTS_CAPABILITY, createRuntimeContractOwner({ extensions, kernel }));
   extensions.capabilities.register(VARIN_RUNTIME_TOOLS_CAPABILITY, createNestedToolOwner(kernel));
   await extensions.start();

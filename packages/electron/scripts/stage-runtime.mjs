@@ -9,6 +9,13 @@ const { FileMatcher, excludedExts } = library('./fileMatcher');
 const { NodeModuleCopyHelper } = library('./util/NodeModuleCopyHelper');
 const configuration = require('./package.json').build;
 const onNodeModuleFile = require('./scripts/node-module-file-policy.cjs');
+const dependencyExclusions = configuration.files.filter(value => value.startsWith('!')).map(value => value.slice(1));
+const posixPath = value => value.replaceAll('\\', '/');
+const includeStagedFile = relative => {
+  const name = posixPath(relative);
+  if (/\.d\.(?:ts|mts|cts)$/u.test(name)) return onNodeModuleFile('/' + name);
+  return !dependencyExclusions.some(pattern => path.matchesGlob(name, pattern));
+};
 const metadata = new Set(['package.json', 'LICENSE', 'LICENSE.md', 'LICENSE.txt', 'COPYING', 'NOTICE', 'THIRD_PARTY_NOTICES.md']);
 const matches = (values, actual) => !Array.isArray(values) || !values.includes(`!${actual}`)
   && (!values.some(value => !value.startsWith('!')) || values.includes(actual));
@@ -61,10 +68,11 @@ export async function stageRuntime({ repository, destination, hostDirectory, bun
     }
     const node = { name: manifest.name, version: manifest.version, source, target, dependencies: [], physical: name.startsWith('@varin/') || Boolean(manifest.bin) };
     nodes.set(target, node);
-    const matcher = new FileMatcher(source, target, value => value, ['**/*', ...configuration.files.filter(value => value.startsWith('!'))]);
+    const matcher = new FileMatcher(source, target, value => value, ['**/*']);
     const helper = new NodeModuleCopyHelper(matcher, { config: { onNodeModuleFile }, appInfo: { type: 'module' }, getWorkspaceRoot: async () => repository });
     const ignored = ['.o', '.obj', '.pdb', ...excludedExts.split(',').map(ext => `.${ext}`), ...(platform === 'win32' ? [] : ['.dll', '.exe'])];
     let files = await helper.collectNodeModules({ dir: source, name }, ignored, path.relative(destination, target));
+    files = files.filter(file => includeStagedFile(path.relative(destination, path.join(target, path.relative(source, file)))));
     if (name.startsWith('@varin/')) files = files.filter(file => {
       const relative = path.relative(source, file).replaceAll('\\', '/');
       // Workspace packages declare their runtime payload: some own broker entries or schemas
@@ -84,7 +92,10 @@ export async function stageRuntime({ repository, destination, hostDirectory, bun
       if (/\.(?:node|dll|exe|so(?:\.\d+)*|dylib|wasm)$/u.test(relative)) node.physical = true;
     }));
     if (name === '@varin/web') {
-      await fs.cp(hostDirectory, path.join(target, 'server'), { recursive: true });
+      await fs.cp(hostDirectory, path.join(target, 'server'), {
+        recursive: true,
+        filter: (_source, output) => includeStagedFile(path.relative(destination, output)),
+      });
       delete manifest.bin; // Desktop embeds the Host; the separately built Web CLI remains a Web product.
     }
     delete manifest.devDependencies;

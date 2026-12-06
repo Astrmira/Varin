@@ -153,31 +153,77 @@ fn bot_schema_version(mutations: bool, legacy: bool) -> ToolSchema {
         },
     }
 }
-#[derive(serde::Deserialize)]
+#[derive(serde::Deserialize, serde::Serialize)]
 #[serde(rename_all = "lowercase")]
 enum MemoryScope { Bot, User, Session }
 
-#[derive(serde::Deserialize)]
+#[derive(serde::Deserialize, serde::Serialize)]
 #[serde(rename_all = "lowercase")]
 enum SharedMemoryScope { Bot, User }
 
-#[derive(serde::Deserialize)]
+#[derive(serde::Deserialize, serde::Serialize)]
 #[serde(deny_unknown_fields)]
-struct MemoryRevision { id: u64, text: String, trigger: Option<String> }
-
-#[derive(serde::Deserialize)]
-#[serde(tag = "action", rename_all = "lowercase", deny_unknown_fields)]
-enum BotMemoryAction {
-    Search { scope: Option<MemoryScope>, query: String, k: Option<u64> },
-    Get { scope: Option<MemoryScope>, id: u64 },
-    List { scope: Option<MemoryScope>, cursor: Option<String>, limit: Option<u64> },
-    Remember { scope: Option<SharedMemoryScope>, text: String, trigger: Option<String> },
-    Revise { scope: Option<MemoryScope>, revisions: Vec<MemoryRevision> },
-    Archive { scope: Option<MemoryScope>, id: u64 },
-    Forget { scope: Option<MemoryScope>, id: u64 },
+struct MemoryRevision {
+    id: u64,
+    text: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    trigger: Option<String>,
 }
 
-fn bot_action(call: &ToolCall, mutations: bool) -> Result<bool, ExecutionError> {
+#[derive(serde::Deserialize, serde::Serialize)]
+#[serde(tag = "action", rename_all = "lowercase", deny_unknown_fields)]
+enum BotMemoryAction {
+    Search {
+        #[serde(skip_serializing_if = "Option::is_none")]
+        scope: Option<MemoryScope>,
+        query: String,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        k: Option<u64>,
+    },
+    Get {
+        #[serde(skip_serializing_if = "Option::is_none")]
+        scope: Option<MemoryScope>,
+        id: u64,
+    },
+    List {
+        #[serde(skip_serializing_if = "Option::is_none")]
+        scope: Option<MemoryScope>,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        cursor: Option<String>,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        limit: Option<u64>,
+    },
+    Remember {
+        #[serde(skip_serializing_if = "Option::is_none")]
+        scope: Option<SharedMemoryScope>,
+        text: String,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        trigger: Option<String>,
+    },
+    Revise {
+        #[serde(skip_serializing_if = "Option::is_none")]
+        scope: Option<MemoryScope>,
+        revisions: Vec<MemoryRevision>,
+    },
+    Archive {
+        #[serde(skip_serializing_if = "Option::is_none")]
+        scope: Option<MemoryScope>,
+        id: u64,
+    },
+    Forget {
+        #[serde(skip_serializing_if = "Option::is_none")]
+        scope: Option<MemoryScope>,
+        id: u64,
+    },
+}
+
+impl BotMemoryAction {
+    fn is_read(&self) -> bool {
+        matches!(self, Self::Search { .. } | Self::List { .. } | Self::Get { .. })
+    }
+}
+
+fn bot_action(call: &ToolCall, mutations: bool) -> Result<BotMemoryAction, ExecutionError> {
     let mut arguments = call.arguments.clone();
     if matches!(call.schema_version.as_str(), "bot-5" | "bot-5-read") && arguments["action"] == "remember" {
         if let Some(fields) = arguments.as_object_mut() {
@@ -189,44 +235,35 @@ fn bot_action(call: &ToolCall, mutations: bool) -> Result<bool, ExecutionError> 
     }
     let args: BotMemoryAction = serde_json::from_value(arguments).map_err(error)?;
     let positive = |value| (1..=9_007_199_254_740_991).contains(&value);
-    let read = match args {
-        BotMemoryAction::Search { scope, query, k } => {
-            let _ = scope;
-            if query.trim().is_empty() || k.is_some_and(|k| !positive(k)) {
-                return Err(error("search needs a nonempty query and a positive k"));
-            }
-            true
-        }
-        BotMemoryAction::List { scope, cursor, limit } => {
-            let _ = (scope, cursor);
-            if limit.is_some_and(|limit| !(1..=100).contains(&limit)) { return Err(error("limit must be between 1 and 100")); }
-            true
-        }
-        BotMemoryAction::Get { scope, id } => {
-            let _ = scope;
-            if !positive(id) { return Err(error("id must be a positive memory ID")); }
-            true
-        }
-        BotMemoryAction::Remember { scope, text, trigger } => {
-            let _ = (scope, trigger);
-            if text.trim().is_empty() { return Err(error("remember needs nonempty text")); }
-            false
-        }
-        BotMemoryAction::Archive { scope, id } | BotMemoryAction::Forget { scope, id } => {
-            let _ = scope;
-            if !positive(id) { return Err(error("id must be a positive memory ID")); }
-            false
-        }
-        BotMemoryAction::Revise { scope, revisions } => {
-            let _ = scope;
-            if revisions.is_empty() || revisions.into_iter().any(|MemoryRevision { id, text, trigger: _trigger }| !positive(id) || text.trim().is_empty()) {
-                return Err(error("revisions needs at least one positive id and its nonempty text"));
-            }
-            false
-        }
+    match &args {
+        BotMemoryAction::Search { query, k, .. } if query.trim().is_empty() || k.is_some_and(|k| !positive(k)) =>
+            return Err(error("search needs a nonempty query and a positive k")),
+        BotMemoryAction::List { limit, .. } if limit.is_some_and(|limit| !(1..=100).contains(&limit)) =>
+            return Err(error("limit must be between 1 and 100")),
+        BotMemoryAction::Get { id, .. } | BotMemoryAction::Archive { id, .. } | BotMemoryAction::Forget { id, .. } if !positive(*id) =>
+            return Err(error("id must be a positive memory ID")),
+        BotMemoryAction::Remember { text, .. } if text.trim().is_empty() =>
+            return Err(error("remember needs nonempty text")),
+        BotMemoryAction::Revise { revisions, .. } if revisions.is_empty() || revisions.iter().any(|revision| !positive(revision.id) || revision.text.trim().is_empty()) =>
+            return Err(error("revisions needs at least one positive id and its nonempty text")),
+        _ => {}
+    }
+    if !args.is_read() && !mutations { return Err(error("Bot memory writes are unavailable in this execution")); }
+    Ok(args)
+}
+
+fn memory_owner_request(action: &str, run_id: &str, owner: Value, origin: &str, call: &ToolCall, mutations: bool) -> Result<Value, ExecutionError> {
+    let arguments = if owner["botId"].is_string() {
+        serde_json::to_value(bot_action(call, mutations)?).map_err(error)?
+    } else {
+        return Ok(json!({"action":action,"runId":run_id,"scope":owner,"origin":origin,"arguments":call.arguments}));
     };
-    if !read && !mutations { return Err(error("Bot memory writes are unavailable in this execution")); }
-    Ok(read)
+    let mut request = json!({"action":action,"runId":run_id,"scope":owner,"origin":origin,"arguments":arguments});
+    // Receipt identity remains the original accepted input, including a frozen bot-5 owner.
+    if arguments != call.arguments {
+        request["receiptArguments"] = call.arguments.clone();
+    }
+    Ok(request)
 }
 fn scope(
     catalog: &Arc<Mutex<Catalog>>,
@@ -348,7 +385,7 @@ impl ToolExecutor for MemoryTools {
         contract.read_only
             && contract.completion == CompletionKind::Result
             && if self.bot {
-                bot_action(call, self.mutations).unwrap_or(false)
+                bot_action(call, self.mutations).is_ok_and(|args| args.is_read())
             } else {
                 args(call, self.mutations)
                     .is_ok_and(|a| matches!(a.action.as_str(), "read" | "search"))
@@ -369,7 +406,7 @@ impl ToolExecutor for MemoryTools {
             return Err(error("memory schema is not bound"));
         }
         let read_only = if self.bot {
-            bot_action(call, self.mutations)?
+            bot_action(call, self.mutations)?.is_read()
         } else {
             matches!(
                 args(call, self.mutations)?.action.as_str(),
@@ -423,7 +460,8 @@ impl ToolExecutor for MemoryTools {
             let basis = basis(&self.catalog, &context.run_id)?
                 .ok_or_else(|| error("memory scope unavailable"))?;
             let origin = format!("run:{}:{}", context.run_id, context.operation_id);
-            let value = self.bridge.query(json!({"action":"tool","runId":context.run_id,"scope":scope(&self.catalog, &context.run_id, &basis)?,"origin":origin,"arguments":call.arguments}), cancel)?;
+            let request = memory_owner_request("tool", &context.run_id, scope(&self.catalog, &context.run_id, &basis)?, &origin, call, self.mutations)?;
+            let value = self.bridge.query(request, cancel)?;
             if !self.bot && value["status"] == "ready" && !value["memoryReceipt"].is_null() {
                 observe_receipt(&self.catalog, &context.run_id, &value["memoryReceipt"])?;
             }
@@ -687,7 +725,8 @@ pub(crate) fn reconcile(
                 let operation=read.load().map_err(error)?;
                 let tool: ToolInvocation = serde_json::from_value(operation.intent.clone()).map_err(error)?;
                 let origin = format!("run:{run_id}:{}", operation.id);
-                let response = bridge.query(json!({"action":"receipt","runId":run_id,"scope":scope(&owner,&run_id,&admitted)?,"origin":origin,"arguments":tool.call.arguments}), &CancellationToken::default())?;
+                let query = memory_owner_request("receipt", &run_id, scope(&owner,&run_id,&admitted)?, &origin, &tool.call, true)?;
+                let response = bridge.query(query, &CancellationToken::default())?;
                 if response["status"] == "ready" && response["memoryReceipt"].is_null() && response["executionReceipt"]["executorStopped"] == true {
                     let effect: Effect = serde_json::from_value(response["executionReceipt"]["effect"].clone()).map_err(error)?;
                     let outcome: Outcome = serde_json::from_value(response["executionReceipt"]["outcome"].clone()).map_err(error)?;
@@ -719,6 +758,22 @@ mod capacity_review;
 #[cfg(test)]
 mod mutation_arguments {
     use super::*;
+    #[test]
+    fn memory_owner_receives_one_scope_contract_and_keeps_frozen_receipt_identity() {
+        let mut call = ToolCall {
+            call_id: "remember".into(), name: TOOL.into(), schema_version: "bot-5".into(),
+            arguments: json!({"action":"remember","owner":"user","text":"Remember the original scope"}),
+        };
+        let scope = json!({"botId":"example"});
+        let frozen = memory_owner_request("receipt", "run", scope.clone(), "original-operation", &call, true).unwrap();
+        assert_eq!(frozen["arguments"], json!({"action":"remember","scope":"user","text":"Remember the original scope"}));
+        assert_eq!(frozen["receiptArguments"], call.arguments);
+        call.schema_version = "bot-6".into();
+        call.arguments = frozen["arguments"].clone();
+        let current = memory_owner_request("tool", "run", scope, "new-operation", &call, true).unwrap();
+        assert_eq!(current["arguments"], call.arguments);
+        assert!(current.get("receiptArguments").is_none());
+    }
     #[test]
     fn new_notes_need_no_revision_but_existing_notes_and_read_only_runs_keep_their_guards() {
         let mut call=ToolCall{call_id:"save".into(),name:TOOL.into(),schema_version:"1".into(),

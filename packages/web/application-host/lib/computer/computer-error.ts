@@ -19,6 +19,17 @@ export class ComputerError extends HarnessServiceError {
   }
 }
 
+/** The original owner confirmed that this attempt did not dispatch input. */
+export class ComputerBeforeDispatchError extends HarnessServiceError {
+  readonly toolCode: string;
+
+  constructor(error: unknown, code?: HarnessServiceError['harnessCode']) {
+    super(code ?? (error instanceof HarnessServiceError ? error.harnessCode : 'unavailable'),
+      error instanceof Error ? error.message : String(error));
+    this.toolCode = error instanceof ComputerError ? error.computerCode : this.harnessCode;
+  }
+}
+
 /** The original release callback returned normally with released:false. Its own attempt
  * ended, while the previous physical input owner remains unconfirmed. */
 export class ComputerReleaseUnconfirmed extends ComputerError {

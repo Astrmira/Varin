@@ -118,7 +118,7 @@ export async function writeSourceBinary(input: BinaryFileWrite & {
   }
 }
 
-export function createBinaryFileOwner(options: { kernel: KernelClient; runtime: AgentRuntimeClient; resolveLiveSource: LiveSourceResolver; fileSource?: InvocationFileSource }) {
+export function createBinaryFileOwner(options: { kernel: KernelClient; runtime: AgentRuntimeClient; resolveLiveSource: LiveSourceResolver; fileSource: InvocationFileSource }) {
   return {
     async write(authority: ToolInvocationAuthority, input: BinaryFileWrite, signal: AbortSignal): Promise<BinaryFileWriteResult> {
       const original = object(authority.arguments) ? authority.arguments.path : undefined;

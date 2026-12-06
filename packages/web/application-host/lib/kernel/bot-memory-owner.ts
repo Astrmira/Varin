@@ -139,13 +139,13 @@ export function createBotMemoryOwner(options: {
       const bot: MemoryOwner = { scope: "bot", ownerId: botId };
       const user: MemoryOwner = { scope: "user", ownerId: null };
       const session: MemoryOwner = { scope: "session", ownerId: run.thread_id };
-      const sharedOwner = (args.scope ?? args.owner) === "user" ? user : bot;
+      const sharedOwner = args.scope === "user" ? user : bot;
       const write = ["remember", "revise", "archive", "forget"].includes(String(args.action));
       const owner: MemoryOwner = args.action === "remember"
         ? !settings.writeShared ? session : sharedOwner
         : args.scope === "user" ? user : args.scope === "bot" ? bot : args.scope === "session" || !settings.recallShared || write && !settings.writeShared ? session : bot;
       const originFor = (destination: MemoryOwner) => ({
-        id: query.origin!, intent: canonical({ botId, threadId: run.thread_id, owner: destination, arguments: args }),
+        id: query.origin!, intent: canonical({ botId, threadId: run.thread_id, owner: destination, arguments: query.receiptArguments ?? args }),
       });
       const logWritten = async (items: Knowledge[]) => {
         const inputId = items[0]?.source?.paragraphs?.[0]?.firstId;

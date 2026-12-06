@@ -33,6 +33,7 @@ For cross-cutting architecture and invariants, see [architecture](../../../../..
 
 **Key source invariants**:
 - Documents, Office output, browser file operations, extension package staging and native delivery select their file location at the call. A supplied `location` selects a current work location, a file observation carries its original source, and a path alone uses the Run's bound source or saved default. Catalog retains the selection for the original operation. A conversation can reuse its location references on later turns, and the Host checks availability when it uses one.
+- Office write and export use service version 3 for the explicit location argument. A saved live location satisfies the physical source requirement before the first file operation. Fixed snapshots expose read operations. Script discovery also checks process capability, and `script_open` checks the recorded directory's instructions before it starts a worker.
 - Fixed-source admission can use a saved Documents registration without reopening the live directory, still enforcing current trust and original grants; later disk reads never repair fixed provenance.
 - Pinned-source branches fork via native `branch.fork`, preserving exact pins and provenance. Source preparation reads durable receipts before recapture; concurrent observers share preparation and drain on last cancellation.
 - Managed code capture treats coordinator Thread/conversation IDs as attribution only (never local Catalog retention keys).

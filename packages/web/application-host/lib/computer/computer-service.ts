@@ -1,6 +1,6 @@
 import { outlineObservation, semanticBaseline, semanticCondition, waitForSemanticSample, semanticDeadline } from './semantic-wait.js';
 import { BINARY_EVENT_CONTENT_TYPE, decodeBinaryEvents } from '@varin/application-client';
-import { ComputerError } from './computer-error.js';
+import { ComputerBeforeDispatchError, ComputerError } from './computer-error.js';
 import { createDesktopObservations, observationElement, observationPage } from './observations.js';
 import { createDesktopInputRelease, type DesktopInputStop } from './input-release.js';
 import { parseComputerWorkRef, sameComputerWork, sameComputerExecution, type ComputerWorkRef, type ComputerExecutionRef, type ComputerWorkScope } from '@varin/protocol';
@@ -532,12 +532,6 @@ export type ComputerEffectResult<T> = T & ComputerExecutionEvidence;
 /** A writer was entered, so a normal validation error can no longer prove no effect. */
 export class ComputerEffectError extends HarnessServiceError {
   constructor(error: unknown, readonly inputWriterStopped: boolean) {
-    super(error instanceof HarnessServiceError ? error.harnessCode : 'unavailable', error instanceof Error ? error.message : String(error));
-  }
-}
-/** Created only by an owning adapter after excluding every submitted/uncertain path. */
-export class ComputerBeforeDispatchError extends HarnessServiceError {
-  constructor(error: unknown) {
     super(error instanceof HarnessServiceError ? error.harnessCode : 'unavailable', error instanceof Error ? error.message : String(error));
   }
 }
@@ -1308,8 +1302,8 @@ export function createComputerService(options: ComputerServiceOptions): Computer
 
   const origin = `${options.hostId}:${controlEpoch}`;
   const reserveDesktop = async (lease: ComputerLease, signal: AbortSignal) => {
-    const target = await remoteTargetFor(lease.desktopId);
-    lease.desktopLabel = target?.desktop.label ?? (await desktopRecord(lease.desktopId)).desktop.label;
+    const target = await remoteTargetFor(lease.desktopId).catch(applicationFailure);
+    lease.desktopLabel = target?.desktop.label ?? (await desktopRecord(lease.desktopId).catch(applicationFailure)).desktop.label;
     if (!target) {
       if (lease.access === 'control' && (laneFor(lease.desktopId).inputReleaseUnconfirmed || laneFor(lease.desktopId).control.owner === 'human' || laneFor(lease.desktopId).transitioning)) throw new ComputerError('computer-input-release-unconfirmed', 'The previous physical input owner is unresolved; new assignments remain blocked');
       if (lease.access === 'control' && laneFor(lease.desktopId).interrupted?.returned) {
@@ -3559,20 +3553,23 @@ export function createComputerService(options: ComputerServiceOptions): Computer
     return inspectDesktopFile(await linuxDesktop.status(), relativePath);
   };
   const registerArtifact: ComputerService["registerArtifact"] = async (identity, desktopId, relativePath) => {
-    const ref = parseComputerWorkRef(identity);
-    const admission = automation.context.getStore();
-    if (admission && !sameComputerWork(admission.actor.execution.work, ref)) throw new HarnessServiceError('forbidden', 'Artifact owner must match the original Computer invocation');
-    admission?.assert();
-    const work = await options.resolveWork?.(ref);
-    if (!work) throw new HarnessServiceError("forbidden", "Artifact registration requires a durable Thread work owner");
-    const id = await resolveDesktopId(desktopId);
-    const remote = await remoteTargetFor(id);
-    const version = await inspectArtifact(id, relativePath);
-    admission?.assert();
+    const { work, id, remote, version, client } = await (async () => {
+      const ref = parseComputerWorkRef(identity);
+      const admission = automation.context.getStore();
+      if (admission && !sameComputerWork(admission.actor.execution.work, ref)) throw new HarnessServiceError('forbidden', 'Artifact owner must match the original Computer invocation');
+      admission?.assert();
+      const work = await options.resolveWork?.(ref);
+      if (!work) throw new HarnessServiceError("forbidden", "Artifact registration requires a durable Thread work owner");
+      const id = await resolveDesktopId(desktopId);
+      const remote = await remoteTargetFor(id);
+      const version = await inspectArtifact(id, relativePath);
+      const client = await scoped();
+      admission?.assert();
+      return { work, id, remote, version, client };
+    })().catch(applicationFailure);
     const artifact: ComputerArtifact = { id: randomUUID(), desktopId: id,
       sourceHostId: remote?.desktop.remote?.hostId ?? options.hostId, scopeId: work.scopeId, threadId: work.threadId,
       relativePath, ...version, registeredAt: new Date().toISOString() };
-    const client = await scoped();
     await client.putRecord({ operationId: `computer.artifact:${randomUUID()}`,
       workspaceId: COMPUTER_CATALOG_WORKSPACE_ID, recordId: `computer.artifact:${artifact.id}`,
       recordType: "computer.artifact", state: "active", payloadJson: JSON.stringify(artifact), ownerIds: [], references: [] })

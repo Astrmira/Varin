@@ -1,3 +1,4 @@
+import { fixtureFileSource } from './invocation-file-source.test-helper.js';
 import type { ThreadSource } from '@varin/application-client';
 import { createHash } from 'node:crypto';
 import { pathToFileURL } from 'node:url';
@@ -69,7 +70,7 @@ function fixture(mode: 'live_root' | 'fixed_branch', hold?: 'file.capture' | 'st
     cancelRequest(id, discard) { cancellations.push({ id, discard }); }, async close() {},
   };
   const callers: ExperimentCaller[] = [];
-  const documents = createDocumentSources({ kernel: client, runtime: new AgentRuntimeClient(client, undefined, undefined, undefined, undefined, undefined, async id => { expect(['workspace', 'execution']).toContain(id); }),
+  const documents = createDocumentSources({ fileSource: fixtureFileSource, kernel: client, runtime: new AgentRuntimeClient(client, undefined, undefined, undefined, undefined, undefined, async id => { expect(['workspace', 'execution']).toContain(id); }),
     resolveLiveSource: async selected => { expect(selected.liveRoot).toEqual(source.live_root); },
     experiments: { readArtifact: async caller => { callers.push(caller); return { name: 'plot.pdf',
       chunks: (async function* () { yield bytes; })() }; } },
@@ -82,7 +83,7 @@ it('captures the accepted live source without another file tool and preserves th
     const f = fixture(mode);
     const read = await f.documents.tool(f.authority).readPath!('paper.pdf');
     expect(read.source).toEqual(f.bytes);
-    expect(read.fileObservation).toEqual({path:'paper.pdf',readVersion:mode === 'live_root' ? 'native-observed-version' : 'fixed-observed-version'});
+    expect(read.fileObservation).toEqual({path:'paper.pdf',readVersion:mode === 'live_root' ? 'native-observed-version' : 'fixed-observed-version',source:f.source});
     expect(read.sourceUrl).toBe(mode === 'live_root' ? pathToFileURL(resolve('/fixture/source/paper.pdf')).href
       : 'varin-source:///workspaces/workspace/branches/fixed/revisions/7/paper.pdf');
     const get = f.frames.find(value => value.frame.method === 'storage.getBlob')!.frame;
@@ -152,7 +153,7 @@ it('transfers managed binary pages into coordinator ingestion with target proven
       return consume(access);
     } } as unknown as AgentRuntimeClient;
   const local = new Proxy({}, { get() { throw new Error('Managed document must not read the coordinator filesystem'); } });
-  const documents = createDocumentSources({ kernel: local as never, runtime, resolveLiveSource: async () => { throw new Error('No local source'); },
+  const documents = createDocumentSources({ fileSource: fixtureFileSource, kernel: local as never, runtime, resolveLiveSource: async () => { throw new Error('No local source'); },
     experiments: { readArtifact: async () => { throw new Error('No artifact read'); } } });
   const result = await documents.tool({ ...original, source }).readPath!('paper.pdf');
   expect(result.source).toEqual(bytes); expect(result.sourceUrl).toBe('varin-source:///hosts/host-b/workspaces/workspace/roots/b-root/paper.pdf');

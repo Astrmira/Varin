@@ -22,6 +22,7 @@ import type { createResourceFileTransfer } from '../workspace/resource-file-rout
 import { DORMANT_SCRIPT_IDENTITY, VARIN_BUILTIN_SCRIPT_EXTENSION_ID } from './dormant-script-contract.js';
 import { isModelToolOrigin } from './model-tool-origin.js';
 import type { ToolInvocationAuthority } from './tool-invocation.js';
+import { HarnessServiceError } from '../service-error.js';
 import { resolveFileReference, type HostModelReferences } from './model-references.js';
 
 const denied = () => new SourceAdmissionError('source_authority_denied');
@@ -75,7 +76,7 @@ export function createModelWorkLocations(options: {
   executionEnvironment?(): Promise<NonNullable<SourceToolBinding['executionEnvironment']>>;
   openProcessView?(source: LaunchSource, runId: string, processId: string, signal: AbortSignal): Promise<{ toolBinding: SourceToolBinding; release(): Promise<void> }>;
   transfer?: ReturnType<typeof createResourceFileTransfer>;
-  references?: HostModelReferences;
+  references: HostModelReferences;
 }) {
   const {runtime, directory, kernel} = options;
   const leases = new Map<string, Lease>();
@@ -113,7 +114,6 @@ export function createModelWorkLocations(options: {
   }
   const invocationFileSource: InvocationFileSource = async (input, signal = new AbortController().signal) => {
     const refs = options.references;
-    if (!refs) throw unavailable();
     const { runId, threadId, operationId, location, reference } = input;
     const [run, launch, operation] = await Promise.all([runtime.run(runId, signal), runtime.launch(runId, signal), runtime.operation(operationId, signal)]);
     if (!launch || run.thread_id !== threadId || operation.run_id !== runId || operation.cancel_requested ||
@@ -139,7 +139,7 @@ export function createModelWorkLocations(options: {
     if (!source && launch.selection.lazy_work_location) {
       source = resourceSource(await prepareDefault(run,launch.selection.lazy_work_location,signal));
     }
-    if (!source) throw new Error('Select a work location or pass a file reference returned by file_read');
+    if (!source) throw new HarnessServiceError('unavailable', 'Select a work location or pass a file reference returned by file_read');
     signal.throwIfAborted();
     return await refs.freeze(operationId, purpose, original, source, signal) as LaunchSource;
   };

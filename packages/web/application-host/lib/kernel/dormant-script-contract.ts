@@ -1,14 +1,10 @@
 import { SCRIPT_TOOL_DECLARATIONS, VARIN_BUILTIN_SCRIPT_EXTENSION_ID } from '@varin/extension-builtins';
 import type { VarinExtensionServiceProvision } from '@varin/extension-contract';
-import type { LazyWorkLocation } from './protocol.generated.js';
 
 export const DORMANT_SCRIPT_IDENTITY = 'deferred-local-script-v1';
 export { VARIN_BUILTIN_SCRIPT_EXTENSION_ID };
 export const isScriptService = (id: string, version: number): boolean =>
   SCRIPT_TOOL_DECLARATIONS.some(entry => entry.id === id && entry.version === version);
-
-export const isDormantScriptDefault = (location: LazyWorkLocation | null | undefined): boolean =>
-  location != null;
 
 export function dormantScriptDeclaration(descriptor: VarinExtensionServiceProvision, managed = false): VarinExtensionServiceProvision {
   const declaration = structuredClone(descriptor);

@@ -1,5 +1,6 @@
 /** Real original source/Experiment/reader owners; only IPC delivery and the provider are controlled.
  * Existing collected artifact records are seeded here, not claimed as new compute-job evidence. */
+import { fixtureFileSource } from './invocation-file-source.test-helper.js';
 import assert from 'node:assert/strict';
 import { createHash } from 'node:crypto';
 import { EventEmitter } from 'node:events';
@@ -108,7 +109,7 @@ async function initialize(frame: Record<string, unknown>) {
   resources = createResourceService({ client: kernel });
   experiments = createExperimentService({ client: kernel, resources, resolveBackend: unreachable,
     onError: error => write({ kind: 'fixture-failed', error: error.stack }) });
-  const documentSources = createDocumentSources({ kernel, runtime, resolveLiveSource: live.validate, experiments });
+  const documentSources = createDocumentSources({ fileSource: fixtureFileSource, kernel, runtime, resolveLiveSource: live.validate, experiments });
   const webFetch = createWebFetch({ materials, documentReader });
   web = createWebRuntime({ runtime, webFetch, documentReader, documentSources, materials, fetch: unreachable, readAuth: unreachable,
     settings: async () => ({ global: {}, globalRevision: 'default', project: {}, projectRevision: 'none', projectTrusted: false }) });

@@ -1,5 +1,6 @@
 /** Original managed Source client/authenticated Router/target service over the
  * existing Rust↔Host stdio fixture. No HTTP or product IPC listener is started. */
+import { fixtureFileSource } from '../kernel/invocation-file-source.test-helper.js';
 import { jsonFixtureParams } from '../kernel/tests/json-fixture-params.js';
 import assert from 'node:assert/strict';
 import { mkdir, readFile, realpath, rename, writeFile } from 'node:fs/promises';
@@ -115,7 +116,7 @@ async function extensionPackages(input: {
   };
   const stage = async (selected: LaunchSource, expectedRevision: number, signal = new AbortController().signal) => {
     const authority = await fixture<ToolInvocationAuthority>('fixture.package.begin', { source: selected, packagePath, expectedRevision });
-    const result = await captureExtensionPackage({ kernel: a, runtime, storage,
+    const result = await captureExtensionPackage({ fileSource: fixtureFileSource, kernel: a, runtime, storage,
       resolveLiveSource: async () => { throw new Error('A must not resolve B as a local live root'); } }, authority, packagePath, signal,
     (directory, provenance) => extensions.stageCapturedPackage(directory, provenance, expectedRevision, signal));
     return { result, authority };

@@ -1,3 +1,4 @@
+import { fixtureFileSource } from './invocation-file-source.test-helper.js';
 import { createHash } from 'node:crypto';
 import { once } from 'node:events';
 import express from 'express';
@@ -53,7 +54,7 @@ function fixture() {
     materialRetention: vi.fn(async () => ({ attachmentPreparations: [], attachmentSources: [], uiReferences: [], sources: [], inheritances: [], attachments: [], threads: [] })),
     child: vi.fn(async () => ({ parent_thread_id: root.threadId, parent_branch_id: root.branchId, child_thread_id: child.threadId, child_branch_id: child.branchId })),
   } as unknown as AgentRuntimeClient;
-  const owner = createThreadAttachments({ kernel: {} as KernelClient, runtime, storage: f.workingStates, materials: f.materials, resolveLiveSource: vi.fn() });
+  const owner = createThreadAttachments({ fileSource: fixtureFileSource, kernel: {} as KernelClient, runtime, storage: f.workingStates, materials: f.materials, resolveLiveSource: vi.fn() });
   const upload = (identity: ThreadIdentity, key: string, data: Uint8Array, filename = 'archive.weird') => owner.upload(identity,
     { key, filename, mimeType: '', byteLength: data.length }, bytes(data));
   return { ...f, owner, runtime, client, upload };
@@ -209,7 +210,7 @@ it.each(['path','file-reference'] as const)('recovers a durable native %s captur
     }),
   };
   const resolveLiveSource = vi.fn(async () => { throw new Error('The source root no longer exists'); });
-  const owner = createThreadAttachments({ kernel: kernel as unknown as KernelClient, runtime: f.runtime, storage: f.workingStates, materials: f.materials, resolveLiveSource });
+  const owner = createThreadAttachments({ fileSource: fixtureFileSource, kernel: kernel as unknown as KernelClient, runtime: f.runtime, storage: f.workingStates, materials: f.materials, resolveLiveSource });
   const selection=kind==='path'?{path:'/deleted-original/fixed.bin'}:{ref:'file:42'};
   f.client.putBlobStream.mockRejectedValueOnce(new DOMException('Observer cancelled', 'AbortError'));
   await expect(owner.prepare(root, [selection], operationId, child.threadId)).rejects.toThrow('Observer cancelled');

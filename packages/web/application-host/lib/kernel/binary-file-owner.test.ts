@@ -1,3 +1,4 @@
+import { fixtureFileSource } from './invocation-file-source.test-helper.js';
 import { expect, it, vi } from 'vitest';
 import { createBinaryFileOwner, writeSourceBinary } from './binary-file-owner.js';
 import type { ToolInvocationAuthority } from './tool-invocation.js';
@@ -14,7 +15,7 @@ it('keeps a lost managed write response unknown and distinguishes rejection befo
       if (rejected) throw new Error('source authority unavailable');
       return work({ client: { service }, binding: { authorityId: 'authority', resourceEpoch: 'epoch' } });
     } };
-  const owner = createBinaryFileOwner({ runtime } as unknown as Parameters<typeof createBinaryFileOwner>[0]);
+  const owner = createBinaryFileOwner({ fileSource: fixtureFileSource, runtime } as unknown as Parameters<typeof createBinaryFileOwner>[0]);
   const signal = new AbortController().signal;
   expect(await owner.write(authority, { path: 'report.docx', bytes: Buffer.from('document'), expectedRevision: null }, signal))
     .toMatchObject({ status: 'unknown', executorStopped: false, operationId: 'operation' });

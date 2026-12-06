@@ -1,3 +1,4 @@
+import { createHostModelReferences } from './model-references.js';
 import {createManagedSourceConsumers} from './managed-source-consumers.js';
 import type {ManagedRemoteTargetRegistry} from '../resource-nodes/managed-remote-client.js';
 import {remoteExternalReviewTarget} from './remote-external-review.test-helper.js';
@@ -1101,7 +1102,7 @@ it.each(['local','managed'] as const)('runs an on-demand code investigation on t
     withRunAuthority:(runId,source,consume,signal)=>h.runtime.withManagedSourceAuthority(runId,source,consume,signal)});
   const directory = createThreadSourceDirectory({documents:h.documents,...(remote ? {remote:remote.threads} : {})});
   const resourceOwner = h.managedRegistry ? (await h.managedRegistry.sourceTargets()).targets[0]!.resourceOwner : {kind:'local' as const};
-  h.kernel.setModelWorkLocationOwner(createModelWorkLocations({runtime:h.runtime,kernel:h.kernel,directory,prepare:h.adapter.prepareSource.bind(h.adapter)}).query);
+  h.kernel.setModelWorkLocationOwner(createModelWorkLocations({runtime:h.runtime,kernel:h.kernel,references: createHostModelReferences(h.kernel), directory,prepare:h.adapter.prepareSource.bind(h.adapter)}).query);
   h.adapter.bindDefaultDeviceSource(async () => ({lazyWorkLocation:{resourceOwner,path:sourcePath}}));
   const identity = await h.api.create('dormant-retrieval');
   const receipt = await h.api.submit({...identity,key:'investigate',expectedHead:null,text:'Run the focused investigation.',model});

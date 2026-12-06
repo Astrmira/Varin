@@ -83,7 +83,7 @@ export function createDocumentSources(options: {
   runtime: AgentRuntimeClient;
   resolveLiveSource: LiveSourceResolver;
   experiments: Pick<ExperimentService, 'readArtifact'>;
-  fileSource?: InvocationFileSource;
+  fileSource: InvocationFileSource;
 }): DocumentSources {
   let attachments: ThreadAttachmentOwner | undefined;
   const research = createResearchAccess(options.kernel, options.runtime);

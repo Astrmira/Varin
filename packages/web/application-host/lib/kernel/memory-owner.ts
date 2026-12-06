@@ -12,7 +12,7 @@ type BotMemoryArguments = { scope?: 'bot' | 'user' | 'session' } & (
   | { action: 'search'; query: string; k?: number }
   | { action: 'get' | 'archive' | 'forget'; id: number }
   | { action: 'list'; cursor?: string; limit?: number }
-  | { action: 'remember'; owner?: 'bot' | 'user'; text: string; trigger?: string }
+  | { action: 'remember'; scope?: 'bot' | 'user'; text: string; trigger?: string }
   | { action: 'revise'; revisions: Array<{ id: number; text: string; trigger?: string }> }
 );
 export interface MemoryQuery {
@@ -23,6 +23,8 @@ export interface MemoryQuery {
   recallInputHint?: string | null;
   origin?: string;
   arguments?: AgentMemoryArguments | BotMemoryArguments;
+  /** The original Catalog arguments when normalizing a frozen call changes its receipt identity. */
+  receiptArguments?: unknown;
   checkpoint?: ContextCheckpoint;
 }
 export type MemoryResult = { status: 'ready'; [key: string]: unknown } | { status: 'rejected' | 'unknown'; message: string; mutationNotStarted?: true };

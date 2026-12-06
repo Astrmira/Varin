@@ -4,7 +4,7 @@ const crypto = require('node:crypto');
 const { execFileSync } = require('node:child_process');
 const { protocolVersion } = require('../../../kernel/protocol/schema.json');
 const pruneTriviumRuntime = require('./prune-trivium-runtime.cjs');
-const { verifyPackagedRuntime } = require('./staged-runtime.cjs');
+const { verifyPackagedRuntime, verifyApplicationHostArtifacts } = require('./staged-runtime.cjs');
 const {
   defaultKernelTargetTriple,
   detectKernelBinaryIdentity,
@@ -23,6 +23,7 @@ module.exports = (context) => {
     ? path.join(context.appOutDir, `${context.packager.appInfo.productFilename}.app`, 'Contents', 'Resources')
     : path.join(context.appOutDir, 'resources');
   verifyPackagedRuntime(context.packager.info.appDir, resourcesPath);
+  verifyApplicationHostArtifacts(resourcesPath);
   const unpackedNodeModulesPath = path.join(resourcesPath, 'app.asar.unpacked', 'node_modules');
   const packagedWebRoot = path.join(unpackedNodeModulesPath, '@varin', 'web');
   // The embedded Host consumes its production server generation. Frontend assets

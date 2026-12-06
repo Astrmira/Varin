@@ -20,7 +20,7 @@ import { admitRunSourceAuthority, savedSourceLaunch, sourceToolSchemas } from '.
 import type { LiveSourceResolver } from './live-source.js';
 import { assertNoScriptCellCycle, requireToolInvocation, runNestedToolCall, runToolDomainCall, withScriptCell, type ToolInvocationAuthority } from './tool-invocation.js';
 
-import { DORMANT_SCRIPT_IDENTITY, dormantScriptDeclaration, isDormantScriptDefault, isScriptService, VARIN_BUILTIN_SCRIPT_EXTENSION_ID } from './dormant-script-contract.js';
+import { DORMANT_SCRIPT_IDENTITY, dormantScriptDeclaration, isScriptService, VARIN_BUILTIN_SCRIPT_EXTENSION_ID } from './dormant-script-contract.js';
 import { isModelToolOrigin } from './model-tool-origin.js';
 
 export { SCRIPT_CAPABILITY };
@@ -235,7 +235,7 @@ export function createScriptRuntime(options: {
     selection: import('./protocol.generated.js').LaunchIntent['selection'], dormant: boolean, signal: AbortSignal): Promise<ToolExecutionReceipt> => {
     let selected = selection.source;
     if (dormant) {
-      if (selected || !isDormantScriptDefault(selection.lazy_work_location)
+      if (selected || !selection.lazy_work_location
         || !options.prepareDormantDefault) return undispatchedToolReceipt('Dormant script requires its recorded work location');
       const prepared = await options.prepareDormantDefault(authority,
         typeof params.resource_context === 'string' ? params.resource_context : undefined, signal);
@@ -477,7 +477,7 @@ export function createScriptRuntime(options: {
       // just to determine that the physical script declaration is unavailable.
       const requiredScripts = required.filter(binding => binding.extensionId === VARIN_BUILTIN_SCRIPT_EXTENSION_ID &&
         isScriptService(binding.serviceId, binding.serviceVersion));
-      if (!source && isDormantScriptDefault(lazy) && options.prepareDormantDefault) {
+      if (!source && lazy && options.prepareDormantDefault) {
         const declaration: NonNullable<ExtensionToolOwnerOptions['configurationIdentity']>['declaration'] = (tool, identity) =>
           identity === DORMANT_SCRIPT_IDENTITY ? dormantScriptDeclaration(tool, lazy?.resource_owner.kind === 'managed_host') : fallback.declaration?.(tool, identity) ?? tool;
         return Object.assign((tool: Parameters<typeof fallback>[0], original?: string | null) => {

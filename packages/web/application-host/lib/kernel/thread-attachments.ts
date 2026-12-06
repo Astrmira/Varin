@@ -52,7 +52,7 @@ export interface AttachmentPreparationQuery {
 
 export function createThreadAttachments(options: {
   kernel: KernelClient; runtime: AgentRuntimeClient; storage: WorkspaceWorkingStateRootAccess;
-  materials: WebMaterialStore; resolveLiveSource: LiveSourceResolver; fileSource?: InvocationFileSource; requestMaintenance?(): void;
+  materials: WebMaterialStore; resolveLiveSource: LiveSourceResolver; fileSource: InvocationFileSource; requestMaintenance?(): void;
 }) {
   let eventCapture: ((threadId: string, ref: string, signal?: AbortSignal) => Promise<EventAttachmentCapture>) | undefined;
   let absoluteCapture: ((identity: { threadId: string; operationId: string; ref: string; selectedPath: string }, signal?: AbortSignal) => Promise<ExternalAttachmentCapture>) | undefined;
@@ -210,7 +210,7 @@ export function createThreadAttachments(options: {
         const target = await resolveFileReference(references,selectedRef,signal);
         if (target.kind === 'attachment') return capture(scope,{ref:target.reference},operationId,index,runId,signal,frozenSource);
         if (!runId) throw new HarnessServiceError('unavailable','A file observation needs its original execution source');
-        if (invocation && options.fileSource) {
+        if (invocation) {
           await options.fileSource({runId,threadId:scope.threadId,operationId:invocation.operationId,location:invocation.location,reference:selectedRef,originalSource:frozenSource},signal);
         } else {
           // Interactive attachment preparation still needs an observation from this conversation.
@@ -313,7 +313,7 @@ export function createThreadAttachments(options: {
     }
     const run = await options.runtime.run(runId, signal), launch = await options.runtime.launch(runId, signal);
     if (run.thread_id !== scope.threadId) throw new HarnessServiceError('forbidden', 'The original attachment Source is unavailable');
-    const source = observed ? observed.target.source : invocation && options.fileSource
+    const source = observed ? observed.target.source : invocation
       ? await options.fileSource({runId,threadId:scope.threadId,operationId:invocation.operationId,location:invocation.location,originalSource:frozenSource},signal)
       : frozenSource ?? launch?.selection.source;
     if (!source) { if (path.isAbsolute(selection.path)) return importAbsolute(); throw new HarnessServiceError('unavailable', 'Select an execution source before attaching a server file path'); }

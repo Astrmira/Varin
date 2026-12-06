@@ -1,7 +1,7 @@
 import { expect, it, vi } from 'vitest';
 import type { ApplicationExtensionRuntime, HostServiceBinding } from '@varin/extension-host';
 import type { VarinExtensionPackageSource, VarinExtensionServiceProvision, VarinExtensionServiceRoutingContext, VarinHostServiceComposition } from '@varin/extension-contract';
-import { SCRIPT_TOOL_DECLARATIONS } from '@varin/extension-builtins';
+import { OFFICE_TOOL_DECLARATIONS, SCRIPT_TOOL_DECLARATIONS } from '@varin/extension-builtins';
 import { createExtensionTools, type ExtensionToolLease, type ExtensionToolOwnerOptions } from './extension-tool-owner.js';
 import type { KernelClient } from './kernel-client.js';
 import type { LaunchSource } from './protocol.generated.js';
@@ -11,8 +11,8 @@ import * as nodeBinding from './script-node-binding.js';
 
 // Original declaration/routing/preparation/retention consumer. The provider snapshots
 // and pins are controlled; this fixture does not execute tools or issue source grants.
-function fixture(warm: boolean, configuration: Pick<ExtensionToolOwnerOptions, 'prepareConfiguration'> = {}) {
-  const descriptors: VarinExtensionServiceProvision[] = [undefined, 'source', 'physical', 'live'].map((dependency, index) => ({
+function fixture(warm: boolean, configuration: Pick<ExtensionToolOwnerOptions, 'prepareConfiguration'> = {}, tools?: readonly VarinExtensionServiceProvision[]) {
+  const descriptors: readonly VarinExtensionServiceProvision[] = tools ?? [undefined, 'source', 'physical', 'live'].map((dependency, index) => ({
     id: `example.source.${index}`, version: 1,
     tool: { name: `ordinary_${index}`, description: 'Source availability fixture', inputSchema: { type: 'object' },
       outputSchema: { type: 'object' }, operation: 'read', completion: 'result',
@@ -24,7 +24,7 @@ function fixture(warm: boolean, configuration: Pick<ExtensionToolOwnerOptions, '
     id: 'source-composition', extensionId, entrypointId: 'host', extensionVersion: '1.0.0',
     artifactIntegrity: 'fixture-artifact', activationConfiguration: null, grants: [], dependencies: [],
   }] };
-  const providers = descriptors.map(descriptor => ({ providerId: descriptor.id, providerKey: `${extensionId}:host:${descriptor.id}@1`,
+  const providers = descriptors.map(descriptor => ({ providerId: descriptor.id, providerKey: `${extensionId}:host:${descriptor.id}@${descriptor.version}`,
     extensionId, extensionVersion: '1.0.0', entrypointId: 'host', generation: 1, status: 'active' }));
   const live = warm ? [...providers] : [];
   const signal = new AbortController().signal;
@@ -67,6 +67,26 @@ function fixture(warm: boolean, configuration: Pick<ExtensionToolOwnerOptions, '
 const source = (mode: LaunchSource['mode']): LaunchSource => ({ resource_owner: {kind:'local'}, mode, workspace_id: 'workspace', execution_workspace_id: 'execution',
   branch_id: mode === 'live_root' ? null : 'branch', revision: mode === 'live_root' ? null : 1, environment_run_id: null,
   live_root: mode === 'live_root' ? { hostId: 'host', rootId: 'root', canonicalRoot: '/fixture' } : null });
+
+it('offers the current Office writes for a live source or a Bot saved location, excluding fixed snapshots', async () => {
+  const declarations = OFFICE_TOOL_DECLARATIONS.filter(tool => tool.version === 3);
+  expect(declarations.map(tool => tool.tool?.name).sort()).toEqual(['office_export', 'office_write']);
+  const location = { resource_owner: { kind: 'local' as const }, path: '/fixture' };
+  for (const [selection, expected] of [
+    [{ source: null, lazyWorkLocation: location, deferredProcessAvailable: false }, ['office_export', 'office_write']],
+    [{ source: source('fixed_branch') }, []],
+    [{ source: source('live_root') }, ['office_export', 'office_write']],
+  ] as const) {
+    const f = fixture(true, {}, declarations);
+    const scope = await f.prepare({ runId: 'run', threadId: 'thread', branchId: 'branch', ...selection }, [], new AbortController().signal);
+    try {
+      expect(scope.initial.map(lease => lease.binding.tool.name).sort()).toEqual(expected);
+    } finally {
+      scope.close();
+      for (const lease of scope.initial) lease.lease.release();
+    }
+  }
+});
 
 it('warm and cold/dynamic ordinary discovery project owning source dependencies without pinning unavailable tools', async () => {
   for (const warm of [true, false]) for (const selected of [null, source('fixed_branch'), source('materialized'), source('live_root')]) {

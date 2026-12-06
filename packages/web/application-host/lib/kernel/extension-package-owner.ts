@@ -28,7 +28,7 @@ export interface ExtensionPackageOwnerOptions {
   runtime: AgentRuntimeClient;
   storage: KernelStorageAdapter;
   resolveLiveSource: LiveSourceResolver;
-  fileSource?: InvocationFileSource;
+  fileSource: InvocationFileSource;
   onCleanupError?(operationId: string, error: unknown): void;
 }
 

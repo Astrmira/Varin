@@ -203,7 +203,7 @@ it('cold-restores a real saved script service without replay, and rechecks the o
     const fresh = await preparer({ ...run, runId: 'fresh-run' }, [], new AbortController().signal); scopes.push(fresh);
     expect(fresh.initial[0]!.binding.configurationIdentity).toBe((await resolveScriptNodeBinding()).configuration_identity);
     const dormant = await preparer({ ...run, runId: 'dormant-root', source: null,
-      lazyWorkLocation: {resource_owner:{kind:'local'},path:'/dormant-work'} }, [], new AbortController().signal);
+      lazyWorkLocation: {resource_owner:{kind:'local'},path:'/dormant-work'}, deferredProcessAvailable: true }, [], new AbortController().signal);
     scopes.push(dormant);
     expect(dormant.initial.map(value => value.binding.serviceId)).toEqual([saved.serviceId]);
     expect(dormant.initial[0]!.binding.configurationIdentity).toBe('deferred-local-script-v1');

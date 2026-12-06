@@ -1,3 +1,4 @@
+import { createHostModelReferences } from './model-references.js';
 import { originalToolOutput } from './model-reference.test-helper.js';
 import { toolOperationId } from './protocol.generated.js';
 import { guardProviderReply } from './provider-response.test-helper.js';
@@ -171,7 +172,7 @@ it('accepts a Bot greeting and uses the restricted Host workspace for file and p
   const directory = createThreadSourceDirectory({ documents: f.documents });
   const resolveLocation = vi.spyOn(directory, 'resolve');
   const locations = createModelWorkLocations({
-    kernel: f.kernel, runtime: f.runtime, directory, prepare: f.prepare,
+    kernel: f.kernel, runtime: f.runtime, references: createHostModelReferences(f.kernel), directory, prepare: f.prepare,
     openProcessView: (source, runId, processId, signal) => admitRunSourceAuthority(f.kernel, f.runtime,
       savedSourceLaunch(runId, source, ['process_inspect', 'process_read']),
       { operationId: processId, purpose: 'process_view', retention: 'caller', resolveLiveSource: f.liveSources.validate, signal }),
@@ -235,7 +236,7 @@ it.each(['local','managed'] as const)('uses the original PTY for input and resiz
     withRunAuthority:(runId,source,consume,signal)=>f.runtime.withManagedSourceAuthority(runId,source,consume,signal)}).threads;
   const resourceOwner = registry ? (await registry.sourceTargets()).targets[0]!.resourceOwner : {kind:'local' as const};
   const directory = createThreadSourceDirectory({documents:f.documents,...(remote?{remote}:{})});
-  f.kernel.setModelWorkLocationOwner(createModelWorkLocations({ kernel: f.kernel, runtime: f.runtime, directory, prepare: remote?.prepare ?? f.prepare,
+  f.kernel.setModelWorkLocationOwner(createModelWorkLocations({ kernel: f.kernel, runtime: f.runtime, references: createHostModelReferences(f.kernel), directory, prepare: remote?.prepare ?? f.prepare,
     openProcessView: (source, runId, id, signal) => admitRunSourceAuthority(f.kernel, f.runtime,
       savedSourceLaunch(runId, source, ['process_inspect','process_read']),
       { operationId: id, purpose: 'process_view', retention: 'caller', resolveLiveSource: f.liveSources.validate, signal }),
@@ -340,7 +341,7 @@ it('reads same-named files in one request and writes through the original locati
   const directory = createThreadSourceDirectory({documents:f.documents,localLabel:'Native device',
     workspace:async()=>listWorkLocations(saved,[],f.workspace)});
   f.runtime.principalCanUseHostResources = async principal => principal == null;
-  const owner = createModelWorkLocations({kernel:f.kernel,runtime:f.runtime,directory,prepare:f.prepare});
+  const owner = createModelWorkLocations({kernel:f.kernel,runtime:f.runtime,references: createHostModelReferences(f.kernel), directory,prepare:f.prepare});
   f.kernel.setModelWorkLocationOwner(owner.query);
   const identity = await f.api.create('two-live-locations');
   const prepared = await f.api.prepareSource({...identity,key:'default-dev',resourceOwner:local,
@@ -605,7 +606,7 @@ it.each(['explicit', 'on demand'] as const)('%s local sources allow device reads
   await fs.symlink(outside, path.join(f.workspace, 'outside'), process.platform === 'win32' ? 'junction' : 'dir');
   const identity = await f.api.create('live-device-access');
   const directory = createThreadSourceDirectory({ documents: f.documents });
-  const locations = createModelWorkLocations({ kernel: f.kernel, runtime: f.runtime, directory, prepare: f.prepare });
+  const locations = createModelWorkLocations({ kernel: f.kernel, runtime: f.runtime, references: createHostModelReferences(f.kernel), directory, prepare: f.prepare });
   f.kernel.setModelWorkLocationOwner(locations.query);
   f.runtime.principalCanUseHostResources = async () => true;
   f.adapter.bindDefaultDeviceSource(async () => ({ lazyWorkLocation: { resourceOwner: { kind: 'local' }, path: f.workspace } }));

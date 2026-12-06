@@ -1,4 +1,4 @@
-import { ComputerError, ComputerReleaseUnconfirmed } from './computer-error.js';
+import { ComputerBeforeDispatchError, ComputerError, ComputerReleaseUnconfirmed } from './computer-error.js';
 import { AsyncLocalStorage } from 'node:async_hooks';
 import { randomUUID } from 'node:crypto';
 import { computerExecutionKey, sameComputerWork, sameComputerExecution, type ComputerAccess, type ComputerAccessRequest, type ComputerActor, type ComputerAutomationState, type ComputerLease, type ComputerWorkRef, type ComputerExecutionRef, type ComputerWorkScope, type ComputerCleanup } from '@varin/protocol';
@@ -157,9 +157,9 @@ export function createComputerAutomation(options: {
     const resolve = async (work: ComputerWorkRef, desktopId?: string, started = ++admissionSequence, expected?: ComputerExecutionRef) => {
         const actor = await options.resolveActor(work);
         if (!actor || hasEnded(actor) || expected && !sameComputerExecution(actor.execution, expected))
-            throw new HarnessServiceError('forbidden', 'Computer Use requires a live authorized Thread/Run');
+            throw new ComputerBeforeDispatchError('Computer Use requires a live authorized Thread/Run', 'forbidden');
         if (started <= Math.max(...fenceKeys(actor, desktopId).map(key => cancelledThrough.get(key) ?? 0)))
-            throw new HarnessServiceError('unavailable', 'This computer operation was cancelled before admission');
+            throw new ComputerBeforeDispatchError('This computer operation was cancelled before admission', 'unavailable');
         lastActors.set(actorKey(actor), actor);
         return actor;
     };
@@ -170,19 +170,22 @@ export function createComputerAutomation(options: {
             throw new HarnessServiceError('unavailable', 'The previous computer operation is still releasing input');
         }
     };
+    const assertAdmission = (actor: ComputerActor, desktopId?: string) => {
+        try { assertRound(actor, desktopId); }
+        catch (error) { throw new ComputerBeforeDispatchError(error); }
+    };
     const owner = (desktopId: string) => [...leases.values()].find(lease => lease.desktopId === desktopId && lease.access === 'control');
     const issue = async (actor: ComputerActor, desktopId: string, access: ComputerAccess, assignmentId?: string) => {
-        assertRound(actor, desktopId);
+        assertAdmission(actor, desktopId);
         if (access === 'control') {
-            ;
             if (transfers.has(desktopId) || unconfirmed.has(desktopId) || !options.controlAvailable(desktopId))
-                throw new HarnessServiceError('forbidden', 'Desktop control is changing, held by a human, or its previous input release is unconfirmed');
+                throw new ComputerBeforeDispatchError('Desktop control is changing, held by a human, or its previous input release is unconfirmed', 'forbidden');
             const holder = owner(desktopId);
             if (holder && actorKey(holder.actor) !== actorKey(actor))
-                throw new HarnessServiceError('forbidden', `Desktop is reserved by ${holder.actor.label}; the main thread must coordinate its release first`);
+                throw new ComputerBeforeDispatchError(`Desktop is reserved by ${holder.actor.label}; the main thread must coordinate its release first`, 'forbidden');
             if (holder) {
                 if (assignmentId && holder.id !== assignmentId)
-                    throw new HarnessServiceError('forbidden', 'Release the existing assignment before granting another request');
+                    throw new ComputerBeforeDispatchError('Release the existing assignment before granting another request', 'forbidden');
                 await ready.get(holder.id);
                 return holder;
             }
@@ -190,7 +193,7 @@ export function createComputerAutomation(options: {
         const same = [...leases.values()].find(lease => lease.desktopId === desktopId && actorKey(lease.actor) === actorKey(actor) && lease.access === access);
         if (same) {
             if (assignmentId && same.id !== assignmentId)
-                throw new HarnessServiceError('forbidden', 'An existing assignment belongs to a different request');
+                throw new ComputerBeforeDispatchError('An existing assignment belongs to a different request', 'forbidden');
             await ready.get(same.id);
             return same;
         }
@@ -217,13 +220,13 @@ export function createComputerAutomation(options: {
     const authorize = async <T>(work: ComputerWorkRef, access: ComputerAccess, desktopId: string | undefined, run: () => Promise<T>, expected?: ComputerExecutionRef): Promise<T> => {
         const sequence = context.getStore()?.sequence ?? ++admissionSequence;
         const actor = await resolve(work, desktopId, sequence, expected);
-        assertRound(actor, desktopId);
+        assertAdmission(actor, desktopId);
         let lease: ComputerLease | undefined;
         if (!rootActor(actor) && (desktopId || access === 'control')) {
             lease = [...leases.values()].find(item => item.desktopId === desktopId && actorKey(item.actor) === actorKey(actor)
                 && roundKey(item.actor) === roundKey(actor) && (item.access === 'control' || access === 'observe'));
             if (!lease || pendingAssignments.has(lease.id) || (access === 'control' && lease.access !== 'control'))
-                throw new HarnessServiceError('forbidden', 'assignment-unavailable: Request a desktop assignment with computer_request, then explicitly computer_wait if you need its decision before continuing');
+                throw new ComputerBeforeDispatchError('assignment-unavailable: Request a desktop assignment with computer_request, then explicitly computer_wait if you need its decision before continuing', 'forbidden');
         }
         else if (desktopId)
             lease = await issue(actor, desktopId, access);
@@ -485,7 +488,7 @@ export function createComputerAutomation(options: {
             await removeLease(lease); },
         async manage<T>(work: ComputerWorkRef, expected: ComputerExecutionRef, task: (signal: AbortSignal, actor: ComputerActor) => Promise<T>, desktopId?: string): Promise<T> {
             const actor = await resolve(work, desktopId, undefined, expected);
-            assertRound(actor);
+            assertAdmission(actor);
             const abort = new AbortController(), id = randomUUID();
             controllers.set(id, { actor, abort, access: 'observe', ...(desktopId ? { desktopId } : {}) });
             try {
@@ -499,9 +502,9 @@ export function createComputerAutomation(options: {
             const actor = await resolve(work, desktopId, undefined, execution);
             const controller = owner(desktopId)?.actor;
             if (controller && !(sameComputerExecution(controller.execution, execution) || rootActor(actor) && sameFamily(controller, actor)))
-                throw new HarnessServiceError('forbidden', 'This work cannot cancel another desktop controller');
+                throw new ComputerBeforeDispatchError('This work cannot cancel another desktop controller', 'forbidden');
             if (!controller && !cleanupLeases().some(lease => lease.desktopId === desktopId && sameComputerExecution(lease.actor.execution, execution)))
-                throw new HarnessServiceError('forbidden', 'This execution has no assignment to cancel');
+                throw new ComputerBeforeDispatchError('This execution has no assignment to cancel', 'forbidden');
             await cancelWork(actor, desktopId, !rootActor(actor));
         },
         context, invalidate, authorize, release, stop, finishRun, snapshot, isCurrent,

@@ -73,7 +73,7 @@ const declaration = (method: string, description: string, inputSchema: JsonObjec
   tool: { name: `office_${method}`, description, inputSchema, operation, completion: 'result', outputSchema: { type: 'object' },
     disclosure: { summary: ({read:'Read Office structure, paragraphs, cells, shapes and revision-bound objects.',write:'Create, replace or edit DOCX, XLSX and PPTX files.',render:'Render Office files through the available LibreOffice engine.',export:'Convert Office formats and recalculate spreadsheets through LibreOffice.',environment:'Inspect Office libraries, renderer availability and supported operations.'} as Record<string,string>)[method]!,
       aliases:['Office','办公','文档','表格','演示'], namespace:'office',
-      ...(method === 'write' ? { operations: version === 2 ? [
+      ...(method === 'write' ? { operations: version >= 2 ? [
         {name:'create',description:'Create a new file with content or reuse an existing file as the base.',paths:['/oneOf/0','/oneOf/1']},
         {name:'replace',description:'Replace an existing file with new content.',paths:['/oneOf/2']},
         {name:'edit',description:'Edit the current file using anchors, worksheet addresses or original text.',paths:['/oneOf/3']},
@@ -92,7 +92,7 @@ const declaration = (method: string, description: string, inputSchema: JsonObjec
     ...(physical ? { requirements: { source: 'physical' as const, process: false } } : {}) },
 });
 
-export const OFFICE_TOOL_DECLARATIONS = [
+const officeTools = [
   declaration('read', 'Read DOCX, XLSX or PPTX structure from a fixed attachment ref, file path on the source Host or fixed snapshotId. Overview lists sections; content returns paragraphs, cells, shapes and notes with revision-bound object IDs. Select a section, objectId, worksheet range or query; offset/limit continue results. Formulas and cached values are distinct; a stored cache is not a new calculation. Use document_read for PDF pages.', {
     ...object({ ...source, view: { enum: ['overview', 'content', 'find'] }, section: text, objectId: text, range: text, query: text, offset: integer, limit: { type: 'integer', minimum: 1 } }), ...exactlyOneSource,
   }),
@@ -115,16 +115,32 @@ export const OFFICE_TOOL_DECLARATIONS = [
   declaration('write', 'Create, edit or replace Word, Excel or PowerPoint files. Create with content, or copy from base with optional edits. Edit by stable object ID, worksheet cell or range, or section and original text. Use the document_read file ref as path or its revision as expectedRevision to replace a file or edit it using positional object IDs. Pin a base path with base.expectedRevision. Positional IDs on a copy need a pinned base path, base.ref or base.snapshotId. Word text edits support trackChanges and comments. Returns the saved revision and a change preview.', {
     $defs: {content:create, edits:array({oneOf:changes})},
     oneOf: [
-      action('create',{location,path:text,content:{$ref:'#/$defs/content'}},['path','content']),
-      action('create',{location,path:text,base:{...object({...source,expectedRevision:text}),...exactlyOneSource},edits:{$ref:'#/$defs/edits'}},['path','base']),
-      action('replace',{location,path:text,expectedRevision:text,content:{$ref:'#/$defs/content'}},['path','content']),
-      action('edit',{location,path:text,expectedRevision:text,edits:{$ref:'#/$defs/edits'}},['path','edits']),
+      action('create',{path:text,content:{$ref:'#/$defs/content'}},['path','content']),
+      action('create',{path:text,base:{...object({...source,expectedRevision:text}),...exactlyOneSource},edits:{$ref:'#/$defs/edits'}},['path','base']),
+      action('replace',{path:text,expectedRevision:text,content:{$ref:'#/$defs/content'}},['path','content']),
+      action('edit',{path:text,expectedRevision:text,edits:{$ref:'#/$defs/edits'}},['path','edits']),
     ],
-  },'effect',false,2),
+  },'effect',true,2),
   declaration('export', 'Convert an Office file to an output path or recalculate a spreadsheet. Select one input with ref, sourcePath or snapshotId. Supply expectedRevision when replacing an existing output. The result reports the engine and saved revision.', {
-    ...object({ location, ref:text, sourcePath:text, snapshotId:text, path:text, expectedRevision:text,
+    ...object({ ref:text, sourcePath:text, snapshotId:text, path:text, expectedRevision:text,
       format:{enum:['pdf','docx','xlsx','pptx','csv','doc','xls','ppt','odt','ods','odp','rtf','xlsb']},
     }, ['path','format']),
     oneOf:[{required:['ref']},{required:['sourcePath']},{required:['snapshotId']}],
-  },'effect',false,2),
+  },'effect',true,2),
 ] as const;
+
+// Version 2 remains available to already frozen runs. Version 3 adds a location
+// to the model-facing schema without changing the operation or output contract.
+const locatedOfficeWrites = officeTools.filter(service => service.version === 2).map(service => {
+  const tool = service.tool!;
+  const schema = tool.inputSchema as JsonObject;
+  const withLocation = (branch: JsonObject): JsonObject => ({
+    ...branch, properties: { ...branch.properties as JsonObject, location },
+  });
+  const inputSchema = service.id === 'varin.office.write'
+    ? { ...schema, oneOf: (schema.oneOf as JsonObject[]).map(withLocation) }
+    : withLocation(schema);
+  return { ...service, version: 3, tool: { ...tool, inputSchema } };
+});
+
+export const OFFICE_TOOL_DECLARATIONS = [...officeTools, ...locatedOfficeWrites] as const;

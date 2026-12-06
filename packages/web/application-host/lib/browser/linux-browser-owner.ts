@@ -4,7 +4,8 @@ import {
   type BrowserOwner, type BrowserPage, type BrowserProviderStatus, type BrowserReadRequest, type BrowserResourceBinding, type BrowserUseScope,
   type ComputerBrowserParams, type ComputerBrowserResult,
 } from '@varin/protocol';
-import { ComputerBeforeDispatchError, ComputerEffectError, type ComputerService } from '../computer/computer-service.js';
+import { ComputerBeforeDispatchError } from '../computer/computer-error.js';
+import { ComputerEffectError, type ComputerService } from '../computer/computer-service.js';
 import type { AgentRuntimeClient } from '../kernel/agent-runtime-client.js';
 
 type Scope = BrowserUseScope & { binding: BrowserResourceBinding };

@@ -1718,6 +1718,24 @@ fn missing_request_content_does_not_mark_unsent_public_dispatch_as_dispatched() 
 }
 
 #[test]
+fn physical_file_tools_admit_a_deferred_location_without_admitting_process_tools() {
+    use super::launches::{LaunchSelection, LazyWorkLocation, SourceResourceOwner};
+    let mut launch: LaunchSelection = serde_json::from_value(json!({
+        "extension_bindings":[],"connection_identity":"fixture","provider_family":"fixture","model":"test-model",
+        "configuration_generation":1,"tool_schema_generation":1,"policy":{"name":"agent","version":"1"},
+        "source":null,"tools":[{"name":"office_write","version":"3","description":"Write an Office file",
+            "requirements":{"source":"physical","process":false},"schema":{"type":"object"}}]
+    })).unwrap();
+    assert!(launch.validate().is_err());
+    launch.lazy_work_location = Some(LazyWorkLocation {
+        resource_owner: SourceResourceOwner::Local, path: "/saved".into(), workspace_id: None,
+    });
+    launch.validate().unwrap();
+    launch.tools[0].requirements.as_mut().unwrap().process = true;
+    assert!(launch.validate().is_err());
+}
+
+#[test]
 fn durable_launch_rebind_is_exact_idempotent_and_carries_no_live_credentials() {
     use super::launches::LaunchSelection;
     let f = Fixture::new();
