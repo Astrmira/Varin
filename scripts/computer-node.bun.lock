@@ -37,7 +37,7 @@
         "esbuild": "^0.28.2",
         "jsonc-parser": "^3.3.1",
         "semver": "^7.8.6",
-        "tar": "^8.0.5",
+        "tar": "^8.1.0",
       },
     },
     "packages/protocol": {
@@ -69,7 +69,7 @@
         "luxon": "^3.5.0",
         "simple-git": "^4.1.0",
         "undici": "8.14.0",
-        "ws": "^8.23.0",
+        "ws": "^8.23.1",
         "yaml": "^2.9.1",
       },
     },
@@ -98,7 +98,7 @@
     "browserslist": "4.28.7",
     "builder-util-runtime": "9.7.0",
     "cross-spawn": "7.1.1",
-    "dompurify": "3.5.0",
+    "dompurify": "3.5.1",
     "esbuild": "0.28.2",
     "fast-uri": "3.1.9",
     "flatted": "3.4.4",
@@ -124,12 +124,12 @@
     "sharp": "0.35.6",
     "shell-quote": "1.11.0",
     "source-map-js": "1.2.2",
-    "tar": "8.0.5",
+    "tar": "8.1.0",
     "terser": "5.51.3",
     "tmp": "0.2.7",
     "uuid": "11.1.1",
     "vite": "8.4.1",
-    "ws": "8.23.0",
+    "ws": "8.23.1",
     "yaml": "2.9.1",
     "zod": "4.6.7",
   },
@@ -354,7 +354,7 @@
 
     "statuses": ["statuses@2.0.2", "", {}, "sha512-DvEy55V3DB7uknRo+4iOGT5fP1slR8wQohVdknigZPMpMstaKJQWhwiYBACJE3Ul2pTnATihhBYnRhZQHGBiRw=="],
 
-    "tar": ["tar@8.0.5", "", {}, "sha512-iYroSHv/iVs5Bfy7uXCZVTye64oecqEETP3jvxksDcJlf8E3hreHYyhT+Qu7b+JgniditLaQbk4ZujNAnPEX9w=="],
+    "tar": ["tar@8.1.0", "", {}, "sha512-0QsCa04wk0hddEWM4hSNMtgewhgvFTW+KzMKJzsSIGO2/snEWyaD9s72p9Is8SXHvbd6sxjInzzT39/yxOWTTw=="],
 
     "toidentifier": ["toidentifier@1.0.1", "", {}, "sha512-o5sSPKEkg/DIQNmH43V0/uerLrpzVedkUh8tGNvaeXpfpuwjKenlSox/2O/BTlZUtEe+JG7s5YhEz608PlAHRA=="],
 
@@ -368,7 +368,7 @@
 
     "wrappy": ["wrappy@1.0.2", "", {}, "sha512-l4Sp/DRseor9wL6EvV2+TuQn63dMkPjZ/sp9XkghTEbV9KlPS1xUsZ3u7/IQO4wxtcFB4bgpQPRcR3QCvezPcQ=="],
 
-    "ws": ["ws@8.23.0", "", { "peerDependencies": { "bufferutil": "^4.0.1", "utf-8-validate": ">=5.0.2" }, "optionalPeers": ["bufferutil", "utf-8-validate"] }, "sha512-wCkmX8QMOrKjgO8HW2WyDbTSGeqkocxgDzS9iR79rEAexty6/2qzilx3Ag8Tqf9ykop3irLKle0MtVn5qjVnoQ=="],
+    "ws": ["ws@8.23.1", "", { "peerDependencies": { "bufferutil": "^4.0.1", "utf-8-validate": ">=5.0.2" }, "optionalPeers": ["bufferutil", "utf-8-validate"] }, "sha512-1rzWDSN0NOi3tpwgHsQExjWRoKUGtjCkJ2gZRaaRtzhYLboMytOI9pj9PU7yCgY37auqdd4OyLofZDbkeuZmPA=="],
 
     "yaml": ["yaml@2.9.1", "", { "bin": { "yaml": "bin.mjs" } }, "sha512-3NxN8+78OdzbT7C/WjGsyfPAtJaN3FNDsWxv7Y7mcDsT/oOmgW8BpyQQFFBnvZE3j9Y2Sdz1ULFLezL7Eb2yFw=="],
   }
