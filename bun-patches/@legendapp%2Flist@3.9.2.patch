@@ -1,8 +1,8 @@
 diff --git a/react.js b/react.js
-index ca0217afce6086dcd0bb6d50492abd7a624cd2ae..aadb321b00dad0380f61194ca86a5e33e25592c8 100644
+index 973e31b4fad3e5b33aaa7b2eb1a9e640db945414..9301a1bf39943871641926c8295fbcd8e22733ac 100644
 --- a/react.js
 +++ b/react.js
-@@ -5870,6 +5870,8 @@ function measureContainersInLayoutEffect(ctx, targetContainerIds = null) {
+@@ -5961,6 +5961,8 @@ function measureContainersInLayoutEffect(ctx, targetContainerIds = null) {
      if (itemKey !== void 0 && element && isContainerItemCurrent(ctx, containerId, itemKey)) {
        const generation = (_b = ctx.state.containerItemGenerations[containerId]) != null ? _b : 0;
        const size = measureContainerLayoutSize(element);
@@ -11,7 +11,7 @@ index ca0217afce6086dcd0bb6d50492abd7a624cd2ae..aadb321b00dad0380f61194ca86a5e33
        setContainerLayoutBaseline(element, size);
        measurements.push({
          containerId,
-@@ -6045,12 +6047,14 @@ var ContainerLayoutCoordinator = typedMemo(function ContainerLayoutCoordinatorCo
+@@ -6136,12 +6138,14 @@ var ContainerLayoutCoordinator = typedMemo(function ContainerLayoutCoordinatorCo
      {
        sortContainerElements(ctx);
      }
@@ -28,7 +28,7 @@ index ca0217afce6086dcd0bb6d50492abd7a624cd2ae..aadb321b00dad0380f61194ca86a5e33
    }, [ctx, containerLayoutEpoch]);
    return children;
  });
-@@ -6487,6 +6491,10 @@ var pendingWebShrinkFrame;
+@@ -6578,6 +6582,10 @@ var pendingWebShrinkFrame;
  function cancelWebShrinkMeasurement(state) {
    pendingWebShrinkMeasurements.delete(state);
  }
@@ -39,7 +39,7 @@ index ca0217afce6086dcd0bb6d50492abd7a624cd2ae..aadb321b00dad0380f61194ca86a5e33
  function scheduleWebShrinkMeasurement(state, confirmMeasurement) {
    pendingWebShrinkMeasurements.set(state, confirmMeasurement);
    if (pendingWebShrinkFrame === void 0) {
-@@ -6520,7 +6528,7 @@ function processContainerLayout({ containerId, ctx, rectangle, ref, state }) {
+@@ -6611,7 +6619,7 @@ function processContainerLayout({ containerId, ctx, rectangle, ref, state }) {
        size: layout
      });
    };
@@ -49,10 +49,10 @@ index ca0217afce6086dcd0bb6d50492abd7a624cd2ae..aadb321b00dad0380f61194ca86a5e33
      scheduleWebShrinkMeasurement(state, () => {
        if (state.itemKey === currentItemKey) {
 diff --git a/react.mjs b/react.mjs
-index 801cd3d7ab65c0abe63f7ceedac69a524d283fe8..49243e180cb1a03e7e7597e65983e7c7b2ba3b30 100644
+index e3235673c3da1df8eefadf62f65abb685cc15aa3..4c60b66678ced5e1f31860aad57b2e3ae0a0cddb 100644
 --- a/react.mjs
 +++ b/react.mjs
-@@ -5849,6 +5849,8 @@ function measureContainersInLayoutEffect(ctx, targetContainerIds = null) {
+@@ -5940,6 +5940,8 @@ function measureContainersInLayoutEffect(ctx, targetContainerIds = null) {
      if (itemKey !== void 0 && element && isContainerItemCurrent(ctx, containerId, itemKey)) {
        const generation = (_b = ctx.state.containerItemGenerations[containerId]) != null ? _b : 0;
        const size = measureContainerLayoutSize(element);
@@ -61,7 +61,7 @@ index 801cd3d7ab65c0abe63f7ceedac69a524d283fe8..49243e180cb1a03e7e7597e65983e7c7
        setContainerLayoutBaseline(element, size);
        measurements.push({
          containerId,
-@@ -6024,12 +6026,14 @@ var ContainerLayoutCoordinator = typedMemo(function ContainerLayoutCoordinatorCo
+@@ -6115,12 +6117,14 @@ var ContainerLayoutCoordinator = typedMemo(function ContainerLayoutCoordinatorCo
      {
        sortContainerElements(ctx);
      }
@@ -78,7 +78,7 @@ index 801cd3d7ab65c0abe63f7ceedac69a524d283fe8..49243e180cb1a03e7e7597e65983e7c7
    }, [ctx, containerLayoutEpoch]);
    return children;
  });
-@@ -6466,6 +6470,10 @@ var pendingWebShrinkFrame;
+@@ -6557,6 +6561,10 @@ var pendingWebShrinkFrame;
  function cancelWebShrinkMeasurement(state) {
    pendingWebShrinkMeasurements.delete(state);
  }
@@ -89,7 +89,7 @@ index 801cd3d7ab65c0abe63f7ceedac69a524d283fe8..49243e180cb1a03e7e7597e65983e7c7
  function scheduleWebShrinkMeasurement(state, confirmMeasurement) {
    pendingWebShrinkMeasurements.set(state, confirmMeasurement);
    if (pendingWebShrinkFrame === void 0) {
-@@ -6499,7 +6507,7 @@ function processContainerLayout({ containerId, ctx, rectangle, ref, state }) {
+@@ -6590,7 +6598,7 @@ function processContainerLayout({ containerId, ctx, rectangle, ref, state }) {
        size: layout
      });
    };
