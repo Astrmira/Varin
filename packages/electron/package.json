@@ -49,7 +49,7 @@
     "smoke:desktop:unpacked": "node ./scripts/smoke-desktop-unpacked.mjs",
     "smoke:win:unpacked": "node ./scripts/smoke-windows-unpacked.mjs",
     "test:browser-owner": "node ./scripts/test-browser-owner.mjs",
-    "test:packaging-tools": "node --test \"./scripts/*.test.mjs\"",
+    "test:packaging-tools": "node ../../scripts/test-electron-packaging.mjs",
     "test:linux-desktop": "node --import tsx ./scripts/smoke-linux-app-discovery.mjs",
     "updater:e2e:fixture": "node ./scripts/updater-e2e-fixture.mjs",
     "verify:update-manifest": "node ./scripts/verify-update-manifest.mjs",

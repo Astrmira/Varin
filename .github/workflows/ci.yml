@@ -194,6 +194,9 @@ jobs:
         run: bun run lint
       - if: ${{ !cancelled() && steps.dependencies.outcome == 'success' }}
         run: bun run test:tooling
+      - if: ${{ !cancelled() && steps.dependencies.outcome == 'success' }}
+        name: Check test ownership and discovery
+        run: bun run test:inventory
       - if: ${{ !cancelled() && inputs.source_sha != '' && steps.prepare.outcome == 'success' }}
         run: bun run test:packages
       - if: ${{ !cancelled() && steps.dependencies.outcome == 'success' }}
@@ -772,7 +775,7 @@ jobs:
       # Imports the built server artifact under plain Node: vitest's CJS
       # interop hides require/import mismatches that break `node server/index.js`.
       - name: Smoke built server artifact under Node
-        run: node --test packages/web/application-host/lib/knowledge/store.smoke.test.ts
+        run: node scripts/test-web-built-artifacts.mjs
       - name: Verify Linux x64 VM guest bundle
         run: node scripts/build-vm-guest-bundle.mjs --skip-build
       # This stages and verifies the production lock/layout once, then exercises
