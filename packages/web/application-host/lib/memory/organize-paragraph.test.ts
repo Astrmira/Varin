@@ -17,9 +17,9 @@ it.each(["unconfigured", "ready", "verification-failed"] as const)("organizes a 
   const userStore = await openKnowledgeStoreEngine({ dataDir, workspaceId: "user", hostId: "host", scope: "user", embedding: null });
   try {
     const user = (await userStore.createKnowledgeIfAbsent({ scope: "user", status: "accepted", content: "Use window seats", trigger: "train booking",
-      memory: { origin: "user", formedAt: 10, reviewedAt: 10 } })).knowledge;
+      memory: { origin: "user", formedAt: 10 } })).knowledge;
     const model = (await store.createKnowledgeIfAbsent({ scope: "bot", status: "accepted", content: "Use invoices by mail", trigger: "reimbursement",
-      memory: { origin: "model", formedAt: 20, reviewedAt: 20 } })).knowledge;
+      memory: { origin: "model", formedAt: 20 } })).knowledge;
     const ready = mode !== "unconfigured";
     const statements = [{ owner: "bot", text: "During client visits offer a printout", trigger: "client visit" },
       { owner: "user", text: "The user files invoices online", trigger: "reimbursement" }];

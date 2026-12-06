@@ -1222,7 +1222,7 @@ impl FamilyRead {
             let db = self.open(cancelled)?;
             let run: Run = record(&db, "runs", &invocation.context.run_id)?;
             let state = super::memory_exclusion::load_state(&db, &self.content, &run.branch_id)?;
-            super::memory_exclusion::history_body(state.as_ref(), &item.id, &mut body)?;
+            super::memory_exclusion::history_body(state.as_ref(), &mut body)?;
         }
         let mut phase = None;
         let kind = if let Ok(mut conversation) =

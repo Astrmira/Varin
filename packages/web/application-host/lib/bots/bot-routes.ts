@@ -15,7 +15,6 @@ import { projectBotPresence, populateNeedPreviews } from './bot-presence.js';
 import { BotOrganizationConflict } from './bot-organization.js';
 import { registerBotAppearanceRoutes } from './bot-appearance-routes.js';
 import type { ConversationMemorySettings } from '../memory/memory-organization-runtime.js';
-import type { ParagraphMessage } from '../memory/organize-paragraph.js';
 
 /**
  * Bot routes (BC0): the durable Bot catalog plus entry/work resolution. These
@@ -30,8 +29,6 @@ export interface BotRoutesOptions {
     write(threadId: string, value: ConversationMemorySettings): Promise<void> };
   memoryDecision?(scopeId?: string): Promise<string | undefined>;
   memoryMeasurements?(scopeId: string): { rounds: number; elapsedMs: number; timeouts: number; corrections: number } | undefined;
-  memoryParagraphs?(item: Knowledge): Promise<ParagraphMessage[]>;
-  locateForgetting?(item: Knowledge, messages: ParagraphMessage[], botId?: string): Promise<string[]>;
   work?: Pick<AgentRuntimeClient, 'botMatters' | 'updateBotMatter' | 'botScope' | 'botActivity' | 'activeOperations'>;
   requireAuth?: RequestHandler;
 }
@@ -74,7 +71,7 @@ const sendError = (response: Response, error: unknown, fallback: string): void =
 };
 
 export function registerBotRoutes(app: Express, { bots, computers, memory, work, conversationMemory,
-  memoryDecision, memoryMeasurements, memoryParagraphs, locateForgetting, requireAuth = noAuth }: BotRoutesOptions): void {
+  memoryDecision, memoryMeasurements, requireAuth = noAuth }: BotRoutesOptions): void {
   registerBotAppearanceRoutes(app, bots, requireAuth);
   const publicBot = async (bot: BotSummary | null): Promise<BotSummary | null> => {
     if (!bot) return null;
@@ -258,7 +255,7 @@ export function registerBotRoutes(app: Express, { bots, computers, memory, work,
     return { scope: "bot" as const, ownerId: bot.id };
   };
   const memoryRevision = (item: Knowledge) => createHash("sha256").update(JSON.stringify([
-    item.content, item.trigger, item.status, item.invalidAt ?? null,
+    item.content, item.trigger, item.status, item.invalidAt ?? null, item.memory?.restoredAt ?? null,
   ])).digest("hex");
   const memoryId = (request: Request) => {
     const id = Number(request.params.memoryId);
@@ -282,10 +279,10 @@ export function registerBotRoutes(app: Express, { bots, computers, memory, work,
     try {
       const owner = await memoryOwner(request);
       const [items, pending] = await Promise.all([
-        memory!.list(owner, { activeOnly: request.query.includeInactive !== 'true' }), memory!.conflicts(owner),
+        memory!.list(owner, { latestOnly: true, activeOnly: request.query.includeInactive !== 'true' }), memory!.conflicts(owner),
       ]);
       const conflicts = new Map(pending.map(conflict => [conflict.id, conflict]));
-      response.json({ items: items.filter(item => item.forgottenAt === undefined).map(item => memoryItem(item, conflicts.get(item.id))) });
+      response.json({ items: items.map(item => memoryItem(item, conflicts.get(item.id))) });
     } catch (error) { sendError(response, error, "Unable to read Bot memory"); }
   };
   app.get('/api/harness/bots/:botId/memory', requireAuth, listMemory);
@@ -296,7 +293,7 @@ export function registerBotRoutes(app: Express, { bots, computers, memory, work,
       const [records, items, decision] = await Promise.all([
         memory!.organizations(owner), memory!.list(owner, {}), memoryDecision?.(request.params.botId ? botScopeId(botIdOf(request)) : undefined),
       ]);
-      response.json({ records, decision: decision ?? null, restorations: items.filter(item => item.memory?.restoredAt !== undefined).length,
+      response.json({ records, decision: decision ?? null, restorations: items.reduce((total, item) => total + (item.memory?.restoreCount ?? Number(item.memory?.restoredAt !== undefined)), 0),
         ...(request.params.botId ? { recall: memoryMeasurements?.(botScopeId(botIdOf(request))) } : {}) });
     } catch (error) { sendError(response, error, 'Unable to read memory organization'); }
   };
@@ -320,22 +317,13 @@ export function registerBotRoutes(app: Express, { bots, computers, memory, work,
   };
   app.get('/api/harness/bots/:botId/sessions/:threadId/memory-settings', requireAuth, memorySettings);
   app.post('/api/harness/bots/:botId/sessions/:threadId/memory-settings', requireAuth, memorySettings);
-  const previewForgetting = async (request: Request, response: Response) => {
-    try {
-      const { item, chain } = await memory!.get(await memoryOwner(request), memoryId(request));
-      const messages = [...new Map((await Promise.all([item, ...(chain?.predecessors ?? [])]
-        .map(row => memoryParagraphs?.(row) ?? []))).flat().map(message => [message.id, message])).values()];
-      const selected = await locateForgetting?.(item, messages, request.params.botId ? botIdOf(request) : undefined) ?? [];
-      response.json({ revision: memoryRevision(item), messages, selected });
-    } catch (error) { sendError(response, error, 'Unable to locate the original messages'); }
-  };
-  app.post('/api/harness/bots/:botId/memory/:memoryId/forget-preview', requireAuth, previewForgetting);
-  app.post('/api/bot-memory/user/:memoryId/forget-preview', requireAuth, previewForgetting);
   const readMemoryHistory = async (request: Request, response: Response) => {
     response.setHeader('Cache-Control', 'no-store');
     try {
       const { item, chain } = await memory!.get(await memoryOwner(request), memoryId(request));
-      response.json({ items: (chain?.chain ?? [item]).filter(row => row.forgottenAt === undefined && !row.historyCleared).map(row => memoryItem(row)) });
+      const rows = (chain?.chain ?? [item]).filter(row => !row.historyCleared);
+      response.json({ items: rows.filter((row, index) => row.id === item.id || row.content !== rows[index + 1]?.content)
+        .map(row => memoryItem(row)) });
     } catch (error) { sendError(response, error, 'Unable to read memory history'); }
   };
   app.get('/api/harness/bots/:botId/memory/:memoryId/history', requireAuth, readMemoryHistory);
@@ -358,25 +346,19 @@ export function registerBotRoutes(app: Express, { bots, computers, memory, work,
         response.status(409).json({ error: "This memory changed. Refresh before editing it." });
         return;
       }
-      const expected = { content: item.content, trigger: item.trigger, status: item.status, invalidAt: item.invalidAt ?? null };
-      if (request.body?.action === "forget") {
-        const selected: unknown = request.body.messageIds;
-        const rows = [item, ...(chain?.predecessors ?? [])];
-        if (rows.some(row => row.source?.paragraphs?.length) && !Array.isArray(selected))
-          throw new HarnessServiceError('invalid-params', 'Review the original messages before forgetting this understanding');
-        if (Array.isArray(selected)) {
-          const messages = new Set((await Promise.all(rows.map(row => memoryParagraphs?.(row) ?? []))).flat().map(message => message.id));
-          if (selected.some(id => typeof id !== 'string' || !messages.has(id))) throw new HarnessServiceError('invalid-params', 'A selected message is outside the original paragraphs');
-        }
-        await memory!.forget(owner, id, expected, undefined, Array.isArray(selected) ? [...new Set(selected)] as string[] : undefined);
-      }
+      const expected = { content: item.content, trigger: item.trigger, status: item.status,
+        invalidAt: item.invalidAt ?? null, restoredAt: item.memory?.restoredAt ?? null };
+      if (request.body?.action === "forget") await memory!.forget(owner, id, expected);
       else if (request.body?.action === 'restore') {
-        const { item: previous } = await memory!.get(owner, Number(request.body.previousId));
-        const { chain } = await memory!.get(owner, id);
-        if (previous.id !== item.id && !chain?.chain.some(row => row.id === previous.id) || previous.forgottenAt !== undefined || memoryRevision(previous) !== request.body.previousRevision)
-          throw new HarnessServiceError('invalid-params', 'The selected historical revision is unavailable');
-        await memory!.correct(owner, id, { content: previous.content, trigger: previous.trigger,
-          source: { kind: 'user-correction', ...(previous.source?.paragraphs ? { paragraphs: previous.source.paragraphs } : {}) }, expected, restoreRetired: item.invalidAt !== undefined });
+        if (request.body.previousId === undefined) await memory!.restore(owner, id, expected);
+        else {
+          const { item: previous } = await memory!.get(owner, Number(request.body.previousId));
+          if (!chain?.predecessors.some(row => row.id === previous.id) || memoryRevision(previous) !== request.body.previousRevision)
+            throw new HarnessServiceError('invalid-params', 'The selected historical revision is unavailable');
+          await memory!.correct(owner, id, { content: previous.content, trigger: previous.trigger,
+            source: { kind: 'user-correction', ...(previous.source?.paragraphs ? { paragraphs: previous.source.paragraphs } : {}) },
+            expected, allowArchived: item.invalidAt !== undefined, restored: true });
+        }
       }
       else if (request.body?.action === 'archive') await memory!.archive(owner, id, expected);
       else if (request.body?.action === 'acceptConflict' || request.body?.action === 'keepConflict') {

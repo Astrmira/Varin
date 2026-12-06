@@ -4,7 +4,7 @@ import type { MemorySourceExcerpt } from '@varin/protocol';
 import { Icon } from '@/components/icon/Icon';
 import { useI18n } from '@/lib/i18n';
 import { documentMotionLevel } from '@/lib/motion/preference';
-import { listBotMemory, readBotMemoryHistory, readBotMemorySource, updateBotMemory, readBotMemoryReport, readBotForgetPreview, restoreBotMemory, clearBotMemoryHistory, resolveBotMemoryConflict } from '@/lib/bots';
+import { listBotMemory, readBotMemoryHistory, readBotMemorySource, updateBotMemory, readBotMemoryReport, restoreBotMemory, clearBotMemoryHistory, resolveBotMemoryConflict } from '@/lib/bots';
 import { memoryFocusId, memoryFocusTarget } from '@/components/conversation/memoryNavigation';
 import { subscribeVarinEvents } from '@/lib/varinEvents';
 import { springTiming } from '@/lib/motion/tokens';
@@ -49,8 +49,7 @@ function MemoryItem({ item, owner, open, onToggle, onChanged, onForgotten }: {
   useScrollIntoFocus(ref, focused, model.focus?.token);
   const actions = React.useMemo<BotMemoryEntryActions>(() => ({
     history: signal => readBotMemoryHistory(botId, item.id, signal, owner),
-    preview: () => readBotForgetPreview(botId, item.id, owner),
-    update: (action, content, messages) => updateBotMemory(botId, item, action, content, owner, messages),
+    update: (action, content) => updateBotMemory(botId, item, action, content, owner),
     restore: previous => restoreBotMemory(botId, item, previous, owner),
     resolve: action => resolveBotMemoryConflict(botId, item, action, owner),
     clearHistory: id => clearBotMemoryHistory(botId, [id], owner),

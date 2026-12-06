@@ -173,11 +173,6 @@ export interface BotMemoryReport {
   restorations?: number;
   recall?: { rounds: number; elapsedMs: number; timeouts: number; corrections: number };
 }
-export interface BotMemoryForgetPreview {
-  revision: string;
-  messages: Array<{ id: string; role: string; text: string }>;
-  selected: string[];
-}
 export interface BotMemoryItem {
   id: number;
   content: string;
@@ -225,10 +220,9 @@ export interface BotsAPI {
     list(botId: string, signal?: AbortSignal, includeInactive?: boolean, owner?: BotMemoryOwner): Promise<BotMemoryItem[]>;
     history(botId: string, id: number, signal?: AbortSignal, owner?: BotMemoryOwner): Promise<BotMemoryItem[]>;
     source(botId: string, id: number, signal?: AbortSignal, owner?: BotMemoryOwner): Promise<MemorySourceExcerpt[]>;
-    update(botId: string, item: BotMemoryItem, action: 'correct' | 'forget' | 'archive', content?: string, owner?: BotMemoryOwner, messageIds?: string[]): Promise<void>;
+    update(botId: string, item: BotMemoryItem, action: 'correct' | 'forget' | 'archive', content?: string, owner?: BotMemoryOwner): Promise<void>;
     report?(botId: string, owner?: BotMemoryOwner, signal?: AbortSignal): Promise<BotMemoryReport>;
-    forgetPreview?(botId: string, id: number, owner?: BotMemoryOwner, signal?: AbortSignal): Promise<BotMemoryForgetPreview>;
-    restore?(botId: string, current: BotMemoryItem, previous: BotMemoryItem, owner?: BotMemoryOwner): Promise<void>;
+    restore?(botId: string, current: BotMemoryItem, previous?: BotMemoryItem, owner?: BotMemoryOwner): Promise<void>;
     clearHistory?(botId: string, ids: number[], owner?: BotMemoryOwner): Promise<void>;
     resolveConflict?(botId: string, item: BotMemoryItem, action: 'accept' | 'keep', owner?: BotMemoryOwner): Promise<void>;
   };

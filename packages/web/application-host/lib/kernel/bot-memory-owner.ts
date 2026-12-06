@@ -1,5 +1,4 @@
 import type { KnowledgeRecallMaterial, KnowledgeRecallItem } from "../knowledge/recall-material.js";
-import type { MemorySourceSpan } from "@varin/protocol";
 import type { AgentRuntimeClient } from "./agent-runtime-client.js";
 import type { ContextPreparer } from "./thread-context.js";
 import type { MemoryResult, MemoryToolOwner } from "./memory-owner.js";
@@ -7,9 +6,9 @@ import type { BotHistory } from "../memory/bot-history.js";
 import type { BotRecallWork } from "../memory/bot-recall-context.js";
 import type { ConversationMemorySettings } from "../memory/memory-organization-runtime.js";
 import type { MemoryOwner, MemoryService } from "../memory/memory-service.js";
-import { KnowledgeMutationError, type Knowledge, type RecallResult } from "../knowledge/store.js";
+import { KnowledgeMutationError, type Knowledge, type KnowledgeCreateIfAbsentResult, type KnowledgeMutationReceipt, type RecallResult } from "../knowledge/store.js";
 import { botScopeId } from "../knowledge/owner-scope.js";
-import { uncoveredSourceSpans } from "../memory/memory-sources.js";
+import { memoryExpected } from "../memory/memory-revision.js";
 
 type Scoped = { id: number; scope: "bot" | "user" | "session" };
 interface BotKnowledgeState {
@@ -18,7 +17,6 @@ interface BotKnowledgeState {
   items: KnowledgeRecallItem[];
   invalidations: Scoped[];
   corrections: NonNullable<KnowledgeRecallMaterial["knowledgeCorrections"]>;
-  exclusions: Array<{ id: number; scope: string; sources: MemorySourceSpan[]; messageIds?: string[] }>;
   redactedThrough?: string;
   isolated?: boolean;
   recallTurn?: string;
@@ -30,11 +28,18 @@ const canonical = (value: unknown): string => JSON.stringify(value, (_key, part:
 const key = (item: { scope?: string | undefined; id: number }) => `knowledge:${item.scope}:${item.id}`;
 const invalid = (message: string): never => { throw new KnowledgeMutationError("invalid", message); };
 const modelMemory = (row: Knowledge) => ({
-  id: row.id, scope: row.scope, text: row.content, origin: row.memory?.origin ?? "model",
+  id: row.id, scope: row.scope, text: row.content, trigger: row.trigger, origin: row.memory?.origin ?? "model",
   formedAt: row.memory?.formedAt ?? row.createdAt, revisedAt: row.memory?.revisedAt,
   state: row.invalidAt === undefined ? "active" : "archived", paragraphs: row.source?.paragraphs ?? [],
   previous: row.source?.predecessors?.map(item => item.id) ?? [],
 });
+const remembered = (receipt: KnowledgeMutationReceipt | null) =>
+  receipt?.action === "remember" ? (receipt.result as KnowledgeCreateIfAbsentResult | null)?.knowledge : undefined;
+const revised = (receipt: KnowledgeMutationReceipt) => {
+  if (receipt.action !== "correct" || !Array.isArray(receipt.result)) return [];
+  const ids = new Set(receipt.result.map(row => row.id));
+  return receipt.changes.filter(row => ids.has(row.id));
+};
 
 export function createBotMemoryOwner(options: {
   runtime: AgentRuntimeClient;
@@ -42,7 +47,9 @@ export function createBotMemoryOwner(options: {
   memory: MemoryService;
   prepareContext: ContextPreparer;
   settings?(threadId: string): Promise<ConversationMemorySettings>;
-  logRecall?(input: { botId: string; branchId: string; runId: string; inputId: string; entries: KnowledgeRecallItem[] }): void;
+  logRecall?(input: {
+    botId: string; branchId: string; runId: string; inputId: string; entries: Array<Pick<KnowledgeRecallItem, "id" | "scope" | "memory">>;
+  }, fromTool?: boolean): Promise<void> | void;
   logCorrections?(scopeId: string, count: number): void;
   search?(input: { scopeId: string; threadId: string; branchId: string; query: string; scope?: string; k: number;
     settings: ConversationMemorySettings; signal: AbortSignal }): Promise<RecallResult[]>;
@@ -54,6 +61,7 @@ export function createBotMemoryOwner(options: {
   const recent = new Map<string, { key: string; history: Awaited<ReturnType<BotHistory["recent"]>> }>();
   const loggedTurns = new Map<string, string>();
   return async (query, signal): Promise<MemoryResult> => {
+    let dispatched = false;
     try {
       const lookupSignal = query.action === "receipt" ? undefined : signal;
       const run = await options.runtime.run(query.runId, lookupSignal);
@@ -74,23 +82,14 @@ export function createBotMemoryOwner(options: {
         const compactedThrough = checkpoint.proposal?.through_id ?? undefined;
         const sameCompaction = compactedThrough === prior.compactedThrough;
         const retained = sameCompaction ? prior.items ?? [] : [];
-        const owners: MemoryOwner[] = [{ scope: "bot", ownerId: botId }, { scope: "user", ownerId: null }, { scope: "session", ownerId: run.thread_id }];
-        const exclusions = (await Promise.all(owners.map(async owner => (await options.memory.exclusions(owner)).map(row => ({
-          id: row.id, scope: row.scope, sources: row.source?.spans ?? [],
-          ...(row.source?.excludedItems ? { messageIds: row.source.excludedItems } : {}),
-        }))))).flat();
         const historyKey = JSON.stringify([run.id, query.recallInputHint]);
         const cached = recent.get(run.branch_id);
         const history = query.recallInputHint !== undefined && cached?.key === historyKey ? cached.history : await options.history.recent(identity, signal);
         recent.set(run.branch_id, { key: historyKey, history });
         const work: BotRecallWork[] = [];
         const messages = history.flatMap(item => {
-          if (exclusions.some(row => row.messageIds?.includes(item.originalId ?? item.span.id))) return [];
-          const covered = exclusions.flatMap(row => row.sources).map(span => item.originalId === span.id
-            ? { ...span, id: item.span.id, threadId: item.span.threadId } : span);
-          const text = uncoveredSourceSpans(item.span, covered).map(span => item.text.slice(span.start, span.end)).join("\n");
-          if (text && item.work) work.push(item.work);
-          return text ? [{ id: item.span.id, role: item.role, text }] : [];
+          if (item.text && item.work) work.push(item.work);
+          return item.text ? [{ id: item.span.id, role: item.role, text: item.text }] : [];
         });
         const input = messages.findLast(item => item.role !== "assistant");
         const reply = input && messages.findLast(item => item.role === "assistant" && messages.indexOf(item) < messages.indexOf(input));
@@ -123,13 +122,12 @@ export function createBotMemoryOwner(options: {
         if (material.knowledgeCorrections?.length) options.logCorrections?.(botScopeId(botId), material.knowledgeCorrections.length);
         if (input?.id && items.size && (loggedTurns.get(run.branch_id) !== turn || delivered.length)) {
           loggedTurns.set(run.branch_id, turn);
-          options.logRecall?.({ botId, branchId: run.branch_id, runId: run.id, inputId: input.id, entries: [...items.values()] });
+          void options.logRecall?.({ botId, branchId: run.branch_id, runId: run.id, inputId: input.id, entries: [...items.values()] });
         }
-        const changedExclusion = exclusions.some(row => !prior.exclusions?.some(old => canonical(old) === canonical(row)));
-        const redactedThrough = changedExclusion || isolated && !prior.isolated
+        const redactedThrough = isolated && !prior.isolated
           ? (await options.runtime.historyPage({ branchId: run.branch_id, limit: 1 }, signal)).head ?? undefined : prior.redactedThrough;
         const botKnowledge: BotKnowledgeState = { botId, threadId: run.thread_id, items: [...items.values()],
-          invalidations: [...invalidations.values()], corrections: [...corrections.values()], exclusions,
+          invalidations: [...invalidations.values()], corrections: [...corrections.values()],
           ...(redactedThrough ? { redactedThrough } : {}), ...(isolated ? { isolated: true, recallTurn } : {}),
           ...(compactedThrough ? { compactedThrough } : {}),
         };
@@ -138,28 +136,115 @@ export function createBotMemoryOwner(options: {
         return { status: "ready", context, state: { revision, memories: [], noteRevisions: {}, botKnowledge } };
       }
       const args = object(query.arguments);
-      if (args.scope !== undefined && args.scope !== "bot" && args.scope !== "user" && args.scope !== "session")
-        return invalid("Unknown Bot memory scope");
-      const owner: MemoryOwner = args.scope === "user" ? { scope: "user", ownerId: null }
-        : args.scope === "session" || !settings.recallShared && args.scope === undefined ? { scope: "session", ownerId: run.thread_id }
-          : { scope: "bot", ownerId: botId };
+      const bot: MemoryOwner = { scope: "bot", ownerId: botId };
+      const user: MemoryOwner = { scope: "user", ownerId: null };
+      const session: MemoryOwner = { scope: "session", ownerId: run.thread_id };
+      const write = ["remember", "revise", "archive", "forget"].includes(String(args.action));
+      const owner: MemoryOwner = args.action === "remember"
+        ? !settings.writeShared ? session : args.owner === "user" ? user : bot
+        : args.scope === "user" ? user : args.scope === "bot" ? bot : args.scope === "session" || !settings.recallShared || write && !settings.writeShared ? session : bot;
+      const originFor = (destination: MemoryOwner) => ({
+        id: query.origin!, intent: canonical({ botId, threadId: run.thread_id, owner: destination, arguments: args }),
+      });
+      const logWritten = async (items: Knowledge[]) => {
+        const inputId = items[0]?.source?.paragraphs?.[0]?.firstId;
+        if (inputId) await options.logRecall?.({ botId, branchId: run.branch_id, runId: run.id, inputId, entries: items }, true);
+      };
+      const toolSource = async () => ({
+        kind: "memory-tool", threadId: run.thread_id, runId: run.id,
+        paragraphs: [await options.history.currentRunParagraph(identity, run.id, signal)],
+      });
+      if (args.action === "remember" && query.origin) {
+        const sharedOwner = args.owner === "user" ? user : bot;
+        const [localReceipt, sharedReceipt] = await Promise.all([
+          options.memory.mutationReceipt(session, originFor(session)),
+          query.action === "receipt" || settings.writeShared
+            ? options.memory.mutationReceipt(sharedOwner, originFor(sharedOwner)) : null,
+        ]);
+        let localItem = remembered(localReceipt);
+        let sharedItem = remembered(sharedReceipt);
+        const pendingShared = localReceipt?.sharedCopyRequired === true && !sharedReceipt;
+        const logCopies = () => logWritten([sharedItem, localItem].filter((item): item is Knowledge => item !== undefined));
+        const prior = sharedReceipt ?? localReceipt;
+        if (query.action === "receipt" || prior && !pendingShared) {
+          await logCopies();
+          return pendingShared ? { status: "unknown", message: "The conversation copy was saved. The shared copy is unconfirmed." }
+            : { status: "ready", memoryReceipt: prior };
+        }
+        if (pendingShared && (!settings.writeShared || !localItem)) {
+          await logCopies();
+          return { status: "unknown", message: "The conversation copy was committed. The shared copy remains unconfirmed." };
+        }
+        const source = localItem?.source ?? await toolSource();
+        signal.throwIfAborted();
+        const patch = { content: String(args.text), source, ...(typeof args.trigger === "string" ? { trigger: args.trigger } : {}) };
+        dispatched = true;
+        try {
+          if (!localItem && (!settings.recallShared || !settings.writeShared)) {
+            const local = await options.memory.remember(session, {
+              ...patch, ...(settings.writeShared ? { sharedEvidence: true as const } : {}),
+            }, originFor(session));
+            localItem = local.item;
+          }
+          if (settings.writeShared) {
+            signal.throwIfAborted();
+            sharedItem = (await options.memory.remember(sharedOwner, { ...patch, source: localItem?.source ?? source },
+              originFor(sharedOwner))).item;
+          }
+        } catch (error) {
+          if (!localItem) throw error;
+          await logCopies();
+          return { status: "unknown", message: "The conversation copy was saved. The shared copy is unconfirmed." };
+        }
+        await logCopies();
+        return { status: "ready", item: modelMemory(sharedItem ?? localItem!),
+          ...(sharedItem && localItem ? { sessionCopy: modelMemory(localItem) } : {}) };
+      }
       if (query.action === "receipt") {
         if (!query.origin) return invalid("Memory receipt requires the original Operation");
-        const original: MemoryOwner = args.scope === "user" ? { scope: "user", ownerId: null }
-          : args.scope === "session" ? { scope: "session", ownerId: run.thread_id } : { scope: "bot", ownerId: botId };
-        return { status: "ready", memoryReceipt: await options.memory.mutationReceipt(original, {
-          id: query.origin, intent: canonical({ botId, threadId: run.thread_id, owner: original, arguments: args }),
-        }) };
+        for (const destination of [owner, ...[bot, user, session].filter(candidate => candidate !== owner)]) {
+          const memoryReceipt = await options.memory.mutationReceipt(destination, originFor(destination));
+          if (memoryReceipt) {
+            await logWritten(revised(memoryReceipt));
+            return { status: "ready", memoryReceipt };
+          }
+        }
+        return { status: "ready", memoryReceipt: null };
       }
-      if (!settings.recallShared && owner.scope !== "session") return invalid("This conversation recalls its own memory only");
-      if (settings.recallShared && settings.writeShared && owner.scope === "session")
+      if (owner.scope === "session" && settings.recallShared && settings.writeShared)
         return invalid("This conversation currently uses shared memory");
+      if (owner.scope !== "session" && (write ? !settings.writeShared : !settings.recallShared))
+        return invalid("This conversation does not permit that memory scope");
       if (args.action === "get") {
-        if (!Number.isSafeInteger(args.id) || Number(args.id) < 1) return invalid("Memory id is required");
-        const result = await options.memory.get(owner, Number(args.id));
-        if (result.item.forgottenAt !== undefined) return invalid("This memory has been forgotten");
-        const history = result.chain?.chain.filter(row => row.id !== result.item.id && row.forgottenAt === undefined).map(modelMemory) ?? [];
-        return { status: "ready", item: modelMemory(result.item), history };
+        if (!Number.isSafeInteger(args.id) || Number(args.id) < 1) return invalid("Memory ID is required");
+        const { item, chain } = await options.memory.get(owner, Number(args.id));
+        const history = (chain?.chain ?? []).filter(row => row.id !== item.id).map(modelMemory);
+        return { status: "ready", item: modelMemory(item), history };
+      }
+      if (args.action === "list") {
+        const limit = typeof args.limit === "number" ? args.limit : 30;
+        let cursor: [string, number] | undefined;
+        if (typeof args.cursor === "string") {
+          try {
+            const value = JSON.parse(args.cursor);
+            if (!Array.isArray(value) || value.length !== 2 || !["bot", "user", "session"].includes(value[0])
+                || !Number.isSafeInteger(value[1]) || value[1] < 1) return invalid("Use the cursor returned by memory list");
+            cursor = [value[0], value[1]];
+          } catch { return invalid("Use the cursor returned by memory list"); }
+        }
+        const owners = args.scope !== undefined || !settings.recallShared ? [owner] :
+          settings.writeShared ? [bot, user] : [bot, session, user];
+        const rows: Knowledge[] = [];
+        for (const destination of owners) {
+          if (cursor && destination.scope < cursor[0]) continue;
+          const beforeId = cursor && destination.scope === cursor[0] ? cursor[1] : undefined;
+          rows.push(...await options.memory.listPage(destination, limit + 1 - rows.length, beforeId));
+          if (rows.length > limit) break;
+        }
+        const items = rows.slice(0, limit);
+        const last = items.at(-1);
+        return { status: "ready", items: items.map(modelMemory),
+          nextCursor: rows.length > limit && last ? JSON.stringify([last.scope, last.id]) : null };
       }
       if (args.action === "search") {
         const input = typeof args.query === "string" ? args.query.trim() : "";
@@ -170,10 +255,56 @@ export function createBotMemoryOwner(options: {
           : await options.memory.search(owner, input, k, { threadId: run.thread_id, includeShared: settings.recallShared && args.scope === undefined });
         return { status: "ready", results: results.map(result => modelMemory({ ...result.node.payload, id: result.node.id } as unknown as Knowledge)) };
       }
-      return invalid("Bot memory supports search and get");
+      if (!write || !query.origin) return invalid("Memory writes require the original Operation");
+      const origin = originFor(owner);
+      const prior = await options.memory.mutationReceipt(owner, origin);
+      if (prior) {
+        await logWritten(revised(prior));
+        return { status: "ready", memoryReceipt: prior };
+      }
+      const ids = args.action === "revise" && Array.isArray(args.revisions) ? args.revisions.map(row => Number(object(row).id)) :
+        [Number(args.id)];
+      const rows = await Promise.all(ids.map(async id => {
+        if (!Number.isSafeInteger(id) || id < 1) return invalid("Specify a current memory ID");
+        const { item, chain } = await options.memory.get(owner, id);
+        const current = chain?.successors.at(-1);
+        if (current) return invalid("Memory " + id + " was replaced. Use current ID " + current.id + ": " + current.content);
+        return item;
+      }));
+      const source = args.action === "revise" ? await toolSource() : undefined;
+      signal.throwIfAborted();
+      try {
+        dispatched = true;
+        if (args.action === "revise") {
+          const patches = (args.revisions as unknown[]).map((revision, index) => {
+            const row = object(revision), previous = rows[index]!;
+            return { id: previous.id, expected: memoryExpected(previous), content: String(row.text),
+              ...(typeof row.trigger === "string" ? { trigger: row.trigger } : {}), source: source! };
+          });
+          const changes = await options.memory.revise(owner, patches, origin);
+          const items = await Promise.all(changes.map(async change => (await options.memory.get(owner, change.id)).item));
+          await logWritten(items);
+          return { status: "ready", revisions: changes.map((change, index) => ({
+            previous: modelMemory(change.previous), item: modelMemory(items[index]!),
+          })) };
+        }
+        const previous = rows[0]!;
+        if (args.action === "forget")
+          return { status: "ready", forgottenIds: await options.memory.forget(owner, previous.id, memoryExpected(previous), origin) };
+        await options.memory.archive(owner, previous.id, memoryExpected(previous), origin);
+        return { status: "ready", archivedId: previous.id, text: previous.content };
+      } catch (error) {
+        if (error instanceof KnowledgeMutationError && error.code === "conflict") {
+          for (const id of ids) {
+            const latest = (await options.memory.get(owner, id)).chain?.successors.at(-1);
+            if (latest) return invalid("Memory " + id + " was replaced. Use current ID " + latest.id + ": " + latest.content);
+          }
+        }
+        throw error;
+      }
     } catch (error) {
       return { status: error instanceof KnowledgeMutationError ? "rejected" : "unknown",
-        ...(query.action === "tool" ? { mutationNotStarted: true } : {}),
+        ...(query.action === "tool" && !dispatched ? { mutationNotStarted: true } : {}),
         message: error instanceof Error ? error.message : "Bot memory result is unconfirmed" };
     }
   };

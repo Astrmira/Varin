@@ -1,15 +1,13 @@
 import React from "react";
-import { getRuntimeEndpointGeneration, type BotMemoryForgetPreview, type BotMemoryItem, type BotMemoryParagraph } from "@varin/application-client";
+import { getRuntimeEndpointGeneration, type BotMemoryItem, type BotMemoryParagraph } from "@varin/application-client";
 import { getCurrentIntlLocale, useI18n } from "@/lib/i18n";
 import { Textarea } from "@/components/ui/textarea";
 import { Button } from "@/components/ui/button";
-import { ForgetMessageSelection } from "@/workbenches/bot/MemoryOrganizationReport";
 
 export interface BotMemoryEntryActions {
   history(signal: AbortSignal): Promise<BotMemoryItem[]>;
-  preview(): Promise<BotMemoryForgetPreview | undefined>;
-  update(action: "correct" | "archive" | "forget", content?: string, selected?: string[]): Promise<void>;
-  restore(previous: BotMemoryItem): Promise<void>;
+  update(action: "correct" | "archive" | "forget", content?: string): Promise<void>;
+  restore(previous?: BotMemoryItem): Promise<void>;
   resolve(action: "accept" | "keep"): Promise<void>;
   clearHistory?(id: number): Promise<void>;
 }
@@ -27,13 +25,12 @@ export function BotMemoryEntry({ item, actions, open, toggle, changed, openParag
   const { t } = useI18n();
   const [draft, setDraft] = React.useState<string>();
   const [history, setHistory] = React.useState<BotMemoryItem[]>();
-  const [forget, setForget] = React.useState<{ preview?: BotMemoryForgetPreview; selected: string[] }>();
   const [busy, setBusy] = React.useState(false);
   const [error, setError] = React.useState("");
   const format = new Intl.DateTimeFormat(getCurrentIntlLocale(), { dateStyle: "medium" });
   const historyRead = actions.history;
   React.useEffect(() => {
-    if (!open) { setDraft(undefined); setForget(undefined); setError(""); return; }
+    if (!open) { setDraft(undefined); setError(""); return; }
     const controller = new AbortController();
     const endpoint = getRuntimeEndpointGeneration();
     const current = () => !controller.signal.aborted && endpoint === getRuntimeEndpointGeneration();
@@ -70,7 +67,7 @@ export function BotMemoryEntry({ item, actions, open, toggle, changed, openParag
             <p className="text-xs text-muted-foreground">{t("settings.bots.memory.history")}</p>
             {history.filter(row => row.id !== item.id).map(row => <p className="border-l-2 border-border pl-2 text-xs text-muted-foreground" key={row.id}>
               <time dateTime={new Date(row.createdAt).toISOString()}>{format.format(row.createdAt)}</time> · {row.content}
-              {row.inactive && !item.inactive && <button className="ml-2 text-primary hover:underline" type="button" disabled={busy}
+              {row.inactive && <button className="ml-2 text-primary hover:underline" type="button" disabled={busy}
                 onClick={() => mutate(() => actions.restore(row))}>{t("bot.memory.restore")}</button>}
               {row.inactive && actions.clearHistory && <button className="ml-2 hover:text-foreground" type="button" disabled={busy}
                 onClick={() => void act(async () => { await actions.clearHistory!(row.id); setHistory(rows => rows?.filter(item => item.id !== row.id)); changed(); })}>
@@ -78,7 +75,7 @@ export function BotMemoryEntry({ item, actions, open, toggle, changed, openParag
             </p>)}
           </div>}
           {error && <p role="alert" className="text-destructive">{error}</p>}
-          {conflict && !item.inactive && draft === undefined && !forget && <div className="space-y-2 rounded-md border border-border p-2">
+          {conflict && !item.inactive && draft === undefined && <div className="space-y-2 rounded-md border border-border p-2">
             {conflict.proposal && <p className="whitespace-pre-wrap break-words">{conflict.proposal.text}</p>}
             <button type="button" className="text-primary hover:underline" onClick={() => openParagraph(conflict.paragraph)}>{t("bot.memory.conflict.source")}</button>
             <div className="flex flex-wrap gap-1.5">
@@ -96,30 +93,14 @@ export function BotMemoryEntry({ item, actions, open, toggle, changed, openParag
                 mutate(async () => { await actions.update("correct", draft); setDraft(undefined); })}>{t("settings.bots.save")}</Button>
               <Button size="sm" variant="ghost" disabled={busy} onClick={() => setDraft(undefined)}>{t("settings.common.actions.cancel")}</Button>
             </div>
-          </div> : forget ? <div className="space-y-2">
-            <p className="text-xs text-muted-foreground">{t("bot.memory.forgetConfirm")}</p>
-            {forget.preview && <ForgetMessageSelection preview={forget.preview} selected={forget.selected}
-              onChange={selected => setForget({ ...forget, selected })} />}
-            <div className="flex gap-1.5">
-              <Button size="sm" variant="destructive" disabled={busy || !!item.paragraphs?.length && !forget.preview}
-                onClick={() => mutate(() => actions.update("forget", undefined, forget.preview ? forget.selected : undefined), "forget")}>
-                {t("bot.memory.forgetConfirmAction")}</Button>
-              <Button size="sm" variant="ghost" disabled={busy} onClick={() => setForget(undefined)}>{t("settings.common.actions.cancel")}</Button>
-            </div>
           </div> : <div className="flex flex-wrap gap-1.5">
-            {item.inactive ? <Button size="sm" variant="outline" disabled={busy} onClick={() => mutate(() => actions.restore(item))}>{t("bot.memory.restore")}</Button>
+            {item.inactive ? <Button size="sm" variant="outline" disabled={busy} onClick={() => mutate(() => actions.restore())}>{t("bot.memory.restore")}</Button>
               : !conflict && <>
                 <Button size="sm" variant="outline" disabled={busy} onClick={() => setDraft(item.content)}>{t("bot.memory.edit")}</Button>
                 <Button size="sm" variant="outline" disabled={busy} onClick={() => mutate(() => actions.update("archive"))}>{t("bot.memory.obsolete")}</Button>
               </>}
-            <Button size="sm" variant="outline" className="text-destructive" disabled={busy} onClick={() => {
-              setForget({ selected: [] });
-              void act(async () => {
-                const preview = await actions.preview();
-                if (preview && preview.revision !== item.revision) throw new Error(t("bot.memory.changed"));
-                if (preview) setForget({ preview, selected: preview.selected });
-              });
-            }}>{t("bot.memory.forget")}</Button>
+            <Button size="sm" variant="outline" className="text-destructive" disabled={busy}
+              onClick={() => mutate(() => actions.update("forget"), "forget")}>{t("bot.memory.forget")}</Button>
           </div>}
         </div>
       </div>

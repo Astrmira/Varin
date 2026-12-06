@@ -1,5 +1,5 @@
 import React from "react";
-import type { BotMemoryForgetPreview, BotMemoryParagraph, BotMemoryReport } from "@varin/application-client";
+import type { BotMemoryParagraph, BotMemoryReport } from "@varin/application-client";
 import { getCurrentIntlLocale, useI18n } from "@/lib/i18n";
 
 export function MemoryOrganizationReport({ report, openParagraph }: {
@@ -45,18 +45,4 @@ export function MemoryOrganizationReport({ report, openParagraph }: {
       </article>)}
     </div>
   </details>;
-}
-
-export function ForgetMessageSelection({ preview, selected, onChange }: {
-  preview: BotMemoryForgetPreview; selected: string[]; onChange(ids: string[]): void;
-}) {
-  const { t } = useI18n();
-  return <fieldset className="max-h-52 space-y-1 overflow-auto rounded-md border p-2">
-    <legend className="px-1 text-xs">{t("bot.memory.forgetMessages")}</legend>
-    {preview.messages.map(message => <label key={message.id} className="flex cursor-pointer gap-2 rounded p-1 text-sm hover:bg-interactive-hover">
-      <input type="checkbox" checked={selected.includes(message.id)}
-        onChange={event => onChange(event.currentTarget.checked ? [...selected, message.id] : selected.filter(id => id !== message.id))} />
-      <span className="whitespace-pre-wrap break-words">{message.text}</span>
-    </label>)}
-  </fieldset>;
 }

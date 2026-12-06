@@ -102,8 +102,7 @@ export function createMemoryInference(options: {
       fail('memory-work-suspended', 'Bot memory work is suspended. Wake the Bot before continuing.');
     const document = object(await settings());
     const harness = object(document.harness);
-    const kind = object(work.recipe).kind;
-    if (kind !== "memory-forget" && object(object(harness.models).memoryOrganizer).enabled === false)
+    if (object(object(harness.models).memoryOrganizer).enabled === false)
       fail('memory-organizer-disabled', 'The memory organizer model is disabled.');
     if (work.mode === 'automatic' && object(object(harness.knowledge).autoOrganize).bot === false
         && object(object(harness.knowledge).autoOrganize).user === false)

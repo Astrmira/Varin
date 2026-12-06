@@ -41,6 +41,14 @@ export interface MemoryParagraph {
   firstId: string;
   lastId: string;
 }
+export interface MemoryForgetting {
+  key: string;
+  branchId: string;
+  throughId: string;
+  storeId: string;
+  memoryId: NodeId;
+  texts: string[];
+}
 export interface MemoryRecallLog {
   key: string;
   branchId: string;
@@ -53,7 +61,7 @@ export interface MemoryRevision {
   formedAt: number;
   revisedAt?: number;
   restoredAt?: number;
-  reviewedAt: number;
+  restoreCount?: number;
   /** The session copy was formed from a paragraph also eligible for shared writes. */
   sharedEvidence?: true;
 }
@@ -62,7 +70,6 @@ export interface MemoryOrganization {
   scope: Exclude<KnowledgeScope, "workspace">;
   paragraph: MemoryParagraph;
   inputs: Array<{ id: NodeId; expected: KnowledgeExpectedRevision }>;
-  reviewed: NodeId[];
   archived: NodeId[];
   conflicts: NodeId[];
   pendingConflicts?: Array<{ id: NodeId; proposal?: { text: string; trigger: string } }>;
@@ -118,7 +125,6 @@ export interface KnowledgeSource {
   entryId?: string;
   spans?: import("@varin/protocol").MemorySourceSpan[];
   paragraphs?: MemoryParagraph[];
-  excludedItems?: string[];
   /** Immutable rows used to derive this account, in this same owner store. */
   memories?: Array<{ id: NodeId; revision: string }>;
   /** Historical inputs of a rewrite, not live dependencies. Forgetting still follows these. */
@@ -133,6 +139,7 @@ export interface KnowledgeExpectedRevision {
   status?: KnowledgeStatus;
   /** `null` identifies an active row with no invalidAt field. */
   invalidAt?: number | null;
+  restoredAt?: number | null;
 }
 
 export interface KnowledgeInput {
@@ -164,7 +171,6 @@ export interface Knowledge {
   supplements?: NodeId;
   createdAt: number;
   invalidAt?: number;
-  forgottenAt?: number;
   recallCount: number;
   recalledAt?: number;
   historyCleared?: boolean;
@@ -431,7 +437,9 @@ export interface KnowledgeMutationOrigin { id: string; intent: string }
 export interface KnowledgeMutationReceipt {
   origin: KnowledgeMutationOrigin;
   action: 'remember' | 'correct' | 'forget' | 'archive' | 'maintain' | 'organize';
-  result: KnowledgeCreateIfAbsentResult | { id: NodeId; previous: Knowledge } | MemoryOrganizationRecord | null;
+  /** A conversation write whose original tool request also targets a shared store. */
+  sharedCopyRequired?: true;
+  result: KnowledgeCreateIfAbsentResult | Array<{ id: NodeId; previous: Knowledge }> | { ids: NodeId[] } | MemoryOrganizationRecord | null;
   changes: Knowledge[];
 }
 
@@ -446,7 +454,6 @@ export interface KnowledgeStore {
   /** Upsert one organizer coverage row by key. */
   /** All organizer coverage rows in this store (reconcile/status surface). */
   listOrganizerProgress(): Promise<OrganizerProgress[]>;
-  clearLegacyMemoryScheduling(): Promise<void>;
   /** Native plans have real Thread/branch keys, never Pi session aliases. */
   readPlanCandidate(view: PlanView, ref?: string | null): Promise<PlanCandidate>;
   readPlan(view: PlanView, selection: PlanSelection): Promise<PlanSnapshot | null>;
@@ -460,19 +467,19 @@ export interface KnowledgeStore {
    */
   readKnowledgeMutation(origin: KnowledgeMutationOrigin): Promise<KnowledgeMutationReceipt | null>;
   organizeMemory(input: MemoryOrganization, origin: KnowledgeMutationOrigin): Promise<MemoryOrganizationRecord>;
-  advanceMemoryCursor(input: { branchId: string; expected: string | null; head: string; workId?: string; reconsider?: OrganizerProgress["reconsider"]; recallKeys: string[] }): Promise<void>;
+  advanceMemoryCursor(input: { branchId: string; expected: string | null; head: string; workId?: string; reconsider?: OrganizerProgress["reconsider"]; recallKeys: string[]; forgettingKeys?: string[] }): Promise<void>;
+  recordMemoryForgetting(record: MemoryForgetting): Promise<void>;
+  memoryForgetting(branchId: string): Promise<MemoryForgetting[]>;
   releaseOrganizationReceipt(workId: string): Promise<void>;
   listMemoryOrganizations(): Promise<MemoryOrganizationRecord[]>;
   listMemoryConflicts(): Promise<MemoryConflict[]>;
   dismissMemoryConflict(id: NodeId, at: number): Promise<void>;
-  oldestMemoryReviews(before: number, count: number): Promise<Knowledge[]>;
-  rescheduleMemoryReview(id: NodeId, before: number): Promise<void>;
   recordMemoryRecall(log: MemoryRecallLog): Promise<void>;
   memoryRecallLog(branchId: string): Promise<MemoryRecallLog[]>;
   clearMemoryRecallLog(keys: string[]): Promise<void>;
   /** Record only changed identities, coalescing one automatic job per seed. */
   clearKnowledgeHistory(scope: KnowledgeScope, ids: readonly NodeId[]): Promise<{ cleared: number }>;
-  createKnowledgeIfAbsent(k: KnowledgeInput, options?: { expectedRevision?: string; explicit?: boolean; origin?: KnowledgeMutationOrigin }): Promise<KnowledgeCreateIfAbsentResult>;
+  createKnowledgeIfAbsent(k: KnowledgeInput, options?: { expectedRevision?: string; explicit?: boolean; allowDuplicate?: boolean; origin?: KnowledgeMutationOrigin }): Promise<KnowledgeCreateIfAbsentResult>;
   updateSuggestedKnowledge(
     id: NodeId,
     patch: { content: string; trigger: string },
@@ -491,30 +498,16 @@ export interface KnowledgeStore {
    * The predecessor keeps its provenance; derived recall drops it through
    * `invalidAt` immediately.
    */
-  supersedeKnowledge(
-    id: NodeId,
-    input: KnowledgeInput,
-    expectedScope?: KnowledgeScope,
-    expected?: KnowledgeExpectedRevision,
-    origin?: KnowledgeMutationOrigin,
-    restoreRetired?: boolean,
-    expectedConflict?: number,
-  ): Promise<{ id: NodeId; previous: Knowledge }>;
-  /**
-   * Hide one knowledge row from current-effective queries by setting `invalidAt`.
-   * Does not delete the node, other scopes, or supersede neighbors (D-208).
-   */
-  retireKnowledge(
-    id: NodeId,
-    expectedScope?: KnowledgeScope,
-    expected?: KnowledgeExpectedRevision,
-    origin?: KnowledgeMutationOrigin,
-    mode?: 'forget' | 'archive',
-    excludedItems?: string[],
-    expectedConflict?: number,
-  ): Promise<void>;
+  reviseKnowledge(revisions: Array<{ id: NodeId; input: KnowledgeInput; expected?: KnowledgeExpectedRevision;
+    allowArchived?: boolean; expectedConflict?: number }>, scope: KnowledgeScope, origin?: KnowledgeMutationOrigin): Promise<Array<{ id: NodeId; previous: Knowledge }>>;
+  restoreKnowledge(id: NodeId, scope: KnowledgeScope, expected?: KnowledgeExpectedRevision): Promise<Knowledge>;
+  retireKnowledge(id: NodeId, scope?: KnowledgeScope, expected?: KnowledgeExpectedRevision,
+    origin?: KnowledgeMutationOrigin, expectedConflict?: number): Promise<void>;
+  forgetKnowledge(id: NodeId, scope: KnowledgeScope, expected?: KnowledgeExpectedRevision,
+    origin?: KnowledgeMutationOrigin): Promise<NodeId[]>;
   getKnowledge(id: NodeId): Promise<Knowledge | null>;
-  listKnowledge(filter: { scope?: KnowledgeScope; status?: KnowledgeStatus; activeOnly?: boolean }): Promise<Knowledge[]>;
+  listKnowledge(filter: { scope?: KnowledgeScope; status?: KnowledgeStatus; activeOnly?: boolean; latestOnly?: boolean }): Promise<Knowledge[]>;
+  pageActiveKnowledge(scope: KnowledgeScope, limit: number, beforeId?: NodeId): Promise<Knowledge[]>;
   getSupersedeChain(id: NodeId, expectedScope?: KnowledgeScope): Promise<KnowledgeSupersedeChain | null>;
   acceptKnowledge(id: NodeId, opts: {
     supersedes?: NodeId[] | undefined;

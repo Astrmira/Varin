@@ -12,6 +12,8 @@ import { spaceIdOf } from "../semantic/identity.js";
 import { createHashEmbedder } from "../semantic/embedder.js";
 import { executeRecall } from "../../memory/recall-tool.js";
 import { knowledgeStoreKeyForScope } from '../owner-scope.js';
+import { createMemoryService } from "../../memory/memory-service.js";
+import { createKnowledgeVectorStore } from "./store.js";
 
 const cleanup: Array<() => unknown | Promise<unknown>> = [];
 afterEach(async () => { for (const close of cleanup.splice(0).reverse()) await close(); });
@@ -26,6 +28,38 @@ async function fixture() {
 }
 
 describe("knowledge recall acceptance", () => {
+  it("removes only the forgotten chain's vector documents and preserves the embedding cache", async () => {
+    const dataDir = mkdtempSync(join(tmpdir(), "varin-knowledge-forget-"));
+    cleanup.push(() => rmSync(dataDir, { recursive: true, force: true }));
+    const scopeId = "bot:memory-forget", owner = { scope: "bot" as const, ownerId: "memory-forget" };
+    const cache = createVectorCache();
+    const embedder = createHashEmbedder();
+    const runtime = createKnowledgeVectorRuntime({ dataDir, hostId: "host", scheduler: createEmbedScheduler(), cache,
+      resolveEmbedder: async () => ({ status: "ready", embedder }) });
+    const authority = await openWorkspaceKnowledge({ dataDir, hostId: "host", workspaceId: knowledgeStoreKeyForScope(scopeId),
+      scope: "bot", embedding: null, onKnowledgeChanged: ids => runtime.notify(authority, "bot", scopeId, scopeId, ids) });
+    cleanup.push(() => authority.close(), () => runtime.close());
+    const memory = createMemoryService({ storeForScopeId: async () => authority, userStore: async () => null, ownerForThread: async () => owner });
+    const kept = (await memory.remember(owner, { content: "Keep the wood finish", trigger: "cabinet" })).item;
+    const original = (await memory.remember(owner, { content: "Try a brass handle", trigger: "renovation" })).item;
+    const updated = await memory.correct(owner, original.id, { content: "Choose a steel handle", trigger: "cupboard" });
+    await runtime.waitForBuild("bot", scopeId, scopeId);
+    const cacheKey = { spaceId: spaceIdOf(embedder.space), purpose: "query" as const, embedText: "another lookup" };
+    cache.set(cacheKey, [1, 0]);
+    expect(await memory.forget(owner, updated.id)).toEqual(expect.arrayContaining([updated.id, original.id]));
+    await runtime.waitForBuild("bot", scopeId, scopeId);
+    expect(cache.get(cacheKey)).toEqual([1, 0]);
+    await runtime.close();
+    const derived = createKnowledgeVectorStore({ dataDir, hostId: "host", scope: "bot", scopeId, embedder });
+    cleanup.push(() => derived.close());
+    expect(await derived.publishedRevision(String(kept.id))).toBeTruthy();
+    expect(await derived.publishedRevision(`trigger:${kept.id}`)).toBeDefined();
+    for (const id of [original.id, updated.id]) {
+      expect(await derived.publishedRevision(String(id))).toBeNull();
+      expect(await derived.publishedRevision(`trigger:${id}`)).toBeNull();
+    }
+  });
+
   it('retires only the deleted Bot and prevents late work from recreating its vector directory', async () => {
     const { dataDir, authority } = await fixture();
     const scopeId = 'bot:10b6af44-89e4-4e1a-b042-4d03344fe8af';

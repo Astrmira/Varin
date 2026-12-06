@@ -78,6 +78,9 @@ Aggregated under **Schedules & Watches** (`follow_up` tool: `sources`, `arrange`
 
 - **Recall** uses the current input, goal and related matters as separate search views. Bot memory can use text and independently indexed content and applicability. A configured decision model can select additional candidates within the preparation budget.
 - **Organization** listens for context publication, conversation changes, inactivity and sleep. A background job classifies existing understandings against the original conversation and writes a new version where needed. User edits are reviewed against the user's own words before automation may change them.
+- **Automatic organization** runs when conversation history is compacted. Ask the Bot to remember, revise, archive, or forget something immediately through its memory tool.
+- **Forgetting** deletes the understanding and its version history. The original chat stays readable. Archived understandings are restored in place from the memory page.
+
 - **Conversation memory settings** choose whether a Bot conversation reads and writes shared memory. A private conversation keeps its own memory across compaction. Group settings apply to each Bot's private conversation.
 - **Memory panel** shows original paragraph pointers, revisions, archived understandings, review conflicts and organization history. Forgetting lets the user choose original messages to exclude from future context and rebuilds affected summaries.
 - Details are in [memory ownership and Bot organization](../packages/web/application-host/lib/memory/DOCUMENTATION.md).

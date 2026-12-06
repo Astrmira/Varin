@@ -33,16 +33,6 @@ export const mergeSourceSpans = (spans: readonly MemorySourceSpan[]): MemorySour
   return result;
 };
 
-export const uncoveredSourceSpans = (span: MemorySourceSpan, covered: readonly MemorySourceSpan[]): MemorySourceSpan[] => {
-  let remaining = [span];
-  for (const previous of covered) {
-    remaining = remaining.flatMap((part) => !overlappingSource(part, previous) ? [part] : [
-      ...(previous.start > part.start ? [{ ...part, end: previous.start }] : []),
-      ...(previous.end < part.end ? [{ ...part, start: previous.end }] : []),
-    ]);
-  }
-  return remaining;
-};
 
 export const parseSourceSpans = (value: unknown): MemorySourceSpan[] => {
   if (!Array.isArray(value)) throw new Error("Invalid memory source ranges");

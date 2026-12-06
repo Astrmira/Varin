@@ -234,7 +234,6 @@ import { createVectorCache } from './lib/knowledge/semantic/vector-cache.js';
 import { createKnowledgeVectorRuntime } from './lib/knowledge/vectors/index.js';
 import type { KnowledgeVectorRuntime, MemoryRecallSource } from './lib/knowledge/vectors/index.js';
 import { BOT_MEMORY_BATCH, createBotRecall } from './lib/memory/bot-recall.js';
-import { locateForgottenMessages } from './lib/memory/forget-memory.js';
 import { createMemoryOrganizationRuntime } from './lib/memory/memory-organization-runtime.js';
 import { createBotMemoryMetadata } from './lib/memory/bot-memory-metadata.js';
 
@@ -1686,7 +1685,6 @@ async function startHost(
       if (!botLifecycleRuntime) throw new Error('Bot lifecycle is not ready');
       return botLifecycleRuntime;
     },
-    beforeSleep: botId => memoryOrganization.beforeSleep(botId),
     onChange: (bot) => { publishVarinEvent({ type: 'varin:bot-changed', properties: { botId: bot.id } }); botPresence.schedule(); botGroupDelivery.botChanged?.(bot.id); },
     onDeleted: (botId) => { publishVarinEvent({ type: 'varin:bot-changed', properties: { botId, deleted: true } }); botPresence.schedule(); },
     onOrganizationChange: () => { publishVarinEvent({ type: 'varin:bot-organization-changed', properties: {} }); },
@@ -1786,6 +1784,7 @@ async function startHost(
   // semantics for accepted/suggested, dedupe, correction, and forgetting.
   const memoryService = createMemoryService({
     storeForScopeId: getKnowledgeStoreForScope,
+    recordForgetting: (owner, id, texts) => memoryOrganization.recordForgetting(owner, id, texts),
     userStore: getUserKnowledgeStore,
     threadStoreIfPresent: threadId => knowledgeStores.getIfPresent(threadScopeId(threadId)),
     ownerForThread: async threadId => {
@@ -2308,14 +2307,7 @@ async function startHost(
     runtime: agentRuntime, history: botHistory, inference: () => memoryInference, store: getKnowledgeStoreForScope,
     savedStore: knowledgeStores.getIfPresent, botIds: async () => (await botService.list()).map(bot => bot.id),
     vectors: () => knowledgeVectors, policy: botMemoryMetadata.readPolicy,
-    exclusions: async target => {
-      const rows = (await Promise.all([
-        memoryService.exclusions({ scope: 'bot', ownerId: target.botId }),
-        memoryService.exclusions({ scope: 'user', ownerId: null }),
-        memoryService.exclusions({ scope: 'session', ownerId: target.threadId }),
-      ])).flat();
-      return new Set(rows.flatMap(row => [...(row.source?.excludedItems ?? []), ...(row.source?.spans ?? []).map(span => span.id)]));
-    },
+    withMutation: write => memoryService.withMutation(write),
     configuration: async botId => {
       const settings = await modelsService.settings.harness();
       return { selection: await memoryModel(botScopeId(botId)), ...settings.knowledge.autoOrganize };
@@ -2482,7 +2474,7 @@ async function startHost(
   kernelClient.setPlanOwner(createPlanOwner(getUserKnowledgeStore, agentRuntime));
   kernelClient.setMemoryOwner(createMemoryOwner({ personalization: agentPersonalization, prepareContext: threadContext,
     bot: createBotMemoryOwner({ runtime: agentRuntime, history: botHistory, memory: memoryService, prepareContext: threadContext, settings: readBotConversationMemory,
-      logRecall: input => memoryOrganization.log(input),
+      logRecall: (input, fromTool) => memoryOrganization.log(input, fromTool),
       logCorrections: (scope, count) => botRecall.corrected(scope, count),
       search: async ({ scopeId, threadId, branchId, query, scope, k, settings, signal }) => {
         const sources: MemoryRecallSource[] = [];
@@ -2973,22 +2965,6 @@ async function startHost(
         ? configured.status : 'failed';
     },
     memoryMeasurements: scope => botRecall.measurements(scope),
-    memoryParagraphs: async item => (await Promise.all((item.source?.paragraphs ?? []).map(async pointer => {
-      const thread = await agentRuntime.thread(pointer.threadId);
-      if (!thread.bot_id) throw new Error('The original Bot conversation is unavailable');
-      return botHistory.paragraph(thread.bot_id, pointer, pointer.lastId);
-    }))).flat(),
-    locateForgetting: async (item, messages, botId) => {
-      if (!messages.length) return [];
-      const pointer = item.source?.paragraphs?.[0];
-      const sourceBot = botId ?? (pointer ? (await agentRuntime.thread(pointer.threadId)).bot_id : null);
-      if (!sourceBot) throw new Error('The original Bot model is unavailable');
-      const scopeId = botScopeId(sourceBot);
-      return locateForgottenMessages({ item, messages, scopeId, inference: memoryInference, model: async () => {
-        const bot = await botService.get(sourceBot);
-        return await memoryModel(scopeId) ?? (bot ? bot.model ?? await botAgentModel(bot) : null);
-      } });
-    },
     computers: computerService,
     ...(uiAuthController ? { requireAuth: uiAuthController.requireAuth } : {}),
   });

@@ -1,7 +1,6 @@
-//! Request-time exclusion of explicitly forgotten source ranges. Original history is unchanged.
+//! Protect isolated memory projections and remove invalidated recall from checkpoints.
 use super::*;
 use crate::execution::{Content, ConversationHistory, ToolCompletion};
-use sha2::{Digest, Sha256};
 
 pub(super) fn requires_rebuild(
     current: Option<&memory::MemoryState>,
@@ -11,20 +10,9 @@ pub(super) fn requires_rebuild(
         return false;
     };
     let baseline = baseline.and_then(|state| state.bot_knowledge.as_ref());
-    let changed_sources = current
-        .exclusions
-        .iter()
-        .any(|row| baseline.is_none_or(|old| !old.exclusions.contains(row)));
-    changed_sources
-        || current.isolated && baseline.is_some_and(|old| !old.isolated)
-        || baseline.is_some_and(|old| {
-            old.items.iter().any(|row| {
-                current
-                    .invalidations
-                    .iter()
-                    .any(|invalid| invalid["id"] == row["id"] && invalid["scope"] == row["scope"])
-            })
-        })
+    current.isolated && baseline.is_some_and(|old| !old.isolated)
+        || baseline.is_some_and(|old| old.items.iter().any(|row| current.invalidations.iter()
+            .any(|invalid| invalid["id"] == row["id"] && invalid["scope"] == row["scope"])))
 }
 
 pub(super) fn filter<M: Clone + Serialize>(
@@ -34,139 +22,57 @@ pub(super) fn filter<M: Clone + Serialize>(
     let Some(knowledge) = state.and_then(|state| state.bot_knowledge.as_ref()) else {
         return Ok(());
     };
-    if knowledge.exclusions.is_empty() && !knowledge.isolated {
+    if !knowledge.isolated && knowledge.redacted_through.is_none() {
         return Ok(());
     }
-    let opaque_cut = knowledge.redacted_through.as_ref().and_then(|head| {
-        history
-            .iter()
-            .rposition(|item| item.id == *head || item.id.starts_with(&format!("{head}:part:")))
-    });
-    let memory_calls: std::collections::HashSet<_> = history
-        .iter()
-        .filter_map(|item| match &item.content {
-            Content::ToolCall { call } if call.name == "memory" => Some(call.call_id.clone()),
-            _ => None,
-        })
-        .collect();
-    let excluded_calls: std::collections::HashSet<_> = history
-        .iter()
-        .filter_map(|item| match &item.content {
-            Content::ToolResult { result } if memory_calls.contains(&result.call_id) => {
-                match &result.completion {
-                    ToolCompletion::Result { content, .. }
-                        if contains_excluded_row(
-                            &serde_json::to_value(content).ok()?,
-                            &knowledge.exclusions,
-                            knowledge.isolated,
-                        ) =>
-                    {
-                        Some(result.call_id.clone())
-                    }
-                    _ => None,
-                }
-            }
-            _ => None,
-        })
-        .collect();
-    for (index, item) in history.iter_mut().enumerate() {
-        if opaque_cut.is_some_and(|cut| index <= cut) {
-            std::sync::Arc::make_mut(item).opaque = None;
-        }
-        if let Content::ToolCall { call } = &item.content {
-            if excluded_calls.contains(&call.call_id) {
-                if let Content::ToolCall { call } = &mut std::sync::Arc::make_mut(item).content {
-                    call.arguments = json!({"historicalPayload":"excluded_by_memory_forgetting"});
-                }
-            }
-        }
-        let source_id = match &item.content {
-            Content::Output { output } if output.data["kind"] == "work_update" => {
-                output.data["source"]["itemId"].as_str()
-            }
-            _ => None,
-        };
-        let ranges = knowledge
-            .exclusions
-            .iter()
-            .flat_map(|row| row["sources"].as_array().into_iter().flatten())
-            .filter(|source| {
-                source["id"].as_str().is_some_and(|id| {
-                    item.id == id || item.id == format!("{id}:part:0") || source_id == Some(id)
-                })
-            })
-            .collect::<Vec<_>>();
-        let whole_item = knowledge.exclusions.iter().any(|row| {
-            row["messageIds"].as_array().into_iter().flatten().any(|source| {
-                source.as_str().is_some_and(|id| {
-                    item.id == id || item.id.starts_with(&format!("{id}:part:")) || source_id == Some(id)
-                })
-            })
-        });
-        if whole_item || !ranges.is_empty() {
-            let item = std::sync::Arc::make_mut(item);
-            if whole_item {
-                item.opaque = None;
-                if matches!(item.content, Content::Media { .. } | Content::ReasoningSummary { .. } | Content::ProviderOnly) {
-                    item.content = Content::Text { text: String::new() };
-                }
-            }
-            match &mut item.content {
-                Content::Text { text } => *text = if whole_item { String::new() } else { remove_ranges(text, &ranges)? },
-                Content::Output { output } => {
-                    let text = output
-                        .parts
-                        .iter()
-                        .filter_map(|part| match part {
-                            crate::output::OutputPart::Text { text } => Some(text.as_str()),
-                            _ => None,
-                        })
-                        .collect::<Vec<_>>()
-                        .join("\n");
-                    let mut filtered = Some(if whole_item { String::new() } else { remove_ranges(&text, &ranges)? });
-                    for part in &mut output.parts {
-                        if let crate::output::OutputPart::Text { text } = part {
-                            *text = filtered.take().unwrap_or_default();
-                        }
-                    }
-                }
-                _ => (),
-            }
-        }
-        // Preserve tool pairing and the fact of the original operation, without carrying
-        // its retired memory payload into another provider request.
-        if let Content::Output { output } = &item.content {
-            if whole_item || contains_excluded_row(&output.data, &knowledge.exclusions, knowledge.isolated) {
-                if let Content::Output { output } = &mut std::sync::Arc::make_mut(item).content {
-                    *output = crate::output::OutputBody {
-                        model_data: None,
-                        data: json!({"kind":"forgotten_memory_payload"}),
-                        parts: vec![],
-                    };
-                }
-            }
-        }
-        if let Content::ToolResult { result } = &item.content {
-            {
-                if let ToolCompletion::Result { content, .. } = &result.completion {
-                    let text = serde_json::to_value(content)?;
-                    if contains_excluded_row(&text, &knowledge.exclusions, knowledge.isolated) {
-                        let item = std::sync::Arc::make_mut(item);
-                        if let Content::ToolResult { result } = &mut item.content {
-                            if let ToolCompletion::Result { content, .. } = &mut result.completion {
-                                *content = crate::output::OutputBody {
-                                    model_data: None,
-                                    data: json!({"kind":"forgotten_memory_payload"}),
-                                    parts: vec![],
-                                };
-                            }
-                        }
-                    }
-                }
+    let cut = knowledge.redacted_through.as_ref().and_then(|head| history.iter()
+        .rposition(|item| item.id == *head || item.id.starts_with(&format!("{head}:part:"))));
+    let memory_calls: std::collections::HashSet<_> = history.iter().filter_map(|item| match &item.content {
+        Content::ToolCall { call } if call.name == "memory" => Some(call.call_id.clone()),
+        _ => None,
+    }).collect();
+    let mut hidden = std::collections::HashSet::new();
+    if knowledge.isolated {
+        for item in history.iter() {
+            let Content::ToolResult { result } = &item.content else { continue };
+            let ToolCompletion::Result { content, .. } = &result.completion else { continue };
+            if memory_calls.contains(&result.call_id) && contains_shared_memory(&serde_json::to_value(content)?) {
+                hidden.insert(result.call_id.clone());
             }
         }
     }
-    if let Some(cut) = opaque_cut {
+    for (index, item) in history.iter_mut().enumerate() {
+        let redact_opaque = item.opaque.is_some() && cut.is_some_and(|limit| index <= limit);
+        let redact_content = knowledge.isolated && match &item.content {
+            Content::ToolCall { call } => hidden.contains(&call.call_id),
+            Content::ToolResult { result } => hidden.contains(&result.call_id),
+            Content::Output { output } => contains_shared_memory(&output.data),
+            _ => false,
+        };
+        if !redact_opaque && !redact_content {
+            continue;
+        }
+        let item = std::sync::Arc::make_mut(item);
+        if redact_opaque {
+            item.opaque = None;
+        }
+        if !redact_content {
+            continue;
+        }
+        match &mut item.content {
+            Content::ToolCall { call } =>
+                call.arguments = json!({"historicalPayload":"isolated_shared_memory"}),
+            Content::ToolResult { result } => {
+                if let ToolCompletion::Result { content, .. } = &mut result.completion {
+                    *content = isolated_payload();
+                }
+            }
+            Content::Output { output } =>
+                *output = isolated_payload(),
+            _ => (),
+        }
+    }
+    if let Some(cut) = cut {
         let mut index = 0;
         history.retain(|item| {
             let keep = index > cut || !matches!(item.content, Content::ProviderOnly);
@@ -175,6 +81,20 @@ pub(super) fn filter<M: Clone + Serialize>(
         });
     }
     Ok(())
+}
+
+fn isolated_payload<M>() -> crate::output::OutputBody<M> {
+    crate::output::OutputBody { model_data: None, data: json!({"kind":"isolated_shared_memory"}), parts: vec![] }
+}
+
+fn contains_shared_memory(value: &Value) -> bool {
+    match value {
+        Value::Object(object) =>
+            (matches!(object.get("scope").and_then(Value::as_str), Some("bot" | "user")) && object.contains_key("id"))
+                || object.values().any(contains_shared_memory),
+        Value::Array(parts) => parts.iter().any(contains_shared_memory),
+        _ => false,
+    }
 }
 
 pub(super) fn load_state(
@@ -198,7 +118,7 @@ pub(super) fn load_state(
         .transpose()
 }
 
-/// Reconstruct inherited originals when a later summary has absorbed forgotten material.
+/// Reconstruct inherited originals when the memory projection needs a fresh summary.
 /// The initial checkpoint owns those references even after several compactions.
 pub(super) fn initial_background(
     db: &Connection,
@@ -276,105 +196,24 @@ fn expand_background(
     Ok(result)
 }
 
-/// The model-facing original reader filters a projection; the user's history stays intact.
-pub(super) fn history_body(
-    state: Option<&memory::MemoryState>,
-    id: &str,
-    body: &mut Value,
-) -> Result<()> {
-    if state.and_then(|state| state.bot_knowledge.as_ref()).is_some_and(|knowledge| {
-        knowledge.exclusions.iter().any(|row| row["messageIds"].as_array()
-            .is_some_and(|items| items.iter().any(|item| item == id)))
-    }) {
-        *body = json!({"kind":"forgotten_memory_source"});
+/// Keep the model-facing original reader inside the conversation's recall scope.
+pub(super) fn history_body(state: Option<&memory::MemoryState>, body: &mut Value) -> Result<()> {
+    if !state.and_then(|state| state.bot_knowledge.as_ref()).is_some_and(|knowledge| knowledge.isolated) {
         return Ok(());
     }
-    if let Ok(item) = serde_json::from_value::<
-        crate::execution::ConversationItem<crate::output::StoredMedia>,
-    >(body.clone())
-    {
-        let mut items = vec![std::sync::Arc::new(item)];
-        filter(state, &mut items)?;
-        *body = serde_json::to_value(items[0].as_ref())?;
-    } else {
-        let value = if body.is_string() {
-            &mut *body
-        } else if body.get("text").is_some_and(Value::is_string) {
-            &mut body["text"]
-        } else {
-            return Ok(());
-        };
-        let mut items: ConversationHistory = vec![crate::execution::ConversationItem {
-            id: id.into(),
-            provenance: crate::execution::Provenance::ExternalData {
-                source: "original-history".into(),
-            },
-            content: Content::Text {
-                text: value.as_str().unwrap_or_default().into(),
-            },
-            resource_activation: None,
-            opaque: None,
+    if let Ok(mut item) = serde_json::from_value::<crate::execution::ConversationItem<crate::output::StoredMedia>>(body.clone()) {
+        match &mut item.content {
+            Content::ToolResult { result } => {
+                if let ToolCompletion::Result { content, .. } = &mut result.completion {
+                    if contains_shared_memory(&serde_json::to_value(&*content)?) {
+                        *content = isolated_payload();
+                    }
+                }
+            }
+            Content::Output { output } if contains_shared_memory(&output.data) => *output = isolated_payload(),
+            _ => return Ok(()),
         }
-        .into()];
-        filter(state, &mut items)?;
-        if let Content::Text { text } = &items[0].content {
-            *value = Value::String(text.clone());
-        }
+        *body = serde_json::to_value(item)?;
     }
     Ok(())
-}
-
-fn contains_excluded_row(value: &Value, exclusions: &[Value], isolated: bool) -> bool {
-    match value {
-        Value::Object(object) => {
-            (isolated && matches!(object.get("scope").and_then(Value::as_str), Some("bot" | "user")) && object.contains_key("id"))
-            || exclusions.iter().any(|row| {
-                object.get("id") == row.get("id") && object.get("scope") == row.get("scope")
-                    || object.get("id").and_then(Value::as_str).is_some_and(|id| {
-                        (object.contains_key("body")
-                            || object.contains_key("content")
-                            || object.contains_key("text"))
-                            && (row["sources"].as_array().is_some_and(|sources| {
-                                sources.iter().any(|source| source["id"] == id)
-                            }) || row["messageIds"].as_array().is_some_and(|items| items.iter().any(|item| item == id)))
-                    })
-            }) || object
-                .values()
-                .any(|part| contains_excluded_row(part, exclusions, isolated))
-        }
-        Value::Array(parts) => parts
-            .iter()
-            .any(|part| contains_excluded_row(part, exclusions, isolated)),
-        _ => false,
-    }
-}
-
-fn remove_ranges(text: &str, ranges: &[&Value]) -> Result<String> {
-    let revision = Sha256::digest(text.as_bytes())
-        .iter()
-        .map(|byte| format!("{byte:02x}"))
-        .collect::<String>();
-    let mut units: Vec<_> = text.encode_utf16().map(Some).collect();
-    for range in ranges {
-        let (start, end) = (range["start"].as_u64(), range["end"].as_u64());
-        let (Some(start), Some(end)) = (start, end) else {
-            return Err(RuntimeError::Invalid(
-                "forgotten source range is malformed".into(),
-            ));
-        };
-        if range["revision"].as_str() != Some(revision.as_str())
-            || start > end
-            || end as usize > units.len()
-        {
-            return Err(RuntimeError::Conflict(
-                "forgotten source differs from its immutable history reference".into(),
-            ));
-        }
-        for unit in &mut units[start as usize..end as usize] {
-            *unit = None;
-        }
-    }
-    String::from_utf16(&units.into_iter().flatten().collect::<Vec<_>>()).map_err(|_| {
-        RuntimeError::Invalid("forgotten source range splits a Unicode character".into())
-    })
 }

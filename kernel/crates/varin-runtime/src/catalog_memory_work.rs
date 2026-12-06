@@ -659,6 +659,9 @@ impl Catalog {
                     return Err(invalid());
                 }
                 s.consumer_failed = true;
+                if work.id.starts_with("memory-work:paragraph:v2:") {
+                    s.released = true;
+                }
                 work.phase = OperationPhase::Terminal;
                 work.outcome = Some(Outcome::Failed);
                 let mut run: Run = record(&tx, "runs", &work.run_id)?;
