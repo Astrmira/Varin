@@ -18,7 +18,19 @@ import type {
 export type HostToolSchema = LaunchTool;
 /** Names which original owner a child retention could not borrow. Messages carry tool names only. */
 class ChildRetentionFailure extends Error {
-  constructor(readonly code: string, message: string) { super(message); this.name = 'ChildRetentionFailure'; }
+  constructor(readonly code: string, message: string, readonly details?: unknown) { super(message); this.name = 'ChildRetentionFailure'; }
+}
+
+function changedBindingFields(current: unknown, frozen: unknown, pointer = ''): string[] {
+  if (isDeepStrictEqual(current, frozen)) return [];
+  if ((record(current) && record(frozen)) || (Array.isArray(current) && Array.isArray(frozen))) {
+    const before = current as Record<string, unknown>, after = frozen as Record<string, unknown>;
+    return [...new Set([...Object.keys(before), ...Object.keys(after)])].flatMap(key => {
+      const path = pointer + '/' + key.replaceAll('~', '~0').replaceAll('/', '~1');
+      return Object.hasOwn(before, key) === Object.hasOwn(after, key) ? changedBindingFields(before[key], after[key], path) : [path];
+    });
+  }
+  return [pointer || '/'];
 }
 const childModelUnavailable = "The parent Run's credential owner does not retain this child's frozen model selection";
 export interface HostToolBinding {
@@ -169,17 +181,18 @@ const exact = (v: Record<string, unknown>, keys: readonly string[]) =>
 const text = (v: unknown): v is string => typeof v === 'string' && v.length > 0;
 const generation = (v: unknown): v is number =>
   Number.isSafeInteger(v) && Number(v) >= 0;
-export const unknownToolReceipt = (): ToolExecutionReceipt => ({
+const errorMessage = (error: unknown, fallback: string) => error instanceof Error && error.message ? error.message : fallback;
+export const unknownToolReceipt = (error?: unknown): ToolExecutionReceipt => ({
   completion: {
     kind: 'result',
     outcome: 'indeterminate',
     effect: 'unknown',
-    content: { data: { error: { code: 'host_tool_effect_unknown', message: 'The original tool executor has not confirmed its effect. Its original receipt remains authoritative.' } }, parts: [] },
+    content: { data: { error: { code: 'host_tool_effect_unknown', message: errorMessage(error, 'The original tool executor has not confirmed its effect. Its original receipt remains authoritative.') } }, parts: [] },
   },
   executor_stopped: false,
 });
-export const failedReadToolReceipt = (code: string): ToolExecutionReceipt => ({
-  completion: { kind: 'result', outcome: 'failed', effect: 'none', content: { data: { error: { code, message: 'The original tool read failed; no write effect was dispatched.' } }, parts: [] } },
+export const failedReadToolReceipt = (code: string, error?: unknown): ToolExecutionReceipt => ({
+  completion: { kind: 'result', outcome: 'failed', effect: 'none', content: { data: { error: { code, message: errorMessage(error, 'The original tool read failed; no write effect was dispatched.') } }, parts: [] } },
   executor_stopped: true,
 });
 export const undispatchedToolReceipt = (
@@ -284,7 +297,8 @@ export class ToolBridge {
         e.lease.implementationIdentity === lease.implementationIdentity &&
         !e.closing &&
         e.epoch === epoch &&
-        isDeepStrictEqual(e.binding, binding),
+        isDeepStrictEqual(e.binding, binding) &&
+        isDeepStrictEqual(e.lease.extensionBinding, lease.extensionBinding),
     );
     const key = retained?.[0] ?? (lease.ownerKind === 'builtin-host' ? `builtin-host:${randomUUID()}` : randomUUID());
     if (retained) {
@@ -557,9 +571,8 @@ export class ToolBridge {
   ): Promise<boolean> {
     const epoch = this.currentEpoch();
     if (!epoch) return false;
-    const entries = [...(this.#owners.get(binding.parentRunId)?.entries() ?? [])]
-      .map(([key, entry]) => ({ key, entry }))
-      .filter(({ entry }) => !entry.closing && entry.epoch === epoch);
+    const owners = [...(this.#owners.get(binding.parentRunId)?.entries() ?? [])].map(([key, entry]) => ({ key, entry }));
+    const entries = owners.filter(({ entry }) => !entry.closing && entry.epoch === epoch);
     const selected: ChildHolder['owners'] = [];
     let mcpOwner: OwnerEntry | undefined;
     if (mcp) {
@@ -595,16 +608,30 @@ export class ToolBridge {
         'The parent MCP binding cannot retain managed servers for a child');
       selected.push(owner);
     }
+    const unavailableExtensions: Array<{ tool: string; candidates: Array<{ reason: string; fields?: string[] }> }> = [];
     for (const extension of extensions) {
       const owner = entries.find(
         ({ entry }) =>
           isDeepStrictEqual(entry.lease.extensionBinding, extension) &&
           entry.lease.available(extension.tool),
       );
-      if (!owner) throw new ChildRetentionFailure('child_extension_original_owner_unavailable',
-        `The parent Run no longer holds the exact ${extension.tool.name} tool binding selected for this child`);
+      if (!owner) {
+        const candidates = owners.flatMap(({ entry }) => {
+          const current = entry.lease.extensionBinding;
+          if (!current || current.serviceId !== extension.serviceId) return [];
+          if (entry.closing) return [{ reason: 'owner_closing' }];
+          if (entry.epoch !== epoch) return [{ reason: 'epoch_changed' }];
+          const fields = changedBindingFields(current, extension);
+          return fields.length ? [{ reason: 'binding_changed', fields }] : [{ reason: 'lease_unavailable' }];
+        });
+        unavailableExtensions.push({ tool: extension.tool.name, candidates: candidates.length ? candidates : [{ reason: 'service_owner_missing' }] });
+        continue;
+      }
       if (!selected.some(value => value.entry === owner.entry)) selected.push(owner);
     }
+    if (unavailableExtensions.length) throw new ChildRetentionFailure('child_extension_original_owner_unavailable',
+      `The child could not start because the original tool selection is unavailable (${unavailableExtensions.map(item => item.tool).join(', ')}). Try dispatching again so Varin can select the current tools.`,
+      { bindings: unavailableExtensions });
     const previous = selected.map(({ entry }) => entry.childHolders.get(binding.operationId));
     const live = new Set([...this.#owners.get(binding.parentRunId)?.values() ?? []]
       .map(entry => entry.childHolders.get(binding.operationId)).filter(value => value !== undefined));
@@ -739,7 +766,7 @@ export class ToolBridge {
         error => this.#reply(request, { ok: false,
           error: error instanceof AggregateError && error.message === 'host_tool_child_release_failed'
             ? { code: 'host_tool_child_release_failed' }
-            : error instanceof ChildRetentionFailure ? { code: error.code, message: error.message }
+            : error instanceof ChildRetentionFailure ? { code: error.code, message: error.message, ...(error.details === undefined ? {} : { details: error.details }) }
               : { code: 'child_tool_original_owner_unavailable' } }),
       );
       return true;

@@ -134,13 +134,13 @@ describe('typed Host model references', () => {
     expect(await resolveHostToolArguments(refs,call('webfetch',output.nextRead.arguments,'second'),declaration('web'))).toEqual(raw.nextRead);
     expect(raw.markdown).toBe('literal snapshot and hash');
   });
-  it('allows an Office file ref to select its original writable path but rejects a different source', async () => {
+  it('resolves an Office file ref to its original path when the Run starts elsewhere', async () => {
     const {refs,seed} = port();
     const ref = await seed('file','source',{kind:'observation',source,path:'report.docx',readVersion:'observed-version',format:null});
     const args = {action:'edit',path:ref,edits:[{action:'set_text',objectId:'paragraph:1',text:'Updated'}]};
     expect(await resolveHostToolArguments(refs,call('office_write',args),declaration('office'))).toEqual({...args,path:'report.docx'});
     vi.mocked(refs.source).mockResolvedValue({...source,workspace_id:'other'});
-    await expect(resolveHostToolArguments(refs,call('office_write',args,'other'),declaration('office'))).rejects.toThrow('different source');
+    await expect(resolveHostToolArguments(refs,call('office_write',args,'other'),declaration('office'))).resolves.toEqual({...args,path:'report.docx'});
   });
   it('only transforms declared extension positions, never prose or opaque payloads', async () => {
     const {refs} = port();

@@ -72,7 +72,12 @@ pub(super) fn resolve(config: &Config) -> io::Result<PathBuf> {
             }
         }
     }
-    Err(io::Error::new(io::ErrorKind::NotFound,format!("Program {:?} was not found in the process PATH; use an absolute executable path or configure PATH on the execution Host",config.command)))
+    let guidance = if config.args.is_empty() && config.command.contains(char::is_whitespace) {
+        "Put the executable in command and its arguments in args, or use shellCommand for a command line"
+    } else {
+        "Use an absolute executable path or configure PATH on the execution Host"
+    };
+    Err(io::Error::new(io::ErrorKind::NotFound, format!("Program {:?} was not found in the process PATH. {guidance}.", config.command)))
 }
 
 #[cfg(test)]

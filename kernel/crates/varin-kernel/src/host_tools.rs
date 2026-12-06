@@ -289,7 +289,11 @@ impl ToolBridge {
                         let error = reply.error.as_ref();
                         let code = error.map(|error| error.code.as_str()).unwrap_or("child_retention_rejected");
                         return Err(match error.and_then(|error| error.message.as_deref()) {
-                            Some(message) => ExecutionError::new(code, message),
+                            Some(message) => {
+                                let mut failure = ExecutionError::new(code, message);
+                                failure.details = error.and_then(|error| error.details.clone());
+                                failure
+                            }
                             None => failed(code),
                         });
                     }

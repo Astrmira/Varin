@@ -15,6 +15,20 @@ pub enum AttachmentSelection {
     },
 }
 impl AttachmentSelection {
+    /// Native delivery adds its optional location to the same attachment selector.
+    pub fn from_delivery(mut args: Value, version: &str) -> Result<Self> {
+        if version == "2" {
+            if let Some(location) = args.as_object_mut().and_then(|args| args.remove("location")) {
+                if !location.as_str().is_some_and(|value| !value.trim().is_empty()) {
+                    return Err(RuntimeError::Invalid("Choose a location returned by work_locations".into()));
+                }
+            }
+        }
+        let selected: Self = serde_json::from_value(args)?;
+        selected.validate()?;
+        Ok(selected)
+    }
+
     pub fn validate(&self) -> Result<()> {
         let value = match self {
             Self::Ref { reference } => reference,

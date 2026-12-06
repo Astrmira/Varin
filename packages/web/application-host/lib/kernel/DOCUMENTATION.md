@@ -32,6 +32,7 @@ For cross-cutting architecture and invariants, see [architecture](../../../../..
 | [`managed-source-bridge.ts`](managed-source-bridge.ts), [`managed-source-consumers.ts`](managed-source-consumers.ts) | Target Source authority and source-specific remote domain dispatch |
 
 **Key source invariants**:
+- Documents, Office output, browser file operations, extension package staging and native delivery select their file location at the call. A supplied `location` selects a current work location, a file observation carries its original source, and a path alone uses the Run's bound source or saved default. Catalog retains the selection for the original operation. A conversation can reuse its location references on later turns, and the Host checks availability when it uses one.
 - Fixed-source admission can use a saved Documents registration without reopening the live directory, still enforcing current trust and original grants; later disk reads never repair fixed provenance.
 - Pinned-source branches fork via native `branch.fork`, preserving exact pins and provenance. Source preparation reads durable receipts before recapture; concurrent observers share preparation and drain on last cancellation.
 - Managed code capture treats coordinator Thread/conversation IDs as attribution only (never local Catalog retention keys).
@@ -44,6 +45,8 @@ For cross-cutting architecture and invariants, see [architecture](../../../../..
 - **Delegation & context organization**: [`child-profiles.ts`](child-profiles.ts) and [`child-source-store.ts`](child-source-store.ts) compose frozen child presets and staged worktrees. [`context-agent.ts`](context-agent.ts) prepares automatic/manual `ContextJob` profiles (freezing instructions/model at admission). [`code-exchange.ts`](code-exchange.ts) and [`managed-code-exchange.ts`](managed-code-exchange.ts) integrate snapshots via existing Integration/Documents/Recovery owners. [`content-maintenance.ts`](content-maintenance.ts) reclaims deleted Catalog/ContentStore material without touching Storage GC. See [collaboration](../../../../../docs/collaboration.md).
 
 ## Model, tool and extension bridges
+
+Child handoff retains the exact parent extension binding, including its configuration identity. Retention failure identifies the service and the fields whose bindings diverged. A trusted domain can report a pre-effect rejection through `ToolNotDispatched`; exceptions without that evidence keep the original uncertain effect and include the executor message as result data.
 
 - [`tool-invocation.ts`](tool-invocation.ts), [`tool-bridge.ts`](tool-bridge.ts), [`extension-tool-owner.ts`](extension-tool-owner.ts), and [`nested-tool-owner.ts`](nested-tool-owner.ts) enforce Run, `ToolOrigin`, call identity, schema, binding, and execution authority. Model-supplied tool names or labels are never authority; nested scripts inherit parent permissions without escalation.
 - Extension input schemas validate once at authorization and reuse parsed input at execution. Continuations outliving an extension owner restore exact saved bindings (failing preparation rather than substituting live routing or replaying accepted calls).

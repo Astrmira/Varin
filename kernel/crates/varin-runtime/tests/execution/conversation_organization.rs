@@ -1957,6 +1957,18 @@ fn mixed_bot_scope_exposes_only_matching_branches_and_exact_principal() {
     .unwrap();
     c.create_bot_thread_with_placement("bob-session", "bob-branch", "bot", Some("bob"), None)
         .unwrap();
+    for thread in ["alice-session", "bob-session"] {
+        c.update_thread(&varin_runtime::catalog::threads::ThreadUpdate {
+            thread_id: thread.into(),
+            key: format!("name:{thread}"),
+            expected_revision: 1,
+            title: Some(format!("Saved {thread}")),
+            pinned: None,
+            archived: None,
+            title_mode: None,
+            model: None,
+        }).unwrap();
+    }
     let query = OrganizationQuery {
         page_nodes: true,
         root_only: true,

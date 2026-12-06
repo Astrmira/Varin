@@ -1961,7 +1961,8 @@ export function createComputerService(options: ComputerServiceOptions): Computer
     const id = await resolveDesktopId(params.desktopId);
     const remote = await remoteTargetFor(id);
     params.signal?.throwIfAborted();
-    if (!params.app && !params.within && !params.observationId) throw new HarnessServiceError('invalid-params', 'Observe requires an app or original region');
+    if (!params.app && !params.within && !params.observationId) throw new HarnessServiceError('invalid-params', params.window !== undefined
+      ? 'When selecting a window, also provide its app from computer_list_apps.' : 'Observe requires an app or original region');
     if (params.within && params.observationId) throw new HarnessServiceError('invalid-params', 'Choose a fresh region read or a retained observation page, not both');
     if (params.observationId) {
       const observation = observations.get(id, params.observationId);
@@ -2076,7 +2077,8 @@ export function createComputerService(options: ComputerServiceOptions): Computer
   const validateSemanticQuery = (params: ComputerQueryParams) => {
     if (params.target && (params.within || params.match)) throw new HarnessServiceError('invalid-params', 'Choose exact target properties or a scoped match query');
     if (params.properties && !params.target) throw new HarnessServiceError('invalid-params', 'Property reads require an exact target');
-    if (!params.target && !params.within && !params.app) throw new HarnessServiceError('invalid-params', 'Query requires an app or original element reference');
+    if (!params.target && !params.within && !params.app) throw new HarnessServiceError('invalid-params', params.window !== undefined
+      ? 'When selecting a window, also provide its app from computer_list_apps.' : 'Query requires an app or original element reference');
   };
 
   type QuerySample = { result: ComputerQueryResult; code?: string; inputOwnerId?: string };

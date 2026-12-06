@@ -31,12 +31,47 @@ function fixture(captureLocationContext?: Parameters<typeof createModelWorkLocat
     resolve:vi.fn(async()=>({resourceOwner:owner,path:'/logs',workspaceId:'logs'}))};
   const prepare = vi.fn(async()=>({source,path:'/logs'}));
   const kernel = {issueGrant:vi.fn(),scoped:vi.fn(),retireGrant:vi.fn()};
-  const work = createModelWorkLocations({runtime,kernel,directory,prepare,captureLocationContext} as unknown as Parameters<typeof createModelWorkLocations>[0]);
+  const frozen = new Map<string, unknown>();
+  const savedKey = {id:row.id, path:row.path, resourceOwner:row.resourceOwner, workspaceId:row.workspaceId};
+  const references = {
+    target: vi.fn(async (_operation: string, purpose: string) => frozen.get(purpose) ?? null),
+    freeze: vi.fn(async (_operation: string, purpose: string, _original: unknown, target: unknown) => {
+      if (!frozen.has(purpose)) frozen.set(purpose, target);
+      return frozen.get(purpose);
+    }),
+    resolve: vi.fn(async (): Promise<{owner:string;target:unknown}> => ({ owner: 'work-location:thread', target: savedKey })),
+  };
+  const work = createModelWorkLocations({runtime,kernel,directory,prepare,captureLocationContext,references} as unknown as Parameters<typeof createModelWorkLocations>[0]);
   const discover = async () => (await work.query(discovery,signal) as {locations:{key?:unknown;name:string;device:string;path:string;unavailable?:string}[]}).locations[0]!;
-  return {bound,runtime,client,principalCanUseHostResources,run,thread,launch,workspace,targets,row,directory,work,discover,prepare,kernel};
+  return {bound,runtime,client,principalCanUseHostResources,run,thread,launch,workspace,targets,row,directory,work,discover,prepare,kernel,references};
 }
 
 describe('model location admission',()=>{
+  it('freezes a default for the file operation and checks an explicit favorite against the current conversation', async () => {
+    const f = fixture();
+    f.runtime.operation.mockResolvedValue({run_id:'run',phase:'running',cancel_requested:false});
+    Object.assign(f.launch.selection, {source:null,lazy_work_location:{resource_owner:owner,path:'/logs'}});
+    const call = {runId:'run',threadId:'thread',operationId};
+    expect(await f.work.invocationFileSource(call, signal)).toEqual(resourceSource(source));
+    f.directory.resolve.mockRejectedValueOnce(new Error('Original location changed'));
+    expect(await f.work.invocationFileSource(call, signal)).toEqual(resourceSource(source));
+    expect(f.directory.resolve).toHaveBeenCalledOnce();
+    f.references.resolve.mockResolvedValueOnce({owner:'work-location:other',target:{...f.row,name:undefined}});
+    await expect(f.work.invocationFileSource({...call,location:'obs:1'},signal)).rejects.toThrow('work_locations');
+    expect(f.directory.list).not.toHaveBeenCalled();
+  });
+  it('checks the current favorite and refuses to open a file reference on another location', async () => {
+    const f = fixture();
+    f.runtime.operation.mockResolvedValue({run_id:'run',phase:'running',cancel_requested:false});
+    const read = { runId:'run',threadId:'thread',operationId,location:'obs:1' };
+    f.references.resolve.mockResolvedValueOnce({
+      owner:'file-owner',
+      target:{kind:'observation', source:{...resourceSource(source), workspace_id:'other'}, path:'file.txt', readVersion:'observed', format:null},
+    });
+    await expect(f.work.invocationFileSource({...read,reference:'file:1'},signal)).rejects.toThrow('different location');
+    f.workspace.locations.length = 0;
+    await expect(f.work.invocationFileSource(read,signal)).rejects.toMatchObject({code:'source_changed'});
+  });
   it('resolves unbookmarked directories and projects on their own device before choosing the next default', async () => {
     const f = fixture();
     f.targets[0]!.label = 'Test machine';

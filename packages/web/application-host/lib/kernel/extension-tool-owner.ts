@@ -560,7 +560,7 @@ export async function retainExtensionTool(
           const receipt = { completion, executor_stopped: true };
           if (!validOutput) return { ...receipt, completion: { ...completion, content: { ...completion.content, parts } } };
           return completeDomain(receipt);
-        } catch {
+        } catch (error) {
           if (domainReceipt) return completeDomain(domainReceipt);
           // Broker transport keeps dispatched promises pending until actual response or process exit.
           return {
@@ -568,7 +568,8 @@ export async function retainExtensionTool(
               kind: 'result',
               outcome: descriptor.tool!.operation === 'read' ? 'failed' : 'indeterminate',
               effect: descriptor.tool!.operation === 'read' ? 'none' : 'unknown',
-              content: { data: { error: 'extension_tool_callback_failed' }, parts },
+              content: { data: { error: { code: 'extension_tool_callback_failed',
+                message: error instanceof Error ? error.message : 'The extension callback failed.' } }, parts },
             },
             executor_stopped: true,
           };

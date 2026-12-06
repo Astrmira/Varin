@@ -2488,7 +2488,7 @@
     "McpServerSelection": {"rustType":"varin_runtime::catalog::launches::McpServerSelection","fields":{"owner":{"type":"McpServerOwner"},"definition_version":{"type":"string"},"resource_key":{"type":"string"}}},
     "McpExecutionScope": {"raw":"export type McpExecutionScope = 'global' | 'workspace';","rustType":"varin_runtime::catalog::launches::McpExecutionScope"},
     "McpProvenance": {"rustType":"varin_runtime::catalog::launches::McpProvenance","fields":{"servers":{"type":"Record<string, McpServerSelection>"}}},
-    "HostToolErrorMarker": {"fields":{"code":{"type":"string"},"admission":{"type":"boolean","optional":true},"message":{"type":"string","optional":true}}},
+    "HostToolErrorMarker": {"fields":{"code":{"type":"string"},"admission":{"type":"boolean","optional":true},"message":{"type":"string","optional":true},"details":{"type":"unknown","optional":true}}},
     "McpRoute": {
       "taggedUnion": {
         "direct": {},

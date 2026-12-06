@@ -373,6 +373,35 @@ it('the composition registration pins an acknowledged candidate through select r
   expect(f.released).toEqual(['candidate']);
 });
 
+it('keeps the configuration selected for a child even when the provider and schema are reused', async () => {
+  const f = fixture();
+  const lease = f.lease('materials');
+  const binding = {
+    providerKey: 'example:host:example.query@1', extensionId: 'example', extensionVersion: '1.0.0',
+    serviceId: 'example.query', serviceVersion: 1, artifactIntegrity: 'original-artifact',
+    composition: leafHostComposition({ extensionId: 'example', extensionVersion: '1.0.0', artifactIntegrity: 'original-artifact' }),
+    declarationHash: schema.version, configurationIdentity: 'before', tool: schema,
+  };
+  const after = { ...binding, configurationIdentity: 'after' };
+  const old = f.bridge.register('run', { ...lease, extensionBinding: binding });
+  const current = f.bridge.register('run', { ...f.lease('materials'), extensionBinding: after });
+  expect(current.ownerId).not.toBe(old.ownerId);
+  const retain = (id: string, selected: typeof binding) => f.bridge.consume({
+    v: 1, kind: 'host-tool-child-retain', kernelEpoch: 'epoch', id, parentRunId: 'run',
+    childOperationId: id, executionOwner: { kind: 'kernel' }, executionEpoch: 7,
+    mcpBinding: null, modelBinding: null, extensionBindings: [selected],
+  });
+  retain('child', after);
+  retain('different-artifact', { ...after, artifactIntegrity: 'different' });
+  await tick();
+  expect(f.frames).toContainEqual(expect.objectContaining({ id: 'child', ok: true }));
+  expect(f.frames).toContainEqual(expect.objectContaining({
+    id: 'different-artifact', ok: false, error: expect.objectContaining({
+      details: { bindings: [{ tool: schema.name, candidates: expect.arrayContaining([{ reason: 'binding_changed', fields: ['/artifactIntegrity'] }]) }] },
+    }),
+  }));
+});
+
 it('keeps accepted child owners through parent completion and channel reset, then releases by child facts', async () => {
   const f = fixture();
   const original = {

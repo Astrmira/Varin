@@ -32,7 +32,7 @@ it('honors the conversation read and write switches and requires an original Ope
         expect(await owner({ ...query, arguments: { action: 'get', scope: 'bot', id: item.id } }, signal)).toMatchObject({ status: 'rejected' });
         expect(await owner({ ...query, arguments: { action: 'remember', text: 'Unbound write' } }, signal)).toMatchObject({ status: 'rejected' });
         const remember = (origin: string) =>
-            owner({ ...query, origin, arguments: { action: 'remember', owner: 'bot', text: 'Blue accents' } }, signal);
+            owner({ ...query, origin, arguments: { action: 'remember', scope: 'bot', text: 'Blue accents' } }, signal);
         const first = await remember('first');
         expect(first).toMatchObject({ status: 'ready', item: { scope: 'bot', text: 'Blue accents', origin: 'model',
             paragraphs: [{ threadId: 'thread', branchId: 'branch', firstId: 'input', lastId: 'input' }] },
@@ -69,6 +69,13 @@ it('honors the conversation read and write switches and requires an original Ope
             { scope: 'session' }, { scope: 'session' }, { scope: 'user', text: 'User note' },
         ], nextCursor: null });
         expect(fullList).not.toHaveBeenCalled();
+        for (const recallShared of [false, true]) for (const writeShared of [false, true]) {
+            settings = { recallShared, writeShared };
+            const text = `Preference ${recallShared}/${writeShared}`;
+            const value = await owner({ ...query, origin: text, arguments: { action: 'remember', scope: 'user', text } }, signal);
+            expect(value).toMatchObject({ status: 'ready', item: { scope: writeShared ? 'user' : 'session', text } });
+            expect('sessionCopy' in value).toBe(!recallShared && writeShared);
+        }
     } finally { await user.close(); await session.close(); await store.close(); await rm(dataDir, { recursive: true, force: true }); }
 });
 it('captures real Knowledge correction then forgetting at the Bot request-material owner', async () => {

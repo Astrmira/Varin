@@ -95,6 +95,14 @@ pub(super) struct ThreadOwner {
     pub session_thread_id: Option<String>,
 }
 
+/// Discovery can omit retired creation evidence. Execution still requires the original owner.
+pub(super) fn discover_thread_owner(db: &Connection, thread_id: &str) -> Result<Option<ThreadOwner>> {
+    match thread_owner(db, thread_id) {
+        Err(RuntimeError::IdentityUnavailable(_)) => Ok(None),
+        owner => owner,
+    }
+}
+
 pub(super) fn thread_owner(db: &Connection, thread_id: &str) -> Result<Option<ThreadOwner>> {
     let mut current = thread_id.to_owned();
     let mut seen = std::collections::HashSet::new();

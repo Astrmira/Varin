@@ -2062,6 +2062,7 @@ export class AgentRuntimeClient {
         const extensionBindings = await this.prepareExtensions(runId, signal);
         await this.reconcileMemory(runId, signal);
         await this.reconcilePlan(runId, signal);
+        // Host resource permission and project registration can change during preparation.
         await this.admitStartingSource(runId, signal);
         const receipt = await this.kernel.agentRuntimeRequest<
           RunStartReceipt,
@@ -2114,6 +2115,7 @@ export class AgentRuntimeClient {
           const extensionBindings = await this.prepareExtensions(runId, signal);
           await this.reconcileMemory(runId, signal);
           await this.reconcilePlan(runId, signal);
+          // The Kernel binds the supplied source. The Host owns current registration and access.
           await this.admitStartingSource(runId, signal);
           const receipt = await this.kernel.agentRuntimeRequest<
             RunStartReceipt,

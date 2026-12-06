@@ -23,7 +23,7 @@ export interface DocumentReaderContext {
 
 export interface DocumentIngestInput {
   /** Original native file observation, carried only by trusted source readers. */
-  fileObservation?: {path:string;readVersion:string};
+  fileObservation?: {path:string;readVersion:string;source?: import('../kernel/protocol.generated.js').LaunchSource};
   source: Buffer;
   sourceUrl: string;
   finalUrl?: string;
@@ -303,7 +303,7 @@ export const createDocumentReader = (deps: { materials: Materials; engineFactory
     const found = await deps.materials.read(ctx.workspaceId, snapshotId, ctx.authority, { includeSource: true, ...(ctx.signal ? { signal: ctx.signal } : {}) });
     if (!found) return { status: "snapshot-missing", snapshotId };
     if (domainBlocked(found.ref.finalUrl, ctx.domainPolicy)) return { status: "blocked", url: found.ref.finalUrl, reason: "domain-blocked" };
-    if (found.ref.document?.kind !== "pdf" || !found.source) return { status: "failed", url: found.ref.finalUrl, reason: "snapshot has no original PDF" };
+    if (found.ref.document?.kind !== "pdf" || !found.source) return { status: "failed", url: found.ref.finalUrl, reason: "This snapshot has no original PDF. Read a webpage snapshot with webfetch." };
     const sourceHash = found.ref.document.source?.contentHash ?? hash(found.source.bytes);
     const sourceSnapshotId = found.ref.document.sourceSnapshotId ?? found.ref.snapshotId;
     const referenceRead = { byteRange: { offset: 0, length: 0 }, ...(ctx.signal ? { signal: ctx.signal } : {}) };

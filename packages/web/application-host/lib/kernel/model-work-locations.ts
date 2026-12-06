@@ -22,6 +22,7 @@ import type { createResourceFileTransfer } from '../workspace/resource-file-rout
 import { DORMANT_SCRIPT_IDENTITY, VARIN_BUILTIN_SCRIPT_EXTENSION_ID } from './dormant-script-contract.js';
 import { isModelToolOrigin } from './model-tool-origin.js';
 import type { ToolInvocationAuthority } from './tool-invocation.js';
+import { resolveFileReference, type HostModelReferences } from './model-references.js';
 
 const denied = () => new SourceAdmissionError('source_authority_denied');
 const changed = () => new SourceAdmissionError('source_changed');
@@ -36,6 +37,8 @@ interface LocationKey extends LocationDescription { workspaceId: string }
 interface Lease { binding: SourceToolBinding; operationId: string; release(): Promise<void> }
 interface PreparationFlight<T> { work: Promise<T>; controller: AbortController; consumers: number }
 type Runtime = Pick<AgentRuntimeClient, 'run' | 'thread' | 'launch' | 'operation' | 'managedSource' | 'coordinatorHostId' | 'principalCanUseHostResources' | 'childExecutionForRun' | 'deviceFileAccess'>;
+export type InvocationFileSource = (input: { runId: string; threadId: string; operationId: string; location?: string | undefined; reference?: string | undefined;
+  originalSource?: LaunchSource | null | undefined }, signal?: AbortSignal) => Promise<LaunchSource>;
 export type ModelWorkLocationOwner = (query: Record<string, unknown>, signal: AbortSignal) => Promise<unknown>;
 
 /** Use the already authorized resource snapshot, not a second path reader.
@@ -72,11 +75,74 @@ export function createModelWorkLocations(options: {
   executionEnvironment?(): Promise<NonNullable<SourceToolBinding['executionEnvironment']>>;
   openProcessView?(source: LaunchSource, runId: string, processId: string, signal: AbortSignal): Promise<{ toolBinding: SourceToolBinding; release(): Promise<void> }>;
   transfer?: ReturnType<typeof createResourceFileTransfer>;
+  references?: HostModelReferences;
 }) {
   const {runtime, directory, kernel} = options;
   const leases = new Map<string, Lease>();
   const preparing = new Map<string, AbortController>();
   const locationPreparations = new Map<string, PreparationFlight<Awaited<ReturnType<typeof prepareLocation>>>>();
+  const locate = async (row: Omit<Row, 'id'> & { id?: string }, signal: AbortSignal): Promise<{key:LocationKey;canonicalPath:string}> => {
+    const resolved = await directory.resolve({resourceOwner:row.resourceOwner,path:row.path}, signal);
+    if (!isDeepStrictEqual(resolved.resourceOwner,row.resourceOwner) || row.workspaceId && resolved.workspaceId !== row.workspaceId) throw changed();
+    return {key:{...(row.id ? { id: row.id } : {}),path:row.path,resourceOwner:row.resourceOwner,workspaceId:resolved.workspaceId},canonicalPath:resolved.path};
+  };
+  const resolveKey = async (given: Record<string, unknown>, listed: Awaited<ReturnType<SourceDirectory['list']>>, signal: AbortSignal) => {
+    const rows = [...(listed.workspace?.locations ?? []), ...(listed.workspace?.projects ?? [])]
+      .filter((row): row is Row => 'resourceOwner' in row && row.selection?.mode !== 'native_workspace');
+    const saved = given.id === undefined ? undefined : rows.find(row => row.id === given.id);
+    if (given.id !== undefined && !saved) throw changed();
+    if (Object.keys(given).some(field => !['id', 'path', 'resourceOwner', 'workspaceId'].includes(field))
+      || given.workspaceId !== undefined && !nonempty(given.workspaceId)
+      || !saved && !nonempty(given.workspaceId)
+      || saved?.workspaceId && saved.workspaceId !== given.workspaceId) throw changed();
+    const target = listed.targets.find(t => isDeepStrictEqual(t.resourceOwner, given.resourceOwner));
+    if (!target) throw unavailable();
+    const row = given.id === undefined && nonempty(given.path)
+      ? { resourceOwner: target.resourceOwner, path: given.path, name: given.path.split(/[/\\]/).filter(Boolean).at(-1) || given.path }
+      : saved;
+    if (!row || !isDeepStrictEqual(row.resourceOwner, given.resourceOwner) || row.path !== given.path) throw changed();
+    const { key, canonicalPath } = await locate(row, signal);
+    if (given.workspaceId !== undefined && given.workspaceId !== key.workspaceId) throw changed();
+    return { key, row, target, canonicalPath };
+  };
+  async function prepareDefault(run: Run, lazy: NonNullable<import('./protocol.generated.js').LaunchIntent['selection']['lazy_work_location']>, signal: AbortSignal) {
+    const row = {name:'Default work location',path:lazy.path,resourceOwner:lazy.resource_owner,
+      ...(lazy.workspace_id ? {workspaceId:lazy.workspace_id} : {})};
+    const {key,canonicalPath} = await locate(row, signal);
+    return shareLocationPreparation(run,row,key,canonicalPath,signal);
+  }
+  const invocationFileSource: InvocationFileSource = async (input, signal = new AbortController().signal) => {
+    const refs = options.references;
+    if (!refs) throw unavailable();
+    const { runId, threadId, operationId, location, reference } = input;
+    const [run, launch, operation] = await Promise.all([runtime.run(runId, signal), runtime.launch(runId, signal), runtime.operation(operationId, signal)]);
+    if (!launch || run.thread_id !== threadId || operation.run_id !== runId || operation.cancel_requested ||
+      run.cancel_requested || !await runtime.principalCanUseHostResources?.(run.principal_id)) throw denied();
+    const original = {location:location ?? null,reference:reference ?? null};
+    const purpose = 'host.file.source:' + createHash('sha256').update(JSON.stringify(original)).digest('hex');
+    const frozen = await refs.target(operationId, purpose, original, signal);
+    if (frozen !== null) return frozen as LaunchSource;
+    let observed: LaunchSource | undefined;
+    if (reference) {
+      const target = await resolveFileReference(refs, reference, signal, runId);
+      if (target.kind !== 'observation') throw denied();
+      observed = target.source;
+    }
+    let source = observed ?? (input.originalSource === undefined ? launch.selection.source : input.originalSource);
+    if (location) {
+      const ref = await refs.resolve('observation', location, signal);
+      if (ref.owner !== `work-location:${threadId}` || !object(ref.target)) throw new Error('Call work_locations in this conversation to select an available location');
+      const { row, key, canonicalPath } = await resolveKey(ref.target, await directory.list(signal), signal);
+      source = resourceSource(await shareLocationPreparation(run,row,key,canonicalPath,signal));
+      if (observed && !isDeepStrictEqual(source, observed)) throw new Error('The file reference belongs to a different location');
+    }
+    if (!source && launch.selection.lazy_work_location) {
+      source = resourceSource(await prepareDefault(run,launch.selection.lazy_work_location,signal));
+    }
+    if (!source) throw new Error('Select a work location or pass a file reference returned by file_read');
+    signal.throwIfAborted();
+    return await refs.freeze(operationId, purpose, original, source, signal) as LaunchSource;
+  };
   const keyFor = (runId: string, operationId: string) => JSON.stringify([runId, operationId]);
   async function admit(query: Record<string, unknown>, signal: AbortSignal) {
     if (!nonempty(query.runId) || !nonempty(query.threadId) || !nonempty(query.callId) ||
@@ -248,37 +314,12 @@ export function createModelWorkLocations(options: {
       if (q.refresh !== undefined && (q.kind !== 'work_locations' || typeof q.refresh !== 'boolean')) throw denied();
       const processInput = q.kind === 'work_location_bind' && (q.tool === 'process_write' || q.tool === 'process_resize');
       if (processInput && (!lazy || !nonempty(q.processId) || q.default !== undefined || q.key !== undefined)) throw denied();
-      const listed = q.default === true || processInput ? {targets: [], workspace: undefined}
+      const listed = q.default === true || processInput ? {targets: [], unavailable: []}
         : q.kind === 'work_locations' && q.refresh !== true && q.device === undefined && q.path === undefined
           ? await (directory.describe?.(signal) ?? directory.list(signal))
           : await directory.list(signal);
       const rows = [...(listed.workspace?.locations ?? []), ...(listed.workspace?.projects ?? [])]
         .filter((row): row is Row => 'resourceOwner' in row && row.selection?.mode !== 'native_workspace');
-      const locate = async (row: Omit<Row, 'id'> & { id?: string }, target: ThreadSourceTarget): Promise<{key:LocationKey;canonicalPath:string}> => {
-        if (!isDeepStrictEqual(target.resourceOwner,row.resourceOwner)) throw changed();
-        const resolved = await directory.resolve({resourceOwner:row.resourceOwner,path:row.path}, signal);
-        if (!isDeepStrictEqual(resolved.resourceOwner,row.resourceOwner) || row.workspaceId && resolved.workspaceId !== row.workspaceId) throw changed();
-        return {key:{...(row.id ? { id: row.id } : {}),path:row.path,resourceOwner:row.resourceOwner,workspaceId:resolved.workspaceId},canonicalPath:resolved.path};
-      };
-      const resolveKey = async (given: Record<string, unknown>) => {
-        const saved = given.id === undefined ? undefined : rows.find(row => row.id === given.id);
-        if (given.id !== undefined && !saved) throw changed();
-        if (Object.keys(given).some(field => !['id', 'path', 'resourceOwner', 'workspaceId'].includes(field))
-          || given.workspaceId !== undefined && !nonempty(given.workspaceId)
-          || !saved && !nonempty(given.workspaceId)
-          || saved?.workspaceId && saved.workspaceId !== given.workspaceId) throw changed();
-        const target = listed.targets.find(t => isDeepStrictEqual(t.resourceOwner, given.resourceOwner));
-        if (!target) throw unavailable();
-        const row = given.id === undefined && nonempty(given.path)
-          ? { resourceOwner: target.resourceOwner, path: given.path, name: given.path.split(/[/\\]/).filter(Boolean).at(-1) || given.path }
-          : saved;
-        if (!row || !isDeepStrictEqual(row.resourceOwner, given.resourceOwner) || row.path !== given.path) throw changed();
-        const { key, canonicalPath } = await locate(row, target);
-        // Saved metadata need not have a workspace registration yet. Explicit
-        // device/path lookups and older observations can still pin that identity.
-        if (given.workspaceId !== undefined && given.workspaceId !== key.workspaceId) throw changed();
-        return { key, row, target, canonicalPath };
-      };
       if (q.kind === 'work_locations') {
         if (q.query !== undefined && typeof q.query !== 'string') throw denied();
         if (q.device !== undefined || q.path !== undefined) {
@@ -286,7 +327,7 @@ export function createModelWorkLocations(options: {
           const target = listed.targets.find(t => isDeepStrictEqual(t.resourceOwner, q.device));
           if (!target) throw unavailable();
           const name = q.path.split(/[/\\]/).filter(Boolean).at(-1) || q.path;
-          const { key } = await locate({ name, resourceOwner: target.resourceOwner, path: q.path }, target);
+          const { key } = await locate({ name, resourceOwner: target.resourceOwner, path: q.path }, signal);
           await admit(q, signal);
           return { locations: [{ name, path: key.path, device: device(target), key }], devices: [] };
         }
@@ -315,7 +356,7 @@ export function createModelWorkLocations(options: {
           || !object(q.from.key) || !object(q.to.key)) throw denied();
         const path = normalizeWorkspaceRelativePath(q.from.path), destinationPath = normalizeWorkspaceRelativePath(q.to.path);
         if (!path || !destinationPath) throw denied();
-        const [from, to] = await Promise.all([resolveKey(q.from.key), resolveKey(q.to.key)]);
+        const [from, to] = await Promise.all([resolveKey(q.from.key, listed, signal), resolveKey(q.to.key, listed, signal)]);
         await admit(q, signal);
         const result = await options.transfer({
           key: q.operationId, move: q.move, path, destinationPath,
@@ -337,13 +378,13 @@ export function createModelWorkLocations(options: {
           return {row, target: {resourceOwner: row.resourceOwner, label: row.name, capabilities: []},
             key: {resourceOwner: row.resourceOwner, path, workspaceId: row.workspaceId}, canonicalPath: path};
         }
-        if (q.default !== true || !lazy) return resolveKey(q.key as Record<string, unknown>);
+        if (q.default !== true || !lazy) return resolveKey(q.key as Record<string, unknown>, listed, signal);
         const row = {name: 'Default work location',path:lazy.path,resourceOwner:lazy.resource_owner,
           ...(lazy.workspace_id ? {workspaceId: lazy.workspace_id} : {})};
         // Resolve only the Catalog's original saved default. A client/query
         // cannot substitute a different owner, working directory or grant.
         const description = {resourceOwner:row.resourceOwner,label:row.name,capabilities:[]};
-        return {row,target:description,...await locate(row,description)};
+        return {row,target:description,...await locate(row,signal)};
       };
       const operationId = q.operationId;
       const prepareLocationOperation = async () => {
@@ -409,12 +450,8 @@ export function createModelWorkLocations(options: {
       return { run: admitted.run, lazy: admitted.lazy };
     };
     const {run,lazy} = await original();
-    const location = await directory.resolve({resourceOwner:lazy.resource_owner,path:lazy.path},signal);
-    // V1 intentionally does not turn a saved alias into a different durable root.
-    if (!isDeepStrictEqual(location.resourceOwner, lazy.resource_owner) || location.path !== lazy.path
-      || (lazy.workspace_id && lazy.workspace_id !== location.workspaceId)) throw changed();
-    const row = {name:'Default script work location',path:lazy.path,resourceOwner:lazy.resource_owner,workspaceId:location.workspaceId};
-    const prepared = await shareLocationPreparation(run,row,row,location.path,signal);
+    const prepared = await prepareDefault(run,lazy,signal);
+    if (prepared.liveRoot.canonicalRoot !== lazy.path) throw changed();
     if (!prepared.tools.includes('process_spawn')) throw denied();
     const source = resourceSource(prepared);
     if (!source || source.mode !== 'live_root') throw changed();
@@ -426,7 +463,7 @@ export function createModelWorkLocations(options: {
     if (context && context.revision !== contextRevision) return context;
     return { kind:'source' as const, source };
   }
-  return {query, prepareScriptDefault, async releaseRun(runId?:string) {
+  return {query, invocationFileSource, prepareScriptDefault, async releaseRun(runId?:string) {
     for (const [key, controller] of preparing) if (runId === undefined || JSON.parse(key)[0] === runId) controller.abort();
     await Promise.all([...leases].filter(([key])=>runId === undefined || JSON.parse(key)[0] === runId).map(([key,entry])=>releaseEntry(key,entry)));
   }};

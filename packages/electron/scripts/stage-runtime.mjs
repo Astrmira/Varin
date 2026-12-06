@@ -59,7 +59,7 @@ export async function stageRuntime({ repository, destination, hostDirectory, bun
       if (nodes.get(target).source !== source) throw new Error(`Conflicting runtime dependency at ${target}`);
       return nodes.get(target);
     }
-    const node = { name, source, target, dependencies: [], physical: name.startsWith('@varin/') || Boolean(manifest.bin) };
+    const node = { name: manifest.name, version: manifest.version, source, target, dependencies: [], physical: name.startsWith('@varin/') || Boolean(manifest.bin) };
     nodes.set(target, node);
     const matcher = new FileMatcher(source, target, value => value, ['**/*', ...configuration.files.filter(value => value.startsWith('!'))]);
     const helper = new NodeModuleCopyHelper(matcher, { config: { onNodeModuleFile }, appInfo: { type: 'module' }, getWorkspaceRoot: async () => repository });
@@ -126,11 +126,20 @@ export async function stageRuntime({ repository, destination, hostDirectory, bun
   for (const node of nodes.values()) {
     if (node.physical) physical.add(node.target);
     if (['@varin/script-runtime', '@varin/extension-host', '@varin/extension-builtins', '@varin/protocol',
-      'triviumdb', 'sherpa-onnx-node', '@konbakuyomu/smart-search'].includes(node.name)) unpack(node);
+      'triviumdb', 'sherpa-onnx-node', '@konbakuyomu/smart-search',
+      'exceljs', 'docx', 'pptxgenjs', 'adm-zip'].includes(node.name)) unpack(node);
   }
   // Native package wrappers may themselves import JS helpers from a physical entry.
   for (const node of nodes.values()) if (node.physical && !node.name.startsWith('@varin/')) unpack(node);
   const unpackPatterns = [...physical].map(target => `${path.relative(destination, target).replaceAll('\\', '/')}/**/*`);
-  await fs.writeFile(path.join(destination, 'runtime-layout.json'), JSON.stringify({ schema: 1, role, platform, architecture, unpackPatterns }, null, 2) + '\n');
+  const isUnpacked = target => {
+    for (let directory = target; directory !== modules; directory = path.dirname(directory)) {
+      if (physical.has(directory)) return true;
+    }
+    return false;
+  };
+  const packages = [...nodes.values()].map(node => ({ path: path.relative(destination, node.target).replaceAll('\\', '/'),
+    name: node.name, version: node.version, unpacked: isUnpacked(node.target) })).sort((a, b) => a.path.localeCompare(b.path));
+  await fs.writeFile(path.join(destination, 'runtime-layout.json'), JSON.stringify({ schema: 2, role, platform, architecture, unpackPatterns, packages }, null, 2) + '\n');
   return { directory: destination, unpackPatterns };
 }

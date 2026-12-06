@@ -48,8 +48,8 @@ export const BROWSER_TOOL_DECLARATIONS = [
   ] }),
   effect('files', 'List a page’s downloads, read a completed PDF or Office download as a retained material, save a download into the selected file source, or upload source files or retained attachment originals into a referenced file input, when the browser resource supports it. Use a returned page reference, or provide browserId and instanceId with a raw pageId. Download bytes originate on the browser device and transfer through their owner. Upload paths resolve through this task’s file-source owner, never as arbitrary paths on the browser device; file refs and retained materials preserve their original source across devices. Downloads retain their actual state and byte counts; save returns the resulting file location and version. Upload files accept file refs in path and material refs in snapshotId, preserving the selected version. Upload means files were supplied to the input; inspect the page for the site’s processing result.', { oneOf: [
     action('downloads'),
-    action('save', { downloadId: text, path: text, expectedRevision: text }, ['downloadId', 'path']),
+    action('save', { downloadId: text, path: text, expectedRevision: text, location: { ...text, description: 'Optional file location returned by work_locations.' } }, ['downloadId', 'path']),
     action('read', { downloadId: text }, ['downloadId']),
-    action('upload', { ref: text, files: { type: 'array', minItems: 1, items: { oneOf: [object({ path: text }, ['path']), object({ snapshotId: text }, ['snapshotId'])] } } }, ['ref', 'files']),
+    action('upload', { ref: text, location: { ...text, description: 'Optional file location returned by work_locations.' }, files: { type: 'array', minItems: 1, items: { oneOf: [object({ path: text }, ['path']), object({ snapshotId: text }, ['snapshotId'])] } } }, ['ref', 'files']),
   ] }),
 ] as const;

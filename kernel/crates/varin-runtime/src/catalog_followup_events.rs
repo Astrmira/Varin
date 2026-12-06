@@ -1174,7 +1174,7 @@ impl Catalog {
         for raw in values {
             let d: Definition = serde_json::from_str(&raw)?;
             let owned = d.owner == (FollowupOwner::Bot { bot_id: bot_id.to_owned() })
-                || super::bot::thread_owner(&self.db,&d.thread_id)?.is_some_and(|owner|owner.bot_id == bot_id)
+                || super::bot::discover_thread_owner(&self.db,&d.thread_id)?.is_some_and(|owner|owner.bot_id == bot_id)
                 || super::bot_work::followers(&self.db,&d.thread_id,&d.branch_id)?.contains(&bot_id.to_owned());
             if owned { result.push(project(&self.db,d)?); }
         }

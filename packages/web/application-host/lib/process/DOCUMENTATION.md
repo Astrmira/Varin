@@ -2,6 +2,8 @@
 
 ## Ownership
 
+A terminal launch receipt with `spawned: false` and a confirmed stopped tree settles the tool as failed with no effect and includes the original reason. Unconfirmed PTY startup keeps an unknown effect. Supply an executable and `args` for direct launch or use `shellCommand` for a command line.
+
 Production Application Host injects `KernelProcessService` from
 [../kernel/process-service.ts](../kernel/process-service.ts). Rust owns the actual PTY/pipe,
 process identity, raw output offsets, stdin acknowledgement, termination and directory writer.

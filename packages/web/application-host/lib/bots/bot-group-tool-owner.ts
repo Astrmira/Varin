@@ -3,7 +3,7 @@ import { BOT_GROUP_CAPABILITY } from '@varin/extension-builtins';
 import { parseVarinToolJson } from '@varin/extension-contract';
 import type { HostCapabilityHandler } from '@varin/extension-host';
 import type { AgentRuntimeClient } from '../kernel/agent-runtime-client.js';
-import { runToolDomainCall } from '../kernel/tool-invocation.js';
+import { runToolDomainCall, ToolNotDispatched } from '../kernel/tool-invocation.js';
 import type { BotGroupChats } from './bot-group-chat.js';
 
 export function createBotGroupToolOwner(groups: BotGroupChats, runtime: Pick<AgentRuntimeClient, 'thread' | 'run' | 'threadView'>): HostCapabilityHandler {
@@ -13,7 +13,7 @@ export function createBotGroupToolOwner(groups: BotGroupChats, runtime: Pick<Age
     return runToolDomainCall(context, { operation: method === 'read' ? 'read' : 'effect', domain: BOT_GROUP_CAPABILITY,
       toolName: `bot_group_${method}`, arguments: input }, async authority => {
       const thread = await runtime.thread(authority.threadId, context.signal);
-      if (!thread.bot_id || thread.parent_thread_id) throw new Error('Group chat is available to Bot conversations');
+      if (!thread.bot_id || thread.parent_thread_id) throw new ToolNotDispatched('Group chat is available to Bot conversations');
       const botId = thread.bot_id;
       const principal = authority.principalId ?? null;
       const rooms = await groups.botGroups(principal, botId);
@@ -25,14 +25,14 @@ export function createBotGroupToolOwner(groups: BotGroupChats, runtime: Pick<Age
       if (!args.group && method === 'read') {
         result = { groups: rooms.map(value => ({ name: value.name, ref: ref(value.id) })) };
       } else if (!room) {
-        throw new Error('Choose a group by its unique name or reference from bot_group_read');
+        throw new ToolNotDispatched('Choose a group by its unique name or reference from bot_group_read');
       } else if (method === 'read' && args.file) {
         const run = await runtime.run(authority.runId, context.signal);
         const attachment = await groups.botFile(principal, room.id, botId, { runtime: 'agent', threadId: run.thread_id, branchId: run.branch_id }, args.file, context.signal);
         result = { group: room.name, attachment };
       } else if (method === 'read') {
         const before = args.before ? room.posts.find(post => postRef(post.id) === args.before)?.id : undefined;
-        if (args.before && !before) throw new Error('Use a history cursor returned by bot_group_read');
+        if (args.before && !before) throw new ToolNotDispatched('Use a history cursor returned by bot_group_read');
         const page = await groups.page(principal, room.id, before, args.query, botId);
         result = { group: room.name, members: page.members.map(member => ({ name: member.name, ref: ref(member.membership), listening: member.listening })),
           posts: page.posts.filter(post => post.author.kind !== 'system').map(post => ({ post: postRef(post.id), at: new Date(post.at).toISOString(),
@@ -43,11 +43,11 @@ export function createBotGroupToolOwner(groups: BotGroupChats, runtime: Pick<Age
         await groups.change(principal, room.id, { kind: 'listen', botId, enabled: args.listening }, 'bot');
         result = { group: room.name, listening: args.listening };
       } else {
-        if (typeof args.text !== 'string') throw new Error('A group message is required');
+        if (typeof args.text !== 'string') throw new ToolNotDispatched('A group message is required');
         const run = await runtime.run(authority.runId, context.signal);
         const addressed = (args.to ?? []).map(name => {
           const members = room.members.filter(member => member.name === name || ref(member.membership) === name);
-          if (members.length !== 1) throw new Error('Use an exact member name or reference from bot_group_read');
+          if (members.length !== 1) throw new ToolNotDispatched('Use an exact member name or reference from bot_group_read');
           return members[0]!.botId;
         });
         let work;
@@ -56,11 +56,11 @@ export function createBotGroupToolOwner(groups: BotGroupChats, runtime: Pick<Age
           const children = (snapshot.childExecutions ?? []).filter(child => child.name === args.task || child.agent_id === args.task || child.execution_id === args.task);
           const latest = new Map(children.map(child => [child.child_thread_id, child]));
           const child = latest.size === 1 ? [...latest.values()][0] : undefined;
-          if (!child) throw new Error('Choose one of the tasks delegated from this conversation');
+          if (!child) throw new ToolNotDispatched('Choose one of the tasks delegated from this conversation');
           work = { title: child.name ?? args.task, identity: { runtime: 'agent' as const, threadId: child.child_thread_id, branchId: child.child_branch_id } };
         }
         const quote = args.replyTo ? room.posts.find(post => postRef(post.id) === args.replyTo)?.id : undefined;
-        if (args.replyTo && !quote) throw new Error('Use a post reference returned by bot_group_read');
+        if (args.replyTo && !quote) throw new ToolNotDispatched('Use a post reference returned by bot_group_read');
         await groups.botPost(principal, room.id, botId, { threadId: run.thread_id, branchId: run.branch_id, runId: run.id, operationId: authority.operationId }, args.text, quote, addressed, args.inform, work, args.files, context.signal);
         result = { group: room.name, posted: true };
       }

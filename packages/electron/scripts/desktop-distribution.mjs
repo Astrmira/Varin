@@ -1,4 +1,5 @@
 import path from 'node:path';
+import { fileURLToPath } from 'node:url';
 
 /** Do not infer the installed role from the machine, environment or missing artifacts. */
 export function parseRoleArgument(args) {
@@ -22,7 +23,17 @@ export function desktopBuilderConfiguration(base, prepared, { role, platform, ar
   assertDesktopTarget(role, platform, architecture);
   const config = structuredClone(base);
   config.directories.app = prepared.directory;
+  config.asar = { smartUnpack: false };
   config.asarUnpack = prepared.unpackPatterns;
+  // Copy the already resolved, filtered staging tree as files. The opt-out hook
+  // also disables electron-builder's second dependency collection.
+  // A separate file set starts inside node_modules, outside the default app walk
+  // which deliberately prunes dependency directories.
+  config.files = ['bootstrap.mjs', 'dist-bundle/{main,preload}.mjs',
+    { from: 'node_modules', to: 'node_modules', filter: ['**/*'] }];
+  config.npmRebuild = true; // the builder invokes beforeBuild on this path
+  config.beforeBuild = fileURLToPath(new URL('./staged-runtime.cjs', import.meta.url));
+  delete config.onNodeModuleFile;
   if (role === 'full') return config;
   config.appId = 'dev.varin.desktop.light';
   config.productName = 'Varin Light';

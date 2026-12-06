@@ -15,6 +15,7 @@ import { registerThreadUserDispatchRoutes } from './lib/kernel/thread-user-dispa
 import { createAbsoluteAttachmentCapture } from './lib/kernel/attachment-absolute.js';
 import { releaseDeletedAttachmentSources } from './lib/kernel/attachment-retention.js';
 import { createThreadAttachments } from './lib/kernel/thread-attachments.js';
+import { createHostModelReferences } from './lib/kernel/model-references.js';
 import { createEventAttachmentCapture } from './lib/kernel/event-attachment-capture.js';
 import { registerThreadAttachmentRoutes } from './lib/kernel/thread-attachment-routes.js';
 import { createLocalSemanticEmbedder } from './lib/knowledge/semantic/local-embedder.js';
@@ -2167,9 +2168,11 @@ async function startHost(
     remote: managedSourceConsumers.query,
     sources: createSourceQueryOwner({ kernel: kernelClient, documents: documentsAuthority,
       validateLiveSource: liveSources.validate, remote: managedSourceConsumers.query }) }));
-  const documentSources = createDocumentSources({ kernel: kernelClient, runtime: agentRuntime,
+  const invocationFileSource: import('./lib/kernel/model-work-locations.js').InvocationFileSource =
+    (input, signal) => modelWorkLocations.invocationFileSource(input, signal);
+  const documentSources = createDocumentSources({ kernel: kernelClient, runtime: agentRuntime, fileSource: invocationFileSource,
     resolveLiveSource: liveSources.validate, experiments: experimentService });
-  const binaryFiles = createBinaryFileOwner({ kernel: kernelClient, runtime: agentRuntime, resolveLiveSource: liveSources.validate });
+  const binaryFiles = createBinaryFileOwner({ kernel: kernelClient, runtime: agentRuntime, resolveLiveSource: liveSources.validate, fileSource: invocationFileSource });
   const browserResources = new BrowserResources();
   resources.own("browserResources.dispose", () => browserResources.dispose());
   if (options.browser) browserResources.register(options.browser, 'Varin Browser', 'This Host',
@@ -2377,7 +2380,7 @@ async function startHost(
         return projects.find(project => project.source?.resourceOwner.kind !== 'managed_host' && projectContainsPath(project, root))?.id;
       },
     });
-  const threadAttachments = createThreadAttachments({ kernel: kernelClient, runtime: agentRuntime, storage: materialStorage,
+  const threadAttachments = createThreadAttachments({ kernel: kernelClient, runtime: agentRuntime, storage: materialStorage, fileSource: invocationFileSource,
     materials: webMaterials, resolveLiveSource: liveSources.validate, requestMaintenance: () => contentMaintenance.request() });
   threadAttachments.bindEventAttachmentCapture(createEventAttachmentCapture(agentRuntime));
   const captureAbsoluteAttachment = createAbsoluteAttachmentCapture({ kernel: kernelClient,
@@ -2536,7 +2539,7 @@ async function startHost(
       const saved = await readSettingsFromDisk();
       return listWorkLocations(saved, sanitizeProjects(saved.projects) ?? [], workspaceConfig.root, providerDefault, !!denyLocalExecution);
     } });
-  const modelWorkLocations = createModelWorkLocations({runtime: agentRuntime, kernel: kernelClient, directory: sourceDirectory,
+  const modelWorkLocations = createModelWorkLocations({runtime: agentRuntime, kernel: kernelClient, references: createHostModelReferences(kernelClient), directory: sourceDirectory,
     prepare: prepareThreadSource, withSourceUse: managedRemoteTargets.withSourceUse, executionEnvironment: () => executionEnvironment.snapshot(),
     async captureLocationContext(run, source, signal, instructionDirectories) {
       const checkpoint = await agentRuntime.context(run.branch_id, signal);
@@ -3275,7 +3278,7 @@ async function startHost(
   resources.own("unregisterBrowserCapability", unregisterBrowserCapability);
   const unregisterExtensionPackageCapability = extensionRuntime.capabilities.register(
     VARIN_EXTENSION_PACKAGES_CAPABILITY, createExtensionPackageOwner({ extensions: extensionRuntime, kernel: kernelClient,
-      runtime: agentRuntime, storage: kernelStorageAdapter, resolveLiveSource: liveSources.validate,
+      runtime: agentRuntime, storage: kernelStorageAdapter, resolveLiveSource: liveSources.validate, fileSource: invocationFileSource,
       onCleanupError: (operationId, error) => console.error("[Varin Extensions] Package source cleanup failed", operationId, errorMessage(error)) }),
   );
   resources.own("unregisterExtensionPackageCapability", unregisterExtensionPackageCapability);

@@ -69,12 +69,15 @@ pub(crate) fn delegated_schema(tool: &ToolSchema) -> Option<ToolSchema> {
     (tool.name == TOOL && tool.version.starts_with("bot-")).then(|| schema(!tool.version.ends_with("-read")))
 }
 pub(crate) fn bot_schema(mutations: bool) -> ToolSchema {
+    bot_schema_version(mutations, false)
+}
+fn bot_schema_version(mutations: bool, legacy: bool) -> ToolSchema {
     use varin_runtime::tool_documentation::{ToolDisclosure, ToolDocumentationOperation};
     let actions = [
         ("search", "Search by meaning or exact terms."),
         ("get", "Read an understanding, its previous versions, and original paragraph pointers. Open the originals with read_thread."),
         ("list", "List current understandings with a limit and the previous page's nextCursor."),
-        ("remember", "Save text with an optional trigger and owner (user or bot)."),
+        ("remember", if legacy { "Save text with an optional trigger and owner (user or bot)." } else { "Save text with an optional trigger and scope (bot or user)." }),
         ("revise", "Replace one or more current understandings with revisions [{id,text,trigger}]."),
         ("archive", "Archive the understanding with this ID so it can be restored in the memory page."),
         ("forget", "Delete the understanding with this ID and its version history immediately."),
@@ -91,13 +94,14 @@ pub(crate) fn bot_schema(mutations: bool) -> ToolSchema {
                 summary: "Read and manage durable Bot understandings at the user's request.".into(),
                 aliases: vec!["knowledge".into(), "记忆".into()],
                 namespace: Some("memory".into()),
-                operations: actions.iter().map(|(name, description)| ToolDocumentationOperation {
-                    name: (*name).into(), description: (*description).into(), paths: vec![],
+                operations: actions.iter().enumerate().map(|(index, (name, description))| ToolDocumentationOperation {
+                    name: (*name).into(), description: (*description).into(),
+                    paths: if legacy { vec![] } else { vec![format!("/oneOf/{index}")] },
                 }).collect(),
             }),
             always_declared: false,
             service_id: "kernel.memory".into(),
-            service_version: 5,
+            service_version: if legacy { 5 } else { 6 },
             completion: RegisteredToolCompletion::Result,
             lifetime: None,
             operation: ToolOperation::Read,
@@ -105,8 +109,11 @@ pub(crate) fn bot_schema(mutations: bool) -> ToolSchema {
             source: None,
         }),
         name: TOOL.into(),
-        version: if mutations { "bot-5" } else { "bot-5-read" }.into(),
-        schema: json!({"type":"object","properties":{
+        version: match (legacy, mutations) {
+            (true, true) => "bot-5", (true, false) => "bot-5-read",
+            (false, true) => "bot-6", (false, false) => "bot-6-read",
+        }.into(),
+        schema: if legacy { json!({"type":"object","properties":{
             "action":{"type":"string","enum":actions.iter().map(|(name,_)|name).collect::<Vec<_>>()},
             "scope":{"type":"string","enum":["bot","user","session"]},
             "id":{"type":"integer","minimum":1},
@@ -120,33 +127,105 @@ pub(crate) fn bot_schema(mutations: bool) -> ToolSchema {
             "revisions":{"type":"array","minItems":1,"items":{"type":"object","properties":{
               "id":{"type":"integer","minimum":1},"text":{"type":"string","minLength":1},"trigger":{"type":"string"}
             },"required":["id","text"],"additionalProperties":false}}
-        },"required":["action"],"additionalProperties":false}),
+        },"required":["action"],"additionalProperties":false}) } else {
+            let id = json!({"type":"integer","minimum":1,"maximum":9007199254740991u64});
+            let text = json!({"type":"string","minLength":1});
+            let branch = |action: &str, mut properties: Value, required: &[&str]| {
+                properties["action"] = json!({"const":action});
+                properties["scope"] = if action == "remember" { json!({"enum":["bot","user"]}) } else { json!({"enum":["bot","user","session"]}) };
+                json!({"type":"object","properties":properties,"required":std::iter::once("action").chain(required.iter().copied()).collect::<Vec<_>>(),"additionalProperties":false})
+            };
+            let mut branches = vec![
+                branch("search", json!({"query":text,"k":id}), &["query"]),
+                branch("get", json!({"id":id}), &["id"]),
+                branch("list", json!({"cursor":{"type":"string"},"limit":{"type":"integer","minimum":1,"maximum":100}}), &[]),
+            ];
+            if mutations {
+                branches.extend([
+                    branch("remember", json!({"text":text,"trigger":{"type":"string"}}), &["text"]),
+                    branch("revise", json!({"revisions":{"type":"array","minItems":1,"items":{"type":"object",
+                        "properties":{"id":id,"text":text,"trigger":{"type":"string"}},"required":["id","text"],"additionalProperties":false}}}), &["revisions"]),
+                    branch("archive", json!({"id":id}), &["id"]),
+                    branch("forget", json!({"id":id}), &["id"]),
+                ]);
+            }
+            json!({"type":"object","oneOf":branches})
+        },
     }
 }
+#[derive(serde::Deserialize)]
+#[serde(rename_all = "lowercase")]
+enum MemoryScope { Bot, User, Session }
+
+#[derive(serde::Deserialize)]
+#[serde(rename_all = "lowercase")]
+enum SharedMemoryScope { Bot, User }
+
+#[derive(serde::Deserialize)]
+#[serde(deny_unknown_fields)]
+struct MemoryRevision { id: u64, text: String, trigger: Option<String> }
+
+#[derive(serde::Deserialize)]
+#[serde(tag = "action", rename_all = "lowercase", deny_unknown_fields)]
+enum BotMemoryAction {
+    Search { scope: Option<MemoryScope>, query: String, k: Option<u64> },
+    Get { scope: Option<MemoryScope>, id: u64 },
+    List { scope: Option<MemoryScope>, cursor: Option<String>, limit: Option<u64> },
+    Remember { scope: Option<SharedMemoryScope>, text: String, trigger: Option<String> },
+    Revise { scope: Option<MemoryScope>, revisions: Vec<MemoryRevision> },
+    Archive { scope: Option<MemoryScope>, id: u64 },
+    Forget { scope: Option<MemoryScope>, id: u64 },
+}
+
 fn bot_action(call: &ToolCall, mutations: bool) -> Result<bool, ExecutionError> {
-    let value = call.arguments.as_object().ok_or_else(|| error("Bot memory arguments must be an object"))?;
-    let action = value.get("action").and_then(Value::as_str).unwrap_or_default();
-    let scope_valid = value.get("scope").is_none_or(|v| matches!(v.as_str(), Some("bot" | "user" | "session")));
-    let positive = |v: &Value| v.as_u64().is_some_and(|id| (1..=9_007_199_254_740_991).contains(&id));
-    let nonempty = |v: &Value| v.as_str().is_some_and(|text| !text.trim().is_empty());
-    let (fields, valid, read): (&[&str], bool, bool) = match action {
-        "search" => (&["scope","query","k"], value.get("query").is_some_and(nonempty) && value.get("k").is_none_or(positive), true),
-        "list" => (&["scope","cursor","limit"], value.get("cursor").is_none_or(Value::is_string)
-            && value.get("limit").is_none_or(|v| v.as_u64().is_some_and(|n| (1..=100).contains(&n))), true),
-        "get" | "archive" | "forget" => (&["scope","id"], value.get("id").is_some_and(positive), action == "get"),
-        "remember" => (&["owner","text","trigger"], value.get("text").is_some_and(nonempty)
-            && value.get("trigger").is_none_or(Value::is_string) && value.get("owner").is_none_or(|v| matches!(v.as_str(),Some("bot"|"user"))), false),
-        "revise" => (&["scope","revisions"], value.get("revisions").and_then(Value::as_array).is_some_and(|rows|
-            !rows.is_empty() && rows.iter().all(|row| row.as_object().is_some_and(|row|
-              row.keys().all(|key| matches!(key.as_str(),"id"|"text"|"trigger"))
-              && row.get("id").is_some_and(positive) && row.get("text").is_some_and(nonempty)
-              && row.get("trigger").is_none_or(Value::is_string)))), false),
-        _ => return Err(error("Choose search, get, list, remember, revise, archive or forget")),
+    let mut arguments = call.arguments.clone();
+    if matches!(call.schema_version.as_str(), "bot-5" | "bot-5-read") && arguments["action"] == "remember" {
+        if let Some(fields) = arguments.as_object_mut() {
+            if fields.contains_key("scope") {
+                return Err(error("This frozen remember call accepts owner; use scope in a new turn"));
+            }
+            if let Some(owner) = fields.remove("owner") { fields.insert("scope".into(), owner); }
+        }
+    }
+    let args: BotMemoryAction = serde_json::from_value(arguments).map_err(error)?;
+    let positive = |value| (1..=9_007_199_254_740_991).contains(&value);
+    let read = match args {
+        BotMemoryAction::Search { scope, query, k } => {
+            let _ = scope;
+            if query.trim().is_empty() || k.is_some_and(|k| !positive(k)) {
+                return Err(error("search needs a nonempty query and a positive k"));
+            }
+            true
+        }
+        BotMemoryAction::List { scope, cursor, limit } => {
+            let _ = (scope, cursor);
+            if limit.is_some_and(|limit| !(1..=100).contains(&limit)) { return Err(error("limit must be between 1 and 100")); }
+            true
+        }
+        BotMemoryAction::Get { scope, id } => {
+            let _ = scope;
+            if !positive(id) { return Err(error("id must be a positive memory ID")); }
+            true
+        }
+        BotMemoryAction::Remember { scope, text, trigger } => {
+            let _ = (scope, trigger);
+            if text.trim().is_empty() { return Err(error("remember needs nonempty text")); }
+            false
+        }
+        BotMemoryAction::Archive { scope, id } | BotMemoryAction::Forget { scope, id } => {
+            let _ = scope;
+            if !positive(id) { return Err(error("id must be a positive memory ID")); }
+            false
+        }
+        BotMemoryAction::Revise { scope, revisions } => {
+            let _ = scope;
+            if revisions.is_empty() || revisions.into_iter().any(|MemoryRevision { id, text, trigger: _trigger }| !positive(id) || text.trim().is_empty()) {
+                return Err(error("revisions needs at least one positive id and its nonempty text"));
+            }
+            false
+        }
     };
     if !read && !mutations { return Err(error("Bot memory writes are unavailable in this execution")); }
-    if !valid || !scope_valid || value.keys().any(|key| key != "action" && !fields.contains(&key.as_str())) {
-        return Err(error("Invalid arguments for memory action; use the documented fields"));
-    }
     Ok(read)
 }
 fn scope(
@@ -282,7 +361,7 @@ impl ToolExecutor for MemoryTools {
         _cancel: &CancellationToken,
     ) -> Result<ToolContract, ExecutionError> {
         let schema = if self.bot {
-            bot_schema(self.mutations)
+            bot_schema_version(self.mutations, matches!(call.schema_version.as_str(), "bot-5" | "bot-5-read"))
         } else {
             schema(self.mutations)
         };

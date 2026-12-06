@@ -64,11 +64,24 @@ fn fixed_observation_reuses_reference_and_preserves_original_version_after_reope
         .to_string()
         .contains("needs proc"));
     let space = db.model_reference_space().unwrap();
+    for state in [RunState::Runnable, RunState::Completed] {
+        let current = db.run(&run.run_id).unwrap();
+        db.transition_run(&run.run_id, db.epoch(), current.revision, state).unwrap();
+    }
+    let later = submit(&mut db, "later", "main");
+    assert_eq!(
+        db.resolve_model_reference_for_run(ReferenceKind::File, &original, &later.run_id).unwrap().target,
+        target
+    );
     db.create_thread("other", "other-route").unwrap();
     let other = db.submit(&SubmitInput {
         key: "other".into(), thread_id: "other".into(), branch_id: "other-route".into(),
         expected_head: None, input: json!({"text":"independent"}), configuration: json!({}),
     }).unwrap();
+    assert!(matches!(
+        db.resolve_model_reference_for_run(ReferenceKind::File, &original, &other.run_id),
+        Err(RuntimeError::Conflict(_))
+    ));
     assert!(db.capture_file_observation(&other.run_id, &json!("source-a"), "notes.txt").unwrap().load().unwrap().is_none());
     drop(db);
     let db = root.open();

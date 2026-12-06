@@ -341,7 +341,7 @@ impl Owner {
                 let observed = catalog
                     .resolve_model_reference(ReferenceKind::Observation, &device)
                     .map_err(denied)?;
-                if observed.owner != device_owner(&ctx.run_id) {
+                if observed.owner != device_owner(&thread) {
                     return Err(denied("Choose a device returned by work_locations"));
                 }
                 query["device"] = observed.target;
@@ -363,13 +363,13 @@ impl Owner {
                         && key.path == row.path
                         && key.resource_owner.validate() =>
                 {
-                    // Scope the selection even when two Runs discovered exactly the same favourite.
+                    // Retain the selection for the conversation, including later turns.
                     let reference = catalog
                         .register_model_reference(
                             ReferenceKind::Observation,
-                            &location_owner(&ctx.run_id),
+                            &location_owner(&thread),
                             &serde_json::to_value(key).map_err(denied)?,
-                            &ctx.run_id,
+                            &thread,
                         )
                         .map_err(denied)?;
                     view["location"] = json!(reference);
@@ -393,9 +393,9 @@ impl Owner {
                 let reference = catalog
                     .register_model_reference(
                         ReferenceKind::Observation,
-                        &device_owner(&ctx.run_id),
+                        &device_owner(&thread),
                         &serde_json::to_value(device.owner).map_err(denied)?,
-                        &ctx.run_id,
+                        &thread,
                     )
                     .map_err(denied)?;
                 Ok(json!({"name":device.name,"device":reference}))
@@ -404,11 +404,12 @@ impl Owner {
         Ok(json!({"locations":locations,"devices":devices}))
     }
     fn current_key(&self, catalog: &Catalog, location: &str) -> Result<Key, ExecutionError> {
+        let thread = catalog.run(&self.run_id).map_err(denied)?.thread_id;
         let read = catalog
             .resolve_model_reference(ReferenceKind::Observation, location)
-            .map_err(denied)?;
-        if read.owner != location_owner(&self.run_id) {
-            return Err(denied("This location is not an observation of this Run"));
+            .map_err(|_| denied("Call work_locations again to select an available location"))?;
+        if read.owner != location_owner(&thread) {
+            return Err(denied("Call work_locations in this conversation to select a location"));
         }
         serde_json::from_value(read.target).map_err(denied)
     }

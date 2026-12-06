@@ -209,6 +209,7 @@ impl Storage {
                     "signal",
                     "reason",
                     "stopApplied",
+                    "spawned",
                 ] {
                     record[key] = receipt[key].clone();
                 }

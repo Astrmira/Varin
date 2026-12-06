@@ -663,11 +663,11 @@ fn dispatch_read(
         }
         "runtime.model_reference.resolve" => {
             let p: ModelReferenceResolveParams = serde_json::from_value(params)?;
-            Ok(serde_json::to_value(
-                catalog
-                    .resolve_model_reference(p.kind, &p.reference)
-                    .map_err(domain)?,
-            )?)
+            let reference = match &p.holder_run_id {
+                Some(holder) => catalog.resolve_model_reference_for_run(p.kind, &p.reference, holder),
+                None => catalog.resolve_model_reference(p.kind, &p.reference),
+            };
+            Ok(serde_json::to_value(reference.map_err(domain)?)?)
         }
         "runtime.operation.status" => {
             let p: OperationParams = serde_json::from_value(params)?;

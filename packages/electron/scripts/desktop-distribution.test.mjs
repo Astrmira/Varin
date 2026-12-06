@@ -21,7 +21,11 @@ test('full stays the default builder composition; light has isolated identities,
   assert.throws(() => parseRoleArgument(['--role=client']), /exactly one/);
   assert.throws(() => assertDesktopTarget('light', 'darwin', 'ia32'), /Unsupported/);
   const config = role => desktopBuilderConfiguration(base, prepared, { role, platform: 'linux', architecture: 'x64' });
-  assert.deepEqual(config('full'), { ...base, directories: { ...base.directories, app: prepared.directory }, asarUnpack: [] });
+  const full = config('full');
+  assert.equal(full.appId, base.appId);
+  assert.equal(full.directories.app, prepared.directory);
+  assert.equal(full.npmRebuild, true);
+  assert.ok(full.files.some(entry => entry.from === 'node_modules' && entry.to === 'node_modules'));
   const light = config('light');
   assert.notEqual(light.appId, base.appId); assert.notEqual(light.directories.output, base.directories.output);
   assert.equal(light.linux.executableName, 'varin-light'); assert.equal(light.publish.channel, 'light');
@@ -72,7 +76,7 @@ test('light stages a closed shell, verifies the ASAR and rejects a mismatched ta
     await write(executable, header);
     await asar.createPackage(destination, path.join(resources, 'app.asar'));
     const context = { appOutDir, electronPlatformName: platform, arch: architecture === 'x64' ? 1 : 3,
-      packager: { appInfo: { productFilename: 'Varin Light' } } };
+      packager: { info: { appDir: destination }, appInfo: { productFilename: 'Varin Light' } } };
     verifyLightPayload(context);
     assert.throws(() => verifyLightPayload({ ...context, arch: context.arch === 1 ? 3 : 1 }), /architecture mismatch/);
     await write(path.join(resources, 'kernel/varin-kernel'), 'stale');

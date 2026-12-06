@@ -664,6 +664,28 @@ impl Catalog {
             params![sql_number(number)?, kind.prefix(), holder], |row| row.get(0),
         )?)
     }
+    /// The reference must have reached this Run or a file observation in its conversation.
+    pub fn resolve_model_reference_for_run(&self, kind: ReferenceKind, reference: &str, run_id: &str) -> Result<ModelReference> {
+        let run = self.run(run_id)?;
+        if !self.holds_model_reference(reference,run_id)? &&
+            (kind != ReferenceKind::File || !self.thread_observed_file(reference,&run.thread_id)?) {
+            return Err(RuntimeError::Conflict("This conversation has not observed that reference".into()));
+        }
+        self.resolve_model_reference(kind,reference)
+    }
+
+    fn thread_observed_file(&self, reference: &str, thread: &str) -> Result<bool> {
+        let (kind, number) = parse(reference)?;
+        if kind != ReferenceKind::File { return Ok(false); }
+        Ok(self.db.query_row(
+            "SELECT EXISTS(SELECT 1 FROM model_reference_holders h JOIN model_references r ON r.id=h.reference_id
+              WHERE r.id=?1 AND r.kind='file' AND (
+                EXISTS(SELECT 1 FROM runs run JOIN branches b ON b.id=run.branch_id WHERE run.id=h.holder AND b.thread_id=?2) OR
+                EXISTS(SELECT 1 FROM operations o JOIN runs run ON run.id=o.run_id JOIN branches b ON b.id=run.branch_id
+                  WHERE o.id=h.holder AND b.thread_id=?2)))",
+            params![sql_number(number)?, thread], |row| row.get(0),
+        )?)
+    }
     pub fn retain_model_reference(&mut self, reference: &str, holder: &str) -> Result<()> {
         let (kind, number) = parse(reference)?;
         self.resolve_model_reference(kind, reference)?;
@@ -726,7 +748,7 @@ pub(super) fn collect_unheld(
     if content.publication_active() {
         return Ok(0);
     }
-    db.execute("DELETE FROM model_reference_holders WHERE NOT EXISTS(SELECT 1 FROM operations WHERE id=holder) AND NOT EXISTS(SELECT 1 FROM runs WHERE id=holder) AND NOT EXISTS(SELECT 1 FROM history WHERE id=holder) AND NOT EXISTS(SELECT 1 FROM input_queue WHERE id=holder) AND NOT EXISTS(SELECT 1 FROM delegated_executions WHERE id=holder) AND NOT EXISTS(SELECT 1 FROM external_turns WHERE id=holder)",[])?;
+    db.execute("DELETE FROM model_reference_holders WHERE NOT EXISTS(SELECT 1 FROM operations WHERE id=holder) AND NOT EXISTS(SELECT 1 FROM runs WHERE id=holder) AND NOT EXISTS(SELECT 1 FROM history WHERE id=holder) AND NOT EXISTS(SELECT 1 FROM input_queue WHERE id=holder) AND NOT EXISTS(SELECT 1 FROM delegated_executions WHERE id=holder) AND NOT EXISTS(SELECT 1 FROM external_turns WHERE id=holder) AND NOT EXISTS(SELECT 1 FROM threads WHERE id=holder)",[])?;
     db.execute("DELETE FROM model_bound_targets WHERE NOT EXISTS(SELECT 1 FROM operations WHERE id=operation_id) AND NOT EXISTS(SELECT 1 FROM runs WHERE id=operation_id)",[])?;
     db.execute("DELETE FROM model_executions WHERE (kind='native' AND NOT EXISTS(SELECT 1 FROM runs WHERE id=identity)) OR (kind='delegated' AND NOT EXISTS(SELECT 1 FROM delegated_executions WHERE id=identity)) OR (kind='external_turn' AND NOT EXISTS(SELECT 1 FROM external_turns WHERE id=identity)) OR (kind='external_child' AND NOT EXISTS(SELECT 1 FROM external_children WHERE id=identity))",[])?;
     db.execute("DELETE FROM model_execution_aliases WHERE NOT EXISTS(SELECT 1 FROM model_executions e WHERE e.owner_kind=model_execution_aliases.owner_kind AND e.owner_id=model_execution_aliases.owner_id AND e.sequence=model_execution_aliases.sequence)",[])?;

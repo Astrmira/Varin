@@ -176,6 +176,9 @@ fn request(
     {
         return Err(failed("resource schema is not bound"));
     }
+    if call.arguments.get("kind").is_none() {
+        return Err(failed("Choose kind: attachment, skill, skill-resource, instruction-scope, or ui"));
+    }
     let request: ResourceRequest =
         serde_json::from_value(call.arguments.clone()).map_err(failed)?;
     if matches!(&request,ResourceRequest::Skill{resource_id,..}|ResourceRequest::SkillResource{resource_id,..} if resource_id.is_empty())

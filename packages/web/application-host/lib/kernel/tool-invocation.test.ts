@@ -2,7 +2,7 @@ import { requirePluginPrincipal } from '../extensions/invocation-principal.js';
 import assert from 'node:assert/strict';
 import { test } from 'vitest';
 import type { HostCapabilityCallContext } from '@varin/extension-host';
-import { withToolInvocation, runToolDomainCall, requireToolInvocation, type ToolInvocationAuthority } from './tool-invocation.js';
+import { withToolInvocation, runToolDomainCall, requireToolInvocation, ToolNotDispatched, type ToolInvocationAuthority } from './tool-invocation.js';
 import type { ToolExecutionReceipt } from './tool-bridge.js';
 
 const owner = { extensionId: 'example.integration', extensionVersion: '1.0.0', entrypointId: 'host', instanceKey: 'invocation-fixture', generation: 1 };
@@ -67,7 +67,7 @@ test('lost domain transport remains unknown and occupied after the broker callba
     return { pretendSuccess: true };
   });
   assert.equal(observed?.executor_stopped, false);
-  assert.deepEqual(observed?.completion, { kind: 'result', outcome: 'indeterminate', effect: 'unknown', content: { data: { error: { code: 'host_tool_effect_unknown', message: 'The original tool executor has not confirmed its effect. Its original receipt remains authoritative.' } }, parts: [] } });
+  assert.deepEqual(observed?.completion, { kind: 'result', outcome: 'indeterminate', effect: 'unknown', content: { data: { error: { code: 'host_tool_effect_unknown', message: 'file response lost' } }, parts: [] } });
 });
 
 test('a failed read domain settles without claiming an unknown write', async () => {
@@ -78,7 +78,20 @@ test('a failed read domain settles without claiming an unknown write', async () 
   });
   assert.equal(observed?.executor_stopped,true);
   assert.equal(observed?.completion.kind,'result');
-  assert.deepEqual(observed?.completion,{kind:'result',outcome:'failed',effect:'none',content:{data:{error:{code:'host_tool_read_failed',message:'The original tool read failed; no write effect was dispatched.'}},parts:[]}});
+  assert.deepEqual(observed?.completion,{kind:'result',outcome:'failed',effect:'none',content:{data:{error:{code:'host_tool_read_failed',message:'reader failed'}},parts:[]}});
+});
+
+test('an explicit domain rejection preserves guidance and proves no effect', async () => {
+  const signal = new AbortController().signal;
+  let observed: ToolExecutionReceipt | undefined;
+  const message = 'Choose a group returned by bot_group_read';
+  await withToolInvocation({ authority, owner, signal, onEffectReceipt: value => { observed = value; } }, async invocation => {
+    await assert.rejects(runToolDomainCall({ owner, signal, invocation }, input, async () => {
+      throw new ToolNotDispatched(message);
+    }), { message });
+  });
+  assert.deepEqual(observed, { executor_stopped: true, completion: { kind: 'not_dispatched', reason: message,
+    error: { code: 'tool_request_rejected', message } } });
 });
 
 test('domain result and accepted job preserve JSON null; only a bodyless job projects its handle', async () => {

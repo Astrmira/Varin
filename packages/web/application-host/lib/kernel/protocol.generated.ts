@@ -2923,6 +2923,7 @@ export interface HostToolErrorMarker {
   code: string;
   admission?: boolean;
   message?: string;
+  details?: unknown;
 }
 
 export interface KernelProcessSubscribeParams {

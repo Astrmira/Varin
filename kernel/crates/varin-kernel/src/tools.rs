@@ -2724,7 +2724,12 @@ impl KernelToolExecutor {
                     }
                 }
                 let phase = result.get("status").and_then(Value::as_str);
-                if result.get("processId").and_then(Value::as_str)
+                if result["processId"].as_str() == Some(context.operation_id.as_str())
+                    && phase == Some("failed") && result["spawned"] == false && result["treeConfirmed"] == true
+                {
+                    ToolCompletion::not_dispatched(ExecutionError::new("process_spawn_failed",
+                        result["reason"].as_str().unwrap_or("The process could not be started.")))
+                } else if result.get("processId").and_then(Value::as_str)
                     != Some(context.operation_id.as_str())
                     || phase.is_none()
                     || matches!(phase, Some("unknown" | "failed"))
@@ -3123,7 +3128,7 @@ fn v2_tool_schema(kind: ToolKind) -> Value {
             vec!["processId", "cols", "rows"],
         ),
         ToolKind::ProcessSpawn => (
-            json!({"cwd":{"type":"string","default":"","description":"Working directory on the execution Host. Live sources accept absolute paths and paths relative to the default directory; empty or . selects that directory. Isolated sources retain their own file view."},"command":{"type":"string","minLength":1},"args":{"type":"array","items":{"type":"string"}},
+            json!({"cwd":{"type":"string","default":"","description":"Working directory on the execution Host. Live sources accept absolute paths and paths relative to the default directory; empty or . selects that directory. Isolated sources retain their own file view."},"command":{"type":"string","minLength":1,"description":"Executable name or path. Put arguments in args. Use shellCommand for a full command line."},"args":{"type":"array","items":{"type":"string"}},
             "shellCommand":{"type":"string","minLength":1,"description":"Command text for the execution Host's published default Shell, or the selected shell. Mutually exclusive with command/args/windowsRawArguments. The body is passed unchanged."},
             "shell":{"type":"string","minLength":1,"description":"Shell ID from the execution Host's available shells (for example bash, pwsh, powershell, cmd). Omit or use auto for the published default. Only with shellCommand. Unavailable choices fail without replaying in another interpreter."},
             "waitMs":{"type":"integer","minimum":0,"maximum":9007199254740991u64,"default":0,"description":"Wait up to this many milliseconds for the process to exit and its output to finish. 0, the default, returns immediately. The process keeps running when the wait ends."},

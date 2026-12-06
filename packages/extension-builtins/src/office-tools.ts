@@ -66,6 +66,7 @@ const changes = [
   action('chart_source', {sheet:text,chart:text,range:{type:'string',pattern:'^\\$?[A-Za-z]{1,3}\\$?[1-9][0-9]*(?::\\$?[A-Za-z]{1,3}\\$?[1-9][0-9]*)?$'}}, ['sheet','chart','range']),
 ];
 const source: JsonObject = { path: text, snapshotId: text, ref: text };
+const location = { ...text, description: 'Optional file location returned by work_locations.' };
 const exactlyOneSource = { oneOf: [{ required: ['path'] }, { required: ['snapshotId'] }, { required: ['ref'] }] };
 const declaration = (method: string, description: string, inputSchema: JsonObject, operation: 'read' | 'effect' = 'read', physical = false, version = 1): VarinExtensionServiceProvision => ({
   id: `varin.office.${method}`, version,
@@ -114,16 +115,16 @@ export const OFFICE_TOOL_DECLARATIONS = [
   declaration('write', 'Create, edit or replace Word, Excel or PowerPoint files. Create with content, or copy from base with optional edits. Edit by stable object ID, worksheet cell or range, or section and original text. Use the document_read file ref as path or its revision as expectedRevision to replace a file or edit it using positional object IDs. Pin a base path with base.expectedRevision. Positional IDs on a copy need a pinned base path, base.ref or base.snapshotId. Word text edits support trackChanges and comments. Returns the saved revision and a change preview.', {
     $defs: {content:create, edits:array({oneOf:changes})},
     oneOf: [
-      action('create',{path:text,content:{$ref:'#/$defs/content'}},['path','content']),
-      action('create',{path:text,base:{...object({...source,expectedRevision:text}),...exactlyOneSource},edits:{$ref:'#/$defs/edits'}},['path','base']),
-      action('replace',{path:text,expectedRevision:text,content:{$ref:'#/$defs/content'}},['path','content']),
-      action('edit',{path:text,expectedRevision:text,edits:{$ref:'#/$defs/edits'}},['path','edits']),
+      action('create',{location,path:text,content:{$ref:'#/$defs/content'}},['path','content']),
+      action('create',{location,path:text,base:{...object({...source,expectedRevision:text}),...exactlyOneSource},edits:{$ref:'#/$defs/edits'}},['path','base']),
+      action('replace',{location,path:text,expectedRevision:text,content:{$ref:'#/$defs/content'}},['path','content']),
+      action('edit',{location,path:text,expectedRevision:text,edits:{$ref:'#/$defs/edits'}},['path','edits']),
     ],
-  },'effect',true,2),
+  },'effect',false,2),
   declaration('export', 'Convert an Office file to an output path or recalculate a spreadsheet. Select one input with ref, sourcePath or snapshotId. Supply expectedRevision when replacing an existing output. The result reports the engine and saved revision.', {
-    ...object({ ref:text, sourcePath:text, snapshotId:text, path:text, expectedRevision:text,
+    ...object({ location, ref:text, sourcePath:text, snapshotId:text, path:text, expectedRevision:text,
       format:{enum:['pdf','docx','xlsx','pptx','csv','doc','xls','ppt','odt','ods','odp','rtf','xlsb']},
     }, ['path','format']),
     oneOf:[{required:['ref']},{required:['sourcePath']},{required:['snapshotId']}],
-  },'effect',true,2),
+  },'effect',false,2),
 ] as const;

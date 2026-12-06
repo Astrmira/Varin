@@ -16,6 +16,8 @@ Host owner for the durable Bot catalog, lifecycle (active/sleep/wake/archive/del
 
 ## Ownership and invariants
 
+Bot arrangement lists discover ownership from the original conversation or a recorded follow. Retired conversation identity does not remove that evidence from another arrangement or prevent listing it. Group tool validation reports a pre-effect rejection when the selected group, member, task or quoted post is unavailable.
+
 - **Catalog & CAS**: `bot.profile` records live in Rust kernel storage under `__varin_bots__`; updates enforce revision CAS (`BotProfileConflictError` -> 409). If persistence succeeds but live execution-gate or profile propagation fails, `BotProfileMutationError` (503) returns the saved revision (`saved: true`) so callers never report a no-op.
 - **Principal scoping**: Shared Bot configuration is visible across authorized callers, while execution activity, matters, and presence are projected through the caller's Catalog scope (`bot-public-profile.ts`, `currentRequestPrincipal()`).
 - **Sleep, drain & deletion**: Sleep publishes the durable execution gate first, stops/drains active native work and Computer executions (`bot-computer-drain.ts`), and reconciles machines before cleanup. `bot-data-cleanup.ts` runs only after durable admission closes and sleep completes; it removes the Bot's dedicated KnowledgeStore and data without deleting shared user plan history (see [knowledge/DOCUMENTATION.md](../knowledge/DOCUMENTATION.md)).

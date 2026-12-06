@@ -55,7 +55,8 @@ export const WEB_TOOL_DECLARATIONS = [
   declaration('read', 'document_read', 'Read a PDF or Office (DOCX/XLSX/PPTX) document from one source: path, attachment ref, snapshotId, or experiment artifact. Defaults to readable text; textStatus explains absent text. PDF also has structure and page-image views; Office page images need an available renderer. Reuse the returned snapshotId, which keeps the original bytes and access scope. OCR, Docling and Office rendering report their actual availability.', documentReadSchema),
   declaration('read', 'document_read', 'Read a PDF, Word document, spreadsheet or presentation. Use overview for the document index and features, text for readable content, structure for format details, or page-image with position: {kind:"page", page:1}. Search with find. Select a section, a worksheet-qualified range, or an object anchor using position. Follow nextRead to continue the same snapshot.', {
     ...object({
-      snapshotId: text, path: text, ref: text, artifact: object({ attemptId: text, artifactId: text }, ['attemptId', 'artifactId']),
+      snapshotId: text, path: text, ref: text, location: { ...text, description: 'Optional file location returned by work_locations.' },
+      artifact: object({ attemptId: text, artifactId: text }, ['attemptId', 'artifactId']),
       view: { enum: ['overview', 'text', 'structure', 'page-image'] },
       pages: documentProperties.pages!, region, scale: documentProperties.scale!, ocr: documentProperties.ocr!, parser: documentProperties.parser!,
       position: { oneOf: [...position.oneOf,

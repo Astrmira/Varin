@@ -47,13 +47,11 @@ pub(super) fn execute(runtime: Arc<RunSupervisor>, method: &str, params: Value) 
         }
         "runtime.model_reference.resolve" => {
             let p: ModelReferenceResolveParams = serde_json::from_value(params)?;
-            if let Some(holder) = &p.holder_run_id {
-                db.run(holder).map_err(domain)?;
-                if !db.holds_model_reference(&p.reference,holder).map_err(domain)? {
-                    return Err(KernelError::Authorization("This run has not observed that file".into()));
-                }
-            }
-            Ok(serde_json::to_value(db.resolve_model_reference(p.kind, &p.reference).map_err(domain)?)?)
+            let reference = match &p.holder_run_id {
+                Some(holder) => db.resolve_model_reference_for_run(p.kind, &p.reference, holder),
+                None => db.resolve_model_reference(p.kind, &p.reference),
+            };
+            Ok(serde_json::to_value(reference.map_err(domain)?)?)
         }
         "runtime.model_reference.target" => {
             let p: ModelReferenceTargetParams = serde_json::from_value(params)?;

@@ -4326,6 +4326,7 @@ pub(crate) struct HostToolErrorMarker {
     pub(crate) code: String,
     pub(crate) admission: Option<bool>,
     pub(crate) message: Option<String>,
+    pub(crate) details: Option<Value>,
 }
 
 pub(crate) type SourceResourceAction = crate::source_resources::SourceResourceAction;

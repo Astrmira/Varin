@@ -1,3 +1,5 @@
+import { admitFileSource, invocationFileSource } from './invocation-file-source.js';
+import type { InvocationFileSource } from './model-work-locations.js';
 import { readOwnedFileBytes as sourceBytes } from './binary-result.js';
 import { createHostModelReferences, resolveFileReference } from './model-references.js';
 /** Adapters into the original Run source and Experiment owners for PDF ingestion. */
@@ -18,7 +20,6 @@ import type { LiveSourceResolver } from './live-source.js';
 import { resourceThreadSource } from './thread-context.js';
 import type { LaunchSource, LiveRoot, KernelBranchState } from './protocol.generated.js';
 import { createResearchAccess, researchCaller } from './research-access.js';
-import { admitRunSourceAuthority, savedSourceLaunch, sourceToolSchemas } from './source-launch.js';
 import type { ToolInvocationAuthority } from './tool-invocation.js';
 
 const contentType = (filename: string): string => documentMimeType(filename) ?? 'application/octet-stream';
@@ -82,36 +83,36 @@ export function createDocumentSources(options: {
   runtime: AgentRuntimeClient;
   resolveLiveSource: LiveSourceResolver;
   experiments: Pick<ExperimentService, 'readArtifact'>;
+  fileSource?: InvocationFileSource;
 }): DocumentSources {
   let attachments: ThreadAttachmentOwner | undefined;
   const research = createResearchAccess(options.kernel, options.runtime);
-  const readPath = async (authority: Pick<ToolInvocationAuthority, 'source' | 'runId' | 'operationId'>, inputPath: string, signal?: AbortSignal): Promise<DocumentIngestInput> => {
+  const readPath = async (authority: Pick<ToolInvocationAuthority, 'source' | 'runId' | 'operationId'>, inputPath: string, signal?: AbortSignal, invocation = false): Promise<DocumentIngestInput> => {
     if (!authority.source) throw new HarnessServiceError('unavailable', 'Select a file source before reading a local document');
-    const launch = await options.runtime.launch(authority.runId, signal);
-    if (!launch || !isDeepStrictEqual(launch.selection.source, authority.source)) {
-      throw new HarnessServiceError('forbidden', 'The document source differs from the original invocation');
-    }
-    if (authority.source.resource_owner.kind === 'managed_host') {
-      return options.runtime.withManagedSourceAuthority(authority.runId, resourceThreadSource(authority.source)!, async ({ client, binding }) => {
+    const source = authority.source;
+    const readRemote = async ({client,binding}: { client: import('../resource-nodes/managed-remote-client.js').ManagedSourceClient; binding: import('../resource-nodes/managed-remote-types.js').ManagedSourceBinding }) => {
         const document = await client.service({ coordinatorHostId: options.runtime.coordinatorHostId,
           authorityId: binding.authorityId, resourceEpoch: binding.resourceEpoch, requestId: `document-read:${randomUUID()}`,
           operation: { kind: 'document_read', operationId: authority.operationId, path: inputPath } }, signal);
         signal?.throwIfAborted();
         const bytes = Buffer.from(document.bytesBase64, 'base64');
         if (bytes.byteLength !== document.byteLength) throw new HarnessServiceError('unavailable', 'The original document bytes are incomplete');
-        return { source: bytes, sourceUrl: document.sourceUrl, title: document.title, contentType: document.contentType, ...(document.fileObservation ? {fileObservation:document.fileObservation}:{}) };
-      }, signal);
+        return { source: bytes, sourceUrl: document.sourceUrl, title: document.title, contentType: document.contentType, ...(document.fileObservation ? {fileObservation:{...document.fileObservation,source}}:{}) };
+    };
+    if (source.resource_owner.kind === 'managed_host') {
+      const launch = await options.runtime.launch(authority.runId,signal);
+      if (isDeepStrictEqual(launch?.selection.source,source)) return options.runtime.withManagedSourceAuthority(authority.runId,resourceThreadSource(source)!,readRemote,signal);
     }
-    const source = await admitRunSourceAuthority(options.kernel, options.runtime,
-      savedSourceLaunch(authority.runId, authority.source, sourceToolSchemas(launch.selection).map(tool => tool.name)),
-      { ...(signal ? { signal } : {}), resolveLiveSource: options.resolveLiveSource });
+    const admitted = await admitFileSource(options,authority.runId,source,invocation ? authority.operationId : undefined,signal);
     try {
-      if (source.kind !== 'local') throw new HarnessServiceError('forbidden', 'The document resource owner changed');
-      return await readSourceDocument({ client: source.client, source: authority.source, operationId: authority.operationId,
-        fileVersion: async (path,state,rootId) => (await options.kernel.agentRuntimeRequest<{readVersion:string},'runtime.model_reference.file_state'>('runtime.model_reference.file_state',{source:authority.source!,path,state,...(rootId ? {rootId}:{})},signal)).readVersion,
-        physicalRoot: source.rootId && source.canonicalRoot ? { hostId: source.toolBinding.liveRoot?.hostId ?? options.kernel.handshake!.hostId,
-          rootId: source.rootId, canonicalRoot: source.canonicalRoot } : null, path: inputPath, ...(signal ? { signal } : {}) });
-    } finally { await source.release(); }
+      if (admitted.kind === 'managed') return await readRemote({client:admitted.service,binding:admitted.binding});
+      const document = await readSourceDocument({ client: admitted.client, source, operationId: authority.operationId,
+        fileVersion: async (path,state,rootId) => (await options.kernel.agentRuntimeRequest<{readVersion:string},'runtime.model_reference.file_state'>('runtime.model_reference.file_state',{source,path,state,...(rootId ? {rootId}:{})},signal)).readVersion,
+        physicalRoot: admitted.rootId && admitted.canonicalRoot ? { hostId: admitted.toolBinding.liveRoot?.hostId ?? options.kernel.handshake!.hostId,
+        rootId: admitted.rootId, canonicalRoot: admitted.canonicalRoot } : null, path: inputPath, ...(signal ? { signal } : {}) });
+      if (document.fileObservation) document.fileObservation.source = source;
+      return document;
+    } finally { await admitted.release(); }
 
   };
   return {
@@ -134,8 +135,7 @@ export function createDocumentSources(options: {
         if (ref.startsWith('file:')) {
           const target = await resolveFileReference(createHostModelReferences(options.kernel),ref,signal);
           if (target.kind === 'observation') {
-            if (!isDeepStrictEqual(target.source,authority.source)) throw new HarnessServiceError('conflict','This file observation belongs to a different source');
-            fileObservation = {path:target.path,readVersion:target.readVersion};
+            fileObservation = {path:target.path,readVersion:target.readVersion,source:target.source};
             const prepared = await attachments.prepareForRun(authority,ref,signal);
             if (!prepared[0]) throw new HarnessServiceError('unavailable','The original file capture is unavailable');
             ref = prepared[0].ref;
@@ -145,7 +145,7 @@ export function createDocumentSources(options: {
         const chunks: Uint8Array[] = [];
         for await (const chunk of original.stream) chunks.push(chunk);
         return { source: Buffer.concat(chunks), sourceUrl: original.attachment.ref, contentType: original.attachment.mimeType, title: original.attachment.filename, ...(fileObservation ? {fileObservation}:{}) };
-      }, readPath: (path, signal) => readPath(authority, path, signal),
+      }, readPath: async (path, signal) => readPath({ ...authority, source: await invocationFileSource(options.fileSource, authority, signal) },path,signal,true),
         readArtifact: async (artifact, signal) => {
           const { scope, owner } = await research.toolScope(authority, signal);
           return options.experiments.readArtifact(researchCaller(scope, owner), artifact.attemptId, artifact.artifactId, signal);

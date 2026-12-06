@@ -8,7 +8,7 @@ import { isDeepStrictEqual } from 'node:util';
 import { stat } from 'node:fs/promises';
 import type { KernelClient } from './kernel-client.js';
 import type { AgentRuntimeClient } from './agent-runtime-client.js';
-import type { LaunchIntent, RunStartReceipt, SourceToolBinding } from './protocol.generated.js';
+import type { LaunchIntent, LaunchSource, RunStartReceipt, SourceToolBinding } from './protocol.generated.js';
 import type { ExistingHostCredentialOwner } from './credential-owner.js';
 import { canonicalizePathIdentity, normalizePathIdentity } from '../workspace/path-safety.js';
 
@@ -127,7 +127,9 @@ export async function admitRunSourceAuthority(
   kernel: KernelClient,
   runtime: AgentRuntimeClient,
   selection: SourceLaunch,
-  options: { signal?: AbortSignal; resolveLiveSource?: LiveSourceResolver; allowMaterialization?: boolean; purpose?: 'source' | 'integration' | 'result' | 'process_view' | 'script_environment'; operationId?: string; retention?: 'run' | 'caller' } = {},
+  options: { signal?: AbortSignal; resolveLiveSource?: LiveSourceResolver; allowMaterialization?: boolean; purpose?: 'source' | 'integration' | 'result' | 'process_view' | 'script_environment'; operationId?: string; retention?: 'run' | 'caller';
+    /** Trusted Host resolution frozen to this file invocation in Catalog. */
+    fileInvocation?: { operationId: string; source: LaunchSource } } = {},
 ) {
   const signal = options.signal;
   signal?.throwIfAborted();
@@ -140,7 +142,7 @@ export async function admitRunSourceAuthority(
   }
   const scriptOwner = options.purpose === 'script_environment' && options.operationId
     ? await runtime.operation(options.operationId, signal) : undefined;
-  const sourceSelection = processView?.resource_source ?? scriptOwner?.resource_source ?? saved?.selection.source;
+  const sourceSelection = options.fileInvocation?.source ?? processView?.resource_source ?? scriptOwner?.resource_source ?? saved?.selection.source;
   if (!sourceSelection || !isDeepStrictEqual(sourceSelection.resource_owner, selection.resourceOwner) || sourceSelection.workspace_id !== selection.workspaceId
     || sourceSelection.execution_workspace_id !== selection.executionWorkspaceId
     || sourceSelection.mode !== selection.mode
@@ -155,6 +157,11 @@ export async function admitRunSourceAuthority(
   if (!saved || (processView
     ? tools.some(tool => tool !== 'process_read' && tool !== 'process_inspect')
     : JSON.stringify([...tools].sort()) !== JSON.stringify(sourceToolSchemas(saved.selection).map(tool => tool.name).sort()))) throw new Error('Source authority cannot change the admitted tools');
+  if (options.fileInvocation) {
+    const operation = await runtime.operation(options.fileInvocation.operationId, signal);
+    if (operation.run_id !== run.id || operation.phase !== 'running' || operation.cancel_requested || run.cancel_requested)
+      throw new SourceAdmissionError('source_authority_denied');
+  }
   if (selection.mode === 'live_root' && selection.resourceOwner.kind === 'local') {
     if (!options.resolveLiveSource) throw new Error('Live source requires its Documents resource owner');
     await options.resolveLiveSource(selection, signal);
@@ -190,9 +197,10 @@ export async function admitRunSourceAuthority(
     const service = await runtime.managedSource(selection.resourceOwner, signal);
     const binding = await service.bind({ coordinatorHostId: runtime.coordinatorHostId,
       scope: { kind: 'run', threadId: run.thread_id, runId: run.id, epoch: run.epoch },
-      source: { ...selection, tools: [...selection.tools] }, purpose: options.purpose ?? 'source', retention: options.retention ?? 'run',
+      source: { ...selection, tools: options.fileInvocation && !isDeepStrictEqual(saved.selection.source, sourceSelection) ? [] : [...selection.tools] },
+      purpose: options.purpose ?? 'source', retention: options.fileInvocation ? 'caller' : options.retention ?? 'run',
       ...(options.allowMaterialization === false ? { deferMaterialization: true } : {}),
-      ...(options.operationId ? { operationId: options.operationId } : {}),
+      ...(options.fileInvocation || options.operationId ? { operationId: options.fileInvocation?.operationId ?? options.operationId } : {}),
     }, signal);
     if (!isDeepStrictEqual(binding.source, sourceSelection)) throw new SourceAdmissionError('source_changed');
     const fixed = { branchId: selection.branchId!, revision: selection.revision! };
@@ -209,7 +217,7 @@ export async function admitRunSourceAuthority(
         : selection.mode==='native_workspace'?{nativeWorkspace:{branchId:selection.branchId,...(selection.nativeScope?{sourcePath:selection.nativeScope}:{})},...(binding.physicalRoot?{rootId:binding.physicalRoot.rootId,liveRoot:binding.physicalRoot}:{})}
         : { ...(binding.physicalRoot ? { rootId: binding.physicalRoot.rootId } : {}), liveRoot: selection.liveRoot! }),
     };
-    if ((options.purpose ?? 'source') === 'source' && (options.retention ?? 'run') === 'run') runtime.retainManagedSourceBinding(run.id, binding, service);
+    if (!options.fileInvocation && (options.purpose ?? 'source') === 'source' && (options.retention ?? 'run') === 'run') runtime.retainManagedSourceBinding(run.id, binding, service);
     return { kind: 'managed' as const, binding, service, toolBinding, release: async () => {
       await service.release({ coordinatorHostId: runtime.coordinatorHostId, authorityId: binding.authorityId,
         resourceEpoch: binding.resourceEpoch, mode: 'retire' });

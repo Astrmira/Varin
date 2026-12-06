@@ -603,6 +603,7 @@ impl ProcessManager {
         }
         Ok(Some(
             json!({"status":status, "pid":buffer.pid, "exitCode":exit_code, "signal":signal,
+            "spawned":buffer.receipt.as_ref().and_then(|receipt|receipt["spawned"].as_bool()),
             "stopApplied":buffer.receipt.as_ref().and_then(|receipt|receipt.get("stopApplied")).and_then(Value::as_bool),
             "reason":reason, "writerActive":!matches!(status,"exited"|"failed"),
             "treeConfirmed":matches!(status,"exited"|"failed"), "outputAvailable":true,

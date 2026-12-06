@@ -2,6 +2,7 @@ import { mkdtemp, mkdir, readFile, realpath, rm, stat, writeFile } from 'node:fs
 import path from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { createRequire } from 'node:module';
+import { remapAsarUnpackedPath } from '../structure/runtime-path.js';
 import { OFFICE_FAMILIES, type OfficeEngineEdit, type OfficeFileType, type OfficeFormat } from '@varin/protocol';
 import type { ManagedSpawn } from '../process/types.js';
 import { resolveExecutable, runOwnedCommand, type ProcessDirectoryState } from '../process/run-command.js';
@@ -140,6 +141,7 @@ export function createOfficeRenderer(options: { spawn: ManagedSpawn; temporaryRo
     },
     async environment() {
       const require = createRequire(import.meta.url);
+      const scriptModule = (name: string) => remapAsarUnpackedPath(require.resolve(name));
       const command = await executable();
       const installed = await windowsEngines();
       const preference = await options.preferredEngine?.() ?? 'auto';
@@ -151,8 +153,8 @@ export function createOfficeRenderer(options: { spawn: ManagedSpawn; temporaryRo
         formats: { docx: { read: true, create: true, editText: true, preserveOtherParts: true },
           xlsx: { read: true, create: true, editCells: true, preserveOtherParts: true, recalculate: allowsRecalculation(preference, command, installed) },
           pptx: { read: true, create: true, editTextAndGeometry: true, preserveOtherParts: true } },
-        javascript: { modules: { docx: require.resolve('docx'), exceljs: require.resolve('exceljs'),
-          pptxgenjs: require.resolve('pptxgenjs'), 'adm-zip': require.resolve('adm-zip') },
+        javascript: { modules: { docx: scriptModule('docx'), exceljs: scriptModule('exceljs'),
+          pptxgenjs: scriptModule('pptxgenjs'), 'adm-zip': scriptModule('adm-zip') },
           usage: 'These are reusable module entry paths on this Host. In a JavaScript environment on this Host, load them with createRequire from node:module. File source and process permissions still belong to the selected task.' },
         rendering: engines.length ? { available: true, engine: engines[0]!.name }
           : { available: false, reason: 'Install an Office engine on this Host to convert, render and recalculate files.' },

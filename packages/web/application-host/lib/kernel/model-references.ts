@@ -40,8 +40,8 @@ export function createHostModelReferences(kernel: Pick<KernelClient, 'agentRunti
 }
 export type HostModelReferences = ReturnType<typeof createHostModelReferences>;
 export type FileReferenceTarget = {kind:'observation';source:LaunchSource;path:string;readVersion:string;format:unknown | null} | {kind:'attachment';reference:string};
-export async function resolveFileReference(refs: HostModelReferences, reference: string, signal?: AbortSignal): Promise<FileReferenceTarget> {
-  const {target} = await refs.resolve('file', reference, signal);
+export async function resolveFileReference(refs: HostModelReferences, reference: string, signal?: AbortSignal, runId?: string): Promise<FileReferenceTarget> {
+  const {target} = await refs.resolve('file', reference, signal, runId);
   if (!object(target)) throw new Error('The original file reference is unavailable');
   if (target.kind === 'attachment' && typeof target.reference === 'string') return target as FileReferenceTarget;
   if (target.kind === 'observation' && object(target.source) && typeof target.path === 'string' && typeof target.readVersion === 'string') return target as FileReferenceTarget;
@@ -196,9 +196,8 @@ export async function resolveHostToolArguments(refs: HostModelReferences, call: 
     if (args.action==='share' && typeof args.targetThreadId==='string') args.targetThreadId=await refs.thread(call.runId,args.targetThreadId,signal);
   }
   if (builtin(declaration,'office') && call.name === 'office_write' && isModelReference(args.path,'file')) {
-    const target = await resolveFileReference(refs,args.path,signal);
+    const target = await resolveFileReference(refs,args.path,signal,call.runId);
     if (target.kind !== 'observation') throw new Error('An attachment is fixed content; choose an output path to write a copy');
-    if (!isDeepStrictEqual(target.source,await refs.source(call.runId,signal))) throw new Error('This file observation belongs to a different source');
     args.path = target.path;
   }
   if (builtin(declaration,'browser') && call.name === 'browser_files' && Array.isArray(args.files)) for (const file of args.files.filter(object)) {
@@ -329,16 +328,18 @@ export async function projectHostToolData(refs: HostModelReferences, call: HostT
       for (const [index,item] of originals.entries()) if (typeof item.memberId==='string') visible[index]!.memberId=await register('material',owner.material,{kind:'member',collectionId,memberId:item.memberId});
     }
   }
+  const observedSource = object(raw.sourceObservation) && object(raw.sourceObservation.source)
+    ? raw.sourceObservation.source as unknown as LaunchSource : source;
   if (builtin(declaration,'office') && call.name === 'office_read' && typeof raw.snapshotId === 'string') {
-    output.ref = object(raw.sourceObservation) && typeof raw.sourceObservation.path === 'string' && typeof raw.sourceObservation.readVersion === 'string' && source
-      ? await register('file',JSON.stringify(source.resource_owner),{kind:'observation',source,path:raw.sourceObservation.path,readVersion:raw.sourceObservation.readVersion,format:null})
+    output.ref = object(raw.sourceObservation) && typeof raw.sourceObservation.path === 'string' && typeof raw.sourceObservation.readVersion === 'string' && observedSource
+      ? await register('file',JSON.stringify(observedSource.resource_owner),{kind:'observation',source:observedSource,path:raw.sourceObservation.path,readVersion:raw.sourceObservation.readVersion,format:null})
       : await register('file','attachment',{kind:'attachment',reference:materialAttachmentRef(raw.snapshotId)});
     delete output.sourceObservation;
     if (object(raw.sourceObservation)) delete output.revision;
   }
-  if (builtin(declaration,'web') && call.name === 'document_read' && source && object(raw.sourceObservation)
+  if (builtin(declaration,'web') && call.name === 'document_read' && observedSource && object(raw.sourceObservation)
     && typeof raw.sourceObservation.path === 'string' && typeof raw.sourceObservation.readVersion === 'string') {
-    output.ref = await register('file',JSON.stringify(source.resource_owner),{kind:'observation',source,
+    output.ref = await register('file',JSON.stringify(observedSource.resource_owner),{kind:'observation',source:observedSource,
       path:raw.sourceObservation.path,readVersion:raw.sourceObservation.readVersion,format:null});
     delete output.sourceObservation;
   }

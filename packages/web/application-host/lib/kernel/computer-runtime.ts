@@ -19,7 +19,7 @@ import { KernelRequestError } from './kernel-error.js';
 import type { ComputerScope, Effect, Run, ComputerRequestRecord, ComputerRequestView, ComputerEventReceipt, ComputerDecisionActor, KernelMethod, KernelMethodParams, Operation } from './protocol.generated.js';
 import type { ExtensionToolOwnerOptions } from './extension-tool-owner.js';
 import { extendToolConfiguration } from './extension-tool-owner.js';
-import { requireToolInvocation, runToolDomainCall, noteInvocationComputerUse, assertNoScriptComputerStopCycle } from './tool-invocation.js';
+import { ToolNotDispatched, requireToolInvocation, runToolDomainCall, noteInvocationComputerUse, assertNoScriptComputerStopCycle } from './tool-invocation.js';
 import type { ToolExecutionReceipt } from './tool-bridge.js';
 
 export { COMPUTER_CAPABILITY };
@@ -223,14 +223,22 @@ export function createComputerRuntime({ kernel, runtime, computers, enabled }: {
     const configured = configuration(authority.configurationIdentity);
     return runToolDomainCall(context, { domain: COMPUTER_CAPABILITY, toolName: selected.declaration.tool!.name,
       operation: selected.declaration.tool!.operation, arguments: input }, async original => {
-      // Until the original owner call starts, failures prove no input was dispatched.
-      let inputCallStarted = false;
+      const preflight = async <T>(check: () => Promise<T>): Promise<T> => {
+        try { return await check(); }
+        catch (error) {
+          throw new ToolNotDispatched(error instanceof Error ? error.message : String(error),
+            error instanceof ComputerError ? error.computerCode : error instanceof HarnessServiceError ? error.harnessCode : 'computer-owner-unavailable');
+        }
+      };
       try {
-        context.signal.throwIfAborted();
-        if (!await enabled(original.runId)) throw new ComputerError('computer-owner-unavailable', 'Computer Use is disabled in the current tool settings');
-        const run = await runtime.run(original.runId);
-        const work: ThreadIdentity = { runtime: 'agent', threadId: original.threadId, branchId: run.branch_id };
-        await scope(work, original.runId, original.operationId, context.signal);
+        const work = await preflight(async (): Promise<ThreadIdentity> => {
+          context.signal.throwIfAborted();
+          if (!await enabled(original.runId)) throw new ComputerError('computer-owner-unavailable', 'Computer Use is disabled in the current tool settings');
+          const run = await runtime.run(original.runId);
+          const identity: ThreadIdentity = { runtime: 'agent', threadId: original.threadId, branchId: run.branch_id };
+          await scope(identity, original.runId, original.operationId, context.signal);
+          return identity;
+        });
         const execution = { work, runId: original.runId };
         if (method === 'list') return await computers.automation.authorize(work, 'observe', undefined, async () => result(await computers.list()), execution);
         const params = input as Record<string, unknown>;
@@ -243,7 +251,6 @@ export function createComputerRuntime({ kernel, runtime, computers, enabled }: {
           return { executor_stopped: false, completion: await runtime.inlineCompletion(accepted) };
         }
         if (method === 'grant' || method === 'deny') {
-          inputCallStarted = true;
           const decision = await decideRequest(work, { requestId: String(params.requestId), decision: method === 'grant' ? 'grant' : 'deny', ...(typeof params.reason === 'string' ? { reason: params.reason } : {}) }, { kind: 'tool', operationId: original.operationId }, context.signal);
           await runtime.reconcileObservations();
           return result({ request: decision }, decision.status === 'indeterminate' ? 'unknown' : 'confirmed', true, decision.status === 'indeterminate' ? 'indeterminate' : 'succeeded');
@@ -253,16 +260,15 @@ export function createComputerRuntime({ kernel, runtime, computers, enabled }: {
           ?? (object(params.within) ? params.within.observationId : undefined) ?? actionTarget?.observationId;
         const originalDesktop = typeof reference === 'string' ? computers.desktopForObservation(reference) : undefined;
         if (originalDesktop && params.desktopId !== undefined && params.desktopId !== originalDesktop) {
-          throw new ComputerError('computer-request-invalid', 'The reference belongs to a different desktop');
+          throw new ToolNotDispatched('The reference belongs to a different desktop', 'computer-request-invalid');
         }
-        const desktopId = method === 'prepare'
+        const desktopId = await preflight(async () => method === 'prepare'
           ? (await computers.preparationTarget(typeof params.connectionId === 'string' ? params.connectionId : undefined)).id
-          : await computers.resolveDesktop(typeof params.desktopId === 'string' ? params.desktopId : originalDesktop ?? computers.automation.desktopFor(execution) ?? undefined, configured.defaultDesktopId);
+          : await computers.resolveDesktop(typeof params.desktopId === 'string' ? params.desktopId : originalDesktop ?? computers.automation.desktopFor(execution) ?? undefined, configured.defaultDesktopId));
         if (method === 'request') return await computers.automation.manage(work, execution, async (stopSignal, actor) => {
           if (sameComputerWork(actor.execution.work, actor.rootWork)) {
-            throw new ComputerError('computer-request-invalid', 'Only a child task requests a desktop assignment from its root. The root task can use computer_control directly; computer_request is not an operating-system permission prompt.');
+            throw new ToolNotDispatched('Only a child task requests a desktop assignment from its root. The root task can use computer_control directly.', 'computer-request-invalid');
           }
-          inputCallStarted = true;
           let accepted: ComputerRequestRecord;
           try {
             accepted = await rpc<ComputerRequestRecord, 'runtime.computer.request.create'>('runtime.computer.request.create', { operationId: original.operationId, desktopId, access: params.access as 'observe' | 'control', reason: String(params.reason) });
@@ -280,7 +286,6 @@ export function createComputerRuntime({ kernel, runtime, computers, enabled }: {
         }, desktopId);
         if (method === 'release' || method === 'cancel') {
           if (method === 'cancel') assertNoScriptComputerStopCycle(context, desktopId);
-          inputCallStarted = true;
           try {
             if (method === 'release') await computers.automation.release(work, desktopId);
             else await computers.automation.cancelAssigned(work, execution, desktopId);
@@ -375,8 +380,7 @@ export function createComputerRuntime({ kernel, runtime, computers, enabled }: {
               return result(waited, 'none', true, waited.status === 'cancelled' ? 'cancelled' : 'succeeded');
             }
             case 'act': {
-              inputCallStarted = true;
-              const action = await computers.act({ ...params as unknown as ComputerActParams, desktopId, signal });
+                  const action = await computers.act({ ...params as unknown as ComputerActParams, desktopId, signal });
               const effect = action.receipt?.effect === 'verified' ? 'confirmed' : action.receipt?.effect ?? 'unknown';
               const parts: OutputPart<IncomingMedia>[] = [];
               const data = { ...action, ...(action.observation ? { observation: observationOutput(action.observation, parts) } : {}) };
@@ -401,9 +405,7 @@ export function createComputerRuntime({ kernel, runtime, computers, enabled }: {
         if (error instanceof ComputerDriverStartupError) return result({ error: { code: 'computer-driver-unavailable', message: error.message,
           details: { stage: 'driver_startup', desktopId: error.desktopId } } }, 'none', true, 'failed');
         if (error instanceof ComputerEffectError) return result({ error: { code: error.harnessCode, message: error.message } }, 'unknown', error.inputWriterStopped, 'indeterminate');
-        if (inputCallStarted) throw error;
-        return result({ error: { code: error instanceof ComputerError ? error.computerCode : error instanceof HarnessServiceError ? error.harnessCode : 'computer-driver-unavailable',
-          message: error instanceof Error ? error.message : String(error) } }, 'none', true, context.signal.aborted ? 'cancelled' : 'failed');
+        throw error;
       }
     });
   };

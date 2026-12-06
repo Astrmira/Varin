@@ -5,6 +5,7 @@ import path from 'node:path';
 import test from 'node:test';
 import { createRequire } from 'node:module';
 import { stageRuntime } from './stage-runtime.mjs';
+import verifyStagedRuntime from './staged-runtime.cjs';
 
 test('the production tree excludes checkout artifacts, keeps versioned Node resolution and unpacks worker dependency closures', async t => {
   const root = await fs.mkdtemp(path.join(os.tmpdir(), 'varin-stage-runtime-'));
@@ -57,4 +58,9 @@ test('the production tree excludes checkout artifacts, keeps versioned Node reso
   assert.equal(staged('triviumdb'), 'current');
   assert.ok(result.unpackPatterns.includes('node_modules/triviumdb/**/*'));
   assert.equal(JSON.parse(await fs.readFile(path.join(destination, 'package.json'), 'utf8')).dependencies['@varin/web'], '1.0.0');
+  const layout = JSON.parse(await fs.readFile(path.join(destination, 'runtime-layout.json'), 'utf8'));
+  assert.equal(layout.packages.find(entry => entry.path === 'node_modules/@varin/web/node_modules/plain').unpacked, true);
+  assert.equal(verifyStagedRuntime({ appDir: destination }), false);
+  await fs.unlink(path.join(destination, 'node_modules/helper/package.json'));
+  assert.throws(() => verifyStagedRuntime({ appDir: destination }), /helper@1\.0\.0/);
 });

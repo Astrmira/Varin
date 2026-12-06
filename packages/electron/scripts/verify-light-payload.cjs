@@ -3,6 +3,7 @@ const path = require('node:path');
 const { createRequire } = require('node:module');
 
 const { detectKernelBinaryIdentity } = require('../../../scripts/kernel-binary-identity.cjs');
+const { verifyPackagedRuntime } = require('./staged-runtime.cjs');
 const builder = createRequire(require.resolve('electron-builder'));
 const asar = createRequire(builder.resolve('app-builder-lib'))('@electron/asar');
 
@@ -10,6 +11,7 @@ const asar = createRequire(builder.resolve('app-builder-lib'))('@electron/asar')
 module.exports = function verifyLightPayload({ appOutDir, electronPlatformName, arch, packager }) {
   const app = electronPlatformName === 'darwin' ? path.join(appOutDir, packager.appInfo.productFilename + '.app', 'Contents') : null;
   const root = app ? path.join(app, 'Resources') : path.join(appOutDir, 'resources');
+  verifyPackagedRuntime(packager.info.appDir, root);
   const archive = path.join(root, 'app.asar');
   const manifest = JSON.parse(asar.extractFile(archive, 'package.json').toString());
   const architecture = ({ 1: 'x64', 3: 'arm64' })[arch];

@@ -116,6 +116,8 @@ bun run branding:generate                              # Regenerate icons/marks 
 
 ### Build Pipeline, Caching & Payload Verification
 
+The runtime staging step resolves the full production dependency tree and records each package's path, version and archive placement. Electron Builder's `beforeBuild` hook opts out of dependency collection and copies the staged files. The Full and Light packaging hooks then check the output against that inventory. Full also creates and reopens a workbook using the module path reported by the packaged Office runtime.
+
 - `scripts/package.mjs` drives `scripts/build-desktop.mjs`, consuming shared runtime/frontend/Host/kernel
   products from repo-root `scripts/build-products.mjs` and staging a standalone app under
   `artifacts/build/desktop-<platform>-<arch>/app` (output in `packages/electron/dist`).

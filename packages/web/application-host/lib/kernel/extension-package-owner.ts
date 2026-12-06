@@ -18,6 +18,8 @@ import { admitRunSourceAuthority, savedSourceLaunch, sourceToolSchemas } from '.
 import { requireToolInvocation, runToolDomainCall, type ToolInvocationAuthority } from './tool-invocation.js';
 import { captureExtensionSource, materializeExtensionSource, type ExtensionSourceCapture } from './extension-source.js';
 import { DeploymentPolicyDeniedError } from '../deployment/policy.js';
+import { invocationFileSource } from './invocation-file-source.js';
+import type { InvocationFileSource } from './model-work-locations.js';
 
 export { VARIN_EXTENSION_PACKAGES_CAPABILITY };
 export interface ExtensionPackageOwnerOptions {
@@ -26,6 +28,7 @@ export interface ExtensionPackageOwnerOptions {
   runtime: AgentRuntimeClient;
   storage: KernelStorageAdapter;
   resolveLiveSource: LiveSourceResolver;
+  fileSource?: InvocationFileSource;
   onCleanupError?(operationId: string, error: unknown): void;
 }
 
@@ -42,13 +45,12 @@ export async function captureExtensionPackage(options: Omit<ExtensionPackageOwne
   consume: (directory: string, source: VarinExtensionSourceViewProvenance) => Promise<VarinExtensionPackageResult>): Promise<VarinExtensionPackageResult> {
   packagePath = parseVarinExtensionPackagePath(packagePath);
   const launch = await options.runtime.launch(authority.runId, signal);
-  if (!authority.source || !launch?.selection.source || !isDeepStrictEqual(authority.source, launch.selection.source)) {
-    throw new Error('extension_package_source_required');
-  }
-  const source = authority.source;
+  if (!launch) throw new Error('The original extension package invocation is unavailable');
+  const source = await invocationFileSource(options.fileSource, authority, signal);
   const selection = savedSourceLaunch(authority.runId, source, sourceToolSchemas(launch.selection).map(tool => tool.name));
   const admitted = await admitRunSourceAuthority(options.kernel, options.runtime, selection, {
     signal, resolveLiveSource: options.resolveLiveSource, retention: 'caller', operationId: authority.operationId,
+    ...(!isDeepStrictEqual(source, launch.selection.source) ? { fileInvocation: { operationId: authority.operationId, source } } : {}),
   });
   let temporary: string | undefined;
   let capture: Pick<ExtensionSourceCapture, 'snapshot' | 'read'> | undefined;

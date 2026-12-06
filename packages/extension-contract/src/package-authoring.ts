@@ -23,7 +23,7 @@ export interface VarinExtensionSourceViewProvenance {
   rootId?: string;
 }
 export type VarinExtensionPackageRequest =
-  | { action: 'stage'; packagePath: string; expectedRevision: number }
+  | { action: 'stage'; packagePath: string; expectedRevision: number; location?: string }
   | { action: 'apply'; extensionId: string; candidateIntegrity: string; expectedRevision: number };
 export interface VarinExtensionPackageResult {
   outcome: 'installed_disabled' | 'candidate_staged' | 'application_requested' | 'selected';
@@ -56,12 +56,13 @@ export function parseVarinExtensionPackagePath(value: unknown): string {
 }
 export function parseVarinExtensionPackageRequest(value: unknown): VarinExtensionPackageRequest {
   const input = object(value);
-  const keys = input.action === 'stage' ? ['action', 'packagePath', 'expectedRevision']
+  const keys = input.action === 'stage' ? ['action', 'packagePath', 'expectedRevision', 'location']
     : input.action === 'apply' ? ['action', 'extensionId', 'candidateIntegrity', 'expectedRevision'] : [];
   if (!keys.length || Object.keys(input).some(key => !keys.includes(key))) throw new Error('Invalid extension package action or fields');
   const expectedRevision = revision(input.expectedRevision);
   return input.action === 'stage'
-    ? { action: 'stage', packagePath: parseVarinExtensionPackagePath(input.packagePath), expectedRevision }
+    ? { action: 'stage', packagePath: parseVarinExtensionPackagePath(input.packagePath), expectedRevision,
+      ...(input.location === undefined ? {} : { location: text(input.location) }) }
     : { action: 'apply', extensionId: text(input.extensionId), candidateIntegrity: integrity(input.candidateIntegrity), expectedRevision };
 }
 export function parseVarinExtensionSourceViewProvenance(value: unknown): VarinExtensionSourceViewProvenance {
@@ -95,6 +96,7 @@ export const VARIN_EXTENSION_PACKAGE_REQUEST_SCHEMA: JsonObject = {
   oneOf: [
     { type: 'object', additionalProperties: false, required: ['action', 'packagePath', 'expectedRevision'], properties: {
       action: { const: 'stage' }, packagePath: { type: 'string', minLength: 1 }, expectedRevision: { type: 'integer', minimum: 0 },
+      location: { type: 'string', minLength: 1, description: 'Optional file location returned by work_locations.' },
     } },
     { type: 'object', additionalProperties: false, required: ['action', 'extensionId', 'candidateIntegrity', 'expectedRevision'], properties: {
       action: { const: 'apply' }, extensionId: { type: 'string', minLength: 1 },

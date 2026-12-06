@@ -1,3 +1,5 @@
+import { admitFileSource, invocationFileSource } from './invocation-file-source.js';
+import type { InvocationFileSource } from './model-work-locations.js';
 /** Format engines transform bytes; native Storage owns conditional writes and recovery. */
 import { randomUUID } from 'node:crypto';
 import { isDeepStrictEqual } from 'node:util';
@@ -8,7 +10,6 @@ import type { KernelClient, KernelScopedClient } from './kernel-client.js';
 import type { LiveSourceResolver } from './live-source.js';
 import type { LaunchSource, RecoveryAnchor, KernelBranchState } from './protocol.generated.js';
 import { toolOperationId } from './protocol.generated.js';
-import { admitRunSourceAuthority, savedSourceLaunch, sourceToolSchemas } from './source-launch.js';
 import { resourceThreadSource } from './thread-context.js';
 import type { ToolInvocationAuthority } from './tool-invocation.js';
 import type { ManagedSourceLocalScope } from '../resource-nodes/managed-remote-types.js';
@@ -117,31 +118,34 @@ export async function writeSourceBinary(input: BinaryFileWrite & {
   }
 }
 
-export function createBinaryFileOwner(options: { kernel: KernelClient; runtime: AgentRuntimeClient; resolveLiveSource: LiveSourceResolver }) {
+export function createBinaryFileOwner(options: { kernel: KernelClient; runtime: AgentRuntimeClient; resolveLiveSource: LiveSourceResolver; fileSource?: InvocationFileSource }) {
   return {
     async write(authority: ToolInvocationAuthority, input: BinaryFileWrite, signal: AbortSignal): Promise<BinaryFileWriteResult> {
-      const launch = await options.runtime.launch(authority.runId, signal);
-      if (!authority.source || !launch || !isDeepStrictEqual(launch.selection.source, authority.source)) throw new Error('The original file source is unavailable');
+      const original = object(authority.arguments) ? authority.arguments.path : undefined;
+      const source = await invocationFileSource(options.fileSource,authority,signal,typeof original === 'string' ? original : undefined);
       const journal = await options.runtime.journalAnchor(authority.operationId, signal);
-      if (authority.source.resource_owner.kind === 'managed_host') {
-        let sent = false;
-        try { return await options.runtime.withManagedSourceAuthority(authority.runId, resourceThreadSource(authority.source)!, ({ client, binding }) => {
-          signal.throwIfAborted(); sent = true;
-          return client.service({ coordinatorHostId: options.runtime.coordinatorHostId, authorityId: binding.authorityId, resourceEpoch: binding.resourceEpoch,
-            requestId: `binary-write:${randomUUID()}`, operation: { kind: 'binary_write', invocation: authority, journal,
+      const remoteWrite = async ({client,binding}: { client: import('../resource-nodes/managed-remote-client.js').ManagedSourceClient; binding: import('../resource-nodes/managed-remote-types.js').ManagedSourceBinding }): Promise<BinaryFileWriteResult> => {
+        signal.throwIfAborted();
+        try {
+          return await client.service({ coordinatorHostId: options.runtime.coordinatorHostId, authorityId: binding.authorityId, resourceEpoch: binding.resourceEpoch,
+            requestId: `binary-write:${randomUUID()}`, operation: { kind: 'binary_write', invocation: {...authority,source}, journal,
               path: input.path, expectedRevision: input.expectedRevision, bytes: input.bytes, byteLength: input.bytes.byteLength } }, signal);
-        }, signal); } catch (error) {
-          if (!sent || sourceFailureCode(error)) throw error;
-          return { status: 'unknown', path: input.path, operationId: authority.operationId, executorStopped: false, fileJournal: true };
+        } catch (error) {
+          if (sourceFailureCode(error)) throw error;
+          return { status: 'unknown' as const, path: input.path, operationId: authority.operationId, executorStopped: false, fileJournal: true };
         }
+      };
+      if (source.resource_owner.kind === 'managed_host') {
+        const launch = await options.runtime.launch(authority.runId,signal);
+        if (isDeepStrictEqual(launch?.selection.source,source))
+          return options.runtime.withManagedSourceAuthority(authority.runId,resourceThreadSource(source)!,remoteWrite,signal);
       }
-      const admitted = await admitRunSourceAuthority(options.kernel, options.runtime,
-        savedSourceLaunch(authority.runId, authority.source, sourceToolSchemas(launch.selection).map(tool => tool.name)),
-        { signal, resolveLiveSource: options.resolveLiveSource });
+      const admitted = await admitFileSource(options,authority.runId,source,authority.operationId,signal);
       let receipt: BinaryFileWriteResult | undefined;
       try {
-        if (admitted.kind !== 'local' || !admitted.rootId) throw new Error('The original writable file source has not been prepared');
-        return receipt = await writeSourceBinary({ ...input, client: admitted.client, rootId: admitted.rootId, source: authority.source,
+        if (admitted.kind === 'managed') return receipt = await remoteWrite({client:admitted.service,binding:admitted.binding});
+        if (!admitted.rootId) throw new Error('The original writable file source has not been prepared');
+        return receipt = await writeSourceBinary({ ...input, client: admitted.client, rootId: admitted.rootId, source,
           operationId: authority.operationId, tool: authority.toolName, journal, signal });
       } finally {
         try { await admitted.release(); }

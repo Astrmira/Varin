@@ -91,6 +91,29 @@ fn arrange(db: &mut Catalog, id: &str, timing: EventTiming) -> Followup {
         .unwrap();
     db.admit_arrangement(p).unwrap()
 }
+#[test]
+fn bot_arrangements_skip_a_work_followup_with_retired_creation_identity() {
+    let fixture = Fixture::new();
+    let mut db = fixture.open();
+    setup(&mut db);
+    let live = arrange(&mut db, "live", EventTiming::Immediate);
+    db.create_bot_thread("retired-chat", "retired-branch", "bot").unwrap();
+    let mut older = input("older", EventTiming::Immediate);
+    older.thread_id = "retired-chat".into();
+    older.branch_id = "retired-branch".into();
+    let older = db.prepare_arrangement(older).unwrap().load().unwrap();
+    let older = db.admit_arrangement(older).unwrap();
+
+    let raw = fixture.raw();
+    raw.execute_batch("DELETE FROM bot_thread_bindings WHERE thread_id='retired-chat';
+        UPDATE thread_creations SET identity_known=0 WHERE thread_id='retired-chat';").unwrap();
+    raw.execute("UPDATE followups SET body=json_set(body,'$.owner',json(?2)) WHERE id=?1",
+        rusqlite::params![older.id, serde_json::to_string(&FollowupOwner::Work).unwrap()]).unwrap();
+
+    let listed = db.bot_arrangements("bot", None).unwrap();
+    assert_eq!(listed.iter().map(|entry| &entry.id).collect::<Vec<_>>(), vec![&live.id]);
+}
+
 fn incoming(id: &str, revision: Option<&str>) -> PluginEventInput {
     PluginEventInput {
         event_id: id.into(),

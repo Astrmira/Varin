@@ -11,10 +11,13 @@ use varin_runtime::{Catalog, Effect, Lifetime, Outcome};
 pub(crate) const NAME: &str = "deliver_file";
 
 pub(crate) fn schema() -> ToolSchema {
-    let selector = attachment_tools::selector_schema();
-    ToolSchema { name: NAME.into(), version: "1".into(), requirements: None,
+    let mut selector = attachment_tools::selector_schema()["items"].clone();
+    for branch in selector["oneOf"].as_array_mut().expect("attachment selector branches") {
+        branch["properties"]["location"] = json!({"type":"string","minLength":1,"description":"Optional location returned by work_locations."});
+    }
+    ToolSchema { name: NAME.into(), version: "2".into(), requirements: None,
         description: "Give the user a downloadable copy of a file in this chat. Pass the file ref from a read or write, or a path in the current workspace. The delivered version stays fixed.".into(),
-        schema: selector["items"].clone(), output_schema: None, metadata: None }
+        schema: selector, output_schema: None, metadata: None }
 }
 
 pub(crate) fn declaration(
@@ -44,15 +47,13 @@ impl ToolExecutor for Delivery {
         frozen: &FrozenToolContext,
         _: &CancellationToken,
     ) -> Result<ToolContract, ExecutionError> {
-        if call.name != NAME || call.schema_version != "1" || !frozen.selects(&schema()) {
+        if call.name != NAME || call.schema_version != "2" || !frozen.selects(&schema()) {
             return Err(ExecutionError::new(
                 "stale_tool_schema",
                 "File delivery was not selected for this request",
             ));
         }
-        let file: AttachmentSelection =
-            serde_json::from_value(call.arguments.clone()).map_err(failure)?;
-        file.validate().map_err(failure)?;
+        AttachmentSelection::from_delivery(call.arguments.clone(), &call.schema_version).map_err(failure)?;
         Ok(ToolContract {
             name: call.name.clone(),
             schema_version: call.schema_version.clone(),
@@ -85,7 +86,7 @@ impl ToolExecutor for Delivery {
                 .map_err(failure)?
                 .run(&context.run_id)
                 .map_err(failure)?;
-            let selected = serde_json::from_value(call.arguments.clone()).map_err(failure)?;
+            let selected = AttachmentSelection::from_delivery(call.arguments.clone(), &call.schema_version).map_err(failure)?;
             let prepared = attachment_tools::prepare(
                 self.bridge.as_ref(),
                 &self.catalog,

@@ -243,12 +243,17 @@ pub(crate) fn prepare(
         .as_deref()
         .ok_or_else(|| error("attachment sender has no frozen resource checkpoint"))?;
     let bridge = bridge.ok_or_else(|| error("attachment resource owner is unavailable"))?;
-    let query = json!({
+    let mut query = json!({
         "runId":context.run_id,"origin":context.origin,"callId":call.call_id,
         "resourceCheckpointId":checkpoint,
         "request":{"kind":"attachment_prepare","operationId":context.operation_id,
             "targetThreadId":target_thread_id,"targetBranchId":target_branch_id,"attachments":selections}
     });
+    if call.name == crate::file_delivery::NAME {
+        if let Some(location) = call.arguments.get("location") {
+            query["request"]["location"] = location.clone();
+        }
+    }
     let guard = PreparedAttachments {
         query: Some(query.clone()),
         bridge: Some(bridge.clone()),
@@ -396,10 +401,9 @@ impl PreparedAttachments {
         }
         let mut query = original.clone();
         query["request"]["kind"] = json!("attachment_release");
-        query["request"]
-            .as_object_mut()
-            .expect("owner request")
-            .remove("attachments");
+        let request = query["request"].as_object_mut().expect("owner request");
+        request.remove("attachments");
+        request.remove("location");
         let cleanup = bridge
             .query_draining(query, &CancellationToken::default())
             .and_then(|response| {

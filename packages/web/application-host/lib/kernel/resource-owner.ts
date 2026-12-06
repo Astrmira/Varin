@@ -10,7 +10,7 @@ import type { ThreadAttachmentOwner } from './thread-attachments.js';
 import { UiContentError } from '../interactive-ui/store.js';
 
 export type AttachmentOwnerRequest =
-  | { kind: 'attachment_prepare'; operationId: string; targetThreadId: string; targetBranchId?: string; attachments: AttachmentSelection[] }
+  | { kind: 'attachment_prepare'; operationId: string; targetThreadId: string; targetBranchId?: string; attachments: AttachmentSelection[]; location?: string }
   | { kind: 'attachment_report'; refs: string[]; sourceThreadId?: string; sourceBranchId?: string }
   | { kind: 'attachment_release'; operationId: string; targetThreadId: string; targetBranchId?: string }
   | { kind: 'attachment'; ref: string; view?: 'path' | 'content' | 'bytes'; offset?: number; limit?: number };

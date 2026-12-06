@@ -9,6 +9,11 @@ import { failedReadToolReceipt, unknownToolReceipt, type ToolExecutionReceipt } 
 import type { HostCapabilityCallContext, HostInvocationScope, HostServiceOwnerIdentity } from '@varin/extension-host';
 import { toolOperationId, validToolOrigin, type ExecutorOwner, type LaunchSource, type ToolOrigin } from './protocol.generated.js';
 
+/** A trusted domain can prove its request was rejected before any effect. */
+export class ToolNotDispatched extends Error {
+  constructor(message: string, readonly code = 'tool_request_rejected') { super(message); }
+}
+
 /** Causal CAS transition made by this invocation's own persistent permission choice.
  * Never supplied by an extension, and never a general stale-revision exemption. */
 export interface PermissionSettingsRevision { readonly before: string; readonly after: string }
@@ -118,8 +123,15 @@ export async function withToolInvocation<T>(options: {
       await Promise.allSettled(registration.nested);
       if (registration.effect) {
         // An unclassified domain error is not evidence that its physical writer stopped.
-        const receipt = await registration.effect.work.catch(() => authority.operation === 'read'
-          ? failedReadToolReceipt('host_tool_read_failed') : unknownToolReceipt());
+        const receipt = await registration.effect.work.catch(error => {
+          if (error instanceof ToolNotDispatched) {
+            return { completion: { kind: 'not_dispatched' as const, reason: error.message,
+              error: { code: error.code, message: error.message } }, executor_stopped: true };
+          }
+          return authority.operation === 'read'
+            ? failedReadToolReceipt('host_tool_read_failed', error)
+            : unknownToolReceipt(error);
+        });
         options.onEffectReceipt?.(receipt);
       }
     } finally { releasePrincipal?.(); options.onOutput?.(registration.parts); registrations.delete(scope); liveOperations.delete(authority.operationId); }

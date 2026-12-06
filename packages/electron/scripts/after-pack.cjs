@@ -4,6 +4,7 @@ const crypto = require('node:crypto');
 const { execFileSync } = require('node:child_process');
 const { protocolVersion } = require('../../../kernel/protocol/schema.json');
 const pruneTriviumRuntime = require('./prune-trivium-runtime.cjs');
+const { verifyPackagedRuntime } = require('./staged-runtime.cjs');
 const {
   defaultKernelTargetTriple,
   detectKernelBinaryIdentity,
@@ -21,6 +22,7 @@ module.exports = (context) => {
   const resourcesPath = context.electronPlatformName === 'darwin'
     ? path.join(context.appOutDir, `${context.packager.appInfo.productFilename}.app`, 'Contents', 'Resources')
     : path.join(context.appOutDir, 'resources');
+  verifyPackagedRuntime(context.packager.info.appDir, resourcesPath);
   const unpackedNodeModulesPath = path.join(resourcesPath, 'app.asar.unpacked', 'node_modules');
   const packagedWebRoot = path.join(unpackedNodeModulesPath, '@varin', 'web');
   // The embedded Host consumes its production server generation. Frontend assets
@@ -130,36 +132,6 @@ module.exports = (context) => {
       throw new Error(`Missing unpacked PDF.js runtime file at ${packagedPath}`);
     }
   }
-  const requiredApplicationHostFiles = [
-    path.join('node_modules', '@varin', 'script-runtime', 'dist', 'index.js'),
-    path.join('node_modules', '@varin', 'script-runtime', 'dist', 'worker.js'),
-    path.join('node_modules', '@varin', 'extension-builtins', 'dist', 'builtin-packages', 'scripts', 'varin-host-binding.json'),
-    path.join('node_modules', '@varin', 'extension-host', 'dist', 'index.js'),
-    path.join('node_modules', '@varin', 'extension-host', 'broker', 'broker-child.mjs'),
-    path.join('node_modules', '@varin', 'extension-builtins', 'dist', 'builtin-packages', 'recovery', 'varin-builtin-fingerprint.txt'),
-    path.join('node_modules', '@varin', 'extension-builtins', 'dist', 'builtin-packages', 'recovery', 'varin.extension.json'),
-    path.join('node_modules', '@varin', 'extension-builtins', 'dist', 'builtin-packages', 'recovery', 'host.cjs'),
-    path.join('node_modules', '@varin', 'extension-builtins', 'dist', 'builtin-packages', 'typescript-language', 'varin-builtin-fingerprint.txt'),
-    path.join('node_modules', '@varin', 'extension-builtins', 'dist', 'builtin-packages', 'typescript-language', 'varin.extension.json'),
-    path.join('node_modules', '@varin', 'extension-builtins', 'dist', 'builtin-packages', 'typescript-language', 'host.cjs'),
-    path.join('node_modules', '@varin', 'extension-builtins', 'dist', 'builtin-packages', 'typescript-language', 'runtime', 'typescript-language-server.mjs'),
-    path.join('node_modules', '@varin', 'extension-builtins', 'dist', 'builtin-packages', 'typescript-language', 'runtime', 'typescript', 'package.json'),
-    path.join('node_modules', '@varin', 'extension-builtins', 'dist', 'builtin-packages', 'typescript-language', 'runtime', 'typescript', 'lib', 'tsserver.js'),
-    path.join('node_modules', '@varin', 'web', 'server', 'production-boundary.json'),
-  ];
-  for (const relativePath of requiredApplicationHostFiles) {
-    const packagedPath = path.join(resourcesPath, 'app.asar.unpacked', relativePath);
-    let complete = false;
-    try {
-      const details = fs.statSync(packagedPath);
-      complete = details.isFile() && details.size > 0;
-    } catch {
-      // Report the same actionable path below for missing and unreadable files.
-    }
-    if (!complete) {
-      throw new Error(`Missing unpacked application-host runtime file at ${packagedPath}`);
-    }
-  }
   const bundledModelDirectory = path.join(unpackedNodeModulesPath, '@varin', 'web', 'server', 'lib', 'knowledge', 'semantic', 'runtime');
   if (fs.existsSync(bundledModelDirectory)) throw new Error('Local model weights entered the base installer');
 
@@ -207,6 +179,7 @@ module.exports = (context) => {
   });
 
   const packagedPdfEngine = path.join(resourcesPath, 'app.asar', 'node_modules', '@varin', 'web', 'server', 'lib', 'materials', 'pdf-engine.js');
+  const packagedOfficeEngine = path.join(resourcesPath, 'app.asar', 'node_modules', '@varin', 'web', 'server', 'lib', 'office', 'renderer.js');
   const pdfRuntimeSmoke = `
     import { createRequire } from 'node:module';
     import { pathToFileURL } from 'node:url';
@@ -241,6 +214,17 @@ module.exports = (context) => {
       throw new Error('The packaged Host PDF raster worker failed to paint the text');
     }
     console.log('[electron] rendered PDF text through the packaged Host worker');
+    // Resolve the same physical module entry passed to the JavaScript environment.
+    const { createOfficeRenderer } = await import(pathToFileURL(${JSON.stringify(packagedOfficeEngine)}).href);
+    const office = await createOfficeRenderer({ temporaryRoot: process.cwd(), command: () => undefined }).environment();
+    const { Workbook } = createRequire(${JSON.stringify(packagedOfficeEngine)})(office.javascript.modules.exceljs);
+    const workbook = new Workbook();
+    workbook.addWorksheet('Example').getCell('A1').value = 'Varin';
+    const copy = new Workbook();
+    await copy.xlsx.load(await workbook.xlsx.writeBuffer());
+    if (copy.getWorksheet('Example').getCell('A1').value !== 'Varin') throw new Error('Packaged Office XLSX roundtrip failed');
+    console.log('[electron] created and reopened XLSX through the packaged Office module path');
+
   `;
   execFileSync(packagedExecutable, ['--input-type=module', '-e', pdfRuntimeSmoke], {
     cwd: path.resolve(__dirname, '..', '..', '..'),
