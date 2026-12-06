@@ -44,14 +44,13 @@ proxy_set_header Connection "upgrade";
 | Chromium product regressions (built web assets, Host and kernel) | `bun run test:browser:build` then `bun run test:browser` |
 | Host file/credential/lock/process tests | `bun run --cwd packages/web test:platform` |
 | Tooling, build & release script tests | `bun run test:tooling` |
-| Check UI, Host, and Electron test-file ownership | `bun run test:inventory` |
 | Build frontend / Electron desktop package | `bun run build:frontend` / `bun run electron:build` |
 | Validate user + engineering doc links | `bun run docs:validate` (`test:docs` tests the validator) |
 
 Targeted test examples:
 - Single TS test (Node test runner): `node --import tsx --test packages/<pkg>/test/<file>.test.ts`
 - Single Vitest file in `web` or `ui`: `bun run --cwd packages/web test <path>`
-- Single native kernel test: `bun run test:kernel -- --vitest-file=application-host/lib/<file>.native.test.ts` (add one `--vitest-test-name=<pattern>` to narrow; a targeted run with no executed cases fails)
+- Single native kernel test: `bun run test:kernel -- --vitest-file=application-host/lib/<file>.native.test.ts` (add one `--vitest-test-name=<pattern>` to narrow; zero executed cases fail)
 - Package suite by owner: `bun run test:packages ui`, `bun run test:packages host`, or `bun run test:packages libraries`.
 - Browser regression by title: `bun run test:browser -g "choosing a model"`. Install Chromium once with `bun run playwright install --only-shell chromium`.
 - Single Rust unit test: `cargo test --manifest-path kernel/Cargo.toml -p varin-kernel --lib <filter> --locked` (append `-- --ignored` for explicit ignored tests)
@@ -71,7 +70,6 @@ Pick tests that verify the real owner of the behavior you changed — do not dup
 | Built artifacts, cloud layout & installers | `test:packages:dist`, `test:node-smoke`, cloud smoke, installer smoke |
 
 - **CI scoping**: [scripts/ci-scope.mjs](../scripts/ci-scope.mjs) selects PR checks by changed owner. Type checks, package suites and product builds can run in parallel. Chromium and native verification reuse the current workflow's build artifacts, and Linux shards run native files in separate runner environments. The portable tooling suite discovers new tests by filename. See [ci.yml](../.github/workflows/ci.yml), [container checks](../.github/workflows/container-check.yml) and [image release](../.github/workflows/docker.yml).
-- **Test discovery**: The inventory check uses the actual Vitest configurations to find tracked UI, Host, and Electron tests. Each file has one primary runner; platform suites may repeat only their owning lane. Host `*.native.test.ts` files use the native kernel, while Host `*.smoke.test.ts` files under `application-host/` import the built artifact under plain Node. Discovery reports files, not executed tests or passing behavior.
 - **Browser evidence**: each test starts a Host with its own data and workspace directories, an OS-assigned port, and a scripted model over HTTP/SSE. A failure leaves a trace and screenshot under `test-results/browser/`. The suite exercises the web product at desktop and mobile widths. Native installation, device pairing and OS dialogs have their own acceptance paths.
 - **Rust integration tests**: runtime integration cases are modules under `kernel/crates/varin-runtime/tests/execution` and `tests/collaboration`. Run a single domain with `cargo test --manifest-path kernel/Cargo.toml -p varin-runtime --test execution --locked <filter>`.
 - **Real-device & multi-Host evidence**: See [runtime-acceptance.md](runtime-acceptance.md). Key native multi-Host suites: [managed-transport.native.test.ts](../packages/web/application-host/lib/external-agents/managed-transport.native.test.ts) and [managed-project-management.native.test.ts](../packages/web/application-host/lib/projects/managed-project-management.native.test.ts). Computer helper checks: [computer-driver/README.md](../packages/computer-driver/README.md) and [varin-computer-windows/README.md](../kernel/crates/varin-computer-windows/README.md).

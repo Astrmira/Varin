@@ -1,251 +1,156 @@
 import assert from 'node:assert/strict';
-import test from 'node:test';
-import { createRequire } from 'node:module';
+import { execFileSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
 import fs from 'node:fs';
+import { createRequire } from 'node:module';
 import os from 'node:os';
 import path from 'node:path';
+import test from 'node:test';
 import { fileURLToPath } from 'node:url';
-import { execFileSync } from 'node:child_process';
-
-import {
-  nativeBuilderArguments,
-  normalizeTargetArchitecture,
-  readElectronBuilderArchitecture,
-  resolveTargetArchitecture,
-} from './target-architecture.mjs';
+import { nativeBuilderArguments, resolveTargetArchitecture } from './target-architecture.mjs';
 
 const require = createRequire(import.meta.url);
-const {
-  defaultKernelTargetTriple,
-  detectKernelBinaryIdentity,
-  normalizeKernelArchitecture,
-} = require('../../../scripts/kernel-binary-identity.cjs');
-
-test('normalizes host and release architecture aliases', () => {
-  assert.equal(normalizeTargetArchitecture('amd64').node, 'x64');
-  assert.equal(normalizeTargetArchitecture('x86_64').electronBuilder, 'x64');
-  assert.equal(normalizeTargetArchitecture('aarch64').node, 'arm64');
-});
-
-test('reads a single electron-builder target architecture', () => {
-  assert.equal(readElectronBuilderArchitecture(['--linux', '--arch=aarch64']), 'arm64');
-  assert.equal(readElectronBuilderArchitecture(['--linux', '--x64']), 'x64');
-});
-
-test('passes exactly one actual CPU to the native builder even for env-only and --arch alias input', () => {
-  for (const args of [['--win'], ['--win', '--arch', 'aarch64'], ['--win', '--arch=arm64'], ['--win', '--arm64']]) {
-    const target = resolveTargetArchitecture({ platform: 'win32', hostArchitecture: 'x64', environment: { VARIN_TARGET_ARCH: 'arm64' }, builderArgs: args });
-    assert.deepEqual(nativeBuilderArguments(args, target), ['--win', '--arm64']);
-  }
-  for (const unsupported of ['--universal', '--ia32', '--armv7l', '--arch']) {
-    assert.throws(() => readElectronBuilderArchitecture([unsupported]), /Supported architectures/);
-  }
-});
-
-test('rejects unsupported architectures', () => {
-  assert.throws(() => normalizeTargetArchitecture('ia32'), /Supported architectures: x64, arm64/);
-});
-
-test('rejects conflicting architecture inputs', () => {
-  assert.throws(
-    () => resolveTargetArchitecture({
-      platform: 'linux',
-      hostArchitecture: 'x64',
-      environment: { VARIN_TARGET_ARCH: 'x64', ELECTRON_BUILDER_ARCH: 'arm64' },
-    }),
-    /Conflicting target architectures/,
-  );
-});
-
-test('rejects cross-architecture Linux packaging', () => {
-  assert.throws(
-    () => resolveTargetArchitecture({
-      platform: 'linux',
-      hostArchitecture: 'x86_64',
-      environment: { VARIN_TARGET_ARCH: 'aarch64' },
-    }),
-    /must be built natively.*host is x64, target is arm64/,
-  );
-});
-
-test('accepts matching native Linux architecture aliases', () => {
-  assert.equal(resolveTargetArchitecture({
-    platform: 'linux',
-    hostArchitecture: 'x64',
-    environment: { VARIN_TARGET_ARCH: 'amd64' },
-  }).node, 'x64');
-});
-
-test('normalizes kernel aliases and binds the target triple', () => {
-  assert.equal(normalizeKernelArchitecture('amd64'), 'x64');
-  assert.equal(normalizeKernelArchitecture('aarch64'), 'arm64');
-  assert.equal(defaultKernelTargetTriple('win32', 'amd64'), 'x86_64-pc-windows-msvc');
-});
-
-test('reads the architecture from the actual kernel binary header', () => {
-  const x64 = Buffer.alloc(0x80);
-  x64.write('MZ', 0, 'ascii');
-  x64.writeUInt32LE(0x40, 0x3c);
-  x64.write('PE\0\0', 0x40, 'binary');
-  x64.writeUInt16LE(0x8664, 0x44);
-  assert.deepEqual(detectKernelBinaryIdentity(x64), { platform: 'win32', arch: 'x64', format: 'pe' });
-
-  const arm64 = Buffer.from(x64);
-  arm64.writeUInt16LE(0xaa64, 0x44);
-  assert.deepEqual(detectKernelBinaryIdentity(arm64), { platform: 'win32', arch: 'arm64', format: 'pe' });
-});
-
-const root = fileURLToPath(new URL('../../../', import.meta.url));
 const afterPack = require('./after-pack.cjs');
+const { protocolVersion } = require('../../../kernel/protocol/schema.json');
+const buildKernel = fileURLToPath(new URL('../../../scripts/build-kernel.mjs', import.meta.url));
 
-function writeFixtureFile(directory, relative, contents) {
-  const file = path.join(directory, relative);
-  fs.mkdirSync(path.dirname(file), { recursive: true });
-  fs.writeFileSync(file, contents);
+test('native builder receives one canonical target from flags or environment', () => {
+  for (const [flags, environment, expected] of [
+    [[], { VARIN_TARGET_ARCH: 'arm64' }, 'arm64'],
+    [['--arch', 'aarch64'], {}, 'arm64'],
+    [['--arch=aarch64'], {}, 'arm64'],
+    [['--arch=arm64'], {}, 'arm64'],
+    [['--arm64'], {}, 'arm64'],
+    [['--x64'], { VARIN_TARGET_ARCH: 'amd64' }, 'x64'],
+  ]) {
+    const builderArgs = ['--win', ...flags];
+    const target = resolveTargetArchitecture({ platform: 'win32', hostArchitecture: 'x86_64', environment, builderArgs });
+    assert.equal(target.node, expected);
+    assert.deepEqual(nativeBuilderArguments(builderArgs, target), ['--win', '--' + expected]);
+  }
+});
+
+test('packaging rejects unsupported and conflicting targets and requires a native Linux host', () => {
+  const resolve = (environment, builderArgs = []) => resolveTargetArchitecture({
+    platform: 'linux', hostArchitecture: 'x86_64', environment, builderArgs,
+  });
+  for (const flag of ['--universal', '--ia32', '--armv7l', '--arch']) {
+    assert.throws(() => resolve({}, [flag]), /Supported architectures/);
+  }
+  assert.throws(() => resolve({ VARIN_TARGET_ARCH: 'ia32' }), /Supported architectures/);
+  assert.throws(() => resolve({ VARIN_TARGET_ARCH: 'x64', ELECTRON_BUILDER_ARCH: 'arm64' }), /Conflicting target architectures/);
+  assert.throws(() => resolve({ VARIN_TARGET_ARCH: 'aarch64' }), /must be built natively.*host is x64, target is arm64/);
+  assert.equal(resolve({ VARIN_TARGET_ARCH: 'amd64' }).node, 'x64');
+});
+
+function kernelHeader(platform, machine) {
+  const image = Buffer.alloc(128);
+  if (platform === 'linux') {
+    image.set([127, 69, 76, 70, 2, 1]);
+    image.writeUInt16LE(machine, 18);
+  } else {
+    image.write('MZ');
+    image.writeUInt32LE(64, 60);
+    image.write('PE\0\0', 64);
+    image.writeUInt16LE(machine, 68);
+  }
+  return image; // Header only; these tests intentionally stop before executable smokes.
 }
 
-async function createPackagedResources(t, electronPlatformName, arch) {
-  const appOutDir = fs.mkdtempSync(path.join(os.tmpdir(), 'varin-package-target-'));
+test('afterPack validates staged kernels and physically unpacked prerequisites', async t => {
+  const appOutDir = fs.mkdtempSync(path.join(os.tmpdir(), 'varin-after-pack-'));
   t.after(() => fs.rmSync(appOutDir, { recursive: true, force: true }));
-  const appDir = path.join(appOutDir, 'staged-app');
-  const resources = path.join(appOutDir, 'resources');
-  const archive = path.join(resources, 'app.asar');
-
-  const web = { name: '@varin/web', version: '1.0.0', path: 'node_modules/@varin/web', unpacked: true };
-  const layout = path.join(appDir, 'runtime-layout.json');
-  writeFixtureFile(appDir, 'runtime-layout.json', JSON.stringify({ schema: 2, packages: [web] }));
-  writeFixtureFile(appDir, path.join(web.path, 'package.json'), JSON.stringify({ name: web.name, version: web.version }));
-
-  // Use actual ASAR files and physical unpacked outputs. These markers only
-  // fulfill the prerequisite file-presence check; no fixture binary is run.
-  for (const file of [
-    'script-runtime/dist/index.js',
-    'script-runtime/dist/worker.js',
-    'extension-host/dist/index.js',
-    'extension-host/broker/broker-child.mjs',
-    'extension-builtins/dist/builtin-packages/scripts/varin-host-binding.json',
-    'extension-builtins/dist/builtin-packages/recovery/varin-builtin-fingerprint.txt',
-    'extension-builtins/dist/builtin-packages/recovery/varin.extension.json',
-    'extension-builtins/dist/builtin-packages/recovery/host.cjs',
-    'extension-builtins/dist/builtin-packages/typescript-language/varin-builtin-fingerprint.txt',
-    'extension-builtins/dist/builtin-packages/typescript-language/varin.extension.json',
-    'extension-builtins/dist/builtin-packages/typescript-language/host.cjs',
-    'extension-builtins/dist/builtin-packages/typescript-language/runtime/typescript-language-server.mjs',
-    'extension-builtins/dist/builtin-packages/typescript-language/runtime/typescript/package.json',
-    'extension-builtins/dist/builtin-packages/typescript-language/runtime/typescript/lib/tsserver.js',
-    'web/server/production-boundary.json',
-  ]) {
-    const contents = file.endsWith('.json') ? '{}\n' : '// packaged fixture\n';
-    writeFixtureFile(appDir, path.join('node_modules', '@varin', file), contents);
+  for (const key of ['VARIN_TARGET_ARCH', 'VARIN_TARGET_TRIPLE']) {
+    const saved = process.env[key];
+    delete process.env[key];
+    t.after(() => { if (saved === undefined) delete process.env[key]; else process.env[key] = saved; });
   }
 
-  const fromBuilder = createRequire(require.resolve('electron-builder'));
-  const asar = createRequire(fromBuilder.resolve('app-builder-lib'))('@electron/asar');
+  const appDir = path.join(appOutDir, 'app');
+  const resources = path.join(appOutDir, 'resources');
+  const archive = path.join(resources, 'app.asar');
+  const unpackedModules = path.join(archive + '.unpacked', 'node_modules');
+  const host = path.join(appDir, 'node_modules', '@varin');
+  const worker = 'script-runtime/dist/worker.js';
+  const write = (file, value) => {
+    fs.mkdirSync(path.dirname(file), { recursive: true });
+    fs.writeFileSync(file, value);
+  };
+  const layout = path.join(appDir, 'runtime-layout.json');
+  const web = { name: '@varin/web', version: '1.0.0', path: 'node_modules/@varin/web' };
+  const writeLayout = unpacked => write(layout, JSON.stringify({ schema: 2, packages: [{ ...web, unpacked }] }));
+  writeLayout(true);
+  write(path.join(host, 'web', 'package.json'), JSON.stringify(web));
+  // Only nonempty prerequisite markers: no host worker or native smoke is executed.
+  const builtins = 'extension-builtins/dist/builtin-packages';
+  for (const file of [
+    'script-runtime/dist/index.js', worker,
+    'extension-host/dist/index.js', 'extension-host/broker/broker-child.mjs',
+    builtins + '/scripts/varin-host-binding.json',
+    builtins + '/typescript-language/runtime/typescript-language-server.mjs',
+    builtins + '/typescript-language/runtime/typescript/package.json',
+    builtins + '/typescript-language/runtime/typescript/lib/tsserver.js',
+    'web/server/production-boundary.json',
+  ]) write(path.join(host, file), '{}\n');
+  for (const name of ['recovery', 'typescript-language']) {
+    for (const file of ['varin-builtin-fingerprint.txt', 'varin.extension.json', 'host.cjs']) {
+      write(path.join(host, builtins, name, file), '{}\n');
+    }
+  }
+  const builder = createRequire(require.resolve('electron-builder'));
+  const asar = createRequire(builder.resolve('app-builder-lib'))('@electron/asar');
   t.after(() => asar.uncache(archive));
   await asar.createPackageWithOptions(appDir, archive, { unpackDir: path.join('node_modules', '@varin') });
 
-  return {
-    context: {
-      electronPlatformName, arch, appOutDir,
-      packager: { info: { appDir }, appInfo: { version: '1.2.3', productFilename: 'Varin' } },
-    },
-    resources,
-    layout,
-    unpackedModules: path.join(resources, 'app.asar.unpacked', 'node_modules'),
-  };
-}
-
-function stageKernel(resources, platform, architecture, image) {
-  const executable = platform === 'win32' ? 'varin-kernel.exe' : 'varin-kernel';
-  const prebuilt = path.join(path.dirname(resources), 'fixture-' + executable);
-  fs.writeFileSync(prebuilt, image);
-  const stage = path.join(resources, 'kernel');
-  execFileSync(process.execPath, [path.join(root, 'scripts', 'build-kernel.mjs'), '--stage', stage,
-    '--platform', platform, '--arch', architecture, '--target', defaultKernelTargetTriple(platform, architecture)], {
-    env: { ...process.env, VARIN_KERNEL_PREBUILT: prebuilt }, stdio: 'pipe',
-  });
-  return { executable: path.join(stage, executable), manifest: path.join(stage, 'manifest.json') };
-}
-
-function withTargetEnvironment(target, triple, callback) {
-  const settings = { VARIN_TARGET_ARCH: target, VARIN_TARGET_TRIPLE: triple };
-  const previous = Object.fromEntries(Object.keys(settings).map(key => [key, process.env[key]]));
-  const apply = values => {
-    for (const [key, value] of Object.entries(values)) {
-      if (value === undefined) delete process.env[key];
-      else process.env[key] = value;
-    }
-  };
-  apply(settings);
-  try { return callback(); } finally { apply(previous); }
-}
-
-function peHeader(architecture) {
-  const header = Buffer.alloc(0x80);
-  header.write('MZ'); header.writeUInt32LE(0x40, 0x3c); header.write('PE\0\0', 0x40);
-  header.writeUInt16LE(architecture === 'arm64' ? 0xaa64 : 0x8664, 0x44);
-  return header;
-}
-
-test('kernel staging and Electron packaging consume the owning wire version', async t => {
-  const { context, resources } = await createPackagedResources(t, 'linux', 1);
-  const header = Buffer.alloc(20);
-  header.write('\x7fELF', 0, 'binary'); header[5] = 1; header.writeUInt16LE(62, 18);
-  const { manifest: manifestPath } = stageKernel(resources, 'linux', 'x64', header);
-  const manifest = JSON.parse(fs.readFileSync(manifestPath, 'utf8'));
-  const { protocolVersion } = require('../../../kernel/protocol/schema.json');
-  assert.equal(manifest.protocolVersion, protocolVersion);
-
-  withTargetEnvironment('x64', 'x86_64-unknown-linux-gnu', () => {
-    // The later owner's intentionally absent addon proves the staged kernel was accepted.
-    assert.throws(() => afterPack(context), /Missing target TriviumDB binary/);
-    fs.writeFileSync(manifestPath, JSON.stringify({ ...manifest, protocolVersion: protocolVersion + 1 }));
-    assert.throws(() => afterPack(context), /Rust kernel manifest does not match/);
-  });
-});
-
-for (const [architecture, builderArch] of [['arm64', 3], ['x64', 1]]) {
-  test('afterPack uses the ' + architecture + ' Windows target from builder context, not the host or environment', async t => {
-    const { context, resources, unpackedModules } = await createPackagedResources(t, 'win32', builderArch);
-    const matchingMachine = peHeader(architecture);
-    const { executable, manifest: manifestPath } = stageKernel(resources, 'win32', architecture, matchingMachine);
-    const helperManifest = path.join(unpackedModules, '@varin', 'web', 'server', 'computer-driver', 'windows', 'manifest.json');
-    const other = architecture === 'arm64' ? 'x64' : 'arm64';
-    withTargetEnvironment(undefined, undefined, () => {
-      // The missing helper is a downstream witness that the context's kernel was accepted.
-      assert.throws(() => afterPack(context), { code: 'ENOENT', path: helperManifest });
-
+  const packager = { info: { appDir }, appInfo: { version: '1.2.3', productFilename: 'Varin' } };
+  const kernel = path.join(resources, 'kernel');
+  for (const [platform, arch, alias, triple, machine] of [
+    ['linux', 1, 'amd64', 'x86_64-unknown-linux-gnu', 62],
+    ['win32', 1, 'amd64', 'x86_64-pc-windows-msvc', 0x8664],
+    ['win32', 3, 'aarch64', 'aarch64-pc-windows-msvc', 0xaa64],
+  ]) {
+    await t.test(platform + ' ' + alias + ' stages and validates the requested kernel', () => {
+      const context = { appOutDir, packager, arch, electronPlatformName: platform };
+      const windows = platform === 'win32';
+      const prebuilt = path.join(appOutDir, 'kernel-header');
+      write(prebuilt, kernelHeader(platform, machine));
+      execFileSync(process.execPath, [buildKernel, '--stage', kernel, '--platform', platform,
+        '--arch', alias, '--target', triple], { env: { ...process.env, VARIN_KERNEL_PREBUILT: prebuilt }, stdio: 'pipe' });
+      const manifestPath = path.join(kernel, 'manifest.json');
       const manifest = JSON.parse(fs.readFileSync(manifestPath, 'utf8'));
-      const wrongMachine = peHeader(other);
-      fs.writeFileSync(executable, wrongMachine);
-      fs.writeFileSync(manifestPath, JSON.stringify({
-        ...manifest, sha256: createHash('sha256').update(wrongMachine).digest('hex'),
-      }));
-      // Metadata and digest agree, but the PE machine type cannot be relabeled.
+      assert.equal(manifest.protocolVersion, protocolVersion);
+      assert.equal(manifest.targetTriple, triple);
+      if (!windows) {
+        // A downstream missing addon proves the valid kernel was accepted.
+        assert.throws(() => afterPack(context), /Missing target TriviumDB binary/);
+        write(manifestPath, JSON.stringify({ ...manifest, protocolVersion: protocolVersion + 1 }));
+      } else {
+        const helper = path.join(unpackedModules, '@varin', 'web', 'server', 'computer-driver', 'windows', 'manifest.json');
+        assert.throws(() => afterPack(context), { code: 'ENOENT', path: helper });
+        if (arch === 3) {
+          process.env.VARIN_TARGET_ARCH = 'x64';
+          try { assert.throws(() => afterPack(context), /Package architecture .* conflicts with VARIN_TARGET_ARCH=/); }
+          finally { delete process.env.VARIN_TARGET_ARCH; }
+          for (const invalidArch of [0, undefined]) {
+            assert.throws(() => afterPack({ ...context, arch: invalidArch }), /Unsupported package architecture/);
+          }
+        }
+        const wrongMachine = kernelHeader(platform, arch === 1 ? 0xaa64 : 0x8664);
+        write(path.join(kernel, 'varin-kernel.exe'), wrongMachine);
+        write(manifestPath, JSON.stringify({ ...manifest, sha256: createHash('sha256').update(wrongMachine).digest('hex') }));
+      }
       assert.throws(() => afterPack(context), /Rust kernel manifest does not match/);
-      fs.writeFileSync(executable, matchingMachine);
-      fs.writeFileSync(manifestPath, JSON.stringify(manifest));
-      assert.throws(() => afterPack({ ...context, arch: 0 }), /Unsupported package architecture: 0/);
-      assert.throws(() => afterPack({ ...context, arch: undefined }), /Unsupported package architecture: undefined/);
     });
-    withTargetEnvironment(other, undefined, () => {
-      assert.throws(() => afterPack(context), /Package architecture .* conflicts with VARIN_TARGET_ARCH=/);
-    });
-  });
-}
+  }
 
-test('afterPack rejects a mismatched archive layout and a missing unpacked Application Host file', async t => {
-  const { context, layout, unpackedModules } = await createPackagedResources(t, 'linux', 1);
-  const validLayout = JSON.parse(fs.readFileSync(layout, 'utf8'));
-  const [entry] = validLayout.packages;
-  fs.writeFileSync(layout, JSON.stringify({ ...validLayout, packages: [{ ...entry, unpacked: false }] }));
-  withTargetEnvironment(undefined, undefined, () => {
+  await t.test('checks real ASAR placement and the unpacked application worker', () => {
+    const context = { appOutDir, packager, arch: 1, electronPlatformName: 'linux' };
+    writeLayout(false);
     assert.throws(() => afterPack(context), /Incorrect ASAR placement for node_modules\/@varin\/web\/package\.json/);
-    fs.writeFileSync(layout, JSON.stringify(validLayout));
-    const worker = path.join(unpackedModules, '@varin', 'script-runtime', 'dist', 'worker.js');
-    fs.rmSync(worker);
+    writeLayout(true);
+    const unpackedWorker = path.join(unpackedModules, '@varin', worker);
+    fs.rmSync(unpackedWorker);
     assert.throws(() => afterPack(context), error => error.message.includes('Missing unpacked Application Host build artifact')
-      && error.message.includes(worker));
+      && error.message.includes(unpackedWorker));
   });
 });

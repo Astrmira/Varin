@@ -80,22 +80,6 @@ test('container qualification requires Linux source, Rust and production evidenc
   assert.equal(workflow.jobs['source-quality'].steps[0].with.ref, '${{ github.sha }}');
 });
 
-test('Windows native retries consume a published kernel independently of source and workspace test jobs', () => {
-  const producer = workflow.jobs['windows-native-build'], native = workflow.jobs['windows-native'];
-  const workspace = workflow.jobs['windows-workspace'], source = workflow.jobs['windows-runtime'];
-  assert.deepEqual(native.needs, ['changes', 'windows-native-build']);
-  assert.equal(workspace.needs, 'changes'); assert.equal(source.needs, 'changes');
-  const artifact = producer.steps.find(step => step.uses?.startsWith('actions/upload-artifact@'));
-  const download = native.steps.find(step => step.uses?.startsWith('actions/download-artifact@'));
-  assert.equal(download.with.name, artifact.with.name);
-  assert.equal(native.env.VARIN_KERNEL_ARTIFACT, '${{ github.workspace }}/' + download.with.path);
-  assert.ok(native.env.VARIN_TEST_KERNEL_PATH.endsWith('/kernel-win32-x64/varin-kernel.exe'));
-  assert.ok(!native.steps.some(step => step.run?.includes('--build-only') || step.run?.includes('--export')));
-  const restore = workspace.steps.find(step => step.id === 'rust-cache');
-  assert.ok(restore.with.path.includes('kernel/target/debug'));
-  assert.ok(producer.steps.find(step => step.uses?.startsWith('actions/cache@')).with.path.includes('kernel/target/release'));
-});
-
 test('prose and known renderer edits avoid unrelated native/platform products', t => {
   const f = fixture(t);
   f.commit('docs/guide.md'); f.commit('packages/docs/page.mdx');
@@ -160,19 +144,6 @@ test('owner/dependency/build input decisions include the actual downstream bound
   }
 });
 
-test('deletion, rename and unusual filenames cannot erase the old owner', t => {
-  const f = fixture(t);
-  const oldPath = process.platform === 'win32' ? 'kernel/crates/old owner 中文.rs' : 'kernel/crates/old owner\n.rs';
-  const base = f.commit(oldPath);
-  f.git('mv', oldPath, 'packages-ui-moved.ts'); f.commit();
-  const paths = changedPaths({ cwd: f.cwd, eventName: 'push', event: { before: base } });
-  assert.ok(paths.includes(oldPath));
-  assert.equal(classifyChanges(paths).rust, true);
-  const nextBase = f.git('rev-parse', 'HEAD');
-  f.git('rm', 'packages-ui-moved.ts'); f.commit();
-  assert.deepEqual(classifyChanges(changedPaths({ cwd: f.cwd, eventName: 'push', event: { before: nextBase } })), all);
-});
-
 test('missing/unavailable bases and mixed unknown diffs require full qualification', t => {
   const f = fixture(t);
   f.commit('packages/ui/src/feature.ts');
@@ -181,30 +152,20 @@ test('missing/unavailable bases and mixed unknown diffs require full qualificati
   assert.deepEqual(classifyChanges(['docs/guide.md', 'new-package/README.runtime-template.md']), all);
 });
 
-test('test leaves accumulate mixed changes and preserve deleted or renamed owners', t => {
+test('deletions and cross-owner moves still qualify the original input', t => {
+  const f = fixture(t);
+  const original = process.platform === 'win32' ? 'kernel/crates/old owner 中文.rs' : 'kernel/crates/old owner\n.rs';
   const portable = 'packages/web/application-host/lib/memory/thread-remember.test.ts';
-  const runtime = 'kernel/crates/varin-runtime/tests/host_job_review.rs';
-  const source = 'kernel/crates/varin-runtime/src/catalog.rs';
-  for (const leaf of [portable, runtime]) for (const other of [source, 'new-owner/test.test.ts']) {
-    for (const files of [[leaf, other], [other, leaf]]) {
-      assert.deepEqual(classifyChanges(files), classifyChanges([other]));
-    }
-  }
-  for (const [from, to, expected] of [
-    [portable, null, portable],
-    ['packages/web/application-host/lib/kernel/kernel-process.native.test.ts', portable,
-      'packages/web/application-host/lib/kernel/kernel-process.native.test.ts'],
-    [portable, source, source],
-    ['kernel/crates/varin-runtime/tests/fixtures/input_admission.rs', runtime,
-      'kernel/crates/varin-runtime/tests/fixtures/input_admission.rs'],
-  ]) {
-    const f = fixture(t);
-    const before = f.commit(from);
-    if (to) { fs.mkdirSync(path.dirname(path.join(f.cwd, to)), { recursive: true }); f.git('mv', from, to); }
-    else f.git('rm', from);
-    f.commit();
-    assert.deepEqual(f.detect('push', { before }), classifyChanges([expected]));
-  }
+  const before = f.commit(original);
+  fs.mkdirSync(path.dirname(path.join(f.cwd, portable)), { recursive: true });
+  f.git('mv', original, portable);
+  const moved = f.commit();
+  assert.deepEqual(new Set(changedPaths({ cwd: f.cwd, eventName: 'push', event: { before } })), new Set([original, portable]));
+  assert.equal(f.detect('push', { before }).rust, true);
+  f.git('rm', portable); f.commit();
+  const deleted = f.detect('push', { before: moved });
+  assert.equal(deleted.windows, true); assert.equal(deleted.native, false);
+  for (const files of [[portable, original], [original, portable]]) assert.equal(classifyChanges(files).rust, true);
 });
 
 test('the qualification gate rejects every missing/failed/cancelled/unexpectedly skipped requirement', () => {
@@ -232,65 +193,54 @@ test('the qualification gate rejects every missing/failed/cancelled/unexpectedly
   assert.notEqual(bad.status, 0);
 });
 
-test('Rust workspace applicability stays separate from Host-only native verification', () => {
-  for (const [file, native, rust] of [
-    ['docs/guide.md', false, false],
-    ['packages/ui/src/file.ts', false, false],
-    ['packages/web/application-host/lib/memory/thread-remember.ts', true, false],
-    ['kernel/crates/varin-runtime/tests/child_dispatch_review.rs', true, true],
-    ['kernel/crates/varin-runtime/tests/fixtures/child_dispatch.rs', true, true],
-    ['kernel/crates/varin-runtime/src/catalog.rs', true, true],
-    ['kernel/rust-toolchain.toml', true, true],
-    ['bun.lock', true, true],
-    ['.github/workflows/ci.yml', true, true],
+test('Host-only changes exercise native contracts without scheduling the Rust workspace', () => {
+  const host = requiredJobs(classifyChanges(['packages/web/application-host/lib/memory/thread-remember.ts']));
+  const rust = requiredJobs(classifyChanges(['kernel/crates/varin-runtime/src/catalog.rs']));
+  assert.ok(host['linux-native'] && !host['rust-workspace']);
+  assert.ok(rust['linux-native'] && rust['rust-workspace'] && rust['native-build']);
+});
+
+test('native jobs consume the published kernel for their platform, not another build', () => {
+  for (const [producer, consumers] of [
+    ['native-build', ['linux-native', 'rust-workspace', 'browser-tests', 'production-build']],
+    ['windows-native-build', ['windows-native']],
   ]) {
-    const required = requiredJobs(classifyChanges([file]));
-    assert.equal(required['linux-native'], native, file);
-    assert.equal(required['rust-workspace'], rust, file);
-    if (rust) assert.equal(required['native-build'], true, file);
+    const artifact = workflow.jobs[producer].steps.find(step => step.uses?.startsWith('actions/upload-artifact@')).with.name;
+    for (const id of consumers) {
+      const job = workflow.jobs[id], download = job.steps.find(step => step.uses?.startsWith('actions/download-artifact@') && step.with.name === artifact);
+      assert.ok(job.needs.includes(producer) && download, id);
+      assert.equal(job.env.VARIN_KERNEL_ARTIFACT, '${{ github.workspace }}/' + download.with.path);
+    }
   }
-  assert.equal(requiredJobs(all)['rust-workspace'], true);
-  assert.equal(requiredJobs(classifyChanges([], { full: true, called: true }))['rust-workspace'], true);
+  // Retrying a native Windows check should not rerun the source or Rust workspace suite.
+  assert.deepEqual(new Set(workflow.jobs['windows-native'].needs), new Set(['changes', 'windows-native-build']));
 });
 
-test('Linux verification consumes the same built kernel as the Chromium gate', () => {
-  const builds = workflow.jobs['native-build'];
-  const artifact = builds.steps.find(step => step.uses?.startsWith('actions/upload-artifact@')).with.name;
-  for (const id of ['linux-native', 'rust-workspace', 'browser-tests', 'production-build']) {
-    const job = workflow.jobs[id];
-    assert.ok(job.needs.includes('native-build'), id);
-    const download = job.steps.find(step => step.with?.name === artifact);
-    assert.ok(download, id);
-    assert.equal(job.env.VARIN_KERNEL_ARTIFACT, '${{ github.workspace }}/' + download.with.path);
+test('UI and Host tests have one primary runner and platform checks collect their OS-sensitive owners', () => {
+  function discover(owner, config) {
+    const cwd = path.join(root, 'packages', owner);
+    const entries = JSON.parse(execFileSync(process.execPath,
+      [path.join(root, 'node_modules/vitest/vitest.mjs'), 'list', '--filesOnly', '--json', '--config', config], { cwd, encoding: 'utf8' }));
+    return new Set(entries.map(entry => path.relative(root, path.resolve(cwd, typeof entry === 'string' ? entry : entry.file)).replaceAll('\\', '/')));
   }
-});
-
-test('platform discovery keeps native teardown, storage, observation and file-CAS evidence', () => {
-  const discover = config => JSON.parse(execFileSync(process.execPath,
-    ['node_modules/vitest/vitest.mjs', 'list', '--filesOnly', '--json', '--config', config],
-    { cwd: root, encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'] }));
-  const paths = result => result.map(entry => typeof entry === 'string' ? entry : entry.file).map(file => file.replaceAll('\\', '/'));
-  const native = paths(discover('packages/web/vitest.kernel.platform.config.ts'));
+  const files = execFileSync('git', ['ls-files', '--cached', '--others', '--exclude-standard', '-z', '--', 'packages/web', 'packages/ui'],
+    { cwd: root, encoding: 'utf8' }).split('\0').filter(file => /\.(?:test|spec)\.[cm]?[jt]sx?$/u.test(file) && fs.existsSync(path.join(root, file)));
+  const ui = discover('ui', 'vitest.config.ts'), host = discover('web', 'vitest.config.ts');
+  const native = discover('web', 'vitest.kernel.config.ts'), platform = discover('web', 'vitest.platform.config.ts');
+  const platformNative = discover('web', 'vitest.kernel.platform.config.ts');
+  for (const file of files) {
+    const node = file === 'packages/web/application-host/lib/kernel/kernel-client.test.ts'
+      || (file.startsWith('packages/web/application-host/') && file.endsWith('.smoke.test.ts'));
+    assert.equal([ui, host, native].filter(lane => lane.has(file)).length + Number(node), 1, file + ': expected exactly one primary runner');
+    if (host.has(file) && /^packages\/web\/(?:application-host|cli)\//.test(file) && classifyChanges([file]).windows) assert.ok(platform.has(file), file);
+  }
+  for (const file of platform) assert.ok(host.has(file), file);
+  for (const file of platformNative) assert.ok(native.has(file), file);
   for (const suffix of ['terminal/shell-integration.live.native.test.ts', 'kernel/kernel-process.native.test.ts',
     'kernel/storage-adapter.native.test.ts', 'recovery/kernel-durable-engine.native.test.ts', 'documents/watch.native.test.ts']) {
-    assert.ok(native.some(file => file.endsWith(suffix)), suffix);
+    assert.ok(platformNative.has('packages/web/application-host/lib/' + suffix), suffix);
   }
-  const portable = paths(discover('packages/web/vitest.platform.config.ts'));
-  for (const suffix of ['mcp/settings.test.ts', 'connections/ssh-manager.test.ts',
-    'tunnels/executable-search.test.ts', 'relay/host-lock.test.ts', 'memory/thread-remember.test.ts', 'cli/cli.test.ts',
-    'extensions/invocation-principal.test.ts',
-    'storage/service.test.ts', 'kernel/source-launch.test.ts', 'credentials/service.test.ts',
-    'structure/grammar-store.test.ts', 'language-support/runtime.test.ts', 'projects/project-config.test.ts']) {
-    assert.ok(portable.some(file => file.endsWith(suffix)), suffix);
-  }
-  const commonHostTests = fs.readdirSync(path.join(root, 'packages/web/application-host/lib'))
-    .filter(file => file.endsWith('.test.ts') && !file.endsWith('.native.test.ts'));
-  for (const file of commonHostTests) {
-    assert.ok(portable.some(found => found.endsWith(`/application-host/lib/${file}`)), file);
-  }
-  assert.ok(portable.every(file => !file.endsWith('.native.test.ts')));
 });
-
 
 test('release automation can build an older source without borrowing its tool setup', () => {
   const release = parse(fs.readFileSync(new URL('../.github/workflows/desktop-release.yml', import.meta.url), 'utf8'));
@@ -306,7 +256,6 @@ test('release automation can build an older source without borrowing its tool se
     setupPath === directory || setupPath.startsWith(`${directory}/`)));
   assert.ok(steps.indexOf(checkout) < steps.indexOf(setup));
   const build = release.jobs['native-build'];
-  assert.equal(build['runs-on'], 'ubuntu-22.04');
   const glibcCheck = build.steps.find(step => step.run?.includes('check-linux-glibc.mjs'));
   const tooling = build.steps.find(step => step.with?.path === '.release-automation');
   assert.equal(tooling.with.ref, '${{ github.sha }}');

@@ -120,34 +120,7 @@ jobs:
       - name: Verify source identity, native services and real shutdown
         working-directory: tooling
         shell: bash
-        run: |
-          cleanup() {
-            docker logs varin-commit-smoke 2>/dev/null || true
-            docker rm --force varin-commit-smoke 2>/dev/null || true
-          }
-          trap cleanup EXIT
-          docker run --detach --name varin-commit-smoke --platform linux/amd64 \
-            --env VARIN_UI_PASSWORD=varin-ci-smoke-only \
-            --publish 127.0.0.1:3000:3000 "$IMAGE_REF"
-          for attempt in $(seq 1 60); do
-            if curl --fail --silent --show-error http://127.0.0.1:3000/health >/dev/null; then
-              break
-            fi
-            if ! docker inspect --format '{{.State.Running}}' varin-commit-smoke | grep -qx true; then
-              echo 'Varin container exited before readiness.' >&2
-              exit 1
-            fi
-            if [ "$attempt" -eq 60 ]; then
-              echo 'Varin did not become ready.' >&2
-              exit 1
-            fi
-            sleep 2
-          done
-          curl --fail --silent --show-error http://127.0.0.1:3000/health \
-            | node -e "let body='';process.stdin.on('data',chunk=>body+=chunk);process.stdin.on('end',()=>{const health=JSON.parse(body);if(health.releaseId!==process.env.EXPECTED_RELEASE_ID||health.varinVersion!==process.env.EXPECTED_VERSION)throw new Error(JSON.stringify(health));});"
-          docker exec varin-commit-smoke node verify-kernel.mjs packages/web
-          docker exec varin-commit-smoke node verify-services.mjs
-          node scripts/smoke-container-stop.mjs varin-commit-smoke slim
+        run: bash scripts/smoke-container-app.sh varin-commit-smoke slim
 
   smoke-toolbelt:
     name: Smoke exact commit toolbelt application
@@ -182,34 +155,7 @@ jobs:
       - name: Verify source identity, native services and real shutdown
         working-directory: tooling
         shell: bash
-        run: |
-          cleanup() {
-            docker logs varin-commit-smoke 2>/dev/null || true
-            docker rm --force varin-commit-smoke 2>/dev/null || true
-          }
-          trap cleanup EXIT
-          docker run --detach --name varin-commit-smoke --platform linux/amd64 \
-            --env VARIN_UI_PASSWORD=varin-ci-smoke-only \
-            --publish 127.0.0.1:3000:3000 "$IMAGE_REF"
-          for attempt in $(seq 1 60); do
-            if curl --fail --silent --show-error http://127.0.0.1:3000/health >/dev/null; then
-              break
-            fi
-            if ! docker inspect --format '{{.State.Running}}' varin-commit-smoke | grep -qx true; then
-              echo 'Varin container exited before readiness.' >&2
-              exit 1
-            fi
-            if [ "$attempt" -eq 60 ]; then
-              echo 'Varin did not become ready.' >&2
-              exit 1
-            fi
-            sleep 2
-          done
-          curl --fail --silent --show-error http://127.0.0.1:3000/health \
-            | node -e "let body='';process.stdin.on('data',chunk=>body+=chunk);process.stdin.on('end',()=>{const health=JSON.parse(body);if(health.releaseId!==process.env.EXPECTED_RELEASE_ID||health.varinVersion!==process.env.EXPECTED_VERSION)throw new Error(JSON.stringify(health));});"
-          docker exec varin-commit-smoke node verify-kernel.mjs packages/web
-          docker exec varin-commit-smoke node verify-services.mjs
-          node scripts/smoke-container-stop.mjs varin-commit-smoke toolbelt
+        run: bash scripts/smoke-container-app.sh varin-commit-smoke toolbelt
 
   record:
     # The recovery admission verifies this exact successful producer job.

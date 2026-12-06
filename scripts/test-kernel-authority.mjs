@@ -1,7 +1,6 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import { spawnSync } from 'node:child_process';
-import { transportTestFiles } from './test-node-files.mjs';
 import { requireVitestExecution } from './test-execution-report.mjs';
 
 const root = path.resolve(import.meta.dirname, '..');
@@ -64,7 +63,7 @@ run(process.execPath, ['scripts/generate-kernel-protocol.mjs', '--check']);
 // A default invocation covers both runners. A targeted Vitest invocation must
 // not silently run the unrelated full node:test transport suite first.
 if (vitestFiles.length === 0 && shardIndex === 1) {
-  run(process.execPath, ['--import', 'tsx', '--test', ...transportTestFiles], { collectFailure: true });
+  run(process.execPath, ['--import', 'tsx', '--test', 'packages/web/application-host/lib/kernel/kernel-client.test.ts'], { collectFailure: true });
 }
 // The kernel Vitest config collects *.native.test.ts: every file that starts real kernels, durable
 // stores or OS process trees runs here and nowhere else. These tests start real

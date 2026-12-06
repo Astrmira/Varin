@@ -122,7 +122,6 @@
     "test:packages:dist": "bun run --sequential --no-exit-on-error --filter '@varin/*' test:dist",
     "check:packages": "bun run type-check && bun run test:packages",
     "test:tooling": "node scripts/test-tooling.mjs",
-    "test:inventory": "node scripts/test-inventory.mjs",
     "test:packages:platform": "bun run --sequential --no-exit-on-error --filter '@varin/electron' --filter '@varin/extension-host' --filter '@varin/extension-loader' --filter '@varin/extension-cli' --filter '@varin/settings-store' --filter '@varin/script-runtime' test",
     "computer:build": "node packages/computer-driver/windows/build-helper.mjs"
   },
