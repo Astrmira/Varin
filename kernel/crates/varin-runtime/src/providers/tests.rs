@@ -487,10 +487,16 @@ fn responses_failed_and_incomplete_tools_retain_usage_without_executable_partial
             json!({"type":terminal,"response":{"output":[item],"error":{"code":"server_error","message":"private prompt must not escape"},"incomplete_details":{"reason":"max_output_tokens"},"usage":usage}}),
         ], 1));
         let (result, output) = generate(&p, responses::FAMILY);
-        let error = result.unwrap_err();
-        assert!(!error.message.contains("private prompt"));
-        assert!(!output.iter().any(|event| matches!(event, ProviderEvent::ItemCompleted { item }
-            if matches!(item.content, Content::ToolCall { .. }))));
+        if terminal == "response.failed" {
+            let error = result.unwrap_err();
+            assert!(!error.message.contains("private prompt"));
+            assert!(!output.iter().any(|event| matches!(event, ProviderEvent::ItemCompleted { item }
+                if matches!(item.content, Content::ToolCall { .. }))));
+        } else {
+            assert_eq!(result.unwrap(), if terminal == "response.incomplete" { FinishReason::Length } else { FinishReason::ToolCalls });
+            assert!(output.iter().any(|event| matches!(event, ProviderEvent::ToolCallRejected { call_id, error }
+                if call_id == "call-1" && error.code == "incomplete_tool_call")));
+        }
         assert!(output.iter().any(|event| matches!(event, ProviderEvent::Usage { receipt }
             if receipt.input_tokens == Some(9) && receipt.output_tokens.is_none() && receipt.raw.as_ref() == Some(&usage))));
     }
@@ -615,7 +621,7 @@ fn http_status_preserves_retry_and_request_id_without_echoing_body() {
 }
 
 #[test]
-fn groq_tool_rejections_in_http_and_chat_streams_explain_deferred_invocation() {
+fn groq_tool_rejections_in_http_and_chat_streams_keep_safe_exchange_evidence() {
     let body = json!({"error":{"code":"tool_use_failed","failed_generation":
         "<function=browser_open>{\"url\":\"PRIVATE\"}</function>"}}).to_string();
     let response = format!("HTTP/1.1 400 Bad Request\r\nContent-Type: application/json\r\nContent-Length: {}\r\nX-Request-ID: rejected-http\r\nConnection: close\r\n\r\n{body}", body.len());
@@ -629,17 +635,10 @@ fn groq_tool_rejections_in_http_and_chat_streams_explain_deferred_invocation() {
         "code":"tool_use_failed","failed_generation": "{\"name\":\"browser_open\",\"arguments\":{\"url\":\"PRIVATE\"}}"
     }})], true));
     let sse = generate(&stream, chat::FAMILY).0.unwrap_err();
-    let mut request = view(chat::FAMILY);
-    let mut tool = request.binding.tools.remove(0);
-    tool.name = "browser_open".into();
-    request.binding.tools = crate::tool_disclosure::schemas();
-    request.binding.tools.push(tool);
     for failure in [http, sse] {
         assert_eq!(failure.code, "provider_tool_rejected");
         assert_eq!(failure.tool_name.as_deref(), Some("browser_open"));
-        let advice = crate::tool_disclosure::correction(&failure, &request.binding.tools, None).unwrap();
-        assert!(advice.contains(r#"tool_invoke({"name": "browser_open""#));
-        assert!(!advice.contains("PRIVATE"));
+        assert_eq!(failure.response_issue, Some(ResponseIssue::Exchange));
         assert!(!failure.message.contains("PRIVATE"));
     }
 }
@@ -943,29 +942,41 @@ fn disclosure_rejects_direct_deferred_calls_and_preserves_declared_schema_author
     assert!(names.contains(&"process_read"));
     assert!(!names.contains(&"settings_search"));
     let mut items = Vec::new();
-    let failure = provider.generate(&snapshot, &CancellationToken::default(), &mut |event| {
+    let reason = provider.generate(&snapshot, &CancellationToken::default(), &mut |event| {
         if let ProviderEvent::ItemCompleted { item } = event { items.push(item); }
         Ok(())
-    }).unwrap_err();
+    }).unwrap();
+    let validate = |items: &mut [ProviderItem], request: &RequestSnapshot| {
+        crate::execution::validate_model_items(items, request, &[], reason).unwrap()
+    };
+    let batch = validate(&mut items.clone(), &snapshot);
+    assert_eq!(batch.calls.len(), 2);
+    assert_eq!(batch.rejected.len(), 1);
+    assert_eq!(batch.rejected[0].call_id, "settings");
+    let failure = batch.rejected[0].completion.error().unwrap();
     assert_eq!(failure.code, "tool_not_declared");
-    assert_eq!(failure.tool_name.as_deref(), Some("settings_search"));
     assert!(failure.message.contains("tool_invoke"));
-    // A brokered adapter can emit a completed item directly; the executor enforces the same boundary.
-    items.push(ProviderItem { id: "deferred".into(), opaque: None, content: Content::ToolCall { call: ToolCall {
-        call_id: "settings".into(), name: "settings_search".into(), schema_version: "settings-v2".into(), arguments: json!({"query":"theme"}),
-    } } });
-    assert_eq!(crate::execution::validate_model_items(&items, &snapshot).unwrap_err().code, "tool_not_declared");
+    assert!(batch.calls.iter().any(|call| call.name == "process_read" && !call.schema_version.is_empty()));
+
     let mut unavailable = snapshot.clone();
     unavailable.view.binding.tools.retain(|tool| tool.name != "settings_search");
-    assert_eq!(crate::execution::validate_model_items(&items, &unavailable).unwrap_err().code, "unknown_tool_schema");
+    let missing = validate(&mut items.clone(), &unavailable).require_admitted(reason).unwrap_err();
+    assert_eq!(missing.code, "unknown_tool_schema");
+    assert!(missing.message.contains("tool_describe"));
+    let mut without_discovery = unavailable.clone();
+    without_discovery.view.binding.tools.retain(|tool| tool.name != crate::tool_disclosure::DESCRIBE);
+    let missing = validate(&mut items.clone(), &without_discovery).require_admitted(reason).unwrap_err();
+    assert_eq!(missing.code, "unknown_tool_schema");
+    assert!(!missing.message.contains("tool_describe"));
     let mut declared = snapshot.view.binding.tools.last().unwrap().clone();
     declared.metadata = Some(ToolMetadata { disclosure: None, always_declared: true, service_id: "settings".into(), service_version: 1,
         completion: RegisteredToolCompletion::Result, lifetime: None, operation: ToolOperation::Read, examples: None, source: None });
     unavailable.view.binding.tools.push(declared);
-    let declared_calls = crate::execution::validate_model_items(&items, &unavailable).unwrap();
-    assert!(declared_calls.iter().any(|call| call.name == "settings_search" && call.schema_version == "settings-v2"));
+    let admitted = validate(&mut items, &unavailable);
+    assert!(admitted.rejected.is_empty());
+    assert!(admitted.calls.iter().any(|call| call.name == "settings_search" && call.schema_version == "settings-v2"));
     unavailable.view.binding.tools.last_mut().unwrap().version = "different".into();
-    assert_eq!(crate::execution::validate_model_items(&items, &unavailable).unwrap_err().code, "stale_tool_schema");
+    assert_eq!(validate(&mut items, &unavailable).require_admitted(reason).unwrap_err().code, "stale_tool_schema");
     let mut retained=snapshot.view.binding.tools.clone();
     retained.iter_mut().find(|tool|tool.name==crate::tool_disclosure::DESCRIBE).unwrap().schema["properties"].as_object_mut().unwrap().remove("cursor");
     let declared=crate::tool_disclosure::model_tools(&retained).unwrap();
@@ -1099,7 +1110,8 @@ fn chat_requires_an_initial_response_id_and_rejects_conflicting_ids() {
     let chunk = |id: Value| json!({"id":id,"choices":[{"index":0,"delta":{}}]});
     for (input, code) in [
         (vec![chunk(json!(""))], "empty_initial_chat_response_id"),
-        (vec![chunk(json!("response")), chunk(Value::Null)], "invalid_chat_response_id"),
+        (vec![chunk(Value::Null)], "invalid_chat_response_id"),
+        (vec![chunk(json!("response")), chunk(json!(1))], "invalid_chat_response_id"),
         (vec![chunk(json!("response")), chunk(json!("")), chunk(json!("other"))], "conflicting_response_id"),
     ] {
         let provider = chat::ChatProvider::new(chat_connection(input, true));
@@ -1107,6 +1119,9 @@ fn chat_requires_an_initial_response_id_and_rejects_conflicting_ids() {
         assert_eq!(result.unwrap_err().code, code);
         assert!(!events.iter().any(|event| matches!(event, ProviderEvent::ItemCompleted { .. })));
     }
+    let provider = chat::ChatProvider::new(chat_connection(vec![chunk(json!("response")), chunk(Value::Null),
+        json!({"choices":[{"index":0,"delta":{"content":"Done."},"finish_reason":"stop"}]})], true));
+    assert_eq!(generate(&provider, chat::FAMILY).0.unwrap(), FinishReason::Stop);
 }
 
 #[test]
@@ -1317,10 +1332,10 @@ fn google_requires_terminal_evidence_and_rejects_partial_functions() {
         FinishReason::ContentFilter
     );
     let p=google::GoogleProvider::new(connection(vec![json!({"candidates":[{"content":{"parts":[{"functionCall":{"name":"read","partialArgs":[{"jsonPath":"$.path","stringValue":"x"}]}}]},"finishReason":"STOP"}]})],1)).unwrap();
-    assert_eq!(
-        generate(&p, google::FAMILY).0.unwrap_err().code,
-        "unsupported_function_streaming"
-    );
+    let (result, events) = generate(&p, google::FAMILY);
+    assert_eq!(result.unwrap(), FinishReason::ToolCalls);
+    assert!(events.iter().any(|event| matches!(event, ProviderEvent::ToolCallRejected { error, .. }
+        if error.code == "incomplete_tool_call")));
     let p = google::GoogleProvider::new(connection(
         vec![json!({"candidates":[{"index":0},{"index":1}]})],
         1,
@@ -1904,8 +1919,14 @@ fn planning_call_original_is_retained_without_weakening_main_schema_authority() 
                 matches!(&items[0].content,Content::ToolCall{call} if call.schema_version.is_empty() && call.name=="unoffered")
             );
         } else {
-            assert_eq!(result.unwrap_err().code, "unknown_tool_schema");
-            assert!(!events.iter().any(|e|matches!(e,ProviderEvent::ItemCompleted{item} if matches!(item.content,Content::ToolCall{..}))));
+            let reason = result.unwrap();
+            let mut items: Vec<_> = events.iter().filter_map(|event| match event {
+                ProviderEvent::ItemCompleted { item } => Some(item.clone()),
+                _ => None,
+            }).collect();
+            let rejection = crate::execution::validate_model_items(&mut items, &snapshot, &events, reason)
+                .unwrap().require_admitted(reason).unwrap_err();
+            assert_eq!(rejection.code, "unexpected_tool_call");
         }
     }
 }

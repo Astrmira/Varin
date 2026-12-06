@@ -107,7 +107,7 @@ fn chat_message(
                 message = json!({"role":role,"content":text})
             }
             Content::ToolCall { call } => {
-                let value = json!({"id":call.call_id,"type":"function","function":{"name":call.name,"arguments":call.arguments.to_string()}});
+                let value = json!({"id":call.call_id,"type":"function","function":{"name":call.name,"arguments":arguments_text(&call.arguments)}});
                 if message.is_null() {
                     message = json!({"role":"assistant","content":null});
                 }
@@ -408,10 +408,13 @@ struct Call {
     name: String,
     arguments: String,
     thought_signature: Option<String>,
+    invalid_type: Option<ResponseField>,
+    invalid_arguments: bool,
 }
 #[derive(Default)]
 struct StreamState {
     mistral: bool,
+    ambiguous_call: Option<ModelFailure>,
     reasoning_details: bool,
     id: Option<String>,
     message: serde_json::Map<String, Value>,
@@ -548,68 +551,39 @@ impl StreamState {
                 .id
                 .as_deref()
                 .ok_or_else(|| failure("invalid_provider_event", "Chat response id missing"))?;
+            if let Some(failure) = self.ambiguous_call.take() { return Err(failure); }
             let mut tool_items = Vec::new();
             let mut raw_calls = Vec::new();
-            let mut seen = BTreeSet::new();
-            for (index, call) in &mut self.calls {
-                if self.mistral
-                    && call
-                        .id
-                        .as_deref()
-                        .is_none_or(|id| id.is_empty() || id == "null")
-                {
-                    call.id = Some(super::mistral::derive_id(&format!("{id}:{index}"), 0));
+            for (index, call) in &self.calls {
+                let call_id = call.id.clone().unwrap_or_else(|| super::mistral::derive_id(&format!("{id}:{index}"), 0));
+                let arguments = json_arguments(&call.arguments);
+                let name = if call.name.is_empty() { "invalid_tool_call" } else { &call.name };
+                if let Some(field) = &call.invalid_type {
+                    let mut error = crate::tool_disclosure::call_error(
+                        "unsupported_tool_type", name, "Set the tool call type to function.");
+                    error.details = Some(json!({"protocol":{"field":field}}));
+                    emit_event(emit, ProviderEvent::ToolCallRejected { call_id: call_id.clone(), error })?;
+                } else if call.name.is_empty() {
+                    reject_call(emit, &call_id, name, "invalid_tool_call", "Give the function a name from the current tool list.")?;
+                } else if call.invalid_arguments {
+                    reject_call(emit, &call_id, name, "invalid_tool_arguments", "Send function.arguments as a string containing one JSON object.")?;
+                } else if self.finish == Some(FinishReason::Length) && !arguments.is_object()
+                    && (call.arguments.is_empty() || serde_json::from_str::<Value>(&call.arguments).is_err_and(|error| error.is_eof())) {
+                    reject_call(emit, &call_id, name, "incomplete_tool_call",
+                        "The output limit cut off this call. Split large inputs into smaller calls.")?;
                 }
-                let call_id = call
-                    .id
-                    .as_ref()
-                    .filter(|id| !id.is_empty())
-                    .ok_or_else(|| {
-                        failure("invalid_tool_call", "completed tool has no identity")
-                    })?;
-                if !seen.insert(call_id) {
-                    return Err(failure("invalid_tool_call", "duplicate tool identity"));
-                }
-                let arguments: Value = serde_json::from_str(&call.arguments).map_err(|_| {
-                    failure(
-                        "invalid_tool_arguments",
-                        "completed tool arguments are invalid JSON",
-                    )
-                })?;
-                if !arguments.is_object() {
-                    return Err(failure(
-                        "invalid_tool_arguments",
-                        "tool arguments must be an object",
-                    ));
-                }
-                let call_value = ToolCall {
-                    call_id: call_id.clone(),
-                    name: call.name.clone(),
-                    schema_version: schema_version(view, &call.name)?,
-                    arguments,
-                };
                 tool_items.push(ProviderItem {
                     id: format!("{id}:tool:{index}"),
-                    content: Content::ToolCall { call: call_value },
+                    content: Content::ToolCall { call: ToolCall {
+                        call_id: call_id.clone(), name: name.into(), arguments, schema_version: String::new(),
+                    }},
                     opaque: None,
                 });
-                let mut raw_call = json!({"id":call_id,"type":"function","function":{"name":call.name,"arguments":call.arguments}});
+                let mut raw_call = json!({"id":call_id,"type":"function","function":{"name":name,"arguments":call.arguments}});
                 if let Some(signature) = &call.thought_signature {
                     raw_call["extra_content"] = json!({"google":{"thought_signature":signature}});
                 }
                 raw_calls.push(raw_call);
-            }
-            if self.finish == Some(FinishReason::ToolCalls) && raw_calls.is_empty() {
-                return Err(failure(
-                    "invalid_tool_call",
-                    "tool_calls finish has no calls",
-                ));
-            }
-            if !raw_calls.is_empty() && self.finish != Some(FinishReason::ToolCalls) {
-                return Err(failure(
-                    "incomplete_tool_call",
-                    "Chat did not finish the tool-call batch",
-                ));
             }
             self.message.insert("role".into(), json!("assistant"));
             if !raw_calls.is_empty() {
@@ -677,22 +651,24 @@ impl StreamState {
             self.done = true;
             return Ok(true);
         };
-        if let Some(error) = event.get("error") {
+        if let Some(error) = present(event.get("error")) {
             return Err(provider_failure(error, "provider_error"));
         }
-        let chunk_id = event["id"].as_str().ok_or_else(|| {
-            failure("invalid_chat_response_id", "Chat chunk lacks a string response ID")
-        })?;
+        let chunk_id = match present(event.get("id")) {
+            Some(Value::String(id)) => id,
+            None if self.id.is_some() => "",
+            _ => return Err(failure("invalid_chat_response_id", "Chat chunk lacks a string response ID").at_field("$.id", event.get("id"))),
+        };
         let id = match self.id.as_deref() {
             Some(id) if chunk_id.is_empty() => Cow::Owned(id.to_owned()),
             Some(id) if id != chunk_id => {
                 return Err(failure(
                     "conflicting_response_id",
                     "Chat response identity changed mid-stream",
-                ));
+                ).at_field("$.id", event.get("id")));
             }
             None if chunk_id.is_empty() => {
-                return Err(failure("empty_initial_chat_response_id", "Chat stream starts with an empty response ID"));
+                return Err(failure("empty_initial_chat_response_id", "Chat stream starts with an empty response ID").at_field("$.id", event.get("id")));
             }
             None => {
                 self.id = Some(chunk_id.into());
@@ -730,7 +706,7 @@ impl StreamState {
         }
         let choices = event["choices"]
             .as_array()
-            .ok_or_else(|| failure("invalid_provider_event", "Chat chunk lacks choices"))?;
+            .ok_or_else(|| failure("invalid_provider_event", "Chat chunk lacks choices").at_field("$.choices", event.get("choices")))?;
         for choice in choices {
             if choice["index"].as_u64() != Some(0) {
                 return Err(failure(
@@ -740,20 +716,20 @@ impl StreamState {
             }
             let delta = choice["delta"]
                 .as_object()
-                .ok_or_else(|| failure("invalid_provider_event", "Chat chunk lacks delta"))?;
+                .ok_or_else(|| failure("invalid_provider_event", "Chat chunk lacks delta").at_field("$.choices[0].delta", choice.get("delta")))?;
             if self.finish.is_some() {
                 // A usage trailer may retain an empty choice. It has no new
                 // generation content and must not invalidate a finished answer.
                 let empty = delta.iter().all(|(key, value)| value.is_null() || match key.as_str() {
-                    "role" => value == "assistant",
+                    "role" => value == "assistant" || value == "",
                     "content" | "refusal" | "reasoning_content" | "reasoning" => value.as_str() == Some(""),
                     "tool_calls" | "reasoning_details" => value.as_array().is_some_and(Vec::is_empty),
                     _ => false,
                 });
                 if empty {
-                    let repeated = choice["finish_reason"].as_str()
+                    let repeated = identifier(choice.get("finish_reason"))
                         .map(|reason| finish_reason(reason, self.mistral)).transpose()?;
-                    if choice["finish_reason"].is_null() || repeated == self.finish { continue; }
+                    if present(choice.get("finish_reason")).is_none() || choice["finish_reason"] == "" || repeated == self.finish { continue; }
                 }
                 return Err(failure(
                     "invalid_event_order",
@@ -768,20 +744,18 @@ impl StreamState {
             // Object key order is not output order. Public reasoning in a mixed
             // chunk precedes its text, while the original fields remain intact.
             for (key, value) in delta.iter().filter(|(key, _)| reasoning(key))
-                .chain(delta.iter().filter(|(key, _)| !reasoning(key))) {
+                .chain(delta.iter().filter(|(key, _)| !reasoning(key)))
+                .filter(|(key, value)| !value.is_null() && !(key.as_str() == "role" && value.as_str() == Some(""))) {
                 match key.as_str() {
                     "role" => {
                         if value != "assistant" {
                             return Err(failure(
                                 "invalid_provider_role",
                                 "Chat response role is not assistant",
-                            ));
+                            ).at_field("$.choices[0].delta.role", Some(value)));
                         }
                     }
                     "content" | "refusal" | "reasoning_content" | "reasoning" => {
-                        if value.is_null() {
-                            continue;
-                        }
                         if self.mistral && key == "content" {
                             self.mistral_content(value, id, emit)?;
                             continue;
@@ -811,14 +785,11 @@ impl StreamState {
                         }
                     }
                     "reasoning_details" if self.reasoning_details => {
-                        if value.is_null() {
-                            continue;
-                        }
                         let details = value.as_array().ok_or_else(|| {
                             failure(
                                 "invalid_reasoning_details",
                                 "reasoning details must be an array",
-                            )
+                            ).at_field("$.choices[0].delta.reasoning_details", Some(value))
                         })?;
                         let saved = self
                             .message
@@ -831,7 +802,7 @@ impl StreamState {
                                 failure(
                                     "invalid_reasoning_details",
                                     "reasoning detail must be an object",
-                                )
+                                ).at_field("$.choices[0].delta.reasoning_details[]", Some(detail))
                             })?;
                             let index = fields.get("index").and_then(Value::as_u64);
                             let detail_id = fields.get("id").and_then(Value::as_str);
@@ -890,14 +861,11 @@ impl StreamState {
                         }
                     }
                     "tool_calls" => {
-                        if self.mistral && value.is_null() {
-                            continue;
-                        }
                         for value in value.as_array().ok_or_else(|| {
-                            failure("invalid_tool_call", "tool delta is not a list")
+                            failure("invalid_tool_call", "tool delta is not a list").at_field("$.choices[0].delta.tool_calls", Some(value))
                         })? {
                             let index = value["index"].as_u64().ok_or_else(|| {
-                                failure("invalid_tool_call", "tool delta lacks index")
+                                failure("invalid_tool_call", "tool delta lacks index").at_field("$.choices[0].delta.tool_calls[].index", value.get("index"))
                             })?;
                             let call = self.calls.entry(index).or_default();
                             // https://ai.google.dev/gemini-api/docs/generate-content/thought-signatures
@@ -905,43 +873,42 @@ impl StreamState {
                             // not a text delta. Our conservative merge policy is atomic:
                             // identical repeats are harmless; never concatenate or replace
                             // conflicting values without a protocol contract to do so.
-                            if let Some(signature) = value.pointer("/extra_content/google/thought_signature") {
+                            if let Some(raw_signature) = present(value.pointer("/extra_content/google/thought_signature")) {
                                 if self.mistral {
                                     return Err(failure("unsupported_content_delta", "signed tool metadata is unsupported by the Mistral encoding"));
                                 }
-                                let signature = signature.as_str().filter(|value| !value.is_empty())
-                                    .ok_or_else(|| failure("invalid_thought_signature", "tool thought signature must be a nonempty string"))?;
+                                let signature = raw_signature.as_str().filter(|value| !value.is_empty())
+                                    .ok_or_else(|| failure("invalid_thought_signature", "tool thought signature must be a nonempty string")
+                                        .at_field("$.choices[0].delta.tool_calls[].extra_content.google.thought_signature", Some(raw_signature)))?;
                                 if call.thought_signature.as_deref().is_some_and(|old| old != signature) {
-                                    return Err(failure("conflicting_thought_signature", "tool thought signature changed"));
+                                    return Err(failure("conflicting_thought_signature", "tool thought signature changed")
+                                        .at_field("$.choices[0].delta.tool_calls[].extra_content.google.thought_signature", Some(raw_signature)));
                                 }
                                 call.thought_signature = Some(signature.into());
                             }
-                            if let Some(kind) = value.get("type") {
-                                if kind != "function" {
-                                    return Err(failure(
-                                        "unsupported_tool_type",
-                                        "Chat tool type is unsupported",
-                                    ));
+                            if let Some(kind) = present(value.get("type")).filter(|kind| *kind != "" && *kind != "function") {
+                                let problem = failure("unsupported_tool_type", "Chat tool type is unsupported")
+                                    .at_field(format!("$.choices[0].delta.tool_calls[{index}].type"), Some(kind));
+                                if let Some(ResponseIssue::Protocol { field }) = problem.response_issue {
+                                    call.invalid_type = field;
                                 }
                             }
-                            if let Some(id) = value["id"]
-                                .as_str()
-                                .filter(|id| !self.mistral || (*id != "null" && !id.is_empty()))
-                            {
+                            if let Some(id) = identifier(value.get("id")).filter(|id| !self.mistral || *id != "null") {
                                 if call.id.as_deref().is_some_and(|old| old != id) {
-                                    return Err(failure(
-                                        "conflicting_tool_id",
-                                        "tool identity changed",
-                                    ));
+                                    let failure = failure("conflicting_tool_id",
+                                        "The same tool index used different call IDs. Use one stable ID per tool call.")
+                                        .with_tool_name(&call.name).exchange();
+                                    self.ambiguous_call.get_or_insert(failure);
+                                } else {
+                                    call.id = Some(id.into());
                                 }
-                                call.id = Some(id.into());
                             }
                             if let Some(name) = value["function"]["name"].as_str() {
                                 if !self.mistral || call.name != name {
                                     call.name.push_str(name);
                                 }
                             }
-                            let arguments = value["function"].get("arguments");
+                            let arguments = present(value["function"].get("arguments"));
                             if let Some(id) = &call.id {
                                 if !call.name.is_empty() {
                                     emit_event(emit, ProviderEvent::ToolCallStarted { call_id: id.clone(), name: call.name.clone(), request_id: view.request_id.clone() })?;
@@ -952,6 +919,7 @@ impl StreamState {
                             } else {
                                 None
                             };
+                            call.invalid_arguments |= arguments.is_some_and(|v| !v.is_string() && !(self.mistral && v.is_object()));
                             if let Some(fragment) = arguments
                                 .and_then(Value::as_str)
                                 .or(object_arguments.as_deref())
@@ -969,17 +937,20 @@ impl StreamState {
                             }
                         }
                     }
-                    _ if value.is_null() => {}
                     _ => {
                         return Err(failure(
                             "unsupported_content_delta",
                             "Chat extension requires an explicit compatibility adapter",
-                        ));
+                        ).at_field("$.choices[0].delta.*", Some(value)));
                     }
                 }
             }
-            if let Some(reason) = choice["finish_reason"].as_str() {
-                self.finish = Some(finish_reason(reason, self.mistral)?);
+            if present(choice.get("finish_reason")).is_some_and(|value| !value.is_string()) {
+                return Err(failure("unsupported_stop_reason", "Chat finish_reason must be a string")
+                    .at_field("$.choices[0].finish_reason", choice.get("finish_reason")));
+            }
+            if let Some(reason) = identifier(choice.get("finish_reason")) {
+                self.finish = Some(finish_reason(reason, self.mistral).map_err(|err| err.at_field("$.choices[0].finish_reason", choice.get("finish_reason")))?);
             }
         }
         Ok(false)

@@ -709,6 +709,7 @@ pub(crate) fn model_history_item(request_id: &str, item: &ProviderItem) -> Conve
 #[serde(tag = "kind", rename_all = "snake_case")]
 pub enum ProviderEvent {
     ToolCallStarted { call_id: String, name: String, request_id: String },
+    ToolCallRejected { call_id: String, error: ExecutionError },
     TextDelta { item_id: String, text: String },
     ReasoningDelta { item_id: String, text: String },
     ToolArgumentsDelta { call_id: String, delta: String },
@@ -741,6 +742,23 @@ pub struct ModelFailure {
     pub provider_request_id: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub tool_name: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub response_issue: Option<ResponseIssue>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(tag = "kind", rename_all = "snake_case")]
+pub enum ResponseIssue {
+    Protocol { #[serde(skip_serializing_if = "Option::is_none")] field: Option<ResponseField> },
+    Exchange,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+pub struct ResponseField {
+    pub path: String,
+    pub shape: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub value: Option<String>,
 }
 
 impl ModelFailure {
@@ -752,7 +770,40 @@ impl ModelFailure {
             retry_after_ms: None,
             provider_request_id: None,
             tool_name: None,
+            response_issue: None,
         }
+    }
+
+    pub(crate) fn decoding(mut self) -> Self {
+        if self.response_issue.is_none() && self.code != "cancelled" {
+            self.response_issue = Some(ResponseIssue::Protocol { field: None });
+        }
+        self
+    }
+
+    pub(crate) fn at_field(mut self, path: impl Into<String>, value: Option<&Value>) -> Self {
+        let path = path.into();
+        let shape = match value {
+            None => "missing", Some(Value::Null) => "null", Some(Value::Bool(_)) => "boolean",
+            Some(Value::Number(_)) => "number", Some(Value::String(_)) => "string",
+            Some(Value::Array(_)) => "array", Some(Value::Object(_)) => "object",
+        };
+        let value = value.and_then(Value::as_str).filter(|value| {
+            matches!(path.rsplit(['.', '/']).next(), Some("type" | "role" | "finish_reason" | "finishReason" | "stop_reason" | "stopReason"))
+                && value.chars().take(64).all(|ch| ch.is_ascii_alphanumeric() || "_-.".contains(ch))
+        }).map(|value| value.chars().take(64).collect());
+        self.response_issue = Some(ResponseIssue::Protocol { field: Some(ResponseField { path, shape: shape.into(), value }) });
+        self
+    }
+
+    pub(crate) fn exchange(mut self) -> Self {
+        self.response_issue = Some(ResponseIssue::Exchange);
+        self
+    }
+
+    pub(crate) fn with_tool_name(mut self, name: &str) -> Self {
+        self.tool_name = crate::tool_disclosure::diagnostic_tool_name(name);
+        self
     }
 }
 
@@ -763,11 +814,16 @@ impl From<ExecutionError> for ModelFailure {
 }
 impl From<ModelFailure> for ExecutionError {
     fn from(error: ModelFailure) -> Self {
+        let mut details = serde_json::Map::new();
+        if let Some(id) = error.provider_request_id { details.insert("providerRequestId".into(), id.into()); }
+        if let Some(ResponseIssue::Protocol { field }) = error.response_issue {
+            details.insert("protocol".into(), serde_json::json!({ "field": field }));
+        }
         Self {
             code: error.code,
             message: error.message,
             tool_name: error.tool_name,
-            details: error.provider_request_id.map(|id| serde_json::json!({ "providerRequestId": id })),
+            details: (!details.is_empty()).then_some(Value::Object(details)),
         }
     }
 }
@@ -1870,10 +1926,16 @@ pub trait Persistence: Send + Sync + 'static {
         owner_generation: u64,
         record: &ExecutionRecord,
         _request: Option<&RequestSnapshot>,
-        _correction: Option<&ConversationItem>,
+        _feedback: ModelExchangeFeedback<'_>,
     ) -> Result<(), ExecutionError> {
         self.commit(run_id, owner_generation, record)
     }
+}
+
+#[derive(Default)]
+pub struct ModelExchangeFeedback<'a> {
+    pub correction: Option<&'a ConversationItem>,
+    pub rejected: &'a [ToolResult],
 }
 
 /// A committed ingress batch carries activation separately from content provenance.
@@ -2309,8 +2371,10 @@ impl<
             recovered_decision = None;
         }
         let mut steps = input.completed_model_steps;
-        let mut correction_used = false;
-        let mut correcting_request = false;
+        // A model that repeatedly produces only rejected calls makes no progress.
+        const MAX_REJECTED_RESPONSES: u8 = 3;
+        let mut rejected_responses = 0;
+        let mut rejection_limit = None;
         let mut interrupted_generation = false;
         macro_rules! finish {
             ($label:lifetime,$next:expr,$waiting:expr,$failure:expr $(,$rollback:expr)?)=>{{
@@ -2381,7 +2445,7 @@ impl<
                         .or(history_cursor);
                     history.extend(incoming.items);
                     if activating {
-                        correcting_request = false;
+                        rejected_responses = 0;
                         if let Some(committed_state) = &control_state {
                             // Active ingress invalidates an unexecuted decision, not the
                             // original durable action's completion or committed private state.
@@ -2901,14 +2965,6 @@ impl<
                         request_history.splice(prefix..prefix,
                             binding_context.iter().cloned().chain(deferred_roster.iter().cloned())
                                 .chain(goal.as_ref().and_then(|g| g.item.clone()).map(Arc::new)));
-                        if correcting_request {
-                            let id = format!("{}:tool-retry", binding.history_range.leaf_id.as_deref().unwrap_or(&input.run_id));
-                            request_history.push(Arc::new(ConversationItem {
-                                provenance: Provenance::EnvironmentFact { event_id: id.clone() },
-                                id, content: Content::Text { text: "Send the calls again.".into() },
-                                resource_activation: None, opaque: None,
-                            }));
-                        }
                         request_history
                     };
                     let request_history = project_request(&history, Some(&mut history_projection_reuse));
@@ -3050,7 +3106,7 @@ impl<
                             request_id: snapshot.view.request_id.clone(),
                         },
                         Some(&snapshot),
-                        None,
+                        ModelExchangeFeedback::default(),
                     ) {
                         Ok(()) => {
                             // The durable checkpoint and its in-memory continuation are consumed
@@ -3081,7 +3137,7 @@ impl<
                         }
                         Err(error) => return Err(error),
                     }
-                    let (items, deltas, usage, mut result) = self.generate(
+                    let (mut items, deltas, usage, mut result) = self.generate(
                         &input.run_id,
                         input.owner_generation,
                         &snapshot,
@@ -3096,24 +3152,14 @@ impl<
                     // A fully returned exchange remains completed even if suspension raced
                     // its publication. Partial output is interrupted, never silently replayed.
                     let interrupted = model_cancel.is_cancelled() && !cancelled && !(suspended && result.is_ok());
-                    let mut calls = Vec::new();
+                    let mut validated = ValidatedCalls::default();
                     if let Ok(reason) = result {
-                        let validation =
-                            validate_model_items(&items, &snapshot).and_then(|validated| {
-                                if (reason == FinishReason::ToolCalls) != !validated.is_empty() {
-                                    Err(ExecutionError::new(
-                                        "invalid_model_exchange",
-                                        "finish reason and complete tool calls disagree",
-                                    ))
-                                } else {
-                                    Ok(validated)
-                                }
-                            });
-                        match validation {
-                            Ok(validated) => calls = validated,
-                            Err(error) => {
-                                result = Err(error.into())
+                        match validate_model_items(&mut items, &snapshot, &deltas, reason) {
+                            Ok(batch) => {
+                                result = Ok(batch.finish_reason(reason));
+                                validated = batch;
                             }
+                            Err(failure) => result = Err(failure),
                         }
                     }
                     let outcome = if cancelled {
@@ -3127,19 +3173,30 @@ impl<
                     } else {
                         ModelOutcome::Interrupted
                     };
-                    let correction_text = if !stopping && !interrupted {
-                        result.as_ref().err().and_then(|failure| crate::tool_disclosure::correction(
-                            failure, &snapshot.view.binding.tools, snapshot.view.binding.direct_tools.as_deref(),
-                        ))
-                    } else { None };
-                    let correction_eligible = correction_text.is_some();
-                    let correction = correction_text.filter(|_| !correction_used).map(|text| {
+                    let mut correction = None;
+                    let rejected_exchange = !stopping && !interrupted
+                        && result.as_ref().err().is_some_and(|failure| failure.response_issue == Some(ResponseIssue::Exchange));
+                    if rejected_exchange {
+                        rejected_responses += 1;
+                        if rejected_responses < MAX_REJECTED_RESPONSES {
                             let id = format!("{}:tool-correction", snapshot.view.request_id);
-                            ConversationItem {
+                            correction = Some(ConversationItem {
                                 provenance: Provenance::EnvironmentFact { event_id: id.clone() },
-                                id, content: Content::Text { text }, resource_activation: None, opaque: None,
+                                id, content: Content::Text { text: exchange_feedback(result.as_ref().unwrap_err()) },
+                                resource_activation: None, opaque: None,
+                            });
+                        }
+                    } else if outcome == ModelOutcome::Completed {
+                        if !validated.rejected.is_empty() && validated.rejected.len() == validated.calls.len() {
+                            rejected_responses += 1;
+                            if rejected_responses >= MAX_REJECTED_RESPONSES {
+                                rejection_limit = validated.final_error().map(rejection_limit_error);
                             }
-                    });
+                        } else {
+                            rejected_responses = 0;
+                        }
+                    }
+                    let rejected = if outcome == ModelOutcome::Completed { validated.rejected.as_slice() } else { &[] };
                     self.persistence.commit_with_request(
                         &input.run_id,
                         input.owner_generation,
@@ -3157,7 +3214,7 @@ impl<
                             failure: result.as_ref().err().cloned(),
                         },
                         Some(&snapshot),
-                        correction.as_ref(),
+                        ModelExchangeFeedback { correction: correction.as_ref(), rejected },
                     )?;
                     if stopping {
                         continue 'agent;
@@ -3174,13 +3231,11 @@ impl<
                             if let Some(item) = correction {
                                 history_cursor = Some(item.id.clone());
                                 history.push(Arc::new(item));
-                                correction_used = true;
-                                correcting_request = true;
                                 policy_state = previous_policy_state;
                                 continue 'agent;
                             }
-                            if correction_eligible {
-                                finish!('agent, RunState::Failed, None, Some(failure.into()));
+                            if rejected_exchange {
+                                finish!('agent, RunState::Failed, None, Some(rejection_limit_error(failure.into())));
                             }
                             let decision = retry_policy.decide(&(&failure).into(), retries_used);
                             if decision.retry {
@@ -3203,10 +3258,9 @@ impl<
                                 Some(failure.into()))
                         }
                     };
-                    break (snapshot, items, calls, reason);
+                    recovered_results.extend(validated.rejected.into_iter().map(|result| (result.call_id.clone(), result)));
+                    break (snapshot, items, validated.calls, reason);
                     };
-                    correction_used = false;
-                    correcting_request = false;
                     let committed: Vec<_> = items
                         .iter()
                         .map(|item| model_history_item(&snapshot.view.request_id, item))
@@ -3268,6 +3322,9 @@ impl<
                             },
                             opaque: None,
                         }.into());
+                    }
+                    if let Some(error) = rejection_limit.take() {
+                        finish!('agent, RunState::Failed, None, Some(error));
                     }
                     state = RunState::Runnable;
                     self.commit(
@@ -3361,6 +3418,9 @@ impl<
         cached: &BTreeMap<String, ToolResult>,
         tools: Option<Arc<dyn ToolExecutor>>,
     ) -> Result<Vec<ToolResult>, ExecutionError> {
+        if let Some(results) = calls.iter().map(|call| cached.get(&call.call_id).cloned()).collect::<Option<Vec<_>>>() {
+            return Ok(results);
+        }
         let frozen = Arc::new(FrozenToolContext::for_model(
             snapshot,
             ToolOrigin::ModelStep { request_id: snapshot.view.request_id.clone() },
@@ -3601,82 +3661,151 @@ fn guarded<T>(
     })
 }
 
+#[derive(Debug, Default)]
+pub(crate) struct ValidatedCalls {
+    pub(crate) calls: Vec<ToolCall>,
+    pub(crate) rejected: Vec<ToolResult>,
+}
+
+impl ValidatedCalls {
+    fn finish_reason(&self, reason: FinishReason) -> FinishReason {
+        if reason == FinishReason::Stop && !self.calls.is_empty() {
+            FinishReason::ToolCalls
+        } else {
+            reason
+        }
+    }
+
+    pub(crate) fn require_admitted(self, reason: FinishReason) -> Result<FinishReason, ModelFailure> {
+        match self.rejected.iter().find_map(|result| result.completion.error()) {
+            Some(error) => Err(ModelFailure::from(error).decoding()),
+            None => Ok(self.finish_reason(reason)),
+        }
+    }
+
+    fn final_error(&self) -> Option<ExecutionError> {
+        self.rejected.last().and_then(|result| result.completion.error())
+    }
+}
+
+fn rejection_limit_error(error: ExecutionError) -> ExecutionError {
+    ExecutionError { code: "tool_call_rejection_limit".into(), ..error }
+}
+
+fn exchange_feedback(failure: &ModelFailure) -> String {
+    let call = failure.tool_name.as_ref().map_or(String::new(), |name| format!("Tool {name}. "));
+    format!("Your preceding response was not accepted. {call}{} No calls from that response ran. Send the corrected response.", failure.message)
+}
+
 pub(crate) fn validate_model_items(
-    items: &[ProviderItem],
+    items: &mut [ProviderItem],
     snapshot: &RequestSnapshot,
-) -> Result<Vec<ToolCall>, ExecutionError> {
-    // Model calls must use the schemas actually declared to this request. The full
-    // frozen capability cut is only for nested/gateway execution, never a direct-call bypass.
-    // Provider IDs must be unique within this response, not across independent requests.
+    events: &[ProviderEvent],
+    reason: FinishReason,
+) -> Result<ValidatedCalls, ModelFailure> {
+    if reason == FinishReason::ContentFilter {
+        if let Some(call) = items.iter().find_map(|item| match &item.content {
+            Content::ToolCall { call } => Some(call),
+            _ => None,
+        }) {
+            return Err(ModelFailure::new("invalid_model_exchange", "A filtered response contained tool calls.")
+                .with_tool_name(&call.name).decoding());
+        }
+    }
     let mut item_ids = BTreeSet::new();
     let mut call_ids = BTreeSet::new();
-    let mut calls = Vec::new();
+    let mut validated = ValidatedCalls::default();
+    let mut rejected: BTreeMap<_, _> = events.iter().filter_map(|event| match event {
+        ProviderEvent::ToolCallRejected { call_id, error } => Some((call_id.as_str(), error)),
+        _ => None,
+    }).collect();
     for item in items {
-        if item.id.is_empty() || !item_ids.insert(&item.id) {
-            if let Content::ToolCall { call } = &item.content {
-                return Err(crate::tool_disclosure::call_error(
-                    "invalid_tool_call", &call.name, "Tool item identity is empty or duplicated.",
-                ));
-            }
-            return Err(ExecutionError::new(
-                "invalid_provider_item",
-                "provider item identity is empty or duplicated",
-            ));
+        let name = match &item.content { Content::ToolCall { call } => &call.name, _ => "" };
+        if item.id.is_empty() || !item_ids.insert(item.id.clone()) {
+            return Err(ModelFailure::new("invalid_provider_item", "Response item IDs must be present and unique.")
+                .with_tool_name(name).exchange());
         }
         if item.opaque.as_ref().is_some_and(|opaque| {
             opaque.family != snapshot.view.binding.provider_family
                 || opaque.connection_identity != snapshot.view.binding.connection_identity
                 || opaque.connection_identity.is_empty()
         }) {
-            return Err(ExecutionError::new(
-                "provider_family_mismatch",
-                "provider original belongs to a different family",
-            ));
+            return Err(ModelFailure::new("provider_family_mismatch", "Provider original belongs to a different family.").decoding());
         }
-        match &item.content {
+        match &mut item.content {
             Content::ToolCall { call } => {
                 if call.call_id.is_empty() {
-                    return Err(crate::tool_disclosure::call_error(
-                        "invalid_tool_call",
-                        &call.name,
-                        "The tool call has no call ID.",
-                    ));
+                    call.call_id = crate::providers::mistral::derive_id(&format!("{}:{}", snapshot.view.request_id, item.id), 0);
                 }
-                if !call_ids.insert(&call.call_id) {
-                    return Err(crate::tool_disclosure::call_error(
-                        "duplicate_tool_call_id",
-                        &call.name,
-                        crate::tool_disclosure::tool_identity_diagnostic("duplicate_tool_call_id").unwrap(),
-                    ));
+                if !call_ids.insert(call.call_id.clone()) {
+                    return Err(ModelFailure::new("duplicate_tool_call_id",
+                        "Two calls have the same call ID. Give each call a distinct ID.").with_tool_name(&call.name).exchange());
                 }
-                let schema = crate::tool_disclosure::model_tool_for(&snapshot.view.binding.tools, snapshot.view.binding.direct_tools.as_deref(), &call.name)?;
-                if schema.version != call.schema_version {
-                    return Err(crate::tool_disclosure::call_error("stale_tool_schema", &call.name,
-                        "The tool call uses a different schema version from this request. Use the declared schema, or refresh the target reference with tool_describe before tool_invoke."));
+                let error = if let Some(error) = rejected.remove(call.call_id.as_str()) {
+                    Some(error.clone())
+                } else if !call.arguments.is_object() {
+                    let truncated = reason == FinishReason::Length && call.arguments.as_str().is_some_and(|text| {
+                        serde_json::from_str::<Value>(text).is_err_and(|error| error.is_eof())
+                    });
+                    let problem = if truncated {
+                        crate::tool_disclosure::call_error("incomplete_tool_call", &call.name,
+                            "The output limit cut off this call. Split large inputs into smaller calls.")
+                    } else {
+                        let shape = match &call.arguments {
+                            Value::Null => "null or missing",
+                            Value::Bool(_) => "a boolean",
+                            Value::Number(_) => "a number",
+                            Value::String(_) => "text that did not decode to an object",
+                            Value::Array(_) => "an array",
+                            Value::Object(_) => unreachable!(),
+                        };
+                        crate::tool_disclosure::call_error("invalid_tool_arguments", &call.name,
+                            &format!("The arguments field contained {shape}. Send one JSON object matching the function's parameters."))
+                    };
+                    Some(problem)
+                } else if snapshot.view.binding.tools.is_empty() {
+                    Some(crate::tool_disclosure::call_error("unexpected_tool_call", &call.name,
+                        "This request has no tools. Reply in text without a function call."))
+                } else {
+                    match crate::tool_disclosure::model_tool_for(
+                        &snapshot.view.binding.tools, snapshot.view.binding.direct_tools.as_deref(), &call.name,
+                    ) {
+                        Ok(schema) if call.schema_version.is_empty() || schema.version == call.schema_version => {
+                            call.schema_version = schema.version.clone();
+                            None
+                        }
+                        Ok(_) => Some(crate::tool_disclosure::call_error(
+                            "stale_tool_schema", &call.name, "Use the current parameters from the tool list for this request.")),
+                        Err(error) => Some(error),
+                    }
+                };
+                if let Some(error) = error {
+                    call.schema_version.clear();
+                    validated.rejected.push(ToolResult {
+                        request_id: snapshot.view.request_id.clone(),
+                        call_id: call.call_id.clone(),
+                        completion: ToolCompletion::not_dispatched(error),
+                    });
                 }
-                if !call.arguments.is_object() {
-                    return Err(crate::tool_disclosure::call_error(
-                        "invalid_tool_arguments", &call.name, "Tool arguments must be a JSON object.",
-                    ));
-                }
-                calls.push(call.clone());
+                validated.calls.push(call.clone());
             }
-            Content::ToolResult { .. } => {
-                return Err(ExecutionError::new(
-                    "invalid_provider_item",
-                    "a model cannot author a tool result",
-                ));
-            }
-            Content::ProviderOnly if item.opaque.is_none() => {
-                return Err(ExecutionError::new(
-                    "invalid_provider_item",
-                    "provider-only item lacks its original",
-                ));
-            }
+            Content::ToolResult { .. } => return Err(ModelFailure::new(
+                "invalid_provider_item", "The model cannot author a tool result. Send a tool call and wait for its result.").exchange()),
+            Content::ProviderOnly if item.opaque.is_none() => return Err(ModelFailure::new(
+                "invalid_provider_item", "Provider-only item lacks its original.").decoding()),
             _ => {}
         }
     }
-    Ok(calls)
+    if !rejected.is_empty() || (reason == FinishReason::ToolCalls && validated.calls.is_empty()) {
+        let failure = ModelFailure::new("invalid_model_exchange", if rejected.is_empty() {
+            "The response did not include a complete tool call. Include the function name and one JSON object as arguments."
+        } else {
+            "A rejected call could not be paired with the response. Send each call with a distinct ID, function name, and one JSON object as arguments."
+        });
+        let failure = validated.calls.last().map_or(failure.clone(), |call| failure.with_tool_name(&call.name));
+        return Err(failure.exchange());
+    }
+    Ok(validated)
 }
 
 fn normalize_completion(
@@ -3855,6 +3984,10 @@ pub(crate) fn generate_model<P: Persistence + ?Sized, M: ModelProvider + ?Sized>
                 }
                 match &event {
                     ProviderEvent::ItemCompleted { item } => items.push(item.clone()),
+                    ProviderEvent::ToolCallRejected { .. } => {
+                        deltas.push(event);
+                        return Ok(());
+                    }
                     ProviderEvent::Usage { receipt } => usage = receipt.clone(),
                     ProviderEvent::TextDelta { .. } | ProviderEvent::ReasoningDelta { .. } | ProviderEvent::ToolArgumentsDelta { .. } | ProviderEvent::ToolCallStarted { .. } => {
                         deltas.push(event.clone())

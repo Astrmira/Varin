@@ -69,9 +69,11 @@ fn safe_run_failure(failure: &ExecutionError) -> ExecutionError {
     let code = failure.code.as_str();
     let tool_diagnostic = crate::tool_disclosure::tool_identity_diagnostic(code);
     let diagnostic = tool_diagnostic.or_else(|| response_id_diagnostic(code));
+    let protocol = failure.details.as_ref().and_then(|details| details.get("protocol"));
     let (code, message) = match code {
         _ if let Some(message) = diagnostic => (code, message),
         _ if code.strip_prefix("http_").and_then(|status| status.parse::<u16>().ok()).is_some_and(|status| (400..=599).contains(&status)) => (code, failure.message.as_str()),
+        "tool_call_rejection_limit" => (code, failure.message.as_str()),
         "context_candidate_capacity" => ("context_candidate_capacity", "The context summary and retained history do not fit the selected model's context budget. The original history remains unchanged."),
         "context_capacity" => ("context_capacity", "The context budget could not be prepared for the next model request."),
         "context_background_disabled" => ("context_background_disabled", "The selected context strategy requested background preparation while it is disabled."),
@@ -95,20 +97,25 @@ fn safe_run_failure(failure: &ExecutionError) -> ExecutionError {
         "invalid_model_configuration" | "invalid_context_capacity" | "invalid_endpoint" | "credential_in_endpoint" | "model_adapter_registry" | "model_adapter_selection_changed" | "connection_identity" => (failure.code.as_str(), "The selected model connection could not be prepared. Check its endpoint, protocol and context settings."),
         "context_compile" | "context_content" | "context_execution" | "context_worker_panicked" | "compaction_no_model" | "compaction_tools" => (failure.code.as_str(), "Context assembly or compaction failed before a usable continuation was available. The original history remains available."),
         "catalog_input" | "catalog_input_content" | "catalog_commit" => (failure.code.as_str(), "The runtime could not read or commit the conversation's execution data."),
+        _ if protocol.is_some() => (code, "The model response did not match the selected API protocol."),
         _ => ("execution_failed", "Run execution failed."),
     };
-    let tool_name = (tool_diagnostic.is_some() || matches!(code, "tool_not_declared" | "unknown_tool_schema" | "stale_tool_schema" | "invalid_tool_call" | "invalid_tool_arguments" | "provider_tool_rejected"))
+    let tool_name = (tool_diagnostic.is_some() || matches!(code, "tool_call_rejection_limit" | "tool_not_declared" | "unknown_tool_schema" | "stale_tool_schema" | "invalid_tool_call" | "invalid_tool_arguments" | "provider_tool_rejected"))
         .then(|| failure.tool_name.as_deref().and_then(crate::tool_disclosure::diagnostic_tool_name)).flatten();
     let message = if tool_diagnostic.is_some() {
         format!("{message} No tools from this response were executed.")
     } else {
         message.into()
     };
+    let mut details = serde_json::Map::new();
+    if let Some(id) = provider_request_id(failure) { details.insert("providerRequestId".into(), id.into()); }
+    if let Some(protocol) = protocol { details.insert("protocol".into(), protocol.clone()); }
     ExecutionError {
         code: code.into(),
-        message: tool_name.as_ref().map(|name| format!("Tool `{name}`: {message}")).unwrap_or(message),
+        message: if code == "tool_call_rejection_limit" { message }
+            else { tool_name.as_ref().map(|name| format!("Tool `{name}`: {message}")).unwrap_or(message) },
         tool_name,
-        details: provider_request_id(failure).map(|id| json!({ "providerRequestId": id })),
+        details: (!details.is_empty()).then_some(Value::Object(details)),
     }
 }
 
@@ -126,9 +133,10 @@ pub(super) fn read_run_failure(database: &Connection, run: &Run) -> Result<Optio
         [&run.id], |row| Ok((read_number(row, 0)?, row.get(1)?)),
     ).optional()?;
     failure.map(|(cursor, data)| {
-        let failure = safe_run_failure(&serde_json::from_str::<ExecutionError>(&data)?);
+        let failure = serde_json::from_str::<ExecutionError>(&data)?;
+        let protocol = failure.details.as_ref().and_then(|details| details.get("protocol")).cloned();
         Ok(RunFailure { run_id: run.id.clone(), cursor, provider_request_id: provider_request_id(&failure),
-            code: failure.code, message: failure.message, tool_name: failure.tool_name })
+            code: failure.code, message: failure.message, tool_name: failure.tool_name, protocol })
     }).transpose()
 }
 
@@ -192,7 +200,7 @@ impl Persistence for Mutex<Catalog> {
             .map_err(policy_error)?;
         let projected_record = preparation.projected_record.take();
         let prepared = preparation
-            .write_projected(&record, projected_record.as_ref(), None, None)
+            .write_projected(&record, projected_record.as_ref(), None, ModelExchangeFeedback::default())
             .map_err(policy_error)?;
         let submitted = prepared.completion.clone();
         // Domain owners can publish their raw acceptance before the tool bridge adds its
@@ -830,7 +838,7 @@ impl Persistence for Mutex<Catalog> {
         epoch: u64,
         record: &ExecutionRecord,
     ) -> std::result::Result<(), ExecutionError> {
-        self.commit_with_request(run_id, epoch, record, None, None)
+        self.commit_with_request(run_id, epoch, record, None, ModelExchangeFeedback::default())
     }
 
     fn commit_with_request(
@@ -839,7 +847,7 @@ impl Persistence for Mutex<Catalog> {
         epoch: u64,
         record: &ExecutionRecord,
         live_request: Option<&RequestSnapshot>,
-        correction: Option<&ConversationItem>,
+        feedback: ModelExchangeFeedback<'_>,
     ) -> std::result::Result<(), ExecutionError> {
         if let Some(request) = live_request {
             let request_id = match record {
@@ -861,7 +869,7 @@ impl Persistence for Mutex<Catalog> {
         // Hashing, body serialization and durable object I/O belong to the executing worker.
         // The publication lease keeps these objects alive until their metadata commits.
         let prepared = preparation
-            .and_then(|preparation| preparation.write_with_request(record, live_request, correction));
+            .and_then(|preparation| preparation.write_with_request(record, live_request, feedback));
         let result = prepared.and_then(|prepared| {
             self
                 .lock()
@@ -1081,17 +1089,17 @@ pub(super) struct PreparedExecutionBodies {
 }
 impl ExecutionBodyPreparation {
     pub(super) fn write(self, record: &ExecutionRecord) -> Result<PreparedExecutionBodies> {
-        self.write_with_request(record, None, None)
+        self.write_with_request(record, None, ModelExchangeFeedback::default())
     }
 
     fn write_with_request(
         mut self,
         record: &ExecutionRecord,
         live_request: Option<&RequestSnapshot>,
-        correction: Option<&ConversationItem>,
+        feedback: ModelExchangeFeedback<'_>,
     ) -> Result<PreparedExecutionBodies> {
         let projected_record = self.projected_record.take();
-        self.write_projected(record, projected_record.as_ref(), live_request, correction)
+        self.write_projected(record, projected_record.as_ref(), live_request, feedback)
     }
 
     fn write_projected(
@@ -1099,7 +1107,7 @@ impl ExecutionBodyPreparation {
         record: &ExecutionRecord,
         projected_record: Option<&ExecutionRecord>,
         live_request: Option<&RequestSnapshot>,
-        correction: Option<&ConversationItem>,
+        feedback: ModelExchangeFeedback<'_>,
     ) -> Result<PreparedExecutionBodies> {
         // Executor evidence belongs to the original output. Model-facing attachment
         // references are a projection and must never change that output's identity.
@@ -1241,7 +1249,7 @@ impl ExecutionBodyPreparation {
                 self.content.save_conversation(&item, &provider)?,
             );
         }
-        let correction_history_id = if let Some(item) = correction {
+        let correction_history_id = if let Some(item) = feedback.correction {
             if driver_request || !matches!(record, ExecutionRecord::ModelFinished {
                 outcome: ModelOutcome::Failed | ModelOutcome::Interrupted, ..
             }) {
@@ -1271,6 +1279,9 @@ impl ExecutionBodyPreparation {
             ExecutionRecord::ToolBatchCommitted { results, .. } => results,
             _ => &[],
         };
+        for result in feedback.rejected {
+            receipts.insert(result.call_id.clone(), ToolReceiptMetadata::write(&self.content, result)?);
+        }
         for result in tool_results {
             let receipt = ToolReceiptMetadata::write(&self.content, result)?;
             let body = match &result.completion {
@@ -1864,7 +1875,7 @@ impl Catalog {
                         )?;
                         if let Content::ToolCall { call } = &item.content {
                             tx.execute(
-                                "INSERT INTO tool_calls(request_id,call_id,body) VALUES(?1,?2,?3)",
+                                "INSERT INTO tool_calls(request_id,call_id,body,receipt) VALUES(?1,?2,?3,?4)",
                                 params![
                                     request_id,
                                     call.call_id,
@@ -1872,7 +1883,8 @@ impl Catalog {
                                         || RuntimeError::Invalid(
                                             "prepared call identity missing".into()
                                         )
-                                    )?)?
+                                    )?)?,
+                                    prepared_receipts.get(&call.call_id).map(encode).transpose()?,
                                 ],
                             )?;
                         }
@@ -1921,7 +1933,7 @@ impl Catalog {
                         encode(intent.call())?
                     }
                     ToolOrigin::ModelStep { request_id } => tx.query_row(
-                        "SELECT body FROM tool_calls WHERE request_id=?1 AND call_id=?2",
+                        "SELECT body FROM tool_calls WHERE request_id=?1 AND call_id=?2 AND receipt IS NULL",
                         params![request_id, tool.call.call_id],
                         |row| row.get::<_, String>(0),
                     )?,

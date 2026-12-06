@@ -121,6 +121,7 @@ pub struct HttpRequest<'a> {
     pub body: &'a RequestBody,
 }
 pub trait HttpTransport: Send + Sync {
+    /// The receiver returns `true` when its protocol has completed.
     fn stream(
         &self,
         request: HttpRequest<'_>,
@@ -334,7 +335,7 @@ impl ReqwestTransport {
                     None => format!("Model endpoint rejected the request (HTTP {status})."),
                 };
                 for credential in credentials { message = message.replace(&credential, "[redacted]"); }
-                return Err(ModelFailure { tool_name: None, code: format!("http_{status}"), message, retry_after_ms, transport_cause: None, provider_request_id: request_id });
+                return Err(ModelFailure { response_issue: None, tool_name: None, code: format!("http_{status}"), message, retry_after_ms, transport_cause: None, provider_request_id: request_id });
             }
             if !response.headers().get("content-type").and_then(|v|v.to_str().ok())
                 .is_some_and(|v| v.split(';').next().is_some_and(|t|t.trim().eq_ignore_ascii_case(content_type))) {
@@ -486,13 +487,13 @@ impl Connection {
                 }
                 decoder.push(bytes, &mut |data| {
                     if data == "[DONE]" {
-                        return event(None);
+                        return event(None).map_err(ModelFailure::decoding);
                     }
                     let value = serde_json::from_str(data).map_err(|_| {
-                        failure("invalid_event_json", "model SSE data is not valid JSON")
+                        failure("invalid_event_json", "model SSE data is not valid JSON").decoding()
                     })?;
-                    event(Some(value))
-                })
+                    event(Some(value)).map_err(ModelFailure::decoding)
+                }).map_err(ModelFailure::decoding)
             },
         )?;
         Ok(())
@@ -508,26 +509,46 @@ pub(super) fn emit_event(
     emit(event).map_err(ModelFailure::from)
 }
 pub(super) fn required<'a>(v: &'a Value, key: &str) -> Result<&'a str, ModelFailure> {
-    v.get(key)
-        .and_then(Value::as_str)
-        .filter(|s| !s.is_empty())
+    identifier(v.get(key))
         .ok_or_else(|| {
             failure(
                 "invalid_provider_event",
                 "provider event lacks a required string",
-            )
+            ).at_field(format!("$.{key}"), v.get(key))
         })
 }
-pub(super) fn schema_version(view: &RequestView, name: &str) -> Result<String, ModelFailure> {
-    // Auxiliary outputs are evidence, never executable calls. Retain an offending call and
-    // its provider original even though no schema was offered. The empty version explicitly
-    // means unadmitted; the policy-model owner rejects every call before result publication.
-    // Ordinary calls resolve only registered model functions. Disclosure never adds a function.
-    if matches!(view.origin, RequestOrigin::PolicyModelJob { .. } | RequestOrigin::McpSampling { .. } | RequestOrigin::AuxiliaryInference { .. }) {
-        return Ok(String::new());
-    }
-    crate::tool_disclosure::model_tool_for(&view.binding.tools, view.binding.direct_tools.as_deref(), name)
-        .map(|tool| tool.version.clone()).map_err(ModelFailure::from)
+
+pub(super) fn present(value: Option<&Value>) -> Option<&Value> {
+    value.filter(|value| !value.is_null())
+}
+
+pub(super) fn identifier(value: Option<&Value>) -> Option<&str> {
+    value.and_then(Value::as_str).filter(|value| !value.is_empty())
+}
+
+pub(super) fn call_id(value: Option<&Value>, identity: &str) -> String {
+    identifier(value).map(str::to_owned).unwrap_or_else(|| mistral::derive_id(identity, 0))
+}
+
+pub(super) fn object_arguments(arguments: &Value) -> Value {
+    if arguments.is_object() { arguments.clone() } else { serde_json::json!({}) }
+}
+
+pub(super) fn arguments_text(arguments: &Value) -> String {
+    arguments.as_str().map(str::to_owned).unwrap_or_else(|| arguments.to_string())
+}
+
+pub(super) fn json_arguments(raw: &str) -> Value {
+    serde_json::from_str(raw).unwrap_or_else(|_| Value::String(raw.into()))
+}
+
+pub(super) fn reject_call(
+    emit: &mut dyn FnMut(ProviderEvent) -> Result<(), ExecutionError>,
+    id: &str, name: &str, code: &str, message: &str,
+) -> Result<(), ModelFailure> {
+    emit_event(emit, ProviderEvent::ToolCallRejected {
+        call_id: id.into(), error: crate::tool_disclosure::call_error(code, name, message),
+    })
 }
 pub(super) fn opaque(view: &RequestView, value: Value) -> Option<OpaqueProviderItem> {
     Some(OpaqueProviderItem {
@@ -587,7 +608,7 @@ fn tool_rejection(error: &Value) -> Option<ModelFailure> {
         });
     Some(ModelFailure {
         tool_name,
-        ..failure("provider_tool_rejected", "The model service rejected the generated tool call.")
+        ..failure("provider_tool_rejected", "The model service rejected the generated tool call. Use a function from the current tool list with one JSON object as arguments.").exchange()
     })
 }
 

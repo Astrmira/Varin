@@ -2,6 +2,108 @@
 use super::*;
 
 #[test]
+fn chat_done_returns_before_the_server_closes_the_body() {
+    use std::io::{Read, Write};
+    let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let endpoint = format!("http://{}/model", listener.local_addr().unwrap());
+    let (release, hold_open) = std::sync::mpsc::channel();
+    let server = std::thread::spawn(move || {
+        let (mut socket, _) = listener.accept().unwrap();
+        assert!(socket.read(&mut [0; 8192]).unwrap() > 0);
+        let frames = concat!(
+            "data: {\"id\":\"response\",\"choices\":[{\"index\":0,\"delta\":{\"content\":\"Done.\"},\"finish_reason\":\"stop\"}]}\n\n",
+            "data: [DONE]\n\n",
+            "data: unexpected trailer\n\n",
+        );
+        write!(socket, "HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nTransfer-Encoding: chunked\r\n\r\n{:x}\r\n{frames}\r\n", frames.len()).unwrap();
+        // Deliberately omit the HTTP terminator until generation has returned.
+        hold_open.recv().unwrap();
+    });
+    let provider = chat::ChatProvider::new(Connection::new(
+        endpoint, Arc::new(Credentials(AtomicUsize::new(0))),
+        Arc::new(ReqwestTransport::new(|| reqwest::Client::builder().no_proxy().read_timeout(std::time::Duration::from_secs(2)))),
+    ));
+    let (result, events) = generate(&provider, chat::FAMILY);
+    release.send(()).unwrap();
+    server.join().unwrap();
+    assert_eq!(result.unwrap(), FinishReason::Stop);
+    assert!(events.iter().any(|event| matches!(event, ProviderEvent::ItemCompleted { item }
+        if matches!(&item.content, Content::Text { text } if text == "Done."))));
+}
+
+#[test]
+fn chat_sparse_chunks_and_truncated_calls_share_one_exchange() {
+    let provider = chat::ChatProvider::new(chat_connection(vec![
+        json!({"id":"response", "choices":[{"index":0,"delta":{"role":null,"content":"Kept.","tool_calls":null}}]}),
+        json!({"id":"response", "choices":[{"index":0,"delta":{"role":"","tool_calls":[
+            {"index":0,"type":null,"id":"","function":{"name":"read","arguments":null}},
+            {"index":1,"type":"custom","function":{"name":"read","arguments":"{}"}},
+            {"index":2,"type":"function","id":"partial","function":{"name":"read","arguments":"{\"path\":"}}
+        ]}}]}),
+        json!({"id":"response", "choices":[{"index":0,"finish_reason":"length","delta":{"tool_calls":[
+            {"index":0,"type":"","id":"from-provider","function":{"arguments":"{}"}}
+        ]}}]}),
+    ], true));
+    let (finish, events) = generate(&provider, chat::FAMILY);
+    let reason = finish.unwrap();
+    assert_eq!(reason, FinishReason::Length);
+    let request = view(chat::FAMILY);
+    let snapshot = RequestSnapshot { serialized: provider.serialize(&request, None).unwrap(), view: request };
+    let mut items = events.iter().filter_map(|event| match event {
+        ProviderEvent::ItemCompleted { item } => Some(item.clone()),
+        _ => None,
+    }).collect::<Vec<_>>();
+    let batch = crate::execution::validate_model_items(&mut items, &snapshot, &events, reason).unwrap();
+    assert_eq!(batch.calls.len(), 3);
+    assert_eq!(batch.calls[0].call_id, "from-provider");
+    assert!(!batch.calls[0].schema_version.is_empty());
+    assert_eq!(batch.rejected[0].completion.error().unwrap().code, "unsupported_tool_type");
+    assert_eq!(batch.rejected[1].completion.error().unwrap().code, "incomplete_tool_call");
+    let mut replay = snapshot.view.clone();
+    replay.history.extend(items.iter().map(|item| crate::execution::model_history_item(&snapshot.view.request_id, item).into()));
+    let messages = provider.serialize(&replay, None).unwrap().to_value()["messages"].clone();
+    let assistant = messages.as_array().unwrap().last().unwrap();
+    assert_eq!(assistant["content"], "Kept.");
+    assert_eq!(assistant["tool_calls"][2]["function"]["arguments"], "{\"path\":");
+
+    let other = anthropic::AnthropicProvider::new(connection(vec![], 1), 100);
+    replay.binding.provider_family = anthropic::FAMILY.into();
+    replay.history.extend(batch.calls.iter().map(|call| {
+        let result = batch.rejected.iter().find(|result| result.call_id == call.call_id).cloned().unwrap_or_else(|| ToolResult {
+            request_id: snapshot.view.request_id.clone(), call_id: call.call_id.clone(),
+            completion: ToolCompletion::Result { outcome: crate::Outcome::Succeeded,
+                effect: crate::Effect::None, content: json!({}).into() },
+        });
+        Arc::new(ConversationItem {
+            id: format!("result-{}", result.call_id), opaque: None, resource_activation: None,
+            provenance: Provenance::ToolData { call_id: result.call_id.clone() }, content: Content::ToolResult { result },
+        })
+    }));
+    let wire = other.serialize(&replay, None).unwrap().to_value();
+    let messages = wire["messages"].as_array().unwrap();
+    let assistant = &messages[messages.len()-2]["content"];
+    let partial = assistant.as_array().unwrap().iter().find(|block| block["id"] == "partial").unwrap();
+    assert_eq!(partial["input"], json!({}));
+    let results = messages.last().unwrap()["content"].as_array().unwrap();
+    let partial = results.iter().find(|block| block["tool_use_id"] == "partial").unwrap();
+    let outcome: Value = serde_json::from_str(partial["content"][0]["text"].as_str().unwrap()).unwrap();
+    assert_eq!(outcome["error"]["details"]["argumentPreview"], "{\"path\":");
+
+    let (other, _) = bedrock_fixture(Vec::new());
+    replay.binding.provider_family = bedrock::FAMILY.into();
+    let wire = other.serialize(&replay, None).unwrap().to_value();
+    let messages = wire["messages"].as_array().unwrap();
+    let assistant = messages[messages.len()-2]["content"].as_array().unwrap();
+    let partial = assistant.iter().find(|block| block["toolUse"]["toolUseId"] == "partial").unwrap();
+    assert_eq!(partial["toolUse"]["input"], json!({}));
+    let results = messages.last().unwrap()["content"].as_array().unwrap();
+    let partial = results.iter().find(|block| block["toolResult"]["toolUseId"] == "partial").unwrap();
+    let outcome: Value = serde_json::from_str(partial["toolResult"]["content"][0]["text"].as_str().unwrap()).unwrap();
+    assert_eq!(outcome["error"]["details"]["argumentPreview"], "{\"path\":");
+    assert!(batch.rejected[1].completion.error().unwrap().details.is_none());
+}
+
+#[test]
 fn google_default_finish_is_nonterminal_for_both_families() {
     for family in [google::FAMILY, google::VERTEX_FAMILY] {
         for sentinel in ["", "FINISH_REASON_UNSPECIFIED"] {
@@ -57,13 +159,14 @@ fn bedrock_message_stop_does_not_complete_an_open_tool_block() {
     assert_eq!(removed, 1);
     let (provider, _) = bedrock_fixture(bytes.clone());
     let (result, events) = generate(&provider, bedrock::FAMILY);
-    assert_eq!(result.unwrap_err().code, "incomplete_tool_call");
+    assert_eq!(result.unwrap(), FinishReason::ToolCalls);
+    assert!(events.iter().any(|e| matches!(e, ProviderEvent::ToolCallRejected { error, .. } if error.code == "incomplete_tool_call")));
     assert!(events.iter().any(|e| matches!(e, ProviderEvent::Usage { receipt }
         if receipt.measurement == UsageMeasurement::Actual
             && receipt.input_tokens == Some(10) && receipt.output_tokens == Some(4)
             && receipt.raw.as_ref() == Some(&json!({"inputTokens":10,"outputTokens":4,"cacheReadInputTokens":2})))));
     assert!(events.iter().any(|e| matches!(e, ProviderEvent::ToolArgumentsDelta { .. })));
-    assert!(!events.iter().any(|e| matches!(e, ProviderEvent::ItemCompleted { item } if matches!(item.content, Content::ToolCall { .. }))));
+    assert!(events.iter().any(|e| matches!(e, ProviderEvent::ItemCompleted { item } if matches!(&item.content, Content::ToolCall { call } if call.schema_version.is_empty()))));
 
     // Deferring the semantic failure must not mask transport/framing errors or
     // permit another message after the valid terminal event.
@@ -126,16 +229,22 @@ fn pi_missing_usage_is_not_an_actual_measurement() {
 fn pi_rejects_reopened_indices_duplicate_calls_and_wrong_end_type() {
     let mut wrong_type = pi_call_end(0, "call");
     wrong_type["toolCall"]["type"] = json!("text");
-    for body in [
-        vec![pi_call_start(0, "call"), pi_call_end(0, "call"), pi_call_start(0, "other")],
-        vec![pi_call_start(0, "call"), pi_call_end(0, "call"), pi_call_start(1, "call")],
-        vec![pi_call_start(0, "call"), pi_call_start(1, "call")],
-        vec![pi_call_start(0, "call"), wrong_type],
+    for (body, expected) in [
+        (vec![pi_call_start(0, "call"), pi_call_end(0, "call"), pi_call_start(0, "other")], Some("invalid_pi_messages_event")),
+        (vec![pi_call_start(0, "call"), pi_call_end(0, "call"), pi_call_start(1, "call")], Some("duplicate_tool_call_id")),
+        (vec![pi_call_start(0, "call"), pi_call_start(1, "call")], Some("duplicate_tool_call_id")),
+        (vec![pi_call_start(0, "call"), wrong_type], None),
     ] {
         let mut input = vec![json!({"type":"start"})];
         input.extend(body);
         input.push(json!({"type":"done","reason":"toolUse"}));
-        let (result, _) = generate(&pi_provider(input), pi_messages::FAMILY);
-        assert_eq!(result.unwrap_err().code, "invalid_pi_messages_event");
+        let (result, events) = generate(&pi_provider(input), pi_messages::FAMILY);
+        if let Some(code) = expected {
+            assert_eq!(result.unwrap_err().code, code);
+        } else {
+            assert_eq!(result.unwrap(), FinishReason::ToolCalls);
+            assert!(events.iter().any(|event| matches!(event, ProviderEvent::ToolCallRejected { error, .. }
+                if error.code == "unsupported_tool_type")));
+        }
     }
 }

@@ -159,7 +159,7 @@ impl ModelProvider for PiMessagesProvider {
                     }
                     match &item.content {
                         Content::Text { text } | Content::ReasoningSummary { text } => blocks.push(json!({"type":"text","text":text})),
-                        Content::ToolCall { call } => blocks.push(json!({"type":"toolCall","id":call.call_id,"name":call.name,"arguments":call.arguments})),
+                        Content::ToolCall { call } => blocks.push(json!({"type":"toolCall","id":call.call_id,"name":call.name,"arguments":object_arguments(&call.arguments)})),
                         Content::ToolResult { result } => {
                             let call = result_calls[&(Arc::as_ptr(item) as usize)];
                             let Content::ToolCall { call } = &call.item.content else { unreachable!() };
@@ -215,24 +215,57 @@ impl ModelProvider for PiMessagesProvider {
             let kind=required(&event,"type")?;
             if kind=="start" {if started{return Err(invalid());}started=true;return Ok(false);}
             if kind=="error"||kind=="done" {
-                if kind=="done" && (!started||!blocks.is_empty()){return Err(invalid());}
+                if kind=="done" && !started {return Err(invalid());}
                 let usage=&event["usage"];
                 emit_event(emit,ProviderEvent::Usage{receipt:UsageReceipt{measurement:if usage.is_object(){UsageMeasurement::Actual}else{UsageMeasurement::Missing},input_tokens:usage["input"].as_u64(),output_tokens:usage["output"].as_u64(),cached_input_tokens:usage["cacheRead"].as_u64(),cache_write_tokens:usage["cacheWrite"].as_u64(),raw:Some(json!({"usage":usage,"responseId":event.get("responseId"),"responseModel":event.get("responseModel"),"providerThinkingLevel":event.get("providerThinkingLevel"),"rewrite":event.get("rewrite")})),..Default::default()}})?;
                 if kind=="error" {return Err(failure(if event["reason"]=="aborted"{"cancelled"}else{"pi_messages_error"},"pi-messages generation failed"));}
-                finish=Some(match required(&event,"reason")?{"stop"=>FinishReason::Stop,"length"=>FinishReason::Length,"toolUse"=>FinishReason::ToolCalls,_=>return Err(invalid())});return Ok(true);
+                let reason = match required(&event, "reason")? {
+                    "stop" => FinishReason::Stop,
+                    "length" => FinishReason::Length,
+                    "toolUse" => FinishReason::ToolCalls,
+                    _ => return Err(invalid().at_field("$.reason", event.get("reason"))),
+                };
+                for (index, block) in std::mem::take(&mut blocks) {
+                    if block["type"] != "toolCall" { return Err(invalid()); }
+                    let id = required(&block, "id")?;
+                    let name = required(&block, "name")?;
+                    let message = if reason == FinishReason::Length {
+                        "The output limit cut off this call. Split large inputs into smaller calls."
+                    } else { "Finish the tool block before ending the response." };
+                    reject_call(emit, id, name, "incomplete_tool_call", message)?;
+                    emit_event(emit, ProviderEvent::ItemCompleted { item: ProviderItem {
+                        id: format!("pi-{index}"), opaque: opaque(&request.view, json!({"model":request.view.binding.model,"block":block})),
+                        content: Content::ToolCall { call: ToolCall {
+                            call_id: id.into(), name: name.into(), schema_version: String::new(), arguments: Value::Null,
+                        }},
+                    }})?;
+                }
+                finish = Some(reason);
+                return Ok(true);
             }
             if !started{return Err(invalid());}
             let index=event["contentIndex"].as_u64().ok_or_else(invalid)?;
             match kind {
                 "text_start"|"thinking_start"|"toolcall_start"=>{
-                    let block=match kind {"text_start"=>json!({"type":"text","text":""}),"thinking_start"=>json!({"type":"thinking","thinking":""}),_=>json!({"type":"toolCall","id":required(&event,"id")?,"name":required(&event,"toolName")?,"arguments":{}})};
-                    if !seen_indices.insert(index){return Err(invalid());}
-                    if kind=="toolcall_start" {
-                        let call_id=required(&block,"id")?;
-                        let name=required(&block,"name")?;
-                        if !tool_ids.insert(call_id.to_owned()){return Err(invalid());}
-                        emit_event(emit,ProviderEvent::ToolCallStarted{call_id:call_id.into(),name:name.into(),request_id:request.view.request_id.clone()})?;
-                    }
+                    if !seen_indices.insert(index) { return Err(invalid()); }
+                    let block = match kind {
+                        "text_start" => json!({"type":"text","text":""}),
+                        "thinking_start" => json!({"type":"thinking","thinking":""}),
+                        _ => {
+                            let id = call_id(event.get("id"), &format!("{}:{index}", request.view.request_id));
+                            let name = identifier(event.get("toolName")).unwrap_or("invalid_tool_call");
+                            if !tool_ids.insert(id.clone()) {
+                                return Err(failure("duplicate_tool_call_id", "Two calls have the same call ID. Give each call a distinct ID.").with_tool_name(name).exchange());
+                            }
+                            if identifier(event.get("toolName")).is_none() {
+                                reject_call(emit, &id, name, "invalid_tool_call", "Give the function a name from the current tool list.")?;
+                            }
+                            emit_event(emit, ProviderEvent::ToolCallStarted {
+                                call_id: id.clone(), name: name.into(), request_id: request.view.request_id.clone(),
+                            })?;
+                            json!({"type":"toolCall","id":id,"name":name,"arguments":{}})
+                        }
+                    };
                     blocks.insert(index,block);
                 },
                 "text_delta"|"thinking_delta"|"toolcall_delta"=>{
@@ -243,9 +276,22 @@ impl ModelProvider for PiMessagesProvider {
                 "text_end"|"thinking_end"|"toolcall_end"=>{
                     let mut block=blocks.remove(&index).ok_or_else(invalid)?;
                     let content=if kind=="toolcall_end" {
-                        let tool=&event["toolCall"];if block["type"]!="toolCall"||tool["type"]!="toolCall"||tool["id"]!=block["id"]||tool["name"]!=block["name"]||!tool["arguments"].is_object(){return Err(invalid());}
-                        block=tool.clone();Content::ToolCall{call:ToolCall{call_id:required(tool,"id")?.into(),name:required(tool,"name")?.into(),arguments:tool["arguments"].clone(),schema_version:schema_version(&request.view,required(tool,"name")?)?}}
-                    }else {let field=if kind=="text_end"{"text"}else{"thinking"};if block["type"]!=field{return Err(invalid());}let text=event["content"].as_str().ok_or_else(invalid)?.to_owned();block[field]=json!(text);if let Some(signature)=event.get("contentSignature"){block[if field=="text"{"textSignature"}else{"thinkingSignature"}]=signature.clone();}if let Some(redacted)=event.get("redacted"){block["redacted"]=redacted.clone();}if field=="text"{Content::Text{text}}else{Content::ProviderOnly}};
+                        let tool = &event["toolCall"];
+                        let id = required(&block, "id")?.to_owned();
+                        let name = required(&block, "name")?.to_owned();
+                        if block["type"] != "toolCall" { return Err(invalid()); }
+                        if present(tool.get("type")).is_some_and(|kind| *kind != "" && *kind != "toolCall") {
+                            reject_call(emit, &id, &name, "unsupported_tool_type", "Set the completed block type to toolCall.")?;
+                        }
+                        if identifier(tool.get("id")).is_some_and(|actual| actual != id)
+                            || identifier(tool.get("name")).is_some_and(|actual| actual != name) {
+                            return Err(failure("conflicting_tool_id", "The tool block changed its ID or name. Use the same identity at the start and end.")
+                                .with_tool_name(&name).exchange());
+                        }
+                        let arguments = tool["arguments"].clone();
+                        block = json!({"type":"toolCall","id":id,"name":name,"arguments":object_arguments(&arguments)});
+                        Content::ToolCall { call: ToolCall { call_id: id, name, arguments, schema_version: String::new() } }
+                    }else {let field=if kind=="text_end"{"text"}else{"thinking"};if block["type"]!=field{return Err(invalid());}let text=event["content"].as_str().ok_or_else(invalid)?.to_owned();block[field]=json!(text);if let Some(signature)=present(event.get("contentSignature")){block[if field=="text"{"textSignature"}else{"thinkingSignature"}]=signature.clone();}if let Some(redacted)=present(event.get("redacted")){block["redacted"]=redacted.clone();}if field=="text"{Content::Text{text}}else{Content::ProviderOnly}};
                     emit_event(emit,ProviderEvent::ItemCompleted{item:ProviderItem{id:format!("pi-{index}"),content,opaque:opaque(&request.view,json!({"model":request.view.binding.model,"block":block}))}})?;
                 },
                 _=>return Err(failure("unsupported_pi_messages_event","unsupported pi-messages event")),

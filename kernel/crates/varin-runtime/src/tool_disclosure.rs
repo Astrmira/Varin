@@ -1,6 +1,6 @@
 //! A stable model interface over the original executable directory. Disclosure is conversation
 //! data; it never adds declarations to the provider's tools or grants execution authority.
-use crate::execution::{ExecutionError, ModelFailure, ToolSchema};
+use crate::execution::{ExecutionError, ToolSchema};
 use serde_json::json;
 
 pub const DESCRIBE: &str = "tool_describe";
@@ -193,39 +193,6 @@ pub(crate) fn tool_identity_diagnostic(code: &str) -> Option<&'static str> {
     }
 }
 
-pub(crate) fn correction(failure: &ModelFailure, tools: &[ToolSchema], direct: Option<&[String]>) -> Option<String> {
-    let name = failure.tool_name.as_deref().and_then(diagnostic_tool_name);
-    let deferred_call = |name: &str| format!(
-        r#"{name} is available through tool_invoke({{"name": "{name}", "arguments": {{…}}}})."#);
-    let invalid_arguments = "A tool call needs one JSON object matching the tool's parameters.";
-    let discovery = if enabled(tools) { "tool_describe with a query finds the tool for a job." }
-        else { "The tools you can call are in your tool list." };
-    let unavailable = |name: Option<&str>| name.map_or_else(
-        || format!("That tool is unavailable in this conversation. {discovery}"),
-        |name| format!("There is no tool named {name} in this conversation. {discovery}"));
-    let schema_source = if enabled(tools) { "your tool list or tool_describe" } else { "your tool list" };
-    let advice = match failure.code.as_str() {
-        "tool_not_declared" => deferred_call(name.as_deref()?),
-        "unknown_tool_schema" => unavailable(name.as_deref()),
-        "stale_tool_schema" => match name {
-            Some(name) => format!("The call to {name} used an outdated schema. Its current parameters are in {schema_source}."),
-            None => format!("A call used an outdated schema. Current parameters are in {schema_source}."),
-        },
-        "provider_tool_rejected" => {
-            let advice = match name {
-                Some(name) if enabled(tools) && tools.iter().any(|tool| tool.name == name && !is_declared_for(tool, direct)) => deferred_call(&name),
-                Some(name) if !tools.iter().any(|tool| tool.name == name) => unavailable(Some(&name)),
-                _ => invalid_arguments.to_owned(),
-            };
-            return Some(format!("The model service did not accept the response you gave at this point, and none of its tool calls ran. {advice}"));
-        },
-        "invalid_tool_arguments" => invalid_arguments.to_owned(),
-        "invalid_tool_call" => "The tool call was incomplete or malformed.".to_owned(),
-        code => tool_identity_diagnostic(code)?.to_owned(),
-    };
-    Some(format!("The response you gave at this point was not accepted, and none of its tool calls ran. {advice}"))
-}
-
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub enum Presentation { #[default] General, Code, Research, Office, Bot }
 
@@ -341,17 +308,30 @@ pub fn related(name: &str) -> &'static [&'static str] {
     }
 }
 
-/// The same admission rule is used by protocol decoders and the executor, including brokered adapters.
+/// Check a call against the frozen request's model-visible tools.
 pub fn model_tool<'a>(tools: &'a [ToolSchema], name: &str) -> Result<&'a ToolSchema, ExecutionError> {
     model_tool_for(tools, None, name)
 }
 
 pub fn model_tool_for<'a>(tools: &'a [ToolSchema], direct: Option<&[String]>, name: &str) -> Result<&'a ToolSchema, ExecutionError> {
-    let tool = tools.iter().find(|tool| tool.name == name).ok_or_else(|| call_error(
-        "unknown_tool_schema", name, "This tool is not available to the current request. Use tool_describe to inspect the available directory; tool_invoke cannot enable an unavailable tool."))?;
-    if enabled(tools) && !is_declared_for(tool, direct) {
-        return Err(call_error("tool_not_declared", name,
-            "This tool was not registered directly. Use tool_invoke with name and arguments; consult tool_describe for parameter details. No tool was executed."));
+    let disclosure = enabled(tools);
+    let visible = |name| tools.iter().any(|tool| tool.name == name && (!disclosure || is_declared_for(tool, direct)));
+    let tool = tools.iter().find(|tool| tool.name == name).ok_or_else(|| {
+        let message = if visible(DESCRIBE) {
+            "This tool is unavailable in this request. Use tool_describe to look up an available tool."
+        } else {
+            "This tool is unavailable in this request. Choose a function from the current tool list."
+        };
+        call_error("unknown_tool_schema", name, message)
+    })?;
+    if disclosure && !is_declared_for(tool, direct) {
+        let message = match (visible(INVOKE), visible(DESCRIBE)) {
+            (true, true) => "This tool was not registered directly. Call tool_invoke with name and arguments. Use tool_describe for parameter details.",
+            (true, false) => "This tool was not registered directly. Call tool_invoke with name and arguments.",
+            (false, true) => "This tool was not registered directly. Use tool_describe to look up an available tool.",
+            (false, false) => "This tool was not registered directly. Choose a function from the current tool list.",
+        };
+        return Err(call_error("tool_not_declared", name, message));
     }
     Ok(tool)
 }

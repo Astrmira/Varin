@@ -135,7 +135,7 @@ fn anthropic_blocks(
         }
         match &item.content {
             Content::Text { text } | Content::ReasoningSummary { text } => blocks.push(json!({"type":"text","text":text})),
-            Content::ToolCall { call } => blocks.push(json!({"type":"tool_use","id":call.call_id,"name":if oauth { oauth_tool_name(&call.name) } else { &call.name },"input":call.arguments})),
+            Content::ToolCall { call } => blocks.push(json!({"type":"tool_use","id":call.call_id,"name":if oauth { oauth_tool_name(&call.name) } else { &call.name },"input":object_arguments(&call.arguments)})),
             Content::ToolResult { result } => {
                 let error = !matches!(&result.completion, ToolCompletion::Result { outcome: crate::types::Outcome::Succeeded, .. } | ToolCompletion::JobAccepted { .. });
                 let mut block = json!({"type":"tool_result","tool_use_id":result.call_id,"is_error":error});
@@ -347,11 +347,17 @@ impl StreamState {
                         "duplicate content block index",
                     ));
                 }
-                let value = event["content_block"].clone();
+                let mut value = event["content_block"].clone();
                 required(&value, "type")?;
                 if value["type"] == "tool_use" {
+                    let id = call_id(value.get("id"), &format!("{}:{index}", view.request_id));
+                    if identifier(value.get("name")).is_none() {
+                        value["name"] = json!("invalid_tool_call");
+                        reject_call(emit, &id, "", "invalid_tool_call", "Give the function a name from the current tool list.")?;
+                    }
+                    value["id"] = json!(id);
                     emit_event(emit, ProviderEvent::ToolCallStarted {
-                        call_id: required(&value, "id")?.into(), name: registered_tool_name(required(&value, "name")?, view, self.oauth).into(), request_id: view.request_id.clone(),
+                        call_id: id, name: registered_tool_name(required(&value, "name")?, view, self.oauth).into(), request_id: view.request_id.clone(),
                     })?;
                 }
                 self.blocks.insert(
@@ -451,33 +457,23 @@ impl StreamState {
                     .blocks
                     .remove(&index)
                     .ok_or_else(|| failure("invalid_event_order", "stop outside an open block"))?;
-                if !block.arguments.is_empty() {
-                    block.value["input"] =
-                        serde_json::from_str(&block.arguments).map_err(|_| {
-                            failure(
-                                "invalid_tool_arguments",
-                                "completed arguments are invalid JSON",
-                            )
-                        })?;
-                }
                 let content = match required(&block.value, "type")? {
                     "tool_use" => {
-                        let name =
-                            registered_tool_name(required(&block.value, "name")?, view, self.oauth);
-                        if !block.value["input"].is_object() {
-                            return Err(failure(
-                                "invalid_tool_arguments",
-                                "tool arguments must be an object",
-                            ));
-                        }
-                        Content::ToolCall {
-                            call: ToolCall {
-                                call_id: required(&block.value, "id")?.into(),
-                                name: name.into(),
-                                schema_version: schema_version(view, name)?,
-                                arguments: block.value["input"].clone(),
-                            },
-                        }
+                        let name = registered_tool_name(required(&block.value, "name")?, view, self.oauth).to_owned();
+                        let arguments = if block.arguments.is_empty() {
+                            block.value["input"].clone()
+                        } else {
+                            json_arguments(&block.arguments)
+                        };
+                        block.value["input"] = object_arguments(&arguments);
+                        Content::ToolCall { call: ToolCall {
+                            call_id: required(&block.value, "id")?.into(), name, schema_version: String::new(), arguments,
+                        }}
+                    }
+                    "server_tool_use" if !block.arguments.is_empty() => {
+                        block.value["input"] = serde_json::from_str(&block.arguments)
+                            .map_err(|_| failure("invalid_tool_arguments", "Server tool arguments are invalid JSON"))?;
+                        Content::ProviderOnly
                     }
                     "text" => Content::Text {
                         text: block.value["text"]
@@ -502,7 +498,7 @@ impl StreamState {
             }
             "message_delta" => {
                 self.usage(&event["usage"], emit)?;
-                if let Some(reason) = event["delta"]["stop_reason"].as_str() {
+                if let Some(reason) = identifier(event["delta"].get("stop_reason")) {
                     self.finish = Some(match reason {
                         "end_turn" | "stop_sequence" => FinishReason::Stop,
                         "tool_use" => FinishReason::ToolCalls,
@@ -512,12 +508,30 @@ impl StreamState {
                             return Err(failure(
                                 "unsupported_stop_reason",
                                 "provider continuation requires explicit orchestration support",
-                            ));
+                            ).at_field("$.delta.stop_reason", event["delta"].get("stop_reason")));
                         }
                     });
                 }
             }
             "message_stop" => {
+                if self.finish == Some(FinishReason::Length) {
+                    for (index, mut block) in std::mem::take(&mut self.blocks) {
+                        if block.value["type"] != "tool_use" {
+                            self.blocks.insert(index, block);
+                            continue;
+                        }
+                        let id = required(&block.value, "id")?.to_owned();
+                        let name = registered_tool_name(required(&block.value, "name")?, view, self.oauth).to_owned();
+                        reject_call(emit, &id, &name, "incomplete_tool_call", "The output limit cut off this call. Split large inputs into smaller calls.")?;
+                        let arguments = json_arguments(&block.arguments);
+                        block.value["input"] = json!({});
+                        emit_event(emit, ProviderEvent::ItemCompleted { item: ProviderItem {
+                            id: format!("{}:{index}", self.id.as_ref().unwrap()),
+                            content: Content::ToolCall { call: ToolCall { call_id: id, name, schema_version: String::new(), arguments } },
+                            opaque: opaque(view, block.value),
+                        }})?;
+                    }
+                }
                 if !self.blocks.is_empty() {
                     return Err(failure(
                         "incomplete_content_blocks",

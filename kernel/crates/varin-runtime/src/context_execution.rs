@@ -339,13 +339,12 @@ fn execute_node(
         )?;
         return Err(failure);
     }
-    let (items, deltas, usage, mut result) =
+    let (mut items, deltas, usage, result) =
         engine.generate(&input.run_id, input.owner_generation, &snapshot, cancel, None);
-    if result.is_ok() {
-        if let Err(error) = validate_model_items(&items, &snapshot) {
-            result = Err(ModelFailure::new(error.code, error.message));
-        }
-    }
+    let result = result.and_then(|reason| {
+        validate_model_items(&mut items, &snapshot, &deltas, reason)
+            .and_then(|batch| batch.require_admitted(reason))
+    });
     let suspended = cancel.is_cancelled()
         && matches!(
             engine

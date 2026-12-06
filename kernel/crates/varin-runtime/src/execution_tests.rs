@@ -266,7 +266,9 @@ struct Provider {
 enum Mode {
     ToolThenAnswer,
     RecoverToolThenAnswer,
-    CorrectUndeclared,
+    MixedToolBatch(FinishReason),
+    RepeatedMalformedBatch,
+    UnpairableBatch,
     CancelPrepared,
     PartialFailure,
 }
@@ -287,18 +289,40 @@ impl ModelProvider for Provider {
         let send = |emit: &mut dyn FnMut(ProviderEvent) -> Result<(), ExecutionError>, event| {
             emit(event).map_err(|e| ModelFailure::new(e.code, e.message))
         };
-        if matches!(self.mode, Mode::CorrectUndeclared) {
-            if call == 0 {
+        if matches!(self.mode, Mode::MixedToolBatch(_) | Mode::RepeatedMalformedBatch | Mode::UnpairableBatch) {
+            if call == 0 || matches!(self.mode, Mode::RepeatedMalformedBatch) {
                 send(emit, ProviderEvent::ItemCompleted { item: ProviderItem {
-                    id: "rejected".into(), content: Content::Text { text: "discard this model output".into() }, opaque: None,
+                    id: "preface".into(), content: Content::Text { text: "I will inspect the file.".into() }, opaque: None,
                 } })?;
-                return Err(crate::tool_disclosure::model_tool_for(
-                    &request.view.binding.tools, request.view.binding.direct_tools.as_deref(), "read"
-                ).unwrap_err().into());
+                let args = if matches!(self.mode, Mode::RepeatedMalformedBatch) { json!([]) } else { json!({}) };
+                for (id, name, arguments) in [
+                    ("call-1", "read", args),
+                    (if matches!(self.mode, Mode::UnpairableBatch) { "call-1" } else { "call-2" }, "missing_tool", json!({})),
+                ] {
+                    send(emit, ProviderEvent::ItemCompleted { item: ProviderItem {
+                        id: format!("item-{name}"), opaque: None,
+                        content: Content::ToolCall { call: ToolCall {
+                            call_id: id.into(), name: name.into(), schema_version: String::new(), arguments,
+                        }},
+                    } })?;
+                }
+                return Ok(match self.mode {
+                    Mode::MixedToolBatch(reason) => reason,
+                    _ => FinishReason::ToolCalls,
+                });
             }
-            assert!(request.view.history.iter().any(|item| matches!(&item.content,
-                Content::Text { text } if text.starts_with("The response you gave at this point was not accepted")
-                    && text.contains("tool_invoke") && text.contains("read"))));
+            let history = &request.view.history;
+            if matches!(self.mode, Mode::UnpairableBatch) {
+                assert!(history.iter().any(|item| matches!(&item.content, Content::Text { text }
+                    if text.contains("same call ID") && text.contains("missing_tool"))));
+                assert!(!history.iter().any(|item| matches!(&item.content, Content::Text { text }
+                    if text == "I will inspect the file.")));
+            } else {
+                assert!(history.iter().any(|item| matches!(&item.content, Content::Text { text } if text == "I will inspect the file.")));
+                assert!(history.iter().any(|item| matches!(&item.content, Content::ToolCall { call } if call.name == "missing_tool")));
+                assert!(history.iter().any(|item| matches!(&item.content, Content::ToolResult { result }
+                    if result.call_id == "call-2" && matches!(&result.completion, ToolCompletion::NotDispatched { .. }))));
+            }
             send(emit, ProviderEvent::ItemCompleted { item: ProviderItem { id: "answer".into(),
                 content: Content::Text { text: "corrected".into() }, opaque: None } })?;
             return Ok(FinishReason::Stop);
@@ -312,7 +336,7 @@ impl ModelProvider for Provider {
                 },
             )?;
             return Err(ModelFailure {
-                tool_name: None,
+                response_issue: None, tool_name: None,
                 code: "stream_lost".into(),
                 message: "connection lost".into(),
                 retry_after_ms: None,
@@ -618,23 +642,66 @@ fn interrupted_partial_tool_arguments_never_execute_and_remain_nonzero_unknown_u
 }
 
 #[test]
-fn undeclared_tool_feedback_continues_without_executing_rejected_calls() {
+fn mixed_tool_batch_preserves_text_and_executes_only_the_admitted_call() {
     let fixture = Fixture::new();
     let db = fixture.catalog();
-    let mut input = input(&db);
-    input.binding.tools.extend(crate::tool_disclosure::schemas());
-    input.binding.direct_tools = Some(vec!["tool_describe".into(), "tool_invoke".into()]);
+    let input = input(&db);
     let cancel = CancellationToken::default();
-    let engine = engine(db.clone(), Mode::CorrectUndeclared, cancel.clone(), ProgressSink::default());
+    let engine = engine(db.clone(), Mode::MixedToolBatch(FinishReason::Stop), cancel.clone(), ProgressSink::default());
+    assert_eq!(engine.run(input, cancel).unwrap().state, RunState::Completed);
+    assert_eq!(engine.provider.calls.load(Ordering::SeqCst), 2);
+    assert_eq!(engine.tools.calls.load(Ordering::SeqCst), 1);
+    drop(engine);
+    drop(db);
+    let db = fixture.catalog();
+    let history = db.lock().unwrap().execution_history("main").unwrap();
+    assert!(history.iter().any(|item| matches!(&item.content, Content::ToolResult { result }
+        if result.call_id == "call-2" && matches!(result.completion, ToolCompletion::NotDispatched { .. }))));
+}
+
+#[test]
+fn filtered_reply_with_tool_items_never_dispatches_or_requests_a_correction() {
+    let fixture = Fixture::new();
+    let db = fixture.catalog();
+    let input = input(&db);
+    let run_id = input.run_id.clone();
+    let cancel = CancellationToken::default();
+    let engine = engine(db.clone(), Mode::MixedToolBatch(FinishReason::ContentFilter), cancel.clone(), ProgressSink::default());
+    assert_eq!(engine.run(input, cancel).unwrap().state, RunState::Failed);
+    assert_eq!(engine.provider.calls.load(Ordering::SeqCst), 1);
+    assert_eq!(engine.tools.calls.load(Ordering::SeqCst), 0);
+    assert_eq!(db.lock().unwrap().run_failure(&run_id).unwrap().unwrap().code, "invalid_model_exchange");
+}
+
+#[test]
+fn malformed_exchange_receives_specific_feedback_and_does_not_execute_any_call() {
+    let fixture = Fixture::new();
+    let db = fixture.catalog();
+    let input = input(&db);
+    let cancel = CancellationToken::default();
+    let engine = engine(db, Mode::UnpairableBatch, cancel.clone(), ProgressSink::default());
     assert_eq!(engine.run(input, cancel).unwrap().state, RunState::Completed);
     assert_eq!(engine.provider.calls.load(Ordering::SeqCst), 2);
     assert_eq!(engine.tools.calls.load(Ordering::SeqCst), 0);
-    let history = db.lock().unwrap().history("main").unwrap();
-    assert!(history.iter().any(|item| item.source == crate::HistorySource::Environment
-        && item.content.to_string().contains("The response you gave at this point")));
-    let history = serde_json::to_string(&history).unwrap();
-    assert!(!history.contains("discard this model output"));
-    assert!(!history.contains("Send the calls again"));
+}
+
+#[test]
+fn three_fully_rejected_replies_close_the_calls_before_failing() {
+    let fixture = Fixture::new();
+    let db = fixture.catalog();
+    let input = input(&db);
+    let run_id = input.run_id.clone();
+    let cancel = CancellationToken::default();
+    let engine = engine(db.clone(), Mode::RepeatedMalformedBatch, cancel.clone(), ProgressSink::default());
+    assert_eq!(engine.run(input, cancel).unwrap().state, RunState::Failed);
+    assert_eq!(engine.provider.calls.load(Ordering::SeqCst), 3);
+    assert_eq!(engine.tools.calls.load(Ordering::SeqCst), 0);
+    let db = db.lock().unwrap();
+    let history = db.execution_history("main").unwrap();
+    assert_eq!(history.iter().filter(|item| matches!(&item.content, Content::ToolResult { .. })).count(), 6);
+    let failure = db.run_failure(&run_id).unwrap().unwrap();
+    assert_eq!(failure.code, "tool_call_rejection_limit");
+    assert_eq!(failure.tool_name.as_deref(), Some("missing_tool"));
 }
 
 #[test]
@@ -655,7 +722,7 @@ fn model_retry_keeps_partial_attempt_and_never_replays_completed_tools() {
                 emit(ProviderEvent::TextDelta { item_id:"partial".into(), text:"unfinished answer".into() }).unwrap();
                 emit(ProviderEvent::Usage { receipt: UsageReceipt { measurement:UsageMeasurement::Actual,
                     input_tokens:Some(7), output_tokens:Some(2), ..Default::default() } }).unwrap();
-                return Err(ModelFailure { tool_name: None, code:"stream_interrupted".into(), message:"lost stream".into(),
+                return Err(ModelFailure { response_issue: None, tool_name: None, code:"stream_interrupted".into(), message:"lost stream".into(),
                     retry_after_ms:None, transport_cause: None, provider_request_id:Some("failed-provider-request".into()) });
             }
             if attempt == 2 {
@@ -1719,7 +1786,7 @@ fn serialization_cancellation_error_preserves_cancel_and_bot_sleep() {
 
 #[test]
 fn recovered_completed_output_never_resends_model_or_reexecutes_cached_receipts() {
-    for cut in 0..3 {
+    for cut in 0..4 {
         let fixture = Fixture::new();
         let db = fixture.catalog();
         let mut original_input = input(&db);
@@ -1746,7 +1813,7 @@ fn recovered_completed_output_never_resends_model_or_reexecutes_cached_receipts(
             },
             serialized: json!({"request":"must never send again"}).into(),
         };
-        let calls: Vec<ToolCall> = (1..=2)
+        let mut calls: Vec<ToolCall> = (1..=2)
             .map(|n| ToolCall {
                 call_id: format!("call-{n}"),
                 name: "read".into(),
@@ -1754,6 +1821,10 @@ fn recovered_completed_output_never_resends_model_or_reexecutes_cached_receipts(
                 arguments: json!({}),
             })
             .collect();
+        if cut == 3 {
+            calls[0].name = "missing_tool".into();
+            calls[0].schema_version.clear();
+        }
         let mut items = vec![ProviderItem {
             id: "opaque".into(),
             content: Content::ProviderOnly,
@@ -1781,7 +1852,7 @@ fn recovered_completed_output_never_resends_model_or_reexecutes_cached_receipts(
         commit(ExecutionRecord::ModelDispatched {
             request_id: "saved-first".into(),
         });
-        commit(ExecutionRecord::ModelFinished {
+        let finished = ExecutionRecord::ModelFinished {
             request_id: "saved-first".into(),
             outcome: ModelOutcome::Completed,
             finish_reason: Some(FinishReason::ToolCalls),
@@ -1789,8 +1860,19 @@ fn recovered_completed_output_never_resends_model_or_reexecutes_cached_receipts(
             interrupted_deltas: vec![],
             usage: UsageReceipt::default(),
             failure: None,
-        });
-        if cut >= 1 {
+        };
+        if cut == 3 {
+            let rejected = ToolResult {
+                request_id: "saved-first".into(),
+                call_id: "call-1".into(),
+                completion: ToolCompletion::not_dispatched(ExecutionError::new("unknown_tool_schema", "Call is not registered.")),
+            };
+            db.commit_with_request(&run_id, epoch, &finished, Some(&snapshot),
+                ModelExchangeFeedback { correction: None, rejected: &[rejected] }).unwrap();
+        } else {
+            commit(finished);
+        }
+        if matches!(cut, 1 | 2) {
             let contract = ToolContract {
                 name: "read".into(),
                 schema_version: "1".into(),
@@ -1901,11 +1983,16 @@ fn recovered_completed_output_never_resends_model_or_reexecutes_cached_receipts(
         );
         assert_eq!(
             engine.tools.calls.load(Ordering::SeqCst),
-            if cut == 1 { 1 } else { 2 }
+            if matches!(cut, 1 | 3) { 1 } else { 2 }
         );
         let history = db.lock().unwrap().execution_history("main").unwrap();
         for call in &calls {
             assert_eq!(history.iter().filter(|item|matches!(&item.content,Content::ToolResult{result} if result.call_id==call.call_id)).count(),1);
+        }
+        if cut == 3 {
+            assert!(history.iter().any(|item| matches!(&item.content, Content::ToolResult { result }
+                if result.call_id == "call-1" && result.completion.error().is_some_and(|error| error.code == "unknown_tool_schema"))));
+            assert!(db.lock().unwrap().operation("saved-first:tool:call-1").is_err());
         }
         if cut == 1 {
             assert!(history.iter().any(|item|matches!(&item.content,Content::ToolResult{result} if matches!(&result.completion,ToolCompletion::Result{content,..} if content.data==json!("cached first result")))));
@@ -2861,6 +2948,12 @@ fn terminal_failure_fact_survives_reopen_without_exposing_callback_content() {
     struct FailingPreparation { early: bool, code: &'static str }
     impl FailingPreparation {
         fn failure(&self) -> ExecutionError {
+            if self.code == "unknown_decoder_field" {
+                let mut failure = ModelFailure::new(self.code, "private callback body SECRET")
+                    .at_field("$.delta.type", Some(&json!("unexpected")));
+                failure.provider_request_id = Some("decoder-request".into());
+                return failure.into();
+            }
             let mut error = ExecutionError::new(self.code, "private callback body SECRET");
             error.tool_name = Some("private callback body SECRET".into());
             error
@@ -2886,6 +2979,7 @@ fn terminal_failure_fact_survives_reopen_without_exposing_callback_content() {
         (false, "tool_not_declared", "tool_not_declared", "run.failed"),
         (false, "invalid_tool_arguments", "invalid_tool_arguments", "run.failed"),
         (false, "external_SECRET", "execution_failed", "run.failed"),
+        (false, "unknown_decoder_field", "unknown_decoder_field", "run.failed"),
         (true, "external_SECRET", "context_preparation_failed", "context.preparation_failed"),
     ] {
         let fixture = Fixture::new();
@@ -2912,6 +3006,12 @@ fn terminal_failure_fact_survives_reopen_without_exposing_callback_content() {
             assert_eq!(original.kind, event_kind);
             assert_eq!(original.data["code"], expected_code);
             assert!(!serde_json::to_string(&events).unwrap().contains("SECRET"));
+            if raw_code == "unknown_decoder_field" {
+                let protocol = failure.protocol.as_ref().unwrap();
+                assert_eq!(protocol["field"]["path"], "$.delta.type");
+                assert_eq!(protocol["field"]["value"], "unexpected");
+                assert_eq!(failure.provider_request_id.as_deref(), Some("decoder-request"));
+            }
             failure
         };
         drop(engine);
@@ -2972,7 +3072,7 @@ fn generation_phase_tracks_actual_callbacks_and_clears_every_provider_exit() {
             emit(ProviderEvent::ReasoningDelta { item_id: "r2".into(), text: "more".into() })?;
             match self.ending {
                 0 => Ok(FinishReason::Stop),
-                1 => Err(ModelFailure { code: "transport_error".into(), message: "fixture".into(), tool_name: None, retry_after_ms: None, transport_cause: None, provider_request_id: None }),
+                1 => Err(ModelFailure { response_issue: None, code: "transport_error".into(), message: "fixture".into(), tool_name: None, retry_after_ms: None, transport_cause: None, provider_request_id: None }),
                 2 => { cancel.cancel(); emit(ProviderEvent::TextDelta { item_id: "late".into(), text: "must not publish".into() })?; unreachable!() },
                 _ => panic!("provider fixture panic"),
             }

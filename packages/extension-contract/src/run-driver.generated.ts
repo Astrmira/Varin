@@ -24,7 +24,7 @@ export type DriverRecovery = 'none' | 'checkpoint';
 
 export interface DriverModelInput {id:string;capabilityId:string|null;history:ModelConversationItem[];instructions:string[];tools:string[]}
 
-export interface DriverModelFailure {code:string;message:string;tool_name?:string|null;transport_cause?:string;retry_after_ms:number|null;provider_request_id:string|null}
+export interface DriverModelFailure {code:string;message:string;tool_name?:string|null;transport_cause?:string;retry_after_ms:number|null;provider_request_id:string|null;response_issue?:{kind:"exchange"}|{kind:"protocol";field?:{path:string;shape:string;value?:string}}}
 
 export interface DriverModelItem {id:string;content:ModelContent;opaque:ModelOpaqueItem|null}
 

@@ -532,15 +532,16 @@ impl ModelProvider for SummaryProvider {
         emit: &mut dyn FnMut(ProviderEvent) -> Result<(), ExecutionError>,
     ) -> Result<FinishReason, ModelFailure> {
         let mut invalid = false;
-        let mut has_text = false;
+        let mut has_answer_or_query = false;
         let result = self.0.generate(request, cancel, &mut |event| {
             if let ProviderEvent::ItemCompleted { item } = &event {
                 match &item.content {
                     Content::ToolCall { call } if call.name != "summary_read" => invalid = true,
+                    Content::ToolCall { .. } => has_answer_or_query = true,
                     Content::ToolResult { .. }
                     | Content::Media { .. }
                     | Content::Output { .. } => invalid = true,
-                    Content::Text { text } => has_text |= !text.trim().is_empty(),
+                    Content::Text { text } => has_answer_or_query |= !text.trim().is_empty(),
                     _ => (),
                 }
             }
@@ -549,7 +550,7 @@ impl ModelProvider for SummaryProvider {
             emit(event)
         });
         let reason = result?;
-        if invalid || !matches!(reason,FinishReason::ToolCalls | FinishReason::Stop) || reason == FinishReason::Stop && !has_text {
+        if invalid || !matches!(reason,FinishReason::ToolCalls | FinishReason::Stop) || !has_answer_or_query {
             return Err(ModelFailure::new(
                 "invalid_compaction_output",
                 "summary generation did not produce a read-only query or complete textual answer",

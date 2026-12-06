@@ -188,7 +188,7 @@ impl ModelProvider for Provider {
         }
         if self.failure {
             return Err(ModelFailure {
-                tool_name: None,
+                response_issue: None, tool_name: None,
                 code: "truncated_stream".into(),
                 message: "fixture partial response".into(),
                 retry_after_ms: None,

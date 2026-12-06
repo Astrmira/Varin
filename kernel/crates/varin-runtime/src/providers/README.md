@@ -23,7 +23,7 @@ header. Host directory refreshes cannot retarget an accepted connection.
 | Family | Adapter and important protocol boundary |
 | --- | --- |
 | `openai-responses` | [responses.rs](responses.rs): complete Responses events and original encrypted/reasoning items |
-| `openai-completions` | [chat.rs](chat.rs): one choice; complete tool finish plus `[DONE]`; trailing usage retained. After the first chunk establishes a nonempty response ID, empty IDs inherit it and a different nonempty ID fails the stream. |
+| `openai-completions` | [chat.rs](chat.rs) reads one choice and keeps trailing usage through `[DONE]`. After the first chunk establishes a nonempty response ID, missing and empty IDs inherit it. A different nonempty ID fails the stream. |
 | `azure-openai-responses` | [azure.rs](azure.rs): distinct continuation family, explicit deployment and API version |
 | `anthropic-messages` | [anthropic.rs](anthropic.rs): validated block order/types and retained signed/server-tool originals |
 | `google-generative-ai`, `google-vertex` | [google.rs](google.rs): GenerateContent, ordered thought signatures, paired function names/IDs |
@@ -34,6 +34,59 @@ header. Host directory refreshes cannot retarget an accepted connection.
 
 These are concrete adapters, not aliases for one generic OpenAI-compatible body. Protocol fixtures
 and loopback tests do not establish parity with every service option or live account.
+
+## Reply and tool admission
+
+Stream decoders treat absent and null optional fields alike. Empty optional identity fields can be
+filled by later fragments. A completed call with an omitted ID gets a deterministic local pairing ID.
+Function argument objects keep their own null values. The model's declared tool directory is checked
+once by `validate_model_items` against the frozen request. The empty schema version denotes a call
+that has not passed this check.
+
+A rejected call gets a durable `NotDispatched` receipt in the transaction that commits the model
+reply. The batch still contributes its text and each tool result to the next request. Recovery reads
+the receipt through the regular tool-batch ledger. Chat and Responses use string argument fields and
+can replay the original text. Adapters with object argument fields use an empty object when the
+original cannot be represented there. The next model request includes a short argument preview
+in the failure result. That projection leaves the stored receipt intact. A completed
+reply with ambiguous pairing uses an environment correction. Its original output stays in the
+model receipt and the next request receives the correction. A conversation Run stops after three
+consecutive rejected exchanges without a valid call or final answer.
+
+Protocol failures keep the original code and safe field evidence where available. Field evidence
+uses a JSON path, the shape of the value, and a bounded value for short enum fields. Request IDs use
+the existing transport projection. Diagnostic text never includes provider-supplied instructions.
+The existing retry policy handles transport failures and user-defined code rules.
+
+### Failure routing by decoder and admission point
+
+| Owner and previous error codes | Handling |
+| --- | --- |
+| Chat and Mistral `unsupported_tool_type`, `invalid_tool_arguments`, `incomplete_tool_call` | Reject the addressed call. A length cutoff can still leave earlier calls complete. Normalize the call envelope for string-argument history and pair it with its receipt. |
+| Chat `invalid_tool_call`, `conflicting_tool_id` | Synthesize missing IDs. Reject a missing name on the addressed call. Invalid tool list or index is a protocol failure. Conflicting IDs for one slot and duplicate IDs across slots leave ambiguous pairing. |
+| Chat `empty_initial_chat_response_id`, `invalid_chat_response_id`, `conflicting_response_id`, `missing_stop_reason`, `unsupported_stop_reason`, `unsupported_multiple_choices`, `invalid_event_order`, `invalid_provider_role`, `invalid_content_delta`, `invalid_reasoning_details`, `invalid_thought_signature`, `conflicting_thought_signature`, `invalid_provider_event`, `unsupported_content_delta` | Protocol failure with no dispatch from this reply. Retain field diagnostics for decoded fields without storing argument values in the diagnostic. |
+| Responses, Azure Responses and Codex `invalid_tool_arguments`, `incomplete_tool_call` | Reject the addressed call. A completed call survives a length cutoff elsewhere in the reply. Replay the arguments string and the paired failure result. |
+| Responses `duplicate_responses_stream_tool_call`, `duplicate_responses_terminal_tool_call`, `conflicting_responses_tool_call` | Whole-exchange correction when separate calls or restatements cannot be paired. An identical terminal restatement is a single call. |
+| Responses `conflicting_provider_item`, `incomplete_provider_item`, `invalid_provider_item`, `invalid_provider_event`, `invalid_event_order`, `incomplete_response` | Protocol failure for contradictory items, incomplete non-tool items, invalid framing or unsupported terminal status. |
+| Anthropic `invalid_tool_arguments`, `incomplete_content_blocks` | Client tool input can be rejected and replayed with an object. At the length limit, an unfinished client tool block becomes an unexecuted call. Unfinished non-tool blocks and malformed provider-managed tool payloads remain protocol failures. |
+| Anthropic `missing_stop_reason`, `unsupported_stop_reason`, `invalid_event_order`, `invalid_provider_event`, `unsupported_content_delta`, `invalid_content_delta`, `invalid_provider_item` | Protocol failure for invalid message or block events or an unsupported stop reason. |
+| Gemini and Vertex `unsupported_function_streaming`, `invalid_tool_arguments`, `incomplete_tool_call`, `invalid_tool_call` | Reject a partial or malformed addressed call, preserve complete siblings, and synthesize absent IDs. Duplicate IDs are an exchange failure. The adapter translates a native `STOP` with function calls into a tool-call completion. |
+| Gemini and Vertex `invalid_google_stream`, `conflicting_response_id`, `unsupported_multiple_choices`, `invalid_event_order`, `invalid_provider_role`, `invalid_provider_item`, `provider_finish_error`, `invalid_provider_event`, `provider_tool_rejected`, `unexpected_tool_call` | Protocol failure for framing, identity, shape and unsupported status. The provider's malformed-call and unexpected-call terminal statuses allow a whole-exchange correction because there is no addressed call to answer. |
+| Bedrock `incomplete_tool_call`, `invalid_tool_arguments` | Reject the addressed incomplete or malformed block, retain usage and valid siblings, and replay arguments as an object. |
+| Bedrock and AWS `invalid_bedrock_event`, `unsupported_bedrock_block`, `unsupported_bedrock_delta`, `unsupported_bedrock_stop`, `unsupported_bedrock_event`, `invalid_eventstream`, `event_budget_exceeded` | Protocol failure for invalid sequence, shape, terminal state or binary framing. |
+| Pi `invalid_pi_messages_event`, `unsupported_pi_messages_event`, `pi_messages_error` | Protocol failure for invalid event sequencing and non-tool blocks. An unfinished addressed tool has a receipt. Duplicate or conflicting call identities use exchange feedback. |
+| All native decoders `provider_error` or provider-supplied error code, `provider_tool_rejected` | Provider errors use safe protocol diagnostics. Recognized provider tool rejection uses exchange feedback with a safe tool name, including the existing HTTP tool-rejection case. |
+| SSE and brokered decoders `invalid_sse_utf8`, `sse_event_budget`, `invalid_event_json`, `model_adapter_result`, `model_adapter_continuation`, `incomplete_stream` | Protocol failure. The broker publishes semantic events. Runtime admission still owns all executable call decisions. |
+| Transport and adapters `stream_interrupted`, `transport_error`, `transport_setup`, `invalid_content_type`, `unsupported_transport`, `invalid_header`, `http_*` | Existing transport retry and end-user connection diagnostics. Format failures do not trigger an automatic retry under the default policy. Cancellation stays a control outcome. |
+| Selection and request construction `invalid_azure_configuration`, `invalid_azure_endpoint`, `azure_api_version_conflict`, `invalid_google_endpoint`, `model_connection_invalid`, `invalid_max_tokens`, `invalid_tool_schema`, `unsupported_provider`, `provider_family_mismatch`, `model_adapter_*`, `invalid_codex_snapshot` | Report model or codec configuration failure. The runtime has no completed reply to correct. |
+| Request replay `unsupported_media`, `unsupported_system_content`, `unsupported_mid_conversation_system`, `invalid_history_pairing`, `invalid_opaque`, `opaque_version`, `missing_opaque` | Report the request-encoding failure. The provider has received no new tool call. |
+| Credentials `credential_required`, `credential_unavailable`, `invalid_credential_header`, `unknown_credential_ref`, `credential_channel_*`, `credential_scope_changed`, `credential_binding_required`, `invalid_credential_scope`, `codex_credential_binding_required`, `bedrock_authentication_required`, `host_credential_failed`, `worker_required` | Existing owner and credential flow. A missing credential is a user setup problem. |
+| Runtime admission `unknown_tool_schema`, `tool_not_declared`, `stale_tool_schema`, `invalid_tool_arguments`, tools disabled | A paired call gets its own `NotDispatched` result. An empty version becomes the frozen version only after admission. |
+| Runtime response `invalid_provider_item`, `provider_family_mismatch`, `duplicate_tool_call_id`, `invalid_model_exchange` | Invalid provider provenance fails the protocol. Ambiguous identities and a tool-call finish without calls get a whole-exchange correction. A content filter blocks any calls. |
+
+When a provider ends a complete response with `stop` or `end_turn` and tool calls, runtime uses
+the returned calls to continue the exchange. The same admission rules apply to each call. An
+output length limit still permits complete sibling calls, and content filtering blocks dispatch.
 
 ## Brokered protocol implementations
 
@@ -143,11 +196,10 @@ separate controls. Synchronous execution belongs on a worker; an async-runtime c
 `worker_required` rather than blocking that runtime.
 
 SSE supports fragmented UTF-8, CR/LF/CRLF, multiline data, comments and an initial BOM, with a
-configurable event memory budget. Partial tool deltas never become complete calls. HTTP EOF alone
-does not prove model completion; each family supplies its actual terminal rule. Responses duplicate
-completed items must preserve exactly the same original body. Error messages are sanitized because
-remote bodies may echo prompts/secrets; safe machine codes, HTTP status, request IDs and numeric
-Retry-After remain available. The runtime does not repeat a potentially paid request automatically.
+configurable event memory budget. Each family supplies its terminal rule, and the HTTP transport
+returns when the decoder signals completion. Error messages are sanitized
+because remote bodies may echo prompts or credentials. Safe machine codes, HTTP status, request IDs
+and numeric Retry-After remain available.
 
 Raw usage and normalized actual/estimated/missing measurements remain distinct. Absent measurements
 are not synthetic zero. The adapter declares its transcript grouping and complete-input interpretation
@@ -179,9 +231,10 @@ Responses/Chat/Azure sampling fields cannot replace the frozen model, history, t
 stream controls, `store`, `include`, `previous_response_id` or `conversation`. These conflicts fail
 at binding, before credentials or a potentially billable request are dispatched.
 
-Responses retains terminal usage before reporting `response.failed` or rejecting incomplete tool
-output. Known incomplete text/refusal endings can complete as length/content-filter results; an
-incomplete tool batch cannot become executable calls. Received raw usage stays with the failed request.
+Responses retains terminal usage before reporting `response.failed` or processing an incomplete
+response. At the length limit, complete calls stay executable and unfinished calls get failure receipts.
+Known incomplete text/refusal endings can complete as length or content-filter results. Received raw
+usage stays with the original request.
 All three Responses families retain an explicit `input_tokens_details.cache_write_tokens` count,
 including zero, from completed, incomplete and failed terminal responses. Missing or invalid counts
 remain unknown on older and compatible endpoints. The complete raw receipt preserves cache-lifetime
@@ -204,8 +257,8 @@ completed Run. Received provider server tools are not automatically declared exe
 Google and Vertex use complete `:streamGenerateContent` endpoints with `alt=sse`. EOF is accepted
 only after a real finish reason; empty and `FINISH_REASON_UNSPECIFIED` values are nonterminal.
 Trailing usage is retained. Original thought signatures are model-scoped.
-Changing models keeps portable content and drops incompatible originals. Partial-argument function
-streaming currently fails explicitly. Gemini API keys, Vertex express API keys and Host-owned ADC
+Changing models keeps portable content and drops incompatible originals. A partial function argument
+stream uses the per-call refusal path. Gemini API keys, Vertex express API keys and Host-owned ADC
 are different authentication/routing paths; see [AUTH.md](AUTH.md).
 
 ### Mistral and Pi messages
@@ -240,9 +293,9 @@ pooling and zstd are not implemented by the SSE adapter. Live account authorizat
 
 ConverseStream uses `/model/{encodedModelId}/converse-stream` and AWS binary eventstream, not SSE.
 The decoder validates prelude/message CRC32, fragmented frames, content type and event budgets. Success
-requires `messageStop` plus a complete final frame. A stop with an unclosed tool block admits no
-completed items; its semantic failure is deferred until trailing usage and framing are processed.
-Framing/order errors still fail, and partial arguments never become executable calls. Exceptions are sanitized
+requires `messageStop` plus a complete final frame. An unclosed tool block gets a per-call rejection
+and the decoder continues through trailing usage and framing. Framing and order errors still fail.
+Exceptions are sanitized
 and never trigger retries. Signed reasoning/redacted bytes remain model/connection-scoped originals.
 
 The Host resolves bearer keys or its existing AWS credential-chain/SigV4 owner. Model ARN region takes

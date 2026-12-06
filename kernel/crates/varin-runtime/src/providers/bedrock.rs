@@ -84,7 +84,7 @@ fn bedrock_blocks(
         }
         match &item.content {
             Content::Text { text } | Content::ReasoningSummary { text } => blocks.push(json!({"text":text})),
-            Content::ToolCall { call } => blocks.push(json!({"toolUse":{"toolUseId":tool_id(&call.call_id),"name":call.name,"input":call.arguments}})),
+            Content::ToolCall { call } => blocks.push(json!({"toolUse":{"toolUseId":tool_id(&call.call_id),"name":call.name,"input":object_arguments(&call.arguments)}})),
             Content::ToolResult { result } => {
                 let success = matches!(&result.completion, ToolCompletion::Result { outcome: crate::types::Outcome::Succeeded, .. } | ToolCompletion::JobAccepted { .. });
                 let mut block = json!({"toolResult":{"toolUseId":tool_id(&result.call_id),"status":if success{"success"}else{"error"}}});
@@ -234,14 +234,11 @@ impl ModelProvider for BedrockProvider {
             &mut |bytes| {
                 decoder.feed(bytes, &mut |kind, value| {
                     state.event(kind, value, &request.view, emit)
-                })?;
+                }).map_err(ModelFailure::decoding)?;
                 Ok(false)
             },
         )?;
-        decoder.finish()?;
-        if let Some(error) = state.terminal_failure {
-            return Err(error);
-        }
+        decoder.finish().map_err(ModelFailure::decoding)?;
         state.finish.ok_or_else(|| {
             failure(
                 "stream_interrupted",
@@ -254,7 +251,6 @@ impl ModelProvider for BedrockProvider {
 struct StreamState {
     started: bool,
     finish: Option<FinishReason>,
-    terminal_failure: Option<ModelFailure>,
     blocks: BTreeMap<u64, Block>,
     stopped: BTreeSet<u64>,
     tool_ids: BTreeSet<String>,
@@ -322,12 +318,16 @@ impl StreamState {
                     return Err(invalid());
                 }
                 let start = &value["start"];
-                if let Some(tool) = start.get("toolUse") {
-                    let id = required(tool, "toolUseId")?.to_owned();
-                    let name = required(tool, "name")?.to_owned();
+                if let Some(tool) = present(start.get("toolUse")) {
+                    let id = call_id(tool.get("toolUseId"), &format!("{}:{index}", view.request_id));
+                    let name = identifier(tool.get("name")).unwrap_or("invalid_tool_call");
                     if !self.tool_ids.insert(id.clone()) {
-                        return Err(invalid());
+                        return Err(failure("duplicate_tool_call_id", "Two calls have the same call ID. Give each call a distinct ID.").with_tool_name(name).exchange());
                     }
+                    if identifier(tool.get("name")).is_none() {
+                        reject_call(emit, &id, name, "invalid_tool_call", "Give the function a name from the current tool list.")?;
+                    }
+                    let name = name.to_owned();
                     emit_event(emit, ProviderEvent::ToolCallStarted { call_id: id.clone(), name: name.clone(), request_id: view.request_id.clone() })?;
                     self.blocks.insert(
                         index,
@@ -370,7 +370,7 @@ impl StreamState {
                             text: text.into(),
                         },
                     )?;
-                } else if let Some(tool) = delta.get("toolUse") {
+                } else if let Some(tool) = present(delta.get("toolUse")) {
                     let text = tool
                         .get("input")
                         .and_then(Value::as_str)
@@ -387,7 +387,7 @@ impl StreamState {
                     } else {
                         return Err(invalid());
                     }
-                } else if let Some(reasoning) = delta.get("reasoningContent") {
+                } else if let Some(reasoning) = present(delta.get("reasoningContent")) {
                     if reasoning.as_object().is_none_or(|value| value.len() != 1) {
                         return Err(invalid());
                     }
@@ -451,53 +451,32 @@ impl StreamState {
                         return Err(failure(
                             "unsupported_bedrock_stop",
                             "Bedrock returned an unsupported stop reason",
-                        ));
+                        ).at_field("$.messageStop.stopReason", value.get("stopReason")));
                     }
                 };
-                // A valid message stop cannot complete an open executable tool block.
-                // Latch the failure without admitting items, then drain valid trailing
-                // metadata so a paid response retains its usage. Framing and event-order
-                // errors still fail normally; partial text previews remain visible.
-                if self.blocks.iter().any(|(index, block)| {
-                    matches!(block, Block::Tool { .. }) && !self.stopped.contains(index)
-                }) {
-                    self.terminal_failure = Some(failure(
-                        "incomplete_tool_call",
-                        "Bedrock message stopped before its tool block completed",
-                    ));
-                    self.finish = Some(finish);
-                    self.blocks.clear();
-                    return Ok(());
-                }
                 for (index, block) in std::mem::take(&mut self.blocks) {
                     let (content, raw) = match block {
                         Block::Text(text) => {
                             (Content::Text { text: text.clone() }, json!({"text":text}))
                         }
                         Block::Tool { id, name, input } => {
-                            let arguments: Value =
-                                serde_json::from_str(if input.is_empty() { "{}" } else { &input })
-                                    .map_err(|_| {
-                                        failure(
-                                            "invalid_tool_arguments",
-                                            "Bedrock tool arguments are incomplete JSON",
-                                        )
-                                    })?;
-                            if !arguments.is_object() {
-                                return Err(failure(
-                                    "invalid_tool_arguments",
-                                    "Bedrock tool arguments must be an object",
-                                ));
+                            let complete = self.stopped.contains(&index);
+                            if !complete {
+                                let message = if finish == FinishReason::Length {
+                                    "The output limit cut off this call. Split large inputs into smaller calls."
+                                } else { "Finish the tool block before ending the response. This call did not run." };
+                                reject_call(emit, &id, &name, "incomplete_tool_call", message)?;
                             }
+                            let arguments = json_arguments(if complete && input.is_empty() { "{}" } else { &input });
                             let call = ToolCall {
                                 call_id: id.clone(),
                                 name: name.clone(),
                                 arguments: arguments.clone(),
-                                schema_version: schema_version(view, &name)?,
+                                schema_version: String::new(),
                             };
                             (
                                 Content::ToolCall { call },
-                                json!({"toolUse":{"toolUseId":id,"name":name,"input":arguments}}),
+                                json!({"toolUse":{"toolUseId":id,"name":name,"input":object_arguments(&arguments)}}),
                             )
                         }
                         Block::Reasoning {

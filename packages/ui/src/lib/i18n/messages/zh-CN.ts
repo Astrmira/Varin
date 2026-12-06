@@ -1470,6 +1470,8 @@ export const dict: Record<I18nKey, string> = {
   'harness.threads.failure.context_policy_unavailable': '所选上下文策略不可用。',
   'harness.threads.failure.context_preparation_failed': '下一次模型请求获准执行前，上下文准备失败。',
   'harness.threads.failure.execution_failed': '运行执行失败。',
+  'harness.threads.failure.model_protocol': '模型回复不符合所选的 API 协议。',
+  'harness.threads.failure.tool_call_rejection_limit': '连续 3 次回复中的工具调用均被拒绝。',
   'harness.threads.state.cancelled': '已取消',
   'harness.threads.state.interrupted': '已中断',
   'harness.threads.state.merge-ready': '待合并',

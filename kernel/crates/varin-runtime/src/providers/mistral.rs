@@ -25,7 +25,7 @@ impl MistralProvider {
     }
 }
 /// Stable non-secret wire ID allocation. Collisions are resolved by the request-wide map below.
-pub(super) fn derive_id(value: &str, attempt: u64) -> String {
+pub(crate) fn derive_id(value: &str, attempt: u64) -> String {
     if attempt == 0 && value.len() == 9 && value.bytes().all(|b| b.is_ascii_alphanumeric()) {
         return value.into();
     }

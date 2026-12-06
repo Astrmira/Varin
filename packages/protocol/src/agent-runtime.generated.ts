@@ -3070,6 +3070,7 @@ export interface RunFailure {
   message: string;
   toolName?: string | null;
   providerRequestId?: string;
+  protocol?: unknown;
 }
 
 export interface Run {

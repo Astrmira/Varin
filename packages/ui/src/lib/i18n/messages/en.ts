@@ -1491,6 +1491,8 @@ export const dict = {
   'harness.threads.failure.context_policy_unavailable': 'The selected context strategy is unavailable.',
   'harness.threads.failure.context_preparation_failed': 'Context preparation failed before the next model request was admitted.',
   'harness.threads.failure.execution_failed': 'Run execution failed.',
+  'harness.threads.failure.model_protocol': 'The model response did not match the selected API protocol.',
+  'harness.threads.failure.tool_call_rejection_limit': 'Tool calls were rejected in 3 consecutive replies.',
   'harness.threads.state.cancelled': 'Cancelled',
   'harness.threads.state.interrupted': 'Interrupted',
   'harness.threads.state.merge-ready': 'Ready to merge',

@@ -190,6 +190,9 @@ impl BrokeredModelProvider {
         };
         *state = next;
         for event in events {
+            if matches!(event, ProviderEvent::ToolCallRejected { .. }) {
+                return Err(failure("model_adapter_result", "A brokered decoder must return parsed tool calls for runtime admission"));
+            }
             if let ProviderEvent::ItemCompleted { item } = &event {
                 if let Some(opaque) = &item.opaque {
                     if opaque.family != self.metadata.protocol_family
@@ -298,11 +301,11 @@ impl ModelProvider for BrokeredModelProvider {
                 decoder.push(bytes, &mut |frame| {
                     finish = self.parse(request, Some(frame.into()), &mut state, cancel, emit)?;
                     Ok(finish.is_some())
-                })
+                }).map_err(ModelFailure::decoding)
             },
         )?;
         if finish.is_none() {
-            finish = self.parse(request, None, &mut state, cancel, emit)?;
+            finish = self.parse(request, None, &mut state, cancel, emit).map_err(ModelFailure::decoding)?;
         }
         finish.ok_or_else(|| {
             failure(

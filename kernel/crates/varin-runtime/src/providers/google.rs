@@ -259,7 +259,7 @@ impl ModelProvider for GoogleProvider {
                     }
                     match &item.content {
                         Content::Text { text } | Content::ReasoningSummary { text } => parts.push(json!({"text":text})),
-                        Content::ToolCall { call } => parts.push(json!({"functionCall":{"id":call.call_id,"name":call.name,"args":call.arguments}})),
+                        Content::ToolCall { call } => parts.push(json!({"functionCall":{"id":call.call_id,"name":call.name,"args":object_arguments(&call.arguments)}})),
                         Content::ToolResult { result } => {
                             let (source, wire_id) = result_calls[&(Arc::as_ptr(item) as usize)];
                             let Content::ToolCall { call } = &source.item.content else { unreachable!() };
@@ -334,12 +334,6 @@ impl ModelProvider for GoogleProvider {
                 "GenerateContent ended before finishReason",
             )
         })?;
-        if !state.calls.is_empty() && reason != FinishReason::ToolCalls {
-            return Err(failure(
-                "incomplete_tool_call",
-                "Google did not complete its function-call batch",
-            ));
-        }
         for item in state.items {
             emit_event(emit, ProviderEvent::ItemCompleted { item })?;
         }
@@ -360,7 +354,7 @@ impl StreamState {
         view: &RequestView,
         emit: &mut dyn FnMut(ProviderEvent) -> Result<(), ExecutionError>,
     ) -> Result<(), ModelFailure> {
-        if let Some(error) = event.get("error") {
+        if let Some(error) = present(event.get("error")) {
             return Err(provider_failure(error, "provider_error"));
         }
         if let Some(id) = event["responseId"].as_str() {
@@ -423,7 +417,7 @@ impl StreamState {
                         "Google candidate follows terminal finishReason",
                     ));
                 }
-                if let Some(role) = candidate["content"].get("role") {
+                if let Some(role) = present(candidate["content"].get("role")).filter(|role| *role != "") {
                     if role != "model" {
                         return Err(failure(
                             "invalid_provider_role",
@@ -444,43 +438,29 @@ impl StreamState {
                             self.response_id.as_deref().unwrap_or(&view.request_id),
                             self.items.len()
                         );
-                        let content = if let Some(call) = part.get("functionCall") {
-                            if call.get("partialArgs").is_some() || call["willContinue"] == true {
-                                return Err(failure(
-                                    "unsupported_function_streaming",
-                                    "partial Google arguments require an explicit streaming contract",
-                                ));
+                        let mut replay = part.clone();
+                        let content = if let Some(call) = present(part.get("functionCall")) {
+                            let name = identifier(call.get("name")).unwrap_or("invalid_tool_call");
+                            let arguments = present(call.get("args")).cloned().unwrap_or_else(|| json!({}));
+                            let call_id = call_id(call.get("id"), &id);
+                            if !self.calls.insert(call_id.clone()) {
+                                return Err(failure("duplicate_tool_call_id", "Two calls have the same call ID. Give each call a distinct ID.").with_tool_name(name).exchange());
                             }
-                            let name = required(call, "name")?;
-                            let arguments = call.get("args").cloned().unwrap_or_else(|| json!({}));
-                            if !arguments.is_object() {
-                                return Err(failure(
-                                    "invalid_tool_arguments",
-                                    "Google function arguments must be an object",
-                                ));
+                            if present(call.get("partialArgs")).is_some() || call["willContinue"] == true {
+                                reject_call(emit, &call_id, name, "incomplete_tool_call", "Send a complete functionCall with one args object. Split large inputs into smaller calls.")?;
+                            } else if identifier(call.get("name")).is_none() {
+                                reject_call(emit, &call_id, name, "invalid_tool_call", "Give the function a name from the current tool list.")?;
                             }
-                            let call_id =
-                                call["id"].as_str().map(str::to_owned).unwrap_or_else(|| {
-                                    format!(
-                                        "varin_{}_{}",
-                                        view.request_id
-                                            .replace(|c: char| !c.is_ascii_alphanumeric(), "_"),
-                                        self.items.len()
-                                    )
-                                });
-                            if call_id.is_empty() || !self.calls.insert(call_id.clone()) {
-                                return Err(failure(
-                                    "invalid_tool_call",
-                                    "Google function identity is empty or duplicated",
-                                ));
-                            }
+                            let had_id = identifier(call.get("id")).is_some();
+                            replay["functionCall"] = json!({"name":name,"args":object_arguments(&arguments)});
+                            if had_id { replay["functionCall"]["id"] = json!(call_id); }
                             emit_event(emit, ProviderEvent::ToolCallStarted { call_id: call_id.clone(), name: name.into(), request_id: view.request_id.clone() })?;
                             emit_event(emit, ProviderEvent::ToolArgumentsDelta { call_id: call_id.clone(), delta: arguments.to_string() })?;
                             Content::ToolCall {
                                 call: ToolCall {
                                     call_id,
                                     name: name.into(),
-                                    schema_version: schema_version(view, name)?,
+                                    schema_version: String::new(),
                                     arguments,
                                 },
                             }
@@ -504,7 +484,7 @@ impl StreamState {
                         self.items.push(ProviderItem {
                             id,
                             content,
-                            opaque: opaque(view, json!({"model":view.binding.model,"part":part})),
+                            opaque: opaque(view, json!({"model":view.binding.model,"part":replay})),
                         });
                     }
                 }
@@ -521,18 +501,18 @@ impl StreamState {
                         }
                         "MAX_TOKENS" => FinishReason::Length,
                         "MALFORMED_FUNCTION_CALL" => return Err(failure(
-                            "provider_tool_rejected", "The model service rejected the generated tool call.",
-                        )),
+                            "provider_tool_rejected", "Send one complete functionCall with an args object.",
+                        ).exchange()),
                         "UNEXPECTED_TOOL_CALL" => return Err(failure(
-                            "unexpected_tool_call", "Google returned a tool call when tools were disabled.",
-                        )),
+                            "unexpected_tool_call", "This request has no tools. Reply in text without a function call.",
+                        ).exchange()),
                         "SAFETY" | "RECITATION" | "BLOCKLIST" | "PROHIBITED_CONTENT" | "SPII"
                         | "IMAGE_SAFETY" => FinishReason::ContentFilter,
                         _ => {
                             return Err(failure(
                                 "provider_finish_error",
                                 "Google reported an unsupported or failed finish reason",
-                            ));
+                            ).at_field("$.candidates[0].finishReason", candidate.get("finishReason")));
                         }
                     });
                 }

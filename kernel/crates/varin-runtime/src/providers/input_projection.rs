@@ -135,6 +135,25 @@ fn process_text(content: &Content) -> Option<Content> {
     project(output.model_data.as_mut().unwrap_or(&mut output.data)).then_some(Content::ToolResult {result})
 }
 
+fn omitted_arguments(call: &ToolCall) -> Option<&Value> {
+    (call.schema_version.is_empty() && !call.arguments.is_object()).then_some(&call.arguments)
+}
+
+fn replay_omitted_arguments(content: &Content, arguments: &Value) -> Option<Content> {
+    let Content::ToolResult { result } = content else { return None };
+    let ToolCompletion::NotDispatched { error: Some(_), .. } = &result.completion else { return None };
+    let text = arguments_text(arguments);
+    const ARGUMENT_PREVIEW_CHARS: usize = 256;
+    let mut chars = text.chars();
+    let mut preview: String = chars.by_ref().take(ARGUMENT_PREVIEW_CHARS).collect();
+    if chars.next().is_some() { preview.push('…'); }
+    let mut result = result.clone();
+    if let ToolCompletion::NotDispatched { error: Some(error), .. } = &mut result.completion {
+        error.details.get_or_insert_with(|| serde_json::json!({}))["argumentPreview"] = preview.into();
+    }
+    Some(Content::ToolResult { result })
+}
+
 /// Shared by built-in and contributed adapters. Unchanged items keep their Arc identity;
 /// changed items are reused within the original compile cache without copying image bytes.
 pub(super) fn model_input<'a>(view: &'a RequestView, connection: &Connection, reuse: Option<&mut RequestCompileReuse>) -> Cow<'a, RequestView> {
@@ -146,11 +165,14 @@ pub(super) fn model_input<'a>(view: &'a RequestView, connection: &Connection, re
 }
 
 fn text_input<'a>(view: &'a RequestView, connection: &Connection, reuse: Option<&mut RequestCompileReuse>) -> Cow<'a, RequestView> {
+    let object_replay = matches!(view.binding.provider_family.as_str(),
+        anthropic::FAMILY | bedrock::FAMILY | google::FAMILY | google::VERTEX_FAMILY | pi_messages::FAMILY);
     let google_gif=matches!(view.binding.provider_family.as_str(),google::FAMILY|google::VERTEX_FAMILY)
         && view.history.iter().any(|item|gif_attachment(&item.content));
     if !google_gif && connection.accepts_images != Some(false) && connection.tool_output_visible_bytes.is_none()
         && !view.history.iter().any(|item| owner_projection(&item.content).is_some())
-        && !view.history.iter().any(|item| matches!(&item.content, Content::ToolCall { call } if retrieval_preview_limit(call).is_some() || process_call(call))) { return Cow::Borrowed(view); }
+        && !view.history.iter().any(|item| matches!(&item.content, Content::ToolCall { call }
+            if retrieval_preview_limit(call).is_some() || process_call(call) || object_replay && omitted_arguments(call).is_some())) { return Cow::Borrowed(view); }
     let mut cache = reuse.map(|reuse| &mut reuse.text_input);
     let can_read = view.binding.tools.iter().any(|tool| tool.name == crate::catalog::family::READ_TOOL);
     let settings = (connection.accepts_images, connection.tool_output_visible_bytes, can_read,view.binding.provider_family.clone());
@@ -171,11 +193,12 @@ fn text_input<'a>(view: &'a RequestView, connection: &Connection, reuse: Option<
     let mut changed = false;
     let history = view.history.iter().map(|source| {
         if let Content::ToolCall { call } = &source.content {
-            calls.insert(call.call_id.as_str(), (is_explicit_read(call), retrieval_preview_limit(call),process_call(call)));
+            calls.insert(call.call_id.as_str(), (is_explicit_read(call), retrieval_preview_limit(call), process_call(call),
+                object_replay.then(|| omitted_arguments(call)).flatten()));
         }
-        let (explicit_read, snippet_limit,process) = match &source.content {
+        let (explicit_read, snippet_limit, process, omitted) = match &source.content {
             Content::ToolResult { result } => calls.remove(result.call_id.as_str()).unwrap_or_default(),
-            _ => (false, None,false),
+            _ => (false, None, false, None),
         };
         let key = Arc::as_ptr(source) as usize;
         let item = previous.remove(&key).map(|(_, projected)| projected).unwrap_or_else(|| {
@@ -187,7 +210,7 @@ fn text_input<'a>(view: &'a RequestView, connection: &Connection, reuse: Option<
                 },
                 _ => None,
             };
-            let mut content = None;
+            let mut content = omitted.and_then(|arguments| replay_omitted_arguments(&source.content, arguments));
             if process { if let Some(projected)=process_text(content.as_ref().unwrap_or(&source.content)) {content=Some(projected);} }
             if let Some(bounded) = connection.tool_output_visible_bytes.or(snippet_limit.map(|_| usize::MAX)).filter(|_| !explicit_read)
                 .and_then(|budget| bounded_content(content.as_ref().unwrap_or(&source.content), budget, &source.id, can_read, snippet_limit)) {

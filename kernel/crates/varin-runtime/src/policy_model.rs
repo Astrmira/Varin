@@ -393,7 +393,7 @@ impl<
                 usage: job.output.usage.clone(),
                 finish_reason: None,
                 failure: Some(ModelFailure {
-                    tool_name: None,
+                    response_issue: None, tool_name: None,
                     code: if token.is_cancelled() {
                         "cancelled"
                     } else {

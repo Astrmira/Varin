@@ -468,7 +468,7 @@ impl DriverContext {
                 request_id: request_id.clone(),
             },
             Some(&snapshot),
-            None,
+            crate::execution::ModelExchangeFeedback::default(),
         ) {
             self.catalog.commit(
                 &self.run_id,
@@ -480,7 +480,7 @@ impl DriverContext {
             )?;
             return Err(cause);
         }
-        let (items, deltas, usage, result) = generate_model(
+        let (mut items, deltas, usage, result) = generate_model(
             self.catalog.as_ref(),
             provider.as_ref(),
             // Internal branch drafts are original model evidence, not public chat output.
@@ -493,9 +493,7 @@ impl DriverContext {
             None,
         );
         let result = result.and_then(|reason| {
-            validate_model_items(&items, &snapshot)
-                .map(|_| reason)
-                .map_err(ModelFailure::from)
+            validate_model_items(&mut items, &snapshot, &deltas, reason).and_then(|batch| batch.require_admitted(reason))
         });
         let (outcome, finish_reason, failure) = match result {
             Ok(reason) if !cancel.is_cancelled() => (ModelOutcome::Completed, Some(reason), None),
@@ -523,7 +521,7 @@ impl DriverContext {
                 failure: failure.clone(),
             },
             Some(&snapshot),
-            None,
+            crate::execution::ModelExchangeFeedback::default(),
         )?;
         Ok(DriverModelReceipt {
             id: request.id.clone(),

@@ -26,10 +26,16 @@ const toolIdentityKeys = new Map<string, I18nKey>([
 export function runFailureMessage(failure: RunFailure, t: ReturnType<typeof useI18n>['t']): string {
   const identityKey = toolIdentityKeys.get(failure.code);
   const key = identityKey ?? keys.get(failure.code);
+  const diagnostic = failure.protocol as { field?: { path: string; shape: string; value?: string } } | undefined;
+  const field = diagnostic?.field;
+  const detail = field && `${field.path} (${field.shape}${field.value ? ` = ${field.value}` : ''})`;
+  const rejectionLimit = failure.code === 'tool_call_rejection_limit';
   return [
-    key && failure.toolName,
-    key ? t(key) : failure.message,
-    identityKey && failure.code,
+    rejectionLimit && t('harness.threads.failure.tool_call_rejection_limit'),
+    (key || rejectionLimit) && failure.toolName,
+    key ? t(key) : diagnostic && !rejectionLimit ? t('harness.threads.failure.model_protocol') : failure.message,
+    (identityKey || diagnostic) && failure.code,
+    detail,
     failure.providerRequestId && t('harness.threads.failure.providerRequestId', { id: failure.providerRequestId }),
   ].filter(Boolean).join(' · ');
 }

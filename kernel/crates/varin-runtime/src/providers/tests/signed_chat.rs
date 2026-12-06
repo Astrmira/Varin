@@ -60,13 +60,18 @@ fn signed_chat_conflicts_and_malformed_signatures_fail_without_completed_calls()
     for (signature, repeated, code) in [
         (json!("first"), Some(json!("second")), "conflicting_thought_signature"),
         (json!(""), None, "invalid_thought_signature"),
-        (json!(null), None, "invalid_thought_signature"),
         (json!({"text":"not-a-signature"}), None, "invalid_thought_signature"),
     ] {
         let (result, events) = generate(&signed_stream(signature, repeated), chat::FAMILY);
         assert_eq!(result.unwrap_err().code, code);
         assert!(!events.iter().any(|event| matches!(event, ProviderEvent::ItemCompleted { .. })));
     }
+    let (result, events) = generate(&signed_stream(json!(null), None), chat::FAMILY);
+    assert_eq!(result.unwrap(), FinishReason::ToolCalls);
+    let mut replay = view(chat::FAMILY);
+    replay.history = completed_history(events);
+    let wire = signed_stream(json!(null), None).serialize(&replay, None).unwrap().to_value();
+    assert!(wire["messages"][0]["tool_calls"][0].get("extra_content").is_none());
 }
 
 #[test]
