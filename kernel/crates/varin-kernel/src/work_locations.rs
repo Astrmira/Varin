@@ -299,9 +299,6 @@ impl Owner {
             || !c
                 .thread_has_host_authority(&run.thread_id)
                 .map_err(denied)?
-            || c.child_task_for_thread(&run.thread_id)
-                .map_err(denied)?
-                .is_some() != self.child
             || c.is_context_job(&run.id).map_err(denied)?
             || !c.launch_metadata(&run.id).map_err(denied)?.is_some_and(|l| {
                 l.selection.source == self.default

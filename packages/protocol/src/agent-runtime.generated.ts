@@ -3248,6 +3248,7 @@ export interface ChildPrepareParams {
   context: InitialContext;
   expectedContextCheckpoint: string | null;
   inputPreparation?: InputResourcePreparation;
+  lazyWorkLocation?: LazyWorkLocationParams;
 }
 
 export interface ChildPreparationProgress { phase: 'source' | 'source_wait' | 'inventory' | 'capture' | 'verify' | 'publish' | 'context' | 'admission' | 'model_selection'; completed?: number; total?: number; }
@@ -3349,7 +3350,16 @@ export interface ChildProjectSource {
   resource_owner: SourceResourceOwner;
 }
 
+export interface WorkbenchLocation {
+  resource_owner: SourceResourceOwner;
+  path: string;
+  project_id?: string;
+  workspace_id?: string;
+  selection?: ProjectSourceSelection;
+}
+
 export interface ChildDispatchCatalog {
+  workbench_default?: WorkbenchLocation;
   executors?: ChildExecutor[];
   projects?: ChildProjectSource[];
   native_capabilities: ChildCapabilityDescriptor[];
@@ -3368,6 +3378,7 @@ export interface ChildSelectedProfile {
   avatar?: string;
   project_mcp?: { project: ChildProjectSource; tools: string[] | null };
   model_selection_required?: boolean;
+  workbench?: { tools: string[] | null; default_location?: WorkbenchLocation };
 }
 
 export type TreeCancelTarget = { kind: 'thread'; thread_id: string } | { kind: 'branch'; branch_id: string } | { kind: 'child'; operation_id: string } | { kind: 'execution'; execution_id: string } | { kind: 'run'; run_id: string };

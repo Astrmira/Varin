@@ -55,6 +55,7 @@ pub(super) enum SubmissionOrigin {
     Summary { source_branch_id: String },
 }
 pub struct PreparedSubmission {
+    pub(super) workbench_child: bool,
     pub(super) extension_admission: Option<launches::ExtensionAdmission>,
     pub(super) attachments: Vec<super::attachments::Attachment>,
     pub(super) title: Option<String>,
@@ -327,6 +328,7 @@ impl SubmissionPreparation {
                 .0
                 .clone();
             return Ok(PreparedSubmission {
+                workbench_child: false,
                 extension_admission: None,
                 attachments: Vec::new(),
                 title: None,
@@ -681,6 +683,7 @@ impl PreparedSubmission {
             .transpose()?;
         Ok(Self {
             extension_admission: None,
+            workbench_child: false,
             attachments: model_attachments.unwrap_or(super::attachments::input_attachments(&command.input)?),
             title: threads::input_title(&command.input),
             input_id,

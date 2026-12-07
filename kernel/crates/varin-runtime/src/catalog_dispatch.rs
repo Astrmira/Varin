@@ -286,6 +286,8 @@ pub struct ExternalLaunch { pub command: String, pub args: Vec<String> }
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
 #[serde(deny_unknown_fields)]
 pub struct ChildDispatchCatalog {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub workbench_default: Option<WorkbenchLocation>,
     #[serde(default, skip_serializing_if="Vec::is_empty")]
     pub executors: Vec<ChildExecutor>,
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
@@ -300,6 +302,20 @@ pub struct ChildDispatchCatalog {
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
 #[serde(deny_unknown_fields)]
 pub struct ChildProjectSource { #[serde(default,skip_serializing_if="Option::is_none")] pub selection:Option<super::organization::ProjectSourceSelection>, pub id:String, pub name:String, pub path:String, pub resource_owner:launches::SourceResourceOwner }
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+#[serde(deny_unknown_fields)]
+pub struct WorkbenchLocation {
+    pub resource_owner: launches::SourceResourceOwner,
+    pub path: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub project_id: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub workspace_id: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub selection: Option<super::organization::ProjectSourceSelection>,
+}
+
 impl ChildDispatchCatalog {
     pub fn quick_retrieval_available(&self) -> bool {
         self.presets.iter().any(|preset| preset.id == "code_retrieval" && preset.unavailable.is_none())
@@ -315,6 +331,12 @@ impl ChildDispatchCatalog {
         validate_names(&self.projects.iter().map(|project|project.id.clone()).collect::<Vec<_>>())?;
         if self.projects.iter().any(|project|project.path.trim().is_empty()||project.path.contains('\0')||project.selection.as_ref().is_some_and(|selection| !selection.valid(None))) {
             return Err(RuntimeError::Invalid("Registered project source is malformed".into()));
+        }
+        if self.workbench_default.as_ref().is_some_and(|location| {
+            location.path.trim().is_empty() || location.path.contains('\0')
+                || location.selection.as_ref().is_some_and(|selection| !selection.valid(None))
+        }) {
+            return Err(RuntimeError::Invalid("Workbench default work location is malformed".into()));
         }
         if self.identity.trim().is_empty() {
             return Err(RuntimeError::Invalid(
@@ -415,6 +437,8 @@ pub struct ChildProjectMcp {
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
 #[serde(deny_unknown_fields)]
 pub struct ChildSelectedProfile {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub workbench: Option<WorkbenchDispatch>,
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub model_selection_required: bool,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -427,6 +451,18 @@ pub struct ChildSelectedProfile {
     pub tools: Vec<String>,
     pub instructions: String,
 }
+
+/// The child opens its own directory. A preset can narrow that directory after
+/// it is resolved on the selected Host.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+#[serde(deny_unknown_fields)]
+pub struct WorkbenchDispatch {
+    pub tools: Option<Vec<String>>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub default_location: Option<WorkbenchLocation>,
+}
+
+pub const WORKBENCH_DISPATCH_VERSION: &str = "13";
 
 /// A body reference is copied into the actual ModelStep or policy graph. The catalog itself
 /// is another shared content reference; recursive dispatch never nests profile catalogs.
@@ -469,6 +505,8 @@ pub struct ChildDispatchRead {
     _publication: crate::content::ContentPublication,
 }
 pub struct ChildDispatchSelection {
+    workbench: bool,
+    read_only_parent: bool,
     pub(crate) organization_project_id: Option<String>,
     pub(crate) history: Option<crate::execution::ConversationHistory>,
     pub reference: Value,
@@ -515,7 +553,9 @@ impl ResolvedChildSelection {
         agent_source: None,
             work_mode: self.profile.work_mode,
             process: self.process,
-            configured_preset: self.profile.preset_id.is_some(),
+            // Workbench execution is admitted on its own Run. This handoff
+            // retains the original file view under the caller's read grant.
+            configured_preset: self.profile.preset_id.is_some() || self.profile.workbench.is_some(),
             selection_ref: self.frozen_reference.clone(),
         }
     }
@@ -617,6 +657,11 @@ impl Catalog {
     }
 }
 impl ChildDispatchSelection {
+    pub fn for_dispatch_version(&mut self, version: &str, parent: Option<ChildWorkMode>) {
+        self.workbench = version == WORKBENCH_DISPATCH_VERSION;
+        self.read_only_parent = parent == Some(ChildWorkMode::ReadOnly);
+    }
+
     pub fn resolve_with_attachments(&self,input:&DispatchInput,attachments:&[super::attachments::Attachment])->Result<ResolvedChildSelection> {
         let selected = self.resolve(input)?;
         if attachments.iter().any(|file|file.is_direct_image())
@@ -702,7 +747,7 @@ impl ChildDispatchSelection {
         if input.tools.is_some() { return Err(RuntimeError::Invalid("External Agents use their own tools; omit tools for this dispatch".into())); }
         // A prompt is not a read-only boundary. Only advertise this mode after the adapter
         // implements the harness's actual sandbox/permission capability.
-        if input.work_mode == Some(ChildWorkMode::ReadOnly) { return Err(RuntimeError::Invalid("This external Agent has no configured read-only execution boundary; select shared or isolated_write".into())); }
+        if input.work_mode == Some(ChildWorkMode::ReadOnly) || (self.workbench && self.read_only_parent) { return Err(RuntimeError::Invalid("This external Agent has no configured read-only execution boundary. Choose a Varin Agent for read-only work.".into())); }
         Ok(Some(preset))
     }
     pub fn external_input(&self, input: &DispatchInput, preset: &ChildPreset) -> Result<Value> {
@@ -841,6 +886,16 @@ impl ChildDispatchSelection {
     pub fn project(&self,input:&DispatchInput)->Result<Option<ChildProjectSource>> {
         input.project_id.as_ref().or_else(||if input.source_agent.is_none(){self.organization_project_id.as_ref()}else{None}).map(|id|self.catalog.projects.iter().find(|p|&p.id==id).cloned().ok_or_else(||RuntimeError::Invalid(format!("Registered project {id} is not in this request; use matters projects to discover available project IDs")))).transpose()
     }
+    pub(super) fn native_project(&self, input: &DispatchInput) -> Result<Option<ChildProjectSource>> {
+        let project = self.project(input)?;
+        if project.is_some() || !self.workbench || input.source_path.is_some() || input.source_agent.is_some() {
+            return Ok(project);
+        }
+        self.catalog.workbench_default.as_ref().and_then(|location| location.project_id.as_ref()).map(|id| {
+            self.catalog.projects.iter().find(|project| &project.id == id).cloned()
+                .ok_or_else(|| RuntimeError::Invalid("The saved Workbench project is unavailable; choose a project or directory.".into()))
+        }).transpose()
+    }
     pub fn work_focus<'a>(&'a self, input: &'a DispatchInput) -> &'a str {
         input.work_focus.as_deref().or(self.frozen.work_focus.as_deref()).unwrap_or("general")
     }
@@ -895,7 +950,7 @@ impl ChildDispatchSelection {
                 ));
             }
             (
-                if input.executor.as_deref() == Some("varin") && preset.external.is_some() { self.catalog.native_capabilities.iter().filter(|cap| cap.default_presets.contains(&ChildPresetDefault::Worker)).map(|cap| cap.name.clone()).collect() } else if self.project(input)?.is_some() { preset.tools.clone() } else { self.preset_tools(preset) },
+                if input.executor.as_deref() == Some("varin") && preset.external.is_some() { self.catalog.native_capabilities.iter().filter(|cap| cap.default_presets.contains(&ChildPresetDefault::Worker)).map(|cap| cap.name.clone()).collect() } else if self.workbench || self.project(input)?.is_some() { preset.tools.clone() } else { self.preset_tools(preset) },
                 // Placement is chosen by this dispatch, independently of the role.
                 input.work_mode.unwrap_or(ChildWorkMode::Shared),
                 preset.instructions.clone(),
@@ -906,7 +961,8 @@ impl ChildDispatchSelection {
                 preset.avatar.clone(),
             )
         } else {
-            if let Some(failure) = &self.catalog.normal_unavailable {
+            if let Some(failure) = self.catalog.normal_unavailable.as_ref()
+                .filter(|failure| !self.workbench || failure.code != "child-roles-disabled") {
                 return Err(RuntimeError::Invalid(format!(
                     "normal child dispatch unavailable: {}",
                     failure.code
@@ -928,6 +984,50 @@ impl ChildDispatchSelection {
             }
             (tools, input.work_mode.unwrap_or(ChildWorkMode::Shared), String::new(), self.frozen.parent_model.clone(), None)
         };
+        if self.workbench {
+            let mode = if self.read_only_parent {
+                if input.work_mode.is_some_and(|mode| mode != ChildWorkMode::ReadOnly) {
+                    return Err(RuntimeError::Invalid("A read-only conversation can only dispatch read-only work.".into()));
+                }
+                ChildWorkMode::ReadOnly
+            } else { mode };
+            if input.tools.is_some() {
+                return Err(RuntimeError::Invalid("Choose a preset to select tools for this dispatch.".into()));
+            }
+            if mode == ChildWorkMode::IsolatedWrite && input.project_id.is_none()
+                && input.source_agent.is_none() && input.source_path.is_none() {
+                return Err(RuntimeError::Invalid("Choose a project, directory or source Agent before dispatching isolated_write work.".into()));
+            }
+            model.connection_identity()?;
+            return Ok(ResolvedChildSelection {
+                lazy_work_location: None,
+                agent: Some(launches::AgentSelection {
+                    profile_id: None, name: None, work_focus: focus.to_owned(), tools: None,
+                }),
+                process: mode != ChildWorkMode::ReadOnly,
+                frozen_reference: self.reference.clone(),
+                catalog_ref: self.frozen.catalog_ref.clone().ok_or_else(|| RuntimeError::Invalid("dispatch configuration is unavailable".into()))?,
+                model,
+                tool_schema_generation: self.frozen.tool_schema_generation,
+                parent_tools_ref: self.frozen.tools_ref.clone(),
+                mcp_binding: None,
+                extension_bindings: Vec::new(),
+                profile: ChildSelectedProfile {
+                    workbench: Some(WorkbenchDispatch {
+                        tools: input.preset.as_ref().map(|_| tools),
+                        default_location: self.catalog.workbench_default.clone(),
+                    }),
+                    model_selection_required,
+                    project_mcp: None,
+                    avatar,
+                    preset_id: input.preset.clone(),
+                    catalog_identity: Some(self.catalog.identity.clone()),
+                    work_mode: mode,
+                    tools: Vec::new(),
+                    instructions,
+                },
+            });
+        }
         // An explicit read-only dispatch narrows a default capability set; an explicit tool list
         // remains exact and is checked below.
         if mode == ChildWorkMode::ReadOnly && input.tools.is_none() {
@@ -1027,6 +1127,7 @@ impl ChildDispatchSelection {
                 .cloned()
                 .collect(),
             profile: ChildSelectedProfile {
+                workbench: None,
                 model_selection_required,
                 project_mcp: self.project(input)?.map(|project| ChildProjectMcp { project, tools: input.tools.clone() }),
                 avatar,
@@ -1088,6 +1189,8 @@ impl ChildDispatchRead {
             }
         }
         Ok(ChildDispatchSelection {
+            workbench: false,
+            read_only_parent: false,
             organization_project_id: None,
             history: None,
             reference: self.reference,
@@ -1107,6 +1210,8 @@ enum ChildInvocationBody {
 }
 
 pub struct ChildInvocationRead {
+    dispatch_version: Option<String>,
+    parent_mode: Option<ChildWorkMode>,
     allow_lazy: bool,
     retrieval_source: Option<launches::SourceSelection>,
     organization_project_id: Option<String>,
@@ -1192,6 +1297,9 @@ impl ChildInvocationRead {
         }
         selection.history = history;
         selection.organization_project_id = self.organization_project_id;
+        if let Some(version) = self.dispatch_version {
+            selection.for_dispatch_version(&version, self.parent_mode);
+        }
         Ok(selection)
     }
 }
@@ -1307,11 +1415,21 @@ impl Catalog {
     ) -> Result<ChildInvocationRead> {
         use crate::execution::ToolOrigin;
         let organization_project_id:Option<String>=self.db.query_row("SELECT json_extract(target,'$.projectId') FROM model_bound_targets WHERE operation_id=?1 AND purpose='organization-default-project'",[&context.operation_id],|r|r.get(0)).optional()?.flatten();
-        let retrieval_source = match optional_record::<Operation>(&self.db, "operations", &context.operation_id)? {
-            Some(op) if op.run_id == context.run_id && op.resource_source.is_some()
-                && super::tool_content::ToolIntent::from_operation(&op)?.call().name == "code_retrieval" => op.resource_source,
-            _ => None,
+        let (retrieval_source, dispatch_version) = match optional_record::<Operation>(&self.db, "operations", &context.operation_id)? {
+            Some(op) if op.run_id == context.run_id => {
+                let intent = super::tool_content::ToolIntent::from_operation(&op)?;
+                let call = intent.call();
+                match call.name.as_str() {
+                    "code_retrieval" => (op.resource_source, None),
+                    "dispatch" => (None, Some(call.schema_version.clone())),
+                    _ => (None, None),
+                }
+            }
+            _ => (None, None),
         };
+        let parent_mode = if dispatch_version.as_deref() == Some(WORKBENCH_DISPATCH_VERSION) {
+            self.child_profile_for_run(&context.run_id)?.map(|profile| profile.work_mode)
+        } else { None };
         let allow_lazy = matches!(context.origin, ToolOrigin::ModelStep { .. });
         let context = super::tool_content::root_tool_context(&self.db, context, false)?;
         let (body, live) = match &context.origin {
@@ -1348,6 +1466,7 @@ impl Catalog {
         };
 
         Ok(ChildInvocationRead {
+            dispatch_version, parent_mode,
             allow_lazy, retrieval_source, organization_project_id,
             body, live,
             run_id: context.run_id,

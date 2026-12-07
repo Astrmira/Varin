@@ -168,6 +168,43 @@ pub(crate) fn builtin_schemas(
         .map(|definition| definition.schema)
         .collect()
 }
+
+pub(crate) fn source_kinds(mode: Option<varin_runtime::SourceMode>) -> std::collections::BTreeSet<crate::tools::ToolKind> {
+    use crate::tools::{KernelToolExecutor, ToolKind};
+    let all = ToolKind::all().collect();
+    KernelToolExecutor::selected_schemas(&all).into_iter().zip(all).filter_map(|(schema, kind)| {
+        mode.is_some_and(|mode| schema.requirements.as_ref().is_none_or(|requirement| requirement.accepts_mode(mode)))
+            .then_some(kind)
+    }).collect()
+}
+
+pub(crate) fn workspace_child_schemas(
+    profile: &varin_runtime::catalog::dispatch::ChildSelectedProfile,
+    source: Option<&varin_runtime::catalog::launches::SourceSelection>,
+    lazy: bool,
+    host_authority: bool,
+) -> Vec<ToolSchema> {
+    use varin_runtime::{catalog::dispatch::ChildWorkMode, SourceMode};
+    if !host_authority { return Vec::new(); }
+    let mode = source.map(|source| source.mode).or(lazy.then_some(SourceMode::LiveRoot));
+    let whitelist = profile.workbench.as_ref().and_then(|workbench| workbench.tools.as_ref());
+    let mut tools = builtin_schemas(&source_kinds(mode), true, true, false);
+    if lazy || (crate::work_locations::eligible(source)
+        && whitelist.is_none_or(|names| names.iter().any(|name| name == "file_read"))) {
+        crate::work_locations::add_location_schemas(&mut tools, lazy);
+    }
+    tools.retain(|tool| {
+        let interface = matches!(tool.name.as_str(), "tool_describe" | "tool_invoke");
+        let read_only = matches!(tool.name.as_str(), "file_read" | "file_list" | "file_search" | "work_locations"
+            | "child_status" | "child_report" | "wait_child" | "threads" | "read_thread" | "dispatch" | "ask_user"
+            | "question_status" | "send" | "todo" | "memory" | "resource_read");
+        // The next-run workspace picker is owned by ordinary thread submission.
+        // Delegated continuations retain their original source or an explicit source update.
+        tool.name != "work_location_switch" && (interface || whitelist.is_none_or(|names| names.contains(&tool.name)))
+            && (profile.work_mode != ChildWorkMode::ReadOnly || interface || read_only)
+    });
+    tools
+}
 pub(crate) fn builtin_definitions(
     enabled: &std::collections::BTreeSet<crate::tools::ToolKind>,
     plan_eligible: bool,

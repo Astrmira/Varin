@@ -3766,6 +3766,7 @@ pub(crate) struct ChildPrepareParams {
     pub(crate) expected_context_checkpoint: RequiredNullable<String>,
     pub(crate) input_preparation:
         Option<varin_runtime::catalog::resources::InputResourcePreparation>,
+    pub(crate) lazy_work_location: Option<LazyWorkLocationParams>,
 }
 
 #[derive(Clone, Debug, Deserialize)]

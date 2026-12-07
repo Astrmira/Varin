@@ -174,6 +174,7 @@ describe('model location admission',()=>{
     const child={
       trigger:{kind:'dispatch'},child_operation_id:'parent-dispatch',parent_run_id:parent.id,parent_thread_id:parent.thread_id,parent_branch_id:parent.branch_id,
       child_thread_id:f.run.thread_id,child_branch_id:f.run.branch_id,receipt:{run_id:f.run.id},report:null,cancel_requested:false,resources_released:false,
+      selected_profile: { work_mode: 'shared' },
       source:{kind:'absent'},launch:f.launch.selection,
     };
     f.runtime.childExecutionForRun.mockResolvedValue(child);

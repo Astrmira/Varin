@@ -617,7 +617,7 @@ fn actual_child_guardians_outlive_reports_and_tree_stop_precedes_fixed_results()
         "process_read".into(),
     ])
     .unwrap();
-    let catalog = ChildDispatchCatalog { executors: Vec::new(), model_selection_preparation: false, projects:Vec::new(),
+    let catalog = ChildDispatchCatalog { workbench_default: None, executors: Vec::new(), model_selection_preparation: false, projects:Vec::new(),
         native_capabilities: Vec::new(),
         identity: "original-settings-selection".into(),
         normal_unavailable: None,

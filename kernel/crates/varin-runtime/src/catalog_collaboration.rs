@@ -557,8 +557,15 @@ impl Catalog {
                 "dispatch origin has different input or source".into(),
             ));
         }
-        let project_id = prepared.project.as_ref().map(|p|p.id.clone())
-            .or(if user_dispatch { None } else { self.run_project_id(origin.run_id())? });
+        let project_id = if let Some(project) = &prepared.project {
+            Some(project.id.clone())
+        } else if let Some(handoff) = handoff.as_ref().filter(|_| prepared.workbench) {
+            self.run_project_id(handoff.source_run_id.as_deref().unwrap_or_else(|| origin.run_id()))?
+        } else if !user_dispatch && !prepared.workbench {
+            self.run_project_id(origin.run_id())?
+        } else {
+            None
+        };
         let tx = self.db.transaction()?;
         let run: Run = record(&tx, "runs", origin.run_id())?;
         let (mut op, admitted) = match origin {
@@ -579,7 +586,9 @@ impl Catalog {
             }
         };
         let parent: launch_content::LaunchMetadata = record(&tx, "run_launches", &run.id)?;
-        if !user_dispatch && prepared.project.is_none(){super::dispatch::validate_agent_source(&tx,&run,prepared.source_agent.as_deref(),handoff.as_ref(),op.resource_source.as_ref())?;}
+        if !user_dispatch && prepared.project.is_none() && (!prepared.workbench || prepared.source_agent.is_some() || handoff.is_some()) {
+            super::dispatch::validate_agent_source(&tx,&run,prepared.source_agent.as_deref(),handoff.as_ref(),op.resource_source.as_ref())?;
+        }
         if parent.selection.tool_schema_generation != child_launch.tool_schema_generation
             || parent.selection.tools_ref != prepared.parent_tools_ref
         {
@@ -945,6 +954,7 @@ impl Catalog {
             expected_checkpoint: checkpoint.clone(),
             child,
             source,
+            workbench_directory: None,
             proposal,
             basis,
             resources: None,
@@ -1011,6 +1021,15 @@ impl Catalog {
         }
         Ok(Some(self.execution_task(&execution.execution_id)?))
     }
+
+    pub fn child_profile(&self, operation_id: &str) -> Result<super::dispatch::ChildSelectedProfile> {
+        let relation = delegated::relation(&self.db, operation_id)?;
+        Ok(serde_json::from_value(self.content.load(&relation.selected_profile_ref)?)?)
+    }
+
+    pub fn child_profile_for_run(&self, run_id: &str) -> Result<Option<super::dispatch::ChildSelectedProfile>> {
+        self.delegated_execution_for_run(run_id)?.map(|execution| self.child_profile(&execution.child_operation_id)).transpose()
+    }
 }
 pub(super) fn validate_lazy_dispatch(
     db: &Connection,
@@ -1059,6 +1078,7 @@ pub struct ChildPreparation {
     expected_checkpoint: Option<String>,
     child: ChildTask,
     source: Option<launches::SourceSelection>,
+    workbench_directory: Option<(Vec<crate::execution::ToolSchema>, Option<launches::LazyWorkLocation>)>,
     proposal: context::ContextProposal,
     basis: personalization::PersonalizationBasis,
     resources: Option<resources::ContextResources>,
@@ -1074,6 +1094,14 @@ pub struct PreparedChild {
     receipt: Option<Receipt>,
 }
 impl ChildPreparation {
+    pub fn with_workbench_directory(
+        mut self,
+        tools: Vec<crate::execution::ToolSchema>,
+        lazy: Option<launches::LazyWorkLocation>,
+    ) -> Self {
+        self.workbench_directory = Some((tools, lazy));
+        self
+    }
     pub fn with_input_preparation(
         mut self,
         input: Option<resources::InputResourcePreparation>,
@@ -1100,6 +1128,7 @@ impl ChildPreparation {
             expected_checkpoint,
             child,
             source,
+            workbench_directory,
             proposal,
             basis,
             mut resources,
@@ -1217,7 +1246,24 @@ impl ChildPreparation {
         };
         let configuration = content.load(&child.configuration_ref)?;
         let mut launch = child.launch.load_child_intent(&content)?;
+        let profile: super::dispatch::ChildSelectedProfile = serde_json::from_value(content.load(&child.selected_profile_ref)?)?;
         launch.source = source;
+        if let Some((tools, lazy)) = workbench_directory {
+            let workbench = profile.workbench.as_ref()
+                .ok_or_else(|| RuntimeError::Invalid("Workbench tools require a Workbench dispatch".into()))?;
+            if lazy.as_ref().is_some_and(|location| {
+                workbench.default_location.as_ref().is_none_or(|default| {
+                    location.resource_owner != default.resource_owner || location.path != default.path
+                        || location.workspace_id != default.workspace_id || default.selection.is_some()
+                })
+            }) {
+                return Err(RuntimeError::Conflict("Workbench work location differs from the accepted dispatch".into()));
+            }
+            launch.lazy_work_location = lazy;
+            launch.tools = tools;
+            launch.mcp_binding = None;
+            launch.extension_bindings.clear();
+        }
         let operation_id = child.execution_id;
         let source_fact = if let Some(delegated::ChildSourceBasis::Refreshed { incoming, root, .. }) = &execution.source_basis {
             let provenance = match &execution.source { Some(ChildSource::Ready { provenance_ref, .. }) => content.load(provenance_ref)?, _ => Value::Null };
@@ -1283,6 +1329,7 @@ impl ChildPreparation {
             content,
             publication,
         })?;
+        submission.workbench_child = profile.workbench.is_some();
         if let Some(fact) = source_fact { submission.environment.push(fact); }
         Ok(PreparedChild {
             operation_id,
@@ -1790,7 +1837,10 @@ pub struct PreparedChildSource {
 impl ChildSourcePreparation {
     pub fn load(self) -> Result<PreparedChildSource> {
         if let Some(ChildSource::Project{project,..})=self.execution.source.clone() {
-            return self.load_project(project);
+            return self.load_workspace(Some(&project.resource_owner));
+        }
+        if matches!(self.execution.source, Some(ChildSource::Absent)) {
+            return self.load_workspace(None);
         }
         let pin=self.pin.ok_or_else(||RuntimeError::Invalid("Prepared source pin is missing".into()))?;
         let provenance=self.provenance.ok_or_else(||RuntimeError::Invalid("Prepared source provenance is missing".into()))?;
@@ -1890,10 +1940,13 @@ impl ChildSourcePreparation {
     }
 }
 impl ChildSourcePreparation {
-    fn load_project(self,project:super::dispatch::ChildProjectSource)->Result<PreparedChildSource> {
+    fn load_workspace(self, owner: Option<&launches::SourceResourceOwner>)->Result<PreparedChildSource> {
         self.selection.validate()?;
-        if self.selection.resource_owner!=project.resource_owner {return Err(RuntimeError::Conflict("Project source Host changed".into()));}
+        if owner.is_some_and(|owner| owner != &self.selection.resource_owner) {return Err(RuntimeError::Conflict("Project source Host changed".into()));}
         let profile:super::dispatch::ChildSelectedProfile=serde_json::from_value(self.content.load(&self.profile_ref)?)?;
+        if owner.is_none() && profile.workbench.is_none() {
+            return Err(RuntimeError::Invalid("Only a Workbench dispatch can prepare an independent directory".into()));
+        }
         let source=if profile.work_mode==super::dispatch::ChildWorkMode::IsolatedWrite {
             let pin=self.pin.ok_or_else(||RuntimeError::Invalid("Independent project source requires its original pin".into()))?;
             pin.source.validate()?;
@@ -1905,7 +1958,9 @@ impl ChildSourcePreparation {
             let provenance=self.provenance.ok_or_else(||RuntimeError::Invalid("Project source provenance is missing".into()))?;
             ChildSource::Ready{handoff:None,pin,selection:self.selection,provenance_ref:self.content.save(&serde_json::to_value(provenance)?)?}
         } else {
-            if !matches!(self.selection.mode,SourceMode::LiveRoot|SourceMode::NativeWorkspace) || self.pin.is_some() {
+            let fixed_read = profile.workbench.is_some() && profile.work_mode == super::dispatch::ChildWorkMode::ReadOnly
+                && self.selection.mode == SourceMode::FixedBranch;
+            if !(matches!(self.selection.mode,SourceMode::LiveRoot|SourceMode::NativeWorkspace) || fixed_read) || self.pin.is_some() {
                 return Err(RuntimeError::Conflict("Shared project source must refer to its actual live workspace".into()));
             }
             ChildSource::Shared{handoff:None,selection:self.selection}
@@ -1936,7 +1991,7 @@ impl Catalog {
     }
     pub fn prepare_project_child_source(&self,execution_id:&str,pin:Option<ChildSourcePin>,selection:launches::SourceSelection,provenance:Option<ChildSourceProvenance>)->Result<ChildSourcePreparation> {
         let execution=self.delegated_execution(execution_id)?;
-        if !matches!(execution.source,Some(ChildSource::Project{..})) {
+        if !matches!(execution.source,Some(ChildSource::Project{..}|ChildSource::Absent)) {
             return self.prepare_child_source(execution_id,pin.ok_or_else(||RuntimeError::Invalid("Prepared source pin is missing".into()))?,selection,
                 provenance.ok_or_else(||RuntimeError::Invalid("Prepared source provenance is missing".into()))?);
         }
@@ -1962,6 +2017,15 @@ impl Catalog {
             return Err(RuntimeError::Conflict(
                 "delegated source preparation was cancelled or superseded".into(),
             ));
+        }
+        if matches!(execution.source, Some(ChildSource::Absent)) {
+            let relation = delegated::relation(&self.db, &execution.child_operation_id)?;
+            let profile: super::dispatch::ChildSelectedProfile = serde_json::from_value(self.content.load(&relation.selected_profile_ref)?)?;
+            execution.code_result = match profile.work_mode {
+                super::dispatch::ChildWorkMode::Shared => ChildCodeResult::SharedSource,
+                super::dispatch::ChildWorkMode::ReadOnly => ChildCodeResult::NoChanges,
+                super::dispatch::ChildWorkMode::IsolatedWrite => ChildCodeResult::Pending,
+            };
         }
         execution.source = Some(prepared.source);
         execution.revision += 1;
@@ -2051,15 +2115,12 @@ impl Catalog {
         self.require_child_writers_stopped(bindings)?;
         let mut child = self.execution_task(operation_id)?;
         let publication_id = format!("child-result:{operation_id}");
+        let source = child.source.selection()
+            .ok_or_else(|| RuntimeError::Conflict("child source is not ready".into()))?;
         if candidate.publication_id != publication_id
             || candidate.candidate_operation_id != format!("result-prepare:{publication_id}")
-            || candidate.branch_id != format!("child-source:{operation_id}")
-            || candidate.workspace_id
-                != child
-                    .source
-                    .selection()
-                    .ok_or_else(|| RuntimeError::Conflict("child source is not ready".into()))?
-                    .workspace_id
+            || source.branch_id.as_deref() != Some(candidate.branch_id.as_str())
+            || candidate.workspace_id != source.workspace_id
         {
             return Err(RuntimeError::Conflict(
                 "result candidate does not belong to this child".into(),

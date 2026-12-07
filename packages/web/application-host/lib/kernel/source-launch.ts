@@ -105,8 +105,10 @@ export async function startRunFromSource(
       ...(selection.environmentRunId ? { environmentRunId: selection.environmentRunId } : {}) },
     enabledTools: tools, ...(credentialScope ? { credentialScope } : {}),
   }, signal);
-  const child = selection.branchId?.startsWith('child-source:') ? await runtime.childExecutionForRun(run.id, signal) : null;
-  const needsMcpWorkspace = Object.values(child?.launch.mcp_binding?.provenance.servers ?? {}).some(server => server.owner.execution_scope === 'workspace');
+  const delegated = saved?.thread_kind === 'child' || saved?.thread_kind === 'code_retrieval';
+  const child = delegated ? await runtime.childExecutionForRun(run.id, signal) : null;
+  const mcp = saved?.selection.mcp_binding ?? child?.launch.mcp_binding;
+  const needsMcpWorkspace = Object.values(mcp?.provenance.servers ?? {}).some(server => server.owner.execution_scope === 'workspace');
   const authority = await admitRunSourceAuthority(kernel, runtime, selection, { ...options,
     allowMaterialization: needsMcpWorkspace || !child && !selection.environmentRunId });
   try {
@@ -224,6 +226,8 @@ export async function admitRunSourceAuthority(
     } };
   }
   if (selection.mode !== 'live_root' && selection.mode!=='native_workspace') await runtime.admitSourceRegistration(selection, signal);
+  const child = saved.thread_kind === 'child' ? await runtime.childExecutionForRun(run.id, signal) : null;
+  const writable = !child?.selected_profile.workbench || child.selected_profile.work_mode !== 'read_only';
   // Do not use old grants from the durable selection. Each Host lifetime issues its own permit.
   const grant = await kernel.issueGrant({
     grantId: `source:${randomUUID()}`,
@@ -232,7 +236,10 @@ export async function admitRunSourceAuthority(
     threadId: run.thread_id,
     runId: run.id,
     ...(options.retention === 'caller' ? { operationId: options.operationId } : {}),
-    capabilities: ['storage.read', 'storage.write', ...(selection.mode === 'live_root' && runtime.deviceFileAccess !== false && !processView ? ['filesystem.device'] : []), ...(integration ? ['recovery'] : []), ...(processView || scriptOwner || saved.selection.tools.some(tool => tool.requirements?.process) ? ['process'] : [])],
+    capabilities: ['storage.read', ...(writable ? ['storage.write'] : []),
+      ...(selection.mode === 'live_root' && runtime.deviceFileAccess !== false && !processView ? ['filesystem.device'] : []),
+      ...(integration ? ['recovery'] : []),
+      ...(writable && (processView || scriptOwner || saved.selection.tools.some(tool => tool.requirements?.process)) ? ['process'] : [])],
     pathScopes: [''],
   }, signal);
 
@@ -253,8 +260,18 @@ export async function admitRunSourceAuthority(
       || source.view !== 'revision' || source.revision !== selection.revision)) throw new SourceAdmissionError('source_changed');
     if (!resultOnly && selection.mode === 'live_root') {
       // Fresh authority is mandatory even when the durable root identity is unchanged.
-      const registered = await actor.fileRootRegister({ workspaceId: selection.workspaceId,
-        executionWorkspaceId: selection.executionWorkspaceId, canonicalRoot: selection.liveRoot.canonicalRoot }, signal);
+      const registration = { workspaceId: selection.workspaceId, executionWorkspaceId: selection.executionWorkspaceId,
+        canonicalRoot: selection.liveRoot.canonicalRoot };
+      const registerRoot = async () => {
+        if (writable) return actor.fileRootRegister(registration, signal);
+        // Registration changes kernel metadata. Keep its temporary permit out of the Run's tool binding.
+        const permit = await kernel.issueGrant({ grantId: `live-admission:${randomUUID()}`, threadId: run.thread_id,
+          owningWorkspace: selection.workspaceId, executionWorkspace: selection.executionWorkspaceId,
+          capabilities: ['storage.read', 'storage.write'], pathScopes: [''] }, signal);
+        try { return await kernel.scoped(permit).fileRootRegister(registration, signal); }
+        finally { await kernel.revokeGrant(permit.grantId); }
+      };
+      const registered = await registerRoot();
       signal?.throwIfAborted();
       if (registered.rootId !== selection.liveRoot.rootId || typeof registered.canonicalRoot !== 'string'
         || normalizePathIdentity(registered.canonicalRoot) !== normalizePathIdentity(selection.liveRoot.canonicalRoot)) throw new Error('Live source root changed');

@@ -266,6 +266,7 @@ impl UserChildDispatchSelection {
             )?)
         };
         Ok(PreparedChildAdmission {
+            workbench: false,
             organization: p.command.input.organization.clone(),
             organization_project_id: p.command.input.project_id.clone(),
             model_contract: super::collaboration::ModelContract::default(),

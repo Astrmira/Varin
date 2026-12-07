@@ -576,7 +576,7 @@ fn unavailable_quick_retrieval_is_absent_from_the_request_and_legacy_dispatch_gu
     assert!(binding.tools.iter().all(|tool| !varin_runtime::tool_disclosure::is_quick_retrieval_tool(&tool.name)));
     assert!(binding.direct_tools.iter().flatten().all(|name| !varin_runtime::tool_disclosure::is_quick_retrieval_tool(name)));
     let selected = hook.catalog.lock().unwrap().capture_child_dispatch(binding.child_dispatch.as_ref().unwrap()).load().unwrap();
-    assert!(!discovery(&selected).to_string().contains("code_retrieval"));
+    assert!(!discovery(&selected, false).to_string().contains("code_retrieval"));
     assert!(!serde_json::to_string(&context).unwrap().contains("retrieval_control"));
     drop(selected);
     drop(hook);

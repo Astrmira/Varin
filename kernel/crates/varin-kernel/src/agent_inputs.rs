@@ -573,6 +573,18 @@ fn prepare_child_input(
             })
         })
         .transpose()?;
+    let lazy = p.lazy_work_location.map(crate::work_locations::lazy_location).transpose()?;
+    let (profile, host_authority) = {
+        let owner = catalog.lock().map_err(|_| KernelError::Storage("catalog owner failed".into()))?;
+        (owner.child_profile(&child.child_operation_id).map_err(domain)?,
+            owner.thread_has_host_authority(&relation.child_thread_id).map_err(domain)?)
+    };
+    if lazy.is_some() && (profile.workbench.is_none() || !host_authority || source.is_some()) {
+        return Err(KernelError::Authorization("The work location requires its own Workbench admission".into()));
+    }
+    let workspace_directory = (profile.workbench.is_some()
+        && matches!(child.trigger, varin_runtime::catalog::delegated::DelegatedTrigger::Dispatch))
+        .then(|| crate::run_tools::workspace_child_schemas(&profile, source.as_ref(), lazy.is_some(), host_authority));
     let basis =
         personalization_basis(p.context.personalization.ok_or_else(|| {
             KernelError::Protocol("child context requires admitted scope".into())
@@ -595,6 +607,11 @@ fn prepare_child_input(
         .with_resources(p.context.resources)
         .with_input_preparation(p.input_preparation)
         .with_expected_checkpoint(p.expected_context_checkpoint.0);
+    let preparation = if let Some(tools) = workspace_directory {
+        preparation.with_workbench_directory(tools, lazy)
+    } else {
+        preparation
+    };
     let prepared = preparation.load().map_err(domain)?;
     let result = {
         let mut owner = catalog

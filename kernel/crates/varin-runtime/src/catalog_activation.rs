@@ -668,6 +668,7 @@ impl RequestActivationPreparation {
                     state: launches::ExtensionAdmissionState::Pending,
                 };
                 let submission = submissions::PreparedSubmission {
+                    workbench_child: false,
                     extension_admission: Some(extension_admission),
                     attachments: Vec::new(),
                     title: None,

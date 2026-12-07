@@ -1000,6 +1000,9 @@ impl Catalog {
         derivations: Vec<McpChildDerivationReceipt>,
     ) -> Result<LaunchChangePreparation> {
         let child = self.require_child_launch(run_id)?;
+        let child = if child.is_some() && self.child_profile_for_run(run_id)?.is_some_and(|profile| profile.workbench.is_some()) {
+            None
+        } else { child };
         let child_mcp = child.as_ref().map(|child| {
             let execution = self.delegated_execution(&child.execution_id)?;
             Ok::<_, RuntimeError>(ChildMcpCapture {

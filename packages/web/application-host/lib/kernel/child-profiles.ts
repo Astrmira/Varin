@@ -5,7 +5,7 @@ import { HarnessSettingsValidationError, agentPresetTools, resolveAgentTools, me
 import type { ExistingHostCredentialOwner } from './credential-owner.js';
 import type { ThreadModelAuthority } from './thread-adapter.js';
 import type { ThreadThinkingLevel, ExternalAgentSettings } from '@varin/application-client';
-import type { ChildCapabilityDescriptor, ChildCapabilityFailure, ChildExecutor, ChildDispatchCatalog, ChildModelBinding, ChildPreset, ChildProjectSource } from './protocol.generated.js';
+import type { ChildCapabilityDescriptor, ChildCapabilityFailure, ChildExecutor, ChildDispatchCatalog, ChildModelBinding, ChildPreset, ChildProjectSource, WorkbenchLocation } from './protocol.generated.js';
 import { waitWithSignal } from '../cancellation.js';
 import { waitForModelBinding } from './model-binding-lifetime.js';
 import { executorChoices } from '../external-agents/executor-discovery.js';
@@ -21,15 +21,18 @@ export type ChildProfilePreparer = (input: ChildProfileInput, signal?: AbortSign
 const record = (value: unknown): value is Record<string, unknown> => value !== null && typeof value === 'object' && !Array.isArray(value);
 const canonical = (value: unknown): unknown => Array.isArray(value) ? value.map(canonical)
   : record(value) ? Object.fromEntries(Object.keys(value).sort().map(key => [key, canonical(value[key])])) : value;
-const freeze = (presets: ChildPreset[], normal_unavailable: ChildCapabilityFailure | null, native_capabilities: ChildCapabilityDescriptor[] = [], projects: ChildProjectSource[] = [], executors: ChildExecutor[] = []): ChildDispatchCatalog => ({
-  identity: createHash('sha256').update(JSON.stringify(canonical({ presets, normal_unavailable, native_capabilities, projects, executors, model_selection_preparation: true }))).digest('hex'), presets, normal_unavailable, native_capabilities, projects, executors, model_selection_preparation: true,
-});
+function freeze(presets: ChildPreset[], normal_unavailable: ChildCapabilityFailure | null, native_capabilities: ChildCapabilityDescriptor[] = [],
+  projects: ChildProjectSource[] = [], executors: ChildExecutor[] = [], workbenchDefault?: WorkbenchLocation): ChildDispatchCatalog {
+  const body = { presets, normal_unavailable, native_capabilities, projects, executors, model_selection_preparation: true,
+    ...(workbenchDefault ? { workbench_default: workbenchDefault } : {}) };
+  return { ...body, identity: createHash('sha256').update(JSON.stringify(canonical(body))).digest('hex') };
+}
 const unavailable = (code: string, capabilities: string[] = []): ChildCapabilityFailure => ({ code, capabilities });
 
 export function createChildProfilePreparer(owners: {
   /** The existing global SettingsManager snapshot, never project overrides or a Pi Session. */
   settings(): Promise<unknown>;
-  projects?(): Promise<ChildProjectSource[]>;
+  workspaceSettings?(): Promise<{ projects: ChildProjectSource[]; workbenchDefault?: WorkbenchLocation }>;
   capabilities(signal?: AbortSignal): Promise<ChildCapabilityDescriptor[]>;
   models: ThreadModelAuthority;
   externalAgents?(owner?: import('@varin/protocol').SourceResourceOwner): Promise<ExternalAgentSettings>;
@@ -59,7 +62,7 @@ export function createChildProfilePreparer(owners: {
     // against the child's selected focus, including recursive delegation.
     const observations = [...observePresets(settings.models, main, settings.agents, undefined, 'agent', defaults),
       observeQuickRetrieval(settings.models, main, defaults.retrieval)];
-    const projects = await owners.projects?.() ?? [];
+    const { projects, workbenchDefault } = await owners.workspaceSettings?.() ?? { projects: [] };
     const externalSettings = owners.externalAgents ? await waitWithSignal(owners.externalAgents(), signal) : undefined;
     // Snapshot existing configuration identities, not installation or login state. A live
     // executors query probes only its requested Host and the launch owner rechecks settings.
@@ -128,6 +131,7 @@ export function createChildProfilePreparer(owners: {
     if (!quickRetrieval) for (const preset of presets) preset.tools = preset.tools.filter(availableTool);
     return freeze(presets, settings.models.worker?.enabled === false && settings.models.verifier?.enabled === false
       && !presets.some(preset => !preset.unavailable) ? unavailable('child-roles-disabled') : null,
-      quickRetrieval ? descriptors : descriptors.filter(tool => availableTool(tool.name)), projects, executors);
+      quickRetrieval ? descriptors : descriptors.filter(tool => availableTool(tool.name)), projects, executors,
+      workbenchDefault);
   };
 }

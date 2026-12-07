@@ -243,8 +243,8 @@ it('discovers configuration identities independently of presets, partitions them
   const dormant = providerResourceOwner('operator', { id: 'cold-workspace', hostId: 'cold-host' });
   const requested:unknown[]=[];
   const prepare=createChildProfilePreparer({models:f.models,settings:async()=>({}),capabilities:async()=>f.capabilities,
-    projects:async()=>[{id:'remote-project',name:'Remote',path:'/target/project',resource_owner:target},
-      {id:'on-demand-project',name:'On-demand',path:'/work/project',resource_owner:dormant}],
+    workspaceSettings:async()=>({projects:[{id:'remote-project',name:'Remote',path:'/target/project',resource_owner:target},
+      {id:'on-demand-project',name:'On-demand',path:'/work/project',resource_owner:dormant}]}),
     externalAgents:async owner=>{requested.push(owner);return {revision:1,defaultAgent:'codex',agents:[{id:'codex',name:'Codex',harness:'codex',command:owner?'target-codex':'codex',args:[],enabled:!owner,availability:owner?'disabled':'auto'}]};}});
   const catalog=await prepare({parent:f.parent,resourceOwner:dormant});
   expect(requested).toEqual([undefined, target]);

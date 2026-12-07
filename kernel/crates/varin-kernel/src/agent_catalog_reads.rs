@@ -749,15 +749,9 @@ fn dispatch_read(
         "runtime.source.tools" => {
             let p: SourceToolsParams = serde_json::from_value(params)?;
             Ok(json!(
-                crate::tools::KernelToolExecutor::selected_schemas(
-                    &crate::tools::ToolKind::all().collect()
-                )
+                crate::run_tools::source_kinds(Some(p.mode))
                 .into_iter()
-                .filter(|schema| schema
-                    .requirements
-                    .as_ref()
-                    .is_none_or(|required| required.accepts_mode(p.mode)))
-                .map(|schema| schema.name)
+                .map(|kind| kind.name())
                 .collect::<Vec<_>>()
             ))
         }

@@ -16,7 +16,8 @@ import { type StableSourcePreparationOwners } from '../workspace/working-state/s
 import { isAbortError, waitWithSignal } from '../cancellation.js';
 import { createChildPhysicalCapture, type ChildPhysicalCapture } from './child-source-capture.js';
 import { requireNativeWorkspaceBackend } from './native-workspaces.js';
-import type { ThreadIdentity, ThreadSource } from '@varin/application-client';
+import type { ThreadIdentity, ThreadPreparedSource, ThreadSource } from '@varin/application-client';
+import type { createConversationWorkLocation, LazyDefaultWorkLocation } from './default-work-location.js';
 import type { DocumentAuthority } from '../documents/authority.js';
 import type { ContextPreparer } from './thread-context.js';
 import type { AgentRuntimeClient } from './agent-runtime-client.js';
@@ -25,6 +26,7 @@ import type { ManagedHostSourceOwner } from '../resource-nodes/managed-remote-ty
 
 export interface ThreadCollaborationOwners {
   prepareProjectSource?: import('./child-project-source.js').ChildProjectSourcePreparer;
+  workLocation?: ReturnType<typeof createConversationWorkLocation>;
   kernel: KernelClient;
   storageAdapter: KernelStorageAdapter;
   resolveLiveSource: LiveSourceResolver;
@@ -458,13 +460,13 @@ export class ThreadCollaboration {
     await documents.admitWorkspaceRegistration(source.workspace_id, signal);
     if (source.execution_workspace_id !== source.workspace_id) await documents.admitWorkspaceRegistration(source.execution_workspace_id, signal);
   }
-  private childSource(child: DelegatedExecution): ThreadSource | null {
+  private childSource(child: DelegatedExecution, launch = child.launch): ThreadSource | null {
     if (child.source?.kind === 'absent') return null;
     if (child.source?.kind !== 'ready' && child.source?.kind !== 'shared') throw new Error('Child source is not ready');
     const fixed = child.source.selection;
     // A continuation's retained launch template has no source. Hybrid file tools
     // follow its separately prepared child selection without rewriting that template.
-    const tools = sourceToolSchemas({ ...child.launch, source: fixed }).map(tool => tool.name as ThreadSource['tools'][number]);
+    const tools = sourceToolSchemas({ ...launch, source: fixed }).map(tool => tool.name as ThreadSource['tools'][number]);
     if (fixed.mode === 'live_root' && fixed.live_root) return {
       resourceOwner: fixed.resource_owner, mode: fixed.mode, liveRoot: fixed.live_root,
       workspaceId: fixed.workspace_id, executionWorkspaceId: fixed.execution_workspace_id, tools,
@@ -480,23 +482,11 @@ export class ThreadCollaboration {
     if (child.source?.kind === 'project') {
       if (!this.owners.prepareProjectSource) throw new Error('Registered project source preparation is unavailable');
       const identity: ThreadIdentity = { runtime: 'agent', threadId: child.child_thread_id, branchId: child.child_branch_id };
+      const profile = child.selected_profile;
+      const sourceMode = profile.workbench && profile.work_mode === 'read_only' ? 'shared' : profile.work_mode;
       const prepared = await this.owners.prepareProjectSource(child.source.project, identity, `child-project:${child.execution_id}`,
-        child.selected_profile.work_mode, child.source.source_path, signal);
-      const source = prepared.source;
-      let pin: import('./protocol.generated.js').ChildSourcePin | null = null;
-      if (child.selected_profile.work_mode === 'isolated_write') {
-        if (source.mode !== 'native_workspace' || !source.branchId) throw new Error('Project has no independent native workspace');
-        pin = await this.withSourceStore({ workspace_id: source.workspaceId, execution_workspace_id: source.executionWorkspaceId }, child.child_thread_id, signal,
-          async store => {
-            const value = await store.pinBranchHandoff!(source.branchId!, `child-source-pin:${child.execution_id}`, { revision: 0, signal });
-            return { pin_id: value.pinId, root: value.root, source: { resource_owner: source.resourceOwner, workspace_id: source.workspaceId,
-              execution_workspace_id: source.executionWorkspaceId, mode: 'fixed_branch', branch_id: source.branchId!, revision: 0, live_root: null } };
-          });
-      }
-      return this.owners.runtime.readyChildSource({ executionId: child.execution_id, pin, provenance: prepared.provenance ?? null,
-        source: { resourceOwner: source.resourceOwner, mode: source.mode, workspaceId: source.workspaceId, executionWorkspaceId: source.executionWorkspaceId,
-          branchId: source.branchId ?? null, revision: source.revision ?? null, liveRoot: source.liveRoot ?? null,
-          ...(source.mode === 'native_workspace' && source.nativeScope ? { nativeScope: source.nativeScope } : {}) } }, signal);
+        sourceMode, child.source.source_path, signal);
+      return this.attachSelectedDirectory(child, prepared.source, prepared.provenance ?? null, signal);
     }
     if (child.source?.kind === 'ready' || child.source?.kind === 'shared' || child.source?.kind === 'absent') return child;
     const original = child.trigger.kind === 'dispatch' ? child.source?.handoff?.source : child.source_basis?.source;
@@ -536,6 +526,24 @@ export class ThreadCollaboration {
           branchId: prepared.source.branch_id, revision: prepared.source.revision },
         pin: prepared.pin, provenance: prepared.provenance }, signal);
     } finally { await kernel.revokeGrant(grant.grantId).catch(error => { if (!signal.aborted) this.owners.onError(child.execution_id, error, 'Release child preparation grant'); }); }
+  }
+
+  private async attachSelectedDirectory(child: DelegatedExecution, source: ThreadPreparedSource['source'],
+    provenance: import('./protocol.generated.js').ChildSourceProvenance | null, signal: AbortSignal) {
+    let pin: import('./protocol.generated.js').ChildSourcePin | null = null;
+    if (child.selected_profile.work_mode === 'isolated_write') {
+      if (source.mode !== 'native_workspace' || !source.branchId) throw new Error('The selected directory has no independent native workspace');
+      pin = await this.withSourceStore({ workspace_id: source.workspaceId, execution_workspace_id: source.executionWorkspaceId }, child.child_thread_id, signal,
+        async store => {
+          const value = await store.pinBranchHandoff!(source.branchId!, `child-source-pin:${child.execution_id}`, { revision: 0, signal });
+          return { pin_id: value.pinId, root: value.root, source: { resource_owner: source.resourceOwner, workspace_id: source.workspaceId,
+            execution_workspace_id: source.executionWorkspaceId, mode: 'fixed_branch', branch_id: source.branchId!, revision: 0, live_root: null } };
+        });
+    }
+    return this.owners.runtime.readyChildSource({ executionId: child.execution_id, pin, provenance,
+      source: { resourceOwner: source.resourceOwner, mode: source.mode, workspaceId: source.workspaceId, executionWorkspaceId: source.executionWorkspaceId,
+        branchId: source.branchId ?? null, revision: source.revision ?? null, liveRoot: source.liveRoot ?? null,
+        ...(source.mode === 'native_workspace' && source.nativeScope ? { nativeScope: source.nativeScope } : {}) } }, signal);
   }
   private async prepareContinuationSource(child: DelegatedExecution, signal: AbortSignal): Promise<DelegatedExecution> {
     const basis = child.source_basis;
@@ -577,9 +585,11 @@ export class ThreadCollaboration {
   private async settle(child: DelegatedExecution, signal: AbortSignal): Promise<DelegatedExecution> {
     if (!child.receipt || child.source?.kind !== 'ready' || !['materialized','fixed_branch','native_workspace'].includes(child.source.selection.mode)) return child;
     const { kernel, runtime, storageAdapter, resolveLiveSource } = this.owners;
-    const source = this.childSource(child);
-    if (!source || source.mode === 'live_root' || !source.branchId) throw new Error('Child lost its original source');
     const runId = child.receipt.run_id;
+    const launch = child.selected_profile.workbench ? await runtime.launch(runId, signal) : undefined;
+    if (child.selected_profile.workbench && !launch) throw new Error('Child lost its admitted launch');
+    const source = this.childSource(child, launch?.selection);
+    if (!source || source.mode === 'live_root' || !source.branchId) throw new Error('Child lost its original source');
     // The terminal notification withdraws this Run's language reference, but is not
     // a process exit receipt. Capture waits on the same supervisor's actual drain.
     if (source.resourceOwner.kind === 'local') await waitWithSignal(kernel.releaseLanguageSource(runId), signal);
@@ -804,6 +814,19 @@ export class ThreadCollaboration {
         }
         stage = 'Preparing child source';
         progress({ phase: 'source' });
+        let lazy: LazyDefaultWorkLocation | undefined;
+        const workbench = child.selected_profile.workbench;
+        if (workbench && child.trigger.kind === 'dispatch' && child.source?.kind === 'absent') {
+          if (!this.owners.workLocation) throw new Error('Workbench work location owner is unavailable');
+          const input = child.input as { sourcePath?: string };
+          const thread = await runtime.thread(child.child_thread_id, signal);
+          const location = await this.owners.workLocation.forDispatch({ runtime: 'agent', threadId: child.child_thread_id, branchId: child.child_branch_id },
+            thread, { parentRunId: child.parent_run_id, workMode: child.selected_profile.work_mode,
+              ...(workbench.default_location ? { defaultLocation: workbench.default_location } : {}),
+              ...(input.sourcePath !== undefined ? { sourcePath: input.sourcePath } : {}) }, signal);
+          if (location && 'lazyWorkLocation' in location) lazy = location.lazyWorkLocation;
+          else if (location) child = await this.attachSelectedDirectory(child, location.source, location.provenance ?? null, signal);
+        }
         child = await this.prepareSource(child, signal, progress);
         stage = 'Preparing child context';
         progress({ phase: 'context' });
@@ -839,7 +862,8 @@ export class ThreadCollaboration {
           workspaceId: source.workspaceId, executionWorkspaceId: source.executionWorkspaceId, branchId: source.branchId ?? null, revision: source.revision ?? null,
           ...(source.mode === 'native_workspace' && source.nativeScope ? { nativeScope: source.nativeScope } : {}),
           ...(source.environmentRunId ? { environmentRunId: source.environmentRunId } : {}) } : null,
-          context, expectedContextCheckpoint: checkpoint?.id ?? null, ...(inputPreparation ? { inputPreparation } : {}) }, signal);
+          context, expectedContextCheckpoint: checkpoint?.id ?? null, ...(lazy ? { lazyWorkLocation: lazy } : {}),
+          ...(inputPreparation ? { inputPreparation } : {}) }, signal);
       }
       if (child.receipt && child.state === 'ready') {
         stage = 'Starting child execution';

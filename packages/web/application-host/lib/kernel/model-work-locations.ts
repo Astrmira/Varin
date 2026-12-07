@@ -160,7 +160,9 @@ export function createModelWorkLocations(options: {
     const lazy = launch.selection.source === null ? launch.selection.lazy_work_location : undefined;
     const tools = lazy ? launch.selection.tools : sourceToolSchemas(launch.selection);
     if (!lazy && (launch.selection.source?.mode !== 'live_root' || !tools.some(tool => tool.name === 'file_read'))) throw denied();
-    if (thread.parent_thread_id) {
+    const child = thread.parent_thread_id ? await runtime.childExecutionForRun?.(run.id, signal) : undefined;
+    const workbench = child?.selected_profile.workbench;
+    if (thread.parent_thread_id && !workbench) {
       // Only the actual accepted, explicitly scoped native dispatch can
       // authorize a child borrow. The parent ID or a plan alone is not a grant.
       const tool = query.tool;
@@ -169,7 +171,6 @@ export function createModelWorkLocations(options: {
       if (!lazy || query.kind !== 'work_location_bind' || query.default !== true || query.key !== undefined || !nonempty(query.toolVersion) ||
         typeof tool !== 'string' || !['file_read','file_list','file_search','file_write','file_edit'].includes(tool)
         || !tools.some(matchesDispatchTool)) throw denied();
-      const child = await runtime.childExecutionForRun?.(run.id, signal);
       if (!child || child.trigger.kind !== 'dispatch' || child.cancel_requested || child.report || child.resources_released
         || child.receipt?.run_id !== run.id || child.child_thread_id !== run.thread_id || child.child_branch_id !== run.branch_id
         || child.parent_thread_id !== thread.parent_thread_id || child.source?.kind !== 'absent'
@@ -184,7 +185,7 @@ export function createModelWorkLocations(options: {
         !isDeepStrictEqual(parentLaunch.selection.lazy_work_location,lazy)) throw denied();
     }
     signal.throwIfAborted();
-    return {run,lazy,tools, deviceFileAccess: runtime.deviceFileAccess && !thread.parent_thread_id};
+    return {run,lazy,tools, deviceFileAccess: runtime.deviceFileAccess && (!thread.parent_thread_id || !!workbench)};
   }
   async function prepareLocation(run: Run, operationId: string, row: Omit<Row, 'id'>, key: LocationKey, canonicalPath: string, signal: AbortSignal) {
     const identity = {runtime: 'agent' as const, threadId: run.thread_id, branchId: run.branch_id};

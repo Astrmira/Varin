@@ -146,6 +146,8 @@ impl Catalog {
         prepared: Option<launches::SourceSelection>,
     ) -> Result<Operation> {
         let from_model = prepared.is_some() && self.model_tool_origin(&context.run_id, &context.origin)?;
+        let workbench_child = prepared.is_some() && self.child_profile_for_run(&context.run_id)?
+            .is_some_and(|profile| profile.workbench.is_some() && profile.work_mode != super::dispatch::ChildWorkMode::ReadOnly);
         let tx = self.db.transaction()?;
         let mut op: Operation = record(&tx, "operations", &context.operation_id)?;
         let run: Run = record(&tx, "runs", &op.run_id)?;
@@ -174,7 +176,7 @@ impl Catalog {
                 || op.executor.as_deref() != Some("script_open") || intent.call().name != "script_open"
                 || !matches!(op.execution_owner, Some(ExecutorOwner::External { .. }))
                 || op.epoch != run.epoch || op.epoch != self.epoch || op.call_completion.is_some()
-                || !principals::thread_has_host_authority(&tx, &run.thread_id)? || delegated
+                || !principals::thread_has_host_authority(&tx, &run.thread_id)? || (delegated && !workbench_child)
                 || launch.selection.source.is_some()
                 || source.resource_owner != default.resource_owner || source.mode != SourceMode::LiveRoot
                 || source.live_root.as_ref().is_none_or(|root| root.canonical_root != default.path)

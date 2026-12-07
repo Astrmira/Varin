@@ -627,6 +627,8 @@ impl Catalog {
         }
         if let Some(location) = launch.as_ref().and_then(|selection| selection.lazy_work_location.as_ref()) {
             match origin {
+                _ if prepared.workbench_child && child_operation.is_some()
+                    && principals::thread_has_host_authority(tx, &command.thread_id)? => {}
                 submissions::SubmissionOrigin::Child { operation_id, .. } => {
                     let selected: delegated::DelegatedExecution = record(tx, "delegated_executions", operation_id)?;
                     collaboration::validate_lazy_dispatch(tx, &command.thread_id, &command.branch_id, &selected, location)?;

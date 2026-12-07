@@ -650,6 +650,7 @@ impl Call {
             .capture_child_dispatch(reference);
         Ok(crate::child_capabilities::discovery(
             &read.load().map_err(error)?,
+            crate::child_capabilities::workbench_dispatch(&self.frozen.tools),
         ))
     }
     fn run(&self, context: &ToolExecutionContext) -> Result<ToolCompletion, ExecutionError> {

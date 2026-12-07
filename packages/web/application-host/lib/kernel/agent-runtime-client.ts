@@ -105,6 +105,7 @@ export interface McpPreparation {
   child?: import('./protocol.generated.js').DelegatedExecution;
   /** Discover a newly selected project's scope before its first dispatch launch is bound. */
   projectDiscovery?: boolean;
+  toolNames?: string[];
 }
 export interface RunPolicyScope { runId: string; threadId: string; projectId?: string }
 export interface RunPolicyPreparer {
@@ -371,8 +372,11 @@ export class AgentRuntimeClient {
     // extension routing cannot add capabilities or block their original recovery.
     if (launch?.selection.policy.name === 'context_compaction') return [];
     const child = await this.childExecutionForRun(runId, signal);
+    const workbench = child?.selected_profile.workbench;
+    if (workbench && child.selected_profile.work_mode === 'read_only') return [];
     const saved = launch?.selection.extension_bindings ?? [];
-    const required = child ? saved : [];
+    const fixed = !!child && (!workbench || launch?.bound_epoch != null || saved.length > 0);
+    const required = fixed ? saved : [];
     if (!this.prepareExtensionOwner) {
       if (required.length)
         throw new Error(
@@ -380,7 +384,7 @@ export class AgentRuntimeClient {
         );
       return [];
     }
-    if (child && !required.length) return [];
+    if (fixed && !required.length) return [];
     const admittedScope = await this.kernel.agentRuntimeRequest<
       RunContextScope | null,
       'runtime.run.scope'
@@ -389,10 +393,11 @@ export class AgentRuntimeClient {
     const scope = await this.prepareExtensionOwner(
       { runId, threadId: run.thread_id, branchId: run.branch_id, source: launch?.selection.source ?? null,
         workFocus: launch?.selection.agent?.workFocus ?? 'general', ...(projectId ? { projectId } : {}),
-        ...(!child && launch?.selection.lazy_work_location
+        ...(workbench?.tools ? { toolNames: workbench.tools } : {}),
+        ...((!child || workbench) && launch?.selection.lazy_work_location
           ? { lazyWorkLocation: launch.selection.lazy_work_location,
-              deferredProcessAvailable: launch.selection.tools.some(tool => tool.name === 'process_spawn') }
-          : {}), ...(child ? { fixed: true } : {}) },
+              deferredProcessAvailable: !!workbench || launch.selection.tools.some(tool => tool.name === 'process_spawn') }
+          : {}), ...(fixed ? { fixed: true } : {}) },
       required,
       AbortSignal.any([signal, state.controller.signal]),
     );
@@ -416,7 +421,7 @@ export class AgentRuntimeClient {
       }
       // Root assembly commits the complete current directory with the launch.
       // Only delegated capabilities need the separate original-selection admission.
-      if (child && initial.length)
+      if (child && !workbench && initial.length)
         await this.kernel.agentRuntimeRequest(
           'runtime.launch.extensions.prepare',
           { runId, bindings: initial.map((e) => e.binding) },
@@ -425,7 +430,6 @@ export class AgentRuntimeClient {
       if (child) {
         // Original leases still enforce revocation. A frozen child does not subscribe to
         // later routing candidates or turn them into additional admitted capabilities.
-        scope.start(async (_key, retained) => { retained?.lease.release(); });
         return initial;
       }
       scope.start(async (key, retained, revoked) => {
@@ -1483,10 +1487,14 @@ export class AgentRuntimeClient {
       const saved = await this.launch(runId, signal);
       const run = await this.run(runId, signal);
       const child = await this.childExecutionForRun(runId, signal);
+      const workbench = child?.selected_profile.workbench;
+      if (workbench && (child.selected_profile.work_mode === 'read_only' ||
+        (saved?.bound_epoch != null && !saved.selection.mcp_binding))) return undefined;
+      const legacyChild = workbench ? undefined : child;
       const projectMcp = child?.selected_profile.project_mcp;
       const projectDiscovery = Boolean(projectMcp && child?.trigger.kind === 'dispatch' && saved?.bound_epoch === null
         && isDeepStrictEqual(saved.selection.mcp_binding, child.launch.mcp_binding));
-      if (child && !saved?.selection.mcp_binding && !projectDiscovery) return undefined;
+      if (legacyChild && !saved?.selection.mcp_binding && !projectDiscovery) return undefined;
       if (!this.prepareMcpOwner) {
         if (saved?.selection.mcp_binding)
           throw new Error(
@@ -1500,7 +1508,8 @@ export class AgentRuntimeClient {
         threadId: run.thread_id,
         source,
         ...(executionCwd ? { executionCwd } : {}),
-        ...(child ? { fixed: true, child } : {}),
+        ...(legacyChild ? { fixed: true, child: legacyChild } : {}),
+        ...(workbench?.tools ? { toolNames: workbench.tools } : {}),
         ...(projectDiscovery ? { projectDiscovery: true } : {}),
       };
       if (!child) this.mcpPreparations.set(runId, input);
@@ -1508,7 +1517,7 @@ export class AgentRuntimeClient {
         {
           ...input,
           ...(saved?.selection.mcp_binding && !projectDiscovery
-            ? child && isDeepStrictEqual(saved.selection.mcp_binding, child.launch.mcp_binding)
+            ? legacyChild && isDeepStrictEqual(saved.selection.mcp_binding, legacyChild.launch.mcp_binding)
               ? { delegatedBinding: saved.selection.mcp_binding }
               : { requiredBinding: saved.selection.mcp_binding }
             : {}),

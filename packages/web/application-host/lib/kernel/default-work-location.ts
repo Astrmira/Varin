@@ -1,4 +1,5 @@
 import type { AgentRuntimeClient } from './agent-runtime-client.js';
+import path from 'node:path';
 import { resourceThreadSource } from './thread-context.js';
 import { freezeProjectSourceSelection, parseWorkspaceLocations, parseDefaultWorkspaceLocationId, workspaceLocationSource,
   type ThreadLocationDirectory, type ProjectEntry, type ProjectSourceSelection, type ThreadIdentity, type ThreadPrepareSource, type ThreadPreparedSource } from '@varin/application-client';
@@ -8,6 +9,7 @@ import type { SourceDirectory } from './thread-sources.js';
 import { SourceAdmissionError } from './source-admission-error.js';
 import type { DocumentRootGuard } from '../documents/allowed-roots.js';
 import { canonicalizePathIdentity } from '../workspace/path-safety.js';
+import type { ChildWorkMode, WorkbenchLocation } from './protocol.generated.js';
 
 /** A Bot owns its data directory even when a deployment only exposes a separate
  * workspace for tools. Choose a starting path before ordinary source admission. */
@@ -26,12 +28,27 @@ export function preferredWorkLocation(settings: { workspaceLocations?: unknown; 
   if (id === null) return null;
   const selected = parseWorkspaceLocations(settings.workspaceLocations).find(row => row.id === id);
   if (!selected) throw new Error('The default workspace location is no longer saved; choose another location');
-  return workspaceLocationSource(selected, projects);
+  return { ...workspaceLocationSource(selected, projects), ...(selected.kind === 'project' ? { projectId: selected.projectId } : {}) };
 }
 
-type WorkLocation = { resourceOwner: SourceResourceOwner; path: string; workspaceId?: string | null; selection?: ProjectSourceSelection; requiresProjectContext?: boolean };
+type WorkLocation = { resourceOwner: SourceResourceOwner; path: string; workspaceId?: string | null; projectId?: string; selection?: ProjectSourceSelection; requiresProjectContext?: boolean };
 export type LazyDefaultWorkLocation = { resourceOwner: SourceResourceOwner; path: string; workspaceId?: string };
 export type DefaultWorkLocationSelection = ThreadPreparedSource['source'] | { lazyWorkLocation: LazyDefaultWorkLocation } | null;
+type DispatchWorkLocation = { parentRunId: string; sourcePath?: string; workMode: ChildWorkMode; defaultLocation?: WorkbenchLocation };
+type InitialWorkLocation = ThreadPreparedSource | { lazyWorkLocation: LazyDefaultWorkLocation } | null;
+
+export function workbenchDefaultLocation(settings: Parameters<typeof preferredWorkLocation>[0], projects: ProjectEntry[],
+  fallback: LazyDefaultWorkLocation, managedOnly = false): WorkLocation {
+  const preferred = preferredWorkLocation(settings, projects);
+  return !preferred || (managedOnly && preferred.resourceOwner.kind === 'local') ? fallback : preferred;
+}
+
+export function frozenWorkbenchLocation(location: WorkLocation): WorkbenchLocation {
+  return { path: location.path, resource_owner: location.resourceOwner,
+    ...(location.workspaceId ? { workspace_id: location.workspaceId } : {}),
+    ...(location.projectId ? { project_id: location.projectId } : {}),
+    ...(location.selection ? { selection: location.selection } : {}) };
+}
 
 async function resolveWorkLocation(location: WorkLocation, directory: Pick<SourceDirectory, 'resolve'>, signal?: AbortSignal) {
   const selected = location.selection?.mode === 'native_workspace'
@@ -90,12 +107,44 @@ export function createConversationWorkLocation({ agentRuntime, sourceDirectory, 
       return providerDefault ?? { resourceOwner: { kind: 'local' }, path: await botWorkingDirectory(thread.bot_id) };
     }
     const saved = await readWorkspaceSettings();
-    const preferred = preferredWorkLocation(saved, saved.projects);
-    return (denyLocal && preferred?.resourceOwner.kind === 'local' ? null : preferred)
-      ?? providerDefault ?? { resourceOwner: { kind: 'local' }, path: servicePath };
+    return workbenchDefaultLocation(saved, saved.projects,
+      providerDefault ?? { resourceOwner: { kind: 'local' }, path: servicePath }, !!denyLocal);
   }
 
-  return async (identity: ThreadIdentity, thread: ThreadSummary, signal?: AbortSignal): Promise<DefaultWorkLocationSelection> => {
+  async function initialLocation(identity: ThreadIdentity, saved: WorkLocation, signal?: AbortSignal,
+    mode?: 'materialized' | 'live_root'): Promise<InitialWorkLocation> {
+    if (saved.resourceOwner.kind === 'local') denyLocal?.();
+    if (!mode && !saved.selection && !saved.requiresProjectContext) {
+      return { lazyWorkLocation: { resourceOwner: saved.resourceOwner, path: saved.path, ...(saved.workspaceId ? { workspaceId: saved.workspaceId } : {}) } };
+    }
+    const location = await resolveWorkLocation(saved, sourceDirectory, signal);
+    const key = `creation-location:${identity.threadId}:${identity.branchId}`;
+    return prepare({ ...identity, key, ...location, ...(mode ? { mode } : {}), content: { mode: 'saved-files' }, captureScopes: [] }, signal);
+  }
+
+  const forDispatch = async (identity: ThreadIdentity, thread: ThreadSummary, dispatch: DispatchWorkLocation,
+    signal: AbortSignal): Promise<InitialWorkLocation> => {
+    if (!await agentRuntime.principalCanUseHostResources?.(thread.principal_id)) return null;
+    const frozen = dispatch.defaultLocation;
+    const fallback = frozen && { resourceOwner: frozen.resource_owner, path: frozen.path,
+      ...(frozen.workspace_id ? { workspaceId: frozen.workspace_id } : {}),
+      ...(frozen.selection ? { selection: frozen.selection } : {}) };
+    if (dispatch.sourcePath === undefined) {
+      if (!fallback) throw new SourceAdmissionError('source_unavailable');
+      return initialLocation(identity, fallback, signal);
+    }
+    const parent = (await agentRuntime.launch(dispatch.parentRunId, signal))?.selection;
+    const parentDirectory = parent?.source?.live_root
+      ? { resourceOwner: parent.source.resource_owner, path: parent.source.live_root.canonicalRoot }
+      : parent?.lazy_work_location && { resourceOwner: parent.lazy_work_location.resource_owner, path: parent.lazy_work_location.path };
+    const base = parentDirectory ?? fallback;
+    if (!base) throw new SourceAdmissionError('source_unavailable');
+    const paths = /^[A-Za-z]:[\\/]|^\\\\/.test(base.path) ? path.win32 : path.posix;
+    const directory = paths.resolve(base.path, dispatch.sourcePath);
+    return initialLocation(identity, { resourceOwner: parent?.source?.resource_owner ?? base.resourceOwner, path: directory }, signal,
+      dispatch.workMode === 'isolated_write' ? 'materialized' : 'live_root');
+  };
+  const forConversation = async (identity: ThreadIdentity, thread: ThreadSummary, signal?: AbortSignal): Promise<DefaultWorkLocationSelection> => {
     const latest = thread.branches.find(branch => branch.branch_id === identity.branchId)?.latest_run;
     const checkpoint = await agentRuntime.context(identity.branchId, signal);
     const prior = latest ? (await agentRuntime.launch(latest.id, signal))?.selection : undefined;
@@ -113,13 +162,8 @@ export function createConversationWorkLocation({ agentRuntime, sourceDirectory, 
       return { lazyWorkLocation: { resourceOwner, path, ...(workspaceId ? { workspaceId } : {}) } };
     }
     if (latest || checkpoint?.resources) return null;
-    const saved = await creationLocation(thread, signal);
-    if (saved.resourceOwner.kind === 'local') denyLocal?.();
-    if (!saved.selection && !saved.requiresProjectContext) {
-      return { lazyWorkLocation: { resourceOwner: saved.resourceOwner, path: saved.path, ...(saved.workspaceId ? { workspaceId: saved.workspaceId } : {}) } };
-    }
-    const location = await resolveWorkLocation(saved, sourceDirectory, signal);
-    const key = `creation-location:${identity.threadId}:${identity.branchId}`;
-    return (await prepare({ ...identity, key, ...location, content: { mode: 'saved-files' }, captureScopes: [] }, signal)).source;
+    const location = await initialLocation(identity, await creationLocation(thread, signal), signal);
+    return location && 'source' in location ? location.source : location;
   };
+  return Object.assign(forConversation, { forDispatch });
 }

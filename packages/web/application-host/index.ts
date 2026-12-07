@@ -121,7 +121,7 @@ import { createFollowupEventOwner } from './lib/kernel/followup-event-owner.js';
 import { createLiveSourceOwner } from './lib/kernel/live-source.js';
 import { createNativeWorkspaceOwner, type NativeWorkspaceOwner } from './lib/kernel/native-workspaces.js';
 import { registerNativeWorkspaceRoutes } from './lib/workspace/native-workspace-routes.js';
-import { listWorkLocations, createBotWorkingDirectoryResolver, createConversationWorkLocation } from './lib/kernel/default-work-location.js';
+import { listWorkLocations, createBotWorkingDirectoryResolver, createConversationWorkLocation, frozenWorkbenchLocation, workbenchDefaultLocation } from './lib/kernel/default-work-location.js';
 import { registeredModelSettingsScope } from './lib/models/project-settings-scope.js';
 import { createThreadSourcePreparer, createThreadSourceAdmission, createThreadSourceDirectory, parseSourceResourceOwner } from './lib/kernel/thread-sources.js';
 import { createManagedSourceConsumers } from './lib/kernel/managed-source-consumers.js';
@@ -2026,6 +2026,7 @@ async function startHost(
   };
   const agentRuntime: AgentRuntimeClient = new AgentRuntimeClient(kernelClient, async (input, signal) => {
     const projectMcp = input.child?.selected_profile.project_mcp;
+    const toolNames = input.toolNames ?? projectMcp?.tools;
     if (input.fixed && !input.projectDiscovery) return prepareChildMcp(input, signal);
     if (projectMcp) {
       const current = (sanitizeProjects((await readSettingsFromDisk()).projects) ?? []).find(project => project.id === projectMcp.project.id);
@@ -2096,7 +2097,7 @@ async function startHost(
         return originalTarget.retainChild(binding, selected);
       } } : {}),
       ...(input.requiredBinding ? { selection: input.requiredBinding } : {}),
-      ...(projectMcp?.tools ? { toolNames: projectMcp.tools } : {}),
+      ...(toolNames ? { toolNames } : {}),
       ...(input.source && !workspace && (!managed || !targetReady) ? { unavailableWorkspaceScope: {
         workspaceId: input.source.workspaceId,
         reason: managed ? 'The selected Host project MCP contribution is preparing or unavailable. Its tools are not being executed on this Host.' : 'Project MCP capabilities require a prepared execution environment matching the pinned source. Only global Host MCP capabilities are available for this read-only source.',
@@ -2533,7 +2534,16 @@ async function startHost(
       terminal: () => terminalRuntime, resolveLiveSource: liveSources.validate,
       onError: () => console.error('[Thread] Original process terminal requires attention'),
     }), createChildProfilePreparer({ models: modelAuthority,
-      projects: async () => (sanitizeProjects((await readSettingsFromDisk()).projects) ?? []).map(project => ({ id: project.id, name: typeof project.label === 'string' && project.label || project.path, path: project.path, selection: freezeProjectSourceSelection(project), resource_owner: project.source?.resourceOwner ?? { kind: 'local' as const } })),
+      workspaceSettings: async () => {
+        const saved = await readSettingsFromDisk();
+        const projects = sanitizeProjects(saved.projects) ?? [];
+        return {
+          projects: projects.map(project => ({ id: project.id, name: typeof project.label === 'string' && project.label || project.path, path: project.path,
+            selection: freezeProjectSourceSelection(project), resource_owner: project.source?.resourceOwner ?? { kind: 'local' } })),
+          workbenchDefault: frozenWorkbenchLocation(workbenchDefaultLocation(saved, projects,
+            providerDefault ?? { resourceOwner: { kind: 'local' }, path: workspaceConfig.root }, !!denyLocalExecution)),
+        };
+      },
       externalAgents: owner => externalAgents.settings(undefined, owner),
       settings: () => modelsService.readGlobalInferenceSettings(),
       capabilities: signal => agentRuntime.childCapabilities(signal),
@@ -2623,7 +2633,7 @@ async function startHost(
   threads.bindSourceDirectory(sourceDirectory);
   threads.bindCreationDefaults((identity, signal) => agentRuntime.organizationCreationDefaults(identity.threadId, signal));
   threads.bindOrganizationCreation((identity, placement) => conversationOrganization.creationDefaults(currentRequestPrincipal() ?? null, identity.threadId, placement));
-  threads.bindDefaultDeviceSource(createConversationWorkLocation({ agentRuntime, sourceDirectory, servicePath: workspaceConfig.root,
+  const conversationWorkLocation = createConversationWorkLocation({ agentRuntime, sourceDirectory, servicePath: workspaceConfig.root,
     ...placement,
     ...(providerDefault && { providerDefault }),
     prepare: (input, signal) => threads.prepareSource(input, signal),
@@ -2633,7 +2643,8 @@ async function startHost(
       return botWorkingDirectory(bot.homeDir);
     },
     readWorkspaceSettings: async () => { const saved = await readSettingsFromDisk(); return { ...saved, projects: sanitizeProjects(saved.projects) ?? [] }; },
-  }));
+  });
+  threads.bindDefaultDeviceSource(conversationWorkLocation);
   const threadSourceFiles = createThreadSourceFiles({ kernel: kernelClient, documents: documentsAuthority,
     validateLiveSource: liveSources.validate, compute: kernelCompute, remote: managedSourceConsumers.files });
   threads.bindSourceFiles(threadSourceFiles);
@@ -2768,7 +2779,7 @@ async function startHost(
       readRetrySettings: () => modelsService.readGlobalInferenceSettings().then(value => value.retry),
       onError: () => console.error('[Delegation] Original selection inference requires attention') } });
   resources.own("delegationModels.close", () => delegationModels.close());
-  const collaboration = new ThreadCollaboration({ runtime: agentRuntime, prepareProjectSource, prepareModel: delegationModels.prepare,
+  const collaboration = new ThreadCollaboration({ runtime: agentRuntime, prepareProjectSource, workLocation: conversationWorkLocation, prepareModel: delegationModels.prepare,
     canExecuteThread: async (threadId, botSubjects) => {
       const botId = (await agentRuntime.thread(threadId)).bot_id;
       if (botSubjects && (!botId || !botSubjects.has(`bot:${botId}`))) return false;

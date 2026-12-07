@@ -151,6 +151,14 @@ impl RunAssembly {
             .require_child_launch(&run.id)
             .map_err(domain)?
             .is_some();
+        let workbench_profile = if is_child {
+            runtime.catalog().lock()
+                .map_err(|_| KernelError::Storage("catalog owner failed".into()))?
+                .child_profile_for_run(&run.id).map_err(domain)?
+                .filter(|profile| profile.workbench.is_some())
+        } else { None };
+        let workbench_child = workbench_profile.is_some();
+        let legacy_child = is_child && !workbench_child;
         if is_context_job
             && (selected.is_some()
                 || tool_binding.is_some()
@@ -373,12 +381,14 @@ impl RunAssembly {
             .map(|read| read.load())
             .transpose()
             .map_err(domain)?;
+        let first_workbench_bind = workbench_child && saved_launch.as_ref()
+            .is_some_and(|launch| launch.bound_epoch.is_none() && launch.selection.extension_bindings.is_empty());
         let lazy_work_location = saved_launch.as_ref().and_then(|launch| launch.selection.lazy_work_location.clone());
         if let Some(location) = lazy_work_location.as_ref() {
             if !host_authority || is_context_job || tool_binding.is_some() {
                 return Err(KernelError::Authorization("lazy launch must retain its original owner-controlled scope".into()));
             }
-            if is_child {
+            if legacy_child {
                 runtime.catalog().lock().map_err(|_| KernelError::Storage("catalog owner failed".into()))?
                     .require_lazy_child_launch(&run.id, location).map_err(domain)?;
             }
@@ -431,7 +441,7 @@ impl RunAssembly {
                 schemas
             };
             let path_read = declarations.iter().any(|declaration| declaration.schema.name == "file_read");
-            if !is_child && host_authority && (path_read && crate::work_locations::eligible(launch_source.as_ref()) || lazy_work_location.is_some()) {
+            if !legacy_child && host_authority && (path_read && crate::work_locations::eligible(launch_source.as_ref()) || lazy_work_location.is_some()) {
                 let lazy_schemas = if let Some(launch) = saved_launch.as_ref().filter(|_| lazy_work_location.is_some()) {
                     let kinds = crate::tools::ToolKind::all().filter(|kind| {
                         crate::work_locations::binds_location(kind.name())
@@ -443,7 +453,7 @@ impl RunAssembly {
                     lazy_work_location.clone(), lazy_schemas, admitted, retrieval, language_bridge.clone(), runtime.catalog(),
                     resources.clone().with_journal_catalog(runtime.catalog()));
             }
-            if let Some((location, launch)) = lazy_work_location.as_ref().zip(saved_launch.as_ref()).filter(|_| is_child) {
+            if let Some((location, launch)) = lazy_work_location.as_ref().zip(saved_launch.as_ref()).filter(|_| legacy_child) {
                 let kinds = crate::tools::ToolKind::all().filter(|kind| {
                     varin_runtime::catalog::dispatch::lazy_child_file_tool(kind.name())
                         && launch.selection.tools.iter().any(|tool| tool.name == kind.name())
@@ -473,7 +483,7 @@ impl RunAssembly {
                 Some(resources.clone()),
             ));
             declarations.push(crate::questions::status_declaration(runtime.catalog()));
-            if !is_child {
+            if !legacy_child {
                 declarations.push(crate::file_delivery::declaration(runtime.catalog(), Some(self.resource.clone())));
                 declarations.push(crate::agent_goals::declaration(runtime.catalog()));
             }
@@ -496,7 +506,7 @@ impl RunAssembly {
                     source,
                     resources.clone(),
                 ));
-            } else if let Some(launch) = saved_launch.as_ref().filter(|_| lazy_work_location.is_some() && !is_child) {
+            } else if let Some(launch) = saved_launch.as_ref().filter(|_| lazy_work_location.is_some() && !legacy_child) {
                 declarations.extend(crate::process_wait::lazy_declarations(
                     &launch.selection.tools, p.run_id.clone(), runtime.catalog(), resources.clone(),
                 ));
@@ -543,13 +553,24 @@ impl RunAssembly {
             .collect::<Result<Vec<_>, _>>()?;
         let extension_bindings: Vec<_> =
             extensions.iter().map(|live| live.binding.clone()).collect();
+        if let Some(profile) = &workbench_profile {
+            let host_tools = mcp_binding.iter().flat_map(|binding| binding.tools.iter())
+                .chain(extension_bindings.iter().map(|binding| &binding.tool));
+            let allowed = profile.workbench.as_ref().and_then(|workbench| workbench.tools.as_ref());
+            if host_tools.into_iter().any(|tool| {
+                profile.work_mode == varin_runtime::catalog::dispatch::ChildWorkMode::ReadOnly
+                    || allowed.is_some_and(|names| !names.contains(&tool.name))
+            }) {
+                return Err(KernelError::Authorization("Workbench Host tools exceed the selected work mode or preset".into()));
+            }
+        }
         if is_child {
             let admitted = &saved_launch
                 .as_ref()
                 .expect("child launch checked")
                 .selection;
             if admitted.mcp_binding != mcp_binding
-                || admitted.extension_bindings != extension_bindings
+                || (!first_workbench_bind && admitted.extension_bindings != extension_bindings)
             {
                 return Err(KernelError::Authorization(
                     "Child Host owner differs from its admitted binding".into(),
@@ -570,6 +591,9 @@ impl RunAssembly {
                 .selection
                 .tools
                 .clone();
+            if first_workbench_bind {
+                admitted.extend(extension_bindings.iter().map(|binding| binding.tool.clone()));
+            }
             admitted.sort_by(|left, right| left.name.cmp(&right.name));
             if directory.schemas() != admitted {
                 return Err(KernelError::Authorization(
@@ -675,7 +699,7 @@ impl RunAssembly {
             start.binding.tool_schema_generation = launch.metadata.selection.tool_schema_generation;
         }
         check_cancelled()?;
-        start.tools = if !is_context_job && !is_child {
+        start.tools = if !is_context_job && !legacy_child {
             self.tools
                 .install(&p.run_id, start.binding.tool_schema_generation, directory)
                 .map_err(|error| KernelError::Operation(error.to_string()))?

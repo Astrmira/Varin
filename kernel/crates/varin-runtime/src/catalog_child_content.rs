@@ -44,6 +44,7 @@ pub struct PreparedChildAdmission {
     pub(super) operation_revision: u64,
     pub(super) call_id: Option<String>,
     pub(super) internal_retrieval: bool,
+    pub(super) workbench: bool,
     pub(super) _publication: crate::content::ContentPublication,
 }
 
@@ -92,9 +93,12 @@ impl ChildAdmissionPreparation {
             ));
         }
         let parent:Run=record(&database,"runs",&self.context.run_id)?;
-        if original.project(&self.input)?.is_some() {
+        let project = original.native_project(&self.input)?;
+        if project.is_some() {
             if self.handoff.is_some(){return Err(RuntimeError::Conflict("Project dispatch cannot borrow the parent's source handoff".into()));}
-        } else {super::dispatch::validate_agent_source(&database,&parent,self.input.source_agent.as_deref(),self.handoff.as_ref(),operation.resource_source.as_ref())?;}
+        } else if resolved.profile.workbench.is_none() || self.input.source_agent.is_some() || self.handoff.is_some() {
+            super::dispatch::validate_agent_source(&database,&parent,self.input.source_agent.as_deref(),self.handoff.as_ref(),operation.resource_source.as_ref())?;
+        }
         if let Some(handoff) = &self.handoff {
             handoff.source.validate()?;
             if handoff.source_path.as_deref() != self.input.source_path.as_deref().filter(|path| *path != ".") {
@@ -172,12 +176,13 @@ impl ChildAdmissionPreparation {
             attachments: self.attachments,
             attachment_input_ref,
             model_selection_required: resolved.profile.model_selection_required,
-            project:original.project(&self.input)?,
+            project,
             source_path:self.input.source_path.clone().filter(|p|p!="."),
             background: self.input.background.clone(),
             inherited_context,
             background_reference_ids,
             internal_retrieval: admitted.call.name == "code_retrieval",
+            workbench: resolved.profile.workbench.is_some(),
             avatar: self.launch.selected_profile.avatar.clone(),
             source_agent:self.input.source_agent.clone(),
             origin: ChildAdmissionOrigin::Tool(self.context),

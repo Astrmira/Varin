@@ -185,6 +185,7 @@ export interface ExtensionToolRun {
   deferredProcessAvailable?: boolean;
   projectId?: string;
   fixed?: boolean;
+  toolNames?: readonly string[];
   workFocus?: WorkFocusId;
 }
 class ExtensionToolSourceError extends Error {
@@ -198,7 +199,7 @@ function sourceAvailable(requirements: LaunchTool['requirements'], run: Extensio
   if (run.source) return requirements.source === 'source'
     || (requirements.source === 'physical' && run.source.mode !== 'fixed_branch')
     || (requirements.source === 'live' && run.source.mode === 'live_root');
-  return requirements.source === 'physical' && !requirements.process && !run.fixed && run.lazyWorkLocation != null;
+  return requirements.source === 'physical' && !requirements.process && run.lazyWorkLocation != null;
 }
 function requireToolSource(serviceId: string, requirements: LaunchTool['requirements'], run: ExtensionToolRun): void {
   if (requirements && !sourceAvailable(requirements, run)) throw new ExtensionToolSourceError(serviceId, requirements.source);
@@ -700,7 +701,8 @@ export function createExtensionTools(
       for (const extension of state.catalog.extensions)
         if (extension.desired.enabled && varinHostActivation(extension))
           for (const descriptor of extension.manifest.provides?.services ?? [])
-            if (descriptor.tool && (extension.source.kind !== 'builtin' || !compatibilityOnlyTool(descriptor))) {
+            if (descriptor.tool && (run.toolNames === undefined || run.toolNames.includes(descriptor.tool.name))
+              && (extension.source.kind !== 'builtin' || !compatibilityOnlyTool(descriptor))) {
               const slot = `${descriptor.id}@${descriptor.version}`,
                 entry = entries.get(slot) ?? {
                   id: descriptor.id,
@@ -775,7 +777,11 @@ export function createExtensionTools(
       throw new Error('extension_tool_catalog_unavailable');
     try {
       for (const binding of required) {
-        requireToolSource(binding.serviceId, binding.tool.requirements, run);
+        const originalDormantScript = binding.extensionId === VARIN_BUILTIN_SCRIPT_EXTENSION_ID
+          && binding.configurationIdentity === DORMANT_SCRIPT_IDENTITY
+          && isScriptService(binding.serviceId, binding.serviceVersion)
+          && run.lazyWorkLocation != null && run.deferredProcessAvailable;
+        if (!originalDormantScript) requireToolSource(binding.serviceId, binding.tool.requirements, run);
         initial.push(await restoreExtensionTool(preparedOptions, binding, routingScope, signal));
         signal.throwIfAborted();
       }

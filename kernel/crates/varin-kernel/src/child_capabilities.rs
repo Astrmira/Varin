@@ -69,8 +69,8 @@ pub(crate) fn supports_frozen_builtin(original: &ToolSchema, current: &ToolSchem
             && original.version == "10"
             && current.version == "11")
         || (original.name == varin_runtime::catalog::collaboration::DISPATCH_TOOL
-             && matches!(original.version.as_str(), "9" | "10" | "11")
-             && current.version == "12"))
+             && matches!(original.version.as_str(), "9" | "10" | "11" | "12")
+             && current.version == varin_runtime::catalog::dispatch::WORKBENCH_DISPATCH_VERSION))
 }
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub(crate) enum ChildFileRoute { Existing, Project, Deferred }
@@ -240,7 +240,8 @@ impl varin_runtime::execution::ContextPreparation for BindingPreparation {
         if let Some(reference) = binding.child_dispatch.as_ref().filter(|_|has_child_catalog) {
             let read=self.catalog.lock().map_err(|e|error(e.to_string()))?.capture_child_dispatch(reference);
             let selected=read.load().map_err(|e|error(e.to_string()))?;
-            let view=discovery(&selected);
+            let modern = workbench_dispatch(&binding.tools);
+            let view=discovery(&selected, modern);
             let available=|id:&str|view["presets"].as_array().is_some_and(|presets|presets.iter().any(|preset|preset["id"]==id && preset["unavailable"].is_null()));
             let (is_root, is_bot_dispatched_main) = {
                 let owner = self.catalog.lock().map_err(|e| error(e.to_string()))?;
@@ -280,10 +281,11 @@ impl varin_runtime::execution::ContextPreparation for BindingPreparation {
                     .map_err(|e| error(e.to_string()))?
                     .capture_child_dispatch(reference);
                 let selected = read.load().map_err(|e| error(e.to_string()))?;
+                let modern = workbench_dispatch(&binding.tools);
                 if disclosure_enabled {
-                    dispatch_roster(&selected, launch.bot_conversation)
+                    dispatch_roster(&selected, launch.bot_conversation, modern)
                 } else {
-                    Some(discovery(&selected).to_string())
+                    Some(discovery(&selected, modern).to_string())
                 }
             } else if !disclosure_enabled {
                 Some(
@@ -346,8 +348,9 @@ impl varin_runtime::execution::ContextPreparation for BindingPreparation {
 fn dispatch_roster(
     selected: &varin_runtime::catalog::dispatch::ChildDispatchSelection,
     bot_conversation: bool,
+    workbench: bool,
 ) -> Option<String> {
-    let view = discovery(selected);
+    let view = discovery(selected, workbench);
     let presets = view["presets"].as_array().map(Vec::as_slice).unwrap_or_default();
     let available = |preset: &&serde_json::Value| preset["unavailable"].is_null();
     let entry = |preset: &serde_json::Value, note: &str| {
@@ -396,16 +399,44 @@ fn dispatch_roster(
         format!("- `{}` ({}, {}{host})", choice.reference, choice.name, choice.binding.harness)
     }).collect();
     if !executors.is_empty() {
-        lines.push("External harnesses, chosen by executor. Each uses its own configured model and tools, so tools and workFocus do not apply:".to_owned());
+        lines.push("External harnesses, chosen by executor. Each uses its own configured model and tools:".to_owned());
         lines.extend(executors);
     }
     (!lines.is_empty()).then(|| lines.join("\n"))
 }
 
+pub(crate) fn workbench_dispatch(tools: &[ToolSchema]) -> bool {
+    tools.iter().any(|tool| tool.name == "dispatch"
+        && tool.version == varin_runtime::catalog::dispatch::WORKBENCH_DISPATCH_VERSION)
+}
+
 pub(crate) fn discovery(
     selected: &varin_runtime::catalog::dispatch::ChildDispatchSelection,
+    workbench: bool,
 ) -> serde_json::Value {
     use serde_json::json;
+
+    if workbench {
+        let presets = selected.catalog.presets.iter().filter(|preset| preset.id != "code_retrieval")
+            .map(|preset| {
+                let unavailable = preset.unavailable.clone().or_else(|| {
+                    preset.inherit_base.as_ref().filter(|base| *base != &selected.frozen.parent_model)
+                        .map(|_| varin_runtime::catalog::dispatch::ChildCapabilityFailure {
+                            code: "inheritance_basis_changed".into(), capabilities: Vec::new(),
+                        })
+                });
+                json!({"id":preset.id,"name":preset.name,"description":preset.description,
+                    "backend":preset.external.as_ref().map(|external| &external.harness),
+                    "work_focus":preset.work_focus,"unavailable":unavailable})
+            }).collect::<Vec<_>>();
+        return json!({"kind":"child_dispatch_configuration","catalog_identity":selected.catalog.identity,
+            "normal":"Varin dispatch opens an independent Workbench conversation with the same Host permissions as a user-opened conversation. Choose workFocus or a preset for its tools and role.",
+            "source":"Choose a project for its default directory and grouping, a directory with sourcePath, or another Agent's file state with sourceAgent. Without a selection the Workbench default is used.",
+            "work_modes":{"shared":"default: works in the selected directory's actual files",
+                "read_only":"workspace reads only, with no workspace changes, commands or scripts; descendants inherit this mode",
+                "isolated_write":"works on an independent copy; requires a selected project, directory or source Agent and returns changes through code exchange"},
+            "presets":presets});
+    }
     let unsupported = |tools: &[String]| {
         tools
             .iter()
