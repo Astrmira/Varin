@@ -1,14 +1,16 @@
 # Notifications module
 
-Notifications project committed native Catalog facts. They do not admit, resume or cancel work,
+Notifications project committed Catalog facts for native and external conversations. They do not admit, resume or cancel work,
 and OS delivery is separate from Catalog read cursors and unread state.
 
 ## Runtime flow
 
-1. `thread-runtime.ts` observes native durable events. Completed/failed root Runs and open
+1. `thread-runtime.ts` observes durable events. Completed/failed root Runs and open
    permission/question Operations produce notifications; completion/failure in child Threads (including
    later Runs), deleted/archived Threads and terminal permission/question Operations are excluded.
    Child questions and permission requests still notify because they require a user decision.
+   External events carry committed completion, failure or interruption, and permission or question
+   notices. Completion requires a visible reply. External child turns notify for pending decisions.
 2. Startup and kernel reconnection begin at the current durable cursor. The live observer reads later
    facts rather than replaying all historical notifications.
 3. `application-host/index.ts` applies notification settings and fans the payload out to desktop,
@@ -20,6 +22,8 @@ The title is the actual Thread title, falling back to `Varin` when empty. Bodies
 for completion, failure, permission or a question; response bodies are not copied into notifications.
 Payloads retain Thread, branch and Run identity and a navigation target. Thread titles can themselves
 contain private information; push transports can read them.
+External notifications use `Varin` as the title and identify the original external conversation.
+Desktop, Web Push, Expo and APNs carry that target through their existing navigation surfaces.
 
 Bot report processing is execution, independently of notification delivery. A completed Run with
 `hasVisibleAssistantOutput: false` emits no completion notification. Native Bot unread activity likewise

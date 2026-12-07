@@ -70,6 +70,8 @@ pub enum ExternalCommand {
         #[serde(default, deserialize_with="principals::optional_principal")] principal_id:Option<Option<String>>,
     },
     List,
+    MarkRead { id: String, through_cursor: u64 },
+    Schedule { id: String, key: String, bot_id: String, thread_id: String, branch_id: String, at_ms: u64, instruction: String },
     DiscardDraft { id: String },
     NativeBindings { namespace: String, session_ids: Vec<String>, principal_id: Option<String> },
     BeginNativeOperation { key: String, intent: Value },
@@ -161,6 +163,7 @@ pub enum ExternalCommand {
         usage: Option<Value>,
         context_usage: Option<Value>,
     },
+    WaitUser { id: String, turn_id: String, interaction_id: String, kind: Option<ExternalWaitKind> },
     Item {
         id: String,
         turn_id: String,
@@ -173,6 +176,10 @@ pub enum ExternalCommand {
         original: Option<bool>,
     },
 }
+
+#[derive(Debug, Clone, Copy, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ExternalWaitKind { Permission, Question }
 
 #[cfg(test)]
 mod tests {
@@ -198,6 +205,61 @@ mod tests {
     }
     fn create(c: &mut Catalog, id: &str) {
         call(c,json!({"action":"create","id":id,"key":id,"configurationId":"codex","harness":"codex","title":"Task","cwd":"/workspace"})).unwrap();
+    }
+    #[test]
+    fn external_attention_uses_committed_requests_and_read_cursors() {
+        let directory = Fixture::new();
+        let mut c = Catalog::open(directory.path()).unwrap();
+        let id = "external:attention";
+        create(&mut c, id);
+        let original = call(&mut c, json!({"action":"admit","id":id,"key":"first","input":{"text":"Work"}})).unwrap();
+        let turn_id = original["id"].as_str().unwrap();
+        call(&mut c, json!({"action":"begin","id":id,"turnId":turn_id})).unwrap();
+        let observe = |status: &str| json!({"action":"observe","id":id,"turnId":turn_id,"status":status});
+        call(&mut c, observe("running")).unwrap();
+        let wait = |interaction_id: &str, kind: Option<&str>| json!({"action":"wait_user","id":id,"turnId":turn_id,"interactionId":interaction_id,"kind":kind});
+        for (request, kind) in [("access", "permission"), ("choice", "question"), ("choice", "question")] {
+            call(&mut c, wait(request, Some(kind))).unwrap();
+        }
+        assert_eq!(call(&mut c, wait("access", None)).unwrap()["status"], "waiting_user");
+        assert_eq!(call(&mut c, wait("choice", None)).unwrap()["status"], "running");
+        call(&mut c, json!({"action":"item","id":id,"turnId":turn_id,"itemId":"reply","content":{"kind":"assistant","text":"Done"}})).unwrap();
+        call(&mut c, observe("completed")).unwrap();
+        let record = call(&mut c, json!({"action":"inspect","id":id})).unwrap();
+        let cursor = record["activityCursor"].as_u64().unwrap();
+        let kinds = c.events_after(0, 100).unwrap().into_iter().filter_map(|e| e.data["notice"]["kind"].as_str().map(str::to_owned)).collect::<Vec<_>>();
+        assert_eq!(kinds, ["permission", "question", "completion"]);
+        let mark = |through| json!({"action":"mark_read","id":id,"throughCursor":through});
+        assert_eq!(call(&mut c, mark(cursor - 1)).unwrap()["readCursor"], cursor - 1);
+        assert_eq!(call(&mut c, mark(cursor)).unwrap()["readCursor"], cursor);
+        assert_eq!(call(&mut c, mark(cursor - 1)).unwrap()["readCursor"], cursor);
+    }
+    #[test]
+    fn external_time_followup_delivers_to_original_harness_without_a_source_run() {
+        let directory = Fixture::new();
+        let mut c = Catalog::open(directory.path()).unwrap();
+        c.publish_bot_gate(bot::BotGate { bot_id: "bot".into(), profile_revision: 1, activity_operation_id: None, permitted: true }).unwrap();
+        c.create_bot_thread("chat", "main", "bot").unwrap();
+        let id = "external:scheduled";
+        call(&mut c, json!({"action":"configure","key":"config","expectedRevision":0,"value":{"agents":[{"id":"codex","harness":"codex","command":"codex","args":[],"enabled":true}]}})).unwrap();
+        call(&mut c, json!({"action":"create","id":id,"key":id,"configurationId":"codex","harness":"codex","title":"Work","cwd":"/workspace","principalId":null})).unwrap();
+        let at = observations::wall_time_ms().unwrap() + 60_000;
+        let schedule = json!({"action":"schedule","id":id,"key":"reminder","threadId":"chat","branchId":"main","botId":"bot","atMs":at,"instruction":"Review the work"});
+        let accepted = call(&mut c, schedule.clone()).unwrap();
+        assert_eq!(call(&mut c, schedule).unwrap(), accepted);
+        assert_eq!(accepted["external_conversation_id"], id);
+        assert_eq!(c.nearest_followup_deadline().unwrap(), Some(at));
+        c.reconcile_followup_facts_at(at).unwrap();
+        let mut pending = c.capture_followup_continuations().unwrap();
+        assert_eq!(pending.len(), 1);
+        let result = c.admit_followup_continuation(pending.pop().unwrap().load().unwrap()).unwrap();
+        assert!(matches!(result, followups::ContinuationAdmission::Admitted(_)));
+        let queued = call(&mut c, json!({"action":"next_queued_turn","id":id})).unwrap();
+        let turn_id = &queued["turn"]["id"];
+        assert!(turn_id.is_string());
+        call(&mut c, json!({"action":"begin","id":id,"turnId":turn_id})).unwrap();
+        let input = call(&mut c, json!({"action":"input","id":id,"turnId":turn_id})).unwrap();
+        assert!(input["text"].as_str().unwrap().contains("Review the work"));
     }
     #[test]
     fn prepared_external_drafts_stay_out_of_both_directories_until_input_admission() {
@@ -802,6 +864,10 @@ impl ExternalPreparation {
             _ => Vec::new(),
         };
         let body = match &self.command {
+            ExternalCommand::Schedule { instruction, .. } => {
+                required(instruction)?;
+                Some(self.content.save(&json!(instruction))?)
+            }
             ExternalCommand::AdmitCompaction { .. } => Some(self.content.save(&json!({"text":""}))?),
             ExternalCommand::Admit { input, .. } | ExternalCommand::SteerAdmit { input, .. } |
             ExternalCommand::EditQueuedInput { input, .. } => {
@@ -1031,18 +1097,29 @@ pub(super) fn claim_public_principals(tx: &Transaction<'_>, owner: &str) -> Resu
     Ok(())
 }
 pub(super) fn touch(tx: &Transaction<'_>, v: &mut Value) -> Result<()> {
+    touch_with_activity(tx, v, None, false)
+}
+
+fn touch_with_activity(tx: &Transaction<'_>, v: &mut Value, notice: Option<Value>, unread: bool) -> Result<()> {
     v["revision"] = json!(v["revision"].as_u64().unwrap_or(0) + 1);
     v["updatedAt"] = json!(now());
-    let id = v["id"].as_str().unwrap();
-    put(tx, "external_conversations", id, v)?;
-    event(
+    let id = v["id"].as_str().unwrap().to_owned();
+    let mut data = json!({"conversationId":id});
+    if let Some(notice) = notice { data["notice"] = notice; }
+    let cursor = event(
         tx,
-        id,
+        &id,
         v["revision"].as_u64().unwrap(),
         "external.changed",
-        json!({"conversationId":id}),
+        data,
     )?;
+    if unread { v["activityCursor"] = json!(cursor); }
+    put(tx, "external_conversations", &id, v)?;
     Ok(())
+}
+
+fn turn_notice(turn: &Value, kind: &str) -> Value {
+    json!({"kind":kind,"turnId":turn["id"]})
 }
 fn delete_conversation(tx: &Transaction<'_>, id: &str, v: &mut Value) -> Result<()> {
     if v.get("activeTurn").is_some() {
@@ -1247,6 +1324,10 @@ impl Catalog {
                 if let Some((original,receipt))=old {if original!=intent{return Err(RuntimeError::Conflict("external command key was reused with different input".into()));}serde_json::from_str(&receipt)?}else{Value::Null}
             },
             ExternalCommand::ArrangementPending => json!(followups::external::pending(&tx)?),
+            ExternalCommand::Schedule { id, key, bot_id, thread_id, branch_id, at_ms, .. } => {
+                required(&key)?;
+                json!(followups::register_external_time(&tx, &id, &key, &bot_id, &thread_id, &branch_id, at_ms, p.body.expect("prepared schedule instruction"))?)
+            }
             ExternalCommand::Defer { id,turn_id,reason } => followups::external::deferred(&tx,&id,&turn_id,&reason)?,
             ExternalCommand::InspectCapabilities { configuration_id, configuration } => {
                 let cache = capability_cache(&tx)?;
@@ -1443,6 +1524,16 @@ impl Catalog {
                     .collect::<Result<Vec<_>>>()?;
                 json!(values)
             }
+            ExternalCommand::MarkRead { id, through_cursor } => {
+                let mut v = conversation(&tx, &id)?;
+                let cursor = through_cursor.min(v["activityCursor"].as_u64().unwrap_or(0));
+                if cursor > v["readCursor"].as_u64().unwrap_or(0) {
+                    v["readCursor"] = json!(cursor);
+                    put(&tx, "external_conversations", &id, &v)?;
+                    event(&tx, &id, v["revision"].as_u64().unwrap_or(0), "external.changed", json!({"conversationId":id}))?;
+                }
+                v
+            }
             ExternalCommand::NativeBindings { namespace, session_ids, principal_id } => {
                 let mut matches = serde_json::Map::new();
                 for session in session_ids {
@@ -1581,7 +1672,8 @@ impl Catalog {
                         if let Some(revision)=revision { v["inputRevision"]=json!(revision); }
                         if let Some(preview)=preview { v["inputPreview"]=json!(preview); }
                         if let Some(consumer)=consumer { v["consumedByTurnId"]=json!(consumer); }
-                        v.as_object_mut().unwrap().remove("epoch");
+                        let fields = v.as_object_mut().unwrap();
+                        for name in ["epoch", "waitingInteractions", "visibleReplyItems"] { fields.remove(name); }
                         if matches!(v["status"].as_str(),Some("queued"|"preparing"|"awaiting_input")) {
                             if let Some(reason)=followups::external::turn_hold(&tx,&v)? { v["arrangementHoldReason"]=json!(reason); }
                         }
@@ -1919,6 +2011,34 @@ impl Catalog {
                 touch(&tx, &mut v)?;
                 t
             }
+            ExternalCommand::WaitUser { id, turn_id, interaction_id, kind } => {
+                let mut v = conversation(&tx, &id)?;
+                let mut t = turn(&tx, &id, &turn_id)?;
+                if v["activeTurn"] != turn_id || t["epoch"].as_u64() != Some(self.epoch)
+                    || !matches!(t["status"].as_str(), Some("running" | "waiting_user")) {
+                    return Err(RuntimeError::Conflict("external turn is no longer accepting user interaction".into()));
+                }
+                let mut requests = t["waitingInteractions"].as_object().cloned().unwrap_or_default();
+                let notice = match kind {
+                    Some(kind) if !requests.contains_key(&interaction_id) => {
+                        requests.insert(interaction_id, json!(kind));
+                        (v["archived"] != true).then(|| turn_notice(&t, match kind {
+                            ExternalWaitKind::Permission => "permission",
+                            ExternalWaitKind::Question => "question",
+                        }))
+                    }
+                    Some(_) => None,
+                    None => { requests.remove(&interaction_id); None }
+                };
+                let waiting = !requests.is_empty();
+                t["waitingInteractions"] = Value::Object(requests);
+                t["status"] = json!(if waiting { "waiting_user" } else { "running" });
+                t["updatedAt"] = json!(now());
+                v["waitingForUser"] = json!(waiting);
+                inputs::put_turn(&tx, &turn_id, &t)?;
+                touch_with_activity(&tx, &mut v, notice, false)?;
+                t
+            }
             ExternalCommand::Observe {
                 id,
                 turn_id,
@@ -1968,11 +2088,16 @@ impl Catalog {
                 if let Some(u) = usage {
                     t["usage"] = u;
                 }
-                if terminal(&status) && v["activeTurn"] == turn_id {
+                let owns_active_turn = v["activeTurn"] == turn_id;
+                if terminal(&status) && owns_active_turn {
                     v.as_object_mut().unwrap().remove("activeTurn");
                     if let Some(usage) = context_usage {
                         v["lastContextUsage"] = usage;
                     }
+                }
+                if status == "stopping" || terminal(&status) {
+                    t.as_object_mut().unwrap().remove("waitingInteractions");
+                    if owns_active_turn { v.as_object_mut().unwrap().remove("waitingForUser"); }
                 }
                 if status == "interrupted" {
                     v["needsReview"] = json!(true);
@@ -1993,7 +2118,14 @@ impl Catalog {
                     event(&tx, &turn_id, 0, "usage.updated", json!({}))?;
                     if t["settlementPending"] != true { followups::external::publish_reports(&tx,&t)?; }
                 }
-                touch(&tx, &mut v)?;
+                let attention = match status.as_str() {
+                    "completed" if t["control"].is_null() && t["visibleReplyItems"].as_array().is_some_and(|ids| !ids.is_empty()) => Some("completion"),
+                    "failed" | "interrupted" => Some("error"),
+                    _ => None,
+                }.filter(|_| v["parent"].is_null());
+                if let Some(kind) = attention { v["activityKind"] = json!(kind); }
+                let notice = attention.filter(|_| v["archived"] != true).map(|kind| turn_notice(&t, kind));
+                touch_with_activity(&tx, &mut v, notice, attention.is_some())?;
                 t
             }
             ExternalCommand::Item {
@@ -2004,7 +2136,7 @@ impl Catalog {
             } => {
                 required(&item_id)?;
                 let mut v = conversation(&tx, &id)?;
-                let t = turn(&tx, &id, &turn_id)?;
+                let mut t = turn(&tx, &id, &turn_id)?;
                 if t["epoch"].as_u64() != Some(self.epoch)
                     || terminal(t["status"].as_str().unwrap_or(""))
                 {
@@ -2015,6 +2147,20 @@ impl Catalog {
                 if content["kind"] == "tool" {
                     let exists: bool = tx.query_row("SELECT EXISTS(SELECT 1 FROM external_items WHERE turn_id=?1 AND native_id=?2)",params![turn_id,item_id],|row|row.get(0))?;
                     if !exists { event(&tx,&turn_id,0,"external.execution_activity",json!({"atMs":now(),"kind":"tool_invoked"}))?; }
+                }
+                if content["kind"] == "assistant" {
+                    let visible = content["text"].as_str().is_some_and(|value| !value.trim().is_empty())
+                        || content["images"].as_array().is_some_and(|images| !images.is_empty())
+                        || content["attachments"].as_array().is_some_and(|files| !files.is_empty())
+                        || content["blocks"].as_array().is_some_and(|blocks| !blocks.is_empty());
+                    let mut replies = t["visibleReplyItems"].as_array().cloned().unwrap_or_default();
+                    let previous = replies.iter().position(|item| item == &item_id);
+                    if visible && previous.is_none() || !visible && previous.is_some() {
+                        if let Some(index) = previous { replies.swap_remove(index); }
+                        else { replies.push(json!(item_id)); }
+                        t["visibleReplyItems"] = Value::Array(replies);
+                        inputs::put_turn(&tx, &turn_id, &t)?;
+                    }
                 }
                 tx.execute("INSERT INTO external_items(id,conversation_id,turn_id,native_id,body,kind,tool_status) VALUES(?1,?2,?3,?4,?5,?6,?7) ON CONFLICT(turn_id,native_id) DO UPDATE SET body=excluded.body,kind=excluded.kind,tool_status=excluded.tool_status",params![format!("{turn_id}:{item_id}"),id,turn_id,item_id,encode(&p.body.unwrap())?,content["kind"].as_str(),content["tool"]["status"].as_str()])?;
                 touch(&tx, &mut v)?;
@@ -2076,20 +2222,29 @@ impl Catalog {
             let rows = q.query_map([], |row| row.get::<_,String>(0))?;
             rows.collect::<std::result::Result<Vec<_>,_>>()?
         };
-        tx.execute("UPDATE external_turns SET body=json_set(body,'$.status','interrupted',
+        tx.execute("UPDATE external_turns SET body=json_set(json_remove(body,'$.waitingInteractions'),'$.status','interrupted',
           '$.error','The Host connection ended before this turn was confirmed complete. Reconnect to inspect the original session.')
           WHERE json_extract(body,'$.status') IN ('preparing','running','waiting_user','stopping')",[])?;
         for id in interrupted {
             let mut t: Value = record(&tx, "external_turns", &id)?;
-            let c: Value = record(&tx, "external_conversations", t["conversationId"].as_str().unwrap())?;
+            let mut c: Value = record(&tx, "external_conversations", t["conversationId"].as_str().unwrap())?;
             if c["harness"] == "codex" && c["nativeNamespace"].is_string() && t["nativeId"].is_string() {
                 t["settlementPending"] = json!(true);
                 inputs::put_turn(&tx, &id, &t)?;
             } else {
                 followups::external::publish_reports(&tx, &t)?;
             }
+            c.as_object_mut().unwrap().remove("waitingForUser");
+            if c["parent"].is_null() {
+                c["activityKind"] = json!("error");
+                // The unread cursor survives restart; live notification consumers
+                // start at the current event cursor and do not replay old alerts.
+                touch_with_activity(&tx, &mut c, None, true)?;
+            } else {
+                touch(&tx, &mut c)?;
+            }
         }
-        tx.execute("UPDATE external_conversations SET body=json_set(json_remove(body,'$.activeTurn'),'$.needsReview',json('true')) WHERE json_type(body,'$.activeTurn') IS NOT NULL",[])?;
+        tx.execute("UPDATE external_conversations SET body=json_set(json_remove(body,'$.activeTurn','$.waitingForUser'),'$.needsReview',json('true')) WHERE json_type(body,'$.activeTurn') IS NOT NULL",[])?;
         tx.commit()?;
         Ok(())
     }

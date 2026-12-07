@@ -1,8 +1,12 @@
-import type { ExternalContentBlock, ExternalItem } from '@varin/application-client';
+import { presentExternalTool, type ExternalContentBlock, type ExternalItem, type ExternalToolCategory } from '@varin/application-client';
 import { record, text } from './transport.js';
 import { observedPlan } from './plan-content.js';
 
 type Item = Omit<ExternalItem, 'turnId'>;
+const toolCategories = new Map<string, ExternalToolCategory>([
+  ['read', 'read'], ['search', 'search'], ['edit', 'file_change'], ['delete', 'file_change'], ['move', 'file_change'],
+  ['execute', 'command'], ['fetch', 'web'],
+]);
 
 export function acpPlan(update: Record<string, unknown>) {
   return observedPlan('plan', update.entries, 'content');
@@ -89,10 +93,13 @@ export function acpToolItem(
         : update.status === 'pending' || update.status === 'in_progress'
           ? 'running'
           : (previous?.tool?.status ?? 'running');
-  return {
+  const category = toolCategories.get(text(update.kind)) ?? previous?.tool?.category;
+  const pattern = text(record(input).pattern) || previous?.tool?.pattern;
+  const url = text(record(input).url) || previous?.tool?.url;
+  return presentExternalTool<Item>({
     id,
     kind: 'tool',
-    text: '',
+    text: output ?? previous?.text ?? '',
     complete: status !== 'running',
     ...(structure?.length ? { blocks: structure } : {}),
     ...(images?.length
@@ -109,8 +116,11 @@ export function acpToolItem(
       ...(input === undefined ? {} : { input }),
       ...(result === undefined ? {} : { output: result }),
       status,
+      ...(category ? { category } : {}),
       ...(path ? { path } : {}),
       ...(command ? { command } : {}),
+      ...(pattern ? { pattern } : {}),
+      ...(url ? { url } : {}),
     },
-  };
+  });
 }

@@ -1,5 +1,5 @@
 import React from 'react';
-import { createModelConnectionsHttpAPI, defaultConversationModel, getRuntimeEndpointGeneration, type BotSummary, type BotSession, type ThreadIdentity, type ThreadModel } from '@varin/application-client';
+import { createModelConnectionsHttpAPI, defaultConversationModel, getRuntimeEndpointGeneration, type BotSummary, type BotSession, type ContentReference, type ThreadIdentity, type ThreadModel } from '@varin/application-client';
 import { Dialog, DialogContent, DialogHeader, DialogTitle, DialogDescription, DialogFooter } from '@/components/ui/dialog';
 import { Textarea } from '@/components/ui/textarea';
 import { Button } from '@/components/ui/button';
@@ -15,10 +15,13 @@ import { useMessageQueueStore } from '@/stores/messageQueueStore';
 import { deliverThreadInput } from '@/lib/agent-runtime/threadInputDelivery';
 
 /** An explicit user message to a selected Bot conversation. The source remains a reference. */
-export function BotHandoffDialog({ identity, onClose, embedded = false }: { identity: ThreadIdentity; onClose(): void; embedded?: boolean }) {
+export function BotHandoffDialog({ identity, external, onClose, embedded = false }: {
+  identity?: ThreadIdentity; external?: { draftKey: string; reference: ContentReference; initialText?: string };
+  onClose(): void; embedded?: boolean;
+}) {
   const { bots, threads } = useRuntimeAPIs(), { t } = useI18n();
   const [host] = React.useState(getRuntimeEndpointGeneration);
-  const key = `${threadComposerKey(threadHostKey(), identity)}:bot-handoff`;
+  const key = (external?.draftKey ?? (identity && threadComposerKey(threadHostKey(), identity)) ?? '') + ':bot-handoff';
   const draft = useThreadDraftStore(state => state.drafts[key] ?? EMPTY_THREAD_DRAFT);
   const saved = draft.composerWorkflow?.botHandoff;
   const patch = (handoff: NonNullable<typeof saved> | undefined) => useThreadDraftStore.getState().patch(key, { composerWorkflow: { botHandoff: handoff } });
@@ -32,8 +35,12 @@ export function BotHandoffDialog({ identity, onClose, embedded = false }: { iden
   React.useEffect(() => { alive.current = true; return () => { alive.current = false; }; }, []);
   const current = () => alive.current && host === getRuntimeEndpointGeneration();
   const locked = busy || Boolean(saved?.pending || saved?.receipt);
-  const title = useThreadStore(state => state.threads.find(thread => thread.thread_id === identity.threadId)?.title)
-    || t('bot.handoff.source');
+  const threadTitle = useThreadStore(state => state.threads.find(thread => thread.thread_id === identity?.threadId)?.title);
+  const title = external?.reference.title || threadTitle || t('bot.handoff.source');
+  const initial = React.useRef(external?.initialText);
+  React.useEffect(() => {
+    if (initial.current && !useThreadDraftStore.getState().drafts[key]) useThreadDraftStore.getState().patch(key, { text: initial.current });
+  }, [key]);
 
   React.useEffect(() => {
     if (!bots || host !== getRuntimeEndpointGeneration()) return;
@@ -68,7 +75,7 @@ export function BotHandoffDialog({ identity, onClose, embedded = false }: { iden
     onClose();
   };
   const send = async () => {
-    if (!bots || !threads || !current() || sending.current) return;
+    if (!bots || !threads || !current() || sending.current || !identity && !external) return;
     sending.current = true; setBusy(true); setError('');
     try {
       if (saved?.receipt && saved.target) { await openTarget(saved.botId, saved.target); return; }
@@ -82,9 +89,12 @@ export function BotHandoffDialog({ identity, onClose, embedded = false }: { iden
         if (!current()) return;
         const branch = snapshot.thread.branches.find(branch => branch.branch_id === target.branchId);
         if (snapshot.thread.bot_id !== bot.id || !branch) throw new Error(t('bot.handoff.targetChanged'));
-        const label = `@${title}`, text = `${draft.text}\n\n${label}`;
+        const label = `@${title}`, text = identity ? `${draft.text}\n\n${label}` : draft.text;
         const payload = { ...target, key: crypto.randomUUID(), text,
-          references: [{ kind: 'thread' as const, threadId: identity.threadId, branchId: identity.branchId, start: text.length - label.length, end: text.length }] };
+          ...(identity ? { references: [{ kind: 'thread' as const, threadId: identity.threadId, branchId: identity.branchId,
+            start: text.length - label.length, end: text.length }] } : {}),
+          ...(external ? { contentReferences: [external.reference] } : {}),
+        };
         let pending: ThreadPendingInput;
         if (branch.active_run_id) {
           pending = { kind: 'enqueue', input: { ...payload, mode: useMessageQueueStore.getState().botFollowUpBehavior === 'queue' ? 'next_run' : 'boundary' }, editorText: draft.text, fingerprint: payload.key, status: 'sending' };
@@ -96,7 +106,7 @@ export function BotHandoffDialog({ identity, onClose, embedded = false }: { iden
             ? { providerId: previous.providerId, modelId: previous.catalogModelId ?? previous.model, thinkingLevel: previous.thinkingLevel } : undefined);
           if (!model) {
             const models = await threads.listModels();
-            const source = useThreadDraftStore.getState().drafts[threadComposerKey(threadHostKey(), identity)]?.model;
+            const source = identity && useThreadDraftStore.getState().drafts[threadComposerKey(threadHostKey(), identity)]?.model;
             const defaults = source ? { defaultProvider: source.providerId, defaultModel: source.modelId, defaultThinkingLevel: source.thinkingLevel }
               : (await createModelConnectionsHttpAPI(host).readSettings()).global;
             model = defaultConversationModel(defaults, models) ?? undefined;

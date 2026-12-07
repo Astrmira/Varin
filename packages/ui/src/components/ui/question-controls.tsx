@@ -8,7 +8,7 @@ import './question-controls.css';
 export function QuestionChoices({ name, labelledBy, options, selected, multiple = false, disabled, onChange }: {
   name: string;
   labelledBy: string;
-  options: readonly { id: string; label: string }[];
+  options: readonly { id: string; label: string; description?: string | undefined }[];
   selected: readonly string[];
   multiple?: boolean;
   disabled?: boolean;
@@ -31,7 +31,7 @@ export function QuestionChoices({ name, labelledBy, options, selected, multiple 
             if (searchable && !multiple) { setOpen(false); setQuery(''); }
           }} />
         <span className="question-choice-mark" data-multiple={multiple} aria-hidden="true">{multiple ? <Icon name="check" /> : <span />}</span>
-        <span className="question-choice-label">{option.label}</span>
+        <span className="question-choice-label">{option.label}{option.description && <span className="mt-1 block typography-micro text-muted-foreground">{option.description}</span>}</span>
       </label>;
     })}
   </div>;

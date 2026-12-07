@@ -22,6 +22,7 @@ export interface ContentReference {
     | { kind: 'ui'; snapshotRef: string; thread?: ThreadIdentity; itemId?: string; viewRef?: string; revisionRef?: string; previewCallId?: string; region?: { x: number; y: number; width: number; height: number } }
     | { kind: 'object'; thread: ThreadIdentity; objectRef: string; capturedAt: string; state?: string }
     | { kind: 'chat'; thread: ThreadIdentity; itemId?: string; passages: ChatMemoryPassage[]; href?: string; capturedAt?: string; streaming?: boolean; role?: 'assistant' | 'user' | 'tool' }
+    | { kind: 'external'; conversationId: string; turnId?: string; itemIds?: string[] }
     | { kind: 'document'; snapshotId: string; sourceHash: string; page: number; region?: { x: number; y: number; width: number; height: number } }
     | { kind: 'file'; thread: ThreadIdentity; path: string; capturedAt?: string }
     | { kind: 'tool'; thread: ThreadIdentity; itemId?: string; toolCallId: string; operationId?: string; name: string; status: 'running' | 'background' | 'waiting' | 'unknown' | 'success' | 'error' | 'cancelled'; capturedAt: string };

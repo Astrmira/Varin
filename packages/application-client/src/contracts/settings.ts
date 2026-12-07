@@ -120,6 +120,8 @@ export interface NotificationPayload {
   body?: string;
 
   tag?: string;
+  externalConversationId?: string;
+  data?: { url?: string };
   kind?: string;
   sessionId?: string;
   directory?: string;

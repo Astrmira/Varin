@@ -16,8 +16,9 @@ const excerpt = (text: string): string => {
 /** Hover reads this Run's preview independently of mounted message elements. */
 const TurnPreview = React.forwardRef<PreviewHandle, {
   root: React.RefObject<HTMLElement | null>;
+  agentName: string;
   readPreview(runId: string, signal: AbortSignal): Promise<string>;
-}>(({ root, readPreview }, ref) => {
+}>(({ root, agentName, readPreview }, ref) => {
   const { t } = useI18n();
   const reducedMotion = usePrefersReducedMotion();
   const [preview, setPreview] = React.useState<TurnPreview>();
@@ -65,7 +66,7 @@ const TurnPreview = React.forwardRef<PreviewHandle, {
       initial={{ opacity: 0, x: -4 }} animate={{ opacity: 1, x: 0 }} exit={{ opacity: 0, x: -2 }}
       transition={{ duration: reducedMotion ? 0 : .15, ease: [.22, 1, .36, 1] }}>
       <div className="mb-1.5 typography-micro tabular-nums text-muted-foreground">
-        Varin · {t('chat.promptNavigator.turn', { number: preview.round })}
+        {agentName} · {t('chat.promptNavigator.turn', { number: preview.round })}
       </div>
       <p className="line-clamp-3 break-words typography-meta text-foreground">{preview.text || t('chat.promptNavigator.noPreview')}</p>
     </motion.div> : null}
@@ -75,10 +76,11 @@ const TurnPreview = React.forwardRef<PreviewHandle, {
 /** One pointer per native Run. The rail never consumes virtual rows or their indices. */
 export const ChatTurnNavigator = React.memo(React.forwardRef<ChatTurnNavigatorHandle, {
   runs: readonly ThreadHistoryRun[];
+  agentName?: string;
   initialRunId?: string;
   readPreview(runId: string, signal: AbortSignal): Promise<string>;
   onSelect(target: ThreadHistoryRun): void;
-}>(({ runs, initialRunId, readPreview, onSelect }, ref) => {
+}>(({ runs, agentName = 'Varin', initialRunId, readPreview, onSelect }, ref) => {
   const { t } = useI18n();
   const markers = React.useMemo(() => runs.map((run, index) => ({ ...run, id: run.runId, round: index + 1 })), [runs]);
   const [activeId, setActiveId] = React.useState(initialRunId);
@@ -160,7 +162,7 @@ export const ChatTurnNavigator = React.memo(React.forwardRef<ChatTurnNavigatorHa
         {markers.map((marker, ordinal) => <button key={marker.id} type="button" data-conversation-turn-marker={ordinal}
           ref={button => { if (button) buttons.current.set(ordinal, button); else buttons.current.delete(ordinal); }}
           className="conversation-turn-marker" data-message-role="assistant" data-run-id={marker.runId}
-          aria-label={`Varin · ${t('chat.promptNavigator.turn', { number: marker.round })}`}
+          aria-label={`${agentName} · ${t('chat.promptNavigator.turn', { number: marker.round })}`}
           aria-current={marker.id === displayedId ? 'location' : undefined}
           tabIndex={ordinal === (activeOrdinal >= 0 ? activeOrdinal : 0) ? 0 : -1}
           onPointerEnter={event => { if (event.pointerType !== 'touch') showPreview(ordinal); }}
@@ -170,6 +172,6 @@ export const ChatTurnNavigator = React.memo(React.forwardRef<ChatTurnNavigatorHa
         </button>)}
       </div>
     </div>
-    <TurnPreview ref={preview} root={root} readPreview={readPreview} />
+    <TurnPreview ref={preview} root={root} agentName={agentName} readPreview={readPreview} />
   </nav>;
 }));

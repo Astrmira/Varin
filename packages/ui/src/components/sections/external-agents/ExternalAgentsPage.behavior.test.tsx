@@ -80,7 +80,8 @@ it('keeps missing automatic presets out of the main list and exposes enabled sta
   expect(f.configure).not.toHaveBeenCalled();
   await openNamed();
   expect(container.querySelector('[role="switch"]')?.getAttribute('aria-checked')).toBe('true');
-  expect(container.textContent).not.toContain('Run the original CLI login yourself');
+  expect(container.textContent).toContain('Sign-in has not been verified on this execution device.');
+  expect(container.textContent).toContain('Run the original CLI login yourself');
   await act(async () => container.querySelector<HTMLButtonElement>('[role="switch"]')!.click());
   expect(f.configure.mock.lastCall?.[0].agents[0]).toMatchObject({ enabled: false, availability: 'disabled', args: ['--acp'] });
 });

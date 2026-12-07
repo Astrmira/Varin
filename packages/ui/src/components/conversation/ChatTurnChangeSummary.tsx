@@ -19,11 +19,8 @@ type ChangedFile = {
 export function ChatTurnChangeSummary({ messages, results, executions }: {
   messages: readonly ChatAssistantMessage[]; results: ReadonlyMap<string, ChatToolResultMessage>; executions: Record<string, ChatToolExecutionState>;
 }) {
-  const { t } = useI18n();
   const conversation = useOptionalConversationPresentation();
   const enabled = useUIStore(state => state.showTurnChangedFiles);
-  const [all, setAll] = React.useState(false);
-  const [diffs, setDiffs] = React.useState(false);
   const files = React.useMemo(() => {
     const changed = new Map<string, ChangedFile>();
     if (!enabled) return [];
@@ -56,6 +53,36 @@ export function ChatTurnChangeSummary({ messages, results, executions }: {
     }
     return [...changed.values()];
   }, [enabled, messages, results, executions]);
+  return <WorkFileSummary files={files} onOpen={conversation ? (callId, path) => void conversation.openFile(callId, path) : undefined} />;
+}
+
+export function ObservedFileSummary({ changes, onOpen }: {
+  changes: ReadonlyArray<{ id: string; files: FileChangePreview[] }>;
+  onOpen(path: string): void;
+}) {
+  const enabled = useUIStore(state => state.showTurnChangedFiles);
+  const files = React.useMemo(() => {
+    const byPath = new Map<string, ChangedFile>();
+    if (enabled) for (const change of changes) for (const diff of change.files) {
+      const file = byPath.get(diff.path) ?? { path: diff.path, callId: change.id, deleted: false, changes: [] };
+      file.deleted = diff.operation === 'delete';
+      file.changes.push({ callId: change.id, diff });
+      if (diff.counts) {
+        file.counts ??= { added: 0, removed: 0 };
+        file.counts.added += diff.counts.added;
+        file.counts.removed += diff.counts.removed;
+      } else file.incomplete = true;
+      byPath.set(diff.path, file);
+    }
+    return [...byPath.values()];
+  }, [changes, enabled]);
+  return <WorkFileSummary files={files} onOpen={(_id, path) => onOpen(path)} />;
+}
+
+function WorkFileSummary({ files, onOpen }: { files: ChangedFile[]; onOpen?: (callId: string, path: string) => void }) {
+  const { t } = useI18n();
+  const [all, setAll] = React.useState(false);
+  const [diffs, setDiffs] = React.useState(false);
   if (!files.length) return null;
   const sum = files.reduce((counts, file) => ({
     added: counts.added + (file.counts?.added ?? 0), removed: counts.removed + (file.counts?.removed ?? 0),
@@ -77,15 +104,15 @@ export function ChatTurnChangeSummary({ messages, results, executions }: {
   </WorkButton>}>
     <div className="work-summary-list">
       {visible.map(file => <div key={JSON.stringify([file.callId, file.path])}>
-        <button type="button" disabled={file.deleted || !conversation} className="tool-file-link w-full"
-          title={file.path} data-varin-file-path={file.path} onClick={() => void conversation?.openFile(file.callId, file.path)}>
+        <button type="button" disabled={file.deleted || !onOpen} className="tool-file-link w-full"
+          title={file.path} data-varin-file-path={file.path} onClick={() => onOpen?.(file.callId, file.path)}>
           <Icon name="file-code" className="size-3.5 shrink-0" /><span className="min-w-0 flex-1 truncate">{file.path}</span>
           {!file.incomplete && file.counts && <FileLineCounts counts={file.counts} />}
           {file.incomplete && <span className="typography-micro">{t('chat.workProcess.lineCountsUnknown')}</span>}
         </button>
         {diffs && file.changes.map((change, index) => <ChatFileChangePreview key={change.callId + ':' + index} file={change.diff}
           previewId={change.callId + ':summary:' + index} phase="applied" openInitially
-          onOpen={file.deleted || !conversation ? undefined : () => void conversation.openFile(change.callId, file.path)} />)}
+          onOpen={file.deleted || !onOpen ? undefined : () => onOpen(change.callId, file.path)} />)}
       </div>)}
       {files.length > 3 && !diffs && <WorkButton className="justify-self-start" aria-expanded={all}
         onClick={() => setAll(!all)}>{all ? t('chat.fileChange.collapse') : t('chat.workProcess.moreFiles', { count: files.length - 3 })}</WorkButton>}

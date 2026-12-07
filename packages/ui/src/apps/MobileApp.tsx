@@ -65,6 +65,7 @@ import { resetAppForRuntimeEndpointChange } from './runtimeEndpointReset';
 import { useAppFontEffects } from './useAppFontEffects';
 import { useFontsReady } from './useFontsReady';
 import { applyDeepLinkUrl, resumeThreadLinkForActiveHost, useDeepLinkSource } from './deepLinkNavigation';
+import { useExternalNotificationLink } from '@/hooks/useExternalNotificationLink';
 import { usePluginInstallLinks } from './pluginInstallNavigation';
 import { MobileHostConnectionStatus } from './MobileHostConnectionStatus';
 import { MobileHostConnectionContext, type MobileHostLinkState } from './mobileHostConnectionContext';
@@ -1049,6 +1050,7 @@ export function MobileApp({ apis }: MobileAppProps) {
   // the app is ready (connected + initialized) and shell handlers are registered.
   const [connectionLink, setConnectionLink] = React.useState<string | null>(null);
   useDeepLinkSource({ ready: catalogLoaded, onConnectionLink: setConnectionLink });
+  useExternalNotificationLink(catalogLoaded);
   usePluginInstallLinks(!isNativeMobileApp && catalogLoaded, applyDeepLinkUrl);
   const incomingPairing = connectionLink ? resultFromRawValue(connectionLink) : null;
   const completeIncomingPairing = React.useCallback(() => setConnectionLink(null), []);

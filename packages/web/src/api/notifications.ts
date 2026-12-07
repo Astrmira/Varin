@@ -106,6 +106,7 @@ const notifyWithServiceWorker = async (payload?: NotificationPayload): Promise<b
     await registration.showNotification(payload?.title ?? 'Varin', {
       body: payload?.body,
       tag: payload?.tag,
+      data: payload?.data,
     });
     return true;
   } catch (error) {
@@ -168,10 +169,15 @@ const notifyWithWebAPI = async (payload?: NotificationPayload): Promise<boolean>
       return true;
     }
 
-    new Notification(payload?.title ?? 'Varin', {
+    const notification = new Notification(payload?.title ?? 'Varin', {
       body: payload?.body,
       tag: payload?.tag,
     });
+    if (payload?.data?.url) notification.onclick = () => {
+      window.focus();
+      if (payload.data?.url) window.location.assign(payload.data.url);
+      notification.close();
+    };
     return true;
   } catch (error) {
     console.warn('Failed to send notification', error);

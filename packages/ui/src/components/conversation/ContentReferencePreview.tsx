@@ -13,7 +13,7 @@ import { formatPdfMaterialCitationUrl } from '@/lib/materials/pdfMaterialCitatio
 import { ReferenceNavigationContext } from './ReferenceNavigation';
 import { useOptionalConversationPresentation } from './ConversationContext';
 import { contentReferenceSources, sameReferenceThread, type ContentReferenceSourceTarget } from './contentReferenceSources';
-import { openThreadFromNavigation } from '@/lib/agent-runtime/threadNavigation';
+import { openExternalConversationFromNavigation, openThreadFromNavigation } from '@/lib/agent-runtime/threadNavigation';
 import { useConversationTreeStore } from '@/stores/useConversationTreeStore';
 import { threadComposerKey, threadHostKey } from '@/stores/useThreadStore';
 
@@ -81,6 +81,13 @@ export function ContentReferencePreview({ reference, number, onClose, onInsert, 
     } finally { if (mounted.current) setBusy(false); }
   };
   const document = reference.source.kind === 'document' ? reference.source : undefined;
+  const external = reference.source.kind === 'external' ? reference.source : undefined;
+  const locateExternal = async (id: string) => {
+    setBusy(true); setError(undefined);
+    try { await openExternalConversationFromNavigation(id); if (mounted.current) onClose(); }
+    catch { if (mounted.current) setError(t('chat.quote.sourceUnavailable')); }
+    finally { if (mounted.current) setBusy(false); }
+  };
   return <Dialog open onOpenChange={open => { if (!open) onClose(); }}><DialogContent className="max-w-2xl" aria-describedby={undefined}>
     <DialogHeader><DialogTitle>{reference.imageReference !== undefined ? t('chat.imageReference.token', { number: reference.imageReference }) : t('ui.content.reference', { number: number ?? reference.number ?? 1 })} · {reference.label || reference.title}</DialogTitle></DialogHeader>
     {reference.text !== undefined && <blockquote className="max-h-[55vh] overflow-auto whitespace-pre-wrap break-words rounded-lg border border-border/60 p-3 text-sm">{reference.text}</blockquote>}
@@ -92,13 +99,14 @@ export function ContentReferencePreview({ reference, number, onClose, onInsert, 
     {reference.source.kind === 'chat' && reference.source.streaming || reference.source.kind === 'tool' && reference.source.status === 'running'
       ? <p className="typography-meta text-muted-foreground">{t('chat.quote.capturedWhileRunning')}</p> : null}
     {error ? <p role="status" className="typography-meta text-muted-foreground">{error}</p>
-      : !sources.length && !(document && openMaterial) ? <p role="status" className="typography-meta text-muted-foreground">{t('chat.quote.sourceUnavailable')}</p> : null}
+      : !sources.length && !external && !(document && openMaterial) ? <p role="status" className="typography-meta text-muted-foreground">{t('chat.quote.sourceUnavailable')}</p> : null}
     <div className="flex flex-wrap gap-2">
       {sources.map((source, index) => <Button key={`${source.entryId}:${source.start ?? ''}:${index}`} variant="outline" disabled={busy}
         onClick={() => void locate(source)} title={source.text}>
         {t('ui.content.locateSource')}{sources.length > 1 ? ` ${index + 1}` : ''}
       </Button>)}
       {document && openMaterial && <Button variant="outline" onClick={() => { openMaterial(formatPdfMaterialCitationUrl(document), reference.title); onClose(); }}>{t('ui.content.locateSource')}</Button>}
+      {external && <Button variant="outline" disabled={busy} onClick={() => void locateExternal(external.conversationId)}>{t('ui.content.locateSource')}</Button>}
       {onInsert && <Button variant="outline" onClick={onInsert}>{t('chat.quote.insertMarker')}</Button>}
     </div>
   </DialogContent></Dialog>;

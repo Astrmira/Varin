@@ -1,4 +1,8 @@
 export const externalAgentEn = {
+  'external.schedule.bot': 'Bot responsible for this follow-up',
+  'external.schedule.loading': 'Loading Bots…',
+  'external.schedule.noBot': 'Create a Bot to schedule follow-ups for this conversation.',
+  'external.schedule.useEntry': 'Use this Bot’s entry conversation',
   'external.queue.title': 'Queued messages',
   'external.goal.objective': 'Goal',
   'composer.command.terminal-copy': 'Open a copy in terminal',
@@ -163,6 +167,8 @@ export const externalAgentEn = {
   "external.notReported": "Not reported by Agent",
   "external.modelsError": "Model discovery failed",
   "external.authentication": "Authentication required",
+  "external.authenticationUnknown": "Sign-in has not been verified on this execution device.",
+  "external.authenticationSettings": "Sign-in",
   "external.terminalAuthentication": "Authenticate yourself in a terminal on the execution Host using the instructions below, then reconnect. Varin does not run it or edit your account configuration.",
   "external.cancelInteraction": "Cancel request",
   "external.requiredField": "Choose a value for {name}.",
@@ -264,6 +270,10 @@ export const externalAgentEn = {
   'external.status.interrupted': 'Connection interrupted',
 } as const;
 export const externalAgentZh: Record<keyof typeof externalAgentEn, string> = {
+  'external.schedule.bot': '负责后续安排的 Bot',
+  'external.schedule.loading': '正在加载 Bot…',
+  'external.schedule.noBot': '先创建一个 Bot，再为此会话安排后续。',
+  'external.schedule.useEntry': '使用这个 Bot 的入口会话',
   'external.queue.title': '排队消息',
   'external.goal.objective': '目标',
   'composer.command.terminal-copy': '在终端打开副本',
@@ -428,6 +438,8 @@ export const externalAgentZh: Record<keyof typeof externalAgentEn, string> = {
   "external.notReported": "Agent 未报告",
   "external.modelsError": "模型发现失败",
   "external.authentication": "需要身份验证",
+  "external.authenticationUnknown": "尚未验证这台执行设备的登录状态。",
+  "external.authenticationSettings": "登录",
   "external.terminalAuthentication": "请根据下方说明，自行在执行 Host 的终端完成身份验证，然后重新连接。Varin 不会自动运行，也不会修改账号配置。",
   "external.cancelInteraction": "取消请求",
   "external.requiredField": "请为 {name} 选择一个值。",

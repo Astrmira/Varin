@@ -14,10 +14,11 @@ const normalizeNotificationInput = (raw: unknown): Record<string, unknown> => {
   return value;
 };
 
-export function createDesktopNotifications({ foregroundFocused, focusForeground, focusThread }: {
+export function createDesktopNotifications({ foregroundFocused, focusForeground, focusThread, focusExternal }: {
   foregroundFocused(): boolean;
   focusForeground(): void;
   focusThread(target: ThreadWindowIdentity, runtime: Partial<RendererRuntimeConfig>): Promise<unknown>;
+  focusExternal?(id: string, runtime: Partial<RendererRuntimeConfig>): Promise<unknown>;
 }) {
   // Keep references to live notifications so they aren't garbage-collected
   // before the OS fires click/close. On macOS, losing the JS reference causes
@@ -95,7 +96,8 @@ export function createDesktopNotifications({ foregroundFocused, focusForeground,
     const release = () => { activeNotifications.delete(notification); };
 
     notification.on('click', () => {
-      if (threadId && branchId) void focusThread({ threadId, branchId, directory }, runtimeConfig);
+      if (typeof payload.externalConversationId === 'string' && focusExternal) void focusExternal(payload.externalConversationId, runtimeConfig);
+      else if (threadId && branchId) void focusThread({ threadId, branchId, directory }, runtimeConfig);
       else focusForeground();
       release();
     });

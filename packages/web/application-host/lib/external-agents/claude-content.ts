@@ -1,4 +1,4 @@
-import type { ExternalItem } from '@varin/application-client';
+import { presentExternalTool, type ExternalItem } from '@varin/application-client';
 import { record, text, type RecordValue } from './transport.js';
 import { observedPlan } from './plan-content.js';
 
@@ -129,7 +129,7 @@ export class ClaudeContent {
           },
         };
         this.tools.set(id, item);
-        this.publish(item);
+        this.publish(presentExternalTool(item));
       }
     }
   }
@@ -177,6 +177,6 @@ export class ClaudeContent {
   }
   private emit(_scope: string, block: Block) {
     if (block.item.tool) this.tools.set(block.item.id, block.item);
-    this.publish(block.item);
+    this.publish(presentExternalTool(block.item));
   }
 }

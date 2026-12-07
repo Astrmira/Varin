@@ -3,6 +3,7 @@ import type { Attachment, AttachmentSelection, TodoItem } from '@varin/protocol'
 import { runtimeFetch } from './transport/runtime-fetch.js';
 import { parseSseStream } from './transport/sse-stream.js';
 import {
+  getActiveHostSession,
   getRuntimeEndpointGeneration,
   subscribeRuntimeEndpointWillChange,
 } from './transport/runtime-switch.js';
@@ -123,7 +124,8 @@ export interface ExternalExecutorInspection {
   installation: { status: 'installed' | 'missing' | 'failed' | 'unknown'; checkedAt?: number; version?: string; message?: string };
   defaults: ExternalAgentDefaults;
   connection: 'connected' | 'not_connected';
-  authentication: 'unknown';
+  authentication: 'unknown' | 'required' | 'connected';
+  authenticationInstructions?: ExternalAuthentication;
   capabilitySource: 'connection' | 'cache' | 'unknown';
   capabilities?: ExternalAgentCapabilities;
   capabilitiesCheckedAt?: number;
@@ -176,6 +178,10 @@ export interface ExternalConversation {
   deleted: boolean;
   parent?: { threadId: string; branchId: string; operationId: string };
   activeTurn?: string;
+  waitingForUser?: boolean;
+  activityKind?: 'completion' | 'error';
+  activityCursor?: number;
+  readCursor?: number;
   needsReview?: boolean;
   privateWorkspace?: boolean;
 }
@@ -252,7 +258,7 @@ export interface ExternalTurn {
   };
 }
 export type ExternalContentBlock =
-  | { kind: 'file_change'; path: string; before: string | null; after: string | null }
+  | { kind: 'file_change'; path: string; before: string | null; after: string | null; beforeUnknown?: boolean }
   | { kind: 'file_patch'; path: string; patch: string; previousPath?: string }
   | { kind: 'resource'; uri: string; label: string; mimeType?: string; text?: string; textRange?: { start: number; length: number } }
   | { kind: 'terminal'; terminalId: string }
@@ -269,6 +275,19 @@ export interface ExternalNativeActivity {
   summary?: string;
 }
 
+export type ExternalToolCategory = 'read' | 'search' | 'file_change' | 'command' | 'web' | 'agent' | 'other';
+export interface ExternalToolObservation {
+  name: string;
+  input?: unknown;
+  output?: unknown;
+  status: 'running' | 'completed' | 'failed';
+  category?: ExternalToolCategory;
+  path?: string | undefined;
+  pattern?: string | undefined;
+  command?: string | undefined;
+  url?: string | undefined;
+}
+
 export type ExternalItem = ContentReferenceInput & {
   attachmentImageReferences?: Record<string, number>;
   attachments?: Attachment[];
@@ -282,14 +301,7 @@ export type ExternalItem = ContentReferenceInput & {
   complete?: boolean;
   images?: Array<{ data: string; mimeType: string; reference?: number }>;
   blocks?: ExternalContentBlock[];
-  tool?: {
-    name: string;
-    input?: unknown;
-    output?: unknown;
-    status: 'running' | 'completed' | 'failed';
-    path?: string | undefined;
-    command?: string | undefined;
-  };
+  tool?: ExternalToolObservation;
 };
 
 export interface ExternalNativeHistorySelection {
@@ -380,6 +392,7 @@ export interface ExternalInteraction {
   fields?: ExternalInteractionField[];
   title: string;
   detail?: string;
+  preview?: Pick<ExternalItem, 'tool' | 'blocks'>;
   options: Array<{ id: string; label: string }>;
   questions?: Array<{
     id: string;
@@ -440,6 +453,14 @@ export interface ExternalDelegation {
   acceptedAtMs: number;
   finishedAtMs?: number;
 }
+export interface ExternalScheduleInput {
+  key: string;
+  botId: string;
+  threadId: string;
+  branchId: string;
+  atMs: number;
+  instruction: string;
+}
 export interface ExternalAgentsAPI {
   settings(signal?: AbortSignal, resourceOwner?: import('@varin/protocol').SourceResourceOwner, discover?: boolean): Promise<ExternalAgentSettings>;
   configure(
@@ -453,6 +474,7 @@ export interface ExternalAgentsAPI {
   observeInstallations(listener: (state: ExternalAgentInstallations) => void | Promise<void>, signal: AbortSignal,
     resourceOwner?: import('@varin/protocol').SourceResourceOwner, unavailable?: (error: unknown) => void): Promise<void>;
   detect(id: string, signal?: AbortSignal, resourceOwner?: import('@varin/protocol').SourceResourceOwner): Promise<ExternalAgentDetection>;
+  inspectExecutor(id: string, signal?: AbortSignal, resourceOwner?: import('@varin/protocol').SourceResourceOwner): Promise<ExternalExecutorInspection>;
   list(signal?: AbortSignal): Promise<ExternalConversation[]>;
   nativeSessions(input: ExternalNativeHistorySelection & { cwd?: string; search?: string; cursor?: string }, signal?: AbortSignal): Promise<ExternalNativeSessionPage>;
   nativeHistory(input: ExternalNativeHistorySelection & { reference: string; cursor?: string }, signal?: AbortSignal): Promise<ExternalNativeHistoryPage>;
@@ -477,6 +499,9 @@ export interface ExternalAgentsAPI {
     organization?: import('./conversation-organization.js').ConversationOrganizationPlacement;
   }): Promise<ExternalConversation>;
   read(id: string, before?: number, signal?: AbortSignal): Promise<ExternalConversationSnapshot>;
+  export(selection: import('./thread-workflows.js').ExternalExportSelection, destination: WritableStream<Uint8Array>, signal?: AbortSignal): Promise<void>;
+  markRead(id: string, throughCursor: number, signal?: AbortSignal): Promise<ExternalConversation>;
+  schedule(id: string, input: ExternalScheduleInput): Promise<import('@varin/protocol').Followup>;
   send(id: string, key: string, input: ExternalInput, options?: ExternalSendOptions): Promise<ExternalTurn>;
   queuedInput(id: string, turnId: string, signal?: AbortSignal): Promise<{ text: string; attachments: import('@varin/protocol').Attachment[] }>;
   editQueuedInput(id: string, turnId: string, revision: number, text: string, attachments?: string[]): Promise<ExternalTurn>;
@@ -580,7 +605,26 @@ export function createExternalAgentsHttpAPI(generation = getRuntimeEndpointGener
       }
     },
     detect: (id, signal, resourceOwner) => request('detect', { id, ...(resourceOwner ? { resourceOwner } : {}) }, signal),
+    inspectExecutor: (id, signal, resourceOwner) => request('inspect-executor', { id, ...(resourceOwner ? { resourceOwner } : {}) }, signal),
     list: (signal) => request('list', {}, signal),
+    async export(selection, destination, signal) {
+      try {
+        if (generation !== getRuntimeEndpointGeneration()) throw new Error('Application Host changed');
+        const owner = getActiveHostSession().controller.signal;
+        const operation = signal ? AbortSignal.any([signal, owner]) : owner;
+        const response = await runtimeFetch('/api/external-agents/export', {
+          method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(selection), signal: operation,
+        });
+        if (!response.ok) {
+          const result = await response.json().catch(() => ({}));
+          throw new ExternalAgentError(result.code ?? 'external_export_failed', result.error ?? 'Conversation export failed', response.status);
+        }
+        if (generation !== getRuntimeEndpointGeneration() || !response.body) throw new Error('The original export stream is unavailable');
+        await response.body.pipeTo(destination, { signal: operation });
+      } catch (error) { await destination.abort(error).catch(() => {}); throw error; }
+    },
+    markRead: (id, throughCursor, signal) => request('mark-read', { id, throughCursor }, signal),
+    schedule: (id, input) => request('schedule', { id, ...input }),
     nativeSessions: (input, signal) => request('native-sessions', input, signal),
     nativeHistory: (input, signal) => request('native-history', input, signal),
     adoptNativeSession: (input, signal) => request('adopt-native-session', input, signal),

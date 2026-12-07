@@ -2259,7 +2259,7 @@ async function startHost(
   registerUsageRoutes(app, agentRuntime, modelsService, uiAuthController.requireAuth);
   const threadNotifications = createThreadNotificationRuntime({
     runtime: agentRuntime,
-    onError: () => console.error('[Notifications] Native activity projection is unavailable'),
+    onError: () => console.error('[Notifications] Conversation activity projection is unavailable'),
     send: createThreadNotificationDelivery({
       readSettings: readSettingsFromDisk,
       desktop: (payload, settings) => options.getIsWindowFocused?.() && settings.notificationMode !== 'always'
@@ -3038,6 +3038,12 @@ async function startHost(
   registerAgentPersonalizationRoutes(app, agentPersonalization, uiAuthController?.requireAuth ?? ((_req, _res, next) => next()), resourceManagement.prompt, resourceManagement.toolCatalog);
   registerThreadExportRoutes(app, { runtime: agentRuntime, attachments: threadAttachments }, uiAuthController?.requireAuth ?? ((_request, _response, next) => next()));
   registerThreadRememberRoutes(app, createThreadRemember({ runtime: agentRuntime, memory: memoryService, personalization: agentPersonalization,
+    external: id => externalAgents.inspect(id),
+    externalBots: async principalId => {
+      const [profiles, sessions] = await Promise.all([botService.list(), agentRuntime.threadCatalog({ archived: 'exclude', principalId })]);
+      const available = new Set(sessions.filter(session => (session.principal_id ?? null) === principalId).map(session => session.bot_id));
+      return profiles.filter(bot => !bot.archived && !bot.deletion && available.has(bot.id));
+    },
     history: botHistory, settings: readBotConversationMemory }), uiAuthController?.requireAuth ?? ((_request, _response, next) => next()));
   registerThreadMemoryRoutes(app, createThreadMemory({ history: botHistory, memory: memoryService, settings: readBotConversationMemory,
     narrate: async (scopeId, system, prompt, signal, selection) => {

@@ -171,7 +171,7 @@ const withCounts = (file: FileChangePreview): FileChangePreview => ({
 export function projectExternalFileChanges(blocks: ExternalContentBlock[]): FileChangePreview[] {
   return blocks.flatMap(block => {
     if (block.kind === 'file_change') {
-      const operation = block.before === null ? 'add' : block.after === null ? 'delete' : 'update';
+      const operation = block.beforeUnknown ? 'write' : block.before === null ? 'add' : block.after === null ? 'delete' : 'update';
       return [withCounts({
         path: block.path, operation, lines: editLines(0, block.before ?? '', block.after ?? '', true, true),
       })];

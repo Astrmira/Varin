@@ -1,8 +1,10 @@
-import type { ThreadExportSelection, ThreadWorkflowsAPI } from '@varin/application-client';
+import type { ConversationExportOptions } from '@varin/application-client';
 
 /** OPFS keeps long downloads disk-backed, including mobile browsers. No arrayBuffer/blob aggregate.
  * The file is only exposed as a local object URL after the original stream completes successfully. */
-export async function prepareConversationDownload(api: ThreadWorkflowsAPI, selection: ThreadExportSelection, signal?: AbortSignal): Promise<{ url: string; filename: string; dispose(): Promise<void> }> {
+export async function prepareConversationDownload<Selection extends ConversationExportOptions>(api: {
+  export(selection: Selection, destination: WritableStream<Uint8Array>, signal?: AbortSignal): Promise<void>;
+}, selection: Selection, signal?: AbortSignal): Promise<{ url: string; filename: string; dispose(): Promise<void> }> {
   if (!navigator.storage?.getDirectory) throw new Error('This browser cannot stream a local export. Open this conversation in an up-to-date browser.');
   const directory = await navigator.storage.getDirectory();
   const filename = `conversation-${crypto.randomUUID()}.${selection.format === 'json' ? 'json' : 'md'}`;

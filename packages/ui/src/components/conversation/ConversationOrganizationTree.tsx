@@ -413,8 +413,9 @@ export const ConversationOrganizationTree = React.forwardRef<OrganizationNavigat
     };
     const rowIcon = container ? <OrganizationContainerIcon container={container} project={project} /> : entry?.origin.directBotId ? <ConversationOrigin origin={entry.origin} main /> : entry?.conversation.kind === 'external' ? <HarnessIcon harness={ext?.harness} configurationId={ext?.configurationId} profileId={ext?.profileId} className="size-5" /> : <AgentAvatar identity={node.object.id} avatar={thread?.avatar} size={20} {...(thread && isLeadThread(thread, threadById) ? { role: 'lead' as const } : {})} />;
     const busy = !!(thread?.branches.some(branch => branch.active_run_id) || ext?.activeTurn);
-    const waiting = !!thread?.branches.some(branch => isWaitingStatus(runStatus(branch.latest_run)));
-    const attention = thread?.unread && !active && !busy ? { kind: thread.branches.some(branch => branch.latest_run?.state === 'failed') ? 'error' as const : 'complete' as const, updatedAt: thread.updated_at_ms } : undefined;
+    const waiting = Boolean(ext?.waitingForUser || thread?.branches.some(branch => isWaitingStatus(runStatus(branch.latest_run))));
+    const unread = thread?.unread || (ext?.activityCursor ?? 0) > (ext?.readCursor ?? 0);
+    const attention = unread && !active && !busy ? { kind: ext?.activityKind === 'error' || thread?.branches.some(branch => branch.latest_run?.state === 'failed') ? 'error' as const : 'complete' as const, updatedAt: thread?.updated_at_ms ?? ext?.updatedAt ?? 0 } : undefined;
     const updated = entry?.updatedAtMs ?? thread?.updated_at_ms ?? ext?.updatedAt;
     const row = (handle?: React.ReactNode) => (
         <ContextMenu><ContextMenuTrigger asChild><div className={cn(stickyHeaders && container && 'sticky top-0 z-10 bg-sidebar/95 backdrop-blur-sm')}>

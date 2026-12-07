@@ -14,6 +14,7 @@ type NativeEventHandler = (payload: unknown) => void;
 const eventListeners = new Map<VarinDesktopEvent, Set<NativeEventHandler>>();
 const navigationEvents = new Set<VarinDesktopEvent>([
   'varin:open-thread',
+  'varin:open-external-conversation',
   'varin:open-draft-thread',
   'varin:plugin-install-link',
   'varin:connect-pairing-link',

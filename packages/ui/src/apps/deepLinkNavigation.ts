@@ -1,11 +1,12 @@
 import React from 'react';
 import { getRuntimeKey, getRuntimeEndpointGeneration, publishPluginInstallIntent } from '@varin/application-client';
-import { followThreadDeepLink, parseThreadDeepLinkHostKey } from './threadDeepLinkNavigation';
+import { followThreadDeepLink, parseThreadDeepLinkHostKey, threadDeepLinkHostKey } from './threadDeepLinkNavigation';
 
 import { connectMobileDeepLinkHost } from './mobileConnections';
 import { isCapacitorApp } from '@/lib/platform';
 import {
   openThreadFromNavigation,
+  openExternalConversationFromNavigation,
   startThreadFromNavigation,
 } from '@/lib/agent-runtime/threadNavigation';
 import { useThreadStore } from '@/stores/useThreadStore';
@@ -57,6 +58,7 @@ const execute = (intent: DeepLinkIntent): boolean => {
         ui.setSettingsDialogOpen(true);
       }
       return true;
+    case 'external':
     case 'thread': {
       const sequence = navigationSequence;
       void followThreadDeepLink(intent, {
@@ -67,6 +69,7 @@ const execute = (intent: DeepLinkIntent): boolean => {
         connectHost: connectMobileDeepLinkHost,
         loadCatalog: () => useThreadStore.getState().loadCatalog(),
         openThread: openThreadFromNavigation,
+        openExternal: openExternalConversationFromNavigation,
         openInstances: () => {
           if (sequence !== navigationSequence) return;
           pending = intent;
@@ -137,7 +140,7 @@ export const applyDeepLinkUrl = (raw: string | null | undefined): boolean => {
 };
 
 export function resumeThreadLinkForActiveHost(): void {
-  if (pending?.type === 'thread' && parseThreadDeepLinkHostKey(pending.hostKey)?.runtimeKey === getRuntimeKey()) flush();
+  if ((pending?.type === 'thread' || pending?.type === 'external') && parseThreadDeepLinkHostKey(pending.hostKey)?.runtimeKey === getRuntimeKey()) flush();
 }
 
 const setReady = (value: boolean): void => {
@@ -211,7 +214,12 @@ export const useDeepLinkSource = (options: { ready: boolean; onConnectionLink?: 
         const handle = await PushNotifications.addListener('pushNotificationActionPerformed', (action) => {
           const data = action?.notification?.data as Record<string, unknown> | undefined;
           const url = typeof data?.url === 'string' ? data.url : undefined;
-          if (url) { applyDeepLinkUrl(url); return; }
+          if (url && applyDeepLinkUrl(url)) return;
+          if (typeof data?.externalConversationId === 'string') {
+            const hostKey = typeof data.hostKey === 'string' ? data.hostKey : threadDeepLinkHostKey(useThreadStore.getState().hostKey);
+            applyDeepLinkIntent({ type: 'external', id: data.externalConversationId, hostKey });
+            return;
+          }
           if (typeof data?.threadId === 'string' && typeof data?.branchId === 'string' && typeof data?.hostKey === 'string') {
             applyDeepLinkIntent({ type: 'thread', threadId: data.threadId, branchId: data.branchId, hostKey: data.hostKey });
           }

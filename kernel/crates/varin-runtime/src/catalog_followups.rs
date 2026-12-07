@@ -683,7 +683,6 @@ fn observe_one(tx: &Transaction<'_>, d: &mut Definition, now: u64) -> Result<boo
     if matches!(d.trigger, FollowupTrigger::PluginEvent { .. }) {
         return events::observe_events(tx, d, now, false);
     }
-    let run: Run = record(tx, "runs", d.work_run()?)?;
     let (accepted_cursor, cursor, evidence) = match &d.trigger {
         FollowupTrigger::PluginEvent { .. } => unreachable!(),
         FollowupTrigger::Metric { .. }
@@ -710,6 +709,7 @@ fn observe_one(tx: &Transaction<'_>, d: &mut Definition, now: u64) -> Result<boo
             observed
         }
         FollowupTrigger::RunCompleted { cursor } => {
+            let run: Run = record(tx, "runs", d.work_run()?)?;
             if run.state != RunState::Completed {
                 return Ok(false);
             };
@@ -722,6 +722,7 @@ fn observe_one(tx: &Transaction<'_>, d: &mut Definition, now: u64) -> Result<boo
             )
         }
         FollowupTrigger::GoalRequested { cursor } => {
+            let run: Run = record(tx, "runs", d.work_run()?)?;
             if !run.state.terminal() {
                 return Ok(false);
             };
@@ -1144,6 +1145,50 @@ fn definition_for_run(
         scope: active_context(db, &run.branch_id)?.1,
     })
 }
+pub(super) fn register_external_time(
+    tx: &Transaction<'_>, conversation: &str, key: &str, bot_id: &str, thread_id: &str,
+    branch_id: &str, at_ms: u64, instruction: Value,
+) -> Result<Followup> {
+    threads::require_public(tx, thread_id)?;
+    context_jobs::require_regular_branch(tx, branch_id)?;
+    let principal_id = principals::thread(tx, thread_id)?;
+    external::validate_target(tx, principal_id.as_deref(), conversation)?;
+    let available: bool = tx.query_row(
+        "SELECT EXISTS(SELECT 1 FROM threads t JOIN branches b ON b.thread_id=t.id WHERE t.id=?1 AND b.id=?2 AND t.archived=0 AND t.deleted_at_ms IS NULL)",
+        params![thread_id, branch_id], |row| row.get(0),
+    )?;
+    if !available || threads::branch_deleted(tx, branch_id)? || bot::direct_bot(tx, thread_id)?.as_deref() != Some(bot_id) {
+        return Err(RuntimeError::Conflict("schedule requires an available session owned by the selected Bot".into()));
+    }
+    let id = format!("external-followup:{conversation}:{key}");
+    let owner = FollowupOwner::Bot { bot_id: bot_id.into() };
+    let trigger = FollowupTrigger::At { at_ms };
+    if let Some(existing) = optional_record::<Definition>(tx, "followups", &id)? {
+        if existing.owner == owner && existing.thread_id == thread_id && existing.branch_id == branch_id
+            && existing.principal_id == principal_id && existing.trigger == trigger
+            && existing.instruction_ref.as_ref() == Some(&instruction) {
+            return project(tx, existing);
+        }
+        return Err(RuntimeError::Conflict("schedule request changed".into()));
+    }
+    let now = observations::wall_time_ms()?;
+    sql_number(at_ms)?;
+    if at_ms <= now { return Err(RuntimeError::Invalid("schedule time must be in the future".into())); }
+    let cursor = tx.query_row("SELECT coalesce(max(cursor),0) FROM events", [], |row| read_number(row, 0))?;
+    let definition = Definition {
+        wait: NextRunWait { id: format!("followup-trigger:{id}"), kind: "at".into(), after_cursor: cursor, trigger_cursor: None, state: NextRunWaitState::Waiting },
+        id, owner, trigger, principal_id, instruction_ref: Some(instruction),
+        thread_id: thread_id.into(), branch_id: branch_id.into(), external_conversation_id: Some(conversation.into()),
+        repeat: FollowupRepeat::Once, revision: 1, generation: 1, source_run_id: None, first_contact: None,
+        name: None, timing: EventTiming::Immediate, event_after: 0, discard_before_ms: 0, calendar_after: 0,
+        goal_id: None, actor: FollowupActor::User, registered_at_ms: now, observation_operation_id: None,
+        sources: vec![FollowupSourceState { source_index: 0, after_cursor: cursor, observed: None, consumed_cursor: 0, file: None, log: None, metric: None }],
+        state: FollowupState::Active, source: None, scope: None,
+    };
+    insert(tx, &definition)?;
+    project(tx, definition)
+}
+
 fn insert(tx: &Transaction<'_>, d: &Definition) -> Result<()> {
     tx.execute(
         "INSERT INTO followups(id,thread_id,source_run_id,body) VALUES(?1,?2,?3,?4)",

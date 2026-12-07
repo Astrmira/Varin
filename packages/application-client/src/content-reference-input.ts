@@ -15,7 +15,7 @@ export function parseContentReferenceInput(input: ContentReferenceInput, text: s
   const contentReferences = (input.contentReferences ?? []).map((value, index): ContentReference => {
     const object = record(value), source = record(object?.source);
     if (!object || Object.keys(object).some(key => !['ref', 'title', 'number', 'label', 'text', 'image', 'imageReference', 'attachment', 'attachmentRef', 'source'].includes(key))
-      || !required(object.ref) || !required(object.title) || !source || !['ui', 'object', 'chat', 'document', 'file', 'tool'].includes(String(source.kind))
+      || !required(object.ref) || !required(object.title) || !source || !['ui', 'object', 'chat', 'external', 'document', 'file', 'tool'].includes(String(source.kind))
       || object.text !== undefined && typeof object.text !== 'string' || object.label !== undefined && typeof object.label !== 'string'
       || object.imageReference !== undefined && !positive(object.imageReference) || object.attachmentRef !== undefined && !required(object.attachmentRef)) throw new Error('Invalid frozen quote object');
     const number = object.number ?? index + 1;

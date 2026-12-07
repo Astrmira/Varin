@@ -26,6 +26,7 @@ export type DeepLinkIntent =
   | ({ type: 'plugin-install' } & PluginInstallIntent)
   | { type: 'mcp-marketplace'; id: string }
   | { type: 'thread'; threadId: string; branchId: string; hostKey: string; directory?: string }
+  | { type: 'external'; id: string; hostKey: string }
   | { type: 'new-thread'; directory?: string; projectId?: string }
   | { type: 'sessions'; filter?: SessionsFilter }
   | { type: 'status' }
@@ -79,6 +80,12 @@ export function parseDeepLink(raw: string | null | undefined): DeepLinkIntent | 
   const query = url.searchParams;
 
   switch (route) {
+    case 'external': {
+      let id: string;
+      try { id = decodeURIComponent(rest[0] ?? ''); } catch { return null; }
+      const hostKey = query.get('host');
+      return id && hostKey ? { type: 'external', id, hostKey } : null;
+    }
     case 'extensions': {
       const mcp = parseMcpMarketplaceLink(raw);
       if (mcp) return { type: 'mcp-marketplace', id: mcp };
@@ -167,6 +174,8 @@ export function buildDeepLink(intent: DeepLinkIntent): string {
       return withQuery('extensions/install', { source: JSON.stringify(intent.source), extensionId: intent.extensionId });
     case 'thread':
       return withQuery(`thread/${encodeURIComponent(intent.threadId)}`, { branch: intent.branchId, host: intent.hostKey, dir: intent.directory });
+    case 'external':
+      return withQuery(`external/${encodeURIComponent(intent.id)}`, { host: intent.hostKey });
     case 'new-thread':
       return withQuery('new', {
         dir: intent.directory,

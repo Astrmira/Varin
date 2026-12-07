@@ -1066,6 +1066,7 @@ const maybeShowNativeNotification = createDesktopNotifications({
   foregroundFocused: isAnyWindowFocused,
   focusForeground: focusForegroundWindow,
   focusThread: (target, runtime) => focusMainWindowWithThread(target, runtime),
+  focusExternal: (id, runtime) => focusMainWindowWithExternalConversation(id, runtime),
 });
 
 
@@ -1551,6 +1552,13 @@ const dispatchDeepLink = (link: DeepLink): void => {
       return;
     }
     log.warn('[electron] invalid connect deep-link payload');
+    return;
+  }
+  if (link.type === 'external' && link.value) {
+    const host = link.hostId ? readDesktopHostsConfig().hosts.find(host => host.id === link.hostId) : undefined;
+    if (link.hostId && !host && !link.runtimeConfig) return;
+    const runtimeConfig = link.runtimeConfig ?? (host ? { apiBaseUrl: host.apiUrl || host.url, clientToken: host.clientToken || '', requestHeaders: sanitizeRuntimeRequestHeaders(host.requestHeaders), relayHostId: host.relay ? host.id : '' } : getWindowRuntimeConfig(state.mainWindow));
+    void focusMainWindowWithExternalConversation(link.value, runtimeConfig);
     return;
   }
   if (link.type === 'thread' && link.value && link.branchId) {
@@ -4054,6 +4062,20 @@ const focusMainWindowWithThread = async (
     queue: (identity, host) => { desktopDeepLinks.queue({ type: 'thread', value: identity.threadId, branchId: identity.branchId, directory: identity.directory || '', runtimeConfig: host }); },
     emit: (window, identity, host) => emitToWindow(window, 'varin:open-thread', { ...identity, apiBaseUrl: host.apiBaseUrl, relayHostId: host.relayHostId }),
   });
+};
+
+const focusMainWindowWithExternalConversation = async (id: string, runtime: Partial<RendererRuntimeConfig>): Promise<void> => {
+  const window = state.mainWindow;
+  if (!window || window.isDestroyed() || runtimeTargetKey(getWindowRuntimeConfig(window)) !== runtimeTargetKey(runtime)) {
+    desktopDeepLinks.queue({ type: 'external', value: id, runtimeConfig: runtime });
+    await focusMainWindowRuntime(runtime);
+    return;
+  }
+  if (window.isMinimized()) window.restore();
+  window.show();
+  window.focus();
+  if (!canDeliverWindowNavigation(window)) desktopDeepLinks.queue({ type: 'external', value: id, runtimeConfig: runtime });
+  else emitToWindow(window, 'varin:open-external-conversation', { id, apiBaseUrl: runtime.apiBaseUrl, relayHostId: runtime.relayHostId });
 };
 
 const emitTrayActionWhenReady = async (action: TrayAction): Promise<boolean> => {

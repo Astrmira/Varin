@@ -25,6 +25,14 @@ and live operations before releasing the Catalog.
 - **Context & usage**: Context window occupancy (`usage_update`, Codex window usage, Claude/Pi reports) displays when reported, marked as last-recorded on history reopen. Billing usage stays separate from window occupancy.
 - **Manual compaction**: A Codex conversation can start compaction from the composer command menu. The control has its own receipt and progress comes from the native compaction item and its final turn.
 - **Goals**: The Codex goal command reads the native objective, status, and token budget. Setting and clearing use separate operation receipts.
+- **Sign-in**: The settings detail shows a verified live connection or an observed authentication requirement for that executable on the selected execution Host. Without either observation, it shows an unverified state and the program's sign-in instructions. The settings panel leaves the program's session lifecycle independent.
+
+## Reading and Working in an External Conversation
+
+- **Attention**: A completed turn with a visible reply, a failed or interrupted turn, and a pending approval or question can send notifications through the selected Host's normal notification channels. Delegated sessions notify when they need an answer. Notifications use fixed text and open the original conversation. Moving to the latest visible output acknowledges the activity shown in the sidebar.
+- **Tools and approvals**: Live items and original history share read, search, file edit, terminal and result components. An approval includes the available diff, command or URL. File summaries use the confirmed changes reported by the Agent. An overwrite with an unknown before-image carries partial line counts.
+- **Long conversations**: Use the turn navigator on wide layouts and load older history from the top of the conversation. The timeline virtualizes loaded rows. A reply can be copied, quoted into the draft, or brought into a new conversation with a reference to its source. Native forks depend on the original Agent's capabilities.
+- **Commands**: `/export` streams Markdown or JSON for this conversation, optionally including tools and original attachments. `/contact` sends to an existing session. `/handoff` sends selected context to a native or external Agent, and `/bot` uses the existing Bot handoff. `/remember` saves to personalization, shared memory, or an available Bot's memory. `/schedule` sets up a one-time follow-up or event arrangement for this conversation under a selected Bot with an available session.
 
 ## Continue or Copy a Native Session
 

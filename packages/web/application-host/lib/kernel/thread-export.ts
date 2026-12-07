@@ -158,7 +158,7 @@ async function* readMedia(owners: ThreadExportOwners, identity: ThreadIdentity, 
   }
   if (read !== total) throw new Error('Original media export is incomplete');
 }
-async function* base64(stream: AsyncIterable<Uint8Array>) {
+export async function* base64(stream: AsyncIterable<Uint8Array>) {
   let carry = Buffer.alloc(0);
   for await (const value of stream) { const chunk = Buffer.concat([carry, value]); const end = chunk.length - chunk.length % 3;
     if (end) yield chunk.subarray(0, end).toString('base64'); carry = Buffer.from(chunk.subarray(end)); }

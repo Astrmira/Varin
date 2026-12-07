@@ -1,5 +1,6 @@
 import {
   CODEX_PERMISSION_PROFILE_OPTION,
+  presentExternalTool,
   type ExternalAgentCapabilities,
   type ExternalAgentConfigOption,
   type ExternalItem,
@@ -483,12 +484,18 @@ export async function connectCodex(
           decision,
         }));
         if (!decisions.length) throw new Error('Codex supplied no approval decisions');
+        const itemId = text(params.itemId) || String(message.id);
+        const preview = items.get(itemId) ?? presentExternalTool<Omit<ExternalItem, 'turnId'>>({
+          id: itemId, kind: 'tool', text: '',
+          tool: { name: method === 'item/commandExecution/requestApproval' ? 'commandExecution' : 'fileChange', input: params, status: 'running' },
+        });
         const answer = await owner
           .interaction(
             {
               id: JSON.stringify([sessionId, nativeTurn, String(message.id)]),
               kind: 'permission',
               title: text(params.reason) || text(params.command) || 'Codex requests permission',
+              ...(preview.tool ? { preview: { tool: preview.tool, ...(preview.blocks ? { blocks: preview.blocks } : {}) } } : {}),
               detail: JSON.stringify(
                 {
                   cwd: params.cwd,

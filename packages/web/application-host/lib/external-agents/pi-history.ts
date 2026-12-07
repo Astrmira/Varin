@@ -2,7 +2,7 @@ import { createReadStream } from 'node:fs';
 import { open, readdir, realpath, stat, type FileHandle } from 'node:fs/promises';
 import path from 'node:path';
 import { createInterface } from 'node:readline';
-import { ExternalAgentError, type ExternalItem, type ExternalNativeHistoryTurn } from '@varin/application-client';
+import { ExternalAgentError, presentExternalTool, type ExternalItem, type ExternalNativeHistoryTurn } from '@varin/application-client';
 import { nativeHistoryPage, nativeListOffset, nativeUserItem, type NativeSessionMetadata, type NativeSessionQuery, type NativeSessionResult } from './native-sessions.js';
 import { record, text } from './transport.js';
 
@@ -179,7 +179,7 @@ async function readIndexedTurn(file: FileHandle, indexed: IndexedTurn, signal?: 
       }
     }
   }
-  return turn;
+  return { ...turn, items: turn.items.map(presentExternalTool) };
 }
 
 function piHistoryChanged() {

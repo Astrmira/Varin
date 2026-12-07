@@ -19,10 +19,12 @@ const toNotificationPayload = (value: unknown): NotificationPayload | null => {
     ? record.properties as Record<string, unknown>
     : null;
   if (record.type !== 'varin:notification' || !properties) return null;
+  const url = (properties.data as { url?: unknown } | undefined)?.url;
   return {
     title: typeof properties.title === 'string' ? properties.title : undefined,
     body: typeof properties.body === 'string' ? properties.body : undefined,
     tag: typeof properties.tag === 'string' ? properties.tag : undefined,
+    ...(typeof url === 'string' ? { data: { url } } : {}),
   };
 };
 

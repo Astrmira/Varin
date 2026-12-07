@@ -1,5 +1,15 @@
-import { ThreadRequestError, type ThreadIdentity, type ThreadRememberInput, type ThreadRememberReceipt } from '@varin/application-client';
+import { ThreadRequestError, type ContentReference, type ThreadIdentity, type ThreadRememberInput, type ThreadRememberReceipt } from '@varin/application-client';
 export interface ComposerRecipient { identity: ThreadIdentity; name: string; avatar?: string | null }
+export type ExternalTransferDestination = { kind: 'native'; identity: ThreadIdentity } | { kind: 'external'; id: string };
+export interface ExternalTransferAttempt {
+  key: string;
+  choice: string;
+  text: string;
+  source: ContentReference;
+  destination?: ExternalTransferDestination;
+  input?: import('@/stores/useThreadDraftStore').ThreadPendingInput;
+  accepted?: boolean;
+}
 /** Disposable composer projection only. Original owners keep all save/send receipts. */
 export interface ComposerWorkflowState {
   botHandoff?: { botId: string; target?: ThreadIdentity; pending?: import('@/stores/useThreadDraftStore').ThreadPendingInput; receipt?: boolean };
@@ -7,6 +17,7 @@ export interface ComposerWorkflowState {
   handoff?: { rejected?: boolean; pending?: Parameters<NonNullable<import('@varin/application-client').ThreadsAPI['collaboration']>['dispatch']>[0]; receipt?: Awaited<ReturnType<NonNullable<import('@varin/application-client').ThreadsAPI['collaboration']>['dispatch']>> };
   recipient?: ComposerRecipient;
   remember?: { pending?: ThreadRememberInput; rejected?: boolean; receipt?: ThreadRememberReceipt };
+  externalTransfer?: ExternalTransferAttempt;
 }
 
 export const directedComposerKey = (draftKey: string, target: ThreadIdentity) => `${draftKey}:directed:${JSON.stringify([target.threadId, target.branchId])}`;

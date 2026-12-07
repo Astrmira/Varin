@@ -13,7 +13,18 @@ import { explorePresentation, exploreRecord } from './explorePresentation';
 import { timelinePresentationCache } from './timelinePresentationCache';
 import { ChatRetrievalTrace, type RetrievalToolRenderer } from './ChatRetrievalTrace';
 import { MarkdownRenderer } from '@/components/chat/MarkdownRenderer';
-import { WorkButton, WorkPanel, WorkRow } from './WorkProcessParts';
+import { WorkButton, WorkPanel, WorkRow, WorkStep } from './WorkProcessParts';
+import { toolStepIcon } from './toolLabels';
+
+export function ChatExploreSteps({ id, name, count, children, initiallyExpanded }: {
+  id: string; name: 'file_read' | 'file_list' | 'file_search'; count: number; children: React.ReactNode; initiallyExpanded?: boolean;
+}) {
+  const { t } = useI18n();
+  return <WorkStep id={'group:' + id} icon={toolStepIcon(name)} initiallyExpanded={initiallyExpanded}
+    title={t(name === 'file_read' ? 'chat.workProcess.readFiles' : name === 'file_list' ? 'chat.workProcess.listFolders' : 'chat.workProcess.searchFiles', { count })}>
+    {children}
+  </WorkStep>;
+}
 
 type ExploreView = { expanded: boolean; sequence: number };
 const ExploreViews = React.createContext<Map<string, ExploreView> | undefined>(undefined);

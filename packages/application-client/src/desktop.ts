@@ -343,6 +343,7 @@ export type VarinDesktopEventMap = {
   'varin:companion-library-changed': void;
   'varin:update-progress': DesktopUpdateProgressEvent;
   'varin:open-thread': { directory: string | null; threadId: string; branchId: string; apiBaseUrl?: string | undefined; relayHostId?: string | undefined };
+  'varin:open-external-conversation': { id: string; apiBaseUrl?: string | undefined; relayHostId?: string | undefined };
   'varin:open-draft-thread': { directory: string; projectId: string };
   'varin:plugin-install-link': { url: string };
   'varin:connect-pairing-link': { url: string };
@@ -730,6 +731,7 @@ export const VARIN_DESKTOP_EVENT_CATALOG = {
   'varin:companion-library-changed': true,
   'varin:update-progress': true,
   'varin:open-thread': true,
+  'varin:open-external-conversation': true,
   'varin:open-draft-thread': true,
   'varin:plugin-install-link': true,
   'varin:connect-pairing-link': true,

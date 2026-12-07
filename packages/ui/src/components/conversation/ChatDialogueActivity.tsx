@@ -11,7 +11,8 @@ import { subjectJoin, toolSubject } from './toolSubject';
 import { computerResultSummary } from './computerToolPresentation';
 import { useToolTargets } from './toolTargetContext';
 import { ChatToolQuoteGroup } from './ChatToolQuotes';
-import { WorkProcessHeading, WorkStep } from './WorkProcessParts';
+import { WorkProcessHeading } from './WorkProcessParts';
+import { ChatExploreSteps } from './ChatExploreCard';
 import { WorkRail } from './workProcessPresentation';
 import type { DialogueActivity, DialogueProcess } from './chatDialogueProjection';
 import type { ChatToolExecutionState, ChatToolResultMessage } from './types';
@@ -79,10 +80,9 @@ export function ChatDialogueActivity({ process, executions, results, active, exp
           return <li key={first.id} className="work-rail-item" data-last={index === steps.length - 1 || undefined}>
             {group.length === 1 || first.kind !== 'tool' ? renderActivity(first) : <ChatToolQuoteGroup
               calls={(group as ToolActivity[]).map(item => item.call)} executionById={executions} resultByCallId={results}>
-              <WorkStep id={'group:' + first.call.id} icon={toolStepIcon(first.call.name)}
-                title={t(first.call.name === 'file_read' ? 'chat.workProcess.readFiles' : first.call.name === 'file_list' ? 'chat.workProcess.listFolders' : 'chat.workProcess.searchFiles', { count: group.length })}>
+              <ChatExploreSteps id={first.call.id} name={first.call.name === 'file_read' || first.call.name === 'file_list' ? first.call.name : 'file_search'} count={group.length}>
                 {group.map(item => <React.Fragment key={item.id}>{renderActivity(item)}</React.Fragment>)}
-              </WorkStep>
+              </ChatExploreSteps>
             </ChatToolQuoteGroup>}
           </li>;
         })}</ol></WorkRail.Provider>

@@ -61,6 +61,10 @@ vi.mock('./ThreadSourcePicker', () => ({ ThreadSourcePicker: ({ onDraftSelection
 vi.mock('./WorkOverviewControl', () => ({ WorkOverviewControl: ({ children }: React.PropsWithChildren) => <div>{children}</div> }));
 vi.mock('./ExternalOverview', () => ({ ExternalOverview: () => null }));
 vi.mock('@/components/conversation/ConversationScrollbar', () => ({ ConversationScrollbar: () => null }));
+// This fixture has no layout. Exercise row content and pagination here; the list owns viewport measurement.
+vi.mock('@legendapp/list/react', () => ({ LegendList: ({ data, renderItem, ListHeaderComponent }: {
+  data: { id: string }[]; renderItem(props: { item: { id: string }; index: number }): React.ReactNode; ListHeaderComponent?: React.ReactNode;
+}) => <div>{ListHeaderComponent}{data.map((item, index) => <React.Fragment key={item.id}>{renderItem({ item, index })}</React.Fragment>)}</div> }));
 vi.mock('@/components/chat/DraftPresetChips', () => ({ DraftPresetChips: () => null }));
 vi.mock('@/components/ui/VarinLogo', () => ({ VarinLogo: () => null }));
 vi.mock('@/components/ui/button', () => ({ Button: ({ variant: _variant, size: _size, ...props }: React.ButtonHTMLAttributes<HTMLButtonElement> & { variant?: string; size?: string }) => <button {...props} /> }));

@@ -648,6 +648,8 @@ export const createApnsRuntime = (deps: ApnsRuntimeDependencies) => {
         if (typeof data.threadId === 'string' && typeof data.branchId === 'string') {
           const params = new URLSearchParams({ branch: data.branchId, host: group.hostKey });
           data.url = `varin://thread/${encodeURIComponent(data.threadId)}?${params}`;
+        } else if (typeof data.externalConversationId === 'string') {
+          data.url = `varin://external/${encodeURIComponent(data.externalConversationId)}?${new URLSearchParams({ host: group.hostKey })}`;
         }
       }
       const targeted = { ...payload, data };

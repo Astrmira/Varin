@@ -8,12 +8,15 @@ import { externalFollowupState } from '@/lib/followupPresentation';
 import { draftImageReferences } from '@/lib/images/references';
 import { externalAttachmentSupported } from './externalAttachments';
 import React from 'react';
+import { LegendList, type LegendListRef } from '@legendapp/list/react';
 import { ComposerActionForm } from './ComposerActionForm';
 import { ExternalSessionGoalForm } from './ExternalSessionGoalForm';
 import { attachProcessTerminal } from '@/lib/attachProcessTerminal';
 import { openExternalConversationFromNavigation, startThreadFromNavigation } from '@/lib/agent-runtime/threadNavigation';
 import {
   createExternalAgentsHttpAPI,
+  externalToolObservation,
+  presentExternalTool,
   decodeManagedTerminalRef,
   encodeManagedTerminalRef,
   ExternalAgentError,
@@ -39,26 +42,26 @@ import { HarnessIcon } from './HarnessIcon';
 import { Button } from '@/components/ui/button';
 import { Icon } from '@/components/icon/Icon';
 import { MarkdownRenderer } from '@/components/chat/MarkdownRenderer';
-import { renderTerminalOutput } from '@/components/chat/message/parts/toolOutput';
+import { ChatExploreSteps } from '@/components/conversation/ChatExploreCard';
+import { ChatTurnNavigator, type ChatTurnNavigatorHandle } from '@/components/conversation/ChatTurnNavigator';
+import { ObservedFileSummary } from '@/components/conversation/ChatTurnChangeSummary';
 import { ChatThinkingBlock } from '@/components/conversation/ChatThinkingBlock';
 import { WorkProcessHeading } from '@/components/conversation/WorkProcessParts';
 import { completedWorkSteps, type WorkPartRole } from '@/components/conversation/completedWork';
 import { completedWorkDisclosure } from '@/components/conversation/completedWorkDisclosure';
 import { externalComposerKey, threadHostKey, useThreadStore } from '@/stores/useThreadStore';
-import { ToolDisclosure, ToolDisclosureScope, ToolStatus } from '@/components/conversation/ToolDisclosure';
+import { ToolDisclosureScope } from '@/components/conversation/ToolDisclosure';
 import { DraftAttachmentTray } from './DraftAttachmentTray';
 import { hasDraftInlineImages } from '@/lib/agent-runtime/draftImages';
 import { ConversationImageViewer } from '@/components/images/ConversationImage';
 import { ImageReplyDraftContext } from '@/components/images/useImageReply';
-import {
-} from '@/components/chat/composer/imageAttachments';
 import type { ComposerEditorHandle } from '@/components/chat/composer/editor/ComposerEditor';
 import { Dialog, DialogContent, DialogHeader, DialogTitle } from '@/components/ui/dialog';
 import { ConversationScrollbar } from '@/components/conversation/ConversationScrollbar';
 import { ExternalOverview } from './ExternalOverview';
-import { ChatFileChangePreview } from '@/components/conversation/ChatFileChangePreview';
-import { projectExternalFileChanges, type FileChangePreview } from '@/components/conversation/fileChangePreview';
-import { PartialJson } from '@/lib/interactive-ui/partial-json';
+import { projectExternalFileChanges } from '@/components/conversation/fileChangePreview';
+import { ExternalToolStep } from './ExternalToolPresentation';
+import { ExternalReplyButtons, ExternalReplyMenu, externalReplyActions, externalReplyReference, type ExternalReplyActions } from './ExternalMessageActions';
 import { openFileInMainEditor } from '@/lib/openFileInMainEditor';
 import { resourceIdFromWorkspacePath, workspacePathFromResourceId } from '@/lib/documents/path';
 import { revealResourceInEditor } from '@/lib/agent-editor/navigation';
@@ -74,6 +77,12 @@ import { selectThreadFiles } from '@/lib/agent-runtime/fileAttachments';
 import { ThreadAttachments } from './ThreadAttachments';
 import { ExternalObservedContent } from './ExternalObservedContent';
 import { externalObservedText } from './externalObservedText';
+import { RuntimeAPIContext } from '@/contexts/runtimeAPIContext';
+import { BotHandoffDialog } from '@/components/sections/bots/BotHandoffDialog';
+import { ExternalExportForm } from './ThreadExportForm';
+import { ThreadRememberForm } from './ThreadRememberForm';
+import { ExternalTransferForm } from './ExternalTransferForm';
+import { ExternalScheduleForm } from './ExternalScheduleForm';
 
 function attachNativeTerminal(c: ExternalConversationRecord, handoff: string) {
   const owner = c.executionSource?.resource_owner;
@@ -81,23 +90,8 @@ function attachNativeTerminal(c: ExternalConversationRecord, handoff: string) {
   attachProcessTerminal(c.cwd, session, c.title, owner);
 }
 
-const describe = (value: unknown): string =>
-  typeof value === 'string' ? value : value === undefined ? '' : JSON.stringify(value, null, 2);
 const inputConfirmed = (turn: ExternalTurn): boolean =>
   !turn.steering || ['appended', 'queued', 'handled'].includes(turn.steering.state);
-const heading = (item: ExternalItem) => {
-  if (!item.tool) return item.text.split('\n').find((v) => v.trim()) ?? '';
-  const input =
-    item.tool.input && typeof item.tool.input === 'object'
-      ? (item.tool.input as Record<string, unknown>)
-      : {};
-  return [
-    item.tool.name,
-    item.tool.command ?? input.command ?? item.tool.path ?? input.file_path ?? input.path ?? input.pattern,
-  ]
-    .filter(Boolean)
-    .join(' · ');
-};
 function ObservedImages({ item }: { item: ExternalItem }) {
   const { t } = useI18n();
   const [selected, setSelected] = React.useState<number>();
@@ -135,38 +129,6 @@ const Item = React.memo(function Item({
   openFile(file: ParsedFileReference): void;
 }) {
   const { t } = useI18n();
-  const json = React.useRef({ raw: '', reader: new PartialJson() });
-  let input = item.tool?.input;
-  if (typeof input === 'string' && input.trimStart().startsWith('{')) {
-    if (!input.startsWith(json.current.raw)) json.current = { raw: '', reader: new PartialJson() };
-    json.current.reader.feed(input.slice(json.current.raw.length));
-    json.current.raw = input;
-    input = json.current.reader.value;
-  }
-  const args = input && typeof input === 'object' ? (input as Record<string, unknown>) : {};
-  const filePath = args.file_path ?? args.path,
-    content = args.content ?? args.text;
-  const file = React.useMemo<FileChangePreview | undefined>(() => {
-    if (
-      !['Write', 'write', 'write_file', 'file_write'].includes(item.tool?.name ?? '') ||
-      typeof filePath !== 'string' ||
-      typeof content !== 'string'
-    )
-      return;
-    const lines = content.replace(/\r\n/g, '\n').split('\n');
-    if (lines.at(-1) === '') lines.pop();
-    return {
-      path: filePath,
-      operation: 'write',
-      lines: lines.map((text, index) => ({
-        kind: 'add',
-        text,
-        key: `w${index}`,
-        pending: item.tool?.status === 'running' && index === lines.length - 1,
-      })),
-    };
-  }, [item.tool?.name, item.tool?.status, filePath, content]);
-  const nativeChanges = React.useMemo(() => projectExternalFileChanges(item.blocks ?? []), [item.blocks]);
   if (item.kind === 'reasoning')
     return (
       <ChatThinkingBlock
@@ -188,59 +150,9 @@ const Item = React.memo(function Item({
         <MarkdownRenderer content={item.text} messageId={item.id} variant="assistant" />
       </ChatAgentMessageBubble>
     );
-  const previews = (nativeChanges.length ? nativeChanges : file ? [file] : []).map((change, index) => <ChatFileChangePreview
-        key={JSON.stringify([change.path, index])}
-        previewId={nativeChanges.length ? `${item.id}:file:${index}` : item.id}
-        file={change}
-        phase={
-          item.tool?.status === 'failed'
-            ? 'failed'
-            : item.tool?.status === 'completed'
-              ? 'applied'
-              : typeof item.tool?.input === 'string'
-                ? 'generating'
-                : 'applying'
-        }
-        onOpen={() => openFile({ path: change.path })}
-      />);
-  if (file && !nativeChanges.length && !item.images?.length && !item.blocks?.length) return <>{previews}</>;
-  if (item.kind === 'tool' && item.tool) {
-    const command = item.blocks?.find(block => block.kind === 'command');
-    return <>
-      {previews}
-      <ToolDisclosure id={`tool:${item.id}`} initiallyExpanded={expanded} className="my-2">
-        <summary className="flex min-w-0 cursor-pointer items-center gap-2 py-2 typography-meta text-muted-foreground">
-          <Icon name={item.tool.command ? 'terminal' : 'code-box'} className="size-3.5 shrink-0" />
-          <span className="min-w-0 flex-1 truncate">{heading(item)}</span>
-          <ToolStatus
-            status={
-              item.tool.status === 'completed'
-                ? 'success'
-                : item.tool.status === 'failed'
-                  ? 'error'
-                  : 'running'
-            }
-          />
-          <Icon name="arrow-right-s" className="size-3" />
-        </summary>
-        <div className="space-y-3 border-l border-border/60 pl-4">
-          <ExternalObservedContent blocks={item.blocks} openFile={openFile} />
-          {item.images?.length ? <ObservedImages item={item} /> : null}
-          {item.tool.input !== undefined && <pre className="max-h-72 overflow-y-auto whitespace-pre-wrap break-all typography-meta text-muted-foreground">
-            {describe(item.tool.input)}
-          </pre>}
-          {command && typeof item.tool.output === 'string' && item.tool.output ?
-            <pre tabIndex={0} className="tool-process-output" data-conversation-tool-scroll="true">
-              {renderTerminalOutput(item.tool.output)}
-            </pre> : item.tool.output !== undefined && item.tool.output !== '' && (
-            <pre className="max-h-96 overflow-y-auto whitespace-pre-wrap break-all typography-meta">
-              {describe(item.tool.output)}
-            </pre>
-          )}
-        </div>
-      </ToolDisclosure>
-    </>;
-  }
+  if (item.kind === 'tool' && item.tool) return <ExternalToolStep item={item} expanded={expanded} openFile={openFile}
+    media={<>{item.images?.length ? <ObservedImages item={item} /> : null}
+      <ThreadAttachments attachments={item.attachments} read={readAttachment} readPreview={readAttachmentPreview} /></>} />;
   const references = item.kind === 'user' && (item.contentReferences?.length || item.contentReferenceOccurrences?.length);
   return (
     <div
@@ -262,7 +174,7 @@ const Item = React.memo(function Item({
     </div>
   );
 });
-function TurnFooter({ turn, answer, fork }: { turn: ExternalTurn; answer?: string; fork?: () => void }) {
+function TurnFooter({ turn, reply, fork }: { turn: ExternalTurn; reply?: ExternalReplyActions; fork?: () => void }) {
   const { t } = useI18n();
   const usage = turn.usage;
   const input = usage?.input,
@@ -279,18 +191,7 @@ function TurnFooter({ turn, answer, fork }: { turn: ExternalTurn; answer?: strin
   return (
     <div className="mb-6 mt-3 flex min-w-0 flex-wrap items-center justify-between gap-x-4 gap-y-2 typography-micro text-muted-foreground">
       <div className="flex items-center gap-2">
-        {answer && (
-          <button
-            type="button"
-            className="flex size-6 items-center justify-center rounded hover:bg-interactive-hover hover:text-foreground"
-            aria-label={t('chat.messageBody.actions.copyMessageAria')}
-            onClick={() =>
-              void navigator.clipboard.writeText(answer).catch((error) => toast.error(String(error)))
-            }
-          >
-            <Icon name="file-copy" className="size-3.5" />
-          </button>
-        )}
+        {reply && <ExternalReplyButtons actions={reply} />}
         {fork && <button type="button" className="flex size-6 items-center justify-center rounded hover:bg-interactive-hover hover:text-foreground"
           title={t('external.history.forkHere')} aria-label={t('external.history.forkHere')} onClick={fork}>
           <Icon name="git-branch" className="size-3.5" />
@@ -360,16 +261,14 @@ function projectExternalMessages(items: ExternalItem[], receipts: ExternalTurn[]
     });
   }
   for (const item of ordered) {
-    const activity = item.kind === 'tool' || (item.kind === 'reasoning' && showThinking);
+    const category = item.tool && externalToolObservation(item.tool, item.blocks).category;
     const last = groups.at(-1);
-    if (
-      mode !== 'live' &&
-      !work.has(item.turnId) &&
-      activity &&
-      last?.every((v) => v.kind === 'tool' || (v.kind === 'reasoning' && showThinking)) &&
-      last[0]?.turnId === item.turnId
-    )
-      last.push(item);
+    const previous = last?.[0];
+    const sameStep = previous && work.get(previous.turnId)?.has(previous) === work.get(item.turnId)?.has(item);
+    if ((category === 'read' || category === 'search') && previous?.turnId === item.turnId && sameStep &&
+        item.tool?.status === 'completed' && previous.tool?.status === 'completed' && !item.images?.length && !item.attachments?.length &&
+        !previous.images?.length && !previous.attachments?.length &&
+        externalToolObservation(previous.tool, previous.blocks).category === category) last!.push(item);
     else groups.push([item]);
   }
   // Supplements can interleave their own input receipt with one real turn's
@@ -378,7 +277,8 @@ function projectExternalMessages(items: ExternalItem[], receipts: ExternalTurn[]
   return { groups, turns, work, receiptsById, lastGroupByTurn };
 }
 
-function Messages({ sessionId, items, activeTurn, openFile, receipts, replyHeader, readAttachment, readAttachmentPreview, forkReply, harness }: {
+function Messages({ sessionId, items, activeTurn, openFile, receipts, replyHeader, readAttachment, readAttachmentPreview, forkReply, harness,
+  conversationId, title, draftKey, header, bindViewport, onAtEnd }: {
   sessionId: string;
   readAttachment(ref: string, signal: AbortSignal): Promise<Blob>;
   readAttachmentPreview?: (ref: string, signal: AbortSignal) => Promise<Blob | null>;
@@ -389,84 +289,108 @@ function Messages({ sessionId, items, activeTurn, openFile, receipts, replyHeade
   replyHeader(execution: ExternalTurn['execution']): React.ReactNode;
   harness: string;
   forkReply?: (id: string) => void;
+  conversationId: string;
+  title: string;
+  draftKey?: string;
+  header?: React.ReactNode;
+  bindViewport(element: HTMLElement | null): void;
+  onAtEnd(atEnd: boolean): void;
 }) {
   const mode = useUIStore(state => state.chatRenderMode);
   const collapseWork = useUIStore(state => state.collapseCompletedWork);
   const showThinking = useUIStore(state => state.showReasoningTraces);
+  const showNavigator = useUIStore(state => state.promptNavigatorEnabled && !state.isMobile);
   const choices = React.useMemo(() => completedWorkDisclosure(sessionId), [sessionId]);
-  const [, updateDisclosure] = React.useReducer(value => value + 1, 0);
+  const [disclosure, updateDisclosure] = React.useReducer(value => value + 1, 0);
+  const list = React.useRef<LegendListRef>(null);
+  const scrollNode = React.useRef<HTMLElement | null>(null);
+  const navigator = React.useRef<ChatTurnNavigatorHandle>(null);
+  const viewport = React.useCallback((element: HTMLElement | { getScrollableNode(): HTMLElement | null } | null) => {
+    scrollNode.current = element && 'getScrollableNode' in element ? element.getScrollableNode() : element;
+    bindViewport(scrollNode.current);
+  }, [bindViewport]);
   const { groups, turns, work, receiptsById, lastGroupByTurn } = React.useMemo(() =>
     projectExternalMessages(items, receipts, activeTurn, mode, collapseWork, showThinking), [items, receipts, activeTurn, mode, collapseWork, showThinking]);
-  const shownReplies = new Set<string>();
-  const shownWork = new Set<string>();
-  return (
-    <>
-      {groups.map((group, index) => {
-        const first = group[0]!;
-        const startsReply = first.kind !== 'user' && !shownReplies.has(first.turnId);
-        if (startsReply) shownReplies.add(first.turnId);
-        const receipt = receiptsById.get(first.turnId);
-        const step = work.get(first.turnId)?.has(first);
-        const showButton = step && !shownWork.has(first.turnId);
-        if (showButton) shownWork.add(first.turnId);
-        const choiceId = `work:${first.turnId}`;
-        const expanded = choices.isOpen(choiceId);
-        const ended =
-          receipt &&
-          !receipt.consumedByTurnId && !receipt.steering &&
-          ['completed', 'failed', 'cancelled', 'interrupted'].includes(receipt.status) &&
-          lastGroupByTurn.get(receipt.id) === index;
-        const content = step && !expanded ? null : group.length === 1 ? (
-          <Item readAttachment={readAttachment} readAttachmentPreview={readAttachmentPreview}
-            item={first}
-            openFile={openFile}
-            active={first.turnId === activeTurn}
-            expanded={mode === 'live'}
-          />
-        ) : (
-          <ToolDisclosure id={`external-activity:${first.id}`}>
-            <summary className="flex cursor-pointer items-center gap-2 py-2 typography-meta text-muted-foreground">
-              <Icon name="arrow-right-s" className="size-3" />
-              <span className="min-w-0 truncate">{heading(group.at(-1)!)}</span>
-              <span className="tabular-nums">{group.length}</span>
-            </summary>
-            <div className="border-l border-border/50 pl-4">
-              {group.map((item) => (
-                <Item readAttachment={readAttachment} readAttachmentPreview={readAttachmentPreview} key={item.id} item={item} openFile={openFile} active={item.turnId === activeTurn} />
-              ))}
-            </div>
-          </ToolDisclosure>
-        );
-        const body = <>
-          {showButton && receipt && <WorkProcessHeading active={false} count={work.get(first.turnId)?.size ?? 0} expanded={expanded} durationMs={receipt.updatedAt - receipt.createdAt}
-            onToggle={() => { choices.setOpen(choiceId, !expanded); updateDisclosure(); }} />}
-          {content}
-        </>;
-        return (
-          <React.Fragment key={first.id}>
-            {startsReply ? <div>{replyHeader(receipt?.execution)}{body}</div> : body}
-            {ended && (
-              <>
-                <TurnFooter
-                  turn={receipt}
-                  {...(!activeTurn && forkReply && receipt.status !== 'interrupted' &&
-                    (receipt.forkCheckpoint || harness === 'codex' && receipt.nativeId) ? { fork: () => forkReply(receipt.id) } : {})}
-                  answer={work.has(receipt.id)
-                    ? turns.get(receipt.id)?.filter(item => item.kind === 'assistant' && !work.get(receipt.id)!.has(item)).map(item => item.text).join('\n\n')
-                    : turns.get(receipt.id)?.filter(item => item.kind === 'assistant').at(-1)?.text}
-                />
-                {receipt.error && (
-                  <p role="alert" className="whitespace-pre-wrap break-words text-sm text-destructive">
-                    {receipt.error}
-                  </p>
-                )}
-              </>
-            )}
-          </React.Fragment>
-        );
-      })}
-    </>
-  );
+  const rows = React.useMemo(() => {
+    const shownReplies = new Set<string>(), shownWork = new Set<string>();
+    return groups.flatMap((group, index) => {
+      const first = group[0]!;
+      const startsReply = first.kind !== 'user' && !shownReplies.has(first.turnId);
+      if (startsReply) shownReplies.add(first.turnId);
+      const receipt = receiptsById.get(first.turnId);
+      const step = work.get(first.turnId)?.has(first);
+      const showButton = Boolean(step && !shownWork.has(first.turnId));
+      if (showButton) shownWork.add(first.turnId);
+      const expanded = choices.isOpen('work:' + first.turnId);
+      const ended = receipt && !receipt.consumedByTurnId && !receipt.steering &&
+        ['completed', 'failed', 'cancelled', 'interrupted'].includes(receipt.status) && lastGroupByTurn.get(receipt.id) === index;
+      const visible = (!step || expanded) && (first.kind !== 'reasoning' || showThinking);
+      return startsReply || showButton || visible || ended
+        ? [{ id: first.id, group, startsReply, showButton, expanded, visible, receipt, ended }]
+        : [];
+    });
+  // The disclosure cache retains choices across virtual row unmounts.
+  }, [groups, work, receiptsById, lastGroupByTurn, choices, disclosure, showThinking]);
+  const navigation = React.useMemo(() => {
+    const firstRows = new Map<string, number>();
+    for (const [index, row] of rows.entries()) if (!firstRows.has(row.group[0]!.turnId)) firstRows.set(row.group[0]!.turnId, index);
+    const runs = [...firstRows].filter(([runId]) => !receiptsById.get(runId)?.consumedByTurnId)
+      .map(([runId, row]) => ({ runId, firstItemId: rows[row]!.id, lastItemId: turns.get(runId)?.at(-1)?.id ?? null }));
+    return { firstRows, runs };
+  }, [rows, receiptsById, turns]);
+  const readPreview = React.useCallback(async (turnId: string) =>
+    turns.get(turnId)?.find(item => item.kind === 'user')?.text ?? receiptsById.get(turnId)?.inputPreview ?? '', [turns, receiptsById]);
+  const render = ({ item: row }: { item: typeof rows[number] }) => {
+    const { group, startsReply, showButton, expanded, visible, receipt, ended } = row;
+    const first = group[0]!;
+    const turn = turns.get(first.turnId) ?? [];
+    const replyItems = turn.filter(item => item.kind === 'assistant' && !work.get(first.turnId)?.has(item));
+    const reply = replyItems.some(item => item.text.trim()) ? externalReplyActions(conversationId, title, replyItems, draftKey) : undefined;
+    const fork = ended && receipt && !activeTurn && forkReply && receipt.status !== 'interrupted' &&
+      (receipt.forkCheckpoint || harness === 'codex' && receipt.nativeId) ? () => forkReply(receipt.id) : undefined;
+    const item = (value: ExternalItem) => <Item readAttachment={readAttachment} readAttachmentPreview={readAttachmentPreview}
+      item={value} openFile={openFile} active={value.turnId === activeTurn} expanded={mode === 'live'} />;
+    const category = first.tool && externalToolObservation(first.tool, first.blocks).category;
+    const rowActions = first.kind === 'assistant' ? reply : (first.kind === 'user' || first.kind === 'notice') && first.text
+      ? externalReplyActions(conversationId, title, [first], draftKey) : undefined;
+    return <div className="chat-input-column py-0.5" data-turn-id={first.turnId}>
+      {startsReply && replyHeader(receipt?.execution)}
+      {showButton && receipt && <WorkProcessHeading active={false} count={work.get(first.turnId)?.size ?? 0}
+        expanded={expanded} durationMs={receipt.updatedAt - receipt.createdAt}
+        onToggle={() => { choices.setOpen('work:' + first.turnId, !expanded); updateDisclosure(); }} />}
+      {visible && (group.length > 1 ? <ChatExploreSteps id={first.id} name={category === 'read' ? 'file_read' : 'file_search'}
+        count={group.length} initiallyExpanded={mode === 'live'}>
+        {group.map(value => <React.Fragment key={value.id}>{item(value)}</React.Fragment>)}
+      </ChatExploreSteps> : <ExternalReplyMenu actions={rowActions} fork={fork}><div>{item(first)}</div></ExternalReplyMenu>)}
+      {ended && receipt && <>
+        <ObservedFileSummary changes={turn.filter(item => item.tool?.status !== 'failed' && item.tool?.status !== 'running')
+          .map(item => ({ id: item.id, files: projectExternalFileChanges(presentExternalTool(item).blocks ?? []) }))}
+          onOpen={path => openFile({ path })} />
+        <ExternalReplyMenu actions={reply} fork={fork}><div><TurnFooter turn={receipt} reply={reply} fork={fork} /></div></ExternalReplyMenu>
+        {receipt.error && <p role="alert" className="whitespace-pre-wrap break-words text-sm text-destructive">{receipt.error}</p>}
+      </>}
+    </div>;
+  };
+  return <div className="conversation-timeline-surface relative isolate flex min-h-0 flex-1">
+    {showNavigator && navigation.runs.length > 1 && <ChatTurnNavigator ref={navigator} runs={navigation.runs} agentName={title}
+      initialRunId={navigation.runs.at(-1)?.runId} readPreview={readPreview} onSelect={run => {
+        const index = navigation.firstRows.get(run.runId);
+        if (index !== undefined) void list.current?.scrollToIndex({ index, viewOffset: 16, animated: false });
+      }} />}
+    <LegendList ref={list} refScrollView={viewport} data={rows} dataKey={sessionId} keyExtractor={row => row.id}
+      className="min-h-0 min-w-0 flex-1 overscroll-contain [scrollbar-width:none] [&::-webkit-scrollbar]:hidden"
+      contentContainerClassName="py-6" estimatedItemSize={98} initialScrollAtEnd
+      maintainScrollAtEnd maintainScrollAtEndThreshold={0.1} maintainVisibleContentPosition={{ data: true, size: true }}
+      ListHeaderComponent={header ? <>{header}</> : null}
+      onFirstVisibleItemChanged={({ index }) => {
+        const turnId = rows[index]?.group[0]?.turnId;
+        if (turnId) navigator.current?.setVisibleRun(turnId);
+      }}
+      onScroll={() => {
+        const node = scrollNode.current;
+        if (node) onAtEnd(node.scrollHeight - node.scrollTop - node.clientHeight < 80);
+      }} renderItem={render} />
+  </div>;
 }
 export function ExternalConversationView({ id, readOnly = false, turnId }: { id: string; readOnly?: boolean; turnId?: string }) {
   const host = React.useSyncExternalStore(subscribeRuntimeEndpointChanged, getRuntimeEndpointGeneration, getRuntimeEndpointGeneration);
@@ -474,6 +398,7 @@ export function ExternalConversationView({ id, readOnly = false, turnId }: { id:
 }
 function ExternalConversationSession({ id, host, readOnly, turnId }: { id: string; host: number; readOnly: boolean; turnId?: string }) {
   const { t } = useI18n();
+  const { threads, bots } = React.useContext(RuntimeAPIContext) ?? {};
   const followUpBehavior = useMessageQueueStore(state => state.followUpBehavior);
   const mobileComposer = useUIStore(state => state.isMobile);
   const mobile = useMobilePages();
@@ -567,15 +492,9 @@ function ExternalConversationSession({ id, host, readOnly, turnId }: { id: strin
   const editor = React.useRef<ComposerEditorHandle | null>(null);
   const fileInput = React.useRef<HTMLInputElement>(null);
   const imageInput = React.useRef<HTMLInputElement>(null);
-  const viewport = React.useRef<HTMLDivElement>(null);
-  const follow = React.useRef(true);
-  const prepend = React.useRef<{ height: number; top: number } | null>(null);
+  const [atEnd, setAtEnd] = React.useState(true);
   const track = React.useRef<HTMLDivElement>(null);
-  const [scrollElement, setScrollElement] = React.useState<HTMLDivElement | null>(null);
-  const bindViewport = React.useCallback((element: HTMLDivElement | null) => {
-    viewport.current = element;
-    setScrollElement(element);
-  }, []);
+  const [scrollElement, setScrollElement] = React.useState<HTMLElement | null>(null);
   const key = useThreadStore(() => externalComposerKey(host, id));
   const draft = useThreadDraftStore((state) => state.drafts[key] ?? EMPTY_THREAD_DRAFT);
   React.useLayoutEffect(() => {
@@ -688,17 +607,19 @@ function ExternalConversationSession({ id, host, readOnly, turnId }: { id: strin
     }, cause => { if (!controller.signal.aborted && host === getRuntimeEndpointGeneration()) setError(cause instanceof Error ? cause.message : String(cause)); });
     return () => controller.abort();
   }, [api, id, host, turnId, snapshot, earlier, previous]);
-  React.useLayoutEffect(() => {
-    if (follow.current && viewport.current) viewport.current.scrollTop = viewport.current.scrollHeight;
-  }, [snapshot]);
-  React.useLayoutEffect(() => {
-    const saved = prepend.current,
-      node = viewport.current;
-    if (saved && node) {
-      node.scrollTop = saved.top + node.scrollHeight - saved.height;
-      prepend.current = null;
-    }
-  }, [earlier]);
+  const activityCursor = snapshot?.conversation.activityCursor ?? 0;
+  const readCursor = snapshot?.conversation.readCursor ?? 0;
+  React.useEffect(() => {
+    if (readOnly || !atEnd || activityCursor <= readCursor) return;
+    const controller = new AbortController();
+    const acknowledge = () => {
+      if (document.visibilityState === 'hidden') return;
+      void api.markRead(id, activityCursor, controller.signal).catch(() => {});
+    };
+    acknowledge();
+    document.addEventListener('visibilitychange', acknowledge);
+    return () => { controller.abort(); document.removeEventListener('visibilitychange', acknowledge); };
+  }, [api, id, atEnd, readOnly, activityCursor, readCursor]);
   React.useEffect(() => {
     if (!draft.externalInput) return;
     const receipt = snapshot?.turns.find(turn => turn.key === draft.externalInput!.key);
@@ -744,7 +665,8 @@ function ExternalConversationSession({ id, host, readOnly, turnId }: { id: strin
     const current = useThreadDraftStore.getState().drafts[key];
     patch({ ...(current ? acknowledgeDraftMarkers(current, captured?.editorText ?? request.text, captured?.markerObjectIds, captured?.markerOccurrenceIds, captured) : {}),
       externalInput: undefined, externalInputOptions: undefined, externalInputSnapshot: undefined });
-    follow.current = true;
+    if (scrollElement) scrollElement.scrollTop = scrollElement.scrollHeight;
+    setAtEnd(true);
     await useExternalAgentStore.getState().refresh();
   };
   const insertImageReference = (number: number) => {
@@ -846,42 +768,26 @@ function ExternalConversationSession({ id, host, readOnly, turnId }: { id: strin
     <section className="regular-chat-view relative flex h-full min-h-0 min-w-0 flex-col">
       <div ref={track} className="thread-conversation-layout relative flex min-h-0 min-w-0 flex-1">
         <div className="flex min-h-0 min-w-0 flex-1 flex-col">
-          <div
-            ref={bindViewport}
-            className="min-h-0 min-w-0 flex-1 overflow-y-auto overscroll-contain [scrollbar-width:none] [&::-webkit-scrollbar]:hidden"
-            onScroll={(event) => {
-              const node = event.currentTarget;
-              follow.current = node.scrollHeight - node.scrollTop - node.clientHeight < 80;
-            }}
-          >
-            <div className="chat-input-column space-y-4 py-6">
-              <ToolDisclosureScope sessionId={id}>
-                {turnId && <p role="status">{t('arrangements.externalTurn', { turn: turnId, state: externalFollowupState(snapshot.turns.find(turn => turn.id === turnId)?.status ?? '', t) })}</p>}
-                {turnId && !messages.length && <p>{t('arrangements.externalTurnEmpty', { turn: turnId })}</p>}
-                {previous && (
-                  <Button
-                    variant="ghost"
-                    disabled={pending}
-                    onClick={() =>
-                      void act(async () => {
-                        const page = await api.read(id, previous);
-                        if (!isCurrent()) return;
-                        const node = viewport.current;
-                        if (node) prepend.current = { height: node.scrollHeight, top: node.scrollTop };
-                        follow.current = false;
-                        setEarlier((old) => [...page.items, ...old]);
-                        setPrevious(page.previous ?? null);
-                      })
-                    }
-                  >
-                    {t('external.history')}
-                  </Button>
-                )}
-                <ImageReplyDraftContext.Provider value={readOnly?null:key}><Messages sessionId={JSON.stringify([threadHostKey(), 'external', id])} readAttachment={(ref, signal) => api.readAttachment(id, ref, signal)} readAttachmentPreview={api.previewAttachment ? (ref, signal) => api.previewAttachment!(id, ref, signal) : undefined} items={messages} activeTurn={activeTurn} openFile={openFile} receipts={snapshot.turns} replyHeader={replyHeader}
-                    harness={c.harness} {...(!readOnly && c.nativeNamespace ? { forkReply: (turn: string) => void forkReply(turn) } : {})} /></ImageReplyDraftContext.Provider>
-              </ToolDisclosureScope>
-            </div>
-          </div>
+          <ToolDisclosureScope sessionId={JSON.stringify([threadHostKey(), 'external', id])}>
+            <ImageReplyDraftContext.Provider value={readOnly ? null : key}>
+              <Messages sessionId={JSON.stringify([threadHostKey(), 'external', id])}
+                conversationId={id} title={c.title} draftKey={readOnly ? undefined : key} bindViewport={setScrollElement} onAtEnd={setAtEnd}
+                readAttachment={(ref, signal) => api.readAttachment(id, ref, signal)}
+                readAttachmentPreview={api.previewAttachment ? (ref, signal) => api.previewAttachment!(id, ref, signal) : undefined}
+                items={messages} activeTurn={activeTurn} openFile={openFile} receipts={snapshot.turns} replyHeader={replyHeader}
+                harness={c.harness} forkReply={!readOnly && c.nativeNamespace ? turn => void forkReply(turn) : undefined}
+                header={<div className="chat-input-column space-y-2">
+                  {turnId && <p role="status">{t('arrangements.externalTurn', { turn: turnId, state: externalFollowupState(snapshot.turns.find(turn => turn.id === turnId)?.status ?? '', t) })}</p>}
+                  {turnId && !messages.length && <p>{t('arrangements.externalTurnEmpty', { turn: turnId })}</p>}
+                  {previous && <Button variant="ghost" disabled={pending} onClick={() => void act(async () => {
+                    const page = await api.read(id, previous);
+                    if (!isCurrent()) return;
+                    setEarlier(old => [...page.items, ...old]);
+                    setPrevious(page.previous ?? null);
+                  })}>{t('external.history')}</Button>}
+                </div>} />
+            </ImageReplyDraftContext.Provider>
+          </ToolDisclosureScope>
           {!readOnly && (
             <div className="shrink-0 pb-4 pt-2">
               <div className="chat-input-column">
@@ -1013,6 +919,20 @@ function ExternalConversationSession({ id, host, readOnly, turnId }: { id: strin
                   {...(c.harness === 'codex' && c.sessionId && !active && !c.needsReview && !c.terminalHandoff ? { onCompact: () =>
                     void act(() => api.compact(id, crypto.randomUUID())) } : {})}
                   commandActions={{ tree: { run: () => setDetails(true) },
+                    export: { content: <ExternalExportForm api={api} snapshot={snapshot} /> },
+                    ...(threads ? {
+                      handoff: { content: (complete, context) => <ExternalTransferForm api={api} threads={threads} snapshot={snapshot} draftKey={key} intent="handoff" initialText={context?.text ?? draft.text} complete={complete} /> },
+                      contact: { content: (complete, context) => <ExternalTransferForm api={api} threads={threads} snapshot={snapshot} draftKey={key} intent="contact" initialText={context?.text ?? draft.text} complete={complete} /> },
+                    } : {}),
+                    ...(threads?.workflows ? {
+                      remember: { content: (_complete, context) => <ThreadRememberForm api={threads} identity={{ runtime: 'external', id }} draftKey={key} initialText={context?.selectedText || context?.text || ''} /> },
+                    } : {}),
+                    ...(threads && bots ? {
+                      schedule: { content: (_complete, context) => <ExternalScheduleForm api={api} threads={threads} bots={bots} conversation={c} initialText={context?.selectedText || context?.text || ''} /> },
+                      bot: { content: (complete, context) => <BotHandoffDialog embedded onClose={complete} external={{
+                        draftKey: key, reference: externalReplyReference(id, c.title, [], context?.selectedText || undefined), initialText: context?.text ?? draft.text,
+                      }} /> },
+                    } : {}),
                     ...(c.harness === 'codex' && c.sessionId && !c.terminalHandoff ? { goal: { content: (complete: () => void) => <ExternalSessionGoalForm api={api} id={id} done={complete} /> } } : {}),
                     new: { run: async () => { const next = await startThreadFromNavigation({ directory: c.cwd }); if (host === getRuntimeEndpointGeneration()) useThreadDraftStore.getState().patch(next, { harnessId: c.configurationId }); } },
                     rename: { content: complete => <ComposerActionForm initial={c.title} label={t('composer.name')} confirm={async title => { if (host !== getRuntimeEndpointGeneration()) throw new Error(t('composer.scope.changed')); await useExternalAgentStore.getState().update(id, { title }); }} onDone={complete} /> },

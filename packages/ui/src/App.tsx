@@ -60,12 +60,14 @@ import {
 } from '@/lib/agent-runtime/threadNavigation';
 import { toast } from '@/components/ui';
 import { isDesktopThreadNavigationTarget } from '@/lib/agent-runtime/desktopThreadNavigation';
+import { useExternalNotificationLink } from '@/hooks/useExternalNotificationLink';
+import { openExternalConversationFromNavigation } from '@/lib/agent-runtime/threadNavigation';
 import {
   WorkbenchProfileBridge,
 } from '@/lib/extensions/workbench-registry';
 import { WorkbenchShellHost } from '@/lib/extensions/workbench-shell-host';
 
-function listenDesktopNavigation<E extends 'varin:open-thread' | 'varin:open-draft-thread'>(
+function listenDesktopNavigation<E extends 'varin:open-thread' | 'varin:open-draft-thread' | 'varin:open-external-conversation'>(
   event: E, handler: (payload: VarinDesktopEventMap[E]) => void,
 ): () => void {
   const bridge = (window as Window & { __VARIN_DESKTOP__?: Partial<VarinDesktopBridge> }).__VARIN_DESKTOP__;
@@ -410,6 +412,15 @@ function App({ apis, bootView }: AppProps) {
           description: openError instanceof Error ? openError.message : String(openError),
         });
       });
+    });
+  }, [embeddedSessionChat, runtimeReady]);
+
+  useExternalNotificationLink(!embeddedSessionChat && runtimeReady);
+  React.useEffect(() => {
+    if (embeddedSessionChat || !runtimeReady) return;
+    return listenDesktopNavigation('varin:open-external-conversation', detail => {
+      if (!detail?.id || !isDesktopThreadNavigationTarget(detail)) return;
+      void openExternalConversationFromNavigation(detail.id).catch(error => toast.error(String(error)));
     });
   }, [embeddedSessionChat, runtimeReady]);
 

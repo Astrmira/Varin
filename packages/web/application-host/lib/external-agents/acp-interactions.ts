@@ -3,6 +3,7 @@ import type {
   ExternalInteractionResponse,
 } from '@varin/application-client';
 import { record, text, type RecordValue } from './transport.js';
+import { acpToolItem } from './acp-content.js';
 
 export type AcpInteraction = {
   request: Omit<ExternalInteraction, 'turnId'>;
@@ -24,16 +25,19 @@ export function acpPermission(
   );
   if (!options.length) return undefined;
   const cancelled = { outcome: { outcome: 'cancelled' } };
+  const call = record(params.toolCall);
+  const preview = acpToolItem({ ...call, toolCallId: text(call.toolCallId) || id });
   return {
     request: {
       id,
       kind: 'permission',
       title: text(record(params.toolCall).title) || 'Permission requested',
       options,
-      ...(record(params.toolCall).rawInput === undefined
+      ...(preview?.tool ? { preview: { tool: preview.tool, ...(preview.blocks ? { blocks: preview.blocks } : {}) } } : {}),
+      ...(call.rawInput === undefined
         ? {}
         : {
-            detail: JSON.stringify(record(params.toolCall).rawInput, null, 2),
+            detail: JSON.stringify(call.rawInput, null, 2),
           }),
     },
     cancelled,

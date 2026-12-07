@@ -39,7 +39,7 @@ export const EditorContextAttachmentChips: React.FC<EditorContextAttachmentChips
   const entryId = referenceSource && (referenceSource.kind === 'ui' || referenceSource.kind === 'chat') ? referenceSource.itemId
     ?? (referenceSource.kind === 'chat' ? referenceSource.passages[0]?.entryId : undefined) : undefined;
   const canLocate = referenceSource?.kind === 'document' ? Boolean(openMaterial) : Boolean(entryId && navigation?.revealEntry
-    && referenceSource?.thread?.threadId === navigation.identity.threadId && referenceSource.thread.branchId === navigation.identity.branchId);
+    && referenceSource && 'thread' in referenceSource && referenceSource.thread?.threadId === navigation.identity.threadId && referenceSource.thread.branchId === navigation.identity.branchId);
   const locate = () => {
     const source = referenceSource; if (!source || !canLocate) return;
     setPreview(undefined);

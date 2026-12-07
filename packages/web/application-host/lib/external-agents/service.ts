@@ -126,6 +126,7 @@ export class ExternalAgentsService {
   private readonly detections = new Map<string, { configuration: string; result: import('@varin/application-client').ExternalAgentDetection }>();
   private stopping = false;
   private readonly connectionStates = new Map<string, NonNullable<ExternalConversationSnapshot['connection']>>();
+  private readonly authenticationRequired = new Map<string, import('@varin/application-client').ExternalAuthentication>();
   private readonly cacheWrites = new Set<Promise<void>>();
   private readonly idleTimer: ReturnType<typeof setInterval>;
   private sweeping: Promise<void> | undefined;
@@ -762,7 +763,7 @@ export class ExternalAgentsService {
       return result;
     }
   }
-  /** Reads configuration/install observations, never initializes a harness or claims authentication. */
+  /** Report observed sign-in requirements without initializing a harness. */
   async inspectExecutor(id: string, refresh = false, signal?: AbortSignal, resourceOwner?:import('@varin/protocol').SourceResourceOwner): Promise<import('@varin/application-client').ExternalExecutorInspection> {
     if (resourceOwner?.kind === 'managed_host') {
       if (this.deps.deployment?.profiles) await this.configuration(id, resourceOwner);
@@ -777,13 +778,25 @@ export class ExternalAgentsService {
     const detection = !refresh && known ? known : !refresh && !config.enabled ? undefined : await this.detect(id, signal);
     const live = [...this.connections.values()].find(live => live.configuration.id === id && JSON.stringify(capabilityConfiguration(live.configuration)) === JSON.stringify(capabilityConfiguration(config)) && !live.closing && !live.failure);
     const capabilityCache = (await this.settings(signal)).capabilityCache?.[id];
+    const auth = this.authenticationRequired.get(JSON.stringify(capabilityConfiguration(config)));
+    const instructions = auth ?? live?.connection.capabilities.authentication ?? capabilityCache?.capabilities.authentication;
     return { configurationId:id, name:config.name, harness:config.harness, availability:config.availability ?? (config.enabled ? 'enabled' : 'disabled'),
       installation: detection ? { status:detection.status === 'available' ? 'installed' : detection.status, ...(detection.checkedAt === undefined ? {} : {checkedAt:detection.checkedAt}), ...(detection.version ? {version:detection.version} : {}), ...(detection.status === 'missing' ? {message:'Program was not found on this execution Host'} : detection.status === 'failed' ? {message:'Program detection failed on this execution Host'} : {}) } : {status:'unknown'},
-      defaults:config.defaults ?? {}, connection:live ? 'connected' : 'not_connected', authentication:'unknown',
+      defaults:config.defaults ?? {}, connection:live ? 'connected' : 'not_connected',
+      authentication: live ? 'connected' : auth ? 'required' : 'unknown',
+      ...(instructions ? { authenticationInstructions: instructions } : {}),
       ...(live ? {capabilities:live.connection.capabilities,capabilitySource:'connection'} : capabilityCache ? {capabilities:capabilityCache.capabilities,capabilitySource:'cache',capabilitiesCheckedAt:capabilityCache.cachedAt} : {capabilitySource:'unknown'}) };
   }
   list(signal?: AbortSignal) {
     return this.command<ExternalConversation[]>({ action: 'list' }, signal);
+  }
+  async markRead(id: string, throughCursor: number, signal?: AbortSignal) {
+    const record = await this.command<ExternalConversation>({ action: 'mark_read', id, throughCursor }, signal);
+    this.notify(id, true);
+    return record;
+  }
+  schedule(id: string, input: import('@varin/application-client').ExternalScheduleInput, signal?: AbortSignal) {
+    return this.command<import('@varin/protocol').Followup>({ action: 'schedule', id, ...input }, signal);
   }
   private nativeReference(namespace: string, configurationId: string, principal: string | null, nativeId: string, cwd?: string) {
     const payload = Buffer.from(JSON.stringify([namespace, configurationId, principal, nativeId, cwd])).toString('base64url');
@@ -1520,6 +1533,7 @@ export class ExternalAgentsService {
       if (this.stopping) throw new Error('External Agent service stopped during connection');
       if (connection.failure) throw connection.failure;
       this.connections.set(id, live);
+      this.authenticationRequired.delete(JSON.stringify(capabilityConfiguration(config)));
       this.connectionStates.set(id, { status: 'connected' });
       const retire = (error: Error) => {
         if (live.failure || live.closing) return;
@@ -1559,6 +1573,8 @@ export class ExternalAgentsService {
       this.notify(id, true);
       return live;
     } catch (error) {
+      if (error instanceof ExternalAgentError && error.code === 'authentication_required' && error.details?.authentication)
+        this.authenticationRequired.set(JSON.stringify(capabilityConfiguration(config)), error.details.authentication);
       try {
         await peer.close();
       } catch (cleanup) {
@@ -2073,9 +2089,8 @@ export class ExternalAgentsService {
               waiter.resolve({ cancelled: true });
               // A native-withdrawn callback is no longer waiting for the user.
               // Catalog rejects this observation if stop/end already won.
-              void this.command({ action: 'observe', id, turnId: turn.id,
-                status: live!.interactions.size ? 'waiting_user' : 'running' }).then(
-                () => this.notify(id), () => this.notify(id),
+              void this.command({ action: 'wait_user', id, turnId: turn.id, interactionId: publicId }).then(
+                () => this.notify(id, true), () => this.notify(id),
               );
             };
             live!.interactions.set(publicId, {
@@ -2083,8 +2098,8 @@ export class ExternalAgentsService {
               cleanup: () => signal?.removeEventListener('abort', abort),
             });
             signal?.addEventListener('abort', abort, { once: true });
-            void this.command({ action: 'observe', id, turnId: turn.id, status: 'waiting_user' }).then(
-              () => this.notify(id),
+            void this.command({ action: 'wait_user', id, turnId: turn.id, interactionId: publicId, kind: request.kind }).then(
+              () => this.notify(id, true),
               () => abort(),
             );
           }),
@@ -2232,17 +2247,17 @@ export class ExternalAgentsService {
         throw new ExternalAgentError('invalid_answer', field ? `Invalid value for ${field.label}` : 'Unexpected answer field');
     }
     await this.command({
-      action: 'observe',
+      action: 'wait_user',
       id,
       turnId: waiter.request.turnId,
-      status: live.interactions.size > 1 ? 'waiting_user' : 'running',
+      interactionId: requestId,
     });
     if (live.interactions.get(requestId) !== waiter)
       throw new ExternalAgentError('interaction_expired', 'This request has already ended');
     live.interactions.delete(requestId);
     waiter.cleanup();
     waiter.resolve(response);
-    this.notify(id);
+    this.notify(id, true);
   }
   /** Original metadata includes tombstones for authorization and admission receipt lookup. */
   inspect(id: string, signal?: AbortSignal): Promise<ExternalConversation> {

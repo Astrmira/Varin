@@ -64,10 +64,14 @@ export function useSidebarCatalog(includeBotConversations = false) {
         ...(thread.bot_id ? { botId: thread.bot_id } : {}), lead: isLeadThread(thread, byId),
         busy, unread: thread.unread, pinned: thread.pinned, projectIds, branchId: thread.main_branch_id, branches: thread.branches };
     });
-    for (const c of external) summaries.push({ origin: origins.get(JSON.stringify(['external', c.id])), ...(origins.get(JSON.stringify(['external', c.id]))?.botId ? { botId: origins.get(JSON.stringify(['external', c.id]))!.botId! } : {}), id: c.id, harness: c.harness, configurationId: c.configurationId, ...(c.profileId ? { profileId: c.profileId } : {}), name: c.title, firstMessage: c.title, cwd: c.cwd,
+    for (const c of external) {
+      const unread = (c.activityCursor ?? 0) > (c.readCursor ?? 0);
+      if (unread && !c.activeTurn) attentionBySession[c.id] = { kind: c.activityKind === 'error' ? 'error' : 'complete', updatedAt: c.updatedAt };
+      summaries.push({ origin: origins.get(JSON.stringify(['external', c.id])), ...(origins.get(JSON.stringify(['external', c.id]))?.botId ? { botId: origins.get(JSON.stringify(['external', c.id]))!.botId! } : {}), id: c.id, harness: c.harness, configurationId: c.configurationId, ...(c.profileId ? { profileId: c.profileId } : {}), name: c.title, firstMessage: c.title, cwd: c.cwd,
       createdAt: new Date(c.createdAt).toISOString(), updatedAt: new Date(c.updatedAt).toISOString(),
       ...(c.archived ? { archivedAt: new Date(c.updatedAt).toISOString() } : {}), ...(c.parent ? { parentId: c.parent.threadId } : {}),
-      pinned: c.pinned, busy: Boolean(c.activeTurn), unread: false, lead: !c.parent, projectIds: projects.filter(p => projectContainsPath(p, c.cwd)).map(p => p.id), branchId: '', branches: [] });
+      pinned: c.pinned, busy: Boolean(c.activeTurn), unread, lead: !c.parent, projectIds: projects.filter(p => projectContainsPath(p, c.cwd)).map(p => p.id), branchId: '', branches: [] });
+    }
     return { summaries, activeSessions: summaries.filter(summary => !summary.archivedAt), attentionBySession };
   }, [threads, host, projects, drafts, external, organization, includeBotConversations]);
 }

@@ -1,4 +1,4 @@
-import type { ThreadIdentity, ThreadRememberInput, ThreadRememberReceipt, ThreadRememberScope } from '@varin/application-client';
+import type { ConversationWorkflowSource, ExternalConversation, ThreadIdentity, ThreadRememberInput, ThreadRememberReceipt, ThreadRememberScope } from '@varin/application-client';
 import { agentScopeKey } from '@varin/protocol';
 import type { AgentRuntimeClient } from '../kernel/agent-runtime-client.js';
 import { KnowledgeMutationError } from '../knowledge/store.js';
@@ -6,6 +6,7 @@ import type { MemoryOwner, MemoryService } from './memory-service.js';
 import type { AgentPersonalization } from './agent-personalization.js';
 import type { BotHistory } from './bot-history.js';
 import type { ConversationMemorySettings } from './memory-organization-runtime.js';
+import { currentRequestPrincipal } from '../kernel/request-principal.js';
 
 /** Explicit composer saves use the same original note/knowledge writer as settings and tools. */
 export function createThreadRemember(options: {
@@ -13,6 +14,8 @@ export function createThreadRemember(options: {
   memory: MemoryService;
   personalization: AgentPersonalization;
   history?: BotHistory;
+  external?(id: string): Promise<ExternalConversation>;
+  externalBots?(principalId: string | null): Promise<{ id: string; name: string }[]>;
   settings?(threadId: string): Promise<ConversationMemorySettings>;
 }) {
   const owner = async (identity: ThreadIdentity) => {
@@ -23,7 +26,24 @@ export function createThreadRemember(options: {
   };
   const memoryOwner = (destination: ThreadRememberInput['destination']): MemoryOwner => destination.kind === 'bot' || destination.kind === 'session'
     ? { scope: destination.kind, ownerId: destination.id } : { scope: 'user', ownerId: null };
-  const scopes = async (identity: ThreadIdentity): Promise<ThreadRememberScope[]> => {
+  const externalScopes = async (id: string): Promise<ThreadRememberScope[]> => {
+    const conversation = id && await options.external?.(id);
+    if (!conversation || conversation.deleted) throw new KnowledgeMutationError('not-found', 'The selected external conversation is no longer available');
+    const principal = currentRequestPrincipal();
+    if (principal !== undefined && (conversation.principalId ?? null) !== principal)
+      throw Object.assign(new Error('Conversation access denied'), { code: 'forbidden' });
+    const bots = await options.externalBots?.(conversation.principalId ?? null) ?? [];
+    const destinations: { destination: ThreadRememberInput['destination']; label?: string }[] = [
+      { destination: { kind: 'user' } },
+      ...bots.map(bot => ({ destination: { kind: 'bot' as const, id: bot.id }, label: bot.name })),
+    ];
+    return [
+      { destination: { kind: 'global' }, revision: (await options.personalization.catalog()).revision },
+      ...await Promise.all(destinations.map(async choice => ({ ...choice, revision: await options.memory.revision(memoryOwner(choice.destination)) }))),
+    ];
+  };
+  const scopes = async (identity: ConversationWorkflowSource): Promise<ThreadRememberScope[]> => {
+    if (identity?.runtime === 'external') return externalScopes(identity.id);
     const thread = await owner(identity);
     if (thread.bot_id) {
       const settings = await options.settings?.(identity.threadId);
@@ -37,10 +57,27 @@ export function createThreadRemember(options: {
       .map(destination => ({ destination, revision: context.revision }));
   };
   const remember = async (input: ThreadRememberInput): Promise<ThreadRememberReceipt> => {
-    const thread = await owner(input);
-    if (typeof input.key !== 'string' || !input.key.trim() || typeof input.content !== 'string' || !input.content.trim()
+    if (typeof input?.key !== 'string' || !input.key.trim() || typeof input.content !== 'string' || !input.content.trim()
       || input.trigger !== undefined && typeof input.trigger !== 'string' || !input.destination) throw new KnowledgeMutationError('invalid', 'A stable save key, destination and memory text are required');
     const destination = input.destination;
+    if (input.runtime === 'external') {
+      const selected = (await externalScopes(input.id)).find(scope => JSON.stringify(scope.destination) === JSON.stringify(destination));
+      if (!selected || typeof selected.revision !== typeof input.revision) throw new KnowledgeMutationError('invalid', 'Choose an available memory destination');
+      const origin = `external-remember:${JSON.stringify([input.id, input.key])}`;
+      const intent = { destination, revision: input.revision, content: input.content, trigger: input.trigger ?? '' };
+      if (destination.kind === 'global' && typeof input.revision === 'number') {
+        const result = await options.personalization.saveNote({ scope: destination, content: input.content, revision: input.revision,
+          source: { label: 'user' } }, { origin, intent, native: true });
+        return { id: result.result.id, destination, content: result.result.content, created: true };
+      }
+      if (typeof input.revision !== 'string') throw new KnowledgeMutationError('invalid', 'Select the current memory revision');
+      const result = await options.memory.remember(memoryOwner(destination), {
+        content: input.content, ...(input.trigger === undefined ? {} : { trigger: input.trigger }),
+        expectedRevision: input.revision, source: { kind: 'user-extracted' },
+      }, { id: origin, intent: JSON.stringify(intent) });
+      return { id: result.item.id, destination, content: result.item.content, created: result.created };
+    }
+    const thread = await owner(input);
     const origin = `thread-remember:${JSON.stringify([input.threadId, input.branchId, input.key])}`;
     // Replays ask the original writer for its receipt before testing a stale displayed revision.
     if (thread.bot_id) {

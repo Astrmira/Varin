@@ -1,15 +1,19 @@
 import type { AgentRuntimeClient } from '../kernel/agent-runtime-client.js';
 import type { Run, RuntimeEvent } from '@varin/protocol';
 
-export interface ThreadNotification {
+export type ThreadNotification = ({
   threadId: string;
   branchId: string;
   runId: string;
+} | {
+  externalConversationId: string;
+  turnId: string;
+}) & {
   kind: 'completion' | 'error' | 'attention';
   title: string;
   body: string;
   tag: string;
-}
+};
 type NotificationEvent = 'completion' | 'error' | 'permission' | 'question';
 
 export function createThreadNotificationDelivery(options: {
@@ -25,15 +29,19 @@ export function createThreadNotificationDelivery(options: {
     if ((event === 'completion' && settings.notifyOnCompletion === false)
       || (event === 'error' && settings.notifyOnError === false)
       || (event === 'question' && settings.notifyOnQuestion === false)) return;
+    const target = 'externalConversationId' in payload
+      ? { type: 'external_conversation', externalConversationId: payload.externalConversationId,
+          url: '/?' + new URLSearchParams({ external: payload.externalConversationId }) }
+      : { type: 'thread', threadId: payload.threadId, branchId: payload.branchId,
+          url: '/?' + new URLSearchParams({ thread: payload.threadId, branch: payload.branchId }) };
+    const push = { ...payload, data: target };
     const delivered = options.desktop(payload, settings);
-    options.broadcast(payload, { desktopNotificationDelivered: delivered });
-    const query = new URLSearchParams({ thread: payload.threadId, branch: payload.branchId });
-    const push = { ...payload, data: { type: 'thread', threadId: payload.threadId, branchId: payload.branchId, url: '/?' + query } };
+    options.broadcast('externalConversationId' in payload ? push : payload, { desktopNotificationDelivered: delivered });
     await Promise.allSettled([options.webPush(push, { requireNoSse: true }), options.mobilePush(push), options.apns(push)]);
   };
 }
 
-/** Notifications project committed native facts. They never admit, resume or cancel work.
+/** Notifications project committed conversation facts. They never admit, resume or cancel work.
  * Catalog read cursors retain unread state; OS notifications are live presentation only. */
 export function createThreadNotificationRuntime(options: {
   runtime: Pick<AgentRuntimeClient, 'status' | 'events' | 'thread' | 'run' | 'operation' | 'childExecutionForRun' | 'onEvent' | 'onReady' | 'onExit'>;
@@ -47,6 +55,23 @@ export function createThreadNotificationRuntime(options: {
   let pumping: Promise<void> | undefined;
   const lifetime = new AbortController();
   const notification = async (event: RuntimeEvent): Promise<void> => {
+    if (event.kind === 'external.changed') {
+      const data = event.data as { conversationId?: string; notice?: { turnId?: string; kind?: NotificationEvent } };
+      const notice = data?.notice;
+      if (!data?.conversationId || !notice?.turnId || !notice.kind) return;
+      const bodies = {
+        completion: 'Response finished.',
+        error: 'This conversation needs attention after a failed or interrupted turn.',
+        permission: 'Your approval is needed.',
+        question: 'The agent has a question for you.',
+      };
+      if (!Object.hasOwn(bodies, notice.kind)) return;
+      lifetime.signal.throwIfAborted();
+      await options.send({ externalConversationId: data.conversationId, turnId: notice.turnId,
+        kind: notice.kind === 'permission' || notice.kind === 'question' ? 'attention' : notice.kind,
+        title: 'Varin', body: bodies[notice.kind], tag: `external:${notice.turnId}:${event.cursor}` }, notice.kind);
+      return;
+    }
     let run: Run;
     let kind: ThreadNotification['kind'];
     let body: string;
