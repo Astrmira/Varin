@@ -33,7 +33,7 @@ pub struct MatterUpdate {
 }
 pub(super) fn entry(db: &Connection, bot: &str) -> Result<String> {
     db.query_row(
-        "SELECT thread_id FROM bot_thread_bindings WHERE bot_id=?1 ORDER BY rowid LIMIT 1",
+        "SELECT thread_id FROM direct_bot_threads WHERE bot_id=?1 ORDER BY creation_order LIMIT 1",
         [bot],
         |row| row.get(0),
     )
@@ -55,7 +55,7 @@ pub(super) fn linked(
 ) -> Result<bool> {
     let bot: Option<String> = db
         .query_row(
-            "SELECT bot_id FROM bot_thread_bindings WHERE thread_id=?1",
+            "SELECT bot_id FROM direct_bot_threads WHERE thread_id=?1",
             [caller],
             |row| row.get(0),
         )
@@ -64,7 +64,7 @@ pub(super) fn linked(
     db.query_row("SELECT EXISTS(SELECT 1 FROM events e,json_each(e.data,'$.threads') link WHERE e.subject=?1 AND e.kind='bot.matter.updated' AND json_extract(e.data,'$.archived')=0 AND json_extract(link.value,'$.threadId')=?2 AND (?3 IS NULL OR json_extract(link.value,'$.branchId')=?3) AND (NOT ?4 OR json_extract(link.value,'$.send')=1) AND (NOT ?5 OR json_extract(link.value,'$.memory')=1) AND NOT EXISTS(SELECT 1 FROM events later WHERE later.subject=e.subject AND later.kind='bot.matter.updated' AND json_extract(later.data,'$.id')=json_extract(e.data,'$.id') AND later.cursor>e.cursor))", params![format!("bot-work:{bot}"),target,branch,send,memory], |row|row.get(0)).map_err(Into::into)
 }
 pub(super) fn followers(db: &Connection, thread: &str, branch: &str) -> Result<Vec<String>> {
-    let mut query=db.prepare("SELECT DISTINCT binding.bot_id FROM bot_thread_bindings binding JOIN events e ON e.subject='bot-work:'||binding.bot_id JOIN json_each(e.data,'$.threads') link WHERE e.kind='bot.matter.updated' AND json_extract(e.data,'$.archived')=0 AND json_extract(link.value,'$.threadId')=?1 AND json_extract(link.value,'$.branchId')=?2 AND NOT EXISTS(SELECT 1 FROM events later WHERE later.subject=e.subject AND later.kind='bot.matter.updated' AND json_extract(later.data,'$.id')=json_extract(e.data,'$.id') AND later.cursor>e.cursor)")?;
+    let mut query=db.prepare("SELECT DISTINCT binding.bot_id FROM direct_bot_threads binding JOIN events e ON e.subject='bot-work:'||binding.bot_id JOIN json_each(e.data,'$.threads') link WHERE e.kind='bot.matter.updated' AND json_extract(e.data,'$.archived')=0 AND json_extract(link.value,'$.threadId')=?1 AND json_extract(link.value,'$.branchId')=?2 AND NOT EXISTS(SELECT 1 FROM events later WHERE later.subject=e.subject AND later.kind='bot.matter.updated' AND json_extract(later.data,'$.id')=json_extract(e.data,'$.id') AND later.cursor>e.cursor)")?;
     let rows = query.query_map(params![thread, branch], |row| row.get::<_, String>(0))?;
     Ok(rows.collect::<std::result::Result<Vec<_>, _>>()?)
 }
@@ -83,7 +83,7 @@ impl Catalog {
             .transpose()
     }
     pub fn pending_cold_bot_work(&self) -> Result<Vec<ColdBotWork>> {
-        let mut query = self.db.prepare("SELECT q.body,b.bot_id FROM input_queue q JOIN branches branch ON branch.id=q.branch_id JOIN threads t ON t.id=branch.thread_id LEFT JOIN bot_thread_bindings b ON b.thread_id=branch.thread_id WHERE (q.origin='message' OR (b.bot_id IS NOT NULL AND q.origin IN ('work_event','followup','calendar'))) AND q.state='queued' AND q.activation='activating' AND json_extract(q.body,'$.origin.activation.state')='pending' AND t.hidden_kind IS NULL AND t.deleted_at_ms IS NULL AND t.archived=0 AND NOT EXISTS(SELECT 1 FROM events e WHERE e.subject=branch.id AND e.kind='branch.deleted') AND NOT EXISTS(SELECT 1 FROM runs r WHERE r.branch_id=q.branch_id) AND NOT EXISTS(SELECT 1 FROM child_tasks c WHERE c.child_thread_id=t.id) ORDER BY q.cursor")?;
+        let mut query = self.db.prepare("SELECT q.body,b.bot_id FROM input_queue q JOIN branches branch ON branch.id=q.branch_id JOIN threads t ON t.id=branch.thread_id LEFT JOIN direct_bot_threads b ON b.thread_id=branch.thread_id WHERE (q.origin='message' OR (b.bot_id IS NOT NULL AND q.origin IN ('work_event','followup','calendar'))) AND q.state='queued' AND q.activation='activating' AND json_extract(q.body,'$.origin.activation.state')='pending' AND EXISTS(SELECT 1 FROM thread_creations c WHERE c.thread_id=t.id AND c.kind NOT IN ('summary','memory','code_retrieval')) AND t.deleted_at_ms IS NULL AND t.archived=0 AND branch.deleted_at_ms IS NULL AND NOT EXISTS(SELECT 1 FROM runs r WHERE r.branch_id=q.branch_id) AND NOT EXISTS(SELECT 1 FROM child_tasks c WHERE c.child_thread_id=t.id) ORDER BY q.cursor")?;
         let rows = query.query_map([], |row| {
             Ok((row.get::<_, String>(0)?, row.get::<_, Option<String>>(1)?))
         })?;
@@ -231,7 +231,7 @@ impl Catalog {
         if let Some(caller) = caller {
             let run = self.run(&caller.run_id)?;
             fence(&run, self.epoch)?;
-            let session_bot: Option<String> = self.db.query_row("SELECT bot_id FROM bot_thread_bindings WHERE thread_id=?1", [&run.thread_id], |r|r.get(0)).optional()?;
+            let session_bot: Option<String> = self.db.query_row("SELECT bot_id FROM direct_bot_threads WHERE thread_id=?1", [&run.thread_id], |r|r.get(0)).optional()?;
             if session_bot.as_deref()!=Some(input.bot_id.as_str()) || run.cancel_requested {
                 return Err(RuntimeError::Conflict("matter update is outside its Bot session execution".into()));
             }
@@ -283,7 +283,7 @@ impl Catalog {
             let session_bot: Option<String> = self
                 .db
                 .query_row(
-                    "SELECT bot_id FROM bot_thread_bindings WHERE thread_id=?1",
+                    "SELECT bot_id FROM direct_bot_threads WHERE thread_id=?1",
                     [&run.thread_id],
                     |row| row.get(0),
                 )

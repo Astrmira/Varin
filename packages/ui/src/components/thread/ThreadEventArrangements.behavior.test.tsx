@@ -35,7 +35,7 @@ const source: VarinEventSourceDescriptor = { extensionId: 'inbox', sourceId: 'ar
   filterSchema: { type: 'object', required: ['folder'], additionalProperties: false, properties: { folder: { type: 'string', title: 'Folder', minLength: 1 }, unread: { type: 'boolean', title: 'Unread only' }, priority: { type: 'integer', minimum: 1, title: 'Minimum priority' } } } };
 const watch = (): Followup => ({ id: 'watch', revision: 4, generation: 1, name: 'Customer replies', owner: { kind: 'bot', bot_id: 'bot' }, thread_id: 'task', branch_id: 'branch', source_run_id: null,
   trigger: { kind: 'plugin_event', source: { extensionId: 'inbox', sourceId: 'arrived', connectionId: 'work', accountId: 'generation-1' }, filter: { folder: 'support' } }, timing: { kind: 'passive' }, repeat: 'each', state: 'active', pending_events: 2, pending_occurrences: 0, next_delivery_at_ms: null, source_status: null,
-  actor: { kind: 'user' }, sources: [], has_instruction: true, registered_at_ms: 1, goal_id: null, occurrence: null, observation: null, exhausted: false, wait: { id: 'wait', kind: 'plugin_event', after_cursor: 0, trigger_cursor: null, state: 'waiting' } });
+  lifecycle: { state: 'active' }, actor: { kind: 'user' }, sources: [], has_instruction: true, registered_at_ms: 1, goal_id: null, occurrence: null, observation: null, exhausted: false, wait: { id: 'wait', kind: 'plugin_event', after_cursor: 0, trigger_cursor: null, state: 'waiting' } });
 const thread = (id: string, branch: string, extra = {}): ThreadSummary => ({ thread_id: id, title: id, branches: [{ branch_id: branch }], bot_id: null, ...extra } as ThreadSummary);
 const gate = <T,>() => { let resolve!: (value: T) => void; const promise = new Promise<T>(done => { resolve = done; }); return { resolve, promise }; };
 let root: Root, container: HTMLElement, props: React.ComponentProps<typeof ThreadEventArrangements>;
@@ -105,7 +105,7 @@ it('preserves an edit basis and draft across status refresh, search hiding and i
 it('uses owner management authorization for pause, resume, process, cancel and explicitly confirmed discard', async () => {
   await render({ followups: [watch()], focusId: 'watch' }); await click('Pause watch'); await click('Process now'); await click('Continue from now'); expect(backlog).toHaveBeenCalledTimes(1); await click('Keep backlog');
   await click('Continue from now'); await click('Discard backlog and continue from now'); await click('Cancel watch');
-  await render({ followups: [{ ...watch(), state: 'paused', revision: 5 }] }); await click('Resume watch');
+  await render({ followups: [{ ...watch(), state: 'paused', lifecycle: { state: 'paused' }, revision: 5 }] }); await click('Resume watch');
   expect(control.mock.calls.map(([request]) => request)).toEqual(['pause', 'cancel', 'resume'].map((action, index) => ({ ...identity, followupId: 'watch', expectedRevision: index === 2 ? 5 : 4, action })));
   expect(backlog.mock.calls.map(([request]) => request.action)).toEqual(['process_now', 'discard']); expect(backlog.mock.calls.every(([request]) => request.threadId === identity.threadId)).toBe(true);
 });

@@ -200,6 +200,76 @@ pub(super) fn initialize(db: &Connection) -> Result<()> {
         CREATE TABLE model_bound_targets(operation_id TEXT NOT NULL,purpose TEXT NOT NULL,original TEXT NOT NULL,target TEXT NOT NULL,PRIMARY KEY(operation_id,purpose));
         CREATE TABLE model_execution_aliases(kind TEXT NOT NULL,identity TEXT NOT NULL,owner_kind TEXT NOT NULL,owner_id TEXT NOT NULL,sequence INTEGER NOT NULL,PRIMARY KEY(kind,identity));")?;
     db.execute("INSERT INTO model_reference_space VALUES(1,?1)", [id()])?;
+    initialize_conversation_scopes(db)?;
+    Ok(())
+}
+pub(super) fn initialize_conversation_scopes(db: &Connection) -> Result<()> {
+    db.execute_batch("CREATE TABLE model_reference_conversations(
+        reference_id INTEGER NOT NULL REFERENCES model_references(id) ON DELETE CASCADE,
+        conversation_id TEXT NOT NULL, PRIMARY KEY(reference_id,conversation_id)
+    )")?;
+    Ok(())
+}
+
+/// Resolve the durable recipient identity at publication. The holder may expire
+/// independently of the conversation that received the reference.
+const HOLDER_CONVERSATIONS: &str = "
+    SELECT h.reference_id,coalesce(
+        t.id, json_extract(r.body,'$.thread_id'), json_extract(orun.body,'$.thread_id'),
+        entry.thread_id, queue.thread_id, json_extract(d.body,'$.child_thread_id'), e.conversation_id
+    ) AS conversation_id
+    FROM model_reference_holders h
+    LEFT JOIN threads t ON t.id=h.holder
+    LEFT JOIN runs r ON r.id=h.holder
+    LEFT JOIN operations o ON o.id=h.holder LEFT JOIN runs orun ON orun.id=o.run_id
+    LEFT JOIN history entry ON entry.id=h.holder
+    LEFT JOIN input_queue i ON i.id=h.holder LEFT JOIN branches queue ON queue.id=i.branch_id
+    LEFT JOIN delegated_executions d ON d.id=h.holder
+    LEFT JOIN external_turns e ON e.id=h.holder";
+
+pub(super) fn upgrade_conversation_scopes(db: &Connection) -> Result<()> {
+    initialize_conversation_scopes(db)?;
+    db.execute_batch(&format!("INSERT OR IGNORE INTO model_reference_conversations
+        SELECT reference_id,conversation_id FROM ({HOLDER_CONVERSATIONS}) WHERE conversation_id IS NOT NULL;
+        INSERT OR IGNORE INTO model_reference_conversations
+        SELECT r.id,d.thread_id FROM attachment_deliveries d, json_each(d.body,'$.attachments') a
+        JOIN model_references r ON r.id=CAST(substr(json_extract(a.value,'$.modelRef'),6) AS INTEGER)
+        WHERE r.kind='file' AND r.owner='attachment' AND json_extract(a.value,'$.modelRef')='file:'||r.id
+          AND json_extract(a.value,'$.ref')=json_extract(r.target,'$.reference');
+        UPDATE model_references SET owner=substr(owner,1,instr(owner,':')-1)||':'||id
+        WHERE kind='obs' AND (owner LIKE 'work-location:%' OR owner LIKE 'work-location-device:%');
+        UPDATE model_references SET target=json_set(target,'$.organizationScope',substr(owner,14)), owner='organization'
+        WHERE kind='container' AND owner LIKE 'organization:%';"))?;
+    Ok(())
+}
+
+fn publish_conversation_scope(db: &Connection, reference_id: i64, holder: &str) -> Result<()> {
+    db.prepare_cached(&format!("INSERT OR IGNORE INTO model_reference_conversations
+        SELECT reference_id,conversation_id FROM ({HOLDER_CONVERSATIONS} WHERE h.reference_id=?1 AND h.holder=?2)
+        WHERE conversation_id IS NOT NULL"))?.execute(params![reference_id,holder])?;
+    Ok(())
+}
+
+pub(super) fn publish_holder_scope(db: &Connection, holder: &str, conversation: &str) -> Result<()> {
+    db.prepare_cached("INSERT OR IGNORE INTO model_reference_conversations
+        SELECT reference_id,?2 FROM model_reference_holders WHERE holder=?1")?
+        .execute(params![holder,conversation])?;
+    Ok(())
+}
+
+pub(super) fn publish_attachment_scope(db: &Connection, reference: &str, original: &str, holder: &str, conversation: &str) -> Result<()> {
+    let (kind, number) = parse(reference)?;
+    if kind != ReferenceKind::File {
+        return Err(RuntimeError::Invalid("Published attachment requires a file reference".into()));
+    }
+    let number = sql_number(number)?;
+    db.prepare_cached("INSERT OR IGNORE INTO model_reference_holders
+        SELECT id,?3 FROM model_references WHERE id=?1 AND kind='file' AND owner='attachment'
+          AND json_extract(target,'$.reference')=?2")?
+        .execute(params![number,original,holder])?;
+    db.prepare_cached("INSERT OR IGNORE INTO model_reference_conversations
+        SELECT reference_id,?3 FROM model_reference_holders WHERE reference_id=?1 AND holder=?2")?
+        .execute(params![number,holder,conversation])?;
     Ok(())
 }
 pub(super) fn check_format(db: &Connection) -> Result<()> {
@@ -571,6 +641,7 @@ impl Catalog {
             "INSERT OR IGNORE INTO model_reference_holders VALUES(?1,?2)",
             params![sql_number(number)?, holder],
         )?;
+        publish_conversation_scope(&tx, sql_number(number)?, holder)?;
         tx.commit()?;
         Ok(format!("{}:{number}", kind.prefix()))
     }
@@ -657,34 +728,23 @@ impl Catalog {
             target: serde_json::from_str(&target)?,
         })
     }
-    pub fn holds_model_reference(&self, reference: &str, holder: &str) -> Result<bool> {
-        let (kind, number) = parse(reference)?;
-        Ok(self.db.query_row(
-            "SELECT EXISTS(SELECT 1 FROM model_reference_holders h JOIN model_references r ON r.id=h.reference_id WHERE r.id=?1 AND r.kind=?2 AND h.holder=?3)",
-            params![sql_number(number)?, kind.prefix(), holder], |row| row.get(0),
-        )?)
-    }
-    /// The reference must have reached this Run or a file observation in its conversation.
+    /// Resolve a model argument only in the conversation that received it.
     pub fn resolve_model_reference_for_run(&self, kind: ReferenceKind, reference: &str, run_id: &str) -> Result<ModelReference> {
-        let run = self.run(run_id)?;
-        if !self.holds_model_reference(reference,run_id)? &&
-            (kind != ReferenceKind::File || !self.thread_observed_file(reference,&run.thread_id)?) {
-            return Err(RuntimeError::Conflict("This conversation has not observed that reference".into()));
-        }
-        self.resolve_model_reference(kind,reference)
+        let thread: String = self.db.prepare_cached("SELECT b.thread_id FROM runs r JOIN branches b ON b.id=r.branch_id WHERE r.id=?1")?
+            .query_row([run_id], |row| row.get(0)).optional()?
+            .ok_or_else(|| RuntimeError::NotFound(run_id.into()))?;
+        self.resolve_model_reference_for_thread(kind,reference,&thread)
     }
 
-    fn thread_observed_file(&self, reference: &str, thread: &str) -> Result<bool> {
-        let (kind, number) = parse(reference)?;
-        if kind != ReferenceKind::File { return Ok(false); }
-        Ok(self.db.query_row(
-            "SELECT EXISTS(SELECT 1 FROM model_reference_holders h JOIN model_references r ON r.id=h.reference_id
-              WHERE r.id=?1 AND r.kind='file' AND (
-                EXISTS(SELECT 1 FROM runs run JOIN branches b ON b.id=run.branch_id WHERE run.id=h.holder AND b.thread_id=?2) OR
-                EXISTS(SELECT 1 FROM operations o JOIN runs run ON run.id=o.run_id JOIN branches b ON b.id=run.branch_id
-                  WHERE o.id=h.holder AND b.thread_id=?2)))",
-            params![sql_number(number)?, thread], |row| row.get(0),
-        )?)
+    pub fn resolve_model_reference_for_thread(&self, kind: ReferenceKind, reference: &str, thread: &str) -> Result<ModelReference> {
+        let selected = self.resolve_model_reference(kind, reference)?;
+        let (_, number) = parse(reference)?;
+        let own: bool = self.db.prepare_cached("SELECT EXISTS(SELECT 1 FROM model_reference_conversations
+            WHERE reference_id=?1 AND conversation_id=?2)")?.query_row(params![sql_number(number)?,thread], |r|r.get(0))?;
+        if !own {
+            return Err(RuntimeError::Conflict("This reference belongs to a different conversation. Use a reference selected in this conversation.".into()));
+        }
+        Ok(selected)
     }
     pub fn retain_model_reference(&mut self, reference: &str, holder: &str) -> Result<()> {
         let (kind, number) = parse(reference)?;
@@ -698,6 +758,12 @@ impl Catalog {
         )?;
         Ok(())
     }
+    pub fn expose_model_reference(&mut self, reference: &str, recipient: &str) -> Result<()> {
+        self.retain_model_reference(reference, recipient)?;
+        let (_, number) = parse(reference)?;
+        publish_conversation_scope(&self.db, sql_number(number)?, recipient)
+    }
+
     /// Same-Catalog delivery retains the original mapping. Foreign objects must first
     /// be localized by their typed attachment/material owner; opaque IDs (especially
     /// resource_owner=Local) cannot be safely copied into this Catalog's namespace.
@@ -713,7 +779,7 @@ impl Catalog {
                     "Reference identity differs from its original object".into(),
                 ));
             }
-            self.retain_model_reference(&source.reference, holder)?;
+            self.expose_model_reference(&source.reference, holder)?;
             return Ok(source.reference.clone());
         }
         Err(RuntimeError::Invalid("This reference belongs to another Catalog. Transfer the original resource through its attachment or material owner before registering a local reference".into()))

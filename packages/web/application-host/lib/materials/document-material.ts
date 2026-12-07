@@ -58,7 +58,9 @@ export async function readDocumentMaterial(reader: DocumentReader, request: Docu
   context.signal?.throwIfAborted();
   if (!input.source.subarray(0, 1024).includes(Buffer.from("%PDF-"))) {
     return await alternate?.(request, context, input)
-      ?? { status: "failed", url: input.sourceUrl, reason: "This document format is unsupported by the available readers" };
+      ?? { status: "failed", url: input.sourceUrl, reason: /\.(?:md|markdown|txt|log|csv|tsv|json|jsonl|yaml|yml|toml|ini|xml|html|rst|adoc)(?:[?#].*)?$/i.test(input.title ?? (localPath || input.sourceUrl))
+        ? "Use file_read to read this plain-text file."
+        : "This document format is unsupported by the available readers" };
   }
   const { ref: _ref, path: _path, artifact: _artifact, ...readRequest } = request;
   return reader.ingest(input, context, readRequest);

@@ -522,28 +522,6 @@ pub(super) fn execute(
                 .map_err(|error| KernelError::Operation(error.to_string()))?;
             Ok(serde_json::to_value(read.load().map_err(domain)?)?)
         }
-        "runtime.input.inspect" => {
-            let p: InputHandleParams = serde_json::from_value(params)?;
-            let read = catalog
-                .lock()
-                .map_err(|_| KernelError::Storage("catalog owner failed".into()))?
-                .capture_queued_input(&p.input_id)
-                .map_err(domain)?;
-            Ok(serde_json::to_value(read.load().map_err(domain)?)?)
-        }
-        "runtime.input.list" => {
-            let p: HistoryParams = serde_json::from_value(params)?;
-            let reads = catalog
-                .lock()
-                .map_err(|_| KernelError::Storage("catalog owner failed".into()))?
-                .capture_queued_inputs(&p.branch_id)
-                .map_err(domain)?;
-            let inputs = reads
-                .into_iter()
-                .map(|read| read.load().map_err(domain))
-                .collect::<Result<Vec<_>, _>>()?;
-            Ok(serde_json::to_value(inputs)?)
-        }
         _ => Err(KernelError::Protocol("unknown input command".into())),
     }
 }

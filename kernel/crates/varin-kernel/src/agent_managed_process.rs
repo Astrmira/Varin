@@ -1,9 +1,11 @@
 //! Trusted Host script domain commands. The original Operation and Storage process own
 //! their facts; no script registry, grant issuer or secondary receipt journal lives here.
 use super::*;
-use varin_runtime::catalog::managed_process::{ManagedProcessKind, require_process};
-use varin_runtime::execution::{CancellationToken, ToolExecutionContext};
-use varin_runtime::{Effect, ExecutorOwner, ExternalReceipt, Outcome};
+use varin_runtime::catalog::managed_process::{
+    ManagedProcessKind, SCRIPT_ENVIRONMENT_LIMIT, ScriptEnvironmentSlot, require_process,
+};
+use varin_runtime::execution::{CancellationToken, ExecutionError, ToolExecutionContext};
+use varin_runtime::{Effect, ExecutorOwner, ExternalReceipt, Outcome, RuntimeError};
 
 const DORMANT_SCRIPT_CONFIGURATION: &str = "deferred-local-script-v1";
 pub(crate) fn dormant_script_tool(tool: &varin_runtime::execution::ToolSchema) -> bool {
@@ -118,7 +120,7 @@ pub(super) fn execute(
                         .into(),
                 ));
             }
-            let op = {
+            let binding = {
                 let mut db = lock()?;
                 db.validate_tool_invocation(&invocation, true)
                     .map_err(domain)?;
@@ -140,9 +142,15 @@ pub(super) fn execute(
                     db.bind_deferred_script_environment(&context, p.node, source)
                 } else {
                     db.bind_managed_process(&context, ManagedProcessKind::ScriptEnvironment { node: p.node })
-                }.map_err(domain)?
+                }
             };
-            read_operation(op)
+            match binding {
+                Ok(op) => read_operation(op),
+                Err(RuntimeError::ScriptEnvironmentLimit(slots)) => {
+                    reject_script_open(&catalog, &p.operation_id, slots)
+                }
+                Err(error) => Err(domain(error)),
+            }
         }
         "runtime.managed_process.cell" => {
             let p: ManagedProcessCellParams = serde_json::from_value(params)?;
@@ -157,10 +165,10 @@ pub(super) fn execute(
             if op.executor.as_deref() != Some(if p.closing { "script_close" } else { "script_run" }) {
                 return Err(KernelError::Authorization("Script cell operation kind differs from its original call".into()));
             }
-            let original = read.load().map_err(domain)?;
-            let selected = original.intent["call"]["arguments"]["environmentId"].as_str()
+            let arguments = read.load_tool_arguments().map_err(domain)?;
+            let selected = arguments["environmentId"].as_str()
                 .ok_or_else(|| KernelError::Authorization("Original script environment is missing".into()))?;
-            let resolved = lock()?.resolve_managed_process_reference(selected).map_err(domain)?;
+            let resolved = lock()?.resolve_process_reference_for_run(selected, &context.run_id).map_err(domain)?;
             if resolved != p.environment_id {
                 return Err(KernelError::Authorization(
                     "Cell environment differs from its original arguments".into(),
@@ -229,10 +237,12 @@ pub(super) fn execute(
             let physical_epoch = process["kernelEpoch"]
                 .as_str()
                 .ok_or_else(|| KernelError::Protocol("Process epoch missing".into()))?;
-            lock()?
-                .confirm_process_epoch(&op.id, physical_epoch)
-                .map_err(domain)?;
             let tree_stopped = process["writerActive"] == false && process["treeConfirmed"] == true;
+            if tree_stopped {
+                lock()?.confirm_script_tree_stopped(&op.id, physical_epoch).map_err(domain)?;
+            } else {
+                lock()?.confirm_process_epoch(&op.id, physical_epoch).map_err(domain)?;
+            }
             let stopped = tree_stopped && p.callbacks_stopped;
             // Unknown is the original uncertainty receipt. New physical evidence stays in
             // Storage until callback drain can refine it, rather than rewriting Unknown.
@@ -257,6 +267,34 @@ pub(super) fn execute(
         )),
     }
 }
+
+fn reject_script_open(
+    catalog: &Arc<Mutex<varin_runtime::Catalog>>,
+    holder: &str,
+    slots: Vec<ScriptEnvironmentSlot>,
+) -> Result<Value, KernelError> {
+    let reads = {
+        let mut db = catalog.lock().map_err(|_| KernelError::Storage("Catalog owner failed".into()))?;
+        slots.into_iter().map(|slot| {
+            let op = db.operation(&slot.operation_id).map_err(domain)?;
+            let reference = db.operation_model_reference(&op.id, holder).map_err(domain)?;
+            Ok((slot, reference, db.capture_operation_read(op)))
+        }).collect::<Result<Vec<_>, KernelError>>()?
+    };
+    let environments: Vec<_> = reads.into_iter().map(|(slot, reference, read)| {
+        let cwd = read.load_tool_arguments().ok().map(|arguments| {
+            let cwd = arguments["cwd"].as_str().unwrap_or_default().split(['/', '\\'])
+                .filter(|part| !part.is_empty() && *part != ".").collect::<Vec<_>>().join("/");
+            if cwd.is_empty() { ".".into() } else { cwd }
+        });
+        json!({"operationId":slot.operation_id,"environmentId":reference,"state":slot.state,"cwd":cwd})
+    }).collect();
+    let message = format!("This conversation branch has reached its limit of {SCRIPT_ENVIRONMENT_LIMIT} script environments. Use script_run with an open environment, or use script_close and open a new environment after the close succeeds.");
+    let error = ExecutionError::new("script_environment_limit", message)
+        .with_details(json!({"limit":SCRIPT_ENVIRONMENT_LIMIT, "environments":environments}));
+    Err(KernelError::Execution(error))
+}
+
 fn observe(
     catalog: &Arc<Mutex<varin_runtime::Catalog>>,
     resources: &crate::tools::KernelResourceClient,

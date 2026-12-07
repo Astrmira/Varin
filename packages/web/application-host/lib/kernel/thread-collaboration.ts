@@ -105,6 +105,8 @@ export class ThreadCollaboration {
   private domainRecoveryNeeded = true;
   private domainRecovery: Promise<void> | undefined;
   private launchCursor: number | undefined;
+  private launchRecoveryComplete = false;
+  private launchRecovery: Promise<void> | undefined;
   constructor(private readonly owners: ThreadCollaborationOwners) {
     this.capturePhysical = createChildPhysicalCapture(owners.kernel, owners.storageAdapter, owners.sourceCaptureOwners);
     const runtime = owners.runtime;
@@ -115,7 +117,8 @@ export class ThreadCollaboration {
       this.suspended = true; this.epoch.abort();
       for (const task of this.tasks.values()) task.controller.abort();
       this.tasks.clear(); this.cleaningSources.clear(); this.recheckChildren.clear(); this.reachedSources.length = 0;
-      this.launchCursor = undefined; this.domainRecoveryNeeded = true;
+      this.launchCursor = undefined; this.launchRecoveryComplete = false; this.launchRecovery = undefined;
+      this.domainRecoveryNeeded = true;
     }), runtime.onReady(() => { this.resumeEpoch(); void this.recover(); })];
   }
   private resumeEpoch(): void {
@@ -214,6 +217,8 @@ export class ThreadCollaboration {
         // startup scan is in flight will still be picked up by event replay.
         const fromCursor = this.launchCursor ?? (await this.owners.runtime.status(epoch.signal)).eventCursor;
         epoch.signal.throwIfAborted();
+        this.launchCursor = fromCursor;
+        this.recoverSavedLaunches(epoch.signal);
         const discoverPending = this.discoverPending;
         this.discoverPending = false;
         const reached = this.reachedSources.splice(0);
@@ -270,7 +275,10 @@ export class ThreadCollaboration {
     signal.throwIfAborted();
     if (all || dispatches.size || gates.size || reached.length) {
       let unaccepted: UnacceptedChildDependencies[] = [];
-      try { unaccepted = await runtime.unacceptedChildDependencies(signal, all || gates.size || reached.length ? undefined : [...dispatches]); }
+      try {
+        unaccepted = await runtime.unacceptedChildDependencies(signal, all || gates.size || reached.length ? undefined : [...dispatches],
+          failure => onError(failure.id, new Error(failure.message), 'Read original child dependencies'));
+      }
       catch (error) { onError(undefined, error, 'Discover unaccepted child dependencies'); }
       signal.throwIfAborted();
       for (const source of unaccepted) {
@@ -279,7 +287,6 @@ export class ThreadCollaboration {
         const matches = all || dispatches.has(id) || hasSource(id, [source.source_pin?.source.resource_owner, ...mcpSourceOwners(source.mcp_binding)]);
         if (!matches && (!canExecuteThread || !gates.size)) continue;
         try {
-          if (canExecuteThread && !await canExecuteThread(source.parent_thread_id, matches ? undefined : gates)) continue;
           signal.throwIfAborted();
           const cleanup = this.releaseUnacceptedSource(source, signal).catch(error => {
             onError(id, error, 'Release unaccepted child dependencies');
@@ -297,9 +304,16 @@ export class ThreadCollaboration {
     if (!wholeQueue && !executionIds.size && !branchIds.size) return;
     let executions: DelegatedExecution[];
     try {
-      executions = await runtime.childExecutions(undefined, signal, {
-        pendingOnly: true, ...(wholeQueue ? {} : { executionIds: [...executionIds], branchIds: [...branchIds] }),
-      });
+      const recovery = await runtime.pendingChildExecutions(signal, wholeQueue ? undefined : { executionIds: [...executionIds], branchIds: [...branchIds] });
+      executions = recovery.items;
+      for (const rejected of recovery.failures) {
+        const error = new Error(rejected.message);
+        onError(rejected.id, error, 'Read pending child execution');
+        if (!rejected.deterministic) continue;
+        const { code, detail, failure } = preparationFailure(error, 'Read pending child execution');
+        void runtime.failChild(rejected.id, code, detail, signal, failure).catch(cause =>
+          onError(rejected.id, cause, 'Record child preparation failure'));
+      }
     }
     catch (error) { onError(undefined, error, 'Discover pending child executions'); return; }
     signal.throwIfAborted();
@@ -311,7 +325,7 @@ export class ThreadCollaboration {
       const matches = all || changed || recheck.has(id) || reached.length > 0 && hasSource(id, childSourceOwners(child));
       if (!matches && (!canExecuteThread || !gates.size)) continue;
       try {
-        if (canExecuteThread && !await canExecuteThread(child.child_thread_id, matches ? undefined : gates)) continue;
+        if (!child.report && !child.cancel_requested && canExecuteThread && !await canExecuteThread(child.child_thread_id, matches ? undefined : gates)) continue;
         signal.throwIfAborted();
       } catch (error) { onError(id, error, 'Check child execution gate'); continue; }
       const active = this.tasks.get(id);
@@ -349,16 +363,9 @@ export class ThreadCollaboration {
   }
   private async discoverLaunches(signal: AbortSignal, fromCursor: number, changes: RuntimeEvent[]): Promise<void> {
     const { runtime } = this.owners;
-    if (this.launchCursor === undefined) {
-      // The cursor predates the pending scan, so changes committed while it was reading are replayed.
-      await this.owners.recoverLaunches(signal);
-      await this.owners.recoverCheckpoints?.(signal);
-      signal.throwIfAborted();
-      this.launchCursor = fromCursor;
-    }
     let events;
     do {
-      events = await runtime.events(this.launchCursor, 256, signal);
+      events = await runtime.events(this.launchCursor ?? fromCursor, 256, signal);
       signal.throwIfAborted();
       if (events.some(event => event.kind.startsWith('followup.') || ['bot.matter.updated', 'bot.work_queued', 'child.accepted', 'child.report_ready', 'ingress.run_ready', 'ingress.preparation_hold', 'run.changed', 'thread.deleted'].includes(event.kind)
         || event.kind === 'execution.committed' && (event.data as { kind?: string })?.kind === 'state_changed')) this.owners.onWorkChanged?.();
@@ -383,6 +390,20 @@ export class ThreadCollaboration {
         this.launchCursor = event.cursor;
       }
     } while (events.length === 256);
+  }
+  private recoverSavedLaunches(signal: AbortSignal): void {
+    if (this.launchRecoveryComplete || this.launchRecovery || signal.aborted) return;
+    const recovery = (async () => {
+      try {
+        await this.owners.recoverLaunches(signal);
+        await this.owners.recoverCheckpoints?.(signal);
+        if (!signal.aborted) this.launchRecoveryComplete = true;
+      } catch (error) {
+        if (!signal.aborted) this.owners.onError(undefined, error, 'Recover saved launches');
+      }
+    })();
+    this.launchRecovery = recovery;
+    void recovery.finally(() => { if (this.launchRecovery === recovery) this.launchRecovery = undefined; });
   }
   private async releaseUnacceptedSource(dependencies: import('./protocol.generated.js').UnacceptedChildDependencies,
     signal: AbortSignal): Promise<void> {

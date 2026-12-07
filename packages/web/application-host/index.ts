@@ -1694,7 +1694,11 @@ async function startHost(
       dataDir: VARIN_DATA_DIR, hostId,
       deleteAgentScope: async bot => {
         const scope = await agentRuntime.botScope(bot.id);
-        for (const thread of scope.threads) await agentRuntime.cancelTree({ kind: 'thread', thread_id: thread.thread_id });
+        for (const thread of scope.threads) {
+          if (thread.deleted_at_ms != null || !['bot_session', 'bot_group', 'memory'].includes(thread.kind)) continue;
+          await agentRuntime.deleteThread({ threadId: thread.thread_id, expectedRevision: thread.revision,
+            key: `bot-delete:${bot.id}:${thread.thread_id}:${thread.revision}` });
+        }
         await collaboration.releaseCancelledThreads(new Set(scope.threads.map(thread => thread.thread_id)));
         for (const run of scope.runs) await agentRuntime.retireSourceGrants(run.runId);
         const gate = await botService.executionGate(bot.id);
@@ -2350,7 +2354,7 @@ async function startHost(
         if (!thread.bot_id || thread.parent_thread_id) return null;
         const bot = await botService.get(thread.bot_id);
         if (!bot) throw new Error('Bot profile is unavailable');
-        return { id: bot.id, name: bot.name, instructions: bot.instructions, revision: (await botService.executionGate(bot.id)).profileRevision };
+        return { id: bot.id, name: bot.name, instructions: bot.instructions, revision: (await botService.executionGate(bot.id)).profileRevision, group: thread.kind === 'bot_group' };
       },
       botLineageForThread: async threadId => {
         const thread = await agentRuntime.thread(threadId);

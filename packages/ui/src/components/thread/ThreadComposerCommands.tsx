@@ -31,7 +31,8 @@ export function useThreadComposerCommands({ api, identity, snapshot, sourcePath,
   const verify = () => { if (host !== getRuntimeEndpointGeneration()) throw new Error(t('composer.scope.changed')); };
   const updateTree = async (kind: 'archive' | 'delete') => {
     verify(); const store = useThreadStore.getState();
-    const results = await Promise.allSettled(threadSubtreeIds(store.threads, target.threadId).map(id => kind === 'delete' ? store.deleteThread(id) : store.updateThread(id, { archived: !thread?.archived })));
+    if (kind === 'delete') return store.deleteThread(target.threadId);
+    const results = await Promise.allSettled(threadSubtreeIds(store.threads, target.threadId).map(id => store.updateThread(id, { archived: !thread?.archived })));
     const failed = results.find(result => result.status === 'rejected'); if (failed?.status === 'rejected') throw failed.reason;
   };
   const count = threadSubtreeIds(useThreadStore.getState().threads, target.threadId).length - 1;

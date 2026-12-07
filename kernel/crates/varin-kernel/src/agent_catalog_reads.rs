@@ -7,7 +7,10 @@ use varin_runtime::catalog::context_observations::{
     ContextObservationReceiptLookup, ContextObservationSnapshot, ContextObservationSources,
 };
 use varin_runtime::catalog::knowledge_inference::KnowledgeInferenceReadParams;
+use varin_runtime::catalog::launch_content::LaunchRead;
+use varin_runtime::catalog::launches::LaunchIntent;
 use varin_runtime::catalog::model_text::ModelTextReadParams;
+use varin_runtime::RuntimeError;
 
 impl From<varin_runtime::RuntimeError> for KernelError {
     fn from(error: varin_runtime::RuntimeError) -> Self {
@@ -72,18 +75,7 @@ impl ReadPool {
                             .unwrap_or_else(|| json!({}));
                         let started = super::runtime_perf_start();
                         let queue_micros = enqueued.map(|time| time.elapsed().as_micros());
-                        let result = (|| {
-                            if cancelled.load(Ordering::Acquire) {
-                                return Err(KernelError::Cancelled);
-                            }
-                            let value = catalog.read_snapshot(|catalog| {
-                                dispatch_read(catalog, &runtime, &method, params, &cancelled)
-                            })?;
-                            if cancelled.load(Ordering::Acquire) {
-                                return Err(KernelError::Cancelled);
-                            }
-                            Ok(value)
-                        })();
+                        let result = read_snapshot(&mut catalog, &runtime, &method, params, &cancelled);
                         super::runtime_perf_record("read", &method, started, queue_micros, Some(0));
                         let response = match result {
                             Ok(value) => response_ok(&id, value),
@@ -155,6 +147,81 @@ fn live_runtime(
     runtime
         .upgrade()
         .ok_or_else(|| KernelError::Storage("Catalog owner stopped".into()))
+}
+
+fn live_launch(runtime: &RunSupervisor, mut launch: LaunchIntent) -> Result<LaunchIntent, KernelError> {
+    launch.startable &= runtime.start_available(&launch.run_id)
+        .map_err(|error| KernelError::Operation(error.to_string()))?;
+    Ok(launch)
+}
+
+pub(super) fn launch_inspection(
+    runtime: &RunSupervisor,
+    read: Option<LaunchRead>,
+) -> Result<Value, KernelError> {
+    Ok(serde_json::to_value(read.map(|read| live_launch(runtime, read.load()?)).transpose()?)?)
+}
+
+pub(super) fn launch_recovery(
+    runtime: &RunSupervisor,
+    reads: Vec<(String, Result<LaunchRead, RuntimeError>)>,
+) -> Value {
+    Value::Array(reads.into_iter().filter_map(|(run_id, read)| {
+        let failure = |error: KernelError, deterministic: bool| {
+            json!({"kind":"failure","runId":run_id,"code":crate::error::error_code(&error),
+                "message":error.to_string(),"deterministic":deterministic})
+        };
+        Some(match read.and_then(LaunchRead::load) {
+            Ok(launch) if !launch.startable || !launch.requires_rebind || launch.preparation_failure.is_some() => return None,
+            Ok(launch) => match live_launch(runtime, launch) {
+                Ok(launch) if launch.startable => json!({"kind":"launch","launch":launch}),
+                Ok(_) => return None,
+                Err(error) => failure(error, false),
+            },
+            Err(error) => {
+                let deterministic = is_deterministic_recovery_error(&error);
+                failure(domain(error), deterministic)
+            }
+        })
+    }).collect())
+}
+
+pub(super) fn read_snapshot(
+    catalog: &mut Catalog,
+    runtime: &std::sync::Weak<RunSupervisor>,
+    method: &str,
+    params: Value,
+    cancelled: &Arc<AtomicBool>,
+) -> Result<Value, KernelError> {
+    if cancelled.load(Ordering::Acquire) {
+        return Err(KernelError::Cancelled);
+    }
+    let value = catalog.read_snapshot(|view| dispatch_read(view, runtime, method, params, cancelled))?;
+    if cancelled.load(Ordering::Acquire) {
+        return Err(KernelError::Cancelled);
+    }
+    Ok(value)
+}
+
+fn recovery_rows<T: serde::Serialize>(rows: Vec<(String, Result<T, varin_runtime::RuntimeError>)>) -> Value {
+    let mut items = Vec::new();
+    let mut failures = Vec::new();
+    for (id, row) in rows {
+        match row {
+            Ok(value) => items.push(value),
+            Err(error) => {
+                let deterministic = is_deterministic_recovery_error(&error);
+                failures.push(json!({"id":id,"message":error.to_string(),"deterministic":deterministic}));
+            }
+        }
+    }
+    json!({"items":items,"failures":failures})
+}
+
+fn is_deterministic_recovery_error(error: &varin_runtime::RuntimeError) -> bool {
+    use varin_runtime::RuntimeError;
+    matches!(error, RuntimeError::Json(_) | RuntimeError::Invalid(_) | RuntimeError::NotFound(_) | RuntimeError::IdentityUnavailable(_))
+        || matches!(error, RuntimeError::Io(io) if io.kind() == std::io::ErrorKind::NotFound)
 }
 
 fn dispatch_read(
@@ -401,34 +468,11 @@ fn dispatch_read(
         }
         "runtime.launch.inspect" => {
             let p: RunParams = serde_json::from_value(params)?;
-            let mut launch = catalog
-                .capture_launch(&p.run_id)
-                .map_err(domain)?
-                .map(|read| read.load())
-                .transpose()
-                .map_err(domain)?;
-            if let Some(launch) = &mut launch {
-                launch.startable &= live_runtime(runtime)?
-                    .start_available(&p.run_id)
-                    .map_err(|e| KernelError::Operation(e.to_string()))?;
-            }
-            Ok(serde_json::to_value(launch)?)
+            launch_inspection(&*live_runtime(runtime)?, catalog.capture_launch(&p.run_id)?)
         }
         "runtime.launch.list" => {
             let _: KernelEmptyParams = serde_json::from_value(params)?;
-            let mut launches = catalog
-                .capture_pending_launches()
-                .map_err(domain)?
-                .into_iter()
-                .map(|read| read.load())
-                .collect::<Result<Vec<_>, _>>()
-                .map_err(domain)?;
-            for launch in &mut launches {
-                launch.startable &= live_runtime(runtime)?
-                    .start_available(&launch.run_id)
-                    .map_err(|e| KernelError::Operation(e.to_string()))?;
-            }
-            Ok(serde_json::to_value(launches)?)
+            Ok(launch_recovery(&*live_runtime(runtime)?, catalog.capture_pending_launches(true)?))
         }
         "runtime.history.page" => {
             let p: HistoryPageParams = serde_json::from_value(params)?;
@@ -663,8 +707,8 @@ fn dispatch_read(
         }
         "runtime.model_reference.resolve" => {
             let p: ModelReferenceResolveParams = serde_json::from_value(params)?;
-            let reference = match &p.holder_run_id {
-                Some(holder) => catalog.resolve_model_reference_for_run(p.kind, &p.reference, holder),
+            let reference = match &p.run_id {
+                Some(run_id) => catalog.resolve_model_reference_for_run(p.kind, &p.reference, run_id),
                 None => catalog.resolve_model_reference(p.kind, &p.reference),
             };
             Ok(serde_json::to_value(reference.map_err(domain)?)?)
@@ -741,22 +785,20 @@ fn dispatch_read(
         }
         "runtime.child.dependencies.pending" => {
             let p: ChildRecoveryOperationsParams = serde_json::from_value(params)?;
-            Ok(serde_json::to_value(
-                catalog
-                    .capture_selected_unaccepted_child_dependencies(p.operation_ids.as_deref())
-                    .map_err(domain)?
-                    .load()
-                    .map_err(domain)?,
-            )?)
+            Ok(recovery_rows(catalog
+                .capture_selected_unaccepted_child_dependencies(p.operation_ids.as_deref())
+                .map_err(domain)?.load_rows()))
         }
         "runtime.child.execution.list" => {
             let p: ChildExecutionListParams = serde_json::from_value(params)?;
+            if p.pending_only.unwrap_or(false) {
+                let rows = catalog.pending_delegated_rows(p.execution_ids.as_deref(), p.branch_ids.as_deref()).map_err(domain)?;
+                return Ok(recovery_rows(rows.into_iter().map(|(id, row)| {
+                    (id, row.and_then(|execution| catalog.capture_delegated_execution(execution)?.load()))
+                }).collect()));
+            }
             Ok(serde_json::to_value(
-                (if p.pending_only.unwrap_or(false) {
-                    catalog.pending_delegated_executions(p.execution_ids.as_deref(), p.branch_ids.as_deref())
-                } else {
-                    catalog.delegated_executions(p.child_operation_id.as_deref())
-                })
+                catalog.delegated_executions(p.child_operation_id.as_deref())
                     .map_err(domain)?
                     .into_iter()
                     .map(|execution| catalog.capture_delegated_execution(execution)?.load())

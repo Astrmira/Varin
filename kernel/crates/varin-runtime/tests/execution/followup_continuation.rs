@@ -358,6 +358,7 @@ fn stopped_process_enters_the_active_original_run_once_and_survives_reopen() {
     let mut f = f.reopen();
     assert!(f.reconcile().is_empty());
     let before = f.db.followup("authorization").unwrap();
+    assert_eq!(before.lifecycle, FollowupLifecycle::Ended { reason: FollowupEndReason::Delivered });
     assert_eq!(
         before.occurrence.as_ref().unwrap().state,
         OccurrenceState::Completed

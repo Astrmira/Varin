@@ -1406,7 +1406,7 @@ fn followup_reference_pages_replay_the_original_query_and_keep_literal_registrat
             "arguments":{"action":"occurrences","followupId":admitted.followup.id,"after":after}}),&f.run.id).unwrap();
         let occurrence_ref=db.register_model_reference(ReferenceKind::Observation,"catalog-followup",&json!({"followupId":admitted.followup.id,"occurrenceId":page.occurrences[0].id}),&f.run.id).unwrap();
         let mut wrong:FollowupToolInput=serde_json::from_value(json!({"action":"occurrence","followupId":"another-followup","occurrenceId":occurrence_ref})).unwrap();
-        assert!(db.resolve_followup_tool_input(&mut wrong).is_err());
+        assert!(db.resolve_followup_tool_input(&mut wrong, &f.run.id).is_err());
         (followup_ref,next_ref,page.occurrences.into_iter().map(|v|v.id).collect::<Vec<_>>(),next.occurrences.into_iter().map(|v|v.id).collect::<Vec<_>>(),operation_ref)
     };
     let inputs=[json!({"action":"occurrences","followupId":followup_ref}),json!({"action":"read","ref":next_ref}),
@@ -1432,7 +1432,7 @@ fn followup_reference_pages_replay_the_original_query_and_keep_literal_registrat
     drop(db);drop(owner);
     let f=f.reopen();
     let mut selected:FollowupToolInput=serde_json::from_value(json!({"action":"read","ref":next_ref})).unwrap();
-    f.catalog().lock().unwrap().resolve_followup_tool_input(&mut selected).unwrap();
+    f.catalog().lock().unwrap().resolve_followup_tool_input(&mut selected, &f.run.id).unwrap();
     assert!(matches!(selected,FollowupToolInput::Occurrences{after:Some(_),..}));
     f.finish();
 }

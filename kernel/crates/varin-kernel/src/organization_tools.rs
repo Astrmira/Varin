@@ -247,16 +247,14 @@ fn reference(
     db: &Catalog,
     principal: Option<&str>,
     value: &str,
+    run_id: &str,
 ) -> Result<OrganizationObject, ExecutionError> {
     if value.starts_with("container:") {
         let selected = db
-            .resolve_model_reference(ReferenceKind::Container, value)
+            .resolve_model_reference_for_run(ReferenceKind::Container, value, run_id)
             .map_err(error)?;
-        if selected.owner
-            != format!(
-                "organization:{}",
-                serde_json::to_string(&principal).map_err(error)?
-            )
+        if selected.owner != "organization"
+            || selected.target["organizationScope"] != json!(serde_json::to_string(&principal).map_err(error)?)
         {
             return Err(error("Container belongs to another organization"));
         }
@@ -284,16 +282,7 @@ fn container_ref(
     id: &str,
     holder: &str,
 ) -> Result<String, ExecutionError> {
-    db.register_model_reference(
-        ReferenceKind::Container,
-        &format!(
-            "organization:{}",
-            serde_json::to_string(&principal).map_err(error)?
-        ),
-        &json!({"containerId":id}),
-        holder,
-    )
-    .map_err(error)
+    db.organization_container_reference(principal, id, holder).map_err(error)
 }
 fn agent_ref(db: &Catalog, reference: &ConversationRef) -> Result<String, ExecutionError> {
     match reference {
@@ -487,8 +476,12 @@ impl Tools {
                 .container
                 .as_deref()
                 .map(|v| {
-                    db.resolve_organization_container(principal, v)
-                        .map(|c| c.id)
+                    if v.starts_with("container:") {
+                        let selected = db.resolve_model_reference_for_run(ReferenceKind::Container, v, &context.run_id)?;
+                        db.resolve_organization_container(principal, &selected.reference).map(|c| c.id)
+                    } else {
+                        db.resolve_organization_container(principal, v).map(|c| c.id)
+                    }
                 })
                 .transpose()
                 .map_err(error)?,
@@ -506,7 +499,7 @@ impl Tools {
         };
         if let Some(cursor) = input.cursor {
             let saved = db
-                .resolve_model_reference(ReferenceKind::Read, &cursor)
+                .resolve_model_reference_for_run(ReferenceKind::Read, &cursor, &context.run_id)
                 .map_err(error)?;
             if saved.owner != "organization_page" || saved.target["principal"] != json!(principal) {
                 return Err(error("Directory continuation belongs to another owner"));
@@ -642,7 +635,7 @@ impl Tools {
         if args.action == "list" {
             let searching = if let Some(cursor) = &input.cursor {
                 let saved = db
-                    .resolve_model_reference(ReferenceKind::Read, cursor)
+                    .resolve_model_reference_for_run(ReferenceKind::Read, cursor, &context.run_id)
                     .map_err(error)?;
                 if saved.owner != "organization_page"
                     || saved.target["principal"] != json!(principal)
@@ -771,7 +764,7 @@ impl Tools {
             .container
             .as_deref()
             .map(|value| {
-                let object = reference(&db, principal, value)?;
+                let object = reference(&db, principal, value, &context.run_id)?;
                 observed(&observations, &object)?;
                 match object {
                     OrganizationObject::Container { id } => Ok(id),
@@ -782,7 +775,7 @@ impl Tools {
         let before = input
             .before
             .as_deref()
-            .map(|value| reference(&db, principal, value))
+            .map(|value| reference(&db, principal, value, &context.run_id))
             .transpose()?;
         if let Some(anchor) = &before {
             let (_, anchor_parent) = observed(&observations, anchor)?;
@@ -840,7 +833,7 @@ impl Tools {
                 let mut items = Vec::new();
                 let mut affected = vec![parent.clone()];
                 for target in input.targets {
-                    let object = reference(&db, principal, &target)?;
+                    let object = reference(&db, principal, &target, &context.run_id)?;
                     let (expected_revision, expected_parent_id) = observed(&observations, &object)?;
                     affected.push(expected_parent_id.clone());
                     items.push(MoveItem {
@@ -864,6 +857,7 @@ impl Tools {
                         .reference
                         .as_deref()
                         .ok_or_else(|| error("Target reference required"))?,
+                    &context.run_id,
                 )?;
                 let (revision, parent) =
                     if matches!(action, "rename" | "pin" | "archive" | "restore" | "delete") {

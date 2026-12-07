@@ -796,6 +796,7 @@ pub(super) fn validate_policy_models(models: &[PolicyModelCapability]) -> Result
 }
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
 pub struct LaunchIntent {
+    pub thread_kind: super::identity::ThreadKind,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub extension_admission: Option<ExtensionAdmission>,
     pub principal_id: Option<String>,
@@ -1211,6 +1212,24 @@ impl Catalog {
         tx.commit()?;
         Ok(intent)
     }
+
+    /// A corrupted saved selection cannot be rewritten through the normal Retry
+    /// path. Publish the failure on the Run without loading that selection.
+    pub fn fail_saved_launch(&mut self, run_id: &str, detail: &str) -> Result<()> {
+        let tx = self.db.transaction()?;
+        let run: Run = record(&tx, "runs", run_id)?;
+        if run.state.terminal() { return Ok(()); }
+        if run.cancel_requested {
+            return Err(RuntimeError::Conflict("Saved launch is already being cancelled".into()));
+        }
+        let run = super::transition_run_in(&tx, &self.message_time, run_id, self.epoch, run.revision, RunState::Failed)?;
+        let error = crate::execution::ExecutionError::new("saved_launch_unreadable",
+            "The saved launch could not be read. Start a new Run from this conversation.")
+            .with_details(json!({"savedLaunchError":detail}));
+        event(&tx, run_id, run.revision, "run.failed", serde_json::to_value(error)?)?;
+        tx.commit()?;
+        Ok(())
+    }
     /// Synchronous fixture convenience; production uses capture/prepare, unlocked I/O, then commit.
     pub fn launch_intent(&self, run_id: &str) -> Result<Option<LaunchIntent>> {
         let _synchronous = self.content.begin_synchronous()?;
@@ -1222,9 +1241,9 @@ impl Catalog {
     /// Synchronous fixture convenience; production uses capture/prepare, unlocked I/O, then commit.
     pub fn pending_launches(&self) -> Result<Vec<LaunchIntent>> {
         let _synchronous = self.content.begin_synchronous()?;
-        self.capture_pending_launches()?
+        self.capture_pending_launches(false)?
             .into_iter()
-            .map(LaunchRead::load)
+            .map(|(_, read)| read?.load())
             .collect()
     }
 }

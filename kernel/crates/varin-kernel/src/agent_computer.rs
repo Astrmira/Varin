@@ -49,19 +49,6 @@ pub(super) fn execute(
             lock()?.cancel_computer_events(command).map_err(domain)?;
             Ok(Value::Null)
         }
-        "runtime.computer.scope" => {
-            let p: ComputerScopeParams = serde_json::from_value(params)?;
-            Ok(serde_json::to_value(
-                lock()?
-                    .computer_scope(
-                        &p.thread_id,
-                        &p.branch_id,
-                        p.run_id.as_deref(),
-                        p.operation_id.as_deref(),
-                    )
-                    .map_err(domain)?,
-            )?)
-        }
         "runtime.computer.request.create" => {
             let p: ComputerRequestCreateParams = serde_json::from_value(params)?;
             let prepared = lock()?

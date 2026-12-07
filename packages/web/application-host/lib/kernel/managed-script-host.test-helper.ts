@@ -11,6 +11,7 @@ import type { HostServiceOwnerIdentity } from '@varin/extension-host';
 import { AgentRuntimeClient } from './agent-runtime-client.js';
 import { KernelScopedClient, type KernelClient, type KernelGrantHandle, type KernelProcessObserver } from './kernel-client.js';
 import { extensionToolSchema } from './extension-tool-owner.js';
+import { resolveScriptNodeBinding } from './script-node-binding.js';
 import { createScriptRuntime } from './script-runtime.js';
 import { createComputerRuntime } from './computer-runtime.js';
 import { createComputerService } from '../computer/computer-service.js';
@@ -57,6 +58,8 @@ const transport = {
   unregisterCredentialOwner() {},
   unregisterToolOwners() {},
   releaseRunPolicyOwners() {},
+  isRunDriverInvoking() { return false; },
+  releaseRunDriverOwner() {},
   onAgentRuntimeEvent(listener: (event: unknown) => void) { listeners.add(listener); return () => listeners.delete(listener); },
   agentRuntimeRequest: (method: string, params: unknown) => request(method, params),
   assertGrantForScope(grant: KernelGrantHandle) { assert(issued.has(grant)); assert.equal(grant.kernelEpoch, epoch); return grant; },
@@ -185,8 +188,9 @@ async function receive(frame: Record<string, unknown>) {
   } else if (frame.kind === 'fixture-initialize') {
     epoch = String(frame.epoch); storageRoot = String(frame.storageRoot); mediaMode = frame.media === true;
     if (mediaMode) prepareComputer();
-    const resolveConfiguration = await scripts.prepareConfiguration(() => null, null);
-    configurationIdentity = resolveConfiguration(SCRIPT_TOOL_DECLARATIONS[0])!;
+    // Freeze the real evaluator identity before Rust registers the test workspace.
+    // The actual script invocation will still use the admitted physical source.
+    configurationIdentity = (await resolveScriptNodeBinding()).configuration_identity;
     write({ kind: 'fixture-prepared', configurationIdentity,
       bindings: SCRIPT_TOOL_DECLARATIONS.map(descriptor => ({ providerKey: `${owner.extensionId}:host:${descriptor.id}@${descriptor.version}`, extensionId: owner.extensionId, extensionVersion: owner.extensionVersion,
         composition: composition(owner.extensionId, owner.extensionVersion),

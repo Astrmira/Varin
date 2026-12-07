@@ -306,6 +306,13 @@ pub(super) fn publish(db: &Connection, delivery: &AttachmentDelivery) -> Result<
     }
     db.execute("INSERT INTO attachment_deliveries(holder_kind,holder_id,thread_id,branch_id,body) VALUES(?1,?2,?3,?4,?5)",
         params![delivery.holder_kind,delivery.holder_id,delivery.thread_id,delivery.branch_id,encode(delivery)?])?;
+    for attachment in &delivery.attachments {
+        if let Some(reference) = &attachment.model_ref {
+            super::model_references::publish_attachment_scope(
+                db, reference, &attachment.reference, &delivery.holder_id, &delivery.thread_id,
+            )?;
+        }
+    }
     Ok(())
 }
 pub(super) fn read(

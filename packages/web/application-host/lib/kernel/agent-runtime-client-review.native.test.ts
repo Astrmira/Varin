@@ -827,7 +827,7 @@ it('queued source launch survives kernel loss and rebinds fresh authority to the
     const launch = await runtimeClient.launch(next.run_id);
     expect(restarted.kernelEpoch).not.toBe(oldEpoch);
     expect(launch?.requires_rebind).toBe(true);
-    expect((await runtimeClient.pendingLaunches()).some(item => item.run_id === next.run_id)).toBe(true);
+    expect((await runtimeClient.pendingLaunches()).some(item => item.kind === 'launch' && item.launch.run_id === next.run_id)).toBe(true);
     await expect(runtimeClient.startFromSource({ ...selection, revision: revision + 1 })).rejects.toThrow(/source.*admitted identity/i);
     await runtimeClient.rebindLaunch(next.run_id);
     await runtimeClient.cancelRun(predecessor.run_id);

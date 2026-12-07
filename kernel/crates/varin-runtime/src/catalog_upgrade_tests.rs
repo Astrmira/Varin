@@ -29,9 +29,10 @@ impl Fixture {
 
     fn restore_upgrade_boundary(&self, version: i64) {
         let db = self.raw();
+        restore_thread_identity_layout(&db);
         if version < 104 {
             external::inputs::restore_legacy_layout(&db);
-        } else {
+        } else if version < 105 {
             db.execute_batch("DROP TABLE extension_effect_rules").unwrap();
         }
         db.pragma_update(None, "user_version", version).unwrap();
@@ -50,7 +51,7 @@ fn original_history(db: &Connection) -> String {
 
 #[test]
 fn direct_formats_upgrade_with_original_history_intact() {
-    for version in [102, 103, 104] {
+    for version in [102, 103, 104, 106] {
         let fixture = Fixture::with_history();
         fixture.restore_upgrade_boundary(version);
         let expected = original_history(&fixture.raw());
@@ -68,6 +69,7 @@ fn version_105_removes_forgetting_filters_and_preserves_isolation_fences() {
     let fixture = Fixture::with_history();
     let content = crate::content::ContentStore::open(fixture.0.join("content")).unwrap();
     let db = fixture.raw();
+    restore_thread_identity_layout(&db);
     db.execute_batch("CREATE TABLE bot_memory_schedule(branch_id TEXT); CREATE TABLE bot_memory_review(id INTEGER);").unwrap();
     db.pragma_update(None, "user_version", 105).unwrap();
     let mut state = json!({"revision":1,"memories":[],"noteRevisions":{},"botKnowledge":{
@@ -128,6 +130,7 @@ fn version_105_keeps_an_isolation_fence_after_shared_recall_reopens() {
     let fixture = Fixture::with_history();
     let content = crate::content::ContentStore::open(fixture.0.join("content")).unwrap();
     let db = fixture.raw();
+    restore_thread_identity_layout(&db);
     let anchor: String = db.query_row("SELECT id FROM history", [], |row| row.get(0)).unwrap();
     let policy = json!({"initial":{"recallShared":true,"writeShared":true},"changes":[
         {"heads":{"main":anchor},"settings":{"recallShared":false,"writeShared":true}},

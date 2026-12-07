@@ -123,9 +123,9 @@ fn reference_followup(catalog:&mut Catalog,id:&str,holder:&str)->Result<String,E
 fn summary(catalog:&mut Catalog, followup:&followups::Followup,holder:&str)->Result<Value,ExecutionError> {
     let reference=reference(catalog,&followup.id,holder)?;
     let default_zone = catalog.message_time_zone().to_owned();
-    let mut out = json!({"followupId":reference,"name":followup.name,"revision":followup.revision,"state":followup.state,
-        "repeat":followup.repeat,"trigger":trigger(catalog,followup.trigger.clone(),Some(&default_zone),holder)?,"pendingOccurrences":followup.pending_occurrences,
-        "pendingEvents":followup.pending_events,"exhausted":followup.exhausted,"nextDeliveryAtMs":followup.next_delivery_at_ms,
+    let mut out = json!({"followupId":reference,"name":followup.name,"revision":followup.revision,"lifecycle":followup.lifecycle,
+        "trigger":trigger(catalog,followup.trigger.clone(),Some(&default_zone),holder)?,"pendingOccurrences":followup.pending_occurrences,
+        "pendingEvents":followup.pending_events,"nextDeliveryAtMs":followup.next_delivery_at_ms,
         "read":{"tool":followups::TOOL,"arguments":{"action":"get","followupId":reference}}});
     if let Some(ms) = followup.next_delivery_at_ms {
         if let Ok(local) = catalog.format_local_time(ms) {
@@ -149,7 +149,7 @@ impl FollowupTools {
         // Existing v9/legacy registrations retain their original IDs and after cursor;
         // their frozen action union does not admit the new read/ref continuation.
         if !reference_reads { return Ok(()); }
-        let selected=input(&self.catalog,call)?;
+        let selected=input(&self.catalog, call, &c.run_id)?;
         let mut projected=content.data.clone();
         let mut catalog=self.catalog.lock().map_err(error)?;
         let default_zone = catalog.message_time_zone().to_owned();

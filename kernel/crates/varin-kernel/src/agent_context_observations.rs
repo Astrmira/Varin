@@ -2,8 +2,6 @@
 use super::*;
 use varin_runtime::catalog::context_observations::{
     ContextObservationAdmit, ContextObservationCaptureBatch, ContextObservationImport,
-    ContextObservationImportPosition, ContextObservationImportSources, ContextObservationRead,
-    ContextObservationReceiptLookup, ContextObservationSnapshot, ContextObservationSources,
 };
 pub(super) fn execute(
     runtime: Arc<RunSupervisor>,
@@ -21,43 +19,6 @@ pub(super) fn execute(
             .map_err(|_| KernelError::Storage("Catalog owner failed".into()))
     };
     match method {
-        "runtime.context.observations.sources" => {
-            let p: ContextObservationSources = serde_json::from_value(params)?;
-            let sources = lock()?.context_observation_sources(&p).map_err(domain)?;
-            Ok(serde_json::to_value(sources)?)
-        }
-        "runtime.context.observations.importSources" => {
-            let _: ContextObservationImportSources = serde_json::from_value(params)?;
-            let sources = lock()?
-                .context_observation_import_sources()
-                .map_err(domain)?;
-            Ok(serde_json::to_value(sources)?)
-        }
-        "runtime.context.observations.receipt" => {
-            let p: ContextObservationReceiptLookup = serde_json::from_value(params)?;
-            let receipts = lock()?.context_observation_receipts(&p).map_err(domain)?;
-            Ok(serde_json::to_value(receipts)?)
-        }
-        "runtime.context.observations.snapshot" => {
-            let p: ContextObservationSnapshot = serde_json::from_value(params)?;
-            Ok(json!({"cursor":lock()?.context_observation_snapshot(&p).map_err(domain)?}))
-        }
-        "runtime.context.observations.importPosition" => {
-            let p: ContextObservationImportPosition = serde_json::from_value(params)?;
-            Ok(
-                json!({"throughId":lock()?.context_observation_import_position(&p).map_err(domain)?}),
-            )
-        }
-        "runtime.context.observations.read" => {
-            let p: ContextObservationRead = serde_json::from_value(params)?;
-            let read = lock()?
-                .prepare_context_observation_original(p)
-                .map_err(domain)?;
-            Ok(serde_json::to_value(
-                read.load(&|| cancelled.load(Ordering::Acquire))
-                    .map_err(domain)?,
-            )?)
-        }
         "runtime.context.observations.capture" => {
             let p: ContextObservationCaptureBatch = serde_json::from_value(params)?;
             let preparation = lock()?

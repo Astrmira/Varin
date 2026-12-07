@@ -61,15 +61,6 @@ pub(super) fn execute(
             }
             Ok(serde_json::to_value(selection)?)
         }
-        "runtime.policy.inspect" => {
-            let p: RunParams = serde_json::from_value(params)?;
-            let read = owner
-                .lock()
-                .map_err(|_| KernelError::Storage("catalog owner failed".into()))?
-                .policy_selections(&p.run_id)
-                .map_err(domain)?;
-            Ok(serde_json::to_value(read.load().map_err(domain)?)?)
-        }
         "runtime.policy.cancel" => {
             let p: PolicyCancelParams = serde_json::from_value(params)?;
             let receipt = owner

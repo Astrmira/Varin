@@ -54,7 +54,7 @@ pub(crate) fn builtin_schemas(
 pub(crate) fn schemas(mut tools: Vec<ToolSchema>) -> Vec<ToolSchema> {
     tools.retain(|tool| tool.name != WAIT_TOOL && tool.name != STOP_TOOL);
     if tools.iter().any(|tool| tool.name == "process_inspect") {
-        tools.push(ToolSchema { requirements: None, description: "Wait until a process started with process_spawn, or a script environment opened with script_open in this run, exits. This turn pauses until then; cancelling the wait leaves the process running. Read its output with process_read.".into(), output_schema: None, metadata: None, name: WAIT_TOOL.into(), version: "1".into(), schema: json!({"type":"object",
+        tools.push(ToolSchema { requirements: None, description: "Wait until a process started with process_spawn, or a script environment opened with script_open in this conversation branch, exits. This turn pauses until then; cancelling the wait leaves the process running. Read its output with process_read.".into(), output_schema: None, metadata: None, name: WAIT_TOOL.into(), version: "1".into(), schema: json!({"type":"object",
             "properties":{"processId":{"type":"string","minLength":1}}, "required":["processId"], "additionalProperties":false
         }) });
     }
@@ -100,11 +100,11 @@ impl ProcessWaitTools {
         let mut args = call.arguments.clone();
         if let Some(reference) = args["ref"].as_str() {
             if args.as_object().is_none_or(|o|o.len()!=1) {return Err(error("Use the process continuation ref alone"));}
-            let target: crate::resource_references::ReadTarget = crate::resource_references::resolve(&catalog,varin_runtime::catalog::model_references::ReferenceKind::Read,reference)?;
+            let target: crate::resource_references::ReadTarget = crate::resource_references::resolve_for_run(&catalog,varin_runtime::catalog::model_references::ReferenceKind::Read,reference,&self.binding.run_id)?;
             if target.tool != call.name {return Err(error("Use the original tool from nextRead"));}
             args=target.arguments;
         }
-        if let Some(id) = args["processId"].as_str() {args["processId"]=json!(crate::resource_references::process(&catalog,id)?);}
+        if let Some(id) = args["processId"].as_str() {args["processId"]=json!(crate::resource_references::process(&catalog,id,&self.binding.run_id)?);}
         Ok(args)
     }
     fn project_completion(&self, c:&ToolExecutionContext, call:&ToolCall, completion:&mut ToolCompletion) -> Result<(),ExecutionError> {
@@ -677,18 +677,17 @@ impl LazyProcess {
             if args.as_object().is_none_or(|o| o.len() != 1) {
                 return Err(error("Use the process continuation ref alone"));
             }
-            let target: crate::resource_references::ReadTarget = crate::resource_references::resolve(
-                &db, varin_runtime::catalog::model_references::ReferenceKind::Read, reference)?;
+            let target: crate::resource_references::ReadTarget = crate::resource_references::resolve_for_run(
+                &db, varin_runtime::catalog::model_references::ReferenceKind::Read, reference, &c.run_id)?;
             if target.tool != call.name { return Err(error("Use the original tool from nextRead")); }
             args = target.arguments;
         }
         let model_id = args["processId"].as_str().ok_or_else(|| error("processId required"))?;
-        let id = crate::resource_references::process(&db, model_id)?;
+        let id = crate::resource_references::process(&db, model_id, &c.run_id)?;
         let original = db.require_process_observation(&c.run_id, &id).map_err(error)?;
-        if original.run_id != run.id || original.managed_process.as_ref().is_none_or(|p| p.is_environment()) {
-            return Err(error("Use a native process of the original Run"));
+        if original.managed_process.as_ref().is_none_or(|p| p.is_environment()) {
+            return Err(error("Use an admitted process of this conversation branch"));
         }
-        let original = db.operation(&id).map_err(error)?;
         let source = db.original_operation_source(&original).map_err(error)?
             .filter(|s| crate::work_locations::eligible(Some(s)))
             .ok_or_else(|| error("The original process has no available live location"))?;

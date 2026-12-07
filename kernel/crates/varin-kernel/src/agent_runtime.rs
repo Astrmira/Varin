@@ -1106,6 +1106,8 @@ pub(crate) fn spawn(
                                 | "runtime.operation.cancel"
                                 | "runtime.child.cancel"
                                 | "runtime.tree.cancel"
+                                | "runtime.thread.delete"
+                                | "runtime.branch.delete"
                                 | "runtime.observations.reconcile"
                                 | "runtime.source.cleanup"
                                 | "runtime.child.wait.cancel"
@@ -1144,17 +1146,31 @@ pub(crate) fn spawn(
                             deferred = true;
                             return Ok(Value::Null);
                         }
+                        if KERNEL_READ_METHODS.contains(&method) {
+                            let mut reader = runtime.catalog().lock()
+                                .map_err(|_| KernelError::Storage("Catalog unavailable".into()))?
+                                .read_view().map_err(domain)?;
+                            let runtime = Arc::downgrade(&runtime);
+                            let method = method.to_owned();
+                            let response_id = id.clone();
+                            let response_sender = responses.clone();
+                            let done = finished.clone();
+                            let cancelled = cancellation.clone();
+                            thread::spawn(move || {
+                                let result = catalog_reads::read_snapshot(&mut reader, &runtime, &method, params, &cancelled);
+                                let response = match result {
+                                    Ok(value) => response_ok(&response_id, value),
+                                    Err(error) => response_error(&response_id, &error),
+                                };
+                                done(&response_id);
+                                let _ = response_sender.send(response);
+                            });
+                            deferred = true;
+                            return Ok(Value::Null);
+                        }
                         if matches!(
                             method,
-                            "runtime.events.read"
-                                | "runtime.thread.usage"
-                                | "runtime.usage.summary"
-                                | "runtime.model.presentations"
-                                | "runtime.operation.inspect"
-                                | "runtime.operation.calls"
-                                | "runtime.thread.operations.active"
-                                | "runtime.thread.attention.read"
-                                | "runtime.permission.open"
+                            "runtime.permission.open"
                                 | "runtime.permission.consume"
                                 | "runtime.permission.decide"
                         ) {
@@ -1310,22 +1326,12 @@ pub(crate) fn spawn(
                         }
                         if matches!(
                             method,
-                            "runtime.child.list"
-                                | "runtime.child.dependencies.pending"
-                                | "runtime.child.continuation.accept"
-                                | "runtime.child.execution.list"
-                                | "runtime.child.execution.inspect"
-                                | "runtime.child.execution.for_run"
-                                | "runtime.child.execution.report.read"
-                                | "runtime.child.for_thread"
-                                | "runtime.child.inspect"
+                            "runtime.child.continuation.accept"
                                 | "runtime.child.release"
                                 | "runtime.child.fail"
                                 | "runtime.child.progress"
                                 | "runtime.child.model.prepare"
-                                | "runtime.child.model.read"
                                 | "runtime.child.model.commit"
-                                | "runtime.child.report.read"
                                 | "runtime.child.source.ready"
                                 | "runtime.child.settle"
                                 | "runtime.child.result.candidate"
@@ -1660,8 +1666,6 @@ pub(crate) fn spawn(
                             method,
                             "runtime.launch.extensions.prepare"
                                 | "runtime.launch.mcp.prepare"
-                                | "runtime.launch.inspect"
-                                | "runtime.launch.list"
                                 | "runtime.launch.fail"
                         ) {
                             let runtime = runtime.clone();
@@ -1676,48 +1680,6 @@ pub(crate) fn spawn(
                                         return Err(KernelError::Cancelled);
                                     }
                                     let owner = runtime.catalog();
-                                    if method == "runtime.launch.list" {
-                                        let reads = owner
-                                            .lock()
-                                            .map_err(|_| {
-                                                KernelError::Storage("catalog owner failed".into())
-                                            })?
-                                            .capture_pending_launches()
-                                            .map_err(domain)?;
-                                        let mut launches = reads
-                                            .into_iter()
-                                            .map(|read| read.load())
-                                            .collect::<std::result::Result<Vec<_>, _>>()
-                                            .map_err(domain)?;
-                                        for launch in &mut launches {
-                                            launch.startable &=
-                                                runtime.start_available(&launch.run_id).map_err(
-                                                    |e| KernelError::Operation(e.to_string()),
-                                                )?;
-                                        }
-                                        return Ok(serde_json::to_value(launches)?);
-                                    }
-                                    if method == "runtime.launch.inspect" {
-                                        let p: RunParams = serde_json::from_value(params)?;
-                                        let read = owner
-                                            .lock()
-                                            .map_err(|_| {
-                                                KernelError::Storage("catalog owner failed".into())
-                                            })?
-                                            .capture_launch(&p.run_id)
-                                            .map_err(domain)?;
-                                        let mut launch = read
-                                            .map(|read| read.load())
-                                            .transpose()
-                                            .map_err(domain)?;
-                                        if let Some(launch) = &mut launch {
-                                            launch.startable &=
-                                                runtime.start_available(&launch.run_id).map_err(
-                                                    |e| KernelError::Operation(e.to_string()),
-                                                )?;
-                                        }
-                                        return Ok(serde_json::to_value(launch)?);
-                                    }
                                     let read = if method == "runtime.launch.mcp.prepare" {
                                         let p: McpPrepareParams = serde_json::from_value(params)?;
                                         let binding = mcp_binding(p.binding)?;
@@ -1778,6 +1740,10 @@ pub(crate) fn spawn(
                                         })?;
                                         if cancelled.load(Ordering::Acquire) {
                                             return Err(KernelError::Cancelled);
+                                        }
+                                        if p.recovering == Some(true) {
+                                            catalog.fail_saved_launch(&p.run_id, p.detail.as_deref().unwrap_or(&p.code)).map_err(domain)?;
+                                            return Ok(Value::Null);
                                         }
                                         catalog
                                             .fail_launch_metadata(&p.run_id, &p.code, p.detail.as_deref())
@@ -1996,57 +1962,19 @@ pub(crate) fn spawn(
                             deferred = true;
                             return Ok(Value::Null);
                         }
-                        if method == "runtime.context.refresh"
-                            || method == "runtime.context.inspect"
-                        {
+                        if method == "runtime.context.refresh" {
                             let catalog = runtime.catalog();
-                            let refresh = if method == "runtime.context.refresh" {
-                                let p: ContextRefreshParams =
-                                    serde_json::from_value(params.clone())?;
-                                let basis = personalization_basis(
-                                    p.context.personalization.ok_or_else(|| {
-                                        KernelError::Protocol(
-                                            "personalization basis is required".into(),
-                                        )
-                                    })?,
-                                )?;
-                                Some(
-                                    catalog
-                                        .lock()
-                                        .map_err(|_| {
-                                            KernelError::Storage("catalog owner failed".into())
-                                        })?
-                                        .prepare_personalization_refresh(
-                                            &p.branch_id,
-                                            u64::try_from(p.expected_revision).map_err(|_| {
-                                                KernelError::Protocol(
-                                                    "context revision must be nonnegative".into(),
-                                                )
-                                            })?,
-                                            p.context.effective_system_prompt,
-                                            p.context.instruction_sources,
-                                            p.context.memory_checkpoint.0,
-                                            basis,
-                                        )
-                                        .map_err(domain)?
-                                        .require_resources(p.context.resources),
-                                )
-                            } else {
-                                None
-                            };
-                            let read = if refresh.is_none() {
-                                let p: ContextInspectParams = serde_json::from_value(params)?;
-                                let owner = catalog.lock().map_err(|_| {
-                                    KernelError::Storage("catalog owner failed".into())
-                                })?;
-                                owner.head(&p.branch_id).map_err(domain)?;
-                                match p.checkpoint_id {
-                                    Some(id) => owner.capture_context_checkpoint(&p.branch_id, &id),
-                                    None => owner.capture_active_checkpoint(&p.branch_id),
-                                }.map_err(domain)?
-                            } else {
-                                None
-                            };
+                            let p: ContextRefreshParams = serde_json::from_value(params)?;
+                            let basis = personalization_basis(p.context.personalization.ok_or_else(||
+                                KernelError::Protocol("personalization basis is required".into()))?)?;
+                            let revision = u64::try_from(p.expected_revision).map_err(|_|
+                                KernelError::Protocol("context revision must be nonnegative".into()))?;
+                            let refresh = catalog.lock()
+                                .map_err(|_| KernelError::Storage("catalog owner failed".into()))?
+                                .prepare_personalization_refresh(
+                                    &p.branch_id, revision, p.context.effective_system_prompt,
+                                    p.context.instruction_sources, p.context.memory_checkpoint.0, basis,
+                                ).map_err(domain)?.require_resources(p.context.resources);
                             let response_id = id.clone();
                             let response_sender = responses.clone();
                             let done = finished.clone();
@@ -2056,26 +1984,15 @@ pub(crate) fn spawn(
                                     if cancelled.load(Ordering::Acquire) {
                                         return Err(KernelError::Cancelled);
                                     }
-                                    if let Some(refresh) = refresh {
-                                        let prepared = refresh.load().map_err(domain)?;
-                                        if cancelled.load(Ordering::Acquire) {
-                                            return Err(KernelError::Cancelled);
-                                        }
-                                        let checkpoint = catalog
-                                            .lock()
-                                            .map_err(|_| {
-                                                KernelError::Storage("catalog owner failed".into())
-                                            })?
-                                            .publish_personalization_refresh(prepared)
-                                            .map_err(domain)?;
-                                        Ok(serde_json::to_value(checkpoint)?)
-                                    } else {
-                                        Ok(serde_json::to_value(
-                                            read.map(|read| read.load())
-                                                .transpose()
-                                                .map_err(domain)?,
-                                        )?)
+                                    let prepared = refresh.load().map_err(domain)?;
+                                    if cancelled.load(Ordering::Acquire) {
+                                        return Err(KernelError::Cancelled);
                                     }
+                                    let checkpoint = catalog.lock()
+                                        .map_err(|_| KernelError::Storage("catalog owner failed".into()))?
+                                        .publish_personalization_refresh(prepared)
+                                        .map_err(domain)?;
+                                    Ok(serde_json::to_value(checkpoint)?)
                                 })();
                                 let response = match result {
                                     Ok(value) => response_ok(&response_id, value),
@@ -2563,7 +2480,7 @@ fn dispatch(catalog: &mut Catalog, method: &str, params: Value) -> Result<Value,
     if method == "runtime.bot.thread.create" {
         let memory = params.get("memory").cloned().map(serde_json::from_value).transpose()?;
         let p: BotThreadCreateParams = serde_json::from_value(params)?;
-        catalog.create_bot_thread_with_memory(&p.thread_id, &p.branch_id, &p.bot_id, p.principal_id.as_ref().map(|value| value.0.as_deref()), p.organization, p.creation_defaults, memory).map_err(domain)?;
+        catalog.create_bot_thread_with_memory(&p.thread_id, &p.branch_id, &p.bot_id, p.principal_id.as_ref().map(|value| value.0.as_deref()), p.organization, p.creation_defaults, memory, p.group.unwrap_or(false)).map_err(domain)?;
         return Ok(json!({"threadId":p.thread_id,"branchId":p.branch_id}));
     }
     if method == "runtime.bot.memory.policy" {
@@ -2879,6 +2796,12 @@ fn apply_process_terminal(
         .as_ref()
         .is_some_and(|p| p.is_environment())
     {
+        if fact.receipt["treeConfirmed"] == true {
+            catalog.lock().map_err(|_| KernelError::Storage("catalog owner failed".into()))?
+                .confirm_script_tree_stopped(&operation.id, &fact.kernel_epoch)
+                .map_err(domain)?;
+            return Ok(());
+        }
         if operation
             .managed_process
             .as_ref()

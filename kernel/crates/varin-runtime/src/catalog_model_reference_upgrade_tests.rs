@@ -214,7 +214,10 @@ fn empty_reference_indexes_preserve_valid_allocator_states_and_json_targets() {
             let target = json!(["fixed", 1, null]);
             db.freeze_model_target("original-operation", "projection", &original, &target)
                 .unwrap();
-            if version < FORMAT { crate::catalog::external::inputs::restore_legacy_layout(&db.db); }
+            if version < FORMAT {
+                crate::catalog::upgrades::restore_thread_identity_layout(&db.db);
+                crate::catalog::external::inputs::restore_legacy_layout(&db.db);
+            }
             db.db.pragma_update(None, "user_version", version).unwrap();
             let space = db.model_reference_space().unwrap();
             drop(db);

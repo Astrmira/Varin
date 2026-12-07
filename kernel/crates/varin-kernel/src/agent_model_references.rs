@@ -26,10 +26,6 @@ pub(super) fn execute(runtime: Arc<RunSupervisor>, method: &str, params: Value) 
     let catalog = runtime.catalog();
     let mut db = catalog.lock().map_err(|_| KernelError::Storage("Catalog owner failed".into()))?;
     match method {
-        "runtime.model_reference.agent_source" => {
-            let p: ModelAgentSourceParams = serde_json::from_value(params)?;
-            Ok(serde_json::to_value(db.agent_source(&p.run_id, &p.identity).map_err(domain)?)?)
-        }
         "runtime.model_reference.register" => {
             let p: ModelReferenceRegisterParams = serde_json::from_value(params)?;
             // Retention follows a real operation or Run, never a new Host lifetime.
@@ -44,14 +40,6 @@ pub(super) fn execute(runtime: Arc<RunSupervisor>, method: &str, params: Value) 
             } else {p.owner};
             let reference = db.register_model_reference(p.kind, &owner, &p.target, &p.holder).map_err(domain)?;
             Ok(json!({"reference":reference}))
-        }
-        "runtime.model_reference.resolve" => {
-            let p: ModelReferenceResolveParams = serde_json::from_value(params)?;
-            let reference = match &p.holder_run_id {
-                Some(holder) => db.resolve_model_reference_for_run(p.kind, &p.reference, holder),
-                None => db.resolve_model_reference(p.kind, &p.reference),
-            };
-            Ok(serde_json::to_value(reference.map_err(domain)?)?)
         }
         "runtime.model_reference.target" => {
             let p: ModelReferenceTargetParams = serde_json::from_value(params)?;

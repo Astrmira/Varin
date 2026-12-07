@@ -4,6 +4,7 @@ import type { ThreadSummary } from '@varin/protocol';
 import { create } from 'zustand';
 import { useThreadDraftStore, type ThreadDraft } from './useThreadDraftStore';
 import { getRegisteredRuntimeAPIs } from '@/lib/runtime-api/registry';
+import { threadSubtreeIds } from '@/lib/agent-runtime/thread-tree';
 import { flushDeferredSafeStorage } from './utils/safeStorage';
 import {
   getHostSessionOwner, getRuntimeApiBaseUrl, getRuntimeKey, getThreadObservationBus,
@@ -317,9 +318,15 @@ export const useThreadStore = create<ThreadNavigationState>((set, get) => ({
     const key = mutationKeys.get(fingerprint) ?? crypto.randomUUID(); mutationKeys.set(fingerprint, key);
     await api.delete({ runtime: 'agent', threadId, expectedRevision: thread.revision, key });
     if (owner !== binding) return;
-    mutationKeys.delete(fingerprint); deleted.add(threadId);
-    if (get().selectedIdentity?.threadId === threadId) saveThreadSelection(get().hostKey, null);
-    set(state => ({ threads: state.threads.filter(value => value.thread_id !== threadId), selectedIdentity: state.selectedIdentity?.threadId === threadId ? null : state.selectedIdentity }));
+    mutationKeys.delete(fingerprint);
+    const removed = new Set(threadSubtreeIds(get().threads, threadId));
+    for (const id of removed) deleted.add(id);
+    const selected = get().selectedIdentity;
+    if (selected && removed.has(selected.threadId)) saveThreadSelection(get().hostKey, null);
+    set(state => ({
+      threads: state.threads.filter(value => !removed.has(value.thread_id)),
+      selectedIdentity: selected && removed.has(selected.threadId) ? null : selected,
+    }));
   },
   async deleteBranch(identity) {
     const api = requireAPI();

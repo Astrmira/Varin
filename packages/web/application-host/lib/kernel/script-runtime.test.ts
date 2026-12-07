@@ -2,6 +2,7 @@ import assert from 'node:assert/strict';
 import { test, vi } from 'vitest';
 import { SCRIPT_TOOL_DECLARATIONS } from '@varin/extension-builtins';
 import { createScriptRuntime } from './script-runtime.js';
+import { KernelClientError, KernelRequestError } from './kernel-error.js';
 import { withToolInvocation } from './tool-invocation.js';
 import type { ToolExecutionReceipt } from './tool-bridge.js';
 import type { LaunchSource } from './protocol.generated.js';
@@ -31,6 +32,41 @@ test('an invalid script cwd reports no dispatch before opening an environment', 
     assert.equal(receipt?.completion.kind, 'not_dispatched');
     assert.equal(receipt?.executor_stopped, true);
   } finally { await scripts.dispose(); }
+});
+
+test('a branch capacity rejection preserves actionable references without issuing a process grant', async () => {
+  const owner = { extensionId: 'varin.builtin.scripts', extensionVersion: '1.0.0', entrypointId: 'host', instanceKey: 'fixture', generation: 1 };
+  const signal = new AbortController().signal;
+  const environments = Array.from({ length: 6 }, (_, index) => ({
+    operationId: `private-operation-${index}`, environmentId: `env:${index + 1}`,
+    cwd: index === 0 ? 'scripts' : '.', state: index === 0 ? 'open' : 'opening',
+  }));
+  const message = 'This conversation branch has reached its limit of 6 script environments.';
+  const begin = vi.fn(async () => { throw new KernelRequestError(new KernelClientError({
+    code: 'script_environment_limit', message, details: { limit: 6, environments },
+  }), 'runtime.managed_process.begin', 'response'); });
+  const issueGrant = vi.fn();
+  const restore = vi.spyOn(nodeBinding, 'restoreScriptNodeBinding').mockResolvedValue(node);
+  const scripts = createScriptRuntime({ kernel: { agentRuntimeRequest: begin, issueGrant } as never,
+    runtime: { launch: async () => ({ selection: { source: physical } }), onEvent: () => () => {}, onReady: () => () => {} } as never,
+    resolveLiveSource: async () => {}, onError: error => { throw error; } });
+  let receipt: ToolExecutionReceipt | undefined;
+  try {
+    await assert.rejects(withToolInvocation({ owner, signal, onEffectReceipt: value => { receipt = value; }, authority: {
+      invocationId: 'seventh', operationId: 'request:tool:seventh', callId: 'seventh', runId: 'run', threadId: 'thread',
+      executorOwner: { kind: 'external', identity: 'host', epoch: 'epoch' }, origin: { kind: 'model_step', request_id: 'request' },
+      source: physical, toolName: 'script_open', operation: 'effect', completion: 'job', configurationIdentity: node.configuration_identity, arguments: {},
+    } }, async invocation => scripts.capability('open', {}, { owner, signal, invocation })), /tool_domain_result_unavailable/);
+    assert.equal(begin.mock.calls.length, 1);
+    assert.equal(issueGrant.mock.calls.length, 0);
+    assert.deepEqual(receipt, { executor_stopped: true, completion: { kind: 'not_dispatched', reason: message,
+      error: { code: 'script_environment_limit', message, details: { limit: 6,
+        environments: environments.map(({ environmentId, cwd, state }) => ({
+          environmentId, cwd, state: state === 'open' ? 'unavailable' : state, lastUsedAt: null,
+        })),
+      } },
+    } });
+  } finally { restore.mockRestore(); await scripts.dispose(); }
 });
 
 test('a new script reaches its own admission while an old environment is still draining', async () => {

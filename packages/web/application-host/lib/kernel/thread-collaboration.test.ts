@@ -67,7 +67,7 @@ function fixture(owner: 'local' | 'managed' = 'managed') {
     coordinatorHostId: 'coordinator-A', onEvent: (receive: typeof listener) => { listener = receive; return () => { listener = undefined; }; },
     onExit: () => () => {}, onReady: () => () => {},
     reconcileObservations: async () => [], children: async () => [], unacceptedChildDependencies: async () => [],
-    childExecutions: async () => [structuredClone(child)], childExecution: async () => structuredClone(child),
+    childExecutions: async () => [structuredClone(child)], pendingChildExecutions: async () => ({ items: [structuredClone(child)], failures: [] }), childExecution: async () => structuredClone(child),
     failChild: vi.fn(async (_executionId: string, code: string, detail?: string) => {
       child.state = 'failed';
       child.code_result = {kind:'unavailable',code,effect:'none'};
@@ -90,11 +90,12 @@ function fixture(owner: 'local' | 'managed' = 'managed') {
   const continueRun = vi.fn(async () => {});
   const prepareContext = vi.fn();
   const prepareModel = vi.fn(async (value: DelegatedExecution, _signal: AbortSignal) => value);
-  const open = (reconcileDomainReceipts?: (signal: AbortSignal) => Promise<void>) => new ThreadCollaboration({ kernel: kernel as never, runtime: runtime as unknown as AgentRuntimeClient,
+  const open = (reconcileDomainReceipts?: (signal: AbortSignal) => Promise<void>,
+    recoverLaunches: (signal: AbortSignal) => Promise<void> = async () => {}) => new ThreadCollaboration({ kernel: kernel as never, runtime: runtime as unknown as AgentRuntimeClient,
     storageAdapter: {} as never, sourceCaptureOwners: {} as never, prepareContext: prepareContext as never, prepareModel,
     resolveLiveSource: async () => { throw new Error('Must not reacquire a live source'); }, continueRun,
     ...(reconcileDomainReceipts ? { reconcileDomainReceipts } : {}),
-    recoverLaunches: async () => {}, onWorkChanged, onError: (_id, error, stage) => { errors.push(error); stages.push(stage); } });
+    recoverLaunches, onWorkChanged, onError: (_id, error, stage) => { errors.push(error); stages.push(stage); } });
   const complete = () => {
     child.state = 'completed'; child.revision += 1;
     child.report = { outcome: 'succeeded', sender_thread_id: child.child_thread_id, run_id: child.receipt!.run_id, history_ids: [], detail: null };
@@ -110,6 +111,28 @@ function fixture(owner: 'local' | 'managed' = 'managed') {
   return { onWorkChanged, child, source, trace, errors, stages, service, runtime, kernel, scoped, continueRun, prepareContext, prepareModel, open, complete, emit };
 }
 const tick = () => new Promise<void>(resolve => setImmediate(resolve));
+
+it('replays new child and ingress events while saved launch recovery fails', async () => {
+  const f = fixture('local');
+  f.child.state = 'preparing'; f.child.receipt = null;
+  const failure = new KernelClientError({ code: 'identity-unavailable', message: 'Retired Thread' });
+  const recover = vi.fn(async () => { throw failure; });
+  const collaboration = f.open(undefined, recover);
+  try {
+    f.emit({ subject: f.child.execution_id, kind: 'child.accepted', thread_id: f.child.child_thread_id,
+      branch_id: f.child.child_branch_id, data: null });
+    await vi.waitFor(() => expect(f.errors).toContain(failure));
+    f.emit({ subject: f.child.execution_id, kind: 'child.accepted', thread_id: f.child.child_thread_id,
+      branch_id: f.child.child_branch_id, data: null });
+    f.emit({ subject: 'new-ingress', kind: 'ingress.run_ready', thread_id: 'other-thread',
+      branch_id: 'other-branch', data: { run_id: 'new-ingress' } });
+    await vi.waitFor(() => {
+      expect(f.prepareContext).toHaveBeenCalledOnce();
+      expect(f.continueRun).toHaveBeenCalledWith('new-ingress', expect.any(AbortSignal));
+    });
+    expect(recover.mock.calls.length).toBeGreaterThan(1);
+  } finally { collaboration.stop(); }
+});
 
 it('keeps the original cause when a source owner wraps a preparation failure', () => {
   const stale = new KernelClientError({ code: 'kernel-grant-stale', message: 'The kernel grant handle belongs to an old epoch', retryable: true });
@@ -320,7 +343,7 @@ it('keeps parent definitions and Host handoff after pre-MCP continueLaunch failu
 });
 
 it('retries original domain receipts on Source recovery and retains a wake arriving during the prior pass', async () => {
-  const f = fixture(); f.runtime.childExecutions = async () => [];
+  const f = fixture(); f.runtime.childExecutions = async () => []; f.runtime.pendingChildExecutions = async () => ({ items: [], failures: [] });
   let finish!: () => void;
   const reconcile = vi.fn().mockImplementationOnce(() => new Promise<void>(resolve => { finish = resolve; })).mockResolvedValue(undefined);
   const collaboration = f.open(reconcile);
@@ -390,7 +413,7 @@ it.each(['activation-held', 'bot-suspended'])('selector pre-admission %s keeps t
 });
 
 it('invalidates Bot arrangement views once per durable change page without starting model work', async () => {
-  const f = fixture(); f.runtime.childExecutions = async () => [];
+  const f = fixture(); f.runtime.childExecutions = async () => []; f.runtime.pendingChildExecutions = async () => ({ items: [], failures: [] });
   const events = vi.fn(async () => [] as import('./protocol.generated.js').RuntimeEvent[]);
   events.mockResolvedValueOnce([
     { cursor: 1, subject: 'arrangement', revision: 2, kind: 'followup.changed', data: {} },

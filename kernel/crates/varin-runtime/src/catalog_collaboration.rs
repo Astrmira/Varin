@@ -589,7 +589,9 @@ impl Catalog {
         }
         let child_thread_id = format!("thread:child:{}", op.id);
         let child_branch_id = format!("branch:child:{}", op.id);
-        super::threads::insert(&tx, &child_thread_id, &child_branch_id, "child", None)?;
+        let kind = if prepared.internal_retrieval { identity::ThreadKind::CodeRetrieval } else { identity::ThreadKind::Child };
+        super::threads::insert(&tx, &child_thread_id, &child_branch_id, kind,
+            super::bot::thread_owner(&tx, &run.thread_id)?.into_bot())?;
         super::principals::assign_new(&tx, &child_thread_id, run.principal_id.as_deref())?;
         if !prepared.internal_retrieval {
             super::organization::admit_dispatch(&tx,run.principal_id.as_deref(),&super::organization::ConversationRef::Native{id:child_thread_id.clone()},prepared.organization.as_ref(),prepared.organization_project_id.as_deref(),&super::organization::ConversationRef::Native{id:run.thread_id.clone()},&format!("child:{}",op.id))?;
@@ -701,6 +703,9 @@ impl Catalog {
         op.revision += 1;
         put(&tx, "operations", &op.id, &op)?;
         super::background::retain_reference_ids(&tx, &prepared.background_reference_ids, &child.execution_id)?;
+        if !prepared.background_reference_ids.is_empty() {
+            super::model_references::publish_holder_scope(&tx, &child.execution_id, &child.child_thread_id)?;
+        }
         if let child_content::ChildAdmissionOrigin::User(user) = origin {
             super::user_dispatch::publish_receipt(&tx, user, &child, accepted_at_ms)?;
         } else { super::goals::bind_child(&tx, &op.id, &run.id)?; }
@@ -1589,48 +1594,56 @@ struct UnacceptedChildDependencyRead {
 /// Short original identities are captured under Catalog; body reads and delegation resolution
 /// run on a worker after releasing its shared lock, just like child admission.
 pub struct UnacceptedChildDependenciesRead {
-    user_dispatches: Vec<(UnacceptedChildDependencies, Value)>,
-    dispatches: Vec<UnacceptedChildDependencyRead>,
+    rows: Vec<(String, Result<UnacceptedChildDependency>)>,
     content: crate::content::ContentStore,
     _publication: crate::content::ContentPublication,
 }
+enum UnacceptedChildDependency {
+    User(UnacceptedChildDependencies, Value),
+    Tool(UnacceptedChildDependencyRead),
+}
 impl UnacceptedChildDependenciesRead {
     pub fn load(self) -> Result<Vec<UnacceptedChildDependencies>> {
-        let mut pending = Vec::new();
-        for (mut dependencies, reference) in self.user_dispatches {
-            let binding: Option<launches::HostToolBinding> = serde_json::from_value(self.content.load(&reference)?)?;
-            dependencies.mcp_binding = binding.filter(|binding| binding.provenance.servers.values().any(|server| matches!(server.owner.resource_owner, launches::SourceResourceOwner::ManagedHost { .. })));
-            if dependencies.mcp_binding.is_some() { pending.push(dependencies); }
-        }
-        for read in self.dispatches {
-            let selected = read.dispatch.load()?;
-            let call = read.call.load(&self.content)?;
-            let input=DispatchInput::from_tool_call(&call.name,&call.arguments)?;
-            let resolved = selected.resolve(&input)?;
-            let mut dependencies = read.dependencies;
-            dependencies.source_pin = selected
-                .frozen
-                .source
-                .filter(|_|input.project_id.is_none())
-                .map(|source| UnacceptedChildSourcePin {
-                    source,
-                    pin_id: format!("child-pin:{}", dependencies.operation_id),
-                });
-            // Local MCP leases disappear with their process. Managed retains are durable on
-            // their exact original Source owners, even for live/materialized file selections.
-            dependencies.mcp_binding = resolved.mcp_binding.filter(|binding| {
-                binding.provenance.servers.values().any(|server| {
-                    matches!(
-                        server.owner.resource_owner,
-                        launches::SourceResourceOwner::ManagedHost { .. }
-                    )
-                })
-            });
-            if dependencies.source_pin.is_some() || dependencies.mcp_binding.is_some() {
-                pending.push(dependencies);
+        self.load_rows().into_iter().map(|(_, row)| row).collect()
+    }
+
+    pub fn load_rows(self) -> Vec<(String, Result<UnacceptedChildDependencies>)> {
+        self.rows.into_iter().filter_map(|(id, row)| {
+            let result = row.and_then(|read| read.load(&self.content));
+            match result {
+                Ok(None) => None,
+                Ok(Some(row)) => Some((id, Ok(row))),
+                Err(error) => Some((id, Err(error))),
             }
-        }
-        Ok(pending)
+        }).collect()
+    }
+}
+impl UnacceptedChildDependency {
+    fn load(self, content: &crate::content::ContentStore) -> Result<Option<UnacceptedChildDependencies>> {
+        let managed = |binding: &launches::HostToolBinding| binding.provenance.servers.values().any(|server|
+            matches!(server.owner.resource_owner, launches::SourceResourceOwner::ManagedHost { .. }));
+        let dependencies = match self {
+            Self::User(mut dependencies, reference) => {
+                let binding: Option<launches::HostToolBinding> = serde_json::from_value(content.load(&reference)?)?;
+                dependencies.mcp_binding = binding.filter(managed);
+                dependencies
+            }
+            Self::Tool(read) => {
+                let selected = read.dispatch.load()?;
+                let call = read.call.load(content)?;
+                let input = DispatchInput::from_tool_call(&call.name, &call.arguments)?;
+                let resolved = selected.resolve(&input)?;
+                let mut dependencies = read.dependencies;
+                dependencies.source_pin = selected.frozen.source.filter(|_| input.project_id.is_none())
+                    .map(|source| UnacceptedChildSourcePin {
+                        source,
+                        pin_id: format!("child-pin:{}", dependencies.operation_id),
+                    });
+                dependencies.mcp_binding = resolved.mcp_binding.filter(managed);
+                dependencies
+            }
+        };
+        Ok((dependencies.source_pin.is_some() || dependencies.mcp_binding.is_some()).then_some(dependencies))
     }
 }
 fn unaccepted_child_dependency_owner(db: &Connection, op: &Operation) -> Result<bool> {
@@ -1669,69 +1682,60 @@ impl Catalog {
     pub fn capture_selected_unaccepted_child_dependencies(
         &self, operation_ids: Option<&[String]>,
     ) -> Result<UnacceptedChildDependenciesRead> {
-        let mut dispatches = Vec::new();
-        let mut user_dispatches = Vec::new();
         let selected = operation_ids.map(serde_json::to_string).transpose()?;
         let candidates = if selected.is_some() {
             "json_each(?1) ids CROSS JOIN operations o ON o.id=ids.value"
         } else {
             "operations o INDEXED BY child_cleanup_candidates"
         };
-        let mut query = self.db.prepare_cached(&format!("SELECT o.body FROM {candidates}
+        let mut query = self.db.prepare_cached(&format!("SELECT o.id,o.body FROM {candidates}
             WHERE {CLEANUP_CANDIDATE}
             AND NOT EXISTS(SELECT 1 FROM child_tasks WHERE id=o.id)
             AND NOT EXISTS(SELECT 1 FROM external_children WHERE id=o.id)
             AND NOT EXISTS(SELECT 1 FROM events WHERE subject=o.id AND kind='child.dependencies_released')"))?;
-        let rows = query.query_map(rusqlite::params_from_iter(selected.iter()), |row| row.get::<_, String>(0))?;
-        for row in rows {
-            let op: Operation = serde_json::from_str(&row?)?;
-            if op.executor.as_deref() == Some("user_dispatch") {
-                if op.intent["kind"] != "user_child_dispatch_v1" || op.intent["actor"] != json!({"kind":"user"}) || op.execution_owner != Some(ExecutorOwner::Kernel) {
-                    return Err(RuntimeError::Conflict("User handoff cleanup provenance changed".into()));
-                }
-                let reference = op.intent.get("dependenciesRef").filter(|v|v.is_object()).cloned()
-                    .ok_or_else(||RuntimeError::Invalid("User handoff cleanup binding missing".into()))?;
-                let run = self.run(&op.run_id)?;
-                user_dispatches.push((UnacceptedChildDependencies {
-                    parent_run_id: run.id, parent_thread_id: run.thread_id,
-                    operation_id: op.id, execution_owner: ExecutorOwner::Kernel,
-                    execution_epoch: op.epoch, source_pin: None, mcp_binding: None,
-                }, reference));
-                continue;
-            }
-            let intent = tool_content::ToolIntent::from_operation(&op)?;
-            if !matches!(intent.call().name.as_str(),DISPATCH_TOOL|"code_retrieval") {
-                return Err(RuntimeError::Conflict(
-                    "dispatch cleanup invocation changed".into(),
-                ));
-            }
-            let run = self.run(&op.run_id)?;
-            let context = ToolExecutionContext {
-                run_id: run.id.clone(),
-                operation_id: op.id.clone(),
-                origin: intent.origin().clone(),
-            };
-            let dispatch = self.capture_child_dispatch_invocation(&context)?;
-            dispatches.push(UnacceptedChildDependencyRead {
-                dependencies: UnacceptedChildDependencies {
-                    parent_run_id: run.id,
-                    parent_thread_id: run.thread_id,
-                    operation_id: op.id,
-                    execution_owner: op.execution_owner.expect("captured execution owner"),
-                    execution_epoch: op.epoch,
-                    source_pin: None,
-                    mcp_binding: None,
-                },
-                call: intent.call().clone(),
-                dispatch,
-            });
-        }
+        let rows = query.query_map(rusqlite::params_from_iter(selected.iter()), |row| Ok((row.get(0)?, row.get::<_, String>(1)?)))?;
+        let rows = rows.map(|row| {
+            let (id, raw) = row?;
+            Ok((id, self.capture_unaccepted_child_dependency(&raw)))
+        }).collect::<Result<Vec<_>>>()?;
         Ok(UnacceptedChildDependenciesRead {
-            user_dispatches,
-            dispatches,
+            rows,
             content: self.content.clone(),
             _publication: self.content.begin_publication(),
         })
+    }
+
+    fn capture_unaccepted_child_dependency(&self, raw: &str) -> Result<UnacceptedChildDependency> {
+        let op: Operation = serde_json::from_str(raw)?;
+        let run = self.run(&op.run_id)?;
+        let dependencies = UnacceptedChildDependencies {
+            parent_run_id: run.id, parent_thread_id: run.thread_id,
+            operation_id: op.id.clone(), execution_owner: op.execution_owner.clone()
+                .ok_or_else(|| RuntimeError::Invalid("Dispatch cleanup owner missing".into()))?,
+            execution_epoch: op.epoch, source_pin: None, mcp_binding: None,
+        };
+        if op.executor.as_deref() == Some("user_dispatch") {
+            if op.intent["kind"] != "user_child_dispatch_v1" || op.intent["actor"] != json!({"kind":"user"})
+                || dependencies.execution_owner != ExecutorOwner::Kernel {
+                return Err(RuntimeError::Conflict("User handoff cleanup provenance changed".into()));
+            }
+            let reference = op.intent.get("dependenciesRef").filter(|v|v.is_object()).cloned()
+                .ok_or_else(||RuntimeError::Invalid("User handoff cleanup binding missing".into()))?;
+            return Ok(UnacceptedChildDependency::User(dependencies, reference));
+        }
+        let intent = tool_content::ToolIntent::from_operation(&op)?;
+        if !matches!(intent.call().name.as_str(), DISPATCH_TOOL | "code_retrieval") {
+            return Err(RuntimeError::Conflict("dispatch cleanup invocation changed".into()));
+        }
+        let context = ToolExecutionContext {
+            run_id: dependencies.parent_run_id.clone(),
+            operation_id: dependencies.operation_id.clone(),
+            origin: intent.origin().clone(),
+        };
+        let dispatch = self.capture_child_dispatch_invocation(&context)?;
+        Ok(UnacceptedChildDependency::Tool(UnacceptedChildDependencyRead {
+            dependencies, call: intent.call().clone(), dispatch,
+        }))
     }
     /// The caller acknowledges only after all original file and managed MCP releases complete.
     /// This short commit rechecks ownership without decoding immutable input/binding bodies.

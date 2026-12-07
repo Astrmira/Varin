@@ -1473,7 +1473,7 @@ fn observe(
             )? {
                 return Err(retired_invocation(&id));
             }
-            super::threads::insert(tx, &thread, &branch, "calendar", None)?;
+            super::threads::insert(tx, &thread, &branch, identity::ThreadKind::Calendar, None)?;
             tx.execute(
                 "INSERT INTO branches(id,thread_id,head) VALUES(?1,?2,NULL)",
                 params![branch, thread],

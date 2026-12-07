@@ -130,8 +130,8 @@ export function createModelWorkLocations(options: {
     }
     let source = observed ?? (input.originalSource === undefined ? launch.selection.source : input.originalSource);
     if (location) {
-      const ref = await refs.resolve('observation', location, signal);
-      if (ref.owner !== `work-location:${threadId}` || !object(ref.target)) throw new Error('Call work_locations in this conversation to select an available location');
+      const ref = await refs.resolve('observation', location, signal, runId);
+      if (ref.owner.split(':', 1)[0] !== 'work-location' || !object(ref.target)) throw new Error('Call work_locations in this conversation to select an available location');
       const { row, key, canonicalPath } = await resolveKey(ref.target, await directory.list(signal), signal);
       source = resourceSource(await shareLocationPreparation(run,row,key,canonicalPath,signal));
       if (observed && !isDeepStrictEqual(source, observed)) throw new Error('The file reference belongs to a different location');

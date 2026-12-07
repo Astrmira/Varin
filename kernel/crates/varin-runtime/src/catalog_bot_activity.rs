@@ -89,18 +89,18 @@ impl Catalog {
 // older page boundary. Dispatches and reports are the sessions' own; changes are the work
 // updates this Bot was told about, minus the ones delivery suppressed as duplicates or
 // inaccessible. Retrieval workers are private tool executions, not delegated work.
-const ACTIVITY: &str = "WITH sessions(id) AS (SELECT binding.thread_id FROM bot_thread_bindings binding JOIN threads t ON t.id=binding.thread_id WHERE bot_id=?1 AND (NOT ?4 OR t.principal_id IS ?5)),
+const ACTIVITY: &str = "WITH sessions(id) AS (SELECT binding.thread_id FROM direct_bot_threads binding JOIN threads t ON t.id=binding.thread_id WHERE bot_id=?1 AND (NOT ?4 OR t.principal_id IS ?5)),
     activity(kind,subject,cursor,data) AS (
         SELECT 'dispatch',c.id,e.cursor,e.data FROM child_tasks c
         JOIN delegated_executions d ON d.child_operation_id=c.id AND json_extract(d.body,'$.trigger.kind')='dispatch'
-        JOIN events e ON e.subject=c.id AND e.kind='child.accepted' JOIN operations o ON o.id=c.id
+        JOIN events e ON e.subject=c.id AND e.kind='child.accepted' JOIN thread_creations creation ON creation.thread_id=c.child_thread_id
         WHERE json_extract(c.body,'$.parent_thread_id') IN (SELECT id FROM sessions)
-          AND coalesce(json_extract(o.body,'$.executor'),'')!='code_retrieval' AND (NOT ?4 OR EXISTS(SELECT 1 FROM threads t WHERE t.id=c.child_thread_id AND t.principal_id IS ?5))
+          AND creation.kind!='code_retrieval' AND (NOT ?4 OR EXISTS(SELECT 1 FROM threads t WHERE t.id=c.child_thread_id AND t.principal_id IS ?5))
         UNION ALL
         SELECT 'report',d.id,e.cursor,e.data FROM delegated_executions d JOIN child_tasks c ON c.id=d.child_operation_id
-        JOIN events e ON e.subject=d.id AND e.kind='child.report_ready' JOIN operations o ON o.id=c.id
+        JOIN events e ON e.subject=d.id AND e.kind='child.report_ready' JOIN thread_creations creation ON creation.thread_id=c.child_thread_id
         WHERE json_extract(c.body,'$.parent_thread_id') IN (SELECT id FROM sessions) AND json_extract(d.body,'$.report') IS NOT NULL
-          AND coalesce(json_extract(o.body,'$.executor'),'')!='code_retrieval' AND (NOT ?4 OR EXISTS(SELECT 1 FROM threads t WHERE t.id=c.child_thread_id AND t.principal_id IS ?5))
+          AND creation.kind!='code_retrieval' AND (NOT ?4 OR EXISTS(SELECT 1 FROM threads t WHERE t.id=c.child_thread_id AND t.principal_id IS ?5))
         UNION ALL
         SELECT 'change','',e.cursor,e.data FROM events e
         WHERE e.subject='bot-work-pending' AND e.kind='bot.work_pending' AND json_extract(e.data,'$.botId')=?1

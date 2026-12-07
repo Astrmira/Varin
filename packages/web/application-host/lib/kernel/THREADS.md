@@ -27,6 +27,10 @@ unbounded delivery buffers; lagging cursors replay from Catalog. Disconnect neve
 Run/Operation cancellation returns actual cancellation/effect state, not fabricated executor completion.
 The full ownership and transport boundaries live in [Host adapters](DOCUMENTATION.md).
 
+The Host registers its event cursor before startup recovery. The kernel returns eligible launches and individual read failures, and the Host starts or settles each result independently. Delegated execution recovery and unaccepted dependency discovery also report failures with the original identity. The read pool and actor fallback use the same snapshot dispatcher.
+
+Thread summaries carry the Catalog's `kind`. The UI issues one conversation deletion, and the kernel marks and cancels the native tree. The collaboration loop can still release original handoffs after tombstoning. The execution gate applies to starts. A script environment that remains open after a successful Run can execute cells in a later Run in the same live conversation branch. Closing it uses the original environment owner.
+
 The product workbench and default main conversation use this native path. The projection controller
 reconstructs durable history, queue and Operation facts while keeping transient progress separate.
 Host/Thread/branch changes fence stale asynchronous results. The multiline composer, skills, editor

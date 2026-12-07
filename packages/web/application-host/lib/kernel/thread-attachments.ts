@@ -1,3 +1,4 @@
+import { KernelRequestError } from './kernel-error.js';
 import { admitFileSource, invocationLocation } from './invocation-file-source.js';
 import type { InvocationFileSource } from './model-work-locations.js';
 import { isDeepStrictEqual } from 'node:util';
@@ -207,14 +208,11 @@ export function createThreadAttachments(options: {
     if (typeof selection.ref === 'string') {
       const selectedRef = selection.ref;
       if (selectedRef.startsWith('file:')) {
-        const target = await resolveFileReference(references,selectedRef,signal);
+        const target = await resolveFileReference(references,selectedRef,signal,runId);
         if (target.kind === 'attachment') return capture(scope,{ref:target.reference},operationId,index,runId,signal,frozenSource);
         if (!runId) throw new HarnessServiceError('unavailable','A file observation needs its original execution source');
         if (invocation) {
           await options.fileSource({runId,threadId:scope.threadId,operationId:invocation.operationId,location:invocation.location,reference:selectedRef,originalSource:frozenSource},signal);
-        } else {
-          // Interactive attachment preparation still needs an observation from this conversation.
-          await references.resolve('file', selectedRef, signal, runId);
         }
         return capture(scope,{path:target.path},operationId,index,runId,signal,target.source,{reference:selectedRef,target},invocation);
       }
@@ -425,12 +423,15 @@ export function createThreadAttachments(options: {
       await authority.release();
     }
   };
-  const prepare = async (scope: Scope, selections: readonly AttachmentSelection[], operationId: string, targetThreadId: string, runId?: string, signal?: AbortSignal, frozenSource?: LaunchSource | null, invocation?: {operationId:string;location?:string | undefined}): Promise<Attachment[]> => {
+  const prepare = async (scope: Scope, selections: readonly AttachmentSelection[], operationId: string, targetThreadId: string, runId?: string, signal?: AbortSignal, frozenSource?: LaunchSource | null, invocation?: {operationId:string;location?:string | undefined}, pendingChild = false): Promise<Attachment[]> => {
     const targetStopped = beginMaterialActivity(scope.workspaceId, targetThreadId);
     try {
       if (!targetThreadId.startsWith('external:')) {
-        try { if ((await options.runtime.thread(targetThreadId, signal)).deleted_at_ms != null) throw new HarnessServiceError('not-found', 'The attachment recipient has been deleted'); }
-        catch (error) { if (error instanceof HarnessServiceError || !targetThreadId.startsWith('thread:child:')) throw error; }
+        const target = await options.runtime.thread(targetThreadId, signal).catch(error => {
+          if (pendingChild && error instanceof KernelRequestError && error.code === 'not-found') return null;
+          throw error;
+        });
+        if (target?.deleted_at_ms != null) throw new HarnessServiceError('not-found', 'The attachment recipient has been deleted');
       }
     const selected = parseAttachmentSelections(selections)!;
     const attachments: Attachment[] = [];
@@ -646,11 +647,11 @@ export function createThreadAttachments(options: {
     },
     async upload(identity: ThreadIdentity, request: AttachmentUpload, source: AsyncIterable<Uint8Array>, signal?: AbortSignal) { const scope = await scopeFor(identity, signal); return nativeActivity(identity, scope, () => upload(scope, request, source, signal), signal); },
     async read(identity: ThreadIdentity, ref: string, signal?: AbortSignal) { if (ref.startsWith('file:')) { const selected = await resolveFileReference(references,ref,signal); if (selected.kind !== 'attachment') throw new HarnessServiceError('invalid-params','Read this file observation through its original source'); ref = selected.reference; } const scope = await scopeFor(identity, signal); return nativeActivity(identity, scope, () => read(scope, ref, signal), signal); },
-    async prepare(identity: ThreadIdentity, selections: readonly AttachmentSelection[], operationId: string, targetThreadId = identity.threadId, signal?: AbortSignal) {
+    async prepare(identity: ThreadIdentity, selections: readonly AttachmentSelection[], operationId: string, targetThreadId = identity.threadId, signal?: AbortSignal, pendingChild = false) {
       const thread = await options.runtime.thread(identity.threadId, signal);
       const branch = thread.branches.find(branch => branch.branch_id === identity.branchId);
       const scope = await scopeFor(identity, signal);
-      return nativeActivity(identity, scope, () => prepare(scope, selections, operationId, targetThreadId, branch?.active_run_id ?? branch?.latest_run?.id, signal), signal);
+      return nativeActivity(identity, scope, () => prepare(scope, selections, operationId, targetThreadId, branch?.active_run_id ?? branch?.latest_run?.id, signal, undefined, undefined, pendingChild), signal);
     },
     async prepareForRun(authority: {runId:string;threadId:string;operationId:string;source:LaunchSource | null; arguments?:unknown; resolvedArguments?:unknown}, ref: string, signal?: AbortSignal) {
       const run = await options.runtime.run(authority.runId,signal);
@@ -665,7 +666,7 @@ export function createThreadAttachments(options: {
       if (query.request.attachments.some(item => typeof item.ref === 'string' && !item.ref.startsWith('attachment:') && !item.ref.startsWith('file:') && !parseWebSourceCitation(item.ref))) throw new HarnessServiceError('invalid-params', 'Use the canonical attachment reference returned by the original file or document tool');
       const identity = { runtime: 'agent' as const, threadId: run.thread_id, branchId: run.branch_id }, scope = await scopeFor(identity, signal);
       try { return await nativeActivity(identity, scope, () => prepare(scope, query.request.attachments,
-        query.request.operationId, query.request.targetThreadId, query.runId, signal, frozen.source, {operationId:query.request.operationId,location:query.request.location}), signal); }
+        query.request.operationId, query.request.targetThreadId, query.runId, signal, frozen.source, {operationId:query.request.operationId,location:query.request.location}, query.request.targetThreadId === `thread:child:${query.request.operationId}`), signal); }
       finally { options.requestMaintenance?.(); }
     },
     async path(identity: ThreadIdentity, ref: string, runId: string, signal?: AbortSignal, frozenSource?: LaunchSource | null) {

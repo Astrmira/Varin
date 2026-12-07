@@ -346,6 +346,7 @@ import type {
   ThreadDeleteParams,
   BranchDeleteParams,
   ThreadReadPositionParams,
+  ThreadKind,
   ThreadSummary,
   AgentRuntimeStreamEvent,
   SourceMode,
@@ -519,6 +520,7 @@ import type {
   FollowupControlParams,
   FollowupWait,
   FollowupOccurrence,
+  FollowupLifecycle,
   Followup,
   RunParams,
   RunResumeParams,
@@ -1007,6 +1009,7 @@ export type {
   ThreadDeleteParams,
   BranchDeleteParams,
   ThreadReadPositionParams,
+  ThreadKind,
   ThreadSummary,
   AgentRuntimeStreamEvent,
   SourceMode,
@@ -1180,6 +1183,7 @@ export type {
   FollowupControlParams,
   FollowupWait,
   FollowupOccurrence,
+  FollowupLifecycle,
   Followup,
   RunParams,
   RunResumeParams,
@@ -1347,7 +1351,7 @@ export { toolOperationId, validToolOrigin } from '@varin/protocol';
 
 export { AGENT_AVATAR_IDS } from '@varin/protocol';
 
-export const KERNEL_PROTOCOL_VERSION = 99 as const;
+export const KERNEL_PROTOCOL_VERSION = 100 as const;
 export const KERNEL_REQUEST_WINDOW = 256 as const;
 export const KERNEL_STREAM_CREDITS = 4 as const;
 export const KERNEL_INLINE_MAX_BYTES = 262144 as const;
@@ -1359,7 +1363,7 @@ export const KERNEL_CONTROL_RESPONSE_METHODS = ["runtime.driver.finish","runtime
 export const KERNEL_DEFERRED_RESPONSE_METHODS = ["runtime.driver.model","runtime.driver.tool","runtime.driver.wait","process.write","process.resize","runtime.tools.invoke","file.lease.wait"] as const;
 export const KERNEL_INPUT_ORDER_PARAMS = {"runtime.child.user.receipt":"branchId","runtime.child.user.accept":"branchId","runtime.thread.create":"branchId","runtime.branch.fork":"branchId","runtime.branch.navigate":"branchId","runtime.input.submit":"branchId","runtime.input.enqueue":"branchId","runtime.input.edit":"inputId","runtime.input.sendNow":"inputId"} as const;
 export const KERNEL_RUNTIME_DATA_METHODS = ["runtime.model_reference.export","runtime.driver.finish","runtime.driver.wait","runtime.driver.context","runtime.driver.cancel","runtime.driver.model","runtime.driver.tool","runtime.driver.checkpoint","runtime.driver.deliver","runtime.driver.receipt","runtime.context.observations.capture","runtime.context.observations.import","runtime.context.observations.admit","runtime.knowledge_inference.admit","runtime.knowledge_inference.read","runtime.model_text.admit","runtime.model_text.read","runtime.memory_work.admit","runtime.memory_work.read","runtime.memory_work.status","runtime.memory_work.list","runtime.memory_work.update","runtime.inference.generate","runtime.inference.admit","runtime.inference.settle","runtime.mcp.sampling.review_output","runtime.mcp.sampling.review_request","runtime.mcp.sampling.generate","runtime.mcp.interaction.open","runtime.mcp.interaction.error.open","runtime.mcp.interaction.list","runtime.mcp.interaction.read","runtime.mcp.interaction.respond","runtime.tools.invoke","runtime.history.body","runtime.output.media.read"] as const;
-export const KERNEL_PROTOCOL_SCHEMA = "varin.kernel.v99" as const;
+export const KERNEL_PROTOCOL_SCHEMA = "varin.kernel.v100" as const;
 
 export type KernelMethod =
   | "runtime.input.inheritedReceipt"
@@ -2007,7 +2011,7 @@ export interface ModelReferenceRegisterParams {
 export interface ModelReferenceResolveParams {
   kind: ModelReferenceKind;
   reference: string;
-  holderRunId?: string;
+  runId?: string;
 }
 
 export interface ModelReferenceTargetParams {
@@ -2392,6 +2396,7 @@ export interface BotScopeSuspension {
 }
 
 export interface BotThreadCreateParams {
+  group?: boolean;
   botId: string;
   threadId: string;
   branchId: string;

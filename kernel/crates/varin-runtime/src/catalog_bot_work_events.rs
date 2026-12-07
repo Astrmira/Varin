@@ -15,7 +15,7 @@ pub(super) fn targets(tx: &Connection, thread_id: &str, branch_id: &str) -> Resu
     // Legacy creation evidence can be unavailable. That still fences execution,
     // but must not block recovery of already accepted work. Keep independently
     // recorded followers without inventing a Bot owner for its notifications.
-    let owner = super::bot::discover_thread_owner(tx, thread_id)?;
+    let owner = super::bot::thread_owner(tx, thread_id)?.into_bot();
     if let Some(owner) = owner {
         let session = match owner.session_thread_id {
             Some(session) => session,

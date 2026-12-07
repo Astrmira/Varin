@@ -230,7 +230,7 @@ pub(crate) fn prepare(
         selections.iter().map(|selection| -> Result<AttachmentSelection,ExecutionError> {
             if let AttachmentSelection::Ref {reference} = selection {
                 if reference.starts_with("file:") {
-                    let target:crate::resource_references::FileTarget=crate::resource_references::resolve(&owner,varin_runtime::catalog::model_references::ReferenceKind::File,reference)?;
+                    let target:crate::resource_references::FileTarget=crate::resource_references::resolve_for_run(&owner,varin_runtime::catalog::model_references::ReferenceKind::File,reference,&context.run_id)?;
                     if let crate::resource_references::FileTarget::Attachment {reference}=target {return Ok(AttachmentSelection::Ref {reference});}
                 }
             }

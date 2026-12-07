@@ -137,7 +137,7 @@ export class ContextService implements ContextOwner {
   }
   async recover():Promise<void> {
     const threads=await this.runtime.threads();
-    const jobs=(await Promise.all(threads.filter(thread=>thread.thread_id.startsWith('thread:'))
+    const jobs=(await Promise.all(threads.filter(thread=>thread.kind !== 'summary' && thread.kind !== 'memory')
       .flatMap(thread=>thread.branches.map(branch=>this.runtime.contextJobs(branch.branch_id))))).flat();
     for(const job of jobs) {
       const parentId=job.request.owner_run_id;if(!parentId || this.jobs.has(job.request.key)) continue;

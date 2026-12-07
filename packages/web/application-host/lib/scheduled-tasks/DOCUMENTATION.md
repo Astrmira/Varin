@@ -91,6 +91,8 @@ still finishing from an earlier epoch.
 
 ## Failure and lifecycle boundaries
 
+Follow-up definitions expose a single lifecycle to model tools and the application UI. An ended definition carries `delivered` or `sources_exhausted`. Cancelling an ended or cancelled definition reports its current lifecycle with no effect. The Bot arrangement query already includes work-owned definitions.
+
 Invalid project/config reads never become empty authoritative scans. Each valid project can synchronize
 independently, with failed projects reported separately. A malformed replacement of a known native
 Markdown file retains its last-good definition with `asset_invalid` hold until repaired. A new invalid

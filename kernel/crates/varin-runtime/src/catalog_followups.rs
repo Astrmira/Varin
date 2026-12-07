@@ -65,6 +65,36 @@ pub enum FollowupState {
     Cancelled,
 }
 #[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(tag = "state", rename_all = "snake_case")]
+pub enum FollowupLifecycle {
+    Active,
+    Paused,
+    Ended { reason: FollowupEndReason },
+    Cancelled,
+}
+#[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "snake_case")]
+pub enum FollowupEndReason {
+    Delivered,
+    SourcesExhausted,
+}
+impl FollowupLifecycle {
+    fn terminal(self) -> bool {
+        matches!(self, Self::Ended { .. } | Self::Cancelled)
+    }
+
+    fn after_control(self, action: FollowupControlAction) -> Self {
+        if self.terminal() {
+            return self;
+        }
+        match action {
+            FollowupControlAction::Pause => Self::Paused,
+            FollowupControlAction::Resume => Self::Active,
+            FollowupControlAction::Cancel => Self::Cancelled,
+        }
+    }
+}
+#[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(rename_all = "snake_case")]
 pub enum NextRunWaitState {
     Waiting,
@@ -313,6 +343,7 @@ struct Occurrence {
 #[serde(deny_unknown_fields)]
 pub struct Followup {
     pub id: String,
+    pub lifecycle: FollowupLifecycle,
     pub repeat: FollowupRepeat,
     pub pending_occurrences: u64,
     pub exhausted: bool,
@@ -870,8 +901,25 @@ fn project(db: &Connection, d: Definition) -> Result<Followup> {
         .transpose()?;
     let pending_occurrences = pending_occurrence_count(db, &d)?;
     let exhausted = sources::exhausted(db, &d)?;
+    let lifecycle = if d.state == FollowupState::Cancelled
+        || d.repeat == FollowupRepeat::Once
+            && occurrence.as_ref().is_some_and(|v| v.state == OccurrenceState::Cancelled)
+    {
+        FollowupLifecycle::Cancelled
+    } else if d.repeat == FollowupRepeat::Once && (d.wait.state == NextRunWaitState::Consumed
+        || occurrence.as_ref().and_then(|v| v.delivery.as_ref()).is_some_and(|v| v.state == InputState::Delivered))
+    {
+        FollowupLifecycle::Ended { reason: FollowupEndReason::Delivered }
+    } else if exhausted && pending_occurrences == 0 && !observation.as_ref().is_some_and(|v| v.delivery_pending) {
+        FollowupLifecycle::Ended { reason: FollowupEndReason::SourcesExhausted }
+    } else if d.state == FollowupState::Paused {
+        FollowupLifecycle::Paused
+    } else {
+        FollowupLifecycle::Active
+    };
     let (pending_events, next_delivery_at_ms, source_status) = events::projection(db, &d)?;
     Ok(Followup {
+        lifecycle,
         first_contact: d.first_contact,
         external_conversation_id: d.external_conversation_id,
         owner: d.owner,
@@ -1629,8 +1677,9 @@ fn control_tx(
             "Goal-owned continuation is controlled through its Goal".into(),
         ));
     }
-    if d.wait.state == NextRunWaitState::Consumed || d.state == FollowupState::Cancelled {
-        return project(tx, d);
+    let current = project(tx,d.clone())?;
+    if current.lifecycle.terminal() {
+        return Ok(current);
     }
     if d.revision != revision {
         return Err(RuntimeError::Conflict("follow-up revision changed".into()));
@@ -2051,6 +2100,7 @@ impl Catalog {
             let id = receipt.turn_id.clone();
             tx.execute("INSERT OR IGNORE INTO model_reference_holders(reference_id,holder) SELECT reference_id,?2 FROM model_reference_holders WHERE holder=?1",
                 params![format!("followup-input:{}", v.id), &id])?;
+            super::model_references::publish_holder_scope(&tx, &id, &receipt.conversation_id)?;
             v.external_delivery = Some(receipt);
             put(&tx, "followup_occurrences", &v.id, &v)?;
             tx.commit()?;
@@ -2093,6 +2143,7 @@ impl Catalog {
             },
             &history,
         )?;
+        super::model_references::publish_holder_scope(&tx, &input_id, target_thread)?;
         attachments::publish(
             &tx,
             &attachments::AttachmentDelivery {

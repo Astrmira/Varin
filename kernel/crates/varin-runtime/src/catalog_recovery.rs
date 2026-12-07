@@ -1510,34 +1510,30 @@ impl Catalog {
         if matches!(self.run_stop_reason(run_id, epoch)?, super::bot::RunStopReason::BotSuspension(_)) {
             return self.park_bot_run(run_id, epoch).map(Some);
         }
-        let run = self.request_cancel_run(run_id)?;
-        {
-            let tx = self.db.transaction()?;
-            // A conversation has one prepared exchange, but a summary DAG can own several
-            // independent prepared nodes. Close every proven-undispatched request before
-            // testing the cancellation barrier; no worker may resume this cancelled Run.
-            let prepared = {
-                let mut statement = tx.prepare(
-                    "SELECT id FROM model_steps WHERE run_id=?1 AND state='prepared'",
-                )?;
-                let rows = statement.query_map([run_id], |row| row.get::<_, String>(0))?;
-                rows.collect::<std::result::Result<Vec<_>, _>>()?
-            };
-            for request in prepared {
-                super::execution_persistence::close_prepared_request(
-                    &tx,
-                    &run,
-                    &request,
-                    NonDispatchReason::Cancelled,
-                )?;
-            }
-            tx.commit()?;
-        }
-        let unresolved: bool = self.db.query_row("SELECT EXISTS(SELECT 1 FROM operations WHERE run_id=?1 AND json_extract(body,'$.phase')!='terminal' AND json_extract(body,'$.handed_off')=0) OR EXISTS(SELECT 1 FROM model_steps WHERE run_id=?1 AND state IN ('prepared','dispatched')) OR EXISTS(SELECT 1 FROM tool_calls c JOIN model_steps m ON m.id=c.request_id WHERE m.run_id=?1 AND c.committed=0)", [run_id], |row| row.get(0))?;
-        if unresolved {
-            return Ok(None);
-        }
-        self.transition_run(run_id, epoch, run.revision, RunState::Cancelled)
-            .map(Some)
+        let tx = self.db.transaction()?;
+        let run = super::request_cancel_run_in(&tx, run_id)?;
+        let result = settle_cancelled_preparation_in(&tx, &self.message_time, &run)?;
+        tx.commit()?;
+        Ok(result)
     }
+}
+
+pub(super) fn settle_cancelled_preparation_in(
+    tx: &Transaction<'_>, message_time: &crate::message_time::MessageTime, run: &Run,
+) -> Result<Option<Run>> {
+    if run.state.terminal() { return Ok(Some(run.clone())); }
+    let run_id = &run.id;
+    // Close only exchanges known to be undispatched. The original executor must
+    // still settle any possibly dispatched work before the Run can become terminal.
+    let prepared = tx.prepare("SELECT id FROM model_steps WHERE run_id=?1 AND state='prepared'")?
+        .query_map([run_id], |row| row.get::<_,String>(0))?
+        .collect::<std::result::Result<Vec<_>, _>>()?;
+    for request in prepared {
+        super::execution_persistence::close_prepared_request(tx, run, &request, NonDispatchReason::Cancelled)?;
+    }
+    let unresolved: bool = tx.query_row("SELECT EXISTS(SELECT 1 FROM operations WHERE run_id=?1 AND json_extract(body,'$.phase')!='terminal' AND json_extract(body,'$.handed_off')=0) OR EXISTS(SELECT 1 FROM model_steps WHERE run_id=?1 AND state IN ('prepared','dispatched')) OR EXISTS(SELECT 1 FROM tool_calls c JOIN model_steps m ON m.id=c.request_id WHERE m.run_id=?1 AND c.committed=0)", [run_id], |row| row.get(0))?;
+    if unresolved {
+        return Ok(None);
+    }
+    super::transition_run_in(tx, message_time, run_id, run.epoch, run.revision, RunState::Cancelled).map(Some)
 }

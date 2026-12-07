@@ -649,17 +649,17 @@ pub(super) fn key(id: &str) -> String {
     format!("followup-register:{id}")
 }
 impl Catalog {
-    pub fn resolve_followup_reference(&self, reference:&str)->Result<String> {
+    fn resolve_followup_reference(&self, reference:&str, run_id: &str)->Result<String> {
         if !reference.strip_prefix("followup:").is_some_and(|number| !number.is_empty() && number.bytes().all(|v|v.is_ascii_digit())) {return Ok(reference.into());}
         #[derive(serde::Deserialize)]
         #[serde(rename_all="camelCase",deny_unknown_fields)]
         struct Target {followup_id:String}
-        let target:Target=serde_json::from_value(self.resolve_model_reference(super::super::model_references::ReferenceKind::Followup,reference)?.target)?;
+        let target:Target=serde_json::from_value(self.resolve_model_reference_for_run(super::super::model_references::ReferenceKind::Followup,reference,run_id)?.target)?;
         Ok(target.followup_id)
     }
-    pub fn resolve_followup_tool_input(&self, input:&mut FollowupToolInput)->Result<()> {
+    pub fn resolve_followup_tool_input(&self, input:&mut FollowupToolInput, run_id: &str)->Result<()> {
         if let FollowupToolInput::Read {reference} = input {
-            let selected = self.resolve_model_reference(super::super::model_references::ReferenceKind::Read, reference)?;
+            let selected = self.resolve_model_reference_for_run(super::super::model_references::ReferenceKind::Read, reference, run_id)?;
             if selected.owner != "catalog-followup" { return Err(RuntimeError::Invalid("Read reference belongs to another owner".into())); }
             #[derive(Deserialize)]
             #[serde(deny_unknown_fields)]
@@ -678,10 +678,10 @@ impl Catalog {
             | FollowupToolInput::Route {followup_id,..} | FollowupToolInput::Backlog {followup_id,..}=>Some(followup_id),
             _=>None,
         };
-        if let Some(id)=id {*id=self.resolve_followup_reference(id)?;}
+        if let Some(id)=id {*id=self.resolve_followup_reference(id, run_id)?;}
         if let FollowupToolInput::Occurrence {followup_id,occurrence_id} = input {
             if occurrence_id.starts_with("obs:") {
-                let selected = self.resolve_model_reference(super::super::model_references::ReferenceKind::Observation, occurrence_id)?;
+                let selected = self.resolve_model_reference_for_run(super::super::model_references::ReferenceKind::Observation, occurrence_id, run_id)?;
                 if selected.owner != "catalog-followup" { return Err(RuntimeError::Invalid("Observation belongs to another owner".into())); }
                 #[derive(Deserialize)]
                 #[serde(rename_all="camelCase",deny_unknown_fields)]
@@ -693,35 +693,35 @@ impl Catalog {
         }
         Ok(())
     }
-    pub fn resolve_followup_job_reference(&self, reference:&str)->Result<String> {
+    fn resolve_followup_job_reference(&self, reference:&str, run_id: &str)->Result<String> {
         let kind=if reference.starts_with("job:") {super::super::model_references::ReferenceKind::Job}
             else if reference.starts_with("forward:") {super::super::model_references::ReferenceKind::Forward}
             else {return Ok(reference.into());};
         #[derive(Deserialize)]
         #[serde(rename_all="camelCase",deny_unknown_fields)]
         struct Target {operation_id:String}
-        let selected = self.resolve_model_reference(kind,reference)?;
+        let selected = self.resolve_model_reference_for_run(kind, reference, run_id)?;
         let target:Target = serde_json::from_value(selected.target)?;
         Ok(target.operation_id)
     }
 
-    fn resolve_followup_process_references(&self, trigger:&mut FollowupRegistrationTrigger) -> Result<()> {
-        fn leaf(catalog:&Catalog, source:&mut FollowupRegistrationSource)->Result<()> {
+    fn resolve_followup_process_references(&self, trigger:&mut FollowupRegistrationTrigger, run_id: &str) -> Result<()> {
+        fn leaf(catalog:&Catalog, source:&mut FollowupRegistrationSource, run_id: &str)->Result<()> {
             match source {
-                FollowupRegistrationSource::ProcessStopped {operation_id} => *operation_id=catalog.resolve_managed_process_reference(operation_id)?,
+                FollowupRegistrationSource::ProcessStopped {operation_id} => *operation_id=catalog.resolve_process_reference_for_run(operation_id, run_id)?,
                 FollowupRegistrationSource::JobStopped {operation_id} | FollowupRegistrationSource::Artifact {operation_id,..}
                 | FollowupRegistrationSource::Collection {operation_id} | FollowupRegistrationSource::LogLiteral {operation_id,..}
-                | FollowupRegistrationSource::LogEnd {operation_id,..} => *operation_id=catalog.resolve_followup_job_reference(operation_id)?,
+                | FollowupRegistrationSource::LogEnd {operation_id,..} => *operation_id=catalog.resolve_followup_job_reference(operation_id, run_id)?,
                 _=>(),
             }
             Ok(())
         }
         match trigger {
-            FollowupRegistrationTrigger::ProcessStopped {operation_id} => *operation_id=self.resolve_managed_process_reference(operation_id)?,
+            FollowupRegistrationTrigger::ProcessStopped {operation_id} => *operation_id=self.resolve_process_reference_for_run(operation_id, run_id)?,
             FollowupRegistrationTrigger::JobStopped {operation_id} | FollowupRegistrationTrigger::Artifact {operation_id,..}
             | FollowupRegistrationTrigger::Collection {operation_id} | FollowupRegistrationTrigger::LogLiteral {operation_id,..}
-            | FollowupRegistrationTrigger::LogEnd {operation_id,..} => *operation_id=self.resolve_followup_job_reference(operation_id)?,
-            FollowupRegistrationTrigger::Any {sources} | FollowupRegistrationTrigger::All {sources} => for source in sources {leaf(self,source)?;},
+            | FollowupRegistrationTrigger::LogEnd {operation_id,..} => *operation_id=self.resolve_followup_job_reference(operation_id, run_id)?,
+            FollowupRegistrationTrigger::Any {sources} | FollowupRegistrationTrigger::All {sources} => for source in sources {leaf(self,source,run_id)?;},
             _=>(),
         }
         Ok(())
@@ -796,7 +796,7 @@ impl Catalog {
         let pending_files = self.pending_file_registration(&id)?;
         let original_input = input.clone();
         let mut input = input;
-        self.resolve_followup_process_references(&mut input.trigger)?;
+        self.resolve_followup_process_references(&mut input.trigger, run)?;
         let fallback_time_zone = Some(self.message_time_zone().to_owned());
         let now_ms = observations::wall_time_ms()?;
         Ok(FollowupRegistrationPreparation {
@@ -1256,14 +1256,7 @@ impl Catalog {
     pub fn list_tool_followups(&self, p: PreparedFollowupToolRead) -> Result<Vec<Followup>> {
         self.validate_tool_invocation(&p.invocation, true)?;
         if let Some(bot) = bot::thread_bot(&self.db, &p.thread)? {
-            let mut result =
-                self.bot_arrangements(&bot, principals::thread(&self.db, &p.thread)?.as_deref())?;
-            result.extend(
-                self.followups(&p.thread)?
-                    .into_iter()
-                    .filter(|d| d.owner == FollowupOwner::Work && d.branch_id == p.branch),
-            );
-            return Ok(result);
+            return self.bot_arrangements(&bot, principals::thread(&self.db, &p.thread)?.as_deref());
         }
         Ok(self
             .followups(&p.thread)?
@@ -1277,6 +1270,7 @@ pub struct FollowupControlPreparation {
     original_id: String,
     revision: u64,
     action: FollowupControlAction,
+    lifecycle: FollowupLifecycle,
     definition: Definition,
     operation: Operation,
     invocation: (ToolInvocationRead, ToolCall, ToolSchema),
@@ -1288,6 +1282,8 @@ struct FollowupControlCapture {
     id: String,
     revision: u64,
     action: FollowupControlAction,
+    lifecycle: FollowupLifecycle,
+    changed: bool,
     definition: Definition,
     operation: Operation,
     epoch: u64,
@@ -1310,7 +1306,7 @@ impl Catalog {
         action: FollowupControlAction,
     ) -> Result<FollowupControlPreparation> {
         let original_id=call.arguments["followupId"].as_str().ok_or_else(||RuntimeError::Invalid("followupId required".into()))?.to_owned();
-        if self.resolve_followup_reference(&original_id)? != id {return Err(RuntimeError::Conflict("Follow-up target differs from the original selection".into()));}
+        if self.resolve_followup_reference(&original_id, &c.run_id)? != id {return Err(RuntimeError::Conflict("Follow-up target differs from the original selection".into()));}
         let run = self.run(&c.run_id)?;
         let d: Definition = record(&self.db, "followups", id)?;
         if !events::tool_owns(&self.db, &d, &run.thread_id, &run.branch_id)? {
@@ -1323,6 +1319,7 @@ impl Catalog {
             id: id.into(),
             revision,
             action,
+            lifecycle: project(&self.db, d.clone())?.lifecycle,
             definition: d,
             operation: self.operation(&c.operation_id)?,
             invocation: (
@@ -1359,7 +1356,10 @@ impl Catalog {
                 "follow-up changed during control preparation".into(),
             ));
         }
-        control_tx(&tx, &c.id, c.revision, c.action)?;
+        let result = control_tx(&tx, &c.id, c.revision, c.action)?;
+        if result.lifecycle != c.lifecycle || (result.revision != current.revision) != c.changed {
+            return Err(RuntimeError::Conflict("Follow-up lifecycle changed during control preparation".into()));
+        }
         finish_tool(&tx, &mut op, &p.metadata, false)?;
         tx.commit()?;
         Ok(p.completion)
@@ -1387,10 +1387,12 @@ impl FollowupControlPreparation {
             &self.operation,
             &self.content,
         )?;
+        let lifecycle = self.lifecycle.after_control(self.action);
+        let changed = !self.lifecycle.terminal();
         let completion = ToolCompletion::Result {
             outcome: Outcome::Succeeded,
-            effect: Effect::Confirmed,
-            content: json!({"accepted":true,"followupId":self.id,"control":self.action}).into(),
+            effect: if changed { Effect::Confirmed } else { Effect::None },
+            content: json!({"accepted":changed,"changed":changed,"followupId":self.id,"control":self.action,"lifecycle":lifecycle}).into(),
         };
         let metadata = result_content::ToolCompletionMetadata::write(&self.content, &completion)?;
         // The invocation read has been consumed; retain only the actual short captured owner.
@@ -1398,6 +1400,8 @@ impl FollowupControlPreparation {
             id: self.id,
             revision: self.revision,
             action: self.action,
+            lifecycle,
+            changed,
             definition: self.definition,
             operation: self.operation,
             epoch: self.epoch,

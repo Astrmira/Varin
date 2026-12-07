@@ -41,7 +41,7 @@ impl KernelToolExecutor {
                 return Err(ExecutionError::new("invalid_tool_arguments", "Use the continuation ref alone; it already fixes the original query and position."));
             }
             let catalog = self.resources.reference_catalog.as_ref().ok_or_else(||ExecutionError::new("resource_reference", "The reference Catalog is unavailable"))?.lock().map_err(|_|ExecutionError::new("resource_reference", "The reference Catalog is unavailable"))?;
-            let selected: ReadTarget = refs::resolve(&catalog, ReferenceKind::Read, reference)?;
+            let selected: ReadTarget = refs::resolve_for_run(&catalog, ReferenceKind::Read, reference, &self.binding.run_id)?;
             if selected.tool != kind.name() { return Err(ExecutionError::new("reference_kind", format!("This continuation belongs to {}; use its returned nextRead tool.", selected.tool))); }
             if let Some(source) = &selected.source { refs::require_source(source, &self.binding.source_selection().map_err(ExecutionError::from)?)?; }
             args = selected.arguments;
@@ -54,7 +54,7 @@ impl KernelToolExecutor {
         if matches!(kind, ToolKind::FileRead | ToolKind::FileWrite | ToolKind::FileEdit) {
             if let Some(reference) = args.get("ref").and_then(Value::as_str).map(str::to_owned) {
                 let catalog = self.resources.reference_catalog.as_ref().ok_or_else(||ExecutionError::new("resource_reference", "The reference Catalog is unavailable"))?.lock().map_err(|_|ExecutionError::new("resource_reference", "The reference Catalog is unavailable"))?;
-                let target: FileTarget = refs::resolve(&catalog, ReferenceKind::File, &reference)?;
+                let target: FileTarget = refs::resolve_for_run(&catalog, ReferenceKind::File, &reference, &self.binding.run_id)?;
                 match target {
                     FileTarget::Attachment {..} => return Err(ExecutionError::new("immutable_attachment", "Read the delivered file with file_read, or select a writable path for a new output.")),
                     FileTarget::Observation {source,path,read_version,format,..} => {
@@ -85,7 +85,7 @@ impl KernelToolExecutor {
         if matches!(kind, ToolKind::ProcessInspect | ToolKind::ProcessRead | ToolKind::ProcessWrite | ToolKind::ProcessResize) {
             if let Some(reference) = args["processId"].as_str().filter(|r| r.starts_with("proc:") || r.starts_with("env:")) {
                 let catalog = self.resources.reference_catalog.as_ref().ok_or_else(||ExecutionError::new("resource_reference", "The reference Catalog is unavailable"))?.lock().map_err(|_|ExecutionError::new("resource_reference", "The reference Catalog is unavailable"))?;
-                args["processId"] = json!(refs::process(&catalog,reference)?);
+                args["processId"] = json!(refs::process(&catalog,reference,&self.binding.run_id)?);
             }
         }
         Ok(args)

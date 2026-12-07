@@ -16,6 +16,21 @@ impl ControlCommands {
         params: &Value,
     ) -> Result<Option<Value>, KernelError> {
         match method {
+            "runtime.thread.delete" | "runtime.branch.delete" => {
+                let (receipt, capture) = {
+                    let owner = self.runtime.catalog();
+                    let mut catalog = owner.lock().map_err(|_| KernelError::Storage("catalog owner failed".into()))?;
+                    if method == "runtime.thread.delete" {
+                        catalog.delete_thread_capture(&serde_json::from_value(params.clone())?).map_err(domain)?
+                    } else {
+                        catalog.delete_branch_capture(&serde_json::from_value(params.clone())?).map_err(domain)?
+                    }
+                };
+                if let Some(capture) = capture {
+                    self.drain_tree_cancellation(capture)?;
+                }
+                return Ok(Some(receipt));
+            }
             "runtime.tree.cancel" => {
                 let p: varin_runtime::catalog::dispatch::TreeCancelParams =
                     serde_json::from_value(params.clone())?;
@@ -115,6 +130,12 @@ impl ControlCommands {
             .map_err(|_| KernelError::Storage("catalog owner failed".into()))?
             .cancel_tree_checked(target, expected_parent_thread_id)
             .map_err(domain)?;
+        self.drain_tree_cancellation(capture)
+    }
+
+    fn drain_tree_cancellation(
+        &self, capture: varin_runtime::catalog::dispatch::TreeCancellationCapture,
+    ) -> Result<(Value, JoinHandle<()>), KernelError> {
         self.runtime.reconcile_operation_controls().map_err(|e|KernelError::Operation(e.to_string()))?;
         for run in &capture.run_ids {
             self.runtime.cancel_control(run);

@@ -72,7 +72,7 @@ fn recent_bot_session_follows_durable_visible_activity() {
         ..command()
     }).unwrap();
 
-    db.create_bot_thread("thread:bot-group:room", "room", "bot").unwrap();
+    db.create_bot_thread_with_memory("thread:bot-group:room", "room", "bot", None, None, None, None, true).unwrap();
     db.create_bot_thread_with_placement("bobs", "bobs-main", "bot", Some("bob"), None).unwrap();
     for (thread_id, branch_id) in [("thread:bot-group:room", "room"), ("bobs", "bobs-main")] {
         db.submit(&SubmitInput {
@@ -722,7 +722,7 @@ fn bot_session_input_stays_in_its_own_session_and_scope_lists_sessions_in_order(
     assert_eq!(copied, 0);
     let scope = db.inspect_bot_scope_for("bot", true).unwrap();
     assert_eq!(scope["sessions"], json!(["thread", "second"]));
-    let owner = super::bot::thread_owner(&db.db, "second").unwrap().unwrap();
+    let super::bot::ThreadOwnership::Bot(owner) = super::bot::thread_owner(&db.db, "second").unwrap() else { panic!("Bot ownership expected") };
     assert_eq!(owner.bot_id, "bot");
     assert_eq!(owner.session_thread_id.as_deref(), Some("second"));
     assert_eq!(db.bot_for_thread("second").unwrap().as_deref(), Some("bot"));
@@ -797,7 +797,7 @@ fn bot_activity_leaves_out_user_rounds_and_rejects_unknown_bots() {
 }
 
 #[test]
-fn collected_parent_keeps_surviving_child_bot_ancestry_and_gate() {
+fn collected_tree_keeps_child_creation_identity_and_bot_gate() {
     let mut f=child_fixture::Fixture::new_in_bot("bot");
     let child=f.accept();
     f.db.fail_child_preparation(&child.operation_id,"fixture stopped before child execution").unwrap();
@@ -812,8 +812,8 @@ fn collected_parent_keeps_surviving_child_bot_ancestry_and_gate() {
     let ready=f.db.deleted_thread_retirement_candidates().unwrap().0;
     assert!(ready.iter().any(|(thread,_)|thread==&parent));
     f.db.retire_deleted_threads(&[run.clone()]).unwrap();
-    assert!(f.db.inspect_thread(&child.child_thread_id).unwrap()["deleted_at_ms"].is_null());
-    let owner=bot::thread_owner(&f.db.db,&child.child_thread_id).unwrap().unwrap();
+    assert!(f.db.inspect_thread(&child.child_thread_id).unwrap()["deleted_at_ms"].is_number());
+    let bot::ThreadOwnership::Bot(owner) = bot::thread_owner(&f.db.db,&child.child_thread_id).unwrap() else { panic!("Bot ownership expected") };
     assert_eq!(owner.bot_id,"bot");assert_eq!(owner.session_thread_id.as_deref(),Some(parent.as_str()));
     f.db.publish_bot_gate(gate(2,false)).unwrap();
     assert!(!bot::thread_permitted(&f.db.db,&child.child_thread_id,epoch).unwrap());

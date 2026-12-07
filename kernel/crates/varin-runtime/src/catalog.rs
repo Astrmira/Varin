@@ -30,6 +30,8 @@ pub enum RuntimeError {
     Json(#[from] serde_json::Error),
     #[error("conflict: {0}")]
     Conflict(String),
+    #[error("script environment limit reached")]
+    ScriptEnvironmentLimit(Vec<managed_process::ScriptEnvironmentSlot>),
     #[error("creation identity is retired or unavailable: {0}")]
     IdentityUnavailable(String),
     #[error("context work already admitted for this owner checkpoint and model")]
@@ -56,7 +58,7 @@ pub enum RuntimeError {
 }
 type Result<T> = std::result::Result<T, RuntimeError>;
 const LEGACY_FAILED_RESULT: &str = "json_extract(body,'$.phase')='terminal' AND json_extract(body,'$.outcome')='failed' AND json_extract(body,'$.effect')='none' AND json_extract(body,'$.execution_owner.kind')='kernel' AND json_extract(body,'$.call_completion') IS NULL";
-pub(crate) const FORMAT: i64 = 106;
+pub(crate) const FORMAT: i64 = 107;
 fn sql_number(value: u64) -> Result<i64> {
     i64::try_from(value).map_err(|_| RuntimeError::Invalid("integer exceeds catalog range".into()))
 }
@@ -203,7 +205,6 @@ fn check_catalog_schema(db: &Connection, version: i64) -> Result<()> {
     db.prepare("SELECT thread_id,model FROM thread_model_preferences")?;
     branch_workspace::check_format(db)?;
     event_scope::check_format(db)?;
-    threads::check_hidden_format(db)?;
     organization::check_format(db)?;
     model_references::check_format(db)?;
     principals::check_format(db)?;
@@ -223,7 +224,14 @@ fn check_catalog_schema(db: &Connection, version: i64) -> Result<()> {
     followups::check_format(db)?;
     followups::events::check_format(db)?;
     calendar::check_format(db)?;
-    identity::check_format(db)?;
+    if version >= 107 {
+        identity::check_format(db)?;
+        db.prepare("SELECT reference_id,conversation_id FROM model_reference_conversations")?;
+    } else {
+        db.prepare("SELECT initial_branch_id,domain,bot_id,identity_known FROM thread_creations")?;
+        db.prepare("SELECT hidden_kind FROM threads")?;
+        db.prepare("SELECT thread_id,bot_id FROM bot_thread_bindings")?;
+    }
     calendar::check_invocations_format(db)?;
     external::check_format(db)?;
     if version >= 104 { external::inputs::check_format(db)?; }
@@ -300,7 +308,6 @@ fn initialize_metadata(
        CREATE INDEX IF NOT EXISTS history_file_observations_path ON history_file_observations(file_key)")?;
     // Derived lookup over the original descriptive events; no second matter/task state.
     tx.execute_batch("CREATE INDEX IF NOT EXISTS bot_matter_revisions ON events(subject,json_extract(data,'$.id'),cursor DESC) WHERE kind='bot.matter.updated'")?;
-    tx.execute_batch("CREATE INDEX IF NOT EXISTS deleted_conversation_branches ON events(subject) WHERE kind='branch.deleted'")?;
     tx.execute_batch("CREATE INDEX IF NOT EXISTS bot_work_changes ON events(json_extract(data,'$.changeId'),json_extract(data,'$.targetThreadId')) WHERE kind='bot.work_pending'")?;
     tx.execute_batch("CREATE INDEX IF NOT EXISTS bot_inactivity_runs ON runs(json_extract(body,'$.state')) WHERE json_extract(body,'$.cancel_requested')=0;
         CREATE INDEX IF NOT EXISTS bot_attention_activity ON events(coalesce(json_extract(data,'$.sourceRunId'),json_extract(data,'$.operationId')),json_extract(data,'$.activityCursor')) WHERE kind='bot.work_pending';
@@ -544,6 +551,7 @@ impl Catalog {
         if matches!(origin, submissions::SubmissionOrigin::User { .. }) {
             inbox::require_unexpired(tx, &command.key, &command.thread_id, &command.branch_id)?;
             threads::require_available(tx, &command.thread_id)?;
+            identity::require_known(tx, &command.thread_id)?;
             threads::initialize_title(tx, &command.thread_id, prepared.title.as_deref())?;
         }
         let source_thread = if let Some(job) = context_job {
@@ -586,7 +594,11 @@ impl Catalog {
             }
         }
         if create_thread {
-            threads::insert(&tx, &command.thread_id, &command.branch_id, "summary", None)?;
+            let inherited = if let submissions::SubmissionOrigin::Summary { source_branch_id } = origin {
+                let source: String = tx.query_row("SELECT thread_id FROM branches WHERE id=?1", [source_branch_id], |r| r.get(0))?;
+                bot::thread_owner(tx, &source)?.into_bot()
+            } else { None };
+            threads::insert(&tx, &command.thread_id, &command.branch_id, identity::ThreadKind::Summary, inherited)?;
             if let submissions::SubmissionOrigin::Summary { source_branch_id } = origin {
                 let principal = principals::branch(&tx, source_branch_id)?;
                 principals::assign_new(&tx, &command.thread_id, principal.as_deref())?;
@@ -847,89 +859,7 @@ impl Catalog {
         next: RunState,
     ) -> Result<Run> {
         let tx = self.db.transaction()?;
-        let mut run: Run = record(&tx, "runs", id)?;
-        fence(&run, epoch)?;
-        if run.revision != expected_revision || !run.state.permits(next) {
-            return Err(RuntimeError::Conflict("run revision/state changed".into()));
-        }
-        if run.state == RunState::Waiting
-            && next == RunState::Runnable
-            && !policy_control::run_startable(&tx, &run)?
-        {
-            return Err(RuntimeError::Conflict(
-                "Run is waiting on another durable condition".into(),
-            ));
-        }
-        if next.terminal() {
-            if matches!(next, RunState::Cancelled | RunState::Failed) {
-                questions::cancel_run_questions(&tx, id)?;
-                policy_control::cancel_run_pause(&tx, &run)?;
-            }
-            if matches!(next, RunState::Completed | RunState::Failed)
-                && inputs::has_boundary_inputs(&tx, id)?
-            {
-                return Err(RuntimeError::InputPending);
-            }
-
-            let mut stmt = tx.prepare("SELECT body FROM operations WHERE run_id=?1")?;
-            for raw in stmt.query_map([id], |r| r.get::<_, String>(0))? {
-                let op: Operation = serde_json::from_str(&raw?)?;
-                if op.phase != OperationPhase::Terminal && !op.handed_off {
-                    return Err(RuntimeError::Invalid(
-                        "unsettled foreground operation".into(),
-                    ));
-                }
-            }
-            let pending:i64=tx.query_row("SELECT count(*) FROM model_steps WHERE run_id=?1 AND state IN ('prepared','dispatched')",[id],|r|r.get(0))?;
-            if pending != 0 {
-                return Err(RuntimeError::Invalid("unsettled model exchange".into()));
-            }
-            let unpaired:i64=tx.query_row("SELECT count(*) FROM tool_calls c JOIN model_steps m ON m.id=c.request_id WHERE m.run_id=?1 AND c.committed=0",[id],|r|r.get(0))?;
-            if unpaired > 0 {
-                return Err(RuntimeError::Invalid("unsettled tool exchange".into()));
-            }
-        }
-        if next == RunState::Waiting && run.waiting_on.is_none() {
-            return Err(RuntimeError::Invalid(
-                "waiting requires a durable wait".into(),
-            ));
-        }
-        if next.terminal() {
-            policy_switch::close_run_candidate(&tx, id, run.revision + 1)?;
-        }
-        run.state = next;
-        if next == RunState::Cancelled && !run.cancel_requested {
-            followups::cancel_source_run(&tx, id)?;
-        }
-        if next.terminal() {
-            followups::settle_run(&tx, &run)?;
-        }
-        if next != RunState::Waiting {
-            run.waiting_on = None;
-        }
-        run.revision += 1;
-        put(&tx, "runs", id, &run)?;
-        if next.terminal() {
-            tx.execute(
-                "UPDATE branches SET active_run=NULL WHERE active_run=?1",
-                [id],
-            )?;
-            if next == RunState::Cancelled {
-                inputs::cancel_current(&tx, id)?;
-            }
-            inputs::promote_next(&tx, &run.branch_id, &self.message_time)?;
-        }
-        event(
-            &tx,
-            id,
-            run.revision,
-            "run.changed",
-            serde_json::to_value(&run)?,
-        )?;
-        if run.state.terminal() {
-            extension_effect_rules::accept_for_run(&tx, &run)?;
-            goals::settle_run(&tx, &run)?;
-        }
+        let run = transition_run_in(&tx, &self.message_time, id, epoch, expected_revision, next)?;
         tx.commit()?;
         Ok(run)
     }
@@ -1965,11 +1895,11 @@ const SCHEMA: &str = r#"
 CREATE TABLE runtime_meta(id INTEGER PRIMARY KEY CHECK(id=1),epoch INTEGER NOT NULL);
 INSERT INTO runtime_meta VALUES(1,0);
 CREATE TABLE catalog_principal_owner(id INTEGER PRIMARY KEY CHECK(id=1),owner_principal_id TEXT NOT NULL,claim_legacy INTEGER NOT NULL CHECK(claim_legacy IN(0,1)));
-CREATE TABLE threads(id TEXT PRIMARY KEY,principal_id TEXT,hidden_kind TEXT,agent_code TEXT NOT NULL UNIQUE,title TEXT NOT NULL DEFAULT 'New thread',title_initialized INTEGER NOT NULL DEFAULT 0 CHECK(title_initialized IN (0,1)),revision INTEGER NOT NULL DEFAULT 1 CHECK(revision>0),created_at_ms INTEGER NOT NULL DEFAULT (CAST(strftime('%s','now') AS INTEGER)*1000),updated_at_ms INTEGER NOT NULL DEFAULT (CAST(strftime('%s','now') AS INTEGER)*1000),pinned INTEGER NOT NULL DEFAULT 0 CHECK(pinned IN (0,1)),archived INTEGER NOT NULL DEFAULT 0 CHECK(archived IN (0,1)),deleted_at_ms INTEGER,activity_cursor INTEGER NOT NULL DEFAULT 0 CHECK(activity_cursor>=0),read_cursor INTEGER NOT NULL DEFAULT 0 CHECK(read_cursor>=0));
+CREATE TABLE threads(id TEXT PRIMARY KEY,principal_id TEXT,agent_code TEXT NOT NULL UNIQUE,title TEXT NOT NULL DEFAULT 'New thread',title_initialized INTEGER NOT NULL DEFAULT 0 CHECK(title_initialized IN (0,1)),revision INTEGER NOT NULL DEFAULT 1 CHECK(revision>0),created_at_ms INTEGER NOT NULL DEFAULT (CAST(strftime('%s','now') AS INTEGER)*1000),updated_at_ms INTEGER NOT NULL DEFAULT (CAST(strftime('%s','now') AS INTEGER)*1000),pinned INTEGER NOT NULL DEFAULT 0 CHECK(pinned IN (0,1)),archived INTEGER NOT NULL DEFAULT 0 CHECK(archived IN (0,1)),deleted_at_ms INTEGER,activity_cursor INTEGER NOT NULL DEFAULT 0 CHECK(activity_cursor>=0),read_cursor INTEGER NOT NULL DEFAULT 0 CHECK(read_cursor>=0));
 CREATE TABLE retired_agent_codes(code TEXT PRIMARY KEY);
 CREATE TRIGGER retire_agent_code BEFORE DELETE ON threads BEGIN INSERT INTO retired_agent_codes(code) VALUES(old.agent_code); END;
 CREATE INDEX thread_principals ON threads(principal_id,id);
-CREATE TABLE branches(id TEXT PRIMARY KEY,thread_id TEXT NOT NULL REFERENCES threads(id),head TEXT,active_run TEXT);
+CREATE TABLE branches(id TEXT PRIMARY KEY,thread_id TEXT NOT NULL REFERENCES threads(id),head TEXT,active_run TEXT,deleted_at_ms INTEGER);
 CREATE INDEX branches_thread ON branches(thread_id);
 CREATE TABLE history(id TEXT PRIMARY KEY,thread_id TEXT NOT NULL REFERENCES threads(id),parent TEXT REFERENCES history(id),run_id TEXT NOT NULL REFERENCES runs(id) DEFERRABLE INITIALLY DEFERRED,body TEXT NOT NULL);
 CREATE INDEX history_run ON history(run_id);
@@ -2232,6 +2162,100 @@ mod content_collection_tests;
 #[cfg(test)]
 #[path = "catalog_delegation_model_tests.rs"]
 mod delegation_model_tests;
+
+fn transition_run_in(
+    tx: &Transaction<'_>,
+    message_time: &crate::message_time::MessageTime,
+    id: &str,
+    epoch: u64,
+    expected_revision: u64,
+    next: RunState,
+) -> Result<Run> {
+    let mut run: Run = record(tx, "runs", id)?;
+    fence(&run, epoch)?;
+    if run.revision != expected_revision || !run.state.permits(next) {
+        return Err(RuntimeError::Conflict("run revision/state changed".into()));
+    }
+    if run.state == RunState::Waiting
+        && next == RunState::Runnable
+        && !policy_control::run_startable(tx, &run)?
+    {
+        return Err(RuntimeError::Conflict(
+            "Run is waiting on another durable condition".into(),
+        ));
+    }
+    if next.terminal() {
+        if matches!(next, RunState::Cancelled | RunState::Failed) {
+            questions::cancel_run_questions(tx, id)?;
+            policy_control::cancel_run_pause(tx, &run)?;
+        }
+        if matches!(next, RunState::Completed | RunState::Failed)
+            && inputs::has_boundary_inputs(tx, id)?
+        {
+            return Err(RuntimeError::InputPending);
+        }
+
+        let mut stmt = tx.prepare("SELECT body FROM operations WHERE run_id=?1")?;
+        for raw in stmt.query_map([id], |r| r.get::<_, String>(0))? {
+            let op: Operation = serde_json::from_str(&raw?)?;
+            if op.phase != OperationPhase::Terminal && !op.handed_off {
+                return Err(RuntimeError::Invalid(
+                    "unsettled foreground operation".into(),
+                ));
+            }
+        }
+        let pending:i64=tx.query_row("SELECT count(*) FROM model_steps WHERE run_id=?1 AND state IN ('prepared','dispatched')",[id],|r|r.get(0))?;
+        if pending != 0 {
+            return Err(RuntimeError::Invalid("unsettled model exchange".into()));
+        }
+        let unpaired:i64=tx.query_row("SELECT count(*) FROM tool_calls c JOIN model_steps m ON m.id=c.request_id WHERE m.run_id=?1 AND c.committed=0",[id],|r|r.get(0))?;
+        if unpaired > 0 {
+            return Err(RuntimeError::Invalid("unsettled tool exchange".into()));
+        }
+    }
+    if next == RunState::Waiting && run.waiting_on.is_none() {
+        return Err(RuntimeError::Invalid(
+            "waiting requires a durable wait".into(),
+        ));
+    }
+    if next.terminal() {
+        policy_switch::close_run_candidate(tx, id, run.revision + 1)?;
+    }
+    run.state = next;
+    if next == RunState::Cancelled && !run.cancel_requested {
+        followups::cancel_source_run(tx, id)?;
+    }
+    if next.terminal() {
+        followups::settle_run(tx, &run)?;
+    }
+    if next != RunState::Waiting {
+        run.waiting_on = None;
+    }
+    run.revision += 1;
+    put(tx, "runs", id, &run)?;
+    if next.terminal() {
+        tx.execute(
+            "UPDATE branches SET active_run=NULL WHERE active_run=?1",
+            [id],
+        )?;
+        if next == RunState::Cancelled {
+            inputs::cancel_current(tx, id)?;
+        }
+        inputs::promote_next(tx, &run.branch_id, message_time)?;
+    }
+    event(
+        tx,
+        id,
+        run.revision,
+        "run.changed",
+        serde_json::to_value(&run)?,
+    )?;
+    if run.state.terminal() {
+        extension_effect_rules::accept_for_run(tx, &run)?;
+        goals::settle_run(tx, &run)?;
+    }
+    Ok(run)
+}
 
 pub(super) fn request_cancel_run_in(tx: &Transaction<'_>, id: &str) -> Result<Run> {
     let mut run: Run = record(tx, "runs", id)?;

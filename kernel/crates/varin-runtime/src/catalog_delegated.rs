@@ -300,7 +300,6 @@ pub(super) fn insert_initial(db: &Connection, child: &ChildTask, model_selection
             encode(&relation)?
         ],
     )?;
-    db.execute("UPDATE threads SET hidden_kind='code_retrieval' WHERE id=?1 AND EXISTS(SELECT 1 FROM operations WHERE id=?2 AND json_extract(body,'$.executor')='code_retrieval')", params![child.child_thread_id,child.operation_id])?;
     let execution = DelegatedExecution {
         name: child.name.clone(),
         execution_id: child.execution_id.clone(),
@@ -516,14 +515,20 @@ impl Catalog {
     pub fn pending_delegated_executions(
         &self, execution_ids: Option<&[String]>, branch_ids: Option<&[String]>,
     ) -> Result<Vec<DelegatedExecution>> {
-        let mut statement = self.db.prepare_cached(&format!("SELECT body FROM delegated_executions e
+        self.pending_delegated_rows(execution_ids, branch_ids)?.into_iter().map(|(_, value)| value).collect()
+    }
+
+    pub fn pending_delegated_rows(
+        &self, execution_ids: Option<&[String]>, branch_ids: Option<&[String]>,
+    ) -> Result<Vec<(String, Result<DelegatedExecution>)>> {
+        let mut statement = self.db.prepare_cached(&format!("SELECT id, body FROM delegated_executions e
             INDEXED BY delegated_pending_recovery WHERE ({PENDING_RECOVERY})
             AND ((?1 IS NULL AND ?2 IS NULL) OR id IN (SELECT value FROM json_each(?1))
               OR EXISTS(SELECT 1 FROM child_tasks c WHERE c.id=e.child_operation_id AND
                 (json_extract(c.body,'$.child_branch_id') IN (SELECT value FROM json_each(?2))
                  OR json_extract(c.body,'$.parent_branch_id') IN (SELECT value FROM json_each(?2)))))"))?;
-        let rows = statement.query_map(params![execution_ids.map(serde_json::to_string).transpose()?, branch_ids.map(serde_json::to_string).transpose()?], |row| row.get::<_, String>(0))?;
-        rows.map(|raw| Ok(serde_json::from_str(&raw?)?)).collect()
+        let rows = statement.query_map(params![execution_ids.map(serde_json::to_string).transpose()?, branch_ids.map(serde_json::to_string).transpose()?], |row| Ok((row.get(0)?, row.get::<_, String>(1)?)))?;
+        rows.map(|row| { let (id, raw) = row?; Ok((id, serde_json::from_str(&raw).map_err(Into::into))) }).collect()
     }
 
     pub(super) fn delegated_unknown_results(&self) -> Result<Vec<DelegatedExecution>> {

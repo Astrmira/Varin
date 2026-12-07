@@ -1,3 +1,4 @@
+import { KERNEL_PROTOCOL_VERSION } from './protocol.generated.js';
 import fs from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
@@ -236,7 +237,7 @@ it('delivers frozen content through an installed plugin and reconciles a claimed
   const terminal = vi.fn();
   const claim = vi.fn(() => { claimed = true; return true; });
   let notify = (_frame: Parameters<Parameters<AgentRuntimeClient['onEvent']>[0]>[0]) => {};
-  const wake = () => notify({ v: 99, kind: 'runtime-event', kernelEpoch: 'epoch', stream: 'durable', cursor: 1, deferredEffects: true });
+  const wake = () => notify({ v: KERNEL_PROTOCOL_VERSION, kind: 'runtime-event', kernelEpoch: 'epoch', stream: 'durable', cursor: 1, deferredEffects: true });
   const output = { data: {}, parts: finalParts };
   const kernel = {
     handshake: {}, subscribeExit: () => () => {},

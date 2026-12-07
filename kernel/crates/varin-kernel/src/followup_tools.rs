@@ -211,9 +211,9 @@ fn schema_for_version(version: &str) -> Option<ToolSchema> {
         _ => None,
     }
 }
-fn input(catalog: &Arc<Mutex<Catalog>>, call: &ToolCall) -> Result<FollowupToolInput, ExecutionError> {
+fn input(catalog: &Arc<Mutex<Catalog>>, call: &ToolCall, run_id: &str) -> Result<FollowupToolInput, ExecutionError> {
     let mut input: FollowupToolInput = serde_json::from_value(call.arguments.clone()).map_err(error)?;
-    catalog.lock().map_err(error)?.resolve_followup_tool_input(&mut input).map_err(error)?;
+    catalog.lock().map_err(error)?.resolve_followup_tool_input(&mut input, run_id).map_err(error)?;
     if let Some(v) = input.registration() {
         v.validate().map_err(error)?;
     }
@@ -269,7 +269,7 @@ impl ToolExecutor for FollowupTools {
                 "follow_up was not selected in the original invocation",
             ));
         }
-        let input = input(&self.catalog, call)?;
+        let input = input(&self.catalog, call, &frozen.run_id)?;
         let waiting = input.registration().is_some_and(|v| v.wait.is_some());
         let read_only = matches!(
             input,
@@ -309,7 +309,7 @@ impl ToolExecutor for FollowupTools {
         }
         let selected = schema_for_version(&call.schema_version)
             .ok_or_else(|| error("follow_up was not selected in the original invocation"))?;
-        match input(&self.catalog, call)? {
+        match input(&self.catalog, call, &c.run_id)? {
             FollowupToolInput::Arrange { source, filter, .. } => {
                 let p = self
                     .catalog
@@ -417,7 +417,7 @@ impl ToolExecutor for FollowupTools {
         let result = (|| -> Result<ToolCompletion, ExecutionError> {
             let selected = schema_for_version(&call.schema_version)
                 .ok_or_else(|| error("follow_up was not selected in the original invocation"))?;
-            match input(&self.catalog, call)? {
+            match input(&self.catalog, call, &c.run_id)? {
                 value @ (FollowupToolInput::Arrange { .. }
                 | FollowupToolInput::Backlog { .. }
                 | FollowupToolInput::Route { .. }) => {

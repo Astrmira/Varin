@@ -58,9 +58,7 @@ pub struct BotScopeResume {
 }
 
 pub(super) fn initialize_new(db: &Connection) -> Result<()> {
-    db.execute_batch("CREATE TABLE bot_thread_bindings(thread_id TEXT PRIMARY KEY REFERENCES threads(id),bot_id TEXT NOT NULL);
-        CREATE INDEX bot_thread_bindings_bot ON bot_thread_bindings(bot_id);
-        CREATE TABLE bot_execution_gates(bot_id TEXT PRIMARY KEY,profile_revision INTEGER NOT NULL,kernel_epoch INTEGER NOT NULL,body TEXT NOT NULL);
+    db.execute_batch("CREATE TABLE bot_execution_gates(bot_id TEXT PRIMARY KEY,profile_revision INTEGER NOT NULL,kernel_epoch INTEGER NOT NULL,body TEXT NOT NULL);
         CREATE TABLE bot_run_holds(run_id TEXT PRIMARY KEY REFERENCES runs(id),bot_id TEXT NOT NULL,activity_operation_id TEXT NOT NULL);
         CREATE INDEX bot_run_holds_scope ON bot_run_holds(bot_id,activity_operation_id);
         CREATE INDEX bot_memory_scope ON operations(json_extract(body,'$.intent.kind'),json_extract(body,'$.intent.scopeId'));
@@ -69,95 +67,61 @@ pub(super) fn initialize_new(db: &Connection) -> Result<()> {
 }
 
 pub(super) fn check_format(db: &Connection) -> Result<()> {
-    db.prepare("SELECT thread_id,bot_id FROM bot_thread_bindings")?;
     db.prepare("SELECT bot_id,profile_revision,kernel_epoch,body FROM bot_execution_gates")?;
     db.prepare("SELECT run_id,bot_id,activity_operation_id FROM bot_run_holds")?;
     Ok(())
 }
 
-/// Children and auxiliary work retain their existing relationship owners. An absent
-/// Bot binding does not imply that a Thread is a user-facing ordinary main Thread.
-pub(super) fn thread_bot(db: &Connection, thread_id: &str) -> Result<Option<String>> {
-    Ok(thread_owner(db, thread_id)?.map(|owner| owner.bot_id))
-}
-
-/// The conversation itself owns the Bot profile. Its children only inherit execution ownership.
-pub(super) fn direct_bot(db: &Connection, thread_id: &str) -> Result<Option<String>> {
-    Ok(db.prepare_cached("SELECT bot_id FROM bot_thread_bindings WHERE thread_id=?1")?
-        .query_row([thread_id], |row| row.get(0)).optional()?)
-}
-
-/// The Bot and, when one exists, the directly bound session whose execution ancestry
-/// contains this Thread. MemoryWork helpers belong to a Bot scope without a session.
+/// The Bot and original directly bound session, if there is one. MemoryWork
+/// belongs to a Bot without a session. Unknown is a valid legacy identity.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(super) struct ThreadOwner {
     pub bot_id: String,
     pub session_thread_id: Option<String>,
 }
 
-/// Discovery can omit retired creation evidence. Execution still requires the original owner.
-pub(super) fn discover_thread_owner(db: &Connection, thread_id: &str) -> Result<Option<ThreadOwner>> {
-    match thread_owner(db, thread_id) {
-        Err(RuntimeError::IdentityUnavailable(_)) => Ok(None),
-        owner => owner,
+pub(super) enum ThreadOwnership {
+    Bot(ThreadOwner),
+    Unowned,
+    Unknown,
+}
+impl ThreadOwnership {
+    pub(super) fn into_bot(self) -> Option<ThreadOwner> {
+        match self {
+            Self::Bot(owner) => Some(owner),
+            Self::Unowned | Self::Unknown => None,
+        }
     }
 }
 
-pub(super) fn thread_owner(db: &Connection, thread_id: &str) -> Result<Option<ThreadOwner>> {
-    let mut current = thread_id.to_owned();
-    let mut seen = std::collections::HashSet::new();
-    loop {
-        if !seen.insert(current.clone()) {
-            return Err(RuntimeError::Invalid(
-                "Bot execution ancestry is cyclic".into(),
-            ));
-        }
-        if let Some(bot_id) = direct_bot(db, &current)? {
-            return Ok(Some(ThreadOwner { bot_id, session_thread_id: Some(current) }));
-        }
-        let parent: Option<String> = db.prepare_cached(
-            "SELECT json_extract(body,'$.parent_thread_id') FROM child_tasks WHERE child_thread_id=?1")?.query_row(
-            [&current], |r| r.get(0),
-        ).optional()?;
-        if let Some(parent) = parent {
-            current = parent;
-            continue;
-        }
-        // The source branch is authoritative even for an explicit summary without owner_run_id.
-        let source: Option<String> = db.prepare_cached(
-            "SELECT source.thread_id FROM context_jobs c JOIN runs r ON r.id=c.run_id JOIN branches helper ON helper.id=r.branch_id JOIN branches source ON source.id=c.branch_id WHERE helper.thread_id=?1")?.query_row(
-            [&current], |r| r.get(0),
-        ).optional()?;
-        if let Some(source) = source {
-            current = source;
-            continue;
-        }
-        let scope: Option<String> = db.prepare_cached(
-            "SELECT json_extract(o.body,'$.intent.scopeId') FROM operations o JOIN runs r ON r.id=o.run_id JOIN branches b ON b.id=r.branch_id WHERE b.thread_id=?1 AND json_extract(o.body,'$.intent.kind')=?2")?.query_row(
-            params![current, super::memory_work::WORK_KIND], |r| r.get(0),
-        ).optional()?;
-        if scope.is_none() {
-            let unknown_identity: bool = db.prepare_cached("SELECT EXISTS(SELECT 1 FROM thread_creations WHERE thread_id=?1 AND identity_known=0)")?.query_row([&current], |r| r.get(0))?;
-            if unknown_identity { return Err(RuntimeError::IdentityUnavailable(current)); }
-        }
-        return scope
-            .map(|scope| {
-                scope
-                    .strip_prefix("bot:")
-                    .filter(|id| !id.is_empty())
-                    .map(|bot_id| ThreadOwner { bot_id: bot_id.to_owned(), session_thread_id: None })
-                    .ok_or_else(|| {
-                        RuntimeError::Invalid("MemoryWork Bot identity is invalid".into())
-                    })
-            })
-            .transpose();
-    }
+pub(super) fn thread_owner(db: &Connection, thread_id: &str) -> Result<ThreadOwnership> {
+    let Some((kind, bot_id, session_thread_id)) = db.prepare_cached(
+        "SELECT kind,owner_bot_id,owner_session_thread_id FROM thread_creations WHERE thread_id=?1")?
+        .query_row([thread_id], |row| Ok((row.get::<_,String>(0)?, row.get::<_,Option<String>>(1)?, row.get(2)?)))
+        .optional()? else {
+            return Ok(ThreadOwnership::Unowned);
+        };
+    Ok(match (kind.as_str(), bot_id) {
+        ("unknown", _) => ThreadOwnership::Unknown,
+        (_, Some(bot_id)) => ThreadOwnership::Bot(ThreadOwner { bot_id, session_thread_id }),
+        _ => ThreadOwnership::Unowned,
+    })
+}
+
+pub(super) fn thread_bot(db: &Connection, thread_id: &str) -> Result<Option<String>> {
+    Ok(thread_owner(db, thread_id)?.into_bot().map(|owner| owner.bot_id))
+}
+
+/// The conversation itself owns the Bot profile. Its children only inherit execution ownership.
+pub(super) fn direct_bot(db: &Connection, thread_id: &str) -> Result<Option<String>> {
+    Ok(db.prepare_cached("SELECT bot_id FROM direct_bot_threads WHERE thread_id=?1")?
+        .query_row([thread_id], |row| row.get(0)).optional()?)
 }
 
 /// Directly bound conversations in creation order. The first is the Bot's primary entry.
 pub(super) fn sessions(db: &Connection, bot_id: &str) -> Result<Vec<String>> {
     let mut query = db.prepare(
-        "SELECT thread_id FROM bot_thread_bindings WHERE bot_id=?1 ORDER BY rowid",
+        "SELECT thread_id FROM direct_bot_threads WHERE bot_id=?1 ORDER BY creation_order",
     )?;
     let rows = query.query_map([bot_id], |r| r.get::<_, String>(0))?;
     Ok(rows.collect::<std::result::Result<Vec<_>, _>>()?)
@@ -179,10 +143,11 @@ pub(super) fn permitted(db: &Connection, bot_id: &str, epoch: u64) -> Result<boo
 }
 
 pub(super) fn thread_permitted(db: &Connection, thread_id: &str, epoch: u64) -> Result<bool> {
-    thread_bot(db, thread_id)?
-        .map(|bot| permitted(db, &bot, epoch))
-        .transpose()
-        .map(|v| v.unwrap_or(true))
+    match thread_owner(db, thread_id)? {
+        ThreadOwnership::Bot(owner) => permitted(db, &owner.bot_id, epoch),
+        ThreadOwnership::Unowned => Ok(true),
+        ThreadOwnership::Unknown => Ok(false),
+    }
 }
 
 pub(super) fn current_epoch(db: &Connection) -> Result<u64> {
@@ -283,14 +248,9 @@ impl Catalog {
     }
 
     pub fn inspect_bot_scope_scoped(&self, bot_id: &str, history_only: bool, principal: Option<Option<String>>) -> Result<Value> {
-        let mut query = self.db.prepare("WITH RECURSIVE scope(thread_id) AS (
-            SELECT thread_id FROM bot_thread_bindings WHERE bot_id=?1
-            UNION SELECT c.child_thread_id FROM child_tasks c JOIN scope s ON json_extract(c.body,'$.parent_thread_id')=s.thread_id
-        ) SELECT thread_id FROM scope s JOIN threads t ON t.id=s.thread_id WHERE (NOT ?3 OR t.principal_id IS ?4) AND (NOT ?2 OR (
-            NOT EXISTS(SELECT 1 FROM context_jobs c JOIN runs r ON r.id=c.run_id JOIN branches helper ON helper.id=r.branch_id WHERE helper.thread_id=s.thread_id)
-            AND NOT EXISTS(SELECT 1 FROM runs r JOIN branches helper ON helper.id=r.branch_id JOIN operations o ON o.run_id=r.id WHERE helper.thread_id=s.thread_id AND json_extract(o.body,'$.intent.kind')='memory_work_v1')
-            AND NOT EXISTS(SELECT 1 FROM child_tasks c JOIN operations o ON o.id=c.id WHERE c.child_thread_id=s.thread_id AND json_extract(o.body,'$.executor')='code_retrieval')
-        )) ORDER BY thread_id")?;
+        let mut query = self.db.prepare("SELECT c.thread_id FROM thread_creations c JOIN threads t ON t.id=c.thread_id
+            WHERE c.owner_bot_id=?1 AND c.kind!='unknown'
+            AND (NOT ?3 OR t.principal_id IS ?4) AND (NOT ?2 OR c.kind IN ('bot_session','bot_group','child')) ORDER BY c.thread_id")?;
         let ids = query
             .query_map(params![bot_id, history_only || principal.is_some(), principal.is_some(), principal.as_ref().and_then(|p|p.as_deref())], |r| r.get::<_, String>(0))?
             .collect::<std::result::Result<Vec<_>, _>>()?;
@@ -330,31 +290,9 @@ impl Catalog {
                 return Err(RuntimeError::Conflict(format!("Bot deletion is blocked by an active model request or unresolved tool effect in Run {id}.")));
             }
         }
-        let mut threads = std::collections::BTreeSet::new();
-        let mut query = self
-            .db
-            .prepare("SELECT thread_id FROM bot_thread_bindings WHERE bot_id=?1")?;
-        for id in query.query_map([&suspension.bot_id], |row| row.get::<_, String>(0))? {
-            threads.insert(id?);
-        }
-        drop(query);
-        for id in &runs {
-            threads.insert(self.run(id)?.thread_id);
-        }
-        // Empty children are real work too, even if no Run was admitted yet.
-        loop {
-            let keys = encode(&threads)?;
-            let mut query = self.db.prepare("SELECT child_thread_id FROM child_tasks WHERE json_extract(body,'$.parent_thread_id') IN (SELECT value FROM json_each(?1))")?;
-            let children = query
-                .query_map([keys], |row| row.get::<_, String>(0))?
-                .collect::<std::result::Result<Vec<_>, _>>()?;
-            let before = threads.len();
-            threads.extend(children);
-            if threads.len() == before {
-                break;
-            }
-        }
-        let threads = encode(&threads)?;
+        let ids = self.db.prepare("SELECT thread_id FROM thread_creations WHERE owner_bot_id=?1 AND kind!='unknown' ORDER BY rowid")?
+            .query_map([&suspension.bot_id], |r|r.get::<_,String>(0))?.collect::<std::result::Result<Vec<_>,_>>()?;
+        let threads = encode(&ids)?;
         let runs = encode(&runs)?;
         let unreleased: bool = self.db.query_row("SELECT EXISTS(SELECT 1 FROM delegated_executions WHERE (run_id IN (SELECT value FROM json_each(?1)) OR child_operation_id IN (SELECT id FROM operations WHERE run_id IN (SELECT value FROM json_each(?1)))) AND json_extract(body,'$.resources_released')=0)", [&runs], |row|row.get(0))?;
         if unreleased {
@@ -375,81 +313,28 @@ impl Catalog {
         if shared_history {
             return Err(RuntimeError::Conflict("Another Thread branch retains this Bot's original history. Remove that branch's reference before retrying Delete; no records were removed.".into()));
         }
-        let r = "IN (SELECT value FROM json_each(?1))";
-        let b = "IN (SELECT id FROM branches WHERE thread_id IN (SELECT value FROM json_each(?2)))";
-        let op = format!("IN (SELECT id FROM operations WHERE run_id {r})");
-        let requests = format!("IN (SELECT id FROM model_steps WHERE run_id {r})");
-        let goals = format!(
-            "IN (SELECT id FROM goals WHERE thread_id IN (SELECT value FROM json_each(?2)))"
-        );
-        let statements = vec![
-            format!("DELETE FROM commands WHERE id IN (SELECT 'followup-register:'||id FROM followups WHERE source_run_id {r} UNION SELECT 'followup-register-cancel:'||id FROM followups WHERE source_run_id {r}) OR (json_extract(receipt,'$.run_id') {r} AND (id LIKE 'followup-register:%' OR id LIKE 'followup-register-cancel:%'))"),
-            format!("DELETE FROM policy_graph_dependencies WHERE action_id {op}"),
-            format!("DELETE FROM policy_graph_nodes WHERE action_id {op}"),
-            format!("DELETE FROM mcp_interactions WHERE operation_id {op}"),
-            format!("DELETE FROM resource_occupancy WHERE operation_id {op}"),
-            format!("DELETE FROM goal_children WHERE id {op}"),
-            format!("DELETE FROM commands WHERE id IN (SELECT 'bot-report:'||id FROM delegated_executions WHERE run_id {r} OR child_operation_id {op})"),
-            format!("DELETE FROM deliveries WHERE request IN (SELECT id FROM delegated_executions WHERE run_id {r} OR child_operation_id {op}) OR request {op}"),
-            format!("DELETE FROM goal_runs WHERE id {r}"),
-            format!("DELETE FROM goal_usage WHERE id {goals}"),
-            "DELETE FROM goals WHERE thread_id IN (SELECT value FROM json_each(?2))".into(),
-            format!("DELETE FROM delegated_executions WHERE child_operation_id {op} OR run_id {r}"),
-            format!("DELETE FROM child_tasks WHERE id {op}"),
-            format!("DELETE FROM followup_occurrences WHERE followup_id IN (SELECT id FROM followups WHERE source_run_id {r})"),
-            format!("DELETE FROM followups WHERE source_run_id {r}"),
-            format!("DELETE FROM context_observation_imports WHERE id {r}"),
-            format!("DELETE FROM context_observation_captures WHERE source_run_id {r}"),
-            format!("DELETE FROM input_history_content WHERE input_id IN (SELECT id FROM input_queue WHERE branch_id {b})"),
-            format!("DELETE FROM input_queue WHERE branch_id {b}"),
-            format!("DELETE FROM resumptions WHERE run_id {r}"),
-            format!("DELETE FROM waits WHERE run_id {r}"),
-            format!("DELETE FROM deliveries WHERE request {requests}"),
-            format!("DELETE FROM tool_calls WHERE request_id {requests}"),
-            format!("DELETE FROM model_outputs WHERE request_id {requests}"),
-            format!("DELETE FROM context_job_steps WHERE run_id {r}"),
-            format!("DELETE FROM model_steps WHERE run_id {r}"),
-            format!("DELETE FROM model_selections WHERE run_id {r}"),
-            format!("DELETE FROM policy_checkpoints WHERE run_id {r}"),
-            format!("DELETE FROM policy_selections WHERE run_id {r}"),
-            format!("DELETE FROM computer_requests WHERE requester_run_id {r}"),
-            format!("DELETE FROM operations WHERE run_id {r}"),
-            format!("DELETE FROM context_job_nodes WHERE run_id {r}"),
-            format!("DELETE FROM context_jobs WHERE run_id {r}"),
-            format!("DELETE FROM run_launches WHERE id {r}"),
-            format!("DELETE FROM driver_calls WHERE run_id {r}"),
-            format!("DELETE FROM driver_checkpoints WHERE run_id {r}"),
-            format!("DELETE FROM run_drivers WHERE run_id {r}"),
-            format!("DELETE FROM bot_run_holds WHERE run_id {r}"),
-            format!("DELETE FROM commands WHERE json_extract(receipt,'$.run_id') {r}"),
-            format!("DELETE FROM runs WHERE id {r}"),
-            "DELETE FROM history WHERE thread_id IN (SELECT value FROM json_each(?2))".into(),
-            format!("DELETE FROM memory_states WHERE branch_id {b}"),
-            format!("DELETE FROM active_contexts WHERE branch_id {b}"),
-            format!("DELETE FROM context_checkpoints WHERE branch_id {b}"),
-            format!("DELETE FROM thread_title_progress WHERE branch_id {b}"),
-            "DELETE FROM thread_model_preferences WHERE thread_id IN (SELECT value FROM json_each(?2))".into(),
-            "DELETE FROM thread_title_state WHERE thread_id IN (SELECT value FROM json_each(?2))".into(),
-            // Identity/principal/Bot evidence must outlive a deleted profile too.
-            // Keep no execution bodies or history heads through these small rows.
-            "UPDATE branches SET head=NULL,active_run=NULL WHERE thread_id IN (SELECT value FROM json_each(?2))".into(),
-            "UPDATE threads SET title='New thread',title_initialized=0,pinned=0,archived=0,read_cursor=activity_cursor,deleted_at_ms=coalesce(deleted_at_ms,CAST(unixepoch('subsec')*1000 AS INTEGER)),revision=revision+CASE WHEN deleted_at_ms IS NULL THEN 1 ELSE 0 END WHERE id IN (SELECT value FROM json_each(?2))".into(),
-        ];
-        for statement in statements {
-            // Numbered slots preserve both immutable scope sets, including statements using only ?2.
-            let statement = if statement.contains("?2") {
-                statement
-            } else {
-                format!("{statement} AND ?2 IS NOT NULL")
-            };
-            let statement = if statement.contains("?1") {
-                statement
-            } else {
-                format!("{statement} AND ?1 IS NOT NULL")
-            };
-            tx.execute(&statement, params![runs, threads])?;
+        let mut visited = std::collections::BTreeSet::new();
+        let deleted_at = sql_number(threads::now_ms()?)?;
+        for root in &ids {
+            if !visited.contains(root) {
+                visited.extend(dispatch::conversation_tree(&tx, root)?);
+                threads::delete_tree_in(&tx, &self.message_time, root, deleted_at)?;
+            }
         }
-        super::model_references::collect_unheld(&tx, &self.content)?;
+        let pending: bool = tx.query_row("SELECT EXISTS(SELECT 1 FROM runs WHERE id IN (SELECT value FROM json_each(?1))
+            AND json_extract(body,'$.state') NOT IN ('completed','failed','cancelled'))", [&runs], |r|r.get(0))?;
+        if pending {
+            return Err(RuntimeError::Conflict("Bot deletion is waiting for the original Runs to finish stopping. Retry Delete when their owners have settled.".into()));
+        }
+        super::retention::retire_graph(&tx, &self.content,
+            ids.iter().map(|id| (id.as_str(), "thread_gc_threads")), Some(&suspension.bot_id))?;
+        let retained: bool = tx.query_row("SELECT EXISTS(SELECT 1 FROM runs WHERE id IN (SELECT value FROM json_each(?1)))",
+            [&runs], |r|r.get(0))?;
+        if retained {
+            return Err(RuntimeError::Conflict("Another owner retains original Bot work. Release that reference and retry Delete.".into()));
+        }
+        tx.execute("UPDATE threads SET title='New thread',title_initialized=0,pinned=0,archived=0,read_cursor=activity_cursor
+            WHERE id IN (SELECT value FROM json_each(?1))", [&threads])?;
         let matter_prefix = format!("bot-matter:{}:", suspension.bot_id);
         tx.execute("DELETE FROM commands WHERE substr(id,1,length(?1))=?1", [&matter_prefix])?;
         let matter_subject = format!("bot-work:{}", suspension.bot_id);
@@ -559,16 +444,16 @@ impl Catalog {
         }
         Ok(self.db.prepare_cached(
             "SELECT t.id,b.id
-             FROM bot_thread_bindings binding
+             FROM direct_bot_threads binding
              JOIN threads t ON t.id=binding.thread_id
              JOIN branches b ON b.thread_id=t.id
              LEFT JOIN events activity ON activity.cursor=t.activity_cursor AND activity.thread_id=t.id
              LEFT JOIN thread_creations creation ON creation.thread_id=t.id
              WHERE binding.bot_id=?1 AND (t.principal_id IS NULL OR t.principal_id=?2)
-               AND t.deleted_at_ms IS NULL AND t.archived=0 AND t.hidden_kind IS NULL
-               AND t.activity_cursor>0 AND t.id NOT GLOB 'thread:bot-group:*'
+               AND t.deleted_at_ms IS NULL AND t.archived=0
+               AND t.activity_cursor>0 AND binding.kind='bot_session'
                AND NOT EXISTS(SELECT 1 FROM child_tasks c WHERE c.child_thread_id=t.id)
-               AND NOT EXISTS(SELECT 1 FROM events e WHERE e.subject=b.id AND e.kind='branch.deleted')
+               AND b.deleted_at_ms IS NULL
              ORDER BY t.activity_cursor DESC, (b.id IS activity.branch_id) DESC,
                       (b.id IS creation.initial_branch_id) DESC, b.rowid
              LIMIT 1",
@@ -584,14 +469,14 @@ impl Catalog {
         if let Some(p)=&principal { principals::validate(p)?; }
         let original: Option<(Option<String>,Option<i64>,bool)> = self.db.query_row("SELECT principal_id,deleted_at_ms,archived FROM threads WHERE id=?1", [thread_id], |r|Ok((r.get(0)?,r.get(1)?,r.get(2)?))).optional()?;
         if let Some((owner,deleted,archived))=&original { if owner==&principal && deleted.is_none() && !archived && !threads::branch_deleted(&self.db,branch_id)? {
-            identity::validate_public(&self.db,thread_id,branch_id,Some(bot_id),principal.as_deref())?;
+            identity::validate_public(&self.db,thread_id,branch_id,Some(bot_id),principal.as_deref(), false)?;
             return Ok(forks::BranchForkReceipt{thread_id:thread_id.into(),branch_id:branch_id.into()});
         } }
-        let active: Option<(String,String)> = self.db.query_row("SELECT t.id,c.initial_branch_id FROM bot_thread_bindings b JOIN threads t ON t.id=b.thread_id JOIN thread_creations c ON c.thread_id=t.id WHERE b.bot_id=?1 AND t.principal_id IS ?2 AND t.deleted_at_ms IS NULL AND t.archived=0 AND t.id NOT GLOB 'thread:bot-group:*' AND NOT EXISTS(SELECT 1 FROM events e WHERE e.subject=c.initial_branch_id AND e.kind='branch.deleted') ORDER BY t.updated_at_ms DESC,t.rowid DESC LIMIT 1", params![bot_id,principal], |r|Ok((r.get(0)?,r.get(1)?))).optional()?;
-        if let Some((thread_id,branch_id))=active { identity::validate_public(&self.db,&thread_id,&branch_id,Some(bot_id),principal.as_deref())?; return Ok(forks::BranchForkReceipt{thread_id,branch_id}); }
+        let active: Option<(String,String)> = self.db.query_row("SELECT t.id,c.initial_branch_id FROM direct_bot_threads b JOIN threads t ON t.id=b.thread_id JOIN thread_creations c ON c.thread_id=t.id WHERE b.bot_id=?1 AND t.principal_id IS ?2 AND t.deleted_at_ms IS NULL AND t.archived=0 AND c.kind='bot_session' AND (SELECT deleted_at_ms FROM branches WHERE id=c.initial_branch_id) IS NULL ORDER BY t.updated_at_ms DESC,t.rowid DESC LIMIT 1", params![bot_id,principal], |r|Ok((r.get(0)?,r.get(1)?))).optional()?;
+        if let Some((thread_id,branch_id))=active { identity::validate_public(&self.db,&thread_id,&branch_id,Some(bot_id),principal.as_deref(), false)?; return Ok(forks::BranchForkReceipt{thread_id,branch_id}); }
         let (thread_id,branch_id)=if original.is_none() {(thread_id.to_owned(),branch_id.to_owned())} else {let key=id();(format!("thread:bot:{bot_id}:{key}"),format!("branch:bot:{bot_id}:{key}"))};
         let tx=self.db.transaction()?;
-        identity::create_public(&tx,&thread_id,&branch_id,Some(bot_id),principal.as_deref(),self.epoch)?;
+        identity::create_public(&tx,&thread_id,&branch_id,Some(bot_id),principal.as_deref(),self.epoch, false)?;
         organization::admit(&tx,principal.as_deref(),&organization::ConversationRef::Native{id:thread_id.clone()},None,None,&format!("create:{thread_id}"))?;
         tx.commit()?;
         Ok(forks::BranchForkReceipt{thread_id,branch_id})
@@ -602,7 +487,7 @@ impl Catalog {
         let original: Option<(Option<i64>, bool)> = tx.query_row(
             "SELECT deleted_at_ms,archived FROM threads WHERE id=?1", [thread_id], |r| Ok((r.get(0)?,r.get(1)?))).optional()?;
         if let Some((deleted, archived)) = original {
-            match identity::validate_public(&tx, thread_id, branch_id, Some(bot_id), principal.as_deref()) {
+            match identity::validate_public(&tx, thread_id, branch_id, Some(bot_id), principal.as_deref(), false) {
                 Ok(()) => (),
                 // Missing legacy facts do not grant ownership. A deleted identity is
                 // skipped only after all surviving principal/Bot/branch facts match.
@@ -613,19 +498,19 @@ impl Catalog {
                 return Ok(forks::BranchForkReceipt { thread_id: thread_id.into(), branch_id: branch_id.into() });
             }
         } else {
-            identity::create_public(&tx, thread_id, branch_id, Some(bot_id), principal.as_deref(), self.epoch)?;
+            identity::create_public(&tx, thread_id, branch_id, Some(bot_id), principal.as_deref(), self.epoch, false)?;
             organization::admit(&tx,principal.as_deref(),&organization::ConversationRef::Native{id:thread_id.into()},None,None,&format!("create:{thread_id}"))?;
             tx.commit()?;
             return Ok(forks::BranchForkReceipt { thread_id: thread_id.into(), branch_id: branch_id.into() });
         }
         let active: Option<(String,Option<String>)> = tx.query_row(
-            "SELECT t.id,c.initial_branch_id FROM bot_thread_bindings binding JOIN threads t ON t.id=binding.thread_id
+            "SELECT t.id,c.initial_branch_id FROM direct_bot_threads binding JOIN threads t ON t.id=binding.thread_id
              LEFT JOIN thread_creations c ON c.thread_id=t.id
-             WHERE binding.bot_id=?1 AND t.principal_id IS ?2 AND t.deleted_at_ms IS NULL AND t.archived=0 AND t.id NOT GLOB 'thread:bot-group:*'
+             WHERE binding.bot_id=?1 AND t.principal_id IS ?2 AND t.deleted_at_ms IS NULL AND t.archived=0 AND c.kind='bot_session'
              ORDER BY t.updated_at_ms DESC,t.rowid DESC LIMIT 1", params![bot_id,principal], |r| Ok((r.get(0)?,r.get(1)?))).optional()?;
         if let Some((thread_id, branch_id)) = active {
             let branch_id = branch_id.ok_or_else(|| RuntimeError::IdentityUnavailable(thread_id.clone()))?;
-            identity::validate_public(&tx, &thread_id, &branch_id, Some(bot_id), principal.as_deref())?;
+            identity::validate_public(&tx, &thread_id, &branch_id, Some(bot_id), principal.as_deref(), false)?;
             let branch_owner: Option<String> = tx.query_row("SELECT thread_id FROM branches WHERE id=?1", [&branch_id], |r|r.get(0)).optional()?;
             if branch_owner.as_deref() != Some(thread_id.as_str()) {
                 return Err(RuntimeError::Conflict("Bot session initial branch has another owner".into()));
@@ -636,7 +521,7 @@ impl Catalog {
         let key = id();
         let thread_id = format!("thread:bot:{bot_id}:{key}");
         let branch_id = format!("branch:bot:{bot_id}:{key}");
-        identity::create_public(&tx, &thread_id, &branch_id, Some(bot_id), principal.as_deref(), self.epoch)?;
+        identity::create_public(&tx, &thread_id, &branch_id, Some(bot_id), principal.as_deref(), self.epoch, false)?;
         organization::admit(&tx,principal.as_deref(),&organization::ConversationRef::Native{id:thread_id.clone()},None,None,&format!("create:{thread_id}"))?;
         tx.commit()?;
         Ok(forks::BranchForkReceipt { thread_id, branch_id })
@@ -752,20 +637,9 @@ impl Catalog {
     /// Enumerate short references through the original relationship indexes. Historical
     /// configuration and content bodies are never hydrated to discover a Bot's scope.
     pub fn bot_scope_run_ids(&self, bot_id: &str) -> Result<Vec<String>> {
-        let mut query = self.db.prepare("WITH RECURSIVE scope(thread_id) AS (
-            SELECT thread_id FROM bot_thread_bindings WHERE bot_id=?1
-            UNION SELECT b.thread_id FROM operations o JOIN runs r ON r.id=o.run_id JOIN branches b ON b.id=r.branch_id WHERE json_extract(o.body,'$.intent.kind')=?2 AND json_extract(o.body,'$.intent.scopeId')=?3
-            UNION SELECT c.child_thread_id FROM child_tasks c JOIN scope s ON json_extract(c.body,'$.parent_thread_id')=s.thread_id
-            UNION SELECT helper.thread_id FROM scope s JOIN branches source ON source.thread_id=s.thread_id JOIN context_jobs c ON c.branch_id=source.id JOIN runs r ON r.id=c.run_id JOIN branches helper ON helper.id=r.branch_id
-        ) SELECT r.id FROM scope s JOIN branches b ON b.thread_id=s.thread_id JOIN runs r ON r.branch_id=b.id ORDER BY r.id")?;
-        let rows = query.query_map(
-            params![
-                bot_id,
-                super::memory_work::WORK_KIND,
-                format!("bot:{bot_id}")
-            ],
-            |r| r.get::<_, String>(0),
-        )?;
+        let mut query = self.db.prepare("SELECT r.id FROM thread_creations c JOIN branches b ON b.thread_id=c.thread_id
+            JOIN runs r ON r.branch_id=b.id WHERE c.owner_bot_id=?1 AND c.kind!='unknown' ORDER BY r.id")?;
+        let rows = query.query_map([bot_id], |r| r.get::<_, String>(0))?;
         Ok(rows.collect::<std::result::Result<Vec<_>, _>>()?)
     }
 

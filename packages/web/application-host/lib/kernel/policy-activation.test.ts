@@ -32,7 +32,7 @@ function fixture(child = false) {
   cleanups.push(() => bridge.close());
   const selection: PolicySelections = { active: { generation: 0, target: { kind: 'extension', artifact: current }, identity: current.identity, activation_cursor: null }, desired: null };
   const run: Run = { id: runId, thread_id: child ? 'thread:child' : 'thread:original', branch_id: 'branch', state: 'waiting', waiting_on: 'wait', revision: 1, epoch: 1, configuration: {}, cancel_requested: false };
-  const launch: LaunchIntent = { driver_preparable: false, policy_preparable: false, policy_generation: 0, policy_target: selection.active.target, run_id: run.id,
+  const launch: LaunchIntent = { thread_kind: 'conversation', driver_preparable: false, policy_preparable: false, policy_generation: 0, policy_target: selection.active.target, run_id: run.id,
     revision: 1, startable: false, requires_rebind: false, bound_epoch: 1, preparation_failure: null, pause: { action_id: 'pause', wait_id: 'wait', reason: 'Explicit resume required' },
     selection: { policy: current.identity, child_dispatch: null, driver: { kind: 'builtin', name: 'varin.default', version: '1' }, driver_models: [], policy_models: [], extension_bindings: [], mcp_binding: null, credential_scope: null, connection_identity: 'model', provider_family: 'model',
       model: 'model', configuration_generation: 1, tool_schema_generation: 1, tools: [], source: null } };

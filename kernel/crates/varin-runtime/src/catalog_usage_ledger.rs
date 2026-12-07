@@ -244,7 +244,7 @@ pub(super) fn step_usage(
     frozen: &FrozenRequest,
 ) -> Result<FrozenUsage> {
     let retrieval: bool = db.query_row(
-        "SELECT EXISTS(SELECT 1 FROM child_tasks c JOIN operations o ON o.id=c.id WHERE c.child_thread_id=?1 AND json_extract(o.body,'$.executor')='code_retrieval')",
+        "SELECT EXISTS(SELECT 1 FROM thread_creations c WHERE c.thread_id=?1 AND c.kind='code_retrieval')",
         [&run.thread_id],
         |row| row.get(0),
     )?;

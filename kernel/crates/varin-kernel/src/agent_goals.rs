@@ -24,21 +24,6 @@ pub(crate) fn execute_rpc(
         }
     };
     check()?;
-    if method == "runtime.goal.list" {
-        let p: crate::protocol_generated::ThreadParams = serde_json::from_value(params)?;
-        let reads = catalog
-            .lock()
-            .map_err(|_| KernelError::Storage("catalog owner failed".into()))?
-            .capture_goals(&p.thread_id)
-            .map_err(domain)?;
-        let values = reads
-            .into_iter()
-            .map(|read| read.load())
-            .collect::<Result<Vec<_>, _>>()
-            .map_err(domain)?;
-        check()?;
-        return Ok(serde_json::to_value(values)?);
-    }
     let preparation = if method == "runtime.goal.start" {
         let p: crate::protocol_generated::GoalStartParams = serde_json::from_value(params)?;
         catalog

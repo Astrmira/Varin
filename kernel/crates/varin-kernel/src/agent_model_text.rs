@@ -26,23 +26,6 @@ pub(super) fn execute(
             let id = lock()?.admit_model_text(&p, body).map_err(domain)?;
             Ok(json!({"requestId":id}))
         }
-        "runtime.model_text.read" => {
-            let p: ModelTextReadParams = serde_json::from_value(params)?;
-            let read = lock()?.capture_model_text(&p.request_id);
-            match read {
-                Ok(read) => Ok(serde_json::to_value(read.load().map_err(domain)?)?),
-                Err(varin_runtime::RuntimeError::NotFound(_)) if p.allow_missing => Ok(Value::Null),
-                Err(error) => Err(domain(error)),
-            }
-        }
-        "runtime.model_text.status" => {
-            let p: ModelTextReadParams = serde_json::from_value(params)?;
-            match lock()?.model_text_status(&p.request_id) {
-                Ok(status) => Ok(serde_json::to_value(status)?),
-                Err(varin_runtime::RuntimeError::NotFound(_)) if p.allow_missing => Ok(Value::Null),
-                Err(error) => Err(domain(error)),
-            }
-        }
         "runtime.model_text.cancel" => {
             let p: ModelTextReadParams = serde_json::from_value(params)?;
             lock()?.cancel_model_text(&p.request_id).map_err(domain)?;

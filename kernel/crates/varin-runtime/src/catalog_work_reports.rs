@@ -229,7 +229,7 @@ impl Catalog {
                 &target,
                 &body.run.id,
             )?;
-            self.retain_model_reference(&reference, requester)?;
+            self.expose_model_reference(&reference, requester)?;
             (json!({"tool":family::READ_TOOL,"arguments":arguments}),
                 json!({"tool":family::READ_TOOL,"arguments":{"ref":reference}}))
         } else {

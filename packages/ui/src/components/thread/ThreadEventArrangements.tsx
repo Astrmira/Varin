@@ -1,3 +1,4 @@
+import { isPastFollowup } from '@/lib/followupPresentation';
 import React from 'react';
 import { createScheduledTasksHttpAPI, getRuntimeEndpointGeneration, type ScheduledTask, type ThreadFollowupsAPI, type ThreadIdentity } from '@varin/application-client';
 import type { Followup, FollowupArrangementPutParams, FollowupEventTiming } from '@varin/protocol';
@@ -124,10 +125,10 @@ function ArrangementRow({ api, identity, item, pending, act, records, focusId, f
       {status?.coverage?.fromMs != null && <p>{t('arrangements.coverage', { time: new Date(status.coverage.fromMs).toLocaleString() })}</p>}
       {error && <p role="alert">{error}</p>}{saved && <p role="status">{t('arrangements.saved')}</p>}
       <div className="flex flex-wrap gap-1">
-        {botId && item.state !== 'cancelled' && <Button size="sm" variant="ghost" disabled={pending || reading} onClick={() => editing ? setEditing(false) : void beginEdit()}>{t(editing ? 'arrangements.cancelEdit' : 'arrangements.edit')}</Button>}
-        {item.state !== 'cancelled' && <>
-          <Button size="sm" variant="ghost" disabled={pending} onClick={() => void act(() => api.control({ ...identity, followupId: item.id, expectedRevision: item.revision, action: item.state === 'paused' ? 'resume' : 'pause' }))}>{t(item.state === 'paused' ? 'arrangements.resume' : 'arrangements.pause')}</Button>
-          <Button size="sm" variant="ghost" disabled={pending || item.state === 'paused'} onClick={() => void act(() => api.backlog({ ...identity, followupId: item.id, expectedRevision: item.revision, action: 'process_now' }))}>{t('arrangements.processNow')}</Button>
+        {botId && !isPastFollowup(item) && <Button size="sm" variant="ghost" disabled={pending || reading} onClick={() => editing ? setEditing(false) : void beginEdit()}>{t(editing ? 'arrangements.cancelEdit' : 'arrangements.edit')}</Button>}
+        {!isPastFollowup(item) && <>
+          <Button size="sm" variant="ghost" disabled={pending} onClick={() => void act(() => api.control({ ...identity, followupId: item.id, expectedRevision: item.revision, action: item.lifecycle.state === 'paused' ? 'resume' : 'pause' }))}>{t(item.lifecycle.state === 'paused' ? 'arrangements.resume' : 'arrangements.pause')}</Button>
+          <Button size="sm" variant="ghost" disabled={pending || item.lifecycle.state === 'paused'} onClick={() => void act(() => api.backlog({ ...identity, followupId: item.id, expectedRevision: item.revision, action: 'process_now' }))}>{t('arrangements.processNow')}</Button>
           <Button size="sm" variant="ghost" disabled={pending} onClick={() => setDiscarding(true)}>{t('arrangements.discard')}</Button>
           <Button size="sm" variant="ghost" disabled={pending} onClick={() => void act(() => api.control({ ...identity, followupId: item.id, expectedRevision: item.revision, action: 'cancel' }))}>{t('arrangements.cancel')}</Button>
         </>}

@@ -81,7 +81,7 @@ impl ConversationTreeRead {
             let mut statement = tx.prepare("SELECT b.id,b.head,b.active_run,
                 (SELECT data FROM events WHERE subject=b.id AND kind='branch.created' ORDER BY cursor LIMIT 1)
                 FROM branches b WHERE b.thread_id=?1
-                AND NOT EXISTS(SELECT 1 FROM events e WHERE e.subject=b.id AND e.kind='branch.deleted') ORDER BY b.rowid")?;
+                AND b.deleted_at_ms IS NULL ORDER BY b.rowid")?;
             let rows = statement.query_map([&self.thread], |row| {
                 Ok((
                     row.get::<_, String>(0)?,
@@ -124,7 +124,7 @@ impl ConversationTreeRead {
         // are opened, and this scan runs outside the Catalog command mutex.
         let mut statement = tx.prepare("WITH RECURSIVE reachable(id) AS (
             SELECT b.head FROM branches b WHERE b.thread_id=?1 AND b.head IS NOT NULL
-            AND NOT EXISTS(SELECT 1 FROM events e WHERE e.subject=b.id AND e.kind='branch.deleted')
+            AND b.deleted_at_ms IS NULL
             UNION SELECT h.parent FROM history h JOIN reachable r ON h.id=r.id WHERE h.parent IS NOT NULL
         ) SELECT h.id,h.parent,h.run_id,json_extract(h.body,'$.source') FROM history h
           JOIN reachable r ON r.id=h.id WHERE h.thread_id=?1 ORDER BY h.rowid")?;
@@ -219,9 +219,9 @@ impl ConversationTreeRead {
              WHERE e.subject=json_extract(c.body,'$.parent_branch_id') AND e.kind='history.appended'
              AND e.cursor<=json_extract(c.body,'$.cursor') AND h.run_id=json_extract(c.body,'$.parent_run_id')
              ORDER BY e.cursor DESC LIMIT 1)
-            FROM child_tasks c JOIN threads t ON t.id=c.child_thread_id JOIN operations o ON o.id=c.id
+            FROM child_tasks c JOIN threads t ON t.id=c.child_thread_id JOIN thread_creations creation ON creation.thread_id=t.id
             WHERE json_extract(c.body,'$.parent_thread_id')=?1 AND t.deleted_at_ms IS NULL
-            AND json_extract(o.body,'$.executor')!='code_retrieval' ORDER BY c.rowid")?;
+            AND creation.kind!='code_retrieval' ORDER BY c.rowid")?;
         for child in child_query.query_map([&self.thread], |row| {
             Ok(TreeChild {
                 run_id: row.get(0)?,

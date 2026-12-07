@@ -8,6 +8,21 @@ const PENDING_MANAGED_PROCESSES_QUERY: &str =
     "SELECT body FROM operations INDEXED BY unsettled_managed_processes";
 
 pub(super) const UNSETTLED_MANAGED_PROCESS: &str = "json_extract(body,'$.managed_process') IS NOT NULL AND json_extract(body,'$.effect')!='none' AND coalesce(json_extract(body,'$.external_receipt.executor_stopped'),0)=0";
+pub const SCRIPT_ENVIRONMENT_LIMIT: usize = 6;
+
+#[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "snake_case")]
+pub enum ScriptEnvironmentState {
+    Opening,
+    Open,
+    Closing,
+}
+
+#[derive(Debug)]
+pub struct ScriptEnvironmentSlot {
+    pub operation_id: String,
+    pub state: ScriptEnvironmentState,
+}
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(deny_unknown_fields)]
@@ -50,6 +65,31 @@ pub struct ManagedProcess {
     pub purpose: ManagedProcessKind,
     /// Bound only by the actual Storage process receipt, never user script output.
     pub kernel_epoch: Option<String>,
+    /// A guardian or original resource owner confirmed physical stop. This releases
+    /// script capacity independently of the original Host callback's receipt.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub tree_stopped: bool,
+}
+
+fn script_environment_slots(db: &Connection, branch_id: &str) -> Result<Vec<ScriptEnvironmentSlot>> {
+    let mut query = db.prepare_cached(&format!(
+        "SELECT id, json_extract(body,'$.handed_off'),
+            json_extract(body,'$.cancel_requested')=1 OR json_extract(body,'$.phase')!='running'
+         FROM operations WHERE run_id IN (SELECT id FROM runs WHERE branch_id=?1)
+            AND {UNSETTLED_MANAGED_PROCESS}
+            AND json_extract(body,'$.managed_process.purpose.kind')='script_environment'
+            AND coalesce(json_extract(body,'$.managed_process.tree_stopped'),0)=0
+         ORDER BY rowid"
+    ))?;
+    let rows = query.query_map([branch_id], |row| {
+        let state = match (row.get::<_, bool>(1)?, row.get::<_, bool>(2)?) {
+            (_, true) => ScriptEnvironmentState::Closing,
+            (true, false) => ScriptEnvironmentState::Open,
+            (false, false) => ScriptEnvironmentState::Opening,
+        };
+        Ok(ScriptEnvironmentSlot { operation_id: row.get(0)?, state })
+    })?;
+    Ok(rows.collect::<rusqlite::Result<_>>()?)
 }
 impl ManagedProcess {
     pub fn is_environment(&self) -> bool {
@@ -172,12 +212,19 @@ impl Catalog {
             require_process(&op)?;
             return Ok(op);
         }
+        if matches!(&kind, ManagedProcessKind::ScriptEnvironment { .. }) {
+            let slots = script_environment_slots(&tx, &run.branch_id)?;
+            if slots.len() >= SCRIPT_ENVIRONMENT_LIMIT {
+                return Err(RuntimeError::ScriptEnvironmentLimit(slots));
+            }
+        }
         if let Some(source) = prepared {
             op.resource_source = Some(source);
         }
         op.managed_process = Some(ManagedProcess {
             purpose: kind,
             kernel_epoch: None,
+            tree_stopped: false,
         });
         require_process(&op)?;
         op.revision += 1;
@@ -187,6 +234,14 @@ impl Catalog {
         Ok(op)
     }
     pub fn confirm_process_epoch(&mut self, id: &str, epoch: &str) -> Result<Operation> {
+        self.confirm_process_fact(id, epoch, false)
+    }
+
+    pub fn confirm_script_tree_stopped(&mut self, id: &str, epoch: &str) -> Result<Operation> {
+        self.confirm_process_fact(id, epoch, true)
+    }
+
+    fn confirm_process_fact(&mut self, id: &str, epoch: &str, tree_stopped: bool) -> Result<Operation> {
         if epoch.is_empty() {
             return Err(RuntimeError::Invalid(
                 "Physical process epoch is missing".into(),
@@ -195,21 +250,22 @@ impl Catalog {
         let tx = self.db.transaction()?;
         let mut op: Operation = record(&tx, "operations", id)?;
         let binding = require_process(&op)?;
-        if let Some(original) = &binding.kernel_epoch {
-            if original != epoch {
-                return Err(RuntimeError::Conflict(
-                    "Physical process epoch changed".into(),
-                ));
-            }
+        if tree_stopped && !binding.is_environment() {
+            return Err(RuntimeError::Invalid("Expected script environment".into()));
+        }
+        if binding.kernel_epoch.as_deref().is_some_and(|original| original != epoch) {
+            return Err(RuntimeError::Conflict("Physical process epoch changed".into()));
+        }
+        if binding.kernel_epoch.is_some() && (!tree_stopped || binding.tree_stopped) {
             return Ok(op);
         }
-        op.managed_process
-            .as_mut()
-            .expect("checked process")
-            .kernel_epoch = Some(epoch.into());
+        let binding = op.managed_process.as_mut().expect("checked process");
+        binding.kernel_epoch = Some(epoch.into());
+        binding.tree_stopped |= tree_stopped;
         op.revision += 1;
         put(&tx, "operations", id, &op)?;
-        event(&tx, id, op.revision, "process.epoch_bound", Value::Null)?;
+        let event_kind = if tree_stopped { "process.tree_stopped" } else { "process.epoch_bound" };
+        event(&tx, id, op.revision, event_kind, Value::Null)?;
         tx.commit()?;
         Ok(op)
     }
@@ -228,7 +284,10 @@ impl Catalog {
     pub fn closing_script_environments(&mut self) -> Result<Vec<String>> {
         let tx = self.db.transaction()?;
         let operations = {
-            let mut query = tx.prepare_cached(&format!("SELECT o.body FROM (SELECT body,run_id FROM operations INDEXED BY unsettled_managed_processes WHERE {UNSETTLED_MANAGED_PROCESS}) o JOIN runs r ON r.id=o.run_id WHERE json_extract(o.body,'$.managed_process.purpose.kind')='script_environment' AND (json_extract(o.body,'$.cancel_requested')=1 OR json_extract(r.body,'$.cancel_requested')=1 OR json_extract(r.body,'$.state') IN ('completed','failed','cancelled'))"))?;
+            let mut query = tx.prepare_cached(&format!("SELECT o.body FROM (SELECT body,run_id FROM operations INDEXED BY unsettled_managed_processes WHERE {UNSETTLED_MANAGED_PROCESS}) o JOIN runs r ON r.id=o.run_id WHERE json_extract(o.body,'$.managed_process.purpose.kind')='script_environment'
+                AND (json_extract(o.body,'$.cancel_requested')=1 OR json_extract(r.body,'$.cancel_requested')=1
+                OR json_extract(r.body,'$.state') IN ('failed','cancelled')
+                OR (json_extract(r.body,'$.state')='completed' AND coalesce(json_extract(o.body,'$.handed_off'),0)=0))"))?;
             let rows = query
                 .query_map([], |row| row.get::<_, String>(0))?
                 .map(|row| Ok(serde_json::from_str::<Operation>(&row?)?))
@@ -250,11 +309,8 @@ impl Catalog {
                 continue;
             }
             require_process(&op)?;
-            let run: Run = record(&tx, "runs", &op.run_id)?;
-            if op.cancel_requested || run.cancel_requested || run.state.terminal() {
-                request_cancel_operation_in(&tx, &op.id)?;
-                ids.push(op.id);
-            }
+            request_cancel_operation_in(&tx, &op.id)?;
+            ids.push(op.id);
         }
         tx.commit()?;
         Ok(ids)
@@ -313,10 +369,15 @@ impl Catalog {
     ) -> Result<Operation> {
         let op = self.operation(id)?;
         let link = require_process(&op)?;
+        let original = self.run(&op.run_id)?;
+        let current = self.run(&caller.run_id)?;
         if !link.is_environment()
-            || op.run_id != caller.run_id
+            || original.thread_id != current.thread_id
+            || original.branch_id != current.branch_id
+            || super::threads::branch_deleted(&self.db, &current.branch_id)?
             || (active
                 && (op.cancel_requested
+                    || link.tree_stopped
                     || op.phase != OperationPhase::Running
                     || !op.handed_off
                     || op
@@ -325,7 +386,7 @@ impl Catalog {
                         .is_some_and(|receipt| receipt.executor_stopped)))
         {
             return Err(RuntimeError::Conflict(
-                "Script environment is not active in its original Run".into(),
+                "Script environment is unavailable in this conversation branch".into(),
             ));
         }
         Ok(op)

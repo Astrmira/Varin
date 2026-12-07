@@ -6,6 +6,8 @@ The dialogue projection keeps assistant text in order and puts tool calls on a w
 
 Dispatches, questions, permissions, interactive views, deliveries, reminders, and failures use standalone cards. A rail row can locate its card, including the latest revision of an interactive view. Jumps use the timeline's virtualized source navigation if the target has not mounted. Question drafts and permission responses use the existing Thread controls.
 
+Reminder cards and arrangement views use the Catalog lifecycle. A delivered one-time arrangement is shown as ended, and the available actions follow that lifecycle.
+
 File previews use the existing paced diff. The writing card occupies the step while it is active, and a folded section keeps it visible in its tray. Successfully changed files are summarized after the reply. Creations with a known absent target count each written line as an addition. Where a before image cannot be established, the summary labels its line counts as partial. File recovery uses the existing point and source controls.
 
 Quote and more actions are visible with pointer hover, keyboard focus, and touch. The conversation context menu retains quoting and attachment actions. LegendList measures expansion changes while the work heading preserves the current scroll mode. Ongoing output and elapsed timers update their own views. A `process_spawn` that waits inside its tool call receives its output with the result. The separate terminal view attaches to an admitted PTY operation. Animations respect the app and system motion preferences.

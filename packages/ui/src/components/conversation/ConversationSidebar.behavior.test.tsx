@@ -110,7 +110,7 @@ vi.mock('@/components/ui/dropdown-menu', async () => {
 let root: Root;
 let container: HTMLDivElement;
 const summary = (id: string, title: string, parentId: string | null): ThreadSummary => ({
-  thread_id: id, main_branch_id: `${id}-main`, title, revision: 1, created_at_ms: 1, updated_at_ms: 1,
+  kind: 'conversation', thread_id: id, main_branch_id: `${id}-main`, title, revision: 1, created_at_ms: 1, updated_at_ms: 1,
   pinned: false, archived: false, deleted_at_ms: null, activity_cursor: 0, read_cursor: 0, unread: false,
   bot_id: null, parent_thread_id: parentId, observer_project_ids: [null],
   branches: [{ branch_id: `${id}-main`, head: null, active_run_id: null, latest_run: null }],

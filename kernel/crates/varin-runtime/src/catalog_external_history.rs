@@ -145,7 +145,7 @@ impl Catalog {
     }
     pub fn capture_external_history_reference(&self, caller_run: &str, reference: &str) -> Result<Option<ExternalHistoryRead>> {
         let kind = if reference.starts_with("item:") {ReferenceKind::Item} else {ReferenceKind::Read};
-        let resolved = self.resolve_model_reference(kind, reference)?;
+        let resolved = self.resolve_model_reference_for_run(kind, reference, caller_run)?;
         if resolved.owner != "external_history" { return Ok(None); }
         let target: Target = serde_json::from_value(resolved.target)?;
         self.require_external_conversation_access(caller_run, &target.conversation_id)?;

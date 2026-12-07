@@ -16,7 +16,7 @@ import { sendThreadDraft } from '@/lib/agent-runtime/sendThreadDraft';
 import { insertDraftMarker, referenceMarkerObject, freezeDraftContentReferences } from '@/lib/agent-editor/contentReferences';
 const identity: ThreadIdentity = { runtime: 'agent', threadId: 'thread-a', branchId: 'main-a' };
 const summary = (patch: Partial<ThreadSummary> = {}): ThreadSummary => ({
-  thread_id: identity.threadId, main_branch_id: identity.branchId, title: 'A', revision: 1, created_at_ms: 1, updated_at_ms: 1,
+  kind: 'conversation', thread_id: identity.threadId, main_branch_id: identity.branchId, title: 'A', revision: 1, created_at_ms: 1, updated_at_ms: 1,
   pinned: false, archived: false, deleted_at_ms: null, activity_cursor: 4, read_cursor: 0, unread: true,
   bot_id: null, parent_thread_id: null, observer_project_ids: [null], branches: [{ branch_id: identity.branchId, head: null, active_run_id: null, latest_run: null }], ...patch,
 });
@@ -275,7 +275,7 @@ it('does not supersede newer pending navigation when creation returns', async ()
   const creating = useThreadStore.getState().materializeDraft(draft, { waitForCatalog: false });
   const catalog = deferred<ThreadSummary[]>();
   const newerIdentity = { ...identity, threadId: 'thread-b', branchId: 'main-b' };
-  const newerThread = summary({ thread_id: newerIdentity.threadId, main_branch_id: newerIdentity.branchId,
+  const newerThread = summary({ kind: 'conversation', thread_id: newerIdentity.threadId, main_branch_id: newerIdentity.branchId,
     branches: [{ branch_id: newerIdentity.branchId, head: null, active_run_id: null, latest_run: null }] });
   f.inspectMany.mockImplementationOnce(() => catalog.promise).mockImplementation(async ids => ids.includes(newerIdentity.threadId) ? [newerThread] : [summary()]);
   const selecting = useThreadStore.getState().selectThread(newerIdentity);

@@ -16,6 +16,7 @@ This document is the local code map and maintenance boundary, not an implementat
 | Original delegated model selection, short history and frozen binding commit | [catalog_delegation_model.rs](src/catalog_delegation_model.rs) |
 | Sparse Unicode ranges into original stored history bodies | [content_text.rs](src/content_text.rs) |
 | Thread titles, archive/pin, read positions and visibility tombstones | [catalog_threads.rs](src/catalog_threads.rs) |
+| Immutable Thread kind and inherited Bot ownership | [catalog_identity.rs](src/catalog_identity.rs) |
 | Transaction-consistent, metadata-only Host attention (including hidden unsettled work) | [catalog_attention.rs](src/catalog_attention.rs) |
 | Deleted conversation metadata retirement and surviving reference protection | [catalog_retention.rs](src/catalog_retention.rs) |
 | Worker lifecycle, cancellation, policy actions, model/tool settlement | [execution.rs](src/execution.rs), [supervisor.rs](src/supervisor.rs) |
@@ -40,6 +41,12 @@ Rust/TypeScript DTOs and shared state enums; `types_generated.rs` is generated o
 constants and read-only validation live beside their domains. Internal structures may evolve freely;
 opening an existing supported generation converts it once, then all business readers use the current
 representation. Do not add parallel old-format execution/read paths or a second format ledger.
+
+Catalog 107 records each Thread's kind and inherited Bot at creation. The one-time conversion uses the old creation record, delegation parent, summary source branch, and memory scope. Unknown identities remain readable and refuse new execution. Conversation and branch deletion commit tombstones and tree cancellation together. An undispatched Run can settle in that transaction. Original owners still reconcile live effects before retirement, and Bot deletion shares the same retirement routine.
+
+The model reference registry records the recipient conversation independently of retention holders. A later Run can resolve references published to its conversation. Family, branch, original source and operation checks continue at the resource owner. Follow-up lists and controls use one lifecycle projection, and an already ended definition produces an unchanged, no-effect control receipt.
+
+Script environment binding reserves one of six slots on the conversation branch in the same Catalog transaction. The original process tree's confirmed stop releases its slot. The original Host callback receipt remains authoritative for effect settlement.
 
 ## Boundaries to preserve
 

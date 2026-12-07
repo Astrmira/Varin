@@ -290,7 +290,7 @@ fn validate_target(db: &Connection, input: &ArrangementInput) -> Result<()> {
     // A Bot may route to ordinary same-user work, but never silently to another Bot's entry.
     if let Some(target_bot) = db
         .query_row(
-            "SELECT bot_id FROM bot_thread_bindings WHERE thread_id=?1",
+            "SELECT bot_id FROM direct_bot_threads WHERE thread_id=?1",
             [&input.thread_id],
             |r| r.get::<_, String>(0),
         )
@@ -1174,7 +1174,7 @@ impl Catalog {
         for raw in values {
             let d: Definition = serde_json::from_str(&raw)?;
             let owned = d.owner == (FollowupOwner::Bot { bot_id: bot_id.to_owned() })
-                || super::bot::discover_thread_owner(&self.db,&d.thread_id)?.is_some_and(|owner|owner.bot_id == bot_id)
+                || super::bot::thread_owner(&self.db,&d.thread_id)?.into_bot().is_some_and(|owner|owner.bot_id == bot_id)
                 || super::bot_work::followers(&self.db,&d.thread_id,&d.branch_id)?.contains(&bot_id.to_owned());
             if owned { result.push(project(&self.db,d)?); }
         }
@@ -1519,7 +1519,7 @@ impl Catalog {
     ) -> Result<EventToolPreparation> {
         let run = self.run(&c.run_id)?;
         let mut value: FollowupToolInput = serde_json::from_value(call.arguments.clone())?;
-        self.resolve_followup_tool_input(&mut value)?;
+        self.resolve_followup_tool_input(&mut value, &c.run_id)?;
         let mut route = None;
         let (input, backlog) = match value {
             FollowupToolInput::Arrange {
@@ -2236,6 +2236,7 @@ fn ensure_first_contact(
         Some(bot_id),
         d.principal_id.as_deref(),
         bot::current_epoch(tx)?,
+        false,
     )?;
     let route = EventSourceRouteInput {
         followup_id: d.id.clone(),

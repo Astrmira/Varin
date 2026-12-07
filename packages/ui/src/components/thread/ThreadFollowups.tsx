@@ -543,7 +543,7 @@ export function ThreadFollowups({ api, botId, family, mediaRead, mediaContent, r
             return <li key={index}>Condition {index + 1}: {sourceLabel(source)} · {state?.metric && source.kind === 'metric' ? metricStateLabel(state, source) : state?.log ? logStateLabel(state) : observed ? `observed at event ${observed.trigger_cursor} · accepted ${observed.accepted_cursor} · consumed through ${state!.consumed_cursor}` : 'waiting'}</li>;
           })}
         </ul>}
-        <p className="text-xs text-muted-foreground">{item.id} · registered by {item.actor.kind === 'agent' ? `Agent in ${item.actor.run_id}` : 'User'} · {item.state}</p>
+        <p className="text-xs text-muted-foreground">{item.id} · registered by {item.actor.kind === 'agent' ? `Agent in ${item.actor.run_id}` : 'User'} · {followupStatus(item, t)}</p>
         </details>
         {item.sources.filter(source => source.file !== null).map(source => {
           const file = source.file!;
@@ -570,8 +570,8 @@ export function ThreadFollowups({ api, botId, family, mediaRead, mediaContent, r
         {!ended && <>
           {editingFollowup === item.id ? <WorkFollowupEditor api={api} identity={identity} item={item} saved={async () => { await act(async () => undefined); }} close={() => setEditingFollowup(undefined)} /> : <Button variant="ghost" size="sm" disabled={pending} onClick={() => setEditingFollowup(item.id)}>{t('arrangements.edit')}</Button>}
           {item.repeat === 'each' && <p className="text-xs text-muted-foreground">{t('followups.cancelHint')}</p>}
-          {item.state === 'active' && <Button variant="ghost" size="sm" disabled={pending} onClick={() => void control(item, 'pause')}>{t('followups.pause')}</Button>}
-          {item.state === 'paused' ? <Button variant="ghost" size="sm" disabled={pending} onClick={() => void control(item, 'resume')}>{t('followups.resume')}</Button>
+          {item.lifecycle.state === 'active' && <Button variant="ghost" size="sm" disabled={pending} onClick={() => void control(item, 'pause')}>{t('followups.pause')}</Button>}
+          {item.lifecycle.state === 'paused' ? <Button variant="ghost" size="sm" disabled={pending} onClick={() => void control(item, 'resume')}>{t('followups.resume')}</Button>
             : (metricFailed || logFailed || item.repeat === 'each' || item.occurrence?.hold_reason === 'preparation_failed') && <Button variant="ghost" size="sm" disabled={pending} onClick={() => void control(item, 'resume')}>{t(metricFailed ? 'followups.retryMetric' : logFailed ? 'followups.retryLog' : item.repeat === 'each' ? 'followups.retryPending' : 'followups.resume')}</Button>}
           <Button variant="ghost" size="sm" disabled={pending} onClick={() => void control(item, 'cancel')}>{t('followups.cancel')}</Button>
         </>}

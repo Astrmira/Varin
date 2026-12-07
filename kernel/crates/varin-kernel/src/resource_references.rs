@@ -33,6 +33,11 @@ pub(crate) fn register<T: Serialize>(catalog: &mut Catalog, kind: ReferenceKind,
 pub(crate) fn resolve<T: serde::de::DeserializeOwned>(catalog: &Catalog, kind: ReferenceKind, reference: &str) -> Result<T, ExecutionError> {
     serde_json::from_value(catalog.resolve_model_reference(kind, reference).map_err(error)?.target).map_err(error)
 }
+pub(crate) fn resolve_for_run<T: serde::de::DeserializeOwned>(
+    catalog: &Catalog, kind: ReferenceKind, reference: &str, run_id: &str,
+) -> Result<T, ExecutionError> {
+    serde_json::from_value(catalog.resolve_model_reference_for_run(kind, reference, run_id).map_err(error)?.target).map_err(error)
+}
 pub(crate) fn owner(source: &SourceSelection) -> String {
     // The index belongs to this Catalog; the original Host/resource owner stays
     // part of both the key and the typed source. No process-local alias table.
@@ -44,8 +49,8 @@ pub(crate) fn require_source(expected: &SourceSelection, actual: &SourceSelectio
     }
     Ok(())
 }
-pub(crate) fn process(catalog: &Catalog, reference: &str) -> Result<String, ExecutionError> {
-    catalog.resolve_managed_process_reference(reference).map_err(error)
+pub(crate) fn process(catalog: &Catalog, reference: &str, run_id: &str) -> Result<String, ExecutionError> {
+    catalog.resolve_process_reference_for_run(reference, run_id).map_err(error)
 }
 pub(crate) fn continuation(catalog: &mut Catalog, owner: &str, tool: &str, source: Option<SourceSelection>, arguments: Value, holder: &str) -> Result<Value, ExecutionError> {
     let reference = register(catalog, ReferenceKind::Read, owner, &ReadTarget {tool:tool.into(),source,arguments}, holder)?;

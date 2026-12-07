@@ -1,7 +1,6 @@
 import type { BotSession, BotSummary, ConversationOrganizationPlacement, ThreadIdentity, ThreadSummary } from '@varin/application-client';
 import { currentRequestPrincipal } from '../kernel/request-principal.js';
 import type { AgentRuntimeClient } from '../kernel/agent-runtime-client.js';
-import { GROUP_THREAD_PREFIX } from '@varin/application-client';
 
 export function createBotSessions(getRuntime: () => Pick<AgentRuntimeClient, 'botScope' | 'threadCatalog' | 'thread' | 'createBotThread' | 'resolveBotEntry' | 'recentBotSession'>, prepareOrganization?: (identity: ThreadIdentity, placement: ConversationOrganizationPlacement) => Promise<import('@varin/application-client').ConversationCreationDefaults | null>) {
   const session = (bot: BotSummary, thread: ThreadSummary): BotSession => ({
@@ -17,9 +16,9 @@ export function createBotSessions(getRuntime: () => Pick<AgentRuntimeClient, 'bo
     }
     const scope = await getRuntime().botScope(bot.id, undefined, true, principalId);
     const threads = new Map(scope.threads.map(thread => [thread.thread_id, thread]));
-    return scope.sessions.filter(threadId => !threadId.startsWith(GROUP_THREAD_PREFIX)).flatMap(threadId => {
+    return scope.sessions.flatMap(threadId => {
       const thread = threads.get(threadId);
-      return thread && thread.deleted_at_ms === null ? [session(bot, thread)] : [];
+      return thread?.kind !== 'bot_group' && thread?.deleted_at_ms === null ? [session(bot, thread)] : [];
     });
   }
 

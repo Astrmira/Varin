@@ -132,6 +132,9 @@ interface ToolCompositionState {
   publishing?: Promise<void> | undefined;
 }
 /** Explicit authority client. Existing Pi thread routes are not silently redirected. */
+export type RecoveryFailure = { id: string; message: string; deterministic: boolean };
+type RecoveryRows<T> = { items: T[]; failures: RecoveryFailure[] };
+
 export class AgentRuntimeClient {
   /** Explicit Host deployment confinement; desktop installs default to device access. */
   deviceFileAccess = true;
@@ -667,15 +670,19 @@ export class AgentRuntimeClient {
       signal,
     );
   }
-  unacceptedChildDependencies(
+  async unacceptedChildDependencies(
     signal?: AbortSignal,
     operationIds?: string[],
+    onFailure?: (failure: RecoveryFailure) => void,
   ): Promise<UnacceptedChildDependencies[]> {
-    return this.kernel.agentRuntimeRequest(
+    const result = await this.kernel.agentRuntimeRequest<RecoveryRows<UnacceptedChildDependencies>, 'runtime.child.dependencies.pending'>(
       'runtime.child.dependencies.pending',
       operationIds ? { operationIds } : {},
       signal,
     );
+    if (onFailure) result.failures.forEach(onFailure);
+    else if (result.failures.length) throw new Error(result.failures.map(row => `${row.id}: ${row.message}`).join('\n'));
+    return result.items;
   }
   releaseUnacceptedChildDependencies(
     operationId: string,
@@ -768,9 +775,11 @@ export class AgentRuntimeClient {
   childExecutionForRun(runId: string, signal?: AbortSignal): Promise<DelegatedExecution | null> {
     return this.kernel.agentRuntimeRequest('runtime.child.execution.for_run', { runId }, signal);
   }
-  childExecutions(childOperationId?: string, signal?: AbortSignal,
-    recovery?: { pendingOnly: true; executionIds?: string[]; branchIds?: string[] }): Promise<DelegatedExecution[]> {
-    return this.kernel.agentRuntimeRequest('runtime.child.execution.list', { ...(childOperationId ? { childOperationId } : {}), ...recovery }, signal);
+  childExecutions(childOperationId?: string, signal?: AbortSignal): Promise<DelegatedExecution[]> {
+    return this.kernel.agentRuntimeRequest('runtime.child.execution.list', childOperationId ? { childOperationId } : {}, signal);
+  }
+  pendingChildExecutions(signal: AbortSignal, selected?: { executionIds: string[]; branchIds: string[] }): Promise<RecoveryRows<DelegatedExecution>> {
+    return this.kernel.agentRuntimeRequest('runtime.child.execution.list', { pendingOnly: true, ...selected }, signal);
   }
   readChildExecutionReport(executionId: string, itemId: string, offset = 0, maxBytes = 65536, signal?: AbortSignal): Promise<ChildReportPage> {
     return this.kernel.agentRuntimeRequest('runtime.child.execution.report.read', { executionId, itemId, offset, maxBytes }, signal);
@@ -1089,8 +1098,8 @@ export class AgentRuntimeClient {
   updateBotMatter(input: import('./protocol.generated.js').BotMatterUpdate, signal?: AbortSignal, principalId?: string | null): Promise<import('./protocol.generated.js').BotMatter> {
     return this.kernel.agentRuntimeRequest('runtime.bot.matters.update', { ...input, ...(principalId === undefined ? {} : { principalId }) }, signal);
   }
-  createBotThread(botId: string, threadId: string, branchId: string, signal?: AbortSignal, organization?: import('@varin/application-client').ConversationOrganizationPlacement, principalId?: string | null, creationDefaults?: import('@varin/application-client').ConversationCreationDefaults, memory?: import('./protocol.generated.js').BotMemorySettings): Promise<{threadId:string;branchId:string}> {
-    return this.kernel.agentRuntimeRequest('runtime.bot.thread.create', {botId,threadId,branchId, ...(organization === undefined ? {} : {organization}), ...(principalId === undefined ? {} : {principalId}), ...(creationDefaults === undefined ? {} : {creationDefaults}), ...(memory === undefined ? {} : {memory})}, signal);
+  createBotThread(botId: string, threadId: string, branchId: string, signal?: AbortSignal, organization?: import('@varin/application-client').ConversationOrganizationPlacement, principalId?: string | null, creationDefaults?: import('@varin/application-client').ConversationCreationDefaults, memory?: import('./protocol.generated.js').BotMemorySettings, group?: boolean): Promise<{threadId:string;branchId:string}> {
+    return this.kernel.agentRuntimeRequest('runtime.bot.thread.create', {botId,threadId,branchId, ...(organization === undefined ? {} : {organization}), ...(principalId === undefined ? {} : {principalId}), ...(creationDefaults === undefined ? {} : {creationDefaults}), ...(memory === undefined ? {} : {memory}), ...(group ? {group} : {})}, signal);
   }
   resolveBotEntry(botId: string, threadId: string, branchId: string, signal?: AbortSignal, principalId?: string | null): Promise<{threadId:string;branchId:string}> {
     return this.kernel.agentRuntimeRequest('runtime.bot.entry.resolve', {botId,threadId,branchId, ...(principalId === undefined ? {} : {principalId})}, signal);
@@ -1411,6 +1420,9 @@ export class AgentRuntimeClient {
       signal,
     );
   }
+  failRecoveredLaunch(runId: string, code: string, detail: string, signal?: AbortSignal): Promise<null> {
+    return this.kernel.agentRuntimeRequest('runtime.launch.fail', { runId, code, detail, recovering: true }, signal);
+  }
   threadUsage(threadId: string, branchId: string, signal?: AbortSignal): Promise<import('./protocol.generated.js').ThreadUsage> {
     return this.kernel.agentRuntimeRequest('runtime.thread.usage', { threadId, branchId }, signal);
   }
@@ -1725,7 +1737,10 @@ export class AgentRuntimeClient {
       signal,
     );
   }
-  pendingLaunches(signal?: AbortSignal): Promise<LaunchIntent[]> {
+  pendingLaunches(signal?: AbortSignal): Promise<Array<
+    | { kind: 'launch'; launch: LaunchIntent }
+    | { kind: 'failure'; runId: string; code: string; message: string; deterministic: boolean }
+  >> {
     return this.kernel.agentRuntimeRequest('runtime.launch.list', {}, signal);
   }
   async inspectPolicy(runId: string, signal?: AbortSignal): Promise<ThreadPolicyInspection> {

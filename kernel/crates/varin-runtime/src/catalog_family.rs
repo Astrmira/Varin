@@ -552,7 +552,7 @@ impl Catalog {
         let target = match (resolved_thread.as_deref(), resolved_branch.as_deref()) {
             (Some(thread), Some(branch)) => {
                 if caller != thread {
-                    if thread.starts_with("thread:bot-group:") {
+                    if identity::kind(&self.db, &thread)? == identity::ThreadKind::BotGroup {
                         return Err(RuntimeError::NotFound(thread.into()));
                     }
                     super::threads::require_public(&self.db, thread)?;
@@ -811,7 +811,7 @@ impl FamilyRead {
                 (SELECT json_extract(child.body,'$.state') FROM external_children child WHERE json_extract(child.body,'$.conversation_id')=e.id ORDER BY child.rowid DESC LIMIT 1),'idle'),json_extract(e.body,'$.parent.threadId')
             FROM external_conversations e JOIN model_agents a ON a.owner_kind='external' AND a.owner_id=e.id
             WHERE json_extract(e.body,'$.deleted')=0 AND e.rowid<=?3 AND e.rowid<?4 AND ({scope})
-            AND EXISTS(SELECT 1 FROM threads caller WHERE caller.id=?2 AND caller.hidden_kind IS NULL AND caller.deleted_at_ms IS NULL AND caller.principal_id IS json_extract(e.body,'$.principalId'))
+            AND EXISTS(SELECT 1 FROM threads caller WHERE caller.id=?2 AND EXISTS(SELECT 1 FROM thread_creations ci WHERE ci.thread_id=caller.id AND ci.kind NOT IN ('summary','memory','code_retrieval')) AND caller.deleted_at_ms IS NULL AND caller.principal_id IS json_extract(e.body,'$.principalId'))
             AND (?13!='family' OR EXISTS(SELECT 1 FROM external_children c JOIN family f ON json_extract(c.body,'$.parent_thread_id')=f.id WHERE json_extract(c.body,'$.conversation_id')=e.id))
             AND (?5 IS NULL OR e.id=?5 OR instr(lower(json_extract(e.body,'$.title')),lower(?5))>0 OR a.agent_code=?5 COLLATE NOCASE)
             AND (?6 IS NULL OR EXISTS(SELECT 1 FROM external_children c WHERE json_extract(c.body,'$.conversation_id')=e.id AND json_extract(c.body,'$.parent_thread_id')=?6 AND (?7 IS NULL OR json_extract(c.body,'$.parent_branch_id')=?7)))
@@ -855,7 +855,7 @@ impl FamilyRead {
         let scope_filter = match scope { "current"=>CURRENT.to_owned(),"history"=>format!("NOT {CURRENT}"),_=>"1".into() };
         let limit=query.limit.unwrap_or(usize::MAX);
         let read_limit:i64=-1;
-        let sql=format!("WITH RECURSIVE family(id) AS (SELECT ?1 UNION SELECT c.child_thread_id FROM child_tasks c JOIN family f ON json_extract(c.body,'$.parent_thread_id')=f.id), readable(id) AS (SELECT candidate.id FROM threads candidate JOIN threads caller ON caller.id=?5 WHERE candidate.principal_id IS caller.principal_id AND candidate.hidden_kind IS NULL AND (candidate.id=caller.id OR candidate.id NOT GLOB 'thread:bot-group:*') AND caller.hidden_kind IS NULL AND caller.deleted_at_ms IS NULL AND (?14!='family' OR candidate.id IN family)) SELECT t.id,t.rowid,{CURRENT},t.updated_at_ms FROM threads t JOIN readable f ON t.id=f.id WHERE t.deleted_at_ms IS NULL AND NOT EXISTS(SELECT 1 FROM child_tasks internal JOIN operations owner ON owner.id=internal.id WHERE internal.child_thread_id=t.id AND json_extract(owner.body,'$.executor')='code_retrieval') AND t.rowid<=?2 AND t.rowid<?3 AND (?4 OR t.id!=?5) AND ({scope_filter}) AND (?6 IS NULL OR t.id=?6 OR instr(lower(t.title),lower(?6))>0 OR t.agent_code=?6 COLLATE NOCASE)
+        let sql=format!("WITH RECURSIVE family(id) AS (SELECT ?1 UNION SELECT c.child_thread_id FROM child_tasks c JOIN family f ON json_extract(c.body,'$.parent_thread_id')=f.id), readable(id) AS (SELECT candidate.id FROM threads candidate JOIN threads caller ON caller.id=?5 WHERE candidate.principal_id IS caller.principal_id AND EXISTS(SELECT 1 FROM thread_creations ci WHERE ci.thread_id=candidate.id AND ci.kind NOT IN ('summary','memory','code_retrieval') AND (candidate.id=caller.id OR ci.kind!='bot_group')) AND EXISTS(SELECT 1 FROM thread_creations ci WHERE ci.thread_id=caller.id AND ci.kind NOT IN ('summary','memory','code_retrieval')) AND caller.deleted_at_ms IS NULL AND (?14!='family' OR candidate.id IN family)) SELECT t.id,t.rowid,{CURRENT},t.updated_at_ms FROM threads t JOIN readable f ON t.id=f.id WHERE t.deleted_at_ms IS NULL AND t.rowid<=?2 AND t.rowid<?3 AND (?4 OR t.id!=?5) AND ({scope_filter}) AND (?6 IS NULL OR t.id=?6 OR instr(lower(t.title),lower(?6))>0 OR t.agent_code=?6 COLLATE NOCASE)
           AND (?8 IS NULL OR EXISTS(SELECT 1 FROM child_tasks c WHERE c.child_thread_id=t.id AND json_extract(c.body,'$.parent_thread_id')=?8 AND (?9 IS NULL OR json_extract(c.body,'$.parent_branch_id')=?9)))
           AND (?10 IS NULL OR EXISTS(SELECT 1 FROM runs r JOIN branches b ON b.id=r.branch_id JOIN run_launches l ON l.id=r.id WHERE b.thread_id=t.id AND json_extract(l.body,'$.selection.source.workspace_id')=?10))
           AND (?11 IS NULL OR t.updated_at_ms>=?11) AND (?12 IS NULL OR t.updated_at_ms<=?12)
@@ -914,7 +914,7 @@ impl FamilyRead {
             let mut branches=Vec::new();
             if details {
             let mut statement = db.prepare(
-                "SELECT id,head,active_run FROM branches WHERE thread_id=?1 AND NOT EXISTS(SELECT 1 FROM events e WHERE e.subject=branches.id AND e.kind='branch.deleted') ORDER BY rowid",
+                "SELECT id,head,active_run FROM branches WHERE thread_id=?1 AND branches.deleted_at_ms IS NULL ORDER BY rowid",
             )?;
             for row in statement.query_map([&thread], |row| {
                 Ok((

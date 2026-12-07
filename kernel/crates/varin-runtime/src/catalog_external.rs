@@ -678,6 +678,7 @@ mod tests {
         let receipt = call(&mut c, admitted.clone()).unwrap();
         let turn_id = receipt["id"].as_str().unwrap();
         inputs::restore_legacy_layout(&c.db);
+        crate::catalog::upgrades::restore_thread_identity_layout(&c.db);
         c.db.pragma_update(None, "user_version", 103).unwrap();
         drop(c);
 

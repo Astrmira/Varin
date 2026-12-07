@@ -311,7 +311,7 @@ impl CollaborationTools {
         let mut db = self.catalog.lock().map_err(error)?;
         let original_reference = handle.reference.clone();
         if let Some(reference) = &original_reference {
-            let selected = db.resolve_model_reference(ReferenceKind::Report, reference).map_err(error)?;
+            let selected = db.resolve_model_reference_for_run(ReferenceKind::Report, reference, &c.run_id).map_err(error)?;
             if selected.owner != "child_report" { return Err(error("This report reference belongs to another reader")); }
             handle = serde_json::from_value(selected.target).map_err(error)?;
             handle.reference = original_reference;

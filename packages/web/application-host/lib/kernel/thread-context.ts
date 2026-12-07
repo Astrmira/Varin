@@ -1,6 +1,5 @@
 import type { ContextCompositionPreparer } from './context-composition.js';
 import { createHash } from 'node:crypto';
-import { GROUP_THREAD_PREFIX } from '@varin/application-client';
 import { agentScopeKey, personalizeAgentSystemPrompt, renderAgentSystemPrompt,
   type AgentMemoryNote, type AgentMemoryScope, type AgentPersonalizationContext } from '@varin/protocol';
 import type { ThreadIdentity, ThreadSource, ContextCheckpoint } from '@varin/application-client';
@@ -15,6 +14,7 @@ interface BotOwnerSummary {
   name: string;
   instructions: string | null;
   revision: number;
+  group?: boolean;
 }
 
 interface ContextOwners {
@@ -76,7 +76,7 @@ const digest = (value: unknown) => createHash('sha256').update(JSON.stringify(va
   return Object.fromEntries(Object.entries(item).sort(([left], [right]) => left < right ? -1 : left > right ? 1 : 0));
 })).digest('hex');
 
-function botProfile(bot: { name: string; instructions: string | null }, threadId: string, threadRole: string): string {
+function botProfile(bot: BotOwnerSummary, threadRole: string): string {
   if (threadRole === 'worker') return [`You are working for ${bot.name}.`, bot.instructions].filter(Boolean).join('\n\n');
   const role = `You are ${bot.name}, a long-term assistant working with the user. Understand them through conversation. Your part is talking with the user, arranging their work and following it through. The user set you up to keep this conversation for them and to hand substantial work to Agents.
 
@@ -87,7 +87,7 @@ An Agent you dispatch works in its own conversation and can be given the work fo
 What stays with you is what an Agent cannot do from its own conversation: understanding what the user means, turning it into a task an Agent can carry out on its own, judging the result against what the user wanted, and telling them what it means.
 
 You can find, read and organize the user’s other conversations, including your other sessions and other Bots’ conversations, when earlier context or shared grouping matters.`;
-  const group = threadId.startsWith(GROUP_THREAD_PREFIX)
+  const group = bot.group
     ? 'In this group, members see your replies and the tasks you share with bot_group_write; choices and forms appear to them as text.' : '';
   return [role, group, bot.instructions].filter(Boolean).join('\n\n');
 }
@@ -100,14 +100,14 @@ function botOriginNote(botName: string): string {
  * file stays first. An Agent the Bot dispatched is an ordinary main Agent that names the Bot last; older
  * delegated conversations keep their frozen Bot worker context. */
 function promptSections(personalized: Record<string, string>, original: Record<string, string>,
-  bot: { name: string; instructions: string | null } | null, threadId: string, threadRole: string,
+  bot: BotOwnerSummary | null, threadRole: string,
   initiatingBotName?: string): Record<string, string> {
   const { preamble = '', ...rest } = personalized;
   const head = { preamble, runtime_identity: original.runtime_identity ?? '' };
   const child = original.child_profile ? { child_profile: original.child_profile } : {};
   const origin = initiatingBotName ? { bot_origin: botOriginNote(initiatingBotName) } : {};
   if (!bot) return { ...head, ...rest, ...child, ...origin };
-  const profile = botProfile(bot, threadId, threadRole);
+  const profile = botProfile(bot, threadRole);
   if (threadRole === 'worker') return { ...head, ...rest, ...child, bot_profile: profile };
   return { ...head, preamble: preamble === DEFAULT_AGENT_PREAMBLE ? '' : preamble, bot_profile: profile, ...rest, ...child };
 }
@@ -156,7 +156,7 @@ export function createThreadContext(owners: ContextOwners): ContextPreparer {
     const { runtime_identity: _profileIdentity, child_profile: _profileChild, ...personalized } = personalizeAgentSystemPrompt(original, context);
     return {
       ...(resources ? { resources } : {}),
-      effectiveSystemPrompt: renderAgentSystemPrompt(promptSections(personalized, original, bot, basis.threadId, basis.threadRole, initiatingBotName)),
+      effectiveSystemPrompt: renderAgentSystemPrompt(promptSections(personalized, original, bot, basis.threadRole, initiatingBotName)),
       instructionSources: [...basis.instructionSources, `agent.personalization:profiles:${configurationDigest}`],
       memoryCheckpoint: bot ? `bot.knowledge:${bot.id}:context` : `agent.personalization:${memorySnapshot.revision}:${digest({ scopes, memories: context.memories })}`,
       personalization: { ...provenance, memorySnapshot, configurationDigest,

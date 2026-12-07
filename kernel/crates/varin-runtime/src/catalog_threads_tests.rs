@@ -61,6 +61,7 @@ fn an_existing_catalog_starts_with_inherited_models_and_keeps_each_choice_on_reo
         db.create_thread("thread", "main").unwrap();
         db.create_thread("other", "second").unwrap();
         crate::catalog::external::inputs::restore_legacy_layout(&db.db);
+        crate::catalog::upgrades::restore_thread_identity_layout(&db.db);
         db.db.pragma_update(None, "user_version", 102).unwrap();
     }
     let mut db = fixture.open();
@@ -308,7 +309,6 @@ fn catalog_tombstone_keeps_original_live_executor_queue_and_receipts() {
         .unwrap();
     db.handoff_operation("job", epoch).unwrap();
     let original_operation = db.operation("job").unwrap();
-    let original_run = db.run(&accepted.run_id).unwrap();
     let tombstone = db.delete_thread(&delete(2)).unwrap();
     assert!(tombstone["deleted_at_ms"].is_number());
     assert!(db
@@ -324,7 +324,7 @@ fn catalog_tombstone_keeps_original_live_executor_queue_and_receipts() {
         "original execution discovery cannot lose a hidden Thread"
     );
     assert_eq!(db.operation("job").unwrap(), original_operation);
-    assert_eq!(db.run(&accepted.run_id).unwrap(), original_run);
+    assert_eq!(db.run(&accepted.run_id).unwrap().state, RunState::Cancelled);
     assert_eq!(
         db.submit(&command).unwrap(),
         accepted,
@@ -361,22 +361,7 @@ fn catalog_tombstone_keeps_original_live_executor_queue_and_receipts() {
     let settled = db.record_external_receipt("job", receipt).unwrap();
     assert_eq!(settled.phase, OperationPhase::Terminal);
     assert_eq!(settled.effect, Effect::Confirmed);
-    db.consume_inputs(&accepted.run_id, epoch, Some(&accepted.input_id))
-        .unwrap();
-    assert_eq!(
-        db.queued_input(&queued.input_id).unwrap().state,
-        InputState::Delivered
-    );
-    let head = db.head("main").unwrap();
-    db.append_history(
-        &accepted.run_id,
-        epoch,
-        head.as_deref(),
-        HistorySource::Assistant,
-        json!({"text":"original work completed"}),
-        None,
-    )
-    .unwrap();
+    assert_eq!(db.queued_input(&queued.input_id).unwrap().state, InputState::Cancelled);
     drop(db);
     let mut db = f.open();
     assert!(db.inspect_thread("thread").unwrap()["deleted_at_ms"].is_number());

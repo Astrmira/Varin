@@ -323,8 +323,15 @@ fn route(
 }
 impl Catalog {
     pub fn resolve_message_reference(&self, value: &str) -> Result<String> {
+        self.resolve_message_selection(value, None)
+    }
+    fn resolve_message_selection(&self, value: &str, conversation: Option<&str>) -> Result<String> {
         if !value.starts_with("msg:") {return Ok(value.to_owned());}
-        let reference=self.resolve_model_reference(super::model_references::ReferenceKind::Message,value)?;
+        use super::model_references::ReferenceKind;
+        let reference = match conversation {
+            Some(thread) => self.resolve_model_reference_for_thread(ReferenceKind::Message, value, thread),
+            None => self.resolve_model_reference(ReferenceKind::Message, value),
+        }?;
         if reference.owner!="message" {return Err(RuntimeError::Invalid("This message reference belongs to another owner".into()));}
         reference.target["messageId"].as_str().map(str::to_owned).ok_or_else(||RuntimeError::Invalid("Message reference has no original message".into()))
     }
@@ -385,10 +392,11 @@ impl Catalog {
         let operation = self.operation(operation_id)?;
         let run = self.run(&operation.run_id)?;
         let intent = ToolIntent::from_operation(&operation)?;
+        let group = input.target_thread_id.as_deref().map(|id| identity::kind(&self.db, id)).transpose()?;
         if run.thread_id != sender || run.branch_id != branch
             || operation.executor.as_deref() != Some("bot_group_write")
             || super::bot::thread_bot(&self.db, &sender)?.is_none()
-            || !input.target_thread_id.as_deref().is_some_and(|id| id.starts_with("thread:bot-group:"))
+            || group != Some(identity::ThreadKind::BotGroup)
         {
             return Err(RuntimeError::Invalid("Invalid Bot group message origin".into()));
         }
@@ -455,7 +463,8 @@ impl Catalog {
             receipt.identity.clone()
         } else {
             let mut routing = input.clone();
-            routing.reply_to = input.reply_to.as_deref().map(|id|self.resolve_message_reference(id)).transpose()?;
+            let conversation = invocation.as_ref().map(|_| sender.as_str());
+            routing.reply_to = input.reply_to.as_deref().map(|id|self.resolve_message_selection(id, conversation)).transpose()?;
             let (target_thread_id, target_branch_id) = route(&self.db, &sender, &branch, &routing, &actor)?;
             MessageIdentity {
                 source_agent: input.source_agent.clone(),

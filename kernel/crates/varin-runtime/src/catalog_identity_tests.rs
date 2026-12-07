@@ -151,8 +151,7 @@ fn legacy_collected_identity_stays_unknown_but_bot_navigation_can_recover() {
     c.create_bot_thread("original", "main", "bot").unwrap();
     delete(&mut c, "original");
     c.retire_deleted_threads(&[]).unwrap();
-    c.db.execute("DELETE FROM bot_thread_bindings", []).unwrap();
-    c.db.execute("UPDATE thread_creations SET identity_known=0,bot_id=NULL WHERE thread_id='original'", []).unwrap();
+    c.db.execute("UPDATE thread_creations SET kind='unknown',owner_bot_id=NULL,owner_session_thread_id=NULL WHERE thread_id='original'", []).unwrap();
     drop(c);
     let mut c = f.open();
     gate(&mut c, true, 1);
@@ -175,7 +174,7 @@ fn legacy_collected_identity_stays_unknown_but_bot_navigation_can_recover() {
     assert_ne!(next.thread_id, "original");
     assert_eq!(
         c.db.query_row(
-            "SELECT count(*) FROM bot_thread_bindings WHERE thread_id='original'",
+            "SELECT count(*) FROM direct_bot_threads WHERE thread_id='original'",
             [],
             |r| r.get::<_, i64>(0)
         )
@@ -184,7 +183,7 @@ fn legacy_collected_identity_stays_unknown_but_bot_navigation_can_recover() {
     );
     assert_eq!(
         c.db.query_row(
-            "SELECT identity_known FROM thread_creations WHERE thread_id='original'",
+            "SELECT kind<>'unknown' FROM thread_creations WHERE thread_id='original'",
             [],
             |r| r.get::<_, bool>(0)
         )
@@ -194,10 +193,7 @@ fn legacy_collected_identity_stays_unknown_but_bot_navigation_can_recover() {
     assert!(c.inspect_thread("original").unwrap()["deleted_at_ms"].is_number());
     assert_eq!(c.list_threads().unwrap().len(), 3);
     c.retire_deleted_threads(&[]).unwrap();
-    assert!(matches!(
-        bot::thread_permitted(&c.db, "original", c.epoch()),
-        Err(RuntimeError::IdentityUnavailable(_))
-    ));
+    assert!(!bot::thread_permitted(&c.db, "original", c.epoch()).unwrap());
 }
 #[test]
 fn live_unknown_or_wrong_principal_entry_never_creates_fallback() {
@@ -206,7 +202,7 @@ fn live_unknown_or_wrong_principal_entry_never_creates_fallback() {
     gate(&mut c, true, 1);
     c.create_bot_thread("original", "main", "bot").unwrap();
     c.db.execute(
-        "UPDATE thread_creations SET identity_known=0 WHERE thread_id='original'",
+        "UPDATE thread_creations SET kind='unknown',owner_bot_id=NULL,owner_session_thread_id=NULL WHERE thread_id='original'",
         [],
     )
     .unwrap();
@@ -301,8 +297,8 @@ fn explicit_bot_deletion_keeps_reserved_identity_without_pinning_execution() {
 #[test]
 fn survivor_requires_the_same_complete_creation_authority_as_original() {
     for corrupt in [
-        "UPDATE thread_creations SET identity_known=0 WHERE thread_id='survivor'",
-        "UPDATE thread_creations SET domain='summary',bot_id=NULL WHERE thread_id='survivor'",
+        "UPDATE thread_creations SET kind='unknown',owner_bot_id=NULL,owner_session_thread_id=NULL WHERE thread_id='survivor'",
+        "UPDATE thread_creations SET kind='summary',owner_bot_id=NULL,owner_session_thread_id=NULL WHERE thread_id='survivor'",
         "UPDATE thread_creations SET initial_branch_id='main' WHERE thread_id='survivor'",
         "UPDATE threads SET principal_id='other' WHERE id='survivor'",
     ] {
@@ -315,13 +311,14 @@ fn survivor_requires_the_same_complete_creation_authority_as_original() {
         delete(&mut c, "original");
         c.retire_deleted_threads(&[]).unwrap();
         c.db.execute(corrupt, []).unwrap();
-        if corrupt.contains("principal_id") {
+        if corrupt.contains("principal_id") || corrupt.contains("kind=") {
             // A foreign principal's survivor is not a fallback candidate. Keep it
             // intact and create a distinct session for the original public scope.
             let next=c.resolve_bot_entry("original","main","bot").unwrap();
             assert_ne!(next.thread_id,"survivor");
             assert_eq!(c.thread_principal(&next.thread_id).unwrap(),None);
-            assert_eq!(c.thread_principal("survivor").unwrap().as_deref(),Some("other"));
+            let expected_principal = corrupt.contains("principal_id").then_some("other");
+            assert_eq!(c.thread_principal("survivor").unwrap().as_deref(), expected_principal);
             continue;
         }
         assert!(matches!(
@@ -384,17 +381,14 @@ fn live_missing_ownership_evidence_does_not_become_ordinary_execution_permission
     let mut c = f.open();
     c.create_thread("unknown", "unknown-main").unwrap();
     c.db.execute(
-        "UPDATE thread_creations SET identity_known=0 WHERE thread_id='unknown'",
+        "UPDATE thread_creations SET kind='unknown',owner_bot_id=NULL,owner_session_thread_id=NULL WHERE thread_id='unknown'",
         [],
     )
     .unwrap();
-    assert!(matches!(
-        bot::thread_permitted(&c.db, "unknown", c.epoch()),
-        Err(RuntimeError::IdentityUnavailable(_))
-    ));
+    assert!(!bot::thread_permitted(&c.db, "unknown", c.epoch()).unwrap());
     assert_eq!(
-        c.inspect_thread("unknown").unwrap()["creation_identity_known"],
-        false
+        c.inspect_thread("unknown").unwrap()["kind"],
+        "unknown"
     );
     assert_eq!(c.list_threads().unwrap().len(), 1);
 }

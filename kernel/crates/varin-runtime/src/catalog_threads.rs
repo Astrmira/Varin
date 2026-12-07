@@ -82,7 +82,7 @@ pub(super) fn now_ms() -> Result<u64> {
     u64::try_from(elapsed.as_millis())
         .map_err(|_| RuntimeError::Invalid("system clock exceeds catalog range".into()))
 }
-pub(super) fn insert(tx: &Transaction<'_>, thread_id: &str, initial_branch: &str, domain: &str, bot_id: Option<&str>) -> Result<()> {
+pub(super) fn insert(tx: &Transaction<'_>, thread_id: &str, initial_branch: &str, kind: identity::ThreadKind, owner: Option<bot::ThreadOwner>) -> Result<()> {
     let exists: bool = tx.query_row("SELECT EXISTS(SELECT 1 FROM threads WHERE id=?1)", [thread_id], |r| r.get(0))?;
     if exists { return Err(RuntimeError::IdentityUnavailable(thread_id.into())); }
     let branch_exists: bool = tx.query_row("SELECT EXISTS(SELECT 1 FROM branches WHERE id=?1)", [initial_branch], |r| r.get(0))?;
@@ -91,8 +91,8 @@ pub(super) fn insert(tx: &Transaction<'_>, thread_id: &str, initial_branch: &str
         let code = Uuid::new_v4().simple().to_string()[..8].to_uppercase();
         let used: bool = tx.query_row("SELECT EXISTS(SELECT 1 FROM threads WHERE agent_code=?1 COLLATE NOCASE UNION ALL SELECT 1 FROM retired_agent_codes WHERE code=?1 COLLATE NOCASE UNION ALL SELECT 1 FROM model_agents WHERE agent_code=?1 COLLATE NOCASE)", [&code], |r| r.get(0))?;
         if !used {
-            tx.execute("INSERT INTO threads(id,agent_code,hidden_kind) VALUES(?1,?2,?3)", params![thread_id,code, matches!(domain,"summary"|"memory").then_some(domain)])?;
-            super::identity::record(tx, thread_id, initial_branch, domain, bot_id)?;
+            tx.execute("INSERT INTO threads(id,agent_code) VALUES(?1,?2)", params![thread_id,code])?;
+            super::identity::record(tx, thread_id, initial_branch, kind, owner)?;
             return Ok(());
         }
     }
@@ -130,12 +130,6 @@ pub(super) fn check_format(db: &Connection) -> Result<()> {
     }
     Ok(())
 }
-pub(super) fn check_hidden_format(db: &Connection) -> Result<()> {
-    db.prepare("SELECT hidden_kind FROM threads")?;
-    let invalid: bool = db.query_row("SELECT EXISTS(SELECT 1 FROM threads WHERE hidden_kind IS NOT NULL AND hidden_kind NOT IN ('summary','memory','code_retrieval','context_job'))", [], |r| r.get(0))?;
-    if invalid { return Err(RuntimeError::Invalid("invalid internal Thread kind; data was preserved".into())); }
-    Ok(())
-}
 pub(super) fn require_available(db: &Connection, thread_id: &str) -> Result<()> {
     let deleted: Option<Option<i64>> = db
         .query_row(
@@ -151,9 +145,43 @@ pub(super) fn require_available(db: &Connection, thread_id: &str) -> Result<()> 
     }
 }
 
+pub(super) fn delete_tree_in(
+    tx: &Transaction<'_>, message_time: &crate::message_time::MessageTime, root: &str, deleted_at: i64,
+) -> Result<dispatch::TreeCancellationCapture> {
+    for thread in dispatch::conversation_tree(tx, root)? {
+        let revision = tx.query_row("UPDATE threads SET deleted_at_ms=?2,revision=revision+1,updated_at_ms=max(updated_at_ms,?2)
+            WHERE id=?1 AND deleted_at_ms IS NULL RETURNING revision", params![thread, deleted_at], |r|read_number(r,0)).optional()?;
+        if let Some(revision) = revision {
+            tx.execute("DELETE FROM extension_effect_rules WHERE branch_id IN (SELECT id FROM branches WHERE thread_id=?1)", [&thread])?;
+            event(tx, &thread, revision, "thread.deleted", Value::Null)?;
+        }
+    }
+    cancel_deleted_tree_in(tx, message_time, dispatch::TreeCancelTarget::Thread { thread_id: root.into() })
+}
+
+pub(super) fn cancel_deleted_tree_in(
+    tx: &Transaction<'_>, message_time: &crate::message_time::MessageTime, target: dispatch::TreeCancelTarget,
+) -> Result<dispatch::TreeCancellationCapture> {
+    let capture = dispatch::cancel_tree_in(tx, target, None)?;
+    for id in &capture.run_ids {
+        let run: Run = record(tx, "runs", id)?;
+        if !run.state.terminal() {
+            super::recovery::settle_cancelled_preparation_in(tx, message_time, &run)?;
+        }
+    }
+    Ok(capture)
+}
+
+pub(super) fn summary_threads(db: &Connection, branch: &str) -> Result<Vec<String>> {
+    let mut query = db.prepare_cached("SELECT DISTINCT helper.thread_id FROM context_jobs j JOIN runs r ON r.id=j.run_id
+        JOIN branches helper ON helper.id=r.branch_id WHERE j.branch_id=?1")?;
+    let rows = query.query_map([branch], |r| r.get(0))?;
+    Ok(rows.collect::<std::result::Result<_,_>>()?)
+}
+
 pub(super) fn branch_deleted(db: &Connection, branch: &str) -> Result<bool> {
     Ok(db.query_row(
-        "SELECT EXISTS(SELECT 1 FROM events WHERE subject=?1 AND kind='branch.deleted')",
+        "SELECT EXISTS(SELECT 1 FROM branches WHERE id=?1 AND deleted_at_ms IS NOT NULL)",
         [branch], |row| row.get(0),
     )?)
 }
@@ -168,19 +196,16 @@ pub(super) fn require_branch_available(db: &Connection, branch: &str) -> Result<
 /// Internal investigations are controlled through their parent Operation. Existing
 /// lifecycle/input callers retain this narrower guard; product access is separate below.
 pub(super) fn require_public(db:&Connection,thread:&str)->Result<()> {
-    let internal:bool=db.query_row("SELECT EXISTS(SELECT 1 FROM child_tasks c JOIN operations o ON o.id=c.id WHERE c.child_thread_id=?1 AND json_extract(o.body,'$.executor')='code_retrieval')",
-        [thread],|row|row.get(0))?;
-    if internal {return Err(RuntimeError::Conflict("Internal retrieval belongs to its original code_retrieval Operation; use retrieval_control to inspect, wait or stop it".into()));}
+    if identity::kind(db, thread)? == identity::ThreadKind::CodeRetrieval {
+        return Err(RuntimeError::Conflict("Internal retrieval belongs to its original code_retrieval Operation; use retrieval_control to inspect, wait or stop it".into()));
+    }
     Ok(())
 }
 
 /// Summary, memory and context maintenance also stay outside product collaboration.
 pub(super) fn require_product_caller(db: &Connection, caller: &str) -> Result<()> {
     require_available(db, caller)?;
-    let hidden: Option<String> = db.query_row(
-        "SELECT hidden_kind FROM threads WHERE id=?1", [caller], |row| row.get(0),
-    )?;
-    if hidden.is_some() {
+    if identity::kind(db, caller)?.hidden() {
         return Err(RuntimeError::Conflict("Internal work is not a product conversation; use its original owner to inspect or control it".into()));
     }
     Ok(())
@@ -192,8 +217,9 @@ pub(super) fn require_product_caller(db: &Connection, caller: &str) -> Result<()
 pub(super) fn accessible_conversation(db: &Connection, caller: &str, target: &str) -> Result<bool> {
     db.query_row(
         "SELECT EXISTS(SELECT 1 FROM threads caller JOIN threads target ON target.id=?2
+         JOIN thread_creations a ON a.thread_id=caller.id JOIN thread_creations b ON b.thread_id=target.id
          WHERE caller.id=?1 AND caller.principal_id IS target.principal_id
-         AND caller.hidden_kind IS NULL AND target.hidden_kind IS NULL
+         AND a.kind NOT IN ('summary','memory','code_retrieval') AND b.kind NOT IN ('summary','memory','code_retrieval')
          AND caller.deleted_at_ms IS NULL AND target.deleted_at_ms IS NULL)",
         params![caller, target], |row| row.get(0),
     ).map_err(Into::into)
@@ -220,7 +246,7 @@ pub(super) fn record_activity(
 ) -> Result<()> {
     if !matches!(kind, "run.accepted" | "run.changed" | "run.cancel_requested" | "assistant.output" | "history.appended" | "permission.opened" | "question.opened") { return Ok(()); }
     if let Some(thread) = thread {
-        let bot_entry: bool = tx.query_row("SELECT EXISTS(SELECT 1 FROM bot_thread_bindings WHERE thread_id=?1)", [&thread], |row|row.get(0))?;
+        let bot_entry: bool = tx.query_row("SELECT EXISTS(SELECT 1 FROM direct_bot_threads WHERE thread_id=?1)", [&thread], |row|row.get(0))?;
         if bot_entry {
             let visible = match kind {
                 "run.accepted" => tx.query_row("SELECT EXISTS(SELECT 1 FROM history WHERE run_id=?1 AND json_extract(body,'$.source')='user')", [subject], |row|row.get(0))?,
@@ -232,7 +258,7 @@ pub(super) fn record_activity(
             if !visible { return Ok(()); }
         }
         tx.execute(
-            "UPDATE threads SET activity_cursor=?2,updated_at_ms=max(updated_at_ms,?3) WHERE id=?1 AND NOT EXISTS(SELECT 1 FROM child_tasks c JOIN operations o ON o.id=c.id WHERE c.child_thread_id=?1 AND json_extract(o.body,'$.executor')='code_retrieval')",
+            "UPDATE threads SET activity_cursor=?2,updated_at_ms=max(updated_at_ms,?3) WHERE id=?1 AND NOT EXISTS(SELECT 1 FROM thread_creations c WHERE c.thread_id=?1 AND c.kind='code_retrieval')",
             params![thread, sql_number(cursor)?, sql_number(now_ms()?)?],
         )?;
     }
@@ -347,9 +373,9 @@ impl Catalog {
         let needle = query.query.as_deref().unwrap_or("").trim().to_lowercase();
         let scoped = query.principal_id.is_some();
         let principal = query.principal_id.as_ref().and_then(Option::as_deref);
-        let visibility = "(?2=0 OR t.principal_id IS NULL OR t.principal_id=?3) AND t.deleted_at_ms IS NULL AND t.hidden_kind IS NULL AND (?1=1 OR t.archived=CASE WHEN ?1=2 THEN 1 ELSE 0 END) AND (?4='' OR instr(varin_lower(t.id),?4)>0 OR instr(varin_lower(t.title),?4)>0)";
+        let visibility = "(?2=0 OR t.principal_id IS NULL OR t.principal_id=?3) AND t.deleted_at_ms IS NULL AND c.kind NOT IN ('summary','memory','code_retrieval') AND (?1=1 OR t.archived=CASE WHEN ?1=2 THEN 1 ELSE 0 END) AND (?4='' OR instr(varin_lower(t.id),?4)>0 OR instr(varin_lower(t.title),?4)>0)";
         if let Some(bot) = &query.bot_id {
-            let filter = format!("{visibility} AND {VISIBLE_BOT_SESSION} AND t.id IN (SELECT thread_id FROM bot_thread_bindings WHERE bot_id=?5) AND t.id NOT GLOB 'thread:bot-group:*'");
+            let filter = format!("{visibility} AND {VISIBLE_BOT_SESSION} AND c.owner_bot_id=?5 AND c.kind='bot_session'");
             inspect_selected(&self.db, &filter, params![archive, scoped, principal, needle, bot])
         } else {
             inspect_selected(&self.db, visibility, params![archive, scoped, principal, needle])
@@ -358,7 +384,7 @@ impl Catalog {
     /// Navigation batch: hidden, deleted and absent rows are omitted so clients remove stale entries.
     pub fn inspect_threads(&self, ids: &[String]) -> Result<Vec<Value>> {
         inspect_selected(&self.db,
-            "t.id IN (SELECT value FROM json_each(?1)) AND t.deleted_at_ms IS NULL AND t.hidden_kind IS NULL",
+            "t.id IN (SELECT value FROM json_each(?1)) AND t.deleted_at_ms IS NULL AND c.kind NOT IN ('summary','memory','code_retrieval')",
             [serde_json::to_string(ids)?])
     }
 
@@ -401,58 +427,59 @@ impl Catalog {
         Ok(receipt)
     }
     pub fn delete_thread(&mut self, command: &ThreadDelete) -> Result<Value> {
+        self.delete_thread_capture(command).map(|(receipt, _)| receipt)
+    }
+    pub fn delete_thread_capture(&mut self, command: &ThreadDelete) -> Result<(Value, Option<dispatch::TreeCancellationCapture>)> {
         let intent = json!({"kind":"thread.delete","command":command});
         let tx = self.db.transaction()?;
         if let Some(receipt) = existing_command(&tx, &command.key, &intent)? {
-            return Ok(receipt);
+            return Ok((receipt, None));
         }
         checked_revision(&tx, &command.thread_id, Some(command.expected_revision))?;
-        tx.execute("UPDATE threads SET deleted_at_ms=?2,revision=revision+1,updated_at_ms=max(updated_at_ms,?2) WHERE id=?1", params![command.thread_id, sql_number(now_ms()?)?])?;
-        tx.execute("DELETE FROM extension_effect_rules WHERE branch_id IN (SELECT id FROM branches WHERE thread_id=?1)", [&command.thread_id])?;
-        event(
-            &tx,
-            &command.thread_id,
-            command.expected_revision + 1,
-            "thread.deleted",
-            Value::Null,
-        )?;
+        let capture = delete_tree_in(&tx, &self.message_time, &command.thread_id, sql_number(now_ms()?)?)?;
         let receipt = save_command(&tx, &command.key, &intent, &command.thread_id)?;
         tx.commit()?;
-        Ok(receipt)
+        Ok((receipt, Some(capture)))
     }
     pub fn delete_branch(&mut self, command: &BranchDelete) -> Result<Value> {
+        self.delete_branch_capture(command).map(|(receipt, _)| receipt)
+    }
+    pub fn delete_branch_capture(&mut self, command: &BranchDelete) -> Result<(Value, Option<dispatch::TreeCancellationCapture>)> {
         let intent = json!({"kind":"branch.delete","command":command});
         let tx = self.db.transaction()?;
         if let Some(receipt) = existing_command(&tx, &command.key, &intent)? {
-            return Ok(receipt);
+            return Ok((receipt, None));
         }
         require_available(&tx, &command.thread_id)?;
         require_public(&tx, &command.thread_id)?;
         let target = &command.branch_id;
         require_branch_available(&tx, target)?;
-        let active: Option<String> = tx.query_row(
-            "SELECT active_run FROM branches WHERE id=?1 AND thread_id=?2",
-            params![target, command.thread_id], |row| row.get(0),
-        ).optional()?.ok_or_else(|| RuntimeError::NotFound(target.clone()))?;
+        if !tx.query_row("SELECT EXISTS(SELECT 1 FROM branches WHERE id=?1 AND thread_id=?2)",
+            params![target, command.thread_id], |row| row.get::<_,bool>(0))? {
+            return Err(RuntimeError::NotFound(target.clone()));
+        }
         if branch(&tx, &command.thread_id)? == *target {
             return Err(RuntimeError::Conflict("The main conversation cannot be deleted as a branch".into()));
         }
-        let unfinished: bool = tx.query_row(
-            "SELECT EXISTS(SELECT 1 FROM runs WHERE branch_id=?1 AND json_extract(body,'$.state') NOT IN ('completed','failed','cancelled'))",
-            [target], |row| row.get(0),
-        )?;
-        if active.is_some() || unfinished {
-            return Err(RuntimeError::Conflict("Stop the work on this branch before deleting it".into()));
-        }
+        let deleted_at = sql_number(now_ms()?)?;
+        tx.execute("UPDATE branches SET deleted_at_ms=?2 WHERE id=?1", params![target,deleted_at])?;
         followups::cancel_branch(&tx, &command.thread_id, target)?;
+        calendar::cancel_branch_pending(&tx, &command.thread_id, target)?;
+        let mut capture = cancel_deleted_tree_in(&tx, &self.message_time,
+            dispatch::TreeCancelTarget::Branch { branch_id: target.clone() })?;
+        for helper in summary_threads(&tx, target)? {
+            let child = delete_tree_in(&tx, &self.message_time, &helper, deleted_at)?;
+            capture.run_ids.extend(child.run_ids);
+            capture.process_ids.extend(child.process_ids);
+        }
         let revision = tx.query_row(
             "UPDATE threads SET revision=revision+1 WHERE id=?1 RETURNING revision",
             [&command.thread_id], |row| read_number(row, 0),
         )?;
-        event(&tx, target, revision, "branch.deleted", json!({"threadId":command.thread_id}))?;
+        event(&tx, target, revision, "branch.deleted", json!({"threadId":command.thread_id,"atMs":deleted_at}))?;
         let receipt = save_command(&tx, &command.key, &intent, &command.thread_id)?;
         tx.commit()?;
-        Ok(receipt)
+        Ok((receipt, Some(capture)))
     }
     pub fn mark_thread_read(&mut self, command: &ThreadRead) -> Result<Value> {
         let intent = json!({"kind":"thread.read","command":command});
@@ -504,44 +531,26 @@ pub(super) fn inspect(db: &Connection, thread_id: &str) -> Result<Value> {
 /// One SQL statement for any directory window. Branches, latest Runs, scope history and
 /// ancestry are joined/aggregated inside the same snapshot instead of N per-Thread calls.
 fn inspect_selected<P: rusqlite::Params>(db: &Connection, filter: &str, parameters: P) -> Result<Vec<Value>> {
-    let sql = format!(r#"WITH RECURSIVE selected AS (
-        SELECT t.* FROM threads t WHERE {filter}
+    let sql = format!(r#"WITH selected AS (
+        SELECT t.*, c.kind, c.owner_bot_id FROM threads t JOIN thread_creations c ON c.thread_id=t.id WHERE {filter}
     ), latest_runs AS (
         SELECT r.branch_id,r.body,row_number() OVER(PARTITION BY r.branch_id ORDER BY r.rowid DESC) AS position
         FROM runs r JOIN branches b ON b.id=r.branch_id JOIN selected t ON t.id=b.thread_id
-    ), links AS NOT MATERIALIZED (
-        SELECT t.id, bot.bot_id, coalesce(
-            (SELECT json_extract(c.body,'$.parent_thread_id') FROM child_tasks c WHERE c.child_thread_id=t.id),
-            (SELECT source.thread_id FROM context_jobs c JOIN runs r ON r.id=c.run_id JOIN branches helper ON helper.id=r.branch_id JOIN branches source ON source.id=c.branch_id WHERE helper.thread_id=t.id)
-        ) AS parent,
-        (SELECT json_extract(o.body,'$.intent.scopeId') FROM operations o JOIN runs r ON r.id=o.run_id JOIN branches b ON b.id=r.branch_id WHERE b.thread_id=t.id AND json_extract(o.body,'$.intent.kind')='memory_work_v1' LIMIT 1) AS memory_scope,
-        coalesce(creation.identity_known,1) AS known
-        FROM threads t LEFT JOIN bot_thread_bindings bot ON bot.thread_id=t.id
-            LEFT JOIN thread_creations creation ON creation.thread_id=t.id
-    ), ancestry(root,id,path,cycle) AS (
-        SELECT id,id,json_array(id),0 FROM selected
-        UNION ALL SELECT a.root,l.parent,json_insert(a.path,'$[#]',l.parent),
-            EXISTS(SELECT 1 FROM json_each(a.path) WHERE value=l.parent)
-        FROM ancestry a JOIN links l ON l.id=a.id
-        WHERE NOT a.cycle AND l.bot_id IS NULL AND l.parent IS NOT NULL
-    ), terminal AS (
-        SELECT a.root,l.bot_id,l.memory_scope,l.known,a.cycle FROM ancestry a JOIN links l ON l.id=a.id
-        WHERE a.cycle OR l.bot_id IS NOT NULL OR l.parent IS NULL
     )
     SELECT t.id,t.title,t.revision,t.created_at_ms,t.updated_at_ms,t.pinned,t.archived,t.deleted_at_ms,
         t.activity_cursor,t.read_cursor,t.principal_id,t.agent_code,
         coalesce((SELECT mode FROM thread_title_state WHERE thread_id=t.id),'automatic'),
         (SELECT json_extract(body,'$.parent_thread_id') FROM child_tasks WHERE child_thread_id=t.id),
         (SELECT json_extract(body,'$.avatar') FROM child_tasks WHERE child_thread_id=t.id),
-        terminal.bot_id,terminal.memory_scope,terminal.known,terminal.cycle,
+        t.owner_bot_id,t.kind,
         (SELECT json_group_array(json(branch)) FROM (
             SELECT json_object('branch_id',b.id,'head',b.head,'active_run_id',b.active_run,'latest_run',
                 json(latest.body),'workspace_default',json((SELECT json_object('revision',w.revision,'source',json(w.source)) FROM branch_workspaces w WHERE w.branch_id=b.id ORDER BY w.revision DESC LIMIT 1))) AS branch
-            FROM branches b LEFT JOIN latest_runs latest ON latest.branch_id=b.id AND latest.position=1 WHERE b.thread_id=t.id AND NOT EXISTS(SELECT 1 FROM events e WHERE e.subject=b.id AND e.kind='branch.deleted') ORDER BY b.rowid)),
+            FROM branches b LEFT JOIN latest_runs latest ON latest.branch_id=b.id AND latest.position=1 WHERE b.thread_id=t.id AND b.deleted_at_ms IS NULL ORDER BY b.rowid)),
         (SELECT json_group_array(project_id) FROM (SELECT DISTINCT c.project_id FROM runs r JOIN branches b ON b.id=r.branch_id
             LEFT JOIN context_checkpoints c ON c.id=r.context_checkpoint_id WHERE b.thread_id=t.id ORDER BY c.project_id)),
         (SELECT model FROM thread_model_preferences WHERE thread_id=t.id)
-        FROM selected t LEFT JOIN terminal ON terminal.root=t.id ORDER BY t.pinned DESC,t.updated_at_ms DESC,t.id"#);
+        FROM selected t ORDER BY t.pinned DESC,t.updated_at_ms DESC,t.id"#);
     let mut query = db.prepare_cached(&sql)?;
     let rows = query.query_map(parameters, |r| Ok((
         json!({"thread_id":r.get::<_,String>(0)?,"title":r.get::<_,String>(1)?,"revision":read_number(r,2)?,
@@ -550,15 +559,12 @@ fn inspect_selected<P: rusqlite::Params>(db: &Connection, filter: &str, paramete
             "read_cursor":read_number(r,9)?,"unread":read_number(r,8)?>read_number(r,9)?,
             "principal_id":r.get::<_,Option<String>>(10)?,"agent_code":r.get::<_,String>(11)?,
             "title_mode":r.get::<_,String>(12)?,"parent_thread_id":r.get::<_,Option<String>>(13)?}),
-        r.get::<_,Option<String>>(14)?,r.get::<_,Option<String>>(15)?,r.get::<_,Option<String>>(16)?,
-        r.get::<_,Option<bool>>(17)?,r.get::<_,Option<bool>>(18)?,r.get::<_,String>(19)?,r.get::<_,String>(20)?,r.get::<_,Option<String>>(21)?
+        r.get::<_,Option<String>>(14)?,r.get::<_,Option<String>>(15)?,r.get::<_,String>(16)?,r.get::<_,String>(17)?,r.get::<_,String>(18)?,r.get::<_,Option<String>>(19)?
     )))?;
     rows.map(|row| {
-        let (mut summary,avatar,bot,scope,known,cycle,branches,projects,model) = row?;
+        let (mut summary,avatar,bot,kind,branches,projects,model) = row?;
         if let Some(model) = model { summary["model_preference"] = serde_json::from_str(&model)?; }
-        if cycle == Some(true) { return Err(RuntimeError::Invalid("Bot execution ancestry is cyclic".into())); }
-        let bot = match (bot,scope) { (Some(bot),_) => Some(bot), (None,Some(scope)) => Some(scope.strip_prefix("bot:").filter(|id|!id.is_empty()).ok_or_else(||RuntimeError::Invalid("MemoryWork Bot identity is invalid".into()))?.to_owned()), _ => None };
-        if bot.is_none() && known == Some(false) { summary["creation_identity_known"] = json!(false); }
+        summary["kind"] = json!(kind);
         summary["bot_id"] = json!(bot);
         if let Some(avatar) = avatar { summary["avatar"] = json!(avatar); }
         let mut branches: Value = serde_json::from_str(&branches)?;

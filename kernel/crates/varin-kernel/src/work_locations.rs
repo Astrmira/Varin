@@ -339,9 +339,9 @@ impl Owner {
             (Some(device), Some(path)) => {
                 let catalog = self.catalog.lock().map_err(denied)?;
                 let observed = catalog
-                    .resolve_model_reference(ReferenceKind::Observation, &device)
+                    .resolve_model_reference_for_thread(ReferenceKind::Observation, &device, &thread)
                     .map_err(denied)?;
-                if observed.owner != device_owner(&thread) {
+                if observed.owner.split(':').next() != Some("work-location-device") {
                     return Err(denied("Choose a device returned by work_locations"));
                 }
                 query["device"] = observed.target;
@@ -367,7 +367,7 @@ impl Owner {
                     let reference = catalog
                         .register_model_reference(
                             ReferenceKind::Observation,
-                            &location_owner(&thread),
+                            "work-location",
                             &serde_json::to_value(key).map_err(denied)?,
                             &thread,
                         )
@@ -393,7 +393,7 @@ impl Owner {
                 let reference = catalog
                     .register_model_reference(
                         ReferenceKind::Observation,
-                        &device_owner(&thread),
+                        "work-location-device",
                         &serde_json::to_value(device.owner).map_err(denied)?,
                         &thread,
                     )
@@ -404,12 +404,14 @@ impl Owner {
         Ok(json!({"locations":locations,"devices":devices}))
     }
     fn current_key(&self, catalog: &Catalog, location: &str) -> Result<Key, ExecutionError> {
-        let thread = catalog.run(&self.run_id).map_err(denied)?.thread_id;
         let read = catalog
-            .resolve_model_reference(ReferenceKind::Observation, location)
-            .map_err(|_| denied("Call work_locations again to select an available location"))?;
-        if read.owner != location_owner(&thread) {
-            return Err(denied("Call work_locations in this conversation to select a location"));
+            .resolve_model_reference_for_run(ReferenceKind::Observation, location, &self.run_id)
+            .map_err(|error| match error {
+                varin_runtime::RuntimeError::NotFound(_) => denied("Call work_locations again to select an available location"),
+                error => denied(error),
+            })?;
+        if read.owner.split(':').next() != Some("work-location") {
+            return Err(denied("Choose a location returned by work_locations"));
         }
         serde_json::from_value(read.target).map_err(denied)
     }
@@ -481,12 +483,6 @@ impl Owner {
             "from":{"key":from,"path":input.from.path},"to":{"key":to,"path":input.to.path}
         }), cancel)
     }
-}
-fn location_owner(run: &str) -> String {
-    format!("work-location:{run}")
-}
-fn device_owner(run: &str) -> String {
-    format!("work-location-device:{run}")
 }
 
 pub(crate) fn route_declarations(
@@ -783,10 +779,7 @@ impl ToolExecutor for Router {
             .as_str()
             .map(|reference| {
                 let catalog = self.owner.catalog.lock().map_err(denied)?;
-                if self.owner.child && !catalog.holds_model_reference(reference, &f.run_id).map_err(denied)? {
-                    return Err(denied("File reference is not retained by this child"));
-                }
-                referenced_source(&catalog, reference, &call)
+                referenced_source(&catalog, reference, &call, &f.run_id)
             })
             .transpose()?
             .flatten();
@@ -796,7 +789,7 @@ impl ToolExecutor for Router {
         let process = if crate::process_wait::interacts(&call.name) {
             let catalog = self.owner.catalog.lock().map_err(denied)?;
             let handle = call.arguments["processId"].as_str().ok_or_else(|| denied("processId required"))?;
-            let id = crate::resource_references::process(&catalog, handle)?;
+            let id = crate::resource_references::process(&catalog, handle, &f.run_id)?;
             let operation = catalog.require_process_observation(&f.run_id, &id).map_err(denied)?;
             if operation.run_id != f.run_id || operation.managed_process.as_ref().is_none_or(|p| p.is_environment()) {
                 return Err(denied("Process input requires a process started by this Run"));
@@ -913,10 +906,11 @@ fn referenced_source(
     catalog: &Catalog,
     reference: &str,
     call: &ToolCall,
+    run_id: &str,
 ) -> Result<Option<SourceSelection>, ExecutionError> {
     use crate::resource_references::{self as refs, FileTarget, ReadTarget};
     if reference.starts_with("file:") {
-        let target: FileTarget = refs::resolve(catalog, ReferenceKind::File, reference)?;
+        let target: FileTarget = refs::resolve_for_run(catalog, ReferenceKind::File, reference, run_id)?;
         return Ok(match target {
             FileTarget::Observation { source, path, .. }
                 if eligible(Some(&source)) && relative(&path) =>
@@ -927,7 +921,7 @@ fn referenced_source(
         });
     }
     if reference.starts_with("read:") {
-        let read: ReadTarget = refs::resolve(catalog, ReferenceKind::Read, reference)?;
+        let read: ReadTarget = refs::resolve_for_run(catalog, ReferenceKind::Read, reference, run_id)?;
         if read.tool != call.name {
             return Err(conflict("A continuation must use its original tool"));
         }
@@ -936,7 +930,7 @@ fn referenced_source(
                 .as_str()
                 .is_some_and(|r| r.starts_with("file:"))
         {
-            if !matches!(refs::resolve::<FileTarget>(catalog, ReferenceKind::File, read.arguments["ref"].as_str().unwrap())?,
+            if !matches!(refs::resolve_for_run::<FileTarget>(catalog, ReferenceKind::File, read.arguments["ref"].as_str().unwrap(), run_id)?,
                 FileTarget::Observation { path, .. } if relative(&path))
             {
                 return Ok(None);
@@ -1307,6 +1301,7 @@ mod tests {
     #[test]
     fn retained_file_and_continuation_use_their_original_source_after_reopen() {
         use crate::resource_references::{self as refs, FileTarget};
+        use crate::test_fixtures::input_admission::InputAdmission;
         let root = std::env::temp_dir().join(format!("work-location-ref-{}", uuid::Uuid::new_v4()));
         let mut catalog = Catalog::open(&root).unwrap();
         let source = |id: &str| {
@@ -1314,6 +1309,11 @@ mod tests {
             "workspace_id":id,"execution_workspace_id":id,"mode":"live_root","branch_id":null,"revision":null,
             "live_root":{"hostId":"owner","canonicalRoot":format!("/{id}"),"rootId":format!("root-{id}")}})).unwrap()
         };
+        catalog.create_thread("thread", "branch").unwrap();
+        let run = catalog.submit(&varin_runtime::SubmitInput {
+            key: "first-read".into(), thread_id: "thread".into(), branch_id: "branch".into(),
+            expected_head: None, input: json!({"text":"first read"}), configuration: json!({}),
+        }).unwrap().run_id;
         let b = source("test");
         let target = FileTarget::Observation {
             source: b.clone(),
@@ -1327,7 +1327,7 @@ mod tests {
             ReferenceKind::File,
             &refs::owner(&b),
             &target,
-            "run-a",
+            &run,
         )
         .unwrap();
         let page = refs::continuation(
@@ -1336,7 +1336,7 @@ mod tests {
             "file_read",
             Some(b.clone()),
             json!({"ref":file,"offset":8}),
-            "run-a",
+            &run,
         )
         .unwrap();
         drop(catalog);
@@ -1349,16 +1349,16 @@ mod tests {
         };
         let expected = Some(b);
         assert_eq!(
-            referenced_source(&catalog, &file, &call("file_edit", &file)).unwrap(),
+            referenced_source(&catalog, &file, &call("file_edit", &file), &run).unwrap(),
             expected
         );
         let next = page["arguments"]["ref"].as_str().unwrap();
         assert_eq!(
-            referenced_source(&catalog, next, &call("file_read", next)).unwrap(),
+            referenced_source(&catalog, next, &call("file_read", next), &run).unwrap(),
             expected
         );
         assert_eq!(
-            referenced_source(&catalog, next, &call("file_edit", next))
+            referenced_source(&catalog, next, &call("file_edit", next), &run)
                 .unwrap_err()
                 .code,
             "work_location_conflict"

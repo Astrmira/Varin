@@ -309,6 +309,7 @@ mod tests {
         drop(db);
         let raw = Connection::open(fixture.0.join("conversation.sqlite")).unwrap();
         crate::catalog::external::inputs::restore_legacy_layout(&raw);
+        crate::catalog::upgrades::restore_thread_identity_layout(&raw);
         raw.pragma_update(None, "user_version", 103).unwrap();
         drop(raw);
         let db = Catalog::open(&fixture.0).unwrap();

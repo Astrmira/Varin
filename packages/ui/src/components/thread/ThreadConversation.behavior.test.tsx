@@ -200,7 +200,7 @@ const storedImage: StoredMedia = { media_type: 'image/png', content_ref: { conte
 const identity: ThreadIdentity = { runtime: 'agent', threadId: 'thread:ui-fixture', branchId: 'branch:ui-fixture' };
 function initialSnapshot(active = false): ThreadSnapshot {
   const run = { id: 'ui-run', thread_id: identity.threadId, branch_id: identity.branchId, state: 'generating' as const, revision: 1, epoch: 1, configuration: { providerId: 'fixture-provider', model: 'fixture-model' }, cancel_requested: false, waiting_on: null };
-  return { identity, eventCursor: 0, thread: { thread_id: identity.threadId, main_branch_id: identity.branchId, title: '', revision: 1, created_at_ms: 0, updated_at_ms: 0, pinned: false, archived: false, deleted_at_ms: null, activity_cursor: 0, read_cursor: 0, unread: false, bot_id: null, parent_thread_id: null, observer_project_ids: [null], branches: [{ branch_id: identity.branchId, head: null, active_run_id: active ? run.id : null, latest_run: active ? run : null }] }, activeRun: active ? run : null,
+  return { identity, eventCursor: 0, thread: { kind: 'conversation', thread_id: identity.threadId, main_branch_id: identity.branchId, title: '', revision: 1, created_at_ms: 0, updated_at_ms: 0, pinned: false, archived: false, deleted_at_ms: null, activity_cursor: 0, read_cursor: 0, unread: false, bot_id: null, parent_thread_id: null, observer_project_ids: [null], branches: [{ branch_id: identity.branchId, head: null, active_run_id: active ? run.id : null, latest_run: active ? run : null }] }, activeRun: active ? run : null,
     history: [], historyPage: { head: null, previous: null }, inputs: [], operations: [], followups: [], goals: [], launch: null, modelSelection: {desired:null,active:null,exchange_closed:true}, policySelection: null, context: { checkpoint: null, jobs: [] } };
 }
 function fixture(active = false) {
@@ -889,7 +889,7 @@ it('registers a process follow-up through an uncertain reply and preserves the a
     intent: {}, result: null, external_receipt: null, call_completion: {
       kind: 'job_accepted', operation_id: 'process:original', phase: 'running', effect: 'dispatched', lifetime: 'environment',
     }, execution_owner: { kind: 'kernel' } }];
-  const followup: ThreadSnapshot['followups'][number] = { owner: { kind: 'work' }, name: null, timing: { kind: 'immediate' }, pending_events: 0, next_delivery_at_ms: null, source_status: null, repeat: 'once', exhausted: false, pending_occurrences: 0, id: 'followup:one', revision: 1, generation: 1,
+  const followup: ThreadSnapshot['followups'][number] = { lifecycle: { state: 'active' }, owner: { kind: 'work' }, name: null, timing: { kind: 'immediate' }, pending_events: 0, next_delivery_at_ms: null, source_status: null, repeat: 'once', exhausted: false, pending_occurrences: 0, id: 'followup:one', revision: 1, generation: 1,
     thread_id: identity.threadId, branch_id: identity.branchId, source_run_id: 'ui-run', sources: [{ consumed_cursor: 0, source_index: 0, after_cursor: 1, observed: null, file: null, log: null, metric: null }], state: 'active', goal_id: null,
     actor: { kind: 'user' }, has_instruction: true, registered_at_ms: 1_700_000_000_000, observation: null,
     trigger: { kind: 'process_stopped', operation_id: 'process:original' },
@@ -898,7 +898,7 @@ it('registers a process follow-up through an uncertain reply and preserves the a
     .mockImplementation(async () => { f.view.followups = [followup]; return followup; });
   const control = vi.fn<ThreadsAPI['followups']['control']>(async input => {
     expect(input.expectedRevision).toBe(followup.revision); followup.revision += 1;
-    followup.state = input.action === 'pause' ? 'paused' : input.action === 'resume' ? 'active' : 'cancelled';
+    followup.state = input.action === 'pause' ? 'paused' : input.action === 'resume' ? 'active' : 'cancelled'; followup.lifecycle = { state: followup.state };
     return structuredClone(followup);
   });
   const get = vi.fn<ThreadsAPI['followups']['get']>(async () => ({ followup, instruction: 'Read the original output.', registration_trigger: { kind: 'process_stopped', operationId: 'process:original' } }));
@@ -929,7 +929,7 @@ it('registers a process follow-up through an uncertain reply and preserves the a
   await act(async () => f.emit({ cursor: 5, subject: followup.id, revision: 4, kind: 'ingress.run_ready', data: { run_id: 'continuation:run' } }));
   expect(container.textContent).toContain('Waiting for a user answer'); expect(button('Cancel follow-up')).toBeDefined();
   followup.occurrence.delivery!.state = 'delivered'; followup.occurrence.delivery!.delivered_cursor = 6; followup.occurrence.hold_reason = null;
-  followup.wait.state = 'consumed';
+  followup.wait.state = 'consumed'; followup.lifecycle = { state: 'ended', reason: 'delivered' };
   await act(async () => f.emit({ cursor: 6, subject: followup.id, revision: 5, kind: 'followup.changed', data: {} }));
   expect(container.querySelector('[aria-label="Pending follow-up"]')).toBeNull(); expect(button('Cancel follow-up')).toBeUndefined();
   expect(container.querySelector('[aria-label="Past follow-up"]')).toBeNull();
@@ -944,10 +944,10 @@ it('keeps consumed timed follow-ups out of the composer and cancels pending work
   translations.dictionary = zhCN;
   useUIStore.setState({ chatRenderMode: 'dialogue' });
   const f = fixture(true);
-  const completed = { ...logFollowup(), id: 'timer:delivered', repeat: 'once' as const, sources: [],
+  const completed = { ...logFollowup(), id: 'timer:delivered', repeat: 'once' as const, sources: [], lifecycle: { state: 'ended', reason: 'delivered' } as const,
     trigger: { kind: 'at' as const, at_ms: 1_700_000_000_000 },
     wait: { id: 'wait:delivered', kind: 'at' as const, after_cursor: 1, trigger_cursor: 2, state: 'consumed' as const } };
-  const waiting = { ...completed, id: 'timer:pending', trigger: { kind: 'at' as const, at_ms: 1_900_000_000_000 },
+  const waiting = { ...completed, id: 'timer:pending', lifecycle: { state: 'active' } as const, trigger: { kind: 'at' as const, at_ms: 1_900_000_000_000 },
     wait: { ...completed.wait, id: 'wait:pending', state: 'waiting' as const, trigger_cursor: null } };
   f.view.followups = [completed, waiting];
   f.api.followups.get = async (_identity, id) => ({ followup: f.view.followups.find(item => item.id === id)!, instruction: '检查构建结果并总结失败原因。', registration_trigger: null });
@@ -965,7 +965,7 @@ it('keeps consumed timed follow-ups out of the composer and cancels pending work
   expect(button('正在取消…').disabled).toBe(true);
   expect(control).toHaveBeenCalledExactlyOnceWith({ ...identity, followupId: waiting.id, expectedRevision: waiting.revision, action: 'cancel' });
   await act(async () => {
-    const cancelled = { ...waiting, state: 'cancelled' as const, revision: waiting.revision + 1 };
+    const cancelled = { ...waiting, lifecycle: { state: 'cancelled' } as const, state: 'cancelled' as const, revision: waiting.revision + 1 };
     f.view.followups = [completed, cancelled]; finish(cancelled);
   });
   expect(button('取消')).toBeUndefined(); expect(button('取消接续')).toBeUndefined();
@@ -981,7 +981,7 @@ it('shows failed follow-up cancellation beside the composer and leaves the task 
     trigger: { kind: 'at' as const, at_ms: 1_900_000_000_000 }, wait: { ...logFollowup().wait, kind: 'at' as const } };
   f.view.followups = [waiting];
   const control = vi.fn<ThreadsAPI['followups']['control']>().mockRejectedValueOnce(new Error('Host temporarily unavailable'))
-    .mockImplementation(async () => { const cancelled = { ...waiting, state: 'cancelled' as const, revision: waiting.revision + 1 }; f.view.followups = [cancelled]; return cancelled; });
+    .mockImplementation(async () => { const cancelled = { ...waiting, lifecycle: { state: 'cancelled' } as const, state: 'cancelled' as const, revision: waiting.revision + 1 }; f.view.followups = [cancelled]; return cancelled; });
   f.api.followups.control = control;
   await act(async () => root.render(<ThreadConversation api={f.api} identity={identity} />));
   await act(async () => button('chat.followup.action.cancel').click());
@@ -994,7 +994,7 @@ it('shows failed follow-up cancellation beside the composer and leaves the task 
 it('retains an exact absolute time across an uncertain retry and exposes explicit Goal follow-ups without reviving the stopped Run', async () => {
   const f = fixture(true); const source = { ...f.view.activeRun!, state: 'cancelled' as const, cancel_requested: true };
   f.view.activeRun = null; f.view.thread.branches[0]!.active_run_id = null; f.view.thread.branches[0]!.latest_run = source;
-  const followup: ThreadSnapshot['followups'][number] = { owner: { kind: 'work' }, name: null, timing: { kind: 'immediate' }, pending_events: 0, next_delivery_at_ms: null, source_status: null, repeat: 'once', exhausted: false, pending_occurrences: 0, id: 'followup:time', revision: 1, generation: 1, thread_id: identity.threadId,
+  const followup: ThreadSnapshot['followups'][number] = { lifecycle: { state: 'active' }, owner: { kind: 'work' }, name: null, timing: { kind: 'immediate' }, pending_events: 0, next_delivery_at_ms: null, source_status: null, repeat: 'once', exhausted: false, pending_occurrences: 0, id: 'followup:time', revision: 1, generation: 1, thread_id: identity.threadId,
     branch_id: identity.branchId, source_run_id: source.id, sources: [{ consumed_cursor: 0, source_index: 0, after_cursor: 0, observed: null, file: null, log: null, metric: null }], state: 'active', goal_id: 'goal:original',
     actor: { kind: 'user' }, has_instruction: true, registered_at_ms: 1_700_000_000_000, observation: null,
     trigger: { kind: 'at', at_ms: 0 }, wait: { id: 'time-wait', kind: 'at', after_cursor: 0, trigger_cursor: null, state: 'waiting' }, occurrence: null };
@@ -1023,7 +1023,7 @@ it.each(['any', 'all'] as const)('registers %s conditions as one retained intent
     intent: {}, result: null, external_receipt: null, call_completion: { kind: 'job_accepted', operation_id: 'process:original',
       phase: 'running', effect: 'dispatched', lifetime: 'environment' }, execution_owner: { kind: 'kernel' } }];
   const chosen = '2030-02-03T04:05:06'; const atMs = new Date(chosen).getTime();
-  const followup: ThreadSnapshot['followups'][number] = { owner: { kind: 'work' }, name: null, timing: { kind: 'immediate' }, pending_events: 0, next_delivery_at_ms: null, source_status: null, repeat: 'once', exhausted: false, pending_occurrences: 0, id: `followup:${kind}`, revision: 1, generation: 1,
+  const followup: ThreadSnapshot['followups'][number] = { lifecycle: { state: 'active' }, owner: { kind: 'work' }, name: null, timing: { kind: 'immediate' }, pending_events: 0, next_delivery_at_ms: null, source_status: null, repeat: 'once', exhausted: false, pending_occurrences: 0, id: `followup:${kind}`, revision: 1, generation: 1,
     thread_id: identity.threadId, branch_id: identity.branchId, source_run_id: 'ui-run', state: 'active', goal_id: null,
     actor: { kind: 'user' }, has_instruction: true, registered_at_ms: 1_700_000_000_000, observation: null,
     trigger: { kind, sources: [{ kind: 'at', at_ms: atMs }, { kind: 'process_stopped', operation_id: 'process:original' }] },
@@ -2284,7 +2284,7 @@ it.each(['fixed_branch', 'materialized'] as const)('reprepares %s and submits th
 
 function pauseView(view: ThreadSnapshot, waitId = 'wait:policy-one') {
   view.activeRun!.state = 'waiting'; view.activeRun!.waiting_on = waitId;
-  view.launch = { run_id: view.activeRun!.id, revision: 1, policy_generation: 0, policy_preparable: false, driver_preparable: false, policy_target: { kind: 'default' }, startable: false, requires_rebind: true, bound_epoch: null, preparation_failure: null,
+  view.launch = { thread_kind: 'conversation', run_id: view.activeRun!.id, revision: 1, policy_generation: 0, policy_preparable: false, driver_preparable: false, policy_target: { kind: 'default' }, startable: false, requires_rebind: true, bound_epoch: null, preparation_failure: null,
     pause: { action_id: `action:${waitId}`, wait_id: waitId, reason: 'Review the first delivered result.' },
     selection: { extension_bindings: [], child_dispatch: null, driver: { kind: 'builtin', name: 'varin.default', version: '1' }, driver_models: [], policy_models: [], mcp_binding: null, credential_scope: null, connection_identity: 'fixture', provider_family: 'fixture', model: 'fixture',
       configuration_generation: 1, tool_schema_generation: 1, tools: [], policy: { name: 'fixture', version: '1' }, source: null } };
@@ -2549,7 +2549,7 @@ it.each(['file-backed', 'source-free'] as const)('continues a completed %s child
 
 it('retains an original file condition after a lost reply and displays unavailable and immutable evidence without evaluating it', async () => {
   const f = fixture(true);
-  const followup: ThreadSnapshot['followups'][number] = { owner: { kind: 'work' }, name: null, timing: { kind: 'immediate' }, pending_events: 0, next_delivery_at_ms: null, source_status: null, repeat: 'once', exhausted: false, pending_occurrences: 0, id: 'followup:file', revision: 1, generation: 1,
+  const followup: ThreadSnapshot['followups'][number] = { lifecycle: { state: 'active' }, owner: { kind: 'work' }, name: null, timing: { kind: 'immediate' }, pending_events: 0, next_delivery_at_ms: null, source_status: null, repeat: 'once', exhausted: false, pending_occurrences: 0, id: 'followup:file', revision: 1, generation: 1,
     thread_id: identity.threadId, branch_id: identity.branchId, source_run_id: 'ui-run', state: 'active', goal_id: null,
     actor: { kind: 'user' }, has_instruction: true, registered_at_ms: 1, observation: null,
     trigger: { kind: 'file', path: 'results/output.txt', condition: 'changed' },
@@ -2664,7 +2664,7 @@ it('discards a late accepted-job query from the previous work Run and keeps a fa
 });
 
 function repeatedFollowup(): ThreadSnapshot['followups'][number] {
-  return { owner: { kind: 'work' }, name: null, timing: { kind: 'immediate' }, pending_events: 0, next_delivery_at_ms: null, source_status: null, id: 'followup:each', repeat: 'each', exhausted: false, pending_occurrences: 0, revision: 1, generation: 1,
+  return { lifecycle: { state: 'active' }, owner: { kind: 'work' }, name: null, timing: { kind: 'immediate' }, pending_events: 0, next_delivery_at_ms: null, source_status: null, id: 'followup:each', repeat: 'each', exhausted: false, pending_occurrences: 0, revision: 1, generation: 1,
     thread_id: identity.threadId, branch_id: identity.branchId, source_run_id: 'ui-run', state: 'active', goal_id: null,
     actor: { kind: 'user' }, has_instruction: true, registered_at_ms: 1, observation: null,
     trigger: { kind: 'file', path: 'results/output.txt', condition: 'changed' },
@@ -2730,7 +2730,7 @@ it('keeps repeating controls after delivery and reads each historical occurrence
     ? { occurrences: [structuredClone(first)], nextCursor: 10 } : { occurrences: [structuredClone(second)], nextCursor: null });
   f.api.followups.occurrences = occurrences;
   const control = vi.fn<ThreadsAPI['followups']['control']>(async input => {
-    followup.revision++; followup.state = input.action === 'pause' ? 'paused' : input.action === 'resume' ? 'active' : 'cancelled';
+    followup.revision++; followup.state = input.action === 'pause' ? 'paused' : input.action === 'resume' ? 'active' : 'cancelled'; followup.lifecycle = { state: followup.state };
     if (input.action === 'cancel') followup.pending_occurrences = 0;
     return structuredClone(followup);
   }); f.api.followups.control = control;
@@ -3095,7 +3095,7 @@ it('keeps frozen log occurrence evidence while the source advances and controls 
   const history = vi.fn<ThreadsAPI['followups']['occurrences']>(async () => ({ occurrences: [structuredClone(first)], nextCursor: null }));
   const details = vi.fn(f.api.followups.occurrence); const get = vi.fn(f.api.followups.get);
   const control = vi.fn<ThreadsAPI['followups']['control']>(async input => {
-    followup.revision++; followup.state = input.action === 'pause' ? 'paused' : input.action === 'resume' ? 'active' : 'cancelled';
+    followup.revision++; followup.state = input.action === 'pause' ? 'paused' : input.action === 'resume' ? 'active' : 'cancelled'; followup.lifecycle = { state: followup.state };
     if (input.action === 'resume') followup.sources[0]!.log!.failure_code = null;
     return structuredClone(followup);
   }); f.api.followups = { ...f.api.followups, occurrences: history, occurrence: details, get, control };
@@ -3199,7 +3199,7 @@ it('registers a single stream end and shows its fixed empty-stream evidence sepa
   const f = fixture(true); const job = logJob(); f.api.followups.jobSources = async () => [job];
   const followup = logFollowup(); followup.repeat = 'once'; followup.exhausted = true;
   followup.trigger = { kind: 'log_end', operation_id: job.binding.operationId, stream: 'stdout' };
-  followup.wait.kind = 'log_end'; followup.wait.state = 'consumed';
+  followup.wait.kind = 'log_end'; followup.wait.state = 'consumed'; followup.lifecycle = { state: 'ended', reason: 'delivered' };
   const occurrence = { ...logOccurrence('log:end', 10), evidence: { kind: 'log_end' as const, binding: job.binding, stream: 'stdout' as const,
     published_bytes: 0, job_revision: null, attempt_revision: 5 } };
   followup.occurrence = occurrence;
@@ -3353,7 +3353,7 @@ it('shows original metric evidence and unknown holding without inventing occurre
     gpu_uuid: null, predicate: 'above' as const, threshold: 75, value: 80, gap: true } } };
   followup.occurrence = occurrence; f.view.followups = [followup];
   const control = vi.fn<ThreadsAPI['followups']['control']>(async input => {
-    followup.revision += 1; followup.state = input.action === 'cancel' ? 'cancelled' : input.action === 'pause' ? 'paused' : 'active'; return followup;
+    followup.revision += 1; followup.state = input.action === 'cancel' ? 'cancelled' : input.action === 'pause' ? 'paused' : 'active'; followup.lifecycle = { state: followup.state }; return followup;
   }); f.api.followups.control = control;
   const details = vi.fn(f.api.followups.occurrence); f.api.followups.occurrence = details;
   const resources = withMetricResources(f);

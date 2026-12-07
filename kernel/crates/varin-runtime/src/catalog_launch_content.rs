@@ -271,6 +271,7 @@ pub(super) fn stage_policy_models(
         .collect()
 }
 pub struct LaunchRead {
+    thread_kind: super::identity::ThreadKind,
     principal_id: Option<String>,
     startable: bool,
     policy_preparable: bool,
@@ -286,6 +287,7 @@ impl LaunchRead {
     }
     pub fn load(self) -> Result<LaunchIntent> {
         Ok(LaunchIntent {
+            thread_kind: self.thread_kind,
             extension_admission: self.metadata.extension_admission,
             principal_id: self.principal_id,
             policy_generation: self.metadata.policy_generation,
@@ -927,13 +929,15 @@ impl Catalog {
     }
     pub(super) fn launch_read(&self, metadata: LaunchMetadata) -> Result<LaunchRead> {
         let publication = self.content.begin_read();
+        let run = self.run(&metadata.run_id)?;
         Ok(LaunchRead {
-            principal_id: self.run(&metadata.run_id)?.principal_id,
+            thread_kind: super::identity::kind(&self.db, &run.thread_id)?,
+            principal_id: run.principal_id.clone(),
             driver_preparable: super::driver::preparable(&self.db, &metadata.run_id, &metadata)?,
-            startable: self.run_startable(&metadata.run_id)?,
+            startable: super::policy_control::run_startable(&self.db, &run)?,
             policy_preparable: super::launches::policy_preparable(
                 &self.db,
-                &self.run(&metadata.run_id)?,
+                &run,
                 &metadata,
             )?,
             pause: self.capture_policy_pause(&metadata.run_id)?,
@@ -947,15 +951,29 @@ impl Catalog {
             .map(|metadata| self.launch_read(metadata))
             .transpose()
     }
-    pub fn capture_pending_launches(&self) -> Result<Vec<LaunchRead>> {
-        let mut query = self.db.prepare("SELECT l.body FROM run_launches l JOIN runs r ON r.id=l.id WHERE json_extract(r.body,'$.state') NOT IN ('completed','failed','cancelled') ORDER BY l.rowid")?;
-        let rows = query.query_map([], |row| row.get::<_, String>(0))?;
-        rows.map(|row| {
-            let mut metadata: LaunchMetadata = serde_json::from_str(&row?)?;
-            metadata.requires_rebind = metadata.bound_epoch != Some(self.epoch);
-            self.launch_read(metadata)
-        })
-        .collect()
+    pub fn capture_pending_launches(&self, host_recovery: bool) -> Result<Vec<(String, Result<LaunchRead>)>> {
+        let mut query = self.db.prepare("SELECT l.id,l.body FROM run_launches l JOIN runs r ON r.id=l.id
+            JOIN branches b ON b.id=r.branch_id JOIN thread_creations c ON c.thread_id=b.thread_id
+            WHERE json_extract(r.body,'$.state') NOT IN ('completed','failed','cancelled')
+            AND (NOT ?1 OR c.kind IN ('conversation','bot_session','bot_group','calendar')
+                OR (c.kind='summary' AND EXISTS(SELECT 1 FROM context_jobs j WHERE j.run_id=r.id AND j.owner_run_id IS NULL)))
+            ORDER BY l.rowid")?;
+        let mut rows = query.query([host_recovery])?;
+        let mut launches = Vec::new();
+        while let Some(row) = rows.next()? {
+            let run_id: String = row.get(0)?;
+            let read = (|| {
+                let body: String = row.get(1)?;
+                let mut metadata: LaunchMetadata = serde_json::from_str(&body)?;
+                if metadata.run_id != run_id {
+                    return Err(RuntimeError::Invalid("Saved launch belongs to another Run".into()));
+                }
+                metadata.requires_rebind = metadata.bound_epoch != Some(self.epoch);
+                self.launch_read(metadata)
+            })();
+            launches.push((run_id, read));
+        }
+        Ok(launches)
     }
     pub fn prepare_launch_selection(
         &self,

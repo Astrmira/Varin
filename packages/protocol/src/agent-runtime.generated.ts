@@ -601,7 +601,7 @@ export interface KernelObjectView {
   readOnly: boolean;
 }
 
-export interface ManagedProcess { purpose: ManagedProcessKind; kernel_epoch: string | null; }
+export interface ManagedProcess { purpose: ManagedProcessKind; kernel_epoch: string | null; tree_stopped?: boolean; }
 
 export type ManagedProcessKind = {kind:'process_job'} | {kind:'script_environment';node:NodeBinding};
 
@@ -1834,6 +1834,7 @@ export interface LaunchFailedParams {
   runId: string;
   code: string;
   detail?: string;
+  recovering?: boolean;
 }
 
 export interface ThreadParams {
@@ -1872,9 +1873,11 @@ export interface BranchDeleteParams { threadId: string; branchId: string; key: s
 
 export interface ThreadReadPositionParams { threadId: string; key: string; throughCursor: number; }
 
+export type ThreadKind = 'conversation' | 'bot_session' | 'bot_group' | 'child' | 'code_retrieval' | 'summary' | 'memory' | 'calendar' | 'unknown';
+
 export interface ThreadSummary {
   model_preference?: ThreadModelPreference;
-  creation_identity_known?: boolean;
+  kind: ThreadKind;
   principal_id?: string | null;
   agent_code?: string;
   parent_thread_id: string | null;
@@ -1897,7 +1900,7 @@ export interface ThreadSummary {
   avatar?: string;
 }
 
-export type AgentRuntimeStreamEvent = ({v: 99; kind: 'runtime-event'; kernelEpoch: string} & ({stream: 'durable'; cursor: number; deferredEffects?: boolean} | {stream: 'progress'; runId: string; threadId: string; branchId: string; requestId: string; streamId: string; sequence: number; event: unknown})) | {v: 99; kind: 'runtime-event'; stream: 'resync'; cursor: number; kernelEpoch?: string; reason: string};
+export type AgentRuntimeStreamEvent = ({v: 100; kind: 'runtime-event'; kernelEpoch: string} & ({stream: 'durable'; cursor: number; deferredEffects?: boolean} | {stream: 'progress'; runId: string; threadId: string; branchId: string; requestId: string; streamId: string; sequence: number; event: unknown})) | {v: 100; kind: 'runtime-event'; stream: 'resync'; cursor: number; kernelEpoch?: string; reason: string};
 
 export type SourceMode = 'fixed_branch' | 'materialized' | 'live_root' | 'native_workspace';
 
@@ -2208,6 +2211,7 @@ export interface LaunchSelection {
 }
 
 export interface LaunchIntent {
+  thread_kind: ThreadKind;
   extension_admission?: ExtensionAdmission;
   principal_id?: string | null;
   driver_preparable: boolean;
@@ -2892,7 +2896,10 @@ export interface FollowupOccurrence {
   delivery: FollowupDelivery | null;
 }
 
+export type FollowupLifecycle = {state: 'active' | 'paused' | 'cancelled'} | {state: 'ended'; reason: 'delivered' | 'sources_exhausted'};
+
 export interface Followup {
+  lifecycle: FollowupLifecycle;
   first_contact?: FollowupFirstContactPolicy | null;
   external_conversation_id?: string | null;
   repeat: FollowupRepeat;
@@ -3364,7 +3371,7 @@ export interface ChildSelectedProfile {
   model_selection_required?: boolean;
 }
 
-export type TreeCancelTarget = { kind: 'thread'; thread_id: string } | { kind: 'child'; operation_id: string } | { kind: 'execution'; execution_id: string } | { kind: 'run'; run_id: string };
+export type TreeCancelTarget = { kind: 'thread'; thread_id: string } | { kind: 'branch'; branch_id: string } | { kind: 'child'; operation_id: string } | { kind: 'execution'; execution_id: string } | { kind: 'run'; run_id: string };
 
 export interface TreeCancelParams {
   target: TreeCancelTarget;

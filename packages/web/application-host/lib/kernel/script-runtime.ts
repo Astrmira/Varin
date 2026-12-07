@@ -39,7 +39,7 @@ function deferred<T>() {
 }
 type CellResult = Extract<ScriptWorkerFrame, { type: 'completed' }>;
 interface Cell {
-  id: string; owner: ToolInvocationAuthority['executorOwner']; context: HostCapabilityCallContext; accepting: boolean; sent: boolean;
+  id: string; runId: string; owner: ToolInvocationAuthority['executorOwner']; context: HostCapabilityCallContext; accepting: boolean; sent: boolean;
   callbacks: Set<Promise<unknown>>; computerCancellations: Set<(reason: unknown) => void>; desktops: Set<string>; output: OutputPart<IncomingMedia>[];
   completed: ReturnType<typeof deferred<CellResult>>;
 }
@@ -49,6 +49,7 @@ interface Environment {
   admissionIdentity: string | null | undefined;
   source: SourceAuthority; process: KernelManagedProcess; ready: ReturnType<typeof deferred<void>>;
   accepting: boolean; accepted: boolean; cell?: Cell; tail: Promise<unknown>; closing?: Promise<ToolExecutionReceipt>;
+  lastUsedAt?: string;
   opening: ReturnType<typeof deferred<void>>;
   unsubscribe(): void;
 }
@@ -254,8 +255,24 @@ export function createScriptRuntime(options: {
       ? await (await runtime.managedSource(selected.resource_owner, signal)).scriptBinding({ coordinatorHostId: runtime.coordinatorHostId, source: selected }, signal)
       : dormant ? await resolveScriptNodeBinding() : await restoreScriptNodeBinding(authority.configurationIdentity);
     if (!dormant && node.configuration_identity !== authority.configurationIdentity) throw new Error('script_binding_changed');
-    await rpc('runtime.managed_process.begin', { operationId: authority.operationId, executionOwner: authority.executorOwner,
-      node, ...(dormant ? { preparedSource: selected } : {}) }, signal);
+    try {
+      await rpc('runtime.managed_process.begin', { operationId: authority.operationId, executionOwner: authority.executorOwner,
+        node, ...(dormant ? { preparedSource: selected } : {}) }, signal);
+    } catch (error) {
+      if (!(error instanceof KernelClientError) || error.code !== 'script_environment_limit') throw error;
+      const details = record(error.details) ? error.details : {};
+      const slots = Array.isArray(details.environments) ? details.environments : [];
+      const openEnvironments = slots.filter(record).map(slot => {
+        const live = typeof slot.operationId === 'string' ? environments.get(slot.operationId) : undefined;
+        const state = live?.closing ? 'closing' : slot.state === 'open' && !live?.accepting ? 'unavailable' : slot.state;
+        return { environmentId: slot.environmentId, cwd: slot.cwd, state, lastUsedAt: live?.lastUsedAt ?? null };
+      });
+      return {
+        completion: { kind: 'not_dispatched', reason: error.message,
+          error: { code: error.code, message: error.message, details: { limit: details.limit, environments: openEnvironments } } },
+        executor_stopped: true,
+      };
+    }
     const placement = savedSourceLaunch(authority.runId, selected, sourceToolSchemas(selection).map(tool => tool.name) as Parameters<typeof savedSourceLaunch>[2]);
     const source = await admitRunSourceAuthority(kernel, runtime, placement, { signal, operationId: authority.operationId, retention: 'caller', purpose: 'script_environment', resolveLiveSource: options.resolveLiveSource });
     let environment: Environment | undefined;
@@ -345,7 +362,7 @@ export function createScriptRuntime(options: {
       if (!environment.accepting || environment.admissionIdentity !== authority.configurationIdentity) throw new Error('script_environment_unavailable_or_binding_changed');
       await rpc('runtime.managed_process.cell', { operationId: authority.operationId, executionOwner: authority.executorOwner, environmentId: environment.id, closing: false }, context.signal);
       requireToolInvocation(context);
-      const cell: Cell = { id: authority.operationId, owner: authority.executorOwner, context, accepting: true, sent: false, callbacks: new Set(), computerCancellations: new Set(), desktops: new Set(), output: [], completed: deferred<CellResult>() };
+      const cell: Cell = { id: authority.operationId, runId: authority.runId, owner: authority.executorOwner, context, accepting: true, sent: false, callbacks: new Set(), computerCancellations: new Set(), desktops: new Set(), output: [], completed: deferred<CellResult>() };
       environment.cell = cell;
       const abort = () => { void close(environment, context.signal.reason).catch(options.onError); };
       context.signal.addEventListener('abort', abort, { once: true });
@@ -355,6 +372,7 @@ export function createScriptRuntime(options: {
           context.signal.throwIfAborted();
           cell.sent = true;
           await send(environment, { type: 'eval', cellId: cell.id, script: params.script as string } as Omit<ScriptHostFrame, 'v' | 'environmentId'>);
+          environment.lastUsedAt = new Date().toISOString();
           const evaluated = await cell.completed.promise;
           await Promise.allSettled(cell.callbacks);
           return result({ environmentId: environment.id, cellId: cell.id, ...(evaluated.valueText === undefined ? {} : { valueText: evaluated.valueText }), ...(evaluated.error ? { error: evaluated.error } : {}) }, evaluated.error ? 'partial' : 'confirmed', true, evaluated.error ? 'failed' : 'succeeded', cell.output);
@@ -392,14 +410,14 @@ export function createScriptRuntime(options: {
         assertNoScriptCellCycle(context, id);
         const environment = environments.get(id);
         if (method === 'run') {
-          if (!environment || environment.runId !== authority.runId || environment.threadId !== authority.threadId) {
+          if (!environment || environment.threadId !== authority.threadId) {
             return result({ environmentId: id, environmentState: 'closed', error: 'script_environment_closed',
-              message: 'This script environment is no longer available in the current Run. Environments end with their original Run, cancellation, explicit timeout, or process exit. Open a new environment and recreate needed bindings; previously returned output remains in conversation history.' }, 'none', true, 'failed');
+              message: 'This script environment is no longer available in this conversation. Environments end when their Host restarts. Open a new environment and recreate the bindings you need.' }, 'none', true, 'failed');
           }
           return await evaluate(environment, authority, params, context);
         }
         const original = await rpc<Operation, 'runtime.managed_process.cell'>('runtime.managed_process.cell', { operationId: authority.operationId, executionOwner: authority.executorOwner, environmentId: id, closing: true }, context.signal);
-        if (environment && (environment.runId !== authority.runId || environment.threadId !== authority.threadId)) throw new Error('Script environment belongs to another Run');
+        if (environment && environment.threadId !== authority.threadId) throw new Error('Script environment belongs to another conversation');
         const target = environment ? await close(environment, new Error('Environment closed explicitly')) : await recoverEnvironment(original);
         // This ordinary control callback is finished. The target environment remains the
         // sole owner of any unresolved writer; do not duplicate its Unknown onto this call.
@@ -430,7 +448,8 @@ export function createScriptRuntime(options: {
         await Promise.all([...environments.values()].map(async environment => {
           const [run, operation] = await Promise.all([runtime.run(environment.runId), runtime.operation(environment.id)]);
           if (operation.call_completion?.kind === 'job_accepted') environment.accepted = true;
-          if (run.cancel_requested || ['completed', 'failed', 'cancelled'].includes(run.state) || operation.cancel_requested) {
+          if (run.cancel_requested || ['failed', 'cancelled'].includes(run.state)
+            || (run.state === 'completed' && !environment.accepted) || operation.cancel_requested) {
             // Each original environment owns its drain. A slow callback in one environment
             // cannot delay physical stop of another or consume a later lifecycle wake.
             void close(environment, new Error('Original environment owner ended')).catch(options.onError);
@@ -522,7 +541,7 @@ export function createScriptRuntime(options: {
       if (results.some(receipt => !receipt.executor_stopped)) throw new Error('Bot script process or callback stop is unconfirmed; retry Sleep after reconciliation');
     },
     async cancelComputer(runId: string, desktopIds?: readonly string[]) {
-      await Promise.all([...environments.values()].filter(environment => environment.runId === runId && environment.cell
+      await Promise.all([...environments.values()].filter(environment => environment.cell?.runId === runId
         && (!desktopIds || desktopIds.some(id => environment.cell!.desktops.has(id)))).map(environment => close(environment, new Error('User stopped current Computer work'))));
     },
     async dispose() {

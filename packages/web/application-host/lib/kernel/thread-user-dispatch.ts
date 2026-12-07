@@ -84,7 +84,7 @@ export function createThreadUserDispatch(owners: { runtime: AgentRuntimeClient; 
         if (!model || input.thinking !== undefined && input.thinking !== 'default' && !model.thinkingLevels.includes(input.thinking as never)) return invalid('The selected handoff model or thinking option is no longer available');
         // The owner fixes exact file versions. No history or file is selected implicitly.
         const selections = parseAttachmentSelections(input.attachments) ?? [];
-        if (selections.length) preparedAttachments = await owners.attachments.prepare(input, selections, operationId, targetThreadId, signal);
+        if (selections.length) preparedAttachments = await owners.attachments.prepare(input, selections, operationId, targetThreadId, signal, true);
         const preparedAttachmentMedia = [];
         for (const attachment of preparedAttachments) if (['image/png', 'image/jpeg', 'image/webp', 'image/gif'].includes(attachment.mimeType)) {
           if (!model.input.includes('image')) return invalid('The selected handoff model does not support the selected image attachments');

@@ -144,12 +144,12 @@ fn bot_attention_restart_keeps_followers_when_source_creation_identity_is_unknow
         }).unwrap();
     }
     // A retained follower relation is independent of missing legacy creation facts.
-    db.db.execute("UPDATE thread_creations SET identity_known=0 WHERE thread_id='work'", []).unwrap();
+    db.db.execute("UPDATE thread_creations SET kind='unknown',owner_bot_id=NULL,owner_session_thread_id=NULL WHERE thread_id='work'", []).unwrap();
     drop(db);
 
     let db = fixture.open();
     assert_eq!(db.run(&work.run_id).unwrap().state, RunState::Waiting);
-    assert!(matches!(bot::thread_permitted(&db.db, "work", db.epoch()), Err(RuntimeError::IdentityUnavailable(_))));
+    assert!(!bot::thread_permitted(&db.db, "work", db.epoch()).unwrap());
     let owner = std::sync::Mutex::new(db);
     deliver(&owner).unwrap();
     deliver(&owner).unwrap();
@@ -159,5 +159,5 @@ fn bot_attention_restart_keeps_followers_when_source_creation_identity_is_unknow
         [], |row| row.get(0),
     ).unwrap();
     assert_eq!(count, 1);
-    assert_eq!(db.inspect_thread("work").unwrap()["creation_identity_known"], false);
+    assert_eq!(db.inspect_thread("work").unwrap()["kind"], "unknown");
 }

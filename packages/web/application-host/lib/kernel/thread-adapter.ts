@@ -606,7 +606,7 @@ export class ThreadAdapter {
   }
   async refreshPersonalization(identities?: readonly ThreadIdentity[]): Promise<void> {
     if (!this.prepareContext?.refresh) return;
-    const selected = identities ?? (await this.runtime.threads()).filter(thread => thread.thread_id.startsWith('thread:'))
+    const selected = identities ?? (await this.runtime.threads()).filter(thread => thread.kind !== 'summary' && thread.kind !== 'memory')
       .flatMap(thread => thread.branches.map(branch => ({ runtime: 'agent' as const, threadId: thread.thread_id, branchId: branch.branch_id })));
     // Each refresh holds the branch checkpoint while the Host prepares its extension context.
     // Release it before visiting another branch during a settings change.
@@ -1179,7 +1179,7 @@ export class ThreadAdapter {
   }
 
   assertIdentity(identity: ThreadIdentity): void {
-    if (identity.runtime !== 'agent' || !identity.threadId.startsWith('thread:')) {
+    if (identity.runtime !== 'agent' || !identity.threadId) {
       throw new Error('An explicit thread identity is required');
     }
   }
@@ -1634,6 +1634,7 @@ export class ThreadAdapter {
     this.assertIdentity(identity);
     const thread = await this.runtime.thread(identity.threadId, signal);
     assertPrincipalOwnership(thread.principal_id);
+    if (thread.kind === 'summary' || thread.kind === 'memory') throw new Error('This work has a dedicated owner');
     if (!thread.branches.some(branch => branch.branch_id === identity.branchId)) throw new Error('Branch does not belong to the selected thread');
     return thread;
   }
@@ -1641,14 +1642,16 @@ export class ThreadAdapter {
   async requireRun(runId: string, signal?: AbortSignal) {
     const run = await this.runtime.run(runId, signal);
     assertPrincipalOwnership(run.principal_id);
-    if (!run.thread_id.startsWith('thread:')) throw new Error('Run is not owned by a thread');
+    const { kind } = await this.runtime.thread(run.thread_id, signal);
+    if (kind === 'summary' || kind === 'memory') throw new Error('Run has a dedicated owner');
     return run;
   }
 
   async requireInput(inputId: string) {
     const input = await this.runtime.input(inputId);
-    if (currentRequestPrincipal() !== undefined) assertPrincipalOwnership((await this.runtime.thread(input.thread_id)).principal_id);
-    if (!input.thread_id.startsWith('thread:')) throw new Error('Input is not owned by a thread');
+    const thread = await this.runtime.thread(input.thread_id);
+    if (currentRequestPrincipal() !== undefined) assertPrincipalOwnership(thread.principal_id);
+    if (thread.kind === 'summary' || thread.kind === 'memory') throw new Error('Input has a dedicated owner');
     return input;
   }
 
@@ -1750,18 +1753,16 @@ export class ThreadAdapter {
 
   async recover(signal?: AbortSignal): Promise<void> {
     const pending = await this.runtime.pendingLaunches(signal);
-    await Promise.all(pending.filter(launch => launch.startable && launch.requires_rebind).map(async launch => {
-      const run = await this.runtime.run(launch.run_id, signal);
-      if (!run.thread_id.startsWith('thread:') && !run.thread_id.startsWith('context-job-thread:')) return;
-      if (await this.runtime.childForThread(run.thread_id, signal)) return;
-      if (run.thread_id.startsWith('context-job-thread:')) {
-        const job = await this.runtime.contextJob(run.id, signal);
-        // Automatic summaries retain their ContextService publication owner.
-        if (job.request.owner_run_id) return;
-        const sources = await this.runtime.threads(signal);
-        if (!sources.some(thread => thread.thread_id.startsWith('thread:') && thread.branches.some(branch => branch.branch_id === job.request.branch_id))) return;
+    await Promise.all(pending.map(async entry => {
+      if (signal?.aborted) return;
+      if (entry.kind === 'launch') {
+        void this.continueLaunch(entry.launch.run_id, { signal }).catch(() => undefined);
+        return;
       }
-      void this.continueLaunch(run.id, { signal }).catch(() => undefined);
+      this.onLaunchError(entry.runId, new KernelClientError({ code: entry.code, message: entry.message }));
+      if (!entry.deterministic) return;
+      try { await this.runtime.failRecoveredLaunch(entry.runId, entry.code, entry.message, signal); }
+      catch (error) { if (!signal?.aborted) this.onLaunchError(entry.runId, error); }
     }));
   }
 
@@ -1829,10 +1830,10 @@ export class ThreadAdapter {
         let launch = await this.runtime.launch(runId, signal);
         if (!launch?.startable || !launch.requires_rebind) return;
         const run = await this.runtime.run(runId, signal);
-        if (!run.thread_id.startsWith('thread:') && !run.thread_id.startsWith('context-job-thread:')) throw new Error('Run is not owned by a thread');
         const identity: ThreadIdentity = { runtime: 'agent', threadId: run.thread_id, branchId: run.branch_id };
-        if (run.thread_id.startsWith('thread:')) await this.refreshContext(identity, signal);
-        if (run.thread_id.startsWith('context-job-thread:')) {
+        const summary = launch.thread_kind === 'summary';
+        if (!summary) await this.refreshContext(identity, signal);
+        if (summary) {
           const job = await this.runtime.contextJob(runId, signal);
           if (job.compaction.kind === 'text') {
             // A frozen pure candidate has no model dispatch or credential dependency.
@@ -1847,7 +1848,7 @@ export class ThreadAdapter {
           await waitWithSignal(admission, signal);
         }
         // live_root is validated by rebindLaunch's existing LiveSource owner.
-        if (this.botWorkModel && run.thread_id.startsWith('thread:')) {
+        if (this.botWorkModel && !summary) {
           await this.refreshBotModel({ ...identity, runId }, signal);
         }
         let owner: ExistingHostCredentialOwner | undefined;
@@ -1859,7 +1860,7 @@ export class ThreadAdapter {
           if (initial?.status === 'failed') throw new Error(`Selected model preparation failed: ${initial.failure ?? 'model unavailable'}`);
           const configuration = initial?.configuration ?? run.configuration as ModelSessionConfiguration;
           const scope = initial ? initial.credential_scope : launch.selection.credential_scope;
-          if (!scope && !run.thread_id.startsWith('context-job-thread:')) throw new Error('Run has no durable credential binding; resubmit its original input key');
+          if (!scope && !summary) throw new Error('Run has no durable credential binding; resubmit its original input key');
           const supplied = options.credentialOwner;
           const suppliedOwner = supplied && (supplied.bindingIdentity === undefined
             || supplied.bindingIdentity === modelCredentialBindingIdentity(configuration)) ? supplied : undefined;
@@ -1892,7 +1893,7 @@ export class ThreadAdapter {
             await this.runtime.selectModel(runId, desired.binding_id.slice('model:'.length), desired.configuration, selectedOwner, signal);
             if (desiredOwner) this.runtime.releaseQueuedModel(runId, desiredOwner);
           }
-          if (run.thread_id.startsWith('context-job-thread:')) {
+          if (summary) {
             if (owner) await this.runtime.startRunWithCredentialOwner(runId, owner, signal);
             else await this.runtime.startRun(runId, signal);
           } else await this.runtime.rebindLaunch(runId, { ...(owner ? { credentialOwner: owner } : {}), signal });

@@ -704,7 +704,7 @@ fn actual_managed_node_retries_lost_close_receipt_without_replaying_cells() {
 }
 #[test]
 #[ignore = "requires fresh kernel guardian, workspace Node/tsx and script-runtime build; no product socket or paid provider"]
-fn actual_run_end_stops_idle_script_environment_but_preserves_nested_thread_job() {
+fn actual_run_end_preserves_script_environment_and_its_independent_thread_job() {
     run_case(Scenario::RunEndJob);
 }
 #[test]
@@ -984,6 +984,25 @@ fn run_case(scenario: Scenario) {
             completed = Some(report);
             managed_process_commands::close_ended_environments(&runtime, &rpc.resources).unwrap();
             host.send(json!({"kind":"fixture-tick","cursor":runtime.catalog().lock().unwrap().event_cursor().unwrap()}));
+            let owner = runtime.catalog();
+            let mut db = owner.lock().unwrap();
+            let environment_id = open_id.as_deref().unwrap();
+            let original = db.operation(environment_id).unwrap();
+            assert!(!original.cancel_requested);
+            let expected_head = db.head("main").unwrap();
+            let later = db.submit(&SubmitInput {
+                key: "later-script-input".into(), thread_id: "thread".into(), branch_id: "main".into(),
+                expected_head, input: json!({"text":"Reuse the existing environment"}), configuration: json!({}),
+            }).unwrap();
+            let context = ToolExecutionContext {
+                run_id: later.run_id, operation_id: "later-cell".into(),
+                origin: ToolOrigin::ModelStep { request_id: "later-script-request".into() },
+            };
+            assert_eq!(db.require_script_environment(&context, environment_id, true).unwrap().id, environment_id);
+            assert_eq!(db.require_script_environment(&context, environment_id, false).unwrap().id, environment_id);
+            drop(db);
+            rpc.execute(&json!({"method":"runtime.operation.cancel","params":{"operationId":environment_id}})).unwrap();
+            host.send(json!({"kind":"fixture-tick","cursor":runtime.catalog().lock().unwrap().event_cursor().unwrap()}));
         }
         if completed.is_some() {
             let owner = runtime.catalog();
@@ -1004,7 +1023,7 @@ fn run_case(scenario: Scenario) {
                     let process=rpc.execute(&json!({"method":"process.inspect","grantId":"independent-job-grant","params":{"workspaceId":"workspace","rootId":registered["rootId"],"processId":job}})).unwrap();
                     assert_eq!(
                         process["writerActive"], true,
-                        "ending the Run must not kill its independent Thread job"
+                        "closing the environment must leave its independent Thread job running"
                     );
                     assert!(work.join("job-started").is_file());
                     std::fs::write(work.join("job-release"), b"finish independently").unwrap();

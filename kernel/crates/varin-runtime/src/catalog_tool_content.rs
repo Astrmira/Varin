@@ -266,6 +266,12 @@ impl ModelStepRead {
     }
 }
 impl OperationRead {
+    /// Read just the original arguments for an already selected operation.
+    pub fn load_tool_arguments(&self) -> Result<Value> {
+        let intent = ToolIntent::from_operation(&self.operation)?;
+        self.content.load(&intent.call().arguments_ref)
+    }
+
     pub fn load_mcp_task(self) -> Result<Value> {
         let task = self
             .operation

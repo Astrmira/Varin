@@ -17,6 +17,9 @@ fn recent_directory_orders_across_containers_and_keeps_manual_cursors_independen
         ("another-user", 100, true, "bob"),
     ] {
         db.execute("INSERT INTO threads(id,principal_id,agent_code,title,updated_at_ms,pinned) VALUES(?1,?2,?1,?1,?3,?4)", rusqlite::params![id, principal, updated, pinned]).unwrap();
+        let branch = format!("branch:{id}");
+        db.execute("INSERT INTO branches(id,thread_id) VALUES(?1,?2)", rusqlite::params![branch, id]).unwrap();
+        db.execute("INSERT INTO thread_creations(thread_id,initial_branch_id,kind) VALUES(?1,?2,'conversation')", rusqlite::params![id, branch]).unwrap();
     }
     db.execute("INSERT INTO external_conversations(id,body) VALUES('latest-external',?1)", [json!({"id":"latest-external","title":"External","principalId":"alice","revision":1,"updatedAt":40,"nativeHistoryBefore":null}).to_string()]).unwrap();
     db.execute("INSERT INTO organization_positions(scope,kind,id,container_id,sort_order,revision,is_explicit) VALUES(?1,'native','latest-native','first-category',0,1,1)", [serde_json::to_string(&Some("alice")).unwrap()]).unwrap();
@@ -1584,15 +1587,15 @@ fn bot_sidebar_and_directory_agree_on_legacy_and_current_conversation_visibility
     let fixture = Fixture::new();
     let mut catalog = fixture.open();
     catalog.publish_bot_gate(bot::BotGate { bot_id: "bot".into(), profile_revision: 1, activity_operation_id: None, permitted: true }).unwrap();
-    for (thread, branch, owner) in [
-        ("legacy", "legacy-main", None),
-        ("mine", "mine-main", Some("alice")),
-        ("foreign", "foreign-main", Some("bob")),
-        ("deleted", "deleted-main", Some("alice")),
-        ("thread:bot-group:room", "room-main", Some("alice")),
-        ("thread:bot:bot", "branch:bot:bot", None),
+    for (thread, branch, owner, group) in [
+        ("legacy", "legacy-main", None, false),
+        ("mine", "mine-main", Some("alice"), false),
+        ("foreign", "foreign-main", Some("bob"), false),
+        ("deleted", "deleted-main", Some("alice"), false),
+        ("thread:bot-group:room", "room-main", Some("alice"), true),
+        ("thread:bot:bot", "branch:bot:bot", None, false),
     ] {
-        catalog.create_bot_thread_with_placement(thread, branch, "bot", owner, None).unwrap();
+        catalog.create_bot_thread_with_memory(thread, branch, "bot", Some(owner), None, None, None, group).unwrap();
     }
     for thread in ["legacy", "mine", "foreign", "thread:bot-group:room"] {
         catalog.update_thread(&ThreadUpdate {
@@ -1670,8 +1673,10 @@ fn large_metadata_directory_pages_and_moves_without_loading_history() {
     let mut db=raw(&f);let tx=db.transaction().unwrap();
     for n in 0..2048 {
         let name=format!("scale-thread-{n:04}");
+        let branch=format!("scale-branch-{n:04}");
         tx.execute("INSERT INTO threads(id,principal_id,agent_code,title) VALUES(?1,'alice',?1,?1)",[&name]).unwrap();
-        tx.execute("INSERT INTO branches(id,thread_id) VALUES(?1,?2)",rusqlite::params![format!("scale-branch-{n:04}"),name]).unwrap();
+        tx.execute("INSERT INTO branches(id,thread_id) VALUES(?1,?2)",rusqlite::params![branch,name]).unwrap();
+        tx.execute("INSERT INTO thread_creations(thread_id,initial_branch_id,kind) VALUES(?1,?2,'conversation')",rusqlite::params![name,branch]).unwrap();
         if n%2==0 { tx.execute("INSERT INTO organization_positions(scope,kind,id,container_id,sort_order,revision,is_explicit) VALUES(?1,'native',?2,?3,?4,1,1)",rusqlite::params![serde_json::to_string(&Some("alice")).unwrap(),name,format!("scale-group-{}",n%32),n]).unwrap(); }
     }
     tx.commit().unwrap();drop(db);

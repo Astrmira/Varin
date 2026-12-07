@@ -133,7 +133,7 @@ export function createDocumentSources(options: {
         const identity = {runtime:'agent' as const,threadId:run.thread_id,branchId:run.branch_id};
         let fileObservation: DocumentIngestInput['fileObservation'];
         if (ref.startsWith('file:')) {
-          const target = await resolveFileReference(createHostModelReferences(options.kernel),ref,signal);
+          const target = await resolveFileReference(createHostModelReferences(options.kernel),ref,signal,authority.runId);
           if (target.kind === 'observation') {
             fileObservation = {path:target.path,readVersion:target.readVersion,source:target.source};
             const prepared = await attachments.prepareForRun(authority,ref,signal);

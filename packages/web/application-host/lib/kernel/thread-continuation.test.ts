@@ -22,7 +22,7 @@ const identity: ThreadIdentity = { runtime: 'agent', threadId: 'thread:pause', b
 function fixture(prepareContext?: ContextPreparer) {
   const run: Run = { id: 'run:pause', thread_id: identity.threadId, branch_id: identity.branchId, state: 'waiting',
     revision: 1, epoch: 1, configuration: {}, cancel_requested: false, waiting_on: 'wait:one' };
-  const launch: LaunchIntent = { driver_preparable: false, policy_preparable: false, policy_generation: 0, policy_target: { kind: 'default' }, run_id: run.id, revision: 1, startable: false, requires_rebind: true, bound_epoch: null,
+  const launch: LaunchIntent = { thread_kind: 'conversation', driver_preparable: false, policy_preparable: false, policy_generation: 0, policy_target: { kind: 'default' }, run_id: run.id, revision: 1, startable: false, requires_rebind: true, bound_epoch: null,
     pause: { action_id: 'pause:one', wait_id: 'wait:one', reason: 'Review before proceeding' }, preparation_failure: null,
     selection: { credential_scope: { reference: 'scope', authority: 'fixture', account: 'account', generation: 1 },
       child_dispatch: null, driver: { kind: 'builtin', name: 'varin.default', version: '1' }, driver_models: [], policy_models: [], mcp_binding: null, extension_bindings:[], connection_identity: 'fixture', provider_family: 'fixture', model: 'fixture',
@@ -35,8 +35,10 @@ function fixture(prepareContext?: ContextPreparer) {
       return waitWithSignal(work(signal), signal);
     },
     run: vi.fn(async () => structuredClone(run)), launch: vi.fn(async () => structuredClone(launch)),
-    childExecutions: vi.fn(async () => [] as import('./protocol.generated.js').DelegatedExecution[]),
-    pendingLaunches: vi.fn(async () => [structuredClone(launch)]), childForThread: vi.fn(async () => null),
+    pendingChildExecutions: vi.fn<AgentRuntimeClient['pendingChildExecutions']>(async () => ({ items: [], failures: [] })),
+    pendingLaunches: vi.fn<AgentRuntimeClient['pendingLaunches']>(async () => [{ kind: 'launch', launch: structuredClone(launch) }]),
+    failRecoveredLaunch: vi.fn<AgentRuntimeClient['failRecoveredLaunch']>(async () => null),
+    childForThread: vi.fn(async () => null),
     threads: vi.fn(async () => [{ thread_id: identity.threadId, parent_thread_id: null, observer_project_ids: [], branches: [{ branch_id: identity.branchId, active_run_id: run.id, head: null, latest_run: run }] }]),
     thread: vi.fn(async () => ({ thread_id: identity.threadId, parent_thread_id: null, observer_project_ids: [], branches: [{ branch_id: identity.branchId, active_run_id: run.id, head: null, latest_run: run }] })),
     modelSelections: vi.fn<AgentRuntimeClient['modelSelections']>(async () => ({ desired: null, active: null, exchange_closed: true })),
@@ -59,6 +61,18 @@ function fixture(prepareContext?: ContextPreparer) {
 }
 const tick = () => new Promise<void>(resolve => setImmediate(resolve));
 afterEach(() => vi.unstubAllGlobals());
+
+it('settles only the damaged saved launch and continues the valid one', async () => {
+  const f = fixture(); f.launch.startable = true; f.launch.pause = null; f.run.state = 'runnable'; f.run.waiting_on = null;
+  f.runtime.pendingLaunches.mockResolvedValue([
+    { kind: 'failure', runId: 'run:damaged', code: 'invalid', message: 'Saved launch is malformed', deterministic: true },
+    { kind: 'launch', launch: f.launch },
+  ]);
+  await f.adapter.recover();
+  await vi.waitFor(() => expect(f.runtime.rebindLaunch).toHaveBeenCalledOnce());
+  expect(f.runtime.failRecoveredLaunch).toHaveBeenCalledExactlyOnceWith('run:damaged', 'invalid', 'Saved launch is malformed', undefined);
+  expect(f.errors).toHaveLength(1);
+});
 
 it.each([false, true])('Bot continuation resolves its current model before touching a retired binding (conversation override: %s)', async override => {
   const f = fixture(); f.launch.startable = true; f.launch.pause = null;
@@ -328,7 +342,7 @@ it.each(['reconciled', 'event', 'child'] as const)('%s continuation joins its or
   const runtime = Object.assign(f.runtime, {
     onEvent: () => () => {}, onExit: () => () => {}, onReady: () => () => {},
     reconcileObservations: async () => wake === 'reconciled' && first ? (first = false, [f.run.id]) : [],
-    children: async () => [], childExecutions: async () => wake === 'child' ? [child] : [], childExecution: async () => child,
+    children: async () => [], pendingChildExecutions: async () => ({ items: wake === 'child' ? [child] : [], failures: [] }), childExecution: async () => child,
     unacceptedChildDependencies: async () => [], status: async () => ({ eventCursor: 0 }),
     events: async (cursor: number) => events.filter(event => event.cursor > cursor),
   });
@@ -374,7 +388,7 @@ it.each(['unknown-abort', 'other-run', 'other-client', 'requested-only', 'unread
     const runtime = Object.assign(f.runtime, {
       onEvent: () => () => {}, onExit: () => () => {}, onReady: () => () => {},
       reconcileObservations: async () => first ? (first = false, [runId]) : [], children: async () => [],
-      childExecutions: async () => [], unacceptedChildDependencies: async () => [],
+      unacceptedChildDependencies: async () => [],
       status: async () => ({ eventCursor: 0 }), events: async () => [],
     });
     const collaboration = new ThreadCollaboration({ kernel, storageAdapter: {} as never, sourceCaptureOwners: {} as never,
@@ -557,11 +571,11 @@ it.each(['child_revision', 'process_receipt'] as const)('%s observed during an a
     report: null, resources_released: false, code_result: { kind: 'no_changes' },
     source: { kind: 'pending', handoff: { resource_authority: null, operation_id: 'handoff', source: { mode: 'fixed_branch', resource_owner: { kind: 'local' as const }, workspace_id: 'workspace', execution_workspace_id: 'workspace', branch_id: 'source', revision: 0, live_root: null }, root: { kind: 'fixed', pin: { pin_id: 'pin', root: 'root', source: { mode: 'fixed_branch', resource_owner: { kind: 'local' as const }, workspace_id: 'workspace', execution_workspace_id: 'workspace', branch_id: 'source', revision: 0, live_root: null } } } } },
   } as import('./protocol.generated.js').DelegatedExecution;
-  const childExecutions = vi.fn(async () => [structuredClone(child)]);
+  const pendingChildExecutions = vi.fn(async () => ({ items: [structuredClone(child)], failures: [] }));
   const events: RuntimeEvent[] = [];
   const runtime = Object.assign(f.runtime, {
     onEvent: (handler: typeof listener) => { listener = handler; return () => {}; }, onExit: () => () => {}, onReady: () => () => {},
-    reconcileObservations: async () => [], childExecutions, unacceptedChildDependencies: async () => [],
+    reconcileObservations: async () => [], pendingChildExecutions, unacceptedChildDependencies: async () => [],
     childExecution: async () => structuredClone(child), retireSourceGrants: vi.fn(async () => {}), releaseMcpResourceSource: vi.fn(async () => {}),
     releaseChildResources: vi.fn(async () => { child.resources_released = true; return structuredClone(child); }),
     status: async () => ({ eventCursor: 0 }), events: async (cursor: number) => events.filter(event => event.cursor > cursor),
@@ -581,11 +595,11 @@ it.each(['child_revision', 'process_receipt'] as const)('%s observed during an a
       events.push({ thread_id: child.child_thread_id, branch_id: child.child_branch_id, cursor: 1, subject: 'original-child-process', revision: 2, kind: 'operation.executor_stopped', data: { operation_id: 'original-child-process', executor: 'process_spawn', receipt_identity: 'guardian', receipt_epoch: 1 } });
     }
     listener({ v: KERNEL_PROTOCOL_VERSION, kind: 'runtime-event', kernelEpoch: 'epoch', stream: 'durable', cursor: 2 });
-    await vi.waitFor(() => expect(childExecutions).toHaveBeenCalledTimes(2));
+    await vi.waitFor(() => expect(pendingChildExecutions).toHaveBeenCalledTimes(2));
     await tick();
     release();
-    await vi.waitFor(() => expect(childExecutions).toHaveBeenCalledTimes(3));
-    await tick(); expect(childExecutions).toHaveBeenCalledTimes(3);
+    await vi.waitFor(() => expect(pendingChildExecutions).toHaveBeenCalledTimes(3));
+    await tick(); expect(pendingChildExecutions).toHaveBeenCalledTimes(3);
     expect(continueRun).toHaveBeenCalledTimes(wake === 'child_revision' ? 1 : 2); expect(f.errors).toEqual([]);
     if (wake === 'child_revision') expect(runtime.retireSourceGrants).toHaveBeenCalledWith(f.run.id);
     else expect(runtime.retireSourceGrants).not.toHaveBeenCalled();
@@ -690,7 +704,7 @@ it.each(['active', 'stopped'] as const)('a failed dependency scan preserves reco
   });
   const continueRun = vi.fn(async (runId: string, signal: AbortSignal) => f.adapter.continueLaunch(runId, { signal }));
   // No saved-launch scan or event can deliver this Run; only the original reconciliation result can.
-  const recoverLaunches = vi.fn(async () => {}), recoverColdBotWork = vi.fn(async () => {});
+  const recoverLaunches = vi.fn(async (_signal: AbortSignal) => {}), recoverColdBotWork = vi.fn(async () => {});
   const collaboration = new ThreadCollaboration({ kernel: { reconcileChildToolHandoffs() {}, releaseChildToolHandoff() {} } as never,
     storageAdapter: {} as never, resolveLiveSource: async () => { throw new Error('Unexpected source'); }, sourceCaptureOwners: {} as never,
     runtime: runtime as unknown as AgentRuntimeClient, prepareContext: {} as never,
@@ -707,7 +721,9 @@ it.each(['active', 'stopped'] as const)('a failed dependency scan preserves reco
       expect(f.errors).toEqual([failure]);
     } else {
       expect(continueRun).not.toHaveBeenCalled(); expect(f.runtime.rebindLaunch).not.toHaveBeenCalled();
-      expect(recoverLaunches).not.toHaveBeenCalled(); expect(recoverColdBotWork).not.toHaveBeenCalled();
+      expect(recoverLaunches).toHaveBeenCalledOnce();
+      expect(recoverLaunches.mock.calls[0]?.[0].aborted).toBe(true);
+      expect(recoverColdBotWork).not.toHaveBeenCalled();
       expect(f.errors).toEqual([]);
     }
     expect(releaseUnacceptedChildDependencies).not.toHaveBeenCalled();

@@ -60,7 +60,7 @@ impl Catalog {
             let current = policy.changes.last().map_or(policy.initial, |boundary| boundary.settings);
             if settings != current {
                 let heads = tx.prepare("SELECT id,head FROM branches WHERE thread_id=?1 AND head IS NOT NULL
-                    AND NOT EXISTS(SELECT 1 FROM events WHERE kind='branch.deleted' AND subject=branches.id)")?
+                    AND branches.deleted_at_ms IS NULL")?
                     .query_map([thread], |row| Ok((row.get(0)?, row.get(1)?)))?
                     .collect::<std::result::Result<BTreeMap<String, String>, _>>()?;
                 if heads.is_empty() { policy = Policy { initial: settings, changes: Vec::new() }; }

@@ -240,7 +240,7 @@ export function createBotGroupChats(options: Options) {
             current.state = bot ? 'asleep' : 'removed';
           } else {
             try {
-              await runtime.createBotThread(member.botId, identity.threadId, identity.branchId, undefined, undefined, latest.room.principal);
+              await runtime.createBotThread(member.botId, identity.threadId, identity.branchId, undefined, undefined, latest.room.principal, undefined, undefined, true);
               const key = 'group:' + createHash('sha256').update(JSON.stringify([id, post.id, membership])).digest('hex');
               const files = await Promise.all((post.files ?? []).map(file => importFile(latest.room, identity, file.id)));
               const selections = files.map(file => ({ ref: file.ref }));
@@ -607,7 +607,7 @@ export function createBotGroupChats(options: Options) {
         if (member.calendar) return member.calendar;
         if (!await bots.canExecute(botId)) throw invalid('Wake the Bot before scheduling work');
         const target = groupThread(id, member);
-        await runtime.createBotThread(botId, target.threadId, target.branchId, undefined, undefined, principal);
+        await runtime.createBotThread(botId, target.threadId, target.branchId, undefined, undefined, principal, undefined, undefined, true);
         member.calendar = target;
         await save(room, revision);
         return target;

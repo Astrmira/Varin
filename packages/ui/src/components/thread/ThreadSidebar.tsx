@@ -52,7 +52,8 @@ function ArchiveThreadSidebar({ isVisible = true, archived = false, mobileVarian
   };
   const retainTree = async (threadId: string, action: 'delete' | 'archive' | 'restore') => {
     const store = useThreadStore.getState();
-    const results = await Promise.allSettled(threadSubtreeIds(store.threads, threadId).map(id => action === 'delete' ? store.deleteThread(id) : store.updateThread(id, { archived: action === 'archive' })));
+    if (action === 'delete') return store.deleteThread(threadId);
+    const results = await Promise.allSettled(threadSubtreeIds(store.threads, threadId).map(id => store.updateThread(id, { archived: action === 'archive' })));
     const failure = results.find(result => result.status === 'rejected');
     if (failure?.status === 'rejected') throw failure.reason;
   };

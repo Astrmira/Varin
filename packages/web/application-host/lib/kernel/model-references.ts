@@ -15,8 +15,8 @@ export function createHostModelReferences(kernel: Pick<KernelClient, 'agentRunti
     async register(kind: ModelReferenceKind, owner: string, target: Record<string, unknown>, holder: string): Promise<string> {
       return (await kernel.agentRuntimeRequest<{ reference: string }, 'runtime.model_reference.register'>('runtime.model_reference.register', {kind,owner,target,holder})).reference;
     },
-    resolve(kind: ModelReferenceKind, reference: string, signal?: AbortSignal, holderRunId?: string): Promise<ModelReferenceRecord> {
-      return kernel.agentRuntimeRequest('runtime.model_reference.resolve', {kind,reference,...(holderRunId ? { holderRunId } : {})}, signal);
+    resolve(kind: ModelReferenceKind, reference: string, signal?: AbortSignal, runId?: string): Promise<ModelReferenceRecord> {
+      return kernel.agentRuntimeRequest('runtime.model_reference.resolve', {kind,reference,...(runId ? { runId } : {})}, signal);
     },
     async thread(runId:string, identity:string, signal?:AbortSignal):Promise<string> {
       const run=await kernel.agentRuntimeRequest<import('./protocol.generated.js').Run,'runtime.run.inspect'>('runtime.run.inspect',{runId},signal);
@@ -60,11 +60,11 @@ function put(target: Record<string, unknown>, key: string, value: unknown, repla
   if (target[key] !== undefined && key !== replacing && !isDeepStrictEqual(target[key], value)) throw new Error(`The reference belongs to a different ${key}; use its original target or read again`);
   target[key] = value;
 }
-async function resolveDeclared(refs: HostModelReferences, args: unknown, declarations: VarinToolReferenceField[], extensionId: string, signal?: AbortSignal) {
+async function resolveDeclared(refs: HostModelReferences, args: unknown, declarations: VarinToolReferenceField[], extensionId: string, runId: string, signal?: AbortSignal) {
   for (const declaration of declarations) for (const position of positions(args, declaration.path)) {
     const reference = position[declaration.reference];
     if (!isModelReference(reference)) continue;
-    const selected = await refs.resolve(declaration.kind, reference, signal);
+    const selected = await refs.resolve(declaration.kind, reference, signal, runId);
     if (selected.owner !== `extension:${extensionId}:${declaration.owner}` || !object(selected.target)) throw new Error('This reference belongs to a different resource owner');
     for (const key of declaration.fields) if (selected.target[key] !== undefined) put(position,key,selected.target[key],declaration.reference);
     if (!declaration.fields.includes(declaration.reference)) delete position[declaration.reference];
@@ -107,7 +107,7 @@ export async function resolveHostToolArguments(refs: HostModelReferences, call: 
   const frozen = await refs.target(call.operationId,purpose,call.arguments,signal);
   if (frozen !== null) return frozen;
   const resolve = async (kind: ModelReferenceKind, reference: string, expected?: string) => {
-    const selected = await refs.resolve(kind,reference,signal);
+    const selected = await refs.resolve(kind,reference,signal,call.runId);
     if (expected && selected.owner !== expected || !object(selected.target)) throw new Error('The reference belongs to a different resource owner');
     return selected.target as Record<string,unknown>;
   };
@@ -207,7 +207,7 @@ export async function resolveHostToolArguments(refs: HostModelReferences, call: 
   }
   if (builtin(declaration,'web') && object(args.member) && isModelReference(args.member.snapshotId)) args.member.snapshotId = await snapshot(args.member.snapshotId);
   if (builtin(declaration,'web') && Array.isArray(args.members)) for (const member of args.members.filter(object)) if (isModelReference(member.snapshotId)) member.snapshotId = await snapshot(member.snapshotId);
-  await resolveDeclared(refs,args,declaration.references?.inputs ?? [],declaration.extensionId,signal);
+  await resolveDeclared(refs,args,declaration.references?.inputs ?? [],declaration.extensionId,call.runId,signal);
   if (isDeepStrictEqual(args,call.arguments)) return args;
   return refs.freeze(call.operationId,purpose,call.arguments,args,signal);
 }

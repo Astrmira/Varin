@@ -12,12 +12,6 @@ pub(super) fn execute(
         return Err(KernelError::Cancelled);
     }
     let owner = runtime.catalog();
-    if method == "runtime.child.model.read" {
-        let p: ChildExecutionParams = serde_json::from_value(params)?;
-        let read = owner.lock().map_err(|_| KernelError::Storage("Catalog unavailable".into()))?
-            .find_delegation_model(&p.execution_id).map_err(domain)?;
-        return Ok(serde_json::to_value(read.map(|value| value.load()).transpose().map_err(domain)?)?);
-    }
     if method == "runtime.child.model.prepare" {
         let p: varin_runtime::catalog::delegation_model::PrepareParams = serde_json::from_value(params)?;
         let executor = p.execution_owner.clone();
@@ -46,12 +40,6 @@ pub(super) fn execute(
         let updated = owner.lock().map_err(|_| KernelError::Storage("Catalog unavailable".into()))?
             .child_preparation_progress(&p.execution_id, p.progress).map_err(domain)?;
         return Ok(json!({"updated":updated}));
-    }
-    if method == "runtime.child.dependencies.pending" {
-        let p: ChildRecoveryOperationsParams = serde_json::from_value(params)?;
-        let read = owner.lock().map_err(|_| KernelError::Storage("Catalog unavailable".into()))?
-            .capture_selected_unaccepted_child_dependencies(p.operation_ids.as_deref()).map_err(domain)?;
-        return Ok(serde_json::to_value(read.load().map_err(domain)?)?);
     }
     if method == "runtime.host_tool.reconcile" {
         let p: HostToolReconcileParams = serde_json::from_value(params)?;
@@ -105,56 +93,9 @@ pub(super) fn execute(
         };
         return Ok(serde_json::to_value(read.load().map_err(domain)?)?);
     }
-    if method == "runtime.child.execution.list" {
-        let p: ChildExecutionListParams = serde_json::from_value(params)?;
-        let reads = {
-            let catalog = owner
-                .lock()
-                .map_err(|_| KernelError::Storage("catalog owner failed".into()))?;
-            (if p.pending_only.unwrap_or(false) {
-                catalog.pending_delegated_executions(p.execution_ids.as_deref(), p.branch_ids.as_deref())
-            } else {
-                catalog.delegated_executions(p.child_operation_id.as_deref())
-            })
-                .map_err(domain)?
-                .into_iter()
-                .map(|execution| {
-                    catalog
-                        .capture_delegated_execution(execution)
-                        .map_err(domain)
-                })
-                .collect::<Result<Vec<_>, _>>()?
-        };
-        return Ok(serde_json::to_value(
-            reads
-                .into_iter()
-                .map(|read| read.load().map_err(domain))
-                .collect::<Result<Vec<_>, _>>()?,
-        )?);
-    }
-    if method == "runtime.child.execution.for_run" {
-        let p: RunParams = serde_json::from_value(params)?;
-        let read = {
-            let catalog = owner
-                .lock()
-                .map_err(|_| KernelError::Storage("catalog owner failed".into()))?;
-            catalog
-                .delegated_execution_for_run(&p.run_id)
-                .map_err(domain)?
-                .map(|execution| {
-                    catalog
-                        .capture_delegated_execution(execution)
-                        .map_err(domain)
-                })
-                .transpose()?
-        };
-        return Ok(serde_json::to_value(
-            read.map(|read| read.load().map_err(domain)).transpose()?,
-        )?);
-    }
     if matches!(
         method,
-        "runtime.child.execution.inspect" | "runtime.child.release" | "runtime.child.fail"
+        "runtime.child.release" | "runtime.child.fail"
     ) {
         let (execution_id, failure) = if method == "runtime.child.fail" {
             let p: ChildFailParams = serde_json::from_value(params)?;
@@ -175,10 +116,8 @@ pub(super) fn execute(
                 .map_err(|_| KernelError::Storage("catalog owner failed".into()))?;
             let execution = if let Some((code, detail, error)) = failure {
                 catalog.fail_delegated_preparation_with_error(&execution_id, &code, detail.as_deref(), error)
-            } else if method == "runtime.child.release" {
-                catalog.release_delegated_resources(&execution_id)
             } else {
-                catalog.delegated_execution(&execution_id)
+                catalog.release_delegated_resources(&execution_id)
             }
             .map_err(domain)?;
             catalog
@@ -188,22 +127,6 @@ pub(super) fn execute(
         // This command already committed its own result. The committed event drives the
         // original continuation owner; unrelated report bodies cannot block this command's ACK.
         return Ok(serde_json::to_value(read.load().map_err(domain)?)?);
-    }
-    if method == "runtime.child.execution.report.read" {
-        let p: ChildExecutionReportReadParams = serde_json::from_value(params)?;
-        let offset = usize::try_from(p.offset.unwrap_or(0))
-            .map_err(|_| KernelError::Protocol("invalid offset".into()))?;
-        let max = usize::try_from(p.max_bytes.unwrap_or(65536))
-            .map_err(|_| KernelError::Protocol("invalid maxBytes".into()))?;
-        let read = owner
-            .lock()
-            .map_err(|_| KernelError::Storage("catalog owner failed".into()))?
-            .capture_delegated_report(&p.execution_id, &p.item_id, offset, max)
-            .map_err(domain)?;
-        return Ok(serde_json::to_value(
-            read.load_cancellable(&|| cancelled.load(Ordering::Acquire))
-                .map_err(domain)?,
-        )?);
     }
     if method == "runtime.child.source.ready" {
         let p: ChildSourceReadyParams = serde_json::from_value(params)?;
@@ -451,70 +374,5 @@ pub(super) fn execute(
         // Return this operation's already captured result without awaiting unrelated children.
         return Ok(serde_json::to_value(read.load().map_err(domain)?)?);
     }
-    if method == "runtime.child.report.read" {
-        let p: ChildReportReadParams = serde_json::from_value(params)?;
-        let offset = usize::try_from(p.offset.unwrap_or(0))
-            .map_err(|_| KernelError::Protocol("invalid offset".into()))?;
-        let max = usize::try_from(p.max_bytes.unwrap_or(65536))
-            .map_err(|_| KernelError::Protocol("invalid maxBytes".into()))?;
-        let read = owner
-            .lock()
-            .map_err(|_| KernelError::Storage("catalog owner failed".into()))?
-            .capture_child_report(&p.operation_id, &p.item_id, offset, max)
-            .map_err(domain)?;
-        return Ok(serde_json::to_value(
-            read.load_cancellable(&|| cancelled.load(Ordering::Acquire))
-                .map_err(domain)?,
-        )?);
-    }
-    if method == "runtime.child.list" {
-        let reads = {
-            let catalog = owner
-                .lock()
-                .map_err(|_| KernelError::Storage("catalog owner failed".into()))?;
-            catalog
-                .child_tasks()
-                .map_err(domain)?
-                .into_iter()
-                .map(|child| catalog.capture_child_read(child))
-                .collect::<Vec<_>>()
-        };
-        let children = reads
-            .into_iter()
-            .map(|read| read.load().map_err(domain))
-            .collect::<Result<Vec<_>, _>>()?;
-        return Ok(serde_json::to_value(children)?);
-    }
-    if method == "runtime.child.for_thread" {
-        let p: ThreadParams = serde_json::from_value(params)?;
-        let read = {
-            let catalog = owner
-                .lock()
-                .map_err(|_| KernelError::Storage("catalog owner failed".into()))?;
-            catalog
-                .child_task_for_thread(&p.thread_id)
-                .map_err(domain)?
-                .map(|child| catalog.capture_child_read(child))
-        };
-        return Ok(serde_json::to_value(
-            read.map(|read| read.load().map_err(domain)).transpose()?,
-        )?);
-    }
-    let p: OperationParams = serde_json::from_value(params)?;
-    if method != "runtime.child.inspect" {
-        return Err(KernelError::Protocol(
-            "unknown child projection command".into(),
-        ));
-    }
-    let read = {
-        let catalog = owner
-            .lock()
-            .map_err(|_| KernelError::Storage("catalog owner failed".into()))?;
-        catalog.capture_child_read(catalog.child_task(&p.operation_id).map_err(domain)?)
-    };
-    Ok(serde_json::to_value(read.load().map_err(domain)?)?)
+    Err(KernelError::Protocol("unknown child command".into()))
 }
-
-#[cfg(test)]
-#[path = "delegated_commands_review.rs"]
-mod tests;

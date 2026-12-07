@@ -105,8 +105,7 @@ fn bot_arrangements_skip_a_work_followup_with_retired_creation_identity() {
     let older = db.admit_arrangement(older).unwrap();
 
     let raw = fixture.raw();
-    raw.execute_batch("DELETE FROM bot_thread_bindings WHERE thread_id='retired-chat';
-        UPDATE thread_creations SET identity_known=0 WHERE thread_id='retired-chat';").unwrap();
+    raw.execute_batch("UPDATE thread_creations SET kind='unknown',owner_bot_id=NULL,owner_session_thread_id=NULL WHERE thread_id='retired-chat';").unwrap();
     raw.execute("UPDATE followups SET body=json_set(body,'$.owner',json(?2)) WHERE id=?1",
         rusqlite::params![older.id, serde_json::to_string(&FollowupOwner::Work).unwrap()]).unwrap();
 

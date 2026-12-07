@@ -112,7 +112,7 @@ impl Catalog {
         if self.branch_thread_id(&selection.branch_id)? != selection.thread_id {
             return Err(RuntimeError::Invalid("usage branch belongs to another thread".into()));
         }
-        let scope = "((b.thread_id=?1 AND b.id=?2) OR EXISTS(SELECT 1 FROM child_tasks c JOIN operations owner ON owner.id=c.id WHERE c.child_thread_id=b.thread_id AND json_extract(c.body,'$.parent_thread_id')=?1 AND json_extract(c.body,'$.parent_branch_id')=?2 AND json_extract(owner.body,'$.executor')='code_retrieval'))";
+        let scope = "((b.thread_id=?1 AND b.id=?2) OR EXISTS(SELECT 1 FROM child_tasks c JOIN thread_creations creation ON creation.thread_id=c.child_thread_id WHERE c.child_thread_id=b.thread_id AND json_extract(c.body,'$.parent_thread_id')=?1 AND json_extract(c.body,'$.parent_branch_id')=?2 AND creation.kind='code_retrieval'))";
         let read = |table: &str, filter: &str| -> Result<Vec<String>> {
             let mut statement = self.db.prepare(&format!("SELECT x.body FROM {table} x JOIN runs r ON r.id=x.run_id JOIN branches b ON b.id=r.branch_id WHERE {scope} {filter} ORDER BY x.rowid"))?;
             let rows = statement.query_map(params![selection.thread_id, selection.branch_id], |row| row.get(0))?;

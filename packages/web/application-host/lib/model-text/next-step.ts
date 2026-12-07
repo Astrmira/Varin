@@ -95,14 +95,14 @@ export function createNextStepService(options: {
           cursor = event.cursor;
           if (event.kind !== 'run.changed' && event.kind !== 'run.accepted') continue;
           const run = event.kind === 'run.accepted' ? record(await options.runtime.run(event.subject, lifetime.signal)) : record(event.data);
-          if (typeof run.thread_id !== 'string' || !run.thread_id.startsWith('thread:') || typeof run.branch_id !== 'string') continue;
+          if (typeof run.thread_id !== 'string' || typeof run.branch_id !== 'string') continue;
           if (!ended(String(run.state))) {
             for (const work of pending.values()) if (work.branchId === run.branch_id && work.runId !== event.subject) work.controller.abort();
             continue;
           }
           const thread = await options.runtime.thread(run.thread_id, lifetime.signal);
           const branch = thread.branches.find(branch => branch.branch_id === run.branch_id);
-          if (branch?.head && branch.latest_run?.id === event.subject && !branch.active_run_id && !thread.parent_thread_id && !thread.bot_id) {
+          if (branch?.head && branch.latest_run?.id === event.subject && !branch.active_run_id && thread.kind === 'conversation') {
             void read({ runtime: 'agent', threadId: thread.thread_id, branchId: branch.branch_id }, event.subject, branch.head);
           }
         }

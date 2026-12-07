@@ -688,7 +688,7 @@ fn short_process_wait_keeps_original_call_and_target_after_reopen() {
     let original=f.db.capture_operation_read(operation).load().unwrap();
     assert_eq!(original.intent["call"]["arguments"]["processId"],reference,"persisted model call is never replaced by resolved arguments");
     let mut f=f.reopen();
-    assert_eq!(f.db.resolve_managed_process_reference(&reference).unwrap(),PROCESS);
+    assert_eq!(f.db.resolve_process_reference_for_run(&reference, &f.run).unwrap(),PROCESS);
     let context=ToolExecutionContext{run_id:f.run.clone(),operation_id:"request-short-reference:tool:wait".into(),origin:ToolOrigin::ModelStep{request_id:"request-short-reference".into()}};
     assert_eq!(f.db.wait_for_process(&context,PROCESS).unwrap().id,wait.id);
     f.cleanup();
@@ -743,7 +743,7 @@ fn presaved_process_receipt_accepts_projection_once_and_commits_original_raw_evi
     let reopened = db.capture_operation_read(db.operation(PROCESS).unwrap()).load().unwrap();
     assert_eq!(serde_json::to_value(&reopened.call_completion).unwrap(), serde_json::to_value(Some(&projected)).unwrap());
     assert_eq!(reopened.result, before.result);
-    assert_eq!(db.resolve_managed_process_reference(&reference).unwrap(), PROCESS);
+    assert_eq!(db.resolve_process_reference_for_run(&reference, &f.run).unwrap(), PROCESS);
     drop(db);
     std::fs::remove_dir_all(f.root).unwrap();
 }
@@ -769,6 +769,6 @@ fn new_process_lifecycle_event_reuses_original_ref_without_raw_identifiers_in_mo
     let mut f=f.reopen();
     f.db.deliver_process_waits().unwrap();
     assert_eq!(f.facts(),before);
-    assert_eq!(f.db.resolve_managed_process_reference(&reference).unwrap(),PROCESS);
+    assert_eq!(f.db.resolve_process_reference_for_run(&reference, &f.run).unwrap(),PROCESS);
     f.cleanup();
 }

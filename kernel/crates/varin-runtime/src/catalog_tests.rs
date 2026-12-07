@@ -4634,7 +4634,7 @@ fn reopened_summary_preserves_internal_creation_domain() {
         instruction_sources: vec![], memory_checkpoint: None,
     }, launch, json!({})).unwrap();
     drop(db); let mut db = f.open();
-    assert_eq!(db.db.query_row("SELECT domain FROM thread_creations WHERE thread_id=?1",[&job.receipt.thread_id],|r|r.get::<_,String>(0)).unwrap(),"summary");
+    assert_eq!(db.db.query_row("SELECT kind FROM thread_creations WHERE thread_id=?1",[&job.receipt.thread_id],|r|r.get::<_,String>(0)).unwrap(),"summary");
     assert!(matches!(db.create_thread(&job.receipt.thread_id,&job.receipt.branch_id),Err(RuntimeError::Conflict(_))));
     assert!(db.run(&job.receipt.run_id).is_ok());
 }

@@ -418,7 +418,7 @@ fn require_conversation(
     reference: &ConversationRef,
 ) -> Result<()> {
     let available=match reference {
-        ConversationRef::Native{id}=>db.query_row("SELECT EXISTS(SELECT 1 FROM threads t LEFT JOIN thread_creations c ON c.thread_id=t.id WHERE t.id=?1 AND (t.principal_id IS NULL OR t.principal_id IS ?2) AND t.deleted_at_ms IS NULL AND (c.domain IS NULL OR c.domain NOT IN('summary','memory')) AND NOT EXISTS(SELECT 1 FROM context_jobs j JOIN runs r ON r.id=j.run_id JOIN branches b ON b.id=r.branch_id WHERE b.thread_id=t.id) AND NOT EXISTS(SELECT 1 FROM operations o JOIN runs r ON r.id=o.run_id JOIN branches b ON b.id=r.branch_id WHERE b.thread_id=t.id AND json_extract(o.body,'$.intent.kind')='memory_work_v1') AND NOT EXISTS(SELECT 1 FROM child_tasks ch JOIN operations o ON o.id=ch.id WHERE ch.child_thread_id=t.id AND json_extract(o.body,'$.executor')='code_retrieval'))",params![id,principal],|r|r.get::<_,bool>(0))?,
+        ConversationRef::Native{id}=>db.query_row("SELECT EXISTS(SELECT 1 FROM threads t LEFT JOIN thread_creations c ON c.thread_id=t.id WHERE t.id=?1 AND (t.principal_id IS NULL OR t.principal_id IS ?2) AND t.deleted_at_ms IS NULL AND c.kind NOT IN ('summary','memory','code_retrieval'))",params![id,principal],|r|r.get::<_,bool>(0))?,
         ConversationRef::External{id}=>db.query_row(&format!("SELECT EXISTS(SELECT 1 FROM external_conversations WHERE id=?1 AND json_extract(body,'$.principalId') IS ?2 AND coalesce(json_extract(body,'$.deleted'),0)=0 AND {})", super::external::PUBLISHED_CONVERSATION),params![id,principal],|r|r.get(0))?,
     };
     if !available {
@@ -1208,23 +1208,13 @@ impl Catalog {
         run_id: &str,
     ) -> Result<OrganizationSnapshot> {
         let saved =
-            self.resolve_model_reference(model_references::ReferenceKind::Read, reference)?;
+            self.resolve_model_reference_for_run(model_references::ReferenceKind::Read, reference, run_id)?;
         if saved.owner != "organization_observation"
             || saved.target["principal"] != json!(principal)
             || self.run(run_id)?.principal_id.as_deref() != principal
         {
             return Err(RuntimeError::Conflict(
                 "Organization observation belongs to another owner".into(),
-            ));
-        }
-        let number = reference
-            .strip_prefix("read:")
-            .and_then(|n| n.parse::<i64>().ok())
-            .ok_or_else(|| RuntimeError::Invalid("Invalid observation reference".into()))?;
-        let held:bool=self.db.query_row("SELECT EXISTS(SELECT 1 FROM model_reference_holders WHERE reference_id=?1 AND holder=?2)",params![number,run_id],|r|r.get(0))?;
-        if !held {
-            return Err(RuntimeError::Conflict(
-                "Organization observation belongs to another tool run; reread its directory".into(),
             ));
         }
         Ok(serde_json::from_value(saved.target["snapshot"].clone())?)
@@ -1255,7 +1245,7 @@ fn direct_bot(db: &Connection, r: &ConversationRef) -> Result<Option<String>> {
     match r {
         ConversationRef::Native { id } => Ok(db
             .query_row(
-                "SELECT bot_id FROM bot_thread_bindings WHERE thread_id=?1",
+                "SELECT bot_id FROM direct_bot_threads WHERE thread_id=?1",
                 [id],
                 |r| r.get(0),
             )
@@ -1377,7 +1367,7 @@ impl DirectoryMetadata {
                 }
             }
         }
-        let bots=db.prepare("SELECT b.thread_id,b.bot_id FROM bot_thread_bindings b JOIN threads t ON t.id=b.thread_id WHERE (t.principal_id IS NULL OR t.principal_id IS ?1)")?.query_map([principal],|r|Ok((r.get::<_,String>(0)?,r.get::<_,String>(1)?)))?.collect::<std::result::Result<BTreeMap<_,_>,_>>()?;
+        let bots=db.prepare("SELECT b.thread_id,b.bot_id FROM direct_bot_threads b JOIN threads t ON t.id=b.thread_id WHERE (t.principal_id IS NULL OR t.principal_id IS ?1)")?.query_map([principal],|r|Ok((r.get::<_,String>(0)?,r.get::<_,String>(1)?)))?.collect::<std::result::Result<BTreeMap<_,_>,_>>()?;
         let rows=db.prepare("SELECT kind,id,container_id,sort_order,revision,is_explicit FROM organization_positions WHERE scope=?1")?.query_map([scope],|r|{
             let kind:String=r.get(0)?;let id:String=r.get(1)?;
             let conversation=if kind=="native" {ConversationRef::Native{id}} else {ConversationRef::External{id}};
@@ -1608,11 +1598,11 @@ fn snapshot(
         })
         .transpose()?;
     let bot_visibility = if query.bot_id.is_some() {
-        format!("AND ({} OR NOT EXISTS(SELECT 1 FROM bot_thread_bindings binding WHERE binding.thread_id=t.id))", super::threads::VISIBLE_BOT_SESSION)
+        format!("AND ({} OR NOT EXISTS(SELECT 1 FROM direct_bot_threads binding WHERE binding.thread_id=t.id))", super::threads::VISIBLE_BOT_SESSION)
     } else {
         String::new()
     };
-    let mut metadata = db.prepare(&format!("SELECT t.id,t.title,t.archived,t.pinned,t.revision,t.updated_at_ms FROM threads t LEFT JOIN thread_creations c ON c.thread_id=t.id WHERE (t.principal_id IS NULL OR t.principal_id IS ?1) AND t.deleted_at_ms IS NULL AND (c.domain IS NULL OR c.domain NOT IN('summary','memory')) AND NOT EXISTS(SELECT 1 FROM context_jobs j JOIN runs r ON r.id=j.run_id JOIN branches b ON b.id=r.branch_id WHERE b.thread_id=t.id) AND NOT EXISTS(SELECT 1 FROM operations o JOIN runs r ON r.id=o.run_id JOIN branches b ON b.id=r.branch_id WHERE b.thread_id=t.id AND json_extract(o.body,'$.intent.kind')='memory_work_v1') AND NOT EXISTS(SELECT 1 FROM child_tasks ch JOIN operations o ON o.id=ch.id WHERE ch.child_thread_id=t.id AND json_extract(o.body,'$.executor')='code_retrieval') {bot_visibility} ORDER BY t.id"))?.query_map([principal],|r|Ok((ConversationRef::Native{id:r.get(0)?},r.get::<_,String>(1)?,r.get::<_,bool>(2)?,r.get::<_,bool>(3)?,read_number(r,4)?,read_number(r,5)?)))?.collect::<std::result::Result<Vec<_>,_>>()?;
+    let mut metadata = db.prepare(&format!("SELECT t.id,t.title,t.archived,t.pinned,t.revision,t.updated_at_ms FROM threads t LEFT JOIN thread_creations c ON c.thread_id=t.id WHERE (t.principal_id IS NULL OR t.principal_id IS ?1) AND t.deleted_at_ms IS NULL AND c.kind NOT IN ('summary','memory','code_retrieval') {bot_visibility} ORDER BY t.id"))?.query_map([principal],|r|Ok((ConversationRef::Native{id:r.get(0)?},r.get::<_,String>(1)?,r.get::<_,bool>(2)?,r.get::<_,bool>(3)?,read_number(r,4)?,read_number(r,5)?)))?.collect::<std::result::Result<Vec<_>,_>>()?;
     metadata.extend(db.prepare(&format!("SELECT id,coalesce(json_extract(body,'$.title'),''),coalesce(json_extract(body,'$.archived'),0),coalesce(json_extract(body,'$.pinned'),0),coalesce(json_extract(body,'$.revision'),1),coalesce(json_extract(body,'$.updatedAt'),0) FROM external_conversations WHERE json_extract(body,'$.principalId') IS ?1 AND coalesce(json_extract(body,'$.deleted'),0)=0 AND {} ORDER BY id", super::external::PUBLISHED_CONVERSATION))?.query_map([principal],|r|Ok((ConversationRef::External{id:r.get(0)?},r.get::<_,String>(1)?,r.get::<_,bool>(2)?,r.get::<_,bool>(3)?,read_number(r,4)?,read_number(r,5)?)))?.collect::<std::result::Result<Vec<_>,_>>()?);
     let all_containers = containers(db, &scope)?;
     let mut directory = DirectoryMetadata::load(db, principal, &scope, &all_containers)?;
@@ -1657,7 +1647,7 @@ fn snapshot(
         if containers_only && query.bot_id.is_none() {
             continue;
         }
-        if query.bot_id.is_some() && matches!(&r, ConversationRef::Native { id } if id.starts_with("thread:bot-group:")) {
+        if query.bot_id.is_some() && matches!(&r, ConversationRef::Native { id } if identity::kind(db, id)? == identity::ThreadKind::BotGroup) {
             continue;
         }
         let mut entry = directory.entry(r, title, archived, pinned, revision)?;
@@ -1949,12 +1939,12 @@ fn resolve_container(db: &Connection, scope: &str, identity: &str) -> Result<Con
             .optional()?;
         let (owner, target) =
             value.ok_or_else(|| RuntimeError::NotFound("container reference retired".into()))?;
-        if owner != format!("organization:{scope}") {
+        let target: Value = serde_json::from_str(&target)?;
+        if owner != "organization" || target["organizationScope"].as_str() != Some(scope) {
             return Err(RuntimeError::NotFound(
                 "container reference unavailable".into(),
             ));
         }
-        let target: Value = serde_json::from_str(&target)?;
         return container(
             db,
             scope,
@@ -2129,8 +2119,8 @@ impl Catalog {
         let c = container(&self.db, &scope, id)?;
         self.register_model_reference(
             model_references::ReferenceKind::Container,
-            &format!("organization:{scope}"),
-            &json!({"containerId":c.id}),
+            "organization",
+            &json!({"containerId":c.id,"organizationScope":scope}),
             holder,
         )
     }
@@ -2202,7 +2192,7 @@ impl Catalog {
         placement: Option<Placement>,
         defaults: Option<CreationDefaults>,
     ) -> Result<()> {
-        self.create_bot_thread_with_memory(thread_id, branch_id, bot_id, principal, placement, defaults, None)
+        self.create_bot_thread_with_memory(thread_id, branch_id, bot_id, principal, placement, defaults, None, false)
     }
     pub fn create_bot_thread_with_memory(
         &mut self,
@@ -2213,6 +2203,7 @@ impl Catalog {
         placement: Option<Placement>,
         defaults: Option<CreationDefaults>,
         memory: Option<bot_memory::Settings>,
+        group: bool,
     ) -> Result<()> {
         let background_principal;
         let principal = match principal {
@@ -2230,6 +2221,7 @@ impl Catalog {
             placement,
             defaults,
             memory,
+            group,
         )
     }
     fn create_thread_owned_with_defaults(
@@ -2241,7 +2233,7 @@ impl Catalog {
         placement: Option<Placement>,
         defaults: Option<CreationDefaults>,
     ) -> Result<()> {
-        self.create_thread_owned_with_metadata(thread_id, branch_id, bot_id, principal, placement, defaults, None)
+        self.create_thread_owned_with_metadata(thread_id, branch_id, bot_id, principal, placement, defaults, None, false)
     }
     fn create_thread_owned_with_metadata(
         &mut self,
@@ -2252,6 +2244,7 @@ impl Catalog {
         placement: Option<Placement>,
         defaults: Option<CreationDefaults>,
         memory: Option<bot_memory::Settings>,
+        group: bool,
     ) -> Result<()> {
         let tx = self.db.transaction()?;
         let existed: bool = tx.query_row(
@@ -2259,7 +2252,7 @@ impl Catalog {
             [thread_id],
             |r| r.get(0),
         )?;
-        identity::create_public(&tx, thread_id, branch_id, bot_id, principal, self.epoch)?;
+        identity::create_public(&tx, thread_id, branch_id, bot_id, principal, self.epoch, group)?;
         if !existed && bot_id.is_some() {
             bot_memory::initialize_policy(&tx, thread_id, memory.unwrap_or_default())?;
         }

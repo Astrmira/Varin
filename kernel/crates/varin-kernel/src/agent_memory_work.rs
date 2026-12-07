@@ -1,7 +1,7 @@
 //! Private Host admission for the existing Bot memory organizer. No public tool/route.
 use super::*;
 use varin_runtime::catalog::memory_work::{
-    MemoryWorkAdmit, MemoryWorkListParams, MemoryWorkReadParams, MemoryWorkUpdate,
+    MemoryWorkAdmit, MemoryWorkUpdate,
 };
 pub(super) fn execute(
     runtime: Arc<RunSupervisor>,
@@ -25,23 +25,6 @@ pub(super) fn execute(
             }
             let id = lock()?.admit_memory_work(&p, body).map_err(domain)?;
             Ok(json!({"workId":id}))
-        }
-        "runtime.memory_work.read" => {
-            let p: MemoryWorkReadParams = serde_json::from_value(params)?;
-            let read = lock()?.capture_memory_work(&p.work_id).map_err(domain)?;
-            Ok(serde_json::to_value(read.load().map_err(domain)?)?)
-        }
-        "runtime.memory_work.status" => {
-            let p: MemoryWorkReadParams = serde_json::from_value(params)?;
-            Ok(serde_json::to_value(
-                lock()?.memory_work_status(&p.work_id).map_err(domain)?,
-            )?)
-        }
-        "runtime.memory_work.list" => {
-            let p: MemoryWorkListParams = serde_json::from_value(params)?;
-            Ok(serde_json::to_value(
-                lock()?.memory_work_ids(&p.scope_id).map_err(domain)?,
-            )?)
         }
         "runtime.memory_work.update" => {
             let p: MemoryWorkUpdate = serde_json::from_value(params)?;

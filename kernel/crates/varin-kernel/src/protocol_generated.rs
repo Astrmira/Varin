@@ -5,7 +5,7 @@ use crate::model::PathState;
 use serde::Deserialize;
 use serde_json::Value;
 
-pub(crate) const KERNEL_PROTOCOL_VERSION: u64 = 99;
+pub(crate) const KERNEL_PROTOCOL_VERSION: u64 = 100;
 pub(crate) const KERNEL_MAX_FRAME_BYTES: usize = 16777216;
 pub(crate) const KERNEL_REQUEST_WINDOW: usize = 256;
 pub(crate) const KERNEL_STREAM_CREDITS: usize = 4;
@@ -545,7 +545,7 @@ pub(crate) struct ModelReferenceRegisterParams {
 pub(crate) struct ModelReferenceResolveParams {
     pub(crate) kind: varin_runtime::catalog::model_references::ReferenceKind,
     pub(crate) reference: String,
-    pub(crate) holder_run_id: Option<String>,
+    pub(crate) run_id: Option<String>,
 }
 
 #[derive(Clone, Debug, Deserialize)]
@@ -917,6 +917,7 @@ pub(crate) struct BotMemoryPolicyParams {
 #[derive(Clone, Debug, Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub(crate) struct BotThreadCreateParams {
+    pub(crate) group: Option<bool>,
     pub(crate) bot_id: String,
     pub(crate) thread_id: String,
     pub(crate) branch_id: String,
@@ -1880,6 +1881,7 @@ pub(crate) struct LaunchFailedParams {
     pub(crate) run_id: String,
     pub(crate) code: String,
     pub(crate) detail: Option<String>,
+    pub(crate) recovering: Option<bool>,
 }
 
 #[derive(Clone, Debug, Deserialize)]

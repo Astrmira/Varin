@@ -14,7 +14,7 @@ const run: Run = { id: 'run:source', thread_id: identity.threadId, branch_id: id
 const operationId = 'operation:process';
 const trigger = { kind: 'process_stopped' as const, operationId };
 const instruction = '  Read the original process output.\nDo not start it again.  ';
-const definition: Followup = { owner: { kind: 'work' }, name: null, timing: { kind: 'immediate' }, pending_events: 0, next_delivery_at_ms: null, source_status: null, repeat: 'once', pending_occurrences: 0, exhausted: false, id: 'followup:process', revision: 1, generation: 1,
+const definition: Followup = { lifecycle: { state: 'active' }, owner: { kind: 'work' }, name: null, timing: { kind: 'immediate' }, pending_events: 0, next_delivery_at_ms: null, source_status: null, repeat: 'once', pending_occurrences: 0, exhausted: false, id: 'followup:process', revision: 1, generation: 1,
   thread_id: identity.threadId, branch_id: identity.branchId, source_run_id: run.id,
   actor: { kind: 'user' }, has_instruction: true, registered_at_ms: 1_700_000_000_000, observation: null,
   goal_id: null, trigger: { kind: 'process_stopped', operation_id: operationId }, sources: [{ consumed_cursor: 0, source_index: 0, after_cursor: 4, observed: null, file: null, log: null, metric: null }], state: 'active',

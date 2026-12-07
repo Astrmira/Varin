@@ -175,9 +175,9 @@ pub(super) fn delegated_source_lineage(
     Ok((!chain.is_empty()).then_some(chain))
 }
 
-fn same_live_branch(db: &Connection, run: &Run, source: Option<&launches::SourceSelection>, current: Option<&launches::SourceSelection>) -> Result<bool> {
+fn same_live_branch(db: &Connection, run: &Run, source: Option<&launches::SourceSelection>, current: Option<&launches::SourceSelection>, lazy: bool) -> Result<bool> {
     Ok(source.is_some_and(|s| s.mode == SourceMode::LiveRoot)
-        && current.is_some_and(|s| s.mode == SourceMode::LiveRoot)
+        && (lazy || current.is_some_and(|s| s.mode == SourceMode::LiveRoot))
         && !db.query_row(
             "SELECT EXISTS(SELECT 1 FROM child_tasks WHERE child_thread_id=?1)",
             [&run.thread_id], |row| row.get::<_, bool>(0),
@@ -191,23 +191,19 @@ pub(super) fn process_observation(
 ) -> Result<Operation> {
     let process: Operation = record(db, "operations", process_id)?;
     let owner: Run = record(db, "runs", &process.run_id)?;
-    let binding = managed_process::require_process(&process)?;
+    managed_process::require_process(&process)?;
     let accepted = matches!(process.call_completion.as_ref(), Some(result_content::ToolCompletionMetadata::JobAccepted { operation_id, .. }) if operation_id == &process.id)
         || process.external_receipt.as_ref().is_some_and(|receipt| {
             receipt.identity == process.id
                 && Some(receipt.executor.as_str()) == process.executor.as_deref()
         });
-    if owner.thread_id != run.thread_id || owner.branch_id != run.branch_id || !accepted {
+    if owner.thread_id != run.thread_id || owner.branch_id != run.branch_id || !accepted
+        || super::threads::branch_deleted(db, &run.branch_id)? {
         return Err(RuntimeError::Conflict(
             "process is not an accepted native Job of this Thread and branch".into(),
         ));
     }
     if owner.id != run.id {
-        if binding.is_environment() {
-            return Err(RuntimeError::Conflict(
-                "Script environment belongs to its original Run".into(),
-            ));
-        }
         let original =
             optional_record::<launch_content::LaunchMetadata>(db, "run_launches", &owner.id)?
                 .ok_or_else(|| RuntimeError::NotFound("process source launch".into()))?;
@@ -219,7 +215,7 @@ pub(super) fn process_observation(
             || original_source.is_none()
             || (followups::normalized_source(original_source.clone(), &owner.id)
                 != followups::normalized_source(current.selection.source.clone(), &run.id)
-                && !same_live_branch(db, run, original_source.as_ref(), current.selection.source.as_ref())?
+                && !same_live_branch(db, run, original_source.as_ref(), current.selection.source.as_ref(), current.selection.lazy_work_location.is_some())?
                 && (!process
                     .external_receipt
                     .as_ref()
@@ -255,15 +251,16 @@ impl Catalog {
         let source = self
             .original_operation_source(&process)?
             .ok_or_else(|| RuntimeError::NotFound("process source".into()))?;
-        let target = self
-            .launch_metadata(run_id)?
-            .and_then(|v| v.selection.source)
-            .ok_or_else(|| RuntimeError::NotFound("observer source".into()))?;
-        if same_live_branch(&self.db, &target_run, Some(&source), Some(&target))? || followups::normalized_source(Some(source.clone()), &owner.id)
-            == followups::normalized_source(Some(target.clone()), run_id)
+        let launch = self.launch_metadata(run_id)?
+            .ok_or_else(|| RuntimeError::NotFound("observer source launch".into()))?;
+        let target = launch.selection.source;
+        if same_live_branch(&self.db, &target_run, Some(&source), target.as_ref(), launch.selection.lazy_work_location.is_some())?
+            || followups::normalized_source(Some(source.clone()), &owner.id)
+                == followups::normalized_source(target.clone(), run_id)
         {
             return Ok(None);
         }
+        let target = target.ok_or_else(|| RuntimeError::NotFound("observer source".into()))?;
         let executions = delegated_source_lineage(&self.db, &owner, &target_run)?
             .ok_or_else(|| RuntimeError::Conflict("delegated source lineage changed".into()))?;
         Ok(Some(ProcessResultLineage {
@@ -294,7 +291,7 @@ impl Catalog {
         } else {return Err(RuntimeError::Invalid("Operation has no managed resource owner".into()));};
         self.register_model_reference(kind,&owner,&json!({"operationId":operation}),holder)
     }
-    pub fn resolve_managed_process_reference(&self, reference: &str) -> Result<String> {
+    pub fn resolve_process_reference_for_run(&self, reference: &str, run_id: &str) -> Result<String> {
         use super::model_references::ReferenceKind;
         #[derive(serde::Deserialize)]
         #[serde(rename_all="camelCase",deny_unknown_fields)]
@@ -302,7 +299,8 @@ impl Catalog {
         let kind = if reference.starts_with("proc:") {ReferenceKind::Process}
             else if reference.starts_with("env:") {ReferenceKind::Script}
             else {return Ok(reference.into())};
-        let target: Target = serde_json::from_value(self.resolve_model_reference(kind,reference)?.target)?;
+        let selected = self.resolve_model_reference_for_run(kind, reference, run_id)?;
+        let target: Target = serde_json::from_value(selected.target)?;
         Ok(target.operation_id)
     }
 
@@ -317,8 +315,10 @@ impl Catalog {
         if process.run_id != context.run_id {
             let run = self.run(&context.run_id)?;
             let source = self.original_operation_source(&process)?;
-            let current = self.launch_metadata(&run.id)?.and_then(|launch| launch.selection.source);
-            if !same_live_branch(&self.db, &run, source.as_ref(), current.as_ref())? {
+            let launch = self.launch_metadata(&run.id)?;
+            let current = launch.as_ref().and_then(|launch| launch.selection.source.as_ref());
+            let lazy = launch.as_ref().is_some_and(|launch| launch.selection.lazy_work_location.is_some());
+            if !same_live_branch(&self.db, &run, source.as_ref(), current, lazy)? {
                 return Err(RuntimeError::Conflict(
                     "follow-up process delegation is read-only, not a new process wait".into(),
                 ));
@@ -331,7 +331,7 @@ impl Catalog {
         #[serde(rename_all="camelCase",deny_unknown_fields)]
         struct Selection { process_id:String }
         let selected:Selection=serde_json::from_value(call.arguments)?;
-        let resolved=self.resolve_managed_process_reference(&selected.process_id)?;
+        let resolved=self.resolve_process_reference_for_run(&selected.process_id, &context.run_id)?;
         let tx = self.db.transaction()?;
         let run: Run = record(&tx, "runs", &context.run_id)?;
         let mut op: Operation = record(&tx, "operations", &context.operation_id)?;

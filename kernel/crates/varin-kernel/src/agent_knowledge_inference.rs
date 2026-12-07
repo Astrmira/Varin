@@ -29,23 +29,6 @@ pub(super) fn execute(
             let read = lock()?.capture_knowledge_inference(&id).map_err(domain)?;
             Ok(serde_json::to_value(read.load().map_err(domain)?)?)
         }
-        "runtime.knowledge_inference.read" => {
-            let p: KnowledgeInferenceReadParams = serde_json::from_value(params)?;
-            let read = lock()?.capture_knowledge_inference(&p.operation_id);
-            match read {
-                Ok(read) => Ok(serde_json::to_value(read.load().map_err(domain)?)?),
-                Err(varin_runtime::RuntimeError::NotFound(_)) if p.allow_missing => Ok(Value::Null),
-                Err(error) => Err(domain(error)),
-            }
-        }
-        "runtime.knowledge_inference.status" => {
-            let p: KnowledgeInferenceReadParams = serde_json::from_value(params)?;
-            match lock()?.knowledge_inference_status(&p.operation_id) {
-                Ok(status) => Ok(serde_json::to_value(status)?),
-                Err(varin_runtime::RuntimeError::NotFound(_)) if p.allow_missing => Ok(Value::Null),
-                Err(error) => Err(domain(error)),
-            }
-        }
         "runtime.knowledge_inference.cancel" => {
             let p: KnowledgeInferenceReadParams = serde_json::from_value(params)?;
             lock()?

@@ -187,6 +187,8 @@ fn queued_edit_preserves_or_explicitly_replaces_the_original_file_relation() {
     assert_eq!(original.len(), 1);
     assert!(original[0].same_resource(&first));
     assert!(original[0].model_ref.as_deref().is_some_and(|reference| reference.starts_with("file:")));
+    let reference = original[0].model_ref.as_deref().unwrap();
+    assert!(db.resolve_model_reference_for_run(super::super::model_references::ReferenceKind::File, reference, &run.run_id).is_ok());
     let edit = db
         .edit_queued_input(&queued.input_id, 1, json!({"text":"edited"}))
         .unwrap();

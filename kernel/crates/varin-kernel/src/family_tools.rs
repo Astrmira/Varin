@@ -359,7 +359,7 @@ impl FamilyTools {
                     else if reference.starts_with("media:") { ReferenceKind::Media }
                     else { ReferenceKind::Read };
                 let selected = self.catalog.lock().map_err(error)?
-                    .resolve_model_reference(kind, reference).map_err(error)?;
+                    .resolve_model_reference_for_run(kind, reference, &context.run_id).map_err(error)?;
                 if kind == ReferenceKind::Message {
                     if selected.owner != "message" {return Err(error("This message reference belongs to another owner"));}
                     *read = serde_json::from_value(json!({"query":{"kind":"message","messageId":selected.target["messageId"]}})).map_err(error)?;
@@ -401,7 +401,7 @@ impl FamilyTools {
         if let Arguments::List(list) = &mut args {
             if let Some(reference) = &list.reference {
                 let db = self.catalog.lock().map_err(error)?;
-                let selected = db.resolve_model_reference(ReferenceKind::Read, reference).map_err(error)?;
+                let selected = db.resolve_model_reference_for_run(ReferenceKind::Read, reference, &context.run_id).map_err(error)?;
                 if selected.owner != "history" || selected.target["tool"] != family::THREADS_TOOL { return Err(error("Use the original reader for this reference")); }
                 *list = serde_json::from_value(db.model_history_read_arguments(&context.run_id,&selected.target).map_err(error)?).map_err(error)?;
             }
@@ -533,7 +533,7 @@ impl FamilyTools {
             if page["nextCursor"].is_string() {
                 let db = self.catalog.lock().map_err(error)?;
                 let mut args = if let Some(reference) = call.arguments["ref"].as_str() {
-                    let selected = db.resolve_model_reference(ReferenceKind::Read,reference).map_err(error)?;
+                    let selected = db.resolve_model_reference_for_run(ReferenceKind::Read, reference, &context.run_id).map_err(error)?;
                     db.model_history_read_arguments(&context.run_id,&selected.target).map_err(error)?
                 } else {call.arguments.clone()};
                 args["cursor"] = page["nextCursor"].clone();

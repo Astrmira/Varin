@@ -102,7 +102,7 @@ function setup(initial: ExtensionToolLease[] = [], failRegistration = 0, withExt
     cancel_requested: false,
     waiting_on: null,
   };
-  const launch: LaunchIntent = { driver_preparable: false, policy_preparable: false, policy_generation: 0, policy_target: { kind: 'default' },
+  const launch: LaunchIntent = { thread_kind: 'conversation', driver_preparable: false, policy_preparable: false, policy_generation: 0, policy_target: { kind: 'default' },
     run_id: 'run',
     revision: 1,
     startable: true,

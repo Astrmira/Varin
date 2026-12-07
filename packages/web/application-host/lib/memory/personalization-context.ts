@@ -8,7 +8,7 @@ export function createPersonalizationContextResolver(options: {
   runtime(): Pick<AgentRuntimeClient, 'thread' | 'context'> | undefined;
 }): (threadId: string) => Promise<Scope> {
   return async threadId => {
-    if (!threadId.startsWith('thread:')) throw new AgentPersonalizationError('A native Thread identity is required', 400);
+    if (!threadId) throw new AgentPersonalizationError('A native Thread identity is required', 400);
     const runtime = options.runtime();
     if (!runtime) throw new AgentPersonalizationError('Personalization owner is not ready', 503);
     const thread = await runtime.thread(threadId);

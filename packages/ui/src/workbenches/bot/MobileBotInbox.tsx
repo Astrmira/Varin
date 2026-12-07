@@ -19,11 +19,11 @@ export function MobileBotInbox({ bots, groups, sessions, query, current, current
   const byId = new Map(bots.filter(b => !b.archived && !b.deletion).map(b => [b.id, b]));
   const chosen = byId.get(filter);
   const threads = new Map((sessions ?? []).map(view => [view.thread.thread_id, view.thread]));
-  for (const thread of catalog) if (thread.bot_id && !thread.parent_thread_id) threads.set(thread.thread_id, thread);
+  for (const thread of catalog) if (thread.kind === 'bot_session') threads.set(thread.thread_id, thread);
   const needle = query.trim().toLocaleLowerCase();
   const rows = [...threads.values()].flatMap(thread => {
     const bot = byId.get(thread.bot_id ?? '');
-    if (!bot || thread.archived || thread.deleted_at_ms != null || thread.thread_id.startsWith('thread:bot-group:') || (chosen && chosen.id !== bot.id)) return [];
+    if (!bot || thread.archived || thread.deleted_at_ms != null || thread.kind === 'bot_group' || (chosen && chosen.id !== bot.id)) return [];
     const title = botSessionTitle(thread.title, bot.name);
     if (needle && ![title, bot.name].some(text => text.toLocaleLowerCase().includes(needle))) return [];
     const waiting = thread.branches.some(b => isWaitingStatus(runStatus(b.latest_run)));

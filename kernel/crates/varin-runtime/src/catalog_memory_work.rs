@@ -415,7 +415,8 @@ impl Catalog {
             serde_json::to_value(State::default())?,
         );
         let tx = self.db.transaction()?;
-        super::threads::insert(&tx, &thread_id, &branch_id, "memory", None)?;
+        super::threads::insert(&tx, &thread_id, &branch_id, identity::ThreadKind::Memory,
+            Some(super::bot::ThreadOwner { bot_id: frozen.scope_id.strip_prefix("bot:").expect("validated Bot memory scope").into(), session_thread_id: None }))?;
         tx.execute(
             "INSERT INTO branches(id,thread_id,head,active_run) VALUES(?1,?2,NULL,?3)",
             params![branch_id, thread_id, run_id],

@@ -39,7 +39,7 @@ function fixture(captureLocationContext?: Parameters<typeof createModelWorkLocat
       if (!frozen.has(purpose)) frozen.set(purpose, target);
       return frozen.get(purpose);
     }),
-    resolve: vi.fn(async (): Promise<{owner:string;target:unknown}> => ({ owner: 'work-location:thread', target: savedKey })),
+    resolve: vi.fn(async (): Promise<{owner:string;target:unknown}> => ({ owner: 'work-location', target: savedKey })),
   };
   const work = createModelWorkLocations({runtime,kernel,directory,prepare,captureLocationContext,references} as unknown as Parameters<typeof createModelWorkLocations>[0]);
   const discover = async () => (await work.query(discovery,signal) as {locations:{key?:unknown;name:string;device:string;path:string;unavailable?:string}[]}).locations[0]!;
@@ -56,8 +56,9 @@ describe('model location admission',()=>{
     f.directory.resolve.mockRejectedValueOnce(new Error('Original location changed'));
     expect(await f.work.invocationFileSource(call, signal)).toEqual(resourceSource(source));
     expect(f.directory.resolve).toHaveBeenCalledOnce();
-    f.references.resolve.mockResolvedValueOnce({owner:'work-location:other',target:{...f.row,name:undefined}});
-    await expect(f.work.invocationFileSource({...call,location:'obs:1'},signal)).rejects.toThrow('work_locations');
+    f.references.resolve.mockRejectedValueOnce(new Error('This reference belongs to a different conversation'));
+    await expect(f.work.invocationFileSource({...call,location:'obs:1'},signal)).rejects.toThrow('different conversation');
+    expect(f.references.resolve).toHaveBeenCalledWith('observation', 'obs:1', signal, 'run');
     expect(f.directory.list).not.toHaveBeenCalled();
   });
   it('checks the current favorite and refuses to open a file reference on another location', async () => {

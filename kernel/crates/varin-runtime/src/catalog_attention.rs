@@ -312,8 +312,8 @@ impl AttentionRead {
           (SELECT json_extract(body,'$.avatar') FROM child_tasks WHERE child_thread_id=t.id)
           FROM threads t JOIN branches b ON b.thread_id=t.id
           WHERE ((t.archived=0 AND t.deleted_at_ms IS NULL) OR b.id IN (SELECT value FROM json_each(?1)))
-          AND NOT EXISTS(SELECT 1 FROM events e WHERE e.subject=b.id AND e.kind='branch.deleted')
-          AND NOT EXISTS(SELECT 1 FROM child_tasks c JOIN operations o ON o.id=c.id WHERE c.child_thread_id=t.id AND json_extract(o.body,'$.executor')='code_retrieval')
+          AND b.deleted_at_ms IS NULL
+          AND NOT EXISTS(SELECT 1 FROM thread_creations c WHERE c.thread_id=t.id AND c.kind='code_retrieval')
           AND NOT EXISTS(SELECT 1 FROM branches x JOIN runs r ON r.branch_id=x.id JOIN context_jobs c ON c.run_id=r.id WHERE x.thread_id=t.id)
           AND NOT EXISTS(SELECT 1 FROM branches x JOIN runs r ON r.branch_id=x.id JOIN operations o ON o.run_id=r.id WHERE x.thread_id=t.id AND json_extract(o.body,'$.intent.kind')='memory_work_v1') ORDER BY t.id,b.id")?;
         let rows = q.query_map([serde_json::to_string(&hinted)?], |r| {
@@ -360,7 +360,7 @@ impl AttentionRead {
             let owner = match owners.get(&thread_id) {
                 Some(owner) => owner.clone(),
                 None => {
-                    let owner = bot::thread_owner(&db, &thread_id)?;
+                    let owner = bot::thread_owner(&db, &thread_id)?.into_bot();
                     owners.insert(thread_id.clone(), owner.clone());
                     owner
                 }
@@ -711,7 +711,7 @@ impl AttentionRead {
         let bot_ids = branches
             .values()
             .filter_map(|b| b.bot_id.clone())
-            .chain(db.prepare("SELECT DISTINCT bot_id FROM bot_thread_bindings")?
+            .chain(db.prepare("SELECT DISTINCT bot_id FROM direct_bot_threads")?
                 .query_map([], |r| r.get::<_, String>(0))?
                 .collect::<std::result::Result<Vec<_>, _>>()?)
             .collect::<BTreeSet<_>>();

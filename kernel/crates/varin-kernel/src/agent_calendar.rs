@@ -38,23 +38,6 @@ pub(super) fn execute(
                 lock()?.admit_calendar_sync(prepared).map_err(domain)?,
             )?)
         }
-        "runtime.calendar.projects" => Ok(serde_json::to_value(
-            lock()?.calendar_projects().map_err(domain)?,
-        )?),
-        "runtime.calendar.list" => {
-            let p: CalendarProjectParams = serde_json::from_value(params)?;
-            Ok(serde_json::to_value(
-                lock()?.calendar_project(&p.project_id).map_err(domain)?,
-            )?)
-        }
-        "runtime.calendar.occurrences" => {
-            let p: CalendarDefinitionParams = serde_json::from_value(params)?;
-            Ok(serde_json::to_value(
-                lock()?
-                    .calendar_occurrences(&p.definition_id)
-                    .map_err(domain)?,
-            )?)
-        }
         "runtime.calendar.run" => {
             let p: CalendarRunParams = serde_json::from_value(params)?;
             Ok(serde_json::to_value(
@@ -91,9 +74,6 @@ pub(super) fn execute(
                     .map_err(domain)?,
             )?)
         }
-        "runtime.calendar.pending" => Ok(serde_json::to_value(
-            lock()?.calendar_pending().map_err(domain)?,
-        )?),
         "runtime.calendar.preparation.failed" => {
             let p: CalendarPreparationFailedParams = serde_json::from_value(params)?;
             Ok(serde_json::to_value(

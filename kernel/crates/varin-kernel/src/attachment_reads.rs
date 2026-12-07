@@ -66,13 +66,13 @@ struct Call {
 }
 
 impl Reader {
-    fn attachment(&self, arguments: &Value) -> Result<Option<Read>, ExecutionError> {
+    fn attachment(&self, arguments: &Value, run_id: &str) -> Result<Option<Read>, ExecutionError> {
         let Some(reference) = arguments.get("ref") else { return Ok(None) };
         let reference = reference.as_str().ok_or_else(|| error("File reference must be a string"))?;
         let catalog = self.catalog.lock().map_err(error)?;
         let continuation;
         let arguments = if reference.starts_with("read:") {
-            let selected = catalog.resolve_model_reference(ReferenceKind::Read, reference).map_err(error)?;
+            let selected = catalog.resolve_model_reference_for_run(ReferenceKind::Read, reference, run_id).map_err(error)?;
             if selected.owner != "attachment" { return Ok(None); }
             if arguments.as_object().is_none_or(|fields| fields.len() != 1) {
                 return Err(error("Use nextRead without changing its fixed selection"));
@@ -87,7 +87,7 @@ impl Reader {
             arguments
         };
         let file = match arguments["ref"].as_str().filter(|reference| reference.starts_with("file:")) {
-            Some(reference) => match refs::resolve(&catalog, ReferenceKind::File, reference)? {
+            Some(reference) => match refs::resolve_for_run(&catalog, ReferenceKind::File, reference, run_id)? {
                 FileTarget::Observation { .. } => return Ok(None),
                 FileTarget::Attachment { reference } => Some(reference),
             },
@@ -117,7 +117,7 @@ impl ToolExecutor for Reader {
         let selection = if call.arguments.get("files").is_some() {
             let Batch { files } = Batch::deserialize(&call.arguments).map_err(error)?;
             if files.is_empty() { return Err(error("files must contain at least one read")); }
-            let items = files.iter().map(|item| match self.attachment(item) {
+            let items = files.iter().map(|item| match self.attachment(item, &frozen.run_id) {
                 Ok(Some(read)) => BatchItem::Attachment(read),
                 Ok(None) => BatchItem::Workspace,
                 Err(error) => BatchItem::Invalid(error),
@@ -135,7 +135,7 @@ impl ToolExecutor for Reader {
                 self.workspace().and_then(|owner| owner.bind_call(&native, frozen, cancel)).map(Some)
             };
             Selection::Batch { items, workspace }
-        } else if let Some(read) = self.attachment(&call.arguments)? {
+        } else if let Some(read) = self.attachment(&call.arguments, &frozen.run_id)? {
             Selection::Single(read)
         } else {
             return self.workspace()?.bind_call(call, frozen, cancel);
