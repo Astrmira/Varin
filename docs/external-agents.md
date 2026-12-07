@@ -34,26 +34,39 @@ and live operations before releasing the Catalog.
 - **Long conversations**: Use the turn navigator on wide layouts and load older history from the top of the conversation. The timeline virtualizes loaded rows. A reply can be copied, quoted into the draft, or brought into a new conversation with a reference to its source. Native forks depend on the original Agent's capabilities.
 - **Commands**: `/export` streams Markdown or JSON for this conversation, optionally including tools and original attachments. `/contact` sends to an existing session. `/handoff` sends selected context to a native or external Agent, and `/bot` uses the existing Bot handoff. `/remember` saves to personalization, shared memory, or an available Bot's memory. `/schedule` sets up a one-time follow-up or event arrangement for this conversation under a selected Bot with an available session.
 
-## Continue or Copy a Native Session
+## Scan, Continue, or Copy Native Sessions
 
-Use **Continue an existing session** in the composer Agent picker or Agent
-configuration menu. The browser lists Codex, Claude Code, and Pi sessions on the
-selected execution Host and loads a history page when you select one. ACP Agents
-publish session listing, preview, and continuation capabilities independently.
+Open **Scan external conversations** in the sidebar's new-conversation menu or in
+External Agents settings. **Continue an existing session** in the composer and
+the action on an individual Agent's settings page open the same view with that
+Agent selected. Choose an execution device, then filter by Agent, date, or search.
+Scanning reports progress for each Agent and can be cancelled. Results are
+grouped by working directory and show the matching Varin project where one exists.
+
 Codex reads through App Server, Claude Code uses the Agent SDK history API, and
-Pi indexes the recorded active branch using entry IDs and byte offsets. Pi
-loads message bodies for the requested page and verifies that the file stayed
-unchanged during the read. Browsing uses the directories granted on the
-selected device.
+Pi reads its configured JSONL session directory. Pi indexes the recorded active
+branch with entry IDs and byte offsets. It loads bodies for the requested page
+and verifies that the file stayed unchanged during the read. ACP Agents publish
+listing, preview, and continuation capabilities independently. A standard local
+OpenCode 1.18.9 installation uses its SQLite session index for discovery and ACP
+for history and continuation. Other OpenCode versions, custom stores, and
+managed remote OpenCode use ACP listing. Remote readers run on the selected
+device and apply the directories granted on that device. Sessions without
+continuation support are counted per Agent.
 
 Continuing a session retains the original native thread ID and work directory.
-The Catalog atomically registers the product conversation and its first history
-page. The same user opening the same native session again gets the existing
-product conversation. History on another execution Host has a separate
-identity even when the native ID and directory strings match. Older pages are
-available from the conversation's history control.
+Select several rows and choose **Add selected** to place them in their projects
+using their native titles. Each row has its own result and retry key. Batch add
+loads the first history page for each session and leaves conversations idle.
+Selecting a joined session opens its existing Varin conversation. Selecting an
+unjoined session opens a preview, where **Continue** adds and opens it.
+Previously deleted sessions require confirmation before creating a new Varin
+conversation. Deleting a Varin entry leaves the original native session with
+its Agent. History on another execution Host has a separate identity even when
+the native ID and directory strings match. Older pages are available from the
+conversation's history control.
 
-When an idle Codex or Claude Code conversation is reopened, Varin reads
+Scanning is manual. When an idle Codex or Claude Code conversation is reopened, Varin reads
 forward from the last known native turn without keeping a prompt connection
 open. Reconnecting for execution uses the same history reconciliation. Codex
 can settle an interrupted turn when its original native

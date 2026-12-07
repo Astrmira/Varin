@@ -54,6 +54,20 @@ pub(super) fn find(
     Ok(found.map(|body| serde_json::from_str(&body)).transpose()?)
 }
 
+pub(in crate::catalog) fn initialize_deleted_index(tx: &Transaction<'_>) -> Result<()> {
+    tx.execute_batch("CREATE INDEX IF NOT EXISTS external_deleted_native_bindings ON external_conversations(
+        json_extract(body,'$.nativeNamespace'),json_extract(body,'$.sessionId'),coalesce(json_extract(body,'$.principalId'),'')
+    ) WHERE json_extract(body,'$.nativeNamespace') IS NOT NULL AND json_extract(body,'$.deleted')=1;")?;
+    Ok(())
+}
+
+pub(super) fn was_deleted(tx: &Transaction<'_>, namespace: &str, session: &str, principal: Option<&str>) -> Result<bool> {
+    Ok(tx.query_row("SELECT EXISTS(SELECT 1 FROM external_conversations WHERE json_extract(body,'$.deleted')=1
+        AND json_extract(body,'$.nativeNamespace')=?1 AND json_extract(body,'$.sessionId')=?2
+        AND coalesce(json_extract(body,'$.principalId'),'')=?3)",
+        params![namespace, session, principal.unwrap_or("")], |row| row.get(0))?)
+}
+
 pub(super) fn begin_operation(tx: &Transaction<'_>, key: &str, intent: &Value) -> Result<Value> {
     super::required(key)?;
     let key = format!("native-operation:{key}");

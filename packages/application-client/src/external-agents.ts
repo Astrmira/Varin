@@ -320,6 +320,8 @@ export interface ExternalNativeSession {
   canResume?: boolean;
   historyAvailable?: boolean;
   conversationId?: string;
+  previouslyDeleted?: true;
+  project?: { id: string; label: string };
 }
 export interface ExternalNativeHistoryTurn {
   nativeId: string;
@@ -332,6 +334,11 @@ export interface ExternalNativeSessionPage {
   sessions: ExternalNativeSession[];
   nextCursor?: string | undefined;
 }
+export interface ExternalNativeSessionScan {
+  sessions: ExternalNativeSession[];
+  unavailableCount: number;
+}
+export type ExternalNativeAdoption = ExternalConversation & { adoptionStatus: 'added' | 'existing' };
 export interface ExternalNativeHistoryPage {
   session: ExternalNativeSession;
   turns: ExternalNativeHistoryTurn[];
@@ -477,8 +484,9 @@ export interface ExternalAgentsAPI {
   inspectExecutor(id: string, signal?: AbortSignal, resourceOwner?: import('@varin/protocol').SourceResourceOwner): Promise<ExternalExecutorInspection>;
   list(signal?: AbortSignal): Promise<ExternalConversation[]>;
   nativeSessions(input: ExternalNativeHistorySelection & { cwd?: string; search?: string; cursor?: string }, signal?: AbortSignal): Promise<ExternalNativeSessionPage>;
+  scanNativeSessions(input: ExternalNativeHistorySelection, signal?: AbortSignal): Promise<ExternalNativeSessionScan>;
   nativeHistory(input: ExternalNativeHistorySelection & { reference: string; cursor?: string }, signal?: AbortSignal): Promise<ExternalNativeHistoryPage>;
-  adoptNativeSession(input: ExternalNativeHistorySelection & { reference: string; key: string }, signal?: AbortSignal): Promise<ExternalConversation>;
+  adoptNativeSession(input: ExternalNativeHistorySelection & { reference: string; key: string; rejoinDeleted?: true }, signal?: AbortSignal): Promise<ExternalNativeAdoption>;
   forkNativeSession(input: ExternalNativeHistorySelection & { reference: string; key: string; checkpoint?: string }, signal?: AbortSignal): Promise<ExternalConversation>;
   renameNativeSession(input: ExternalNativeHistorySelection & { reference: string; title: string }, signal?: AbortSignal): Promise<ExternalNativeSession>;
   forkConversation(id: string, turnId: string, key: string, signal?: AbortSignal): Promise<ExternalConversation>;
@@ -626,6 +634,7 @@ export function createExternalAgentsHttpAPI(generation = getRuntimeEndpointGener
     markRead: (id, throughCursor, signal) => request('mark-read', { id, throughCursor }, signal),
     schedule: (id, input) => request('schedule', { id, ...input }),
     nativeSessions: (input, signal) => request('native-sessions', input, signal),
+    scanNativeSessions: (input, signal) => request('scan-native-sessions', input, signal),
     nativeHistory: (input, signal) => request('native-history', input, signal),
     adoptNativeSession: (input, signal) => request('adopt-native-session', input, signal),
     forkNativeSession: (input, signal) => request('fork-native-session', input, signal),

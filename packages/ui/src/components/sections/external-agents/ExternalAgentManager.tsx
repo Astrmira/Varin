@@ -181,6 +181,7 @@ function AgentManager({
     React.useState<ExternalAgentInstallations>();
   const [selected, setSelected] = React.useState<string>();
   const [adding, setAdding] = React.useState(false);
+  const [nativeScan, setNativeScan] = React.useState<boolean | null>(null);
   const [saving, setSaving] = React.useState(false);
   const [scanning, setScanning] = React.useState(false);
   const [error, setError] = React.useState("");
@@ -458,6 +459,9 @@ function AgentManager({
             >
               <div className="ea-device-bar">
                 {picker}
+                <Button variant="outline" size="sm" onClick={() => setNativeScan(true)}>
+                  <Icon name="search" className="size-4" />{t("external.scan.title")}
+                </Button>
                 <Button
                   size="sm"
                   onClick={() => setAdding(true)}
@@ -499,6 +503,9 @@ function AgentManager({
           )}
         </motion.div>
       </AnimatePresence>
+      {nativeScan !== null && <React.Suspense fallback={null}>
+        <ExternalSessionBrowser resourceOwner={owner} open={nativeScan} onOpenChange={setNativeScan} onClosed={() => setNativeScan(null)} />
+      </React.Suspense>}
       {(error || deviceError || observationError) && (
         <p role="alert" className="ea-error">
           {error || deviceError || t("external.manage.reconnecting")}
@@ -914,7 +921,7 @@ function AgentDetail({
           </DialogContent>
         </Dialog>
         {historyMounted && <React.Suspense fallback={null}>
-          <ExternalSessionBrowser selection={historySelection} name={agent.name}
+          <ExternalSessionBrowser selection={historySelection}
             open={historyOpen} onOpenChange={setHistoryOpen} onClosed={() => setHistoryMounted(false)} />
         </React.Suspense>}
       </SettingsPageLayout>

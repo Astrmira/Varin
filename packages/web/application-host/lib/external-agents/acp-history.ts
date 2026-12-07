@@ -1,7 +1,7 @@
 import { createHash } from 'node:crypto';
 import { ExternalAgentError, type ExternalItem, type ExternalNativeHistoryTurn } from '@varin/application-client';
 import { acpContent, acpPlan, acpToolItem, appendAcpContent } from './acp-content.js';
-import { nativeHistoryPage, type NativeSessionMetadata, type NativeSessionQuery, type NativeSessionResult } from './native-sessions.js';
+import { nativeHistoryPage, scanNativeSessionPages, type NativeSessionMetadata, type NativeSessionQuery, type NativeSessionResult } from './native-sessions.js';
 import { clientInfo, HarnessProtocolError, record, text, type HarnessTransport } from './transport.js';
 
 /** ACP load replays a transcript. The replay has no portable turn IDs, so its
@@ -39,10 +39,13 @@ export async function queryAcpSessions(peer: HarnessTransport, namespace: string
     return { sessions, nextCursor: text(result.nextCursor) || undefined };
   };
   if (query.action === 'list') {
-    const result = await page(query.cwd, query.cursor);
     const search = query.search?.toLowerCase();
-    return { action: 'list', namespace, ...result, sessions: result.sessions.filter(session =>
-      !search || session.title.toLowerCase().includes(search)) };
+    const read = async (query: Extract<NativeSessionQuery, { action: 'list' }>): Promise<NativeSessionResult> => {
+      const result = await page(query.cwd, query.cursor);
+      return { action: 'list', namespace, ...result, sessions: result.sessions.filter(session =>
+        !search || session.title.toLowerCase().includes(search)) };
+    };
+    return query.scan ? scanNativeSessionPages(query, read, signal) : read(query);
   }
   let session: NativeSessionMetadata | undefined;
   const seen = new Set<string>();

@@ -59,6 +59,8 @@ pub enum ExternalCommand {
         private_workspace: Option<bool>,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         native_history: Option<native_history::NativeHistory>,
+        #[serde(default, skip_serializing_if="Option::is_none")]
+        rejoin_deleted: Option<bool>,
         #[serde(default, deserialize_with = "principals::optional_principal", skip_serializing_if = "Option::is_none")]
         principal_id: Option<Option<String>>,
     },
@@ -306,8 +308,37 @@ mod tests {
             "nativeHistory":{"namespace":"local","sessionId":"codex-session","turns":[]}
         })).unwrap();
         assert_eq!(adopted["id"], "external:draft");
-        assert_eq!(call(&mut c, bindings).unwrap(), json!({"codex-session":"external:draft"}));
+        assert_eq!(call(&mut c, bindings).unwrap(), json!({"codex-session":{"conversationId":"external:draft"}}));
         assert_eq!(call(&mut c, json!({"action":"list"})).unwrap(), json!([adopted]));
+    }
+    #[test]
+    fn external_native_scan_preserves_principal_scoped_tombstones_and_requires_explicit_rejoin() {
+        let directory = Fixture::new();
+        let mut c = Catalog::open(directory.path()).unwrap();
+        let create = |id: &str, rejoin: bool| json!({
+            "action":"create","id":id,"key":id,"configurationId":"codex","harness":"codex",
+            "title":"Original title","cwd":"/workspace","principalId":"alice","rejoinDeleted":rejoin,
+            "nativeHistory":{"namespace":"host-a","sessionId":"original","turns":[]}
+        });
+        let bindings = |principal: &str, namespace: &str| json!({
+            "action":"native_bindings","namespace":namespace,"sessionIds":["original"],"principalId":principal
+        });
+        let original = "external:original";
+        let joined = call(&mut c, create(original, false)).unwrap();
+        call(&mut c, json!({"action":"update","id":original,"expectedRevision":joined["revision"],"deleted":true})).unwrap();
+        assert_eq!(call(&mut c, bindings("alice", "host-a")).unwrap(), json!({"original":{"previouslyDeleted":true}}));
+        assert_eq!(call(&mut c, bindings("bob", "host-a")).unwrap(), json!({}));
+        assert_eq!(call(&mut c, bindings("alice", "host-b")).unwrap(), json!({}));
+
+        let replacement = "external:replacement";
+        assert!(call(&mut c, create(replacement, false)).is_err());
+        let confirmed = create(replacement, true);
+        let joined = call(&mut c, confirmed.clone()).unwrap();
+        assert_eq!(joined["id"], replacement);
+        assert_eq!(joined["title"], "Original title");
+        assert_eq!(call(&mut c, confirmed).unwrap(), joined);
+        assert_eq!(call(&mut c, bindings("alice", "host-a")).unwrap(), json!({"original":{"conversationId":replacement}}));
+        assert_eq!(call(&mut c, json!({"action":"inspect","id":original})).unwrap()["deleted"], true);
     }
     #[test]
     fn native_history_reuses_a_binding_and_pages_older_items_before_live_work() {
@@ -1273,7 +1304,7 @@ impl Catalog {
                                 cwd:receipt["cwd"].as_str().unwrap_or("").into(),workspace_id:receipt["workspaceId"].as_str().map(str::to_owned),
                                 native_workspace:receipt.get("nativeWorkspace").cloned().map(serde_json::from_value).transpose()?,
                                 execution_source:selected_source.clone().map(serde_json::from_value).transpose()?,parent:None,
-                                private_workspace:historical_private,native_history:None,principal_id:historical_principal.clone(),organization:organization.clone()};
+                                private_workspace:historical_private,native_history:None,rejoin_deleted:None,principal_id:historical_principal.clone(),organization:organization.clone()};
                             use sha2::{Digest,Sha256};
                             if hex::encode(Sha256::digest(serde_json::to_vec(&original)?))==intent {matched=true;break;}
                         }
@@ -1445,6 +1476,7 @@ impl Catalog {
                 parent,
                 private_workspace,
                 native_history,
+                rejoin_deleted,
                 principal_id,
                 ..
             } => {
@@ -1476,8 +1508,13 @@ impl Catalog {
                 else { tx.query_row("SELECT owner_principal_id FROM catalog_principal_owner WHERE id=1",[],|r|r.get::<_,String>(0)).optional()? };
                 v["principalId"]=json!(owner);
                 if let Some(history) = &native_history {
-                    if let Some(mut existing) = native_history::find(&tx, &history.namespace, &history.session_id, owner.as_deref())? {
-                        if !published(&tx, existing["id"].as_str().unwrap())? {
+                    let existing = native_history::find(&tx, &history.namespace, &history.session_id, owner.as_deref())?;
+                    let already_published = existing.as_ref().map(|record| published(&tx, record["id"].as_str().unwrap())).transpose()?.unwrap_or(false);
+                    if !already_published && rejoin_deleted != Some(true) && native_history::was_deleted(&tx, &history.namespace, &history.session_id, owner.as_deref())? {
+                        return Err(RuntimeError::Conflict("confirm adding the previously deleted native session again".into()));
+                    }
+                    if let Some(mut existing) = existing {
+                        if !already_published {
                             existing["nativeHistoryBefore"] = json!(history.next_cursor);
                             history.merge(&tx, &mut existing, &p.native_items)?;
                             touch(&tx, &mut existing)?;
@@ -1539,8 +1576,12 @@ impl Catalog {
                 for session in session_ids {
                     if let Some(value) = native_history::find(&tx, &namespace, &session, principal_id.as_deref())? {
                         if published(&tx, value["id"].as_str().unwrap())? {
-                            matches.insert(session, value["id"].clone());
+                            matches.insert(session, json!({"conversationId":value["id"]}));
+                            continue;
                         }
+                    }
+                    if native_history::was_deleted(&tx, &namespace, &session, principal_id.as_deref())? {
+                        matches.insert(session, json!({"previouslyDeleted":true}));
                     }
                 }
                 Value::Object(matches)

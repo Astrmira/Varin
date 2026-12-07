@@ -14,8 +14,10 @@ import { HarnessTransport, text } from './transport.js';
 import { initializeCodex, queryCodexSessions } from './codex-history.js';
 import { queryClaudeSessions } from './claude-history.js';
 import { createPiSessionReader } from './pi-history.js';
+import { requirePiRpcVersion } from './pi-version.js';
 import { queryAcpSessions } from './acp-history.js';
-import { nativeSessionStore, requireNativeSessionReader, type NativeSessionQuery } from './native-sessions.js';
+import { nativeSessionStore, requireNativeSessionReader, scanNativeSessionPages, type NativeSessionQuery, type NativeSessionResult } from './native-sessions.js';
+import { openCodeSessionDatabase, readOpenCodeSessionDirectory } from './opencode-session-directory.js';
 
 const defaults: ExternalAgentConfiguration[] = [
   { id: 'codex', name: 'Codex', harness: 'codex', command: 'codex', args: [], enabled: false },
@@ -69,7 +71,7 @@ export function createExternalPrograms(options: {
   const probeDirectory = path.join(options.directory, 'probe');
   const readPiSessions = createPiSessionReader();
   async function nativeSessions(config: ExternalAgentConfiguration, query: NativeSessionQuery, hostId: string,
-    canRead: (cwd: string) => Promise<boolean>, signal?: AbortSignal, programDirectory?: string) {
+    canRead: (cwd: string) => Promise<boolean>, signal?: AbortSignal, programDirectory?: string, allowLocalStore = false): Promise<NativeSessionResult> {
     const harness = requireNativeSessionReader(config);
     const launch = harness === 'codex' || harness === 'acp' ? await executable(config) : undefined;
     const env = launch?.env ?? options.environment.getLaunchEnvironment();
@@ -82,7 +84,29 @@ export function createExternalPrograms(options: {
       throw new ExternalAgentError('native_fork_unsupported', 'This Agent has no supported native fork operation', 409);
     if (query.action === 'rename' && (harness === 'pi' || harness === 'acp'))
       throw new ExternalAgentError('native_rename_unsupported', 'This Agent has no supported native rename operation', 409);
-    if (harness === 'pi') return readPiSessions(root, namespace, query, canRead, signal);
+    const read = (reader: (input: NativeSessionQuery) => Promise<NativeSessionResult>) =>
+      query.action === 'list' && query.scan ? scanNativeSessionPages(query, reader, signal) : reader(query);
+    if (harness === 'pi') {
+      const result = await read(input => readPiSessions(root, namespace, input, canRead, signal));
+      if (query.action !== 'list' || !query.scan || result.action !== 'list' || !result.sessions.length) return result;
+      const version = await probeVersion(await executable(config), signal, getExternalAgentProfile(config.profileId ?? config.id));
+      try {
+        requirePiRpcVersion(version);
+        return result;
+      } catch {
+        return { ...result, sessions: result.sessions.map(session => ({ ...session, canResume: false })) };
+      }
+    }
+    if (allowLocalStore && launch && query.action === 'list' && query.scan && !query.cwd && !query.search && !query.cursor &&
+        (config.profileId ?? config.id) === 'opencode' && config.args.length === 1 && config.args[0] === 'acp') {
+      const database = openCodeSessionDatabase(env);
+      if (database && (await stat(database).catch(() => null))?.isFile()) {
+        const version = await probeVersion(launch, signal, getExternalAgentProfile('opencode'));
+        signal?.throwIfAborted();
+        const sessions = readOpenCodeSessionDirectory(database, version);
+        if (sessions) return { action: 'list', namespace, sessions };
+      }
+    }
     await mkdir(probeDirectory, { recursive: true });
     signal?.throwIfAborted();
     const command = launch?.command ?? process.execPath;
@@ -96,10 +120,10 @@ export function createExternalPrograms(options: {
       });
       const peer = new HarnessTransport(child);
       try {
-        if (harness === 'claude') return await queryClaudeSessions(peer, namespace, query, canRead, signal);
+        if (harness === 'claude') return await read(input => queryClaudeSessions(peer, namespace, input, canRead, signal));
         if (harness === 'acp') return await queryAcpSessions(peer, namespace, query, canRead, signal);
         await initializeCodex(peer, signal);
-        return await queryCodexSessions(peer, namespace, query, canRead, signal);
+        return await read(input => queryCodexSessions(peer, namespace, input, canRead, signal));
       } finally { await peer.close(); }
     } finally {
       await gateway?.release();

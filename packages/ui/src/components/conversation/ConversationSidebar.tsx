@@ -81,6 +81,8 @@ import { useConversationTreeExpansion } from '@/hooks/useConversationTreeExpansi
 import { usePreferencesStore } from '@/stores/usePreferencesStore';
 import { useUpdateStore } from '@/stores/useUpdateStore';
 
+const ExternalSessionBrowser = React.lazy(() => import('@/components/thread/ExternalSessionBrowser'));
+
 interface ConversationSessionSidebarProps {
   compact?: boolean;
   isVisible?: boolean;
@@ -465,6 +467,7 @@ export const ConversationSidebar: React.FC<ConversationSessionSidebarProps> = ({
   const apis = useRuntimeAPIs();
   const organizationRef = React.useRef<OrganizationNavigationHandle>(null);
   const [organizationFocus, setOrganizationFocus] = React.useState<string | null>(null);
+  const [nativeScan, setNativeScan] = React.useState<boolean | null>(null);
   const { files } = apis;
   const { summaries, attentionBySession, activeSessions } = useSidebarCatalog();
   const allSummaries = summaries;
@@ -1240,6 +1243,7 @@ export const ConversationSidebar: React.FC<ConversationSessionSidebarProps> = ({
               </button>
             </DropdownMenuTrigger>
             <DropdownMenuContent align="end" className="min-w-56 overflow-y-auto">
+              <DropdownMenuItem onClick={() => setNativeScan(true)}><Icon name="search" className="size-4" />{t('external.scan.title')}</DropdownMenuItem>
               {apis.conversationOrganization && <DropdownMenuItem onClick={() => organizationRef.current?.newGroup()}><Icon name="folder-add" className="size-4" />{t('organization.newGroupMenu')}</DropdownMenuItem>}
               <DropdownMenuItem onClick={() => apis.conversationOrganization ? organizationRef.current?.addProject() : workspaceEvents.requestDirectoryDialog()}>
                 <Icon name="folder-add" className="size-4" />
@@ -1544,6 +1548,7 @@ export const ConversationSidebar: React.FC<ConversationSessionSidebarProps> = ({
           <Icon name="chat-new" className="size-4" />
           {t('sessions.sidebar.header.actions.newSession')}
         </ContextMenuItem>
+        <ContextMenuItem onClick={() => setNativeScan(true)}><Icon name="search" className="size-4" />{t('external.scan.title')}</ContextMenuItem>
         <ContextMenuItem onClick={() => apis.conversationOrganization ? organizationRef.current?.addProject() : workspaceEvents.requestDirectoryDialog()}>
           <Icon name="folder-add" className="size-4" />
           {t('sessions.sidebar.header.actions.addProject')}
@@ -1572,6 +1577,10 @@ export const ConversationSidebar: React.FC<ConversationSessionSidebarProps> = ({
         </ContextMenuItem>
       </ContextMenuContent>
       </ContextMenu>
+
+      {nativeScan !== null && <React.Suspense fallback={null}>
+        <ExternalSessionBrowser open={nativeScan} onOpenChange={setNativeScan} onClosed={() => setNativeScan(null)} />
+      </React.Suspense>}
 
       <Dialog open={confirmation !== null} onOpenChange={(open) => { if (!open) setConfirmation(null); }}>
         <DialogContent showCloseButton={false} className="max-w-sm gap-5">

@@ -385,7 +385,7 @@ export function createManagedSourceService(options: ManagedSourceServiceOptions)
       const query = input.query;
       if (!query || !['list', 'read', 'fork', 'rename'].includes(query.action) || typeof input.configurationId !== 'string' ||
           ((query.action === 'list' || query.action === 'read') && query.cursor !== undefined && typeof query.cursor !== 'string') ||
-          (query.action === 'list' && ((query.cwd !== undefined && typeof query.cwd !== 'string') ||
+          (query.action === 'list' && ((query.scan !== undefined && query.scan !== true) || (query.cwd !== undefined && typeof query.cwd !== 'string') ||
             (query.search !== undefined && typeof query.search !== 'string'))) ||
           (query.action !== 'list' && (typeof query.nativeId !== 'string' || typeof query.namespace !== 'string')) ||
           ((query.action === 'read' || query.action === 'fork') && query.cwd !== undefined && typeof query.cwd !== 'string') ||

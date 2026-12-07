@@ -2900,6 +2900,14 @@ async function startHost(
     requireAuth: uiAuthController.requireAuth, isDraining: () => isShuttingDown });
   kernelClient.setFollowupEventOwner(createFollowupEventOwner(agentRuntime, pluginEventSources));
   const conversationOrganization = new ConversationOrganizationService({ runtime: agentRuntime, threads, external: externalAgents, readSettings: readSettingsFromDisk });
+  externalAgents.bindNativeSessionOrganization({
+    projects: async () => sanitizeProjects((await readSettingsFromDisk()).projects) ?? [],
+    placement: async (principal, projectId, signal) => {
+      const { containers } = await conversationOrganization.read(principal, { limit: 1 }, signal);
+      const project = containers.find(container => container.kind === 'project' && container.projectId === projectId);
+      return project ? { containerId: project.id } : undefined;
+    },
+  });
   registerConversationOrganizationRoutes(app, conversationOrganization, uiAuthController.requireAuth, (req, res) => uiAuthController!.resolveAuthContext(req, res));
   registerThreadRoutes(app, threads, uiAuthController?.requireAuth ?? ((_request, _response, next) => next()), researchRuntime.user, computerExecution.user, webRuntimeOwner.current.user, userIntegrations, pluginEventSources, threadWriteAdmission);
   if (authenticateInboxReplay) {

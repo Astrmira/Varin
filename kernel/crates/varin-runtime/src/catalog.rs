@@ -351,6 +351,7 @@ fn initialize_metadata(
     }
     collaboration::initialize_recovery_indexes(&tx)?;
     external::initialize_activity_index(&tx)?;
+    external::native_history::initialize_deleted_index(&tx)?;
     titles::initialize(&tx)?;
     let epoch = tx.query_row(
         "UPDATE runtime_meta SET epoch=epoch+1 WHERE id=1 RETURNING epoch",

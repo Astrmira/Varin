@@ -370,7 +370,7 @@ export function ThreadDraftConversation({ api, draftKey, handoff }: { api: Threa
         onUseChatOnly={() => { if (!externalSending.current) void preparation.change({ workspacePath: undefined, projectId: undefined, sourceSelection: undefined, sourceDisabled: true, preparedSource: null }); }} /></div>}
     </WorkOverviewControl>
     {historyAgent && <React.Suspense fallback={null}>
-      <ExternalSessionBrowser selection={historySelection} cwd={sourcePath} name={historyAgent.name}
+      <ExternalSessionBrowser selection={historySelection} cwd={sourcePath}
         open={historyOpen} onOpenChange={setHistoryOpen} onClosed={() => setHistoryAgentId(undefined)} />
     </React.Suspense>}
     </div>

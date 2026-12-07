@@ -23,6 +23,9 @@ import {
   type ExternalNativeHistoryPage,
   type ExternalNativeHistorySelection,
   type ExternalNativeSessionPage,
+  type ExternalNativeSessionScan,
+  type ExternalNativeAdoption,
+  type ProjectEntry,
   type ExternalTurn,
   type ExternalObservation,
   type ExternalObservationChange,
@@ -54,6 +57,7 @@ import type { createExternalSourceOwner } from './source.js';
 import type { ExternalAgentDeploymentPolicy } from '../deployment/policy.js';
 import type { SourceResourceOwner } from '@varin/protocol';
 import { ExternalConversationLifecycle } from './conversation-lifecycle.js';
+import { nativeSessionProject } from './native-session-projects.js';
 
 type Spawn = ReturnType<typeof createKernelProcessService>['spawn'];
 interface Live {
@@ -172,6 +176,13 @@ export class ExternalAgentsService {
     });
   }
   private maintenance?: () => void;
+  private nativeOrganization?: {
+    projects(): Promise<ProjectEntry[]>;
+    placement(principal: string | null, projectId: string, signal?: AbortSignal): Promise<import('@varin/application-client').ConversationOrganizationPlacement | undefined>;
+  };
+  bindNativeSessionOrganization(organization: NonNullable<ExternalAgentsService['nativeOrganization']>) {
+    this.nativeOrganization = organization;
+  }
   private cleanupWork: Promise<void> | undefined;
   private cleanupDirty = false;
   bindContentMaintenance(request: () => void) {
@@ -815,11 +826,13 @@ export class ExternalAgentsService {
     }
     throw new ExternalAgentError('native_reference_expired', 'Refresh the session list to get its current reference', 409);
   }
-  managedNativeSessions: NativeSessionReader = async (id, query, hostId, canRead, signal) => {
+  managedNativeSessions: NativeSessionReader = (...args) => this.readNativeProgram(...args);
+  private async readNativeProgram(id: string, query: NativeSessionQuery, hostId: string,
+    canRead: (cwd: string) => Promise<boolean>, signal?: AbortSignal, allowLocalStore = false) {
     const config = await this.configuration(id);
     const managed = await this.installer.inspect(config);
-    return this.programs.nativeSessions(config, query, hostId, canRead, signal, managed?.directory);
-  };
+    return this.programs.nativeSessions(config, query, hostId, canRead, signal, managed?.directory, allowLocalStore);
+  }
   private async queryNativeSessions(selection: ExternalNativeHistorySelection, query: NativeSessionQuery, signal?: AbortSignal) {
     if (selection.resourceOwner?.kind === 'managed_host') {
       if (!this.deps.managed) throw new ExternalAgentError('native_history_unsupported', 'Native session browsing is unavailable on this execution Host');
@@ -834,14 +847,14 @@ export class ExternalAgentsService {
     await this.deps.kernel.start();
     const hostId = this.deps.kernel.handshake?.hostId;
     if (!hostId) throw new Error('The native session Host identity is unavailable');
-    return this.managedNativeSessions(selection.configurationId, query, hostId, async () => true, signal);
+    return this.readNativeProgram(selection.configurationId, query, hostId, async () => true, signal, true);
   }
   private async projectNativeSessions(sessions: NativeSessionMetadata[], namespace: string, configurationId: string, principal: string | null, signal?: AbortSignal) {
     if (!sessions.length) return [];
-    const bound = await this.command<Record<string, string>>({ action: 'native_bindings', namespace, sessionIds: sessions.map(v => v.nativeId), principalId: principal }, signal);
+    const bound = await this.command<Record<string, { conversationId?: string; previouslyDeleted?: true }>>({ action: 'native_bindings', namespace, sessionIds: sessions.map(v => v.nativeId), principalId: principal }, signal);
     return sessions.map(({ nativeId, ...session }) => ({
       ...session, reference: this.nativeReference(namespace, configurationId, principal, nativeId, session.cwd),
-      ...(Object.hasOwn(bound, nativeId) ? { conversationId: bound[nativeId]! } : {}),
+      ...(Object.hasOwn(bound, nativeId) ? bound[nativeId] : {}),
     }));
   }
   async nativeSessions(input: ExternalNativeHistorySelection & { cwd?: string; search?: string; cursor?: string }, principal: string | null, signal?: AbortSignal): Promise<ExternalNativeSessionPage> {
@@ -849,6 +862,19 @@ export class ExternalAgentsService {
     const page = await this.queryNativeSessions(input, { action: 'list', ...filters }, signal);
     if (page.action !== 'list') throw new Error('Invalid native session list');
     return { nextCursor: page.nextCursor, sessions: await this.projectNativeSessions(page.sessions, page.namespace, configurationId, principal, signal) };
+  }
+  async scanNativeSessions(selection: ExternalNativeHistorySelection, principal: string | null, signal?: AbortSignal): Promise<ExternalNativeSessionScan> {
+    const page = await this.queryNativeSessions(selection, { action: 'list', scan: true }, signal);
+    if (page.action !== 'list') throw new Error('Invalid native session list');
+    const resumable = page.sessions.filter(session => session.canResume !== false);
+    const [sessions, projects] = await Promise.all([
+      this.projectNativeSessions(resumable, page.namespace, selection.configurationId, principal, signal),
+      this.nativeOrganization?.projects() ?? [],
+    ]);
+    return { unavailableCount: page.sessions.length - resumable.length, sessions: sessions.map(session => {
+      const project = nativeSessionProject(projects, session.cwd, selection.resourceOwner);
+      return project ? { ...session, project: { id: project.id, label: project.label || project.path } } : session;
+    }) };
   }
   private async readNativeSelection(input: ExternalNativeHistorySelection & { reference: string; cursor?: string }, principal: string | null, signal?: AbortSignal) {
     const selected = this.resolveNativeReference(input.reference, input.configurationId, principal);
@@ -871,28 +897,33 @@ export class ExternalAgentsService {
       throw new ExternalAgentError('native_rename_unconfirmed', 'Refresh the original Agent session to verify its title', 409);
     return (await this.projectNativeSessions([result.session], namespace, input.configurationId, principal))[0]!;
   }
-  async adoptNativeSession(input: ExternalNativeHistorySelection & { reference: string; key: string }, principal: string | null, signal?: AbortSignal) {
+  async adoptNativeSession(input: ExternalNativeHistorySelection & { reference: string; key: string; rejoinDeleted?: true }, principal: string | null, signal?: AbortSignal): Promise<ExternalNativeAdoption> {
     const history = await this.readNativeSelection(input, principal, signal);
     return this.bindNativeSession(input, history, principal, signal);
   }
-  private async bindNativeSession(input: ExternalNativeHistorySelection & { key: string }, history: Extract<import('./native-sessions.js').NativeSessionResult, { action: 'read' }>, principal: string | null, signal?: AbortSignal) {
+  private async bindNativeSession(input: ExternalNativeHistorySelection & { key: string; rejoinDeleted?: true }, history: Extract<import('./native-sessions.js').NativeSessionResult, { action: 'read' }>, principal: string | null, signal?: AbortSignal): Promise<ExternalNativeAdoption> {
     const { session, turns, namespace, nextCursor } = history;
     const config = await this.configuration(input.configurationId, input.resourceOwner);
     requireNativeSessionReader(config);
+    const id = `external:${createHash('sha256').update(JSON.stringify(['adopt', principal, input.key])).digest('hex')}`;
     const [existing] = await this.projectNativeSessions([session], namespace, config.id, principal, signal);
-    if (existing?.conversationId) return this.inspect(existing.conversationId, signal);
+    if (existing?.conversationId) return { ...await this.inspect(existing.conversationId, signal), adoptionStatus: existing.conversationId === id ? 'added' : 'existing' };
+    if (existing?.previouslyDeleted && !input.rejoinDeleted)
+      throw new ExternalAgentError('native_session_previously_deleted', 'Confirm adding this previously deleted session again', 409);
     if (session.canResume === false)
       throw new ExternalAgentError('resume_unsupported', 'This Agent lists its saved sessions but does not allow continuing them', 409);
     if (session.state === 'active') throw new ExternalAgentError('native_session_busy', 'Stop the original Agent execution before continuing this session', 409);
-    const id = `external:${createHash('sha256').update(JSON.stringify(['adopt', principal, input.key])).digest('hex')}`;
     const placement = await this.prepareNativeSessionSource(id, session.cwd, input.resourceOwner, signal);
+    const project = this.nativeOrganization && nativeSessionProject(await this.nativeOrganization.projects(), session.cwd, input.resourceOwner);
+    const organization = project && await this.nativeOrganization?.placement(principal, project.id, signal);
     const result = await this.command<ExternalConversation>({
       action: 'create', key: `adopt:${input.key}`, id, configurationId: config.id, profileId: config.profileId ?? config.id,
       harness: config.harness, cwd: session.cwd, ...placement, title: session.title, principalId: principal,
+      ...(organization ? { organization } : {}), ...(input.rejoinDeleted ? { rejoinDeleted: true } : {}),
       nativeHistory: { namespace, sessionId: session.nativeId, turns, nextCursor },
     }, signal);
     this.notify(result.id, true);
-    return result;
+    return { ...result, adoptionStatus: result.id === id ? 'added' : 'existing' };
   }
   async forkNativeSession(input: ExternalNativeHistorySelection & { key: string; reference: string; checkpoint?: string }, principal: string | null, signal?: AbortSignal) {
     const selected = this.resolveNativeReference(input.reference, input.configurationId, principal);

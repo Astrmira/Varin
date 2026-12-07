@@ -133,8 +133,9 @@ export function registerExternalAgentRoutes(
     'inspect-executor': ['id', 'resourceOwner'],
     list: [],
     'native-sessions': ['configurationId', 'resourceOwner', 'cwd', 'search', 'cursor'],
+    'scan-native-sessions': ['configurationId', 'resourceOwner'],
     'native-history': ['configurationId', 'resourceOwner', 'reference', 'cursor'],
-    'adopt-native-session': ['configurationId', 'resourceOwner', 'reference', 'key'],
+    'adopt-native-session': ['configurationId', 'resourceOwner', 'reference', 'key', 'rejoinDeleted'],
     'fork-native-session': ['configurationId', 'resourceOwner', 'reference', 'key', 'checkpoint'],
     'rename-native-session': ['configurationId', 'resourceOwner', 'reference', 'title'],
     'fork-conversation': ['id', 'turnId', 'key'],
@@ -219,6 +220,7 @@ export function registerExternalAgentRoutes(
             result = (await service.list(controller.signal)).filter(conversation => (conversation.principalId ?? null) === owner);
             break;
           case 'native-sessions':
+          case 'scan-native-sessions':
           case 'native-history':
           case 'rename-native-session':
           case 'fork-native-session':
@@ -228,7 +230,9 @@ export function registerExternalAgentRoutes(
             const placement = await resourceOwner();
             const selection = { configurationId: string(body.configurationId), ...(placement ? { resourceOwner: placement } : {}) };
             const cursor = body.cursor === undefined ? {} : { cursor: string(body.cursor) };
-            if (action === 'native-sessions') {
+            if (action === 'scan-native-sessions') {
+              result = await service.scanNativeSessions(selection, owner, controller.signal);
+            } else if (action === 'native-sessions') {
               result = await service.nativeSessions({
                 ...selection, ...cursor,
                 ...(body.cwd === undefined ? {} : { cwd: string(body.cwd) }),
@@ -241,7 +245,11 @@ export function registerExternalAgentRoutes(
               else if (action === 'fork-native-session') result = await service.forkNativeSession({
                 ...selected, key: string(body.key), ...(body.checkpoint === undefined ? {} : { checkpoint: string(body.checkpoint) }),
               }, owner, controller.signal);
-              else result = await service.adoptNativeSession({ ...selected, key: string(body.key) }, owner, controller.signal);
+              else {
+                if (body.rejoinDeleted !== undefined && body.rejoinDeleted !== true)
+                  throw new ExternalAgentError('invalid_request', 'Confirm adding the deleted session again');
+                result = await service.adoptNativeSession({ ...selected, key: string(body.key), ...(body.rejoinDeleted === true ? { rejoinDeleted: true } : {}) }, owner, controller.signal);
+              }
             }
             break;
           }

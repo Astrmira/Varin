@@ -1,251 +1,361 @@
 import React from 'react';
-import { createExternalAgentsHttpAPI, getRuntimeEndpointGeneration, type ExternalNativeHistorySelection, type ExternalNativeHistoryPage, type ExternalNativeSession, type ExternalNativeSessionPage } from '@varin/application-client';
+import { LegendList } from '@legendapp/list/react';
+import { createExternalAgentsHttpAPI, getRuntimeEndpointGeneration, projectPathKey, subscribeRuntimeEndpointChanged,
+  type ExternalNativeHistorySelection, type ExternalNativeHistoryPage, type ExternalNativeSession, type ThreadSourceTargets } from '@varin/application-client';
+import type { SourceResourceOwner } from '@varin/protocol';
 import { Dialog, DialogContent, DialogDescription, DialogTitle } from '@/components/ui/dialog';
 import { Button } from '@/components/ui/button';
 import { Input } from '@/components/ui/input';
+import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@/components/ui/select';
 import { Icon } from '@/components/icon/Icon';
 import { MarkdownRenderer } from '@/components/chat/MarkdownRenderer';
 import { useI18n } from '@/lib/i18n';
+import { RuntimeAPIContext } from '@/contexts/runtimeAPIContext';
 import { openExternalConversationFromNavigation } from '@/lib/agent-runtime/threadNavigation';
+import { useExternalAgentStore } from '@/stores/useExternalAgentStore';
+import { HarnessIcon } from './HarnessIcon';
 import { ExternalObservedContent } from './ExternalObservedContent';
 import { externalObservedText } from './externalObservedText';
+import { useExternalSessionScan, type ScannedAgent } from './useExternalSessionScan';
 
-export default function ExternalSessionBrowser({ selection, name, cwd, open, onOpenChange, onClosed }: {
-  selection: ExternalNativeHistorySelection;
-  name: string;
-  cwd?: string | undefined;
-  open: boolean;
-  onOpenChange(open: boolean): void;
-  onClosed?(): void;
+type Row = { agent: ScannedAgent; session: ExternalNativeSession };
+type Receipt = { row: Row; status: 'added' | 'existing' | 'failed'; error?: string };
+type ListEntry = { kind: 'directory'; key: string; cwd: string; project?: ExternalNativeSession['project'] }
+  | { kind: 'session'; key: string; row: Row };
+const deviceKey = (owner?: SourceResourceOwner) => owner?.kind === 'managed_host' ? JSON.stringify(owner) : 'local';
+const resumable = (session: ExternalNativeSession) => session.canResume !== false && session.state !== 'active';
+
+export default function ExternalSessionBrowser({ selection, resourceOwner, cwd, open, onOpenChange, onClosed }: {
+  selection?: ExternalNativeHistorySelection; resourceOwner?: SourceResourceOwner; cwd?: string;
+  open: boolean; onOpenChange(open: boolean): void; onClosed?(): void;
 }) {
   const { t } = useI18n();
+  const generation = React.useSyncExternalStore(subscribeRuntimeEndpointChanged, getRuntimeEndpointGeneration, getRuntimeEndpointGeneration);
   return <Dialog open={open} onOpenChange={onOpenChange} onOpenChangeComplete={value => { if (!value) onClosed?.(); }}>
-    <DialogContent className="max-w-2xl gap-3 overflow-hidden">
-      <DialogTitle>{t('external.history.title')}</DialogTitle>
-      <DialogDescription>{name}</DialogDescription>
-      <SessionBrowserBody selection={selection} cwd={cwd} open={open} close={() => onOpenChange(false)} />
+    <DialogContent className="max-h-[90dvh] max-w-3xl gap-3 overflow-y-auto">
+      <DialogTitle>{t('external.scan.title')}</DialogTitle>
+      <DialogDescription>{t('external.scan.description')}</DialogDescription>
+      <SessionDevice key={generation} generation={generation} owner={selection?.resourceOwner ?? resourceOwner}
+        preferred={selection?.configurationId} cwd={cwd} open={open} close={() => onOpenChange(false)} />
     </DialogContent>
   </Dialog>;
 }
 
-function SessionBrowserBody({ selection, cwd, open, close }: {
-  selection: ExternalNativeHistorySelection;
-  cwd?: string | undefined;
-  open: boolean;
-  close(): void;
+function SessionDevice({ generation, owner: initialOwner, preferred, cwd, open, close }: {
+  generation: number; owner?: SourceResourceOwner; preferred?: string; cwd?: string; open: boolean; close(): void;
 }) {
   const { t } = useI18n();
-  const generation = React.useRef(getRuntimeEndpointGeneration()).current;
+  const sources = React.useContext(RuntimeAPIContext)?.threads?.sources;
+  const [targets, setTargets] = React.useState<ThreadSourceTargets>();
+  const [owner, setOwner] = React.useState(initialOwner);
+  React.useEffect(() => {
+    if (!open || !sources) return;
+    const controller = new AbortController();
+    void sources.list(null, controller.signal).then(value => {
+      if (!controller.signal.aborted) setTargets(value);
+    }, () => {});
+    return () => controller.abort();
+  }, [open, sources]);
+  const remote = (targets?.targets ?? []).filter(target => target.resourceOwner.kind === 'managed_host');
+  const key = deviceKey(owner), initial = key === deviceKey(initialOwner);
+  const device = <Select value={key} onValueChange={value => {
+    setOwner(value === 'local' ? undefined : remote.find(target => deviceKey(target.resourceOwner) === value)?.resourceOwner ?? initialOwner);
+  }}>
+    <SelectTrigger className="w-full sm:w-44" aria-label={t('external.executionDevice')}><SelectValue /></SelectTrigger>
+    <SelectContent>
+      <SelectItem value="local">{t('external.currentDevice')}</SelectItem>
+      {owner?.kind === 'managed_host' && !remote.some(target => deviceKey(target.resourceOwner) === key) && <SelectItem value={key}>{owner.hostId}</SelectItem>}
+      {remote.map(target => <SelectItem key={deviceKey(target.resourceOwner)} value={deviceKey(target.resourceOwner)}>{target.label}</SelectItem>)}
+    </SelectContent>
+  </Select>;
+  return <SessionBrowserBody key={key} generation={generation} owner={owner} preferred={initial ? preferred : undefined}
+    cwd={initial ? cwd : undefined} device={device} open={open} close={close} />;
+}
+
+function SessionBrowserBody({ generation, owner, preferred, cwd, device, open, close }: {
+  generation: number; owner?: SourceResourceOwner; preferred?: string; cwd?: string; device: React.ReactNode; open: boolean; close(): void;
+}) {
+  const { t } = useI18n();
   const api = React.useMemo(() => createExternalAgentsHttpAPI(generation), [generation]);
+  const { agents, running, error: scanError, scan, cancel, updateSession } = useExternalSessionScan(api, generation, owner, preferred, open);
+  const [filter, setFilter] = React.useState(preferred ? `agent:${preferred}` : 'all');
   const [search, setSearch] = React.useState('');
+  const [age, setAge] = React.useState('all');
   const [directoryOnly, setDirectoryOnly] = React.useState(false);
-  const [query, setQuery] = React.useState('');
-  const [selected, setSelected] = React.useState<ExternalNativeSession>();
-  const [sessions, setSessions] = React.useState<ExternalNativeSessionPage>();
+  const [checked, setChecked] = React.useState<Set<string>>(new Set());
+  const [preview, setPreview] = React.useState<Row>();
   const [history, setHistory] = React.useState<ExternalNativeHistoryPage>();
+  const [renameDraft, setRenameDraft] = React.useState<string>();
   const [loading, setLoading] = React.useState(false);
   const [error, setError] = React.useState<string>();
-  const [renameDraft, setRenameDraft] = React.useState<string>();
-  const [revision, retry] = React.useReducer(value => value + 1, 0);
+  const [batch, setBatch] = React.useState(false);
+  const [receipts, setReceipts] = React.useState<Map<string, Receipt>>(new Map());
+  const [confirm, setConfirm] = React.useState<{ kind: 'batch' | 'continue'; rows: Row[] }>();
   const pending = React.useRef<AbortController | undefined>(undefined);
-  const adoptionKey = React.useRef<string | undefined>(undefined);
+  const adoptionKeys = React.useRef(new Map<string, string>());
   const copyKeys = React.useRef(new Map<string, string>());
   const rowFocus = React.useRef<HTMLButtonElement | undefined>(undefined);
   const historyViewport = React.useRef<HTMLDivElement>(null);
   const historyAnchor = React.useRef<{ top: number; height: number } | 'end' | undefined>(undefined);
+  const selectionState = React.useMemo(() => ({ checked, loading }), [checked, loading]);
+  const sameHost = () => generation === getRuntimeEndpointGeneration();
   React.useLayoutEffect(() => {
     const view = historyViewport.current, anchor = historyAnchor.current;
     if (!history || !view || anchor === undefined) return;
     historyAnchor.current = undefined;
     view.scrollTop = anchor === 'end' ? view.scrollHeight : anchor.top + view.scrollHeight - anchor.height;
   }, [history]);
-  const start = React.useCallback(() => {
-    pending.current?.abort();
+  React.useEffect(() => {
+    if (!open) pending.current?.abort();
+    return () => pending.current?.abort();
+  }, [open]);
+
+  const rows = React.useMemo(() => agents.flatMap(({ agent, result }) => result?.sessions.map(session => ({ agent, session })) ?? []), [agents]);
+  const chosen = rows.filter(row => checked.has(row.session.reference) && resumable(row.session) && !row.session.conversationId);
+  const entries = React.useMemo((): ListEntry[] => {
+    const query = search.trim().toLocaleLowerCase();
+    const earliest = age === 'all' ? undefined : Date.now() - Number(age) * 86400_000;
+    const groups = new Map<string, Row[]>();
+    for (const row of rows) {
+      const { session, agent } = row;
+      const folder = projectPathKey(session.cwd);
+      if (filter !== 'all' && filter !== `agent:${agent.id}` || directoryOnly && cwd && folder !== projectPathKey(cwd) ||
+          earliest !== undefined && (session.updatedAt ?? 0) < earliest ||
+          query && ![session.title, session.cwd, session.project?.label, agent.name].some(value => value?.toLocaleLowerCase().includes(query))) continue;
+      const siblings = groups.get(folder);
+      if (siblings) siblings.push(row); else groups.set(folder, [row]);
+    }
+    const recent = (left: Row, right: Row) => (right.session.updatedAt ?? 0) - (left.session.updatedAt ?? 0);
+    return [...groups].map(([key, values]) => ({ key, values: values.sort(recent) })).sort((a, b) => recent(a.values[0]!, b.values[0]!) || a.key.localeCompare(b.key))
+      .flatMap(({ key, values }) => [{ kind: 'directory' as const, key: `directory:${key}`, cwd: values[0]!.session.cwd, project: values[0]!.session.project },
+        ...values.map(row => ({ kind: 'session' as const, key: row.session.reference, row }))]);
+  }, [age, cwd, directoryOnly, filter, rows, search]);
+
+  const request = (row: Row) => ({ configurationId: row.agent.id, reference: row.session.reference, ...(owner ? { resourceOwner: owner } : {}) });
+  const operation = async (work: (signal: AbortSignal) => Promise<void>) => {
+    if (pending.current && !pending.current.signal.aborted || !sameHost()) return;
     const controller = new AbortController();
     pending.current = controller;
     setLoading(true); setError(undefined);
-    return controller;
-  }, []);
-  React.useEffect(() => () => pending.current?.abort(), []);
-
-  const loadList = React.useCallback((cursor?: string) => {
-    const controller = start();
-    if (!cursor) setSessions(undefined);
-    void api.nativeSessions({
-      ...selection, ...(cursor ? { cursor } : {}), ...(query ? { search: query } : {}),
-      ...(directoryOnly && cwd ? { cwd } : {}),
-    }, controller.signal).then(page => {
-      if (!controller.signal.aborted) setSessions(previous => ({ ...page, sessions: cursor && previous
-        ? [...new Map([...previous.sessions, ...page.sessions].map(item => [item.reference, item])).values()]
-        : page.sessions }));
-    }).catch(reason => {
-      if (!controller.signal.aborted) setError(reason instanceof Error ? reason.message : String(reason));
-    }).finally(() => {
-      if (!controller.signal.aborted) setLoading(false);
-    });
-    return controller;
-  }, [api, selection, start, query, cwd, directoryOnly]);
-  React.useEffect(() => {
-    if (!open) { pending.current?.abort(); return; }
-    const controller = loadList();
-    return () => controller.abort();
-  }, [loadList, revision, open]);
-
-  const loadHistory = (session: ExternalNativeSession, cursor?: string) => {
-    const controller = start();
-    if (!cursor) { setSelected(session); setHistory(undefined); adoptionKey.current = undefined; }
-    void api.nativeHistory({ ...selection, reference: session.reference, ...(cursor ? { cursor } : {}) }, controller.signal)
-      .then(page => {
-        if (!controller.signal.aborted) {
-          const view = historyViewport.current;
-          historyAnchor.current = cursor && view ? { top: view.scrollTop, height: view.scrollHeight } : 'end';
-          setHistory(previous => ({ ...page, turns: cursor && previous
-            ? [...new Map([...page.turns, ...previous.turns].map(turn => [turn.nativeId, turn])).values()]
-            : page.turns }));
-        }
-      }).catch(reason => {
-        if (!controller.signal.aborted) setError(reason instanceof Error ? reason.message : String(reason));
-      }).finally(() => { if (!controller.signal.aborted) setLoading(false); });
+    try { await work(controller.signal); }
+    catch (failure) { if (!controller.signal.aborted && sameHost()) setError(failure instanceof Error ? failure.message : String(failure)); }
+    finally { if (pending.current === controller) { pending.current = undefined; if (!controller.signal.aborted && sameHost()) setLoading(false); } }
   };
-  const continueSession = async (session: ExternalNativeSession) => {
-    const controller = start();
+  const showHistory = (row: Row, cursor?: string) => operation(async signal => {
+    if (!cursor) { setPreview(row); setHistory(undefined); }
+    const page = await api.nativeHistory({ ...request(row), ...(cursor ? { cursor } : {}) }, signal);
+    if (signal.aborted || !sameHost()) return;
+    updateSession(row.agent.id, row.session.reference, { ...page.session, reference: row.session.reference,
+      conversationId: page.session.conversationId, previouslyDeleted: page.session.previouslyDeleted });
+    const view = historyViewport.current;
+    historyAnchor.current = cursor && view ? { top: view.scrollTop, height: view.scrollHeight } : 'end';
+    setHistory(previous => ({ ...page, turns: cursor && previous
+      ? [...new Map([...page.turns, ...previous.turns].map(turn => [turn.nativeId, turn])).values()] : page.turns }));
+  });
+  const join = async (row: Row, signal: AbortSignal, rejoinDeleted: boolean) => {
+    if (row.session.conversationId) return { id: row.session.conversationId, status: 'existing' as const };
+    const ref = row.session.reference;
+    const key = adoptionKeys.current.get(ref) ?? crypto.randomUUID();
+    adoptionKeys.current.set(ref, key);
+    const result = await api.adoptNativeSession({ ...request(row), key, ...(rejoinDeleted && row.session.previouslyDeleted ? { rejoinDeleted: true } : {}) }, signal);
+    if (!signal.aborted && sameHost()) {
+      adoptionKeys.current.delete(ref);
+      updateSession(row.agent.id, ref, { conversationId: result.id, previouslyDeleted: undefined });
+    }
+    return { id: result.id, status: result.adoptionStatus };
+  };
+  const continueSession = (row: Row, rejoinDeleted = false) => operation(async signal => {
+    const { id } = await join(row, signal, rejoinDeleted);
+    if (!signal.aborted && sameHost()) { await openExternalConversationFromNavigation(id); close(); }
+  });
+  const addBatch = (selected: Row[], rejoinDeleted = false) => operation(async signal => {
+    setBatch(true);
     try {
-      const id = session.conversationId ?? (await api.adoptNativeSession({
-        ...selection, reference: session.reference, key: adoptionKey.current ??= crypto.randomUUID(),
-      }, controller.signal)).id;
-      if (!controller.signal.aborted && generation === getRuntimeEndpointGeneration()) {
-        await openExternalConversationFromNavigation(id);
-        close();
+      for (const row of selected) {
+        if (signal.aborted || !sameHost()) break;
+        const ref = row.session.reference;
+        let receipt: Receipt;
+        try { const result = await join(row, signal, rejoinDeleted); receipt = { row, status: result.status }; }
+        catch (failure) { receipt = { row, status: 'failed', error: failure instanceof Error ? failure.message : String(failure) }; }
+        if (signal.aborted || !sameHost()) break;
+        setReceipts(old => new Map(old).set(ref, receipt));
+        if (receipt.status !== 'failed') setChecked(old => { const next = new Set(old); next.delete(ref); return next; });
       }
-    } catch (reason) {
-      if (!controller.signal.aborted) setError(reason instanceof Error ? reason.message : String(reason));
-    } finally { if (!controller.signal.aborted) setLoading(false); }
+      if (!signal.aborted && sameHost()) void useExternalAgentStore.getState().refresh();
+    } finally { if (!signal.aborted && sameHost()) setBatch(false); }
+  });
+  const openOrConfirm = (row: Row) => {
+    if (!row.session.conversationId && row.session.previouslyDeleted) setConfirm({ kind: 'continue', rows: [row] });
+    else void continueSession(row);
   };
-  const copySession = async (session: ExternalNativeSession, checkpoint?: string) => {
-    const controller = start();
-    const operation = JSON.stringify([session.reference, checkpoint]);
-    const key = copyKeys.current.get(operation) ?? crypto.randomUUID();
-    copyKeys.current.set(operation, key);
-    try {
-      const result = await api.forkNativeSession({
-        ...selection, reference: session.reference, key, ...(checkpoint ? { checkpoint } : {}),
-      }, controller.signal);
-      copyKeys.current.delete(operation);
-      if (!controller.signal.aborted && generation === getRuntimeEndpointGeneration()) {
-        await openExternalConversationFromNavigation(result.id);
-        close();
-      }
-    } catch (reason) {
-      if (!controller.signal.aborted) setError(reason instanceof Error ? reason.message : String(reason));
-    } finally { if (!controller.signal.aborted) setLoading(false); }
-  };
-  const session = history?.session ?? selected;
-  const canCopy = Boolean((session?.fork || session?.forkAtTurn) && session.state !== 'active');
-  const rename = async (original: ExternalNativeSession, title: string) => {
-    const controller = start();
-    try {
-      const updated = await api.renameNativeSession({ ...selection, reference: original.reference, title }, controller.signal);
-      if (controller.signal.aborted) return;
-      setSelected(updated);
-      setHistory(current => current && { ...current, session: updated });
-      setSessions(current => current && { ...current, sessions: current.sessions.map(item =>
-        item.reference === original.reference ? updated : item) });
-      setRenameDraft(undefined);
-    } catch (reason) {
-      if (!controller.signal.aborted) setError(reason instanceof Error ? reason.message : String(reason));
-    } finally { if (!controller.signal.aborted) setLoading(false); }
-  };
+  const copySession = (row: Row, checkpoint?: string) => operation(async signal => {
+    const id = JSON.stringify([row.session.reference, checkpoint]);
+    const key = copyKeys.current.get(id) ?? crypto.randomUUID();
+    copyKeys.current.set(id, key);
+    const result = await api.forkNativeSession({ ...request(row), key, ...(checkpoint ? { checkpoint } : {}) }, signal);
+    copyKeys.current.delete(id);
+    if (!signal.aborted && sameHost()) { await openExternalConversationFromNavigation(result.id); close(); }
+  });
+  const rename = (row: Row, title: string) => operation(async signal => {
+    const session = await api.renameNativeSession({ ...request(row), title }, signal);
+    if (signal.aborted || !sameHost()) return;
+    updateSession(row.agent.id, row.session.reference, session);
+    setPreview({ agent: row.agent, session });
+    setHistory(current => current && { ...current, session });
+    setRenameDraft(undefined);
+  });
+  const session = preview && (rows.find(row => row.session.reference === preview.session.reference)?.session ?? history?.session ?? preview.session);
+  const viewed = preview && session ? { agent: preview.agent, session: { ...session,
+    ...(history?.session.forkAtTurn ? { forkAtTurn: true } : {}) } } : undefined;
+  const canCopy = viewed && (viewed.session.fork || viewed.session.forkAtTurn) && viewed.session.state !== 'active';
+
   return <>
-    <div hidden={Boolean(selected)} className="min-h-0">
-      <form className="mb-3 flex items-center gap-2" onSubmit={event => {
-        event.preventDefault();
-        const value = search.trim();
-        if (query === value) retry(); else setQuery(value);
-      }}>
-        <Input aria-label={t('external.history.search')} placeholder={t('external.history.search')} value={search} onChange={event => setSearch(event.target.value)} />
-        <Button type="submit" variant="outline" size="sm" aria-label={t('external.history.search')}><Icon name="search" className="size-4" /></Button>
-      </form>
-      {cwd && <label className="mb-2 flex items-center gap-2 typography-meta text-muted-foreground">
-        <input type="checkbox" checked={directoryOnly} onChange={event => setDirectoryOnly(event.target.checked)} />{t('external.history.projectOnly')}
-      </label>}
-      <div className="max-h-[min(52dvh,28rem)] overflow-y-auto">
-        {sessions?.sessions.map(item => <button key={item.reference} type="button" disabled={loading}
-          className="flex w-full min-w-0 items-center gap-2 rounded-lg px-3 py-2 text-left hover:bg-interactive-hover focus-visible:bg-interactive-hover"
-          onClick={event => {
-            rowFocus.current = event.currentTarget;
-            loadHistory(item);
-          }}>
-          <Icon name="chat-4" className="size-4 shrink-0 text-muted-foreground" />
-          <span className="min-w-0 flex-1">
-            <span className="block truncate typography-label">{item.title}</span>
-            <span className="block truncate typography-meta text-muted-foreground" title={item.cwd}>{item.cwd}</span>
-          </span>
-          {item.updatedAt !== undefined && <time className="shrink-0 typography-meta text-muted-foreground"
-            dateTime={new Date(item.updatedAt).toISOString()}>{new Date(item.updatedAt).toLocaleDateString()}</time>}
-        </button>)}
-        {sessions?.nextCursor && <Button variant="ghost" size="sm" disabled={loading} onClick={() => loadList(sessions.nextCursor)}>{t('external.history.more')}</Button>}
-        {sessions && !sessions.sessions.length && <p className="p-3 typography-meta text-muted-foreground">{t('external.history.empty')}</p>}
+    <section hidden={Boolean(viewed)} className="min-w-0 space-y-3">
+      <div className="flex flex-wrap gap-2">
+        {device}
+        <Select value={filter} onValueChange={setFilter}>
+          <SelectTrigger className="min-w-32" aria-label={t('external.scan.agent')}><SelectValue /></SelectTrigger>
+          <SelectContent><SelectItem value="all">{t('external.scan.allAgents')}</SelectItem>
+            {preferred && !agents.some(row => row.agent.id === preferred) && <SelectItem value={`agent:${preferred}`}>{t('external.scan.agent')}</SelectItem>}
+            {agents.map(row => <SelectItem key={row.agent.id} value={`agent:${row.agent.id}`}>{row.agent.name}</SelectItem>)}</SelectContent>
+        </Select>
+        <Select value={age} onValueChange={setAge}>
+          <SelectTrigger className="min-w-28" aria-label={t('external.scan.time')}><SelectValue /></SelectTrigger>
+          <SelectContent><SelectItem value="all">{t('external.scan.allDates')}</SelectItem><SelectItem value="7">{t('external.scan.week')}</SelectItem><SelectItem value="30">{t('external.scan.month')}</SelectItem></SelectContent>
+        </Select>
+        <Button variant="outline" size="sm" className="ml-auto" disabled={loading} onClick={running ? cancel : () => void scan()}>
+          {t(running ? 'external.scan.cancel' : 'external.scan.rescan')}
+        </Button>
+        <Input className="min-w-40 flex-1 basis-full" aria-label={t('external.history.search')} placeholder={t('external.history.search')} value={search} onChange={event => setSearch(event.target.value)} />
       </div>
-    </div>
-    {selected && session && <section className="flex min-h-0 flex-col gap-2">
+      {cwd && <label className="flex items-center gap-2 typography-meta text-muted-foreground"><input type="checkbox" checked={directoryOnly}
+        onChange={event => setDirectoryOnly(event.target.checked)} />{t('external.history.projectOnly')}</label>}
+      {running && agents.length === 0 && <p role="status" className="typography-meta">{t('common.loading')}</p>}
+      {!!agents.length && <ul aria-label={t('external.scan.progress')} className="flex max-h-28 flex-wrap gap-x-3 gap-y-1 overflow-y-auto typography-meta text-muted-foreground">
+        {agents.map(row => <li key={row.agent.id} className="flex min-w-0 flex-wrap items-center gap-1">
+          <HarnessIcon configurationId={row.agent.id} harness={row.agent.harness} profileId={row.agent.profileId} className="size-4 shrink-0" />
+          <span>{row.agent.name} · {row.status === 'done' ? row.result?.sessions.length : t(`external.scan.${row.status}`)}</span>
+          {!!row.result?.unavailableCount && <span>{t('external.scan.unavailableCount', { count: row.result.unavailableCount })}</span>}
+          {row.error && <span className="min-w-0 break-words text-destructive">{row.error}</span>}
+        </li>)}
+      </ul>}
+      {scanError && <p role="alert" className="typography-meta text-destructive">{scanError}</p>}
+      {entries.length > 0 ? <LegendList className="h-[min(43dvh,28rem)] min-h-24" data={entries} extraData={selectionState} keyExtractor={item => item.key} estimatedItemSize={53}
+        renderItem={({ item }) => item.kind === 'directory' ? <div className="border-b border-border/50 px-2 pb-1 pt-3 typography-meta">
+          {item.project && <span className="mr-2 font-medium text-foreground">{item.project.label}</span>}
+          <span className="break-all text-muted-foreground" title={item.cwd}>{item.cwd}</span>
+        </div> : <SessionRow row={item.row} checked={checked.has(item.key)} disabled={loading}
+          onChecked={value => setChecked(old => { const next = new Set(old); if (value) next.add(item.key); else next.delete(item.key); return next; })}
+          onPreview={button => { rowFocus.current = button; void showHistory(item.row); }} onOpen={() => openOrConfirm(item.row)} />} />
+        : !running && !scanError && <p className="p-3 typography-meta text-muted-foreground">{t('external.history.empty')}</p>}
+      <div className="flex items-center justify-between gap-2">
+        <span className="typography-meta text-muted-foreground">{t('external.scan.selected', { count: chosen.length })}</span>
+        <Button size="sm" disabled={!chosen.length || loading || running} onClick={() => {
+          if (chosen.some(row => row.session.previouslyDeleted)) setConfirm({ kind: 'batch', rows: chosen });
+          else void addBatch(chosen);
+        }}>{t(batch ? 'external.scan.adding' : 'external.scan.addSelected')}</Button>
+      </div>
+      {!!receipts.size && <ul aria-label={t('external.scan.results')} className="max-h-28 space-y-1 overflow-y-auto rounded-lg border border-border/60 p-2 typography-meta">
+        {[...receipts.entries()].map(([key, receipt]) => <li key={key} className={receipt.error ? 'break-words text-destructive' : 'break-words text-muted-foreground'}>
+          {receipt.row.session.title} · {t(`external.scan.result.${receipt.status}`)}{receipt.error && ` · ${receipt.error}`}
+        </li>)}
+      </ul>}
+    </section>
+    {viewed && <section className="flex min-h-0 flex-col gap-2">
       <div className="flex min-w-0 items-center gap-2">
         <Button variant="ghost" size="sm" onClick={() => {
-          pending.current?.abort(); setSelected(undefined); setHistory(undefined); setRenameDraft(undefined); setLoading(false); setError(undefined);
+          pending.current?.abort(); pending.current = undefined;
+          setPreview(undefined); setHistory(undefined); setRenameDraft(undefined); setLoading(false); setError(undefined);
           requestAnimationFrame(() => rowFocus.current?.focus());
-        }}>
-          {t('external.history.back')}
-        </Button>
-        <span className="flex-1 truncate typography-label" title={session.title}>{session.title}</span>
-        {session.rename && renameDraft === undefined && <Button size="sm" variant="ghost" disabled={loading}
-          onClick={() => setRenameDraft(session.title)}>{t('external.history.rename')}</Button>}
+        }}>{t('external.history.back')}</Button>
+        <span className="flex-1 truncate typography-label" title={viewed.session.title}>{viewed.session.title}</span>
+        {viewed.session.rename && renameDraft === undefined && <Button size="sm" variant="ghost" disabled={loading}
+          onClick={() => setRenameDraft(viewed.session.title)}>{t('external.history.rename')}</Button>}
       </div>
       {renameDraft !== undefined && <form className="flex min-w-0 items-center gap-2" onSubmit={event => {
-          event.preventDefault();
-          if (!loading && renameDraft.trim()) void rename(session, renameDraft);
-        }}>
-          <Input autoFocus className="min-w-0 flex-1" aria-label={t('external.history.rename')} value={renameDraft}
-            onChange={event => setRenameDraft(event.target.value)} disabled={loading} />
-          <Button type="submit" size="sm" disabled={loading || !renameDraft.trim()}>{t('external.save')}</Button>
-          <Button type="button" size="sm" variant="ghost" disabled={loading}
-            onClick={() => { setRenameDraft(undefined); setError(undefined); }}>{t('external.manage.cancel')}</Button>
+        event.preventDefault(); if (!loading && renameDraft.trim()) void rename(viewed, renameDraft);
+      }}>
+        <Input autoFocus className="min-w-0 flex-1" aria-label={t('external.history.rename')} value={renameDraft}
+          onChange={event => setRenameDraft(event.target.value)} disabled={loading} />
+        <Button type="submit" size="sm" disabled={loading || !renameDraft.trim()}>{t('external.save')}</Button>
+        <Button type="button" size="sm" variant="ghost" disabled={loading} onClick={() => { setRenameDraft(undefined); setError(undefined); }}>{t('external.manage.cancel')}</Button>
       </form>}
       <div ref={historyViewport} className="max-h-[min(50dvh,26rem)] space-y-3 overflow-y-auto rounded-lg border border-border/60 p-3">
-        {history?.nextCursor && <Button size="sm" variant="ghost" disabled={loading} onClick={() => loadHistory(session, history.nextCursor)}>{t('external.history.older')}</Button>}
+        {history?.nextCursor && <Button size="sm" variant="ghost" disabled={loading} onClick={() => void showHistory(viewed, history.nextCursor)}>{t('external.history.older')}</Button>}
         {history?.turns.map(turn => <div key={turn.nativeId} className="space-y-2">
           {turn.items.map(item => {
-          const key = JSON.stringify([turn.nativeId, item.id]);
-          if (item.kind === 'tool') return <div key={key} className="space-y-1">
-            <p className="typography-meta text-muted-foreground">{item.tool?.name}</p>
-            <ExternalObservedContent blocks={item.blocks} />
-          </div>;
-          if (item.kind === 'reasoning') return null;
-          return (item.text || item.images?.length || item.blocks?.length) ? <div key={key} className={item.kind === 'user' ? 'whitespace-pre-wrap rounded-lg bg-muted px-3 py-2' : ''}>
-            {item.kind === 'user' ? externalObservedText(item) :
-              <MarkdownRenderer content={externalObservedText(item)} messageId={key} variant="assistant" />}
-            <ExternalObservedContent blocks={item.blocks} />
-            {item.images?.map((image, index) => <img key={index} loading="lazy" alt="" className="mt-1 max-h-40 max-w-full rounded object-contain"
-              src={`data:${image.mimeType};base64,${image.data}`} />)}
-          </div> : null;
-        })}
-          {canCopy && turn.forkCheckpoint &&
-            <Button size="sm" variant="ghost" disabled={loading} onClick={() => void copySession(session, turn.forkCheckpoint)}>
-              {t('external.history.forkHere')}
-            </Button>}
+            const key = JSON.stringify([turn.nativeId, item.id]);
+            if (item.kind === 'tool') return <div key={key} className="space-y-1">
+              <p className="typography-meta text-muted-foreground">{item.tool?.name}</p><ExternalObservedContent blocks={item.blocks} />
+            </div>;
+            if (item.kind === 'reasoning' || !(item.text || item.images?.length || item.blocks?.length)) return null;
+            return <div key={key} className={item.kind === 'user' ? 'whitespace-pre-wrap rounded-lg bg-muted px-3 py-2' : ''}>
+              {item.kind === 'user' ? externalObservedText(item) : <MarkdownRenderer content={externalObservedText(item)} messageId={key} variant="assistant" />}
+              <ExternalObservedContent blocks={item.blocks} />
+              {item.images?.map((image, index) => <img key={index} loading="lazy" alt="" className="mt-1 max-h-40 max-w-full rounded object-contain"
+                src={`data:${image.mimeType};base64,${image.data}`} />)}
+            </div>;
+          })}
+          {canCopy && turn.forkCheckpoint && <Button size="sm" variant="ghost" disabled={loading}
+            onClick={() => void copySession(viewed, turn.forkCheckpoint)}>{t('external.history.forkHere')}</Button>}
         </div>)}
         {history && !history.turns.length && <p className="typography-meta text-muted-foreground">
-          {t(session.historyAvailable === false ? 'external.history.previewUnavailable' : 'external.history.noMessages')}
+          {t(viewed.session.historyAvailable === false ? 'external.history.previewUnavailable' : 'external.history.noMessages')}
         </p>}
       </div>
-      {session.state === 'active' && !session.conversationId && <p className="typography-meta text-muted-foreground">{t('external.history.busy')}</p>}
-      <div className="flex justify-end gap-2">
-        {canCopy && <Button size="sm" variant="outline" disabled={loading || !history}
-          onClick={() => void copySession(session)}>{t('external.history.fork')}</Button>}
-        <Button size="sm" disabled={loading || (!session.conversationId && (!history || session.state === 'active' || session.canResume === false))}
-          onClick={() => void continueSession(session)}>{t('external.history.continue')}</Button>
+      {viewed.session.state === 'active' && !viewed.session.conversationId && <p className="typography-meta text-muted-foreground">{t('external.history.busy')}</p>}
+      <div className="flex flex-wrap justify-end gap-2">
+        {canCopy && <Button size="sm" variant="outline" disabled={loading || !history} onClick={() => void copySession(viewed)}>{t('external.history.fork')}</Button>}
+        <Button size="sm" disabled={loading || (!viewed.session.conversationId && (!history || !resumable(viewed.session)))}
+          onClick={() => openOrConfirm(viewed)}>{t(viewed.session.conversationId ? 'external.scan.open' : 'external.history.continue')}</Button>
       </div>
     </section>}
-    {loading && <p role="status" className="typography-meta text-muted-foreground">{t('common.loading')}</p>}
-    {error && <p role="alert" className="break-words typography-meta text-destructive">{error} <button type="button" className="underline"
-      onClick={() => selected ? loadHistory(selected) : retry()}>{t('common.retry')}</button></p>}
+    {loading && !batch && <p role="status" className="typography-meta text-muted-foreground">{t('common.loading')}</p>}
+    {error && <p role="alert" className="break-words typography-meta text-destructive">{error}</p>}
+    <Dialog open={Boolean(confirm)} onOpenChange={value => { if (!value) setConfirm(undefined); }}>
+      <DialogContent className="max-w-sm" showCloseButton={false}>
+        <DialogTitle>{t('external.scan.rejoinTitle')}</DialogTitle>
+        <DialogDescription>{t('external.scan.rejoinDetails', { count: confirm?.rows.filter(row => row.session.previouslyDeleted).length ?? 0 })}</DialogDescription>
+        <div className="flex flex-wrap justify-end gap-2">
+          <Button variant="outline" onClick={() => setConfirm(undefined)}>{t('external.manage.cancel')}</Button>
+          <Button onClick={() => {
+            if (!confirm) return;
+            setConfirm(undefined);
+            if (confirm.kind === 'batch') void addBatch(confirm.rows, true);
+            else if (confirm.rows[0]) void continueSession(confirm.rows[0], true);
+          }}>{t('external.scan.rejoin')}</Button>
+        </div>
+      </DialogContent>
+    </Dialog>
   </>;
+}
+
+function SessionRow({ row, checked, disabled, onChecked, onPreview, onOpen }: {
+  row: Row; checked: boolean; disabled: boolean; onChecked(value: boolean): void; onPreview(button: HTMLButtonElement): void; onOpen(): void;
+}) {
+  const { t } = useI18n();
+  const { agent, session } = row;
+  const joined = Boolean(session.conversationId);
+  const status = session.state === 'active' ? 'active' : joined ? 'joined' : session.previouslyDeleted ? 'deleted' : 'new';
+  return <div className="flex min-w-0 items-center gap-2 rounded-lg px-2 hover:bg-interactive-hover">
+    <label className="-ml-1 flex shrink-0 items-center p-1.5">
+      <input type="checkbox" className="size-4 accent-primary" aria-label={t('external.scan.selectSession', { title: session.title })}
+        checked={checked && !joined && resumable(session)} disabled={disabled || joined || !resumable(session)}
+        onChange={event => onChecked(event.target.checked)} />
+    </label>
+    <button type="button" disabled={disabled} className="flex min-w-0 flex-1 items-center gap-2 rounded-lg py-2 text-left"
+      onClick={event => joined ? onOpen() : onPreview(event.currentTarget)}>
+      <HarnessIcon configurationId={agent.id} harness={agent.harness} profileId={agent.profileId} className="size-5 shrink-0" />
+      <span className="min-w-0 flex-1">
+        <span className="block truncate typography-label" title={session.title}>{session.title}</span>
+        <span className="block truncate typography-meta text-muted-foreground" title={session.cwd}>{agent.name} · {session.cwd}</span>
+      </span>
+      <span className="shrink-0 text-right typography-meta text-muted-foreground">
+        <span className="block">{t(`external.scan.state.${status}`)}</span>
+        {session.updatedAt !== undefined && <time dateTime={new Date(session.updatedAt).toISOString()}>{new Date(session.updatedAt).toLocaleDateString()}</time>}
+      </span>
+    </button>
+    {joined && <Button variant="ghost" size="icon" className="size-7 shrink-0" disabled={disabled} aria-label={t('external.scan.preview')}
+      title={t('external.scan.preview')} onClick={event => onPreview(event.currentTarget)}><Icon name="file-list-2" className="size-4" /></Button>}
+  </div>;
 }

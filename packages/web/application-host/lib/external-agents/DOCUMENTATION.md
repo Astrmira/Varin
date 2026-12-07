@@ -10,6 +10,7 @@ Bridges external coding-agent CLIs and harnesses (Codex, Claude Code, Pi RPC, an
 | [`adapter.ts`](adapter.ts), [`transport.ts`](transport.ts), [`context-usage.ts`](context-usage.ts), [`interaction-form.ts`](interaction-form.ts) | Common `HarnessConnection` contract, JSON-RPC/process transport, protocol context-usage tracking, and structured interaction forms |
 | [`codex.ts`](codex.ts), [`claude.ts`](claude.ts), [`claude-bridge.ts`](claude-bridge.ts), [`claude-worker.ts`](claude-worker.ts), [`claude-content.ts`](claude-content.ts) | Dedicated Codex and Claude Code SDK/worker adapters |
 | [`native-sessions.ts`](native-sessions.ts), [`codex-history.ts`](codex-history.ts), [`claude-history.ts`](claude-history.ts), [`pi-history.ts`](pi-history.ts), [`acp-history.ts`](acp-history.ts) | Original session identity, directory and transcript reads, native checkpoints, and history item projection |
+| [`native-session-projects.ts`](native-session-projects.ts), [`opencode-session-directory.ts`](opencode-session-directory.ts) | Device-scoped project placement and the verified local OpenCode SQLite directory reader |
 | [`conversation-export.ts`](conversation-export.ts) | Original conversation export with explicit history boundaries and optional attachment bytes |
 | [`pi.ts`](pi.ts), [`pi-content.ts`](pi-content.ts), [`pi-version.ts`](pi-version.ts) | Pi >=1.5 delta-only RPC adapter and version gate |
 | [`acp.ts`](acp.ts), [`acp-content.ts`](acp-content.ts), [`acp-files.ts`](acp-files.ts), [`acp-interactions.ts`](acp-interactions.ts), [`acp-options.ts`](acp-options.ts), [`hermes-gateway.ts`](hermes-gateway.ts) | Generic ACP protocol adapter, native-owner file bridge, permission/form interactions, and Hermes gateway bridge |
@@ -30,6 +31,19 @@ Bridges external coding-agent CLIs and harnesses (Codex, Claude Code, Pi RPC, an
   references scoped to the principal, configuration and native store. Catalog
   inserts the binding and first page together. Older pages commit both content
   and cursor, and a recovered native turn keeps its original product identity.
+- **Native session scanning**. The user selects a device and scans one Agent at
+  a time. A scan drains the original directory cursor within a single reader
+  lifetime. Managed reads keep the target Host's directory checks. The local
+  OpenCode 1.18.9 index was verified against ACP `session/list` and
+  `session/load` using the stored ID and directory. Pi scan results use the
+  same installed RPC version requirement as continuation.
+- **Adoption and deletion**. The coordinator uses the most specific registered
+  project folder on the original execution device for new entries. Each item
+  commits its first history page and placement with its own request key.
+  Catalog prefers a published binding and otherwise checks a retained deletion
+  marker for the same principal, native namespace, and session ID. It also
+  enforces explicit rejoining in the creation transaction. The original
+  deleted entry keeps its product identity.
 - **Pending inputs**: Catalog 104 moves original and edited input content into
   `external_inputs`. Queue edits use the same transaction boundary as taking
   work from the queue. The input key continues to identify the original

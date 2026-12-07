@@ -66,6 +66,28 @@ it.each([true, false])('discovers authorized ACP sessions with optional replay (
   expect(f.sent.some(value => value.method === 'session/prompt')).toBe(false);
 });
 
+it('drains all scan pages on one ACP connection without loading sessions or widening directory access', async () => {
+  const f = fixture({
+    init: { protocolVersion: 1, agentCapabilities: { sessionCapabilities: { list: {}, resume: {} } } },
+    handle(message, reply) {
+      if (message.method !== 'session/list') return false;
+      const session = (id: string) => ({ sessionId: id, cwd: '/workspace' });
+      if (record(message.params).cursor === 'more') {
+        reply(message, { sessions: [session('first'), session('second'),
+          { ...session('foreign'), additionalDirectories: ['/foreign'] }] });
+      } else {
+        reply(message, { sessions: [session('first')], nextCursor: 'more' });
+      }
+      return true;
+    },
+  });
+  const result = await queryAcpSessions(f.peer, 'test-store', { action: 'list', scan: true }, async cwd => cwd === '/workspace');
+  expect(result).toMatchObject({ action: 'list', sessions: [
+    { nativeId: 'first', canResume: true }, { nativeId: 'second', canResume: true },
+  ] });
+  expect(f.sent.map(message => message.method)).toEqual(['initialize', 'session/list', 'session/list']);
+});
+
 it('copies an ACP session only through its advertised native copy and keeps its independent identity', async () => {
   let copied = false;
   const f = fixture({

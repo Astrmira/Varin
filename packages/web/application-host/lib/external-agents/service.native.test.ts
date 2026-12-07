@@ -6,6 +6,8 @@ import { createNativeProcessTestHarness } from '../process/native-process.test-h
 import { createIsolatedTerminalSessionApi } from '../terminal/isolated-session-api.test-helper.js';
 import { ExternalAgentsService } from './service.js';
 import type { KernelManagedProcess } from '../kernel/process-service.js';
+import { AgentRuntimeClient } from '../kernel/agent-runtime-client.js';
+import { ConversationOrganizationService } from '../conversation-organization/service.js';
 
 const cleanups: Array<() => Promise<void>> = [];
 afterEach(async () => {
@@ -47,7 +49,11 @@ createInterface({ input: process.stdin }).on('line', line => {
   const titles = new URL('./native-titles.json', import.meta.url);
   const names = existsSync(titles) ? JSON.parse(readFileSync(titles, 'utf8')) : {};
   const stored = id => ({id, cwd, name: names[id] ?? 'Stored Codex session', status: {type: 'idle'}});
-  if (m.method === 'thread/list') reply(m.id, {data:[stored('stored-thread')]});
+  if (m.method === 'thread/list') {
+    if (existsSync(new URL('./hold-native-list', import.meta.url))) {
+      writeFileSync(new URL('./native-list-started', import.meta.url), '');
+    } else reply(m.id, {data:[stored('stored-thread')]});
+  }
   if (m.method === 'thread/read') reply(m.id, {thread:stored(m.params.threadId)});
   if (m.method === 'thread/name/set') {
     names[m.params.threadId] = m.params.name;
@@ -275,6 +281,67 @@ it('refreshes a reopened bound conversation from native history without connecti
       expect(processes.every(process => process.exitConfirmed)).toBe(true);
     }, { timeout: 15_000 });
   } finally { stop(); }
+});
+
+it('scans, adopts into the matching project, and requires confirmation for a deleted native binding', async () => {
+  const { service, directory, native, processes } = await fixture();
+  const projects = [{ id: 'parent', path: path.dirname(directory) }, { id: 'exact', path: directory, label: 'Original project' }];
+  const runtime = new AgentRuntimeClient(native.client);
+  const unused = async (): Promise<never> => { throw new Error('Unexpected thread write'); };
+  const organization = new ConversationOrganizationService({
+    runtime, external: service, threads: { update: unused, delete: unused }, readSettings: async () => ({ projects }),
+  });
+  service.bindNativeSessionOrganization({
+    projects: async () => projects,
+    placement: async (principal, projectId, signal) => {
+      const { containers } = await organization.read(principal, { limit: 1 }, signal);
+      const project = containers.find(value => value.projectId === projectId);
+      return project && { containerId: project.id };
+    },
+  });
+  const selection = { configurationId: 'fixture' }, principal = 'user';
+  const scan = () => service.scanNativeSessions(selection, principal);
+  const initial = await scan();
+  expect(initial.sessions).toHaveLength(1);
+  const session = initial.sessions[0]!;
+  expect(session).toMatchObject({ title: 'Stored Codex session', project: { id: 'exact', label: 'Original project' } });
+  const request = { ...selection, reference: session.reference, key: 'scan-first' };
+  const original = await service.adoptNativeSession(request, principal);
+  expect(original).toMatchObject({ title: session.title, adoptionStatus: 'added' });
+  expect((await service.read(original.id)).connected).toBe(false);
+  const snapshot = await organization.read(principal);
+  const project = snapshot.containers.find(item => item.projectId === 'exact');
+  expect(project).toBeDefined();
+  expect(snapshot.conversations.find(item => item.conversation.id === original.id)?.position.containerId).toBe(project!.id);
+  expect((await scan()).sessions[0]).toMatchObject({ conversationId: original.id });
+  await expect(service.adoptNativeSession({ ...request, key: 'duplicate-key' }, principal))
+    .resolves.toMatchObject({ id: original.id, adoptionStatus: 'existing' });
+
+  await service.update(original.id, original.revision, { deleted: true });
+  expect((await scan()).sessions[0]).toMatchObject({ previouslyDeleted: true });
+  expect((await service.scanNativeSessions(selection, 'other-user')).sessions[0]).not.toHaveProperty('previouslyDeleted');
+  const requestAgain = { ...request, key: 'scan-again' };
+  await expect(service.adoptNativeSession(requestAgain, principal)).rejects.toMatchObject({ code: 'native_session_previously_deleted' });
+  const rejoined = await service.adoptNativeSession({ ...requestAgain, rejoinDeleted: true }, principal);
+  expect(rejoined.id).not.toBe(original.id);
+  expect((await scan()).sessions[0]).toMatchObject({ conversationId: rejoined.id });
+  expect(processes.every(process => process.exitConfirmed)).toBe(true);
+});
+
+it('closes the temporary native directory process when a scan is cancelled', async () => {
+  const { service, directory, processes } = await fixture();
+  await writeFile(path.join(directory, 'hold-native-list'), '');
+  const controller = new AbortController();
+  const scan = service.scanNativeSessions({ configurationId: 'fixture' }, null, controller.signal);
+  const rejected = expect(scan).rejects.toThrow();
+  try {
+    await vi.waitFor(() => readFile(path.join(directory, 'native-list-started')), { timeout: 10_000 });
+  } finally {
+    controller.abort();
+  }
+  await rejected;
+  expect(processes).toHaveLength(1);
+  expect(processes[0]?.exitConfirmed).toBe(true);
 });
 
 it('settles explicit native compaction and goal controls without appending a user prompt', async () => {

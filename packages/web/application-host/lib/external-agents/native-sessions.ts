@@ -6,7 +6,7 @@ import { ExternalAgentError, type ExternalAgentConfiguration, type ExternalItem,
 import { record, text } from './transport.js';
 
 export const NATIVE_SESSION_READERS = ['codex', 'claude', 'pi', 'acp'] as const;
-export type NativeSessionMetadata = Omit<ExternalNativeSession, 'reference' | 'conversationId'> & { nativeId: string };
+export type NativeSessionMetadata = Omit<ExternalNativeSession, 'reference' | 'conversationId' | 'previouslyDeleted' | 'project'> & { nativeId: string };
 export interface NativeTerminalSession {
   configurationId: string;
   harness: 'codex' | 'claude';
@@ -14,7 +14,7 @@ export interface NativeTerminalSession {
   namespace: string;
 }
 export type NativeSessionQuery =
-  | { action: 'list'; cwd?: string; search?: string; cursor?: string }
+  | { action: 'list'; cwd?: string; search?: string; cursor?: string; scan?: true }
   | { action: 'describe'; nativeId: string; namespace: string }
   | { action: 'read'; nativeId: string; namespace: string; cursor?: string; cwd?: string }
   | { action: 'rename'; nativeId: string; namespace: string; title: string }
@@ -28,6 +28,28 @@ export type NativeSessionReader = (
   configurationId: string, query: NativeSessionQuery, hostId: string,
   canRead: (cwd: string) => Promise<boolean>, signal?: AbortSignal,
 ) => Promise<NativeSessionResult>;
+
+type ListQuery = Extract<NativeSessionQuery, { action: 'list' }>;
+type ListResult = Extract<NativeSessionResult, { action: 'list' }>;
+/** A scan drains one native directory through its existing reader and process lifetime. */
+export async function scanNativeSessionPages(query: ListQuery, read: (page: ListQuery) => Promise<NativeSessionResult>, signal?: AbortSignal): Promise<ListResult> {
+  const { scan: _scan, ...filters } = query;
+  const sessions = new Map<string, NativeSessionMetadata>();
+  const seen = new Set<string>();
+  let cursor = filters.cursor, namespace: string | undefined;
+  do {
+    signal?.throwIfAborted();
+    const page = await read({ ...filters, ...(cursor ? { cursor } : {}) });
+    if (page.action !== 'list' || namespace !== undefined && page.namespace !== namespace)
+      throw new Error('The native session directory changed during the scan');
+    namespace = page.namespace;
+    for (const session of page.sessions) sessions.set(session.nativeId, session);
+    cursor = page.nextCursor;
+    if (cursor && seen.has(cursor)) throw new Error('The Agent repeated its session page cursor');
+    if (cursor) seen.add(cursor);
+  } while (cursor);
+  return { action: 'list', namespace: namespace!, sessions: [...sessions.values()] };
+}
 
 export function requireNativeSessionReader(config: ExternalAgentConfiguration) {
   if (!config.enabled) throw new ExternalAgentError('agent_disabled', 'Enable this external Agent before browsing its sessions');
