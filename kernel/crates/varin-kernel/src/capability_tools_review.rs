@@ -209,14 +209,19 @@ impl ModelProvider for Provider {
                 Content::ToolCall { call }
             }
             2 if self.mode.starts_with("direct_") => {
+                let rejected = request.view.history.iter().find_map(|item| match &item.content {
+                    Content::ToolResult { result } if result.call_id == "invoke" => Some(&result.completion),
+                    _ => None,
+                });
+                assert!(matches!(rejected, Some(ToolCompletion::NotDispatched { error: Some(error), .. })
+                    if error.code == "tool_not_declared" && error.message.contains("tool_invoke")), "{rejected:?}");
                 assert!(request.view.history.iter().any(|item| matches!(&item.content,
-                    Content::Text { text } if text.starts_with("The response you gave at this point was not accepted")
-                        && text.contains(r#"tool_invoke({"name": "fixture_effect""#))));
+                    Content::ToolCall { call } if call.call_id == "invoke" && call.name == "fixture_effect")));
                 Content::ToolCall { call: ToolCall {
                     call_id: "invoke-again".into(),
-                    name: "fixture_effect".into(),
-                    schema_version: "original".into(),
-                    arguments: json!({"mode": "success"}),
+                    name: disclosure::INVOKE.into(),
+                    schema_version: "1".into(),
+                    arguments: json!({"name":"fixture_effect","arguments":{"mode":"success"}}),
                 } }
             }
             _ => Content::Text {
@@ -400,19 +405,17 @@ fn disclosure_invocation_uses_original_permissions_versions_receipts_and_output(
         let report = engine.run(input, CancellationToken::default()).unwrap();
         assert_eq!(
             target.calls.load(Ordering::SeqCst),
-            usize::from(matches!(mode, "success" | "unknown" | "not_dispatched")),
+            usize::from(mode.starts_with("direct_") || matches!(mode, "success" | "unknown" | "not_dispatched")),
             "{mode}: {:?}",
             report.history
         );
         if mode.starts_with("direct_") {
-            assert_eq!(report.state, RunState::Failed);
-            let failure = db.lock().unwrap().run_failure(&run_id).unwrap().unwrap();
-            assert_eq!(failure.code, "tool_not_declared");
-            assert_eq!(failure.tool_name.as_deref(), Some("fixture_effect"));
-            assert!(failure.message.contains("tool_invoke"));
+            assert_eq!(report.state, RunState::Completed, "{mode}: {:?}", report.history);
+            assert!(report.history.iter().any(|item| matches!(&item.content, Content::ToolResult { result }
+                if result.call_id == "invoke-again" && matches!(result.completion, ToolCompletion::Result { outcome: Outcome::Succeeded, .. }))));
             drop(engine); drop(target); drop(db);
             let reopened = Catalog::open(&root).unwrap();
-            assert_eq!(reopened.run_failure(&run_id).unwrap().unwrap(), failure);
+            assert_eq!(reopened.run(&run_id).unwrap().state, RunState::Completed);
             drop(reopened);
             std::fs::remove_dir_all(root).unwrap();
             continue;

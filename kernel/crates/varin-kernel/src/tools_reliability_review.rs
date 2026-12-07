@@ -1206,11 +1206,19 @@ fn path_edits_preserve_other_changes_and_require_unique_current_text() {
 
 #[test]
 fn model_file_references_keep_observed_format_conflicts_and_replayable_pages() {
+    use crate::test_fixtures::input_admission::InputAdmission;
     let mut f = Fixture::new();
     let path = f.root.join("work/observed.txt");
     let original = [vec![0xff,0xfe], "first\r\nsecond\r\n".encode_utf16().flat_map(u16::to_le_bytes).collect()].concat();
     fs::write(&path,&original).unwrap();
-    let catalog = Arc::new(Mutex::new(varin_runtime::Catalog::open(f.root.join("catalog")).unwrap()));
+    let mut db = varin_runtime::Catalog::open(f.root.join("catalog")).unwrap();
+    db.create_thread("thread", "branch").unwrap();
+    let run = db.submit(&varin_runtime::SubmitInput {
+        key: "observe".into(), thread_id: "thread".into(), branch_id: "branch".into(),
+        expected_head: None, input: json!("Observe the file"), configuration: json!({}),
+    }).unwrap().run_id;
+    let catalog = Arc::new(Mutex::new(db));
+    f.next_run(&run, &[""]);
     f.executor.resources.reference_catalog = Some(catalog.clone());
     let ToolCompletion::Result {content:first,..} = f.call("file_read",json!({"path":"observed.txt","length":16})) else {panic!("file read")};
     let visible = first.model_data.as_ref().unwrap();
@@ -1221,6 +1229,7 @@ fn model_file_references_keep_observed_format_conflicts_and_replayable_pages() {
     assert_eq!(first.data["content"]["format"]["encoding"],"utf-16le");
     assert_eq!(first.data["content"]["format"]["bom"],true);
     let mut other=Fixture::new();
+    other.next_run(&run, &[""]);
     fs::write(other.root.join("work/observed.txt"),&original).unwrap();
     other.executor.resources.reference_catalog=Some(catalog.clone());
     let ToolCompletion::Result {content:independent,..}=other.call("file_read",json!({"path":"observed.txt","length":16})) else {panic!("independent source read")};

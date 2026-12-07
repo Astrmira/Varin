@@ -3,6 +3,7 @@ use super::*;
 
 fn schemas(legacy: bool) -> Vec<ToolSchema> {
     let mut current = crate::collaboration::schemas(Vec::new());
+    *current.iter_mut().find(|tool| tool.name == "dispatch").unwrap() = crate::collaboration::frozen_dispatch_v12();
     current.sort_by(|a,b| a.name.cmp(&b.name));
     if !legacy { return current; }
     // Verbatim declarations from main f81c03c87d31972146b3da01dd8dbcd700b9469c.

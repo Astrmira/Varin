@@ -388,7 +388,7 @@ it('reads same-named files in one request and writes through the original locati
 it('copies with two saved location references on the next turn and rejects their use in another conversation', async () => {
   let step = 0;
   let locations: { name: string; location: string }[] = [];
-  let device: string, destination: string;
+  let device: string;
   const f = await fixture((body, response) => {
     const selected = (name: string) => locations.find(row => row.name === name)!.location;
     const copy = (filename: string, target = selected('Transfer destination')) => ({ from: { location: selected('Transfer source'), path: 'payload.txt' },
@@ -437,7 +437,7 @@ it('copies with two saved location references on the next turn and rejects their
     }
   });
   const local = { kind: 'local' as const };
-  destination = path.join(f.root, 'transfer-destination');
+  const destination = path.join(f.root, 'transfer-destination');
   await fs.mkdir(destination);
   const payload = 'Original bytes remain at the source.\n';
   await fs.writeFile(path.join(f.workspace, 'payload.txt'), payload);

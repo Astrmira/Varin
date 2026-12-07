@@ -428,8 +428,8 @@ export class AgentRuntimeClient {
           signal,
         );
       if (child) {
-        // Original leases still enforce revocation. A frozen child does not subscribe to
-        // later routing candidates or turn them into additional admitted capabilities.
+        // Observe the original leases without accepting any new routing candidates.
+        if (fixed) scope.start(async (_key, retained) => { retained?.lease.release(); });
         return initial;
       }
       scope.start(async (key, retained, revoked) => {

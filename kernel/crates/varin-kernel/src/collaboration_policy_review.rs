@@ -79,7 +79,8 @@ impl AgentPolicy for Sequence {
                 call: ToolCall {
                     call_id: id.into(),
                     name: name.into(),
-                    schema_version: schemas(Vec::new()).into_iter().find(|schema|schema.name==name).unwrap().version,
+                    schema_version: if name == "dispatch" { frozen_dispatch_v12().version }
+                        else { schemas(Vec::new()).into_iter().find(|schema|schema.name==name).unwrap().version },
                     arguments,
                 },
             }],
@@ -340,7 +341,8 @@ fn run_sequence(cancel_before_park: bool, pause_before_observation: bool) {
     catalog.create_thread("parent", "main").unwrap();
     let kinds = BTreeSet::from([ToolKind::FileRead]);
     let read = KernelToolExecutor::selected_schemas(&kinds).remove(0);
-    let tools = schemas(vec![read]);
+    let mut tools = schemas(vec![read]);
+    *tools.iter_mut().find(|tool| tool.name == "dispatch").unwrap() = frozen_dispatch_v12();
     let sequence = Arc::new(Sequence {
         decisions: AtomicUsize::new(0),
         cancel_before_park,
@@ -447,12 +449,12 @@ grant_id: "parent".into(),
     };
     let retained = crate::host_tool_review::ChildRetentionOwner::new(EPOCH);
     let directory = Arc::new(
-        varin_runtime::composition::tools::ToolDirectory::assemble(declarations(
+        varin_runtime::composition::tools::ToolDirectory::assemble(crate::run_assembly::bind_frozen_dispatch_v12(declarations(
             db.clone(),
             Some(binding.clone()),
             resources.clone(),
             retained.bridge.clone(),
-        ))
+        )))
         .unwrap(),
     );
     let (accepted_tx, accepted_rx) = mpsc::channel();
@@ -622,12 +624,12 @@ grant_id: "parent".into(),
             catalog: db.clone(),
         });
         let directory = Arc::new(
-            varin_runtime::composition::tools::ToolDirectory::assemble(declarations(
+            varin_runtime::composition::tools::ToolDirectory::assemble(crate::run_assembly::bind_frozen_dispatch_v12(declarations(
                 db.clone(),
                 Some(binding),
                 resources,
                 crate::host_tools::ToolBridge::new(std::sync::mpsc::sync_channel(1).0.into()),
-            ))
+            )))
             .unwrap(),
         );
         let hooks = Arc::new(Hooks {

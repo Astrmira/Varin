@@ -4,6 +4,21 @@ use std::sync::Arc;
 use varin_runtime::composition::tools::ToolDeclaration;
 use varin_runtime::execution::*;
 
+#[cfg(test)]
+pub(crate) fn bind_frozen_dispatch_v12(declarations: Vec<ToolDeclaration>) -> Vec<ToolDeclaration> {
+    let admitted: Vec<_> = declarations
+        .iter()
+        .map(|tool| {
+            if tool.schema.name == varin_runtime::catalog::collaboration::DISPATCH_TOOL {
+                crate::collaboration::frozen_dispatch_v12()
+            } else {
+                tool.schema.clone()
+            }
+        })
+        .collect();
+    retain(declarations, &admitted)
+}
+
 pub(super) fn retain(
     declarations: Vec<ToolDeclaration>,
     admitted: &[ToolSchema],

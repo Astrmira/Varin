@@ -65,11 +65,13 @@ mod tests {
         .unwrap();
         let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
         loop {
-            let view = execute(
-                runtime.clone(),
+            let mut reader = runtime.catalog().lock().unwrap().read_view().unwrap();
+            let view = super::super::catalog_reads::read_snapshot(
+                &mut reader,
+                &Arc::downgrade(&runtime),
                 "runtime.model_text.read",
                 json!({"requestId":"model-text:original"}),
-                &cancelled,
+                &Arc::new(AtomicBool::new(false)),
             )
             .unwrap();
             if view["inference"]["phase"] == "terminal" {

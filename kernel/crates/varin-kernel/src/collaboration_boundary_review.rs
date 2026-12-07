@@ -20,10 +20,7 @@ fn dispatch(storage: &mut Storage, method: &str, params: Value) -> Value {
 fn boundary(revoke_before: bool, policy: bool) {
     let kinds = BTreeSet::from([ToolKind::FileRead]);
     let read = KernelToolExecutor::selected_schemas(&kinds).remove(0);
-    let schema = crate::collaboration::schemas(vec![])
-        .into_iter()
-        .find(|s| s.name == "dispatch")
-        .unwrap();
+    let schema = crate::collaboration::frozen_dispatch_v12();
     let f = if policy {
         let mut fixture = fixture::Fixture::new_policy_parent_with_schemas(0, read, schema.clone());
         fixture.context = fixture.admit_policy_call(ToolCall {
@@ -125,14 +122,14 @@ grant_id: "parent".into(),
     };
     let retained = crate::host_tool_review::ChildRetentionOwner::new(EPOCH);
     let directory = Arc::new(
-        varin_runtime::composition::tools::ToolDirectory::assemble(
+        varin_runtime::composition::tools::ToolDirectory::assemble(crate::run_assembly::bind_frozen_dispatch_v12(
             crate::collaboration::declarations(
                 db.clone(),
                 Some(binding),
                 resources,
                 retained.bridge.clone(),
             ),
-        )
+        ))
         .unwrap(),
     );
     let call = ToolCall {

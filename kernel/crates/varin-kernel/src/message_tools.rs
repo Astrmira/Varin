@@ -96,10 +96,14 @@ impl MessageTools {
         let preparation=db.prepare_tool_message(context,call.clone(),schema,input).map_err(error)?;
         let identity=preparation.identity().clone();
         let reference=db.message_reference(&identity.message_id,&identity.message_id).map_err(error)?;
-        db.retain_model_reference(&reference,&context.run_id).map_err(error)?;
+        db.expose_model_reference(&reference,&context.run_id).map_err(error)?;
         let sender=db.agent_identity(&identity.sender_thread_id).map_err(error)?;
         let recipient=db.agent_identity(&identity.target_thread_id).map_err(error)?;
-        let reply=identity.reply_to.as_deref().map(|id|db.message_reference(id,&identity.message_id).map_err(error)).transpose()?;
+        let reply=identity.reply_to.as_deref().map(|id| {
+            let reference = db.message_reference(id, &identity.message_id).map_err(error)?;
+            db.expose_model_reference(&reference, &context.run_id).map_err(error)?;
+            Ok::<_, ExecutionError>(reference)
+        }).transpose()?;
         let mut display=json!({"ref":reference,
             "sender":format!("{} [{}]",sender["name"].as_str().unwrap_or("Agent"),sender["agentId"].as_str().unwrap_or("")),
             "recipient":format!("{} [{}]",recipient["name"].as_str().unwrap_or("Agent"),recipient["agentId"].as_str().unwrap_or("")),

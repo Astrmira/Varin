@@ -556,7 +556,6 @@ fn product_bot_entry_admission_original_history_knowledge_tools_and_actual_model
                 },
                 "runtime.history.page" => { let p: HistoryPageParams = serde_json::from_value(params)?; let read = owner.lock().unwrap().capture_history_page(&p.branch_id).map_err(domain)?; Ok(serde_json::to_value(read.load(p.head_id.as_deref(), p.before_id.as_deref(), p.limit as u32, &||false).map_err(domain)?)?) },
                 "runtime.bot.history.read" => { let p: BotHistoryReadParams = serde_json::from_value(params)?; let read = owner.lock().unwrap().capture_bot_history(&p.bot_id,&p.thread_id,&p.branch_id,&p.head_id,&p.item_id).map_err(domain)?; Ok(serde_json::to_value(read.load(&||false).map_err(domain)?)?) },
-                "runtime.child.execution.for_run" => child_commands::execute(runtime.clone(), crate::tools::KernelResourceClient::new(|_|Err(KernelError::Operation("No source in this Bot entry".into())), |_|Ok(()), Default::default()), method, params, &AtomicBool::new(false)),
                 "runtime.model.inspect" => Ok(serde_json::to_value(owner.lock().unwrap().model_selections(params["runId"].as_str().unwrap()).map_err(domain)?)?),
                 "runtime.launch.inspect" => { let read = owner.lock().unwrap().capture_launch(params["runId"].as_str().unwrap()).map_err(domain)?; Ok(serde_json::to_value(read.map(|read|read.load()).transpose().map_err(domain)?)?) },
                 "runtime.memory.reconcile" | "runtime.plan.reconcile" => {
@@ -580,7 +579,12 @@ fn product_bot_entry_admission_original_history_knowledge_tools_and_actual_model
                     std::thread::spawn(move || { finished.send(handle.wait()).unwrap(); });
                     Ok(json!({"runId":run_id,"epoch":run.epoch}))
                 },
-                method if method.starts_with("runtime.") => dispatch(&mut owner.lock().unwrap(), method, params),
+                method if KERNEL_READ_METHODS.contains(&method) => {
+                    let mut reader = owner.lock().unwrap().read_view().map_err(domain)?;
+                    super::catalog_reads::read_snapshot(&mut reader, &Arc::downgrade(&runtime), method, params, &Arc::new(AtomicBool::new(false)))
+                },
+                method if method.starts_with("runtime.") => dispatch(&mut owner.lock().unwrap(), method, params)
+                    .map_err(|error| KernelError::Operation(format!("{method}: {error}"))),
                 _ => Err(KernelError::Protocol("fixture storage dispatch".into())),
             } })()).filter(|_| method.starts_with("runtime."))
         }, |_,_|true);

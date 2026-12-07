@@ -141,7 +141,6 @@ export function createOfficeRenderer(options: { spawn: ManagedSpawn; temporaryRo
     },
     async environment() {
       const require = createRequire(import.meta.url);
-      const scriptModule = (name: string) => remapAsarUnpackedPath(require.resolve(name));
       const command = await executable();
       const installed = await windowsEngines();
       const preference = await options.preferredEngine?.() ?? 'auto';
@@ -153,8 +152,8 @@ export function createOfficeRenderer(options: { spawn: ManagedSpawn; temporaryRo
         formats: { docx: { read: true, create: true, editText: true, preserveOtherParts: true },
           xlsx: { read: true, create: true, editCells: true, preserveOtherParts: true, recalculate: allowsRecalculation(preference, command, installed) },
           pptx: { read: true, create: true, editTextAndGeometry: true, preserveOtherParts: true } },
-        javascript: { modules: { docx: scriptModule('docx'), exceljs: scriptModule('exceljs'),
-          pptxgenjs: scriptModule('pptxgenjs'), 'adm-zip': scriptModule('adm-zip') },
+        javascript: { modules: { docx: remapAsarUnpackedPath(require.resolve('docx')), exceljs: remapAsarUnpackedPath(require.resolve('exceljs')),
+          pptxgenjs: remapAsarUnpackedPath(require.resolve('pptxgenjs')), 'adm-zip': remapAsarUnpackedPath(require.resolve('adm-zip')) },
           usage: 'These are reusable module entry paths on this Host. In a JavaScript environment on this Host, load them with createRequire from node:module. File source and process permissions still belong to the selected task.' },
         rendering: engines.length ? { available: true, engine: engines[0]!.name }
           : { available: false, reason: 'Install an Office engine on this Host to convert, render and recalculate files.' },

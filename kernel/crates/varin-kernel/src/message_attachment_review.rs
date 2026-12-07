@@ -33,14 +33,11 @@ impl Fixture {
         } else {
             schema()
         };
-        let dispatch_schema = crate::collaboration::schemas(vec![])
-            .into_iter()
-            .find(|schema| schema.name == "dispatch")
-            .unwrap();
+        let dispatch_schema = crate::collaboration::frozen_dispatch_v12();
         let mut f = dispatch::Fixture::new_parent_custom(
             0,
             read_schema,
-            dispatch_schema,
+            dispatch_schema.clone(),
             false,
             false,
             false,
@@ -57,13 +54,7 @@ impl Fixture {
                 launch.source = None;
             },
         );
-        f.launch.tools.push(
-            crate::collaboration::schemas(vec![])
-                .into_iter()
-                .chain(crate::family_tools::schemas())
-                .find(|schema| schema.name == "dispatch")
-                .unwrap(),
-        );
+        f.launch.tools.push(dispatch_schema.clone());
         let selected =
             f.db.capture_child_dispatch_invocation(&f.context)
                 .unwrap()
@@ -126,6 +117,8 @@ impl Fixture {
         assert!(boundary.resource_checkpoint_id.is_some());
         let selected_schema = if name == "send" {
             schema()
+        } else if name == "dispatch" {
+            dispatch_schema
         } else {
             crate::collaboration::schemas(vec![])
                 .into_iter()
@@ -627,7 +620,7 @@ fn dispatch_publishes_complete_attachment_before_child_creation_and_replay_does_
     let host = crate::host_tools::ToolBridge::new(tx.into());
     host.initialize("message-attachments");
     let directory = Arc::new(
-        varin_runtime::composition::tools::ToolDirectory::assemble(
+        varin_runtime::composition::tools::ToolDirectory::assemble(crate::run_assembly::bind_frozen_dispatch_v12(
             crate::collaboration::declarations_with_attachments(
                 f.catalog.clone(),
                 None,
@@ -639,7 +632,7 @@ fn dispatch_publishes_complete_attachment_before_child_creation_and_replay_does_
                 host.clone(),
                 f.bridge.clone(),
             ),
-        )
+        ))
         .unwrap(),
     );
     let read = f
@@ -730,7 +723,7 @@ fn dispatch_infers_image_requirement_from_original_file_and_does_not_start_nonvi
     let host = crate::host_tools::ToolBridge::new(tx.into());
     host.initialize("message-attachments");
     let directory = Arc::new(
-        varin_runtime::composition::tools::ToolDirectory::assemble(
+        varin_runtime::composition::tools::ToolDirectory::assemble(crate::run_assembly::bind_frozen_dispatch_v12(
             crate::collaboration::declarations_with_attachments(
                 f.catalog.clone(),
                 None,
@@ -742,7 +735,7 @@ fn dispatch_infers_image_requirement_from_original_file_and_does_not_start_nonvi
                 host,
                 f.bridge.clone(),
             ),
-        )
+        ))
         .unwrap(),
     );
     let read = f

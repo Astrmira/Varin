@@ -30,10 +30,7 @@ fn bot_plan_fixture() -> Fixture {
     let mut f = dispatch::Fixture::new_parent_scoped(
         0,
         crate::plan::schema(),
-        crate::collaboration::schemas(Vec::new())
-            .into_iter()
-            .find(|tool| tool.name == "dispatch")
-            .unwrap(),
+        crate::collaboration::frozen_dispatch_v12(),
         false,
         false,
         false,

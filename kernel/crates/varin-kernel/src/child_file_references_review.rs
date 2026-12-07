@@ -44,7 +44,7 @@ fn file_child(mut schemas: Vec<ToolSchema>, root: &std::path::Path) -> (Fixture,
     let native = schemas.clone();
     let parent_source = source.clone();
     let mut parent = dispatch::Fixture::new_parent_custom(0, read,
-        crate::collaboration::schemas(Vec::new()).into_iter().find(|schema| schema.name == "dispatch").unwrap(),
+        crate::collaboration::frozen_dispatch_v12(),
         false, false, false, move |input, launch| {
             input.work_mode = Some(ChildWorkMode::Shared);
             input.tools = Some(native.iter().map(|schema| schema.name.clone()).collect());

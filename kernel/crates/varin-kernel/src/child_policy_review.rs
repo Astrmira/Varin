@@ -114,7 +114,7 @@ impl Fixture {
     ) -> Self {
         let declarations = crate::child_capabilities::schemas();
         let descriptors = crate::child_capabilities::descriptors();
-        let native: Vec<_> = declarations
+        let mut native: Vec<_> = declarations
             .into_iter()
             .filter(|tool| {
                 descriptors.iter().any(|descriptor| {
@@ -124,11 +124,8 @@ impl Fixture {
                 })
             })
             .collect();
-        let dispatch_schema = native
-            .iter()
-            .find(|tool| tool.name == "dispatch")
-            .unwrap()
-            .clone();
+        let dispatch_schema = crate::collaboration::frozen_dispatch_v12();
+        *native.iter_mut().find(|tool| tool.name == "dispatch").unwrap() = dispatch_schema.clone();
         let memory = native
             .iter()
             .find(|tool| tool.name == "memory")
@@ -167,7 +164,7 @@ impl Fixture {
         let bridge = crate::host_tools::ToolBridge::new(output.into());
         bridge.initialize(EPOCH);
         let directory = Arc::new(
-            varin_runtime::composition::tools::ToolDirectory::assemble(
+            varin_runtime::composition::tools::ToolDirectory::assemble(crate::run_assembly::bind_frozen_dispatch_v12(
                 crate::collaboration::declarations(
                     catalog.clone(),
                     None,
@@ -182,7 +179,7 @@ impl Fixture {
                     ),
                     bridge.clone(),
                 ),
-            )
+            ))
             .unwrap(),
         );
         let frozen = FrozenToolContext { tool_output_visible_bytes: None, execution_environment: None, direct_tools: None,

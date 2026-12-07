@@ -2569,6 +2569,15 @@ fn native_file_followup(
     assert!(catalog.commit(run, epoch, &ExecutionRecord::ToolSettled {
         context, completion: changed, executor_stopped: true,
     }).is_err(), "direct settlement cannot replace the frozen original projection");
+    catalog.commit(run, epoch, &ExecutionRecord::ToolBatchCommitted {
+        request_id: "native-file-request".into(),
+        results: vec![ToolResult {
+            request_id: "native-file-request".into(),
+            call_id: call.call_id,
+            completion: receipt.completion.clone(),
+        }],
+    })?;
+    catalog.commit(run, epoch, &ExecutionRecord::StateChanged { state: RunState::Completed, waiting_on: None })?;
     Ok(serde_json::to_value(receipt.completion)?)
 }
 
