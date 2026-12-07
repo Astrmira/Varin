@@ -213,7 +213,7 @@ export function registerThreadRoutes(app: Express, adapter: ThreadAdapter, requi
     'context/history': ['runtime', 'threadId', 'branchId', 'runId', 'headId', 'beforeId'],
     'history/file': ['runtime', 'threadId', 'branchId', 'itemId', 'path'],
     'context/publish': ['runtime', 'threadId', 'branchId', 'runId'], 'context/cancel': ['runtime', 'threadId', 'branchId', 'runId'], 'context/resume': ['runtime', 'threadId', 'branchId', 'runId'],
-    'messages/send': ['runtime', 'threadId', 'branchId', 'request'],
+    'messages/send': ['runtime', 'threadId', 'branchId', 'externalSourceId', 'request'],
     'messages/control': ['runtime', 'threadId', 'branchId', 'request'],
     'messages/list': ['runtime', 'threadId', 'branchId', 'request'],
     'messages/feed': ['runtime', 'threadId', 'branchId', 'request'],
@@ -461,14 +461,17 @@ export function registerThreadRoutes(app: Express, adapter: ThreadAdapter, requi
     if (Object.keys(request).some(key => !['key', 'targetThreadId', 'targetBranchId', 'replyTo', 'kind', 'text', 'attachments', 'afterCurrent', 'contentReferences', 'contentReferenceOccurrences', 'attachmentImageReferences'].includes(key))) throw new Error('Invalid message field');
     if (request.afterCurrent !== undefined && typeof request.afterCurrent !== 'boolean') throw new Error('Invalid message timing');
     if ((request.kind !== 'inform' && request.kind !== 'request') || typeof request.text !== 'string') throw new Error('Invalid message content');
-    return adapter.sendMessage(identity(body), { key: text(request.key), kind: request.kind, text: request.text,
+    const target = identity(body);
+    const input: Parameters<ThreadAdapter['sendMessage']>[1] = { key: text(request.key), kind: request.kind, text: request.text,
       ...parseContentReferenceInput(request as ContentReferenceInput, request.text),
       ...(request.attachmentImageReferences === undefined ? {} : { attachmentImageReferences: parseAttachmentImageReferences(request.attachmentImageReferences)! }),
       ...(request.afterCurrent === undefined ? {} : { afterCurrent: request.afterCurrent as boolean }),
       ...(request.attachments === undefined ? {} : { attachments: parseAttachmentSelections(request.attachments)! }),
       ...(request.targetThreadId === undefined ? {} : { targetThreadId: text(request.targetThreadId) }),
       ...(request.targetBranchId === undefined ? {} : { targetBranchId: text(request.targetBranchId) }),
-      ...(request.replyTo === undefined ? {} : { replyTo: text(request.replyTo) }) }, signal);
+      ...(request.replyTo === undefined ? {} : { replyTo: text(request.replyTo) }) };
+    return body.externalSourceId === undefined ? adapter.sendMessage(target, input, signal)
+      : adapter.sendFromExternal(text(body.externalSourceId), target, input, signal);
   });
   post('messages/control', 'write', (body, signal) => {
     const request = object(body.request);

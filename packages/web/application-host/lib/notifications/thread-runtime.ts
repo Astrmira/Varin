@@ -56,7 +56,7 @@ export function createThreadNotificationRuntime(options: {
   const lifetime = new AbortController();
   const notification = async (event: RuntimeEvent): Promise<void> => {
     if (event.kind === 'external.changed') {
-      const data = event.data as { conversationId?: string; notice?: { turnId?: string; kind?: NotificationEvent } };
+      const data = event.data as { conversationId?: string; notice?: { turnId?: string; kind?: NotificationEvent; title?: string } };
       const notice = data?.notice;
       if (!data?.conversationId || !notice?.turnId || !notice.kind) return;
       const bodies = {
@@ -69,7 +69,7 @@ export function createThreadNotificationRuntime(options: {
       lifetime.signal.throwIfAborted();
       await options.send({ externalConversationId: data.conversationId, turnId: notice.turnId,
         kind: notice.kind === 'permission' || notice.kind === 'question' ? 'attention' : notice.kind,
-        title: 'Varin', body: bodies[notice.kind], tag: `external:${notice.turnId}:${event.cursor}` }, notice.kind);
+        title: notice.title || 'Varin', body: bodies[notice.kind], tag: `external:${notice.turnId}:${event.cursor}` }, notice.kind);
       return;
     }
     let run: Run;

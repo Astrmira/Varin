@@ -1,5 +1,5 @@
 import path from 'node:path';
-import { ExternalAgentError, presentExternalTool, type ExternalContentBlock, type ExternalItem, type ExternalNativeActivity, type ExternalNativeHistoryTurn } from '@varin/application-client';
+import { ExternalAgentError, type ExternalContentBlock, type ExternalItem, type ExternalNativeActivity, type ExternalNativeHistoryTurn } from '@varin/application-client';
 import { HarnessProtocolError, clientInfo, record, text, type HarnessTransport, type RecordValue } from './transport.js';
 import type { NativeSessionMetadata, NativeSessionQuery, NativeSessionResult } from './native-sessions.js';
 
@@ -131,7 +131,7 @@ export function codexObservedItem(raw: RecordValue, complete: boolean, previous?
   if (activity.length) blocks.push({ kind: 'activity', entries: activity });
   const { changes, ...metadata } = raw;
   const structured = Array.isArray(changes) && blocks.length > 0 && blocks.length === changes.length;
-  return presentExternalTool<HistoryItem>({
+  return {
     id, kind: 'tool', text: '', complete,
     ...(blocks.length ? { blocks } : {}),
     tool: {
@@ -141,7 +141,7 @@ export function codexObservedItem(raw: RecordValue, complete: boolean, previous?
       command: text(raw.command) || undefined,
       status: raw.status === 'failed' || raw.status === 'declined' ? 'failed' : complete ? 'completed' : 'running',
     },
-  });
+  };
 }
 
 function milliseconds(value: unknown) {

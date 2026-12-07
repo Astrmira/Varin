@@ -35,3 +35,23 @@ export interface ThreadDispatchReceipt {
   acceptedCursor: number;
   acceptedAtMs: number;
 }
+
+export interface ExternalUserDispatchCatalog extends Pick<ThreadDispatchCatalog, 'models' | 'projects'> {
+  directory: string | null;
+  executors: Array<{ id: string; name: string }>;
+}
+export interface ExternalUserDispatchInput {
+  conversationId: string;
+  key: string;
+  purpose: 'handoff' | 'assist';
+  text: string;
+  name?: string;
+  destination: { kind: 'thread'; model: string; thinking?: string } | { kind: 'external'; configurationId: string };
+  projectId: string | null;
+  workMode: ThreadDispatchInput['workMode'];
+  itemIds?: string[];
+  attachments?: string[];
+}
+export type ExternalUserDispatchReceipt =
+  | { kind: 'thread'; identity: ThreadIdentity; runId: string }
+  | { kind: 'external'; id: string; turnId: string };

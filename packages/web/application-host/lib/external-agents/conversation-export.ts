@@ -1,7 +1,7 @@
 import { mkdtemp, open, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
-import { externalToolObservation, type ExternalExportSelection, type ExternalItem } from '@varin/application-client';
+import { presentExternalTool, type ExternalExportSelection, type ExternalItem } from '@varin/application-client';
 import { base64 } from '../kernel/thread-export.js';
 import type { ExternalAgentsService } from './service.js';
 
@@ -30,7 +30,8 @@ export async function* exportExternalConversation(
       for (const item of [...page.items].reverse()) {
         if (!hasHead) { if (item.id !== headId) continue; hasHead = true; }
         if (!hasLast) { if (item.id !== lastItemId) continue; hasLast = true; }
-        if (item.kind !== 'tool' || includeTools) rows.unshift(item);
+        if (item.kind !== 'tool') rows.unshift(item);
+        else if (includeTools) rows.unshift(presentExternalTool(page.conversation.harness, item));
         if (item.id === firstItemId) { hasFirst = true; break; }
       }
       if (rows.length) {
@@ -57,7 +58,7 @@ export async function* exportExternalConversation(
       }
       for (const item of JSON.parse(bytes.toString('utf8')) as ExternalItem[]) {
         signal.throwIfAborted();
-        const details = includeTools && item.tool ? externalToolObservation(item.tool, item.blocks) : undefined;
+        const details = includeTools ? item.tool : undefined;
         if (json) yield Buffer.from((first ? '' : ',') + JSON.stringify({
           id: item.id, turnId: item.turnId, source: item.kind, text: item.text,
           ...(details ? { details, blocks: item.blocks } : {}),
@@ -65,7 +66,7 @@ export async function* exportExternalConversation(
         else {
           yield Buffer.from(`## ${item.kind}\n\n${item.text}\n\n`);
           if (details) {
-            const contents = JSON.stringify(details, null, 2);
+            const contents = JSON.stringify({ ...details, ...(item.blocks?.length ? { blocks: item.blocks } : {}) }, null, 2);
             let fenceLength = 3;
             for (const match of contents.matchAll(/`+/g)) fenceLength = Math.max(fenceLength, match[0].length + 1);
             const fence = '`'.repeat(fenceLength);

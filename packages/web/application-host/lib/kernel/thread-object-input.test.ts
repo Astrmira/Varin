@@ -53,6 +53,20 @@ it('rejects a same-thread wrong branch, unreachable target and cyclic family pag
   expect(f.runtime.familyList).toHaveBeenCalledTimes(2);
 });
 
+it('gives a Bot a read_thread locator for the original external conversation only within the same principal', async () => {
+  const f = fixture();
+  const externalConversation = vi.fn(async () => ({ id: 'external:original', title: 'Original review', principalId: 'owner', deleted: false }));
+  const thread = await f.runtime.thread(identity.threadId);
+  f.runtime.thread.mockResolvedValueOnce({ ...thread, principal_id: 'owner' });
+  const prepare = createThreadObjectInputPreparer({ ...f, externalConversation });
+  const text = '请接手 @Original review';
+  const input = { ...identity, text, references: [{ kind: 'external' as const, conversationId: 'external:original', start: text.indexOf('@'), end: text.length }] };
+  expect(await prepare(input)).toContain('"nextRead":{"tool":"read_thread","arguments":{"threadId":"external:original","query":{"kind":"recent"}}}');
+  f.runtime.thread.mockResolvedValueOnce({ ...thread, principal_id: 'other' });
+  await expect(prepare(input)).rejects.toMatchObject({ code: 'reference-denied' });
+  expect(f.runtime.familyList).not.toHaveBeenCalled();
+});
+
 it('binds current directories to the exact branch active Run and retains explicit fixed-source identity', async () => {
   const f = fixture(); const text = '查看 @src';
   const input = { ...identity, text, references: [directoryReference(text, '/original/src')] };

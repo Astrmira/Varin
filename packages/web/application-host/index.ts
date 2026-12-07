@@ -11,7 +11,8 @@ import { parseConversationOrganizationPlacement } from '@varin/application-clien
 import { ConversationOrganizationService } from './lib/conversation-organization/service.js';
 import { registerConversationOrganizationRoutes } from './lib/conversation-organization/routes.js';
 import { createThreadUserDispatch } from './lib/kernel/thread-user-dispatch.js';
-import { registerThreadUserDispatchRoutes } from './lib/kernel/thread-user-dispatch-routes.js';
+import { createExternalUserDispatch } from './lib/kernel/external-user-dispatch.js';
+import { registerExternalUserDispatchRoutes, registerThreadUserDispatchRoutes } from './lib/kernel/thread-user-dispatch-routes.js';
 import { createAbsoluteAttachmentCapture } from './lib/kernel/attachment-absolute.js';
 import { releaseDeletedAttachmentSources } from './lib/kernel/attachment-retention.js';
 import { createThreadAttachments } from './lib/kernel/thread-attachments.js';
@@ -2900,6 +2901,10 @@ async function startHost(
     requireAuth: uiAuthController.requireAuth, isDraining: () => isShuttingDown });
   kernelClient.setFollowupEventOwner(createFollowupEventOwner(agentRuntime, pluginEventSources));
   const conversationOrganization = new ConversationOrganizationService({ runtime: agentRuntime, threads, external: externalAgents, readSettings: readSettingsFromDisk });
+  threads.bindExternalReferences((id, signal) => externalAgents.inspect(id, signal));
+  registerExternalUserDispatchRoutes(app, createExternalUserDispatch({ external: externalAgents, threads, organization: conversationOrganization,
+    projects: async () => sanitizeProjects((await readSettingsFromDisk()).projects) ?? [], models: modelsService,
+    directory: sourceDirectory, prepareProject: prepareProjectSource, attachments: threadAttachments }), uiAuthController.requireAuth);
   externalAgents.bindNativeSessionOrganization({
     projects: async () => sanitizeProjects((await readSettingsFromDisk()).projects) ?? [],
     placement: async (principal, projectId, signal) => {

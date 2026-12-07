@@ -207,7 +207,7 @@ flowchart LR
 
 外部会话扫描已接入侧栏新建菜单、外部 Agent 设置和输入框的继续入口。后两处从单个 Agent 进入时预先应用该 Agent 的筛选。每次由用户选择执行设备并手动扫描，按 Agent 逐个显示进度，取消时释放读取进程。结果按工作目录分组，展示同一执行设备上匹配的 Varin 项目，可按 Agent、更新时间或关键词查找。
 
-Codex 使用 App Server，Claude Code 使用 Agent SDK。Pi 读取启动配置指向的 JSONL 会话目录，并沿用执行端的 RPC 版本要求。其他 ACP Agent 通过 `session/list` 发现会话、通过 `loadSession` 或 `resume` 继续。普通本地 OpenCode 1.18.9 可以使用启动环境中的 SQLite 目录索引，历史仍走 ACP。其他版本、自定义数据库与受管远端使用 ACP 列表，受管设备在自身执行读取并过滤目录权限。无法继续的会话按 Agent 计数。
+Codex 使用 App Server，Claude Code 使用 Agent SDK。Pi 读取启动配置指向的 JSONL 会话目录，并沿用执行端的 RPC 版本要求。OpenCode 和其他 ACP Agent 通过 `session/list` 发现会话，通过 `loadSession` 或 `resume` 继续。受管设备在自身执行读取并过滤目录权限。无法继续的会话按 Agent 计数。
 
 列表摘要包含标题、时间、目录、能力和授权范围内的会话引用。扫描在每个 Agent 的同一个读取器里翻页。正文、工具详情和历史附件随所选会话按页读取。Pi 的文件索引记录文件身份、长度、更新时间和字节偏移，文件变化后重新定位。
 
@@ -370,7 +370,7 @@ Catalog 保存原会话、选择的检查点、新原生身份以及新产品会
 
 前端复用现有 `ThreadComposer`、`ToolDisclosure`、`ChatFileChangePreview`、`ExternalInteractionForm` 和附件组件。长会话按页加载，正在变化的条目局部更新，完成轮次继续遵循自动收起设置。桌面与移动端共享数据投影，尺寸、弹层和手势采用现有平台布局。
 
-已接入共用的读取与搜索合并行、命令终端输出、结果预览、单轮文件汇总及宽屏轮次导航。`ExternalItem.tool` 额外提供 `category`、`path`、`pattern`、`command` 和 `url`。适配器按各协议语义生成同一结构，旧 Catalog 条目通过共用投影解释。审批使用相同的结构显示计划变更。外部消息列表使用 LegendList，保留接入历史的分页、回复引用和原生分叉能力。
+已接入共用的读取与搜索合并行、命令终端输出、结果预览、单轮文件汇总及宽屏轮次导航。适配器保留 ACP 位置和内容块、Codex 补丁和命令状态等原生事实。读取时按各协议解释工具名、类别与参数，只在展示层推导文件差异，时间线、导出和审批预览共用这条投影。外部消息列表使用 LegendList，保留接入历史的分页、回复引用和原生分叉能力。
 
 ## 11. 断连与恢复
 

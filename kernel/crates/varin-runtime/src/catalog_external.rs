@@ -229,12 +229,31 @@ mod tests {
         call(&mut c, observe("completed")).unwrap();
         let record = call(&mut c, json!({"action":"inspect","id":id})).unwrap();
         let cursor = record["activityCursor"].as_u64().unwrap();
-        let kinds = c.events_after(0, 100).unwrap().into_iter().filter_map(|e| e.data["notice"]["kind"].as_str().map(str::to_owned)).collect::<Vec<_>>();
-        assert_eq!(kinds, ["permission", "question", "completion"]);
+        let notices = c.events_after(0, 100).unwrap().into_iter().filter_map(|e| e.data.get("notice").cloned()).collect::<Vec<_>>();
+        assert_eq!(notices.iter().map(|notice| notice["kind"].as_str().unwrap()).collect::<Vec<_>>(), ["permission", "question", "completion"]);
+        assert!(notices.iter().all(|notice| notice["title"] == "Task"));
         let mark = |through| json!({"action":"mark_read","id":id,"throughCursor":through});
         assert_eq!(call(&mut c, mark(cursor - 1)).unwrap()["readCursor"], cursor - 1);
         assert_eq!(call(&mut c, mark(cursor)).unwrap()["readCursor"], cursor);
         assert_eq!(call(&mut c, mark(cursor - 1)).unwrap()["readCursor"], cursor);
+        for key in ["stop-live", "stop-restart"] {
+            let original = call(&mut c, json!({"action":"admit","id":id,"key":key,"input":{"text":"Stop this work"}})).unwrap();
+            let turn_id = original["id"].as_str().unwrap();
+            call(&mut c, json!({"action":"begin","id":id,"turnId":turn_id})).unwrap();
+            for state in ["running", "stopping"] {
+                call(&mut c, json!({"action":"observe","id":id,"turnId":turn_id,"status":state})).unwrap();
+            }
+            if key == "stop-restart" {
+                drop(c);
+                c = Catalog::open(directory.path()).unwrap();
+            } else {
+                call(&mut c, json!({"action":"observe","id":id,"turnId":turn_id,"status":"interrupted"})).unwrap();
+                call(&mut c, json!({"action":"confirm_interrupted","id":id,"turnId":turn_id})).unwrap();
+            }
+            let record = call(&mut c, json!({"action":"inspect","id":id})).unwrap();
+            assert_eq!(record["activityCursor"], cursor);
+            assert_eq!(record["activityKind"], "completion");
+        }
     }
     #[test]
     fn external_time_followup_delivers_to_original_harness_without_a_source_run() {
@@ -1136,7 +1155,10 @@ fn touch_with_activity(tx: &Transaction<'_>, v: &mut Value, notice: Option<Value
     v["updatedAt"] = json!(now());
     let id = v["id"].as_str().unwrap().to_owned();
     let mut data = json!({"conversationId":id});
-    if let Some(notice) = notice { data["notice"] = notice; }
+    if let Some(mut notice) = notice {
+        notice["title"] = v["title"].clone();
+        data["notice"] = notice;
+    }
     let cursor = event(
         tx,
         &id,
@@ -2163,7 +2185,7 @@ impl Catalog {
                     "completed" if t["control"].is_null() && t["visibleReplyItems"].as_array().is_some_and(|ids| !ids.is_empty()) => Some("completion"),
                     "failed" | "interrupted" => Some("error"),
                     _ => None,
-                }.filter(|_| v["parent"].is_null());
+                }.filter(|_| old != "stopping" && v["parent"].is_null());
                 if let Some(kind) = attention { v["activityKind"] = json!(kind); }
                 let notice = attention.filter(|_| v["archived"] != true).map(|kind| turn_notice(&t, kind));
                 touch_with_activity(&tx, &mut v, notice, attention.is_some())?;
@@ -2257,16 +2279,16 @@ impl Catalog {
         tx.execute("UPDATE external_turns SET body=json_set(body,'$.steering.state','unknown','$.steering.error','The Host ended before the native steering receipt was confirmed; do not resend automatically.') WHERE json_extract(body,'$.steering.state')='dispatching'",[])?;
         tx.execute("UPDATE external_turns SET body=json_set(body,'$.steering.state','rejected','$.status','failed','$.steering.error','The Host ended before supplement dispatch.','$.error','The Host ended before supplement dispatch.') WHERE json_extract(body,'$.steering.state')='accepted'",[])?;
         let interrupted = {
-            let mut q = tx.prepare("SELECT t.id FROM external_turns t
+            let mut q = tx.prepare("SELECT t.id, json_extract(t.body,'$.status')='stopping' FROM external_turns t
                 WHERE json_extract(t.body,'$.status') IN ('preparing','running','waiting_user','stopping')
                 AND NOT EXISTS(SELECT 1 FROM external_input_executions e WHERE e.input_id=t.id AND e.role<>'primary')")?;
-            let rows = q.query_map([], |row| row.get::<_,String>(0))?;
+            let rows = q.query_map([], |row| Ok((row.get::<_,String>(0)?, row.get::<_,bool>(1)?)))?;
             rows.collect::<std::result::Result<Vec<_>,_>>()?
         };
         tx.execute("UPDATE external_turns SET body=json_set(json_remove(body,'$.waitingInteractions'),'$.status','interrupted',
           '$.error','The Host connection ended before this turn was confirmed complete. Reconnect to inspect the original session.')
           WHERE json_extract(body,'$.status') IN ('preparing','running','waiting_user','stopping')",[])?;
-        for id in interrupted {
+        for (id, was_stopping) in interrupted {
             let mut t: Value = record(&tx, "external_turns", &id)?;
             let mut c: Value = record(&tx, "external_conversations", t["conversationId"].as_str().unwrap())?;
             if c["harness"] == "codex" && c["nativeNamespace"].is_string() && t["nativeId"].is_string() {
@@ -2276,7 +2298,7 @@ impl Catalog {
                 followups::external::publish_reports(&tx, &t)?;
             }
             c.as_object_mut().unwrap().remove("waitingForUser");
-            if c["parent"].is_null() {
+            if !was_stopping && c["parent"].is_null() {
                 c["activityKind"] = json!("error");
                 // The unread cursor survives restart; live notification consumers
                 // start at the current event cursor and do not replay old alerts.

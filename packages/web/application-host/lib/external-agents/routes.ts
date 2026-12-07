@@ -1,6 +1,7 @@
 import { parseSourceResourceOwner } from '../kernel/thread-sources.js';
 import { hasHostConnectionAccess } from '../connections/access.js';
 import { sourceFailureCode } from '../kernel/source-admission-error.js';
+import { KernelRequestError } from '../kernel/kernel-error.js';
 import { ManagedResponseError } from '../resource-nodes/managed-remote-client.js';
 import { Readable } from 'node:stream';
 import { pipeline } from 'node:stream/promises';
@@ -403,6 +404,8 @@ export function registerExternalAgentRoutes(
           .json({
             code: error instanceof ExternalAgentError ? error.code : sourceCode ?? 'external_agent_failed',
             error: message,
+            ...(action === 'schedule' && (error instanceof ExternalAgentError || error instanceof KernelRequestError)
+              ? { admission: 'not_started' } : {}),
             ...(error instanceof ExternalAgentError && error.details ? { details: error.details } : {}),
           });
       } finally {

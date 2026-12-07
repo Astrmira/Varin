@@ -1,12 +1,8 @@
-import { presentExternalTool, type ExternalContentBlock, type ExternalItem, type ExternalToolCategory } from '@varin/application-client';
+import type { ExternalContentBlock, ExternalItem } from '@varin/application-client';
 import { record, text } from './transport.js';
 import { observedPlan } from './plan-content.js';
 
 type Item = Omit<ExternalItem, 'turnId'>;
-const toolCategories = new Map<string, ExternalToolCategory>([
-  ['read', 'read'], ['search', 'search'], ['edit', 'file_change'], ['delete', 'file_change'], ['move', 'file_change'],
-  ['execute', 'command'], ['fetch', 'web'],
-]);
 
 export function acpPlan(update: Record<string, unknown>) {
   return observedPlan('plan', update.entries, 'content');
@@ -74,17 +70,16 @@ export function acpToolItem(
     'images' in value ? (value.images ?? []) : [],
   );
   const structure: ExternalContentBlock[] | undefined = rendered?.flatMap(value => value.blocks ?? []) ?? previous?.blocks;
-  const locations = Array.isArray(update.locations) ? update.locations : [];
-  const diff = blocks?.map(record).find((value) => value.type === 'diff');
-  const path =
-    text(diff?.path) || text(record(locations[0]).path) || previous?.tool?.path;
+  const locations = Array.isArray(update.locations) ? update.locations.map(record).flatMap(location => {
+    const path = text(location.path);
+    return path ? [{ path, ...(typeof location.line === 'number' ? { line: location.line } : {}) }] : [];
+  }) : previous?.tool?.locations;
   const input = Object.hasOwn(update, 'rawInput')
     ? update.rawInput
     : previous?.tool?.input;
   const result = Object.hasOwn(update, 'rawOutput')
     ? update.rawOutput
     : (output ?? previous?.tool?.output);
-  const command = text(record(input).command) || previous?.tool?.command;
   const status =
     update.status === 'completed'
       ? 'completed'
@@ -93,10 +88,8 @@ export function acpToolItem(
         : update.status === 'pending' || update.status === 'in_progress'
           ? 'running'
           : (previous?.tool?.status ?? 'running');
-  const category = toolCategories.get(text(update.kind)) ?? previous?.tool?.category;
-  const pattern = text(record(input).pattern) || previous?.tool?.pattern;
-  const url = text(record(input).url) || previous?.tool?.url;
-  return presentExternalTool<Item>({
+  const nativeKind = text(update.kind) || previous?.tool?.nativeKind;
+  return {
     id,
     kind: 'tool',
     text: output ?? previous?.text ?? '',
@@ -116,11 +109,8 @@ export function acpToolItem(
       ...(input === undefined ? {} : { input }),
       ...(result === undefined ? {} : { output: result }),
       status,
-      ...(category ? { category } : {}),
-      ...(path ? { path } : {}),
-      ...(command ? { command } : {}),
-      ...(pattern ? { pattern } : {}),
-      ...(url ? { url } : {}),
+      ...(nativeKind ? { nativeKind } : {}),
+      ...(locations ? { locations } : {}),
     },
-  });
+  };
 }

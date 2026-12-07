@@ -141,7 +141,7 @@ fn validate_inner(input: &Value, previous: Option<&Value>, prepared: bool) -> Re
         let kind = reference.source.get("kind").and_then(Value::as_str);
         if !matches!(
             kind,
-            Some("ui" | "object" | "chat" | "document" | "file" | "tool")
+            Some("ui" | "object" | "chat" | "external" | "document" | "file" | "tool")
         ) || !reference.source.is_object()
         {
             return Err(invalid(
@@ -447,6 +447,7 @@ impl Projection<'_> {
                     _ => "Varin",
                 },
                 Some("tool") => "工具结果",
+                Some("external") => &reference.title,
                 Some("file" | "document") => "文件",
                 _ => "交互内容",
             }

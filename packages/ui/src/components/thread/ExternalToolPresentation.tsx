@@ -1,5 +1,5 @@
 import React from 'react';
-import { externalToolText, presentExternalTool, type ExternalItem, type ExternalToolObservation } from '@varin/application-client';
+import { externalToolText, presentExternalTool, type ExternalHarness, type ExternalItem, type ExternalToolObservation } from '@varin/application-client';
 import { useI18n } from '@/lib/i18n';
 import { openExternalUrl } from '@/lib/url';
 import type { ParsedFileReference } from '@/components/chat/fileReferenceParser';
@@ -12,7 +12,6 @@ import { projectExternalFileChanges } from '@/components/conversation/fileChange
 import { toolStepIcon, toolStepName } from '@/components/conversation/toolLabels';
 import { Icon } from '@/components/icon/Icon';
 import { ExternalObservedContent } from './ExternalObservedContent';
-import { PartialJson } from '@/lib/interactive-ui/partial-json';
 
 const nativeName = {
   read: 'file_read', search: 'file_search', file_change: 'file_edit',
@@ -47,9 +46,9 @@ function ToolTargets({ tool, openFile }: {
 }
 
 type Preview = Pick<ExternalItem, 'tool' | 'blocks'>;
-export function ExternalToolPreview({ id, preview }: { id: string; preview: Preview }) {
+export function ExternalToolPreview({ id, harness, preview }: { id: string; harness: ExternalHarness; preview: Preview }) {
   const { t } = useI18n();
-  const observed = presentExternalTool({ id, ...preview });
+  const observed = React.useMemo(() => presentExternalTool(harness, preview), [harness, preview]);
   const tool = observed.tool;
   const files = React.useMemo(() => projectExternalFileChanges(observed.blocks ?? []), [observed.blocks]);
   if (!tool) return null;
@@ -66,18 +65,7 @@ export function ExternalToolStep({ item, expanded, openFile, media }: {
   item: ExternalItem; expanded: boolean; openFile(file: ParsedFileReference): void; media?: React.ReactNode;
 }) {
   const { t } = useI18n();
-  const partial = React.useRef<{ raw: string; parser: PartialJson } | null>(null);
-  const observed = React.useMemo(() => {
-    const input = item.tool?.input;
-    if (!item.tool || typeof input !== 'string' || !input.trimStart().startsWith('{')) {
-      partial.current = null;
-      return presentExternalTool(item);
-    }
-    if (!partial.current || !input.startsWith(partial.current.raw)) partial.current = { raw: '', parser: new PartialJson() };
-    partial.current.parser.feed(input.slice(partial.current.raw.length));
-    partial.current.raw = input;
-    return presentExternalTool({ ...item, tool: { ...item.tool, input: partial.current.parser.value } });
-  }, [item]);
+  const observed = item;
   const files = React.useMemo(() => projectExternalFileChanges(observed.blocks ?? []), [observed.blocks]);
   const tool = observed.tool;
   if (!tool) return null;

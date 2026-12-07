@@ -201,6 +201,7 @@ export interface ThreadSkillCandidate {
 /** Object references add context only; they never select a recipient or grant file access. */
 export type ThreadObjectReference =
   | { kind: 'thread'; threadId: string; branchId: string; start: number; end: number }
+  | { kind: 'external'; conversationId: string; start: number; end: number }
   | { kind: 'directory'; path: string; start: number; end: number };
 export interface ThreadSkillCatalog { snapshotId: string; skills: ThreadSkillCandidate[] }
 export interface ThreadSubmit extends ThreadIdentity, ContentReferenceInput {
@@ -336,6 +337,8 @@ export interface ThreadMessagesAPI {
   /** Original family messages, including peer exchanges; reading never activates a participant. */
   feed(identity: ThreadIdentity, request: Omit<MessageFeedParams, 'threadId' | 'branchId'>, signal?: AbortSignal): Promise<MessageFeedPage>;
   send(identity: ThreadIdentity, request: Omit<MessageSendParams, 'senderThreadId' | 'senderBranchId' | 'preparedAttachments' | 'preparedAttachmentMedia' | 'imageReferences' | 'contentReferences' | 'contentReferenceOccurrences'> & ContentReferenceInput, signal?: AbortSignal): Promise<MessageReceipt>;
+  /** Explicit user delivery from an external conversation into the selected native recipient. */
+  sendFromExternal?(conversationId: string, recipient: ThreadIdentity, request: Parameters<ThreadMessagesAPI['send']>[1], signal?: AbortSignal): Promise<MessageReceipt>;
   list(identity: ThreadIdentity, request: Omit<MessageListParams, 'threadId' | 'branchId'>, signal?: AbortSignal): Promise<MessagePage>;
   get(identity: ThreadIdentity, messageId: string, signal?: AbortSignal): Promise<MessageView>;
 }
@@ -370,6 +373,8 @@ export interface ThreadCollaborationAPI {
   controlExchange(identity: ThreadIdentity, request: { operationId: string; expectedRevision: number; action: 'send_now' | 'cancel' | 'retry' }, signal?: AbortSignal): Promise<void>;
   dispatchCatalog(identity: ThreadIdentity, signal?: AbortSignal): Promise<import('./thread-dispatch.js').ThreadDispatchCatalog>;
   dispatch(input: import('./thread-dispatch.js').ThreadDispatchInput, signal?: AbortSignal): Promise<import('./thread-dispatch.js').ThreadDispatchReceipt>;
+  externalDispatchCatalog?(conversationId: string, signal?: AbortSignal): Promise<import('./thread-dispatch.js').ExternalUserDispatchCatalog>;
+  externalDispatch?(input: import('./thread-dispatch.js').ExternalUserDispatchInput, signal?: AbortSignal): Promise<import('./thread-dispatch.js').ExternalUserDispatchReceipt>;
   exchange(identity: ThreadIdentity, request: ThreadCodeExchangeRequest, signal?: AbortSignal): Promise<ThreadCodeExchange>;
   page?(identity: ThreadIdentity, options?: Omit<FamilyListParams,'callerThreadId'>, signal?:AbortSignal):Promise<ThreadChildPage>;
   integration(input: ThreadIntegrationCommand, signal?: AbortSignal): Promise<ThreadIntegrationState>;

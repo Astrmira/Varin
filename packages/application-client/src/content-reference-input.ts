@@ -57,7 +57,7 @@ export function projectContentReferenceText(text: string, input: ContentReferenc
     seen.add(reference.ref);
     if (!reference.text && reference.imageReference !== undefined) return `[图片${reference.imageReference}]`;
     const label = reference.label ?? (reference.source.kind === 'chat' ? reference.source.role === 'user' ? '用户消息' : reference.source.role === 'tool' ? '工具结果' : 'Varin'
-      : reference.source.kind === 'tool' ? '工具结果' : ['file', 'document'].includes(reference.source.kind) ? '文件' : '交互内容');
+      : reference.source.kind === 'external' ? reference.title : reference.source.kind === 'tool' ? '工具结果' : ['file', 'document'].includes(reference.source.kind) ? '文件' : '交互内容');
     return `\n[引用点${reference.number} · ${label}]\n${reference.text === undefined ? '' : `${reference.text.split('\n').map(line => `> ${line}`).join('\n')}\n`}${reference.imageReference === undefined ? '' : `[图片${reference.imageReference}]`}`;
   };
   let result = '', offset = 0;

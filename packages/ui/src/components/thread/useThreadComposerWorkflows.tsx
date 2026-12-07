@@ -2,7 +2,7 @@ import React from 'react';
 import { getRuntimeEndpointGeneration, type ThreadIdentity, type ThreadSnapshot, type ThreadsAPI } from '@varin/application-client';
 import { EMPTY_THREAD_DRAFT, useThreadDraftStore } from '@/stores/useThreadDraftStore';
 import type { ComposerCommandAction } from '@/lib/commands/surface-command-types';
-import type { ComposerRecipient } from './composerWorkflowState';
+import type { ComposerWorkflowRecipient } from './composerWorkflowState';
 import { ComposerRecipientPicker } from './ComposerRecipientPicker';
 import { ComposerDirectedInput } from './ComposerDirectedInput';
 import { ThreadExportForm } from './ThreadExportForm';
@@ -16,7 +16,7 @@ export function useThreadComposerWorkflows({ api, identity, snapshot, draftKey, 
   const host = getRuntimeEndpointGeneration();
   const draft = useThreadDraftStore(state => state.drafts[draftKey] ?? EMPTY_THREAD_DRAFT);
   const recipient = draft.composerWorkflow?.recipient;
-  const select = React.useCallback((next?: ComposerRecipient) => {
+  const select = React.useCallback((next?: ComposerWorkflowRecipient) => {
     if (host !== getRuntimeEndpointGeneration()) return;
     useThreadDraftStore.getState().patch(draftKey, current => ({ composerWorkflow: { ...current.composerWorkflow, recipient: next } }));
   }, [draftKey, host]);

@@ -1,7 +1,7 @@
 import { EventEmitter } from 'node:events';
 import { PassThrough, Writable } from 'node:stream';
 import { afterEach, expect, it, vi, type Mock } from 'vitest';
-import type { ExternalItem } from '@varin/application-client';
+import { presentExternalTool, type ExternalItem } from '@varin/application-client';
 import type { KernelManagedProcess } from '../kernel/process-service.js';
 import type { HarnessSink } from './adapter.js';
 import { connectAcp } from './acp.js';
@@ -781,6 +781,8 @@ it('retains text, embedded resources, image output and tool diffs without invent
     sessionUpdate: 'tool_call',
     toolCallId: 'edit',
     title: 'Edit file',
+    kind: 'edit',
+    locations: [{ path: '/workspace/a.ts', line: 5 }],
     rawInput: { path: '/workspace/a.ts' },
     status: 'in_progress',
   });
@@ -819,16 +821,18 @@ it('retains text, embedded resources, image output and tool diffs without invent
     kind: 'resource', uri: 'file:///workspace/result.txt', mimeType: 'text/plain', label: '', text: 'content',
     textRange: { start: 'Result '.length, length: 'file:///workspace/result.txt\ncontent'.length },
   }]);
-  expect(
-    items.find((item) => item.id === 'edit' && item.complete),
-  ).toMatchObject({
+  const edit = items.find((item) => item.id === 'edit' && item.complete)!;
+  expect(edit).toMatchObject({
     images: [{ data: 'aGVsbG8=', mimeType: 'image/png' }],
     blocks: [{ kind: 'file_change', path: '/workspace/a.ts', before: 'old', after: 'new' }],
     tool: {
-      path: '/workspace/a.ts',
+      nativeKind: 'edit',
+      locations: [{ path: '/workspace/a.ts', line: 5 }],
       status: 'completed',
     },
   });
+  expect(edit.tool).not.toHaveProperty('category');
+  expect(presentExternalTool('acp', edit).tool).toMatchObject({ path: '/workspace/a.ts', category: 'file_change', status: 'completed' });
 });
 
 it('maps Grok legacy model/effort and native questions without pretending they are standard config options', async () => {

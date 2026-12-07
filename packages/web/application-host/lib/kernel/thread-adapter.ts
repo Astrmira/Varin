@@ -135,6 +135,8 @@ export class ThreadAdapter {
   bindMaterials(owner: ThreadInputMaterials): void { this.inputMaterials = owner; }
   private messageTime?: () => Promise<MessageTimeSettings>;
   bindMessageTime(settings: () => Promise<MessageTimeSettings>): void { this.messageTime = settings; }
+  private externalReferenceOwner?: Parameters<typeof createThreadObjectInputPreparer>[0]['externalConversation'];
+  bindExternalReferences(owner: NonNullable<ThreadAdapter['externalReferenceOwner']>): void { this.externalReferenceOwner = owner; }
   private async prepareInput(input: ThreadIdentity & ContentReferenceInput & { key: string; text: string; images?: ImageAttachment[]; materials?: ThreadMaterialAttachment[]; attachments?: AttachmentSelection[]; attachmentImageReferences?: Record<string, number>; skills?: ThreadSkillSelection[]; references?: ThreadObjectReference[]; source?: ThreadSource | null; clientTime?: MessageTimeObservation }, signal?: AbortSignal, options: { rawReferences?: boolean; acceptsImages?: boolean } = {}) {
     const sentTime = this.messageTime ? messageSentTime(await this.messageTime(), input.clientTime) : undefined;
     const selected = parseThreadMaterials(input.materials);
@@ -147,6 +149,7 @@ export class ThreadAdapter {
     const references = parseThreadObjectReferences(input.references, input.text);
     const text = references?.length && !options.rawReferences ? await createThreadObjectInputPreparer({
       runtime: this.runtime, admitSource: this.admitSource,
+      ...(this.externalReferenceOwner ? { externalConversation: this.externalReferenceOwner } : {}),
       resolveLazySource: async (location, signal) => (await this.prepareDirectoryLocation(input, `${input.key}:directory-reference`, {
         resourceOwner: location.resource_owner, path: location.path, ...(location.workspace_id ? { workspaceId: location.workspace_id } : {}),
       }, signal)).source,
@@ -755,6 +758,27 @@ export class ThreadAdapter {
       }
       throw error;
     }
+  }
+  async sendFromExternal(id: string, recipient: ThreadIdentity, request: Parameters<ThreadAdapter['sendMessage']>[1], signal?: AbortSignal) {
+    if (request.replyTo || request.targetThreadId !== recipient.threadId || request.targetBranchId !== recipient.branchId)
+      throw new Error('Select the exact receiving conversation and branch');
+    const original = await this.externalReferenceOwner?.(id, signal);
+    const thread = await this.runtime.thread(recipient.threadId, signal);
+    if (!original || original.deleted || (original.principalId ?? null) !== (thread.principal_id ?? null) ||
+        (original.principalId ?? null) !== (currentRequestPrincipal() ?? null))
+      throw Object.assign(new Error('The original external conversation is unavailable'), { code: 'forbidden' });
+    // The User sends into the recipient's inbox. The external ID is an
+    // authorized source locator, independent of native family authorship.
+    const references = request.contentReferences ?? [];
+    if (!references.some(reference => reference.source.kind === 'external' && reference.source.conversationId === id)) {
+      request = { ...request, contentReferences: [...references, {
+        ref: `external-source:${request.key}`, title: original.title,
+        text: JSON.stringify({ tool: 'read_thread', arguments: { threadId: id, query: { kind: 'recent' } } }),
+        source: { kind: 'external', conversationId: id },
+        number: Math.max(references.length, ...references.map(reference => reference.number ?? 0)) + 1,
+      }] };
+    }
+    return this.sendMessage(recipient, request, signal);
   }
   async controlMessage(identity: ThreadIdentity, request: { messageId: string; expectedRevision: number; action: string; text?: string }, signal?: AbortSignal) {
     await this.requireIdentity(identity, signal);

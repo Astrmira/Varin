@@ -16,7 +16,7 @@ import { deliverThreadInput } from '@/lib/agent-runtime/threadInputDelivery';
 
 /** An explicit user message to a selected Bot conversation. The source remains a reference. */
 export function BotHandoffDialog({ identity, external, onClose, embedded = false }: {
-  identity?: ThreadIdentity; external?: { draftKey: string; reference: ContentReference; initialText?: string };
+  identity?: ThreadIdentity; external?: { draftKey: string; conversationId: string; title: string; selection?: ContentReference; initialText?: string };
   onClose(): void; embedded?: boolean;
 }) {
   const { bots, threads } = useRuntimeAPIs(), { t } = useI18n();
@@ -36,7 +36,7 @@ export function BotHandoffDialog({ identity, external, onClose, embedded = false
   const current = () => alive.current && host === getRuntimeEndpointGeneration();
   const locked = busy || Boolean(saved?.pending || saved?.receipt);
   const threadTitle = useThreadStore(state => state.threads.find(thread => thread.thread_id === identity?.threadId)?.title);
-  const title = external?.reference.title || threadTitle || t('bot.handoff.source');
+  const title = external?.title || threadTitle || t('bot.handoff.source');
   const initial = React.useRef(external?.initialText);
   React.useEffect(() => {
     if (initial.current && !useThreadDraftStore.getState().drafts[key]) useThreadDraftStore.getState().patch(key, { text: initial.current });
@@ -89,11 +89,12 @@ export function BotHandoffDialog({ identity, external, onClose, embedded = false
         if (!current()) return;
         const branch = snapshot.thread.branches.find(branch => branch.branch_id === target.branchId);
         if (snapshot.thread.bot_id !== bot.id || !branch) throw new Error(t('bot.handoff.targetChanged'));
-        const label = `@${title}`, text = identity ? `${draft.text}\n\n${label}` : draft.text;
+        const label = `@${title}`, text = `${draft.text}\n\n${label}`;
+        const range = { start: text.length - label.length, end: text.length };
         const payload = { ...target, key: crypto.randomUUID(), text,
           ...(identity ? { references: [{ kind: 'thread' as const, threadId: identity.threadId, branchId: identity.branchId,
-            start: text.length - label.length, end: text.length }] } : {}),
-          ...(external ? { contentReferences: [external.reference] } : {}),
+            ...range }] } : external ? { references: [{ kind: 'external' as const, conversationId: external.conversationId, ...range }] } : {}),
+          ...(external?.selection ? { contentReferences: [external.selection] } : {}),
         };
         let pending: ThreadPendingInput;
         if (branch.active_run_id) {

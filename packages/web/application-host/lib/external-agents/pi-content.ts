@@ -1,4 +1,4 @@
-import { presentExternalTool, type ExternalItem, type ExternalTurn } from '@varin/application-client';
+import type { ExternalItem, ExternalTurn } from '@varin/application-client';
 import { record, text, type RecordValue } from './transport.js';
 type Item = Omit<ExternalItem, 'turnId'>;
 
@@ -54,7 +54,7 @@ export class PiContent {
         tool: { name: text(event.toolName), input: event.args, status: 'running' },
       };
       this.tools.set(nativeId, item);
-      this.publish(presentExternalTool(item));
+      this.publish(item);
     } else if (event.type === 'tool_execution_update' || event.type === 'tool_execution_end') {
       const id = text(event.toolCallId),
         previous = this.tools.get(id);
@@ -73,7 +73,7 @@ export class PiContent {
         },
       };
       this.tools.set(id, item);
-      this.publish(presentExternalTool(item));
+      this.publish(item);
     } else if (event.type === 'agent_end') {
       const messages = (Array.isArray(event.messages) ? event.messages : []).map(record);
       const last = messages.findLast((value) => value.role === 'assistant');

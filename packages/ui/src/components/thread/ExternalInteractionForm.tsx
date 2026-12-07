@@ -1,5 +1,5 @@
 import React from 'react';
-import { isExternalInteractionValueValid, type ExternalInteraction, type ExternalInteractionField, type ExternalInteractionResponse } from '@varin/application-client';
+import { isExternalInteractionValueValid, type ExternalHarness, type ExternalInteraction, type ExternalInteractionField, type ExternalInteractionResponse } from '@varin/application-client';
 import { Input } from '@/components/ui/input';
 import { QuestionChoices, QuestionSupplement } from '@/components/ui/question-controls';
 import { WorkButton, WorkCard, WorkPanel } from '@/components/conversation/WorkProcessParts';
@@ -40,8 +40,8 @@ function InteractionField({ field, value, disabled, onChange }: {
   </div>;
 }
 
-export function ExternalInteractionForm({ request, pending, respond }: {
-  request: ExternalInteraction; pending: boolean; respond(value: ExternalInteractionResponse): void;
+export function ExternalInteractionForm({ request, harness = 'acp', pending, respond }: {
+  request: ExternalInteraction; harness?: ExternalHarness; pending: boolean; respond(value: ExternalInteractionResponse): void;
 }) {
   const { t } = useI18n();
   const scope = React.useId();
@@ -84,7 +84,7 @@ export function ExternalInteractionForm({ request, pending, respond }: {
     actions={!hasFields ? actions : undefined}>
     <div className="work-card-body">
       {request.preview ? <WorkPanel raw={request.detail && <pre className="work-raw whitespace-pre-wrap break-words">{request.detail}</pre>}>
-        <ExternalToolPreview id={request.id} preview={request.preview} />
+        <ExternalToolPreview id={request.id} harness={harness} preview={request.preview} />
       </WorkPanel> : <>
         <p className="thread-permission-subject">{request.title}</p>
         {request.detail && <p className="whitespace-pre-wrap break-words typography-meta text-muted-foreground">{request.detail}</p>}

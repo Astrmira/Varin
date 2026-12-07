@@ -219,6 +219,20 @@ it('keeps an interrupted external input and does not automatically replay it', a
   expect((await service.read(conversation.id)).turns).toHaveLength(1);
 });
 
+it('admits a quoted external reply through the kernel and sends it with the original conversation title', async () => {
+  const { service, conversation } = await fixture();
+  const sent = await service.send(conversation.id, 'external-quote', {
+    text: 'Consider this passage',
+    contentReferences: [{ ref: 'external-reply', title: 'Original external conversation', text: 'Selected reply',
+      source: { kind: 'external', conversationId: conversation.id, itemIds: ['reply'] } }],
+  });
+  await vi.waitFor(async () => {
+    const snapshot = await service.read(conversation.id);
+    expect(snapshot.turns.find(turn => turn.id === sent.id)?.status).toBe('completed');
+    expect(snapshot.items.find(item => item.kind === 'assistant')?.text).toContain('[引用点1 · Original external conversation]');
+  }, { timeout: 15_000 });
+});
+
 it('publishes native child activity as separate observations after the parent reply settles', async () => {
   const { service, conversation } = await fixture();
   const events: Extract<ExternalObservation, { kind: 'native_activity' }>[] = [];
@@ -321,7 +335,7 @@ it('scans, adopts into the matching project, and requires confirmation for a del
   expect((await scan()).sessions[0]).toMatchObject({ previouslyDeleted: true });
   expect((await service.scanNativeSessions(selection, 'other-user')).sessions[0]).not.toHaveProperty('previouslyDeleted');
   const requestAgain = { ...request, key: 'scan-again' };
-  await expect(service.adoptNativeSession(requestAgain, principal)).rejects.toMatchObject({ code: 'native_session_previously_deleted' });
+  await expect(service.adoptNativeSession(requestAgain, principal)).rejects.toThrow('confirm adding the previously deleted native session again');
   const rejoined = await service.adoptNativeSession({ ...requestAgain, rejoinDeleted: true }, principal);
   expect(rejoined.id).not.toBe(original.id);
   expect((await scan()).sessions[0]).toMatchObject({ conversationId: rejoined.id });

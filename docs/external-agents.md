@@ -29,10 +29,12 @@ and live operations before releasing the Catalog.
 
 ## Reading and Working in an External Conversation
 
-- **Attention**: A completed turn with a visible reply, a failed or interrupted turn, and a pending approval or question can send notifications through the selected Host's normal notification channels. Delegated sessions notify when they need an answer. Notifications use fixed text and open the original conversation. Moving to the latest visible output acknowledges the activity shown in the sidebar.
-- **Tools and approvals**: Live items and original history share read, search, file edit, terminal and result components. An approval includes the available diff, command or URL. File summaries use the confirmed changes reported by the Agent. An overwrite with an unknown before-image carries partial line counts.
+- **Attention**. A completed turn with a visible reply, an unexpected failure or interruption, and a pending approval or question can send notifications through the Host's normal channels. The notification uses the conversation title and opens that conversation. A user stop preserves the interrupted outcome for review and leaves the attention cursor alone. Moving to the latest visible output acknowledges sidebar activity.
+- **Tools and approvals**. Adapters retain protocol facts and original tool arguments and results. The timeline, export and approval preview use one read projection to interpret each harness's tools. File summaries use the available diff evidence. An overwrite with an unknown before-image carries partial line counts.
 - **Long conversations**: Use the turn navigator on wide layouts and load older history from the top of the conversation. The timeline virtualizes loaded rows. A reply can be copied, quoted into the draft, or brought into a new conversation with a reference to its source. Native forks depend on the original Agent's capabilities.
-- **Commands**: `/export` streams Markdown or JSON for this conversation, optionally including tools and original attachments. `/contact` sends to an existing session. `/handoff` sends selected context to a native or external Agent, and `/bot` uses the existing Bot handoff. `/remember` saves to personalization, shared memory, or an available Bot's memory. `/schedule` sets up a one-time follow-up or event arrangement for this conversation under a selected Bot with an available session.
+- **Commands**. `/export` streams Markdown or JSON with optional tools and attachments. `/contact` opens a separate draft for a recipient selected in the shared searchable picker. `/handoff` uses the shared form for history, attachments and drafting assistance. A new task starts from the original working directory and keeps its project placement by default. A different project can be selected explicitly. Varin tasks use the selected model and work mode, and external executors use shared workspace access. `/bot` carries a readable reference to the original external conversation and quotes any selected passage. `/remember` saves to personalization, shared memory, or an available Bot's memory. `/schedule` sets up a follow-up or event arrangement under a selected Bot.
+
+When a handoff shares the original conversation's private working directory, that conversation still owns the directory's lifetime.
 
 ## Scan, Continue, or Copy Native Sessions
 
@@ -46,12 +48,10 @@ grouped by working directory and show the matching Varin project where one exist
 Codex reads through App Server, Claude Code uses the Agent SDK history API, and
 Pi reads its configured JSONL session directory. Pi indexes the recorded active
 branch with entry IDs and byte offsets. It loads bodies for the requested page
-and verifies that the file stayed unchanged during the read. ACP Agents publish
-listing, preview, and continuation capabilities independently. A standard local
-OpenCode 1.18.9 installation uses its SQLite session index for discovery and ACP
-for history and continuation. Other OpenCode versions, custom stores, and
-managed remote OpenCode use ACP listing. Remote readers run on the selected
-device and apply the directories granted on that device. Sessions without
+and verifies that the file stayed unchanged during the read. OpenCode and other
+ACP Agents publish listing, preview and continuation capabilities independently.
+Discovery runs on the selected device and applies the directories granted on
+that device. Sessions without
 continuation support are counted per Agent.
 
 Continuing a session retains the original native thread ID and work directory.

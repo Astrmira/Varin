@@ -1,6 +1,7 @@
 import { beforeEach, expect, it, vi } from 'vitest';
 import type { ThreadDispatchInput } from '@varin/application-client';
 import { createThreadUserDispatch, parseThreadDispatchInput } from './thread-user-dispatch.js';
+import { createExternalUserDispatch } from './external-user-dispatch.js';
 import { ThreadAdapter, ThreadPreAdmissionError } from './thread-adapter.js';
 import { KernelRequestError } from './kernel-error.js';
 import { readDelegationModelCatalog } from '../models/delegation-catalog.js';
@@ -8,6 +9,29 @@ vi.mock('../models/delegation-catalog.js', () => ({ readDelegationModelCatalog: 
 const input:ThreadDispatchInput={runtime:'agent',threadId:'parent',branchId:'主线',runId:'original-run',expectedHead:'original-head',key:'confirm-once',text:'Edited instructions',model:'chosen',thinking:'high',projectId:null,workMode:'shared',background:[{threadId:'parent',branchId:'主线',headId:'original-head',itemIds:['selected-item']}],attachments:[{ref:'attachment:original'}]};
 const original={operationId:'user-dispatch:6:主线:confirm-once',executionId:'user-dispatch:6:主线:confirm-once',threadId:'thread:child:user-dispatch:6:主线:confirm-once',branchId:'child-branch',actor:{kind:'user' as const},acceptedCursor:50,acceptedAtMs:100};
 const file={ref:'attachment:original',filename:'notes.txt',mimeType:'text/plain',byteLength:5};
+function externalFixture() {
+  const owner = { kind: 'managed_host' as const, hostId: 'worker', connectionId: 'pairing', endpointIdentity: 'device' };
+  const source = { id: 'external:source', cwd: '/project/subdir', title: 'Code review', principalId: null,
+    executionSource: { resource_owner: owner }, deleted: false };
+  const identity = { runtime: 'agent' as const, threadId: 'target', branchId: 'main' };
+  const slot = { containerId: 'original-project' };
+  const directory = { resolve: vi.fn(async () => ({ path: source.cwd, workspaceId: 'original', resourceOwner: owner })) };
+  const threads = { create: vi.fn(async () => identity), prepareSource: vi.fn(async () => ({ source: { mode: 'fixed_branch' } })),
+    submit: vi.fn(async () => ({ run_id: 'target-run' })) };
+  const external = { inspect: vi.fn(async () => source), read: vi.fn(async () => ({
+    items: [{ id: 'selected', kind: 'assistant', text: 'Original review', complete: true }, { id: 'other', kind: 'assistant', text: 'Unselected', complete: true }],
+  })), create: vi.fn(async () => ({ id: 'external:target' })), send: vi.fn(async () => ({ id: 'target-turn' })) };
+  const organization = { read: vi.fn(async () => ({ containers: [{ id: 'selected-project', projectId: 'project' }] })),
+    entry: vi.fn(async () => ({ position: slot })) };
+  const prepareProject = vi.fn(async () => ({ source: { mode: 'materialized' } }));
+  const api = createExternalUserDispatch({ external, threads, directory, organization, prepareProject, models: {}, attachments: {},
+    projects: async () => [{ id: 'project', path: '/another-project', label: 'Another' }],
+  } as unknown as Parameters<typeof createExternalUserDispatch>[0]);
+  const input = { conversationId: source.id, key: 'same-request', purpose: 'handoff' as const, text: 'Confirm the fix',
+    destination: { kind: 'thread' as const, model: 'chosen', thinking: 'high' }, projectId: null, workMode: 'read_only' as const,
+    itemIds: ['selected'] };
+  return { api, source, identity, owner, threads, external, directory, organization, slot, prepareProject, input };
+}
 function fixture() {
   const runtime={thread:vi.fn(async()=>({deleted_at_ms:null,branches:[{branch_id:input.branchId,head:input.expectedHead,active_run_id:null,latest_run:{id:input.runId}}]})),userChildDispatchCatalog:vi.fn(async()=>({runId:input.runId,headId:input.expectedHead,projects:[{id:'project',name:'Project',path:'/original',resource_owner:{kind:'local'}}]})),userChildDispatchReceipt:vi.fn(async()=>null as typeof original|null),acceptUserChildDispatch:vi.fn(async()=>original)};
   const attachments={prepare:vi.fn(async()=>[file]),read:vi.fn(async()=>({stream:(async function*(){yield Buffer.from('image');})()})),releaseUnpublished:vi.fn(async()=>{})};
@@ -92,4 +116,30 @@ it('initializes project navigation after original receipt lookup and before new 
   await expect(g.api.dispatch({...input,projectId:'registered'})).rejects.toBeInstanceOf(ThreadPreAdmissionError);
   expect(g.runtime.acceptUserChildDispatch).not.toHaveBeenCalled();
   const inherited=fixture(); await inherited.api.dispatch(input); expect(inherited.ensureOrganization).not.toHaveBeenCalled();
+});
+
+it('hands off to a native task in the original directory and project with only the selected history', async () => {
+  const f = externalFixture(), signal = new AbortController().signal;
+  expect(await f.api.dispatch(f.input, signal)).toEqual({ kind: 'thread', identity: f.identity, runId: 'target-run' });
+  expect(f.directory.resolve).toHaveBeenCalledExactlyOnceWith({ path: f.source.cwd, resourceOwner: f.owner }, signal);
+  expect(f.threads.create).toHaveBeenCalledWith(expect.any(String), { organization: f.slot });
+  expect(f.threads.prepareSource).toHaveBeenCalledWith(expect.objectContaining({ mode: 'fixed_branch', workspaceId: 'original' }), signal);
+  expect(f.threads.submit).toHaveBeenCalledWith(expect.objectContaining({
+    model: { providerId: 'channel', modelId: 'model', thinkingLevel: 'high' },
+    contentReferences: [expect.objectContaining({ title: 'Code review', text: 'Original review' })],
+  }));
+  await f.api.dispatch(f.input, signal);
+  expect(f.threads.create.mock.calls[1]).toEqual(f.threads.create.mock.calls[0]);
+  expect(f.threads.submit.mock.calls[1]).toEqual(f.threads.submit.mock.calls[0]);
+});
+
+it('gives a new external target the original owner and uses the registered source for a selected project', async () => {
+  const f = externalFixture(), signal = new AbortController().signal;
+  await f.api.dispatch({ ...f.input, workMode: 'shared', destination: { kind: 'external', configurationId: 'codex' } }, signal);
+  expect(f.external.create).toHaveBeenCalledWith(expect.objectContaining({ configurationId: 'codex',
+    source: { resourceOwner: f.owner, path: f.source.cwd }, organization: f.slot }), null);
+  await f.api.dispatch({ ...f.input, key: 'explicit-project', projectId: 'project', workMode: 'isolated_write' }, signal);
+  expect(f.prepareProject).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ id: 'project', path: '/another-project' }),
+    f.identity, expect.any(String), 'isolated_write', null, signal);
+  expect(f.threads.create).toHaveBeenCalledWith(expect.any(String), { organization: { containerId: 'selected-project' } });
 });

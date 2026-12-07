@@ -2,7 +2,7 @@ import React, { act } from 'react';
 import { createRoot, type Root } from 'react-dom/client';
 import { parseHTML } from 'linkedom';
 import { beforeEach, afterEach, expect, it, vi } from 'vitest';
-import { getRuntimeEndpointGeneration, type ThreadIdentity, type ThreadSnapshot, type ThreadsAPI } from '@varin/application-client';
+import { getRuntimeEndpointGeneration, type ExternalAgentsAPI, type ThreadIdentity, type ThreadSnapshot, type ThreadsAPI } from '@varin/application-client';
 import { useThreadDraftStore } from '@/stores/useThreadDraftStore';
 import { ComposerDirectedInput } from './ComposerDirectedInput';
 import { ThreadHandoffForm } from './ThreadHandoffForm';
@@ -67,6 +67,29 @@ it('existing Agent preparation changes only its own draft and does not send or d
   expect(done).toHaveBeenCalledTimes(1); expect(dispatch).not.toHaveBeenCalled(); expect(upload).not.toHaveBeenCalled();
   const directed = useThreadDraftStore.getState().drafts[directedComposerKey('ordinary', { runtime: 'agent', threadId: 'recipient', branchId: 'target-branch' })];
   expect(directed?.text).toContain('Selected context'); expect(directed?.text).not.toContain('Unselected conversation');
+  expect(useThreadDraftStore.getState().drafts.ordinary?.text).toBe('Ordinary draft stays');
+});
+
+it('prepares an external handoff to an existing branch and sends only from the separate directed draft', async () => {
+  const { api } = fixture();
+  const select = vi.fn();
+  const sendFromExternal = vi.fn().mockResolvedValue({ messageId: 'accepted' });
+  const threads = { ...api, list: vi.fn(async () => [{ thread_id: 'thread:target', title: 'Release review', branches: [{ branch_id: 'branch:target' }] }]),
+    messages: { send: vi.fn(), sendFromExternal } } as unknown as ThreadsAPI;
+  const external = { id: 'external:source', title: 'Original review', api: { list: vi.fn(async () => []) } as unknown as ExternalAgentsAPI };
+  await act(async () => root.render(<ThreadHandoffForm api={threads} external={external} draftKey="ordinary" initialText="Review the change" onRecipient={select} onDone={() => {}} />));
+  await click('Release review');
+  await click('composer.workflow.prepareMessage');
+  expect(api.family!.list).not.toHaveBeenCalled();
+  expect(sendFromExternal).not.toHaveBeenCalled();
+  const recipient = select.mock.calls[0]![0];
+  await act(async () => root.render(<ComposerDirectedInput api={threads} external={external} draftKey="ordinary" recipient={recipient} select={() => {}} onSent={() => {}} />));
+  await act(async () => container.querySelector<HTMLButtonElement>('[aria-label="collaboration.send"]')!.click());
+  expect(sendFromExternal).toHaveBeenCalledExactlyOnceWith(external.id, recipient.identity, expect.objectContaining({
+    text: 'Review the change', targetThreadId: 'thread:target', targetBranchId: 'branch:target', contentReferences: [expect.objectContaining({
+      title: external.title, source: { kind: 'external', conversationId: external.id },
+    })],
+  }));
   expect(useThreadDraftStore.getState().drafts.ordinary?.text).toBe('Ordinary draft stays');
 });
 

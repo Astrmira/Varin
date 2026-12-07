@@ -1,6 +1,6 @@
 import React from 'react';
 import { LegendList } from '@legendapp/list/react';
-import { createExternalAgentsHttpAPI, getRuntimeEndpointGeneration, projectPathKey, subscribeRuntimeEndpointChanged,
+import { createExternalAgentsHttpAPI, getRuntimeEndpointGeneration, presentExternalTool, projectPathKey, subscribeRuntimeEndpointChanged,
   type ExternalNativeHistorySelection, type ExternalNativeHistoryPage, type ExternalNativeSession, type ThreadSourceTargets } from '@varin/application-client';
 import type { SourceResourceOwner } from '@varin/protocol';
 import { Dialog, DialogContent, DialogDescription, DialogTitle } from '@/components/ui/dialog';
@@ -286,7 +286,7 @@ function SessionBrowserBody({ generation, owner, preferred, cwd, device, open, c
           {turn.items.map(item => {
             const key = JSON.stringify([turn.nativeId, item.id]);
             if (item.kind === 'tool') return <div key={key} className="space-y-1">
-              <p className="typography-meta text-muted-foreground">{item.tool?.name}</p><ExternalObservedContent blocks={item.blocks} />
+              <p className="typography-meta text-muted-foreground">{item.tool?.name}</p><ExternalObservedContent blocks={presentExternalTool(viewed.agent.harness, item).blocks} />
             </div>;
             if (item.kind === 'reasoning' || !(item.text || item.images?.length || item.blocks?.length)) return null;
             return <div key={key} className={item.kind === 'user' ? 'whitespace-pre-wrap rounded-lg bg-muted px-3 py-2' : ''}>

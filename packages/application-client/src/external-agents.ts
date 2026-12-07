@@ -281,6 +281,8 @@ export interface ExternalToolObservation {
   input?: unknown;
   output?: unknown;
   status: 'running' | 'completed' | 'failed';
+  nativeKind?: string;
+  locations?: Array<{ path: string; line?: number }>;
   category?: ExternalToolCategory;
   path?: string | undefined;
   pattern?: string | undefined;
@@ -542,6 +544,7 @@ export class ExternalAgentError extends Error {
     message: string,
     readonly status = 400,
     readonly details?: { authentication?: ExternalAuthentication; [key: string]: unknown },
+    readonly admission?: 'not_started',
   ) {
     super(message);
   }
@@ -564,6 +567,7 @@ export function createExternalAgentsHttpAPI(generation = getRuntimeEndpointGener
         result.error ?? 'External Agent request failed',
         response.status,
         result.details,
+        result.admission === 'not_started' ? 'not_started' : undefined,
       );
     if (generation !== getRuntimeEndpointGeneration())
       throw new ExternalAgentError('host_changed', 'Application Host changed', 409);

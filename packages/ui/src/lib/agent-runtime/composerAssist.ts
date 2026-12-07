@@ -1,4 +1,14 @@
-import type { ThreadDispatchReceipt, ThreadIdentity, ThreadsAPI } from '@varin/application-client';
+import { threadMemorySourceText, type ExternalUserDispatchReceipt, type ThreadDispatchReceipt, type ThreadIdentity, type ThreadsAPI } from '@varin/application-client';
+
+export async function readExternalComposerAssistResult(api: ThreadsAPI, receipt: Extract<ExternalUserDispatchReceipt, { kind: 'thread' }>, signal?: AbortSignal) {
+  const page = await api.snapshot(receipt.identity, signal);
+  const latest = page.thread.branches.find(branch => branch.branch_id === receipt.identity.branchId)?.latest_run;
+  if (latest?.id !== receipt.runId) return { status: 'failed' as const, message: 'The original drafting run is unavailable' };
+  if (latest.state === 'failed' || latest.state === 'cancelled') return { status: 'failed' as const, message: page.runFailure?.message ?? 'The drafting task ended before returning a result' };
+  if (latest.state !== 'completed') return { status: 'pending' as const };
+  const text = page.history.filter(item => item.run_id === receipt.runId && item.source === 'assistant').map(threadMemorySourceText).filter(Boolean).join('\n\n');
+  return text ? { status: 'ready' as const, text } : { status: 'failed' as const, message: 'The drafting task returned no text to edit' };
+}
 
 /** Reads only the report owned by this exact accepted execution, never the newest child Run. */
 export async function readComposerAssistResult(api: ThreadsAPI, identity: ThreadIdentity, receipt: ThreadDispatchReceipt, signal?: AbortSignal): Promise<{ status: 'pending' } | { status: 'ready'; text: string } | { status: 'failed'; message: string }> {

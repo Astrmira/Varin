@@ -70,11 +70,11 @@ it('routes committed external attention with fixed text and the original externa
   await flush();
   events.push({ cursor: 3, kind: 'external.changed', data: { conversationId: 'external:child' } },
     { cursor: 4, kind: 'external.changed', data: { conversationId: 'external:child', notice: { kind: 'question', turnId: 'turn' } } },
-    { cursor: 5, kind: 'external.changed', data: { conversationId: 'external:child', notice: { kind: 'permission', turnId: 'turn', text: 'private tool arguments' } } });
+    { cursor: 5, kind: 'external.changed', data: { conversationId: 'external:child', notice: { kind: 'permission', turnId: 'turn', title: 'External code review', text: 'private tool arguments' } } });
   onEvent({ stream: 'durable' });
   await flush();
   expect(push).toHaveBeenCalledTimes(3);
-  expect(push.mock.calls[0]?.[0]).toEqual({ externalConversationId: 'external:child', turnId: 'turn', kind: 'attention', title: 'Varin',
+  expect(push.mock.calls[0]?.[0]).toEqual({ externalConversationId: 'external:child', turnId: 'turn', kind: 'attention', title: 'External code review',
     body: 'Your approval is needed.', tag: 'external:turn:5', data: { type: 'external_conversation', externalConversationId: 'external:child', url: '/?external=external%3Achild' } });
   await owner.dispose();
 });

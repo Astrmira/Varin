@@ -492,6 +492,7 @@ pub(crate) fn image_references(input: &Value) -> Result<Option<Vec<u64>>, crate:
 #[serde(tag = "kind", rename_all = "snake_case", rename_all_fields = "camelCase", deny_unknown_fields)]
 enum InputObjectReference {
     Thread { thread_id: String, branch_id: String, start: usize, end: usize },
+    External { conversation_id: String, start: usize, end: usize },
     Directory { path: String, start: usize, end: usize },
 }
 
@@ -567,6 +568,7 @@ fn validate_user_metadata_inner(input: &Value, previous: Option<&Value>, prepare
             for reference in references {
                 let (valid, start, end) = match reference {
                     InputObjectReference::Thread { thread_id, branch_id, start, end } => (!thread_id.trim().is_empty() && !branch_id.trim().is_empty(), start, end),
+                    InputObjectReference::External { conversation_id, start, end } => (!conversation_id.trim().is_empty(), start, end),
                     InputObjectReference::Directory { path, start, end } => (!path.trim().is_empty(), start, end),
                 };
                 if !valid || start >= end || end > text.len() || String::from_utf16(&text[start..end]).is_err() {

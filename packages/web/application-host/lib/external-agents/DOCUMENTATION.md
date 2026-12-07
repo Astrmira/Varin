@@ -10,7 +10,7 @@ Bridges external coding-agent CLIs and harnesses (Codex, Claude Code, Pi RPC, an
 | [`adapter.ts`](adapter.ts), [`transport.ts`](transport.ts), [`context-usage.ts`](context-usage.ts), [`interaction-form.ts`](interaction-form.ts) | Common `HarnessConnection` contract, JSON-RPC/process transport, protocol context-usage tracking, and structured interaction forms |
 | [`codex.ts`](codex.ts), [`claude.ts`](claude.ts), [`claude-bridge.ts`](claude-bridge.ts), [`claude-worker.ts`](claude-worker.ts), [`claude-content.ts`](claude-content.ts) | Dedicated Codex and Claude Code SDK/worker adapters |
 | [`native-sessions.ts`](native-sessions.ts), [`codex-history.ts`](codex-history.ts), [`claude-history.ts`](claude-history.ts), [`pi-history.ts`](pi-history.ts), [`acp-history.ts`](acp-history.ts) | Original session identity, directory and transcript reads, native checkpoints, and history item projection |
-| [`native-session-projects.ts`](native-session-projects.ts), [`opencode-session-directory.ts`](opencode-session-directory.ts) | Device-scoped project placement and the verified local OpenCode SQLite directory reader |
+| [`native-session-projects.ts`](native-session-projects.ts) | Device-scoped project placement for adopted conversations |
 | [`conversation-export.ts`](conversation-export.ts) | Original conversation export with explicit history boundaries and optional attachment bytes |
 | [`pi.ts`](pi.ts), [`pi-content.ts`](pi-content.ts), [`pi-version.ts`](pi-version.ts) | Pi >=1.5 delta-only RPC adapter and version gate |
 | [`acp.ts`](acp.ts), [`acp-content.ts`](acp-content.ts), [`acp-files.ts`](acp-files.ts), [`acp-interactions.ts`](acp-interactions.ts), [`acp-options.ts`](acp-options.ts), [`hermes-gateway.ts`](hermes-gateway.ts) | Generic ACP protocol adapter, native-owner file bridge, permission/form interactions, and Hermes gateway bridge |
@@ -33,9 +33,8 @@ Bridges external coding-agent CLIs and harnesses (Codex, Claude Code, Pi RPC, an
   and cursor, and a recovered native turn keeps its original product identity.
 - **Native session scanning**. The user selects a device and scans one Agent at
   a time. A scan drains the original directory cursor within a single reader
-  lifetime. Managed reads keep the target Host's directory checks. The local
-  OpenCode 1.18.9 index was verified against ACP `session/list` and
-  `session/load` using the stored ID and directory. Pi scan results use the
+  lifetime. Managed reads keep the target Host's directory checks. OpenCode uses
+  the same ACP session directory as other ACP Agents. Pi scan results use the
   same installed RPC version requirement as continuation.
 - **Adoption and deletion**. The coordinator uses the most specific registered
   project folder on the original execution device for new entries. Each item
@@ -52,8 +51,9 @@ Bridges external coding-agent CLIs and harnesses (Codex, Claude Code, Pi RPC, an
   interactions, usage and settlement through one event stream. Protocol
   adapters that still expose prompt callbacks feed the same stream through
   the compatibility boundary in `adapter.ts`.
-- **Attention**: Catalog records active interaction IDs and kinds alongside turn state. External conversation records hold the activity cursor and acknowledged read cursor. Root completion requires a visible reply. Root failure and interruption update unread state, and both root and delegated turns can request attention. Notifications contain fixed status text and the external navigation identity. Reply and tool content stay in history.
-- **Presentation and workflows**: Live and native-history adapters publish the same tool categories and structured blocks. The application client shares their projection with older persisted items and interaction previews. Exports read the original paginated history and stream attachment bytes from their original owner. A timed or event follow-up for an external target retains a native Bot session as its arrangement owner and delivers through the external turn ledger.
+- **Attention**. Catalog records active interaction IDs and kinds alongside turn state. A visible reply can produce completion activity, and an unexpected failure or interruption can produce error activity. Settlement from `stopping` preserves the existing attention cursor. Notices carry the current conversation title and original navigation identity alongside fixed status text.
+- **Presentation**. Adapters retain protocol facts such as ACP locations and Codex patch and command metadata. The application-client read projection interprets each harness's tool names and derives display-only diffs for timelines, approval previews and exports. Exports read pages and stream original attachment bytes.
+- **User workflows**. The composer shares its recipient picker, directed draft, handoff form and drafting controls with native conversations. The [Host handoff owner](../kernel/external-user-dispatch.ts) resolves the original location and submits through the selected recipient's ordinary creation and input owners. A timed or event follow-up retains its native Bot session as arrangement owner and uses the external turn ledger for delivery.
 - **Executor sign-in**: Inspection combines executable detection with the latest authentication outcome for that launch identity. Authentication itself uses the original program on its execution Host.
 - **Controlled file changes**: ACP writes use a file grant scoped to the
   original external conversation and transport. The native file transaction

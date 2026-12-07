@@ -1,5 +1,5 @@
 import React from 'react';
-import { getRuntimeEndpointGeneration, type BotsAPI, type BotSummary, type ExternalAgentsAPI, type ExternalConversation, type ExternalScheduleInput, type ThreadIdentity, type ThreadsAPI } from '@varin/application-client';
+import { ExternalAgentError, getRuntimeEndpointGeneration, type BotsAPI, type BotSummary, type ExternalAgentsAPI, type ExternalConversation, type ExternalScheduleInput, type ThreadIdentity, type ThreadsAPI } from '@varin/application-client';
 import type { Followup } from '@varin/protocol';
 import { useI18n } from '@/lib/i18n';
 import { isPastFollowup, followupStatus, followupTrigger } from '@/lib/followupPresentation';
@@ -76,7 +76,7 @@ export function ExternalScheduleForm({ api, threads, bots, conversation, initial
     // The Catalog admits by key. Retain it if the HTTP response was lost.
     try { await api.schedule(conversation.id, input); }
     catch (error) {
-      if (error && typeof error === 'object' && 'status' in error && [400, 401, 403, 404, 409, 422].includes(Number(error.status))) request.current = null;
+      if (error instanceof ExternalAgentError && error.admission === 'not_started') request.current = null;
       throw error;
     }
     request.current = null;

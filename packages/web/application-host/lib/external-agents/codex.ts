@@ -1,6 +1,5 @@
 import {
   CODEX_PERMISSION_PROFILE_OPTION,
-  presentExternalTool,
   type ExternalAgentCapabilities,
   type ExternalAgentConfigOption,
   type ExternalItem,
@@ -485,10 +484,10 @@ export async function connectCodex(
         }));
         if (!decisions.length) throw new Error('Codex supplied no approval decisions');
         const itemId = text(params.itemId) || String(message.id);
-        const preview = items.get(itemId) ?? presentExternalTool<Omit<ExternalItem, 'turnId'>>({
+        const preview: Omit<ExternalItem, 'turnId'> = items.get(itemId) ?? {
           id: itemId, kind: 'tool', text: '',
           tool: { name: method === 'item/commandExecution/requestApproval' ? 'commandExecution' : 'fileChange', input: params, status: 'running' },
-        });
+        };
         const answer = await owner
           .interaction(
             {

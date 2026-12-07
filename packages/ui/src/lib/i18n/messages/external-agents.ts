@@ -1,4 +1,6 @@
 export const externalAgentEn = {
+  'external.handoff.executor': 'Executor',
+  'external.handoff.originalDirectory': 'Original directory · {directory}',
   'external.scan.title': 'Scan external conversations',
   'external.scan.description': 'Find saved conversations on an execution device and add the ones you want to continue in Varin.',
   'external.scan.agent': 'Agent',
@@ -303,6 +305,8 @@ export const externalAgentEn = {
   'external.status.interrupted': 'Connection interrupted',
 } as const;
 export const externalAgentZh: Record<keyof typeof externalAgentEn, string> = {
+  'external.handoff.executor': '执行器',
+  'external.handoff.originalDirectory': '原会话目录 · {directory}',
   'external.scan.title': '扫描外部会话',
   'external.scan.description': '查找执行设备上的会话，选择想在 Varin 里继续使用的会话。',
   'external.scan.agent': 'Agent',

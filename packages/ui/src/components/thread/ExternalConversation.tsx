@@ -15,8 +15,7 @@ import { attachProcessTerminal } from '@/lib/attachProcessTerminal';
 import { openExternalConversationFromNavigation, startThreadFromNavigation } from '@/lib/agent-runtime/threadNavigation';
 import {
   createExternalAgentsHttpAPI,
-  externalToolObservation,
-  presentExternalTool,
+  createExternalToolProjector,
   decodeManagedTerminalRef,
   encodeManagedTerminalRef,
   ExternalAgentError,
@@ -25,6 +24,7 @@ import {
   type ExternalConversationSnapshot,
   type ExternalConversation as ExternalConversationRecord,
   type ExternalItem,
+  type ExternalHarness,
   type ExternalTurn,
   type ExternalObservation,
   type ExternalSendOptions,
@@ -81,7 +81,10 @@ import { RuntimeAPIContext } from '@/contexts/runtimeAPIContext';
 import { BotHandoffDialog } from '@/components/sections/bots/BotHandoffDialog';
 import { ExternalExportForm } from './ThreadExportForm';
 import { ThreadRememberForm } from './ThreadRememberForm';
-import { ExternalTransferForm } from './ExternalTransferForm';
+import { ComposerRecipientPicker } from './ComposerRecipientPicker';
+import { ComposerDirectedInput } from './ComposerDirectedInput';
+import { ThreadHandoffForm } from './ThreadHandoffForm';
+import type { ComposerWorkflowRecipient } from './composerWorkflowState';
 import { ExternalScheduleForm } from './ExternalScheduleForm';
 
 function attachNativeTerminal(c: ExternalConversationRecord, handoff: string) {
@@ -261,14 +264,14 @@ function projectExternalMessages(items: ExternalItem[], receipts: ExternalTurn[]
     });
   }
   for (const item of ordered) {
-    const category = item.tool && externalToolObservation(item.tool, item.blocks).category;
+    const category = item.tool?.category;
     const last = groups.at(-1);
     const previous = last?.[0];
     const sameStep = previous && work.get(previous.turnId)?.has(previous) === work.get(item.turnId)?.has(item);
     if ((category === 'read' || category === 'search') && previous?.turnId === item.turnId && sameStep &&
         item.tool?.status === 'completed' && previous.tool?.status === 'completed' && !item.images?.length && !item.attachments?.length &&
         !previous.images?.length && !previous.attachments?.length &&
-        externalToolObservation(previous.tool, previous.blocks).category === category) last!.push(item);
+        previous.tool.category === category) last!.push(item);
     else groups.push([item]);
   }
   // Supplements can interleave their own input receipt with one real turn's
@@ -287,7 +290,7 @@ function Messages({ sessionId, items, activeTurn, openFile, receipts, replyHeade
   openFile(file: ParsedFileReference): void;
   receipts: ExternalTurn[];
   replyHeader(execution: ExternalTurn['execution']): React.ReactNode;
-  harness: string;
+  harness: ExternalHarness;
   forkReply?: (id: string) => void;
   conversationId: string;
   title: string;
@@ -309,8 +312,10 @@ function Messages({ sessionId, items, activeTurn, openFile, receipts, replyHeade
     scrollNode.current = element && 'getScrollableNode' in element ? element.getScrollableNode() : element;
     bindViewport(scrollNode.current);
   }, [bindViewport]);
+  const projectTool = React.useMemo(() => createExternalToolProjector(harness), [harness, sessionId]);
+  const visibleItems = React.useMemo(() => items.map(projectTool), [items, projectTool]);
   const { groups, turns, work, receiptsById, lastGroupByTurn } = React.useMemo(() =>
-    projectExternalMessages(items, receipts, activeTurn, mode, collapseWork, showThinking), [items, receipts, activeTurn, mode, collapseWork, showThinking]);
+    projectExternalMessages(visibleItems, receipts, activeTurn, mode, collapseWork, showThinking), [visibleItems, receipts, activeTurn, mode, collapseWork, showThinking]);
   const rows = React.useMemo(() => {
     const shownReplies = new Set<string>(), shownWork = new Set<string>();
     return groups.flatMap((group, index) => {
@@ -350,7 +355,7 @@ function Messages({ sessionId, items, activeTurn, openFile, receipts, replyHeade
       (receipt.forkCheckpoint || harness === 'codex' && receipt.nativeId) ? () => forkReply(receipt.id) : undefined;
     const item = (value: ExternalItem) => <Item readAttachment={readAttachment} readAttachmentPreview={readAttachmentPreview}
       item={value} openFile={openFile} active={value.turnId === activeTurn} expanded={mode === 'live'} />;
-    const category = first.tool && externalToolObservation(first.tool, first.blocks).category;
+    const category = first.tool?.category;
     const rowActions = first.kind === 'assistant' ? reply : (first.kind === 'user' || first.kind === 'notice') && first.text
       ? externalReplyActions(conversationId, title, [first], draftKey) : undefined;
     return <div className="chat-input-column py-0.5" data-turn-id={first.turnId}>
@@ -364,7 +369,7 @@ function Messages({ sessionId, items, activeTurn, openFile, receipts, replyHeade
       </ChatExploreSteps> : <ExternalReplyMenu actions={rowActions} fork={fork}><div>{item(first)}</div></ExternalReplyMenu>)}
       {ended && receipt && <>
         <ObservedFileSummary changes={turn.filter(item => item.tool?.status !== 'failed' && item.tool?.status !== 'running')
-          .map(item => ({ id: item.id, files: projectExternalFileChanges(presentExternalTool(item).blocks ?? []) }))}
+          .map(item => ({ id: item.id, files: projectExternalFileChanges(item.blocks ?? []) }))}
           onOpen={path => openFile({ path })} />
         <ExternalReplyMenu actions={reply} fork={fork}><div><TurnFooter turn={receipt} reply={reply} fork={fork} /></div></ExternalReplyMenu>
         {receipt.error && <p role="alert" className="whitespace-pre-wrap break-words text-sm text-destructive">{receipt.error}</p>}
@@ -496,6 +501,10 @@ function ExternalConversationSession({ id, host, readOnly, turnId }: { id: strin
   const track = React.useRef<HTMLDivElement>(null);
   const [scrollElement, setScrollElement] = React.useState<HTMLElement | null>(null);
   const key = useThreadStore(() => externalComposerKey(host, id));
+  const selectRecipient = (recipient?: ComposerWorkflowRecipient) => {
+    if (host === getRuntimeEndpointGeneration()) useThreadDraftStore.getState().patch(key,
+      current => ({ composerWorkflow: { ...current.composerWorkflow, recipient } }));
+  };
   const draft = useThreadDraftStore((state) => state.drafts[key] ?? EMPTY_THREAD_DRAFT);
   React.useLayoutEffect(() => {
     if (!readOnly) useThreadDraftStore.getState().patch(key, {});
@@ -795,6 +804,7 @@ function ExternalConversationSession({ id, host, readOnly, turnId }: { id: strin
                   <ExternalInteractionForm
                     key={request.id}
                     request={request}
+                    harness={c.harness}
                     pending={pending}
                     respond={(answer) => void act(() => api.respond(id, request.id, answer), true)}
                   />
@@ -850,7 +860,10 @@ function ExternalConversationSession({ id, host, readOnly, turnId }: { id: strin
                 </div>}
                 <ExternalInputQueue api={api} id={id} turns={queued} onChange={() => void refreshView.current()} />
               </div>
-              <form
+              {threads && draft.composerWorkflow?.recipient ? <div className="chat-input-column">
+                <ComposerDirectedInput key={key + ':directed'} api={threads} external={{ id, title: c.title, api }} draftKey={key}
+                  recipient={draft.composerWorkflow.recipient} select={selectRecipient} onSent={() => void refreshView.current()} />
+              </div> : <form
                 onSubmit={(event) => {
                   event.preventDefault();
                   const requestedMode = submitMode.current;
@@ -921,8 +934,11 @@ function ExternalConversationSession({ id, host, readOnly, turnId }: { id: strin
                   commandActions={{ tree: { run: () => setDetails(true) },
                     export: { content: <ExternalExportForm api={api} snapshot={snapshot} /> },
                     ...(threads ? {
-                      handoff: { content: (complete, context) => <ExternalTransferForm api={api} threads={threads} snapshot={snapshot} draftKey={key} intent="handoff" initialText={context?.text ?? draft.text} complete={complete} /> },
-                      contact: { content: (complete, context) => <ExternalTransferForm api={api} threads={threads} snapshot={snapshot} draftKey={key} intent="contact" initialText={context?.text ?? draft.text} complete={complete} /> },
+                      handoff: threads.collaboration?.externalDispatch && { content: (complete, context) => <ThreadHandoffForm api={threads}
+                        external={{ id, title: c.title, api }} externalSnapshot={snapshot} draftKey={key} initialText={context?.selectedText || context?.text || draft.text}
+                        onRecipient={selectRecipient} onDone={complete} refresh={() => void refreshView.current()} /> },
+                      contact: { content: complete => <ComposerRecipientPicker api={threads} external={{ id, title: c.title, api }}
+                        onSelect={recipient => { selectRecipient(recipient); complete(); }} /> },
                     } : {}),
                     ...(threads?.workflows ? {
                       remember: { content: (_complete, context) => <ThreadRememberForm api={threads} identity={{ runtime: 'external', id }} draftKey={key} initialText={context?.selectedText || context?.text || ''} /> },
@@ -930,7 +946,8 @@ function ExternalConversationSession({ id, host, readOnly, turnId }: { id: strin
                     ...(threads && bots ? {
                       schedule: { content: (_complete, context) => <ExternalScheduleForm api={api} threads={threads} bots={bots} conversation={c} initialText={context?.selectedText || context?.text || ''} /> },
                       bot: { content: (complete, context) => <BotHandoffDialog embedded onClose={complete} external={{
-                        draftKey: key, reference: externalReplyReference(id, c.title, [], context?.selectedText || undefined), initialText: context?.text ?? draft.text,
+                        draftKey: key, conversationId: id, title: c.title, initialText: context?.text ?? draft.text,
+                        ...(context?.selectedText ? { selection: externalReplyReference(id, c.title, [], context.selectedText) } : {}),
                       }} /> },
                     } : {}),
                     ...(c.harness === 'codex' && c.sessionId && !c.terminalHandoff ? { goal: { content: (complete: () => void) => <ExternalSessionGoalForm api={api} id={id} done={complete} /> } } : {}),
@@ -970,7 +987,7 @@ function ExternalConversationSession({ id, host, readOnly, turnId }: { id: strin
                   <DraftAttachmentTray draftKey={key} files={draft.files} images={draft.images} filesFirst
                     locked={pending || unresolvedInput} onReference={insertImageReference} />
                 </ThreadComposer>
-              </form>
+              </form>}
             </div>
           )}
         </div>

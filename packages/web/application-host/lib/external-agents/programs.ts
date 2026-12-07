@@ -17,7 +17,6 @@ import { createPiSessionReader } from './pi-history.js';
 import { requirePiRpcVersion } from './pi-version.js';
 import { queryAcpSessions } from './acp-history.js';
 import { nativeSessionStore, requireNativeSessionReader, scanNativeSessionPages, type NativeSessionQuery, type NativeSessionResult } from './native-sessions.js';
-import { openCodeSessionDatabase, readOpenCodeSessionDirectory } from './opencode-session-directory.js';
 
 const defaults: ExternalAgentConfiguration[] = [
   { id: 'codex', name: 'Codex', harness: 'codex', command: 'codex', args: [], enabled: false },
@@ -71,7 +70,7 @@ export function createExternalPrograms(options: {
   const probeDirectory = path.join(options.directory, 'probe');
   const readPiSessions = createPiSessionReader();
   async function nativeSessions(config: ExternalAgentConfiguration, query: NativeSessionQuery, hostId: string,
-    canRead: (cwd: string) => Promise<boolean>, signal?: AbortSignal, programDirectory?: string, allowLocalStore = false): Promise<NativeSessionResult> {
+    canRead: (cwd: string) => Promise<boolean>, signal?: AbortSignal, programDirectory?: string): Promise<NativeSessionResult> {
     const harness = requireNativeSessionReader(config);
     const launch = harness === 'codex' || harness === 'acp' ? await executable(config) : undefined;
     const env = launch?.env ?? options.environment.getLaunchEnvironment();
@@ -95,16 +94,6 @@ export function createExternalPrograms(options: {
         return result;
       } catch {
         return { ...result, sessions: result.sessions.map(session => ({ ...session, canResume: false })) };
-      }
-    }
-    if (allowLocalStore && launch && query.action === 'list' && query.scan && !query.cwd && !query.search && !query.cursor &&
-        (config.profileId ?? config.id) === 'opencode' && config.args.length === 1 && config.args[0] === 'acp') {
-      const database = openCodeSessionDatabase(env);
-      if (database && (await stat(database).catch(() => null))?.isFile()) {
-        const version = await probeVersion(launch, signal, getExternalAgentProfile('opencode'));
-        signal?.throwIfAborted();
-        const sessions = readOpenCodeSessionDirectory(database, version);
-        if (sessions) return { action: 'list', namespace, sessions };
       }
     }
     await mkdir(probeDirectory, { recursive: true });

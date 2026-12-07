@@ -21,3 +21,23 @@ it('exports the selected cut in chronological order with original attachment byt
   expect(messages[0].attachments).toEqual([{ filename: 'result.txt', mimeType: 'text/plain', dataBase64: 'b2sNCg==' }]);
   expect(readAttachment).toHaveBeenCalledExactlyOnceWith('external:source', 'attachment:original', expect.any(AbortSignal));
 });
+
+it('projects legacy tool items from original arguments when exporting', async () => {
+  const items: ExternalItem[] = [
+    { id: 'edit', turnId: 'turn', kind: 'tool', text: '', tool: { name: 'Edit', status: 'completed',
+      input: { file_path: 'actual.ts', old_string: 'before', new_string: 'after' } },
+    blocks: [{ kind: 'file_change', path: 'stale.ts', before: 'stale', after: 'stale' }] },
+    { id: 'cmd', turnId: 'turn', kind: 'tool', text: '', tool: { name: 'Bash', status: 'completed', input: { command: 'echo OK' } },
+      blocks: [{ kind: 'command', commandId: 'cmd' }] },
+  ];
+  const read = vi.fn(async () => ({ items, conversation: { harness: 'claude' } }));
+  const service = { read, readAttachment: vi.fn() } as unknown as Pick<ExternalAgentsService, 'read' | 'readAttachment'>;
+  const chunks: Uint8Array[] = [];
+  for await (const chunk of exportExternalConversation(service, { id: 'external:source', headId: 'cmd', format: 'json',
+    includeTools: true, includeAttachments: false }, new AbortController().signal)) chunks.push(chunk);
+  const { messages } = JSON.parse(Buffer.concat(chunks).toString('utf8'));
+  expect(messages[0].blocks).toEqual([{ kind: 'file_change', path: 'actual.ts', before: 'before', after: 'after' }]);
+  expect(messages[1].details).toMatchObject({ category: 'command', command: 'echo OK' });
+  expect(messages[1].blocks).toEqual([]);
+  expect(items[0]?.blocks?.[0]).toMatchObject({ path: 'stale.ts' });
+});
