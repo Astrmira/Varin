@@ -116,13 +116,13 @@ export function ToolStep({ id, below, status, raw, ...props }: React.ComponentPr
 }
 
 export function WorkCard({ id, icon, title, status, tone, actions, children, className, label }: {
-  id?: string; icon: IconName; title: React.ReactNode; status?: React.ReactNode; tone?: 'warning' | 'error';
+  id?: string; icon: IconName | React.ReactElement; title: React.ReactNode; status?: React.ReactNode; tone?: 'warning' | 'error';
   actions?: React.ReactNode; children?: React.ReactNode; className?: string; label?: string;
 }) {
   const hoverActions = React.useContext(WorkActions);
   return <section id={id} tabIndex={id ? -1 : undefined} className={cn('work-card', className)} data-tone={tone} aria-label={label}>
     <header className="work-card-heading">
-      <span className="work-card-icon"><Icon name={icon} className="size-3.5" /></span>
+      <span className="work-card-icon">{typeof icon === 'string' ? <Icon name={icon} className="size-3.5" /> : icon}</span>
       <span className="work-card-title">{title}</span>
       {status != null && <span className="work-card-status">{status}</span>}
       {hoverActions && <div className="work-hover-actions">{hoverActions}</div>}

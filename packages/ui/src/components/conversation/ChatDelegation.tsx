@@ -21,12 +21,37 @@ import type { ToolViewProps } from './toolViewTypes';
 import { useExternalAgents, useExternalAgentStore } from '@/stores/useExternalAgentStore';
 import { ExternalDelegationMessage } from '../thread/ExternalDelegates';
 import { ChildNavigationContext } from './childNavigation';
+import { CollaborationAvatar } from '../thread/CollaborationAvatar';
+import { ConversationToolsContext } from '@/lib/conversationTools';
+import { directThreadBotId, isLeadThread } from '@/lib/agent-runtime/threadRole';
+
+export function ChatDelegationCard({ callId, execution, count, children }: React.PropsWithChildren<{
+  callId: string; execution?: ToolViewProps['execution']; count: number;
+}>) {
+  const { t } = useI18n();
+  const conversation = useOptionalConversationPresentation();
+  const shell = React.useContext(ConversationToolsContext);
+  const threadId = execution?.child?.execution?.parent_thread_id ?? execution?.child?.task?.parent_thread_id ?? conversation?.identity.threadId;
+  const current = conversation?.snapshot?.thread;
+  const thread = useThreadStore(state => current && current.thread_id === threadId ? current
+    : threadId ? state.threads.find(thread => thread.thread_id === threadId) : undefined);
+  const parent = useThreadStore(state => thread?.parent_thread_id
+    ? state.threads.find(candidate => candidate.thread_id === thread.parent_thread_id) : undefined);
+  const activeBot = threadId && shell?.identity?.threadId === threadId ? shell.bot : undefined;
+  const botId = thread ? directThreadBotId(thread) : activeBot?.id;
+  const bot = botId ? activeBot?.id === botId ? activeBot : shell?.bots.find(bot => bot.id === botId) : undefined;
+  const lead = thread ? isLeadThread(thread, new Map(parent ? [[parent.thread_id, parent]] : [])) : false;
+  const icon = threadId ? <CollaborationAvatar identity={threadId} member={{ avatar: thread?.avatar, botId, bot, lead }} size={22} /> : 'ai-agent';
+  return <WorkCard id={workCardId(callId)} icon={icon} title={t('chat.workProcess.delegated', { count })}>
+    <div className="work-card-body">{children}</div>
+  </WorkCard>;
+}
 
 export function ChatDelegation(props: ToolViewProps) {
   const batched = React.useContext(DelegationBatchContext);
-  const { t } = useI18n();
-  return batched ? <DelegationMember {...props} /> : <WorkCard id={workCardId(props.call.id)} icon="ai-agent"
-    title={t('chat.workProcess.delegated', { count: 1 })}><div className="work-card-body"><DelegationMember {...props} /></div></WorkCard>;
+  return batched ? <DelegationMember {...props} /> : <ChatDelegationCard callId={props.call.id} execution={props.execution} count={1}>
+    <DelegationMember {...props} />
+  </ChatDelegationCard>;
 }
 
 function DelegationMember({ call, execution, result, status, generating, output, details }: ToolViewProps) {

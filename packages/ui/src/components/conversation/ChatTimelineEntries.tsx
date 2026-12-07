@@ -90,7 +90,7 @@ import { assistantMessagesForTurn } from './usagePresentation';
 import { ToolDisclosureScope } from './ToolDisclosure';
 import { ExpandedToolContext, TimelineSessionContext, useToolDisclosureChoices } from './toolDisclosureContext';
 import { presentInvocation, invocationData, invocationGateway, invocationStatus, invocationOperationId, toolDisplayStatus, type ToolDisplayStatus, operationInvocation, toolRecord, toolText } from './toolInvocation';
-import { ChatDelegation } from './ChatDelegation';
+import { ChatDelegation, ChatDelegationCard } from './ChatDelegation';
 import { DelegationBatchContext } from './workProcessPresentation';
 import { ChatDiscoveryTool, ChatFileTools, ChatLanguageTools, ChatRecoveryTools } from './ChatResourceTools';
 import { ChatWebTools } from './ChatSourceTools';
@@ -796,11 +796,11 @@ export const ChatDialogueBlock: React.FC<{
       const first = cards[0]!;
       if (cards.length === 1) return <React.Fragment key={first.id}>{renderPart(first)}</React.Fragment>;
       return <ChatToolQuoteGroup key={first.id} calls={cards.map(card => card.call)} resultByCallId={results} executionById={executions}>
-        <WorkCard id={workCardId(first.call.id)} icon="ai-agent" title={t('chat.workProcess.delegated', { count: cards.length })}>
-          <div className="work-card-body"><DelegationBatchContext.Provider value>
+        <ChatDelegationCard callId={first.call.id} execution={executions[first.call.id]} count={cards.length}>
+          <DelegationBatchContext.Provider value>
             {cards.map(card => <React.Fragment key={card.id}>{renderPart(card)}</React.Fragment>)}
-          </DelegationBatchContext.Provider></div>
-        </WorkCard>
+          </DelegationBatchContext.Provider>
+        </ChatDelegationCard>
       </ChatToolQuoteGroup>;
     })} /> : <>{renderPart(item)}</>;
 };

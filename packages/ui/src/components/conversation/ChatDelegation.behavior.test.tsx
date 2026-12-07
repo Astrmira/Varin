@@ -6,6 +6,8 @@ import { I18nProvider } from '@/lib/i18n';
 import { useUIStore } from '@/stores/useUIStore';
 import { useThreadStore } from '@/stores/useThreadStore';
 import { useDirectoryStore } from '@/stores/useDirectoryStore';
+import { ConversationToolsContext } from '@/lib/conversationTools';
+import type { BotSummary } from '@varin/application-client';
 import { ConversationContext, type ConversationPresentation } from './ConversationContext';
 import { ToolDisclosureScope } from './ToolDisclosure';
 import { ChatDelegation } from './ChatDelegation';
@@ -81,7 +83,7 @@ it('keeps a completed child’s saved avatar after leaving and reopening its col
       cwd="/workspace" status={execution ? 'running' : 'background'} output={null} details={null} />
     </ToolDisclosureScope>
   </ConversationContext.Provider></I18nProvider>));
-  const avatar = () => container.querySelector('[data-agent-avatar]')?.getAttribute('data-agent-avatar');
+  const avatar = () => container.querySelector('.work-member [data-agent-avatar]')?.getAttribute('data-agent-avatar');
   await render(live);
   expect(avatar()).toBe(summary.avatar);
   await act(async () => root.render(null));
@@ -94,6 +96,33 @@ it('keeps a completed child’s saved avatar after leaving and reopening its col
   expect(executions).not.toHaveBeenCalled();
   await act(async () => useThreadStore.setState({ threads: [{ ...summary, title: 'Renamed child' }] }));
   expect(avatar()).toBe(summary.avatar);
+});
+
+it.each(['bot', 'agent', 'bot-task'] as const)('shows the %s dispatcher in the heading and the assignee below it', async actor => {
+  const bot = { id: 'coordinator-bot', appearance: { kind: 'preset', character: 'gpt', color: 'theme' } } as BotSummary;
+  const botThread = { thread_id: 'bot-entry', bot_id: bot.id, parent_thread_id: null } as ThreadSummary;
+  const dispatcher = actor === 'bot' ? botThread : {
+    thread_id: 'dispatcher', bot_id: actor === 'bot-task' ? bot.id : null,
+    parent_thread_id: actor === 'bot-task' ? botThread.thread_id : null, avatar: 'dome-ivory',
+  } as ThreadSummary;
+  useThreadStore.setState({ threads: [botThread, dispatcher] });
+  const identity = { runtime: 'agent' as const, threadId: dispatcher.thread_id, branchId: 'dispatcher-branch' };
+  const presentation = { identity, snapshot: { thread: dispatcher }, toolExecutions: {} } as unknown as ConversationPresentation;
+  const execution = { toolCallId: 'dispatch', operationId: 'dispatch-operation', status: 'running',
+    child: { task: { parent_thread_id: dispatcher.thread_id, child_thread_id: 'assignee', name: 'Source audit', avatar: 'cove-sage' } } } as unknown as ChatToolExecutionState;
+  await act(async () => root.render(<I18nProvider><ConversationToolsContext.Provider value={{ identity, target: null, bot, bots: [bot] }}>
+    <ConversationContext.Provider value={presentation}><ChatDelegation
+      call={{ type: 'toolCall', id: 'dispatch', name: 'dispatch', arguments: { task: 'Read source' } }}
+      execution={execution} cwd="/workspace" status="running" output={null} details={null} />
+    </ConversationContext.Provider>
+  </ConversationToolsContext.Provider></I18nProvider>));
+  const heading = container.querySelector('.work-card-heading .work-card-icon');
+  if (actor === 'bot') expect(heading?.querySelector('.bot-preset-portrait img')?.getAttribute('src')).toContain('gpt.webp');
+  else {
+    expect(heading?.querySelector('[data-agent-avatar]')?.getAttribute('data-agent-avatar')).toBe('dome-ivory');
+    expect(heading?.querySelector('[data-agent-role="lead"]')).not.toBeNull();
+  }
+  expect(container.querySelector('.work-member [data-agent-avatar]')?.getAttribute('data-agent-avatar')).toBe('cove-sage');
 });
 
 it('opens the member in the surrounding workbench from its expanded actions', async () => {
