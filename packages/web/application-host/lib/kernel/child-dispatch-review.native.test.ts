@@ -173,7 +173,7 @@ async function fixture(reply: (request: RecordedRequest, index: number) => void 
   // A separately selected child model is a distinct execution binding on the same account.
   const retrievalConfiguration = { ...configuration, model: retrievalModel.modelId, configurationGeneration: 2 };
   let projectId = 'child-review-project'; let trusted = true;
-  async function openHost(options: { context?: (original: ContextPreparer) => ContextPreparer; collaboration?: boolean; sourceGrantScopes?: string[]; policyExample?: boolean; policyDecision?: (input: VarinAgentPolicyInput) => VarinAgentPolicyDecision | undefined; plans?: boolean; structure?:boolean; freshModelOwners?: boolean; external?: boolean; bot?: boolean; workbenchExtensions?: boolean; registeredProject?: string; defaultToProject?: boolean; managedFactory?:(kernel:import('./kernel-client.js').KernelClient)=>ManagedRemoteTargetRegistry } = {}) {
+  async function openHost(options: { context?: (original: ContextPreparer) => ContextPreparer; collaboration?: boolean; sourceGrantScopes?: string[]; policyExample?: boolean; policyDecision?: (input: VarinAgentPolicyInput) => VarinAgentPolicyDecision | undefined; plans?: boolean; structure?:boolean; freshModelOwners?: boolean; external?: boolean; bot?: boolean; workbenchExtensions?: boolean; registeredProject?: string; defaultToProject?: boolean; defaultDirectory?: string; managedFactory?:(kernel:import('./kernel-client.js').KernelClient)=>ManagedRemoteTargetRegistry } = {}) {
     let kernelProcess: ChildProcess | undefined;
     const kernel = createKernelClient({ hostId: 'child-review-host', storageRoot: root, buildVersion,
       kernelPath, allowCargoDevRunner: false, spawnProcess: ((command, args, options) => { kernelProcess = spawn(command, args ?? [], options ?? {}); return kernelProcess; }) as typeof spawn });
@@ -370,7 +370,7 @@ send({method:'turn/completed',params:{threadId:sessionId,turn:{id:'external-nati
     const adapter = new ThreadAdapter(runtime, models, createThreadSourceAdmission({ documents, liveSources, nativeWorkspaces, ...(managedConsumers?{remote:managedConsumers.threads}:{}), withSourceRead: (input, consume) => storage.withResourceRead(input, consume), runtime }), (_runId, error) => { errors.push(error); }, createThreadSourcePreparer({ ...(managedConsumers?{remote:managedConsumers.threads}:{}), inspectInventory: async () => ({ kind: 'directory' }), sourceTools: mode => kernel.agentRuntimeRequest('runtime.source.tools', { mode }),  documents, workingStates, liveSources, nativeWorkspaces, prepareResources: resources.prepareSourceCapture }), prepareContext, plans, undefined, undefined,
       createChildProfilePreparer({ settings: async () => (await settings.read()).document, capabilities: signal => runtime.childCapabilities(signal), models,
         workspaceSettings: async () => ({ projects, workbenchDefault: { resource_owner: { kind: 'local' },
-          ...(options.defaultToProject ? { path: options.registeredProject!, project_id: projectId, selection: { mode: 'live_root' } as const } : { path: workspace }) } }),
+          ...(options.defaultToProject ? { path: options.registeredProject!, project_id: projectId, selection: { mode: 'live_root' } as const } : { path: options.defaultDirectory ?? workspace }) } }),
         ...(external ? { externalAgents: () => external.settings() } : {}) }));
     const prepareSource = adapter.prepareSource.bind(adapter);
     adapter.prepareSource = async (...args) => {
@@ -646,7 +646,9 @@ it.each(['shared', 'read_only', 'project', 'preferred_project', 'read_only_proje
   } else {
     await fs.writeFile(path.join(f.workspace, 'source.txt'), marker);
   }
-  const h = await f.openHost({ bot: true, workbenchExtensions: readDocument, defaultToProject: mode === 'preferred_project',
+  const defaultDirectory = readDocument ? path.join(f.root, 'workspace-alias') : f.workspace;
+  if (readDocument) await fs.symlink(f.workspace, defaultDirectory, process.platform === 'win32' ? 'junction' : 'dir');
+  const h = await f.openHost({ bot: true, workbenchExtensions: readDocument, defaultToProject: mode === 'preferred_project', defaultDirectory,
     ...(useProject ? { registeredProject: project } : {}) });
   const botHome = path.join(f.root, 'bot-home');
   await fs.mkdir(botHome);
@@ -684,9 +686,9 @@ it.each(['shared', 'read_only', 'project', 'preferred_project', 'read_only_proje
       ['process_inspect', 'process_read', 'process_resize', 'process_write'].map(name =>
         expect.objectContaining({ name, requirements: expect.objectContaining({ process: true }) }))));
   } else if (mode === 'directory') {
-    expect(launch.source?.live_root?.canonicalRoot).toBe(project);
+    expect(launch.source?.live_root?.canonicalRoot).toBe(await fs.realpath(project));
   } else {
-    expect(launch.lazy_work_location).toMatchObject({ path: f.workspace });
+    expect(launch.lazy_work_location).toMatchObject({ path: defaultDirectory });
     expect(tools.includes('process_spawn')).toBe(mode === 'shared');
     for (const tool of ['file_write', 'file_edit']) expect(tools.includes(tool)).toBe(mode === 'shared');
   }

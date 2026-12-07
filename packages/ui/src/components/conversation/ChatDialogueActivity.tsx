@@ -6,7 +6,7 @@ import { springTransition, transitionFor } from '@/lib/motion/tokens';
 import { FileChangeTrayContext, useFileChangeTray } from './fileChangeTray';
 import { toolDisplayStatus, toolRecord, invocationData } from './toolInvocation';
 import { fileChangePhase, isFileChangeTool } from './fileChangePreview';
-import { toolStepIcon, toolStepName } from './toolLabels';
+import { toolStepName } from './toolLabels';
 import { subjectJoin, toolSubject } from './toolSubject';
 import { computerResultSummary } from './computerToolPresentation';
 import { useToolTargets } from './toolTargetContext';

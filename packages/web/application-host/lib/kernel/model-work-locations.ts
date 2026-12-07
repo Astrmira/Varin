@@ -463,7 +463,6 @@ export function createModelWorkLocations(options: {
     };
     const {run,lazy} = await original();
     const prepared = await prepareDefault(run,lazy,signal);
-    if (prepared.liveRoot.canonicalRoot !== lazy.path) throw changed();
     if (!prepared.tools.includes('process_spawn')) throw denied();
     const source = resourceSource(prepared);
     if (!source || source.mode !== 'live_root') throw changed();

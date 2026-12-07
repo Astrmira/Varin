@@ -81,7 +81,7 @@ export async function* exportExternalConversation(
         ]) {
           const { filename, mimeType } = attachment;
           const type = mimeType.replace(/[^a-z0-9.+/-]/gi, '');
-          const label = filename.replace(/[\\\[\]]/g, value => '\\' + value);
+          const label = filename.replace(/[\\[\]]/g, value => '\\' + value);
           if (json) yield Buffer.from((attachmentIndex++ ? ',' : '') + JSON.stringify({ filename, mimeType }).slice(0, -1) + (includeAttachments ? ',"dataBase64":"' : '}'));
           else yield Buffer.from(includeAttachments ? `[${label}](data:${type};base64,` : `Attachment: ${filename}\n\n`);
           if (includeAttachments) {

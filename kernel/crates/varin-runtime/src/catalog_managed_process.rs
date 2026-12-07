@@ -179,10 +179,15 @@ impl Catalog {
                 || !principals::thread_has_host_authority(&tx, &run.thread_id)? || (delegated && !workbench_child)
                 || launch.selection.source.is_some()
                 || source.resource_owner != default.resource_owner || source.mode != SourceMode::LiveRoot
-                || source.live_root.as_ref().is_none_or(|root| root.canonical_root != default.path)
                 || source.execution_workspace_id != source.workspace_id
                 || default.workspace_id.as_ref().is_some_and(|workspace| *workspace != source.workspace_id)
                 || op.resource_source.as_ref().is_some_and(|old| old != source)
+                || !source.live_root.as_ref().is_some_and(|root| {
+                    root.canonical_root == default.path
+                        || matches!(default.resource_owner, launches::SourceResourceOwner::Local)
+                            && std::fs::canonicalize(&default.path).is_ok_and(|path|
+                                std::fs::canonicalize(&root.canonical_root).is_ok_and(|root| root == path))
+                })
             {
                 return Err(RuntimeError::Conflict("Deferred script source differs from the original admitted invocation".into()));
             }

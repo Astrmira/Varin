@@ -61,7 +61,8 @@ import { ConversationScrollbar } from '@/components/conversation/ConversationScr
 import { ExternalOverview } from './ExternalOverview';
 import { projectExternalFileChanges } from '@/components/conversation/fileChangePreview';
 import { ExternalToolStep } from './ExternalToolPresentation';
-import { ExternalReplyButtons, ExternalReplyMenu, externalReplyActions, externalReplyReference, type ExternalReplyActions } from './ExternalMessageActions';
+import { ExternalReplyButtons, ExternalReplyMenu } from './ExternalMessageActions';
+import { externalReplyActions, externalReplyReference, type ExternalReplyActions } from './externalReplyActions';
 import { openFileInMainEditor } from '@/lib/openFileInMainEditor';
 import { resourceIdFromWorkspacePath, workspacePathFromResourceId } from '@/lib/documents/path';
 import { revealResourceInEditor } from '@/lib/agent-editor/navigation';
