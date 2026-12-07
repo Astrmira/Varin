@@ -42,6 +42,8 @@ import { ThreadCollaboration } from './thread-collaboration.js';
 import { createDelegationModelSelection } from './delegation-model-selection.js';
 import { createModelAuthority } from './model-authority.js';
 import { createChildProfilePreparer } from './child-profiles.js';
+import { createChildProjectSourcePreparer } from './child-project-source.js';
+import { bindFixtureMemory } from './bot-memory-fixture.test-helper.js';
 import { createAgentProfilesAPI } from './agent-profiles.js';
 import { registerAgentProfileRoutes } from './agent-profile-routes.js';
 import { ThreadAdapter } from './thread-adapter.js';
@@ -162,7 +164,7 @@ async function fixture(reply: (request: RecordedRequest, index: number) => void 
   // A separately selected child model is a distinct execution binding on the same account.
   const retrievalConfiguration = { ...configuration, model: retrievalModel.modelId, configurationGeneration: 2 };
   let projectId = 'child-review-project'; let trusted = true;
-  async function openHost(options: { context?: (original: ContextPreparer) => ContextPreparer; collaboration?: boolean; sourceGrantScopes?: string[]; policyExample?: boolean; policyDecision?: (input: VarinAgentPolicyInput) => VarinAgentPolicyDecision | undefined; plans?: boolean; structure?:boolean; freshModelOwners?: boolean; external?: boolean; managedFactory?:(kernel:import('./kernel-client.js').KernelClient)=>ManagedRemoteTargetRegistry } = {}) {
+  async function openHost(options: { context?: (original: ContextPreparer) => ContextPreparer; collaboration?: boolean; sourceGrantScopes?: string[]; policyExample?: boolean; policyDecision?: (input: VarinAgentPolicyInput) => VarinAgentPolicyDecision | undefined; plans?: boolean; structure?:boolean; freshModelOwners?: boolean; external?: boolean; bot?: boolean; registeredProject?: string; managedFactory?:(kernel:import('./kernel-client.js').KernelClient)=>ManagedRemoteTargetRegistry } = {}) {
     let kernelProcess: ChildProcess | undefined;
     const kernel = createKernelClient({ hostId: 'child-review-host', storageRoot: root, buildVersion,
       kernelPath, allowCargoDevRunner: false, spawnProcess: ((command, args, options) => { kernelProcess = spawn(command, args ?? [], options ?? {}); return kernelProcess; }) as typeof spawn });
@@ -218,12 +220,16 @@ async function fixture(reply: (request: RecordedRequest, index: number) => void 
         return { hostId: actual.hostId, rootId: actual.rootId, canonicalRoot: actual.path };
       });
     const originalContext = identifyFixtureContext(createThreadContext({ personalization, resources,
-      projectForWorkspace: async () => projectId }));
+      projectForWorkspace: async () => projectId,
+      botForThread: async id => {
+        const { bot_id, parent_thread_id } = await runtime.thread(id);
+        return bot_id && !parent_thread_id ? { id: bot_id, name: 'Fixture Bot', instructions: null, revision: 1 } : null;
+      } }), options.bot);
     const prepareContext = options.context?.(originalContext) ?? originalContext;
     const memoryQueries: MemoryQuery[] = [];
     const memoryOwner = createMemoryOwner({ personalization, prepareContext });
     const memoryControl = { dropMutationReply: false, droppedMutationReplies: 0 };
-    kernel.setMemoryOwner(async (query, signal) => {
+    if (!options.bot) kernel.setMemoryOwner(async (query, signal) => {
       memoryQueries.push(structuredClone(query));
       const result = await memoryOwner(query, signal);
       if (memoryControl.dropMutationReply && query.action === 'tool' && query.arguments?.action === 'save' && result.status === 'ready') {
@@ -281,6 +287,7 @@ async function fixture(reply: (request: RecordedRequest, index: number) => void 
     }, observe: ({threadId}, changed, signal) => createAgentPolicy(extensions).observe({threadId,projectId}, changed, signal) } : undefined, undefined, liveSources.validate,
     options.external && extensions ? createExtensionTools({ runtime: extensions, kernel, currentPolicy: async () => ({ mode: 'normal', rules: CODE_EXCHANGE_TOOL_DECLARATIONS.map(d => ({tool:d.tool!.name,decision:'allow' as const})) }) }) : undefined,
     (id, signal) => documents.admitWorkspaceRegistration(id, signal));
+    if (options.bot) disposers.push(bindFixtureMemory(kernel, runtime, root, 'child-review-host', { personalization, prepareContext }));
     const managedRegistry=options.managedFactory?.(kernel);
     const managedConsumers=managedRegistry?createManagedSourceConsumers({coordinatorHostId:()=>runtime.coordinatorHostId,registry:managedRegistry,
       withRunAuthority:(runId,source,consume,signal)=>runtime.withManagedSourceAuthority(runId,source,consume,signal)}):undefined;
@@ -347,8 +354,9 @@ send({method:'turn/completed',params:{threadId:sessionId,turn:{id:'external-nati
       external.startChildren(createExternalSourceOwner({ kernel, storage, ...(managedRegistry?{managed:{coordinatorHostId:runtime.coordinatorHostId,source:runtime.managedSource.bind(runtime)}}:{}), capture: { documents, prepareResources: resources.prepareSourceCapture, inspectInventory: async () => ({ kind: 'directory' }) } }));
     }
     const profiles = createAgentProfilesAPI({ settings, contextAgentDefinition: signal => runtime.contextAgentDefinition(signal), capabilities: signal => runtime.childCapabilities(signal) });
+    const projects = options.registeredProject ? [{ id: projectId, path: options.registeredProject, name: 'Selected project', resource_owner: { kind: 'local' as const } }] : [];
     const adapter = new ThreadAdapter(runtime, models, createThreadSourceAdmission({ documents, liveSources, nativeWorkspaces, ...(managedConsumers?{remote:managedConsumers.threads}:{}), withSourceRead: (input, consume) => storage.withResourceRead(input, consume), runtime }), (_runId, error) => { errors.push(error); }, createThreadSourcePreparer({ ...(managedConsumers?{remote:managedConsumers.threads}:{}), inspectInventory: async () => ({ kind: 'directory' }), sourceTools: mode => kernel.agentRuntimeRequest('runtime.source.tools', { mode }),  documents, workingStates, liveSources, nativeWorkspaces, prepareResources: resources.prepareSourceCapture }), prepareContext, plans, undefined, undefined,
-      createChildProfilePreparer({ settings: async () => (await settings.read()).document, capabilities: signal => runtime.childCapabilities(signal), models, ...(external ? { externalAgents: () => external.settings() } : {}) }));
+      createChildProfilePreparer({ settings: async () => (await settings.read()).document, projects: async () => projects, capabilities: signal => runtime.childCapabilities(signal), models, ...(external ? { externalAgents: () => external.settings() } : {}) }));
     const prepareSource = adapter.prepareSource.bind(adapter);
     adapter.prepareSource = async (...args) => {
       try { return await prepareSource(...args); }
@@ -360,7 +368,10 @@ send({method:'turn/completed',params:{threadId:sessionId,turn:{id:'external-nati
     const delegationModels = createDelegationModelSelection({ kernel, runtime, authority: modelSettings,
       models: createModelAuthority(modelSettings), inference: { kernel, runtime,
         egress: { prepare: async () => { throw new Error('The disabled fixture selector must not perform auxiliary inference'); } } } });
-    const collaboration = options.collaboration === false ? undefined : new ThreadCollaboration({ kernel, storageAdapter: storage, resolveLiveSource: liveSources.validate, sourceCaptureOwners: { documents, prepareResources: resources.prepareSourceCapture, inspectInventory: async () => { throw new Error("Read-only dispatch must not capture the directory"); } }, runtime, prepareModel: delegationModels.prepare, prepareContext, continueRun: (runId, signal) => adapter.continueLaunch(runId, { signal }), recoverLaunches: signal => adapter.recover(signal), onError: (_operation, error) => { errors.push(error); } });
+    const prepareProjectSource = createChildProjectSourcePreparer({ projects: async () => projects,
+      sources: createThreadSourceDirectory({ documents }), prepare: adapter.prepareSource.bind(adapter),
+      inspectBackend: (id, signal) => nativeWorkspaces.inspectBackend(id, signal) });
+    const collaboration = options.collaboration === false ? undefined : new ThreadCollaboration({ kernel, storageAdapter: storage, resolveLiveSource: liveSources.validate, sourceCaptureOwners: { documents, prepareResources: resources.prepareSourceCapture, inspectInventory: async () => { throw new Error("Read-only dispatch must not capture the directory"); } }, runtime, prepareProjectSource, prepareModel: delegationModels.prepare, prepareContext, continueRun: (runId, signal) => adapter.continueLaunch(runId, { signal }), recoverLaunches: signal => adapter.recover(signal), onError: (_operation, error) => { errors.push(error); } });
     const app = express();
     registerCommonRequestMiddleware(app, { express });
     registerThreadRoutes(app, adapter, (request, response, next) => {
@@ -403,11 +414,13 @@ send({method:'turn/completed',params:{threadId:sessionId,turn:{id:'external-nati
 const dispatch = { task: 'CHILD_TASK: inspect source.txt and send a report', workMode: 'read_only', tools: ['file_read'] };
 // The fake provider distinguishes actors using fixture metadata, independently of product prose.
 const isParent = (body: Record<string, unknown>) => !JSON.stringify(body.input ?? body.system).includes('<fixture_role>worker</fixture_role>');
-function identifyFixtureContext(original: ContextPreparer): ContextPreparer {
+function identifyFixtureContext(original: ContextPreparer, botParent = false): ContextPreparer {
   type Context = Awaited<ReturnType<ContextPreparer>>;
   const identify = (context: Context): Context => {
     if (!context.personalization) throw new Error('Fixture context is missing its admitted role');
-    return { ...context, effectiveSystemPrompt: `${context.effectiveSystemPrompt}\n<fixture_role>${context.personalization.threadRole}</fixture_role>` };
+    // A direct Bot child can be a main Agent. Route its fixture response by mode.
+    const role = botParent && context.personalization.mode !== 'bot' ? 'worker' : context.personalization.threadRole;
+    return { ...context, effectiveSystemPrompt: `${context.effectiveSystemPrompt}\n<fixture_role>${role}</fixture_role>` };
   };
   const wrap = <Args extends unknown[]>(prepare: (...args: Args) => Promise<Context>) =>
     (...args: Args) => prepare(...args).then(identify);
@@ -497,6 +510,76 @@ async function acceptedJob(h: FixtureHost, receipt: Record<string, unknown> | un
 function acceptedDispatch(h: FixtureHost, body: Record<string, unknown>) {
   return acceptedJob(h, result(body, 'dispatch'));
 }
+
+it.each(['shared', 'read_only', 'project'] as const)('starts a %s child from a Bot with a dormant default', async mode => {
+  const projectId = 'child-review-project';
+  const botId = 'dormant-parent';
+  const args = mode === 'project' ? { projectId } : mode === 'read_only' ? { workMode: mode } : {};
+  const marker = mode === 'project' ? 'EXPLICIT_PROJECT_MARKER' : 'DORMANT_DEFAULT_MARKER';
+  let parentSteps = 0, childSteps = 0;
+  const f = await fixture(({ body, response }) => {
+    if (isParent(body)) {
+      if (++parentSteps === 1) return complete(response, [tool('dispatch', { task: 'Find and read source.txt', workFocus: 'code', ...args }, 'dispatch')]);
+      if (parentSteps === 2) {
+        const accepted = result(body, 'dispatch');
+        expect(accepted?.kind, JSON.stringify(accepted)).toBe('job_accepted');
+        return complete(response, [tool('wait_child', waitArguments(body), 'wait')]);
+      }
+      return complete(response, [answer('The child finished', 'parent-report')]);
+    }
+    if (++childSteps === 1) return complete(response, [tool('file_list', { paths: ['.'] }, 'list')]);
+    if (childSteps === 2) {
+      expect(JSON.stringify(result(body, 'file_list'))).toContain('source.txt');
+      return complete(response, [tool('file_read', { path: 'source.txt' }, 'read')]);
+    }
+    expect(JSON.stringify(result(body, 'file_read'))).toContain(marker);
+    return complete(response, [answer('Read the requested file', 'child-report')]);
+  });
+  const project = path.join(f.root, 'selected-project');
+  if (mode === 'project') {
+    await fs.mkdir(project);
+    await fs.writeFile(path.join(project, 'source.txt'), marker);
+  } else {
+    await fs.writeFile(path.join(f.workspace, 'source.txt'), marker);
+  }
+  const h = await f.openHost({ bot: true, ...(mode === 'project' ? { registeredProject: project } : {}) });
+  h.runtime.principalCanUseHostResources = async () => true;
+  h.kernel.setModelWorkLocationOwner(createModelWorkLocations({
+    runtime: h.runtime, kernel: h.kernel, references: createHostModelReferences(h.kernel),
+    directory: createThreadSourceDirectory({ documents: h.documents }), prepare: h.adapter.prepareSource.bind(h.adapter),
+  }).query);
+  h.adapter.bindDefaultDeviceSource(async () => ({ lazyWorkLocation: { resourceOwner: { kind: 'local' }, path: f.workspace } }));
+  await h.kernel.agentRuntimeRequest('runtime.bot.gate.publish', { botId, profileRevision: 1, activityOperationId: null, permitted: true });
+  const identity = { runtime: 'agent' as const, ...await h.runtime.createBotThread(botId, 'thread:bot:dormant-parent', 'branch:bot:dormant-parent') };
+  if (mode === 'project') {
+    await h.runtime.organizationInitialize((await h.runtime.thread(identity.threadId)).principal_id ?? null,
+      { key: 'fixture-project', projects: [{ id: projectId }], positions: [] });
+  }
+  const receipt = await h.api.submit({ ...identity, key: 'dispatch', expectedHead: null, text: 'Find and read the requested file.', model });
+  await expect.poll(async () => {
+    const [child] = await h.runtime.children();
+    if (child?.report) return child.report.outcome === 'succeeded' ? 'succeeded' : JSON.stringify(child.report);
+    const launch = child?.receipt ? await h.runtime.launch(child.receipt.run_id) : undefined;
+    if (child) return launch?.preparation_failure_detail ?? child.state;
+    return JSON.stringify({ parent: (await h.runtime.run(receipt.run_id)).state, parentSteps, childSteps,
+      failures: (await h.runtime.events(0, 100)).filter(event => event.kind.includes('failed')),
+      errors: h.errors.map(String) });
+  }, { timeout: 10_000 }).toBe('succeeded');
+  await expect.poll(async () => (await h.runtime.run(receipt.run_id)).state).toBe('completed');
+  const [child] = await h.runtime.children();
+  const tools = child!.launch.tools.map(tool => tool.name);
+  if (mode === 'project') {
+    expect(child!.project_id).toBe(projectId);
+    expect(child!.launch.tools).toEqual(expect.arrayContaining(
+      ['process_inspect', 'process_read', 'process_resize', 'process_write'].map(name =>
+        expect.objectContaining({ name, requirements: expect.objectContaining({ process: true }) }))));
+  } else {
+    expect(child!.launch.lazy_work_location).toMatchObject({ path: f.workspace });
+    expect(tools.some(name => name.startsWith('process_') || name === 'wait_process')).toBe(false);
+    for (const tool of ['file_write', 'file_edit']) expect(tools.includes(tool)).toBe(mode === 'shared');
+  }
+  expect(childSteps).toBe(3);
+});
 function waitArguments(body: Record<string, unknown>) {
   const acceptance = result(body, 'dispatch')!;
   const content = acceptance.content as { wait?: { tool: string; arguments: Record<string, unknown> } };

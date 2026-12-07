@@ -619,7 +619,7 @@ fn durable_tree_cancel_reaches_original_binding_token_before_physical_notificati
 }
 
 #[test]
-fn lazy_file_child_admission_is_explicit_and_belongs_to_its_original_dispatch() {
+fn lazy_file_child_admission_uses_the_resolved_mode_and_belongs_to_its_original_dispatch() {
     use varin_runtime::catalog::dispatch::ChildWorkMode;
     use varin_runtime::catalog::launches::{LazyWorkLocation, SourceResourceOwner};
     let native = schemas();
@@ -638,8 +638,9 @@ fn lazy_file_child_admission_is_explicit_and_belongs_to_its_original_dispatch() 
     assert_eq!(frozen.resolve(&f.input).unwrap().lazy_work_location.as_ref(), Some(&location));
 
     let mut unselected = f.input.clone();
+    unselected.tools = None;
     unselected.work_mode = None;
-    assert!(frozen.resolve(&unselected).unwrap().lazy_work_location.is_none());
+    assert_eq!(frozen.resolve(&unselected).unwrap().lazy_work_location.as_ref(), Some(&location));
     unselected.work_mode = Some(ChildWorkMode::IsolatedWrite);
     assert!(frozen.resolve(&unselected).unwrap().lazy_work_location.is_none());
 

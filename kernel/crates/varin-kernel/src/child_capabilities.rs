@@ -69,8 +69,8 @@ pub(crate) fn supports_frozen_builtin(original: &ToolSchema, current: &ToolSchem
             && original.version == "10"
             && current.version == "11")
         || (original.name == varin_runtime::catalog::collaboration::DISPATCH_TOOL
-            && matches!(original.version.as_str(), "9" | "10")
-            && current.version == "11"))
+             && matches!(original.version.as_str(), "9" | "10" | "11")
+             && current.version == "12"))
 }
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub(crate) enum ChildFileRoute { Existing, Project, Deferred }
@@ -116,15 +116,16 @@ pub(crate) fn select_frozen(
                 return Ok(ordinary);
             }
             let granted = match original {
-                Some(tool) if selected.frozen.source.is_some() && catalogued()
+                // A project binds a concrete source. Dormant process tools kept the
+                // native version but dropped its source requirement for their router.
+                Some(tool) if (route == ChildFileRoute::Project || selected.frozen.source.is_some() || current.name == "file_read") && catalogued()
                     && crate::work_locations::wraps_lazy_native(tool, current) => Some(current),
                 Some(tool) if supports_frozen_builtin(tool, current) => Some(tool),
                 // Keep the actual v3 declaration frozen in the parent. A child can inherit
                 // only the wrapped ordinary reader already present in its own frozen catalog.
                 Some(tool) if crate::work_locations::wraps_native(tool, current) && catalogued() => Some(current),
                 Some(tool) if catalogued() && (current.name == "file_read" || route == ChildFileRoute::Project)
-                    && (crate::work_locations::wraps_lazy_native(tool, current)
-                        || tool.same_execution_contract(&crate::work_locations::child_schema(current.clone()))) => Some(current),
+                    && tool.same_execution_contract(&crate::work_locations::child_schema(current.clone())) => Some(current),
                 // Configured profiles and explicit isolated writes can select a native
                 // capability absent from the parent's directory, never replace a stale one.
                 None if catalogued() => Some(current),
@@ -419,9 +420,20 @@ pub(crate) fn discovery(
         .map(|tool| tool.name.clone())
         .collect::<Vec<_>>();
     let source_required = selected.unavailable_source_tools(&normal);
-    let default_tools = normal.iter().filter(|name| !source_required.contains(name)).cloned().collect::<Vec<_>>();
+    let deferred_file_tools = selected.frozen.lazy_work_location.as_ref().map(|_| {
+        normal.iter().filter(|name| varin_runtime::catalog::dispatch::lazy_child_file_tool(name)
+            && select_frozen(selected, std::slice::from_ref(*name), ChildFileRoute::Deferred).is_ok())
+            .cloned().collect::<Vec<_>>()
+    });
     let normal_failure = selected.catalog.normal_unavailable.clone().or_else(|| {
-        let unknown = unsupported(&default_tools);
+        let unknown = normal.iter().filter(|name| {
+            if deferred_file_tools.is_some() && varin_runtime::catalog::dispatch::lazy_child_file_tool(name) {
+                select_frozen(selected, std::slice::from_ref(*name), ChildFileRoute::Deferred).is_err()
+            } else {
+                !source_required.contains(name)
+                    && select_frozen(selected, std::slice::from_ref(*name), ChildFileRoute::Existing).is_err()
+            }
+        }).cloned().collect::<Vec<_>>();
         (!unknown.is_empty()).then(
             || varin_runtime::catalog::dispatch::ChildCapabilityFailure {
                 code: "unsupported".into(),
@@ -445,18 +457,13 @@ pub(crate) fn discovery(
         });
         json!({"id":preset.id,"name":preset.name,"description":preset.description,"tools":tools,"tools_source":preset.tools_source,"work_focus":preset.work_focus,"unavailable":failure})
     }).collect::<Vec<_>>();
-    let deferred_file_tools = selected.frozen.lazy_work_location.as_ref().map(|_| {
-        normal.iter().filter(|name| varin_runtime::catalog::dispatch::lazy_child_file_tool(name)
-            && select_frozen(selected, std::slice::from_ref(*name), ChildFileRoute::Deferred).is_ok())
-            .cloned().collect::<Vec<_>>()
-    });
-    json!({"kind":"child_dispatch_configuration","catalog_identity":selected.catalog.identity,"normal":{"allowed_delegation":normal,"unavailable":selected.catalog.normal_unavailable,"default_unavailable":normal_failure,"selection":"Omit tools to delegate the available capabilities. Without a file source the default skips source-dependent tools. An explicit list must be supported by the selected source."},"presets":presets,
+    json!({"kind":"child_dispatch_configuration","catalog_identity":selected.catalog.identity,"normal":{"allowed_delegation":normal,"unavailable":selected.catalog.normal_unavailable,"default_unavailable":normal_failure,"selection":"Omit tools to delegate the available capabilities. An explicit list must be supported by the selected source."},"presets":presets,
         "work_focus":{"default":selected.frozen.work_focus.as_deref().unwrap_or("general"),"available":varin_runtime::catalog::launches::WORK_FOCUS_IDS,
             "selection":"dispatch.workFocus selects native tool disclosure and the target scope for presets. Omit to inherit the caller's focus. A preset's empty work_focus list means all focuses. This does not expand tool permissions or change workMode."},
         "work_modes":{"shared":"default: works in the selected source's actual files; permitted changes apply there immediately","isolated_write":"works on an independent copy of the selected source; changes return through the code exchange","read_only":"reads the selected source without file-changing tools"},
         "deferred_file_tools":deferred_file_tools,
         "source_notice":if deferred_file_tools.is_some() {
-            "A native dispatch with explicit tools and workMode shared/read_only may use these deferred file tools on this Run's recorded default. Omit projectId, sourceAgent and sourcePath. Read-only excludes mutations. Other source-dependent tools require an actual selected Source."
+            "A Varin dispatch with no selected project or other source can use these file tools in this Run's saved default folder. Shared is the default; read_only excludes writes. Commands and other source-dependent tools need a selected source."
         } else {
             "Select a file source when the child needs source-dependent tools. A process cwd is not an OS sandbox. Model final reports and process lifetime are independent."
         }})

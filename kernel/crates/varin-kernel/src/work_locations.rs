@@ -95,7 +95,7 @@ fn transfer_schema() -> ToolSchema {
     let end = json!({"type":"object","additionalProperties":false,"properties":{"location":{"type":"string"},"path":{"type":"string"}},"required":["location","path"]});
     ToolSchema {
         name: TRANSFER.into(), version: "1".into(),
-        description: "Copy a file or folder between two work locations. Choose both locations and relative paths. With move:true the source is removed only after the destination confirms the original bytes.".into(),
+        description: "Copy a file or folder between two work locations. Use locations[].location from work_locations for both ends, and paths relative to those locations. Resolve a device and an absolute directory with work_locations first. With move:true the source is removed only after the destination confirms the original bytes.".into(),
         schema: json!({"type":"object","additionalProperties":false,"properties":{"from":end,"to":end,"move":{"type":"boolean"}},"required":["from","to"]}),
         output_schema: None, requirements: None, metadata: None,
     }
@@ -403,17 +403,20 @@ impl Owner {
             .collect::<Result<Vec<_>, ExecutionError>>()?;
         Ok(json!({"locations":locations,"devices":devices}))
     }
-    fn current_key(&self, catalog: &Catalog, location: &str) -> Result<Key, ExecutionError> {
+    fn current_key(&self, catalog: &Catalog, location: &str, field: &str) -> Result<Key, ExecutionError> {
         let read = catalog
             .resolve_model_reference_for_run(ReferenceKind::Observation, location, &self.run_id)
             .map_err(|error| match error {
-                varin_runtime::RuntimeError::NotFound(_) => denied("Call work_locations again to select an available location"),
+                varin_runtime::RuntimeError::NotFound(_) => denied(format!("{field}: call work_locations again to select an available location")),
                 error => denied(error),
             })?;
-        if read.owner.split(':').next() != Some("work-location") {
-            return Err(denied("Choose a location returned by work_locations"));
+        match read.owner.split(':').next() {
+            Some("work-location") => serde_json::from_value(read.target).map_err(denied),
+            Some("work-location-device") => Err(denied(format!(
+                "{field} refers to a device. Call work_locations with that device and the absolute directory path, then use locations[].location."
+            ))),
+            _ => Err(denied(format!("{field} must use locations[].location returned by work_locations"))),
         }
-        serde_json::from_value(read.target).map_err(denied)
     }
     fn switch(
         &self,
@@ -427,7 +430,7 @@ impl Owner {
             let catalog = self.catalog.lock().map_err(denied)?;
             let run = catalog.run(&ctx.run_id).map_err(denied)?;
             (
-                self.current_key(&catalog, &request.location)?,
+                self.current_key(&catalog, &request.location, "location")?,
                 catalog
                     .branch_workspace_revision(&run.branch_id)
                     .map_err(denied)?,
@@ -457,7 +460,7 @@ impl Owner {
             json!({"status":"selected","applies":"next_run","name":prepared["name"],"device":prepared["device"],"path":prepared["path"]}),
         )
     }
-    fn transfer(
+    fn prepare_transfer(
         &self,
         ctx: &ToolExecutionContext,
         call: &ToolCall,
@@ -465,23 +468,23 @@ impl Owner {
     ) -> Result<Value, ExecutionError> {
         let thread = self.scope(ctx, cancel)?;
         let input: Transfer = serde_json::from_value(call.arguments.clone()).map_err(denied)?;
-        if !relative(&input.from.path) || !relative(&input.to.path) {
-            return Err(denied(
-                "Choose paths relative to the source and destination locations",
-            ));
+        for (field, end) in [("from", &input.from), ("to", &input.to)] {
+            if !relative(&end.path) {
+                return Err(denied(format!("{field}.path must be relative to {field}.location")));
+            }
         }
         let (from, to) = {
             let catalog = self.catalog.lock().map_err(denied)?;
             (
-                self.current_key(&catalog, &input.from.location)?,
-                self.current_key(&catalog, &input.to.location)?,
+                self.current_key(&catalog, &input.from.location, "from.location")?,
+                self.current_key(&catalog, &input.to.location, "to.location")?,
             )
         };
-        self.resources.source_query(json!({
+        Ok(json!({
             "kind":"work_location_transfer","runId":ctx.run_id,"threadId":thread,"operationId":ctx.operation_id,
             "origin":ctx.origin,"callId":call.call_id,"move":input.move_source,
             "from":{"key":from,"path":input.from.path},"to":{"key":to,"path":input.to.path}
-        }), cancel)
+        }))
     }
 }
 
@@ -630,7 +633,13 @@ impl ToolExecutor for Owner {
     ) -> ToolCompletion {
         let result = match c.name.as_str() {
             SWITCH => self.switch(ctx, c, t),
-            TRANSFER => self.transfer(ctx, c, t),
+            TRANSFER => {
+                let query = match self.prepare_transfer(ctx, c, t) {
+                    Ok(query) => query,
+                    Err(error) => return ToolCompletion::not_dispatched(error),
+                };
+                self.resources.source_query(query, t)
+            }
             _ => self.list(ctx, c, t),
         };
         match result {
@@ -654,7 +663,13 @@ impl ToolExecutor for Owner {
                     content: body.into(),
                 }
             }
-            Err(e) if c.name == TRANSFER => ToolCompletion::failed(&e, Effect::Unknown),
+            Err(e) if c.name == TRANSFER => {
+                if e.details.as_ref().is_some_and(|details| details["admission"] == "not_started") {
+                    ToolCompletion::not_dispatched(e)
+                } else {
+                    ToolCompletion::failed(&e, Effect::Unknown)
+                }
+            }
             Err(e) => ToolCompletion::failed(&e, Effect::None),
         }
     }
@@ -1059,7 +1074,7 @@ impl Routed {
             "operationId":ctx.operation_id,"origin":ctx.origin,"callId":a.call.call_id,"tool":a.call.name});
         let key = if let Some(location) = &a.location {
             let catalog = a.owner.catalog.lock().map_err(denied)?;
-            Some(a.owner.current_key(&catalog, location)?)
+            Some(a.owner.current_key(&catalog, location, "location")?)
         } else if let Some(source) = a.expected.as_ref().filter(|_| !a.owner.child) {
             let root = source.live_root.as_ref()
                 .ok_or_else(|| denied("File reference has no live root"))?;

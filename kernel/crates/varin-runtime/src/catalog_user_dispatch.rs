@@ -131,6 +131,7 @@ impl UserChildDispatchPreparation {
     pub fn load(mut self) -> Result<UserChildDispatchSelection> {
         let mut selection = self.read.take().expect("captured selection").load()?;
         selection.organization_project_id=self.organization_project_id.clone();
+        selection.frozen.lazy_work_location = None;
         let mut input = self.command.input.clone();
         if selection.project(&input)?.is_none() {
             input.tools = Some(

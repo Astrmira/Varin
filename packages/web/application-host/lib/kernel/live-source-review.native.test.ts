@@ -388,28 +388,56 @@ it('reads same-named files in one request and writes through the original locati
 it('copies with two saved location references on the next turn and rejects their use in another conversation', async () => {
   let step = 0;
   let locations: { name: string; location: string }[] = [];
+  let device: string, destination: string;
   const f = await fixture((body, response) => {
     const selected = (name: string) => locations.find(row => row.name === name)!.location;
-    const copy = (filename: string) => ({ from: { location: selected('Transfer source'), path: 'payload.txt' },
-      to: { location: selected('Transfer destination'), path: filename } });
+    const copy = (filename: string, target = selected('Transfer destination')) => ({ from: { location: selected('Transfer source'), path: 'payload.txt' },
+      to: { location: target, path: filename } });
+    const transfer = (args: ReturnType<typeof copy>) => tool(response, 'tool_invoke', { name: 'work_location_transfer', arguments: args }, step);
+    const receipt = () => responsesToolResult(body, 'work_location_transfer');
     switch (++step) {
       case 1: return tool(response, 'work_locations', { query: 'Transfer' }, step);
       case 2: {
-        locations = (responsesToolResult(body, 'work_locations')?.content as { locations: typeof locations }).locations;
+        const directory = responsesToolResult(body, 'work_locations')?.content as { locations: typeof locations; devices: { device: string }[] };
+        locations = directory.locations;
+        device = directory.devices[0]!.device;
         expect(locations).toHaveLength(2);
         return done(response);
       }
-      case 3: return tool(response, 'tool_invoke', { name: 'work_location_transfer', arguments: copy('copied.txt') }, step);
+      case 3: return transfer(copy('copied.txt'));
       case 4:
-        expect(responsesToolResult(body, 'work_location_transfer')).toMatchObject({ outcome: 'succeeded', content: { copied: 1, removed: 0 } });
+        expect(receipt()).toMatchObject({ outcome: 'succeeded', content: { copied: 1, removed: 0 } });
+        return transfer(copy('same-root.txt', selected('Transfer source')));
+      case 5:
+        expect(receipt()).toMatchObject({ outcome: 'succeeded', content: { copied: 1, removed: 0 } });
+        return transfer(copy('invalid-device.txt', device));
+      case 6:
+        expect(receipt()).toMatchObject({ kind: 'not_dispatched' });
+        expect(JSON.stringify(receipt())).toContain('to.location refers to a device');
+        return transfer(copy('../outside.txt'));
+      case 7:
+        expect(receipt()).toMatchObject({ kind: 'not_dispatched' });
+        expect(JSON.stringify(receipt())).toContain('to.path must be relative');
+        return transfer(copy('.'));
+      case 8:
+        expect(receipt()).toMatchObject({ kind: 'not_dispatched' });
+        return tool(response, 'work_locations', { device, path: destination }, step);
+      case 9: {
+        const directory = responsesToolResult(body, 'work_locations')?.content as { locations: typeof locations };
+        return transfer(copy('resolved.txt', directory.locations[0]!.location));
+      }
+      case 10:
+        expect(receipt()).toMatchObject({ outcome: 'succeeded', content: { copied: 1, removed: 0 } });
         return done(response);
-      case 5: return tool(response, 'tool_invoke', { name: 'work_location_transfer', arguments: copy('unrelated.txt') }, step);
+      case 11: return transfer(copy('unrelated.txt'));
       default:
-        expect(JSON.stringify(responsesToolResult(body, 'work_location_transfer'))).toContain('different conversation');
+        expect(receipt()).toMatchObject({ kind: 'not_dispatched' });
+        expect(JSON.stringify(receipt())).toContain('different conversation');
         return done(response);
     }
   });
-  const local = { kind: 'local' as const }, destination = path.join(f.root, 'transfer-destination');
+  const local = { kind: 'local' as const };
+  destination = path.join(f.root, 'transfer-destination');
   await fs.mkdir(destination);
   const payload = 'Original bytes remain at the source.\n';
   await fs.writeFile(path.join(f.workspace, 'payload.txt'), payload);
@@ -435,6 +463,8 @@ it('copies with two saved location references on the next turn and rejects their
   const next = await f.api.submit({ ...identity, key: 'copy', expectedHead: head, text: 'Copy the file between those locations', model });
   await expectCompletion(f, next.run_id);
   expect(await fs.readFile(path.join(destination, 'copied.txt'), 'utf8')).toBe(payload);
+  expect(await fs.readFile(path.join(destination, 'resolved.txt'), 'utf8')).toBe(payload);
+  expect(await fs.readFile(path.join(f.workspace, 'same-root.txt'), 'utf8')).toBe(payload);
   expect(await fs.readFile(path.join(f.workspace, 'payload.txt'), 'utf8')).toBe(payload);
   const unrelated = await f.api.create('unrelated-transfer-scope');
   const rejected = await f.api.submit({ ...unrelated, key: 'unrelated', expectedHead: null, text: 'Try the other conversation locations', model });

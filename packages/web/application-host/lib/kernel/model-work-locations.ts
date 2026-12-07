@@ -28,6 +28,10 @@ import { resolveFileReference, type HostModelReferences } from './model-referenc
 const denied = () => new SourceAdmissionError('source_authority_denied');
 const changed = () => new SourceAdmissionError('source_changed');
 const unavailable = () => new SourceAdmissionError('source_unavailable');
+function safeLocationError(error: unknown, signal: AbortSignal) {
+  signal.throwIfAborted();
+  return new SourceAdmissionError(sourceFailureCode(error) ?? 'source_unavailable');
+}
 const object = (value: unknown): value is Record<string, unknown> =>
   value !== null && typeof value === 'object' && !Array.isArray(value);
 const nonempty = (value: unknown): value is string => typeof value === 'string' && !!value.trim();
@@ -358,13 +362,17 @@ export function createModelWorkLocations(options: {
         if (!path || !destinationPath) throw denied();
         const [from, to] = await Promise.all([resolveKey(q.from.key, listed, signal), resolveKey(q.to.key, listed, signal)]);
         await admit(q, signal);
-        const result = await options.transfer({
+        // Return the copy promise directly. Only failures in the preparation above
+        // can attest to no dispatch; losing a result after handoff cannot.
+        return options.transfer({
           key: q.operationId, move: q.move, path, destinationPath,
           source: { resourceOwner: from.key.resourceOwner, workspaceId: from.key.workspaceId, root: from.canonicalPath },
           destination: { resourceOwner: to.key.resourceOwner, workspaceId: to.key.workspaceId, root: to.canonicalPath },
-        }, signal);
-        return { copied: result.copied, removed: result.removed, ...(result.error ? { error: 'The file transfer did not complete. Check both locations before retrying.' } : {}),
-          from: device(from.target), to: device(to.target), path, destinationPath };
+        }, signal).then(result => ({
+          copied: result.copied, removed: result.removed,
+          ...(result.error ? { error: 'The file transfer did not complete. Check both locations before retrying.' } : {}),
+          from: device(from.target), to: device(to.target), path, destinationPath,
+        }), error => { throw safeLocationError(error, signal); });
       }
       if (!object(q.key) && q.default !== true && !processInput) throw denied();
       const locateTarget = async () => {
@@ -428,8 +436,11 @@ export function createModelWorkLocations(options: {
     } catch(error) {
       // Neither model nor execution transcripts should receive transport URLs,
       // credentials or raw target diagnostics, even on a malformed response.
-      signal.throwIfAborted();
-      throw new SourceAdmissionError(sourceFailureCode(error) ?? 'source_unavailable');
+      const failure = safeLocationError(error, signal);
+      if (q.kind === 'work_location_transfer') {
+        throw Object.assign(failure, { details: { admission: 'not_started' } });
+      }
+      throw failure;
     }
   };
   async function prepareScriptDefault(authority: ToolInvocationAuthority, contextRevision: string | undefined, signal: AbortSignal) {

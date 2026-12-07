@@ -793,12 +793,11 @@ impl ChildDispatchSelection {
             tools
         }
     }
-    fn lazy_child_location(&self, input: &DispatchInput, tools: &[String]) -> Result<Option<launches::LazyWorkLocation>> {
+    fn lazy_child_location(&self, input: &DispatchInput, mode: ChildWorkMode, tools: &[String]) -> Result<Option<launches::LazyWorkLocation>> {
         let Some(location) = &self.frozen.lazy_work_location else { return Ok(None) };
         if self.frozen.source.is_some() || self.project(input)?.is_some()
             || input.source_agent.is_some() || input.source_path.is_some()
-            || !matches!(input.work_mode, Some(ChildWorkMode::ReadOnly | ChildWorkMode::Shared))
-            || input.tools.is_none()
+            || !matches!(mode, ChildWorkMode::ReadOnly | ChildWorkMode::Shared)
             || input.executor.as_deref().is_some_and(|e| e != "varin")
             || !tools.iter().any(|name| lazy_child_file_tool(name))
         {
@@ -955,7 +954,7 @@ impl ChildDispatchSelection {
                 tools.push(gateway.name);
             }
         }
-        let lazy_work_location = self.lazy_child_location(input, &tools)?;
+        let lazy_work_location = self.lazy_child_location(input, mode, &tools)?;
         if self.frozen.source.is_none() && self.project(input)?.is_none() {
             let mut unavailable = self.unavailable_source_tools(&tools);
             if lazy_work_location.is_some() {
@@ -1108,6 +1107,7 @@ enum ChildInvocationBody {
 }
 
 pub struct ChildInvocationRead {
+    allow_lazy: bool,
     retrieval_source: Option<launches::SourceSelection>,
     organization_project_id: Option<String>,
     body: ChildInvocationBody,
@@ -1184,6 +1184,9 @@ impl ChildInvocationRead {
         if selection.frozen.lazy_work_location.is_some() {
             if let Some(source) = self.retrieval_source {
                 selection.frozen.source = Some(source);
+                selection.frozen.lazy_work_location = None;
+            } else if !self.allow_lazy {
+                // Only a model dispatch can later prove ownership of this file-only lease.
                 selection.frozen.lazy_work_location = None;
             }
         }
@@ -1309,6 +1312,7 @@ impl Catalog {
                 && super::tool_content::ToolIntent::from_operation(&op)?.call().name == "code_retrieval" => op.resource_source,
             _ => None,
         };
+        let allow_lazy = matches!(context.origin, ToolOrigin::ModelStep { .. });
         let context = super::tool_content::root_tool_context(&self.db, context, false)?;
         let (body, live) = match &context.origin {
             ToolOrigin::Driver { invocation_id } => {
@@ -1344,7 +1348,7 @@ impl Catalog {
         };
 
         Ok(ChildInvocationRead {
-            retrieval_source, organization_project_id,
+            allow_lazy, retrieval_source, organization_project_id,
             body, live,
             run_id: context.run_id,
             content: self.content.clone(),
