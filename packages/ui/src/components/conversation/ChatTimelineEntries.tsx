@@ -13,6 +13,7 @@ import { standaloneDescendants } from './standaloneTools';
 import { computerResultSummary } from './computerToolPresentation';
 import { toolSubject } from './toolSubject';
 import React from 'react';
+import { MessageHandoffContext } from './messageHandoff';
 import { ConversationImage } from '@/components/images/ConversationImage';
 import { InteractiveUiCard } from '@/components/interactive-ui/InteractiveUiCard';
 import type { JsonValue } from '@varin/protocol';
@@ -932,6 +933,14 @@ export const ChatTurnUserMessage: React.FC<{
   const { t } = useI18n();
   const plain = useUIStore(state => state.userMessageRenderingMode === 'plain');
   const messageId = entry?.id ?? `live-user:${message.timestamp}`;
+  const transfer = React.useContext(MessageHandoffContext);
+  const submissionKey = message.submissionKey ?? (entry && transfer?.previewEntryId === entry.id ? transfer.previewKey : undefined);
+  const handoff = transfer?.handoff;
+  const userMessage = React.useRef<HTMLElement>(null);
+  React.useLayoutEffect(() => {
+    const bubble = userMessage.current?.querySelector<HTMLElement>('[data-conversation-user-bubble]');
+    if (bubble) handoff?.arrive(bubble, submissionKey, entry?.id);
+  }, [handoff, submissionKey, entry?.id]);
   const messageText = chatContentText(message.content).trim();
   const bubble = 'rounded-xl bg-[var(--chat-user-message-bg)] px-4 py-3 text-[var(--chat-user-message)]';
   const pendingFiles = message.pendingFiles?.map((file, index) => <p key={index} className="mt-2 break-words typography-meta">{file.filename} · {attachmentSize(file.byteLength)}</p>);
@@ -943,10 +952,10 @@ export const ChatTurnUserMessage: React.FC<{
     });
   }, [messageText, t]);
   return (
-    <article id={entry ? `conversation-entry-${entry.id}` : undefined} data-conversation-user-message data-conversation-message-role="user" data-conversation-entry-id={entry?.id} className="group/message ml-auto max-w-[85%]">
+    <article ref={userMessage} id={entry ? `conversation-entry-${entry.id}` : undefined} data-conversation-user-message data-conversation-message-role="user" data-conversation-entry-id={entry?.id} className="group/message ml-auto max-w-[85%]">
       {message.contentReferences?.length || message.contentReferenceOccurrences?.length
         ? <ChatUserReferences message={message} messageId={messageId} plain={plain} bubbleClassName={bubble}>{pendingFiles}</ChatUserReferences>
-        : <div className={bubble}><ChatCollapsibleUserContent><ChatUserContentView content={message.content} messageId={messageId} plain={plain} /></ChatCollapsibleUserContent>{pendingFiles}</div>}
+        : <div className={bubble} data-conversation-user-bubble><ChatCollapsibleUserContent><ChatUserContentView content={message.content} messageId={messageId} plain={plain} /></ChatCollapsibleUserContent>{pendingFiles}</div>}
       {status ? (
         <div
           className={cn(

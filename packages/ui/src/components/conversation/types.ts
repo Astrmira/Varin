@@ -58,6 +58,8 @@ export type ChatUserContent = ChatTextContent | ChatImageContent;
 export type ChatAssistantContent = ChatTextContent | ChatThinkingContent | ChatToolCall;
 
 export interface ChatUserMessage {
+  /** Local paint identity while this send waits for native history. */
+  submissionKey?: string;
   contentReferences?: import('@varin/application-client').ContentReference[];
   contentReferenceOccurrences?: import('@varin/application-client').ContentReferenceOccurrence[];
   /** Input-owned frozen assets, independent of whether the source still exists. */

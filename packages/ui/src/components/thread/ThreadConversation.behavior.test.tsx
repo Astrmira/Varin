@@ -1110,6 +1110,45 @@ it('opens a local draft and creates its canonical Thread only when the first mes
   } finally { await act(async () => unbind?.()); }
 });
 
+it.each([true, false])('shows a follow-up before its receipt and follows only a visible tail (%s)', async tailVisible => {
+  const f = fixture();
+  const earlier = { id: 'earlier', thread_id: identity.threadId, run_id: 'earlier-run', parent: null, source: 'user' as const, provider: null, content: { text: 'An earlier message' } };
+  f.view.history = [earlier];
+  f.view.historyPage.head = earlier.id;
+  f.view.thread.branches[0]!.head = earlier.id;
+  const receipt = { thread_id: identity.threadId, branch_id: identity.branchId, run_id: 'ui-run', input_id: 'sent', cursor: 1 };
+  let accept!: (value: typeof receipt) => void;
+  f.submit.mockImplementationOnce(() => new Promise(resolve => { accept = resolve; }));
+  await act(async () => root.render(<ThreadConversation api={f.api} identity={identity} />));
+  const spacer = container.querySelector<HTMLElement>('[data-conversation-timeline-end-space]')!;
+  vi.spyOn(spacer, 'getBoundingClientRect').mockReturnValue({ top: tailVisible ? 500 : 900 } as DOMRect);
+  vi.spyOn(spacer.parentElement!, 'getBoundingClientRect').mockReturnValue({ top: 0, bottom: 600, height: 600 } as DOMRect);
+  const key = threadComposerKey(threadHostKey(), identity);
+  await act(async () => useTimelineViewStore.getState().cancelTimelineAutomation(key));
+
+  const text = 'The new message has its own bubble';
+  await edit('[aria-label="Registered model"]', JSON.stringify(['fixture-provider', 'fixture-model']), 'change');
+  await edit('[aria-label="Message thread"]', text);
+  await submitForm(composerForm());
+  const sentBubbles = () => [...container.querySelectorAll('[data-conversation-user-message]')].filter(bubble => bubble.textContent?.includes(text));
+  expect(f.submit).toHaveBeenCalledOnce();
+  expect(sentBubbles()).toHaveLength(1);
+  expect(sentBubbles()[0]?.querySelector('[data-conversation-submission-status]')?.getAttribute('data-conversation-submission-status')).toBe('dispatching');
+  const expectedMode = tailVisible ? 'following-end' : 'free-scrolling';
+  expect(useTimelineViewStore.getState().views[key]?.scrollMode).toBe(expectedMode);
+
+  f.view.history = [earlier, { ...earlier, id: receipt.input_id, run_id: receipt.run_id, parent: earlier.id, content: { text } }];
+  f.view.historyPage.head = receipt.input_id;
+  f.view.thread.branches[0]!.head = receipt.input_id;
+  await act(async () => f.emit({ cursor: 1, subject: 'ui-run', revision: 1, kind: 'run.accepted', data: {} }));
+  expect(sentBubbles()).toHaveLength(1);
+  expect(sentBubbles()[0]?.getAttribute('data-conversation-entry-id')).toBe(receipt.input_id);
+  await act(async () => accept(receipt));
+  expect(sentBubbles()).toHaveLength(1);
+  expect(useTimelineViewStore.getState().views[key]?.scrollMode).toBe(expectedMode);
+  expect(container.querySelector<HTMLTextAreaElement>('[aria-label="Message thread"]')?.value).toBe('');
+});
+
 it('observes first-send streaming and queues a follow-up while the sidebar catalog is still loading', async () => {
   const flushFrames = historyFrames();
   const f = fixture(); runtimeState.api = f.api;

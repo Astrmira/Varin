@@ -8,6 +8,7 @@ import {
 interface TimelineViewStore {
   views: Record<string, ChatTimelineViewState>;
   enter(key: string, head: string | null, working: boolean, preserveReading?: boolean): void;
+  followVisibleEnd(key: string): void;
   anchor(key: string, entryId: string): void;
   cancelTimelineAutomation(key: string): void;
   completeTimelineReturn(key: string, token: number): void;
@@ -24,6 +25,8 @@ export const useTimelineViewStore = create<TimelineViewStore>((set, get) => {
   return {
     views: {},
     enter: (key, leafId, working, preserveReading) => update(key, view => prepareChatTimelineEntry(view, { leafId, working, preserveReading, hasAttention: false, hasLiveOverlay: false })),
+    followVisibleEnd: key => update(key, view => view.scrollMode === 'following-end' ? undefined
+      : { ...view, scrollMode: 'following-end', generation: view.generation + 1, newTurn: undefined, pendingReturnToken: undefined }),
     anchor: (key, id) => update(key, view => armChatTimelineTurn(view, id, `turn:${id}`)),
     cancelTimelineAutomation: key => update(key, cancelChatTimelineAutomation),
     completeTimelineReturn: (key, token) => update(key, view => completeChatTimelineReturn(view, token)),

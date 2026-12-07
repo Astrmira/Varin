@@ -18,7 +18,8 @@ import { canRespondToQuestion, hasPendingThreadInteraction, savedDelivery } from
 import { useOpenThreadContext } from '@/lib/openThreadContext';
 import { toast } from '@/components/ui';
 import { ActiveEditorSuggestion } from '../conversation/ActiveEditorSuggestion';
-import { MessageHandoff } from '../conversation/messageHandoff';
+import { MessageHandoff, MessageHandoffContext } from '../conversation/messageHandoff';
+import { isChatTimelineTailVisible } from '../conversation/chatTimelineScrollState';
 import { useTimelineViewStore } from '../conversation/timelineViewStore';
 import { usePrefersReducedMotion } from '@/hooks/usePrefersReducedMotion';
 import { openConversationTree } from '@/lib/openConversationTree';
@@ -34,7 +35,7 @@ import { ConversationTimeline } from '../conversation/ConversationTimeline';
 import { ReferenceNavigationContext, type ReferenceNavigation } from '../conversation/ReferenceNavigation';
 import { deliverThreadInput } from '@/lib/agent-runtime/threadInputDelivery';
 import { sendThreadDraft } from '@/lib/agent-runtime/sendThreadDraft';
-import { useFirstMessagePreview } from './useFirstMessagePreview';
+import { useThreadMessagePreview } from './useThreadMessagePreview';
 import { AutoReviewBanner } from '@/components/chat/AutoReviewBanner';
 import { EditorContextAttachmentChips } from '@/components/workbench/EditorContextAttachmentChips';
 import { addContentReference, acknowledgeEditorContextAttachments, getEditorContextAttachmentsRevision, listEditorContextAttachments, subscribeEditorContextAttachments } from '@/lib/agent-editor/attachments';
@@ -458,7 +459,10 @@ export function ThreadConversation({ api, identity, onBranchCreated, initialWork
     } catch (error) { if (generation === identityGeneration.current) toast.error(error instanceof Error ? error.message : String(error)); throw error; }
   };
   const visibleHistory = history.items;
-  const firstMessage = useFirstMessagePreview(draftKey, Boolean(snapshot?.historyPage.head), handoff);
+  const submissionPreview = useThreadMessagePreview(draftKey, visibleHistory.some(item => item.source === 'user'), visibleHistory, snapshot?.inputs);
+  const previewEntryId = submissionPreview.entryId;
+  const previewKey = previewEntryId ? submissionPreview.key : undefined;
+  const handoffContext = React.useMemo(() => ({ handoff, previewEntryId, previewKey }), [handoff, previewEntryId, previewKey]);
   const memorySelection = getRegisteredRuntimeAPIs()?.bots?.selection;
   const composerSource = active ? launch?.selection.source
     : draft.sourceDisabled ? null : preparedSource?.source ?? confirmedWorkspaceSource;
@@ -575,9 +579,9 @@ export function ThreadConversation({ api, identity, onBranchCreated, initialWork
     if (recoveryDisabled || pending) { toast.error(t('chat.tree.recoveryBusy')); return; }
     void recovery.recover(treeNavigation.entryId);
   }, [treeNavigation, draftKey, snapshot, history.connecting, recoveryDisabled, pending, recovery, t]);
-  const empty = Boolean(snapshot && !visibleHistory.length && !hasProgress && !active && !firstMessage.message && !pending && !draft.pendingInput);
+  const empty = Boolean(snapshot && !visibleHistory.length && !hasProgress && !active && !submissionPreview.message && !pending && !draft.pendingInput);
   // The empty home animates away only when this view is sending; arriving history or a switch replaces it at once.
-  const sendDeparts = Boolean(snapshot && (pending || draft.pendingInput || draft.firstSend || firstMessage.message));
+  const sendDeparts = Boolean(snapshot && (pending || draft.pendingInput || draft.firstSend || submissionPreview.message));
   const effectiveWorkspace = active ? launch?.selection.source : confirmedWorkspaceSource;
   const located = !botSurface && !botSession && !draft.sourceDisabled && (active ? confirmedWorkspaceSource : preparedSource?.source ?? confirmedWorkspaceSource);
   const preparedPath = !active ? preparedSource?.path : undefined;
@@ -637,7 +641,7 @@ export function ThreadConversation({ api, identity, onBranchCreated, initialWork
     addContentReference(identity, { ref: `document-selection:${crypto.randomUUID()}`, title: region.title, image: region.image,
       source: { kind: 'document', snapshotId: region.snapshotId, sourceHash: region.sourceHash, page: region.page, region: region.region } });
     messageInput.current?.focus();
-  }}><ReferenceNavigationContext.Provider value={referenceNavigation}><section ref={handoff.setRoot} className="regular-chat-view relative flex h-full min-h-0 min-w-0 [container-type:inline-size]" aria-label="Thread conversation" data-thread-conversation="true">
+  }}><ReferenceNavigationContext.Provider value={referenceNavigation}><MessageHandoffContext.Provider value={handoffContext}><section ref={handoff.setRoot} className="regular-chat-view relative flex h-full min-h-0 min-w-0 [container-type:inline-size]" aria-label="Thread conversation" data-thread-conversation="true">
     <div ref={scrollbarTrack} className="thread-conversation-layout relative flex min-h-0 min-w-0 flex-1">
     <div className="thread-conversation-main relative min-h-0 min-w-0 flex-1">
     <div className="thread-conversation-content flex h-full min-h-0 min-w-0 flex-col">
@@ -648,7 +652,7 @@ export function ThreadConversation({ api, identity, onBranchCreated, initialWork
     {run?.state === 'cancelled' && <p role="status" aria-label="Run cancelled" className="mx-auto w-full max-w-3xl px-4 py-2 text-sm text-muted-foreground">{t('harness.threads.state.cancelled')}</p>}
     <div className={cn('relative flex min-h-0 flex-1', empty && 'hidden')}>
     {snapshot && loadError && <p role="alert" className="mx-auto w-full max-w-3xl break-words px-4 py-2 text-sm text-destructive">{loadError}</p>}
-    <ConversationSurface owner={sceneOwner} identity={draftKey} ready={Boolean(history.ready || snapshot || firstMessage.message || loadError)} loadingLabel={[loadingTitle, t('common.loading')].filter(Boolean).join(' · ')}>
+    <ConversationSurface owner={sceneOwner} identity={draftKey} ready={Boolean(history.ready || snapshot || submissionPreview.message || loadError)} loadingLabel={[loadingTitle, t('common.loading')].filter(Boolean).join(' · ')}>
     {loadError && !snapshot ? <div role="alert" className="mx-auto flex h-full max-w-3xl flex-col items-center justify-center gap-3 px-6 py-8 text-sm">
       <p className="break-words text-destructive">{loadError}</p>
       <Button variant="outline" onClick={() => { setLoadFailure(undefined); void projection.current?.refresh(); }}>{t('harness.threads.history.retry')}</Button>
@@ -659,7 +663,7 @@ export function ThreadConversation({ api, identity, onBranchCreated, initialWork
       runUsage={history.usage} historyReset={history.reset} historyReady={history.ready}
       navigation={{ runs: history.runs, readPreview: historyWindow.readRunPreview, ensureItem: historyWindow.ensureItem, error: history.navigationError, retry: historyWindow.retryNavigation }}
       earlierHistory={{ available: Boolean(history.previous), loading: history.loading, error: history.error, latencyMs: history.latencyMs, load: historyWindow.loadEarlier }}
-      liveUser={firstMessage.message} liveUserStatus={firstMessage.status}
+      liveUser={submissionPreview.message} liveUserStatus={submissionPreview.status}
       streamingStore={streaming} streamingEnabled={Boolean(snapshot && !history.connecting)} cwd={emptyWorkspacePath ?? ''} working={active && !history.connecting && !launch?.preparation_failure && !pause} readOnly={readOnly || !snapshot || history.connecting}
       memory={snapshot?.thread.bot_id ? memorySelection : undefined}
       onQuote={quote => { if (!readOnly && currentViewScope.current === viewScope) { setText(current => [current.trimEnd(), quote].filter(Boolean).join('\n\n')); messageInput.current?.focus(); } }}
@@ -738,9 +742,25 @@ export function ThreadConversation({ api, identity, onBranchCreated, initialWork
       if (sendDisabled) return;
       tapHaptic();
       const generation = identityGeneration.current;
-      const sourceRect = handoff.captureDraft();
+      const viewport = scrollViewport?.owner === scrollbarOwner ? scrollViewport.element : undefined;
+      const tailVisible = viewport ? isChatTimelineTailVisible(viewport) : !visibleHistory.length;
+      const sourceRect = tailVisible ? handoff.captureDraft() : null;
+      const key = pendingInput.current?.input.key ?? crypto.randomUUID();
       void act(() => submitDraftOnce('thread', draftKey, async () => {
         const fingerprint = submissionFingerprint();
+        const quotedInput = freezeDraftContentReferences(draft);
+        const pendingKind = pendingInput.current?.kind;
+        if (pendingKind ? pendingKind !== 'enqueue' : !active) {
+          if (tailVisible) useTimelineViewStore.getState().followVisibleEnd(draftKey);
+          if (draft.outgoingMessage?.key !== key) {
+            handoff.submit(key, draftKey, sourceRect);
+            useThreadDraftStore.getState().patch(draftKey, {
+              outgoingMessage: { key, expectedHead: branch?.head ?? null, editorText: draft.text,
+                images: requestImages, files: draft.files ?? [], selectedAttachments: draft.selectedAttachments,
+                attachmentImageReferences: draftAttachmentImageReferences(draft), ...quotedInput },
+            });
+          }
+        }
         if (!pendingInput.current) {
           // Navigation is not a source change. Reopened conversations retain their
           // original workspace unless the user explicitly selects another source.
@@ -758,10 +778,9 @@ export function ThreadConversation({ api, identity, onBranchCreated, initialWork
           const retained = await prepareThreadFiles(api, identity, draftKey, files);
           const preparedImages = await prepareDraftMarkerImages(draft, api);
           if (generation !== identityGeneration.current || host !== getRuntimeEndpointGeneration()) return;
-          const key = crypto.randomUUID();
           const attachments = { attachmentImageReferences: { ...draftAttachmentImageReferences(draft), ...attachmentImageReferences(files, retained).attachmentImageReferences }, ...(materials.length ? { materials: materials.map(({ snapshotId }) => ({ snapshotId })) } : {}),
             ...(retained.length || selections.length ? { attachments: [...retained.map(({ ref }) => ({ ref })), ...selections] } : {}) };
-          const quotedFiles = await prepareQuotedFiles({ ...freezeDraftContentReferences(draft), ...attachments }, identity, input => api.attachments.upload(identity, input), api, draft.markerObjects);
+          const quotedFiles = await prepareQuotedFiles({ ...quotedInput, ...attachments }, identity, input => api.attachments.upload(identity, input), api, draft.markerObjects);
           if (generation !== identityGeneration.current || host !== getRuntimeEndpointGeneration()) return;
           const { skills, references } = composerInputReferences(text, draft.references, referenceScope);
           if (delegated && directoryImportIds?.length) throw new Error(t('composer.directory.unsupported'));
@@ -789,11 +808,14 @@ export function ThreadConversation({ api, identity, onBranchCreated, initialWork
         const result = await Promise.race([launched, inboxAccepted]);
         const inboxId = 'inboxId' in result ? result.inboxId : undefined;
         const acceptedInputId = 'inputId' in result ? result.inputId : undefined;
+        if (acceptedInputId) handoff.accepted(key, acceptedInputId);
+        else handoff.cancelSubmission(key);
         acknowledgeEditorContextAttachments(original.editorContext ?? [], draftKey);
         for (const bucket of original.inlineContext ?? []) useInlineCommentDraftStore.getState().acknowledgeDrafts(bucket.key, bucket.drafts);
         // A real receipt clears only the original captured editor bytes, even if its view unmounted.
         useThreadDraftStore.getState().patch(draftKey, current => current.pendingInput?.input.key === original.input.key ? {
           pendingInput: undefined,
+          ...(current.outgoingMessage?.key === key && { outgoingMessage: acceptedInputId ? { ...current.outgoingMessage, inputId: acceptedInputId } : undefined }),
           ...(inboxId && { inboxObservations: [...new Set([...current.inboxObservations ?? [], inboxId])] }),
           preparedSource: current.preparedSource === original.preparedSource ? null : current.preparedSource,
           ...(original.goalObjective ? { goalArmed: false } : {}),
@@ -803,13 +825,12 @@ export function ThreadConversation({ api, identity, onBranchCreated, initialWork
         } : {});
         acknowledgeDirectoryImports(draftKey, original.directoryImportIds);
         if (inboxId) return DURABLE_INBOX_ACCEPTED;
-        if (generation !== identityGeneration.current || host !== getRuntimeEndpointGeneration()) return;
-        returnToLatest();
-        if (acceptedInputId && original.kind !== 'enqueue') {
-          useTimelineViewStore.getState().anchor(draftKey, acceptedInputId);
-          handoff.submit(original.input.key, draftKey, sourceRect);
-          handoff.accepted(original.input.key, acceptedInputId);
-        }
+      }).catch(error => {
+        handoff.cancelSubmission(key);
+        throw error;
+      }).finally(() => {
+        useThreadDraftStore.getState().patch(draftKey, current => current.outgoingMessage?.key === key && !current.outgoingMessage.inputId && !current.pendingInput
+          ? { outgoingMessage: undefined } : {});
       }));
     }}>
       {sourceCannotBeApplied && <p role="status" className="text-sm text-muted-foreground">The prepared workspace needs a new run. Keep the current workspace to queue this message, or wait for this run to finish.</p>}
@@ -853,6 +874,8 @@ export function ThreadConversation({ api, identity, onBranchCreated, initialWork
       {!botSurface && <AutoReviewBanner identity={identity} />}
       {!botSurface && draft.goalArmed && <p className="px-2 typography-meta text-primary">{t('thread.composer.goalArmed')}</p>}
       <ThreadComposer onReferenceSelect={reference => selectComposerFile(draftKey, reference)} attachmentCandidates={[...(draft.files ?? []).map(file => ({ id: file.id, name: file.filename, fileId: file.id })), ...composerHistoryAttachments(visibleHistory).map(attachment => ({ id: attachment.ref, name: attachment.filename, attachment }))]} referenceScope={referenceScope} commandActions={{ ...composerCommands, ...workflows.actions }} onOpenHistory={() => openConversationTree(surface)} identityKey={draftKey} placement={empty ? 'center' : 'bottom'}
+        previewingSubmission={submissionPreview.editorText === text && Boolean(submissionPreview.message || previewEntryId)
+          && (submissionPreview.status === 'preparing' || submissionPreview.status === 'dispatching')}
         permissionWorkspacePath={localWorkspacePath}
         agentControls={!botSurface && !snapshot?.thread.bot_id && !delegated ? <ThreadAgentControls workFocus={workFocus} pending={active} disabled={pending || Boolean(draft.firstSend || draft.pendingInput)}
           onWorkFocusChange={workFocus => useThreadDraftStore.getState().patch(draftKey, { workFocus })} /> : undefined}
@@ -920,5 +943,5 @@ export function ThreadConversation({ api, identity, onBranchCreated, initialWork
     {overview}
     {!empty && scrollViewport?.owner === scrollbarOwner && <ConversationScrollbar key={scrollbarOwner} viewport={scrollViewport.element} trackRef={scrollbarTrack} />}
     </div>
-  </section></ReferenceNavigationContext.Provider></ThreadMaterials>;
+  </section></MessageHandoffContext.Provider></ReferenceNavigationContext.Provider></ThreadMaterials>;
 }

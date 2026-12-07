@@ -96,6 +96,8 @@ export interface ThreadFirstSend extends ContentReferenceInput {
   status: 'sending' | 'failed';
   error?: string;
 }
+export type ThreadMessagePreview = Pick<ThreadFirstSend, 'key' | 'editorText' | 'images' | 'files' | 'selectedAttachments' | 'attachmentImageReferences' | 'contentReferences' | 'contentReferenceOccurrences'>;
+
 export interface ThreadDraft {
   directoryImports?: import('@/lib/agent-runtime/directoryImports').DirectoryImportDraft[];
   /** Frozen at draft creation. Navigation moves never reselect this work's project/source. */
@@ -152,7 +154,8 @@ export interface ThreadDraft {
   files?: DraftFileAttachment[];
   firstSend?: ThreadFirstSend;
   /** Paint the accepted first input until its native history snapshot arrives. */
-  firstMessageReceipt?: Pick<ThreadFirstSend, 'key' | 'text' | 'editorText' | 'images' | 'files' | 'selectedAttachments' | 'attachmentImageReferences' | 'contentReferences' | 'contentReferenceOccurrences'> & { inputId: string };
+  firstMessageReceipt?: ThreadMessagePreview & { text: string; inputId: string };
+  outgoingMessage?: ThreadMessagePreview & { expectedHead: string | null; inputId?: string };
   sendError?: string;
   sourceSelection?: DraftSourceSelection;
   /** Explicit chat-only source intent, distinct from omitted/inherited source. */

@@ -56,9 +56,10 @@ const directoryPathKey = (path: string) => {
 };
 
 export function ThreadComposer({ editorRef, value, onChange, interactions, models, providerId, modelId, thinkingLevel, onModelChange,
-  modelDisabled, attachmentDisabled, imageDisabled, sendDisabled: sendUnavailable, pending, active, stopping = false, retrying, suggestion, suggestionError, onSuggestionDismiss, prepareSendMode,
+  modelDisabled, attachmentDisabled, imageDisabled, sendDisabled: sendUnavailable, pending, active, stopping = false, retrying, suggestion, suggestionError, onSuggestionDismiss, prepareSendMode, previewingSubmission,
   onFiles, onAttachImages, onAttachPdfs, onStop, onGoal, goalArmed, children, attachmentNames, imageReferences, skills, hasInput, onWorkspace, workspaceLabel, workspacePath, permissionWorkspacePath, identityKey, messageHistory: sentMessageHistory = [], placement = 'bottom', queue, onCompact, onOpenHistory, agentControls, backendControls, api, identity, source, references, commandActions, onReferenceSelect, backendCommands, referenceScope, pendingSource, directoryLocation, allowDirectoryImport = true, attachmentCandidates, backendIdentity, external, connectionStatus, groupDelivery }: {
   editorRef: React.Ref<ComposerEditorHandle>; value: string; onChange(value: string, references?: readonly ComposerReference[], interactions?: readonly InteractionRange[]): void;
+  previewingSubmission?: boolean;
   interactions?: readonly InteractionRange[];
   referenceScope?: string; references?: readonly ComposerReference[]; api?: ThreadsAPI; identity?: ThreadIdentity; source?: ThreadSource | null; pendingSource?: ThreadDraftSkillOptions['source'];
   directoryLocation?: { local: boolean; path?: string; live: boolean } | null;
@@ -556,6 +557,7 @@ export function ThreadComposer({ editorRef, value, onChange, interactions, model
             className={cn(
               'min-h-[48px] w-full px-3 pb-1 pt-3 typography-markdown text-foreground md:typography-ui-label',
               isExpandedInput ? 'min-h-[40vh]' : 'max-h-[40vh]',
+              previewingSubmission && '[&_.cm-content]:opacity-0',
             )}
             maxLines={isExpandedInput ? 24 : 9}
           />

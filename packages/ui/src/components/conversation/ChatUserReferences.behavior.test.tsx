@@ -11,9 +11,8 @@ import { decorateBoundReferences } from './chatBoundReferenceMarkers';
 import { captureChatSelection } from './chatSelection';
 import type { ChatUserMessage } from './types';
 import { dict } from '@/lib/i18n/messages/en';
-import { useFirstMessagePreview } from '@/components/thread/useFirstMessagePreview';
+import { useThreadMessagePreview } from '@/components/thread/useThreadMessagePreview';
 import { useThreadDraftStore } from '@/stores/useThreadDraftStore';
-import type { MessageHandoff } from './messageHandoff';
 import { flattenAnnotations, type ImageAnnotationDocument } from '@/lib/images/annotations';
 
 vi.mock('@/lib/images/annotations', async original => ({ ...await original<typeof import('@/lib/images/annotations')>(), flattenAnnotations: vi.fn() }));
@@ -155,17 +154,14 @@ it('retains original wording and file-image marker bindings through the first ac
     attachmentImageReferences: { 'attachment:original': 2 },
     contentReferenceOccurrences: [{ kind: 'image', reference: 2, start: 8, end: editorText.length }],
   } });
-  const preview = vi.fn();
-  const handoff = { preview } as unknown as MessageHandoff;
   function FirstMessage({ hasHistory = false }: { hasHistory?: boolean }) {
-    const result = useFirstMessagePreview('first-message', hasHistory, handoff);
+    const result = useThreadMessagePreview('first-message', hasHistory);
     return result.message ? <ChatUserReferences message={result.message} messageId="accepted-user" plain /> : null;
   }
   await act(async () => root.render(<FirstMessage />));
   expect(container.querySelector('.markdown-content')?.textContent).toBe(editorText);
   expect(container.querySelector('.markdown-content button')?.textContent).toBe('[Image 2]');
   expect(container.textContent).not.toContain('Model-only');
-  expect(preview).toHaveBeenCalledExactlyOnceWith('first-send', expect.any(Number));
   await act(async () => root.render(<FirstMessage hasHistory />));
   expect(container.textContent).toBe('');
   expect(useThreadDraftStore.getState().drafts['first-message'].firstMessageReceipt).toBeUndefined();

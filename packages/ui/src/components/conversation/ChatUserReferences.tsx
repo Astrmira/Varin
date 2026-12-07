@@ -71,7 +71,7 @@ export function ChatUserReferences({ message, messageId, plain, readAttachment, 
         <span className="min-w-0 max-w-72 truncate">· {item.label || item.title}{item.text ? `: ${item.text.replace(/\s+/gu, ' ').slice(0, 100)}` : ''}</span>
       </button>)}
     </div>}
-    <div className={bubbleClassName}><ChatCollapsibleUserContent><ChatTextSource entryId={messageId} text={text} offset={0} role="user">
+    <div className={bubbleClassName} data-conversation-user-bubble><ChatCollapsibleUserContent><ChatTextSource entryId={messageId} text={text} offset={0} role="user">
       {plain ? <div ref={element => { if (element) bindRenderedMarkdownSource(element, text, 0, 0, true); }} data-chat-source-start={0} data-chat-source-end={text.length} className="markdown-content whitespace-pre-wrap break-words">{plainContent}</div>
         : <BoundReferenceContext.Provider value={bound}><div onClickCapture={event => {
           const button = (event.target as Element).closest?.('[data-bound-reference]');

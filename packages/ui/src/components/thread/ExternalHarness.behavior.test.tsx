@@ -44,7 +44,7 @@ vi.mock('@/hooks/usePrefersReducedMotion', () => ({ usePrefersReducedMotion: () 
 vi.mock('@/components/motion/Departure', () => ({ Departure: ({ children }: React.PropsWithChildren) => <div>{children}</div> }));
 vi.mock('@/lib/motion/haptics', () => ({ tapHaptic: () => {} }));
 vi.mock('./useThreadWorkFocus', () => ({ useThreadWorkFocus: () => 'general' }));
-vi.mock('./useFirstMessagePreview', () => ({ useFirstMessagePreview: () => ({ message: null }) }));
+vi.mock('./useThreadMessagePreview', () => ({ useThreadMessagePreview: () => ({ message: null }) }));
 vi.mock('./ThreadAgentControls', () => ({ ThreadAgentControls: () => null }));
 vi.mock('./HarnessSelector', () => ({ HarnessSelector: ({ disabled, onChange }: { disabled?: boolean; onChange?(id: string): void }) => onChange
   ? <><button type="button" disabled={disabled} onClick={() => onChange('other')}>Choose another Agent</button><button type="button" disabled={disabled} onClick={() => onChange('third')}>Choose third Agent</button></> : <span>Harness</span> }));

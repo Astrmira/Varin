@@ -220,6 +220,15 @@ export const getChatTimelineReadingGap = (viewportHeight: number): number => (
   Math.min(96, Math.max(0, viewportHeight) * 0.16)
 );
 
+/** The start of the spacer is the actual content end, even when the user has scrolled into it. */
+export function isChatTimelineTailVisible(viewport: HTMLElement): boolean {
+  const spacer = viewport.querySelector('[data-conversation-timeline-end-space]');
+  if (!spacer) return false;
+  const bounds = viewport.getBoundingClientRect();
+  const tail = spacer.getBoundingClientRect().top;
+  return bounds.height > 0 && tail >= bounds.top && tail <= bounds.bottom;
+}
+
 /** Only the remaining, manually revealable space is excluded from following. */
 export const getChatTimelineEndOffset = (viewportHeight: number, endSpaceHeight: number): number => (
   Math.max(0, endSpaceHeight - getChatTimelineReadingGap(viewportHeight))

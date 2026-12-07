@@ -20,7 +20,7 @@ import { ThreadComposer } from './ThreadComposer';
 import { ThreadAgentControls } from './ThreadAgentControls';
 import { useThreadWorkFocus } from './useThreadWorkFocus';
 import { ChatTurnUserMessage } from '../conversation/ChatTimelineEntries';
-import { useFirstMessagePreview } from './useFirstMessagePreview';
+import { useThreadMessagePreview } from './useThreadMessagePreview';
 import { ThreadSourcePicker } from './ThreadSourcePicker';
 import { useWorkLocationLabel } from './useWorkLocationLabel';
 import { useProjectsStore } from '@/stores/useProjectsStore';
@@ -47,7 +47,7 @@ import { useI18n } from '@/lib/i18n';
 import { formatDirectoryName } from '@/lib/utils';
 import { VarinLogo } from '@/components/ui/VarinLogo';
 import { Button } from '@/components/ui/button';
-import type { MessageHandoff } from '@/components/conversation/messageHandoff';
+import { MessageHandoffContext, type MessageHandoff } from '@/components/conversation/messageHandoff';
 import { useConversationBot } from '@/hooks/useConversationBot';
 import { BotFigure } from '@/workbenches/bot/BotFigure';
 import { usePrefersReducedMotion } from '@/hooks/usePrefersReducedMotion';
@@ -208,7 +208,7 @@ export function ThreadDraftConversation({ api, draftKey, handoff }: { api: Threa
       if (changed && harnessId) setInteractionScope(JSON.stringify([generation, draftKey, harnessId, sourceOwnerKey, sourcePath]));
     });
   };
-  const firstMessage = useFirstMessagePreview(draftKey, false, handoff);
+  const firstMessage = useThreadMessagePreview(draftKey, false);
   const insertImageReference = (number: number) => {
     const object = useThreadDraftStore.getState().drafts[draftKey]?.markerObjects?.find(object => object.kind === 'image' && object.number === number);
     if (object) void insertDraftMarker(draftKey, object);
@@ -235,10 +235,10 @@ export function ThreadDraftConversation({ api, draftKey, handoff }: { api: Threa
   const ignorePrepared = React.useCallback(() => {}, []);
   const unsupportedReferences = Boolean(draft.harnessId && (draft.selectedAttachments?.length || draft.references?.some(reference => reference.target.kind !== 'draft-file' && reference.target.kind !== 'quote' && reference.target.kind !== 'image' && !(reference.target.kind === 'backend-command' && reference.target.backend === backendIdentity) && draft.text.slice(reference.from, reference.to) === reference.text)));
   const sendDisabled = Boolean(draft.botId && (conversationBot.loading || !conversationBot.bot || conversationBot.bot.archived || conversationBot.bot.deletion)) || sending || readingFiles || directoryBusy || unsupportedReferences || !hasInput || (draft.harnessId ? !external?.enabled || externalSourceUnsupported || Boolean(directoryImportIds?.length) : !model?.providerId || !model.modelId) || acceptsImages === false && hasDraftInlineImages(draft);
-  return <section ref={handoff.setRoot} className="regular-chat-view relative flex h-full min-h-0 min-w-0 [container-type:inline-size]" aria-label="Conversation draft">
+  return <MessageHandoffContext.Provider value={{ handoff }}><section ref={handoff.setRoot} className="regular-chat-view relative flex h-full min-h-0 min-w-0 [container-type:inline-size]" aria-label="Conversation draft">
     <div className="thread-conversation-layout relative flex min-h-0 min-w-0 flex-1">
     <div className="flex min-h-0 min-w-0 flex-1 flex-col">
-    {firstMessage.message ? <div className="min-h-0 flex-1 overflow-y-auto py-4"><div className="chat-input-column" data-turn-id={`turn:live-user:${firstMessage.message.timestamp}`}>
+    {firstMessage.message ? <div data-conversation-draft-viewport className="min-h-0 flex-1 overflow-y-auto py-5"><div className="chat-input-column" data-turn-id={`turn:live-user:${firstMessage.message.timestamp}`}>
       <ChatTurnUserMessage cwd={sourcePath ?? ''} message={firstMessage.message} status={firstMessage.status} />
     </div></div> : <div className="min-h-6 flex-1" />}
     <div className="shrink-0 space-y-5 pb-4">
@@ -322,6 +322,7 @@ export function ThreadDraftConversation({ api, draftKey, handoff }: { api: Threa
         <input ref={pdfInput} type="file" multiple hidden aria-label={t('chat.attachments.choose')} onChange={event => { const files = [...(event.target.files ?? [])]; event.target.value = ''; void addFiles(files); }} />
         {!draft.harnessId && draft.goalArmed && <p className="chat-input-column typography-meta text-primary">{t('thread.composer.goalArmed')}</p>}
         <ThreadComposer backendIdentity={backendIdentity} allowDirectoryImport={!draft.harnessId}
+          previewingSubmission={sending && firstMessage.editorText === draft.text && Boolean(firstMessage.message)}
           directoryLocation={draft.sourceDisabled ? null : draft.sourceSelection ? { local: draft.sourceSelection.resourceOwner.kind === 'local', path: draft.sourceSelection.path, live: draft.sourceSelection.mode === 'live_root' } : undefined}
           onReferenceSelect={reference => selectComposerFile(draftKey, reference)} attachmentCandidates={(draft.files ?? []).map(file => ({ id: file.id, name: file.filename, fileId: file.id }))} pendingSource={draft.sourceSelection ? { resourceOwner: draft.sourceSelection.resourceOwner, path: draft.sourceSelection.path } : sourcePath ? { resourceOwner: { kind: 'local' }, path: sourcePath } : undefined} referenceScope={referenceScope} editorRef={editor} value={draft.text} onChange={(text, references) => patch({ text, references })} references={draft.references} api={api} identityKey={draftKey} placement={firstMessage.message ? 'bottom' : 'center'}
           agentControls={!draft.botId ? <ThreadAgentControls harnessSelector={harnessSelector} workFocus={workFocus} disabled={locked} onWorkFocusChange={workFocus => patch({ workFocus })} onHarnessChange={changeHarness} /> : undefined}
@@ -373,5 +374,5 @@ export function ThreadDraftConversation({ api, draftKey, handoff }: { api: Threa
         open={historyOpen} onOpenChange={setHistoryOpen} onClosed={() => setHistoryAgentId(undefined)} />
     </React.Suspense>}
     </div>
-  </section>;
+  </section></MessageHandoffContext.Provider>;
 }
