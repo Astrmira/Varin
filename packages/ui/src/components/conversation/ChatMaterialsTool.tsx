@@ -82,7 +82,7 @@ function MaterialSharing({ collectionId }: { collectionId: string }) {
   </div>;
 }
 
-export function ChatMaterialsTool({ call, execution, result, status, generating, cwd, output, details }: ToolViewProps) {
+export function ChatMaterialsTool({ call, execution, result, status, cwd, output, details }: ToolViewProps) {
   const { t } = useI18n(), conversation = useOptionalConversationPresentation();
   const targets = useToolTargets();
   const { isMobile } = useDeviceInfo();

@@ -1,4 +1,6 @@
-import { WorkButton, WorkCard, WorkStep, workCardId } from './WorkProcessParts';
+import { DelegationBatchContext } from './workProcessPresentation';
+import { WorkButton, WorkCard, WorkStep } from './WorkProcessParts';
+import { workCardId } from './workProcessPresentation';
 import React from 'react';
 import type { DelegatedExecution } from '@varin/protocol';
 import { getRuntimeEndpointGeneration } from '@varin/application-client';
@@ -19,8 +21,6 @@ import type { ToolViewProps } from './toolViewTypes';
 import { useExternalAgents, useExternalAgentStore } from '@/stores/useExternalAgentStore';
 import { ExternalDelegationMessage } from '../thread/ExternalDelegates';
 import { ChildNavigationContext } from './childNavigation';
-
-export const DelegationBatchContext = React.createContext(false);
 
 export function ChatDelegation(props: ToolViewProps) {
   const batched = React.useContext(DelegationBatchContext);

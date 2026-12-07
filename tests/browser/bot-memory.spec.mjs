@@ -10,6 +10,31 @@ test('Bot memory keeps private originals isolated and resolves a protected confl
     expect(response.ok()).toBeTruthy();
     return (await response.json()).sessions;
   };
+  const publishSummary = async (identity, submittedText) => {
+    const threads = async (method, fields = {}) => {
+      const response = await page.request.post(`${product.url}/api/threads/${method}`, { data: { ...identity, ...fields } });
+      expect(response.ok(), await response.text()).toBeTruthy();
+      return response.json();
+    };
+    // Automatic memory organization consumes a published cut of the source conversation.
+    let view;
+    await expect.poll(async () => {
+      view = await threads('snapshot');
+      const branch = view.thread.branches.find(branch => branch.branch_id === identity.branchId);
+      return branch?.latest_run?.state === 'completed' && !view.activeRun
+        && view.history.some(item => item.source === 'user' && item.content.text === submittedText);
+    }, { timeout: 30_000 }).toBe(true);
+    const job = await threads('context/compact', {
+      key: crypto.randomUUID(),
+      throughId: view.historyPage.head,
+      expectedRevision: view.context.checkpoint?.revision ?? 0,
+      model: { providerId: 'fixture', modelId: 'fixture-chat' },
+    });
+    const runId = job.receipt.run_id;
+    await expect.poll(async () => (await threads('snapshot')).context.jobs.find(row => row.run.id === runId)?.run.state)
+      .toBe('completed');
+    await threads('context/publish', { runId });
+  };
   const existing = new Set((await sessions()).map(session => session.identity.threadId));
   const input = 'Use printed receipts during this fixture trip.';
   const reply = () => page.locator('.conversation-timeline-surface').getByText('I will use printed receipts for this trip.', { exact: true });
@@ -56,6 +81,7 @@ test('Bot memory keeps private originals isolated and resolves a protected confl
     return result.json();
   };
   expect(await state()).toEqual({ recallShared: false, writeShared: false });
+  await publishSummary(session.identity, input);
   await menu.click();
   await page.getByRole('menuitem', { name: 'New conversation', exact: true }).click();
   const second = 'A different fixture conversation.';
@@ -98,14 +124,7 @@ test('Bot memory keeps private originals isolated and resolves a protected confl
   respond(sharedInput, 'Train fares are covered.', sharedMemory, userMemory);
   await page.locator('.cm-content[contenteditable=true]').fill(sharedInput);
   await page.getByRole('button', { name: 'Send message', exact: true }).click();
-  await expect(page.locator('.conversation-timeline-surface').getByText(/^(Train fares are covered\.|Browser regression)$/)).toBeVisible();
-  await menu.click();
-  await page.getByRole('menuitem', { name: 'New conversation', exact: true }).click();
-  const last = 'Open a new fixture conversation after changing memory settings.';
-  respond(last, 'The final fixture conversation is open.');
-  await page.locator('.cm-content[contenteditable=true]').fill(last);
-  await page.getByRole('button', { name: 'Send message', exact: true }).click();
-  await expect(page.locator('.conversation-timeline-surface').getByText(/^(The final fixture conversation is open\.|Browser regression)$/)).toBeVisible();
+  await publishSummary(session.identity, sharedInput);
   await expect.poll(async () => (await records('')).map(item => item.content), { timeout: 25_000 }).toContain(sharedMemory);
   await expect.poll(async () => (await records(sessionScope)).map(item => item.content), { timeout: 25_000 }).toContain(sharedMemory);
   await expect.poll(async () => (await records('?scope=user')).map(item => item.content), { timeout: 25_000 }).toContain(userMemory);
@@ -125,6 +144,7 @@ test('Bot memory keeps private originals isolated and resolves a protected confl
     const organization = request.messages.some(message => String(message.content).includes('updating the Bot'));
     if (!organization) { event({ content: 'I will require a ticket.' }); return; }
     const body = JSON.parse(request.messages.findLast(message => message.role === 'user').content);
+    organizationCalls.set(correction, [...(organizationCalls.get(correction) ?? []), body]);
     const row = body.understanding.find(item => item.text === protectedText);
     event({ content: JSON.stringify({
       labels: Object.fromEntries(body.understanding.map(item => [item.id, item === row ? 'revise' : 'holds'])),
@@ -132,19 +152,11 @@ test('Bot memory keeps private originals isolated and resolves a protected confl
       merged: [], new: [],
     }) });
   });
-  await revealSessions();
-  await row.click();
-  await expect(reply()).toBeVisible();
   await page.locator('.cm-content[contenteditable=true]').fill(correction);
   await page.getByRole('button', { name: 'Send message', exact: true }).click();
-  await expect(page.locator('.conversation-timeline-surface').getByText(correction, { exact: true })).toBeVisible();
-  await menu.click();
-  await page.getByRole('menuitem', { name: 'New conversation', exact: true }).click();
-  const finalInput = 'Open a final fixture conversation after the reimbursement correction.';
-  respond(finalInput, 'The correction can now be organized.');
-  await page.locator('.cm-content[contenteditable=true]').fill(finalInput);
-  await page.getByRole('button', { name: 'Send message', exact: true }).click();
-  await expect(page.locator('.conversation-timeline-surface').getByText(/^(The correction can now be organized\.|Browser regression)$/)).toBeVisible();
+  await publishSummary(session.identity, correction);
+  await expect.poll(() => organizationCalls.get(correction)?.at(-1)?.understanding.map(item => item.text) ?? [])
+    .toContain(protectedText);
   await expect.poll(async () => (await records('')).find(item => item.content === protectedText)?.conflict?.proposal?.text,
     { timeout: 25_000 }).toBe(revisedText);
   await page.getByRole('tab', { name: 'Memory', exact: true }).click();

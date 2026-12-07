@@ -1,7 +1,8 @@
 import { MarkdownRenderer } from '@/components/chat/MarkdownRenderer';
 import { useI18n } from '@/lib/i18n';
 import { ToolStatus } from './ToolDisclosure';
-import { WorkCard, WorkStep, workCardId } from './WorkProcessParts';
+import { WorkCard, WorkStep } from './WorkProcessParts';
+import { workCardId } from './workProcessPresentation';
 import { toolRecord, toolText } from './toolInvocation';
 import type { ToolViewProps } from './toolViewTypes';
 import { useOptionalConversationPresentation } from './ConversationContext';

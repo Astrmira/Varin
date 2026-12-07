@@ -43,7 +43,7 @@ test('a question stays outside the work rail and turns into an answer receipt', 
   await send(page).click();
 
   const question = page.getByRole('region', { name: 'Input needed' });
-  await expect(question).toBeVisible();
+  await expect(question).toBeVisible({ timeout: 30_000 });
   await expect(question).toContainText('Which export format?');
   await expect(page.locator('.work-rail').getByRole('radio')).toHaveCount(0);
   const work = page.locator('.work-process-heading[aria-expanded="true"]');

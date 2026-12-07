@@ -235,8 +235,10 @@ async function sourceReleaseFixture() {
         trace.push('listener-release-stored');
         return structuredClone(pending);
       }
-      case 'runtime.observations.reconcile': case 'runtime.child.dependencies.pending': case 'runtime.child.list': case 'runtime.events.read': return [];
-      case 'runtime.child.execution.list': return [structuredClone(child)];
+      case 'runtime.child.dependencies.pending': return { items: [], failures: [] };
+      case 'runtime.observations.reconcile': case 'runtime.child.list': case 'runtime.events.read': return [];
+      case 'runtime.child.execution.list': return params.pendingOnly
+        ? { items: [structuredClone(child)], failures: [] } : [structuredClone(child)];
       case 'runtime.child.execution.inspect': return structuredClone(child);
       case 'runtime.child.release':
         expect(params).toEqual({ executionId: child.execution_id });

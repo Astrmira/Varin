@@ -14,7 +14,8 @@ import { SpringDriver, omegaSpring, tokenSpring } from '@/lib/motion/spring';
 import { EASE_OUT, springTiming, TWEENS } from '@/lib/motion/tokens';
 import type { FileChangeLine, FileChangePhase, FileChangePreview } from './fileChangePreview';
 import { timelinePresentationCache } from './timelinePresentationCache';
-import { FileLineCounts, WorkButton, WorkRail, WorkStep, ToolStepPresentation } from './WorkProcessParts';
+import { FileLineCounts, WorkButton, WorkStep } from './WorkProcessParts';
+import { WorkRail, ToolStepPresentation } from './workProcessPresentation';
 import { FileChangeTrayContext } from './fileChangeTray';
 
 type PreviewView = { expanded: boolean; following: boolean; scrollTop: number };

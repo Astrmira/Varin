@@ -1,4 +1,4 @@
-import type { ChatAssistantMessage, ChatTextContent, ChatThinkingContent, ChatToolCall, ChatToolExecutionState, ChatToolResultMessage } from './types';
+import type { ChatAssistantMessage, ChatTextContent, ChatThinkingContent, ChatToolCall, ChatToolExecutionState } from './types';
 import type { ChatTimelineEntry } from './chatTimelineProjection';
 import { presentInvocation } from './toolInvocation';
 import { isStandaloneTool, standaloneDescendants } from './standaloneTools';
@@ -59,7 +59,6 @@ export const projectChatSortedTurn = (
   entries: readonly ChatTimelineEntry[],
   liveAssistant?: ChatAssistantMessage,
   executions?: Record<string, ChatToolExecutionState>,
-  results?: ReadonlyMap<string, ChatToolResultMessage>,
 ): ChatSortedTurnProjection => {
   const activity: ChatSortedTurnActivityItem[] = [];
   const answersBySourceId = new Map<string, ChatAssistantMessage>();

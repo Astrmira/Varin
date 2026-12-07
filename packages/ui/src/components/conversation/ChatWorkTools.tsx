@@ -1,11 +1,12 @@
-import { ToolStep, WorkCard, workCardId, WorkButton } from './WorkProcessParts';
+import { ToolStep, WorkCard, WorkButton } from './WorkProcessParts';
+import { workCardId } from './workProcessPresentation';
 import React from 'react';
 import { parseTodoPlan } from '@varin/protocol';
 import { Icon } from '@/components/icon/Icon';
 import { JsonSummaryView } from '@/components/chat/message/parts/JsonSummaryView';
 import { useI18n } from '@/lib/i18n';
 import { useOptionalConversationPresentation } from './ConversationContext';
-import { ToolDisclosure, ToolStatus } from './ToolDisclosure';
+import { ToolStatus } from './ToolDisclosure';
 import { ToolResultNotice } from './ChatResourceTools';
 import { toolRecord, toolText } from './toolInvocation';
 import type { ToolViewProps } from './toolViewTypes';
@@ -65,8 +66,7 @@ export function ChatWorkTool({ call, execution, result, status, generating, cwd,
 
 export function ChatArtifactTool({ call, execution, result, status, generating, output, details }: ToolViewProps) {
   const { t } = useI18n();
-  const args = toolRecord(call.arguments), data = toolRecord(result?.details ?? execution?.result);
-  const target = toolText(args.prompt);
+  const data = toolRecord(result?.details ?? execution?.result);
   return <WorkCard id={workCardId(call.id)} className="tool-media-result" icon={'file-image'} status={<ToolStatus status={status} generating={generating} />} title={t(call.name === 'image_edit' ? 'chat.tools.editImage' : 'chat.tools.generateImage')}>
     <ToolResultNotice data={data} status={status} />{output}{details}
   </WorkCard>;

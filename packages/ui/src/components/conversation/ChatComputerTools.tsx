@@ -58,7 +58,7 @@ function ComputerElements({ elements }: { elements: Record<string, unknown>[] })
   })}</ul>;
 }
 
-export function ChatComputerTool({ call, execution, result, status, generating, cwd, output, details }: ToolViewProps) {
+export function ChatComputerTool({ call, execution, result, status, cwd, output, details }: ToolViewProps) {
   const { t } = useI18n(), conversation = useOptionalConversationPresentation();
   const action = useToolAction(call.id);
   const args = toolRecord(call.arguments), data = toolRecord(result?.details ?? execution?.result), response = toolRecord(data.result);

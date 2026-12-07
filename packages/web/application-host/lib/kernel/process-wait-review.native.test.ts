@@ -385,9 +385,8 @@ it.each(['none', 'original', 'current'] as const)('durable wait resumes with exa
       const other = await f.api.create('foreign-process-observer');
       const foreignRun = await f.api.submit({ ...other, key: 'foreign', expectedHead: null, text: 'observe foreign process', model, source: prepared.source });
       await expect.poll(async () => (await f.runtime.run(foreignRun.run_id)).state, { timeout: 10_000 }).toBe('completed');
-      expect(JSON.parse(foreignResult)).toEqual({ kind: 'not_dispatched',
-        error: { code: 'process', message: expect.stringContaining('not an accepted native Job of this Thread and branch') },
-        reason: expect.stringContaining('not an accepted native Job of this Thread and branch') });
+      expect(JSON.parse(foreignResult)).toMatchObject({ kind: 'result', outcome: 'failed', effect: 'none',
+        error: { code: 'resource_reference', message: expect.stringContaining('different conversation') } });
       expect((await f.runtime.operation(processId)).outcome).toBe('succeeded');
     } else {
       expect(JSON.parse(readResult)).toEqual({ kind: 'not_dispatched',

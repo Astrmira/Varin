@@ -20,7 +20,7 @@ export function SourceLink({ url, children }: { url: string; children: React.Rea
 const list = (value: unknown) => Array.isArray(value) ? value.map(toolRecord) : [];
 const domain = (value: string) => { try { return new URL(value).hostname; } catch { return ''; } };
 
-export function ChatWebTools({ call, execution, result, status, generating, output, details }: ToolViewProps) {
+export function ChatWebTools({ call, execution, result, status, output, details }: ToolViewProps) {
   const { t } = useI18n();
   const detailed = useUIStore(state => state.chatRenderMode === 'live');
   const args = toolRecord(call.arguments), data = toolRecord(result?.details ?? execution?.result ?? execution?.partialResult);

@@ -12,7 +12,7 @@ const row = (id: string, run: string, source: HistoryItem['source'], text: strin
 function fixture(status: () => Promise<{ eventCursor: number }> = async () => ({ eventCursor: 0 })) {
   const run = { id: 'run:now', thread_id: identity.threadId, branch_id: identity.branchId, state: 'completed' } as Run;
   const branch = { branch_id: identity.branchId, head: 'answer', active_run_id: null as string | null, latest_run: run };
-  const thread = { ...identity, thread_id: identity.threadId, parent_thread_id: null, bot_id: null, deleted_at_ms: null, branches: [branch] } as unknown as ThreadSummary;
+  const thread = { ...identity, kind: 'conversation', thread_id: identity.threadId, parent_thread_id: null, bot_id: null, deleted_at_ms: null, branches: [branch] } as unknown as ThreadSummary;
   const items = [row('old-user', 'run:old', 'user', '先讨论，别急着实现'), row('old-answer', 'run:old', 'assistant', '我们先看方案'),
     row('request', run.id, 'user', '好，按这个方向做吧'), row('tool', run.id, 'tool', 'HUGE_TOOL_OUTPUT'), row('agent', run.id, 'agent', 'CHILD_REPORT'),
     row('reason', run.id, 'assistant', ''), row('correction', run.id, 'user', '暂时不要打包'), row('answer', run.id, 'assistant', '已经完成实现，尚未打包')];

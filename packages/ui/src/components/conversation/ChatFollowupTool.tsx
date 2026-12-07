@@ -1,4 +1,5 @@
-import { WorkCard, workCardId, WorkButton, WorkPanel } from './WorkProcessParts';
+import { WorkCard, WorkButton, WorkPanel } from './WorkProcessParts';
+import { workCardId } from './workProcessPresentation';
 import { useUIStore } from '@/stores/useUIStore';
 import React from 'react';
 import type { Followup, FollowupView } from '@varin/protocol';

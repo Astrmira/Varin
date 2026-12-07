@@ -1,4 +1,5 @@
-import { WorkButton, WorkCard, WorkPanel, WorkStep, workCardId } from './WorkProcessParts';
+import { WorkButton, WorkCard, WorkPanel, WorkStep } from './WorkProcessParts';
+import { workCardId } from './workProcessPresentation';
 import React from 'react';
 import { readUserQuestions, userAnswerText, type QuestionAnswer } from '@varin/protocol';
 import { useI18n } from '@/lib/i18n';

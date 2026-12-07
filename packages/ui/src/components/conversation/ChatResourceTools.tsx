@@ -134,7 +134,7 @@ export function ChatFileTools({ call, execution, result, status, generating, out
   </ToolStep>;
 }
 
-export function ChatLanguageTools({ call, execution, result, status, generating, output, details }: ToolViewProps) {
+export function ChatLanguageTools({ call, execution, result, status, output, details }: ToolViewProps) {
   const { t } = useI18n();
   const args = toolRecord(call.arguments), data = toolRecord(result?.details ?? execution?.result);
   const items = values(data.items).map(toolRecord);
@@ -171,7 +171,7 @@ export function ChatLanguageTools({ call, execution, result, status, generating,
   </ToolStep>;
 }
 
-export function ChatRecoveryTools({ call, execution, result, status, generating, output, details }: ToolViewProps) {
+export function ChatRecoveryTools({ call, execution, result, status, output, details }: ToolViewProps) {
   const { t } = useI18n();
   const data = toolRecord(result?.details ?? execution?.result), args = toolRecord(call.arguments);
   const restoring = call.name === 'file_restore';

@@ -1,9 +1,7 @@
 import { ToolStep, WorkButton } from './WorkProcessParts';
 import { useMemo, useState } from 'react';
-import { Icon } from '@/components/icon/Icon';
 import { useI18n } from '@/lib/i18n';
 import { ThreadMaterialLinks } from '@/components/thread/ThreadMaterials';
-import { ToolDisclosure } from './ToolDisclosure';
 import { ToolFileLink, ToolResultNotice } from './ChatResourceTools';
 import { ToolHeadingText } from './ToolHeadingText';
 import { toolRecord, toolText } from './toolInvocation';

@@ -4,7 +4,6 @@ import type { ChatSessionMessageEntry } from './types';
 import { getRuntimeKey, subscribeRuntimeEndpointChanged, type ContentReference, type ChatMemoryPassage } from '@varin/application-client';
 import { ContextMenu, ContextMenuTrigger, ContextMenuContent, ContextMenuItem, ContextMenuSeparator } from '@/components/ui/context-menu';
 import { ConversationImageViewer } from '@/components/images/ConversationImage';
-import { Icon } from '@/components/icon/Icon';
 import { toast } from '@/components/ui';
 import { useI18n } from '@/lib/i18n';
 import { copyTextToClipboard } from '@/lib/clipboard';

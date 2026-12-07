@@ -11,7 +11,7 @@ import { toolRecord, toolText } from './toolInvocation';
 import { subjectJoin, toolActionLabel, toolSubject } from './toolSubject';
 import type { ToolViewProps } from './toolViewTypes';
 
-export function ChatBrowserTool({ call, cwd, execution, result, status, generating, output, details }: ToolViewProps) {
+export function ChatBrowserTool({ call, cwd, execution, result, status, output, details }: ToolViewProps) {
   const { t } = useI18n();
   const args = toolRecord(call.arguments), data = toolRecord(result?.details ?? execution?.result), page = toolRecord(data.page);
   const binding = restoreBrowserResourceBinding(data.binding);

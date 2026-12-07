@@ -7,7 +7,6 @@ import { attachProcessTerminal } from '@/lib/attachProcessTerminal';
 import { renderTerminalOutput } from '@/components/chat/message/parts/toolOutput';
 import { useUIStore } from '@/stores/useUIStore';
 import { useOptionalConversationPresentation } from './ConversationContext';
-import { ToolDisclosure } from './ToolDisclosure';
 import { canCancelOperation } from '../thread/threadOperations';
 import { invocationOperationId, toolRecord, toolText } from './toolInvocation';
 import { ToolResultNotice } from './ChatResourceTools';

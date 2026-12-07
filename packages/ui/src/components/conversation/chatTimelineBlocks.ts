@@ -32,7 +32,7 @@ export interface ChatTimelineBlocks {
 }
 export type ChatTimelineBlockAliases = Map<string, { runId: string; id: string }>;
 type ToolResults = ReadonlyMap<string, ChatToolResultMessage>;
-const sortedLive = new WeakMap<ChatTimelineBlockGroup, { live?: ChatAssistantMessage; executions?: Record<string, ChatToolExecutionState>; results?: ToolResults; value: ChatSortedTurnProjection }>();
+const sortedLive = new WeakMap<ChatTimelineBlockGroup, { live?: ChatAssistantMessage; executions?: Record<string, ChatToolExecutionState>; value: ChatSortedTurnProjection }>();
 const EMPTY_CUSTOM_IDS: ReadonlySet<string> = new Set();
 const dialogues = new WeakMap<ChatTimelineBlockGroup, { live?: ChatAssistantMessage; showThinking: boolean; executions?: Record<string, ChatToolExecutionState>; results?: ToolResults; items: DialogueItem[] }>();
 const sameEntries = (a: readonly ChatTimelineEntry[], b: readonly ChatTimelineEntry[]) => a === b || a.length === b.length && a.every((entry, i) => entry === b[i]);
@@ -96,13 +96,13 @@ export function projectCompletedWork(entries: readonly ChatTimelineEntry[], show
 export function blockGroupLive(group: ChatTimelineBlockGroup, projection: Pick<ChatTimelineProjection, 'liveAssistant'>): ChatAssistantMessage | undefined {
   return group.liveId === projection.liveAssistant?.id ? projection.liveAssistant : undefined;
 }
-export function blockGroupSorted(group: ChatTimelineBlockGroup, projection: Pick<ChatTimelineProjection, 'liveAssistant'> & { resultByCallId?: ToolResults }, executions?: Record<string, ChatToolExecutionState>) {
+export function blockGroupSorted(group: ChatTimelineBlockGroup, projection: Pick<ChatTimelineProjection, 'liveAssistant'>, executions?: Record<string, ChatToolExecutionState>) {
   const live = blockGroupLive(group, projection);
-  if (!live && !executions && !projection.resultByCallId) return group.sorted;
+  if (!live && !executions) return group.sorted;
   const previous = sortedLive.get(group);
-  if (previous && previous.live === live && previous.executions === executions && previous.results === projection.resultByCallId) return previous.value;
-  const value = projectChatSortedTurn(group.entries.filter(entry => !group.customIds.has(entry.id)), live, executions, projection.resultByCallId);
-  sortedLive.set(group, { live, executions, results: projection.resultByCallId, value });
+  if (previous && previous.live === live && previous.executions === executions) return previous.value;
+  const value = projectChatSortedTurn(group.entries.filter(entry => !group.customIds.has(entry.id)), live, executions);
+  sortedLive.set(group, { live, executions, value });
   return value;
 }
 

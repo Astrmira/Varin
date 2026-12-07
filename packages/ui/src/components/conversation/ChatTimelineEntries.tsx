@@ -1,4 +1,5 @@
-import { ToolStep, ToolStepPresentation, WorkCard, WorkPanel, WorkProcessHeading, WorkRail, WorkRow, WorkStep, revealWorkCard, workCardId } from './WorkProcessParts';
+import { ToolStep, WorkCard, WorkPanel, WorkProcessHeading, WorkRow, WorkStep } from './WorkProcessParts';
+import { ToolStepPresentation, WorkRail, revealWorkCard, workCardId } from './workProcessPresentation';
 import { toolStepName, toolStepIcon, toolValueLabel } from './toolLabels';
 import { JsonSummaryView } from '@/components/chat/message/parts/JsonSummaryView';
 import { VARIN_CONVERSATION_SLOTS } from '@varin/extension-contract';
@@ -19,7 +20,6 @@ import { InteractiveUiCard } from '@/components/interactive-ui/InteractiveUiCard
 import type { JsonValue } from '@varin/protocol';
 import type { ChatAssistantMessage, ChatSessionEntry, ChatSessionMessageEntry, ChatToolCall, ChatToolResultMessage, ChatUserContent, ChatUserMessage } from './types';
 import { Icon } from '@/components/icon/Icon';
-import { AgentAvatar } from '@/components/ui/AgentAvatar';
 import { toast } from '@/components/ui';
 import { MarkdownRenderer } from '@/components/chat/MarkdownRenderer';
 import { renderTerminalOutput } from '@/components/chat/message/parts/toolOutput';
@@ -90,7 +90,8 @@ import { assistantMessagesForTurn } from './usagePresentation';
 import { ToolDisclosureScope } from './ToolDisclosure';
 import { ExpandedToolContext, TimelineSessionContext, useToolDisclosureChoices } from './toolDisclosureContext';
 import { presentInvocation, invocationData, invocationGateway, invocationStatus, invocationOperationId, toolDisplayStatus, type ToolDisplayStatus, operationInvocation, toolRecord, toolText } from './toolInvocation';
-import { ChatDelegation, DelegationBatchContext } from './ChatDelegation';
+import { ChatDelegation } from './ChatDelegation';
+import { DelegationBatchContext } from './workProcessPresentation';
 import { ChatDiscoveryTool, ChatFileTools, ChatLanguageTools, ChatRecoveryTools } from './ChatResourceTools';
 import { ChatWebTools } from './ChatSourceTools';
 import { ChatMcpTool } from './ChatMcpTool';
@@ -1130,9 +1131,9 @@ export const ChatTimelineEntryList: React.FC<Omit<
   );
   const sortedProjection = React.useMemo(
     () => sortedPresentation ?? (chatRenderMode === 'sorted'
-      ? projectChatSortedTurn(builtInEntries, projection.liveAssistant, toolExecutions, projectedResultByCallId ?? projection.resultByCallId)
+      ? projectChatSortedTurn(builtInEntries, projection.liveAssistant, toolExecutions)
       : undefined),
-    [builtInEntries, chatRenderMode, projection.liveAssistant, sortedPresentation, toolExecutions, projectedResultByCallId, projection.resultByCallId],
+    [builtInEntries, chatRenderMode, projection.liveAssistant, sortedPresentation, toolExecutions],
   );
   const resolvedThinkingLabel = hiddenThinkingLabel || t('chat.reasoningTrace.thinking');
   const dialogue = React.useMemo(() => chatRenderMode === 'dialogue' && part !== 'footer'

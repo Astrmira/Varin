@@ -63,7 +63,7 @@ it('propagates snapshot cancellation to the original native read without cancell
 
 it('rejects an implicit snapshot identity before any native read', async () => {
   const f = fixture();
-  await expect(f.adapter.snapshot({ runtime: 'agent', threadId: 'original-thread', branchId: 'original-branch' }))
+  await expect(f.adapter.snapshot({ runtime: 'agent', threadId: 'original-thread', branchId: '' }))
     .rejects.toThrow('An explicit thread identity is required');
   expect(f.requests).not.toHaveBeenCalled();
 });

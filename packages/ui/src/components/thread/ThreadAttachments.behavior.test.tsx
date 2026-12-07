@@ -31,6 +31,7 @@ beforeEach(() => {
   viewer.binding = undefined; useThreadDraftStore.setState({ drafts: {} });
   const { document, window } = parseHTML('<html><body></body></html>');
   vi.stubGlobal('document', document); vi.stubGlobal('window', window); vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true);
+  vi.stubGlobal('Element', window.Element);
   vi.stubGlobal('navigator', { clipboard: { writeText: vi.fn(async () => {}) } });
   vi.spyOn(URL, 'createObjectURL').mockReturnValue('blob:fixed-original'); vi.spyOn(URL, 'revokeObjectURL').mockImplementation(() => {});
   container = document.createElement('div'); document.body.append(container); root = createRoot(container);
@@ -60,7 +61,7 @@ it('keeps the file available outside a collapsed message, reads original bytes o
   const card = container.querySelector('[data-attachment-ref]')!;
   expect(card.textContent).toContain('report.unknown'); expect(card.closest('[aria-hidden="true"]')).toBeNull();
   expect(container.textContent).not.toContain('Expanded body'); expect(read).not.toHaveBeenCalled();
-  await click('chat.attachments.copyRef');
+  await act(async () => card.querySelector<HTMLButtonElement>('[aria-label="chat.attachments.copyRef: report.unknown"]')!.click());
   expect(navigator.clipboard.writeText).toHaveBeenCalledExactlyOnceWith(attachment.ref); expect(read).not.toHaveBeenCalled();
   await act(async () => container.querySelector<HTMLButtonElement>('[aria-label="chat.attachments.preview"]')!.click());
   expect(read).toHaveBeenCalledExactlyOnceWith(identity, { ref: attachment.ref }, expect.any(AbortSignal));

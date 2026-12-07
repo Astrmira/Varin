@@ -38,7 +38,7 @@ function McpObjects({ value, id }: { value: unknown; id: string }) {
   return <JsonSummaryView data={value} />;
 }
 
-export function ChatMcpTool({ call, execution, result, status, generating, output, details }: ToolViewProps) {
+export function ChatMcpTool({ call, execution, result, status, output, details }: ToolViewProps) {
   const { t } = useI18n(), conversation = useOptionalConversationPresentation();
   const args = toolRecord(call.arguments), data = toolRecord(result?.details ?? execution?.result);
   const source = call.name.startsWith('mcp__') ? call.name.slice(5).split('__') : [];

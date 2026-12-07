@@ -1,3 +1,4 @@
+import { ToolStepPresentation, WorkActions, WorkPanelContent, WorkRail } from './workProcessPresentation';
 import React from 'react';
 import { AnimatePresence, motion } from 'motion/react';
 import { Icon } from '@/components/icon/Icon';
@@ -10,13 +11,6 @@ import { SwapText } from '@/components/motion/SwapText';
 import { cn } from '@/lib/utils';
 import type { ToolDisplayStatus } from './toolInvocation';
 import { ExpandedToolContext, useToolDisclosureChoices } from './toolDisclosureContext';
-
-export const WorkActions = React.createContext<React.ReactNode>(null);
-export const WorkRail = React.createContext(false);
-export const WorkPanelContent = React.createContext(false);
-export const ToolStepPresentation = React.createContext<{
-  callId: string; failure?: string; raw: React.ReactNode; status: ToolDisplayStatus; media?: React.ReactNode;
-} | null>(null);
 
 export function WorkAction({ label, icon, ...props }: React.ComponentProps<typeof Button> & { label: string; icon: IconName }) {
   return <Tooltip><TooltipTrigger asChild><Button type="button" variant="ghost" size="icon" aria-label={label} title={label} className="work-action" {...props}>
@@ -121,18 +115,6 @@ export function ToolStep({ id, below, status, raw, ...props }: React.ComponentPr
     below={<>{tool?.failure && <p role="alert" className="work-step-error">{tool.failure}</p>}{tool?.media}{below}</>} />;
 }
 
-export function workCardId(callId: string) { return `conversation-card:${callId}`; }
-
-export function revealWorkCard(id: string): boolean {
-  const card = document.getElementById(id);
-  if (!card) return false;
-  const animated = documentMotionLevel() === 'full';
-  card.scrollIntoView?.({ block: 'nearest', behavior: animated ? 'smooth' : 'instant' });
-  card.focus({ preventScroll: true });
-  if (animated) card.animate?.([{ boxShadow: '0 0 0 2px var(--ring)' }, { boxShadow: '0 0 0 0 transparent' }], 1000);
-  return true;
-}
-
 export function WorkCard({ id, icon, title, status, tone, actions, children, className, label }: {
   id?: string; icon: IconName; title: React.ReactNode; status?: React.ReactNode; tone?: 'warning' | 'error';
   actions?: React.ReactNode; children?: React.ReactNode; className?: string; label?: string;
@@ -150,7 +132,7 @@ export function WorkCard({ id, icon, title, status, tone, actions, children, cla
   </section>;
 }
 
-export function workDuration(ms: number, t: ReturnType<typeof useI18n>['t']) {
+function workDuration(ms: number, t: ReturnType<typeof useI18n>['t']) {
   const seconds = Math.max(0, Math.floor(ms / 1000));
   if (seconds < 60) return t('common.duration.secondsCompact', { seconds });
   return seconds < 3600 ? t('common.duration.minutesSecondsCompact', { minutes: Math.floor(seconds / 60), seconds: seconds % 60 })

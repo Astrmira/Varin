@@ -77,7 +77,7 @@ it('recalls an accepted manual key and starts a frozen text job without current 
   const runtime = { ...f.runtime,
     thread: vi.fn(async () => ({ branches: [{ branch_id: identity.branchId }] })), contextJobs: vi.fn(async () => [f.job]),
     run: vi.fn(async () => ({ id: 'summary', thread_id: f.job.receipt.thread_id, branch_id: f.job.receipt.branch_id, configuration: input.configuration })),
-    launch: vi.fn(async () => ({ startable: true, requires_rebind: true, selection: { credential_scope: input.credentialScope } })),
+    launch: vi.fn(async () => ({ thread_kind: 'summary', startable: true, requires_rebind: true, selection: { credential_scope: input.credentialScope } })),
     contextJob: vi.fn(async () => f.job), startRun: vi.fn(async () => {}),
     withRunPreparation: async <T>(_id: string, signal: AbortSignal | undefined, work: (signal: AbortSignal) => Promise<T>) => work(signal ?? new AbortController().signal),
   };

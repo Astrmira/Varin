@@ -1,4 +1,5 @@
-import { WorkCard, WorkPanel, WorkButton, workCardId } from '@/components/conversation/WorkProcessParts';
+import { WorkCard, WorkPanel, WorkButton } from '@/components/conversation/WorkProcessParts';
+import { workCardId } from '@/components/conversation/workProcessPresentation';
 import { toolStepName } from '@/components/conversation/toolLabels';
 import React from 'react';
 import type { Operation } from '@varin/protocol';
@@ -73,7 +74,8 @@ export function ThreadPermission({ operation, enabled, onDecide, onRevise, saved
   const tool = toolStepName(String(persistent?.tool ?? call.name), t), args = record(call.arguments);
   const onceOnly = scope.confirmation === 'always';
   const targets = Array.isArray(persistent?.targets) ? persistent.targets.map(record).filter((target): target is Record<string, unknown> => target !== null) : [];
-  const subject = typeof args?.path === 'string' ? args.path : typeof args?.url === 'string' ? args.url : '';
+  const subject = [args?.path, args?.url, args?.recipient].find((value): value is string => typeof value === 'string' && value.length > 0);
+  const account = record(permission.actor)?.account;
   const title = t(rule ? 'thread.delivery.proposal' : 'chat.permission.title');
   const actions = permission.decision === null ? <>
       <WorkButton variant="default" disabled={!ready || pending} onClick={() => void choose('allow_once')}>{t(rule ? 'thread.delivery.save' : 'chat.permission.once')}</WorkButton>
@@ -85,6 +87,7 @@ export function ThreadPermission({ operation, enabled, onDecide, onRevise, saved
     <div className="work-card-body">
     {delivery ? <DeliveryPreview review={delivery} /> : <>
     <p className="thread-permission-subject">{tool}{subject && <> · {subject}</>}</p>
+    {typeof account === 'string' && account && <p className="thread-permission-scope">{t('thread.delivery.account')} · {account}</p>}
     {persistent && <p className="thread-permission-scope">{persistent.scope === 'targets' ? t('chat.permission.targetScope') : t('chat.permission.scope', { tool })}</p>}
     {targets.length > 0 && <ul className="thread-permission-scope">{targets.map((target, index) => <li key={index}>
       {String(target.label ?? target.tool)}{target.authority ? <> · {t('settings.permissions.authority')}</> : null}

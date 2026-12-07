@@ -2156,7 +2156,7 @@ it('restores a cached question before its fresh snapshot and preserves both unse
   // history cache before the new snapshot restores its Operation projection.
   await act(async () => root.render(<ThreadConversation api={f.api} identity={identity} />));
   expect(f.api.snapshot).toHaveBeenCalledOnce();
-  expect(container.querySelector('.conversation-question summary')?.textContent).toContain('Which approach should survive reopening?');
+  expect(container.querySelector('.work-card .work-card-title')?.textContent).toContain('Which approach should survive reopening?');
   expect(container.querySelector('form.thread-question-form')).toBeNull();
   expect(container.querySelector<HTMLTextAreaElement>('[aria-label="Message thread"]')?.value).toBe('Keep my separate composer draft');
   expect(useQuestionDraftStore.getState().drafts[questionKey]).toBe(questionDraft);
@@ -3206,6 +3206,7 @@ it('moves exhausted logs into history only after pending deliveries finish, with
   expect(container.querySelector('[aria-label="Latest follow-up occurrence"]')).toBeNull();
   expect(container.textContent).not.toContain('Waiting for the condition');
   followup.observation.delivered = true; followup.observation.delivery_pending = false;
+  followup.lifecycle = { state: 'ended', reason: 'sources_exhausted' };
   await act(async () => f.emit({ cursor: 12, subject: followup.id, revision: 2, kind: 'followup.changed', data: {} }));
   expect(container.querySelector('[aria-label="Pending follow-up"]')).toBeNull();
   expect(button('Past follow-ups (1)')).toBeDefined();
@@ -3225,6 +3226,7 @@ it('moves exhausted logs into history only after pending deliveries finish, with
   expect(container.querySelector('[aria-label="Latest follow-up occurrence"]')).toBeNull();
   expect(button('End follow-up observation')).toBeUndefined(); expect(button('Cancel follow-up')).toBeUndefined();
   followup.repeat = 'each'; followup.observation = null; followup.pending_occurrences = 1;
+  followup.lifecycle = { state: 'active' };
   followup.occurrence = { ...logOccurrence('log:pending', 15), state: 'held', hold_reason: 'manual_pause', delivery: null };
   followup.sources[0]!.observed = { accepted_cursor: 15, trigger_cursor: 15, evidence: followup.occurrence.evidence as Extract<typeof followup.occurrence.evidence, { kind: 'log_literal' }> };
   await act(async () => f.emit({ cursor: 16, subject: followup.id, revision: 4, kind: 'followup.changed', data: {} }));
@@ -4473,6 +4475,7 @@ it('keeps an uncertain queued input through an unrelated 409 and a later pre-adm
 
 it('localizes known terminal failures, preserves unknown owner messages, and distinguishes cancellation from a requested stop', async () => {
   translations.dictionary = zhCN;
+  const failureCard = () => container.querySelector(`[aria-label="${zhCN['chat.workProcess.failed']}"]`);
   const f = fixture(true);
   const run = f.view.activeRun!;
   run.state = 'failed';
@@ -4481,34 +4484,34 @@ it('localizes known terminal failures, preserves unknown owner messages, and dis
   f.view.thread.branches[0]!.latest_run = run;
   f.view.runFailure = { runId: run.id, cursor: 7, code: 'context_candidate_capacity', message: 'The context summary does not fit. The original history remains unchanged.' };
   await act(async () => root.render(<ThreadConversation api={f.api} identity={identity} />));
-  expect(container.querySelector('[aria-label="Run failed"]')?.textContent).toContain('上下文摘要和保留的历史超出模型的上下文预算。原始历史未改变。');
-  expect(container.querySelector('[aria-label="Run failed"]')?.textContent).not.toContain(f.view.runFailure.message);
+  expect(failureCard()?.textContent).toContain('上下文摘要和保留的历史超出模型的上下文预算。原始历史未改变。');
+  expect(failureCard()?.textContent).not.toContain(f.view.runFailure.message);
   expect(container.querySelector('[aria-label="Run cancelled"]')).toBeNull();
   f.view.runFailure = { ...f.view.runFailure, code: 'tool_not_declared', toolName: 'computer_browser', message: 'Safe owner diagnostic.' };
   await act(async () => f.emit({ cursor: 8, subject: run.id, revision: 2, kind: 'run.changed', data: {} }));
-  expect(container.querySelector('[aria-label="Run failed"]')?.textContent).toContain('computer_browser');
-  expect(container.querySelector('[aria-label="Run failed"]')?.textContent).toContain('tool_invoke');
-  expect(container.querySelector('[aria-label="Run failed"]')?.textContent).toContain('未注册');
+  expect(failureCard()?.textContent).toContain('computer_browser');
+  expect(failureCard()?.textContent).toContain('tool_invoke');
+  expect(failureCard()?.textContent).toContain('未注册');
   f.view.runFailure = { ...f.view.runFailure, code: 'tool_call_rejection_limit', toolName: 'file_read', message: 'Send one JSON object.' };
   await act(async () => f.emit({ cursor: 9, subject: run.id, revision: 3, kind: 'run.changed', data: {} }));
-  expect(container.querySelector('[aria-label="Run failed"]')?.textContent).toContain('连续 3 次回复中的工具调用均被拒绝。 · file_read · Send one JSON object.');
+  expect(failureCard()?.textContent).toContain('连续 3 次回复中的工具调用均被拒绝。 · file_read · Send one JSON object.');
   f.view.runFailure = { ...f.view.runFailure, code: 'future_owner_failure', message: 'Safe failure from a newer owner.' };
   await act(async () => f.emit({ cursor: 10, subject: run.id, revision: 4, kind: 'run.changed', data: {} }));
-  expect(container.querySelector('[aria-label="Run failed"]')?.textContent).toContain('Safe failure from a newer owner.');
+  expect(failureCard()?.textContent).toContain('Safe failure from a newer owner.');
   f.view.runFailure = { ...f.view.runFailure, runId: 'another-run', message: 'Another Run failure' };
   await act(async () => f.emit({ cursor: 11, subject: run.id, revision: 5, kind: 'run.changed', data: {} }));
-  expect(container.querySelector('[aria-label="Run failed"]')?.textContent).toBe('失败');
+  expect(failureCard()?.querySelector('[role="alert"]')?.textContent).toBe('失败');
   run.state = 'generating'; run.cancel_requested = true;
   f.view.activeRun = run;
   f.view.thread.branches[0]!.active_run_id = run.id;
   await act(async () => f.emit({ cursor: 12, subject: run.id, revision: 6, kind: 'run.changed', data: {} }));
-  expect(container.querySelector('[aria-label="Run failed"]')).toBeNull();
+  expect(failureCard()).toBeNull();
   expect(container.querySelector('[aria-label="Run cancelled"]')).toBeNull();
   run.state = 'cancelled'; f.view.activeRun = null;
   f.view.thread.branches[0]!.active_run_id = null;
   await act(async () => f.emit({ cursor: 13, subject: run.id, revision: 7, kind: 'run.changed', data: {} }));
   expect(container.querySelector('[aria-label="Run cancelled"]')?.textContent).toBe('已取消');
-  expect(container.querySelector('[aria-label="Run failed"]')).toBeNull();
+  expect(failureCard()).toBeNull();
   expect(f.cancelRun).not.toHaveBeenCalled();
 });
 

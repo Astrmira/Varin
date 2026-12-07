@@ -23,7 +23,7 @@ it('does not create a task when opening a catalog for an empty Thread',async()=>
  const f=fixture();f.runtime.thread.mockResolvedValueOnce({deleted_at_ms:null,branches:[{branch_id:input.branchId,head:null,active_run_id:null,latest_run:null}]} as never);expect((await f.api.catalog(input)).runId).toBeNull();expect(f.runtime.acceptUserChildDispatch).not.toHaveBeenCalled();expect(f.attachments.prepare).not.toHaveBeenCalled();
 });
 it('admits exact edited instructions, selected refs, explicit source and prepared original attachments',async()=>{
- const f=fixture();expect(await f.api.dispatch(input)).toEqual(original);expect(f.attachments.prepare).toHaveBeenCalledWith(input,input.attachments,original.operationId,original.threadId,undefined);
+ const f=fixture();expect(await f.api.dispatch(input)).toEqual(original);expect(f.attachments.prepare).toHaveBeenCalledWith(input,input.attachments,original.operationId,original.threadId,undefined,true);
  const sent=f.runtime.acceptUserChildDispatch.mock.calls[0] as unknown as [Record<string,unknown>];expect(sent[0]).toEqual({key:input.key,threadId:input.threadId,branchId:input.branchId,runId:input.runId,expectedHead:input.expectedHead,input:{task:input.text,model:input.model,thinking:'high',workMode:'shared',background:input.background,attachments:input.attachments},preparedAttachments:[file],preparedAttachmentMedia:[]});
  expect(sent[0]).not.toHaveProperty('actor');expect(sent[0]).not.toHaveProperty('origin');expect(sent[0]).not.toHaveProperty('callId');
 });

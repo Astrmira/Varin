@@ -1172,7 +1172,7 @@ export class ThreadAdapter {
   }
 
   assertIdentity(identity: ThreadIdentity): void {
-    if (identity.runtime !== 'agent' || !identity.threadId) {
+    if (identity.runtime !== 'agent' || !identity.threadId || !identity.branchId) {
       throw new Error('An explicit thread identity is required');
     }
   }

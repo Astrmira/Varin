@@ -48,7 +48,7 @@ function ForwardConnection({ data, operationId, projected }: { data: Record<stri
   </div>;
 }
 
-export function ChatForwardTool({ call, execution, result, status, generating, output, details }: ToolViewProps) {
+export function ChatForwardTool({ call, execution, result, status, output, details }: ToolViewProps) {
   const { t } = useI18n();
   const data = toolRecord(result?.details ?? execution?.result), args = toolRecord(call.arguments);
   const jobs = Array.isArray(data.jobs) ? records(data.jobs) : data.access ? [data] : [];
@@ -77,7 +77,7 @@ function ExtensionCandidate({ extensionId, integrity }: { extensionId: string; i
   </div>;
 }
 
-export function ChatExtensionTool({ call, execution, result, status, generating, output, details }: ToolViewProps) {
+export function ChatExtensionTool({ call, execution, result, status, output, details }: ToolViewProps) {
   const { t } = useI18n();
   const [review, setReview] = React.useState(false);
   const data = toolRecord(result?.details ?? execution?.result), args = toolRecord(call.arguments);

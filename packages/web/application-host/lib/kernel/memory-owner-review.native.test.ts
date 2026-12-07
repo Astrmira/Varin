@@ -65,7 +65,7 @@ it('production scope resolution and HTTP notes share persisted identity, exact C
   await put({ kind: 'thread', id: 'thread:unadmitted' }, 'UNADMITTED_NOTE', before.revision).expect(409);
   await expect(resolve('thread:missing')).rejects.toThrow();
   expect(await service.catalog()).toEqual(before);
-  await expect(resolve('pi-original-session')).rejects.toThrow(/native Thread/);
+  await expect(resolve('pi-original-session')).rejects.toThrow('not found: pi-original-session');
   expect(await service.context(bot.threadId)).toMatchObject({ mode: 'bot', memories: [], profiles: [] });
   await f.client.close();
   const reopened = f.open(); const restored = new AgentRuntimeClient(reopened);

@@ -143,7 +143,7 @@ it.each(['user_continuation', 'message_request', 'followup', 'calendar'] as cons
   const events: import('./protocol.generated.js').RuntimeEvent[] = [];
   const runtime = {
     onEvent: (listener: typeof emit) => { emit = listener; return () => {}; }, onExit: () => () => {}, onReady: () => () => {}, reconcileObservations: async () => [],
-    children: async () => [], childExecutions: async () => [structuredClone(child)], unacceptedChildDependencies: async () => [],
+    children: async () => [], pendingChildExecutions: async () => ({ items: [structuredClone(child)], failures: [] }), unacceptedChildDependencies: async () => [],
     status: async () => ({ eventCursor: 7 }), events: async (cursor: number) => events.filter(event => event.cursor > cursor),
     context: vi.fn(async () => checkpoint), childExecution: async () => structuredClone(child), launch: async () => null,
     childPreparationProgress: vi.fn(async () => ({ updated: true })),
@@ -273,7 +273,7 @@ it.each(['dispatch', 'user_continuation', 'message_request', 'followup', 'calend
   const errors: unknown[] = [];
   const runtime = {
     onEvent: () => () => {}, onExit: () => () => {}, onReady: () => () => {}, reconcileObservations: async () => [],
-    children: async () => [], childExecutions: async () => [structuredClone(child)], unacceptedChildDependencies: async () => [],
+    children: async () => [], pendingChildExecutions: async () => ({ items: [structuredClone(child)], failures: [] }), unacceptedChildDependencies: async () => [],
     status: async () => ({ eventCursor: 1 }), events: async () => [], context: async () => checkpoint, launch: async () => null,
     thread: async () => ({ bot_id: null }),
     childPreparationProgress: vi.fn(async () => ({ updated: true })),
@@ -349,7 +349,8 @@ it('Bot Sleep joins its original child owner, while Delete retries original reso
   let releasingFails = true;
   const runtime = {
     onEvent: () => () => {}, onExit: () => () => {}, onReady: () => () => {}, reconcileObservations: async () => [],
-    children: async () => [], childExecutions: async () => [structuredClone(child), other], unacceptedChildDependencies: async () => [],
+    children: async () => [], pendingChildExecutions: async () => ({ items: [structuredClone(child), other], failures: [] }), unacceptedChildDependencies: async () => [],
+    childExecutions: async () => [structuredClone(child), other],
     status: async () => ({ eventCursor: 1 }), events: async () => [], childExecution: async () => structuredClone(child), launch: async () => null,
     releaseMcpResourceSource: vi.fn(async () => {}),
     retireSourceGrants: vi.fn(async () => {}),

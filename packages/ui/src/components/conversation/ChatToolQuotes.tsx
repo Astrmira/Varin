@@ -4,7 +4,8 @@ import { useOptionalConversationPresentation } from './ConversationContext';
 import { useI18n } from '@/lib/i18n';
 import { toast } from '@/components/ui';
 import { captureToolReference, addChatObjectReference, useChatQuoteObject, useChatQuoteGroup } from './chatQuoteObjects';
-import { WorkAction, WorkActions } from './WorkProcessParts';
+import { WorkAction } from './WorkProcessParts';
+import { WorkActions } from './workProcessPresentation';
 import { ChatMoreButton } from './ChatContextMenu';
 
 export function ChatToolQuote({ call, execution, executionById, result, generating, link, label, children }: React.PropsWithChildren<{
