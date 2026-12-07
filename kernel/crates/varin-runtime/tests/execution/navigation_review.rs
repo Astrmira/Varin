@@ -36,7 +36,6 @@ fn original_navigation_receipt_is_cas_bound_and_survives_new_history() {
         expected_head_id: second.clone(),
         target_head_id: first.clone(),
         undo_of: None,
-        preserved_plan: None,
     };
     let prepared = db
         .prepare_navigation(command.clone())
@@ -48,20 +47,19 @@ fn original_navigation_receipt_is_cas_bound_and_survives_new_history() {
     assert_eq!(db.head("main").unwrap(), first);
     let third = submit(&mut db, "third");
     let tree = db.capture_conversation_tree("thread", "main").unwrap().load(&|| false).unwrap();
-    assert_eq!(tree.routes.len(), 2);
-    let preserved = tree.routes.iter().find(|route| route.preserved).unwrap();
-    assert_eq!(preserved.head_id, second);
-    assert_eq!(db.history(&preserved.branch_id).unwrap().last().unwrap().content["text"], "second");
-    assert_eq!(tree.nodes.len(), 3, "the common prefix appears only once");
-    assert_eq!(tree.nodes[1].parent_id, tree.nodes[2].parent_id);
+    assert_eq!(tree.routes.len(), 1);
+    assert_eq!(tree.routes[0].branch_id, "main");
+    assert_eq!(tree.routes[0].head_id, third);
+    assert_eq!(tree.nodes.len(), 2);
+    assert!(!tree.nodes.iter().any(|node| Some(&node.last_item_id) == second.as_ref()));
     let prepared = db
         .prepare_navigation(command.clone())
         .unwrap()
         .load()
         .unwrap();
     assert!(db.commit_navigation(prepared).unwrap().already_applied);
-    assert_eq!(db.capture_conversation_tree("thread", "main").unwrap().load(&|| false).unwrap().routes.len(), 2,
-        "an uncertain retry must not preserve the route twice");
+    assert_eq!(db.capture_conversation_tree("thread", "main").unwrap().load(&|| false).unwrap().routes.len(), 1,
+        "retrying a recovery must leave the branch list unchanged");
     assert_eq!(
         db.head("main").unwrap(),
         third,
@@ -92,6 +90,8 @@ fn original_navigation_receipt_is_cas_bound_and_survives_new_history() {
     };
     let reset = db.prepare_navigation(reset).unwrap().load().unwrap();
     db.commit_navigation(reset).unwrap();
+    drop(db);
+    let mut db = Catalog::open(&path).unwrap();
     let undo = NavigationCommand {
         key: "undo".into(),
         expected_head_id: first,
@@ -105,7 +105,8 @@ fn original_navigation_receipt_is_cas_bound_and_survives_new_history() {
     drop(db);
     let db = Catalog::open(&path).unwrap();
     let tree = db.capture_conversation_tree("thread", "main").unwrap().load(&|| false).unwrap();
-    assert_eq!(tree.routes.iter().filter(|route| route.preserved).count(), 2);
+    assert_eq!(tree.routes.len(), 1);
+    assert_eq!(tree.routes[0].branch_id, "main");
     assert!(tree.nodes.iter().any(|node| Some(&node.last_item_id) == second.as_ref()));
     assert_eq!(
         db.latest_navigation_receipt("thread", "main")

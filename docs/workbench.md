@@ -76,7 +76,7 @@ for edit operations, format boundaries, and engine selection.
 
 - **Projection & drafts**: `ThreadProjection` + `ThreadsAPI` project Catalog truth without a second state store; drafts isolate by `(Host, Thread, branch)`. Uncertain submissions freeze `(requestKey, body, attachments, config)` for idempotent retry.
 - **External drafts** share the same attachment, quote and image preparation before first and subsequent sends. The external conversation owns its delivery mode and acknowledges the captured draft after receiving the result.
-- **Session tree**: Renders branch topology and forks from `runtime.thread.tree` metadata; loads turn previews on demand; supports branch switch, fork ("Continue from here"), and recovery ("Rewind here").
+- **Session tree**: Renders branch topology from `runtime.thread.tree` and loads turn previews on demand. "Continue from here" forks a branch. "Rewind to here" restores the selected branch in place. Recovery from a message or the tree shows progress, retry and undo alongside the composer. The file review still opens when the recovery preference or file conflicts require it.
 - **Shared conversation organization**: Mixed nested Projects + Folders stored in Catalog per principal, shared across Workbench, IDE, and Varin (each shell keeps its own layout/collapse prefs). Workbench/IDE show ordinary conversations + all delegated tasks; Bot direct conversations stay in Varin mode. Moving containers never moves files on disk or changes a task's Source/delegation tree.
 
 ## Settings, Projects, Usage & Storage

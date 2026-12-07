@@ -163,7 +163,7 @@ fn branch_file_versions_follow_published_history_through_fork_and_rewind() {
         assert_eq!(latest(&db, &fork_run.run_id), Some(target("v1")));
         let rewind = db.prepare_navigation(NavigationCommand {
             key: "rewind".into(), thread_id: "agent".into(), branch_id: "main".into(),
-            expected_head_id: Some(last), target_head_id: Some(first), undo_of: None, preserved_plan: None,
+            expected_head_id: Some(last), target_head_id: Some(first), undo_of: None,
         }).unwrap().load().unwrap();
         db.commit_navigation(rewind).unwrap();
         let resumed = submit(&mut db, "resume", "main");

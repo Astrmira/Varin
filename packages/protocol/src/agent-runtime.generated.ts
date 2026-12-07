@@ -1721,7 +1721,6 @@ export interface NavigationParams {
   expectedHeadId: string | null;
   targetHeadId: string | null;
   undoOf?: string;
-  preservedPlan?: PlanForkCaptureParams;
 }
 
 export interface NavigationReceiptParams {
@@ -1900,7 +1899,7 @@ export interface ThreadSummary {
   avatar?: string;
 }
 
-export type AgentRuntimeStreamEvent = ({v: 100; kind: 'runtime-event'; kernelEpoch: string} & ({stream: 'durable'; cursor: number; deferredEffects?: boolean} | {stream: 'progress'; runId: string; threadId: string; branchId: string; requestId: string; streamId: string; sequence: number; event: unknown})) | {v: 100; kind: 'runtime-event'; stream: 'resync'; cursor: number; kernelEpoch?: string; reason: string};
+export type AgentRuntimeStreamEvent = ({v: 101; kind: 'runtime-event'; kernelEpoch: string} & ({stream: 'durable'; cursor: number; deferredEffects?: boolean} | {stream: 'progress'; runId: string; threadId: string; branchId: string; requestId: string; streamId: string; sequence: number; event: unknown})) | {v: 101; kind: 'runtime-event'; stream: 'resync'; cursor: number; kernelEpoch?: string; reason: string};
 
 export type SourceMode = 'fixed_branch' | 'materialized' | 'live_root' | 'native_workspace';
 

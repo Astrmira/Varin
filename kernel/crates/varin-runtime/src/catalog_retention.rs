@@ -86,6 +86,45 @@ mod tests {
     }
 
     #[test]
+    fn recovery_receipt_keeps_shared_history_undoable_after_source_branch_retirement() {
+        use crate::catalog::navigation::NavigationCommand;
+
+        let root = Fixture::new();
+        let mut db = root.open();
+        let main = submit(&mut db, "chat", "Main conversation");
+        finish(&mut db, &main.run_id);
+        let fork = db.prepare_branch_fork("chat-main", "source", Some(&main.input_id), None).unwrap().load().unwrap();
+        db.admit_branch_fork(fork).unwrap();
+        let leaf = db.submit(&SubmitInput {
+            key: "source-input".into(), thread_id: "chat".into(), branch_id: "source".into(),
+            expected_head: Some(main.input_id.clone()), input: json!({"text":"Shared message"}), configuration: json!({}),
+        }).unwrap();
+        finish(&mut db, &leaf.run_id);
+        let fork = db.prepare_branch_fork("source", "survivor", Some(&leaf.input_id), None).unwrap().load().unwrap();
+        db.admit_branch_fork(fork).unwrap();
+
+        let restore = NavigationCommand {
+            key: "rewind".into(), thread_id: "chat".into(), branch_id: "survivor".into(),
+            expected_head_id: Some(leaf.input_id), target_head_id: Some(main.input_id), undo_of: None,
+        };
+        let prepared = db.prepare_navigation(restore.clone()).unwrap().load().unwrap();
+        let receipt = db.commit_navigation(prepared).unwrap();
+        db.delete_branch(&BranchDelete { thread_id: "chat".into(), branch_id: "source".into(), key: "delete-source".into() }).unwrap();
+        assert_eq!(retire(&mut db).unwrap().1, 0);
+        assert!(db.history("source").unwrap().is_empty());
+        assert_eq!(db.history("survivor").unwrap().len(), 1);
+        assert_eq!(db.prepare_content_collection(Default::default()).run().status, ContentCollectionStatus::Completed);
+
+        let undo = NavigationCommand {
+            key: "undo".into(), expected_head_id: receipt.head_id, target_head_id: receipt.previous_head_id,
+            undo_of: Some(receipt.key), ..restore
+        };
+        let prepared = db.prepare_navigation(undo).unwrap().load().unwrap();
+        db.commit_navigation(prepared).unwrap();
+        assert_eq!(db.history("survivor").unwrap().last().unwrap().content["text"], "Shared message");
+    }
+
+    #[test]
     fn deletion_releases_finished_history_and_keeps_shared_content_readable() {
         let root = Fixture::new(); let mut db = root.open();
         let text = "shared conversation material ".repeat(3000);
@@ -367,9 +406,15 @@ pub(super) fn retire_graph<'a>(
     owned(tx, "commands", "SELECT rowid AS row_id,coalesce(json_extract(receipt,'$.run_id'),json_extract(receipt,'$.runId')) AS run_id FROM commands")?;
     owned(tx, "events", "SELECT e.rowid AS row_id,r.id AS run_id FROM events e JOIN runs r ON r.id=e.subject UNION SELECT e.rowid AS row_id,o.run_id FROM events e JOIN operations o ON o.id=e.subject UNION SELECT e.rowid AS row_id,m.run_id FROM events e JOIN model_steps m ON m.id=e.subject UNION SELECT e.rowid AS row_id,d.run_id FROM events e JOIN driver_calls d ON d.id=e.subject")?;
 
-    // A branch can share an older Thread's head before it has appended any history of its own.
+    // A surviving branch can share history owned by a retired Run. Recovery
+    // receipts also keep their previous heads available for undo.
     tx.execute_batch("WITH RECURSIVE retained(id) AS (
         SELECT head FROM branches WHERE id NOT IN (SELECT id FROM thread_gc_branches) AND head IS NOT NULL
+        UNION SELECT json_extract(e.data,'$.previousHeadId') FROM branches b
+        JOIN events e ON e.subject=b.id AND e.kind='branch.navigated'
+        WHERE b.thread_id IN (SELECT thread_id FROM branches WHERE id IN (SELECT id FROM thread_gc_branches))
+          AND b.id NOT IN (SELECT id FROM thread_gc_branches) AND b.deleted_at_ms IS NULL
+          AND json_extract(e.data,'$.previousHeadId') IS NOT NULL
         UNION SELECT h.parent FROM history h JOIN retained r ON r.id=h.id WHERE h.parent IS NOT NULL)
         DELETE FROM thread_gc_rows WHERE table_name='history' AND row_id IN (SELECT rowid FROM history WHERE id IN retained);")?;
 

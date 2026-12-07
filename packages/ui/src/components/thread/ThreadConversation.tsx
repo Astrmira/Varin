@@ -65,7 +65,7 @@ import { ThreadMcpInteractions } from './ThreadMcpInteraction';
 import { ThreadSourcePicker } from './ThreadSourcePicker';
 import { useWorkLocationLabel } from './useWorkLocationLabel';
 import { useThreadRecovery } from './useThreadRecovery';
-import { ThreadRecovery } from './ThreadRecovery';
+import { ThreadRecovery, ThreadRecoveryDialog, ThreadRecoveryFeedback } from './ThreadRecovery';
 import type { ImageAttachment } from '@varin/protocol';
 import { prepareAnnotatedImages } from '@/lib/images/annotations';
 import { prepareDraftMarkerImages, hasDraftInlineImages, convertDraftMarkerImagesToFiles } from '@/lib/agent-runtime/draftImages';
@@ -421,16 +421,15 @@ export function ThreadConversation({ api, identity, onBranchCreated, initialWork
     const store = useTimelineViewStore.getState();
     store.completeTimelineReturn(draftKey, store.requestTimelineReturn(draftKey));
   };
-  const recovery = useThreadRecovery({ api, identity, host, snapshot, disabled: readOnly || active || actionPending || Boolean(draft.pendingInput), onRecovered: async editor => {
+  const recoveryDisabled = readOnly || active || actionPending || Boolean(draft.pendingInput);
+  const recovery = useThreadRecovery({ api, identity, host, snapshot, disabled: recoveryDisabled, onRecovered: async editor => {
     returnToLatest(); pendingInput.current = undefined; setPreparedSource(null);
     if (editor.editorText !== undefined) useThreadDraftStore.getState().patch(draftKey, restoreDraftReferences({ ...editor, identity }));
     else if (editor.editorImages !== undefined) setImages(editor.editorImages);
     await projection.current?.refresh();
   } });
   const pending = actionPending || recovery.blocked || draft.firstSend?.status === 'sending';
-  const recoveryAttention = recovery.error || recovery.unavailable
-    || (recovery.blocked || recovery.savedOperations.some(operation => operation.state === 'needs-attention')
-      ? t('chat.recovery.attention') : undefined);
+  const recoveryAttention = recovery.unavailable || (recovery.savedPending ? t('chat.recovery.attention') : undefined);
   const nextStep = useThreadNextStep(api, identity, { owner: `${host}:${draftKey}`, runId: run?.id, headId: branch?.head,
     eligible: Boolean(!readOnly && snapshot && !active && !snapshot.thread.parent_thread_id && !snapshot.thread.bot_id
       && run && ['completed', 'failed', 'cancelled'].includes(run.state) && !pending && !draft.pendingInput && !draft.firstSend) });
@@ -573,10 +572,9 @@ export function ThreadConversation({ api, identity, onBranchCreated, initialWork
   React.useEffect(() => {
     if (treeNavigation?.kind !== 'recover' || !snapshot || history.connecting) return;
     useConversationTreeStore.getState().consume(draftKey, treeNavigation.token);
-    if (readOnly || active || pending || draft.pendingInput) { toast.error(t('chat.tree.recoveryBusy')); return; }
-    showOverview('recovery');
+    if (recoveryDisabled || pending) { toast.error(t('chat.tree.recoveryBusy')); return; }
     void recovery.recover(treeNavigation.entryId);
-  }, [treeNavigation, draftKey, snapshot, history.connecting, readOnly, active, pending, draft.pendingInput, recovery, showOverview, t]);
+  }, [treeNavigation, draftKey, snapshot, history.connecting, recoveryDisabled, pending, recovery, t]);
   const empty = Boolean(snapshot && !visibleHistory.length && !hasProgress && !active && !firstMessage.message && !pending && !draft.pendingInput);
   // The empty home animates away only when this view is sending; arriving history or a switch replaces it at once.
   const sendDeparts = Boolean(snapshot && (pending || draft.pendingInput || draft.firstSend || firstMessage.message));
@@ -603,7 +601,7 @@ export function ThreadConversation({ api, identity, onBranchCreated, initialWork
   const overview = !botSurface && <ThreadOverview key={contentOwner} api={api} identity={identity} sessionKey={overviewKey} snapshot={snapshot}
     request={overviewRequest} pending={pending} readOnly={readOnly}
     workspacePath={emptyWorkspacePath} hasComputer={hasComputer} error={error}
-    recoveryAttention={recovery.error || recovery.unavailable || undefined}
+    recoveryAttention={recoveryAttention}
     onAttention={() => {
       if (snapshot?.operations.some(operation => operation.executor === 'ask_user' && operation.phase !== 'terminal')) setQuestionReveal(value => value + 1);
       else permissions.current?.scrollIntoView({ block: 'nearest' });
@@ -628,7 +626,7 @@ export function ThreadConversation({ api, identity, onBranchCreated, initialWork
       followups: <>{!readOnly && snapshot && <ThreadFollowups key={`${host}:${identity.threadId}:${identity.branchId}`} api={api.followups} botId={snapshot.thread.bot_id} family={api.family} mediaRead={api.mediaRead} mediaContent={api.mediaContent} research={api.research} identity={identity}
         run={run ?? undefined} operations={snapshot.operations} followups={snapshot.followups} pending={pending} act={act}
         cancelObservation={operationId => act(() => api.cancelOperation(operationId))} />}</>,
-      recovery: <>{!readOnly && <ThreadRecovery recovery={recovery} disabled={active || actionPending} />}</>,
+      recovery: <>{!readOnly && <ThreadRecovery recovery={recovery} disabled={recoveryDisabled} />}</>,
       computer: <>{!readOnly && hasComputer && <section className="mx-auto w-full max-w-3xl px-4" aria-label={t('computer.automation.title')}>
       <ComputerAutomationSection view={computer} directory={initialWorkspacePath ?? ''} />
     </section>}</>,
@@ -667,7 +665,7 @@ export function ThreadConversation({ api, identity, onBranchCreated, initialWork
       onQuote={quote => { if (!readOnly && currentViewScope.current === viewScope) { setText(current => [current.trimEnd(), quote].filter(Boolean).join('\n\n')); messageInput.current?.focus(); } }}
       onQuestion={operationId => { setQuestionOperation(operationId); setQuestionReveal(value => value + 1); }}
       onFork={!readOnly && snapshot && !history.connecting && !pending && onBranchCreated ? id => void forkFrom(id) : undefined}
-      onRecover={!readOnly && !history.connecting && !pending && !active && snapshot ? id => { showOverview('recovery'); void recovery.recover(id); } : undefined}
+      onRecover={!recoveryDisabled && !history.connecting && !pending && snapshot ? id => { void recovery.recover(id); } : undefined}
       footer={<>
       {run?.state === 'failed' && <ChatRunFailureCard label={t('chat.workProcess.failed')}
         message={runFailure ? runFailureMessage(runFailure, t) : t('harness.threads.state.failed')}
@@ -701,6 +699,7 @@ export function ThreadConversation({ api, identity, onBranchCreated, initialWork
     {/* A send moves the title and starters out while the composer docks; loading history removes them at once. */}
     <Departure present={empty} animated={sendDeparts} exit="rise" className="chat-input-column flex flex-col items-center gap-5 pb-1 text-center">{emptyHero?.visual ?? <VarinLogo width={24} height={24} decorative className="text-muted-foreground" />}<h1 className="text-2xl font-medium tracking-tight text-foreground md:text-3xl">{emptyHero?.title ?? (emptyWorkspacePath ? t('chat.emptyState.draftTitleWithProject', { project: formatDirectoryName(emptyWorkspacePath) }) : t('chat.emptyState.draftTitle'))}</h1></Departure>
     {!botSurface && snapshot && <ThreadWorkStrips key={`${host}:${identity.threadId}:${identity.branchId}`} api={api} identity={identity} goals={snapshot.goals} followups={snapshot.followups} pending={pending} act={act} onGoal={() => showOverview('goals')} onFollowups={() => showOverview('followups')} />}
+    <ThreadRecoveryFeedback recovery={recovery} disabled={recoveryDisabled} />
     <div className="chat-input-column conversation-composer-queue">{snapshot && <ThreadInputQueue key={`${host}:${identity.threadId}:${identity.branchId}`}
       api={api} identity={identity} inputs={snapshot.inputs} pending={pending} reportDelivery={botSession}
       onSave={async (input, text, images, quotes) => {
@@ -916,7 +915,8 @@ export function ThreadConversation({ api, identity, onBranchCreated, initialWork
     {empty && <div className="min-h-6 flex-1" />}
     </div>
     </div>
-    {toolsTarget && createPortal(<div className="h-full overflow-y-auto p-3"><ThreadRecovery recovery={recovery} disabled={readOnly || active || actionPending} /></div>, toolsTarget)}
+    {toolsTarget && createPortal(<div className="h-full overflow-y-auto p-3"><ThreadRecovery recovery={recovery} disabled={recoveryDisabled} /></div>, toolsTarget)}
+    {!readOnly && <ThreadRecoveryDialog recovery={recovery} />}
     {overview}
     {!empty && scrollViewport?.owner === scrollbarOwner && <ConversationScrollbar key={scrollbarOwner} viewport={scrollViewport.element} trackRef={scrollbarTrack} />}
     </div>

@@ -366,7 +366,6 @@ mod tests {
                 expected_head_id: Some(head.clone()),
                 target_head_id: Some(assistant.id.clone()),
                 undo_of: None,
-                preserved_plan: None,
             })
             .unwrap()
             .load()

@@ -95,7 +95,9 @@ Thread navigation response is resolved using the original Catalog command receip
 equality and not automatic compensation. Startup discovery is separate from owner-ready resumption:
 a confirmed file restore resumes from its saved path phases. Paths already at their target keep
 their bytes, pending paths still at their pre-restore state are written, and later edits surface for
-review. The owner settles the editor surfaces and file participants before moving the branch head. Reopened UI reads the original operation and revision. It never creates a new attempt
+review. The owner settles the editor surfaces and file participants before moving the selected
+branch's head in place. Undo uses the original receipt to return to the previous head. Reopened UI
+reads the original operation and revision. It never creates a new attempt
 merely because an earlier response was lost. The former local SQLite recovery engine is test-fixture
 code only and is not a production fallback.
 

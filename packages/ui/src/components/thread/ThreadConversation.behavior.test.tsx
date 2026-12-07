@@ -3991,10 +3991,12 @@ function combinedFixture(f: ReturnType<typeof navigationFixture>, patch: Partial
   return { plan, operation, fileReview, applyCombinedRecovery, getCombinedOperation, cancelCombinedOperation, prepareCombinedUndo };
 }
 
-it('thread recovery restores the owner-selected head and original image draft, then undoes the same branch without running work', async () => {
+it.each(['workbench', 'bot'] as const)('thread recovery stays in %s and restores the original image draft, then undoes in place', async surface => {
   const f = navigationFixture();
-  await act(async () => root.render(<ThreadConversation api={f.api} identity={identity} onBranchCreated={vi.fn()} />));
-  await openOverview('recovery');
+  const onBranchCreated = vi.fn();
+  await act(async () => root.render(<ConversationToolsContext.Provider value={{ identity, target: null, bots: [] }}>
+    <ThreadConversation surface={surface} api={f.api} identity={identity} onBranchCreated={onBranchCreated} />
+  </ConversationToolsContext.Provider>));
   await edit('[aria-label="Message thread"]', 'Current draft');
   await act(async () => button('Restore before this message').click());
   expect(f.prepareNavigation).toHaveBeenCalledWith({ ...identity, entryId: f.user.id });
@@ -4002,6 +4004,9 @@ it('thread recovery restores the owner-selected head and original image draft, t
   expect(container.querySelector<HTMLTextAreaElement>('[aria-label="Message thread"]')!.value).toBe('Original user instruction');
   expect(container.querySelector('img')).not.toBeNull();
   expect(container.querySelectorAll('article')).toHaveLength(1);
+  expect(container.querySelector('[data-harness-overview-panel]:not([hidden])')).toBeNull();
+  expect(useUIStore.getState().contextPanelByDirectory).toEqual({});
+  expect(onBranchCreated).not.toHaveBeenCalled();
   const original = f.navigate.mock.calls[0]![0];
   await act(async () => button('Undo conversation recovery').click());
   expect(f.navigate.mock.calls[1]![0]).toMatchObject({ ...identity, expectedHeadId: f.assistant.id, targetHeadId: f.user.id, undoOf: original.key });
@@ -4013,7 +4018,6 @@ it('thread recovery restores the owner-selected head and original image draft, t
 it('conversation tree recovery retains assistant content and the current draft at the owner-selected boundary', async () => {
   const f = navigationFixture();
   await act(async () => root.render(<ThreadConversation api={f.api} identity={identity} />));
-  await openOverview('recovery');
   await edit('[aria-label="Message thread"]', 'Keep this draft');
   await act(async () => button('Open conversation history').click());
   const panel = Object.values(useUIStore.getState().contextPanelByDirectory).find(panel => panel.tabs.some(tab => tab.mode === 'tree'));
@@ -4026,6 +4030,7 @@ it('conversation tree recovery retains assistant content and the current draft a
     kind: 'recover', entryId: f.assistant.id, runId: f.assistant.run_id,
   }));
   expect(f.prepareNavigation).toHaveBeenCalledWith({ ...identity, entryId: f.assistant.id });
+  expect(container.querySelector('[data-harness-overview-panel]:not([hidden])')).toBeNull();
   expect(container.querySelectorAll('article')).toHaveLength(1);
   expect(container.textContent).toContain('Retained assistant answer');
   expect(container.querySelector<HTMLTextAreaElement>('[aria-label="Message thread"]')!.value).toBe('Keep this draft');
@@ -4120,8 +4125,8 @@ it('thread recovery previews the exact dirty buffer and cancels the unused file 
   const f = navigationFixture(); const recovery = combinedFixture(f, { conflicts: [{ kind: 'dirty-buffer', path: 'result.txt', message: 'Unsaved editor', fingerprint: 'dirty-revision' }] });
   useUIStore.setState({ recoveryPreference: 'both' });
   await act(async () => root.render(<ThreadConversation api={f.api} identity={identity} />));
-  await openOverview('recovery');
   await act(async () => button('Restore before this message').click());
+  expect(container.querySelector('[data-harness-overview-panel]:not([hidden])')).toBeNull();
   expect(container.textContent).toContain('result.txt: Unsaved editor');
   expect(container.textContent).toContain('They are preserved for undo');
   const combined = [...document.querySelectorAll<HTMLButtonElement>('button')].find(item => item.textContent?.includes('settings.varin.recovery.preference.both.label'))!;

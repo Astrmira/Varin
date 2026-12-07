@@ -1037,14 +1037,7 @@ export class ThreadAdapter {
   async navigate(input: ThreadIdentity & { key: string; expectedHeadId: string | null; targetHeadId: string | null; undoOf?: string }, signal?: AbortSignal) {
     await this.requireIdentity(input);
     const { runtime: _, ...command } = input;
-    if (await this.runtime.navigationReceipt({ threadId: input.threadId, branchId: input.branchId, key: input.key }, signal)) {
-      return this.runtime.navigate(command, signal);
-    }
-    const target = `preserved:navigation:${Buffer.byteLength(input.branchId)}:${input.branchId}:${input.key}`;
-    const preservedPlan = !input.undoOf && input.expectedHeadId && input.expectedHeadId !== input.targetHeadId
-      && this.plans && await this.plans.supports(input)
-      ? await this.plans.capture(input, input.expectedHeadId, target, signal) : undefined;
-    return this.runtime.navigate({ ...command, ...(preservedPlan ? { preservedPlan } : {}) }, signal);
+    return this.runtime.navigate(command, signal);
   }
   async navigationReceipt(input: ThreadIdentity & { key: string }, signal?: AbortSignal) {
     await this.requireIdentity(input);

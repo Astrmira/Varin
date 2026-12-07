@@ -73,7 +73,7 @@ Authoritative schema & code: [kernel/protocol/schema.json](../kernel/protocol/sc
   - The default instructions preserve the user's goal and current requirements, decisions, changed files and their state, progress, and the intended next step. System-tracked work comes back on its own. The summary carries forward commitments and open decisions that exist only in the conversation.
   - Model generates summary + `retain` list of original message-group refs (budgeted with local tokenizers, [models/DOCUMENTATION.md](../packages/web/application-host/lib/models/DOCUMENTATION.md#tokenizer-metadata-and-cache)); read-only `summary_read` lets compaction inspect history/tasks/records.
   - Publishes atomically with checkpoint/memory CAS while preserving messages arrived during background prep.
-- **History navigation**: Explicit rewind/branch commits head CAS and preserves the previous head as a surviving `HistoryBranch` sharing immutable history (`runtime.thread.tree` serves the merged branch tree).
+- **History navigation**: Rewind updates the selected branch's head after checking the expected head. The durable recovery receipt keeps the previous head available for undo, including after restart. An explicit fork creates a new branch sharing immutable history.
 
 ## Waits, Follow-Ups & Long-Lived Event Watches
 

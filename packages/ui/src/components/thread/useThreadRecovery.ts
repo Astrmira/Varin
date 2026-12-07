@@ -29,7 +29,7 @@ export function useThreadRecovery({ api, identity, host, disabled, snapshot, onR
   const [busy, setBusy] = React.useState(false);
   const inFlight = React.useRef(false);
   const [error, setError] = React.useState<string>();
-  const [notice, setNotice] = React.useState<string>();
+  const [notice, setNotice] = React.useState<{ head: string | null | undefined; message: string }>();
   const [navigation, setNavigation] = React.useState<Navigation>();
   // Immediate combined recovery can complete before setNavigation commits.
   // Keep the exact owner-prepared input with that in-flight operation as well.
@@ -58,7 +58,7 @@ export function useThreadRecovery({ api, identity, host, disabled, snapshot, onR
 
   const execute = async (work: () => Promise<void>) => {
     if (!current() || disabled || inFlight.current) return;
-    inFlight.current = true; setBusy(true); setError(undefined);
+    inFlight.current = true; setBusy(true); setError(undefined); setNotice(undefined);
     try { await work(); }
     catch (cause) { if (current()) setError(cause instanceof ThreadRequestError && cause.status === 409
       ? t('chat.recovery.stale')
@@ -69,7 +69,7 @@ export function useThreadRecovery({ api, identity, host, disabled, snapshot, onR
     if (!current()) return;
     if (result.threadId !== identity.threadId || result.branchId !== identity.branchId || result.key !== intent.input.key) throw new Error('Recovery returned a different conversation receipt. Refresh this conversation.');
     setNavigation(undefined); setConversationAlternative(undefined); setReceipt(intent.input.undoOf ? undefined : result); setCombined(undefined); setOperation(undefined); setDialogOpen(false);
-    setNotice(t(intent.input.undoOf ? 'chat.recovery.undone' : 'chat.recovery.restored'));
+    setNotice({ head: result.headId, message: t(intent.input.undoOf ? 'chat.recovery.undone' : 'chat.recovery.restored') });
     await callback.current(intent.editor);
   };
   const navigate = async (intent: Navigation, retry = false) => {
@@ -102,7 +102,7 @@ export function useThreadRecovery({ api, identity, host, disabled, snapshot, onR
     setOperation(result);
     if (result.state === 'complete') {
       setCombined(undefined); setNavigation(undefined); setConversationAlternative(undefined); setReceipt(undefined); setDialogOpen(false);
-      setNotice(t(result.undoOf ? 'chat.recovery.combinedUndone' : 'chat.recovery.combinedRestored'));
+      setNotice({ head: result.targetLeafId, message: t(result.undoOf ? 'chat.recovery.combinedUndone' : 'chat.recovery.combinedRestored') });
       await callback.current(restoreEditor ? { ...result, ...recoveryEditor.current } : {});
       recoveryEditor.current = undefined;
     } else setError(combinedRecoveryStatus(result));
@@ -188,7 +188,7 @@ export function useThreadRecovery({ api, identity, host, disabled, snapshot, onR
     if (!current()) return;
     setDialogOpen(false);
     if (result.state === 'aborted' || result.state === 'compensated') {
-      setCombined(undefined); setNavigation(undefined); setError(undefined); setNotice(t('chat.recovery.cancelled'));
+      setCombined(undefined); setNavigation(undefined); setError(undefined); setNotice({ head, message: t('chat.recovery.cancelled') });
       await callback.current({});
     }
   });
@@ -220,11 +220,12 @@ export function useThreadRecovery({ api, identity, host, disabled, snapshot, onR
     assertCombinedRecoveryIdentity(result, original);
     await acceptCombined(result, false);
     if (!current()) return;
-    if (result.state === 'aborted' || result.state === 'compensated') { setError(undefined); setNotice(t('chat.recovery.cancelled')); }
+    if (result.state === 'aborted' || result.state === 'compensated') { setError(undefined); setNotice({ head, message: t('chat.recovery.cancelled') }); }
     await callback.current({});
   });
   return {
-    busy, blocked: busy || savedPending || Boolean(navigation || combined), error, unavailable, combinedUnavailable, notice, operation, combined, dialogOpen, savedOperations, head, undoIncludesFiles,
+    busy, blocked: busy || savedPending || Boolean(navigation || combined), savedPending, error, unavailable, combinedUnavailable,
+    notice: notice && notice.head === head ? notice.message : undefined, combined, dialogOpen, savedOperations, head, undoIncludesFiles,
     recover, retry, undo, closeDialog, acceptCombined, cancelCombined,
     undoSaved, checkSaved, cancelSaved,
     canChooseAfterFileFailure: Boolean(conversationAlternative) && !navigation && !combined && !savedPending,

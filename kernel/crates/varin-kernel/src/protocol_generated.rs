@@ -5,7 +5,7 @@ use crate::model::PathState;
 use serde::Deserialize;
 use serde_json::Value;
 
-pub(crate) const KERNEL_PROTOCOL_VERSION: u64 = 100;
+pub(crate) const KERNEL_PROTOCOL_VERSION: u64 = 101;
 pub(crate) const KERNEL_MAX_FRAME_BYTES: usize = 16777216;
 pub(crate) const KERNEL_REQUEST_WINDOW: usize = 256;
 pub(crate) const KERNEL_STREAM_CREDITS: usize = 4;
@@ -1719,7 +1719,6 @@ pub(crate) struct NavigationParams {
     #[serde(deserialize_with = "required_nullable")]
     pub(crate) target_head_id: RequiredNullable<String>,
     pub(crate) undo_of: Option<String>,
-    pub(crate) preserved_plan: Option<PlanForkCaptureParams>,
 }
 
 #[derive(Clone, Debug, Deserialize)]

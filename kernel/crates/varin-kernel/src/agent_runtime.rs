@@ -1449,12 +1449,7 @@ pub(crate) fn spawn(
                                         return Ok(serde_json::to_value(read.load().map_err(domain)?)?);
                                     }
                                     let p: NavigationParams = serde_json::from_value(params)?;
-                                    let preserved_plan = p.preserved_plan.map(|value| varin_runtime::catalog::plan::PlanForkCapture {
-                                        source_thread_id: value.source_thread_id, source_branch_id: value.source_branch_id,
-                                        target_branch_id: value.target_branch_id, head_id: value.head_id.0,
-                                        inherited_ref: value.inherited_ref.0, captured_ref: value.captured_ref.0,
-                                    });
-                                    let command = varin_runtime::catalog::navigation::NavigationCommand { key:p.key, thread_id:p.thread_id, branch_id:p.branch_id, expected_head_id:p.expected_head_id.0, target_head_id:p.target_head_id.0, undo_of:p.undo_of, preserved_plan };
+                                    let command = varin_runtime::catalog::navigation::NavigationCommand { key:p.key, thread_id:p.thread_id, branch_id:p.branch_id, expected_head_id:p.expected_head_id.0, target_head_id:p.target_head_id.0, undo_of:p.undo_of };
                                     let preparation = catalog.lock().map_err(|_| KernelError::Storage("catalog owner failed".into()))?.prepare_navigation(command).map_err(domain)?;
                                     let prepared = preparation.load().map_err(domain)?;
                                     let _order = input_commands::await_input_order(order)?;

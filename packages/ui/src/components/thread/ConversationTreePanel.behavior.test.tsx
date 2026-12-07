@@ -73,19 +73,30 @@ const row = (id: string) => container.querySelector<HTMLElement>(`[data-tree-nod
 
 it('opens another route at its original message without recovering or submitting work', async () => {
   const key = threadComposerKey(threadHostKey(), { ...identity, branchId: 'saved' });
-  const onRevealTurn = vi.fn(() => useConversationTreeStore.getState().navigation[key]);
-  await act(async () => root.render(<ConversationTreePanel onRevealTurn={onRevealTurn} />));
-  expect(onRevealTurn).not.toHaveBeenCalled();
+  const onReturnToConversation = vi.fn(() => useConversationTreeStore.getState().navigation[key]);
+  await act(async () => root.render(<ConversationTreePanel onReturnToConversation={onReturnToConversation} />));
+  expect(onReturnToConversation).not.toHaveBeenCalled();
   expect(services.api.historyPage).not.toHaveBeenCalled();
   await act(async () => row('saved-turn').querySelector<HTMLButtonElement>('button')!.click());
   expect(openThreadFromNavigation).toHaveBeenCalledWith({ ...identity, branchId: 'saved' });
   expect(useConversationTreeStore.getState().navigation[key]).toMatchObject({ kind: 'reveal', entryId: 'saved-turn', runId: 'old-second' });
-  expect(onRevealTurn).toHaveBeenCalledOnce();
-  expect(onRevealTurn).toHaveReturnedWith(useConversationTreeStore.getState().navigation[key]);
+  expect(onReturnToConversation).toHaveBeenCalledOnce();
+  expect(onReturnToConversation).toHaveReturnedWith(useConversationTreeStore.getState().navigation[key]);
   expect(services.api.navigate).not.toHaveBeenCalled(); expect(services.api.fork).not.toHaveBeenCalled();
   await act(async () => row('saved-turn').querySelector<HTMLButtonElement>('[aria-label="chat.tree.expand"]')!.click());
   expect(services.api.historyPage).toHaveBeenCalledWith({ ...identity, branchId: 'saved' }, { headId: 'saved-end', beforeId: undefined }, expect.any(AbortSignal));
   expect(container.textContent).toContain('Expanded conversation');
+});
+
+it('returns from the tree after queuing an in-place recovery for the selected route', async () => {
+  const key = threadComposerKey(threadHostKey(), identity);
+  const onReturnToConversation = vi.fn(() => useConversationTreeStore.getState().navigation[key]);
+  await act(async () => root.render(<ConversationTreePanel onReturnToConversation={onReturnToConversation} />));
+  await act(async () => row('main-turn').querySelector<HTMLButtonElement>('button')!.click());
+  onReturnToConversation.mockClear();
+  await act(async () => [...container.querySelectorAll<HTMLButtonElement>('button')].find(button => button.textContent === 'chat.tree.restore')!.click());
+  expect(onReturnToConversation).toHaveReturnedWith(expect.objectContaining({ kind: 'recover', entryId: 'main-turn' }));
+  expect(services.api.fork).not.toHaveBeenCalled();
 });
 
 it('continues a chosen route with an immutable fork and preserves disclosure choices after reopening', async () => {
