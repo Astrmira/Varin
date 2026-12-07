@@ -1,13 +1,18 @@
 import React from 'react';
-import { AgentAvatar } from '@/components/ui/AgentAvatar';
+import { getRuntimeEndpointGeneration } from '@varin/application-client';
+import { CollaborationAvatar } from '@/components/thread/CollaborationAvatar';
 import { HarnessIcon } from '@/components/thread/HarnessIcon';
 import { Icon } from '@/components/icon/Icon';
 import { useI18n } from '@/lib/i18n';
 import { useThreadStore } from '@/stores/useThreadStore';
+import { useConversationOrganizationStore } from '@/stores/useConversationOrganizationStore';
 import { openConversationFromNavigation as openThreadFromNavigation, useExternalAgentStore } from '@/stores/useExternalAgentStore';
 import { useToolDisclosureChoices } from './toolDisclosureContext';
 import { agentMessagePreview } from './agentMessagePresentation';
 import { toast } from '@/components/ui';
+import { useOptionalConversationPresentation } from './ConversationContext';
+import { ConversationToolsContext } from '@/lib/conversationTools';
+import { directThreadBotId } from '@/lib/agent-runtime/threadRole';
 
 /** The same folded message surface for received messages, reports and native send calls. */
 export function ChatAgentMessageBubble({ id, senderThreadId, senderBranchId, targetThreadId, targetBranchId,
@@ -29,31 +34,45 @@ export function ChatAgentMessageBubble({ id, senderThreadId, senderBranchId, tar
   const threads = useThreadStore(state => state.threads);
   const external = useExternalAgentStore(state => state.conversations);
   const delegates = useExternalAgentStore(state => state.children);
-  const member = (id?: string) => threads.find(thread => thread.thread_id === id || (id && thread.agent_code === id.toUpperCase()));
-  const source = member(senderThreadId), target = member(targetThreadId);
-  const externalMember = (id?: string) => external.find(conversation => conversation.id === id) ?? delegates.find(child => child.conversationId === id);
-  const externalSource = externalMember(senderThreadId), externalTarget = externalMember(targetThreadId);
-  const name = (id?: string) => {
-    const thread = member(id);
-    return thread?.title || thread?.agent_code || external.find(v => v.id === id)?.title || delegates.find(v => v.conversationId === id)?.name || id || t('chat.agentMessage.agent');
+  const currentThread = useOptionalConversationPresentation()?.snapshot?.thread;
+  const tools = React.useContext(ConversationToolsContext);
+  const bots = useConversationOrganizationStore(state => state.host === getRuntimeEndpointGeneration() ? state.bots : null);
+  const member = (id?: string) => {
+    const code = id?.toUpperCase();
+    const matches = (thread: NonNullable<typeof currentThread>) => thread.thread_id === id || thread.agent_code === code;
+    const thread = id ? (currentThread && matches(currentThread) ? currentThread : threads.find(matches)) : undefined;
+    const threadId = thread?.thread_id ?? id;
+    const currentBot = threadId && tools?.identity?.threadId === threadId ? tools.bot : undefined;
+    // A delegated thread can carry the same bot_id as the direct conversation.
+    const botId = thread ? directThreadBotId(thread) : currentBot?.id;
+    const bot = botId ? (
+      currentBot?.id === botId ? currentBot : tools?.bots.find(bot => bot.id === botId) ?? bots?.find(bot => bot.id === botId)
+    ) : undefined;
+    const remote = external.find(conversation => conversation.id === id);
+    const delegate = delegates.find(child => child.conversationId === id);
+    const name = bot?.name || thread?.title || thread?.agent_code || remote?.title || delegate?.name || id || t('chat.agentMessage.agent');
+    return { threadId, name, thread, botId, bot, avatar: thread?.avatar, external: remote ?? delegate };
   };
-  const openMember = (id?: string, branchId?: string) => {
-    if (id) void openThreadFromNavigation({ threadId: member(id)?.thread_id ?? id, ...(branchId ? { branchId } : {}) }).catch(error => toast.error(String(error)));
+  const source = member(senderThreadId), target = member(targetThreadId);
+  const openMember = (threadId?: string, branchId?: string) => {
+    if (threadId) void openThreadFromNavigation({ threadId, ...(branchId ? { branchId } : {}) }).catch(error => toast.error(String(error)));
   };
   const label = t(kind === 'report' ? 'collaboration.report' : kind === 'task' ? 'collaboration.dispatch' : 'chat.agentMessage.message');
   const preview = agentMessagePreview(text);
   return <article className="chat-agent-message" data-outgoing={outgoing} data-kind={kind} data-arrive={arrives || undefined}>
     <button type="button" className="chat-agent-message-avatar" disabled={!senderThreadId}
-      aria-label={t('collaboration.viewMember', { name: name(senderThreadId) })} onClick={() => openMember(senderThreadId, senderBranchId)}>
-      {externalSource ? <HarnessIcon harness={externalSource.harness} configurationId={externalSource.configurationId} profileId={externalSource.profileId} className="size-[26px]" />
-        : <AgentAvatar identity={source?.thread_id ?? senderThreadId ?? id} avatar={source?.avatar} size={26} />}
+      aria-label={t('collaboration.viewMember', { name: source.name })} onClick={() => openMember(source.threadId, senderBranchId)}>
+      {source.external ? <HarnessIcon harness={source.external.harness} configurationId={source.external.configurationId} profileId={source.external.profileId} className="size-[26px]" />
+        : <CollaborationAvatar identity={source.threadId ?? id} member={source} size={26} />}
     </button>
     <div className="chat-agent-message-column">
       <div className="chat-agent-message-route">
-        <button type="button" disabled={!senderThreadId} title={name(senderThreadId)} onClick={() => openMember(senderThreadId, senderBranchId)}><span>{name(senderThreadId)}</span></button>
+        <button type="button" disabled={!senderThreadId} title={source.name} onClick={() => openMember(source.threadId, senderBranchId)}><span>{source.name}</span></button>
         {targetThreadId && <><Icon name="arrow-right" className="size-3 shrink-0" />
-          <button type="button" title={name(targetThreadId)} onClick={() => openMember(targetThreadId, targetBranchId)}>
-            {externalTarget ? <HarnessIcon harness={externalTarget.harness} configurationId={externalTarget.configurationId} profileId={externalTarget.profileId} className="size-3.5" /> : target && <AgentAvatar identity={target.thread_id} avatar={target.avatar} size={14} />}<span>{name(targetThreadId)}</span>
+          <button type="button" title={target.name} onClick={() => openMember(target.threadId, targetBranchId)}>
+            {target.external ? <HarnessIcon harness={target.external.harness} configurationId={target.external.configurationId} profileId={target.external.profileId} className="size-3.5" />
+              : target.threadId && (target.botId || target.thread) && <CollaborationAvatar identity={target.threadId} member={target} size={14} />}
+            <span>{target.name}</span>
           </button></>}
       </div>
       <div className="chat-agent-message-bubble" data-expanded={expanded}>
