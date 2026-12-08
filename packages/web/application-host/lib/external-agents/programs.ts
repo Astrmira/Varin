@@ -131,12 +131,14 @@ export function createExternalPrograms(options: {
   async function resolveExecutable(config: ExternalAgentConfiguration, env: NodeJS.ProcessEnv) {
     const profile = getExternalAgentProfile(config.profileId ?? config.id);
     assertProfilePlatform(profile, process.platform, process.arch);
-    const executable = path.isAbsolute(config.command)
+    const configured = path.isAbsolute(config.command)
       ? config.command
-      : options.environment.searchPathFor(config.command, env.PATH ?? env.Path) ?? await findInstalledExternalExecutable(config);
-    if (!executable || !(await stat(executable).catch(() => null))?.isFile())
+      : options.environment.searchPathFor(config.command, env.PATH ?? env.Path);
+    const target = configured ? { executable: configured }
+      : await findInstalledExternalExecutable(config, profile, env, options.environment);
+    if (!target || !(await stat(target.executable).catch(() => null))?.isFile())
       throw new ExternalAgentError('program_missing', `Cannot find ${config.command} on this Host`);
-    return executable;
+    return target;
   }
   async function discoverPrograms(agents: ExternalAgentConfiguration[], signal?: AbortSignal) {
     const candidates = agents.filter(agent => agent.enabled && agent.availability === 'auto');
@@ -159,19 +161,22 @@ export function createExternalPrograms(options: {
     config: ExternalAgentConfiguration,
   ): Promise<{ executable: string; command: string; args: string[]; env: NodeJS.ProcessEnv }> {
     const env = options.environment.getLaunchEnvironment();
-    const executable = await resolveExecutable(config, env);
-    if (process.platform === 'win32' && /\.cmd$/i.test(executable)) {
+    const { executable, nodeEntry } = await resolveExecutable(config, env);
+    let entry = nodeEntry ? executable : undefined;
+    if (!entry && process.platform === 'win32' && /\.cmd$/i.test(executable)) {
       // npm shims invoke a JS entry point; run that entry directly without a shell quoting layer.
       const shim = await readFile(executable, 'utf8');
-      const entry = /"(?:%dp0%[\\/]|%~dp0)([^"\r\n]+\.(?:c?js|mjs))"/i.exec(shim)?.[1];
-      if (!entry) return { executable, command: executable, args: config.args, env };
+      const script = /"(?:%dp0%[\\/]|%~dp0)([^"\r\n]+\.(?:c?js|mjs))"/i.exec(shim)?.[1];
+      if (script) entry = path.resolve(path.dirname(executable), script);
+    }
+    if (entry) {
       const bundledNode = path.join(path.dirname(executable), 'node.exe');
-      const node = (await stat(bundledNode).catch(() => null))?.isFile() ? bundledNode
+      const node = !nodeEntry && (await stat(bundledNode).catch(() => null))?.isFile() ? bundledNode
         : options.environment.searchPathFor('node', env.PATH ?? env.Path) ?? process.execPath;
-  return {
+      return {
         executable,
         command: node,
-        args: [path.resolve(path.dirname(executable), entry), ...config.args],
+        args: [entry, ...config.args],
         env: { ...env, ...(node === process.execPath ? { ELECTRON_RUN_AS_NODE: '1' } : {}) },
       };
     }

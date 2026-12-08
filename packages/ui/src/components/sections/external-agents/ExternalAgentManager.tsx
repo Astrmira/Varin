@@ -363,16 +363,14 @@ function AgentManager({
                   : detection?.status === "available"
                     ? (detection.version ?? t("external.manage.installed"))
                     : detection?.status === "missing"
-                      ? t("external.manage.notInstalled")
+                      ? t("external.manage.programNotFound")
                       : detection?.status === "failed"
                         ? t("external.manage.needsAttention")
                         : t("external.detecting")}
-              <span> · </span>
-              {t(
-                detection?.managed
-                  ? "external.manage.managed"
-                  : "external.manage.existing",
-              )}
+              {detection?.status === "available" && <>
+                <span> · </span>
+                {t(detection.managed ? "external.manage.managed" : "external.manage.existing")}
+              </>}
             </small>
           </span>
         </button>
@@ -703,16 +701,14 @@ function AgentDetail({
                     managed?.version ??
                     t("external.manage.installed"))
                   : detection?.status === "missing"
-                    ? t("external.manage.notInstalled")
-                    : t("external.manage.notDetected")}
+                    ? t("external.manage.programNotFound")
+                    : detection?.status === "failed"
+                      ? t("external.manage.needsAttention")
+                      : t("external.manage.notDetected")}
               </strong>
-              <span className="ea-source">
-                {t(
-                  managed
-                    ? "external.manage.managed"
-                    : "external.manage.existing",
-                )}
-              </span>
+              {detection?.status === "available" && <span className="ea-source">
+                {t(managed ? "external.manage.managed" : "external.manage.existing")}
+              </span>}
             </div>
             <div className="ea-actions">
               <Button
