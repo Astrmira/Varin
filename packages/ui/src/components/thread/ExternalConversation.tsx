@@ -44,6 +44,8 @@ import { Icon } from '@/components/icon/Icon';
 import { MarkdownRenderer } from '@/components/chat/MarkdownRenderer';
 import { ChatExploreSteps } from '@/components/conversation/ChatExploreCard';
 import { ChatTurnNavigator, type ChatTurnNavigatorHandle } from '@/components/conversation/ChatTurnNavigator';
+import { useTimelineHistoryPrefetch, type TimelineEarlierHistory } from '@/components/conversation/useTimelineHistoryPrefetch';
+import { ChatHistoryRetry } from '@/components/conversation/ChatHistoryRetry';
 import { ObservedFileSummary } from '@/components/conversation/ChatTurnChangeSummary';
 import { ChatThinkingBlock } from '@/components/conversation/ChatThinkingBlock';
 import { WorkProcessHeading } from '@/components/conversation/WorkProcessParts';
@@ -282,7 +284,7 @@ function projectExternalMessages(items: ExternalItem[], receipts: ExternalTurn[]
 }
 
 function Messages({ sessionId, items, activeTurn, openFile, receipts, replyHeader, readAttachment, readAttachmentPreview, forkReply, harness,
-  conversationId, title, draftKey, header, bindViewport, onAtEnd }: {
+  conversationId, title, draftKey, header, history, bindViewport, onAtEnd }: {
   sessionId: string;
   readAttachment(ref: string, signal: AbortSignal): Promise<Blob>;
   readAttachmentPreview?: (ref: string, signal: AbortSignal) => Promise<Blob | null>;
@@ -297,6 +299,7 @@ function Messages({ sessionId, items, activeTurn, openFile, receipts, replyHeade
   title: string;
   draftKey?: string;
   header?: React.ReactNode;
+  history: TimelineEarlierHistory;
   bindViewport(element: HTMLElement | null): void;
   onAtEnd(atEnd: boolean): void;
 }) {
@@ -307,6 +310,8 @@ function Messages({ sessionId, items, activeTurn, openFile, receipts, replyHeade
   const choices = React.useMemo(() => completedWorkDisclosure(sessionId), [sessionId]);
   const [disclosure, updateDisclosure] = React.useReducer(value => value + 1, 0);
   const list = React.useRef<LegendListRef>(null);
+  const loaded = React.useRef(false);
+  const { recordHistoryScroll, scheduleHistoryPrefetch } = useTimelineHistoryPrefetch(list, loaded, history);
   const scrollNode = React.useRef<HTMLElement | null>(null);
   const navigator = React.useRef<ChatTurnNavigatorHandle>(null);
   const viewport = React.useCallback((element: HTMLElement | { getScrollableNode(): HTMLElement | null } | null) => {
@@ -337,6 +342,7 @@ function Messages({ sessionId, items, activeTurn, openFile, receipts, replyHeade
     });
   // The disclosure cache retains choices across virtual row unmounts.
   }, [groups, work, receiptsById, lastGroupByTurn, choices, disclosure, showThinking]);
+  React.useEffect(() => { scheduleHistoryPrefetch(); }, [rows, history, scheduleHistoryPrefetch]);
   const navigation = React.useMemo(() => {
     const firstRows = new Map<string, number>();
     for (const [index, row] of rows.entries()) if (!firstRows.has(row.group[0]!.turnId)) firstRows.set(row.group[0]!.turnId, index);
@@ -387,15 +393,19 @@ function Messages({ sessionId, items, activeTurn, openFile, receipts, replyHeade
       className="min-h-0 min-w-0 flex-1 overscroll-contain [scrollbar-width:none] [&::-webkit-scrollbar]:hidden"
       contentContainerClassName="py-6" estimatedItemSize={98} initialScrollAtEnd
       maintainScrollAtEnd maintainScrollAtEndThreshold={0.1} maintainVisibleContentPosition={{ data: true, size: true }}
-      ListHeaderComponent={header ? <>{header}</> : null}
+      ListHeaderComponent={<>{header}{history.error && <ChatHistoryRetry retry={() => void history.load(true)} />}</>}
+      onLoad={() => { loaded.current = true; scheduleHistoryPrefetch(); }}
+      onMetricsChange={scheduleHistoryPrefetch}
       onFirstVisibleItemChanged={({ index }) => {
         const turnId = rows[index]?.group[0]?.turnId;
         if (turnId) navigator.current?.setVisibleRun(turnId);
       }}
-      onScroll={() => {
+      onScroll={({ nativeEvent }) => {
+        recordHistoryScroll(nativeEvent.contentOffset.y);
+        scheduleHistoryPrefetch();
         const node = scrollNode.current;
         if (node) onAtEnd(node.scrollHeight - node.scrollTop - node.clientHeight < 80);
-      }} renderItem={render} />
+      }} renderItem={render} tabIndex={0} />
   </div>;
 }
 export function ExternalConversationView({ id, readOnly = false, turnId }: { id: string; readOnly?: boolean; turnId?: string }) {
@@ -493,8 +503,31 @@ function ExternalConversationSession({ id, host, readOnly, turnId }: { id: strin
     cancellation.current = work; return work;
   };
   const [details, setDetails] = React.useState(false);
-  const [earlier, setEarlier] = React.useState<ExternalItem[]>([]);
-  const [previous, setPrevious] = React.useState<number | null>();
+  const [history, setHistory] = React.useState<Omit<TimelineEarlierHistory, 'available' | 'load'> & { items: ExternalItem[]; previous?: number | null }>(
+    { items: [], loading: false, latencyMs: 0 });
+  const historyRequest = React.useRef<AbortController | null>(null);
+  const { items: earlier, previous } = history;
+  React.useEffect(() => () => historyRequest.current?.abort(), []);
+  const loadEarlier = React.useCallback(async (retry = false) => {
+    if (previous == null || historyRequest.current || (history.error && !retry) || host !== getRuntimeEndpointGeneration()) return;
+    const controller = new AbortController();
+    historyRequest.current = controller;
+    setHistory(old => ({ ...old, loading: true, error: undefined }));
+    const started = performance.now();
+    try {
+      const page = await api.read(id, previous, controller.signal);
+      if (!controller.signal.aborted && host === getRuntimeEndpointGeneration()) {
+        setHistory(old => ({ items: [...page.items, ...old.items], loading: false, latencyMs: performance.now() - started,
+          previous: page.previous === previous ? null : page.previous ?? null }));
+      }
+    } catch (cause) {
+      if (!controller.signal.aborted && host === getRuntimeEndpointGeneration()) {
+        setHistory(old => ({ ...old, loading: false, error: cause instanceof Error ? cause.message : String(cause) }));
+      }
+    } finally {
+      historyRequest.current = null;
+    }
+  }, [api, history.error, host, id, previous]);
   const editor = React.useRef<ComposerEditorHandle | null>(null);
   const fileInput = React.useRef<HTMLInputElement>(null);
   const imageInput = React.useRef<HTMLInputElement>(null);
@@ -565,7 +598,7 @@ function ExternalConversationSession({ id, host, readOnly, turnId }: { id: strin
           if (!controller.signal.aborted && host === getRuntimeEndpointGeneration()) {
             current = value;
             setSnapshot(value);
-            setPrevious((old) => (old === undefined ? (value.previous ?? null) : old));
+            setHistory(old => old.previous === undefined ? { ...old, previous: value.previous ?? null } : old);
             setError('');
           }
         }
@@ -606,17 +639,11 @@ function ExternalConversationSession({ id, host, readOnly, turnId }: { id: strin
       refreshView.current = async () => {};
     };
   }, [api, id, host]);
+  const findTurnInHistory = !!(turnId && snapshot && previous != null && snapshot.turns.at(-1)?.id !== turnId
+    && !earlier.some(item => item.turnId === turnId) && !snapshot.items.some(item => item.turnId === turnId));
   React.useEffect(() => {
-    if (!turnId || !snapshot || !previous || earlier.some(item => item.turnId === turnId) || snapshot.items.some(item => item.turnId === turnId)
-      || snapshot.turns.at(-1)?.id === turnId) return;
-    const controller = new AbortController();
-    void api.read(id, previous, controller.signal).then(page => {
-      if (controller.signal.aborted || host !== getRuntimeEndpointGeneration()) return;
-      setEarlier(old => [...page.items, ...old]);
-      setPrevious(page.previous === previous ? null : page.previous ?? null);
-    }, cause => { if (!controller.signal.aborted && host === getRuntimeEndpointGeneration()) setError(cause instanceof Error ? cause.message : String(cause)); });
-    return () => controller.abort();
-  }, [api, id, host, turnId, snapshot, earlier, previous]);
+    if (findTurnInHistory && !history.loading && !history.error) void loadEarlier();
+  }, [findTurnInHistory, history.loading, history.error, loadEarlier]);
   const activityCursor = snapshot?.conversation.activityCursor ?? 0;
   const readCursor = snapshot?.conversation.readCursor ?? 0;
   React.useEffect(() => {
@@ -786,16 +813,12 @@ function ExternalConversationSession({ id, host, readOnly, turnId }: { id: strin
                 readAttachmentPreview={api.previewAttachment ? (ref, signal) => api.previewAttachment!(id, ref, signal) : undefined}
                 items={messages} activeTurn={activeTurn} openFile={openFile} receipts={snapshot.turns} replyHeader={replyHeader}
                 harness={c.harness} forkReply={!readOnly && c.nativeNamespace ? turn => void forkReply(turn) : undefined}
-                header={<div className="chat-input-column space-y-2">
-                  {turnId && <p role="status">{t('arrangements.externalTurn', { turn: turnId, state: externalFollowupState(snapshot.turns.find(turn => turn.id === turnId)?.status ?? '', t) })}</p>}
-                  {turnId && !messages.length && <p>{t('arrangements.externalTurnEmpty', { turn: turnId })}</p>}
-                  {previous && <Button variant="ghost" disabled={pending} onClick={() => void act(async () => {
-                    const page = await api.read(id, previous);
-                    if (!isCurrent()) return;
-                    setEarlier(old => [...page.items, ...old]);
-                    setPrevious(page.previous ?? null);
-                  })}>{t('external.history')}</Button>}
-                </div>} />
+                history={{ available: !turnId && previous != null, loading: history.loading, error: history.error,
+                  latencyMs: history.latencyMs, load: loadEarlier }}
+                header={turnId ? <div className="chat-input-column space-y-2">
+                  <p role="status">{t('arrangements.externalTurn', { turn: turnId, state: externalFollowupState(snapshot.turns.find(turn => turn.id === turnId)?.status ?? '', t) })}</p>
+                  {!findTurnInHistory && !messages.length && <p>{t('arrangements.externalTurnEmpty', { turn: turnId })}</p>}
+                </div> : undefined} />
             </ImageReplyDraftContext.Provider>
           </ToolDisclosureScope>
           {!readOnly && (

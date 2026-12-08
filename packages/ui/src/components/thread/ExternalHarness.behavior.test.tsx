@@ -18,6 +18,7 @@ import opencodeLogo from '@/assets/harness-logos/opencode.svg';
 
 const f = vi.hoisted(() => ({ host: 1, listeners: new Set<() => void>(), api: undefined as ExternalAgentsAPI | undefined,
   composer: undefined as React.ComponentProps<typeof import('./ThreadComposer').ThreadComposer> | undefined,
+  historyViewport: undefined as { scroll: number; scrollLength: number } | undefined,
   settings: undefined as ExternalAgentSettings | undefined, refresh: vi.fn(async () => {}), select: vi.fn() }));
 vi.mock('@varin/application-client', async original => ({
   ...await original<typeof import('@varin/application-client')>(),
@@ -62,10 +63,18 @@ vi.mock('./ThreadSourcePicker', () => ({ ThreadSourcePicker: ({ onDraftSelection
 vi.mock('./WorkOverviewControl', () => ({ WorkOverviewControl: ({ children }: React.PropsWithChildren) => <div>{children}</div> }));
 vi.mock('./ExternalOverview', () => ({ ExternalOverview: () => null }));
 vi.mock('@/components/conversation/ConversationScrollbar', () => ({ ConversationScrollbar: () => null }));
-// This fixture has no layout. Exercise row content and pagination here; the list owns viewport measurement.
-vi.mock('@legendapp/list/react', () => ({ LegendList: ({ data, renderItem, ListHeaderComponent }: {
+// This fixture supplies list metrics explicitly. The browser list owns measurement and anchoring.
+vi.mock('@legendapp/list/react', () => ({ LegendList: ({ data, renderItem, ListHeaderComponent, ref, onLoad, onScroll }: {
   data: { id?: string; key?: string }[]; renderItem(props: { item: { id?: string; key?: string }; index: number }): React.ReactNode; ListHeaderComponent?: React.ReactNode;
-}) => <div>{ListHeaderComponent}{data.map((item, index) => <React.Fragment key={item.id ?? item.key}>{renderItem({ item, index })}</React.Fragment>)}</div> }));
+  ref?: React.Ref<{ getState(): typeof f.historyViewport }>; onLoad?(): void;
+  onScroll?(event: { nativeEvent: { contentOffset: { y: number } } }): void;
+}) => {
+  React.useImperativeHandle(ref, () => ({ getState: () => f.historyViewport }), []);
+  React.useLayoutEffect(() => { if (f.historyViewport) onLoad?.(); }, [onLoad]);
+  return <div data-test-history-list="true" onScroll={() => onScroll?.({ nativeEvent: { contentOffset: { y: f.historyViewport?.scroll ?? 0 } } })}>
+    {ListHeaderComponent}{data.map((item, index) => <React.Fragment key={item.id ?? item.key}>{renderItem({ item, index })}</React.Fragment>)}
+  </div>;
+} }));
 vi.mock('@/components/chat/DraftPresetChips', () => ({ DraftPresetChips: () => null }));
 vi.mock('@/components/ui/VarinLogo', () => ({ VarinLogo: () => null }));
 vi.mock('@/components/ui/button', () => ({ Button: ({ variant: _variant, size: _size, ...props }: React.ButtonHTMLAttributes<HTMLButtonElement> & { variant?: string; size?: string }) => <button {...props} /> }));
@@ -139,6 +148,7 @@ const nativeApi = {
 } as unknown as ThreadsAPI;
 beforeEach(() => {
   vi.clearAllMocks(); f.host++; useThreadDraftStore.setState({ drafts: {} });
+  f.historyViewport = undefined;
   useMessageQueueStore.setState({ followUpBehavior: 'queue' });
   f.settings = { revision: 1, defaultAgent: null, agents: [
     { id: 'agent', name: 'Agent', harness: 'acp', enabled: true, command: 'agent', args: [] },
@@ -756,6 +766,41 @@ it('opens an original external turn in the existing read-only view and reads old
   await act(async () => root.render(<ExternalConversationView id="prepared" turnId="old-turn" readOnly />));
   expect(api.read).toHaveBeenCalledWith('prepared', 10, expect.any(AbortSignal)); expect(container.textContent).toContain('Original event result'); expect(container.textContent).not.toContain('Unrelated latest answer');
   expect(api.connect).not.toHaveBeenCalled(); expect(api.send).not.toHaveBeenCalled();
+});
+
+it('prefetches older history near the top, retries only on request, and preserves the mounted recent row', async () => {
+  const { api, views } = fixture();
+  const view = views.get('prepared')!;
+  view.items = [{ id: 'recent', turnId: 'recent-turn', kind: 'assistant', text: 'Recent reply' }];
+  view.previous = 10;
+  f.historyViewport = { scroll: 1800, scrollLength: 500 };
+  let rejectPage!: (error: Error) => void;
+  const firstPage = new Promise<ExternalConversationSnapshot>((_resolve, reject) => { rejectPage = reject; });
+  const older = vi.fn().mockReturnValueOnce(firstPage).mockResolvedValue({ ...view, previous: undefined,
+    items: [{ id: 'older', turnId: 'older-turn', kind: 'assistant', text: 'Earlier reply' }] });
+  api.read.mockImplementation(async (_id, before) => before === 10 ? older() : structuredClone(view));
+  await renderConversation();
+  const frame = () => new Promise<void>(resolve => setTimeout(resolve, 5));
+  await act(frame);
+  const recent = container.querySelector('[data-turn-id="recent-turn"]');
+  expect(recent).toBeTruthy();
+  expect(older).not.toHaveBeenCalled();
+  expect(button('Load earlier messages')).toBeUndefined();
+
+  const list = container.querySelector('[data-test-history-list]')!;
+  const scroll = () => act(async () => { list.dispatchEvent(new window.Event('scroll')); await frame(); });
+  f.historyViewport.scroll = 300;
+  await scroll();
+  await scroll();
+  expect(older).toHaveBeenCalledOnce();
+  await act(async () => { rejectPage(new Error('Read interrupted')); });
+  await scroll();
+  expect(older).toHaveBeenCalledOnce();
+  await click('chat.history.retry');
+  expect(api.read.mock.calls.map(([_id, before]) => before)).toEqual([undefined, 10, 10]);
+  expect(container.querySelector('[data-turn-id="recent-turn"]')).toBe(recent);
+  expect(list.textContent?.indexOf('Earlier reply')).toBeLessThan(list.textContent?.indexOf('Recent reply') ?? -1);
+  expect(button('chat.history.retry')).toBeUndefined();
 });
 
 

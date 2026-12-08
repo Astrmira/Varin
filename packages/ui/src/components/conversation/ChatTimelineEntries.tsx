@@ -91,6 +91,7 @@ import { ToolDisclosureScope } from './ToolDisclosure';
 import { ExpandedToolContext, TimelineSessionContext, useToolDisclosureChoices } from './toolDisclosureContext';
 import { presentInvocation, invocationData, invocationGateway, invocationStatus, invocationOperationId, toolDisplayStatus, type ToolDisplayStatus, operationInvocation, toolRecord, toolText } from './toolInvocation';
 import { ChatDelegation, ChatDelegationCard } from './ChatDelegation';
+import type { TimelineEarlierHistory } from './useTimelineHistoryPrefetch';
 import { DelegationBatchContext } from './workProcessPresentation';
 import { ChatDiscoveryTool, ChatFileTools, ChatLanguageTools, ChatRecoveryTools } from './ChatResourceTools';
 import { ChatWebTools } from './ChatSourceTools';
@@ -118,13 +119,7 @@ export interface ChatTimelineProps {
     error?: string;
     retry(): Promise<void>;
   };
-  earlierHistory?: {
-    available: boolean;
-    loading: boolean;
-    error?: string;
-    latencyMs: number;
-    load(retry?: boolean): Promise<void>;
-  };
+  earlierHistory?: TimelineEarlierHistory;
   header?: React.ReactNode;
   footer?: React.ReactNode;
   inlineViews?: React.ReactNode;

@@ -53,6 +53,8 @@ import { ScrollTravel } from '@/lib/motion/scrollTravel';
 import { ChatReadingAnchor } from './chatReadingAnchor';
 import { springTransition, transitionFor, TWEENS } from '@/lib/motion/tokens';
 import { useChatTimelinePresentation } from './useChatTimelinePresentation';
+import { useTimelineHistoryPrefetch } from './useTimelineHistoryPrefetch';
+import { ChatHistoryRetry } from './ChatHistoryRetry';
 
 /** Following is a critically damped spring on the scroll position. */
 const FOLLOW_SPRING = omegaSpring(14);
@@ -152,8 +154,7 @@ export const ChatTimeline: React.FC<ChatTimelineProps> = (props) => {
   const anchorCorrectionFrameRef = React.useRef<number | null>(null);
   const followEndFrameRef = React.useRef<number | null>(null);
   const positionedAnchorRef = React.useRef<string | null>(null);
-  const scrollSample = React.useRef({ top: 0, time: 0, upward: 0 });
-  const prefetchFrame = React.useRef<number | null>(null);
+  const { recordHistoryScroll, scheduleHistoryPrefetch } = useTimelineHistoryPrefetch(listRef, listLoadedRef, props.earlierHistory);
   const [viewportHeight, setViewportHeight] = React.useState(0);
   const manualOwnershipClaimedRef = React.useRef(false);
   const navigationRequestRef = React.useRef<symbol | null>(null);
@@ -316,7 +317,6 @@ export const ChatTimeline: React.FC<ChatTimelineProps> = (props) => {
     if (viewportFrameRef.current !== null) cancelAnimationFrame(viewportFrameRef.current);
     if (anchorCorrectionFrameRef.current !== null) cancelAnimationFrame(anchorCorrectionFrameRef.current);
     if (followEndFrameRef.current !== null) cancelAnimationFrame(followEndFrameRef.current);
-    if (prefetchFrame.current !== null) cancelAnimationFrame(prefetchFrame.current);
     haltScrollMotion();
     returnTravel.current?.stop();
     readingCorrection.current?.cancel();
@@ -602,27 +602,11 @@ export const ChatTimeline: React.FC<ChatTimelineProps> = (props) => {
     timelineView.scrollMode,
   ]);
 
-  const scheduleHistoryPrefetch = React.useCallback(() => {
-    if (prefetchFrame.current !== null) return;
-    prefetchFrame.current = requestAnimationFrame(() => {
-      prefetchFrame.current = null;
-      if (!listLoadedRef.current) return;
-      const state = listRef.current?.getState();
-      const history = props.earlierHistory;
-      if (!state || !history?.available || history.loading || history.error) return;
-      // One viewport of breathing room, extended by the actual upward speed
-      // and observed transport time. The cursor owner coalesces concurrent reads.
-      const lead = state.scrollLength + scrollSample.current.upward * history.latencyMs;
-      if (state.scroll <= lead) void history.load();
-    });
-  }, [props.earlierHistory]);
   React.useEffect(() => { scheduleHistoryPrefetch(); }, [blocks.items, props.earlierHistory, scheduleHistoryPrefetch]);
 
   const handleScroll = React.useCallback((event: NativeSyntheticEvent<NativeScrollEvent>) => {
     const { contentOffset, contentSize, layoutMeasurement } = event.nativeEvent;
-    const now = performance.now();
-    const sample = scrollSample.current;
-    scrollSample.current = { top: contentOffset.y, time: now, upward: sample.time && now > sample.time ? Math.max(0, (sample.top - contentOffset.y) / (now - sample.time)) : 0 };
+    const previousTop = recordHistoryScroll(contentOffset.y);
     // While the follow spring catches up the view trails the end by design;
     // it still counts as at the end for intent and leaf observation.
     atEndRef.current = (scrollMotionRef.current?.kind === 'follow' && scrollSpringRef.current?.active === true)
@@ -635,7 +619,7 @@ export const ChatTimeline: React.FC<ChatTimelineProps> = (props) => {
     if (atEndRef.current && props.leafId !== undefined) {
       observedLeafIdRef.current = props.leafId;
     }
-    const deliberateDown = manualIntent.current.direction > 0 && contentOffset.y > sample.top
+    const deliberateDown = manualIntent.current.direction > 0 && contentOffset.y > previousTop
       && manualIntent.current.height === contentSize.height && manualIntent.current.viewport === layoutMeasurement.height;
     if (atEndRef.current && deliberateDown && !navigationRequestRef.current && !scrollbarDraggingRef.current) {
       const current = useTimelineViewStore.getState().views[props.sessionId];
@@ -647,7 +631,7 @@ export const ChatTimeline: React.FC<ChatTimelineProps> = (props) => {
     if (modeRef.current === 'free-scrolling' && !readingCorrection.current && !pinnedDisclosure.current && !returnTravel.current?.active) readingAnchor.current?.capture();
     scheduleViewportCapture();
     scheduleHistoryPrefetch();
-  }, [completeTimelineReturn, endSpaceHeight, props.leafId, props.sessionId, requestTimelineReturn, scheduleViewportCapture, scheduleHistoryPrefetch]);
+  }, [completeTimelineReturn, endSpaceHeight, props.leafId, props.sessionId, recordHistoryScroll, requestTimelineReturn, scheduleViewportCapture, scheduleHistoryPrefetch]);
 
   const handleReturnToLatest = React.useCallback(() => {
     navigationAbort.current?.abort(); navigationRequestRef.current = null;
@@ -1035,9 +1019,7 @@ export const ChatTimeline: React.FC<ChatTimelineProps> = (props) => {
         }}
         itemsAreEqual={(previous, item) => previous === item}
         keyExtractor={(item) => item.id}
-        ListHeaderComponent={<>{props.header}{props.earlierHistory?.error && <div role="status" className="chat-message-column flex items-center gap-2 py-1 typography-meta text-muted-foreground">
-          <span>{t('chat.history.unavailable')}</span><button className="text-primary hover:underline" onClick={() => void props.earlierHistory?.load(true)}>{t('chat.history.retry')}</button>
-        </div>}</>}
+        ListHeaderComponent={<>{props.header}{props.earlierHistory?.error && <ChatHistoryRetry retry={() => void props.earlierHistory?.load(true)} />}</>}
         ListFooterComponent={endBreathingSpace}
         maintainScrollAtEnd={false}
         drawDistance={viewportHeight || undefined}
